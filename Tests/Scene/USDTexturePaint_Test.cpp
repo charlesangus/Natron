@@ -7000,6 +7000,168 @@ takeDeliveries(int subscriber,
 }
 } // anon namespace
 
+namespace {
+// What a 16x16 tile 1001 texture, shown whole, is handed: every texel of rect set to value.
+struct FeedFixture {
+    std::string uri = "natron://live-paint-feed-test/rgba";
+    LivePaintFeed::Targets targets;
+
+    FeedFixture()
+    {
+        LivePaintFeed::Target target;
+        target.uri = uri;
+        target.layer = -1;
+        target.width = 16;
+        target.height = 16;
+        target.window = RectI(0, 0, 16, 16);
+        targets[std::make_pair(1001, 0)].push_back(target);
+    }
+
+    void publish(const Node* node,
+                 const RectI& rect,
+                 float value) const
+    {
+        LivePaintFeed::ComposedRect composed;
+        composed.tile = 1001;
+        composed.plane = 0;
+        composed.x = rect.x1;
+        composed.y = rect.y1;
+        composed.width = rect.width();
+        composed.height = rect.height();
+        composed.painted = { rect.x1, rect.y1, rect.x2, rect.y2 };
+        LivePaintFeed::instance().publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, composed),
+                                              std::make_shared<const std::vector<float>>(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, value), targets);
+    }
+};
+} // anon namespace
+
+// unsubscribe() returns only once a notify running on another thread has, and a notify may
+// unsubscribe its own subscriber.
+TEST(LivePaintFeedTest, UnsubscribeWaitsForARunningNotify)
+{
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    const FeedFixture fixture;
+    LivePaintFeed& feed = LivePaintFeed::instance();
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool entered = false;
+    bool released = false;
+    std::atomic<bool> finished(false);
+    std::atomic<int> calls(0);
+    const LivePaintFeed::Wants wants = [&fixture](const std::string& wanted) { return wanted == fixture.uri; };
+    const std::function<void()> blocking = [&]() {
+        ++calls;
+        std::unique_lock<std::mutex> lock(mutex);
+        entered = true;
+        changed.notify_all();
+        changed.wait(lock, [&released]() { return released; });
+        finished = true;
+    };
+    const int subscriber = feed.subscribe(wants, blocking);
+    std::thread publisher([&]() { fixture.publish(node, RectI(0, 0, 4, 4), 0.5f); });
+    bool reached = false;
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        reached = changed.wait_for(lock, std::chrono::seconds(30), [&entered]() { return entered; });
+        if (!reached) {
+            released = true;
+        }
+    }
+    if (!reached) {
+        publisher.join();
+        feed.unsubscribe(subscriber);
+        FAIL() << "the publish never called notify";
+    }
+    std::atomic<bool> unsubscribed(false);
+    std::atomic<bool> finishedFirst(false);
+    std::thread unsubscriber([&]() {
+        feed.unsubscribe(subscriber);
+        finishedFirst = finished.load();
+        unsubscribed = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_FALSE(unsubscribed.load()) << "unsubscribe() waits for the notify";
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        released = true;
+    }
+    changed.notify_all();
+    unsubscriber.join();
+    publisher.join();
+    EXPECT_TRUE(finishedFirst.load());
+    fixture.publish(node, RectI(0, 0, 4, 4), 0.5f);
+    EXPECT_EQ(1, calls.load()) << "no notify after unsubscribe() returns";
+
+    std::atomic<int> self(-1);
+    std::atomic<int> selfCalls(0);
+    const std::function<void()> leaving = [&feed, &self, &selfCalls]() {
+        ++selfCalls;
+        feed.unsubscribe(self.load());
+    };
+    self = feed.subscribe(wants, leaving);
+    fixture.publish(node, RectI(0, 0, 4, 4), 0.5f);
+    fixture.publish(node, RectI(0, 0, 4, 4), 0.5f);
+    EXPECT_EQ(1, selfCalls.load()) << "a notify that unsubscribes does not wait for itself";
+    feed.dropNode(node);
+}
+
+// A subscriber takes a node's deliveries in the order they were made, the later texels last, and
+// forgets what it imported for the node when the stroke ends or the node goes.
+TEST(LivePaintFeedTest, DeliveriesInOrderAndForgets)
+{
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    const FeedFixture fixture;
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    struct Subscribed {
+        int id;
+        ~Subscribed() { LivePaintFeed::instance().unsubscribe(id); }
+    } const subscribed { feed.subscribe([&fixture](const std::string& wanted) { return wanted == fixture.uri; }, std::function<void()>()) };
+
+    fixture.publish(node, RectI(0, 0, 8, 8), 0.25f);
+    fixture.publish(node, RectI(4, 4, 12, 12), 0.75f);
+    std::vector<uint64_t> sequences;
+    std::vector<float> values;
+    std::vector<const Node*> forgotten;
+    const auto take = [&]() {
+        feed.consume(
+            subscribed.id,
+            [&](LivePaintFeed::Delivery& delivery) {
+                sequences.push_back(delivery.sequence);
+                values.push_back(delivery.host ? delivery.host->front() : -1.f);
+
+                return LivePaintFeed::Consumed();
+            },
+            [&forgotten](const Node* gone) { forgotten.push_back(gone); });
+    };
+    ASSERT_TRUE(feed.pending(subscribed.id));
+    take();
+    ASSERT_EQ(2u, sequences.size());
+    EXPECT_LT(sequences[0], sequences[1]);
+    EXPECT_EQ(0.25f, values[0]);
+    EXPECT_EQ(0.75f, values[1]);
+    EXPECT_TRUE(forgotten.empty());
+    EXPECT_FALSE(feed.pending(subscribed.id));
+
+    feed.endStroke(node);
+    EXPECT_TRUE(feed.pending(subscribed.id)) << "the end of a stroke is a request to forget";
+    take();
+    ASSERT_EQ(1u, forgotten.size());
+    EXPECT_EQ(node, forgotten[0]);
+    EXPECT_FALSE(feed.pending(subscribed.id));
+
+    fixture.publish(node, RectI(0, 0, 8, 8), 0.5f);
+    feed.dropNode(node);
+    EXPECT_TRUE(feed.pending(subscribed.id));
+    sequences.clear();
+    take();
+    EXPECT_TRUE(sequences.empty()) << "a dropped node's deliveries go with it";
+    ASSERT_EQ(2u, forgotten.size());
+    EXPECT_EQ(node, forgotten[1]);
+}
+
 TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
 {
     QTemporaryDir dir;

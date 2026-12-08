@@ -26,6 +26,7 @@
 #include "TexturePaintBase.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -4369,7 +4370,7 @@ feedTarget(const LiveTextureTarget& target)
  * Hands the colour texels the GPU laid into direct's pages since the last hand-off, composed on the
  * device as the node renders them, to the viewports showing node's frozen textures, and notes the
  * pages for the pen-up sync. The textures of a tile are composed alike: those not premultiplied as
- * the first is wait for the pen-up sync.
+ * the first is, or with another window, wait for the pen-up sync.
  **/
 void
 handOffDevicePaint(USDTexturePaintDirect& direct,
@@ -4405,6 +4406,11 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
                 request.premultiplied = target.premultiplied;
                 first = false;
             } else if (target.premultiplied != request.premultiplied) {
+                continue;
+            }
+            const std::array<int, 4> window = { target.window.x1, target.window.y1, target.window.x2, target.window.y2 };
+            const std::pair<std::map<std::pair<int, int>, std::array<int, 4>>::iterator, bool> windowed = request.windows.emplace(std::make_pair(tile, 0), window);
+            if (windowed.first->second != window) {
                 continue;
             }
             targets[std::make_pair(tile, 0)].push_back(feedTarget(target));

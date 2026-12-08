@@ -206,6 +206,16 @@ namespace {
 
     std::atomic<uint64_t> gBudgetForTests { 0 };
 
+    // Process-wide, so that a consumer keying its imports by buffer address and generation never takes
+    // another painter's buffer, made at a freed one's address, for the one it imported.
+    std::atomic<uint64_t> gComposedGeneration { 0 };
+
+    uint64_t
+    nextComposedGeneration()
+    {
+        return gComposedGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
     GpuStatus
     pastBudget()
     {
@@ -299,7 +309,9 @@ GpuTexelPaint::setBudgetForTests(uint64_t bytes)
 uint64_t
 GpuTexelPaint::atlasBytes() const
 {
-    return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes + uint64_t(belowCapacity_) * kPageBytes;
+    return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes + uint64_t(belowCapacity_) * kPageBytes
+        + uint64_t(composed_.size()) + uint64_t(composeScratch_.size()) + uint64_t(composeDistance_.size()) + uint64_t(composeRects_.size())
+        + uint64_t(composePages_.size());
 }
 
 int64_t
@@ -1425,7 +1437,9 @@ GpuTexelPaint::ensureComposed(VkDeviceSize bytes,
 {
     // GL imports a buffer only this much longer than what it reads of it.
     const VkDeviceSize needed = bytes + GlExternal::kImportSlackBytes;
-    if (composed_ && (composedExternal_ == external) && (composed_.size() >= needed)) {
+    // A buffer a past stroke grew past what is kept goes once a compose needs far less of it.
+    const bool oversized = (composed_.size() > kKeptAtlasBytes) && (stagingSize(needed) <= composed_.size() / 4);
+    if (composed_ && (composedExternal_ == external) && (composed_.size() >= needed) && !oversized) {
         return {};
     }
     if (external && !device_.info().externalMemoryFd) {
@@ -1437,7 +1451,7 @@ GpuTexelPaint::ensureComposed(VkDeviceSize bytes,
     }
     composed_.reset();
     composedReleased_ = false;
-    ++composedGeneration_;
+    composedGeneration_ = nextComposedGeneration();
     composedExternal_ = external;
 
     return external ? GpuBuffer::createExportable(device_, size, kGpuBufferDefaultUsage, composed_)
@@ -1496,23 +1510,39 @@ GpuTexelPaint::compose(const Compose& request,
         Planned plan;
         plan.rect.tile = keys[first].tile;
         plan.rect.plane = keys[first].plane;
-        plan.rect.painted = { keys[first].px * kPageSize, keys[first].py * kPageSize, std::min(size_, (keys[last].px + 1) * kPageSize),
-                              std::min(size_, (keys[first].py + 1) * kPageSize) };
+        std::array<int, 4> window = { 0, 0, size_, size_ };
+        const std::map<std::pair<int, int>, std::array<int, 4>>::const_iterator windowed = request.windows.find(std::make_pair(plan.rect.tile, plan.rect.plane));
+        if (windowed != request.windows.end()) {
+            window = { std::max(0, windowed->second[0]), std::max(0, windowed->second[1]), std::min(size_, windowed->second[2]),
+                       std::min(size_, windowed->second[3]) };
+        }
+        plan.rect.painted = { std::max(window[0], keys[first].px * kPageSize), std::max(window[1], keys[first].py * kPageSize),
+                              std::min(window[2], (keys[last].px + 1) * kPageSize), std::min(window[3], (keys[first].py + 1) * kPageSize) };
         const std::array<int, 4>& painted = plan.rect.painted;
-        plan.rect.x = std::max(0, painted[0] - band);
-        plan.rect.y = std::max(0, painted[1] - band);
-        plan.rect.width = std::min(size_, painted[2] + band) - plan.rect.x;
-        plan.rect.height = std::min(size_, painted[3] + band) - plan.rect.y;
-        plan.rendered[0] = std::max(0, painted[0] - 2 * band);
-        plan.rendered[1] = std::max(0, painted[1] - 2 * band);
-        plan.rendered[2] = std::min(size_, painted[2] + 2 * band) - plan.rendered[0];
-        plan.rendered[3] = std::min(size_, painted[3] + 2 * band) - plan.rendered[1];
+        if ((painted[0] >= painted[2]) || (painted[1] >= painted[3])) {
+            first = last + 1;
+            continue;
+        }
+        plan.rect.x = std::max(window[0], painted[0] - band);
+        plan.rect.y = std::max(window[1], painted[1] - band);
+        plan.rect.width = std::min(window[2], painted[2] + band) - plan.rect.x;
+        plan.rect.height = std::min(window[3], painted[3] + band) - plan.rect.y;
+        plan.rendered[0] = std::max(window[0], painted[0] - 2 * band);
+        plan.rendered[1] = std::max(window[1], painted[1] - 2 * band);
+        plan.rendered[2] = std::min(window[2], painted[2] + 2 * band) - plan.rendered[0];
+        plan.rendered[3] = std::min(window[3], painted[3] + 2 * band) - plan.rendered[1];
         plan.firstPage[0] = plan.rendered[0] / kPageSize;
         plan.firstPage[1] = plan.rendered[1] / kPageSize;
         plan.pagesWide = (plan.rendered[0] + plan.rendered[2] - 1) / kPageSize - plan.firstPage[0] + 1;
         plan.pagesHigh = (plan.rendered[1] + plan.rendered[3] - 1) / kPageSize - plan.firstPage[1] + 1;
         planned.push_back(plan);
         first = last + 1;
+    }
+    if (planned.empty()) {
+        composedBytes_ = 0;
+        forget();
+
+        return {};
     }
 
     // The pages around the stroke are read before any slot is taken, so that a stopped read leaves
@@ -1691,7 +1721,7 @@ GpuTexelPaint::compose(const Compose& request,
         composed_.reset();
         composedReleased_ = false;
         composedBytes_ = 0;
-        ++composedGeneration_;
+        composedGeneration_ = nextComposedGeneration();
 
         return s;
     }
@@ -1747,6 +1777,18 @@ GpuTexelPaint::dropPages()
     }
     if (uploadStaging_.size() > kKeptStagingBytes) {
         uploadStaging_.reset();
+    }
+    if (composeScratch_.size() + composeDistance_.size() > kKeptAtlasBytes) {
+        composeScratch_.reset();
+        composeDistance_.reset();
+    }
+    // An exported buffer may be read by a viewport's GL side outside this paint's lock: it goes with
+    // the compose that replaces it, under the feed's lock on the node.
+    if (!composedExternal_ && (composed_.size() > kKeptAtlasBytes)) {
+        composed_.reset();
+        composedReleased_ = false;
+        composedBytes_ = 0;
+        composedGeneration_ = nextComposedGeneration();
     }
     if (VkDeviceSize(paintCapacity_) * kPaintSlotBytes > kKeptAtlasBytes) {
         for (GpuBuffer* atlas : { &pre_, &out_, &fill_, &mask_, &laid_, &filled_ }) {

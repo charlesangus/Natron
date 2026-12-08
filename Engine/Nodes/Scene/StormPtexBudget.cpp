@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -148,18 +149,83 @@ addMipRegion(std::vector<MipTarget>& targets,
     target->regions.push_back(written);
 }
 
-// texels is a host pointer, or an offset into the bound GL_PIXEL_UNPACK_BUFFER.
+// texels is a host pointer, or an offset into the bound GL_PIXEL_UNPACK_BUFFER, of type floats.
 void
 writeLevel(const LiveGlTexture& texture,
            int level,
            const RectI& rect,
-           const void* texels)
+           const void* texels,
+           GLenum type = GL_FLOAT)
 {
     if (texture.layered) {
-        glTextureSubImage3D(texture.id, level, rect.x1, rect.y1, texture.layer, rect.width(), rect.height(), 1, GL_RGBA, GL_FLOAT, texels);
+        glTextureSubImage3D(texture.id, level, rect.x1, rect.y1, texture.layer, rect.width(), rect.height(), 1, GL_RGBA, type, texels);
     } else {
-        glTextureSubImage2D(texture.id, level, rect.x1, rect.y1, rect.width(), rect.height(), GL_RGBA, GL_FLOAT, texels);
+        glTextureSubImage2D(texture.id, level, rect.x1, rect.y1, rect.width(), rect.height(), GL_RGBA, type, texels);
     }
+}
+
+/*
+ * A float's half, rounded to nearest even, as kHalfBitsSource rounds on the GPU. GL leaves the
+ * rounding of a float written into a half texture to the implementation, so every rung converts
+ * itself and they agree to the bit.
+ */
+uint16_t
+halfBits(float value)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const uint32_t sign = (bits >> 16) & 0x8000u;
+    const uint32_t magnitude = bits & 0x7fffffffu;
+    if (magnitude >= 0x7f800000u) {
+        return uint16_t(sign | 0x7c00u | ((magnitude > 0x7f800000u) ? 0x200u : 0u));
+    }
+    if (magnitude >= 0x477ff000u) {
+        return uint16_t(sign | 0x7c00u);
+    }
+    if (magnitude < 0x38800000u) {
+        // A half subnormal: the float's significand shifted to units of 2^-24, rounded to even.
+        const uint32_t exponent = magnitude >> 23;
+        uint32_t q = 0;
+        if (exponent >= 102u) {
+            const uint32_t significand = (magnitude & 0x7fffffu) | 0x800000u;
+            const uint32_t shift = 126u - exponent;
+            q = significand >> shift;
+            const uint32_t rest = significand & ((1u << shift) - 1u);
+            const uint32_t halfway = 1u << (shift - 1u);
+            if ((rest > halfway) || ((rest == halfway) && ((q & 1u) != 0u))) {
+                ++q;
+            }
+        }
+        return uint16_t(sign | q);
+    }
+    const uint32_t mantissa = magnitude & 0x7fffffu;
+    uint32_t h = (((magnitude >> 23) - 112u) << 10) | (mantissa >> 13);
+    const uint32_t rest = mantissa & 0x1fffu;
+    if ((rest > 0x1000u) || ((rest == 0x1000u) && ((h & 1u) != 0u))) {
+        ++h;
+    }
+
+    return uint16_t(h | sign);
+}
+
+// Host texels into a level, converted with halfBits() for a half texture.
+void
+writeLevelFromHost(const LiveGlTexture& texture,
+                   int level,
+                   const RectI& rect,
+                   const float* texels,
+                   std::vector<uint16_t>& halves)
+{
+    if (!texture.half) {
+        writeLevel(texture, level, rect, texels);
+
+        return;
+    }
+    halves.resize(std::size_t(rect.width()) * std::size_t(rect.height()) * 4);
+    for (std::size_t i = 0; i < halves.size(); ++i) {
+        halves[i] = halfBits(texels[i]);
+    }
+    writeLevel(texture, level, rect, halves.data(), GL_HALF_FLOAT);
 }
 
 // The rows a rectangle of texels, bottom-up, takes in the texture.
@@ -238,12 +304,65 @@ mipBoxes(const std::vector<RectI>& regions,
     return boxes;
 } // mipBoxes
 
+// A half texture is written through an rgba16ui view of it, the bits from halfBits().
+const char* const kHalfBitsSource = R"(
+#if HALF
+layout(rgba16ui, binding = TARGET) writeonly uniform uimage2D target;
+uint halfBits(float value)
+{
+    uint bits = floatBitsToUint(value);
+    uint sign = (bits >> 16) & 0x8000u;
+    uint magnitude = bits & 0x7fffffffu;
+    if (magnitude >= 0x7f800000u) {
+        return sign | 0x7c00u | ((magnitude > 0x7f800000u) ? 0x200u : 0u);
+    }
+    if (magnitude >= 0x477ff000u) {
+        return sign | 0x7c00u;
+    }
+    if (magnitude < 0x38800000u) {
+        uint exponent = magnitude >> 23;
+        uint q = 0u;
+        if (exponent >= 102u) {
+            uint significand = (magnitude & 0x7fffffu) | 0x800000u;
+            uint shift = 126u - exponent;
+            q = significand >> shift;
+            uint rest = significand & ((1u << shift) - 1u);
+            uint halfway = 1u << (shift - 1u);
+            if ((rest > halfway) || ((rest == halfway) && ((q & 1u) != 0u))) {
+                q = q + 1u;
+            }
+        }
+        return sign | q;
+    }
+    uint mantissa = magnitude & 0x7fffffu;
+    uint h = (((magnitude >> 23) - 112u) << 10) | (mantissa >> 13);
+    uint rest = mantissa & 0x1fffu;
+    if ((rest > 0x1000u) || ((rest == 0x1000u) && ((h & 1u) != 0u))) {
+        h = h + 1u;
+    }
+    return h | sign;
+}
+void store(ivec2 at, vec4 texel)
+{
+    imageStore(target, at, uvec4(halfBits(texel.x), halfBits(texel.y), halfBits(texel.z), halfBits(texel.w)));
+}
+#else
+layout(rgba32f, binding = TARGET) writeonly uniform image2D target;
+void store(ivec2 at, vec4 texel)
+{
+    imageStore(target, at, texel);
+}
+#endif
+)";
+
 // The texel of a box at (x, y) of its target: the edge of the source is repeated past it, as an odd
-// level's last column and row have no pair.
-const char* const kBoxSource = R"(#version 430
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(FORMAT, binding = 0) readonly uniform image2D source;
-layout(FORMAT, binding = 1) writeonly uniform image2D target;
+// level's last column and row have no pair. Summed in the host's order.
+const char* const kBoxSource = R"(
+#if HALF
+layout(rgba16f, binding = 0) readonly uniform image2D source;
+#else
+layout(rgba32f, binding = 0) readonly uniform image2D source;
+#endif
 uniform ivec4 region;
 uniform ivec2 sourceEnd;
 void main()
@@ -258,21 +377,22 @@ void main()
     vec4 b = imageLoad(source, ivec2(p1.x, p0.y));
     vec4 c = imageLoad(source, ivec2(p0.x, p1.y));
     vec4 d = imageLoad(source, p1);
-    imageStore(target, at, 0.25 * (((a + b) + c) + d));
+    precise vec4 sum = ((a + b) + c) + d;
+    precise vec4 box = 0.25 * sum;
+    store(at, box);
 }
 )";
 
-// Straight texels from a buffer, premultiplied into level 0 in one rounding, as the host does them.
-const char* const kPremultiplySource = R"(#version 430
-layout(local_size_x = 8, local_size_y = 8) in;
+// Texels from a buffer into level 0, straight ones premultiplied in one rounding, as the host does them.
+const char* const kWriteSource = R"(
 layout(std430, binding = 0) readonly buffer Texels {
     float texels[];
 };
-layout(FORMAT, binding = 0) writeonly uniform image2D target;
 uniform ivec4 region;
 uniform uint first;
 uniform int rowLength;
 uniform int flip;
+uniform int premultiply;
 void main()
 {
     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
@@ -282,19 +402,22 @@ void main()
     int row = (flip != 0) ? (region.w - 1 - at.y) : at.y;
     uint i = first + 4u * (uint(row) * uint(rowLength) + uint(at.x));
     vec4 texel = vec4(texels[i], texels[i + 1u], texels[i + 2u], texels[i + 3u]);
-    imageStore(target, region.xy + at, vec4(texel.rgb * texel.a, texel.a));
+    precise vec3 rgb = texel.rgb * texel.a;
+    store(region.xy + at, (premultiply != 0) ? vec4(rgb, texel.a) : texel);
 }
 )";
 
 GLuint
 buildProgram(const char* source,
-             const char* format)
+             bool half,
+             int target)
 {
-    std::string text(source);
-    const std::string token("FORMAT");
-    for (std::size_t at = text.find(token); at != std::string::npos; at = text.find(token, at)) {
-        text.replace(at, token.size(), format);
+    std::string helpers(kHalfBitsSource);
+    const std::string token("TARGET");
+    for (std::size_t at = helpers.find(token); at != std::string::npos; at = helpers.find(token, at)) {
+        helpers.replace(at, token.size(), std::to_string(target));
     }
+    const std::string text = std::string("#version 430\n#define HALF ") + (half ? "1" : "0") + "\nlayout(local_size_x = 8, local_size_y = 8) in;\n" + helpers + source;
     const GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
     if (!shader) {
         return 0;
@@ -325,6 +448,13 @@ GLenum
 imageFormat(const LiveGlTexture& texture)
 {
     return texture.half ? GL_RGBA16F : GL_RGBA32F;
+}
+
+// The format a program writes a texture through, as kHalfBitsSource declares it.
+GLenum
+writeFormat(const LiveGlTexture& texture)
+{
+    return texture.half ? GL_RGBA16UI : GL_RGBA32F;
 }
 
 HgiTextureHandle
@@ -436,7 +566,7 @@ struct LivePaintGl::Implementation {
     bool programsTried = false;
     // Indexed by LiveGlTexture::half.
     GLuint box[2] = { 0, 0 };
-    GLuint premultiply[2] = { 0, 0 };
+    GLuint write[2] = { 0, 0 };
     int subscriber = 0;
 
 #ifdef NATRON_HAVE_GPU
@@ -444,10 +574,11 @@ struct LivePaintGl::Implementation {
         gpu::GpuDevice* device = nullptr;
         const gpu::GpuBuffer* buffer = nullptr;
         uint64_t generation = 0;
+        // What GL may read of glBuffer.
+        uint64_t bytes = 0;
         unsigned int glMemory = 0;
         unsigned int glBuffer = 0;
-        VkSemaphore ready = VK_NULL_HANDLE;
-        VkSemaphore done = VK_NULL_HANDLE;
+        uint64_t semaphoreGeneration = 0;
         unsigned int glReady = 0;
         unsigned int glDone = 0;
     };
@@ -462,18 +593,18 @@ struct LivePaintGl::Implementation {
     {
         if (!programsTried) {
             programsTried = true;
-            box[0] = buildProgram(kBoxSource, "rgba32f");
-            box[1] = buildProgram(kBoxSource, "rgba16f");
-            premultiply[0] = buildProgram(kPremultiplySource, "rgba32f");
-            premultiply[1] = buildProgram(kPremultiplySource, "rgba16f");
+            for (int half = 0; half < 2; ++half) {
+                box[half] = buildProgram(kBoxSource, half != 0, 1);
+                write[half] = buildProgram(kWriteSource, half != 0, 0);
+            }
         }
 
-        return box[0] && box[1] && premultiply[0] && premultiply[1];
+        return box[0] && box[1] && write[0] && write[1];
     }
 
     void releasePrograms()
     {
-        for (GLuint* program : { &box[0], &box[1], &premultiply[0], &premultiply[1] }) {
+        for (GLuint* program : { &box[0], &box[1], &write[0], &write[1] }) {
             if (*program) {
                 glDeleteProgram(*program);
                 *program = 0;
@@ -489,6 +620,7 @@ struct LivePaintGl::Implementation {
         std::vector<RectI> regions = target.regions;
         std::vector<float> read;
         std::vector<float> texels;
+        std::vector<uint16_t> halves;
         for (int level = 1; (level < texture.levels) && !regions.empty(); ++level) {
             std::vector<RectI> next;
             for (const MipBox& box : mipBoxes(regions, texture, level)) {
@@ -514,7 +646,7 @@ struct LivePaintGl::Implementation {
                         }
                     }
                 }
-                writeLevel(texture, level, box.target, texels.data());
+                writeLevelFromHost(texture, level, box.target, texels.data(), halves);
                 next.push_back(box.target);
             }
             regions.swap(next);
@@ -545,7 +677,7 @@ struct LivePaintGl::Implementation {
             std::vector<RectI> regions = target.regions;
             for (int level = 1; (level < texture.levels) && !regions.empty(); ++level) {
                 glBindImageTexture(0, texture.id, level - 1, GL_FALSE, texture.layered ? texture.layer : 0, GL_READ_ONLY, imageFormat(texture));
-                glBindImageTexture(1, texture.id, level, GL_FALSE, texture.layered ? texture.layer : 0, GL_WRITE_ONLY, imageFormat(texture));
+                glBindImageTexture(1, texture.id, level, GL_FALSE, texture.layered ? texture.layer : 0, GL_WRITE_ONLY, writeFormat(texture));
                 std::vector<RectI> next;
                 // Boxes of one level write apart: their sources are disjoint and on even texels.
                 for (const MipBox& box : mipBoxes(regions, texture, level)) {
@@ -570,7 +702,8 @@ struct LivePaintGl::Implementation {
                        const RectI& rect,
                        const LiveGlTexture& texture,
                        std::vector<MipTarget>& mips,
-                       std::vector<float>& scratch)
+                       std::vector<float>& scratch,
+                       std::vector<uint16_t>& halves)
     {
         const std::size_t rowFloats = std::size_t(rect.width()) * 4;
         scratch.resize(rowFloats * std::size_t(rect.height()));
@@ -587,14 +720,15 @@ struct LivePaintGl::Implementation {
             }
         }
         const RectI written = writtenRect(texture, rect);
-        writeLevel(texture, 0, written, scratch.data());
+        writeLevelFromHost(texture, 0, written, scratch.data(), halves);
         addMipRegion(mips, texture, written);
     }
 
     /**
      * Needs a PixelStoreState and buffer bound as GL_PIXEL_UNPACK_BUFFER. rect's rows bottom-up from
      * offset bytes into buffer, rowLength texels apart. False when the texels need premultiplying and
-     * the context cannot run the pass.
+     * the context cannot run the pass. A half texture is written by the pass where it runs, rounded
+     * as the host rounds.
      **/
     bool writeFromBuffer(GLuint buffer,
                          uint64_t offset,
@@ -604,20 +738,22 @@ struct LivePaintGl::Implementation {
                          std::vector<MipTarget>& mips)
     {
         const RectI written = writtenRect(texture, rect);
-        if (texture.premultiply) {
-            if (!programs()) {
-                return false;
-            }
+        const bool pass = (texture.premultiply || texture.half) && programs();
+        if (texture.premultiply && !pass) {
+            return false;
+        }
+        if (pass) {
             GLint current = 0;
             glGetIntegerv(GL_CURRENT_PROGRAM, &current);
-            const GLuint program = premultiply[texture.half ? 1 : 0];
+            const GLuint program = write[texture.half ? 1 : 0];
             glUseProgram(program);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
-            glBindImageTexture(0, texture.id, 0, GL_FALSE, texture.layered ? texture.layer : 0, GL_WRITE_ONLY, imageFormat(texture));
+            glBindImageTexture(0, texture.id, 0, GL_FALSE, texture.layered ? texture.layer : 0, GL_WRITE_ONLY, writeFormat(texture));
             glUniform4i(glGetUniformLocation(program, "region"), written.x1, written.y1, written.width(), written.height());
             glUniform1ui(glGetUniformLocation(program, "first"), GLuint(offset / sizeof(float)));
             glUniform1i(glGetUniformLocation(program, "rowLength"), rowLength);
             glUniform1i(glGetUniformLocation(program, "flip"), texture.flip ? 1 : 0);
+            glUniform1i(glGetUniformLocation(program, "premultiply"), texture.premultiply ? 1 : 0);
             glDispatchCompute(GLuint((written.width() + 7) / 8), GLuint((written.height() + 7) / 8), 1);
             glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
             glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA32F);
@@ -652,6 +788,7 @@ struct LivePaintGl::Implementation {
         std::vector<MipTarget> mips;
         const PixelStoreState pixelStore;
         std::vector<float> scratch;
+        std::vector<uint16_t> halves;
         const std::size_t floats = delivery.host->size();
         for (const LivePaintFeed::Upload& upload : delivery.uploads) {
             const std::size_t first = std::size_t(upload.offset / sizeof(float));
@@ -660,7 +797,7 @@ struct LivePaintGl::Implementation {
                 continue;
             }
             for (const LiveGlTexture& texture : textures(upload.uri, upload.layer, upload.width, upload.height)) {
-                writeFromHost(delivery.host->data() + first, upload.rowLength, upload.rect, texture, mips, scratch);
+                writeFromHost(delivery.host->data() + first, upload.rowLength, upload.rect, texture, mips, scratch, halves);
             }
         }
         rebuildMips(mips);
@@ -679,9 +816,10 @@ struct LivePaintGl::Implementation {
 #ifdef NATRON_HAVE_GPU
     void choose(gpu::GpuDevice& on,
                 const ProcLoader& loader);
-    LivePaintFeed::Consumed consumeOne(const LivePaintFeed::Delivery& delivery,
+    LivePaintFeed::Consumed consumeOne(LivePaintFeed::Delivery& delivery,
                                        const LiveGlTextures& textures,
                                        const ProcLoader& loader);
+    void forgetImport(const Node* node);
     void releaseImport(Import& import);
 #endif
 };
@@ -772,8 +910,19 @@ LivePaintGl::Implementation::releaseImport(Import& import)
     import = Import();
 }
 
+void
+LivePaintGl::Implementation::forgetImport(const Node* node)
+{
+    const std::map<const Node*, Import>::iterator found = imports.find(node);
+    if (found == imports.end()) {
+        return;
+    }
+    releaseImport(found->second);
+    imports.erase(found);
+}
+
 LivePaintFeed::Consumed
-LivePaintGl::Implementation::consumeOne(const LivePaintFeed::Delivery& delivery,
+LivePaintGl::Implementation::consumeOne(LivePaintFeed::Delivery& delivery,
                                         const LiveGlTextures& textures,
                                         const ProcLoader& loader)
 {
@@ -798,25 +947,33 @@ LivePaintGl::Implementation::consumeOne(const LivePaintFeed::Delivery& delivery,
     Import& import = imports[delivery.node];
     gpu::GpuStatus s;
     if ((import.device != delivery.device) || (import.buffer != delivery.buffer) || (import.generation != delivery.generation) || !import.glBuffer) {
+        // The painter let the buffer go after this delivery was made; the pages are composed again.
+        if (!delivery.buffer || !*delivery.buffer || (delivery.buffer->size() <= gpu::GlExternal::kImportSlackBytes)) {
+            releaseImport(import);
+            imports.erase(delivery.node);
+            consumed.failed = true;
+
+            return consumed;
+        }
         gl->deleteBuffer(&import.glMemory, &import.glBuffer);
         import.device = delivery.device;
         import.buffer = delivery.buffer;
         import.generation = delivery.generation;
-        const VkDeviceSize size = delivery.buffer->size();
-        s = (size > gpu::GlExternal::kImportSlackBytes) ? gl->importBuffer(*delivery.device, *delivery.buffer, size - gpu::GlExternal::kImportSlackBytes, &import.glMemory, &import.glBuffer)
-                                                        : gpu::GpuStatus { VK_ERROR_UNKNOWN, "the composed buffer is empty" };
+        import.bytes = delivery.buffer->size() - gpu::GlExternal::kImportSlackBytes;
+        s = gl->importBuffer(*delivery.device, *delivery.buffer, import.bytes, &import.glMemory, &import.glBuffer);
     }
     const bool zeroCopy = delivery.path == gpu::GlHandoffPath::ZeroCopy;
-    if (s && zeroCopy && ((import.ready != delivery.ready) || (import.done != delivery.done) || !import.glReady || !import.glDone)) {
+    if (s && zeroCopy && ((import.semaphoreGeneration != delivery.semaphoreGeneration) || !import.glReady || !import.glDone)) {
         gl->deleteSemaphore(&import.glReady);
         gl->deleteSemaphore(&import.glDone);
-        import.ready = delivery.ready;
-        import.done = delivery.done;
+        import.semaphoreGeneration = delivery.semaphoreGeneration;
         s = gl->importSemaphore(*delivery.device, delivery.ready, &import.glReady);
         if (s) {
             s = gl->importSemaphore(*delivery.device, delivery.done, &import.glDone);
         }
     }
+    // GL holds its own references to what it imported: the painter may let them go from here.
+    delivery.lease.reset();
     if (s && zeroCopy && delivery.waitReady) {
         const unsigned int buffers[] = { import.glBuffer };
         s = gl->wait(import.glReady, buffers);
@@ -825,7 +982,7 @@ LivePaintGl::Implementation::consumeOne(const LivePaintFeed::Delivery& delivery,
     if (s) {
         const PixelStoreState pixelStore;
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, import.glBuffer);
-        const uint64_t bytes = delivery.buffer->size() - gpu::GlExternal::kImportSlackBytes;
+        const uint64_t bytes = import.bytes;
         bool written = true;
         for (const LivePaintFeed::Upload& upload : delivery.uploads) {
             const uint64_t last = upload.offset + (uint64_t(upload.rect.height() - 1) * uint64_t(upload.rowLength) + uint64_t(upload.rect.width())) * 4 * sizeof(float);
@@ -890,9 +1047,9 @@ LivePaintGl::consume(const LiveGlTextures& textures,
                      const ProcLoader& loader)
 {
 #ifdef NATRON_HAVE_GPU
-    LivePaintFeed::instance().consume(_imp->subscriber, [this, &textures, &loader](const LivePaintFeed::Delivery& delivery) {
-        return _imp->consumeOne(delivery, textures, loader);
-    });
+    LivePaintFeed::instance().consume(
+        _imp->subscriber, [this, &textures, &loader](LivePaintFeed::Delivery& delivery) { return _imp->consumeOne(delivery, textures, loader); },
+        [this](const Node* node) { _imp->forgetImport(node); });
 #else
     (void)loader;
     LivePaintFeed::instance().consume(_imp->subscriber, [this, &textures](const LivePaintFeed::Delivery& delivery) {

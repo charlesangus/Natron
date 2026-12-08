@@ -870,10 +870,13 @@ protected:
     // stripes, composes the changed pages on the device, and checks every texel of every rectangle
     // against what LiveTextureStore::rewriteFrozen() writes for the same pages. Through an exportable
     // buffer where the device has one, composed twice: the second compose takes the buffer back from
-    // the first and waits for its semaphore.
-    void checkCompose(bool premultiplied)
+    // the first and waits for its semaphore. A texture showing only window of the tile, when given,
+    // gets the texels of the window, filled from within it.
+    void checkCompose(bool premultiplied,
+                      const std::optional<RectI>& subWindow = std::nullopt)
     {
         const int size = 320;
+        const RectI window = subWindow ? *subWindow : RectI(0, 0, size, size);
         std::vector<MeshData> targets(1);
         addQuad(&targets[0], kFlat, GfVec2d(0.), GfVec2d(1.));
         ASSERT_NO_FATAL_FAILURE(setMeshes(targets, std::vector<MeshData>()));
@@ -943,6 +946,9 @@ protected:
         request.premultiplied = premultiplied;
         request.below = readBelow;
         request.external = external;
+        if (subWindow) {
+            request.windows[std::make_pair(1001, 0)] = { window.x1, window.y1, window.x2, window.y2 };
+        }
         if (semaphore != VK_NULL_HANDLE) {
             request.signalSemaphores = std::span<const VkSemaphore>(&semaphore, 1);
         }
@@ -965,7 +971,9 @@ protected:
         ASSERT_TRUE(s.ok()) << s.message;
         EXPECT_TRUE(_paint->dirtyPages().empty()) << "composed pages stop counting as changed";
         ASSERT_EQ(3u, rects.size()) << "a rectangle per row of changed pages";
-        EXPECT_EQ(premultiplied ? 0 : 16, belowReads) << "the pages around the changed ones are read once";
+        if (!subWindow) {
+            EXPECT_EQ(premultiplied ? 0 : 16, belowReads) << "the pages around the changed ones are read once";
+        }
         std::vector<float> texels;
         s = _paint->readComposed(texels);
         ASSERT_TRUE(s.ok()) << s.message;
@@ -1012,27 +1020,34 @@ protected:
                 store.clear();
             }
         } unfreeze { store, node };
-        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(window.width(), window.height());
         ASSERT_TRUE(bool(buffer));
         LiveTextureOrigin origin;
         origin.node = node;
         origin.contentHash = hash;
         origin.layer = colour;
         origin.premultiplied = premultiplied;
-        origin.window = RectI(0, 0, size, size);
+        origin.window = window;
         store.insert("natron://gpu-compose-test/rgba", buffer, origin);
         store.freeze(node, hash);
 
         int compared = 0;
+        int paintedFloats = 0;
         int filled = 0;
         for (std::size_t r = 0; r < rects.size(); ++r) {
             const Paint::ComposedRect& rect = rects[r];
             EXPECT_EQ(1001, rect.tile);
             EXPECT_EQ(0, rect.plane);
-            EXPECT_EQ(Paint::kPageSize, rect.painted[0]);
-            EXPECT_EQ(int(r + 1) * Paint::kPageSize, rect.painted[1]);
-            EXPECT_EQ(4 * Paint::kPageSize, rect.painted[2]);
+            const RectI row(Paint::kPageSize, int(r + 1) * Paint::kPageSize, 4 * Paint::kPageSize, int(r + 2) * Paint::kPageSize);
+            const RectI expected = row.intersect(window);
+            EXPECT_EQ(expected.x1, rect.painted[0]);
+            EXPECT_EQ(expected.y1, rect.painted[1]);
+            EXPECT_EQ(expected.x2, rect.painted[2]);
+            EXPECT_EQ(expected.y2, rect.painted[3]);
             const RectI painted(rect.painted[0], rect.painted[1], rect.painted[2], rect.painted[3]);
+            paintedFloats += painted.width() * painted.height() * 4;
+            EXPECT_TRUE(RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height).intersect(window) == RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
+                << "rect " << r << " stays within the window";
             RectI writtenRect;
             std::vector<float> written;
             const LiveTextureStore::Rewritten rewritten = [&writtenRect, &written](const LiveTextureTarget& /*target*/, const RectI& at, const std::vector<float>& rgba) {
@@ -1045,7 +1060,7 @@ protected:
             ASSERT_EQ(count, written.size());
             // What the stored texture holds is what rewritten heard.
             for (int y = writtenRect.y1; y < writtenRect.y2; ++y) {
-                const float* stored = buffer->getRow(y) + std::size_t(writtenRect.x1) * 4;
+                const float* stored = buffer->getRow(y - window.y1) + std::size_t(writtenRect.x1 - window.x1) * 4;
                 const float* heard = written.data() + std::size_t(y - writtenRect.y1) * std::size_t(writtenRect.width()) * 4;
                 ASSERT_TRUE(std::equal(heard, heard + std::size_t(writtenRect.width()) * 4, stored)) << "row " << y;
             }
@@ -1073,9 +1088,9 @@ protected:
             }
         }
         if (premultiplied) {
-            EXPECT_EQ(compared, 3 * 3 * Paint::kPageTexels * 4) << "a premultiplied texture composes the painted pages only";
+            EXPECT_EQ(compared, paintedFloats) << "a premultiplied texture composes the painted pages only";
         } else {
-            EXPECT_GT(compared, 3 * 3 * Paint::kPageTexels * 4) << "the fill band grows the rectangles past the painted pages";
+            EXPECT_GT(compared, paintedFloats) << "the fill band grows the rectangles past the painted pages";
         }
         if (premultiplied) {
             EXPECT_EQ(0, filled) << "a premultiplied texture is not filled";
@@ -1370,6 +1385,103 @@ GPU_TEST_F(GpuTexelPaintTest, ComposeStraightMatchesRewriteFrozen)
 GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedMatchesRewriteFrozen)
 {
     checkCompose(true);
+}
+
+// The window cuts through the painted pages and the fill band on every side.
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightSubTileWindowMatchesRewriteFrozen)
+{
+    checkCompose(false, RectI(80, 70, 230, 250));
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedSubTileWindowMatchesRewriteFrozen)
+{
+    checkCompose(true, RectI(80, 70, 230, 250));
+}
+
+// Texels a later publishHost() delivers land after a device delivery made before them, though the
+// device one is taken from the composed buffer.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintHostAfterDeviceInOrder)
+{
+    if (!_device->info().externalMemoryFd) {
+        std::printf("[  SKIPPED ] the device exports no memory\n");
+
+        return;
+    }
+    const int size = 320;
+    std::vector<MeshData> meshes(1);
+    addQuad(&meshes[0], kFlat, GfVec2d(0.), GfVec2d(1.));
+    ASSERT_NO_FATAL_FAILURE(setMeshes(meshes, std::vector<MeshData>()));
+    const TestCamera camera = makeCamera(orthoCamera(5., kFlatViewHeight), kPaintSpace, kPaintSpace, 256);
+    gpu::GpuStatus s = _paint->setCamera(camera.camera);
+    ASSERT_TRUE(s.ok()) << s.message;
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+    const std::vector<Paint::PageKey> pages = { Paint::PageKey { 1001, 0, 2, 2 } };
+
+    const std::string uri = "natron://live-paint-order-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    struct Subscribed {
+        int id;
+        const Node* node;
+        ~Subscribed()
+        {
+            LivePaintFeed::instance().dropNode(node);
+            LivePaintFeed::instance().unsubscribe(id);
+        }
+    } const subscribed { feed.subscribe([uri](const std::string& wanted) { return wanted == uri; }, std::function<void()>()), node };
+    feed.setPath(subscribed.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Dab dab;
+    dab.centerX = 512.;
+    dab.centerY = 512.;
+    dab.internalRadius = 40.;
+    dab.externalRadius = 80.;
+    dab.opacity = 0.6;
+    s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), pages, below);
+    ASSERT_TRUE(s.ok()) << s.message;
+    Paint::Compose request;
+    request.below = below;
+    std::vector<Paint::ComposedRect> rects;
+    s = feed.publish(node, *_paint, request, targets, &rects);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_FALSE(rects.empty());
+
+    std::vector<LivePaintFeed::ComposedRect> hostRects(1, rects.front());
+    hostRects[0].offset = 0;
+    feed.publishHost(node, hostRects, std::make_shared<const std::vector<float>>(std::size_t(rects.front().width) * std::size_t(rects.front().height) * 4, 1.f), targets);
+
+    std::vector<bool> onDevice;
+    std::vector<uint64_t> sequences;
+    feed.consume(subscribed.id, [&](LivePaintFeed::Delivery& delivery) {
+        onDevice.push_back(bool(delivery.path));
+        sequences.push_back(delivery.sequence);
+        LivePaintFeed::Consumed consumed;
+        if (delivery.path) {
+            EXPECT_TRUE(bool(delivery.lease)) << "a device delivery holds the buffer while the job runs";
+        }
+
+        return consumed;
+    });
+    ASSERT_EQ(2u, onDevice.size());
+    EXPECT_TRUE(onDevice[0]) << "the device delivery was made first";
+    EXPECT_FALSE(onDevice[1]);
+    EXPECT_LT(sequences[0], sequences[1]);
 }
 
 GPU_TEST_F(GpuTexelPaintTest, LivePaintZeroCopy)

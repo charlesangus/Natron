@@ -118,6 +118,8 @@ public:
 
     struct Delivery {
         const Node* node = nullptr;
+        // Rises with every delivery made; a subscriber takes a node's deliveries in its order.
+        uint64_t sequence = 0;
         std::shared_ptr<const std::vector<float>> host;
         std::vector<Upload> uploads;
         std::vector<PageKey> pages;
@@ -125,13 +127,21 @@ public:
         gpu::GpuDevice* device = nullptr;
         // The rung the texels were handed over for; empty when they are in host.
         std::optional<gpu::GlHandoffPath> path;
-        // The composed buffer and its generation, for a device rung.
+        // The composed buffer and its generation, unique in the process, for a device rung.
         const gpu::GpuBuffer* buffer = nullptr;
         uint64_t generation = 0;
         // ZeroCopy only: GL waits on ready, when waitReady, before reading, and signals done after.
+        // The pair's generation is unique in the process: a handle may come back for a new pair.
         VkSemaphore ready = VK_NULL_HANDLE;
         VkSemaphore done = VK_NULL_HANDLE;
+        uint64_t semaphoreGeneration = 0;
         bool waitReady = false;
+        /**
+         * Keeps buffer and the semaphores alive, and dropNode() waiting, until reset. The job resets
+         * it once it has imported what it needs, before waiting on GL work, and must not touch
+         * buffer after; consume() resets it when the job returns.
+         **/
+        std::shared_ptr<void> lease;
 #endif
     };
 
@@ -158,11 +168,16 @@ public:
 
     /**
      * @brief Subscribes to the deliveries of every painting node with a target wants accepts. notify
-     * is called, from the publishing thread and without any lock held, after each delivery. A new
-     * subscriber's deliveries are in host memory until it names its rung.
+     * is called, from the publishing thread and without any of the feed's locks held, after each
+     * delivery, and never after unsubscribe() returns. A new subscriber's deliveries are in host
+     * memory until it names its rung.
      **/
     int subscribe(Wants wants, std::function<void()> notify);
-    // The subscriber's GL side must have deleted what it imported for it first.
+    /**
+     * @brief Waits for any notify of the subscriber running on another thread to return, so notify
+     * must not wait on a lock the caller holds. The subscriber's GL side must have deleted what it
+     * imported for it first.
+     **/
     void unsubscribe(int subscriber);
 
 #ifdef NATRON_HAVE_GPU
@@ -172,8 +187,9 @@ public:
     /**
      * @brief Composes the changed pages of paint, as request asks, for every subscriber that wants a
      * target of them, and delivers them. request's external, waits, signalSemaphores and pages are
-     * chosen here. Without a subscriber it composes as asked. *rects receives what compose() wrote.
-     * The paint must outlive its deliveries: dropNode() before it goes.
+     * chosen here. Without a subscriber it composes only when rects is given, as asked, and
+     * otherwise leaves the pages changed for a later subscriber. *rects receives what compose()
+     * wrote. The paint must outlive its deliveries: dropNode() before it goes.
      **/
     gpu::GpuStatus publish(const Node* node,
                            gpu::GpuTexelPaint& paint,
@@ -189,19 +205,27 @@ public:
                      std::shared_ptr<const std::vector<float>> texels,
                      const Targets& targets);
 
-    // The stroke is over: a later subscriber is not owed its pages.
+    // The stroke is over: a later subscriber is not owed its pages, and every subscriber is asked
+    // to forget what it imported for the node.
     void endStroke(const Node* node);
-    // Drops the node's device deliveries, before its paint's buffer goes.
+    /**
+     * @brief Drops the node's deliveries and asks every subscriber to forget what it imported for it,
+     * before its paint's buffer goes. Waits for a GL side importing the buffer, never for GL work.
+     **/
     void dropNode(const Node* node);
 
     // Whether subscriber has a delivery to take.
     bool pending(int subscriber) const;
 
     /**
-     * @brief Runs job on each delivery for subscriber, oldest first, with no compose of its node
-     * running until job returns. Called on the thread that has the subscriber's GL context current.
+     * @brief Calls forget for each node endStroke() or dropNode() asked the subscriber to forget,
+     * then runs job on each delivery for subscriber, a node's oldest first, with no compose of its
+     * node running until job returns. Called on the thread that has the subscriber's GL context
+     * current.
      **/
-    void consume(int subscriber, const std::function<Consumed(const Delivery&)>& job);
+    void consume(int subscriber,
+                 const std::function<Consumed(Delivery&)>& job,
+                 const std::function<void(const Node*)>& forget = {});
 
 private:
     struct Implementation;

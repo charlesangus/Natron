@@ -166,6 +166,10 @@ public:
         // failure their state is unknown and the caller makes new ones.
         std::span<const VkSemaphore> waits;
         std::span<const VkSemaphore> signalSemaphores;
+        // Per tile and plane, the texels x1, y1, x2, y2 the texture holds, as LiveTextureStore's
+        // window: the runs, their fill band and what the fill reads are clipped to it. A tile and
+        // plane without one is clipped to the tile.
+        std::map<std::pair<int, int>, std::array<int, 4>> windows;
     };
 
     // The band LiveTextureStore fills the colour of transparent texels over.
@@ -248,7 +252,8 @@ public:
     // them. Each run's texels go to composed() at its rect's offset, in the order of rects. The pages
     // composed stop counting as changed.
     GpuStatus compose(const Compose& compose, std::vector<ComposedRect>& rects);
-    // Valid until the next compose(), which may make a new buffer, then with a new composedGeneration().
+    // Valid until the next compose() or dropPages(), which may make a new buffer, then with a
+    // composedGeneration() no painter in the process has used before.
     const GpuBuffer& composed() const { return composed_; }
     uint64_t composedGeneration() const { return composedGeneration_; }
     // The bytes the last compose() wrote from the start of composed().
@@ -256,7 +261,9 @@ public:
     // The last compose()'s texels, as composed() holds them, read back to the host.
     GpuStatus readComposed(std::vector<float>& texels);
 
-    // Ends the stroke: every page is forgotten.
+    // Ends the stroke: every page is forgotten, and the atlases, staging and compose buffers past
+    // what is kept between strokes are released. An exported composed() stays until a compose()
+    // needs far less of it, as a viewport may still be importing it.
     void dropPages();
     void dropSurface();
 
@@ -265,7 +272,7 @@ public:
 
     // How many pages the surface map holds.
     std::size_t surfacePages() const { return surfaceSlots_.size(); }
-    // The bytes the page and surface atlases hold on the device.
+    // The bytes the page and surface atlases and the compose buffers hold on the device.
     uint64_t atlasBytes() const;
     const Counters& counters() const { return counters_; }
 

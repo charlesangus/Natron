@@ -26,6 +26,8 @@
 #include "LivePaintFeed.h"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <set>
@@ -39,20 +41,29 @@ using PageKey = LivePaintFeed::PageKey;
 constexpr uint64_t kTexelBytes = 4 * sizeof(float);
 
 #ifdef NATRON_HAVE_GPU
+std::atomic<uint64_t> gSemaphoreGeneration { 0 };
+
 class Semaphores {
 public:
     explicit Semaphores(gpu::GpuDevice& device)
         : device(&device)
+        , generation(gSemaphoreGeneration.fetch_add(1, std::memory_order_relaxed) + 1)
     {
     }
 
     ~Semaphores()
     {
-        for (VkSemaphore semaphore : { ready, done }) {
-            if (semaphore != VK_NULL_HANDLE) {
-                vkDestroySemaphore(device->device(), semaphore, nullptr);
-            }
+        // A submit that waits on or signals them may still be pending.
+        if (device->hasAbandonedWork()) {
+            return;
         }
+        device->destroyWhenRetired([on = device->device(), ready = ready, done = done]() {
+            for (VkSemaphore semaphore : { ready, done }) {
+                if (semaphore != VK_NULL_HANDLE) {
+                    vkDestroySemaphore(on, semaphore, nullptr);
+                }
+            }
+        });
     }
 
     Semaphores(const Semaphores&) = delete;
@@ -69,10 +80,53 @@ public:
     }
 
     gpu::GpuDevice* device;
+    const uint64_t generation;
     VkSemaphore ready = VK_NULL_HANDLE;
     VkSemaphore done = VK_NULL_HANDLE;
 };
 #endif // NATRON_HAVE_GPU
+
+// A subscriber's notify, with the calls of it running now, so that unsubscribe() can wait for them.
+struct Gate {
+    std::mutex mutex;
+    std::condition_variable idle;
+    int running = 0;
+    bool open = true;
+    std::function<void()> notify;
+};
+
+// The gate whose notify this thread is in, so that a notify that unsubscribes does not wait for itself.
+thread_local const Gate* tNotifying = nullptr;
+
+void
+callGates(const std::vector<std::shared_ptr<Gate>>& gates)
+{
+    for (const std::shared_ptr<Gate>& gate : gates) {
+        {
+            std::lock_guard<std::mutex> lock(gate->mutex);
+            if (!gate->open) {
+                continue;
+            }
+            ++gate->running;
+        }
+        struct Leave {
+            Gate& gate;
+            const Gate* outer;
+
+            ~Leave()
+            {
+                tNotifying = outer;
+                {
+                    std::lock_guard<std::mutex> lock(gate.mutex);
+                    --gate.running;
+                }
+                gate.idle.notify_all();
+            }
+        } const leave { *gate, tNotifying };
+        tNotifying = gate.get();
+        gate->notify();
+    }
+}
 
 struct Channel {
     std::deque<LivePaintFeed::Delivery> onHost;
@@ -91,6 +145,15 @@ struct Channel {
         readyPending = false;
         donePending = false;
     }
+
+    // The composed buffer no longer holds what onDevice points at.
+    void owePending()
+    {
+        if (onDevice) {
+            owed.insert(onDevice->pages.begin(), onDevice->pages.end());
+            onDevice.reset();
+        }
+    }
 #endif
 
     bool holdsDelivery() const
@@ -107,16 +170,23 @@ struct Channel {
 
 struct Subscriber {
     LivePaintFeed::Wants wants;
-    std::function<void()> notify;
+    // Null without a notify.
+    std::shared_ptr<Gate> gate;
 #ifdef NATRON_HAVE_GPU
     std::optional<gpu::GlHandoffPath> path;
 #endif
     std::map<const Node*, Channel> channels;
+    std::set<const Node*> forgets;
 };
 
 struct NodeState {
     // Held exclusively while a compose writes the node's buffer, shared while a GL side reads it.
     std::shared_mutex use;
+    // Held shared while a GL side imports the buffer and the semaphores, and exclusively by
+    // dropNode(), after which they may go; it never waits for GL work.
+    std::shared_mutex lease;
+    // Under lease.
+    bool dropped = false;
     std::set<PageKey> stroke;
 };
 
@@ -175,12 +245,18 @@ onDeviceRung(const std::optional<gpu::GlHandoffPath>& path)
 {
     return path && (*path != gpu::GlHandoffPath::Readback);
 }
+
+struct Lease {
+    std::shared_lock<std::shared_mutex> lock;
+    std::shared_ptr<Semaphores> semaphores;
+};
 #endif
 } // anonymous namespace
 
 struct LivePaintFeed::Implementation {
     mutable std::mutex mutex;
     int next = 1;
+    uint64_t sequence = 0;
     std::map<int, Subscriber> subscribers;
     std::map<const Node*, std::shared_ptr<NodeState>> nodes;
 
@@ -219,17 +295,28 @@ struct LivePaintFeed::Implementation {
         return out;
     }
 
-    std::vector<std::function<void()>> notifiers(const std::vector<std::pair<int, Channel*>>& channels) const
+    // Needs mutex. The gates of the subscribers holding a channel for node, each asked to forget it.
+    std::vector<std::shared_ptr<Gate>> askToForget(const Node* node,
+                                                   bool dropChannels)
     {
-        std::vector<std::function<void()>> out;
-        for (const std::pair<int, Channel*>& channel : channels) {
-            const std::map<int, Subscriber>::const_iterator subscriber = subscribers.find(channel.first);
-            if ((subscriber != subscribers.end()) && subscriber->second.notify) {
-                out.push_back(subscriber->second.notify);
+        std::vector<std::shared_ptr<Gate>> gates;
+        for (auto& entry : subscribers) {
+            const std::map<const Node*, Channel>::iterator channel = entry.second.channels.find(node);
+            if (channel == entry.second.channels.end()) {
+                continue;
+            }
+            if (dropChannels) {
+                entry.second.channels.erase(channel);
+            } else {
+                channel->second.owed.clear();
+            }
+            entry.second.forgets.insert(node);
+            if (entry.second.gate) {
+                gates.push_back(entry.second.gate);
             }
         }
 
-        return out;
+        return gates;
     }
 };
 
@@ -256,7 +343,10 @@ LivePaintFeed::subscribe(Wants wants,
     const int id = _imp->next++;
     Subscriber& subscriber = _imp->subscribers[id];
     subscriber.wants = wants ? std::move(wants) : Wants([](const std::string&) { return true; });
-    subscriber.notify = std::move(notify);
+    if (notify) {
+        subscriber.gate = std::make_shared<Gate>();
+        subscriber.gate->notify = std::move(notify);
+    }
 
     return id;
 }
@@ -264,9 +354,23 @@ LivePaintFeed::subscribe(Wants wants,
 void
 LivePaintFeed::unsubscribe(int subscriber)
 {
-    std::lock_guard<std::mutex> lock(_imp->mutex);
-
-    _imp->subscribers.erase(subscriber);
+    std::shared_ptr<Gate> gate;
+    {
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        const std::map<int, Subscriber>::iterator found = _imp->subscribers.find(subscriber);
+        if (found == _imp->subscribers.end()) {
+            return;
+        }
+        gate = found->second.gate;
+        _imp->subscribers.erase(found);
+    }
+    if (!gate) {
+        return;
+    }
+    std::unique_lock<std::mutex> lock(gate->mutex);
+    gate->open = false;
+    const int own = (tNotifying == gate.get()) ? 1 : 0;
+    gate->idle.wait(lock, [&gate, own]() { return gate->running <= own; });
 }
 
 #ifdef NATRON_HAVE_GPU
@@ -341,6 +445,17 @@ LivePaintFeed::publish(const Node* node,
             }
             plans.push_back(plan);
         }
+        if (plans.empty() && !rects) {
+            // The pages stay changed in paint, composed with the next publish a subscriber wants.
+            if (request.pages.empty()) {
+                const std::vector<PageKey> dirty = paint.dirtyPages();
+                state->stroke.insert(dirty.begin(), dirty.end());
+            } else {
+                state->stroke.insert(request.pages.begin(), request.pages.end());
+            }
+
+            return {};
+        }
     }
 
     std::vector<VkSemaphore> waits;
@@ -379,25 +494,28 @@ LivePaintFeed::publish(const Node* node,
         }
     }
 
-    std::vector<std::function<void()>> notify;
+    std::vector<std::shared_ptr<Gate>> notify;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
+        // A compose that wrote, or may have, leaves nothing of the buffer's last texels: every device
+        // delivery not taken yet, a subscriber's that no longer wants the node's targets too, is owed.
+        if (!s || !composed.empty()) {
+            for (auto& subscriber : _imp->subscribers) {
+                const std::map<const Node*, Channel>::iterator channel = subscriber.second.channels.find(node);
+                if (channel != subscriber.second.channels.end()) {
+                    channel->second.owePending();
+                }
+            }
+        }
         if (!s) {
-            // The buffer may be gone and the semaphores' states are unknown.
+            // The semaphores' states are unknown.
             for (const Plan& plan : plans) {
                 const std::map<int, Subscriber>::iterator subscriber = _imp->subscribers.find(plan.subscriber);
                 if (subscriber == _imp->subscribers.end()) {
                     continue;
                 }
                 const std::map<const Node*, Channel>::iterator channel = subscriber->second.channels.find(node);
-                if (channel == subscriber->second.channels.end()) {
-                    continue;
-                }
-                if (channel->second.onDevice) {
-                    channel->second.owed.insert(channel->second.onDevice->pages.begin(), channel->second.onDevice->pages.end());
-                    channel->second.onDevice.reset();
-                }
-                if (plan.semaphores && (channel->second.semaphores == plan.semaphores)) {
+                if ((channel != subscriber->second.channels.end()) && plan.semaphores && (channel->second.semaphores == plan.semaphores)) {
                     channel->second.forgetSemaphores();
                 }
             }
@@ -432,7 +550,6 @@ LivePaintFeed::publish(const Node* node,
                 continue;
             }
             channel.owed.clear();
-            channel.onDevice.reset();
             Delivery delivery;
             delivery.node = node;
             delivery.device = &device;
@@ -442,6 +559,7 @@ LivePaintFeed::publish(const Node* node,
             if (delivery.uploads.empty()) {
                 continue;
             }
+            delivery.sequence = ++_imp->sequence;
             if (plan.path) {
                 delivery.buffer = &paint.composed();
                 delivery.generation = paint.composedGeneration();
@@ -450,14 +568,12 @@ LivePaintFeed::publish(const Node* node,
                 delivery.host = texels;
                 channel.onHost.push_back(std::move(delivery));
             }
-            if (subscriber->second.notify) {
-                notify.push_back(subscriber->second.notify);
+            if (subscriber->second.gate) {
+                notify.push_back(subscriber->second.gate);
             }
         }
     }
-    for (const std::function<void()>& call : notify) {
-        call();
-    }
+    callGates(notify);
 
     return s;
 } // LivePaintFeed::publish
@@ -472,7 +588,7 @@ LivePaintFeed::publishHost(const Node* node,
     if (!texels || rects.empty()) {
         return;
     }
-    std::vector<std::function<void()>> notify;
+    std::vector<std::shared_ptr<Gate>> notify;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         const std::shared_ptr<NodeState> state = _imp->nodeState(node);
@@ -485,32 +601,30 @@ LivePaintFeed::publishHost(const Node* node,
             if (delivery.uploads.empty()) {
                 continue;
             }
+            delivery.sequence = ++_imp->sequence;
             entry.second->onHost.push_back(std::move(delivery));
-            if (subscriber.notify) {
-                notify.push_back(subscriber.notify);
+            if (subscriber.gate) {
+                notify.push_back(subscriber.gate);
             }
         }
     }
-    for (const std::function<void()>& call : notify) {
-        call();
-    }
+    callGates(notify);
 }
 
 void
 LivePaintFeed::endStroke(const Node* node)
 {
-    std::lock_guard<std::mutex> lock(_imp->mutex);
-    const std::map<const Node*, std::shared_ptr<NodeState>>::iterator state = _imp->nodes.find(node);
-
-    if (state != _imp->nodes.end()) {
-        state->second->stroke.clear();
-    }
-    for (auto& subscriber : _imp->subscribers) {
-        const std::map<const Node*, Channel>::iterator channel = subscriber.second.channels.find(node);
-        if (channel != subscriber.second.channels.end()) {
-            channel->second.owed.clear();
+    std::vector<std::shared_ptr<Gate>> notify;
+    {
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        const std::map<const Node*, std::shared_ptr<NodeState>>::iterator state = _imp->nodes.find(node);
+        if (state != _imp->nodes.end()) {
+            state->second->stroke.clear();
         }
+        notify = _imp->askToForget(node, false);
     }
+    // So that a viewport lets its imports go without waiting for its next frame.
+    callGates(notify);
 }
 
 void
@@ -525,13 +639,18 @@ LivePaintFeed::dropNode(const Node* node)
         }
         state = found->second;
     }
-    const std::unique_lock<std::shared_mutex> use(state->use);
-    std::lock_guard<std::mutex> lock(_imp->mutex);
-
-    for (auto& subscriber : _imp->subscribers) {
-        subscriber.second.channels.erase(node);
+    std::vector<std::shared_ptr<Gate>> notify;
+    {
+        const std::unique_lock<std::shared_mutex> lease(state->lease);
+        state->dropped = true;
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        notify = _imp->askToForget(node, true);
+        const std::map<const Node*, std::shared_ptr<NodeState>>::iterator found = _imp->nodes.find(node);
+        if ((found != _imp->nodes.end()) && (found->second == state)) {
+            _imp->nodes.erase(found);
+        }
     }
-    _imp->nodes.erase(node);
+    callGates(notify);
 }
 
 bool
@@ -542,6 +661,9 @@ LivePaintFeed::pending(int subscriber) const
 
     if (found == _imp->subscribers.end()) {
         return false;
+    }
+    if (!found->second.forgets.empty()) {
+        return true;
     }
     for (const auto& channel : found->second.channels) {
         if (channel.second.holdsDelivery()) {
@@ -554,23 +676,54 @@ LivePaintFeed::pending(int subscriber) const
 
 void
 LivePaintFeed::consume(int subscriber,
-                       const std::function<Consumed(const Delivery&)>& job)
+                       const std::function<Consumed(Delivery&)>& job,
+                       const std::function<void(const Node*)>& forget)
 {
-    std::vector<std::pair<const Node*, std::shared_ptr<NodeState>>> nodes;
+    std::vector<const Node*> nodes;
+    std::set<const Node*> forgets;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         const std::map<int, Subscriber>::iterator found = _imp->subscribers.find(subscriber);
         if (found == _imp->subscribers.end()) {
             return;
         }
+        forgets.swap(found->second.forgets);
         for (const auto& channel : found->second.channels) {
             if (channel.second.holdsDelivery()) {
-                nodes.emplace_back(channel.first, _imp->nodeState(channel.first));
+                nodes.push_back(channel.first);
             }
         }
     }
-    for (const std::pair<const Node*, std::shared_ptr<NodeState>>& node : nodes) {
-        const std::shared_lock<std::shared_mutex> use(node.second->use);
+    // Before any delivery, which may then import a node's new buffer afresh.
+    if (forget) {
+        for (const Node* node : forgets) {
+            forget(node);
+        }
+    }
+    for (const Node* node : nodes) {
+        // The node's state when its use is taken, as dropNode() and a later publish() may replace it.
+        std::shared_ptr<NodeState> state;
+        std::shared_lock<std::shared_mutex> use;
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lock(_imp->mutex);
+                const std::map<const Node*, std::shared_ptr<NodeState>>::iterator found = _imp->nodes.find(node);
+                state = (found == _imp->nodes.end()) ? std::shared_ptr<NodeState>() : found->second;
+            }
+            if (!state) {
+                break;
+            }
+            use = std::shared_lock<std::shared_mutex>(state->use);
+            std::lock_guard<std::mutex> lock(_imp->mutex);
+            const std::map<const Node*, std::shared_ptr<NodeState>>::iterator found = _imp->nodes.find(node);
+            if ((found != _imp->nodes.end()) && (found->second == state)) {
+                break;
+            }
+            use.unlock();
+        }
+        if (!state) {
+            continue;
+        }
         std::vector<Delivery> deliveries;
 #ifdef NATRON_HAVE_GPU
         std::shared_ptr<Semaphores> semaphores;
@@ -581,7 +734,7 @@ LivePaintFeed::consume(int subscriber,
             if (found == _imp->subscribers.end()) {
                 return;
             }
-            const std::map<const Node*, Channel>::iterator channel = found->second.channels.find(node.first);
+            const std::map<const Node*, Channel>::iterator channel = found->second.channels.find(node);
             if (channel == found->second.channels.end()) {
                 continue;
             }
@@ -596,6 +749,7 @@ LivePaintFeed::consume(int subscriber,
                     if (semaphores) {
                         delivery.ready = semaphores->ready;
                         delivery.done = semaphores->done;
+                        delivery.semaphoreGeneration = semaphores->generation;
                         delivery.waitReady = channel->second.readyPending;
                     } else {
                         delivery.path = gpu::GlHandoffPath::ZeroCopyHostSync;
@@ -605,8 +759,23 @@ LivePaintFeed::consume(int subscriber,
             }
 #endif
         }
-        for (const Delivery& delivery : deliveries) {
+        std::stable_sort(deliveries.begin(), deliveries.end(), [](const Delivery& a, const Delivery& b) { return a.sequence < b.sequence; });
+        for (Delivery& delivery : deliveries) {
+#ifdef NATRON_HAVE_GPU
+            if (delivery.path) {
+                std::shared_ptr<Lease> lease = std::make_shared<Lease>();
+                lease->lock = std::shared_lock<std::shared_mutex>(state->lease);
+                if (state->dropped) {
+                    continue;
+                }
+                lease->semaphores = semaphores;
+                delivery.lease = std::move(lease);
+            }
+#endif
             const Consumed consumed = job(delivery);
+#ifdef NATRON_HAVE_GPU
+            delivery.lease.reset();
+#endif
             std::lock_guard<std::mutex> lock(_imp->mutex);
             const std::map<int, Subscriber>::iterator found = _imp->subscribers.find(subscriber);
             if (found == _imp->subscribers.end()) {
@@ -617,7 +786,7 @@ LivePaintFeed::consume(int subscriber,
                 found->second.path = consumed.path;
             }
 #endif
-            const std::map<const Node*, Channel>::iterator channel = found->second.channels.find(node.first);
+            const std::map<const Node*, Channel>::iterator channel = found->second.channels.find(node);
             if (channel == found->second.channels.end()) {
                 continue;
             }

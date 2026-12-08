@@ -1103,6 +1103,14 @@ GpuRecordContext::waitExternalSemaphore(VkSemaphore semaphore)
 }
 
 void
+GpuRecordContext::signalExternalSemaphore(VkSemaphore semaphore)
+{
+    if (open_ && semaphore != VK_NULL_HANDLE) {
+        externalSignals_.push_back(semaphore);
+    }
+}
+
+void
 GpuRecordContext::waitTimeline(TimelineValue value)
 {
     if (open_ && value) {
@@ -1293,6 +1301,61 @@ GpuRecordContext::copyFromExternal(const GpuBuffer& src, VkDeviceSize srcBytes, 
     return {};
 }
 
+GpuStatus
+GpuRecordContext::releaseToExternal(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes)
+{
+    if (GpuStatus s = recordable("GpuRecordContext::releaseToExternal"); !s) {
+        return s;
+    }
+    if (!buffer || bytes == 0 || offset + bytes > buffer.size()) {
+        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::releaseToExternal: invalid range" };
+    }
+    touched_.push_back(buffer.buffer());
+    VkBufferMemoryBarrier2 release { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+    release.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    release.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    release.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+    release.dstAccessMask = VK_ACCESS_2_NONE;
+    release.srcQueueFamilyIndex = registry_.device().queueFamily(queue_);
+    release.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    release.buffer = buffer.buffer();
+    release.offset = offset;
+    release.size = bytes;
+    VkDependencyInfo dep { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    dep.bufferMemoryBarrierCount = 1;
+    dep.pBufferMemoryBarriers = &release;
+    vkCmdPipelineBarrier2(cmd_, &dep);
+    return {};
+}
+
+GpuStatus
+GpuRecordContext::acquireFromExternal(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes)
+{
+    if (GpuStatus s = recordable("GpuRecordContext::acquireFromExternal"); !s) {
+        return s;
+    }
+    if (!buffer || bytes == 0 || offset + bytes > buffer.size()) {
+        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::acquireFromExternal: invalid range" };
+    }
+    touched_.push_back(buffer.buffer());
+    VkBufferMemoryBarrier2 acquire { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+    acquire.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+    acquire.srcAccessMask = VK_ACCESS_2_NONE;
+    acquire.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    acquire.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
+        | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    acquire.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    acquire.dstQueueFamilyIndex = registry_.device().queueFamily(queue_);
+    acquire.buffer = buffer.buffer();
+    acquire.offset = offset;
+    acquire.size = bytes;
+    VkDependencyInfo dep { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    dep.bufferMemoryBarrierCount = 1;
+    dep.pBufferMemoryBarriers = &acquire;
+    vkCmdPipelineBarrier2(cmd_, &dep);
+    return {};
+}
+
 void
 GpuRecordContext::resetQueries(VkQueryPool pool, uint32_t first, uint32_t count)
 {
@@ -1407,7 +1470,17 @@ GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>&
         }
         waitInfos.clear();
     }
-    GpuStatus s = submitFenced(runCommands ? cmd_ : VK_NULL_HANDLE, waitInfos, timeoutNs, stop);
+    std::vector<VkSemaphoreSubmitInfo> signalInfos;
+    if (runCommands) {
+        for (VkSemaphore semaphore : externalSignals_) {
+            VkSemaphoreSubmitInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+            info.semaphore = semaphore;
+            info.value = 0;
+            info.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            signalInfos.push_back(info);
+        }
+    }
+    GpuStatus s = submitFenced(runCommands ? cmd_ : VK_NULL_HANDLE, waitInfos, timeoutNs, stop, signalInfos);
     if (!runCommands) {
         if (!s) {
             s.aborted = true;
@@ -1419,8 +1492,89 @@ GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>&
 }
 
 GpuStatus
+GpuRecordContext::submitAndRetire(TimelineValue signal, uint64_t timeoutNs, const std::function<bool()>& stop,
+                                  bool* submitted)
+{
+    const char* where = "GpuRecordContext::submitAndRetire";
+    if (submitted) {
+        *submitted = false;
+    }
+    GpuDevice& device = registry_.device();
+    device.reapRetired();
+    if (!open_ || !aborted_) {
+        if (GpuStatus s = recordable(where); !s) {
+            return s;
+        }
+    }
+    endConditional();
+    const bool runCommands = !aborted_;
+    open_ = false;
+    if (!runCommands && externalWaits_.empty() && !signal) {
+        return abortedStatus(where);
+    }
+    if (runCommands) {
+        if (GpuStatus s = device.check(vkEndCommandBuffer(cmd_), "vkEndCommandBuffer"); !s) {
+            return s;
+        }
+    }
+    std::vector<VkSemaphoreSubmitInfo> waitInfos = externalWaitInfos();
+    if (runCommands && !finished_.empty()) {
+        if (GpuStatus s = runBatchesBeforeLast(waitInfos, timeoutNs, stop); !s) {
+            return s;
+        }
+        waitInfos.clear();
+    }
+    std::vector<VkSemaphoreSubmitInfo> signalInfos;
+    if (runCommands) {
+        for (VkSemaphore semaphore : externalSignals_) {
+            VkSemaphoreSubmitInfo info { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+            info.semaphore = semaphore;
+            info.value = 0;
+            info.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            signalInfos.push_back(info);
+        }
+    }
+    if (signal) {
+        signalInfos.push_back(signal.waitInfo());
+    }
+    const VkDevice vk = device.device();
+    VkFence fence = VK_NULL_HANDLE;
+    VkFenceCreateInfo fi { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    if (GpuStatus s = device.check(vkCreateFence(vk, &fi, nullptr, &fence), "vkCreateFence"); !s) {
+        return s;
+    }
+    VkCommandBufferSubmitInfo ci { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
+    ci.commandBuffer = cmd_;
+    VkSubmitInfo2 submit { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+    submit.waitSemaphoreInfoCount = static_cast<uint32_t>(waitInfos.size());
+    submit.pWaitSemaphoreInfos = waitInfos.data();
+    submit.commandBufferInfoCount = runCommands ? 1 : 0;
+    submit.pCommandBufferInfos = runCommands ? &ci : nullptr;
+    submit.signalSemaphoreInfoCount = static_cast<uint32_t>(signalInfos.size());
+    submit.pSignalSemaphoreInfos = signalInfos.data();
+    GpuStatus s = device.submit(queue_, std::span<const VkSubmitInfo2>(&submit, 1), fence);
+    if (s) {
+        retireWork(fence);
+        if (submitted) {
+            *submitted = true;
+        }
+    } else {
+        vkDestroyFence(vk, fence, nullptr);
+        if ((s.result == VK_ERROR_DEVICE_LOST) && runCommands) {
+            // After a loss a command buffer may still be pending, and freeing it then is invalid.
+            cmd_ = VK_NULL_HANDLE;
+            finished_.clear();
+        }
+    }
+    if (s && !runCommands) {
+        return abortedStatus(where);
+    }
+    return s;
+}
+
+GpuStatus
 GpuRecordContext::submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreSubmitInfo> waits, uint64_t timeoutNs,
-                               const std::function<bool()>& stop)
+                               const std::function<bool()>& stop, std::span<const VkSemaphoreSubmitInfo> signalSemaphores)
 {
     GpuDevice& device = registry_.device();
     const VkDevice vk = device.device();
@@ -1436,6 +1590,8 @@ GpuRecordContext::submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreS
     submit.pWaitSemaphoreInfos = waits.data();
     submit.commandBufferInfoCount = cmd ? 1 : 0;
     submit.pCommandBufferInfos = cmd ? &ci : nullptr;
+    submit.signalSemaphoreInfoCount = static_cast<uint32_t>(signalSemaphores.size());
+    submit.pSignalSemaphoreInfos = signalSemaphores.data();
     GpuStatus s = device.submit(queue_, std::span<const VkSubmitInfo2>(&submit, 1), fence);
     bool mayBePending = (s.result == VK_ERROR_DEVICE_LOST);
     if (s) {

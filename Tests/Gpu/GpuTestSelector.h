@@ -6,17 +6,20 @@
 #include <string>
 #include <vector>
 
+#ifdef NATRON_HAVE_GPU
 #include "GpuDevice.h"
+#endif
 
 namespace gputest {
 
 // The ranked device pick never chooses a CPU device, so a host whose Vulkan devices are all CPU or none of whose
 // hardware devices qualify (CI with lavapipe) has to name the CPU device. Returns its index when the ranked pick
 // fails for missing features, NATRON_GPU_DEVICE is unset and NATRON_TEST_REQUIRE_GPU_HARDWARE is not 1;
-// otherwise empty, which leaves the choice to GpuDevice.
+// otherwise, and always without GPU support, empty, which leaves the choice to GpuDevice.
 inline std::string
 cpuFallbackSelector()
 {
+#ifdef NATRON_HAVE_GPU
     const char* require = std::getenv("NATRON_TEST_REQUIRE_GPU_HARDWARE");
     if (require && std::strcmp(require, "1") == 0) {
         return std::string();
@@ -44,6 +47,9 @@ cpuFallbackSelector()
         return std::string();
     }
     return std::to_string(cpuIndex);
+#else
+    return std::string();
+#endif
 }
 
 } // namespace gputest

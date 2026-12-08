@@ -305,7 +305,7 @@ public:
     /**
      * @brief Keeps the live textures renderers read of this node at the address they have now
      * until commitStroke(), so that a pen stroke reloads no whole texture: what Direct paint lays
-     * meanwhile is patched into them where it changed. Called before the stroke begins; a node
+     * meanwhile is written into them where it changed. Called before the stroke begins; a node
      * already frozen stays as it is, and false is returned. Main thread.
      **/
     bool freezeStroke();
@@ -313,7 +313,7 @@ public:
     /**
      * @brief Ends freezeStroke(): the node's hash moves on from every one it had while frozen and,
      * with land, the paint lands and the node is evaluated. inPlace is for a Direct stroke whose
-     * last paint was patched into the textures: when every patch was written in full and nothing
+     * last paint was written into the textures: when every rewrite was in full and nothing
      * but the strokes changed since the freeze, the textures keep their address, now showing what
      * the node renders, so no renderer reloads them (getLiveTextureAddress()). Main thread.
      **/
@@ -369,8 +369,8 @@ public:
 
     /**
      * @brief Whether the textures renderers hold show the Direct session's paint as it is laid:
-     * between freezeStroke() and its commit, what the baker publishes of a colour plane is
-     * patched into them, so an overlay of the session would only hide that and flicker as the
+     * between freezeStroke() and its commit, what the baker lays of a colour plane is written
+     * into them, so an overlay of the session would only hide that and flicker as the
      * baker catches up. Main thread.
      **/
     bool isDirectSessionPatchedLive(const RotoLayerPtr& session, double time, ViewIdx view) const WARN_UNUSED_RETURN;
@@ -440,8 +440,8 @@ public:
 
     /**
      * @brief Over the process, nanoseconds summed since start: inside paintDirect() (including any
-     * wait for its texel set), inside patchFrozenTextures(), and inside the commitStroke() that
-     * ends a frozen stroke. Any thread.
+     * wait for its texel set), inside the pen-up sync that brings a frozen stroke's textures up to
+     * date before it lands, and inside the commitStroke() that ends a frozen stroke. Any thread.
      *
      * Of the direct strokes: those laid on the GPU, those laid on the CPU by TexelSplat's kFallback
      * reason (a GPU stroke that fails counts in both), and nanoseconds their paint()s spent on the GPU:
@@ -450,7 +450,7 @@ public:
      **/
     struct PaintPhaseStats {
         quint64 paintDirectNs = 0;
-        quint64 patchFrozenNs = 0;
+        quint64 penUpSyncNs = 0;
         quint64 commitStrokeNs = 0;
         quint64 gpuDabStrokes = 0;
         std::map<std::string, quint64> gpuDabFallbacks;
@@ -462,6 +462,8 @@ public:
         quint64 pagesRead = 0;
         quint64 pagesUploaded = 0;
         quint64 pagesReadBack = 0;
+        // The pages around the paint read to compose the texels handed to the viewports.
+        quint64 composeAroundPagesRead = 0;
         quint64 surfaceChunks = 0;
     };
 
@@ -1432,10 +1434,12 @@ private:
     // isPaintIdle() but for a frozen stroke. Main thread.
     bool isPaintWorkIdle() const WARN_UNUSED_RETURN;
     /**
-     * @brief Patches the textures freezeStroke() holds with what direct's publishes changed since
-     * the last patch, or since the freeze. The baker.
+     * @brief Rewrites the textures freezeStroke() holds where direct's publishes changed since the
+     * last rewrite, or since the freeze, handing the texels to the viewports showing them. With
+     * final, the stroke's paint is in the pages: it also rewrites every page the GPU handed the
+     * viewports since the freeze, so that the textures hold what the node renders. The baker.
      **/
-    void patchFrozenTextures(USDTexturePaintDirect& direct);
+    void rewriteFrozenTextures(USDTexturePaintDirect& direct, bool final);
     /**
      * @brief A digest of what the node's hash folds but its strokes and the counters their
      * landing bumps: its other knobs, its inputs and the project. False when a knob has an
@@ -1597,11 +1601,12 @@ private:
     // destructor thaws when quitBackgroundWork() did not.
     std::atomic<bool> _strokeFrozen { false };
     std::atomic<const Node*> _frozenNode { nullptr };
-    // Bumped by each freezeStroke(), so that a Direct paint knows where its patches start.
+    // Bumped by each freezeStroke(), so that a Direct paint knows where its rewrites start.
     std::atomic<quint64> _strokeFreezes { 0 };
     // Bumped by each commit, in the node's hash.
     std::atomic<quint64> _strokeCommits { 0 };
-    // A frozen stroke painted a plane the textures were not patched with.
+    // A frozen stroke painted what the viewports' textures were not rewritten with: a plane other
+    // than colour.
     std::atomic<bool> _strokeUnpatched { false };
     // getNonPaintDigest() when the stroke was frozen; main thread.
     bool _frozenNonPaintValid = false;

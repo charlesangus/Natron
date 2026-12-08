@@ -420,9 +420,21 @@ GlExternal::signal(unsigned int glSemaphore, unsigned int glBuffer)
         return fail(VK_ERROR_EXTENSION_NOT_PRESENT, "GL_EXT_semaphore unavailable");
     }
     const GLuint buffer = glBuffer;
-    api_->SignalSemaphoreEXT(glSemaphore, 1, &buffer, 0, nullptr, nullptr);
+    api_->SignalSemaphoreEXT(glSemaphore, buffer ? 1 : 0, buffer ? &buffer : nullptr, 0, nullptr, nullptr);
     api_->Flush();
     return glErrorStatus(*api_, "glSignalSemaphoreEXT");
+}
+
+GpuStatus
+GlExternal::wait(unsigned int glSemaphore, std::span<const unsigned int> glBuffers)
+{
+    if (!api_->WaitSemaphoreEXT) {
+        return fail(VK_ERROR_EXTENSION_NOT_PRESENT, "GL_EXT_semaphore unavailable");
+    }
+    const std::vector<GLuint> buffers(glBuffers.begin(), glBuffers.end());
+    api_->WaitSemaphoreEXT(glSemaphore, static_cast<GLuint>(buffers.size()), buffers.empty() ? nullptr : buffers.data(), 0,
+                           nullptr, nullptr);
+    return glErrorStatus(*api_, "glWaitSemaphoreEXT");
 }
 
 GpuStatus

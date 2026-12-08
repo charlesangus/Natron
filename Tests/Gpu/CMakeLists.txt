@@ -64,6 +64,7 @@ target_include_directories(GpuTests
         ../google-test
         ${CMAKE_SOURCE_DIR}
 )
+target_compile_definitions(GpuTests PRIVATE NATRON_HAVE_GPU=1)
 target_link_libraries(GpuTests
     PRIVATE
         NatronGpu

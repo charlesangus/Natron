@@ -27,15 +27,24 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -47,17 +56,23 @@
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/tf/token.h>
+#include <pxr/imaging/garch/glApi.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GlInterop.h"
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
 #include "Engine/Gpu/GpuTexelPaint.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/LivePaintFeed.h"
+#include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Gpu/GpuTestDevice.h"
 #endif
 
@@ -577,6 +592,109 @@ flatWorldAt(double viewX,
     return GfVec3d((viewX / kPaintSpace - 0.5) * kFlatViewHeight, (viewY / kPaintSpace - 0.5) * kFlatViewHeight, 0.);
 }
 
+class ScopedEnv {
+public:
+    // A null value unsets the variable.
+    ScopedEnv(const char* name,
+              const char* value)
+        : _name(name)
+    {
+        const char* old = std::getenv(name);
+        _hadOld = old != nullptr;
+        if (old) {
+            _old = old;
+        }
+        if (value) {
+            ::setenv(name, value, 1);
+        } else {
+            ::unsetenv(name);
+        }
+    }
+
+    ~ScopedEnv()
+    {
+        if (_hadOld) {
+            ::setenv(_name.c_str(), _old.c_str(), 1);
+        } else {
+            ::unsetenv(_name.c_str());
+        }
+    }
+
+private:
+    std::string _name;
+    std::string _old;
+    bool _hadOld = false;
+};
+
+// True when the test must stop: no 4.5 context could be made, which fails the test only under
+// NATRON_TEST_REQUIRE_GL=1.
+bool
+skipWithoutGL()
+{
+    // The dev image's /usr/local glvnd lists only NVIDIA; the system directory holds Mesa. Set before
+    // the first EGL use, as the render thread's context is made once.
+    if (!std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES") && !std::getenv("__EGL_VENDOR_LIBRARY_DIRS") && (::access("/usr/share/glvnd/egl_vendor.d", F_OK) == 0)
+        && (::access("/usr/local/share/glvnd/egl_vendor.d", F_OK) == 0)) {
+        ::setenv("__EGL_VENDOR_LIBRARY_DIRS", "/usr/share/glvnd/egl_vendor.d", 1);
+    }
+    std::string error;
+    if (!HydraRender::contextDescription(&error).empty()) {
+        return false;
+    }
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << error << " (NATRON_TEST_REQUIRE_GL=1)";
+
+        return true;
+    }
+    std::printf("[  SKIPPED ] live paint in GL: %s\n", error.c_str());
+
+    return true;
+}
+
+// A Storm-like texture: a 2D array of the format Storm gives float UDIM tiles, with every mip level.
+GLuint
+makeTextureArray(int size,
+                 int layers,
+                 int levels,
+                 bool half)
+{
+    GLuint texture = 0;
+    glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &texture);
+    glTextureStorage3D(texture, levels, half ? GL_RGBA16F : GL_RGBA32F, size, size, layers);
+    const float zero[4] = { 0.f, 0.f, 0.f, 0.f };
+    for (int level = 0; level < levels; ++level) {
+        glClearTexImage(texture, level, GL_RGBA, GL_FLOAT, zero);
+    }
+
+    return texture;
+}
+
+int
+mipLevels(int size)
+{
+    int levels = 1;
+    while ((size >> levels) > 0) {
+        ++levels;
+    }
+
+    return levels;
+}
+
+std::vector<float>
+readLayer(GLuint texture,
+          int level,
+          int layer,
+          int size)
+{
+    const int width = std::max(1, size >> level);
+    std::vector<float> texels(std::size_t(width) * std::size_t(width) * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glGetTextureSubImage(texture, level, 0, 0, layer, width, width, 1, GL_RGBA, GL_FLOAT, GLsizei(texels.size() * sizeof(float)), texels.data());
+
+    return texels;
+}
+
 class GpuTexelPaintTest : public gputest::SkippableTest {
 protected:
     void SetUp() override
@@ -943,6 +1061,427 @@ protected:
         EXPECT_LT(ties, grid * grid / 50);
     }
 
+    // Lays a dab over the middle pages of a tile whose texture under the stroke has transparent
+    // stripes, composes the changed pages on the device, and checks every texel of every rectangle
+    // against what LiveTextureStore::rewriteFrozen() writes for the same pages. Through an exportable
+    // buffer where the device has one, composed twice: the second compose takes the buffer back from
+    // the first and waits for its semaphore. Straight sources compose without waiting, so the next
+    // use of the device waits instead. A texture showing only window of the tile, when given, gets
+    // the texels of the window, filled from within it.
+    void checkCompose(bool premultiplied,
+                      const std::optional<RectI>& subWindow = std::nullopt)
+    {
+        const int size = 320;
+        const RectI window = subWindow ? *subWindow : RectI(0, 0, size, size);
+        std::vector<MeshData> targets(1);
+        addQuad(&targets[0], kFlat, GfVec2d(0.), GfVec2d(1.));
+        ASSERT_NO_FATAL_FAILURE(setMeshes(targets, std::vector<MeshData>()));
+        const TestCamera camera = makeCamera(orthoCamera(5., kFlatViewHeight), kPaintSpace, kPaintSpace, 256);
+        gpu::GpuStatus s = _paint->setCamera(camera.camera);
+        ASSERT_TRUE(s.ok()) << s.message;
+        _paint->setTileSize(size);
+
+        // Premultiplied, every value a half.
+        const auto under = [](int x, int y) {
+            std::array<float, 4> texel = { 0.f, 0.f, 0.f, 0.f };
+            if (((x / 6 + y / 9) % 3) != 0) {
+                const float alpha = 0.25f * float(1 + (x + 2 * y) % 4);
+                texel = { alpha * float((x * 3) % 8) / 8.f, alpha * float((y * 5) % 8) / 8.f, alpha * float((x + y) % 4) / 4.f, alpha };
+            }
+            return texel;
+        };
+        const auto readUnder = [&under](std::span<const Paint::PageKey> pageKeys, float* data) {
+            for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+                float* page = data + i * std::size_t(Paint::kPageFloats);
+                for (int t = 0; t < Paint::kPageTexels; ++t) {
+                    const std::array<float, 4> texel = under(pageKeys[i].px * Paint::kPageSize + t % Paint::kPageSize,
+                                                             pageKeys[i].py * Paint::kPageSize + t / Paint::kPageSize);
+                    std::copy(texel.begin(), texel.end(), page + 4 * t);
+                    page[4 * Paint::kPageTexels + t] = 0.f;
+                }
+            }
+        };
+        int belowReads = 0;
+        const Paint::ReadPages readPages = [&readUnder](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            readUnder(pageKeys, data);
+            return true;
+        };
+        const Paint::ReadPages readBelow = [&readUnder, &belowReads](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            readUnder(pageKeys, data);
+            belowReads += int(pageKeys.size());
+            return true;
+        };
+
+        std::vector<Paint::PageKey> middle;
+        for (int py = 1; py <= 3; ++py) {
+            for (int px = 1; px <= 3; ++px) {
+                middle.push_back(Paint::PageKey { 1001, 0, px, py });
+            }
+        }
+        Paint::Brush brush;
+        brush.color = { 0.8f, 0.3f, 0.1f };
+        brush.gutter = false;
+        Paint::Dab dab;
+        dab.centerX = 520.;
+        dab.centerY = 480.;
+        dab.internalRadius = 60.;
+        dab.externalRadius = 120.;
+        dab.opacity = 0.6;
+        s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages);
+        ASSERT_TRUE(s.ok()) << s.message;
+        const std::vector<Paint::PageKey> dirty = _paint->dirtyPages();
+        EXPECT_EQ(middle.size(), dirty.size());
+
+        const bool external = premultiplied ? false : _device->info().externalMemoryFd;
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        if (external && _device->info().externalSemaphoreFd) {
+            s = gpu::createExportableSemaphore(*_device, &semaphore);
+            ASSERT_TRUE(s.ok()) << s.message;
+        }
+        Paint::Compose request;
+        request.premultiplied = premultiplied;
+        request.below = readBelow;
+        request.external = external;
+        request.wait = premultiplied;
+        if (subWindow) {
+            request.windows[std::make_pair(1001, 0)] = { window.x1, window.y1, window.x2, window.y2 };
+        }
+        if (semaphore != VK_NULL_HANDLE) {
+            request.signalSemaphores = std::span<const VkSemaphore>(&semaphore, 1);
+        }
+        std::vector<Paint::ComposedRect> rects;
+        s = _paint->compose(request, rects);
+        if (external && s.ok()) {
+            const uint64_t generation = _paint->composedGeneration();
+            request.pages = dirty;
+            request.signalSemaphores = {};
+            if (semaphore != VK_NULL_HANDLE) {
+                request.waits = std::span<const VkSemaphore>(&semaphore, 1);
+            }
+            s = _paint->compose(request, rects);
+            EXPECT_EQ(generation, _paint->composedGeneration()) << "the buffer is kept while it is large enough";
+        }
+        if (semaphore != VK_NULL_HANDLE) {
+            _device->waitIdle();
+            vkDestroySemaphore(_device->device(), semaphore, nullptr);
+        }
+        ASSERT_TRUE(s.ok()) << s.message;
+        EXPECT_TRUE(_paint->dirtyPages().empty()) << "composed pages stop counting as changed";
+        ASSERT_EQ(3u, rects.size()) << "a rectangle per row of changed pages";
+        if (!subWindow) {
+            EXPECT_EQ(premultiplied ? 0 : 16, belowReads) << "the pages around the changed ones are read once";
+        }
+        std::vector<float> texels;
+        s = _paint->readComposed(texels);
+        ASSERT_TRUE(s.ok()) << s.message;
+        ASSERT_EQ(std::size_t(_paint->composedBytes() / sizeof(float)), texels.size());
+
+        std::vector<uint8_t> laid;
+        std::vector<float> published;
+        const std::vector<Paint::PageKey> keys = tilePages(1001, size);
+        s = _paint->readPages(keys, published, laid);
+        ASSERT_TRUE(s.ok()) << s.message;
+        const std::string colour = "rgba";
+        Paint* const paint = _paint.get();
+        const LiveTextureStore::TexelRender render = [&, paint](int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba) {
+            EXPECT_EQ(1001, tile);
+            EXPECT_EQ(colour, layer);
+            rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 0.f);
+            for (int y = std::max(rect.y1, 0); y < std::min(rect.y2, size); ++y) {
+                for (int x = std::max(rect.x1, 0); x < std::min(rect.x2, size); ++x) {
+                    const Paint::PageKey key { 1001, 0, x / Paint::kPageSize, y / Paint::kPageSize };
+                    std::array<float, 4> texel = under(x, y);
+                    if (paint->hasPage(key)) {
+                        const std::size_t page = std::size_t(key.py * (size / Paint::kPageSize) + key.px);
+                        const int local = (y % Paint::kPageSize) * Paint::kPageSize + x % Paint::kPageSize;
+                        const float* from = published.data() + page * std::size_t(Paint::kPageFloats) + 4 * local;
+                        texel = { from[0], from[1], from[2], from[3] };
+                    }
+                    std::copy(texel.begin(), texel.end(), rgba->data() + (std::size_t(y - rect.y1) * std::size_t(rect.width()) + std::size_t(x - rect.x1)) * 4);
+                }
+            }
+            return true;
+        };
+
+        // Never dereferenced: the store keys frozen textures by the node's address alone.
+        static const char nodeToken = 0;
+        const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+        const U64 hash = 0xc0de;
+        LiveTextureStore& store = LiveTextureStore::instance();
+        struct Unfreeze {
+            LiveTextureStore& store;
+            const Node* node;
+            ~Unfreeze()
+            {
+                (void)store.thaw(node);
+                store.clear();
+            }
+        } unfreeze { store, node };
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(window.width(), window.height());
+        ASSERT_TRUE(bool(buffer));
+        LiveTextureOrigin origin;
+        origin.node = node;
+        origin.contentHash = hash;
+        origin.layer = colour;
+        origin.premultiplied = premultiplied;
+        origin.window = window;
+        store.insert("natron://gpu-compose-test/rgba", buffer, origin);
+        store.freeze(node, hash);
+
+        int compared = 0;
+        int paintedFloats = 0;
+        int filled = 0;
+        for (std::size_t r = 0; r < rects.size(); ++r) {
+            const Paint::ComposedRect& rect = rects[r];
+            EXPECT_EQ(1001, rect.tile);
+            EXPECT_EQ(0, rect.plane);
+            const RectI row(Paint::kPageSize, int(r + 1) * Paint::kPageSize, 4 * Paint::kPageSize, int(r + 2) * Paint::kPageSize);
+            const RectI expected = row.intersect(window);
+            EXPECT_EQ(expected.x1, rect.painted[0]);
+            EXPECT_EQ(expected.y1, rect.painted[1]);
+            EXPECT_EQ(expected.x2, rect.painted[2]);
+            EXPECT_EQ(expected.y2, rect.painted[3]);
+            const RectI painted(rect.painted[0], rect.painted[1], rect.painted[2], rect.painted[3]);
+            paintedFloats += painted.width() * painted.height() * 4;
+            EXPECT_TRUE(RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height).intersect(window) == RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
+                << "rect " << r << " stays within the window";
+            RectI writtenRect;
+            std::vector<float> written;
+            const LiveTextureStore::Rewritten rewritten = [&writtenRect, &written](const LiveTextureTarget& /*target*/, const RectI& at, const std::vector<float>& rgba) {
+                writtenRect = at;
+                written = rgba;
+            };
+            ASSERT_EQ(1u, store.rewriteFrozen(node, 0., 1001, true, painted, render, rewritten));
+            ASSERT_EQ(RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height), writtenRect);
+            const std::size_t count = std::size_t(rect.width) * std::size_t(rect.height) * 4;
+            ASSERT_EQ(count, written.size());
+            // What the stored texture holds is what rewritten heard.
+            for (int y = writtenRect.y1; y < writtenRect.y2; ++y) {
+                const float* stored = buffer->getRow(y - window.y1) + std::size_t(writtenRect.x1 - window.x1) * 4;
+                const float* heard = written.data() + std::size_t(y - writtenRect.y1) * std::size_t(writtenRect.width()) * 4;
+                ASSERT_TRUE(std::equal(heard, heard + std::size_t(writtenRect.width()) * 4, stored)) << "row " << y;
+            }
+            ASSERT_EQ(0u, rect.offset % sizeof(float));
+            ASSERT_LE(rect.offset / sizeof(float) + count, texels.size());
+            const float* got = texels.data() + rect.offset / sizeof(float);
+            for (std::size_t i = 0; i < count; ++i) {
+                const double want = written[i];
+                EXPECT_LE(std::abs(double(got[i]) - want), halfUlp(want))
+                    << "rect " << r << " texel " << (i / 4) % std::size_t(rect.width) << ", " << (i / 4) / std::size_t(rect.width) << " channel "
+                    << i % 4 << ": " << got[i] << " against " << want;
+                ++compared;
+                if (HasFailure()) {
+                    return;
+                }
+            }
+            for (std::size_t t = 0; t < count; t += 4) {
+                const float* texel = written.data() + t;
+                const int x = rect.x + int(t / 4) % rect.width;
+                const int y = rect.y + int(t / 4) / rect.width;
+                const std::array<float, 4> was = under(x, y);
+                if ((texel[3] == 0.f) && ((texel[0] != was[0]) || (texel[1] != was[1]) || (texel[2] != was[2]))) {
+                    ++filled;
+                }
+            }
+        }
+        if (premultiplied) {
+            EXPECT_EQ(compared, paintedFloats) << "a premultiplied texture composes the painted pages only";
+        } else {
+            EXPECT_GT(compared, paintedFloats) << "the fill band grows the rectangles past the painted pages";
+        }
+        if (premultiplied) {
+            EXPECT_EQ(0, filled) << "a premultiplied texture is not filled";
+        } else {
+            EXPECT_GT(filled, 100) << "the transparent texels near covered ones are filled";
+        }
+    }
+
+    /**
+     * Paints two strokes into a tile, publishes each to two subscribers on the forced rung, each
+     * writing a layer of its own texture array, and checks every texel the composes wrote against
+     * what they composed. Both subscribers share the render thread's context, the only one a test
+     * has, but each imports into it for itself. A plain GL texture array stands in for Storm's.
+     **/
+    void checkLivePaint(gpu::GlHandoffPath forced)
+    {
+        if (skipWithoutGL()) {
+            return;
+        }
+        const ScopedEnv env("NATRON_VIEWER_HANDOFF", nullptr);
+        LivePaintGl::setForcedRungForTests(forced);
+        struct Unforce {
+            ~Unforce() { LivePaintGl::setForcedRungForTests(std::nullopt); }
+        } unforce;
+
+        const int size = 320;
+        std::vector<MeshData> meshes(1);
+        addQuad(&meshes[0], kFlat, GfVec2d(0.), GfVec2d(1.));
+        ASSERT_NO_FATAL_FAILURE(setMeshes(meshes, std::vector<MeshData>()));
+        const TestCamera camera = makeCamera(orthoCamera(5., kFlatViewHeight), kPaintSpace, kPaintSpace, 256);
+        gpu::GpuStatus s = _paint->setCamera(camera.camera);
+        ASSERT_TRUE(s.ok()) << s.message;
+        _paint->setTileSize(size);
+
+        const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+                float* page = data + i * std::size_t(Paint::kPageFloats);
+                for (int t = 0; t < Paint::kPageTexels; ++t) {
+                    const float alpha = ((t % 7) == 0) ? 0.f : 0.5f;
+                    page[4 * t] = alpha * 0.25f;
+                    page[4 * t + 1] = alpha * 0.5f;
+                    page[4 * t + 2] = alpha * 0.75f;
+                    page[4 * t + 3] = alpha;
+                    page[4 * Paint::kPageTexels + t] = 0.f;
+                }
+            }
+            return true;
+        };
+        std::vector<Paint::PageKey> middle;
+        for (int py = 1; py <= 3; ++py) {
+            for (int px = 1; px <= 3; ++px) {
+                middle.push_back(Paint::PageKey { 1001, 0, px, py });
+            }
+        }
+
+        const std::string uri = "natron://live-paint-test/rgba";
+        LivePaintFeed::Targets targets;
+        LivePaintFeed::Target target;
+        target.uri = uri;
+        target.layer = 0;
+        target.width = size;
+        target.height = size;
+        target.window = RectI(0, 0, size, size);
+        targets[std::make_pair(1001, 0)].push_back(target);
+
+        const int levels = mipLevels(size);
+        const int layers[2] = { 1, 0 };
+        GLuint textures[2] = { 0, 0 };
+        std::unique_ptr<LivePaintGl> consumers[2];
+        for (std::unique_ptr<LivePaintGl>& consumer : consumers) {
+            consumer.reset(new LivePaintGl([uri](const std::string& wanted) { return wanted == uri; }, []() {}));
+        }
+        const auto texturesOf = [&](int i) -> LiveGlTextures {
+            return [&, i](const std::string& wanted, int layer, int width, int height) {
+                std::vector<LiveGlTexture> found;
+                if ((wanted == uri) && (layer == 0) && (width == size) && (height == size)) {
+                    LiveGlTexture live;
+                    live.id = textures[i];
+                    live.layered = true;
+                    live.layer = layers[i];
+                    live.width = size;
+                    live.height = size;
+                    live.levels = levels;
+                    found.push_back(live);
+                }
+                return found;
+            };
+        };
+
+        static const char nodeToken = 0;
+        const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+        LivePaintFeed& feed = LivePaintFeed::instance();
+        std::string error;
+        bool reached = true;
+        std::string reason;
+        ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>& getProcAddress) {
+            for (int i = 0; i < 2; ++i) {
+                textures[i] = makeTextureArray(size, 2, levels, false);
+                consumers[i]->prepare(*_device, getProcAddress);
+                if (consumers[i]->rung() != gpu::overrideName(forced)) {
+                    reached = false;
+                    reason = consumers[i]->rungReason();
+                }
+            }
+        },
+                                             &error))
+            << error;
+        struct Release {
+            std::unique_ptr<LivePaintGl>* consumers;
+            GLuint* textures;
+            const Node* node;
+            ~Release()
+            {
+                std::string error;
+                (void)HydraRender::withContext([this](const std::function<void*(const char*)>&) {
+                    for (int i = 0; i < 2; ++i) {
+                        consumers[i]->releaseGL();
+                        glDeleteTextures(1, &textures[i]);
+                    }
+                },
+                                               &error);
+                LivePaintFeed::instance().endStroke(node);
+                LivePaintFeed::instance().dropNode(node);
+                consumers[0].reset();
+                consumers[1].reset();
+            }
+        } release { consumers, textures, node };
+        if (!reached) {
+            std::printf("[  SKIPPED ] the %s rung is out of reach here: %s\n", gpu::overrideName(forced), reason.c_str());
+
+            return;
+        }
+
+        Paint::Brush brush;
+        brush.color = { 0.8f, 0.3f, 0.1f };
+        brush.gutter = false;
+        for (int round = 0; round < 2; ++round) {
+            Paint::Dab dab;
+            dab.centerX = 480. + 90. * round;
+            dab.centerY = 470. + 30. * round;
+            dab.internalRadius = 50.;
+            dab.externalRadius = 110.;
+            dab.opacity = 0.6;
+            s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, below);
+            ASSERT_TRUE(s.ok()) << s.message;
+
+            Paint::Compose request;
+            request.below = below;
+            std::vector<Paint::ComposedRect> rects;
+            s = feed.publish(node, *_paint, request, targets, &rects);
+            ASSERT_TRUE(s.ok()) << s.message;
+            ASSERT_FALSE(rects.empty());
+            EXPECT_TRUE(consumers[0]->pending() && consumers[1]->pending()) << "round " << round;
+
+            std::vector<float> got[2];
+            ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>& getProcAddress) {
+                for (int i = 0; i < 2; ++i) {
+                    consumers[i]->consume(texturesOf(i), getProcAddress);
+                }
+                for (int i = 0; i < 2; ++i) {
+                    got[i] = readLayer(textures[i], 0, layers[i], size);
+                }
+            },
+                                                 &error))
+                << error;
+            std::vector<float> composed;
+            s = _paint->readComposed(composed);
+            ASSERT_TRUE(s.ok()) << s.message;
+
+            for (int i = 0; i < 2; ++i) {
+                EXPECT_EQ(gpu::overrideName(forced), consumers[i]->rung()) << consumers[i]->rungReason();
+                EXPECT_FALSE(consumers[i]->pending());
+                EXPECT_EQ(0u, consumers[i]->readbacks());
+                int compared = 0;
+                for (const Paint::ComposedRect& rect : rects) {
+                    const RectI inside = RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height).intersect(target.window);
+                    for (int y = inside.y1; y < inside.y2; ++y) {
+                        for (int x = inside.x1; x < inside.x2; ++x) {
+                            const std::size_t from = std::size_t(rect.offset / sizeof(float)) + (std::size_t(y - rect.y) * std::size_t(rect.width) + std::size_t(x - rect.x)) * 4;
+                            ASSERT_LE(from + 4, composed.size());
+                            const float* texel = got[i].data() + (std::size_t(y) * std::size_t(size) + std::size_t(x)) * 4;
+                            for (int c = 0; c < 4; ++c) {
+                                ASSERT_EQ(composed[from + std::size_t(c)], texel[c])
+                                    << "consumer " << i << " round " << round << " texel " << x << ", " << y << " channel " << c;
+                            }
+                            ++compared;
+                        }
+                    }
+                }
+                EXPECT_GT(compared, 3 * 3 * Paint::kPageTexels) << "consumer " << i << " round " << round;
+            }
+        }
+    } // checkLivePaint
+
     std::vector<Paint::Dab> strokeDabs(bool surface) const
     {
         std::vector<Paint::Dab> dabs;
@@ -962,6 +1501,83 @@ protected:
         }
 
         return dabs;
+    }
+
+    // Lays a dab over the middle pages of a 320-texel tile and composes them straight. The pages under
+    // it are opaque and transparent stripes; variant shifts those of the pages around the middle ones.
+    // With around, the pages around are read with the dabs. belowReads counts the pages compose()
+    // read itself.
+    void layAndCompose(int variant,
+                       bool around,
+                       std::vector<float>* texels,
+                       int* belowReads)
+    {
+        const int size = 320;
+        _paint->setTileSize(size);
+        const auto readUnder = [variant](std::span<const Paint::PageKey> pageKeys, float* data) {
+            for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+                const bool middle = (pageKeys[i].px >= 1) && (pageKeys[i].px <= 3) && (pageKeys[i].py >= 1) && (pageKeys[i].py <= 3);
+                const int shift = middle ? 0 : variant;
+                float* page = data + i * std::size_t(Paint::kPageFloats);
+                for (int t = 0; t < Paint::kPageTexels; ++t) {
+                    const int x = pageKeys[i].px * Paint::kPageSize + t % Paint::kPageSize;
+                    const int y = pageKeys[i].py * Paint::kPageSize + t / Paint::kPageSize;
+                    const float alpha = (((x / 5 + y / 7 + shift) % 3) != 0) ? 0.5f : 0.f;
+                    page[4 * t] = alpha * float((x + shift) % 4) / 4.f;
+                    page[4 * t + 1] = alpha * float((y + 2 * shift) % 8) / 8.f;
+                    page[4 * t + 2] = alpha * 0.25f;
+                    page[4 * t + 3] = alpha;
+                    page[4 * Paint::kPageTexels + t] = 0.f;
+                }
+            }
+        };
+        const Paint::ReadPages readPages = [&readUnder](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            readUnder(pageKeys, data);
+            return true;
+        };
+        *belowReads = 0;
+        const Paint::ReadPages readBelow = [&readUnder, belowReads](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            readUnder(pageKeys, data);
+            *belowReads += int(pageKeys.size());
+            return true;
+        };
+        std::vector<Paint::PageKey> middle;
+        for (int py = 1; py <= 3; ++py) {
+            for (int px = 1; px <= 3; ++px) {
+                middle.push_back(Paint::PageKey { 1001, 0, px, py });
+            }
+        }
+        const std::vector<Paint::PageKey> ring = around ? _paint->gutterTargets(middle) : std::vector<Paint::PageKey>();
+        Paint::Brush brush;
+        brush.color = { 0.8f, 0.3f, 0.1f };
+        brush.gutter = false;
+        Paint::Dab dab;
+        dab.centerX = 520.;
+        dab.centerY = 480.;
+        dab.internalRadius = 60.;
+        dab.externalRadius = 120.;
+        dab.opacity = 0.6;
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring);
+        ASSERT_TRUE(s.ok()) << s.message;
+        Paint::Compose request;
+        request.below = readBelow;
+        std::vector<Paint::ComposedRect> rects;
+        s = _paint->compose(request, rects);
+        ASSERT_TRUE(s.ok()) << s.message;
+        ASSERT_EQ(3u, rects.size());
+        s = _paint->readComposed(*texels);
+        ASSERT_TRUE(s.ok()) << s.message;
+        ASSERT_FALSE(texels->empty());
+    }
+
+    void setUpFlat()
+    {
+        std::vector<MeshData> targets(1);
+        addQuad(&targets[0], kFlat, GfVec2d(0.), GfVec2d(1.));
+        ASSERT_NO_FATAL_FAILURE(setMeshes(targets, std::vector<MeshData>()));
+        const TestCamera camera = makeCamera(orthoCamera(5., kFlatViewHeight), kPaintSpace, kPaintSpace, 256);
+        const gpu::GpuStatus s = _paint->setCamera(camera.camera);
+        ASSERT_TRUE(s.ok()) << s.message;
     }
 
     gputest::ValidationCheck _check;
@@ -1044,6 +1660,697 @@ GPU_TEST_F(GpuTexelPaintTest, StrokeSurfaceFootprint)
     brush.surfaceFootprint = true;
     checkStroke(brush, strokeDabs(true), 10);
 }
+
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightMatchesRewriteFrozen)
+{
+    checkCompose(false);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedMatchesRewriteFrozen)
+{
+    checkCompose(true);
+}
+
+// The window cuts through the painted pages and the fill band on every side.
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightSubTileWindowMatchesRewriteFrozen)
+{
+    checkCompose(false, RectI(80, 70, 230, 250));
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedSubTileWindowMatchesRewriteFrozen)
+{
+    checkCompose(true, RectI(80, 70, 230, 250));
+}
+
+// Texels a later publishHost() delivers land after a device delivery made before them, though the
+// device one is taken from the composed buffer.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintHostAfterDeviceInOrder)
+{
+    if (!_device->info().externalMemoryFd) {
+        std::printf("[  SKIPPED ] the device exports no memory\n");
+
+        return;
+    }
+    const int size = 320;
+    std::vector<MeshData> meshes(1);
+    addQuad(&meshes[0], kFlat, GfVec2d(0.), GfVec2d(1.));
+    ASSERT_NO_FATAL_FAILURE(setMeshes(meshes, std::vector<MeshData>()));
+    const TestCamera camera = makeCamera(orthoCamera(5., kFlatViewHeight), kPaintSpace, kPaintSpace, 256);
+    gpu::GpuStatus s = _paint->setCamera(camera.camera);
+    ASSERT_TRUE(s.ok()) << s.message;
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+    const std::vector<Paint::PageKey> pages = { Paint::PageKey { 1001, 0, 2, 2 } };
+
+    const std::string uri = "natron://live-paint-order-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    struct Subscribed {
+        int id;
+        const Node* node;
+        ~Subscribed()
+        {
+            LivePaintFeed::instance().dropNode(node);
+            LivePaintFeed::instance().unsubscribe(id);
+        }
+    } const subscribed { feed.subscribe([uri](const std::string& wanted) { return wanted == uri; }, std::function<void()>()), node };
+    feed.setPath(subscribed.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Dab dab;
+    dab.centerX = 512.;
+    dab.centerY = 512.;
+    dab.internalRadius = 40.;
+    dab.externalRadius = 80.;
+    dab.opacity = 0.6;
+    s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), pages, below);
+    ASSERT_TRUE(s.ok()) << s.message;
+    Paint::Compose request;
+    request.below = below;
+    std::vector<Paint::ComposedRect> rects;
+    s = feed.publish(node, *_paint, request, targets, &rects);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_FALSE(rects.empty());
+
+    std::vector<LivePaintFeed::ComposedRect> hostRects(1, rects.front());
+    hostRects[0].offset = 0;
+    feed.publishHost(node, hostRects, std::make_shared<const std::vector<float>>(std::size_t(rects.front().width) * std::size_t(rects.front().height) * 4, 1.f), targets);
+
+    std::vector<bool> onDevice;
+    std::vector<uint64_t> sequences;
+    feed.consume(subscribed.id, [&](LivePaintFeed::Delivery& delivery) {
+        onDevice.push_back(bool(delivery.path));
+        sequences.push_back(delivery.sequence);
+        LivePaintFeed::Consumed consumed;
+        if (delivery.path) {
+            EXPECT_TRUE(bool(delivery.lease)) << "a device delivery holds the buffer while the job runs";
+        }
+
+        return consumed;
+    });
+    ASSERT_EQ(2u, onDevice.size());
+    EXPECT_TRUE(onDevice[0]) << "the device delivery was made first";
+    EXPECT_FALSE(onDevice[1]);
+    EXPECT_LT(sequences[0], sequences[1]);
+}
+
+// The pages around the painted ones, read with the dabs, compose as compose() reading them itself does.
+GPU_TEST_F(GpuTexelPaintTest, ComposeAroundReadWithDabs)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> composed;
+    int belowReads = 0;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, false, &composed, &belowReads));
+    EXPECT_EQ(16, belowReads);
+    _paint->dropPages();
+
+    const uint64_t aroundBefore = _paint->counters().belowPagesRead;
+    const uint64_t readBefore = _paint->counters().pagesRead;
+    std::vector<float> aroundFirst;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, true, &aroundFirst, &belowReads));
+    EXPECT_EQ(0, belowReads) << "compose() reads nothing the dabs read";
+    EXPECT_EQ(16u, _paint->counters().belowPagesRead - aroundBefore);
+    EXPECT_EQ(9u, _paint->counters().pagesRead - readBefore);
+    EXPECT_TRUE(composed == aroundFirst);
+}
+
+// Pages that change with no paint on the device, after which the painter's pages are dropped as
+// every such change drops them, compose from what they hold now, not what was read before.
+GPU_TEST_F(GpuTexelPaintTest, ComposeAfterPagesChangeReadsThemAgain)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> before;
+    int belowReads = 0;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, true, &before, &belowReads));
+    _paint->dropPages();
+
+    std::vector<float> after;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(1, true, &after, &belowReads));
+    EXPECT_EQ(0, belowReads);
+    _paint->dropPages();
+
+    std::vector<float> expected;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(1, false, &expected, &belowReads));
+    EXPECT_EQ(16, belowReads);
+    EXPECT_FALSE(before == after) << "the pages around changed";
+    EXPECT_TRUE(expected == after);
+}
+
+// A page read around the stroke that a later dab paints is copied on the device rather than read
+// again, and composes as reading it does.
+GPU_TEST_F(GpuTexelPaintTest, RingPageLaterPaintedIsNotReadAgain)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    const int size = 320;
+    _paint->setTileSize(size);
+    const Paint::ReadPages readPages = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+            float* page = data + i * std::size_t(Paint::kPageFloats);
+            for (int t = 0; t < Paint::kPageTexels; ++t) {
+                const float alpha = ((t + pageKeys[i].px) % 3 != 0) ? 0.5f : 0.f;
+                page[4 * t] = alpha * 0.1f * float(pageKeys[i].px + 1);
+                page[4 * t + 1] = alpha * 0.1f * float(pageKeys[i].py + 1);
+                page[4 * t + 2] = alpha * 0.25f;
+                page[4 * t + 3] = alpha;
+                page[4 * Paint::kPageTexels + t] = 0.f;
+            }
+        }
+        return true;
+    };
+    std::vector<Paint::PageKey> middle;
+    for (int py = 1; py <= 3; ++py) {
+        for (int px = 1; px <= 3; ++px) {
+            middle.push_back(Paint::PageKey { 1001, 0, px, py });
+        }
+    }
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Dab dab;
+    dab.centerX = 520.;
+    dab.centerY = 480.;
+    dab.internalRadius = 60.;
+    dab.externalRadius = 120.;
+    dab.opacity = 0.6;
+    const Paint::PageKey edge { 1001, 0, 0, 2 };
+    Paint::Dab edgeDab = dab;
+    edgeDab.centerX = 0.5 * Paint::kPageSize * kPaintSpace / size;
+    edgeDab.centerY = 2.5 * Paint::kPageSize * kPaintSpace / size;
+    edgeDab.internalRadius = 20.;
+    edgeDab.externalRadius = 40.;
+    const auto paintBoth = [&](bool around, std::vector<float>* texels) {
+        const std::vector<Paint::PageKey> ring = around ? _paint->gutterTargets(middle) : std::vector<Paint::PageKey>();
+        ASSERT_TRUE(std::find(ring.begin(), ring.end(), edge) != ring.end() || !around);
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring);
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = _paint->layDabs(brush, std::span<const Paint::Dab>(&edgeDab, 1), std::span<const Paint::PageKey>(&edge, 1), readPages);
+        ASSERT_TRUE(s.ok()) << s.message;
+        Paint::Compose request;
+        request.below = readPages;
+        std::vector<Paint::ComposedRect> rects;
+        s = _paint->compose(request, rects);
+        ASSERT_TRUE(s.ok()) << s.message;
+        ASSERT_FALSE(rects.empty());
+        s = _paint->readComposed(*texels);
+        ASSERT_TRUE(s.ok()) << s.message;
+    };
+
+    std::vector<float> expected;
+    ASSERT_NO_FATAL_FAILURE(paintBoth(false, &expected));
+    _paint->dropPages();
+    const Paint::Counters before = _paint->counters();
+    std::vector<float> got;
+    ASSERT_NO_FATAL_FAILURE(paintBoth(true, &got));
+    EXPECT_EQ(1u, _paint->counters().belowPagesReused - before.belowPagesReused);
+    EXPECT_EQ(9u, _paint->counters().pagesRead - before.pagesRead) << "the edge page was read once, around the stroke";
+    EXPECT_TRUE(expected == got);
+}
+
+namespace {
+    // Holds how long a device delivery stays untaken before its subscriber is skipped.
+    struct LaggingForTest {
+        explicit LaggingForTest(std::chrono::milliseconds lag)
+        {
+            LivePaintFeed::setLaggingForTests(lag);
+        }
+
+        ~LaggingForTest()
+        {
+            LivePaintFeed::setLaggingForTests(std::chrono::milliseconds(0));
+        }
+    };
+
+    struct Subscribed {
+        int id;
+        const Node* node;
+
+        ~Subscribed()
+        {
+            LivePaintFeed::instance().dropNode(node);
+            LivePaintFeed::instance().unsubscribe(id);
+        }
+    };
+} // anonymous namespace
+
+// A publish while a subscriber has not taken the last device delivery composes nothing; taking it wakes
+// the node's drain, which composes the pages deferred with no further paint.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintComposesOncePerDelivery)
+{
+    if (!_device->info().externalMemoryFd) {
+        std::printf("[  SKIPPED ] the device exports no memory\n");
+
+        return;
+    }
+    const LaggingForTest lagging(std::chrono::hours(1));
+    const int size = 320;
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+
+    const std::string uri = "natron://live-paint-once-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    const Subscribed subscribed { feed.subscribe([uri](const std::string& wanted) { return wanted == uri; }, std::function<void()>()), node };
+    feed.setPath(subscribed.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    const auto lay = [&](int px, int py) {
+        Paint::Dab dab;
+        dab.centerX = (double(px) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.centerY = (double(py) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.internalRadius = 20.;
+        dab.externalRadius = 40.;
+        dab.opacity = 0.6;
+        const Paint::PageKey page { 1001, 0, px, py };
+        return _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), std::span<const Paint::PageKey>(&page, 1), below);
+    };
+    std::vector<std::vector<Paint::PageKey>> delivered;
+    const auto consume = [&]() {
+        feed.consume(subscribed.id, [&](LivePaintFeed::Delivery& delivery) {
+            delivered.push_back(delivery.pages);
+
+            return LivePaintFeed::Consumed();
+        });
+    };
+    Paint::Compose request;
+    request.below = below;
+    int drains = 0;
+    gpu::GpuStatus drained;
+    feed.setDrain(node, [&]() {
+        ++drains;
+        drained = feed.publish(node, *_paint, request, targets, nullptr);
+    });
+
+    gpu::GpuStatus s = lay(1, 1);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(1u, _paint->counters().composes);
+
+    s = lay(3, 1);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(1u, _paint->counters().composes) << "the first delivery was not taken yet";
+    EXPECT_FALSE(_paint->dirtyPages().empty()) << "the pages wait in the paint";
+    EXPECT_TRUE(feed.owes(node));
+
+    // The pen pauses: nothing is laid or published from here but by the drain.
+    consume();
+    ASSERT_EQ(1u, delivered.size());
+    EXPECT_TRUE(delivered[0] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 1 } }));
+    EXPECT_EQ(1, drains) << "taking the delivery wakes the drain";
+    EXPECT_TRUE(drained.ok()) << drained.message;
+    EXPECT_EQ(2u, _paint->counters().composes) << "the deferred tail composes with no further paint";
+    EXPECT_FALSE(feed.owes(node));
+    consume();
+    ASSERT_EQ(2u, delivered.size());
+    EXPECT_TRUE(delivered[1] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 3, 1 } })) << "the deferred tail";
+    EXPECT_EQ(1, drains) << "nothing was deferred meanwhile";
+
+    s = lay(3, 3);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(3u, _paint->counters().composes);
+    s = lay(1, 3);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(3u, _paint->counters().composes) << "the third delivery was not taken yet";
+    consume();
+    EXPECT_EQ(2, drains);
+    EXPECT_EQ(4u, _paint->counters().composes);
+    consume();
+    ASSERT_EQ(4u, delivered.size());
+    EXPECT_TRUE(delivered[2] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 3, 3 } }));
+    EXPECT_TRUE(delivered[3] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 3 } }));
+    feed.setDrain(node, nullptr);
+}
+
+// A subscriber that never takes its deliveries holds back no other: the one that takes them gets every
+// publish, and once the first lags it no longer grows what each compose writes.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintSlowSubscriberDoesNotBlock)
+{
+    if (!_device->info().externalMemoryFd) {
+        std::printf("[  SKIPPED ] the device exports no memory\n");
+
+        return;
+    }
+    std::unique_ptr<LaggingForTest> lagging(new LaggingForTest(std::chrono::hours(1)));
+    const int size = 320;
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+
+    const std::string uri = "natron://live-paint-slow-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    const auto wants = [uri](const std::string& wanted) { return wanted == uri; };
+    const Subscribed shown { feed.subscribe(wants, std::function<void()>()), node };
+    const Subscribed hidden { feed.subscribe(wants, std::function<void()>()), node };
+    feed.setPath(shown.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+    feed.setPath(hidden.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+    int drains = 0;
+    feed.setDrain(node, [&drains]() { ++drains; });
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Compose request;
+    request.below = below;
+    std::vector<std::vector<Paint::PageKey>> delivered;
+    const auto paintPage = [&](int px, int py) {
+        Paint::Dab dab;
+        dab.centerX = (double(px) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.centerY = (double(py) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.internalRadius = 20.;
+        dab.externalRadius = 40.;
+        dab.opacity = 0.6;
+        const Paint::PageKey page { 1001, 0, px, py };
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), std::span<const Paint::PageKey>(&page, 1), below);
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = feed.publish(node, *_paint, request, targets, nullptr);
+        ASSERT_TRUE(s.ok()) << s.message;
+        const std::size_t before = delivered.size();
+        feed.consume(shown.id, [&](LivePaintFeed::Delivery& delivery) {
+            delivered.push_back(delivery.pages);
+
+            return LivePaintFeed::Consumed();
+        });
+        ASSERT_EQ(before + 1, delivered.size()) << "the shown subscriber gets every publish";
+        const std::vector<Paint::PageKey>& pages = delivered.back();
+        EXPECT_TRUE(std::find(pages.begin(), pages.end(), page) != pages.end());
+    };
+
+    ASSERT_NO_FATAL_FAILURE(paintPage(1, 1));
+    ASSERT_NO_FATAL_FAILURE(paintPage(3, 1));
+    EXPECT_EQ(2u, _paint->counters().composes);
+    EXPECT_TRUE(feed.pending(hidden.id));
+
+    // The hidden subscriber's delivery is now past its lag: it is skipped, and owed the pages instead.
+    lagging.reset();
+    lagging.reset(new LaggingForTest(std::chrono::milliseconds(1)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ASSERT_NO_FATAL_FAILURE(paintPage(3, 3));
+    EXPECT_EQ(3u, _paint->counters().composes);
+    EXPECT_TRUE(delivered.back() == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 3, 3 } }))
+        << "the skipped subscriber's pages are no longer composed for it";
+    ASSERT_NO_FATAL_FAILURE(paintPage(1, 3));
+    EXPECT_EQ(4u, _paint->counters().composes);
+    EXPECT_FALSE(feed.owes(node)) << "only the skipped subscriber is owed pages";
+    EXPECT_EQ(0, drains);
+
+    // Back, it is handed nothing stale and wakes the drain to compose what it is owed.
+    EXPECT_TRUE(feed.pending(hidden.id));
+    int stale = 0;
+    feed.consume(hidden.id, [&stale](LivePaintFeed::Delivery&) {
+        ++stale;
+
+        return LivePaintFeed::Consumed();
+    });
+    EXPECT_EQ(0, stale);
+    EXPECT_EQ(1, drains);
+    EXPECT_TRUE(feed.owes(node));
+    feed.setDrain(node, nullptr);
+}
+
+// A compose that fails once submitted leaves no delivery waiting on the ready semaphore it never
+// signals: one not taken yet is dropped and owed, one being taken says so, and new semaphores follow.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintFailedAsyncComposeWaitsOnNothing)
+{
+    if (!_device->info().externalMemoryFd || !_device->info().externalSemaphoreFd) {
+        std::printf("[  SKIPPED ] the device exports no memory or semaphores\n");
+
+        return;
+    }
+    const LaggingForTest lagging(std::chrono::hours(1));
+    const int size = 320;
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+
+    const std::string uri = "natron://live-paint-failed-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    const Subscribed subscribed { feed.subscribe([uri](const std::string& wanted) { return wanted == uri; }, std::function<void()>()), node };
+    feed.setPath(subscribed.id, gpu::GlHandoffPath::ZeroCopy);
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Compose request;
+    request.below = below;
+    const auto paintPage = [&](int px, int py) {
+        Paint::Dab dab;
+        dab.centerX = (double(px) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.centerY = (double(py) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.internalRadius = 20.;
+        dab.externalRadius = 40.;
+        dab.opacity = 0.6;
+        const Paint::PageKey page { 1001, 0, px, py };
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), std::span<const Paint::PageKey>(&page, 1), below);
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = feed.publish(node, *_paint, request, targets, nullptr);
+        ASSERT_TRUE(s.ok()) << s.message;
+    };
+
+    // Not taken yet when the failure is found.
+    ASSERT_NO_FATAL_FAILURE(paintPage(1, 1));
+    EXPECT_TRUE(feed.pending(subscribed.id));
+    feed.composeFailed(node);
+    EXPECT_FALSE(feed.pending(subscribed.id)) << "no delivery waits on the dead semaphore";
+    EXPECT_TRUE(feed.owes(node));
+    gpu::GpuStatus s = _paint->awaitCompose();
+    ASSERT_TRUE(s.ok()) << s.message;
+
+    // Being taken when the failure is found.
+    ASSERT_NO_FATAL_FAILURE(paintPage(3, 1));
+    uint64_t generation = 0;
+    bool flaggedBefore = true;
+    bool flaggedAfter = false;
+    std::vector<Paint::PageKey> pages;
+    feed.consume(subscribed.id, [&](LivePaintFeed::Delivery& delivery) {
+        EXPECT_TRUE(delivery.path == gpu::GlHandoffPath::ZeroCopy);
+        EXPECT_TRUE(delivery.waitReady);
+        EXPECT_TRUE(delivery.composeFailed != nullptr);
+        generation = delivery.semaphoreGeneration;
+        pages = delivery.pages;
+        flaggedBefore = delivery.composeFailed && delivery.composeFailed->load();
+        feed.composeFailed(node);
+        flaggedAfter = delivery.composeFailed && delivery.composeFailed->load();
+
+        return LivePaintFeed::Consumed();
+    });
+    EXPECT_TRUE(pages == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 1 }, Paint::PageKey { 1001, 0, 3, 1 } }))
+        << "the dropped delivery's pages are composed again";
+    EXPECT_FALSE(flaggedBefore);
+    EXPECT_TRUE(flaggedAfter) << "the GL side skips its wait on ready";
+    s = _paint->awaitCompose();
+    ASSERT_TRUE(s.ok()) << s.message;
+
+    // A later compose has semaphores of its own, and one that finished is not marked.
+    ASSERT_NO_FATAL_FAILURE(paintPage(3, 3));
+    std::shared_ptr<const std::atomic<bool>> flag;
+    uint64_t next = 0;
+    feed.consume(subscribed.id, [&](LivePaintFeed::Delivery& delivery) {
+        flag = delivery.composeFailed;
+        next = delivery.semaphoreGeneration;
+
+        return LivePaintFeed::Consumed();
+    });
+    EXPECT_NE(generation, next) << "the semaphores of the failed compose are not used again";
+    ASSERT_TRUE(flag != nullptr);
+    EXPECT_FALSE(flag->load()) << "a compose that finished is not marked";
+    s = _paint->awaitCompose();
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_FALSE(flag->load());
+}
+
+GPU_TEST_F(GpuTexelPaintTest, LivePaintZeroCopy)
+{
+    checkLivePaint(gpu::GlHandoffPath::ZeroCopy);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, LivePaintHostSync)
+{
+    checkLivePaint(gpu::GlHandoffPath::ZeroCopyHostSync);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, LivePaintReadback)
+{
+    checkLivePaint(gpu::GlHandoffPath::Readback);
+}
+
+// Overlapping, unaligned host deliveries into a plain GL texture array of Storm's format: every level then
+// matches the whole chain regenerated from the same level 0, with nothing read back to the host.
+class LivePaintMipTest : public ::testing::TestWithParam<bool> {
+};
+
+TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const bool half = GetParam();
+    const int size = 256;
+    const int levels = mipLevels(size);
+    const int layer = 1;
+    const auto texel = [](int x, int y, int c, int seed) {
+        return float(((x * (7 + seed) + y * (13 + c) + c * 5 + seed * 3) % 37)) / 36.f;
+    };
+    const RectI rects[] = { RectI(13, 7, 61, 50), RectI(40, 33, 101, 90), RectI(99, 88, 100, 89), RectI(201, 200, 256, 256), RectI(0, 255, 3, 256) };
+    const std::string uri = "natron://live-paint-mips/rgba";
+    std::vector<LivePaintFeed::ComposedRect> composed;
+    std::vector<float> rgba;
+    for (std::size_t r = 0; r < sizeof(rects) / sizeof(rects[0]); ++r) {
+        LivePaintFeed::ComposedRect rect;
+        rect.tile = 1001;
+        rect.plane = 0;
+        rect.x = rects[r].x1;
+        rect.y = rects[r].y1;
+        rect.width = rects[r].width();
+        rect.height = rects[r].height();
+        rect.offset = rgba.size() * sizeof(float);
+        composed.push_back(rect);
+        for (int y = rects[r].y1; y < rects[r].y2; ++y) {
+            for (int x = rects[r].x1; x < rects[r].x2; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    rgba.push_back(texel(x, y, c, int(r) + 1));
+                }
+            }
+        }
+    }
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = layer;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    // Never dereferenced: the feed keys deliveries by the node's address alone.
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+
+    std::string error;
+    uint64_t readbacks = 1;
+    ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>& getProcAddress) {
+        const GLuint painted = makeTextureArray(size, 2, levels, half);
+        const GLuint generated = makeTextureArray(size, 2, levels, half);
+        std::vector<float> base(std::size_t(size) * std::size_t(size) * 4);
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    base[(std::size_t(y) * std::size_t(size) + std::size_t(x)) * 4 + std::size_t(c)] = texel(x, y, c, 0);
+                }
+            }
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTextureSubImage3D(painted, 0, 0, 0, layer, size, size, 1, GL_RGBA, GL_FLOAT, base.data());
+        glGenerateTextureMipmap(painted);
+
+        LivePaintGl live([uri](const std::string& wanted) { return wanted == uri; }, []() {});
+        LivePaintFeed::instance().publishHost(node, composed, std::make_shared<const std::vector<float>>(rgba), targets);
+        EXPECT_TRUE(live.pending());
+        live.consume([&](const std::string&, int at, int width, int height) {
+            std::vector<LiveGlTexture> found;
+            if ((at == layer) && (width == size) && (height == size)) {
+                LiveGlTexture texture;
+                texture.id = painted;
+                texture.layered = true;
+                texture.layer = layer;
+                texture.width = size;
+                texture.height = size;
+                texture.levels = levels;
+                texture.half = half;
+                found.push_back(texture);
+            }
+            return found;
+        },
+                     getProcAddress);
+        EXPECT_FALSE(live.pending());
+        readbacks = live.readbacks();
+
+        glCopyImageSubData(painted, GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, generated, GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, size, size, 2);
+        glGenerateTextureMipmap(generated);
+        for (int level = 0; level < levels; ++level) {
+            const std::vector<float> got = readLayer(painted, level, layer, size);
+            const std::vector<float> want = readLayer(generated, level, layer, size);
+            ASSERT_EQ(want.size(), got.size());
+            for (std::size_t i = 0; i < got.size(); ++i) {
+                // Each rebuilt level is rounded to half before the next is built from it, so the
+                // error can grow by one half-float step per level; the step is taken at the larger
+                // of the two values because a pair straddling a binade boundary has the coarser one.
+                const double tolerance = half ? halfUlp(std::max(std::abs(double(got[i])), std::abs(double(want[i])))) * std::max(level, 1) : 1e-6;
+                ASSERT_LE(std::abs(double(got[i]) - double(want[i])), tolerance)
+                    << "level " << level << " texel " << (i / 4) % std::size_t(std::max(1, size >> level)) << ", "
+                    << (i / 4) / std::size_t(std::max(1, size >> level)) << " channel " << i % 4;
+            }
+        }
+        live.releaseGL();
+        glDeleteTextures(1, &painted);
+        glDeleteTextures(1, &generated);
+    },
+                                         &error))
+        << error;
+    LivePaintFeed::instance().dropNode(node);
+    EXPECT_EQ(0u, readbacks) << "mip levels are rebuilt on the GPU";
+}
+
+INSTANTIATE_TEST_CASE_P(Formats, LivePaintMipTest, ::testing::Values(false, true));
 } // namespace
 
 #endif // NATRON_HAVE_GPU

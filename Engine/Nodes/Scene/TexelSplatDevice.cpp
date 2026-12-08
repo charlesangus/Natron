@@ -28,7 +28,10 @@
 #ifdef NATRON_HAVE_GPU
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+
+#include "Engine/PoolParallelFor.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -192,6 +195,60 @@ fromFloats(const float* data,
 {
     std::copy(data, data + 4 * Paint::kPageTexels, page->rgba.begin());
     std::copy(data + 4 * Paint::kPageTexels, data + Paint::kPageFloats, page->touched.begin());
+}
+
+bool
+readRows(std::span<const Paint::PageKey> keys,
+         float* data,
+         int threads,
+         const std::function<bool()>& cancelled,
+         const ReadPage& read,
+         std::string* error)
+{
+    std::vector<std::size_t> rows;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if ((i == 0) || (keys[i].tile != keys[i - 1].tile) || (keys[i].plane != keys[i - 1].plane) || (keys[i].py != keys[i - 1].py)) {
+            rows.push_back(i);
+        }
+    }
+    rows.push_back(keys.size());
+    const int rowCount = (int)rows.size() - 1;
+    std::vector<std::string> errors(rowCount);
+    std::vector<std::uint8_t> failed(rowCount, 0);
+    std::atomic<bool> stop(false);
+    std::atomic<bool> stopped(false);
+    parallelForOnGlobalPool(rowCount, threads, [&](int r) {
+        const TexelPages::BandHold hold;
+        for (std::size_t i = rows[r]; i < rows[r + 1]; ++i) {
+            if (stop.load()) {
+                return;
+            }
+            if (cancelled && cancelled()) {
+                stopped = true;
+                stop = true;
+
+                return;
+            }
+            TexelPages::PageData page;
+            if (!read(pageKey(keys[i]), &page, &errors[r])) {
+                failed[r] = 1;
+                stop = true;
+
+                return;
+            }
+            toFloats(page, data + i * (std::size_t)Paint::kPageFloats);
+        }
+    });
+    for (int r = 0; r < rowCount; ++r) {
+        if (failed[r]) {
+            *error = errors[r].empty() ? std::string("A page could not be read.") : errors[r];
+
+            return false;
+        }
+    }
+    error->clear();
+
+    return !stopped.load();
 }
 } // namespace TexelSplatDevice
 

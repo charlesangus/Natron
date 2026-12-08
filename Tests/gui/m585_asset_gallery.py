@@ -801,8 +801,17 @@ try:
         for n, size in enumerate((48, 128, 512)):
             slider.setValue(size)
             yield ("sleep", SETTLE_MS)
-            ok = yield ("until", thumbnails_ready, POLL_TIMEOUT_S)
-            check(ok, "the thumbnails are loaded at %d px" % size)
+            # At 512 px the gallery shows about one cell, and only cells the view paints decode, so
+            # each component is brought into view before its thumbnail is expected.
+            states = {}
+            for name in ("chair", "table"):
+                view().scrollTo(row_of(name))
+                yield ("sleep", SETTLE_MS)
+                shown = view().visualRect(row_of(name)).intersects(view().viewport().rect())
+                ok = yield ("until", lambda name=name: thumbnail_state(name) == THUMB_READY, POLL_TIMEOUT_S)
+                states[name] = (shown, ok)
+            check(all(shown and ok for shown, ok in states.values()),
+                  "the thumbnails are loaded at %d px once shown (shown, ready): %r" % (size, states))
             m = proxy()
             short = cell_width(m, "chair")
             long_cell = cell_width(m, LONG_NAME)
@@ -810,6 +819,7 @@ try:
                   "the grid at %d px draws %d px cells (icon size %d)" % (size, short, view().iconSize().width()))
             check(long_cell == short, "a long name does not widen its cell (%d vs %d)" % (long_cell, short))
             shot("m585-%02d-grid-%d.png" % (11 + n, size))
+            view().scrollToTop()
         slider.setValue(128)
 
         list_action.setChecked(True)

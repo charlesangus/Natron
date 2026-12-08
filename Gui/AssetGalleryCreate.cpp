@@ -36,6 +36,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Scene/USDReference.h"
 #include "Engine/UndoRecorder.h"
+#include "Gui/BackdropGui.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/NodeGraph.h"
@@ -66,19 +67,26 @@ createReferences(Gui* gui,
     UndoStepGuard undoStep(app, label.toStdString(), true);
 
     QPointF position = scenePos.value_or(QPointF());
-    // Auto-connect follows the graph's selection, and each created node becomes the selection, so
-    // without restoring it every later asset would connect to the one created before it.
-    const NodesGuiList selection = graph->getSelectedNodes();
+    NodePtr anchor;
+    if (!scenePos) {
+        const NodesGuiList& selection = graph->getSelectedNodes();
+        if ((selection.size() == 1) && !dynamic_cast<BackdropGui*>(selection.front().get())) {
+            anchor = selection.front()->getNode();
+        }
+    }
+    // Only the first node is auto-connected: auto-connect hands the selected node's outputs over to
+    // the node it creates, so a second auto-connected node would take the first one as its output
+    // and chain them. The others go beside the first and join the selected node the same way.
+    bool firstFeedsAnchor = false;
+    bool firstTakesAnchor = false;
     NodesGuiList createdGuis;
     for (const QString& path : paths) {
-        if (!scenePos && !created.empty()) {
-            graph->setSelection(selection);
-        }
+        const bool follower = !scenePos && !created.empty();
         CreateNodeArgs args(PLUGINID_NATRON_USDREFERENCE, group);
         args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName,
                                       AssetGalleryScan::nodeNameForAsset(QFileInfo(path).completeBaseName()).toStdString());
         args.addParamDefaultValue<std::string>(kUSDReferenceParamFile, AssetGalleryScan::fileKnobValue(project, path).toStdString());
-        if (scenePos) {
+        if (scenePos || follower) {
             args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
             args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, position.x(), 0);
             args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, position.y(), 1);
@@ -87,15 +95,39 @@ createReferences(Gui* gui,
         if (!node) {
             continue;
         }
-        created.push_back(node);
-        if (const NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui())) {
+        const NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
+        if (nodeGui) {
             createdGuis.push_back(nodeGui);
         }
-        if (scenePos) {
-            double w = 0., h = 0.;
-            node->getSize(&w, &h);
-            position.rx() += w + 10;
+        if (!scenePos && created.empty()) {
+            if (nodeGui) {
+                position = nodeGui->scenePos();
+            }
+            if (anchor) {
+                for (int i = 0; i < anchor->getNInputs(); ++i) {
+                    firstFeedsAnchor = firstFeedsAnchor || (anchor->getInput(i) == node);
+                }
+                for (int i = 0; i < node->getNInputs(); ++i) {
+                    firstTakesAnchor = firstTakesAnchor || (node->getInput(i) == anchor);
+                }
+            }
+        } else if (follower && anchor) {
+            if (firstTakesAnchor) {
+                const int input = node->getPreferredInputForConnection();
+                if (input != -1) {
+                    ignore_result(node->connectInput(anchor, input));
+                }
+            } else if (firstFeedsAnchor) {
+                const int input = anchor->getPreferredInputForConnection();
+                if (input != -1) {
+                    ignore_result(NodeCollection::connectNodes(input, node, anchor, true));
+                }
+            }
         }
+        created.push_back(node);
+        double w = 0., h = 0.;
+        node->getSize(&w, &h);
+        position.rx() += w + 10;
     }
     if (!scenePos && (createdGuis.size() > 1)) {
         graph->setSelection(createdGuis);

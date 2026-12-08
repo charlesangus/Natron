@@ -2,7 +2,8 @@
 """Export SEA-RAFT to ONNX and package it as optical-flow-searaft-m.dtmodel.
 
 usage: export-flow-model.py --weights <spring-M.safetensors> --sea-raft <checkout>
-                            [--out <dir>] [--verify]
+                            [--out <dir>] [--unroll <K>[,<K>...]] [--verify]
+       export-flow-model.py --check-control-flow <model.onnx|package.dtmodel>...
 
 The model is SEA-RAFT (github.com/princeton-vl/SEA-RAFT, BSD-3-Clause) at
 commit SEA_RAFT_COMMIT, variant Tartan-C-T-TSKH-spring540x960-M with the
@@ -23,13 +24,28 @@ correlation encoder, one refinement step, and the convex upsampler), which are
 joined into one graph with an ONNX Loop around the step, so the iteration count
 is a run-time input rather than an unrolled constant.
 
+--unroll 2,4,8 instead joins K copies of the step in sequence for each count K,
+writes them as model_i<K>.onnx (inputs image1 and image2 only; the copies share
+the step's weights, so a file grows by the step's constants per copy, not by its
+weights) and packages them together. config.json lists each file's count under
+attributes.model_i<K>.iterations. ncnn and OpenVINO cancel a run only between
+graph nodes, and a Loop runs every iteration as one node, so the unrolled models
+keep abort latency at one node.
+
 The package is a zip laid out like a darktable-ai release asset, with fixed
 timestamps, so with the same weights and the same torch and onnx versions
 (TORCH_VERSION, ONNX_VERSION) a second run writes a byte-identical file.
 --verify runs the exported model with ONNX Runtime on the CPU. It fails
 unless the flow matches SEA-RAFT's own PyTorch forward on a 384x256 pair, at
 several iteration counts, and unless on a 1024x576 pair whose second image is
-the first shifted, the flow matches the shift.
+the first shifted, the flow matches the shift. With --unroll it instead fails
+unless each model_i<K>.onnx matches the Loop model run with iterations=K, at a
+largest difference of at most UNROLL_MAX_REL of the reference's largest
+magnitude, on a seeded 384x256 pair and on the shifted 1024x576 pair. Either way
+it then fails if any graph or subgraph of an exported model holds a Loop, If or
+Scan node, naming each one, so --verify without --unroll always fails on the
+Loop. --check-control-flow runs only that last check, on .onnx files or on the
+.onnx members of packages, and needs only onnx.
 
 The export needs torch, safetensors, numpy, scipy (SEA-RAFT's utils import
 it), huggingface_hub (its RAFT class derives from a hub mixin) and onnx;
@@ -51,6 +67,9 @@ ONNX_VERSION = "1.23.2"
 OPSET = 17
 PACKAGE = "optical-flow-searaft-m"
 MODEL_FILE = "model.onnx"
+UNROLLED_FILE = "model_i%d.onnx"
+UNROLL_MAX_REL = 1e-5
+CONTROL_FLOW_OPS = ("Loop", "If", "Scan")
 
 # config/eval/spring-M.json, minus the training-only fields.
 ARCH = {
@@ -73,16 +92,25 @@ TRAINING_DATA_LICENCE = (
 )
 
 
-def config_json():
+def config_json(counts=None):
+    if counts:
+        description = ("SEA-RAFT optical flow, medium size, fine-tuned on Spring, one model per refinement "
+                       "iteration count. Inputs image1, image2 (RGB 0..255); output flow in pixels.")
+        attributes = {"multiple_of": 8}
+        for count in counts:
+            attributes[UNROLLED_FILE[:-len(".onnx")] % count] = {"iterations": count}
+    else:
+        description = ("SEA-RAFT optical flow, medium size, fine-tuned on Spring. "
+                       "Inputs image1, image2 (RGB 0..255) and iterations; output flow in pixels.")
+        attributes = {"multiple_of": 8, "default_iterations": ARCH["iters"]}
     return {
         "id": PACKAGE,
         "name": "SEA-RAFT M (Spring)",
-        "description": "SEA-RAFT optical flow, medium size, fine-tuned on Spring. "
-                       "Inputs image1, image2 (RGB 0..255) and iterations; output flow in pixels.",
+        "description": description,
         "task": "optical-flow",
         "arch": "sea-raft",
         "backend": "onnx",
-        "version": "1.0",
+        "version": "2.0" if counts else "1.0",
         "tiling": False,
         "model_card": {
             "license": "BSD-3-Clause",
@@ -90,10 +118,7 @@ def config_json():
             "source": "https://github.com/princeton-vl/SEA-RAFT/tree/" + SEA_RAFT_COMMIT,
             "weights": "https://huggingface.co/MemorySlices/Tartan-C-T-TSKH-spring540x960-M",
         },
-        "attributes": {
-            "multiple_of": 8,
-            "default_iterations": ARCH["iters"],
-        },
+        "attributes": attributes,
     }
 
 
@@ -299,18 +324,105 @@ def join(enc, stp, hd):
     ]
     nodes += list(hd.graph.node)
 
+    return finish(nodes, "sea_raft_m", [helper.make_tensor_value_info("iterations", TensorProto.FLOAT, [1])],
+                  list(enc.graph.initializer) + list(stp.graph.initializer) + list(hd.graph.initializer))
+
+
+def join_unrolled(enc, stp, hd, count):
+    """The pieces as one graph with count copies of the step in sequence instead of a Loop."""
+    import onnx
+
+    rename_graph(enc.graph, "enc/", {n: n for n in ["image1", "image2"]})
+    enc_out = {o.name[len("enc/"):]: o.name for o in enc.graph.output}
+
+    # Every copy maps the step's weights to the one set of names, so they are stored once.
+    shared = {init.name: "step/" + init.name for init in stp.graph.initializer}
+    step_bytes = stp.SerializeToString()
+    nodes = list(enc.graph.node)
+    initializers = None
+    net, flow = enc_out["net"], enc_out["flow_8x"]
+    for k in range(count):
+        copy = onnx.load_from_string(step_bytes)
+        prefix = "step%d/" % k
+        keep = dict(shared)
+        keep.update({"net": net, "flow_8x": flow, "context": enc_out["context"],
+                     "net_out": prefix + "net_out", "flow_8x_out": prefix + "flow_out"})
+        for i in range(4):
+            keep["corr%d" % i] = enc_out["corr%d" % i]
+        rename_graph(copy.graph, prefix, keep)
+        nodes += list(copy.graph.node)
+        if initializers is None:
+            initializers = list(copy.graph.initializer)
+        net, flow = prefix + "net_out", prefix + "flow_out"
+
+    rename_graph(hd.graph, "head/", {"net": net, "flow_8x": flow, "flow": "flow"})
+    nodes += list(hd.graph.node)
+    return finish(nodes, "sea_raft_m_i%d" % count, [],
+                  list(enc.graph.initializer) + initializers + list(hd.graph.initializer))
+
+
+def finish(nodes, name, extra_inputs, initializers):
+    import onnx
+    from onnx import TensorProto, helper
+
     image = lambda n: helper.make_tensor_value_info(n, TensorProto.FLOAT, [1, 3, "height", "width"])
     graph = helper.make_graph(
-        nodes, "sea_raft_m",
-        [image("image1"), image("image2"), helper.make_tensor_value_info("iterations", TensorProto.FLOAT, [1])],
+        nodes, name, [image("image1"), image("image2")] + extra_inputs,
         [helper.make_tensor_value_info("flow", TensorProto.FLOAT, [1, 2, "height", "width"])],
-        initializer=list(enc.graph.initializer) + list(stp.graph.initializer) + list(hd.graph.initializer))
+        initializer=initializers)
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)],
                               producer_name="Natron tools/ai/export-flow-model.py", producer_version="1")
     model.ir_version = 8
     model.doc_string = "SEA-RAFT M (Tartan-C-T-TSKH-spring540x960-M), BSD-3-Clause, commit " + SEA_RAFT_COMMIT
     onnx.checker.check_model(model, full_check=True)
     return model.SerializeToString()
+
+
+def control_flow_nodes(graph, where):
+    """(graph path, node name, op type) of every Loop, If or Scan node in graph and its subgraphs."""
+    from onnx import AttributeProto
+
+    found = []
+    for node in graph.node:
+        if node.op_type in CONTROL_FLOW_OPS:
+            found.append((where, node.name, node.op_type))
+        for a in node.attribute:
+            if a.type == AttributeProto.GRAPH:
+                found += control_flow_nodes(a.g, "%s/%s.%s" % (where, node.name, a.name))
+            elif a.type == AttributeProto.GRAPHS:
+                for i, g in enumerate(a.graphs):
+                    found += control_flow_nodes(g, "%s/%s.%s[%d]" % (where, node.name, a.name, i))
+    return found
+
+
+def check_control_flow(label, model_bytes):
+    """Whether the model holds no Loop, If or Scan node; prints each one it finds."""
+    import onnx
+
+    model = onnx.load_from_string(model_bytes)
+    found = control_flow_nodes(model.graph, model.graph.name or "graph")
+    for where, name, op in found:
+        print("%s: %s node %s in %s" % (label, op, name or "(unnamed)", where))
+    if not found:
+        print("%s: no Loop, If or Scan node" % label)
+    return not found
+
+
+def check_control_flow_files(paths):
+    ok = True
+    for path in paths:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive:
+                members = [n for n in archive.namelist() if n.endswith(".onnx")]
+                if not members:
+                    print("%s: no .onnx member" % path)
+                    ok = False
+                for name in members:
+                    ok = check_control_flow("%s:%s" % (path, name), archive.read(name)) and ok
+        else:
+            with open(path, "rb") as f:
+                ok = check_control_flow(path, f.read()) and ok
+    return ok
 
 
 def member(name):
@@ -321,10 +433,11 @@ def member(name):
     return info
 
 
-def package(model_bytes, path):
+def package(files, path, counts=None):
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(member("config.json"), json.dumps(config_json(), indent=4) + "\n")
-        archive.writestr(member(MODEL_FILE), model_bytes)
+        archive.writestr(member("config.json"), json.dumps(config_json(counts), indent=4) + "\n")
+        for name, data in files:
+            archive.writestr(member(name), data)
 
 
 def shifted_pair(width, height, dx, dy):
@@ -369,13 +482,14 @@ def verify(model_path, iterations_list):
     return ok
 
 
-def matches_torch(model_path, model, iterations_list):
-    """Whether the ONNX graph gives what SEA-RAFT's own forward gives at each iteration count."""
+def matches_torch(model_source, model, iterations_list):
+    """Whether the ONNX graph (a path or the serialized model) gives what SEA-RAFT's own forward gives at each
+    iteration count."""
     import numpy as np
     import onnxruntime as ort
     import torch
 
-    session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(model_source, providers=["CPUExecutionProvider"])
     first, second = shifted_pair(384, 256, 3, 2)
     ok = True
     for iterations in iterations_list:
@@ -390,13 +504,81 @@ def matches_torch(model_path, model, iterations_list):
     return ok
 
 
+def max_rel(reference, got):
+    import numpy as np
+
+    return float(np.max(np.abs(reference.astype(np.float64) - got)) / max(float(np.max(np.abs(reference))), 1e-12))
+
+
+def matches_loop(loop_bytes, variants):
+    """Whether each unrolled model (count, path) gives what the Loop model gives with iterations=count, on a
+    seeded pair and on the shifted pair, and whether its flow on the shifted pair matches the shift."""
+    import time
+
+    import numpy as np
+    import onnxruntime as ort
+
+    rng = np.random.default_rng(8)
+    seeded = tuple((rng.random((1, 3, 256, 384), dtype=np.float32) * 255) for _ in range(2))
+    width, height, dx, dy = 1024, 576, 7, -4
+    pairs = [("seeded 384x256", seeded), ("shifted %dx%d" % (width, height), shifted_pair(width, height, dx, dy))]
+    margin = 32
+    reference = ort.InferenceSession(loop_bytes, providers=["CPUExecutionProvider"])
+    ok = True
+    for count, path in variants:
+        session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+        print("%s inputs:" % os.path.basename(path), [(i.name, i.type, i.shape) for i in session.get_inputs()])
+        for label, (first, second) in pairs:
+            start = time.monotonic()
+            (expected,) = reference.run(["flow"], {"image1": first, "image2": second,
+                                                   "iterations": np.array([count], dtype=np.float32)})
+            loop_time = time.monotonic() - start
+            start = time.monotonic()
+            (flow,) = session.run(["flow"], {"image1": first, "image2": second})
+            unrolled_time = time.monotonic() - start
+            rel = max_rel(expected, flow)
+            line = ("iterations %d, %s: max rel %.2e against the Loop model (Loop %.2f s, unrolled %.2f s)"
+                    % (count, label, rel, loop_time, unrolled_time))
+            if rel > UNROLL_MAX_REL:
+                ok = False
+                line += ", over %.0e" % UNROLL_MAX_REL
+            if label.startswith("shifted"):
+                inner = flow[0, :, margin:-margin, margin:-margin]
+                err = np.hypot(inner[0] - dx, inner[1] - dy)
+                line += ", mean EPE %.3f, median %.3f" % (err.mean(), np.median(err))
+                if count >= 2 and np.median(err) > 0.25:
+                    ok = False
+                    line += ", off the shift"
+            print(line)
+    return ok
+
+
+def unroll_counts(text):
+    try:
+        counts = sorted({int(t) for t in text.split(",")})
+    except ValueError:
+        raise argparse.ArgumentTypeError("not a comma-separated list of counts: %r" % text)
+    if not counts or counts[0] < 1:
+        raise argparse.ArgumentTypeError("counts must be 1 or more: %r" % text)
+    return counts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--weights", required=True, help="Tartan-C-T-TSKH-spring540x960-M model.safetensors")
-    parser.add_argument("--sea-raft", required=True, help="SEA-RAFT checkout at %s" % SEA_RAFT_COMMIT)
+    parser.add_argument("--weights", help="Tartan-C-T-TSKH-spring540x960-M model.safetensors")
+    parser.add_argument("--sea-raft", help="SEA-RAFT checkout at %s" % SEA_RAFT_COMMIT)
     parser.add_argument("--out", default=".", help="folder the package is written to")
+    parser.add_argument("--unroll", type=unroll_counts, metavar="K[,K...]",
+                        help="export the step unrolled, one %s per count, instead of the Loop model" % UNROLLED_FILE)
     parser.add_argument("--verify", action="store_true", help="check the model with ONNX Runtime on the CPU")
+    parser.add_argument("--check-control-flow", nargs="+", metavar="FILE",
+                        help="only check these .onnx files or packages for Loop, If and Scan nodes")
     args = parser.parse_args()
+
+    if args.check_control_flow:
+        return 0 if check_control_flow_files(args.check_control_flow) else 1
+    if not args.weights or not args.sea_raft:
+        parser.error("--weights and --sea-raft are required")
 
     import onnx
     import torch
@@ -409,20 +591,39 @@ def main():
                   % (module.__name__, module.__version__, pinned), file=sys.stderr)
 
     model = load_model(args.weights, args.sea_raft)
-    model_bytes = join(*export_pieces(model))
+    piece_bytes = [piece.SerializeToString() for piece in export_pieces(model)]
+    fresh = lambda: [onnx.load_from_string(b) for b in piece_bytes]
+    loop_bytes = join(*fresh())
+    if args.unroll:
+        files = [(UNROLLED_FILE % count, join_unrolled(*fresh(), count)) for count in args.unroll]
+    else:
+        files = [(MODEL_FILE, loop_bytes)]
     os.makedirs(args.out, exist_ok=True)
-    model_path = os.path.join(args.out, MODEL_FILE)
-    with open(model_path, "wb") as f:
-        f.write(model_bytes)
+    paths = []
+    for name, data in files:
+        path = os.path.join(args.out, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        paths.append(path)
+        print("%s: %d bytes, sha256 %s" % (path, len(data), hashlib.sha256(data).hexdigest()))
     archive = os.path.join(args.out, PACKAGE + ".dtmodel")
-    package(model_bytes, archive)
-    print("%s: %d bytes, sha256 %s" % (model_path, len(model_bytes), hashlib.sha256(model_bytes).hexdigest()))
+    package(files, archive, args.unroll)
     print("%s: %d bytes, sha256 %s" % (archive, os.path.getsize(archive), sha256_file(archive)))
 
-    if args.verify and not matches_torch(model_path, model, [0, 1, 4, 8]):
+    if not args.verify:
+        return 0
+    if not matches_torch(loop_bytes, model, [0, 1, 4, 8]):
         sys.exit("the ONNX model does not match the PyTorch model")
-    if args.verify and not verify(model_path, [0, 1, 2, 4, 6, 8, 12]):
+    if args.unroll:
+        if not matches_loop(loop_bytes, list(zip(args.unroll, paths))):
+            sys.exit("an unrolled model does not match the Loop model, or its flow does not match the shift")
+    elif not verify(paths[0], [0, 1, 2, 4, 6, 8, 12]):
         sys.exit("the flow on the shifted pair does not match the shift")
+    ok = True
+    for (name, data) in files:
+        ok = check_control_flow(name, data) and ok
+    if not ok:
+        sys.exit("an exported model holds a Loop, If or Scan node")
     return 0
 
 

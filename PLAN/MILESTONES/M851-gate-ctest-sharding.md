@@ -17,7 +17,7 @@ Epic: E2 - Build, CI And Release. Targets main.
 
 ## Tasks
 
-- [ ] M851.P1.T1 — Shard the remote gate's ctest into two jobs with 60-minute limits; build.sh merges the logs
+- [x] M851.P1.T1 — Shard the remote gate's ctest into two jobs with 60-minute limits; build.sh merges the logs
   - size: L
   - files: `.github/workflows/remote-build.yml`, `tools/ci/remote/build.sh`, `tools/ci/summary.sh`, `.github/workflows/ci.yml`
   - verify: a remote gate (`build.sh fast --tests`) on the branch: both shards run, build.sh reports one merged ctest result; a `--tests` gate of feature/f19-particles content finishes inside the limit.
@@ -25,3 +25,4 @@ Epic: E2 - Build, CI And Release. Targets main.
 ## Decisions
 
 - 2026-12-08 — (user) Raise the ctest step limit to 60 minutes and shard ctest into more jobs.
+- 2026-12-08 — Gate 48148424770: shards 27 and 21 min on current main, 1326 pass; review round 1 (4 fixed); PR CI green; merged to main as 64e5cb41a2 (#634).

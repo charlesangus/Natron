@@ -908,7 +908,7 @@ future core work has solid ground to build on.
 | M848 | Particle Volume Advection | todo | M821, M543 |  | E22 |  |  | [M848-particle-volume-advection.md](PLAN/MILESTONES/M848-particle-volume-advection.md) |
 | M849 | Photo Edition Build Split | blocked | - |  | E29 |  |  | [M849-photo-edition-build-split.md](PLAN/MILESTONES/M849-photo-edition-build-split.md) |
 | M850 | Look Targets And Name Matching | doing | M586 | natron-executor-2 | E27 | F43 |  | [M850-look-targets-and-name-matching.md](PLAN/MILESTONES/M850-look-targets-and-name-matching.md) |
-| M851 | Gate Ctest Sharding | doing | - | natron-executor-2 | E2 |  |  | [M851-gate-ctest-sharding.md](PLAN/MILESTONES/M851-gate-ctest-sharding.md) |
+| M851 | Gate Ctest Sharding | done | - | natron-executor-2 | E2 |  |  | [M851-gate-ctest-sharding.md](PLAN/MILESTONES/M851-gate-ctest-sharding.md) |
 
 # Epics
 

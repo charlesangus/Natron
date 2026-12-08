@@ -14,7 +14,10 @@ Every image model takes one NCHW input, 'image', and returns one output,
 loader accepts can read.
 """
 import argparse
+import importlib.util
+import json
 import os
+import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -125,13 +128,78 @@ def slow_chain():
 
 # Stand-ins for darktable-ai's two-graph "mask" models, at a 64-pixel input size. Their "features"
 # are the image's channel mean, and their mask is that feature thresholded, so a bright object on a
-# dark ground segments as itself wherever the prompt is.
+# dark ground segments as itself wherever the prompt is. The decoders take the host-encoded prompts
+# the re-exported models take, and use them, so a host that pads or encodes them wrongly changes the
+# mask.
 SEG_SIZE = 64
+SEG_LOW = SEG_SIZE // 4
+
+# SAM's prompt-encoder weights at a tiny size: G [2][4], point_embeddings [4][8], not_a_point [8].
+SEG_PROMPT_FREQS = 4
+SEG_PROMPT_DIM = 2 * SEG_PROMPT_FREQS
+SEG_PROMPT_SLOTS = 32
+SEG_GAUSSIAN = [[0.25, -0.5, 1.0, 0.125], [0.5, 0.75, -0.25, 2.0]]
+SEG_LABEL_OFFSETS = [-0.5, 0.5, 0.25, -0.25]
+SEG_POINT_EMBEDDINGS = [[o + 0.0625 * d for d in range(SEG_PROMPT_DIM)] for o in SEG_LABEL_OFFSETS]
+SEG_NOT_A_POINT = [1.0 - 0.0625 * d for d in range(SEG_PROMPT_DIM)]
+
+# The fake SAM object logits: 2 * image_embed + 0.25 * (the bias-weighted mean over prompt slots of
+# the mean embedding) + 0.25 * has_mask_input * (the mean of mask_input). The gains keep every term
+# small next to the image's, so the object still segments as itself.
+SAM_IMAGE_GAIN = 2.0
+SAM_PROMPT_GAIN = 0.25
+SAM_FEEDBACK_GAIN = 0.25
+
+# The fake SegNext logits: 40 (features - 0.5) + 10 (positive map - negative map) + 4 prev_mask.
+SEGNEXT_CLICK_GAIN = 10.0
+SEGNEXT_FEEDBACK_GAIN = 4.0
 
 
-def seg_prompt_inputs():
-    return [helper.make_tensor_value_info("point_coords", TensorProto.FLOAT, [1, "points", 2]),
-            helper.make_tensor_value_info("point_labels", TensorProto.FLOAT, [1, "points"])]
+def sam_prompt_weights():
+    """The weights file the C++ SamPromptWeights reader takes: "NPEW", version, dims, float32 arrays."""
+    flat = [v for row in SEG_GAUSSIAN for v in row]
+    flat += [v for row in SEG_POINT_EMBEDDINGS for v in row]
+    flat += SEG_NOT_A_POINT
+    return (b"NPEW" + struct.pack("<4I", 1, SEG_PROMPT_DIM, SEG_PROMPT_FREQS, len(SEG_LABEL_OFFSETS))
+            + struct.pack("<%df" % len(flat), *flat))
+
+
+def bench_module():
+    """tools/ai/bench-inference.py, whose prompt encodings are the reference the host must match."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench-inference.py")
+    spec = importlib.util.spec_from_file_location("bench_inference", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def seg_prompts_golden():
+    """SAM embeddings and SegNext click maps for a few prompt sets, from the bench's reference."""
+    import numpy as np
+    bench = bench_module()
+    weights = (np.array(SEG_GAUSSIAN, np.float32), np.array(SEG_POINT_EMBEDDINGS, np.float32),
+               np.array(SEG_NOT_A_POINT, np.float32))
+    sam_cases = [
+        {"slots": 4, "inputSize": SEG_SIZE, "scale": 1.0, "points": [[0.0, 31.5, 1]]},
+        {"slots": 6, "inputSize": SEG_SIZE, "scale": 0.5,
+         "points": [[20.0, 40.0, 0], [100.0, 12.0, 2], [126.0, 90.0, 3]]},
+    ]
+    for case in sam_cases:
+        emb, bias = bench.encode_sam_prompts([tuple(p) for p in case["points"]], weights, slots=case["slots"],
+                                             input_size=case["inputSize"], scale=case["scale"])
+        case["embeddings"] = [float(v) for v in emb.reshape(-1)]
+        case["bias"] = [float(v) for v in bias.reshape(-1)]
+    click_cases = [
+        {"size": 16, "radius": 5, "scale": 1.0, "points": [[3.0, 2.0, 1], [12.25, 9.5, 0], [8.0, 8.0, 2]]},
+        {"size": 16, "radius": 3, "scale": 0.5, "points": [[10.0, 20.0, 1], [11.0, 21.0, 1]]},
+    ]
+    for case in click_cases:
+        maps = bench.click_maps([tuple(p) for p in case["points"]], size=case["size"], radius=case["radius"],
+                                scale=case["scale"])
+        case["positive"] = [int(i) for i in maps[0, 0].reshape(-1).nonzero()[0]]
+        case["negative"] = [int(i) for i in maps[0, 1].reshape(-1).nonzero()[0]]
+    golden = {"weights": "seg-sam-prompt-encoder.bin", "sam": sam_cases, "clickMaps": click_cases}
+    return (json.dumps(golden, indent=1, sort_keys=True) + "\n").encode("ascii")
 
 
 def segnext_encoder():
@@ -144,15 +212,24 @@ def segnext_encoder():
 def segnext_decoder():
     half = helper.make_tensor("half", TensorProto.FLOAT, [], [0.5])
     gain = helper.make_tensor("gain", TensorProto.FLOAT, [], [40.0])
+    click_gain = helper.make_tensor("click_gain", TensorProto.FLOAT, [1, 2, 1, 1],
+                                    [SEGNEXT_CLICK_GAIN, -SEGNEXT_CLICK_GAIN])
+    channel_axis = helper.make_tensor("channel_axis", TensorProto.INT64, [1], [1])
+    feedback_gain = helper.make_tensor("feedback_gain", TensorProto.FLOAT, [], [SEGNEXT_FEEDBACK_GAIN])
     return model("fake_segnext_decoder",
                  [helper.make_node("Sub", ["image_feats", "half"], ["centred"]),
-                  helper.make_node("Mul", ["centred", "gain"], ["logits"]),
+                  helper.make_node("Mul", ["centred", "gain"], ["image_logits"]),
+                  helper.make_node("Mul", ["click_maps", "click_gain"], ["signed_clicks"]),
+                  helper.make_node("ReduceSum", ["signed_clicks", "channel_axis"], ["click_logits"], keepdims=1),
+                  helper.make_node("Mul", ["prev_mask", "feedback_gain"], ["feedback_logits"]),
+                  helper.make_node("Add", ["image_logits", "click_logits"], ["prompted"]),
+                  helper.make_node("Add", ["prompted", "feedback_logits"], ["logits"]),
                   helper.make_node("Sigmoid", ["logits"], ["mask"])],
-                 [helper.make_tensor_value_info("image_feats", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE])]
-                 + seg_prompt_inputs()
-                 + [helper.make_tensor_value_info("prev_mask", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE])],
+                 [helper.make_tensor_value_info("image_feats", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE]),
+                  helper.make_tensor_value_info("click_maps", TensorProto.FLOAT, [1, 2, SEG_SIZE, SEG_SIZE]),
+                  helper.make_tensor_value_info("prev_mask", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE])],
                  [helper.make_tensor_value_info("mask", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE])],
-                 [half, gain])
+                 [half, gain, click_gain, channel_axis, feedback_gain])
 
 
 def sam_encoder():
@@ -165,29 +242,75 @@ def sam_encoder():
                   helper.make_tensor_value_info("image_embeddings", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE])])
 
 
-def sam_decoder():
-    # Three logit masks: the inverse, the object and nothing; the IoU head always picks the second.
-    low = SEG_SIZE // 4
-    neg = helper.make_tensor("neg", TensorProto.FLOAT, [], [-10.0])
-    pos = helper.make_tensor("pos", TensorProto.FLOAT, [], [10.0])
+def sam_masks(object_logits):
+    """Three logit masks, the inverse, the object and nothing, with an IoU head that always picks
+    the object, and their 4x4 max-pool as the low-resolution masks."""
+    neg = helper.make_tensor("neg", TensorProto.FLOAT, [], [-SAM_IMAGE_GAIN])
     zero = helper.make_tensor("zero", TensorProto.FLOAT, [], [0.0])
     iou = helper.make_tensor("iou", TensorProto.FLOAT, [1, 3], [0.2, 0.9, 0.5])
+    nodes = [helper.make_node("Mul", ["image_embed", "neg"], ["inverse"]),
+             helper.make_node("Mul", ["image_embed", "zero"], ["nothing"]),
+             helper.make_node("Concat", ["inverse", object_logits, "nothing"], ["masks"], axis=1),
+             helper.make_node("Identity", ["iou"], ["iou_predictions"]),
+             helper.make_node("MaxPool", ["masks"], ["low_res_masks"], kernel_shape=[4, 4], strides=[4, 4])]
+    outputs = [helper.make_tensor_value_info("masks", TensorProto.FLOAT, [1, 3, SEG_SIZE, SEG_SIZE]),
+               helper.make_tensor_value_info("iou_predictions", TensorProto.FLOAT, [1, 3]),
+               helper.make_tensor_value_info("low_res_masks", TensorProto.FLOAT, [1, 3, SEG_LOW, SEG_LOW])]
+    return nodes, outputs, [neg, zero, iou]
+
+
+def sam_feature_inputs():
+    return [helper.make_tensor_value_info("image_embed", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE]),
+            image_value("high_res_feats_0", TensorProto.FLOAT, SEG_SIZE, SEG_SIZE)]
+
+
+def sam_feedback_inputs():
+    return [helper.make_tensor_value_info("mask_input", TensorProto.FLOAT, [1, 1, SEG_LOW, SEG_LOW]),
+            helper.make_tensor_value_info("has_mask_input", TensorProto.FLOAT, [1])]
+
+
+def sam_decoder():
+    # softmax(sparse_bias) weighs the slots as attention under the additive key mask does: live
+    # slots equally, padding slots (bias -1e4) by an exact 0.
+    image_gain = helper.make_tensor("image_gain", TensorProto.FLOAT, [], [SAM_IMAGE_GAIN])
+    prompt_gain = helper.make_tensor("prompt_gain", TensorProto.FLOAT, [], [SAM_PROMPT_GAIN])
+    feedback_gain = helper.make_tensor("feedback_gain", TensorProto.FLOAT, [], [SAM_FEEDBACK_GAIN])
+    slot_axis = helper.make_tensor("slot_axis", TensorProto.INT64, [1], [1])
+    nodes = [helper.make_node("Mul", ["image_embed", "image_gain"], ["image_logits"]),
+             helper.make_node("Softmax", ["sparse_bias"], ["slot_weights"], axis=-1),
+             helper.make_node("Unsqueeze", ["slot_weights", "slot_axis"], ["slot_row"]),
+             helper.make_node("MatMul", ["slot_row", "sparse_embeddings"], ["pooled"]),
+             helper.make_node("ReduceMean", ["pooled"], ["prompt_mean"], axes=[1, 2], keepdims=1),
+             helper.make_node("Mul", ["prompt_mean", "prompt_gain"], ["prompt_logits"]),
+             helper.make_node("ReduceMean", ["mask_input"], ["feedback_mean"], axes=[1, 2, 3], keepdims=1),
+             helper.make_node("Mul", ["feedback_mean", "has_mask_input"], ["feedback_on"]),
+             helper.make_node("Mul", ["feedback_on", "feedback_gain"], ["feedback_logits"]),
+             helper.make_node("Add", ["image_logits", "prompt_logits"], ["prompted"]),
+             helper.make_node("Add", ["prompted", "feedback_logits"], ["object"])]
+    mask_nodes, outputs, mask_initializers = sam_masks("object")
     return model("fake_sam_decoder",
-                 [helper.make_node("Mul", ["image_embed", "neg"], ["inverse"]),
-                  helper.make_node("Mul", ["image_embed", "pos"], ["object"]),
-                  helper.make_node("Mul", ["image_embed", "zero"], ["nothing"]),
-                  helper.make_node("Concat", ["inverse", "object", "nothing"], ["masks"], axis=1),
-                  helper.make_node("Identity", ["iou"], ["iou_predictions"]),
-                  helper.make_node("MaxPool", ["masks"], ["low_res_masks"], kernel_shape=[4, 4], strides=[4, 4])],
-                 [helper.make_tensor_value_info("image_embed", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE]),
-                  image_value("high_res_feats_0", TensorProto.FLOAT, SEG_SIZE, SEG_SIZE)]
-                 + seg_prompt_inputs()
-                 + [helper.make_tensor_value_info("mask_input", TensorProto.FLOAT, [1, 1, low, low]),
-                    helper.make_tensor_value_info("has_mask_input", TensorProto.FLOAT, [1])],
-                 [helper.make_tensor_value_info("masks", TensorProto.FLOAT, [1, 3, SEG_SIZE, SEG_SIZE]),
-                  helper.make_tensor_value_info("iou_predictions", TensorProto.FLOAT, [1, 3]),
-                  helper.make_tensor_value_info("low_res_masks", TensorProto.FLOAT, [1, 3, low, low])],
-                 [neg, pos, zero, iou])
+                 nodes + mask_nodes,
+                 sam_feature_inputs()
+                 + [helper.make_tensor_value_info("sparse_embeddings", TensorProto.FLOAT,
+                                                  [1, SEG_PROMPT_SLOTS, SEG_PROMPT_DIM]),
+                    helper.make_tensor_value_info("sparse_bias", TensorProto.FLOAT, [1, SEG_PROMPT_SLOTS])]
+                 + sam_feedback_inputs(),
+                 outputs,
+                 [image_gain, prompt_gain, feedback_gain, slot_axis] + mask_initializers)
+
+
+def sam_decoder_points():
+    # The decoder signature before host prompt encoding, which the Segmenter must refuse.
+    image_gain = helper.make_tensor("image_gain", TensorProto.FLOAT, [], [SAM_IMAGE_GAIN])
+    mask_nodes, outputs, mask_initializers = sam_masks("object")
+    return model("fake_sam_decoder_points",
+                 [helper.make_node("Mul", ["image_embed", "image_gain"], ["object"])] + mask_nodes,
+                 sam_feature_inputs()
+                 + [helper.make_tensor_value_info("point_coords", TensorProto.FLOAT, [1, "points", 2]),
+                    helper.make_tensor_value_info("point_labels", TensorProto.FLOAT, [1, "points"])]
+                 + sam_feedback_inputs(),
+                 outputs,
+                 [image_gain] + mask_initializers)
 
 
 # The constant flow flow-constant.onnx returns, in pixels: dx then dy.
@@ -321,6 +444,7 @@ MODELS = {
     "seg-segnext-decoder.onnx": segnext_decoder,
     "seg-sam-encoder.onnx": sam_encoder,
     "seg-sam-decoder.onnx": sam_decoder,
+    "seg-sam-decoder-points.onnx": sam_decoder_points,
 }
 
 
@@ -343,6 +467,8 @@ def outputs():
     else:
         for name, make in MODELS.items():
             files[name] = make().SerializeToString(deterministic=True)
+        files["seg-prompts-golden.json"] = seg_prompts_golden()
+    files["seg-sam-prompt-encoder.bin"] = sam_prompt_weights()
     for name, make in NCNN_MODELS.items():
         param, weights = make()
         files[name + ".ncnn.param"] = param.encode("ascii")

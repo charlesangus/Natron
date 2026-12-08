@@ -15,8 +15,10 @@ For each package it downloads the asset into a fresh empty directory, checks its
 unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .onnx and writes
   <out>/packages/<package>.ncnn.dtmodel   zip of <package>/*.ncnn.param, *.ncnn.bin, config.json
                                           and the upstream LICENSE*/README* files
+                                          plus any non-ONNX files the manifest lists (e.g. prompt_encoder.bin), unchanged
   <out>/ncnn/<package>/                   the same param/bin files, loose
-  <out>/src/<package>/                    the original .onnx and config.json (bench-inference.py reads these)
+  <out>/src/<package>/                    the original .onnx, config.json and the listed non-ONNX files
+                                          (bench-inference.py reads these)
   <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx log tail on failure
   <fragment-out>                          manifest entries for the converted models, for the ncnn backend
 
@@ -27,6 +29,7 @@ converted at their own size.
 
 import argparse
 import hashlib
+import http.client
 import importlib.metadata
 import json
 import os
@@ -37,6 +40,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -52,6 +57,12 @@ REPO = Path(__file__).resolve().parent.parent.parent
 DEFAULT_MANIFEST = REPO / "Engine" / "Ai" / "data" / "ai_models.json"
 LOG_TAIL_LINES = 40
 ZIP_DATE = (1980, 1, 1, 0, 0, 0)
+
+# Release assets run to hundreds of MB and a read can stall on a busy link, so reads get a long
+# timeout and a failed fetch is retried with backoff.
+DOWNLOAD_ATTEMPTS = 5
+DOWNLOAD_READ_TIMEOUT = 600
+DOWNLOAD_BACKOFF = 15
 
 ONNX_DTYPES = {1: "f32", 10: "f16", 6: "i32", 7: "i64", 2: "u8", 3: "i8"}
 
@@ -69,6 +80,30 @@ def fresh_dir(parent, prefix):
     return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
 
 
+class ShortRead(Exception):
+    pass
+
+
+def transient(exc):
+    """Whether a failed fetch is worth retrying: network errors, server-side HTTP errors, short bodies."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code in (408, 429)
+    return isinstance(exc, (OSError, http.client.HTTPException, ShortRead))
+
+
+def fetch(url, size, target):
+    req = urllib.request.Request(url, headers={"User-Agent": "convert-ncnn-models"})
+    with urllib.request.urlopen(req, timeout=DOWNLOAD_READ_TIMEOUT) as resp, open(target, "wb") as out:
+        written = 0
+        for chunk in iter(lambda: resp.read(1 << 20), b""):
+            written += len(chunk)
+            if written > size:
+                raise RuntimeError("more than the manifest's %d bytes" % size)
+            out.write(chunk)
+    if target.stat().st_size != size:
+        raise ShortRead("size %d, manifest says %d" % (target.stat().st_size, size))
+
+
 def download(url, sha256, size, dest_dir, cache_dir):
     """Fetch url into dest_dir (a new empty directory); returns the verified file."""
     name = url.rsplit("/", 1)[-1]
@@ -78,16 +113,17 @@ def download(url, sha256, size, dest_dir, cache_dir):
         if cached.is_file() and sha256_file(cached) == sha256:
             shutil.copyfile(cached, target)
             return target
-    req = urllib.request.Request(url, headers={"User-Agent": "convert-ncnn-models"})
-    with urllib.request.urlopen(req, timeout=120) as resp, open(target, "wb") as out:
-        written = 0
-        for chunk in iter(lambda: resp.read(1 << 20), b""):
-            written += len(chunk)
-            if written > size:
-                raise RuntimeError("more than the manifest's %d bytes" % size)
-            out.write(chunk)
-    if target.stat().st_size != size:
-        raise RuntimeError("size %d, manifest says %d" % (target.stat().st_size, size))
+    attempts = 1 if url.startswith("file:") else DOWNLOAD_ATTEMPTS
+    for attempt in range(attempts):
+        try:
+            fetch(url, size, target)
+            break
+        except Exception as exc:
+            if attempt + 1 == attempts or not transient(exc):
+                raise
+            delay = DOWNLOAD_BACKOFF * 2 ** attempt
+            print("download %s: %s: %s; retrying in %d s" % (name, type(exc).__name__, exc, delay), flush=True)
+            time.sleep(delay)
     got = sha256_file(target)
     if got != sha256:
         raise RuntimeError("sha256 %s, manifest says %s" % (got, sha256))
@@ -359,8 +395,18 @@ def main():
         for d in (src_dir, ncnn_dir):
             d.mkdir(parents=True)
         onnx_files = sorted(p for p in extracted if p.suffix == ".onnx")
-        keep = [p for p in extracted if p.name == "config.json" or p.name.upper().startswith(("LICENSE", "README", "COPYING"))]
-        for p in onnx_files + [k for k in keep if k.name == "config.json"]:
+        extra_names = {Path(f).name for e in members for f in e["files"] if not f.endswith(".onnx")}
+        config_path = next((p for p in extracted if p.name == "config.json"), None)
+        if config_path is not None:
+            try:
+                prompt_file = json.loads(config_path.read_text()).get("attributes", {}).get("prompt_encoder")
+            except (ValueError, AttributeError):
+                prompt_file = None
+            if isinstance(prompt_file, str):
+                extra_names.add(Path(prompt_file).name)
+        keep = [p for p in extracted if p.name == "config.json" or p.name in extra_names
+                or p.name.upper().startswith(("LICENSE", "README", "COPYING"))]
+        for p in onnx_files + [k for k in keep if k.name == "config.json" or k.name in extra_names]:
             shutil.copyfile(p, src_dir / p.name)
 
         zip_members = []
@@ -414,7 +460,8 @@ def main():
                 "task": e["task"],
                 "name": e["name"],
                 "package": package + ".ncnn",
-                "files": [s + ".ncnn." + ext for s in stems for ext in ("param", "bin")],
+                "files": [s + ".ncnn." + ext for s in stems for ext in ("param", "bin")]
+                         + sorted(n for n in extra_names if n != "config.json" and any(k.name == n for k in keep)),
                 "url": "%s/%s.ncnn.dtmodel" % (args.release_base_url, package),
                 "sha256": prep["zipSha256"],
                 "size": prep["zipSize"],

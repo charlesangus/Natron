@@ -634,18 +634,30 @@ RotoObjectSelect::addPrompt(double time,
 
         return;
     }
-    if (prompt.kind == Prompt::eBox) {
-        bool boxes = false;
-        try {
-            boxes = (Segmenter::archFromConfig(model->config) == Segmenter::Arch::eSam);
-        } catch (const std::exception& e) {
-            setMessage(e.what());
+    int limit = 0;
+    try {
+        if ((prompt.kind == Prompt::eBox) && (Segmenter::archFromConfig(model->config) != Segmenter::Arch::eSam)) {
+            setMessage("This model takes no box prompts: click on the object, or pick a SAM 2.1 model.");
             redraw();
 
             return;
         }
-        if (!boxes) {
-            setMessage("This model takes no box prompts: click on the object, or pick a SAM 2.1 model.");
+        limit = Segmenter::userPromptLimit(model->config);
+    } catch (const std::exception& e) {
+        setMessage(e.what());
+        redraw();
+
+        return;
+    }
+    if (limit > 0) {
+        int used = (prompt.kind == Prompt::eBox) ? 2 : 1;
+        if (time == _promptsTime) {
+            for (const Prompt& p : _prompts) {
+                used += (p.kind == Prompt::eBox) ? 2 : 1;
+            }
+        }
+        if (used > limit) {
+            setMessage(SegmentationPrompts::tooManyPromptsMessage(limit));
             redraw();
 
             return;
@@ -919,11 +931,10 @@ RotoObjectSelect::runJob(Job* job)
         }
 
         if (!job->segmenter || (job->segmenterModelId != job->key.modelId)) {
-            if (job->model.files.size() < 2) {
-                throw std::runtime_error("The model package lacks its encoder or decoder.");
-            }
-            job->segmenter = std::make_shared<Segmenter>(job->model.files[0], job->model.files[1], job->model.config,
-                                                         AiSessionOptions::forModel(*job->model.entry, job->model.files[0], AiGraphOptimization::eAll));
+            std::string encoderPath, decoderPath;
+            Segmenter::selectModelFiles(job->model.files, &encoderPath, &decoderPath);
+            job->segmenter = std::make_shared<Segmenter>(encoderPath, decoderPath, job->model.config,
+                                                         AiSessionOptions::forModel(*job->model.entry, encoderPath, AiGraphOptimization::eAll));
             job->segmenterModelId = job->key.modelId;
         }
         Job* abortSource = job;

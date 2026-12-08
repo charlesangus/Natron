@@ -30,12 +30,19 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <QtCore/QFile>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/MaskTrace.h"
@@ -105,15 +112,24 @@ iouWithDisc(const std::vector<float>& mask,
     return unionCount ? (double)intersection / (double)unionCount : 0.;
 }
 
+// The prompt-encoder weights beside the fake SAM decoder in Tests/fixtures/ai.
+const char* const kSamWeights = "seg-sam-prompt-encoder.bin";
+
+// The fake SAM decoder's object logit per unit of mean live prompt embedding (make-test-models.py).
+const double kSamPromptGain = 0.25;
+
+const std::string kSamAttributes = std::string(",\"prompt_points\":32,\"prompt_encoder\":\"") + kSamWeights + "\"";
+
 ModelConfig
-fakeConfig(const char* arch)
+fakeConfig(const char* arch,
+           const std::string& attributes = std::string())
 {
     ModelConfig config;
 
     config.id = std::string("test-") + arch;
     config.task = "mask";
     config.arch = arch;
-    config.attributesJson = "{\"input_size\":64}";
+    config.attributesJson = "{\"input_size\":64" + attributes + "}";
 
     return config;
 }
@@ -123,15 +139,49 @@ fakeSegNext()
 {
     return std::unique_ptr<Segmenter>(new Segmenter(AiTest::modelPath("seg-segnext-encoder.onnx"),
                                                     AiTest::modelPath("seg-segnext-decoder.onnx"),
-                                                    fakeConfig("segnext"), AiTest::cpuOptions(), AiTest::backend()));
+                                                    fakeConfig("segnext", ",\"click_radius\":5"), AiTest::cpuOptions(), AiTest::backend()));
 }
 
 std::unique_ptr<Segmenter>
-fakeSam()
+fakeSam(const std::string& attributes = kSamAttributes,
+        const char* decoder = "seg-sam-decoder.onnx")
 {
     return std::unique_ptr<Segmenter>(new Segmenter(AiTest::modelPath("seg-sam-encoder.onnx"),
-                                                    AiTest::modelPath("seg-sam-decoder.onnx"),
-                                                    fakeConfig("sam2"), AiTest::cpuOptions(), AiTest::backend()));
+                                                    AiTest::modelPath(decoder),
+                                                    fakeConfig("sam2", attributes), AiTest::cpuOptions(), AiTest::backend()));
+}
+
+// What the call throws as AiError, or an empty string when it does not.
+std::string
+aiErrorOf(const std::function<void()>& call)
+{
+    try {
+        call();
+    } catch (const AiError& e) {
+        return e.what();
+    }
+
+    return std::string();
+}
+
+QJsonValue
+jsonField(const QJsonObject& object,
+          const char* name)
+{
+    return object.value(QLatin1String(name));
+}
+
+// tools/ai/make-test-models.py's encodings of a few prompt sets by tools/ai/bench-inference.py.
+QJsonObject
+promptsGolden()
+{
+    QFile file(QString::fromStdString(AiTest::modelPath("seg-prompts-golden.json")));
+
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QJsonObject();
+    }
+
+    return QJsonDocument::fromJson(file.readAll()).object();
 }
 
 SegmentationKey
@@ -159,6 +209,53 @@ point(float x,
     p.label = label;
 
     return p;
+}
+
+// [x, y, label] triples.
+std::vector<SegmentationPoint>
+goldenPoints(const QJsonArray& array)
+{
+    std::vector<SegmentationPoint> points;
+
+    for (const QJsonValue& value : array) {
+        const QJsonArray triple = value.toArray();
+        points.push_back(point((float)triple.at(0).toDouble(), (float)triple.at(1).toDouble(), triple.at(2).toInt()));
+    }
+
+    return points;
+}
+
+// The fake SAM decoder's inputs for the prompt tensors, on an all-zero image with no mask feedback.
+std::map<std::string, Tensor>
+samDecoderInputs(const Tensor& embeddings,
+                 const Tensor& bias)
+{
+    std::map<std::string, Tensor> inputs;
+
+    inputs["image_embed"] = Tensor(std::vector<int64_t> { 1, 1, 64, 64 });
+    inputs["high_res_feats_0"] = Tensor(std::vector<int64_t> { 1, 3, 64, 64 });
+    inputs["sparse_embeddings"] = embeddings;
+    inputs["sparse_bias"] = bias;
+    inputs["mask_input"] = Tensor(std::vector<int64_t> { 1, 1, 16, 16 });
+    inputs["has_mask_input"] = Tensor(std::vector<int64_t> { 1 });
+
+    return inputs;
+}
+
+// The largest distance of the object mask (channel 1 of masks) from value.
+double
+objectMaskError(const Tensor& masks,
+                double value)
+{
+    const std::size_t plane = (std::size_t)masks.dim(2) * masks.dim(3);
+    const float* object = masks.data() + plane;
+    double error = 0.;
+
+    for (std::size_t i = 0; i < plane; ++i) {
+        error = std::max(error, std::fabs((double)object[i] - value));
+    }
+
+    return error;
 }
 
 // The traced outlines' matte (holes cut out), sampled at pixel centres of a width x height grid.
@@ -520,6 +617,283 @@ TEST_F(AiSegmentation, SamRoutesEncoderOutputsAndPicksTheBestMask)
     box.y2 = 42.f;
     mask = seg->segment({}, { box }, 0.5f);
     EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
+}
+
+TEST(AiSegmentationPrompts, SamWeightsFileIsReadAndCheckedForSize)
+{
+    const std::vector<uint8_t> bytes = AiTest::fixtureBytes(kSamWeights);
+    ASSERT_EQ(212u, bytes.size());
+
+    const SamPromptWeights weights = SegmentationPrompts::parseSamWeights(bytes, kSamWeights);
+    EXPECT_EQ(8, weights.embedDim);
+    EXPECT_EQ(4, weights.numFrequencies);
+    EXPECT_EQ(4, weights.numLabels);
+    ASSERT_EQ(8u, weights.gaussian.size());
+    EXPECT_FLOAT_EQ(0.25f, weights.gaussian[0]);
+    EXPECT_FLOAT_EQ(0.5f, weights.gaussian[4]);
+    ASSERT_EQ(32u, weights.pointEmbeddings.size());
+    EXPECT_FLOAT_EQ(0.5f, weights.pointEmbeddings[8]);
+    ASSERT_EQ(8u, weights.notAPoint.size());
+    EXPECT_FLOAT_EQ(1.f, weights.notAPoint[0]);
+    EXPECT_FLOAT_EQ(0.5625f, weights.notAPoint[7]);
+
+    std::vector<uint8_t> broken(bytes.begin(), bytes.end() - 4);
+    EXPECT_THROW(SegmentationPrompts::parseSamWeights(broken, "short"), AiError);
+    broken = bytes;
+    broken.push_back(0);
+    EXPECT_THROW(SegmentationPrompts::parseSamWeights(broken, "long"), AiError);
+    EXPECT_THROW(SegmentationPrompts::parseSamWeights(std::vector<uint8_t>(bytes.begin(), bytes.begin() + 12), "header"), AiError);
+    broken = bytes;
+    broken[0] = 'X';
+    EXPECT_THROW(SegmentationPrompts::parseSamWeights(broken, "magic"), AiError);
+    broken = bytes;
+    broken[4] = 2;
+    EXPECT_THROW(SegmentationPrompts::parseSamWeights(broken, "version"), AiError);
+    broken = bytes;
+    broken[16] = 3;
+    EXPECT_THROW(SegmentationPrompts::parseSamWeights(broken, "labels"), AiError);
+
+    EXPECT_NE(std::string::npos,
+              aiErrorOf([] { SegmentationPrompts::readSamWeights(AiTest::modelPath("no-such-prompt-encoder.bin")); }).find("missing"));
+}
+
+TEST(AiSegmentationPrompts, SamEmbeddingsMatchTheReferenceEncoder)
+{
+    const QJsonObject golden = promptsGolden();
+    ASSERT_FALSE(golden.isEmpty());
+    const std::string weightsName = jsonField(golden, "weights").toString().toStdString();
+    const SamPromptWeights weights = SegmentationPrompts::readSamWeights(AiTest::modelPath(weightsName.c_str()));
+    const QJsonArray cases = jsonField(golden, "sam").toArray();
+    ASSERT_EQ(2, cases.size());
+
+    for (const QJsonValue& value : cases) {
+        const QJsonObject c = value.toObject();
+        const int slotCount = jsonField(c, "slots").toInt();
+        const std::vector<SegmentationPoint> points = goldenPoints(jsonField(c, "points").toArray());
+        Tensor embeddings, bias;
+        SegmentationPrompts::encodeSam(points, weights, slotCount, jsonField(c, "inputSize").toInt(),
+                                       (float)jsonField(c, "scale").toDouble(), &embeddings, &bias);
+        ASSERT_EQ(3u, embeddings.rank());
+        EXPECT_EQ(slotCount, embeddings.dim(1));
+        EXPECT_EQ(weights.embedDim, embeddings.dim(2));
+        ASSERT_EQ(2u, bias.rank());
+        EXPECT_EQ(slotCount, bias.dim(1));
+
+        // sinf and numpy's float32 sin may differ in the last bit.
+        const QJsonArray wantEmbeddings = jsonField(c, "embeddings").toArray();
+        ASSERT_EQ((std::size_t)wantEmbeddings.size(), embeddings.size());
+        for (std::size_t i = 0; i < embeddings.size(); ++i) {
+            EXPECT_NEAR(wantEmbeddings.at((int)i).toDouble(), embeddings.data()[i], 1e-6) << points.size() << " points, value " << i;
+        }
+        const QJsonArray wantBias = jsonField(c, "bias").toArray();
+        ASSERT_EQ((std::size_t)wantBias.size(), bias.size());
+        for (std::size_t i = 0; i < bias.size(); ++i) {
+            EXPECT_EQ((float)wantBias.at((int)i).toDouble(), bias.data()[i]) << points.size() << " points, slot " << i;
+        }
+    }
+
+    // The points and the two not-a-point slots after them must fit.
+    Tensor embeddings, bias;
+    EXPECT_NO_THROW(SegmentationPrompts::encodeSam(std::vector<SegmentationPoint>(30, point(1.f, 1.f)), weights, 32, 64, 1.f, &embeddings, &bias));
+    EXPECT_THROW(SegmentationPrompts::encodeSam(std::vector<SegmentationPoint>(31, point(1.f, 1.f)), weights, 32, 64, 1.f, &embeddings, &bias), AiError);
+    EXPECT_THROW(SegmentationPrompts::encodeSam({ point(1.f, 1.f, 4) }, weights, 32, 64, 1.f, &embeddings, &bias), AiError);
+}
+
+TEST(AiSegmentationPrompts, SegNextClickMapsMatchTheReference)
+{
+    const QJsonObject golden = promptsGolden();
+    ASSERT_FALSE(golden.isEmpty());
+    const QJsonArray cases = jsonField(golden, "clickMaps").toArray();
+    ASSERT_EQ(2, cases.size());
+
+    for (const QJsonValue& value : cases) {
+        const QJsonObject c = value.toObject();
+        const int size = jsonField(c, "size").toInt();
+        const Tensor maps = SegmentationPrompts::segNextClickMaps(goldenPoints(jsonField(c, "points").toArray()), size,
+                                                                  jsonField(c, "radius").toInt(), (float)jsonField(c, "scale").toDouble());
+        ASSERT_EQ(4u, maps.rank());
+        ASSERT_EQ(2, maps.dim(1));
+        ASSERT_EQ(size, maps.dim(2));
+        ASSERT_EQ(size, maps.dim(3));
+
+        const std::size_t plane = (std::size_t)size * size;
+        std::vector<float> want(2 * plane, 0.f);
+        for (const QJsonValue& index : jsonField(c, "positive").toArray()) {
+            want[(std::size_t)index.toInt()] = 1.f;
+        }
+        for (const QJsonValue& index : jsonField(c, "negative").toArray()) {
+            want[plane + (std::size_t)index.toInt()] = 1.f;
+        }
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            EXPECT_EQ(want[i], maps.data()[i]) << "size " << size << ", value " << i;
+        }
+    }
+}
+
+/*
+ * The fake SAM decoder's object logit on an all-zero image is 0.25 times the mean of the embeddings
+ * of the live slots, weighted through softmax(sparse_bias). Padded to the fixed slot count, k points
+ * must give what the k live slots alone give; the same tensors with every slot live must not.
+ */
+TEST_F(AiSegmentation, SamPaddingSlotsLeaveTheMaskAsTheLiveSlotsMakeIt)
+{
+    const std::shared_ptr<InferenceSession> decoder = InferenceSession::open(AiTest::modelPath("seg-sam-decoder.onnx"), AiTest::cpuOptions(), AiTest::backend());
+    ASSERT_TRUE(decoder != nullptr);
+    const SamPromptWeights weights = SegmentationPrompts::readSamWeights(AiTest::modelPath(kSamWeights));
+    const int slotCount = SegmentationPrompts::kSamDefaultSlots;
+    const int dim = weights.embedDim;
+
+    for (int k : { 1, 3, Segmenter::userPromptLimit(fakeConfig("sam2", kSamAttributes)) }) {
+        std::vector<SegmentationPoint> points;
+        for (int i = 0; i < k; ++i) {
+            points.push_back(point(3.f + 2.f * i, 60.f - 1.5f * i, i % SegmentationPrompts::kSamLabels));
+        }
+        Tensor embeddings, bias;
+        SegmentationPrompts::encodeSam(points, weights, slotCount, 64, 1.f, &embeddings, &bias);
+
+        const int live = k + SegmentationPrompts::kSamNotAPointSlots;
+        double sum = 0.;
+        for (int i = 0; i < live * dim; ++i) {
+            sum += embeddings.data()[i];
+        }
+        const double expected = kSamPromptGain * sum / (double)(live * dim);
+
+        const Tensor masks = decoder->run(samDecoderInputs(embeddings, bias)).at("masks");
+        ASSERT_EQ(4u, masks.rank());
+        ASSERT_EQ(3, masks.dim(1));
+        EXPECT_LT(objectMaskError(masks, expected), 1e-5) << k << " points";
+
+        const Tensor unmasked = decoder->run(samDecoderInputs(embeddings, Tensor(std::vector<int64_t> { 1, slotCount }))).at("masks");
+        EXPECT_GT(objectMaskError(unmasked, expected), 1e-3) << k << " points: the padding slots must reach the mask when live";
+    }
+}
+
+TEST_F(AiSegmentation, ModelFilesAreChosenByStemNotPosition)
+{
+    std::string encoder, decoder;
+
+    Segmenter::selectModelFiles({ "/p/decoder.onnx", "/p/encoder.onnx", "/p/prompt_encoder.bin" }, &encoder, &decoder);
+    EXPECT_EQ("/p/encoder.onnx", encoder);
+    EXPECT_EQ("/p/decoder.onnx", decoder);
+    Segmenter::selectModelFiles({ "/p/decoder.ncnn.param", "/p/encoder.ncnn.param", "/p/prompt_encoder.bin" }, &encoder, &decoder);
+    EXPECT_EQ("/p/encoder.ncnn.param", encoder);
+    EXPECT_EQ("/p/decoder.ncnn.param", decoder);
+    EXPECT_THROW(Segmenter::selectModelFiles({ "/p/decoder.onnx", "/p/prompt_encoder.bin" }, &encoder, &decoder), AiError);
+    EXPECT_THROW(Segmenter::selectModelFiles({ "/p/encoder.onnx" }, &encoder, &decoder), AiError);
+}
+
+TEST_F(AiSegmentation, SamRefusesMorePromptsThanItsLimit)
+{
+    const std::string message = "This model takes at most 26 prompt points, a box counting as two: remove a prompt or clear.";
+    EXPECT_EQ(message, SegmentationPrompts::tooManyPromptsMessage(26));
+    EXPECT_EQ(26, Segmenter::userPromptLimit(fakeConfig("sam2", kSamAttributes)));
+    EXPECT_EQ(0, Segmenter::userPromptLimit(fakeConfig("segnext")));
+
+    std::unique_ptr<Segmenter> seg = fakeSam();
+    const std::vector<uint8_t> image = discImage(64, 64, { { 30., 26., 14. } });
+    seg->encode(image.data(), 64, 64, key(1));
+
+    std::vector<SegmentationPoint> points;
+    for (int i = 0; i < 26; ++i) {
+        points.push_back(point(20.f + (float)(i % 6) * 3.f, 18.f + (float)(i / 6) * 3.f));
+    }
+    EXPECT_EQ((std::size_t)64 * 64, seg->decode(points).size());
+    // The refinement passes add up to four slots on top of the user's limit.
+    EXPECT_EQ((std::size_t)64 * 64, seg->segment(points, {}, 0.5f, 3).size());
+
+    std::vector<SegmentationPoint> tooMany = points;
+    tooMany.push_back(point(30.f, 26.f));
+    EXPECT_EQ(message, aiErrorOf([&] { seg->decode(tooMany); }));
+    EXPECT_EQ(message, aiErrorOf([&] { seg->segment(tooMany, {}, 0.5f); }));
+
+    // A box takes two slots.
+    SegmentationBox box;
+    box.x1 = 14.f;
+    box.y1 = 10.f;
+    box.x2 = 46.f;
+    box.y2 = 42.f;
+    const std::vector<SegmentationPoint> fits(points.begin(), points.end() - 2);
+    EXPECT_EQ((std::size_t)64 * 64, seg->decode(fits, { box }).size());
+    const std::vector<SegmentationPoint> overByOne(points.begin(), points.end() - 1);
+    EXPECT_EQ(message, aiErrorOf([&] { seg->decode(overByOne, { box }); }));
+    EXPECT_EQ(message, aiErrorOf([&] { seg->segment(overByOne, { box }, 0.5f); }));
+}
+
+TEST_F(AiSegmentation, SegNextHasNoPromptLimitAndSeesTheClickMaps)
+{
+    std::unique_ptr<Segmenter> seg = fakeSegNext();
+    const std::vector<uint8_t> image = discImage(64, 64, { { 30., 26., 14. } });
+    seg->encode(image.data(), 64, 64, key(1));
+
+    std::vector<SegmentationPoint> many;
+    for (int i = 0; i < 40; ++i) {
+        many.push_back(point(25.f + (float)(i % 8), 20.f + (float)(i / 8)));
+    }
+    EXPECT_EQ((std::size_t)64 * 64, seg->decode(many).size());
+
+    // A negative click on the object lowers the mask exactly within click_radius (5) of it, and a
+    // decode with no feedback is the same as one without the click everywhere else. The two clicks'
+    // disks are apart, and both inside the object.
+    const std::vector<uint8_t> big = discImage(64, 64, { { 32., 32., 20. } });
+    seg->encode(big.data(), 64, 64, key(2));
+    const SegmentationPoint positiveClick = point(40.f, 32.f);
+    seg->resetRefinement();
+    const std::vector<float> positive = seg->decode({ positiveClick });
+    seg->resetRefinement();
+    const std::vector<float> both = seg->decode({ positiveClick, point(26.f, 32.f, SegmentationPoint::eLabelNegative) });
+    ASSERT_EQ(positive.size(), both.size());
+    int lowered = 0;
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            const std::size_t i = (std::size_t)y * 64 + x;
+            if ((x - 26) * (x - 26) + (y - 32) * (y - 32) <= 25) {
+                EXPECT_LT(both[i], positive[i]) << x << "," << y;
+                EXPECT_GT(both[i], 0.5f) << x << "," << y;
+                ++lowered;
+            } else {
+                EXPECT_EQ(positive[i], both[i]) << x << "," << y;
+            }
+        }
+    }
+    EXPECT_EQ(81, lowered);
+}
+
+TEST_F(AiSegmentation, MaskFeedbackCarriesBetweenDecodes)
+{
+    // SAM: the fake decoder adds a quarter of the mean fed-back logit while has_mask_input is set.
+    std::unique_ptr<Segmenter> sam = fakeSam();
+    const std::vector<uint8_t> disc = discImage(64, 64, { { 30., 26., 14. } });
+    sam->encode(disc.data(), 64, 64, key(1));
+    const std::vector<float> first = sam->decode({ point(30.f, 26.f) });
+    const std::vector<float> second = sam->decode({ point(30.f, 26.f) });
+    EXPECT_GT(std::fabs(second[0] - first[0]), 1e-4f) << "the second decode is fed the first's mask";
+    sam->resetRefinement();
+    EXPECT_TRUE(first == sam->decode({ point(30.f, 26.f) })) << "a reset starts without feedback";
+
+    // SegNext: the fake decoder adds 4 times the fed-back probability; on mid grey that shows.
+    std::unique_ptr<Segmenter> segNext = fakeSegNext();
+    const std::vector<uint8_t> grey((std::size_t)64 * 64 * 3, 128);
+    segNext->encode(grey.data(), 64, 64, key(2));
+    const std::vector<float> before = segNext->decode({ point(32.f, 32.f) });
+    const std::vector<float> after = segNext->decode({ point(32.f, 32.f) });
+    EXPECT_GT(after[0] - before[0], 0.1f);
+    segNext->resetRefinement();
+    EXPECT_TRUE(before == segNext->decode({ point(32.f, 32.f) }));
+}
+
+TEST_F(AiSegmentation, DecodersAndWeightsOutsideTheContractAreRefused)
+{
+    EXPECT_NE(std::string::npos, aiErrorOf([] { fakeSam(kSamAttributes, "seg-sam-decoder-points.onnx"); }).find("point coordinates"));
+    EXPECT_NE(std::string::npos,
+              aiErrorOf([] { fakeSam(",\"prompt_points\":32,\"prompt_encoder\":\"no-such-prompt-encoder.bin\""); }).find("missing"));
+    // The decoder takes 32 slots.
+    EXPECT_FALSE(aiErrorOf([] { fakeSam(std::string(",\"prompt_points\":16,\"prompt_encoder\":\"") + kSamWeights + "\""); }).empty());
+    EXPECT_NE(std::string::npos,
+              aiErrorOf([] { fakeSam(std::string(",\"prompt_points\":32,\"prompt_encoder\":\"../") + kSamWeights + "\""); }).find("not a file name"));
+    EXPECT_THROW(Segmenter::userPromptLimit(fakeConfig("sam2", ",\"prompt_points\":3")), AiError);
+    // Without the attributes, prompt_encoder.bin is looked for and is not there.
+    EXPECT_FALSE(aiErrorOf([] { fakeSam(std::string()); }).empty());
+    EXPECT_TRUE(aiErrorOf([] { fakeSam(); }).empty());
 }
 
 TEST(AiSegmentationSeeds, OnlyPromptedAreasAreKept)

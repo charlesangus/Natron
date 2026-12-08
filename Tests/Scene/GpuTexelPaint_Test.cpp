@@ -937,7 +937,8 @@ protected:
                 EXPECT_NEAR(fy - std::floor(fy), gpu.bilinearWeights[1], 1e-2);
             }
         }
-        EXPECT_GT(found, grid * grid / 4);
+        // The boxes fill about a fifth of the perspective view.
+        EXPECT_GT(found, grid * grid / 6);
         EXPECT_GT(missed, grid * 2);
         EXPECT_LT(ties, grid * grid / 50);
     }

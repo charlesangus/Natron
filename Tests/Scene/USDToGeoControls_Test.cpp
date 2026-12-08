@@ -424,7 +424,7 @@ const char* const kRotatedNormalsScene = "#usda 1.0\n"
                                          "    }\n"
                                          "}\n";
 
-// A points prim and a linear curve, each with a constant primvar c and constant widths.
+// A points prim and a linear curve, each with a constant primvar c and constant widths (pscale is half a width).
 const char* const kPointsAndCurvesScene = "#usda 1.0\n"
                                           "(\n"
                                           "    metersPerUnit = 0.01\n"
@@ -1412,8 +1412,8 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsOnPointsAndCurves)
         ASSERT_EQ(detail->primitiveCount(), GeoIndex(1));
         EXPECT_EQ(prefix(floatsOf(*detail, eGeoAttribClassPoint, "c"), 3), (std::vector<float>(3, 4.f))) << "option " << (int)option;
         EXPECT_EQ(floatsOf(*detail, eGeoAttribClassPrimitive, "c"), (std::vector<float> { 5.f })) << "option " << (int)option;
-        EXPECT_EQ(prefix(floatsOf(*detail, eGeoAttribClassPoint, "pscale"), 3), (std::vector<float>(3, .5f))) << "option " << (int)option;
-        EXPECT_EQ(floatsOf(*detail, eGeoAttribClassPrimitive, "pscale"), (std::vector<float> { .25f })) << "option " << (int)option;
+        EXPECT_EQ(prefix(floatsOf(*detail, eGeoAttribClassPoint, "pscale"), 3), (std::vector<float>(3, .25f))) << "option " << (int)option;
+        EXPECT_EQ(floatsOf(*detail, eGeoAttribClassPrimitive, "pscale"), (std::vector<float> { .125f })) << "option " << (int)option;
         EXPECT_TRUE(detail->findAttribute(eGeoAttribClassDetail, "c") == nullptr) << "option " << (int)option;
     }
 
@@ -1423,14 +1423,14 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsOnPointsAndCurves)
     EXPECT_EQ(classOf(*point, "c"), (int)eGeoAttribClassPoint);
     EXPECT_EQ(floatsOf(*point, eGeoAttribClassPoint, "c"), (std::vector<float> { 4.f, 4.f, 4.f, 5.f, 5.f, 5.f }));
     EXPECT_EQ(classOf(*point, "pscale"), (int)eGeoAttribClassPoint);
-    EXPECT_EQ(floatsOf(*point, eGeoAttribClassPoint, "pscale"), (std::vector<float> { .5f, .5f, .5f, .25f, .25f, .25f }));
+    EXPECT_EQ(floatsOf(*point, eGeoAttribClassPoint, "pscale"), (std::vector<float> { .25f, .25f, .25f, .125f, .125f, .125f }));
 
     setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsVertex);
     const GeoDetailConstPtr vertex = evaluate(toGeo);
     ASSERT_TRUE(vertex != nullptr);
     EXPECT_EQ(prefix(floatsOf(*vertex, eGeoAttribClassPoint, "c"), 3), (std::vector<float>(3, 4.f)));
     EXPECT_EQ(floatsOf(*vertex, eGeoAttribClassVertex, "c"), (std::vector<float>(3, 5.f)));
-    EXPECT_EQ(floatsOf(*vertex, eGeoAttribClassVertex, "pscale"), (std::vector<float>(3, .25f)));
+    EXPECT_EQ(floatsOf(*vertex, eGeoAttribClassVertex, "pscale"), (std::vector<float>(3, .125f)));
 
     setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsDetail);
     const GeoDetailConstPtr onDetail = evaluate(toGeo);

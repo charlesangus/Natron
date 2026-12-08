@@ -292,7 +292,37 @@ GpuTexelPaint::GpuTexelPaint(GpuKernelRegistry& registry,
 {
 }
 
-GpuTexelPaint::~GpuTexelPaint() = default;
+GpuTexelPaint::~GpuTexelPaint()
+{
+    awaitCompose();
+    if (composeTimeline_ != VK_NULL_HANDLE) {
+        const VkDevice vk = device_.device();
+        const VkSemaphore timeline = composeTimeline_;
+        device_.destroyWhenRetired([vk, timeline]() { vkDestroySemaphore(vk, timeline, nullptr); });
+    }
+}
+
+GpuStatus
+GpuTexelPaint::awaitCompose()
+{
+    if (composeReached_ == composeSubmitted_) {
+        return {};
+    }
+    const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+    GpuStatus s = device_.waitSemaphore(composeTimeline_, composeSubmitted_, 30'000'000'000ull);
+    counters_.submitWaitNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
+    composeReached_ = composeSubmitted_;
+    if (!s.ok()) {
+        if (s.result == VK_TIMEOUT) {
+            device_.abandonInFlightWork("GpuTexelPaint::awaitCompose");
+            s.result = VK_ERROR_DEVICE_LOST;
+        }
+        uploadStaging_.reset();
+        readStaging_.reset();
+    }
+
+    return s;
+}
 
 void
 GpuTexelPaint::setStop(std::function<bool()> stop)
@@ -365,8 +395,12 @@ GpuTexelPaint::surfaceSide() const
 }
 
 GpuStatus
-GpuTexelPaint::run(const std::function<GpuStatus(GpuRecordContext&)>& record)
+GpuTexelPaint::run(const std::function<GpuStatus(GpuRecordContext&)>& record,
+                   bool wait)
 {
+    if (GpuStatus s = awaitCompose(); !s.ok()) {
+        return s;
+    }
     std::unique_ptr<GpuRecordContext> ctx;
     GpuStatus s = GpuRecordContext::createRaster(registry_, ctx, nullptr, pipelines_);
     if (!s.ok()) {
@@ -375,8 +409,20 @@ GpuTexelPaint::run(const std::function<GpuStatus(GpuRecordContext&)>& record)
     if (stop_) {
         ctx->setAbortCheck(stop_);
     }
-    s = record(*ctx);
+    if (s.ok() && !wait && (composeTimeline_ == VK_NULL_HANDLE)) {
+        s = device_.createTimelineSemaphore(0, composeTimeline_);
+    }
     if (s.ok()) {
+        s = record(*ctx);
+    }
+    if (s.ok() && !wait) {
+        bool submitted = false;
+        s = ctx->submitAndRetire({ composeTimeline_, composeSubmitted_ + 1 }, 30'000'000'000ull, stop_, &submitted);
+        ++counters_.submits;
+        if (submitted) {
+            ++composeSubmitted_;
+        }
+    } else if (s.ok()) {
         const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
         s = ctx->submitAndWait(30'000'000'000ull, stop_);
         ++counters_.submits;
@@ -408,6 +454,9 @@ GpuTexelPaint::stage(const Upload& upload)
 {
     if (upload.bytes.empty()) {
         return {};
+    }
+    if (GpuStatus s = awaitCompose(); !s.ok()) {
+        return s;
     }
     if (uploadStaging_.size() < upload.bytes.size()) {
         uploadStaging_.reset();
@@ -943,7 +992,7 @@ GpuTexelPaint::assignPaintSlots(std::span<const PageKey> keys)
 void
 GpuTexelPaint::addPageCopies(Upload& upload,
                              std::span<const PageKey> keys,
-                             VkDeviceSize at)
+                             std::span<const VkDeviceSize> offsets)
 {
     if (keys.empty()) {
         return;
@@ -951,7 +1000,7 @@ GpuTexelPaint::addPageCopies(Upload& upload,
     const VkDeviceSize zeros = upload.reserve(std::size_t(kTexelWordBytes));
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const VkDeviceSize slot = paintSlots_.find(keys[i])->second;
-        const VkDeviceSize from = at + i * kPageBytes;
+        const VkDeviceSize from = offsets[i];
         upload.copies.push_back(Upload::Copy { &pre_, from, slot * kPageBytes, kPageBytes });
         upload.copies.push_back(Upload::Copy { &out_, from, slot * kPageBytes, kPageBytes });
         for (const GpuBuffer* words : { &mask_, &laid_, &filled_ }) {
@@ -973,7 +1022,12 @@ GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
         return s;
     }
     Upload upload;
-    addPageCopies(upload, keys, upload.add(std::as_bytes(data)));
+    const VkDeviceSize at = upload.add(std::as_bytes(data));
+    std::vector<VkDeviceSize> offsets(keys.size());
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        offsets[i] = at + i * kPageBytes;
+    }
+    addPageCopies(upload, keys, offsets);
     s = stage(upload);
     if (s.ok()) {
         s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload); });
@@ -988,7 +1042,8 @@ GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
 GpuStatus
 GpuTexelPaint::planPages(std::span<const PageKey> keys,
                          const ReadPages& readPages,
-                         Upload& upload)
+                         Upload& upload,
+                         std::span<const PageKey> around)
 {
     std::set<PageKey> unique;
     for (const PageKey& key : keys) {
@@ -1002,7 +1057,17 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
     if (!readPages) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "a page the stroke reaches was not uploaded");
     }
+    const std::set<PageKey> wanted(keys.begin(), keys.end());
+    std::set<PageKey> ring;
+    for (const PageKey& key : around) {
+        if ((key.tile >= 1001) && !wanted.count(key) && !paintSlots_.count(key) && !belowSlots_.count(key)) {
+            ring.insert(key);
+        }
+    }
+    // One read, in row order, so that a row's file bands are decoded once for the painted pages and
+    // the pages around them alike.
     std::vector<PageKey> missing(unique.begin(), unique.end());
+    missing.insert(missing.end(), ring.begin(), ring.end());
     std::sort(missing.begin(), missing.end(), rowMajor);
     const VkDeviceSize at = upload.reserve(missing.size() * std::size_t(kPageBytes));
     std::string error;
@@ -1012,10 +1077,29 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
 
         return stopped;
     }
-    counters_.pagesRead += missing.size();
-    const GpuStatus s = assignPaintSlots(missing);
-    if (s.ok()) {
-        addPageCopies(upload, missing, at);
+    std::vector<PageKey> painted;
+    std::vector<VkDeviceSize> paintedFrom;
+    std::vector<PageKey> held;
+    std::vector<VkDeviceSize> heldFrom;
+    for (std::size_t i = 0; i < missing.size(); ++i) {
+        const bool paints = unique.count(missing[i]) != 0;
+        (paints ? painted : held).push_back(missing[i]);
+        (paints ? paintedFrom : heldFrom).push_back(at + i * kPageBytes);
+    }
+    counters_.pagesRead += painted.size();
+    counters_.belowPagesRead += held.size();
+    GpuStatus s = assignPaintSlots(painted);
+    if (!s.ok()) {
+        return s;
+    }
+    addPageCopies(upload, painted, paintedFrom);
+    // Without room for them, compose() reads the pages around again when it needs them.
+    if (!held.empty() && growAtlases({ { &below_, kPageBytes } }, belowCapacity_, uint32_t(belowSlots_.size() + held.size())).ok()) {
+        for (std::size_t i = 0; i < held.size(); ++i) {
+            const uint32_t slot = uint32_t(belowSlots_.size());
+            belowSlots_[held[i]] = slot;
+            upload.copies.push_back(Upload::Copy { &below_, heldFrom[i], VkDeviceSize(slot) * kPageBytes, kPageBytes });
+        }
     }
 
     return s;
@@ -1046,7 +1130,8 @@ GpuTexelPaint::layDabs(const Brush& brush,
                        std::span<const PageKey> pages,
                        const ReadPages& readPages,
                        std::span<const std::vector<PageKey>> reached,
-                       const ReadBack* readBack)
+                       const ReadBack* readBack,
+                       std::span<const PageKey> around)
 {
     if (!meshesSet_ || !cameraSet_ || (size_ <= 0)) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "laying dabs needs meshes, a camera and a tile size");
@@ -1075,7 +1160,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
 
     // Pages are read before any slot is taken, so that a stopped read leaves the painter as it was.
     Upload upload;
-    GpuStatus s = planPages(paintKeys, readPages, upload);
+    GpuStatus s = planPages(paintKeys, readPages, upload, around);
     if (!s.ok()) {
         return s;
     }
@@ -1679,7 +1764,7 @@ GpuTexelPaint::compose(const Compose& request,
 
     const auto bound = [this](const GpuBuffer& buffer) { return buffer ? &buffer : &composeEmpty_; };
     const bool acquire = request.external && composedReleased_;
-    s = run([&](GpuRecordContext& ctx) {
+    const auto record = [&](GpuRecordContext& ctx) {
         for (VkSemaphore semaphore : request.waits) {
             ctx.waitExternalSemaphore(semaphore);
         }
@@ -1714,7 +1799,8 @@ GpuTexelPaint::compose(const Compose& request,
             ctx.signalExternalSemaphore(request.signalSemaphores[i]);
         }
         return r;
-    });
+    };
+    s = run(record, request.wait);
     if (!s.ok()) {
         belowSlots_.clear();
         // Whether the device handed the buffer over is not known, so another API must not keep it.

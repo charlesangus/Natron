@@ -462,6 +462,8 @@ public:
         quint64 pagesRead = 0;
         quint64 pagesUploaded = 0;
         quint64 pagesReadBack = 0;
+        // The pages around the paint read to compose the texels handed to the viewports.
+        quint64 composeAroundPagesRead = 0;
         quint64 surfaceChunks = 0;
     };
 

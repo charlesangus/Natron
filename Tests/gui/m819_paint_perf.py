@@ -86,7 +86,8 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronLargeBufferMappedBytes", "natronLargeBufferMaps", "natronPaintBandBytes",
               "natronGpuDabStrokes", "natronGpuDabFallbacks", "natronGpuDabMs", "natronGpuDabDeviceMs",
               "natronGpuDabHostMs", "natronGpuDabSubmits", "natronPaintBandDecodes", "natronGpuDabPagesRead",
-              "natronGpuDabPagesUploaded", "natronGpuDabPagesReadBack", "natronGpuDabSurfaceChunks")
+              "natronGpuDabPagesUploaded", "natronGpuDabPagesReadBack", "natronGpuDabSurfaceChunks",
+              "natronGpuComposeRingPagesRead")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page

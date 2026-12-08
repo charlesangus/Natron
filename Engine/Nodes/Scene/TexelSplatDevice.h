@@ -31,6 +31,9 @@
 #ifdef NATRON_HAVE_GPU
 
 #include <cstdint>
+#include <functional>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "Engine/Gpu/GpuTexelPaint.h"
@@ -81,6 +84,17 @@ TexelPages::PageKey pageKey(const Paint::PageKey& key);
 // A page as the device lays it out, Paint::kPageFloats floats, and back.
 void toFloats(const TexelPages::PageData& page, float* data);
 void fromFloats(const float* data, TexelPages::PageData* page);
+
+typedef std::function<bool(const TexelPages::PageKey& key, TexelPages::PageData* page, std::string* error)> ReadPage;
+
+/**
+ * Reads the page of each key, sorted row by row, into data as toFloats() lays it out. A row's pages
+ * share their file's bands, so each row is read on a thread of its own, at most threads at once,
+ * under a TexelPages::BandHold, and a band is decoded once however many pages it serves. False with
+ * error set when a page could not be read; false with error empty once cancelled returns true.
+ **/
+bool readRows(std::span<const Paint::PageKey> keys, float* data, int threads, const std::function<bool()>& cancelled,
+              const ReadPage& read, std::string* error);
 } // namespace TexelSplatDevice
 
 NATRON_NAMESPACE_EXIT

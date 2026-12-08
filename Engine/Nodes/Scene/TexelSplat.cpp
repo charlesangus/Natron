@@ -2183,6 +2183,7 @@ namespace {
             _stats->pagesRead += now.pagesRead - _start.pagesRead;
             _stats->pagesUploaded += now.pagesUploaded - _start.pagesUploaded;
             _stats->pagesReadBack += now.pagesReadBack - _start.pagesReadBack;
+            _stats->composeAroundPagesRead += now.belowPagesRead - _start.belowPagesRead;
         }
 
     private:
@@ -2591,56 +2592,24 @@ struct LiveStroke::Implementation {
         const PageSource before(now.pages, &written);
         std::string readError;
         bool readStopped = false;
-        // The keys come row by row; each row's pages share their file's bands, so one thread reads a
-        // row while others read theirs, and a band is decoded once however many pages it serves.
         const DevicePaint::ReadPages readPages = [&](std::span<const DevicePaint::PageKey> keys,
                                                      float* data,
                                                      std::string* message) {
-            std::vector<std::size_t> rows;
-            for (std::size_t i = 0; i < keys.size(); ++i) {
-                if ((i == 0) || (keys[i].tile != keys[i - 1].tile) || (keys[i].plane != keys[i - 1].plane) || (keys[i].py != keys[i - 1].py)) {
-                    rows.push_back(i);
-                }
+            const TexelSplatDevice::ReadPage read = [&before](const PageKey& key, PageData* page, std::string* why) {
+                return before.read(key, page, why);
+            };
+            std::string failure;
+            if (TexelSplatDevice::readRows(keys, data, s.threads, [&s]() { return s.cancelled(); }, read, &failure)) {
+                return true;
             }
-            rows.push_back(keys.size());
-            const int rowCount = (int)rows.size() - 1;
-            std::vector<std::string> errors(rowCount);
-            std::vector<std::uint8_t> failed(rowCount, 0);
-            std::atomic<bool> stop(false);
-            std::atomic<bool> cancelled(false);
-            parallelForOnGlobalPool(rowCount, s.threads, [&](int r) {
-                const TexelPages::BandHold hold;
-                for (std::size_t i = rows[r]; i < rows[r + 1]; ++i) {
-                    if (stop.load()) {
-                        return;
-                    }
-                    if (s.cancelled()) {
-                        cancelled = true;
-                        stop = true;
-
-                        return;
-                    }
-                    PageData page;
-                    if (!before.read(TexelSplatDevice::pageKey(keys[i]), &page, &errors[r])) {
-                        failed[r] = 1;
-                        stop = true;
-
-                        return;
-                    }
-                    TexelSplatDevice::toFloats(page, data + i * (std::size_t)DevicePaint::kPageFloats);
-                }
-            });
-            for (int r = 0; r < rowCount; ++r) {
-                if (failed[r]) {
-                    readError = errors[r].empty() ? std::string("A page could not be read.") : errors[r];
-                    *message = readError;
-
-                    return false;
-                }
+            if (failure.empty()) {
+                readStopped = true;
+            } else {
+                readError = failure;
+                *message = failure;
             }
-            readStopped = cancelled.load();
 
-            return !readStopped;
+            return false;
         };
 
         std::vector<PageKey> readKeys;
@@ -2716,6 +2685,16 @@ struct LiveStroke::Implementation {
                     changed.insert(TexelSplatDevice::pageKey(key));
                 }
             }
+            // The pages compose() reads around those painted, less those this stroke wrote, which it reads as
+            // they are now rather than as they were before the stroke.
+            std::vector<DevicePaint::PageKey> around;
+            if (hold && now.composeAround) {
+                for (const DevicePaint::PageKey& key : paint->gutterTargets(brush.gutter ? paint->gutterTargets(keys) : keys)) {
+                    if (!written.count(TexelSplatDevice::pageKey(key))) {
+                        around.push_back(key);
+                    }
+                }
+            }
             const bool last = (end == walked.size()) && !hold;
             if (last) {
                 readKeys.assign(changed.begin(), changed.end());
@@ -2727,7 +2706,7 @@ struct LiveStroke::Implementation {
                 readBack.data = &data;
                 readBack.laid = &laid;
             }
-            *status = paint->layDabs(brush, batch, keys, readPages, dabPages, last ? &readBack : nullptr);
+            *status = paint->layDabs(brush, batch, keys, readPages, dabPages, last ? &readBack : nullptr, around);
             if (!readError.empty()) {
                 *error = readError;
 

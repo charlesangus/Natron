@@ -186,10 +186,12 @@ public:
 
     /**
      * @brief Composes the changed pages of paint, as request asks, for every subscriber that wants a
-     * target of them, and delivers them. request's external, waits, signalSemaphores and pages are
-     * chosen here. Without a subscriber it composes only when rects is given, as asked, and
-     * otherwise leaves the pages changed for a later subscriber. *rects receives what compose()
-     * wrote. The paint must outlive its deliveries: dropNode() before it goes.
+     * target of them, and delivers them. request's external, waits, signalSemaphores, pages and wait
+     * are chosen here. Without a subscriber it composes only when rects is given, as asked, and
+     * otherwise leaves the pages changed for a later subscriber. Without rects, while a subscriber
+     * has not taken its last device delivery, it composes nothing and owes the pages to every
+     * subscriber, so that a paint composes at most once per frame shown. *rects receives what
+     * compose() wrote. The paint must outlive its deliveries: dropNode() before it goes.
      **/
     gpu::GpuStatus publish(const Node* node,
                            gpu::GpuTexelPaint& paint,

@@ -415,8 +415,11 @@ LivePaintFeed::publish(const Node* node,
     std::set<PageKey> extra;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
-        for (const std::pair<int, Channel*>& entry : _imp->channelsFor(node, *state, targets)) {
+        const std::vector<std::pair<int, Channel*>> channels = _imp->channelsFor(node, *state, targets);
+        bool behind = false;
+        for (const std::pair<int, Channel*>& entry : channels) {
             Channel& channel = *entry.second;
+            behind = behind || (!rects && channel.onDevice);
             Plan plan;
             plan.subscriber = entry.first;
             const std::optional<gpu::GlHandoffPath> path = _imp->subscribers[entry.first].path;
@@ -444,6 +447,17 @@ LivePaintFeed::publish(const Node* node,
                 extra.insert(channel.onDevice->pages.begin(), channel.onDevice->pages.end());
             }
             plans.push_back(plan);
+        }
+        if (behind) {
+            // A viewport has not taken the last delivery yet: composing again would only replace it
+            // before it is shown, so the pages wait for the publish after it is taken.
+            const std::vector<PageKey> pages = request.pages.empty() ? paint.dirtyPages() : std::vector<PageKey>(request.pages.begin(), request.pages.end());
+            for (const std::pair<int, Channel*>& entry : channels) {
+                entry.second->owed.insert(pages.begin(), pages.end());
+            }
+            state->stroke.insert(pages.begin(), pages.end());
+
+            return {};
         }
         if (plans.empty() && !rects) {
             // The pages stay changed in paint, composed with the next publish a subscriber wants.
@@ -483,6 +497,10 @@ LivePaintFeed::publish(const Node* node,
     compose.external = external;
     compose.waits = waits;
     compose.signalSemaphores = signalSemaphores;
+    // Only GL waiting on the ready semaphore orders every reader after the compose; the painter waits
+    // for it itself before its next use of the device.
+    const auto ordered = [](const Plan& plan) { return (plan.path == gpu::GlHandoffPath::ZeroCopy) && plan.signalReady; };
+    compose.wait = plans.empty() || !std::all_of(plans.begin(), plans.end(), ordered);
     std::vector<ComposedRect> local;
     std::vector<ComposedRect>& composed = rects ? *rects : local;
     const gpu::GpuStatus s = paint.compose(compose, composed);

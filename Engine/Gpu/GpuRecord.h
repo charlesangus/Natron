@@ -331,6 +331,16 @@ public:
     // the signal alone, so `signal` is still reached, and returns GpuStatus::aborted.
     GpuStatus submit(std::span<const TimelineValue> waits, TimelineValue signal, const std::function<bool()>& stop = {});
 
+    // As submitAndWait(), but returns once the work is submitted: once done it signals the external semaphores and
+    // `signal`, when given. What the context holds goes to GpuDevice::retireWhenSignalled() at once, so the context
+    // may be destroyed on return and the buffers the caller releases meanwhile are neither reused nor freed before
+    // the work is done; the caller waits for `signal` before writing what the work reads. A split context first
+    // runs all its command buffers but the last as submitAndWait() does. An aborted context submits its external
+    // waits and `signal` alone and returns GpuStatus::aborted. `submitted`, when given, tells whether `signal`
+    // was submitted, so whether it will be reached, whatever the status.
+    GpuStatus submitAndRetire(TimelineValue signal = {}, uint64_t timeoutNs = 30'000'000'000ull,
+                              const std::function<bool()>& stop = {}, bool* submitted = nullptr);
+
 private:
     // Acceleration-structure builds record Vulkan commands of their own into the context's buffer.
     friend class GpuAccelRecorder;

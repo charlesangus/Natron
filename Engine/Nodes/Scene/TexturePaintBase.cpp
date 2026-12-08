@@ -475,6 +475,7 @@ struct PaintPhaseCounters {
     std::atomic<quint64> pagesRead { 0 };
     std::atomic<quint64> pagesUploaded { 0 };
     std::atomic<quint64> pagesReadBack { 0 };
+    std::atomic<quint64> composeAroundPagesRead { 0 };
     std::atomic<quint64> surfaceChunks { 0 };
     std::mutex fallbacksMutex;
     std::map<std::string, quint64> gpuDabFallbacks;
@@ -525,6 +526,7 @@ TexturePaintBase::getPaintPhaseStats()
     stats.pagesRead = counters.pagesRead.load();
     stats.pagesUploaded = counters.pagesUploaded.load();
     stats.pagesReadBack = counters.pagesReadBack.load();
+    stats.composeAroundPagesRead = counters.composeAroundPagesRead.load();
     stats.surfaceChunks = counters.surfaceChunks.load();
     {
         std::lock_guard<std::mutex> lock(counters.fallbacksMutex);
@@ -4046,6 +4048,7 @@ struct USDTexturePaintDirect {
             counters.pagesRead += (quint64)(device.pagesRead - counted.device.pagesRead);
             counters.pagesUploaded += (quint64)(device.pagesUploaded - counted.device.pagesUploaded);
             counters.pagesReadBack += (quint64)(device.pagesReadBack - counted.device.pagesReadBack);
+            counters.composeAroundPagesRead += (quint64)(device.composeAroundPagesRead - counted.device.composeAroundPagesRead);
             counters.surfaceChunks += (quint64)(device.surfaceChunks - counted.device.surfaceChunks);
             counted.device = device;
             if (live->backend() == TexelSplat::eBackendNone) {
@@ -4095,6 +4098,8 @@ struct USDTexturePaintDirect {
     PaintMeshIndex index;
     // Keeps the meshes, depth map and surface map on the GPU from one stroke to the next.
     std::shared_ptr<TexelSplat::DeviceCache> device = std::make_shared<TexelSplat::DeviceCache>();
+    // Whether the last hand-off composed a fill band, so read the pages around the paint.
+    bool composeAround = true;
     std::shared_ptr<const TexelSplat::Coverage> coverage;
     SceneRaster::ExplicitCamera camera;
     TexelSplat::FootprintEnum footprint = TexelSplat::eFootprintSurface;
@@ -4416,6 +4421,7 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
             targets[std::make_pair(tile, 0)].push_back(feedTarget(target));
         }
     }
+    direct.composeAround = !targets.empty() && !request.premultiplied;
     if (targets.empty()) {
         return;
     }
@@ -4423,15 +4429,12 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
     request.below = [pages](std::span<const gpu::GpuTexelPaint::PageKey> keys,
                             float* data,
                             std::string* error) {
-        TexelPages::PageData page;
-        for (std::size_t i = 0; i < keys.size(); ++i) {
-            if (!pages->read(TexelSplatDevice::pageKey(keys[i]), &page, error)) {
-                return false;
-            }
-            TexelSplatDevice::toFloats(page, data + i * (std::size_t)gpu::GpuTexelPaint::kPageFloats);
-        }
+        const int threads = appPTR ? std::max(1, appPTR->getNCPUsAvailableForEffect()) : 1;
+        const TexelSplatDevice::ReadPage read = [pages](const TexelPages::PageKey& key, TexelPages::PageData* page, std::string* why) {
+            return pages->read(key, page, why);
+        };
 
-        return true;
+        return TexelSplatDevice::readRows(keys, data, threads, nullptr, read, error);
     };
     // A failed hand-off leaves the pages owed to the viewports, and the pen-up sync rewrites them.
     (void)LivePaintFeed::instance().publish(node, paint, request, targets, nullptr);
@@ -5135,6 +5138,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         const bool settledOnly = keepLive && (i + 1 == items.size());
 #ifdef NATRON_HAVE_GPU
         context.holdOnDevice = handOff && settledOnly;
+        context.composeAround = context.holdOnDevice && direct.composeAround;
         context.laidOnDevice = context.holdOnDevice ? laidOnDevice : nullptr;
 #endif
         TexelSplat::Stroke stroke;

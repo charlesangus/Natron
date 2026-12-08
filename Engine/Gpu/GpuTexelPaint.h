@@ -32,9 +32,9 @@ class GpuRecordContext;
 // state from its upload until dropPages(); what it read before the stroke is kept, so that dabs
 // laid in later calls blend from it as TexelSplat's carried strokes do.
 //
-// Every call submits its work and waits for it; layDabs() records its whole batch, from the pages'
-// upload to their read back, in one submit, past which a large read back takes further submits.
-// Methods are not thread-safe.
+// Every call submits its work and waits for it, but a compose() told not to wait; layDabs() records
+// its whole batch, from the pages' upload to their read back, in one submit, past which a large read
+// back takes further submits. Methods are not thread-safe.
 //
 // The page and surface atlases grow only as far as the device's memory budget allows, and a call
 // that would pass it fails with VK_ERROR_OUT_OF_DEVICE_MEMORY before allocating. Atlases past a kept
@@ -170,6 +170,9 @@ public:
         // window: the runs, their fill band and what the fill reads are clipped to it. A tile and
         // plane without one is clipped to the tile.
         std::map<std::pair<int, int>, std::array<int, 4>> windows;
+        // False returns once the work is submitted, for a reader that waits on signalSemaphores: the
+        // painter's next call that uses the device, awaitCompose() included, waits for it first.
+        bool wait = true;
     };
 
     // The band LiveTextureStore fills the colour of transparent texels over.
@@ -186,6 +189,7 @@ public:
         uint64_t pagesRead = 0;
         uint64_t pagesUploaded = 0;
         uint64_t pagesReadBack = 0;
+        // The pages around the stroke read for compose(), by it or ahead of it by layDabs().
         uint64_t belowPagesRead = 0;
         uint64_t composes = 0;
     };
@@ -233,10 +237,12 @@ public:
     // `pages` must hold every page the dabs reach; the pages the gutter may reach are added. Pages not
     // yet uploaded are read through readPages first. `reached`, when not empty, holds per dab the pages
     // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. With
-    // readBack, its pages are read back in the same submit.
+    // readBack, its pages are read back in the same submit. The pages of `around` neither laid on nor
+    // held yet are read in the same readPages call and kept for compose() as compose.below would read
+    // them, so readPages must read those as it does.
     GpuStatus layDabs(const Brush& brush, std::span<const Dab> dabs, std::span<const PageKey> pages,
                       const ReadPages& readPages, std::span<const std::vector<PageKey>> reached = {},
-                      const ReadBack* readBack = nullptr);
+                      const ReadBack* readBack = nullptr, std::span<const PageKey> around = {});
 
     // What each page holds as the stroke leaves it, kPageFloats floats per page rounded to half as
     // TexelPages stores them, and per page whether the stroke laid on it or grew its gutter into it.
@@ -260,6 +266,8 @@ public:
     VkDeviceSize composedBytes() const { return composedBytes_; }
     // The last compose()'s texels, as composed() holds them, read back to the host.
     GpuStatus readComposed(std::vector<float>& texels);
+    // Waits for the work of a compose() that did not wait for it.
+    GpuStatus awaitCompose();
 
     // Ends the stroke: every page is forgotten, and the atlases, staging and compose buffers past
     // what is kept between strokes are released. An exported composed() stays until a compose()
@@ -320,7 +328,8 @@ private:
         std::vector<uint32_t> slotIndices;
     };
 
-    GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record);
+    // Without wait, returns once submitted, the work reaching composeTimeline_ at composeSubmitted_.
+    GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record, bool wait = true);
     GpuStatus stage(const Upload& upload);
     GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload);
     GpuStatus ensureBuffer(GpuBuffer& buffer, VkDeviceSize bytes);
@@ -332,9 +341,10 @@ private:
     GpuStatus recordSurface(GpuRecordContext& ctx, const std::vector<SurfaceChunk>& chunks);
     GpuStatus recordDepthMap(GpuRecordContext& ctx);
     GpuStatus assignPaintSlots(std::span<const PageKey> keys);
-    // Copies each key's page, kPageFloats floats from `at` in the upload, to its slot and starts its stroke.
-    void addPageCopies(Upload& upload, std::span<const PageKey> keys, VkDeviceSize at);
-    GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload);
+    // Copies each key's page, kPageFloats floats at its offset in the upload, to its slot and starts its stroke.
+    void addPageCopies(Upload& upload, std::span<const PageKey> keys, std::span<const VkDeviceSize> offsets);
+    GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload,
+                        std::span<const PageKey> around);
     // Sizes the read staging buffer for one chunk of the read.
     GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
     // Records the chunk of the read's pages that begins at `first`.
@@ -355,6 +365,12 @@ private:
     std::function<bool()> stop_;
     int size_ = 0;
     Counters counters_;
+
+    // Reached by the work of each compose() that did not wait for it: composeSubmitted_ is the last
+    // value submitted, composeReached_ the last waited for.
+    VkSemaphore composeTimeline_ = VK_NULL_HANDLE;
+    uint64_t composeSubmitted_ = 0;
+    uint64_t composeReached_ = 0;
 
     // Reused by every submit; dropped after a failed one, which the device may still be running. The
     // read staging buffer holds one chunk of a read.

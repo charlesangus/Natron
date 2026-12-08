@@ -203,6 +203,10 @@ struct Context {
      * the two below are part of what a stroke is laid with.
      **/
     bool holdOnDevice = false;
+    // With holdOnDevice, whether the pages around those a stroke paints are read with them, for the
+    // device's compose() that laidOnDevice is expected to run: what it reads them from, pages, must
+    // not change before it does.
+    bool composeAround = false;
     // Called, with the device's paint to itself, once a paint() laid its dabs on the GPU, before
     // anything is read back.
     std::function<void(gpu::GpuTexelPaint& paint)> laidOnDevice;
@@ -222,6 +226,8 @@ struct DeviceStats {
     std::uint64_t pagesRead = 0;
     std::uint64_t pagesUploaded = 0;
     std::uint64_t pagesReadBack = 0;
+    // The pages around those painted that the device read to compose the stroke's texels.
+    std::uint64_t composeAroundPagesRead = 0;
     std::uint64_t surfaceChunks = 0;
     std::uint64_t meshUploads = 0;
     std::uint64_t depthMaps = 0;

@@ -14671,6 +14671,7 @@ SceneViewport::publishPaintAttribution()
     publish("natronGpuDabPagesRead", phase.pagesRead);
     publish("natronGpuDabPagesUploaded", phase.pagesUploaded);
     publish("natronGpuDabPagesReadBack", phase.pagesReadBack);
+    publish("natronGpuComposeRingPagesRead", phase.composeAroundPagesRead);
     publish("natronGpuDabSurfaceChunks", phase.surfaceChunks);
 
     const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();

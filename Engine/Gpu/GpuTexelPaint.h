@@ -23,8 +23,9 @@ class GpuPipelineCache;
 class GpuRecordContext;
 
 // Lays the per-texel paint brushes on texture pages on the device, as TexelSplat lays them on the CPU: a
-// depth map of the paint camera for visibility, a texture-space map of which target triangle covers
-// each texel and where, and a page atlas that the dabs are laid into in stroke order, with the seam
+// depth map of the paint camera for visibility, a view map of which triangle it sees at each pixel
+// for the brushes that sample the view, a texture-space map of which target triangle covers each
+// texel and where, and a page atlas that the dabs are laid into in stroke order, with the seam
 // gutter grown around the laid paint.
 //
 // Pages are laid out as TexelPages lays them: kPageSize texels on a side, rows bottom-up, and per
@@ -145,6 +146,31 @@ public:
         std::array<float, 3> weights {};
     };
 
+    // What the view map holds at one pixel: the drawn triangle nearest the camera there, as a target
+    // mesh and triangle or as an occluder, and the weights of its corners at the pixel's centre.
+    struct ViewPixel {
+        int mesh = -1;
+        int triangle = -1;
+        bool occluder = false;
+        std::array<float, 3> weights {};
+    };
+
+    // What the view shows at a point of paint space, as paintview's lookup finds it on the device.
+    // mesh is -1 for a miss: nothing there, an occluder, a triangle without st or st outside the UDIM
+    // tiles. bilinearX, bilinearY and bilinearWeights are where Sampler::bilinear() reads st in a
+    // tile of the probe's size.
+    struct ViewHit {
+        int mesh = -1;
+        int triangle = -1;
+        std::array<float, 3> weights {};
+        std::array<float, 3> position {};
+        std::array<float, 2> st {};
+        int tile = 0;
+        int bilinearX = 0;
+        int bilinearY = 0;
+        std::array<float, 2> bilinearWeights {};
+    };
+
     // Where layDabs() reads pages back once its dabs are laid, as readPages() does.
     struct ReadBack {
         std::span<const PageKey> keys;
@@ -159,6 +185,7 @@ public:
         uint64_t submitWaitNs = 0;
         uint64_t meshUploads = 0;
         uint64_t depthMaps = 0;
+        uint64_t viewMaps = 0;
         uint64_t surfaceChunks = 0;
         uint64_t pagesRead = 0;
         uint64_t pagesUploaded = 0;
@@ -193,6 +220,15 @@ public:
     // The view depth of the nearest surface per pixel, rows bottom-up; infinity where there is none.
     GpuStatus readDepthMap(std::vector<float>& depth);
 
+    // Draws the view map, and the depth map with it, if the meshes or camera changed since either was
+    // last drawn. The view map is the depth map's size and fails past the memory budget.
+    GpuStatus buildViewMap();
+    // The view map's pixels, rows bottom-up.
+    GpuStatus readViewMap(std::vector<ViewPixel>& pixels);
+    // Looks up paint-space (x, y) points through the view map; bilinear reads are placed in tiles of
+    // tileSize() texels.
+    GpuStatus probeView(std::span<const std::array<double, 2>> points, std::vector<ViewHit>& hits);
+
     // Draws the surface map of each page not yet drawn; plane is ignored.
     GpuStatus prepareSurface(std::span<const PageKey> pages);
     // kPageTexels texels of a page prepareSurface() drew.
@@ -225,7 +261,7 @@ public:
 
     // How many pages the surface map holds.
     std::size_t surfacePages() const { return surfaceSlots_.size(); }
-    // The bytes the page and surface atlases hold on the device.
+    // The bytes the page and surface atlases and the view map hold on the device.
     uint64_t atlasBytes() const;
     const Counters& counters() const { return counters_; }
 
@@ -284,6 +320,8 @@ private:
     GpuStatus planSurface(std::span<const PageKey> pages, std::vector<SurfaceChunk>& chunks, std::vector<int32_t>& entries);
     GpuStatus recordSurface(GpuRecordContext& ctx, const std::vector<SurfaceChunk>& chunks);
     GpuStatus recordDepthMap(GpuRecordContext& ctx);
+    GpuStatus recordViewMap(GpuRecordContext& ctx);
+    uint64_t viewMapBytes() const;
     GpuStatus assignPaintSlots(std::span<const PageKey> keys);
     // Copies each key's page, kPageFloats floats from `at` in the upload, to its slot and starts its stroke.
     void addPageCopies(Upload& upload, std::span<const PageKey> keys, VkDeviceSize at);
@@ -325,6 +363,10 @@ private:
     uint32_t targetTriangleCount_ = 0;
     // The first triangle of each target mesh in the concatenated buffers, then their total.
     std::vector<uint32_t> meshFirst_;
+    // Per triangle of depthTriangles_: its target triangle + 1 where that has st, 0 otherwise; on the
+    // host, its target triangle or -1 for an occluder.
+    GpuBuffer viewOwners_;
+    std::vector<int32_t> drawnTargets_;
     bool meshesSet_ = false;
 
     Camera camera_;
@@ -334,6 +376,9 @@ private:
     std::unique_ptr<GpuTexture> depthColour_;
     std::unique_ptr<GpuTexture> depthAttachment_;
     GpuBuffer depthMap_;
+    bool viewCurrent_ = false;
+    std::unique_ptr<GpuTexture> viewColour_;
+    GpuBuffer viewMap_;
 
     GpuBuffer surfaceAtlas_;
     uint32_t surfaceCapacity_ = 0;

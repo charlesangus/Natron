@@ -28,7 +28,10 @@ namespace {
     constexpr int kDabFloats = 16;
     constexpr int kDabEntryInts = 6;
     constexpr int kGutterEntryInts = 20;
-    constexpr int kCameraFloats = 28;
+    // paint_dabs reads the first 28; paintview the ray and map size after them.
+    constexpr int kCameraFloats = 43;
+    constexpr VkDeviceSize kViewPixelBytes = 4 * sizeof(uint32_t);
+    constexpr int kProbeWords = 16;
     // PaintMeshIndex's least occlusion bias, which keeps a surface from hiding itself.
     constexpr double kMinimumBias = 1e-5;
 
@@ -37,6 +40,19 @@ namespace {
         float depthColumn[4];
     };
     static_assert(sizeof(DepthPush) == 80);
+
+    struct ViewPush {
+        float rows[16];
+    };
+    static_assert(sizeof(ViewPush) == 64);
+
+    struct ProbePush {
+        uint32_t count;
+        int32_t size;
+        float viewWidth;
+        float viewHeight;
+    };
+    static_assert(sizeof(ProbePush) == 16);
 
     struct SurfacePush {
         int32_t tileU;
@@ -154,6 +170,69 @@ namespace {
         }
 
         return halfToFloat(h);
+    }
+
+    // The inverse of a 4x4 row-major matrix, false when it is singular.
+    bool
+    invert(const std::array<double, 16>& m,
+           std::array<double, 16>& inverse)
+    {
+        double a[4][8];
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                a[r][c] = m[std::size_t(4 * r + c)];
+                a[r][c + 4] = (r == c) ? 1. : 0.;
+            }
+        }
+        for (int c = 0; c < 4; ++c) {
+            int pivot = c;
+            for (int r = c + 1; r < 4; ++r) {
+                if (std::abs(a[r][c]) > std::abs(a[pivot][c])) {
+                    pivot = r;
+                }
+            }
+            if (!(std::abs(a[pivot][c]) > 0.)) {
+                return false;
+            }
+            for (int k = 0; k < 8; ++k) {
+                std::swap(a[c][k], a[pivot][k]);
+            }
+            const double scale = 1. / a[c][c];
+            for (int k = 0; k < 8; ++k) {
+                a[c][k] *= scale;
+            }
+            for (int r = 0; r < 4; ++r) {
+                const double f = a[r][c];
+                for (int k = 0; (r != c) && (k < 8); ++k) {
+                    a[r][k] -= f * a[c][k];
+                }
+            }
+        }
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                inverse[std::size_t(4 * r + c)] = a[r][c + 4];
+            }
+        }
+
+        return true;
+    }
+
+    // The world point on the near plane at (u, v) of the view, (0, 0) at its bottom-left, for row
+    // vectors against the inverse of viewProjection.
+    std::array<double, 3>
+    nearPoint(const std::array<double, 16>& inverse,
+              double u,
+              double v)
+    {
+        const double ndc[4] = { 2. * u - 1., 2. * v - 1., -1., 1. };
+        double p[4] = {};
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                p[c] += ndc[r] * inverse[std::size_t(4 * r + c)];
+            }
+        }
+
+        return { p[0] / p[3], p[1] / p[3], p[2] / p[3] };
     }
 
     // Whether TexelSplat lays paint on a triangle with these corners and normal.
@@ -282,7 +361,14 @@ GpuTexelPaint::setBudgetForTests(uint64_t bytes)
 uint64_t
 GpuTexelPaint::atlasBytes() const
 {
-    return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(baseCapacity_) * kBaseSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes;
+    return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(baseCapacity_) * kBaseSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes
+        + viewMapBytes();
+}
+
+uint64_t
+GpuTexelPaint::viewMapBytes() const
+{
+    return (viewColour_ ? uint64_t(viewColour_->packedBytes()) : 0u) + uint64_t(viewMap_.size());
 }
 
 int64_t
@@ -476,8 +562,11 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     std::vector<float> st;
     std::vector<uint32_t> flags;
     std::vector<float> triangles;
+    std::vector<uint32_t> owners;
     meshFirst_.clear();
-    const auto addDepth = [&points, &depthTriangles](const Mesh& mesh) {
+    drawnTargets_.clear();
+    // firstTarget is the mesh's first triangle among the targets', -1 for an occluder.
+    const auto addDepth = [this, &points, &depthTriangles, &owners](const Mesh& mesh, int64_t firstTarget) {
         const std::size_t base = points.size() / 3;
         const std::size_t pointCount = mesh.points.size() / 3;
         points.insert(points.end(), mesh.points.begin(), mesh.points.begin() + std::ptrdiff_t(3 * pointCount));
@@ -490,11 +579,17 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
             for (int k = 0; (k < 3) && inRange; ++k) {
                 depthTriangles.push_back(uint32_t(base + std::size_t(mesh.triangles[3 * t + std::size_t(k)])));
             }
+            if (inRange) {
+                const bool hasSt = (firstTarget >= 0) && (t < mesh.hasSt.size()) && mesh.hasSt[t] && (6 * t + 6 <= mesh.st.size());
+                const int64_t target = (firstTarget >= 0) ? firstTarget + int64_t(t) : -1;
+                drawnTargets_.push_back(int32_t(target));
+                owners.push_back(hasSt ? uint32_t(target + 1) : 0u);
+            }
         }
     };
     for (const Mesh& mesh : targets) {
         meshFirst_.push_back(uint32_t(flags.size()));
-        addDepth(mesh);
+        addDepth(mesh, int64_t(flags.size()));
         const std::size_t pointCount = mesh.points.size() / 3;
         for (std::size_t t = 0; t < mesh.triangles.size() / 3; ++t) {
             const bool hasSt = (t < mesh.hasSt.size()) && mesh.hasSt[t] && (6 * t + 6 <= mesh.st.size());
@@ -532,11 +627,12 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     }
     meshFirst_.push_back(uint32_t(flags.size()));
     for (const Mesh& mesh : occluders) {
-        addDepth(mesh);
+        addDepth(mesh, -1);
     }
 
     meshesSet_ = false;
     depthCurrent_ = false;
+    viewCurrent_ = false;
     dropSurface();
     GpuStatus s = ensureBuffer(depthPoints_, points.size() * sizeof(float));
     if (s.ok()) {
@@ -551,12 +647,16 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     if (s.ok()) {
         s = ensureBuffer(targetTriangles_, triangles.size() * sizeof(float));
     }
+    if (s.ok()) {
+        s = ensureBuffer(viewOwners_, owners.size() * sizeof(uint32_t));
+    }
     Upload upload;
     upload.copy(bytesOf(points), depthPoints_);
     upload.copy(bytesOf(depthTriangles), depthTriangles_);
     upload.copy(bytesOf(st), targetSt_);
     upload.copy(bytesOf(flags), targetFlags_);
     upload.copy(bytesOf(triangles), targetTriangles_);
+    upload.copy(bytesOf(owners), viewOwners_);
     if (s.ok()) {
         s = stage(upload);
     }
@@ -600,12 +700,39 @@ GpuTexelPaint::setCamera(const Camera& camera)
     }
     values.push_back(float(camera.viewWidth));
     values.push_back(float(camera.viewHeight));
+    std::array<double, 16> inverse {};
+    if (!invert(camera.viewProjection, inverse)) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the camera's projection is singular");
+    }
+    // The ray's parts are taken apart in double, so that the device adds small vectors rather than
+    // subtracting near points far from the origin.
+    const std::array<double, 3> corner = nearPoint(inverse, 0., 0.);
+    const std::array<double, 3> right = nearPoint(inverse, 1., 0.);
+    const std::array<double, 3> top = nearPoint(inverse, 0., 1.);
+    for (int i = 0; i < 3; ++i) {
+        values.push_back(float(camera.perspective ? camera.eye[std::size_t(i)] : corner[std::size_t(i)]));
+    }
+    for (int i = 0; i < 3; ++i) {
+        values.push_back(float(camera.perspective ? corner[std::size_t(i)] - camera.eye[std::size_t(i)] : -camera.towardCamera[std::size_t(i)]));
+    }
+    for (int i = 0; i < 3; ++i) {
+        values.push_back(float(right[std::size_t(i)] - corner[std::size_t(i)]));
+    }
+    for (int i = 0; i < 3; ++i) {
+        values.push_back(float(top[std::size_t(i)] - corner[std::size_t(i)]));
+    }
+    values.push_back(camera.perspective ? 1.f : 0.f);
+    values.push_back(float(camera.mapWidth));
+    values.push_back(float(camera.mapHeight));
     if (!cameraSet_ || (camera.mapWidth != camera_.mapWidth) || (camera.mapHeight != camera_.mapHeight)) {
         depthColour_.reset();
         depthAttachment_.reset();
+        viewColour_.reset();
+        viewMap_.reset();
     }
     cameraSet_ = false;
     depthCurrent_ = false;
+    viewCurrent_ = false;
     GpuStatus s = ensureBuffer(cameraBuffer_, values.size() * sizeof(float));
     Upload upload;
     upload.copy(bytesOf(values), cameraBuffer_);
@@ -705,6 +832,182 @@ GpuTexelPaint::readDepthMap(std::vector<float>& depth)
     if (s.ok()) {
         depth.resize(std::size_t(camera_.mapWidth) * camera_.mapHeight);
         std::memcpy(depth.data(), staging.mapped(), bytes);
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::recordViewMap(GpuRecordContext& ctx)
+{
+    GpuStatus s;
+    if (!viewColour_) {
+        const uint64_t bytes = 2 * uint64_t(camera_.mapWidth) * camera_.mapHeight * kViewPixelBytes;
+        s = withinBudget(bytes);
+        if (s.ok()) {
+            s = GpuTexture::createAttachment(device_, camera_.mapWidth, camera_.mapHeight, VK_FORMAT_R32G32B32A32_UINT, viewColour_);
+        }
+    }
+    if (s.ok() && !depthAttachment_) {
+        s = GpuTexture::createDepthAttachment(device_, camera_.mapWidth, camera_.mapHeight, depthAttachment_);
+    }
+    if (s.ok()) {
+        s = ensureBuffer(viewMap_, viewColour_->packedBytes());
+    }
+    if (!s.ok()) {
+        return s;
+    }
+    ViewPush push {};
+    for (int i = 0; i < 16; ++i) {
+        push.rows[i] = float(camera_.viewProjection[std::size_t(i)]);
+    }
+    s = ctx.beginRasterUint(*viewColour_, { 0u, 0u, 0u, 0u }, depthAttachment_.get(), 1.f);
+    if (s.ok() && (depthTriangleCount_ > 0)) {
+        s = ctx.draw(GpuRasterId::paint_view, GpuRasterBlend::Replace, { &depthPoints_, &depthTriangles_ }, bytesOf(push),
+                     3 * depthTriangleCount_);
+    }
+    if (s.ok()) {
+        s = ctx.endRaster();
+    }
+    if (s.ok()) {
+        s = ctx.copyToImage(viewMap_);
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::buildViewMap()
+{
+    if (!meshesSet_ || !cameraSet_) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the view map needs meshes and a camera");
+    }
+    if (viewCurrent_ && depthCurrent_) {
+        return {};
+    }
+    const bool drawDepth = !depthCurrent_;
+    const GpuStatus s = run([this, drawDepth](GpuRecordContext& ctx) {
+        GpuStatus r = drawDepth ? recordDepthMap(ctx) : GpuStatus();
+        if (r.ok()) {
+            r = recordViewMap(ctx);
+        }
+        return r;
+    });
+    viewCurrent_ = s.ok();
+    if (drawDepth) {
+        depthCurrent_ = s.ok();
+    }
+    if (s.ok()) {
+        counters_.depthMaps += drawDepth ? 1 : 0;
+        ++counters_.viewMaps;
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::readViewMap(std::vector<ViewPixel>& pixels)
+{
+    GpuStatus s = buildViewMap();
+    const std::size_t count = std::size_t(camera_.mapWidth) * camera_.mapHeight;
+    const VkDeviceSize bytes = VkDeviceSize(count) * kViewPixelBytes;
+    GpuBuffer staging;
+    if (s.ok()) {
+        s = GpuBuffer::createStaging(device_, bytes, kGpuBufferDefaultUsage, staging);
+    }
+    if (s.ok()) {
+        s = run([&](GpuRecordContext& ctx) { return ctx.copyBuffer(viewMap_, 0, staging, 0, bytes); });
+    }
+    if (!s.ok()) {
+        return s;
+    }
+    const uint32_t* words = static_cast<const uint32_t*>(staging.mapped());
+    pixels.assign(count, ViewPixel());
+    for (std::size_t i = 0; i < count; ++i) {
+        const uint32_t entry = words[4 * i];
+        if ((entry == 0u) || (entry > drawnTargets_.size())) {
+            continue;
+        }
+        const int32_t target = drawnTargets_[entry - 1u];
+        if (target < 0) {
+            pixels[i].occluder = true;
+        } else {
+            const std::size_t mesh = std::size_t(std::upper_bound(meshFirst_.begin(), meshFirst_.end(), uint32_t(target)) - meshFirst_.begin()) - 1;
+            pixels[i].mesh = int(mesh);
+            pixels[i].triangle = int(uint32_t(target) - meshFirst_[mesh]);
+        }
+        std::memcpy(pixels[i].weights.data(), words + 4 * i + 1, 3 * sizeof(float));
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::probeView(std::span<const std::array<double, 2>> points,
+                         std::vector<ViewHit>& hits)
+{
+    hits.assign(points.size(), ViewHit());
+    GpuStatus s = buildViewMap();
+    if (!s.ok() || points.empty()) {
+        return s;
+    }
+    std::vector<float> at;
+    at.reserve(2 * points.size());
+    for (const std::array<double, 2>& point : points) {
+        at.push_back(float(point[0]));
+        at.push_back(float(point[1]));
+    }
+    const VkDeviceSize outBytes = VkDeviceSize(points.size()) * kProbeWords * sizeof(uint32_t);
+    GpuBuffer in;
+    GpuBuffer out;
+    GpuBuffer staging;
+    s = GpuBuffer::createDeviceLocal(device_, at.size() * sizeof(float), kGpuBufferDefaultUsage, in);
+    if (s.ok()) {
+        s = GpuBuffer::createDeviceLocal(device_, outBytes, kGpuBufferDefaultUsage, out);
+    }
+    if (s.ok()) {
+        s = GpuBuffer::createStaging(device_, outBytes, kGpuBufferDefaultUsage, staging);
+    }
+    Upload upload;
+    upload.copy(bytesOf(at), in);
+    if (s.ok()) {
+        s = stage(upload);
+    }
+    const ProbePush push { uint32_t(points.size()), int32_t(size_), float(camera_.viewWidth), float(camera_.viewHeight) };
+    if (s.ok()) {
+        s = run([&](GpuRecordContext& ctx) {
+            GpuStatus r = recordUpload(ctx, upload);
+            if (r.ok()) {
+                r = ctx.dispatch(GpuKernelId::paint_view_probe,
+                                 { &viewMap_, &cameraBuffer_, &depthPoints_, &depthTriangles_, &viewOwners_, &targetSt_, &in, &out }, push,
+                                 { uint32_t(points.size()), 1u, 1u });
+            }
+            if (r.ok()) {
+                r = ctx.copyBuffer(out, 0, staging, 0, outBytes);
+            }
+            return r;
+        });
+    }
+    if (!s.ok()) {
+        return s;
+    }
+    const uint32_t* words = static_cast<const uint32_t*>(staging.mapped());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const uint32_t* w = words + i * kProbeWords;
+        ViewHit& hit = hits[i];
+        if (w[0] != 0u) {
+            const uint32_t target = w[0] - 1u;
+            const std::size_t mesh = std::size_t(std::upper_bound(meshFirst_.begin(), meshFirst_.end(), target) - meshFirst_.begin()) - 1;
+            hit.mesh = int(mesh);
+            hit.triangle = int(target - meshFirst_[mesh]);
+        }
+        std::memcpy(hit.weights.data(), w + 1, 3 * sizeof(float));
+        std::memcpy(hit.position.data(), w + 4, 3 * sizeof(float));
+        std::memcpy(hit.st.data(), w + 7, 2 * sizeof(float));
+        hit.tile = int32_t(w[9]);
+        hit.bilinearX = int32_t(w[10]);
+        hit.bilinearY = int32_t(w[11]);
+        std::memcpy(hit.bilinearWeights.data(), w + 12, 2 * sizeof(float));
     }
 
     return s;
@@ -1295,6 +1598,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
     });
     if (!s.ok()) {
         depthCurrent_ = false;
+        viewCurrent_ = false;
         dropSurface();
         dropPages();
 

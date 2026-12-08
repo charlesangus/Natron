@@ -2062,6 +2062,9 @@ namespace {
      **/
     struct DevicePainter {
         std::timed_mutex mutex;
+        // Set while the runtime's teardown waits for mutex: the holder's device work stops at its next
+        // check and the stroke goes on the CPU.
+        std::atomic<bool> yielding { false };
         const gpu::GpuRuntime* runtime = nullptr;
         std::shared_ptr<void> hold;
         std::unique_ptr<DevicePaint> paint;
@@ -2122,15 +2125,22 @@ namespace {
             GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& runtime) {
                 const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
                 bool released = true;
-                for (const std::shared_ptr<DevicePainter>& live : livePainters()) {
-                    std::unique_lock<std::timed_mutex> lock(live->mutex, std::defer_lock);
+                const std::vector<std::shared_ptr<DevicePainter>> live = livePainters();
+                for (const std::shared_ptr<DevicePainter>& painter : live) {
+                    painter->yielding = true;
+                }
+                for (const std::shared_ptr<DevicePainter>& painter : live) {
+                    std::unique_lock<std::timed_mutex> lock(painter->mutex, std::defer_lock);
                     if (!lock.try_lock_until(deadline)) {
                         released = false;
                         continue;
                     }
-                    if (live->runtime == &runtime) {
-                        live->release();
+                    if (painter->runtime == &runtime) {
+                        painter->release();
                     }
+                }
+                for (const std::shared_ptr<DevicePainter>& painter : live) {
+                    painter->yielding = false;
                 }
 
                 return released;
@@ -2484,6 +2494,27 @@ struct LiveStroke::Implementation {
             return eDeviceFailed;
         }
         const DeviceTally tally(*paint, &deviceStats);
+        DevicePainter* const painter = device.get();
+        paint->setStop([&s, painter]() { return painter->yielding.load() || s.cancelled(); });
+        struct StopGuard {
+            DevicePaint* paint;
+            ~StopGuard() { paint->setStop(nullptr); }
+        } const stopGuard { paint };
+        // A failed device call that was told to stop: a cancel keeps the pages as they were, and a
+        // teardown sends the stroke to the CPU. Either way the device's pages no longer follow
+        // deviceDabs, so the next call lays the stroke on it afresh.
+        const auto failed = [&]() {
+            device->pagesOwner = 0;
+            if ((status->result == VK_INCOMPLETE) && s.cancelled()) {
+                return eDeviceStopped;
+            }
+            if ((status->result == VK_INCOMPLETE) && painter->yielding.load()) {
+                status->result = VK_ERROR_DEVICE_LOST;
+                status->message = "the device is being shut down";
+            }
+
+            return eDeviceFailed;
+        };
         if ((device->meshIndex != s.index) || (device->meshBuild != s.index->buildId())) {
             std::vector<TexelSplatDevice::Mesh> targets;
             std::vector<TexelSplatDevice::Mesh> occluders;
@@ -2504,14 +2535,14 @@ struct LiveStroke::Implementation {
             device->meshIndex = nullptr;
             *status = paint->setMeshes(targetViews, occluderViews);
             if (!status->ok()) {
-                return eDeviceFailed;
+                return failed();
             }
             device->meshIndex = s.index;
             device->meshBuild = s.index->buildId();
         }
         *status = paint->setCamera(TexelSplatDevice::camera(s.view, kDepthMapSize));
         if (!status->ok()) {
-            return eDeviceFailed;
+            return failed();
         }
         const bool resized = paint->tileSize() != s.size;
         paint->setTileSize(s.size);
@@ -2688,7 +2719,7 @@ struct LiveStroke::Implementation {
                 return eDeviceStopped;
             }
             if (!status->ok()) {
-                return eDeviceFailed;
+                return failed();
             }
             pending.swap(changed);
             deviceDabs.insert(deviceDabs.end(), walked.begin() + (std::ptrdiff_t)next, walked.begin() + (std::ptrdiff_t)end);
@@ -2707,7 +2738,7 @@ struct LiveStroke::Implementation {
             }
             *status = paint->readPages(readDeviceKeys, data, laid);
             if (!status->ok()) {
-                return eDeviceFailed;
+                return failed();
             }
         }
         const std::vector<PageKey>& keys = readKeys;

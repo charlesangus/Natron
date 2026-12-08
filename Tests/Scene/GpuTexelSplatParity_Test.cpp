@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -1025,17 +1026,22 @@ protected:
         if (_runtime) {
             _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
         }
+        Paint::setBudgetForTests(0);
         _context.reset();
         _check.expectClean("the test");
     }
 
     // Lays the case's stroke over the quad stage by stage with one LiveStroke, on the GPU when onGpu
-    // is set; before stage failAt, when it is not -1, the device fails at its next operation.
+    // is set. Before stage failAt the device fails at its next operation, before stage budgetAt the
+    // paint atlases' budget drops to a byte, and stage cancelAt is first painted under cancels; -1
+    // leaves each out.
     void layLive(const Case& c,
                  bool onGpu,
                  int failAt,
                  TexelPages* pages,
-                 TexelSplat::LiveStroke* live)
+                 TexelSplat::LiveStroke* live,
+                 int budgetAt = -1,
+                 int cancelAt = -1)
     {
         const Scene scene = quadScene();
         PaintMeshIndex index;
@@ -1061,10 +1067,55 @@ protected:
             if ((int)i == failAt) {
                 _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::OutOfMemory, 1);
             }
+            if ((int)i == budgetAt) {
+                Paint::setBudgetForTests(1);
+            }
             stroke.points = stages[i];
+            if ((int)i == cancelAt) {
+                ASSERT_NO_FATAL_FAILURE(paintUnderCancels(context, stroke, *pages, live));
+            }
             ASSERT_TRUE(live->paint(context, stroke, &error)) << "stage " << i << ": " << error;
         }
         _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
+        Paint::setBudgetForTests(0);
+    }
+
+    // Paints the stroke cancelled at its n-th cancel check, for n doubling from 1, until a paint gets
+    // through, so that cancels land before, inside and after the device's submits. Each cancelled
+    // paint must leave the pages as they were and the stroke on the GPU.
+    void paintUnderCancels(TexelSplat::Context context,
+                           const TexelSplat::Stroke& stroke,
+                           TexelPages& pages,
+                           TexelSplat::LiveStroke* live)
+    {
+        std::vector<Texel> before;
+        ASSERT_NO_FATAL_FAILURE(readQuad(pages, &before));
+        int cancels = 0;
+        for (long n = 1; n <= (1L << 24); n *= 2) {
+            std::atomic<long> checks { 0 };
+            context.cancelled = [&checks, n]() { return ++checks >= n; };
+            std::string error;
+            if (live->paint(context, stroke, &error)) {
+                EXPECT_GT(cancels, 0) << "no paint was cancelled";
+
+                return;
+            }
+            ++cancels;
+            SCOPED_TRACE("cancelled at check " + std::to_string(n));
+            EXPECT_EQ(std::string(), error);
+            EXPECT_EQ(TexelSplat::eBackendGpu, live->backend());
+            EXPECT_EQ(std::string(), live->fallbackReason());
+            std::vector<Texel> after;
+            ASSERT_NO_FATAL_FAILURE(readQuad(pages, &after));
+            int changed = 0;
+            for (std::size_t i = 0; i < before.size(); ++i) {
+                if ((before[i] != after[i]) && (changed++ < 8)) {
+                    ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " changed under a cancelled paint";
+                }
+            }
+            ASSERT_EQ(0, changed);
+        }
+        ADD_FAILURE() << "every paint was cancelled";
     }
 
     enum ChangeEnum {
@@ -1248,6 +1299,57 @@ GPU_TEST_F(GpuLiveStrokeParity, ADeviceFailureEndsAsTheCpuAlone)
         }
     }
 }
+
+// A stroke whose page atlases would pass the device's memory budget, from its first paint or after
+// the GPU laid part of it, falls back as out of device memory and ends as the CPU alone leaves it.
+GPU_TEST_F(GpuLiveStrokeParity, ABudgetPastTheDeviceEndsAsTheCpuAlone)
+{
+    const Case c = liveCases().front();
+    TexelPages cpuPages(kTileSize, greyBase());
+    TexelSplat::LiveStroke cpuLive;
+    ASSERT_NO_FATAL_FAILURE(layLive(c, false, -1, &cpuPages, &cpuLive));
+    std::vector<Texel> cpu;
+    ASSERT_NO_FATAL_FAILURE(readQuad(cpuPages, &cpu));
+
+    for (int budgetAt : { 0, 3 }) {
+        SCOPED_TRACE(budgetAt ? "passing the budget mid-stroke" : "passing the budget at the first paint");
+        TexelPages pages(kTileSize, greyBase());
+        TexelSplat::LiveStroke live;
+        ASSERT_NO_FATAL_FAILURE(layLive(c, true, -1, &pages, &live, budgetAt));
+        EXPECT_EQ(TexelSplat::eBackendCpu, live.backend());
+        EXPECT_EQ(std::string(TexelSplat::kFallbackOutOfMemory), live.fallbackReason());
+        std::vector<Texel> after;
+        ASSERT_NO_FATAL_FAILURE(readQuad(pages, &after));
+        int differing = 0;
+        for (std::size_t i = 0; i < cpu.size(); ++i) {
+            if ((cpu[i] != after[i]) && (differing++ < 8)) {
+                ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " differs from the CPU's";
+            }
+        }
+        EXPECT_EQ(0, differing);
+    }
+}
+
+// A paint cancelled anywhere in its device work, its submits included, returns without an error and
+// leaves the pages as the paint before it did; the stroke then ends as it does uncancelled.
+GPU_TEST_F(GpuLiveStrokeParity, ACancelDuringAPaintLeavesThePagesAsBefore)
+{
+    const Case c = liveCases().front();
+    TexelPages cpuPages(kTileSize, greyBase());
+    TexelSplat::LiveStroke cpuLive;
+    ASSERT_NO_FATAL_FAILURE(layLive(c, false, -1, &cpuPages, &cpuLive));
+    TexelPages gpuPages(kTileSize, greyBase());
+    TexelSplat::LiveStroke gpuLive;
+    ASSERT_NO_FATAL_FAILURE(layLive(c, true, -1, &gpuPages, &gpuLive, -1, 3));
+    EXPECT_EQ(TexelSplat::eBackendGpu, gpuLive.backend());
+
+    std::vector<Texel> cpu;
+    std::vector<Texel> gpu;
+    ASSERT_NO_FATAL_FAILURE(readQuad(cpuPages, &cpu));
+    ASSERT_NO_FATAL_FAILURE(readQuad(gpuPages, &gpu));
+    EXPECT_EQ(0, differing(cpu, gpu));
+}
+
 // Two strokes laid one after the other with one DeviceCache match the CPU's whether the camera
 // or the meshes change between them or nothing does, and a second stroke that changes nothing
 // reuses the meshes, depth map and surface map the first left on the device.

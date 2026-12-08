@@ -2437,6 +2437,85 @@ TEST_F(USDTexturePaintTest, DirectPenStrokesCountOnceEachOnTheGpuOrAsAFallback)
     EXPECT_EQ(fallbacksOf(cpuBefore) + penStrokes + 1, fallbacksOf(cpuAfter));
 }
 
+// A stroke that falls back after the GPU laid some of its pen strokes counts each of those as a
+// fallback too, since the CPU lays them again; they stay counted as laid on the GPU.
+TEST_F(USDTexturePaintTest, PenStrokesTheGpuLaidCountAsFallbacksWhenTheStrokeFallsBack)
+{
+    if (!gpuActive()) {
+        return;
+    }
+#ifdef NATRON_HAVE_GPU
+    struct Restore {
+        ~Restore() { gpu::GpuTexelPaint::setBudgetForTests(0); }
+    } restore;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const int penStrokes = 3;
+
+    const TexturePaintBase::PaintPhaseStats before = TexturePaintBase::getPaintPhaseStats();
+    RotoStrokeItemPtr multi = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "multi", kRedU, 0.5);
+    setColor(multi, 1., 0., 0.);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+    for (int i = 1; i < penStrokes; ++i) {
+        addPenStroke(paint, multi, kRedU + 0.02 * i, 0.5);
+        endStroke(paint);
+        awaitDirectCatchUp(paint, session);
+    }
+    const TexturePaintBase::PaintPhaseStats laid = TexturePaintBase::getPaintPhaseStats();
+    ASSERT_EQ(before.gpuDabStrokes + penStrokes, laid.gpuDabStrokes);
+    ASSERT_EQ(fallbacksOf(before), fallbacksOf(laid));
+
+    gpu::GpuTexelPaint::setBudgetForTests(1);
+    addPenStroke(paint, multi, kRedU + 0.02 * penStrokes, 0.5);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+    const TexturePaintBase::PaintPhaseStats after = TexturePaintBase::getPaintPhaseStats();
+    EXPECT_EQ(laid.gpuDabStrokes, after.gpuDabStrokes);
+    EXPECT_EQ(fallbacksOf(laid, "out of device memory") + penStrokes + 1, fallbacksOf(after, "out of device memory"));
+    EXPECT_EQ(fallbacksOf(laid) + penStrokes + 1, fallbacksOf(after));
+#endif
+}
+
+// A stroke that draws nothing for a while, then draws again, does not count its pen strokes again.
+TEST_F(USDTexturePaintTest, AStrokeDrawingAgainDoesNotCountItsPenStrokesTwice)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    RotoStrokeItemPtr multi = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "multi", kRedU, 0.5);
+    setColor(multi, 1., 0., 0.);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+    addPenStroke(paint, multi, kRedU + 0.02, 0.5);
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+
+    const TexturePaintBase::PaintPhaseStats laid = TexturePaintBase::getPaintPhaseStats();
+    const double spacing = multi->getBrushSpacingKnob()->getValue();
+    // A spacing of 0 draws nothing.
+    multi->getBrushSpacingKnob()->setValue(0.);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+    multi->getBrushSpacingKnob()->setValue(spacing);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    endStroke(paint);
+    awaitDirectCatchUp(paint, session);
+    const TexturePaintBase::PaintPhaseStats after = TexturePaintBase::getPaintPhaseStats();
+    EXPECT_EQ(laid.gpuDabStrokes, after.gpuDabStrokes);
+    EXPECT_EQ(fallbacksOf(laid), fallbacksOf(after));
+}
+
 TEST_F(USDTexturePaintTest, PaintMemoryHoldsPagesVersionsAndJournalsToOneBudget)
 {
     struct Restore {

@@ -5,6 +5,7 @@
 #include "GpuRecord.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -176,6 +177,21 @@ namespace {
 
     // A staging buffer past this is let go at the stroke's end rather than kept for the next.
     constexpr VkDeviceSize kKeptStagingBytes = VkDeviceSize(32) << 20;
+    // Pages read back per submit, so that the read staging buffer stays within kKeptStagingBytes.
+    constexpr std::size_t kReadChunkPages = std::size_t(kKeptStagingBytes / kReadPageBytes);
+    static_assert(kReadChunkPages > 0);
+    // An atlas past this is let go when its pages or surface map are dropped, rather than kept for the next stroke.
+    constexpr VkDeviceSize kKeptAtlasBytes = VkDeviceSize(64) << 20;
+    // pre_, out_ and fill_, then mask_, laid_ and filled_.
+    constexpr VkDeviceSize kPaintSlotBytes = 3 * kPageBytes + 3 * kTexelWordBytes;
+
+    std::atomic<uint64_t> gBudgetForTests { 0 };
+
+    GpuStatus
+    pastBudget()
+    {
+        return { VK_ERROR_OUT_OF_DEVICE_MEMORY, "texel paint: the page atlases would pass the device's memory budget" };
+    }
 
     VkDeviceSize
     stagingSize(VkDeviceSize needed)
@@ -253,6 +269,56 @@ void
 GpuTexelPaint::setStop(std::function<bool()> stop)
 {
     stop_ = std::move(stop);
+}
+
+void
+GpuTexelPaint::setBudgetForTests(uint64_t bytes)
+{
+    gBudgetForTests.store(bytes, std::memory_order_relaxed);
+}
+
+uint64_t
+GpuTexelPaint::atlasBytes() const
+{
+    return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes;
+}
+
+int64_t
+GpuTexelPaint::budgetRoom() const
+{
+    const uint64_t cap = gBudgetForTests.load(std::memory_order_relaxed);
+    if (cap > 0) {
+        return int64_t(cap) - int64_t(atlasBytes());
+    }
+    // VMA reports VK_EXT_memory_budget's figures where the device has it, and otherwise a share of the
+    // heap against what it allocated itself.
+    std::vector<VmaBudget> budgets;
+    bool found = false;
+    int64_t room = 0;
+    if (device_.queryBudget(budgets).ok()) {
+        const VkPhysicalDeviceMemoryProperties* props = nullptr;
+        vmaGetMemoryProperties(device_.allocator(), &props);
+        for (uint32_t i = 0; props && (i < props->memoryHeapCount) && (i < budgets.size()); ++i) {
+            if (props->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                const int64_t heapRoom = int64_t(budgets[i].budget) - int64_t(budgets[i].usage);
+                room = found ? std::max(room, heapRoom) : heapRoom;
+                found = true;
+            }
+        }
+    }
+    if (!found) {
+        room = int64_t(device_.info().deviceLocalHeapSize / 5 * 4) - int64_t(atlasBytes());
+    }
+
+    return room;
+}
+
+GpuStatus
+GpuTexelPaint::withinBudget(uint64_t extra) const
+{
+    const int64_t room = budgetRoom();
+
+    return ((room >= 0) && (extra <= uint64_t(room))) ? GpuStatus() : pastBudget();
 }
 
 int
@@ -355,8 +421,10 @@ GpuTexelPaint::growAtlases(std::vector<std::pair<GpuBuffer*, VkDeviceSize>> atla
         return {};
     }
     uint64_t slots = std::max<uint64_t>({ needed, uint64_t(capacity) * 2, 16 });
+    uint64_t slotBytes = 0;
     const uint64_t range = device_.info().maxStorageBufferRange;
     for (const std::pair<GpuBuffer*, VkDeviceSize>& atlas : atlases) {
+        slotBytes += atlas.second;
         if (range > 0) {
             slots = std::min<uint64_t>(slots, range / atlas.second);
         }
@@ -364,6 +432,14 @@ GpuTexelPaint::growAtlases(std::vector<std::pair<GpuBuffer*, VkDeviceSize>> atla
     if (slots < needed) {
         return failure(VK_ERROR_OUT_OF_DEVICE_MEMORY, "the page atlas would pass the device's storage buffer range");
     }
+    // The grown atlases are allocated while the old ones are still held, so the room must hold them
+    // whole; near the budget they grow only as far as it allows rather than doubling.
+    const int64_t room = budgetRoom();
+    const uint64_t affordable = (room > 0) ? uint64_t(room) / slotBytes : 0;
+    if (affordable < needed) {
+        return pastBudget();
+    }
+    slots = std::min(slots, affordable);
     std::vector<GpuBuffer> grown(atlases.size());
     GpuStatus s;
     for (std::size_t i = 0; (i < atlases.size()) && s.ok(); ++i) {
@@ -957,6 +1033,10 @@ GpuTexelPaint::layDabs(const Brush& brush,
     if (dabs.empty() || candidateSet.empty()) {
         return readBack ? this->readPages(readBack->keys, *readBack->data, *readBack->laid) : GpuStatus();
     }
+    // A device already past its budget gets nothing more; the caller lays the stroke elsewhere.
+    if (GpuStatus room = withinBudget(0); !room.ok()) {
+        return room;
+    }
     const std::vector<PageKey> candidates(candidateSet.begin(), candidateSet.end());
     const std::vector<PageKey> targets = brush.gutter ? gutterTargets(candidates) : std::vector<PageKey>();
     const std::vector<PageKey> surfaceKeys = brush.gutter ? gutterTargets(targets) : candidates;
@@ -1141,7 +1221,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
                              gutterPush, { uint32_t(kPageTexels), uint32_t(targets.size()), 1u });
         }
         if (r.ok() && readBack) {
-            r = recordRead(ctx, read);
+            r = recordRead(ctx, read, 0);
         }
         return r;
     });
@@ -1157,7 +1237,14 @@ GpuTexelPaint::layDabs(const Brush& brush,
         ++counters_.depthMaps;
     }
     if (readBack) {
-        finishRead(readBack->keys, read, *readBack->data, *readBack->laid);
+        readBack->data->assign(readBack->keys.size() * std::size_t(kPageFloats), 0.f);
+        readBack->laid->assign(readBack->keys.size(), 0);
+        finishRead(read, 0, *readBack->data, *readBack->laid);
+        s = readChunks(read, kReadChunkPages, *readBack->data, *readBack->laid);
+        if (!s.ok()) {
+            // The pages hold this call's dabs, which the caller takes as not laid when it fails.
+            dropPages();
+        }
     }
 
     return s;
@@ -1176,7 +1263,7 @@ GpuTexelPaint::planRead(std::span<const PageKey> keys,
             read.slotIndices.push_back(it->second);
         }
     }
-    const VkDeviceSize bytes = read.slotIndices.size() * kReadPageBytes;
+    const VkDeviceSize bytes = std::min(read.slotIndices.size(), kReadChunkPages) * kReadPageBytes;
     if ((bytes == 0) || (readStaging_.size() >= bytes)) {
         return {};
     }
@@ -1187,17 +1274,19 @@ GpuTexelPaint::planRead(std::span<const PageKey> keys,
 
 GpuStatus
 GpuTexelPaint::recordRead(GpuRecordContext& ctx,
-                          const PendingRead& read)
+                          const PendingRead& read,
+                          std::size_t first)
 {
-    if (read.slotIndices.empty()) {
+    const std::size_t end = std::min(read.slotIndices.size(), first + kReadChunkPages);
+    if (first >= end) {
         return {};
     }
     std::vector<VkBufferCopy> outCopies;
     std::vector<VkBufferCopy> fillCopies;
     std::vector<VkBufferCopy> laidCopies;
     std::vector<VkBufferCopy> filledCopies;
-    for (std::size_t i = 0; i < read.slotIndices.size(); ++i) {
-        const VkDeviceSize at = i * kReadPageBytes;
+    for (std::size_t i = first; i < end; ++i) {
+        const VkDeviceSize at = (i - first) * kReadPageBytes;
         const VkDeviceSize slot = read.slotIndices[i];
         outCopies.push_back(VkBufferCopy { slot * kPageBytes, at, kPageBytes });
         fillCopies.push_back(VkBufferCopy { slot * kPageBytes, at + kPageBytes, kPageBytes });
@@ -1219,23 +1308,23 @@ GpuTexelPaint::recordRead(GpuRecordContext& ctx,
 }
 
 void
-GpuTexelPaint::finishRead(std::span<const PageKey> keys,
-                          const PendingRead& read,
+GpuTexelPaint::finishRead(const PendingRead& read,
+                          std::size_t first,
                           std::vector<float>& data,
                           std::vector<uint8_t>& laid)
 {
-    data.assign(keys.size() * std::size_t(kPageFloats), 0.f);
-    laid.assign(keys.size(), 0);
-    if (read.slotIndices.empty()) {
+    const std::size_t end = std::min(read.held.size(), first + kReadChunkPages);
+    if (first >= end) {
         return;
     }
     const std::byte* base = static_cast<const std::byte*>(readStaging_.mapped());
-    for (std::size_t h = 0; h < read.held.size(); ++h) {
+    for (std::size_t h = first; h < end; ++h) {
         const std::size_t i = read.held[h];
-        const float* outValues = reinterpret_cast<const float*>(base + h * kReadPageBytes);
-        const float* fillValues = reinterpret_cast<const float*>(base + h * kReadPageBytes + kPageBytes);
-        const uint32_t* laidWords = reinterpret_cast<const uint32_t*>(base + h * kReadPageBytes + 2 * kPageBytes);
-        const uint32_t* filledWords = reinterpret_cast<const uint32_t*>(base + h * kReadPageBytes + 2 * kPageBytes + kTexelWordBytes);
+        const std::byte* at = base + (h - first) * kReadPageBytes;
+        const float* outValues = reinterpret_cast<const float*>(at);
+        const float* fillValues = reinterpret_cast<const float*>(at + kPageBytes);
+        const uint32_t* laidWords = reinterpret_cast<const uint32_t*>(at + 2 * kPageBytes);
+        const uint32_t* filledWords = reinterpret_cast<const uint32_t*>(at + 2 * kPageBytes + kTexelWordBytes);
         float* page = data.data() + i * std::size_t(kPageFloats);
         for (int t = 0; t < kPageTexels; ++t) {
             const float* from = filledWords[t] ? fillValues : outValues;
@@ -1248,7 +1337,24 @@ GpuTexelPaint::finishRead(std::span<const PageKey> keys,
             }
         }
     }
-    counters_.pagesReadBack += read.slotIndices.size();
+    counters_.pagesReadBack += end - first;
+}
+
+GpuStatus
+GpuTexelPaint::readChunks(const PendingRead& read,
+                          std::size_t first,
+                          std::vector<float>& data,
+                          std::vector<uint8_t>& laid)
+{
+    GpuStatus s;
+    for (std::size_t from = first; (from < read.slotIndices.size()) && s.ok(); from += kReadChunkPages) {
+        s = run([this, &read, from](GpuRecordContext& ctx) { return recordRead(ctx, read, from); });
+        if (s.ok()) {
+            finishRead(read, from, data, laid);
+        }
+    }
+
+    return s;
 }
 
 GpuStatus
@@ -1258,13 +1364,16 @@ GpuTexelPaint::readPages(std::span<const PageKey> keys,
 {
     PendingRead read;
     GpuStatus s = planRead(keys, read);
-    if (s.ok() && !read.slotIndices.empty()) {
-        s = run([this, &read](GpuRecordContext& ctx) { return recordRead(ctx, read); });
-    }
     if (!s.ok()) {
         return s;
     }
-    finishRead(keys, read, data, laid);
+    std::vector<float> values(keys.size() * std::size_t(kPageFloats), 0.f);
+    std::vector<uint8_t> laidPages(keys.size(), 0);
+    s = readChunks(read, 0, values, laidPages);
+    if (s.ok()) {
+        data.swap(values);
+        laid.swap(laidPages);
+    }
 
     return s;
 }
@@ -1276,8 +1385,11 @@ GpuTexelPaint::dropPages()
     if (uploadStaging_.size() > kKeptStagingBytes) {
         uploadStaging_.reset();
     }
-    if (readStaging_.size() > kKeptStagingBytes) {
-        readStaging_.reset();
+    if (VkDeviceSize(paintCapacity_) * kPaintSlotBytes > kKeptAtlasBytes) {
+        for (GpuBuffer* atlas : { &pre_, &out_, &fill_, &mask_, &laid_, &filled_ }) {
+            atlas->reset();
+        }
+        paintCapacity_ = 0;
     }
 }
 
@@ -1285,6 +1397,10 @@ void
 GpuTexelPaint::dropSurface()
 {
     surfaceSlots_.clear();
+    if (VkDeviceSize(surfaceCapacity_) * kSurfaceSlotBytes > kKeptAtlasBytes) {
+        surfaceAtlas_.reset();
+        surfaceCapacity_ = 0;
+    }
 }
 
 } // namespace gpu

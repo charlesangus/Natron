@@ -642,11 +642,19 @@ RotoStrokeItem::clone(const RotoItem* other)
     if (!otherStroke) {
         throw std::logic_error("RotoStrokeItem::clone");
     }
+    // The other item may be growing on the main thread, so its list is copied under its own lock,
+    // released before this item's is taken so that the two locks are never held together.
+    std::vector<RotoStrokeItemPrivate::StrokeCurves> otherCurves;
+    RotoStrokeType otherType;
+    {
+        QMutexLocker k(&otherStroke->itemMutex);
+        otherCurves = otherStroke->_imp->strokes;
+        otherType = otherStroke->_imp->type;
+    }
     {
         QMutexLocker k(&itemMutex);
         _imp->strokes.clear();
-        for (std::vector<RotoStrokeItemPrivate::StrokeCurves>::const_iterator it = otherStroke->_imp->strokes.begin();
-             it != otherStroke->_imp->strokes.end(); ++it) {
+        for (std::vector<RotoStrokeItemPrivate::StrokeCurves>::const_iterator it = otherCurves.begin(); it != otherCurves.end(); ++it) {
             RotoStrokeItemPrivate::StrokeCurves s;
             s.xCurve = std::make_shared<Curve>();
             s.yCurve = std::make_shared<Curve>();
@@ -656,7 +664,7 @@ RotoStrokeItem::clone(const RotoItem* other)
             s.pressureCurve->clone( *(it->pressureCurve) );
             _imp->strokes.push_back(s);
         }
-        _imp->type = otherStroke->_imp->type;
+        _imp->type = otherType;
         _imp->finished = true;
     }
     RotoDrawableItem::clone(other);

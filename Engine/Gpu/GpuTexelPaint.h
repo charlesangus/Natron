@@ -32,7 +32,12 @@ class GpuRecordContext;
 // laid in later calls blend from it as TexelSplat's carried strokes do.
 //
 // Every call submits its work and waits for it; layDabs() records its whole batch, from the pages'
-// upload to their read back, in one submit. Methods are not thread-safe.
+// upload to their read back, in one submit, past which a large read back takes further submits.
+// Methods are not thread-safe.
+//
+// The page and surface atlases grow only as far as the device's memory budget allows, and a call
+// that would pass it fails with VK_ERROR_OUT_OF_DEVICE_MEMORY before allocating. Atlases past a kept
+// size are let go when their pages or surface map are dropped.
 class GpuTexelPaint {
 public:
     static constexpr int kPageSize = 64;
@@ -150,8 +155,12 @@ public:
     GpuTexelPaint(const GpuTexelPaint&) = delete;
     GpuTexelPaint& operator=(const GpuTexelPaint&) = delete;
 
-    // Each submit's wait returns early, failed, once stop returns true.
+    // Each submit's wait returns early, failed with VK_INCOMPLETE, once stop returns true.
     void setStop(std::function<bool()> stop);
+
+    // Caps every painter's atlases at `bytes` in all, in place of the device's budget; 0 lifts the cap.
+    // For tests that need the budget passed on a device with room to spare.
+    static void setBudgetForTests(uint64_t bytes);
 
     // The meshes painted on, and those that only hide them from the camera. Drops the surface map.
     GpuStatus setMeshes(std::span<const Mesh> targets, std::span<const Mesh> occluders);
@@ -197,6 +206,8 @@ public:
 
     // How many pages the surface map holds.
     std::size_t surfacePages() const { return surfaceSlots_.size(); }
+    // The bytes the page and surface atlases hold on the device.
+    uint64_t atlasBytes() const;
     const Counters& counters() const { return counters_; }
 
 private:
@@ -247,6 +258,9 @@ private:
     GpuStatus stage(const Upload& upload);
     GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload);
     GpuStatus ensureBuffer(GpuBuffer& buffer, VkDeviceSize bytes);
+    // The bytes the atlases may still grow by, negative when the device is already past its budget.
+    int64_t budgetRoom() const;
+    GpuStatus withinBudget(uint64_t extra) const;
     GpuStatus growAtlases(std::vector<std::pair<GpuBuffer*, VkDeviceSize>> atlases, uint32_t& capacity, uint32_t needed);
     GpuStatus planSurface(std::span<const PageKey> pages, std::vector<SurfaceChunk>& chunks, std::vector<int32_t>& entries);
     GpuStatus recordSurface(GpuRecordContext& ctx, const std::vector<SurfaceChunk>& chunks);
@@ -255,9 +269,14 @@ private:
     // Copies each key's page, kPageFloats floats from `at` in the upload, to its slot and starts its stroke.
     void addPageCopies(Upload& upload, std::span<const PageKey> keys, VkDeviceSize at);
     GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload);
+    // Sizes the read staging buffer for one chunk of the read.
     GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
-    GpuStatus recordRead(GpuRecordContext& ctx, const PendingRead& read);
-    void finishRead(std::span<const PageKey> keys, const PendingRead& read, std::vector<float>& data, std::vector<uint8_t>& laid);
+    // Records the chunk of the read's pages that begins at `first`.
+    GpuStatus recordRead(GpuRecordContext& ctx, const PendingRead& read, std::size_t first);
+    // Unpacks the chunk recordRead() recorded into data and laid, which hold every key's page.
+    void finishRead(const PendingRead& read, std::size_t first, std::vector<float>& data, std::vector<uint8_t>& laid);
+    // Reads the chunks from `first` on, a submit each.
+    GpuStatus readChunks(const PendingRead& read, std::size_t first, std::vector<float>& data, std::vector<uint8_t>& laid);
     int pagesPerSide() const;
     int surfaceSide() const;
 
@@ -268,8 +287,8 @@ private:
     int size_ = 0;
     Counters counters_;
 
-    // Grow-only and reused by every submit; dropped after a failed one, which the device may still be
-    // running.
+    // Reused by every submit; dropped after a failed one, which the device may still be running. The
+    // read staging buffer holds one chunk of a read.
     GpuBuffer uploadStaging_;
     GpuBuffer readStaging_;
 

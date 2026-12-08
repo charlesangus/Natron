@@ -50,6 +50,7 @@
 #include <pxr/imaging/hd/materialNetworkInterface.h>
 #include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/sceneIndex.h>
+#include <pxr/imaging/hd/tokens.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdShade/material.h>
@@ -411,7 +412,7 @@ protected:
     {
         OpenPBRRenderTest::SetUp();
         _size = kLookSize;
-        HydraRender::setRendererSettings(MoonRayShaderTestUtils::kMoonRayRendererId, MoonRayShaderTestUtils::pixelSamples(kMoonRaySamples));
+        HydraRender::setRendererSettings(kMoonRayRendererId, MoonRayShaderTestUtils::pixelSamples(kMoonRaySamples));
     }
 };
 

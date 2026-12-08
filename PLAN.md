@@ -906,6 +906,7 @@ future core work has solid ground to build on.
 | M846 | USDRender Refine Stale Owner Fix | todo | - |  | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |
 | M847 | Particles UAT Round 2 | doing | M821 | natron-executor-2 | E22 | F19 |  | [M847-particles-uat-round-2.md](PLAN/MILESTONES/M847-particles-uat-round-2.md) |
 | M848 | Particle Volume Advection | todo | M821, M543 |  | E22 |  |  | [M848-particle-volume-advection.md](PLAN/MILESTONES/M848-particle-volume-advection.md) |
+| M849 | Photo Edition Build Split | blocked | - |  | E29 |  |  | [M849-photo-edition-build-split.md](PLAN/MILESTONES/M849-photo-edition-build-split.md) |
 
 # Epics
 
@@ -1093,6 +1094,7 @@ future core work has solid ground to build on.
 - **M188 - Variable Median And DirBlur:** on hold, not eligible for pickup (user, 2026-10-27, inbox). Resume only with the user's say-so.
 - **M68 - Headless GL EGL:** deferred, not eligible for pickup without the user's go-ahead (user, 2026-10-05). Its `Deps` were filled 2026-11-14, so this line is now what holds it.
 - **M174 - Wayland Support:** blocked until the user approves starting it (user, 2026-10-24). Stub; elaborate on approval.
+- **M849 - Photo Edition Build Split:** blocked until the user approves starting it, and not before F45 - Photo Library merges (user, 2026-12-08). Stub; elaborate on approval.
 
 
 - **M64 - Tiled Rendering:** dropped for now (user, 2026-10-08): this 4-core dev host is too slow for the Phase 64.7 re-evaluation benchmarks to be meaningful. Resume only on a faster host and with the user's go-ahead.

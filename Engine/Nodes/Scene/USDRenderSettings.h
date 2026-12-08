@@ -95,6 +95,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_RENDER,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDRenderSettings.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,

@@ -64,6 +64,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
+#include "Gui/TabMenuBridge.h"
 #include "Gui/TabWidget.h"
 #include "Gui/TimeLineGui.h"
 #include "Gui/ViewerGL.h"
@@ -883,6 +884,24 @@ ViewerTab::previousLayer()
     }
 }
 
+bool
+ViewerTab::isTabMenuKey(const QKeyEvent* e) const
+{
+    return isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphCreateNode, e->modifiers(), (Qt::Key)e->key());
+}
+
+void
+ViewerTab::launchTabMenu()
+{
+    NodePtr viewer = _imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr();
+    NodeGuiPtr viewerGui = viewer ? std::dynamic_pointer_cast<NodeGui>(viewer->getNodeGui()) : NodeGuiPtr();
+    NodeGraph* graph = viewerGui ? viewerGui->getDagGui() : nullptr;
+    if (!graph) {
+        return;
+    }
+    TabMenuBridge::launch(graph);
+}
+
 void
 ViewerTab::enterEvent(QEnterEvent* e)
 {
@@ -1220,6 +1239,8 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
         previousView();
     } else if (isKeybind(kShortcutGroupViewer, kShortcutIDNextView, modifiers, key)) {
         nextView();
+    } else if (isTabMenuKey(e)) {
+        launchTabMenu();
     } else {
         accept = false;
     }

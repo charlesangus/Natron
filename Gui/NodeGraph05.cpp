@@ -206,7 +206,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
             }
 
             placeNode();
-            int selectedInput = selectedNodeInternal->getPreferredInputForConnection();
+            int selectedInput = selectedNodeInternal->getPreferredInputForConnection(createdNodeInternal->getOutputDataKindIfKnown());
             if (selectedInput != -1) {
                 bool ok = proj->connectNodes(selectedInput, createdNodeInternal, selectedNodeInternal, true);
                 Q_UNUSED(ok);
@@ -229,7 +229,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
             position.setY(y);
 
             placeNode();
-            int index = selectedNodeInternal->getPreferredInputForConnection();
+            int index = selectedNodeInternal->getPreferredInputForConnection(createdNodeInternal->getOutputDataKindIfKnown());
             if (index != -1) {
                 bool ok = proj->connectNodes(index, createdNodeInternal, selectedNodeInternal, true);
                 Q_UNUSED(ok);
@@ -277,7 +277,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
             NodeCreationStageLog::Scope connectStage("positioningConnect");
             ///Connect the created node to the selected node
             ///finally we connect the created node to the selected node
-            int createdInput = createdNodeInternal->getPreferredInputForConnection();
+            int createdInput = createdNodeInternal->getPreferredInputForConnection(selectedNodeInternal->getOutputDataKindIfKnown());
             if (createdInput != -1) {
                 ignore_result( createdNodeInternal->connectInput(selectedNodeInternal, createdInput) );
             }
@@ -333,7 +333,7 @@ NodeGraph::moveNodesForIdealPosition(const NodeGuiPtr &node,
             //Don't pop a dot, it will most likely annoy the user, just fallback on behavior 0
 
             placeNode();
-            int index = createdNodeInternal->getPreferredInputForConnection();
+            int index = createdNodeInternal->getPreferredInputForConnection(selectedNodeInternal->getOutputDataKindIfKnown());
             bool ok = proj->connectNodes(index, selectedNodeInternal, createdNodeInternal, true);
             Q_UNUSED(ok);
         }

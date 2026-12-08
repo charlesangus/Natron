@@ -150,7 +150,7 @@ def _keep(wrapper):
 
 
 def toolbox_buttons():
-    """The left toolbar's buttons that carry a menu, in order. AutoHideToolBar has no Q_OBJECT,
+    """The left toolbar's node buttons, in order, without the mode button. AutoHideToolBar has no Q_OBJECT,
     so its class name reads as QToolBar; it is the window's only toolbar."""
     win = main_window()
     if win is None:
@@ -162,7 +162,8 @@ def toolbox_buttons():
     buttons = []
     for a in bar.actions():
         w = bar.widgetForAction(a)
-        if w is not None and hasattr(w, "menu") and gt.menu_of(w) is not None:
+        if w is not None and hasattr(w, "menu") and gt.menu_of(w) is not None \
+                and w.objectName() != "toolbarModeButton":
             buttons.append(w)
     return buttons
 

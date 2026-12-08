@@ -61,6 +61,10 @@ public:
     bool event(QEvent* e);
 };
 
+// Lays menu, its submenus and any submenu added to them later out in as many columns as fit the
+// screen's height, rather than one scrolling column.
+void flowMenuIntoColumns(QMenu* menu);
+
 NATRON_NAMESPACE_EXIT
 
 #endif // NATRON_GUI_MENUWITHTOOLTIPS_H

@@ -318,6 +318,8 @@ protected:
         connectNodes(group, toUSD, kGeoToUSDInputGeometry, true);
         connectNodes(toUSD, component, kUSDComponentGeometryInputRender, true);
         setString(component, kUSDComponentGeometryParamVariantName, variantName);
+        // GeoToUSD defaults to a prefix named after the node, so the variants would otherwise hold different prims.
+        setString(toUSD, kGeoToUSDParamPathPrefix, "/geo");
 
         return component;
     }

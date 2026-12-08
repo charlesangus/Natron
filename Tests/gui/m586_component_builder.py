@@ -178,6 +178,8 @@ try:
         source = make("GeoPrimitive", y, 0)
         set_choice(param(source, "type"), primitive)
         to_usd = make("GeoToUSD", y, 100)
+        # The default prefix is the node name, which would give each variant a different prim.
+        param(to_usd, "pathPrefix").setValue("/geo")
         connect(to_usd, source)
         component = make("USDComponentGeometry", y, 200)
         connect(component, to_usd, 0)

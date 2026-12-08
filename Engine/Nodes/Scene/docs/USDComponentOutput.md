@@ -161,6 +161,8 @@ With the default names, a component whose Location is `<dir>/<name>.usd`:
 match by default. A tool reading a folder opens the top file, which names
 everything else, rather than looking for the other files by name.
 
+The [Asset Gallery](../../../../docs/asset-gallery.md) lists components laid out this way by their folder name.
+
 Writing again overwrites the files the node names. It removes only the files it
 wrote before that it no longer produces: the Extra Layer file when there are no
 extra edits, `thumbnail.png` when Thumbnail Mode is None, `<name>_<variant>.usd` files in Variant Layers Directory that this

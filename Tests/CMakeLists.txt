@@ -40,6 +40,9 @@ set(Tests_SOURCES
     CacheStressConcurrent_Test.cpp
     CacheStressSelf_Test.cpp
     AbortableRenderInfo_Test.cpp
+    AssetGalleryScan_Test.cpp
+    AssetGallerySettings_Test.cpp
+    AssetGallerySidecar_Test.cpp
     BlockingRenderIdle_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp
@@ -458,6 +461,9 @@ set(GuiTests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
     ActionShortcuts_Test.cpp
+    AssetGalleryModel_Test.cpp
+    AssetGalleryScanner_Test.cpp
+    AssetGalleryThumbnails_Test.cpp
     ColorAdjustPanel_Test.cpp
     ColorEditSlider_Test.cpp
     ColorKnobUndoMerge_Test.cpp

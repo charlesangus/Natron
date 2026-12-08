@@ -1042,6 +1042,9 @@ Q_SIGNALS:
     // the state the viewer entered.
     void staleChanged(bool stale);
 
+    // Emitted queued: a newer image went to the display while newer requests keep it stale.
+    void staleProgressed();
+
     void viewerRenderingStarted();
     void viewerRenderingEnded();
 

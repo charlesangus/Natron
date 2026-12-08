@@ -3700,15 +3700,12 @@ hostPlansPlanes(const EffectInstance& effect)
     return !effect.isMultiPlanar() || effect.hostPlansMultiPlanarLayers();
 }
 
-// The channels the node processes on the given output plane: the layer knob's bits for that
-// plane, else the node-wide bits (nodes without a layer knob, and planes rendered because the
-// selection resolved to nothing).
-static std::bitset<4>
-processChannelsForPlane(const EffectInstance::ProcessChannelsPerPlaneMap& perPlane,
-                        const ImageLayerDesc& plane,
-                        const std::bitset<4>& defaultChannels)
+std::bitset<4>
+EffectInstance::processChannelsForPlane(const ProcessChannelsPerPlaneMap& perPlane,
+                                        const ImageLayerDesc& plane,
+                                        const std::bitset<4>& defaultChannels)
 {
-    EffectInstance::ProcessChannelsPerPlaneMap::const_iterator found = perPlane.find(plane);
+    ProcessChannelsPerPlaneMap::const_iterator found = perPlane.find(plane);
 
     return found == perPlane.end() ? defaultChannels : found->second;
 }
@@ -4103,7 +4100,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
         if (!multiPlanar) {
             assert( !it->empty() );
             tls->currentRenderArgs.outputLayerBeingRendered = it->front().first;
-            actionArgs.processChannels = processChannelsForPlane(layers.processChannelsPerPlane, it->front().first, processChannels);
+            actionArgs.processChannels = EffectInstance::processChannelsForPlane(layers.processChannelsPerPlane, it->front().first, processChannels);
         }
         actionArgs.outputLayers = *it;
 
@@ -4231,7 +4228,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
         // of plane L the node does not process come from the preferred input's plane L, with
         // L's own bits: one bitset and one source image for every plane would shuffle planes.
         const ImagePtr originalInputImage = findInputImageForPlane(tls->currentRenderArgs.inputImages, preferredInput, it->first);
-        const std::bitset<4> planeProcessChannels = processChannelsForPlane(layers.processChannelsPerPlane, it->first, processChannels);
+        const std::bitset<4> planeProcessChannels = EffectInstance::processChannelsForPlane(layers.processChannelsPerPlane, it->first, processChannels);
 
         // The other half of the host-owned "(Un)premult by": the plug-in was handed a source
         // divided by unPremultDivisorImage, so multiply what it rendered back by the same

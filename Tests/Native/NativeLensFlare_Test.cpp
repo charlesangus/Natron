@@ -59,6 +59,7 @@
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/LensFlare.h"
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -1252,7 +1253,6 @@ TEST_F(NativeLensFlareTest, DiagramRegionIsTheDiagramSizeAtTheOrigin)
 
 namespace {
 
-// Colour first, then every layer the node produces.
 std::list<ImageLayerDesc>
 allPlanes()
 {
@@ -1306,6 +1306,53 @@ TEST_F(NativeLensFlareTest, EachPlaneAloneEqualsAllPlanesInOneRequest)
     ASSERT_TRUE(setKnobValues(node, kLensFlareParamDiagramSize, { 320., 160. }));
     ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputDiagram)));
     expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, kLensFlareOutputDiagram);
+}
+
+TEST_F(NativeLensFlareTest, EachPlaneAloneEqualsAllPlanesOnTheDepthTarget)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+    KnobLayerSelectPtr layerSelect = std::dynamic_pointer_cast<KnobLayerSelect>(node->getLayerKnob());
+    ASSERT_TRUE(layerSelect != nullptr);
+    layerSelect->setLayer("depth");
+
+    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, "depth target");
+}
+
+TEST_F(NativeLensFlareTest, EachPlaneAloneEqualsAllPlanesWithAnApertureOutput)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+
+    ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputGhostAperture)));
+    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, kLensFlareOutputGhostAperture);
+    ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputStarburstAperture)));
+    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, kLensFlareOutputStarburstAperture);
+}
+
+TEST_F(NativeLensFlareTest, EachPlaneAloneEqualsAllPlanesWithConnectedApertures)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+    const int inputs[] = { kLensFlareInputGhostAperture, kLensFlareInputStarburstAperture };
+    const double grey[] = { 0.5, 0.25 };
+    for (int i = 0; i < 2; ++i) {
+        NodePtr aperture = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT), PLUGIN_MAJOR_NATRON_CONSTANT);
+        ASSERT_TRUE(aperture != nullptr);
+        ASSERT_TRUE(setKnobValues(aperture, kConstantParamColor, { grey[i], grey[i], grey[i], 1. }));
+        connectNodes(aperture, node, inputs[i], true);
+    }
+
+    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, "connected apertures");
 }
 
 TEST_F(NativeLensFlareTest, TargetChannelsMaskOnlyTheTargetPlaneOfAManyPlaneRequest)
@@ -1424,6 +1471,52 @@ TEST_F(NativeLensFlareTiming, AnAbortMidRenderReturnsWithinASecond)
     EXPECT_LT(LensFlare::traceCount(), before + 6) << "every light was traced before the abort";
     const double ms = (returnedAtNs - abortedAtNs.load()) / 1e6;
     EXPECT_LT(ms, 1000.) << "the render returned " << ms << " ms after the abort";
+}
+
+TEST_F(NativeLensFlareTiming, CachedPlanesAreNotDrawnAgain)
+{
+    resetProject();
+    appPTR->clearAllCaches();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+    node->getEffectInstance()->purgeCaches();
+
+    const std::list<ImageLayerDesc> everything = allPlanes();
+    std::list<ImageLayerDesc> some;
+    some.push_back(LensFlare::outputLayer(eLensFlareOutputFlare));
+    some.push_back(LensFlare::outputLayer(eLensFlareOutputStarburst));
+
+    std::vector<RenderedPlane> first;
+    std::string error;
+    std::uint64_t draws = LensFlare::drawCount();
+    ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, kFrame, some, &first, &error, false)) << error;
+    EXPECT_EQ(draws + 1, LensFlare::drawCount());
+
+    std::vector<RenderedPlane> mixed;
+    draws = LensFlare::drawCount();
+    ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, kFrame, everything, &mixed, &error, false)) << error;
+    EXPECT_EQ(draws + 1, LensFlare::drawCount()) << "the missing planes were not drawn together, once";
+
+    std::vector<RenderedPlane> again;
+    draws = LensFlare::drawCount();
+    ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, kFrame, everything, &again, &error, false)) << error;
+    EXPECT_EQ(draws, LensFlare::drawCount()) << "planes in the cache were drawn again";
+
+    const std::vector<RenderedPlane> cold = renderLayers(node, kFrame, everything);
+    ASSERT_EQ(everything.size(), cold.size());
+    ASSERT_EQ(cold.size(), mixed.size());
+    ASSERT_EQ(cold.size(), again.size());
+    for (std::size_t p = 0; p < cold.size(); ++p) {
+        const std::string id = cold[p].layer.getLayerID();
+        ASSERT_EQ(cold[p].pixels.size(), mixed[p].pixels.size()) << id;
+        ASSERT_EQ(cold[p].pixels.size(), again[p].pixels.size()) << id;
+        for (std::size_t i = 0; i < cold[p].pixels.size(); ++i) {
+            ASSERT_EQ(cold[p].pixels[i], mixed[p].pixels[i]) << id << " element " << i;
+            ASSERT_EQ(cold[p].pixels[i], again[p].pixels[i]) << id << " cached element " << i;
+        }
+    }
 }
 
 TEST_F(NativeLensFlareTiming, AllPlanesRenderInOneDraw)

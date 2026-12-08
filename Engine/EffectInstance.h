@@ -148,6 +148,13 @@ public:
     // the input's Color plane look up the same entry.
     typedef std::map<ImageLayerDesc, std::bitset<4>> ProcessChannelsPerPlaneMap;
 
+    // The channels the node processes on the given output plane: the layer knob's bits for that
+    // plane, else the node-wide bits (nodes without a layer knob, and planes rendered because the
+    // selection resolved to nothing).
+    static std::bitset<4> processChannelsForPlane(const ProcessChannelsPerPlaneMap& perPlane,
+                                                  const ImageLayerDesc& plane,
+                                                  const std::bitset<4>& defaultChannels);
+
     // A getComponentsNeededAndProduced_public() answer. The actions cache hands the stored
     // instance to every hit, so a hit costs no copy.
     struct ComponentsNeededResults {

@@ -1963,10 +1963,7 @@ LensFlare::renderOp(const RenderActionArgs& args,
         // runStagesCpu writes one row function into every output plane, so each plane gets a pass of its own.
         RenderActionArgs single = args;
         single.outputLayers.assign(1, plane);
-        const ProcessChannelsPerPlaneMap::const_iterator channels = args.processChannelsPerPlane.find(plane.first);
-        if (channels != args.processChannelsPerPlane.end()) {
-            single.processChannels = channels->second;
-        }
+        single.processChannels = processChannelsForPlane(args.processChannelsPerPlane, plane.first, single.processChannels);
         StagePlan planePlan = plan;
         planePlan.processChannels = single.processChannels;
         const StatusEnum status = runStagesCpu(*this, planePlan, single, StageRowFn(row));

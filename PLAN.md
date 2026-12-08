@@ -661,7 +661,7 @@ future core work has solid ground to build on.
 | M582 | Look Layers | done | M448, M449, M450 | natron-executor-2 | E27 | F43 | | [M582-look-layers.md](PLAN/MILESTONES/M582-look-layers.md) |
 | M583 | Wedge And Task Dispatch | todo | M551 |  | E27 | | | [M583-wedge-and-task-dispatch.md](PLAN/MILESTONES/M583-wedge-and-task-dispatch.md) |
 | M584 | Layout Instance Painting | todo | M576, M783, M784, M786, M792 |  | E30 | F50 | | [M584-layout-instance-painting.md](PLAN/MILESTONES/M584-layout-instance-painting.md) |
-| M585 | USD Asset Gallery | doing | M586 | natron-executor-2 | E27 | F43 | | [M585-usd-asset-gallery.md](PLAN/MILESTONES/M585-usd-asset-gallery.md) |
+| M585 | USD Asset Gallery | done | M586 | natron-executor-2 | E27 | F43 | | [M585-usd-asset-gallery.md](PLAN/MILESTONES/M585-usd-asset-gallery.md) |
 | M586 | USD Component Builder | done | M582, M448, M449 | natron-executor-2 | E27 | F43 | | [M586-usd-component-builder.md](PLAN/MILESTONES/M586-usd-component-builder.md) |
 | M587 | Physics Drop Layout | todo | M404, M418, M520 |  | E27 | | | [M587-physics-drop-layout.md](PLAN/MILESTONES/M587-physics-drop-layout.md) |
 | M588 | Light Linker Drag And Drop Panel | todo | M567 |  | E27 | | | [M588-light-linker-drag-and-drop-panel.md](PLAN/MILESTONES/M588-light-linker-drag-and-drop-panel.md) |

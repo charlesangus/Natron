@@ -49,16 +49,18 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief A model manager over the three models of Tests/fixtures/ai/rawdenoise.dtmodel, in a
- * temporary folder, that RawNeuralDenoise nodes and the Develop RAW chain use while it lives, with
- * AI enabled on the CPU through ncnn. Nothing is installed until
- * install() is called. Create it after the test application exists; destroy it after the nodes.
+ * @brief A model manager over the three models of Tests/fixtures/ai/rawdenoise.dtmodel and their
+ * ONNX equivalents in rawdenoise-onnx.dtmodel, in a temporary folder, that RawNeuralDenoise nodes
+ * and the Develop RAW chain use while it lives, with AI enabled on the CPU, which runs the ONNX
+ * models with OpenVINO. Nothing is installed until install() is called. Create it after the test application exists; destroy it after the nodes.
  **/
 class RawNeuralDenoiseModels {
 public:
     // Written by tools/ai/make-test-rawdenoise.py.
     static constexpr const char* kSha256 = "4e52fc3f3377479d10d1670fec052d0694fe4ecb14d071079fc09773cdf44607";
     static constexpr int kSize = 1917;
+    static constexpr const char* kOnnxSha256 = "3d0b3120745421afb9d5b4f64b3362374b22f46ad0bcf19b4cfe4c6f706bbb56";
+    static constexpr int kOnnxSize = 1826;
     // The default: times 1000 under match_gain.
     static constexpr const char* kMatchGain = "test-rawdenoise";
     static constexpr const char* kAbsolute = "test-rawdenoise-absolute";
@@ -70,7 +72,7 @@ public:
         const QJsonArray models { entry(kMatchGain, "Raw Denoise Match Gain", "model_bayer"),
                                   entry(kAbsolute, "Raw Denoise Absolute", "model_bayer_absolute"),
                                   entry(kPlanes, "Raw Denoise Planes", "model_bayer_planes") };
-        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _directory.path().toStdString())));
         RawNeuralDenoise::setModelDownloaderForTests(_downloader.get());
@@ -93,7 +95,7 @@ public:
         return _directory.isValid();
     }
 
-    // Installs the package, which holds all the models.
+    // Installs the packages, which hold all the models.
     bool install(std::string* error)
     {
         return _downloader->download(kMatchGain, error);
@@ -113,11 +115,25 @@ private:
             { QStringLiteral("id"), QString::fromLatin1(id) },
             { QStringLiteral("task"), QStringLiteral("denoise-raw-bayer") },
             { QStringLiteral("name"), QString::fromLatin1(name) },
-            { QStringLiteral("package"), QStringLiteral("test-rawdenoise") },
-            { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
-            { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/rawdenoise.dtmodel")).toString() },
-            { QStringLiteral("sha256"), QString::fromLatin1(kSha256) },
-            { QStringLiteral("size"), kSize },
+            { QStringLiteral("packages"),
+              QJsonObject {
+                  { QStringLiteral("onnx"),
+                    QJsonObject {
+                        { QStringLiteral("package"), QStringLiteral("test-rawdenoise-onnx") },
+                        { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".onnx") } },
+                        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/rawdenoise-onnx.dtmodel")).toString() },
+                        { QStringLiteral("sha256"), QString::fromLatin1(kOnnxSha256) },
+                        { QStringLiteral("size"), kOnnxSize },
+                    } },
+                  { QStringLiteral("ncnn"),
+                    QJsonObject {
+                        { QStringLiteral("package"), QStringLiteral("test-rawdenoise") },
+                        { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
+                        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/rawdenoise.dtmodel")).toString() },
+                        { QStringLiteral("sha256"), QString::fromLatin1(kSha256) },
+                        { QStringLiteral("size"), kSize },
+                    } },
+              } },
             { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
             { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
             { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },

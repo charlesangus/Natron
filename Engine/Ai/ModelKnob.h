@@ -43,6 +43,7 @@ class QObject;
 
 NATRON_NAMESPACE_ENTER
 
+class ContentHasher;
 class ModelDownloader;
 
 /**
@@ -54,9 +55,12 @@ class ModelKnob {
 public:
     struct Resolved {
         const AiModelEntry* entry = nullptr;
+        // The format the model runs in, and its package.
+        AiModelFormat format = AiModelFormat::eOnnx;
+        const AiModelPackageRef* package = nullptr;
         // The package folder, which holds config.json.
         std::string directory;
-        // The model's ONNX files as absolute paths, in manifest order.
+        // What the model's code opens, as absolute paths in manifest order (see AiModelResolution).
         std::vector<std::string> files;
         ModelConfig config;
     };
@@ -126,6 +130,13 @@ public:
      * the node's messages alone: for tools whose node renders fine without the model.
      **/
     std::optional<Resolved> resolve(std::string* error);
+
+    /**
+     * @brief Appends what resolve(std::string*) picks to a node's content hash: the format, which
+     * follows the AI Device and the GPU Natron computes on, and the file opened in it. Frames made by
+     * another engine, or from a package since reinstalled, then live under another hash.
+     **/
+    void appendHash(ContentHasher& h);
 
     /**
      * @brief The model the knob defaults to for tasks: the registry default of the first task

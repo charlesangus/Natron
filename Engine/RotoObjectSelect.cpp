@@ -934,7 +934,7 @@ RotoObjectSelect::runJob(Job* job)
             std::string encoderPath, decoderPath;
             Segmenter::selectModelFiles(job->model.files, &encoderPath, &decoderPath);
             job->segmenter = std::make_shared<Segmenter>(encoderPath, decoderPath, job->model.config,
-                                                         AiSessionOptions::forModel(*job->model.entry, AiGraphOptimization::eAll));
+                                                         AiSessionOptions::forModel(*job->model.entry, encoderPath, AiGraphOptimization::eAll));
             job->segmenterModelId = job->key.modelId;
         }
         Job* abortSource = job;

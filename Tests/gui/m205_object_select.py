@@ -59,10 +59,11 @@ try:
 
     def fixture_entry(model_id, name):
         return {
-            "id": model_id, "task": "mask-object", "name": name, "package": model_id,
-            "files": ["encoder.onnx", "decoder.onnx"],
-            "url": "file://" + os.path.join(work, model_id + ".dtmodel"),
-            "sha256": "0" * 64, "size": 1, "weightsLicence": "MIT", "trainingDataLicence": "none",
+            "id": model_id, "task": "mask-object", "name": name,
+            "packages": {"onnx": {"package": model_id, "files": ["encoder.onnx", "decoder.onnx"],
+                                  "url": "file://" + os.path.join(work, model_id + ".dtmodel"),
+                                  "sha256": "0" * 64, "size": 1}},
+            "weightsLicence": "MIT", "trainingDataLicence": "none",
             "osaid": "Open Source AI", "cardUrl": "https://example.invalid/card", "default": False,
         }
 

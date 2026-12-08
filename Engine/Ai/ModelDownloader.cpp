@@ -25,6 +25,7 @@
 
 #include "ModelDownloader.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -165,7 +166,9 @@ installPackage(const InstallRequest& request)
 
 struct ModelDownloader::Job {
     std::string requestedId;
+    // The models sharing this package.
     std::vector<std::string> ids;
+    std::string url;
     InstallRequest install;
     FileDownloader* downloader = nullptr;
     std::unique_ptr<QFile> file;
@@ -236,6 +239,75 @@ ModelDownloader::findJob(const std::string& package) const
 }
 
 bool
+ModelDownloader::downloadingAny(const AiModelEntry& entry) const
+{
+    return std::any_of(entry.packages.begin(), entry.packages.end(), [this](const auto& ref) { return findJob(ref.second.package) != nullptr; });
+}
+
+std::unique_ptr<ModelDownloader::Job>
+ModelDownloader::prepareJob(const std::string& requestedId,
+                            const AiModelEntry& entry,
+                            AiModelFormat format,
+                            std::string* error)
+{
+    const AiModelPackageRef& ref = *entry.package(format);
+    auto job = std::make_unique<Job>();
+    job->requestedId = requestedId;
+    job->url = ref.url;
+    InstallRequest& install = job->install;
+    install.requestedId = requestedId;
+    install.package = ref.package;
+    install.sha256 = ref.sha256;
+    install.size = ref.size;
+    for (const AiModelEntry* model : _registry->packageModels(entry, format)) {
+        job->ids.push_back(model->id);
+        install.models.emplace_back(model->id, model->package(format)->files);
+    }
+    install.modelsDirectory = _registry->modelsDirectory();
+    install.temporary = install.modelsDirectory / (".tmp-" + ref.package);
+    install.archive = install.temporary / (ref.package + ".dtmodel");
+    install.cancelled = std::make_shared<std::atomic<bool>>(false);
+
+    std::error_code ec;
+    std::filesystem::remove_all(install.temporary, ec);
+    std::filesystem::create_directories(install.temporary, ec);
+    job->file = std::make_unique<QFile>(QString::fromStdString(install.archive.string()));
+    if (ec || !job->file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) {
+            *error = "model \"" + requestedId + "\": cannot write " + install.archive.string() + ": " + (ec ? ec.message() : job->file->errorString().toStdString());
+        }
+        job->file.reset();
+        std::filesystem::remove_all(install.temporary, ec);
+
+        return nullptr;
+    }
+
+    return job;
+}
+
+void
+ModelDownloader::launchJob(std::unique_ptr<Job> job)
+{
+    const std::string package = job->install.package;
+    for (const std::string& id : job->ids) {
+        _active[id].packages[package] = std::make_pair(qint64(0), (qint64)job->install.size);
+    }
+    job->downloader = new FileDownloader(QUrl(QString::fromStdString(job->url)), false, kModelHeartbeatMs);
+    QNetworkReply* reply = job->downloader->getReply();
+    QObject::connect(reply, &QNetworkReply::readyRead, this, [this, package] { onDataReady(package); });
+    QObject::connect(reply, &QNetworkReply::sslErrors, this, [this, package](const QList<QSslError>& errors) {
+        if (Job* sslJob = findJob(package)) {
+            for (const QSslError& sslError : errors) {
+                sslJob->sslErrors.append(sslError.errorString());
+            }
+        }
+    });
+    QObject::connect(reply, &QNetworkReply::downloadProgress, this, [this, package](qint64 received, qint64) { onProgress(package, received); });
+    QObject::connect(job->downloader, &FileDownloader::downloaded, this, [this, package] { onDownloaded(package); });
+    _jobs.emplace(package, std::move(job));
+}
+
+bool
 ModelDownloader::start(const std::string& id,
                        std::string* error)
 {
@@ -247,69 +319,48 @@ ModelDownloader::start(const std::string& id,
 
         return false;
     }
-    if (findJob(entry->package)) {
-        return true;
+    std::vector<AiModelFormat> wanted;
+    for (const auto& ref : entry->packages) {
+        if (!findJob(ref.second.package) && (_registry->resolve(id, ref.first).status != AiModelStatus::eInstalled)) {
+            wanted.push_back(ref.first);
+        }
     }
-    const QUrl url(QString::fromStdString(entry->url));
-    if (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0) {
-        const std::string tls = tlsUnavailableReason();
-        if (!tls.empty()) {
-            if (error) {
-                *error = "model \"" + id + "\": cannot download: " + tls;
+    if (wanted.empty() && !downloadingAny(*entry)) {
+        for (const auto& ref : entry->packages) {
+            wanted.push_back(ref.first);
+        }
+    }
+    for (AiModelFormat format : wanted) {
+        const QUrl url(QString::fromStdString(entry->package(format)->url));
+        if (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0) {
+            const std::string tls = tlsUnavailableReason();
+            if (!tls.empty()) {
+                if (error) {
+                    *error = "model \"" + id + "\": cannot download: " + tls;
+                }
+
+                return false;
+            }
+        }
+    }
+
+    std::vector<std::unique_ptr<Job>> jobs;
+    for (AiModelFormat format : wanted) {
+        std::unique_ptr<Job> job = prepareJob(id, *entry, format, error);
+        if (!job) {
+            for (const std::unique_ptr<Job>& prepared : jobs) {
+                prepared->file.reset();
+                std::error_code ec;
+                std::filesystem::remove_all(prepared->install.temporary, ec);
             }
 
             return false;
         }
+        jobs.push_back(std::move(job));
     }
-
-    auto job = std::make_unique<Job>();
-    job->requestedId = id;
-    InstallRequest& install = job->install;
-    install.requestedId = id;
-    install.package = entry->package;
-    install.sha256 = entry->sha256;
-    install.size = entry->size;
-    for (const AiModelEntry* model : _registry->packageModels(*entry)) {
-        job->ids.push_back(model->id);
-        install.models.emplace_back(model->id, model->files);
+    for (std::unique_ptr<Job>& job : jobs) {
+        launchJob(std::move(job));
     }
-    install.modelsDirectory = _registry->modelsDirectory();
-    install.temporary = install.modelsDirectory / (".tmp-" + entry->package);
-    install.archive = install.temporary / (entry->package + ".dtmodel");
-    install.cancelled = std::make_shared<std::atomic<bool>>(false);
-
-    std::error_code ec;
-    std::filesystem::remove_all(install.temporary, ec);
-    std::filesystem::create_directories(install.temporary, ec);
-    job->file = std::make_unique<QFile>(QString::fromStdString(install.archive.string()));
-    if (ec || !job->file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (error) {
-            *error = "model \"" + id + "\": cannot write " + install.archive.string() + ": " + (ec ? ec.message() : job->file->errorString().toStdString());
-        }
-        std::filesystem::remove_all(install.temporary, ec);
-
-        return false;
-    }
-
-    const std::string package = entry->package;
-    job->downloader = new FileDownloader(url, false, kModelHeartbeatMs);
-    QNetworkReply* reply = job->downloader->getReply();
-    const std::vector<std::string> ids = job->ids;
-    QObject::connect(reply, &QNetworkReply::readyRead, this, [this, package] { onDataReady(package); });
-    QObject::connect(reply, &QNetworkReply::sslErrors, this, [this, package](const QList<QSslError>& errors) {
-        if (Job* sslJob = findJob(package)) {
-            for (const QSslError& sslError : errors) {
-                sslJob->sslErrors.append(sslError.errorString());
-            }
-        }
-    });
-    QObject::connect(reply, &QNetworkReply::downloadProgress, this, [this, ids](qint64 received, qint64 total) {
-        for (const std::string& model : ids) {
-            Q_EMIT progress(QString::fromStdString(model), received, total);
-        }
-    });
-    QObject::connect(job->downloader, &FileDownloader::downloaded, this, [this, package] { onDownloaded(package); });
-    _jobs.emplace(package, std::move(job));
 
     return true;
 }
@@ -326,6 +377,34 @@ ModelDownloader::onDataReady(const std::string& package)
     if (job->writeError.empty() && (job->file->write(data) != data.size())) {
         job->writeError = "cannot write " + job->install.archive.string() + ": " + job->file->errorString().toStdString();
         reply->abort();
+    }
+}
+
+void
+ModelDownloader::onProgress(const std::string& package,
+                            qint64 received)
+{
+    Job* job = findJob(package);
+    if (!job) {
+        return;
+    }
+    std::vector<std::pair<std::string, std::pair<qint64, qint64>>> updates;
+    for (const std::string& id : job->ids) {
+        const auto active = _active.find(id);
+        if (active == _active.end()) {
+            continue;
+        }
+        active->second.packages[package].first = received;
+        qint64 sumReceived = 0;
+        qint64 sumTotal = 0;
+        for (const auto& bytes : active->second.packages) {
+            sumReceived += bytes.second.first;
+            sumTotal += bytes.second.second;
+        }
+        updates.emplace_back(id, std::make_pair(sumReceived, sumTotal));
+    }
+    for (const auto& update : updates) {
+        Q_EMIT progress(QString::fromStdString(update.first), update.second.first, update.second.second);
     }
 }
 
@@ -389,9 +468,20 @@ ModelDownloader::finishJob(const std::string& package,
     std::error_code ec;
     std::filesystem::remove_all(job->install.temporary, ec);
 
-    const QString message = QString::fromStdString(error);
+    std::vector<std::pair<std::string, std::string>> done;
     for (const std::string& id : job->ids) {
-        Q_EMIT finished(QString::fromStdString(id), error.empty(), message);
+        ModelProgress& model = _active[id];
+        if (!error.empty() && model.error.empty()) {
+            model.error = error;
+        }
+        const AiModelEntry* entry = _registry->find(id);
+        if (!entry || !downloadingAny(*entry)) {
+            done.emplace_back(id, model.error);
+            _active.erase(id);
+        }
+    }
+    for (const auto& model : done) {
+        Q_EMIT finished(QString::fromStdString(model.first), model.second.empty(), QString::fromStdString(model.second));
     }
 }
 
@@ -399,14 +489,23 @@ void
 ModelDownloader::cancel(const std::string& id)
 {
     const AiModelEntry* entry = _registry->find(id);
-    Job* job = entry ? findJob(entry->package) : nullptr;
-    if (!job) {
+    if (!entry) {
         return;
     }
-    *job->install.cancelled = true;
-    // abort() may finish the reply, and so the job, before it returns.
-    if (job->downloader) {
-        job->downloader->getReply()->abort();
+    std::vector<std::string> packages;
+    for (const auto& ref : entry->packages) {
+        packages.push_back(ref.second.package);
+    }
+    for (const std::string& package : packages) {
+        // Looked up again each time: abort() may finish the reply, and so the job, before it returns.
+        Job* job = findJob(package);
+        if (!job) {
+            continue;
+        }
+        *job->install.cancelled = true;
+        if (job->downloader) {
+            job->downloader->getReply()->abort();
+        }
     }
 }
 
@@ -415,7 +514,7 @@ ModelDownloader::isDownloading(const std::string& id) const
 {
     const AiModelEntry* entry = _registry->find(id);
 
-    return entry && findJob(entry->package);
+    return entry && downloadingAny(*entry);
 }
 
 bool
@@ -430,7 +529,7 @@ ModelDownloader::remove(const std::string& id,
 
         return false;
     }
-    if (findJob(entry->package)) {
+    if (downloadingAny(*entry)) {
         if (error) {
             *error = "model \"" + id + "\" is downloading";
         }
@@ -438,16 +537,22 @@ ModelDownloader::remove(const std::string& id,
         return false;
     }
 
-    const std::filesystem::path directory(_registry->packageDirectory(*entry));
-    std::error_code ec;
-    std::filesystem::remove_all(directory, ec);
+    std::string failure;
+    for (const auto& ref : entry->packages) {
+        const std::filesystem::path directory(_registry->packageDirectory(ref.second));
+        std::error_code ec;
+        std::filesystem::remove_all(directory, ec);
+        if (ec && failure.empty()) {
+            failure = "model \"" + id + "\": cannot delete " + directory.string() + ": " + ec.message();
+        }
+    }
     InferenceSession::clearCache();
     for (const AiModelEntry* model : _registry->packageModels(*entry)) {
         Q_EMIT removed(QString::fromStdString(model->id));
     }
-    if (ec) {
+    if (!failure.empty()) {
         if (error) {
-            *error = "model \"" + id + "\": cannot delete " + directory.string() + ": " + ec.message();
+            *error = failure;
         }
 
         return false;

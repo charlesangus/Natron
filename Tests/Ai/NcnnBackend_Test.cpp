@@ -105,42 +105,6 @@ vulkanOptions()
     return options;
 }
 
-// CI points the Vulkan loader at lavapipe, so a missing Vulkan device there is a broken ncnn build.
-bool
-vulkanRequired()
-{
-    const char* icd = std::getenv("VK_ICD_FILENAMES");
-    if (!icd) {
-        return false;
-    }
-    std::istringstream files(icd);
-    std::string file;
-    while (std::getline(files, file, ':')) {
-        std::error_code ec;
-        if (!file.empty() && std::filesystem::is_regular_file(file, ec)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool
-haveVulkan()
-{
-    const std::vector<AiDeviceEnum> devices = AiTest::ncnnBackend()->devices();
-    if (std::find(devices.begin(), devices.end(), eAiDeviceVulkan) != devices.end()) {
-        return true;
-    }
-    if (vulkanRequired()) {
-        ADD_FAILURE() << "VK_ICD_FILENAMES names a Vulkan driver, but ncnn finds no Vulkan device";
-    } else {
-        std::cout << "No Vulkan device is available; the Vulkan check passes vacuously" << std::endl;
-    }
-
-    return false;
-}
-
 class InputLimit {
 public:
     InputLimit(AiDeviceEnum device,
@@ -231,16 +195,18 @@ TEST_F(NcnnBackendTest, ModelPathsAreRecognisedBySuffix)
     EXPECT_EQ("dir/model.ncnn.bin", NcnnBackend::weightsPath("dir/model.ncnn.param"));
 }
 
-TEST_F(NcnnBackendTest, ForModelRoutesNcnnDescriptionsToNcnnAndOnnxToOrt)
+TEST_F(NcnnBackendTest, ForModelRoutesNcnnDescriptionsToNcnnOnEveryDevice)
 {
     const std::shared_ptr<const InferenceBackend> ncnn = InferenceBackend::ncnn();
-    const std::shared_ptr<const InferenceBackend> ort = InferenceBackend::process();
 
     ASSERT_TRUE(ncnn != nullptr);
-    ASSERT_TRUE(ort != nullptr);
-    EXPECT_NE(ncnn.get(), ort.get());
-    EXPECT_EQ(ncnn.get(), InferenceBackend::forModel(AiTest::modelPath("identity.ncnn.param")).get());
-    EXPECT_EQ(ort.get(), InferenceBackend::forModel(AiTest::modelPath("identity.onnx")).get());
+    EXPECT_NE(ncnn.get(), InferenceBackend::process().get());
+    EXPECT_NE(ncnn.get(), InferenceBackend::openvino().get());
+    for (AiDeviceEnum device : { eAiDeviceAuto, eAiDeviceCpu, eAiDeviceCuda, eAiDeviceMigraphx, eAiDeviceRocm, eAiDeviceVulkan }) {
+        AiSessionOptions options;
+        options.device = device;
+        EXPECT_EQ(ncnn.get(), InferenceBackend::forModel(AiTest::modelPath("identity.ncnn.param"), options).get()) << (int)device;
+    }
 }
 
 TEST_F(NcnnBackendTest, ReportsItselfAndTheCpu)
@@ -526,7 +492,7 @@ TEST_F(NcnnBackendTest, AMissingDescriptionFailsToOpen)
 
 TEST_F(NcnnBackendTest, VulkanIdentityRoundTripsOnTheDeviceItAsksFor)
 {
-    if (!haveVulkan()) {
+    if (!AiTest::haveVulkan()) {
         return;
     }
 
@@ -545,9 +511,12 @@ TEST_F(NcnnBackendTest, VulkanIdentityRoundTripsOnTheDeviceItAsksFor)
 
 TEST_F(NcnnBackendTest, VulkanOutOfMemoryFallsBackToTheCpuForEveryLaterRun)
 {
-    if (!haveVulkan()) {
+    if (!AiTest::haveVulkan()) {
         return;
     }
+    // Without an onnx counterpart the fallback reopens the model on Preferences' ncnn backend,
+    // which obeys "AI Enabled".
+    AiTest::EnabledAi enabled;
     AiSessionOptions options = vulkanOptions();
     options.threads = 2;
     std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), options);
@@ -569,5 +538,40 @@ TEST_F(NcnnBackendTest, VulkanOutOfMemoryFallsBackToTheCpuForEveryLaterRun)
         const std::shared_ptr<InferenceSession> cpu = session->cpuFallback();
         ASSERT_TRUE(bool(cpu));
         EXPECT_EQ(eAiDeviceCpu, cpu->device());
+        EXPECT_EQ(InferenceBackend::ncnn().get(), cpu->backend().get()) << "pass " << pass;
+    }
+}
+
+TEST_F(NcnnBackendTest, VulkanOutOfMemoryRunsTheOnnxCounterpartWithOpenvino)
+{
+    if (!AiTest::haveVulkan()) {
+        return;
+    }
+    AiTest::EnabledAi enabled;
+    const std::shared_ptr<const InferenceBackend> openvino = InferenceBackend::openvino();
+    ASSERT_TRUE(openvino->available()) << openvino->unavailableReason();
+    AiSessionOptions options = vulkanOptions();
+    options.threads = 2;
+    options.cpuModelPath = AiTest::modelPath("identity.onnx");
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), options);
+    ASSERT_EQ(eAiDeviceVulkan, session->device());
+    const RectI roi(0, 0, 200, 150);
+    AiTileSpec spec;
+    spec.tile = 128;
+    spec.overlap = 16;
+    InputLimit limit(eAiDeviceVulkan, 1);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        Tensor result;
+        const AiTiledRunInfo info = runTiled(session, roi, spec, packTileSource(), keepResult(&result));
+
+        EXPECT_TRUE(info.cpuFallback) << "pass " << pass;
+        EXPECT_EQ(std::string(), tileSourceMismatch(roi, result)) << "pass " << pass;
+        const std::shared_ptr<InferenceSession> cpu = session->cpuFallback();
+        ASSERT_TRUE(bool(cpu));
+        EXPECT_EQ(eAiDeviceCpu, cpu->device());
+        EXPECT_EQ(openvino.get(), cpu->backend().get()) << "pass " << pass;
+        EXPECT_EQ(options.cpuModelPath, cpu->modelPath()) << "pass " << pass;
+        EXPECT_EQ(2, cpu->requestedOptions().threads) << "pass " << pass;
     }
 }

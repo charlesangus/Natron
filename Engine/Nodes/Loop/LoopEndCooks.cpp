@@ -236,9 +236,13 @@ LoopEndCooks::abortIfEditedSince(const RunningCook& cook) const
         return false;
     }
     const NodePtr node = _end->getNode();
-    U64 current = 0;
+    if (!node) {
+        return false;
+    }
+    // A dirty mark alone is no edit: a value set back to itself, or an upstream change this node
+    // does not fold in, marks it too. Rehashing settles it, and tells onHashChanged() of a real one.
     const bool madeBeforeEdit = cook.abortInfo->getRenderSequence() <= _editedAtRenderSequence.load();
-    if (!node || (!madeBeforeEdit && node->getHashValueIfUpToDate(&current) && (current == cook.startHash))) {
+    if (!madeBeforeEdit && (node->getHashValue() == cook.startHash)) {
         return false;
     }
     cook.abortInfo->setAborted();

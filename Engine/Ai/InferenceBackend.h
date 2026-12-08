@@ -72,10 +72,10 @@ public:
 class InferenceBackend {
 public:
     /**
-     * @brief The configured backend for the process. While "AI Enabled" is off in Preferences it
-     * loads nothing, is unavailable and its reason is disabledReason(). The same instance is
-     * returned for as long as the underlying engine stays loaded, so sessions cached against it are
-     * reused.
+     * @brief ONNX Runtime, loaded from the library Preferences names. While "AI Enabled" is off in
+     * Preferences it loads nothing, is unavailable and its reason is disabledReason(). The same
+     * instance is returned for as long as the underlying engine stays loaded, so sessions cached
+     * against it are reused.
      **/
     static std::shared_ptr<const InferenceBackend> process();
 
@@ -85,16 +85,29 @@ public:
      **/
     static std::shared_ptr<const InferenceBackend> ncnn();
 
-    // The backend that runs modelPath: ncnn() for an ncnn network description, process() otherwise.
-    static std::shared_ptr<const InferenceBackend> forModel(const std::string& modelPath);
+    /**
+     * @brief The OpenVINO backend, which runs <name>.onnx models on the CPU. It obeys "AI Enabled"
+     * exactly like process(), and returns one instance per state so sessions cached against it are
+     * reused.
+     **/
+    static std::shared_ptr<const InferenceBackend> openvino();
 
     /**
-     * @brief Releases every cached session, then the GPU instance ncnn holds, once no render can
-     * run any more. Sessions opened afterwards run on the CPU. Called at application shutdown.
+     * @brief The backend that runs modelPath under options: ncnn() for an ncnn network
+     * description; for an ONNX model, process() when options name CUDA, MIGraphX or ROCm, which
+     * only ONNX Runtime drives, and openvino() otherwise.
+     **/
+    static std::shared_ptr<const InferenceBackend> forModel(const std::string& modelPath,
+                                                            const AiSessionOptions& options);
+
+    /**
+     * @brief Releases every cached session, then the GPU instance ncnn holds and OpenVINO's core,
+     * once no render can run any more. ncnn sessions opened afterwards run on the CPU. Called at
+     * application shutdown.
      **/
     static void shutdown();
 
-    // The reason process() and ncnn() give while AI is disabled in Preferences.
+    // The reason process(), ncnn() and openvino() give while AI is disabled in Preferences.
     static const char* disabledReason();
 
     /**

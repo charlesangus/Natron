@@ -108,6 +108,24 @@ def slow_loop():
                  [trips])
 
 
+SLOW_CHAIN_LENGTH = 1000
+
+
+def slow_chain():
+    # OpenVINO only checks for a cancel between top-level nodes, and a Loop's whole body runs as one
+    # node, so a model it must be able to stop is a long chain of separate, costly nodes instead.
+    nodes = []
+    previous = "input"
+    for i in range(SLOW_CHAIN_LENGTH):
+        name = "output" if i == SLOW_CHAIN_LENGTH - 1 else "product%d" % i
+        nodes.append(helper.make_node("MatMul", [previous, "input"], [name]))
+        previous = name
+    return model("slow_chain",
+                 nodes,
+                 [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["n", "n"])],
+                 [helper.make_tensor_value_info("output", TensorProto.FLOAT, ["n", "n"])])
+
+
 # Stand-ins for darktable-ai's two-graph "mask" models, at a 64-pixel input size. Their "features"
 # are the image's channel mean, and their mask is that feature thresholded, so a bright object on a
 # dark ground segments as itself wherever the prompt is. The decoders take the host-encoded prompts
@@ -417,6 +435,7 @@ MODELS = {
     "upscale2-nearest.onnx": lambda: upscale_nearest(2),
     "upscale4-nearest.onnx": lambda: upscale_nearest(4),
     "slow-loop.onnx": slow_loop,
+    "slow-chain.onnx": slow_chain,
     "flow-constant.onnx": flow_constant,
     "flow-order.onnx": flow_order,
     "flow-position.onnx": flow_position,

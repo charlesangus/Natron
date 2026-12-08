@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include <QObject>
 #include <QString>
@@ -40,14 +41,16 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Downloads and installs the manifest's models. A download streams the package into
- * <models>/.tmp-<package>/, checks its size and sha256 against the manifest, unpacks it, checks
- * every model of the package against its config.json, and only then renames it into
- * <models>/<package>/. Any failure deletes the temporary folder and leaves the installed
- * models as they were. A failed or cancelled download starts over from the beginning.
+ * @brief Downloads and installs the manifest's models. Downloading a model fetches the package of
+ * each of its formats. A package streams into <models>/.tmp-<package>/, has its size and sha256
+ * checked against the manifest, is unpacked, has every model of the package checked against its
+ * config.json, and only then is renamed into <models>/<package>/. Any failure deletes the
+ * temporary folder and leaves the installed packages as they were. A failed or cancelled download
+ * starts over from the beginning.
  *
  * Models sharing a package share its download: asking for a model whose package is already
- * downloading joins that download, and the signals are emitted for every model of the package.
+ * downloading joins that download. The signals are emitted for every model of a package being
+ * downloaded, and a model finishes once none of its packages is downloading any more.
  *
  * Lives on a thread with an event loop. Unpacking runs on the global thread pool.
  **/
@@ -77,26 +80,27 @@ public:
     static std::string tlsUnavailableReason();
 
     /**
-     * @brief Starts downloading the package of model id, or joins its download if one is running.
-     * Returns false, setting error and emitting nothing, when the id is unknown, the package is
-     * served over HTTPS and tlsUnavailableReason() is not empty, or the temporary folder cannot
-     * be made; otherwise finished() follows.
+     * @brief Starts downloading the packages of model id that are not installed, joining those
+     * already downloading; when every package is installed and none is downloading, downloads
+     * them all again. Returns false, setting error and emitting nothing, when the id is unknown, a
+     * package is served over HTTPS and tlsUnavailableReason() is not empty, or a temporary folder
+     * cannot be made; otherwise finished() follows.
      **/
     bool start(const std::string& id, std::string* error = nullptr);
 
     /**
-     * @brief Cancels the download of id's package, for every model joined to it. Once unpacking
-     * has begun the install still stops before anything is renamed into place.
+     * @brief Cancels the download of each of id's packages, for every model joined to it. Once
+     * unpacking has begun the install still stops before anything is renamed into place.
      **/
     void cancel(const std::string& id);
 
     bool isDownloading(const std::string& id) const;
 
     /**
-     * @brief Deletes the installed package of model id, and so every model of that package, and
-     * drops the cached inference sessions so none keeps a deleted model open. Refused, setting
-     * error, while the package is downloading or when the folder cannot be deleted. Emits
-     * removed() for every model of the package.
+     * @brief Deletes the installed package of each format of model id, and so every model sharing
+     * one of them, and drops the cached inference sessions so none keeps a deleted model open.
+     * Refused, setting error, while one of the packages is downloading or when a folder cannot be
+     * deleted. Emits removed() for every model sharing a package of id.
      **/
     bool remove(const std::string& id, std::string* error = nullptr);
 
@@ -107,7 +111,7 @@ public:
     bool download(const std::string& id, std::string* error = nullptr);
 
 Q_SIGNALS:
-    // total is -1 while the size is unknown.
+    // Over every package of id being downloaded; total is their size in the manifest.
     void progress(const QString& id, qint64 received, qint64 total);
     void finished(const QString& id, bool ok, const QString& error);
     void removed(const QString& id);
@@ -115,13 +119,24 @@ Q_SIGNALS:
 private:
     struct Job;
 
+    // A model with a package downloading: received and total bytes per package, and the first error.
+    struct ModelProgress {
+        std::map<std::string, std::pair<qint64, qint64>> packages;
+        std::string error;
+    };
+
     Job* findJob(const std::string& package) const;
+    bool downloadingAny(const AiModelEntry& entry) const;
+    std::unique_ptr<Job> prepareJob(const std::string& requestedId, const AiModelEntry& entry, AiModelFormat format, std::string* error);
+    void launchJob(std::unique_ptr<Job> job);
     void onDataReady(const std::string& package);
+    void onProgress(const std::string& package, qint64 received);
     void onDownloaded(const std::string& package);
     void finishJob(const std::string& package, const std::string& error);
 
     std::shared_ptr<const ModelRegistry> _registry;
     std::map<std::string, std::unique_ptr<Job>> _jobs;
+    std::map<std::string, ModelProgress> _active;
 };
 
 NATRON_NAMESPACE_EXIT

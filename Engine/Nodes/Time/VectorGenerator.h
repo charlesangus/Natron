@@ -42,6 +42,7 @@
 #include "Engine/Flow/FlowEstimate.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/OCIO/ModelColourspace.h"
 
 #define PLUGINID_NATRON_VECTORGENERATOR "VectorGenerator"
@@ -276,6 +277,10 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
+
     /**
      * @brief On a float motion or confidence plane without a mask, when every frame the render reads
      * is a view the region holds that overlaps the window. A frame the CPU would pad with black, or
@@ -359,6 +364,9 @@ private:
     AiSessionOptions _sessionOptions;
     std::mutex _formatMessageMutex;
     std::string _postedFormatMessage;
+    // An edit keeps the oldest viewer render running, and Neural inference runs for many seconds,
+    // so the renders an edit leaves stale are aborted.
+    LoopEndCooks _cooks { this };
 };
 
 NATRON_NAMESPACE_EXIT

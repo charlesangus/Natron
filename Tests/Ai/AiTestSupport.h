@@ -28,18 +28,29 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/NcnnBackend.h"
 #include "Engine/Ai/OrtLoader.h"
+#include "Engine/AppManager.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -111,6 +122,83 @@ cpuOptions(int threads = 0)
 
     return options;
 }
+
+// CI points the Vulkan loader at lavapipe, so a missing Vulkan device there is a broken ncnn build.
+inline bool
+vulkanRequired()
+{
+    const char* icd = std::getenv("VK_ICD_FILENAMES");
+    if (!icd) {
+        return false;
+    }
+    std::istringstream files(icd);
+    std::string file;
+    while (std::getline(files, file, ':')) {
+        std::error_code ec;
+        if (!file.empty() && std::filesystem::is_regular_file(file, ec)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+inline bool
+haveVulkan()
+{
+    const std::vector<AiDeviceEnum> devices = ncnnBackend()->devices();
+    if (std::find(devices.begin(), devices.end(), eAiDeviceVulkan) != devices.end()) {
+        return true;
+    }
+    if (vulkanRequired()) {
+        ADD_FAILURE() << "VK_ICD_FILENAMES names a Vulkan driver, but ncnn finds no Vulkan device";
+    } else {
+        std::cout << "No Vulkan device is available; the Vulkan check passes vacuously" << std::endl;
+    }
+
+    return false;
+}
+
+// Sets Preferences' "AI Enabled" for the life of the guard, for the backends that obey it.
+class AiEnabledSetting {
+public:
+    explicit AiEnabledSetting(bool enabled)
+        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled"))
+        , _was(_knob->getValue())
+    {
+        _knob->setValue(enabled);
+    }
+
+    ~AiEnabledSetting()
+    {
+        _knob->setValue(_was);
+    }
+
+    AiEnabledSetting(const AiEnabledSetting&) = delete;
+    AiEnabledSetting& operator=(const AiEnabledSetting&) = delete;
+
+private:
+    KnobBoolPtr _knob;
+    bool _was;
+};
+
+class EnabledAi
+    : public AiEnabledSetting {
+public:
+    EnabledAi()
+        : AiEnabledSetting(true)
+    {
+    }
+};
+
+class DisabledAi
+    : public AiEnabledSetting {
+public:
+    DisabledAi()
+        : AiEnabledSetting(false)
+    {
+    }
+};
 
 // Installs a failure injector for the life of the guard.
 class InjectorGuard {

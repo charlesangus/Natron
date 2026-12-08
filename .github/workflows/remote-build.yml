@@ -225,6 +225,7 @@ jobs:
             build/assets/lensfun
             build/assets/glslang
             build/assets/ncnn
+            build/assets/openvino
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
@@ -456,6 +457,7 @@ jobs:
             build/assets/lensfun
             build/assets/glslang
             build/assets/ncnn
+            build/assets/openvino
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
@@ -598,6 +600,7 @@ jobs:
             build/assets/lensfun
             build/assets/glslang
             build/assets/ncnn
+            build/assets/openvino
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 

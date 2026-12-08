@@ -399,20 +399,20 @@ public:
 
     /**
      * @brief env, when it is the id of an aiDevice entry (auto, cpu, cuda, migraphx, rocm,
-     * openvino; any case), else setting.
+     * vulkan; any case), else setting.
      **/
     static AiDeviceEnum resolveAiDevice(AiDeviceEnum setting, const char* env);
 
     int getAiGpuIndex() const;
 
-    // 0 lets ONNX Runtime choose.
+    // 0 lets the inference engine choose.
     int getAiThreads() const;
 
     std::string getAiOrtLibraryPath() const;
 
     /**
-     * @brief Re-reads the ONNX Runtime the AI nodes would use into the read-only aiDetectedProviders
-     * line. Loads the library if AI is enabled and nothing has loaded it yet.
+     * @brief Re-reads ONNX Runtime, ncnn and OpenVINO into the read-only aiDetectedProviders lines.
+     * Loads the libraries if AI is enabled and nothing has loaded them yet.
      **/
     void refreshAiDetectedProviders();
 

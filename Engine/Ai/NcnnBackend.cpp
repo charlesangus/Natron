@@ -108,8 +108,6 @@ deviceLabel(AiDeviceEnum device)
         return "MIGraphX";
     case eAiDeviceRocm:
         return "ROCm";
-    case eAiDeviceOpenvino:
-        return "OpenVINO";
     case eAiDeviceVulkan:
         return "Vulkan";
     }
@@ -129,7 +127,6 @@ vendorOf(AiDeviceEnum device)
         return kVendorAmd;
     case eAiDeviceAuto:
     case eAiDeviceCpu:
-    case eAiDeviceOpenvino:
     case eAiDeviceVulkan:
         break;
     }
@@ -148,7 +145,6 @@ wantsGpu(AiDeviceEnum device)
     case eAiDeviceVulkan:
         return true;
     case eAiDeviceCpu:
-    case eAiDeviceOpenvino:
         break;
     }
 
@@ -442,7 +438,7 @@ autoGpu(const std::vector<VulkanGpu>& gpus,
 std::optional<VulkanGpu>
 runGpu(const AiSessionOptions& options)
 {
-    if (!wantsGpu(options.device)) {
+    if (!wantsGpu(options.device) || ((options.device == eAiDeviceAuto) && options.gpuUuid.empty())) {
         return std::nullopt;
     }
     const std::vector<VulkanGpu> gpus = VulkanState::get().devices();
@@ -451,7 +447,7 @@ runGpu(const AiSessionOptions& options)
     }
     std::optional<VulkanGpu> gpu = explicitGpu(gpus, options.device, options.gpuIndex);
     if (!gpu) {
-        warnOnce(std::string("No Vulkan device matches AI Device ") + deviceLabel(options.device) + " with AI GPU Index " + std::to_string(options.gpuIndex) + "; ncnn models run on the CPU instead");
+        warnOnce(std::string("No Vulkan device matches AI Device ") + deviceLabel(options.device) + " with AI GPU Index " + std::to_string(options.gpuIndex) + "; models run in their ONNX format instead of with ncnn");
     }
 
     return gpu;
@@ -549,6 +545,7 @@ declaredInputShapes(const std::string& paramPath)
     return shapes;
 }
 
+std::atomic<bool> gpuOpenFails(false);
 std::atomic<int> inputLimitDevice(-1);
 std::atomic<std::size_t> inputLimitBytes(0);
 
@@ -889,6 +886,18 @@ NcnnBackend::setInputAllocationLimitForTesting(AiDeviceEnum device,
 }
 
 void
+NcnnBackend::setGpuOpenFailureForTesting(bool fail)
+{
+    gpuOpenFails = fail;
+}
+
+bool
+NcnnBackend::runsOnGpu(const AiSessionOptions& options)
+{
+    return runGpu(options).has_value();
+}
+
+void
 NcnnBackend::releaseGpu()
 {
     VulkanState::get().release();
@@ -965,11 +974,18 @@ NcnnBackend::openSession(const std::string& modelPath,
         GpuLease lease = GpuLease::take();
         if (lease) {
             try {
+                if (gpuOpenFails) {
+                    throw AiError(modelPath + ": the Vulkan open failed for testing");
+                }
+
                 return openOn(modelPath, weights, options, gpu, std::move(lease));
             } catch (const AiError& e) {
                 warnOnce(std::string(e.what()) + "; " + modelPath + " runs on the CPU instead of with Vulkan on " + gpu->name);
             }
         }
+    }
+    if (!options.cpuModelPath.empty()) {
+        throw AiGpuUnavailable(modelPath + " has no GPU to run on");
     }
 
     return openOn(modelPath, weights, options, std::nullopt, GpuLease());

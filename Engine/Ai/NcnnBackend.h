@@ -50,7 +50,9 @@ NATRON_NAMESPACE_ENTER
  * MIGraphX and ROCm included, is a Vulkan device here: eAiDeviceAuto takes the GPU named by
  * AiSessionOptions::gpuUuid when it is a hardware one, else the CPU; an explicit choice
  * takes the Vulkan device AiSessionOptions::gpuIndex counts to, software devices such as lavapipe
- * included. Devices are matched to ncnn's own by their Vulkan UUID.
+ * included. Devices are matched to ncnn's own by their Vulkan UUID. A model whose
+ * AiSessionOptions::cpuModelPath is set never opens on the CPU here: openSession() throws
+ * AiGpuUnavailable instead, and InferenceSession opens that ONNX file with OpenVINO.
  **/
 class NcnnBackend
     : public InferenceBackend {
@@ -81,6 +83,19 @@ public:
      * exhausting one. 0 removes the limit.
      **/
     static void setInputAllocationLimitForTesting(AiDeviceEnum device, std::size_t maxBytes);
+
+    /**
+     * @brief Makes every Vulkan open fail as a device that cannot hold the model does, so that the
+     * fallback to the CPU can be tested on any Vulkan device.
+     **/
+    static void setGpuOpenFailureForTesting(bool fail);
+
+    /**
+     * @brief Whether options name a Vulkan device ncnn models open on: under Auto the hardware
+     * device whose UUID is gpuUuid, otherwise the device the explicit choice and gpuIndex name.
+     * Creates ncnn's Vulkan instance unless the answer is plain from options alone.
+     **/
+    static bool runsOnGpu(const AiSessionOptions& options);
 
     bool available() const override;
 

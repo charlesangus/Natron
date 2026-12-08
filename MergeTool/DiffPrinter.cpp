@@ -381,9 +381,6 @@ namespace {
             if (before->node->scriptName != after->node->scriptName) {
                 section.title += " (renamed from " + before->node->scriptName + ")";
             }
-            if (before->node->label != after->node->label) {
-                section.lines.push_back("label: " + quoted(before->node->label) + kArrow + quoted(after->node->label));
-            }
 
             return &section;
         }

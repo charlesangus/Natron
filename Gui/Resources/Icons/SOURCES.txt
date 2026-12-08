@@ -214,7 +214,6 @@ natron/out-point.svg | Natron custom ("out-point", mirrored in-point) | GPL-2.0-
 natron/particle-attract.svg | Natron custom ("particle-attract", Lucide magnet with dots drawn toward it, Lucide-grid) | GPL-2.0-or-later
 natron/particle-axis-force.svg | Natron custom ("particle-axis-force", a vertical axis with an orbit ellipse, Lucide-grid) | GPL-2.0-or-later
 natron/particle-collide.svg | Natron custom ("particle-collide", a dot bouncing off a line, Lucide-grid) | GPL-2.0-or-later
-natron/particle-curl-noise.svg | Natron custom ("particle-curl-noise", a swirl with dots, Lucide-grid) | GPL-2.0-or-later
 natron/particle-drag.svg | Natron custom ("particle-drag", a dot with trailing dashes, Lucide-grid) | GPL-2.0-or-later
 natron/particle-emit.svg | Natron custom ("particle-emit", dots leaving a surface line, Lucide-grid) | GPL-2.0-or-later
 natron/particle-emit-image.svg | Natron custom ("particle-emit-image", Lucide image (picture frame) with dots leaving it, Lucide-grid) | GPL-2.0-or-later

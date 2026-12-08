@@ -12,7 +12,7 @@ submenu, beside the other loop nodes.
 ## Building a particle loop
 
 Select the geometry the particles should come from, or an image, and choose **ParticleLoop**
-from the Nodes menu, first in 3D / Particles. One undo step builds:
+from the Nodes menu, first in Particles. One undo step builds:
 
 - a ParticleLoopBegin named `ParticleLoop<N>Begin`;
 - a ParticleEmit between the two, with the selected node connected to its Source when exactly

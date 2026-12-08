@@ -3,7 +3,7 @@
 Scene A, 2D sparks: Text -> ParticleEmitImage (Emit From Alpha, Image input) inside a ParticleLoop block
 whose ParticleLoopEnd has Space 2D. createLoopPair("ParticleLoop", None, text) builds the emitter and
 sets that Space, since its source is an image. The body is ParticleEmitImage -> ParticleWrangle (pscale and a low Alpha)
--> ParticleForce (upward lift) -> ParticleWind (sideways) -> ParticleCurlNoise. ParticleLoopEnd -> ParticleRender
+-> ParticleForce (upward lift) -> ParticleWind (sideways) -> ParticleNoise. ParticleLoopEnd -> ParticleRender
 (Space 2D, Additive, motion blur) -> Merge (A) over the Text merged faintly over a dark Constant (B) ->
 Viewer1. The ParticleWrangle makes the sparks orange-yellow and half transparent. The same stream goes
 through GeoToUSD and a probe USDWrite so pxr can read the particles' P.
@@ -60,8 +60,8 @@ SPARK_ALPHA = 0.4
 SPARK_COLOUR = (1.0, 0.6, 0.15)
 LIFT = (0.0, 150.0, 0.0)
 WIND = (600.0, 0.0, 0.0)
-CURL_AMPLITUDE = 300.0
 CURL_FREQUENCY = 0.01
+CURL_AMPLITUDE = 300.0 * CURL_FREQUENCY
 MOTION_BLUR_SAMPLES = 8
 BIRTH_RATE = 2000.0
 LIFE = 1.2
@@ -193,11 +193,11 @@ try:
     wind = make("ParticleWind", 0, 600)
     require(wind.connectInput(0, lift), "connect the ParticleForce into the ParticleWind")
     param(wind, "pixelWind").set(*WIND)
-    curl = make("ParticleCurlNoise", 0, 700)
-    require(curl.connectInput(0, wind), "connect the ParticleWind into the ParticleCurlNoise")
+    curl = make("ParticleNoise", 0, 700)
+    require(curl.connectInput(0, wind), "connect the ParticleWind into the ParticleNoise")
     param(curl, "pixelAmplitude").setValue(CURL_AMPLITUDE)
     param(curl, "pixelFrequency").set(CURL_FREQUENCY, CURL_FREQUENCY, CURL_FREQUENCY)
-    require(end_a.connectInput(0, curl), "connect the ParticleCurlNoise into the ParticleLoopEnd")
+    require(end_a.connectInput(0, curl), "connect the ParticleNoise into the ParticleLoopEnd")
     param(end_a, "space").setValue(SOLVER_SPACE_2D)
 
     render_a = make("ParticleRender", 0, 1000)

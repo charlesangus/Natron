@@ -9,7 +9,7 @@ Sections:
     ParticleKill, ParticleWrangle, ParticleRender; neither ParticleLoopBegin nor ParticleLoopEnd
     is listed, and no force node sits directly under it;
   - loop: the Loop submenu lists ParticleLoopBegin and ParticleLoopEnd, each with an icon;
-  - forces: the Forces submenu lists exactly the eight force nodes, by text, and nothing else;
+  - forces: the Forces submenu lists exactly the seven force nodes, by text, and nothing else;
   - icons: every plug-in-owned entry in both submenus (the ParticleLoop pair action included), the
     Forces submenu entry and the top-level Particles entry have a non-null icon.
 
@@ -36,7 +36,7 @@ FORCES_GROUPING = "Forces"
 LOOP_PAIR = "ParticleLoop"
 
 FORCE_IDS = [
-    "ParticleAttract", "ParticleAxisForce", "ParticleCurlNoise", "ParticleDrag", "ParticleForce",
+    "ParticleAttract", "ParticleAxisForce", "ParticleDrag", "ParticleForce",
     "ParticleNoise", "ParticleSpeedLimit", "ParticleWind",
 ]
 # Plug-in entries are keyed by ID, the pair action by "pair:<kind>" and a submenu by "menu:<grouping>".
@@ -148,7 +148,7 @@ try:
         force_entries = owned_entries(forces)
         force_keys = [entry_key(a) for a in force_entries]
         report("NOTE Forces entries: %r" % force_keys)
-        check(force_keys == FORCE_IDS, "Forces lists exactly the eight force nodes, by text (got %r)" % force_keys)
+        check(force_keys == FORCE_IDS, "Forces lists exactly the seven force nodes, by text (got %r)" % force_keys)
         force_texts = [a.text() for a in force_entries]
         check(force_texts == sorted(force_texts), "the Forces entries are sorted by text (got %r)" % force_texts)
         yield from show_and_shoot(forces, "m820-forces-menu.png")

@@ -85,7 +85,6 @@
 #include "Engine/Nodes/Particles/ParticleAttract.h"
 #include "Engine/Nodes/Particles/ParticleAxisForce.h"
 #include "Engine/Nodes/Particles/ParticleCollide.h"
-#include "Engine/Nodes/Particles/ParticleCurlNoise.h"
 #include "Engine/Nodes/Particles/ParticleDrag.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
@@ -1387,58 +1386,6 @@ expectNodeMatches(gpu::GpuRuntime& runtime,
 
 } // namespace
 
-TEST_F(ParticleLoopGpuTest, CurlNoiseMatchesTheCpu)
-{
-#ifndef NATRON_HAVE_GPU
-    reportNoGpu("built without the GPU backend");
-#else
-    std::unique_ptr<GpuParityRuntime> runtime;
-    if (!createRuntime(runtime)) {
-        return;
-    }
-    const GeoDetail source = withScaleAndGroup(makeParticles());
-
-    ParticleCurlNoiseParams force;
-    force.amplitude = 2.5;
-    force.frequency = { 0.35, 0.5, 0.8 };
-    force.offset = { 0.25, -1.5, 3. };
-    force.time = 1.75;
-    force.animationSpeed = 0.6;
-    ParticleCurlNoiseParams detailed = force;
-    detailed.octaves = 6;
-    detailed.lacunarity = 2.3;
-    detailed.roughness = 0.65;
-    detailed.seed = 41;
-    ParticleCurlNoiseParams smooth = force;
-    smooth.octaves = 1;
-    smooth.seed = -3;
-    ParticleCurlNoiseParams velocity = force;
-    velocity.mode = eParticleCurlNoiseModeVelocity;
-    velocity.blend = 0.4;
-    ParticleCurlNoiseParams clamped = velocity;
-    clamped.blend = 3.;
-    const std::pair<const char*, ParticleCurlNoiseParams> cases[] = {
-        { "force", force },
-        { "force six octaves", detailed },
-        { "force one octave", smooth },
-        { "velocity", velocity },
-        { "velocity clamped", clamped },
-    };
-    for (const auto& [name, params] : cases) {
-        expectNodeMatches(
-            runtime->runtime(), source,
-            [params](GeoDetailBuilder& b, const ParticleForceCommonParams& c, std::string* e) {
-                ParticleForceResult r;
-                return ParticleCurlNoise::apply(b, c, params, &r, e);
-            },
-            [params](ParticleGpuState& st, gpu::GpuRecordContext& x, const ParticleForceCommonParams& c, std::string* e) {
-                return ParticleCurlNoise::recordGpu(st, x, c, params, e);
-            },
-            std::string("ParticleCurlNoise ") + name);
-    }
-#endif
-}
-
 namespace {
 
 #ifdef NATRON_HAVE_GPU
@@ -1730,13 +1677,6 @@ TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
     limit.pixelMaximumSpeed = 3.;
     limit.minimumSpeed = 0.;
     limit.pixelMinimumSpeed = 1.5;
-    ParticleCurlNoiseParams curl;
-    curl.pixelAmplitude = 40.;
-    curl.pixelFrequency = { 0.3, 0.2, 0.1 };
-    curl.time = 0.5;
-    ParticleCurlNoiseParams curlVelocity = curl;
-    curlVelocity.mode = eParticleCurlNoiseModeVelocity;
-    curlVelocity.blend = 0.5;
     ParticleNoiseParams noise;
     noise.pixelAmplitude = 40.;
     noise.pixelFrequency = { 0.3, 0.2, 0.1 };
@@ -1771,7 +1711,7 @@ TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
 
     for (bool planar : { false, true }) {
         const std::string space = planar ? " 2D" : " 3D";
-        force.planar = wind.planar = limit.planar = curl.planar = curlVelocity.planar = noise.planar = noiseVelocity.planar = axis.planar = box.planar = sphere.planar = planar;
+        force.planar = wind.planar = limit.planar = noise.planar = noiseVelocity.planar = axis.planar = box.planar = sphere.planar = planar;
         expectBodyMatches(
             runtime->runtime(), source,
             [&force, &common](GeoDetailBuilder& b, std::string* e) { return ParticleForce::apply(b, common, force, NULL, e); },
@@ -1787,13 +1727,6 @@ TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
             [&limit, &common](GeoDetailBuilder& b, std::string* e) { return ParticleSpeedLimit::apply(b, common, limit, NULL, e); },
             [&limit, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleSpeedLimit::recordGpu(st, x, common, limit, e); },
             {}, "ParticleSpeedLimit" + space);
-        for (const ParticleCurlNoiseParams* p : { &curl, &curlVelocity }) {
-            expectBodyMatches(
-                runtime->runtime(), source,
-                [p, &common](GeoDetailBuilder& b, std::string* e) { return ParticleCurlNoise::apply(b, common, *p, NULL, e); },
-                [p, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleCurlNoise::recordGpu(st, x, common, *p, e); },
-                {}, std::string("ParticleCurlNoise ") + (p == &curl ? "force" : "velocity") + space);
-        }
         for (const ParticleNoiseParams* p : { &noise, &noiseVelocity }) {
             expectBodyMatches(
                 runtime->runtime(), source,
@@ -2400,18 +2333,6 @@ TEST_F(ParticleLoopGpuGraphTest, SourceAndGravityMatchTheCpuIn2D)
     reportNoGpu("built without the GPU backend");
 #else
     expectGpuSolveMatchesTheCpu(eGeoParticleSpace2D);
-#endif
-}
-
-TEST_F(ParticleLoopGpuGraphTest, CurlNoiseMatchesTheCpu)
-{
-#ifndef NATRON_HAVE_GPU
-    reportNoGpu("built without the GPU backend");
-#else
-    NodePtr noise = add(PLUGINID_NATRON_PARTICLECURLNOISE);
-    ASSERT_TRUE(noise != NULL);
-    setDouble(noise, kParticleCurlNoiseParamAmplitude, 4.);
-    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, noise);
 #endif
 }
 

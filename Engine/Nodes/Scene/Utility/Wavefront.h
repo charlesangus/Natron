@@ -68,8 +68,8 @@ struct WavefrontRect {
 const std::uint32_t kWavefrontDefaultMaxCutouts = 16;
 // The defaults for WavefrontFrame's ray depths.
 const std::uint32_t kWavefrontDefaultMaxRayDepth = 10;
-const std::uint32_t kWavefrontDefaultReflectionDepth = 1;
-const std::uint32_t kWavefrontDefaultRefractionDepth = 2;
+const std::uint32_t kWavefrontDefaultReflectionDepth = 0;
+const std::uint32_t kWavefrontDefaultRefractionDepth = 0;
 // The default for WavefrontFrame::cryptomatteDepth.
 const std::uint32_t kWavefrontDefaultCryptomatteDepth = 6;
 // How a pixel is sampled: samplesPerSide squared samples over a filterWidth-pixel square, and which of

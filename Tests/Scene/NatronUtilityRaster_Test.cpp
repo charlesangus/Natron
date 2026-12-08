@@ -252,6 +252,8 @@ perspectiveFrame()
     frame.sampling.filterWidth = 1.f;
     frame.sampling.seed = 7;
     frame.maxRayDepth = 0;
+    frame.reflectionDepth = 1;
+    frame.refractionDepth = 2;
 
     return frame;
 }

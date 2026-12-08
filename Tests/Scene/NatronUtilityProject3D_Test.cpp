@@ -748,6 +748,8 @@ cameraFrame(const GfFrustum& camera,
     frame.projection = camera.ComputeProjectionMatrix();
     frame.window.width = size;
     frame.window.height = size;
+    frame.reflectionDepth = 1;
+    frame.refractionDepth = 2;
 
     return frame;
 }

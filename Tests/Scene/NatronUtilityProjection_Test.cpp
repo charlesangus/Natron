@@ -191,6 +191,8 @@ frameThrough(const GfFrustum& camera,
     frame.window.height = height;
     frame.mapping = mapping;
     frame.sampling.samplesPerSide = 1;
+    frame.reflectionDepth = 1;
+    frame.refractionDepth = 2;
 
     return frame;
 }

@@ -73,3 +73,4 @@ Gets the upscale and denoise models that failed ncnn conversion in M770 - Infere
 
 - 2026-12-05 — Re-exports are planned now, before M774 - Remove ONNX Runtime (user: "plan re-exports now").
 - 2026-12-05 — Publishing happens once, in M806 - ncnn Flow Model Re-export, not per milestone.
+- 2026-12-08 — P1.T1 rewrite (tools/ai/reexport-upscale.py): RealPLKSR's `Unsqueeze → Tile [1,1,r,1,1] → Reshape [1,3r,H,W]` gives channel j = x[j // r], i.e. a per-channel repeat, not r copies of the whole input. The rank-4 replacement slices each input channel and concatenates each slice r times (still a channel-axis Concat, exact); a whole-input Concat would be wrong. Locally: no tensor above rank 4 after strict shape inference, rewrite deterministic. ORT parity on the VM pending. If pnnx rejects repeated Concat inputs at conversion, the fallback is a 1×1 Conv with 0/1 weights.

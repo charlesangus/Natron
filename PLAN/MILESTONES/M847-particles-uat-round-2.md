@@ -138,7 +138,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 847.4: Remove ParticleCurlNoise
 
-- [ ] M847.P4.T1 — Move every user of ParticleCurlNoise to ParticleNoise
+- [x] M847.P4.T1 — Move every user of ParticleCurlNoise to ParticleNoise
   - files: `Tests/Native/ParticleForces_Test.cpp` (curl cases ~941-1100 and the curl case in `PixelTwinsUsedIn2DOnly` ~805), `Tests/Native/ParticleLoopGpu_Test.cpp` (`CurlNoiseMatchesTheCpu` ~1388 and ~2121), `Tests/gui/m406_particle_forces.py` (~1-16, ~141), `Tests/gui/m412_image_particles.py` (~6, ~196-200), `Tests/gui/m820_particle_menu.py` (`FORCE_IDS`)
   - approach:
     - Delete the curl tests that P2 and P3 cover with ParticleNoise cases.
@@ -146,7 +146,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Drop ParticleCurlNoise from `FORCE_IDS`.
   - verify: `ParticleForces_Test`, `ParticleLoopGpu_Test` and `ParticleNoise_Test` pass. GUI `m406_particle_forces.py`, `m412_image_particles.py` and `m820_particle_menu.py` pass. `rg -n 'ParticleCurlNoise' Tests` is empty.
   - size: M
-- [ ] M847.P4.T2 — Delete ParticleCurlNoise
+- [x] M847.P4.T2 — Delete ParticleCurlNoise
   - files: `Engine/Nodes/Particles/ParticleCurlNoise.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/docs/ParticleCurlNoise.md`, `Engine/Gpu/Kernels/particlecurlnoise.{slang,cmake}`, `Gui/Resources/Icons/natron/particle-curl-noise.svg`, its rows in `Gui/GuiResources.qrc` (~295) and `Gui/Resources/Icons/SOURCES.txt` (~217)
   - approach: `git rm` the files and remove the two rows. Fix any remaining include or comment, such as ParticleNoise comments that cite the old kernel.
   - verify: build plus a full ctest pass. `rg -n 'ParticleCurlNoise|PARTICLECURLNOISE|particlecurlnoise|particle-curl-noise'` over the tree (excluding `.plan`) is empty.
@@ -154,7 +154,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 847.5: Docs and user path
 
-- [ ] M847.P5.T1 — ParticleNoise doc
+- [x] M847.P5.T1 — ParticleNoise doc
   - files: `Engine/Nodes/Particles/docs/ParticleNoise.md` (new), the other particle docs that name the 3D menu or curl noise
   - approach:
     - Document the inputs and every knob by its label: Field and its normalisation, each Type, Fractal, the cellular options and Warp. Mark the CPU-only options and say that they run the whole loop on the CPU.
@@ -162,7 +162,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - No external product names.
   - verify: every ParticleNoise script name appears in the doc (an `rg` per name, listed in the report). `rg -n 'CurlNoise|3D/Particles' Engine/Nodes/Particles/docs` is empty.
   - size: M
-- [ ] M847.P5.T2 — GUI user path for ParticleNoise
+- [x] M847.P5.T2 — GUI user path for ParticleNoise
   - files: `Tests/gui/m847_particle_noise.py` (new)
   - approach:
     - 3D case: select the default grid and trigger Particles → ParticleLoop from the top-level Nodes menu. Insert ParticleNoise from Particles/Forces between ParticleEmit and End on defaults, and play frames 1-48. Assert no node errors, and that the mean displacement differs from the same loop without the noise.

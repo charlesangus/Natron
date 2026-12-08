@@ -59,6 +59,7 @@ class QAction;
 
 #include "Gui/ComboBox.h"
 #include "Gui/GuiFwd.h"
+#include "Gui/HeldOverlayPress.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/ViewerStaleCueTiming.h"
 
@@ -284,6 +285,23 @@ struct ViewerTabPrivate
 
     mutable OverlayPathCache overlayPathCache;
 
+    // A press held while the pen map of the overlay it is for prepares, with what it needs to be
+    // replayed: the node, the viewer frame and view it was made at, its pen type and modifiers.
+    // The timer re-checks the map while a press is held, as do the leg nodes' map signals.
+    HeldOverlayPress heldPress;
+    NodeWPtr heldPressNode;
+    double heldPressTime = 0.;
+    int heldPressView = 0;
+    PenType heldPressPen = ePenTypeLMB;
+    Qt::KeyboardModifiers heldPressModifiers;
+    QTimer* heldPressTimer = nullptr;
+    std::vector<QMetaObject::Connection> heldPressConnections;
+    OverlayPressPath lastPressPath = OverlayPressPath::None;
+
+    // Which pen map placed the pen in the last overlayTimeAndPosition() that succeeded; Direct
+    // when it needed none.
+    OverlayPressPath penPlacedBy = OverlayPressPath::Direct;
+
     // Per overlay node placed through a non-linear chain, where the pen last mapped back to: the
     // seeds and fold choice for the next event, the position held while a drag is unmappable, the
     // pixel scale handed to key events, and the legs last prepared for the pen.
@@ -428,14 +446,16 @@ struct ViewerTabPrivate
      * node's overlay space, and sets the viewer's pixel scale override to the chain's local scale
      * there. Never prepares the chain on this thread: legs not prepared yet are prepared on the
      * pool, and the event is unmappable meanwhile. During a drag that mapped, the drag's last
-     * position stands in while pos is unmappable; otherwise false.
+     * position stands in while pos is unmappable; otherwise false, with pending set when the
+     * reason is a map still preparing rather than pos lying outside it.
      **/
     bool mapPenThroughChain(const NodePtr& node,
                             const OverlayPathResult& placement,
                             double time,
                             ViewIdx view,
                             const QPointF& pos,
-                            QPointF* overlayPos);
+                            QPointF* overlayPos,
+                            bool* pending = nullptr);
 
     void getComponentsAvailabel(double time, ViewIdx view, std::set<ImageLayerDesc>* comps) const;
 

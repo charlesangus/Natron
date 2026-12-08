@@ -911,6 +911,9 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
     //qDebug() << "ViewerTab::keyPressed:" << e->text() << "modifiers:" << e->modifiers();
     gui->setActiveViewer(this);
 
+    // A key drops a press waiting for its overlay's pen map, then acts as usual.
+    cancelHeldPenForKeyEvent(e);
+
     bool accept = true;
     Qt::KeyboardModifiers modifiers = e->modifiers();
     Qt::Key key = (Qt::Key)Gui::handleNativeKeys( e->key(), e->nativeScanCode(), e->nativeVirtualKey() );
@@ -1281,6 +1284,10 @@ ViewerTab::onViewerChannelsChanged(int i)
 bool
 ViewerTab::event(QEvent* e)
 {
+    if (e->type() == QEvent::ShortcutOverride) {
+        // A key taken as a shortcut never reaches keyPressEvent, yet must drop a held press too.
+        cancelHeldPenForKeyEvent(static_cast<QKeyEvent*>(e));
+    }
     if ((e->type() == QEvent::ShortcutOverride) && claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }

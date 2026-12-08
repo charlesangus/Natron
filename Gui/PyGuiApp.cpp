@@ -961,5 +961,35 @@ PyViewer::getCurrentView() const
     return _viewer->getCurrentView().value();
 }
 
+bool
+PyViewer::isOverlayPenMapReady() const
+{
+    if (!getInternalNode()->isActivated()) {
+        return true;
+    }
+
+    return _viewer->isOverlayPenMapReady();
+}
+
+bool
+PyViewer::hasHeldOverlayPress() const
+{
+    if (!getInternalNode()->isActivated()) {
+        return false;
+    }
+
+    return _viewer->hasHeldOverlayPress();
+}
+
+QString
+PyViewer::getLastOverlayPressPath() const
+{
+    if (!getInternalNode()->isActivated()) {
+        return QString::fromUtf8(overlayPressPathName(OverlayPressPath::None));
+    }
+
+    return QString::fromUtf8(overlayPressPathName(_viewer->lastOverlayPressPath()));
+}
+
 NATRON_PYTHON_NAMESPACE_EXIT
 NATRON_NAMESPACE_EXIT

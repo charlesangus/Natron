@@ -36,8 +36,9 @@
 #include "Engine/ViewIdx.h"
 #include "Engine/EngineFwd.h"
 
-#include "Gui/PanelWidget.h"
 #include "Gui/GuiFwd.h"
+#include "Gui/HeldOverlayPress.h"
+#include "Gui/PanelWidget.h"
 
 #include <functional>
 
@@ -117,7 +118,45 @@ public:
     /*All the overlay methods are forwarding calls to the default node instance*/
     void drawOverlays(double time, const RenderScale & renderScale) const;
 
-    bool notifyOverlaysPenDown(const RenderScale & renderScale, PenType pen, const QPointF & viewportPos, const QPointF & pos, double pressure, double timestamp);
+    /**
+     * @brief Sends a press to the overlays. When an overlay the press would reach cannot map the
+     * pen yet because its map is preparing, the press is held instead: held is set, the press
+     * counts as taken, and the motions and release that follow go to queueHeldPenEvent() until
+     * the map is ready and the gesture is replayed, or the hold is dropped.
+     **/
+    bool notifyOverlaysPenDown(const RenderScale& renderScale, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, Qt::KeyboardModifiers modifiers = Qt::NoModifier, bool* held = nullptr);
+
+    /**
+     * @brief Takes a motion, or the release when release is true, of a gesture whose press was
+     * held. False when no press is held nor its gesture swallowed any more: the event is then
+     * handled as usual.
+     **/
+    bool queueHeldPenEvent(bool release, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp);
+
+    // Every press or double click on the viewer begins here: it drops a held press, and the new
+    // one is handled as usual, and it clears the last press path.
+    void cancelHeldPenForPress();
+
+    // Drops a held press because a key other than a modifier alone was pressed, or is about to be
+    // matched as a shortcut; the key is handled as usual.
+    void cancelHeldPenForKeyEvent(const QKeyEvent* e);
+
+    // Drops a held press because a key was pressed or the viewer lost focus.
+    void cancelHeldPenForKey();
+
+    // Whether a press waits for its overlay's pen map.
+    bool hasHeldOverlayPress() const;
+
+    /**
+     * @brief Whether every overlay mapped through a chain that would take a press has its chain
+     * and inverse prepared for the current state at the current frame and view. Starts preparing
+     * the chains that are not. While false, a press is still mapped, and so not held, where the
+     * map last prepared for the same legs, frame and view stands in for the one preparing.
+     **/
+    bool isOverlayPenMapReady();
+
+    // The path the last press that arrived at the overlays took, before any replay.
+    OverlayPressPath lastOverlayPressPath() const;
 
     /**
      * @brief Whether an active overlay takes an Alt+left press at pos, which would otherwise pan
@@ -158,13 +197,31 @@ public:
 private:
     // The overlay node's frame and position for a pointer event at pos, and whether a hold sets
     // that frame; false when the event must not reach it.
-    bool overlayTimeAndPosition(const NodePtr& node, const QPointF& pos, double* time, bool* held, QPointF* transformPos, bool keepBehind = false);
+    // pending is set when the event cannot reach it only because its pen map is preparing.
+    bool overlayTimeAndPosition(const NodePtr& node, const QPointF& pos, double* time, bool* held, QPointF* transformPos, bool keepBehind = false, bool* pending = nullptr);
 
     // The overlay node's frame for an event without a position, and whether a hold sets it;
     // editable refuses a retimed overlay.
     bool overlayTime(const NodePtr& node, bool editable, double* time, bool* held);
 
-    bool notifyOverlaysPenDown_internal(const NodePtr& node, const RenderScale & renderScale, PenType pen, const QPointF & viewportPos, const QPointF & pos, double pressure, double timestamp);
+    bool notifyOverlaysPenDown_internal(const NodePtr& node, const RenderScale& renderScale, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, bool* pending);
+
+    // Runs the press dispatch; with replaying, a press still pending is reported in held and
+    // pendingNode rather than starting a hold. With passOnAfter, only the overlays after it are
+    // offered the press, and one whose map is pending declines it.
+    bool dispatchOverlaysPenDown(const RenderScale& renderScale, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, Qt::KeyboardModifiers modifiers, bool replaying, const NodePtr& passOnAfter, bool* held, NodePtr* pendingNode);
+
+    // Starts holding a press for node's pen map.
+    void holdOverlayPress(const NodePtr& node, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, Qt::KeyboardModifiers modifiers);
+
+    // Makes node the overlay the held press waits for, re-checked when its legs' maps change.
+    void watchHeldPressNode(const NodePtr& node);
+
+    // Re-checks the held press's map and replays or drops the gesture as the hold decides.
+    void recheckHeldPenPress();
+
+    // Ends the hold's re-checks and the pen-down the held press set.
+    void endHeldPenPress(bool endPenDown);
 
     bool notifyOverlaysPenMotion_internal(const NodePtr& node, const RenderScale & renderScale, const QPointF & viewportPos, const QPointF & pos, double pressure, double timestamp);
     bool notifyOverlaysKeyDown_internal(const NodePtr& node, const RenderScale & renderScale, Key k,

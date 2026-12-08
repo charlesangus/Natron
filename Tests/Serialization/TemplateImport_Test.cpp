@@ -54,6 +54,7 @@
 #include "Serialization/Ops/SnapshotDiff.h"
 #include "Serialization/ProjectSerialization.h"
 #include "Serialization/Sha256.h"
+#include "Serialization/TemplateNodeSerialization.h"
 #include "Serialization/Yaml/BlobSink.h"
 #include "Serialization/Yaml/ClipboardYaml.h"
 #include "Serialization/Yaml/PresetYaml.h"
@@ -73,6 +74,17 @@ memberText(const Serialization::ProjectBundleReader& bundle,
     }
 
     return std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+}
+
+std::string
+baseYamlOf(const QString& templatePath)
+{
+    Serialization::ProjectBundleReader bundle(templatePath.toStdString());
+    Serialization::ProjectSerialization base = bundle.readProject();
+    Serialization::eraseProjectSettings(&base);
+    Serialization::InlineBlobSink sink;
+
+    return Serialization::encodeProjectYaml(base, sink);
 }
 
 } // namespace
@@ -297,6 +309,8 @@ TEST_F(TemplateImportTest, SaveAndLoadKeepOriginsAndTheByteIdenticalBase)
     std::string templateGradeId;
     const QString templatePath = saveTemplate(dir, &templateYaml, &templateGradeId);
     ASSERT_FALSE(templatePath.isEmpty());
+    const std::string baseYaml = baseYamlOf(templatePath);
+    EXPECT_EQ(baseYaml.find("projectPaths"), std::string::npos);
 
     QString error;
     const NodesList imported = project()->importTemplate(templatePath, NodeCollectionPtr(), &error);
@@ -309,7 +323,7 @@ TEST_F(TemplateImportTest, SaveAndLoadKeepOriginsAndTheByteIdenticalBase)
     ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("shot.ntpz"), &shotPath));
     {
         Serialization::ProjectBundleReader bundle(shotPath.toStdString());
-        EXPECT_EQ(memberText(bundle, Serialization::templateBaseMember("grade_tpl")), templateYaml);
+        EXPECT_EQ(memberText(bundle, Serialization::templateBaseMember("grade_tpl")), baseYaml);
     }
 
     ASSERT_TRUE(project()->loadProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("shot.ntpz")));
@@ -331,7 +345,7 @@ TEST_F(TemplateImportTest, SaveAndLoadKeepOriginsAndTheByteIdenticalBase)
     EXPECT_TRUE(Serialization::diffSnapshots(before, after).empty());
     ASSERT_EQ(after.templates.size(), 1u);
     EXPECT_EQ(after.templates.front().contentHash, before.templates.front().contentHash);
-    EXPECT_EQ(memberText(again, Serialization::templateBaseMember("grade_tpl")), templateYaml);
+    EXPECT_EQ(memberText(again, Serialization::templateBaseMember("grade_tpl")), baseYaml);
 }
 
 TEST_F(TemplateImportTest, ACopyDropsItsOriginWhileTheOriginalIsActive)

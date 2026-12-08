@@ -524,7 +524,7 @@ try:
 
         gt.section("popover picks")
         require(app.openMergePopover(val), "open Val's popover during the comparison")
-        ok = yield ("until", lambda: popover_rows()[:1] == [val.getLabel()] and widget(QPushButton, "mergePopoverTheirs_size", True) is not None, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: popover_rows()[:1] == [val.getScriptName()] and widget(QPushButton, "mergePopoverTheirs_size", True) is not None, POLL_TIMEOUT_S)
         check(ok, "Val's popover lists it with Theirs on size (%r)" % popover_rows())
         check(len(knob_heading(popover_rows())) == 1, "Val's popover reads that its size knob differs (%r)" % popover_rows())
         ours = widget(QPushButton, "mergePopoverOurs_size", True)
@@ -543,7 +543,7 @@ try:
                 ok = yield ("until", lambda: app.getDiffTint(val) == "changed", POLL_TIMEOUT_S)
                 check(ok, "undoing Theirs marks Val changed again (%r)" % app.getDiffTint(val))
         require(app.openMergePopover(val), "open Val's popover again")
-        ok = yield ("until", lambda: widget(QPushButton, "mergePopoverRevertNode", True) is not None and popover_rows()[:1] == [val.getLabel()], POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: widget(QPushButton, "mergePopoverRevertNode", True) is not None and popover_rows()[:1] == [val.getScriptName()], POLL_TIMEOUT_S)
         revert = widget(QPushButton, "mergePopoverRevertNode", True)
         if click_button(revert, "Revert Local Changes on Val in the popover"):
             ok = yield ("until", lambda: size_is(val, SUPERVISOR_SIZE), POLL_TIMEOUT_S)
@@ -551,7 +551,7 @@ try:
             ok = yield ("until", lambda: app.getDiffTint(val) == "", POLL_TIMEOUT_S)
             check(ok, "after Revert Local Changes Val no longer differs (%r)" % app.getDiffTint(val))
         require(app.openMergePopover(up), "open Up's popover")
-        ok = yield ("until", lambda: popover_rows() == [up.getLabel(), "Moved"] and widget(QPushButton, "mergePopoverRevertNode", True) is not None, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: popover_rows() == [up.getScriptName(), "Moved"] and widget(QPushButton, "mergePopoverRevertNode", True) is not None, POLL_TIMEOUT_S)
         check(ok, "Up's popover lists only that it moved (%r)" % popover_rows())
         revert = widget(QPushButton, "mergePopoverRevertNode", True)
         check(revert is not None and not revert.isEnabled(), "Revert Local Changes is disabled on Up, which only moved")

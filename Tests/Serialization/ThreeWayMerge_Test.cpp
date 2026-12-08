@@ -163,6 +163,22 @@ TEST(ScalarMergeState, AnExpressionIsPartOfTheDimensionState)
     EXPECT_TRUE(conflicts.empty());
 }
 
+TEST(ScalarMergeState, AWholeNumberReadBackAsAnIntIsTheSameDouble)
+{
+    std::optional<Serialization::KnobSerialization> base = doubleKnob({ 4. });
+    base->typeName.clear();
+    base->dimensions[0].defaultValue.reset();
+    base->dimensions[0].value = Serialization::KnobValueSerialization(std::in_place_type<int>, 4);
+    const std::optional<Serialization::KnobSerialization> mine = doubleKnob({ 4. });
+    EXPECT_TRUE(Serialization::sameKnobState(pointer(base), pointer(mine)));
+
+    std::optional<Serialization::KnobSerialization> merged;
+    std::vector<Serialization::MergeConflict> conflicts;
+    Serialization::ScalarKnobMergeHandler().merge(pointer(base), pointer(mine), nullptr, &merged, &conflicts);
+    EXPECT_FALSE(merged.has_value());
+    EXPECT_TRUE(conflicts.empty());
+}
+
 class TakeTheirsHandler
     : public Serialization::KnobMergeHandler {
 public:

@@ -440,7 +440,15 @@ namespace {
                 }
                 const KnobIPtr liveKnob = liveNode->getKnobByName(knob.name);
                 Serialization::KnobSerialization current;
-                if (!liveKnob || liveKnob->isUserKnob() || !liveKnob->getIsPersistent()) {
+                if (!liveKnob || liveKnob->isUserKnob()) {
+                    return false;
+                }
+                // With its UI flags cleared above, a saved knob holding no value at all (a button
+                // saved for being hidden) is the knob left out.
+                if (Serialization::isDefaultKnob(knob)) {
+                    return true;
+                }
+                if (!liveKnob->getIsPersistent()) {
                     return false;
                 }
                 liveKnob->toSerialization(&current);

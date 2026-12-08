@@ -133,7 +133,7 @@ try:
     def open_popover(node, label):
         """Opens node's merge popover and returns its conflict row, or None when it lists none."""
         require(app.openMergePopover(node), "%s: open %s's popover" % (label, node.getScriptName()))
-        ok = yield ("until", lambda: popover_rows()[:1] == [node.getLabel()], POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: popover_rows()[:1] == [node.getScriptName()], POLL_TIMEOUT_S)
         require(ok, "%s: the popover is on %s (%r)" % (label, node.getScriptName(), popover_rows()))
         rows = popover_rows()
         return rows[1] if len(rows) > 1 else None
@@ -245,7 +245,7 @@ try:
         check(count == 1, "the folded size raises one conflict for all its dimensions (got %d)" % count)
         check_conflicts(count, "after the update")
         check(all(n == "Blur1" for n in conflict_nodes()), "every conflict is on Blur1 (%r)" % (conflict_nodes(),))
-        check(popover_rows()[:1] == [blur1.getLabel()], "Next Conflict opens Blur1's popover (%r)" % (popover_rows(),))
+        check(popover_rows()[:1] == [blur1.getScriptName()], "Next Conflict opens Blur1's popover (%r)" % (popover_rows(),))
         check(size_of(blur1) == (ARTIST_SIZE, ARTIST_SIZE), "the update kept the artist's size (%r)" % (size_of(blur1),))
         check(app.isMergeConflictBadgeShown(blur1), "Blur1 carries the conflict badge")
         check(not app.isMergeConflictBadgeShown(blur2), "Blur2 carries no conflict badge")
@@ -304,7 +304,7 @@ try:
         check(QApplication.activeModalWidget() is None, "the conflicts are reported on the graph, not a modal dialog")
         yield from open_next_conflict("after reopening")
         check_conflicts(count, "after reopening")
-        check(popover_rows()[:1] == [app.getNode("Blur1").getLabel()], "Next Conflict opens the reopened Blur1's popover (%r)" % (popover_rows(),))
+        check(popover_rows()[:1] == [app.getNode("Blur1").getScriptName()], "Next Conflict opens the reopened Blur1's popover (%r)" % (popover_rows(),))
         check(app.isMergeConflictBadgeShown(app.getNode("Blur1")), "the reopened Blur1 carries the badge")
         require(click("mergePopoverAllTheirs"), "All Theirs in the reopened shot")
         yield ("sleep", SETTLE_MS)

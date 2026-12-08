@@ -29,6 +29,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <variant>
@@ -51,6 +52,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Project.h"
@@ -439,10 +441,11 @@ protected:
     }
 
     // The shot's own insert between Blur1 and Blur2, where the template's inserts go, with Blur2
-    // and Blur3 moved down to make room for it.
+    // and Blur3 moved down to make room for it. A Grade, since a default Blur fed by Blur1 would
+    // be taken for the template's own Insert1.
     void insertLocal()
     {
-        NodePtr local = createBlur("Local");
+        NodePtr local = createIn(PLUGINID_NATRON_GRADE, project(), "Local");
         ASSERT_NE(local, nullptr);
         local->setPosition(0., 100.);
         moveBy(nodeNamed("Blur2"), 0., 100.);
@@ -2289,6 +2292,74 @@ TEST_F(ProjectMergeTest, MembersAnUpdatePushedAsideAreNotMovedAgainstTheTemplate
     EXPECT_EQ(project()->getTemplateImports().front().pushed.size(), 2u);
 }
 
+namespace {
+std::string
+valueText(const std::optional<Serialization::KnobValueSerialization>& value)
+{
+    if (!value) {
+        return "none";
+    }
+    std::ostringstream out;
+    if (const bool* b = std::get_if<bool>(&*value)) {
+        out << "bool " << *b;
+    } else if (const int* i = std::get_if<int>(&*value)) {
+        out << "int " << *i;
+    } else if (const double* d = std::get_if<double>(&*value)) {
+        out << "double " << *d;
+    } else if (const std::string* text = std::get_if<std::string>(&*value)) {
+        out << "string '" << *text << "'";
+    }
+
+    return out.str();
+}
+
+// A knob's dimensions with the types of their values, which its saved form does not show.
+std::string
+knobText(const std::optional<Serialization::KnobSerialization>& knob)
+{
+    if (!knob) {
+        return "absent";
+    }
+    std::ostringstream out;
+    out << "type '" << knob->typeName << "' dimension " << knob->dimension << " secret " << knob->secret;
+    for (const Serialization::KnobDimensionSerialization& dimension : knob->dimensions) {
+        out << " [value " << valueText(dimension.value) << ", default " << valueText(dimension.defaultValue)
+            << ", enabled " << dimension.enabled << ", curve " << dimension.curve.has_value()
+            << ", expression '" << dimension.expression << "']";
+    }
+    if (knob->choiceOptionID) {
+        out << " option '" << *knob->choiceOptionID << "'";
+    }
+
+    return out.str();
+}
+
+// Every kept entry with what makes it one, so a failure names the edit the update kept.
+std::string
+describeKept(const std::vector<ProjectMerge::NodeChange>& kept)
+{
+    std::ostringstream out;
+    for (const ProjectMerge::NodeChange& change : kept) {
+        out << "\n"
+            << change.scriptName << " (label " << change.label << ", kind " << int(change.kind) << ")"
+            << " moved=" << change.moved << " renamed=" << change.renamed << " appearance=" << change.appearance
+            << " userKnobs=" << change.userKnobs << " roto=" << change.roto << " tracker=" << change.tracker
+            << " recreated=" << change.recreated;
+        for (const std::string& knob : change.knobs) {
+            out << "\n  knob " << knob;
+        }
+        for (const ProjectMerge::NodeChange::KnobChange& knob : change.knobChanges) {
+            out << "\n  knob " << knob.name << " before: " << knobText(knob.before) << "\n    after: " << knobText(knob.after);
+        }
+        for (const std::string& input : change.inputs) {
+            out << "\n  input " << input;
+        }
+    }
+
+    return out.str();
+}
+} // anon namespace
+
 TEST_F(ProjectMergeTest, APreviewListsTheLocalEditsTheUpdateKeeps)
 {
     QTemporaryDir dir;
@@ -2318,7 +2389,10 @@ TEST_F(ProjectMergeTest, APreviewListsTheLocalEditsTheUpdateKeeps)
     setSize(nodeNamed("Blur2"), original);
     const ProjectMerge::UpdatePreview plain = ProjectMerge::previewUpdate(project(), key, v2);
     ASSERT_EQ(plain.status, ProjectMerge::UpdateStatus::eUpdated) << plain.error.toStdString();
-    EXPECT_TRUE(plain.summary.kept.empty());
+    Serialization::KnobSerialization live;
+    const bool saved = blurSize(nodeNamed("Blur2"))->toSerialization(&live);
+    EXPECT_TRUE(plain.summary.kept.empty()) << describeKept(plain.summary.kept) << "\nconflicts: " << plain.conflicts.size()
+                                            << "\nlive Blur2 size (saved " << saved << "): " << knobText(live);
 }
 
 namespace {

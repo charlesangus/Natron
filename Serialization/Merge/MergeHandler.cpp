@@ -190,6 +190,14 @@ namespace MergeDetail {
         }
         KnobDimensionSerialization state = knob->dimensions[index];
         state.defaultValue.reset();
+        // A file saves a whole-number double without a fraction and reads it back as an int, so a
+        // side read from a file (a template base or version) and a live double knob holding the
+        // same number must compare equal.
+        if (state.value) {
+            if (const int* asInt = std::get_if<int>(&*state.value)) {
+                state.value = KnobValueSerialization(std::in_place_type<double>, double(*asInt));
+            }
+        }
 
         return state;
     }

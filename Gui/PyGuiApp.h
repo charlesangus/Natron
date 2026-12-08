@@ -296,7 +296,7 @@ public:
     bool isMergePopoverOpen() const;
 
     /**
-     * @brief The texts the open merge popover shows, its heading (the node's label, or Project)
+     * @brief The texts the open merge popover shows, its heading (the node's script name, or Project)
      * first, then each conflict, and each change as the graph comparison lists it, without the
      * buttons; empty when no popover is open.
      **/

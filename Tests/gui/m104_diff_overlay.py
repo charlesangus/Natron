@@ -71,8 +71,8 @@ try:
     def rows_for(node):
         """Opens node's merge popover and waits until it lists the node."""
         require(app.openMergePopover(node), "open the merge popover of " + node.getScriptName())
-        label = node.getLabel()
-        yield ("until", lambda: popover_rows()[:1] == [label], POLL_TIMEOUT_S)
+        name = node.getScriptName()
+        yield ("until", lambda: popover_rows()[:1] == [name], POLL_TIMEOUT_S)
 
     def check_cleared(label, names):
         found = tints(names)

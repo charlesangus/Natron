@@ -325,6 +325,29 @@ try:
             return None
         return dialog.findChild(QPushButton, name)
 
+    def explain_preview(names):
+        """Reports what the pending preview shows: every node's tint, the merge bar's counts, the
+        merge conflicts and the popover rows of each node in names."""
+        gt.report("INFO tints: %r" % sorted((n.getScriptName(), n.getLabel(), str(app.getDiffTint(n))) for n in app.getChildren()))
+        gt.report("INFO merge bar: %r, counts %r" % (app.mergeBarMode(), merge_bar_counts()))
+        gt.report("INFO conflicts: %r" % (app.getMergeConflicts(),))
+        for name in names:
+            node = app.getNode(name)
+            if node is None:
+                gt.report("INFO no node %s" % name)
+                continue
+            opened = app.openMergePopover(node)
+            yield ("sleep", SETTLE_MS)
+            rows = [str(r) for r in app.getMergePopoverRows()]
+            gt.report("INFO popover of %s (opened %r): %r" % (name, opened, rows))
+            for w in QApplication.allWidgets():
+                try:
+                    if w.objectName() == "MergePopover" and w.isVisible():
+                        QApplication.sendEvent(w, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+                except RuntimeError:
+                    continue
+            QApplication.processEvents()
+
     def target_options():
         target = template_node().getParam("targetVersion")
         return [target.getOption(i) for i in range(target.getNumOptions())]
@@ -593,8 +616,9 @@ try:
         yield ("sleep", SETTLE_MS)
         check(app.mergeBarMode() == "comparison", "the preview is the node graph's comparison (%r)" % app.mergeBarMode())
         check(apply_update_button() is not None, "the merge bar shows Apply Update for the target")
-        check(app.getDiffTint(app.getNode("Blur3")) == "removed",
-              "the preview to version 1 tints Blur3, which it would remove, as removed (%r)" % app.getDiffTint(app.getNode("Blur3")))
+        if not check(app.getDiffTint(app.getNode("Blur3")) == "removed",
+                     "the preview to version 1 tints Blur3, which it would remove, as removed (%r)" % app.getDiffTint(app.getNode("Blur3"))):
+            yield from explain_preview(("Blur3", LOCAL, "Blur1"))
         check(app.getDiffGhostCount() == 0, "the preview to version 1 adds no node (%d)" % app.getDiffGhostCount())
         gt.shot("m646_update_preview_removes.png")
         app.clearGraphComparison()

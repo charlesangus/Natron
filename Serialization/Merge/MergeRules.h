@@ -77,7 +77,8 @@ namespace MergeDetail {
         }
     }
 
-    // A knob dimension's state without its default value, or nullopt when it is at its default.
+    // A knob dimension's state without its default value and with an int value as a double, or
+    // nullopt when it is at its default.
     std::optional<KnobDimensionSerialization> dimensionState(const KnobSerialization* knob,
                                                              std::size_t index);
 

@@ -450,6 +450,38 @@ TEST(StructuralMerge, NamesLabelsAndAppearanceNeverConflict)
     EXPECT_EQ(grade->layout.width, 100.);
 }
 
+TEST(StructuralMerge, ANodeTheMergeAddsShowsItsOwnNameWhateverAnotherNodesLabelSays)
+{
+    Scenario scenario = templateScenario();
+    scenario.mine.add("Local", "Blur", "m:Local");
+    scenario.theirs.add("Blur3", "Blur", "t:Blur3", { { "Source", "ColorCorrect1" } });
+    Projects projects(scenario);
+    nodeAt(projects.mine, "Local")->label = "Blur3";
+    const Serialization::MergeResult result = projects.merge();
+    EXPECT_TRUE(result.conflicts.empty());
+    Serialization::NodeSerializationPtr added = nodeAt(result.merged, "Blur3");
+    ASSERT_TRUE(added != nullptr);
+    EXPECT_EQ(added->label, "Blur3");
+    EXPECT_TRUE(result.nameClashes.empty());
+    Serialization::NodeSerializationPtr local = nodeAt(result.merged, "Local");
+    ASSERT_TRUE(local != nullptr);
+    EXPECT_EQ(local->label, "Blur3");
+}
+
+TEST(StructuralMerge, ALabelTheirsSetBackToItsNameShowsMinesName)
+{
+    Scenario scenario = templateScenario();
+    scenario.mine.rename("Grade1", "KeyGrade");
+    Projects projects(scenario);
+    nodeAt(projects.base, "Grade1")->label = "Soft";
+    nodeAt(projects.mine, "KeyGrade")->label = "Soft";
+    const Serialization::MergeResult result = projects.merge();
+    EXPECT_TRUE(result.conflicts.empty());
+    Serialization::NodeSerializationPtr grade = nodeAt(result.merged, "KeyGrade");
+    ASSERT_TRUE(grade != nullptr);
+    EXPECT_EQ(grade->label, "KeyGrade");
+}
+
 TEST(StructuralMerge, ASupervisorRenameFollowsTheMatchIntoInputsAndExpressions)
 {
     Scenario scenario = templateScenario();

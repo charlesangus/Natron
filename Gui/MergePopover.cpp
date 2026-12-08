@@ -338,7 +338,7 @@ MergePopover::rebuild()
 
         return addLabel(layout, _content, text, bold);
     };
-    addRow(box, _forProject ? tr("Project") : QString::fromStdString(node->getNode()->getLabel()), true);
+    addRow(box, _forProject ? tr("Project") : QString::fromStdString(node->getNode()->getScriptName()), true);
 
     const std::vector<Serialization::MergeConflict>& conflicts = project->getMergeConflicts();
     for (std::size_t k = 0; k < indices.size(); ++k) {
@@ -488,6 +488,9 @@ MergePopover::rebuild()
     }
 
     _layout->insertWidget(0, _content);
+    // A layout shows a widget added to a visible parent only once events run; the rows are
+    // current now, so their buttons must be too.
+    _content->show();
     adjustSize();
     show();
     raise();

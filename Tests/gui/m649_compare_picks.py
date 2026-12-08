@@ -267,11 +267,11 @@ try:
         check(app.mergeBarMode() == "comparison", "the merge bar is in comparison mode (%r)" % app.mergeBarMode())
         graph = show_top_level_graph()
         require(graph is not None, "the node graph is up")
-        counts = yield from expect_counts({"added": 1, "changed": 5, "moved": 1}, "after comparing")
+        counts = yield from expect_counts({"added": 1, "changed": 4, "moved": 1}, "after comparing")
         report("NOTE counts after comparing %r" % counts)
         require(bar_counts() is not None, "the merge bar shows added, changed, removed and moved counts")
         check(counts.get("removed", 0) >= len(GHOSTS), "the merge bar counts at least the %d removed nodes (%r)" % (len(GHOSTS), counts))
-        for name, tint in (("Grade1", "changed"), ("Added", "added"), ("Mover", "moved"), ("A3", "changed")):
+        for name, tint in (("Grade1", "changed"), ("Added", "added"), ("Mover", "moved"), ("A3", "changed"), ("D3", "")):
             check(app.getDiffTint(app.getNode(name)) == tint, "%s is marked %s (%r)" % (name, tint, app.getDiffTint(app.getNode(name))))
         gt.shot("m649_compare_toolbar.png")
 
@@ -408,7 +408,7 @@ try:
         yield ("sleep", SETTLE_MS)
         check(app.getNode("Added") is None, "Remove deletes Added")
         check(source_of(app.getNode("D3")) == "D1", "Remove bridges D1 to D3 (%r)" % source_of(app.getNode("D3")))
-        counts = yield from expect_counts({"added": before["added"] - 1, "changed": before["changed"] - 1,
+        counts = yield from expect_counts({"added": before["added"] - 1, "changed": before["changed"],
                                            "removed": before["removed"], "moved": before["moved"]}, "after Remove")
 
         gt.section("restore position")

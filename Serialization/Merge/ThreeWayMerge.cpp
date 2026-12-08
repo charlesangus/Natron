@@ -502,10 +502,13 @@ namespace MergeDetail {
                     mine.scriptName = name;
                 }
             }
-            // A label that shows the node's name follows the name, which may not be the one theirs
-            // chose; any other label merges as text.
-            if ((base.label == base.scriptName) && (theirs.label == theirs.scriptName) && (mine.label == mineName)) {
-                mine.label = mine.scriptName;
+            // A label equal to its node's script name is no description, only the name again: when
+            // theirs has one and mine kept base's label, the node shows mine's name, which may not
+            // be the one theirs chose. Any other label merges as text.
+            if (theirs.label == theirs.scriptName) {
+                if ((mine.label == base.label) || ((base.label == base.scriptName) && (mine.label == mineName))) {
+                    mine.label = mine.scriptName;
+                }
             } else {
                 takeChanged(base.label, &mine.label, theirs.label);
             }
@@ -528,9 +531,10 @@ namespace MergeDetail {
         }
     }
 
-    // The label is what the node graph shows as a node's name, so no two siblings may show the same
-    // one. Labels mine already had stay, and a node the merge gave a taken label shows its own
-    // script name instead, or the next label free when another node shows that too.
+    // No two siblings may show the same label. Labels mine already had stay, and a node the merge
+    // gave a taken label shows its own script name instead. A node must never look named anything
+    // but its script name, so a label equal to it is never moved off to another name, even when
+    // another node's label (a leftover from that node's old name) is the same text.
     void
     settleLabels(MergeContext* context)
     {
@@ -552,8 +556,8 @@ namespace MergeDetail {
             OutNode& node = context->out[id];
             std::set<std::string>& taken = shown[node.parent];
             const std::string wanted = node.node->label;
-            if (!wanted.empty() && taken.count(wanted)) {
-                const std::string label = freeName(taken, node.node->scriptName);
+            if (!wanted.empty() && (wanted != node.node->scriptName) && taken.count(wanted)) {
+                const std::string label = node.node->scriptName;
                 node.node->label = label;
                 std::vector<NameClash>::iterator clash = std::find_if(context->nameClashes.begin(), context->nameClashes.end(), [&id](const NameClash& c) {
                     return c.nodeId == id;

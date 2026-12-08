@@ -486,7 +486,7 @@ try:
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         check_conflicts(count - 1, "after Theirs")
-        resolved = [n for n in ("Blur1", "Blur2") if app.getNode(n).getLabel() == chosen[0]]
+        resolved = [n for n in ("Blur1", "Blur2") if app.getNode(n).getScriptName() == chosen[0]]
         require(len(resolved) == 1, "the popover was open on Blur1 or Blur2 (%r)" % (chosen,))
         left = "Blur2" if resolved[0] == "Blur1" else "Blur1"
         check(size_of(app.getNode(resolved[0])) == (CONFLICT_V2[resolved[0]],) * 2, "Theirs gives %s the template's size (%r)" % (resolved[0], size_of(app.getNode(resolved[0]))))
@@ -507,7 +507,7 @@ try:
         check(ok, "the reopened project's merge bar counts its conflict (%r, %r)" % (app.mergeBarMode(), bar_count()))
         yield from open_next_conflict("after reopening")
         check_conflicts(count - 1, "after reopening")
-        check(popover_rows()[:1] == [app.getNode(left).getLabel()], "the persisted conflict's popover is on %s (%r)" % (left, popover_rows()))
+        check(popover_rows()[:1] == [app.getNode(left).getScriptName()], "the persisted conflict's popover is on %s (%r)" % (left, popover_rows()))
         check(app.isMergeConflictBadgeShown(app.getNode(left)), "the reopened %s carries the badge" % left)
         check(not app.isMergeConflictBadgeShown(app.getNode(resolved[0])), "the reopened %s carries no badge" % resolved[0])
         check(size_of(app.getNode(left)) == (CONFLICT_ARTIST[left],) * 2, "the reopened %s keeps the artist's size" % left)

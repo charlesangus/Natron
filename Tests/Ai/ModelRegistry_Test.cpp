@@ -56,17 +56,40 @@ touch(const std::filesystem::path& path)
 }
 
 QJsonObject
-validEntry()
+packageObject(const char* name,
+              const QJsonArray& files,
+              int size = 1)
 {
     return QJsonObject {
-        { QStringLiteral("id"), QStringLiteral("a") },
+        { QStringLiteral("package"), QString::fromLatin1(name) },
+        { QStringLiteral("files"), files },
+        { QStringLiteral("url"), QStringLiteral("file:///nowhere/") + QString::fromLatin1(name) + QStringLiteral(".dtmodel") },
+        { QStringLiteral("sha256"), QString(64, QLatin1Char('0')) },
+        { QStringLiteral("size"), size },
+    };
+}
+
+QJsonObject
+onnxPackage(const char* name = "pa")
+{
+    return packageObject(name, QJsonArray { QStringLiteral("model.onnx") });
+}
+
+QJsonObject
+ncnnPackage(const char* name = "pa.ncnn")
+{
+    return packageObject(name, QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") });
+}
+
+QJsonObject
+validEntry(const char* id = "a",
+           const QJsonObject& packages = QJsonObject { { QStringLiteral("onnx"), onnxPackage() } })
+{
+    return QJsonObject {
+        { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QStringLiteral("denoise") },
         { QStringLiteral("name"), QStringLiteral("A") },
-        { QStringLiteral("package"), QStringLiteral("pa") },
-        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
-        { QStringLiteral("url"), QStringLiteral("file:///nowhere/pa.dtmodel") },
-        { QStringLiteral("sha256"), QString(64, QLatin1Char('0')) },
-        { QStringLiteral("size"), 1 },
+        { QStringLiteral("packages"), packages },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("CC0") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -74,9 +97,16 @@ validEntry()
     };
 }
 
+QJsonObject
+bothFormats(const char* onnx = "pa",
+            const char* ncnn = "pa.ncnn")
+{
+    return QJsonObject { { QStringLiteral("onnx"), onnxPackage(onnx) }, { QStringLiteral("ncnn"), ncnnPackage(ncnn) } };
+}
+
 std::string
 manifest(const QJsonArray& models,
-         int schema = 2)
+         int schema = 3)
 {
     return QJsonDocument(QJsonObject { { QStringLiteral("schema"), schema }, { QStringLiteral("models"), models } }).toJson().toStdString();
 }
@@ -91,6 +121,31 @@ manifestWith(const char* key,
     return manifest(QJsonArray { entry });
 }
 
+// The entry of validEntry() with key set in its package of format.
+std::string
+manifestWithPackage(const char* format,
+                    const char* key,
+                    const QJsonValue& value)
+{
+    QJsonObject packages = bothFormats();
+    QJsonObject changed = packages.value(QString::fromLatin1(format)).toObject();
+    changed.insert(QString::fromLatin1(key), value);
+    packages.insert(QString::fromLatin1(format), changed);
+
+    return manifest(QJsonArray { validEntry("a", packages) });
+}
+
+std::set<std::string>
+idsOf(const std::vector<const AiModelEntry*>& entries)
+{
+    std::set<std::string> ids;
+    for (const AiModelEntry* entry : entries) {
+        ids.insert(entry->id);
+    }
+
+    return ids;
+}
+
 } // anon namespace
 
 TEST(AiModelRegistry, BuiltinManifestParses)
@@ -101,40 +156,57 @@ TEST(AiModelRegistry, BuiltinManifestParses)
     ASSERT_EQ(registry.models().size(), 13u);
     for (const AiModelEntry& entry : registry.models()) {
         SCOPED_TRACE(entry.id);
-        const bool ncnn = isNcnnParamFile(entry.files.front());
-        const std::string origin = ncnn                 ? "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/"
-            : (entry.task == AiModelTask::eOpticalFlow) ? "https://github.com/charlesangus/natron-models/releases/download/ai-models-1/"
-                                                        : "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/";
-        EXPECT_EQ(entry.url, origin + entry.package + ".dtmodel");
-        EXPECT_TRUE(modelFilesProblem(entry.files).empty());
-        EXPECT_EQ(entry.sha256.size(), 64u);
-        EXPECT_GT(entry.size, 0u);
+        EXPECT_TRUE(entry.package(AiModelFormat::eOnnx) != nullptr);
+        for (const auto& ref : entry.packages) {
+            const AiModelPackageRef& package = ref.second;
+            SCOPED_TRACE(std::string(aiModelFormatName(ref.first)));
+            const std::string origin = (ref.first == AiModelFormat::eNcnn) ? "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/"
+                : (entry.task == AiModelTask::eOpticalFlow)                ? "https://github.com/charlesangus/natron-models/releases/download/ai-models-1/"
+                                                                           : "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/";
+            EXPECT_EQ(package.url, origin + package.package + ".dtmodel");
+            EXPECT_FALSE(package.files.empty());
+            EXPECT_TRUE(modelFilesProblem(package.files).empty());
+            EXPECT_EQ(package.sha256.size(), 64u);
+            EXPECT_GT(package.size, 0u);
+        }
         EXPECT_FALSE(entry.weightsLicence.empty());
         EXPECT_FALSE(entry.trainingDataLicence.empty());
         EXPECT_FALSE(entry.osaid.empty());
-        EXPECT_FALSE(entry.files.empty());
     }
 }
 
-TEST(AiModelRegistry, PublishedModelsAreNcnnAndTheRestOnnx)
+TEST(AiModelRegistry, PublishedModelsHaveNcnnPackagesAndAllHaveOnnx)
 {
     const ModelRegistry registry(ModelRegistry::builtinManifest(), "/nonexistent");
 
     const std::set<std::string> ncnn { "denoise-nind", "rawdenoise-nind-bayer", "rawdenoise-nind-linear", "upscale-bsrgan-x4" };
     for (const AiModelEntry& entry : registry.models()) {
         SCOPED_TRACE(entry.id);
-        for (const std::string& file : entry.files) {
-            EXPECT_EQ(ncnn.count(entry.id) == 1, !isOnnxModelFile(file));
+        const AiModelPackageRef* onnx = entry.package(AiModelFormat::eOnnx);
+        ASSERT_TRUE(onnx != nullptr);
+        for (const std::string& file : onnx->files) {
+            EXPECT_TRUE(isOnnxModelFile(file));
         }
-        EXPECT_FALSE(entry.fp16);
-        EXPECT_FALSE(entry.fp16Storage);
+        const AiModelPackageRef* ncnnRef = entry.package(AiModelFormat::eNcnn);
+        EXPECT_EQ(ncnn.count(entry.id) == 1, ncnnRef != nullptr);
+        if (ncnnRef) {
+            for (const std::string& file : ncnnRef->files) {
+                EXPECT_FALSE(isOnnxModelFile(file));
+            }
+            EXPECT_FALSE(ncnnRef->fp16);
+            EXPECT_FALSE(ncnnRef->fp16Storage);
+        }
     }
     const AiModelEntry* bsrgan = registry.find("upscale-bsrgan-x4");
     ASSERT_TRUE(bsrgan != nullptr);
-    EXPECT_EQ(bsrgan->files, (std::vector<std::string> { "model_x4.ncnn.param", "model_x4.ncnn.bin" }));
+    ASSERT_TRUE(bsrgan->package(AiModelFormat::eNcnn) != nullptr);
+    EXPECT_EQ(bsrgan->package(AiModelFormat::eNcnn)->files, (std::vector<std::string> { "model_x4.ncnn.param", "model_x4.ncnn.bin" }));
+    EXPECT_EQ(bsrgan->package(AiModelFormat::eOnnx)->files, (std::vector<std::string> { "model_x4.onnx" }));
     const AiModelEntry* bsrganX2 = registry.find("upscale-bsrgan-x2");
     ASSERT_TRUE(bsrganX2 != nullptr);
-    EXPECT_NE(bsrgan->package, bsrganX2->package);
+    EXPECT_EQ(bsrgan->package(AiModelFormat::eOnnx)->package, bsrganX2->package(AiModelFormat::eOnnx)->package);
+    EXPECT_NE(bsrgan->package(AiModelFormat::eNcnn)->package, bsrganX2->package(AiModelFormat::eOnnx)->package);
+    EXPECT_EQ(bsrgan->downloadSize(), bsrgan->package(AiModelFormat::eOnnx)->size + bsrgan->package(AiModelFormat::eNcnn)->size);
 }
 
 TEST(AiModelRegistry, NcnnResolutionOpensTheParamFile)
@@ -146,31 +218,45 @@ TEST(AiModelRegistry, NcnnResolutionOpensTheParamFile)
 
     const AiModelEntry* entry = registry.find("rawdenoise-nind-bayer");
     ASSERT_TRUE(entry != nullptr);
-    const std::filesystem::path package(registry.packageDirectory(*entry));
+    const std::filesystem::path package(registry.packageDirectory(*entry->package(AiModelFormat::eNcnn)));
     touch(package / "config.json");
     touch(package / "model_bayer.ncnn.param");
 
     // The weights are absent.
-    EXPECT_EQ(registry.resolve("rawdenoise-nind-bayer").status, AiModelStatus::eMissing);
+    EXPECT_EQ(registry.resolve("rawdenoise-nind-bayer", AiModelFormat::eNcnn).status, AiModelStatus::eMissing);
 
     touch(package / "model_bayer.ncnn.bin");
+    const AiModelResolution ncnn = registry.resolve("rawdenoise-nind-bayer", AiModelFormat::eNcnn);
+    EXPECT_EQ(ncnn.status, AiModelStatus::eInstalled);
+    EXPECT_EQ(ncnn.files, (std::vector<std::string> { (package / "model_bayer.ncnn.param").string() }));
+    // The other model of the package has its own files.
+    EXPECT_EQ(registry.resolve("rawdenoise-nind-linear", AiModelFormat::eNcnn).status, AiModelStatus::eMissing);
+
+    // The ONNX package is still missing, so the model is.
+    EXPECT_EQ(registry.resolve("rawdenoise-nind-bayer").status, AiModelStatus::eMissing);
+    const std::filesystem::path onnx(registry.packageDirectory(*entry->package(AiModelFormat::eOnnx)));
+    touch(onnx / "config.json");
+    touch(onnx / "model_bayer.onnx");
     const AiModelResolution installed = registry.resolve("rawdenoise-nind-bayer");
     EXPECT_EQ(installed.status, AiModelStatus::eInstalled);
-    EXPECT_EQ(installed.files, (std::vector<std::string> { (package / "model_bayer.ncnn.param").string() }));
-    // The other model of the package has its own files.
-    EXPECT_EQ(registry.resolve("rawdenoise-nind-linear").status, AiModelStatus::eMissing);
+    // With AI disabled ncnn finds no GPU, so the model runs in its ONNX format.
+    EXPECT_EQ(installed.format, AiModelFormat::eOnnx);
+    EXPECT_EQ(installed.files, (std::vector<std::string> { (onnx / "model_bayer.onnx").string() }));
 }
 
 TEST(AiModelRegistry, FlagsFp16PerModel)
 {
-    QJsonObject entry = validEntry();
-    entry.insert(QStringLiteral("files"), QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") });
-    entry.insert(QStringLiteral("fp16"), true);
-    const ModelRegistry registry(manifest(QJsonArray { entry }), "/nonexistent");
+    QJsonObject packages = bothFormats();
+    QJsonObject ncnn = ncnnPackage();
+    ncnn.insert(QStringLiteral("fp16"), true);
+    packages.insert(QStringLiteral("ncnn"), ncnn);
+    const ModelRegistry registry(manifest(QJsonArray { validEntry("a", packages) }), "/nonexistent");
 
     ASSERT_EQ(registry.models().size(), 1u);
-    EXPECT_TRUE(registry.models().front().fp16);
-    EXPECT_FALSE(registry.models().front().fp16Storage);
+    const AiModelPackageRef* parsed = registry.models().front().package(AiModelFormat::eNcnn);
+    ASSERT_TRUE(parsed != nullptr);
+    EXPECT_TRUE(parsed->fp16);
+    EXPECT_FALSE(parsed->fp16Storage);
 }
 
 TEST(AiModelRegistry, ByTask)
@@ -215,11 +301,72 @@ TEST(AiModelRegistry, PackageSharedByVariants)
     const AiModelEntry* bayer = registry.find("rawdenoise-nind-bayer");
     ASSERT_TRUE(bayer != nullptr);
 
-    std::set<std::string> ids;
-    for (const AiModelEntry* entry : registry.packageModels(*bayer)) {
-        ids.insert(entry->id);
-    }
-    EXPECT_EQ(ids, (std::set<std::string> { "rawdenoise-nind-bayer", "rawdenoise-nind-linear" }));
+    const std::set<std::string> both { "rawdenoise-nind-bayer", "rawdenoise-nind-linear" };
+    EXPECT_EQ(idsOf(registry.packageModels(*bayer, AiModelFormat::eOnnx)), both);
+    EXPECT_EQ(idsOf(registry.packageModels(*bayer, AiModelFormat::eNcnn)), both);
+    EXPECT_EQ(idsOf(registry.packageModels(*bayer)), both);
+}
+
+TEST(AiModelRegistry, SharesPackagesPerFormat)
+{
+    // a and b share their ONNX package; only a has an ncnn package.
+    QJsonObject bOnly { { QStringLiteral("onnx"), onnxPackage() } };
+    const ModelRegistry registry(manifest(QJsonArray { validEntry("a", bothFormats()), validEntry("b", bOnly) }), "/nonexistent");
+    const AiModelEntry* a = registry.find("a");
+    const AiModelEntry* b = registry.find("b");
+    ASSERT_TRUE(a != nullptr);
+    ASSERT_TRUE(b != nullptr);
+
+    EXPECT_EQ(idsOf(registry.packageModels(*a, AiModelFormat::eOnnx)), (std::set<std::string> { "a", "b" }));
+    EXPECT_EQ(idsOf(registry.packageModels(*a, AiModelFormat::eNcnn)), (std::set<std::string> { "a" }));
+    EXPECT_TRUE(registry.packageModels(*b, AiModelFormat::eNcnn).empty());
+    EXPECT_EQ(idsOf(registry.packageModels(*a)), (std::set<std::string> { "a", "b" }));
+    EXPECT_EQ(idsOf(registry.packageModels(*b)), (std::set<std::string> { "a", "b" }));
+    EXPECT_EQ(registry.packageDirectory(*a->package(AiModelFormat::eOnnx)), registry.packageDirectory(*b->package(AiModelFormat::eOnnx)));
+}
+
+TEST(AiModelRegistry, ResolvesPerFormat)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path models(tmp.path().toStdString());
+    QJsonObject onnxOnly { { QStringLiteral("onnx"), onnxPackage("pb") } };
+    const ModelRegistry registry(manifest(QJsonArray { validEntry("a", bothFormats()), validEntry("b", onnxOnly) }), models.string());
+
+    touch(models / "pa.ncnn" / "config.json");
+    touch(models / "pa.ncnn" / "model.ncnn.param");
+    touch(models / "pa.ncnn" / "model.ncnn.bin");
+
+    const AiModelResolution ncnn = registry.resolve("a", AiModelFormat::eNcnn);
+    EXPECT_EQ(ncnn.status, AiModelStatus::eInstalled);
+    EXPECT_EQ(ncnn.format, AiModelFormat::eNcnn);
+    ASSERT_TRUE(ncnn.package != nullptr);
+    EXPECT_EQ(ncnn.package->package, "pa.ncnn");
+    EXPECT_EQ(ncnn.directory, (models / "pa.ncnn").string());
+    EXPECT_EQ(ncnn.files, (std::vector<std::string> { (models / "pa.ncnn" / "model.ncnn.param").string() }));
+
+    const AiModelResolution onnx = registry.resolve("a", AiModelFormat::eOnnx);
+    EXPECT_EQ(onnx.status, AiModelStatus::eMissing);
+    EXPECT_EQ(onnx.format, AiModelFormat::eOnnx);
+    EXPECT_EQ(onnx.files, (std::vector<std::string> { (models / "pa" / "model.onnx").string() }));
+
+    // Half installed is missing, and still names the files the model runs from.
+    const AiModelResolution partial = registry.resolve("a");
+    EXPECT_EQ(partial.status, AiModelStatus::eMissing);
+    EXPECT_EQ(partial.format, AiModelFormat::eOnnx);
+    EXPECT_EQ(partial.files, onnx.files);
+
+    touch(models / "pa" / "config.json");
+    touch(models / "pa" / "model.onnx");
+    EXPECT_EQ(registry.resolve("a").status, AiModelStatus::eInstalled);
+    EXPECT_EQ(registry.resolve("a", AiModelFormat::eOnnx).status, AiModelStatus::eInstalled);
+
+    // A format the model has no package for.
+    const AiModelResolution absent = registry.resolve("b", AiModelFormat::eNcnn);
+    EXPECT_EQ(absent.status, AiModelStatus::eMissing);
+    EXPECT_TRUE(absent.package == nullptr);
+    EXPECT_TRUE(absent.files.empty());
+    EXPECT_EQ(registry.resolve("b").format, AiModelFormat::eOnnx);
 }
 
 TEST(AiModelRegistry, ResolvesInstalledMissingAndUnknown)
@@ -236,6 +383,7 @@ TEST(AiModelRegistry, ResolvesInstalledMissingAndUnknown)
     const AiModelResolution installed = registry.resolve("upscale-realplksr-x2");
     EXPECT_EQ(installed.status, AiModelStatus::eInstalled);
     ASSERT_TRUE(installed.entry != nullptr);
+    EXPECT_EQ(installed.format, AiModelFormat::eOnnx);
     EXPECT_EQ(installed.directory, package.string());
     EXPECT_EQ(installed.files, (std::vector<std::string> { (package / "model_x2.onnx").string() }));
 
@@ -257,22 +405,47 @@ TEST(AiModelRegistry, ResolvesInstalledMissingAndUnknown)
 TEST(AiModelRegistry, RefusesMalformedManifests)
 {
     EXPECT_NO_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }), "/nonexistent"));
+    EXPECT_NO_THROW(ModelRegistry(manifest(QJsonArray { validEntry("a", bothFormats()) }), "/nonexistent"));
     EXPECT_THROW(ModelRegistry("not json", "/nonexistent"), ModelRegistryError);
     EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 1), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 3), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifestWith("files", QJsonArray { QStringLiteral("model.ncnn.param") }), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifestWith("files", QJsonArray { QStringLiteral("model.ncnn.bin") }), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifestWith("files", QJsonArray { QStringLiteral("model.pt") }), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifestWith("fp16", QStringLiteral("yes")), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 2), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 4), "/nonexistent"), ModelRegistryError);
+
+    // A schema 2 entry, with its package fields on the model.
+    QJsonObject flat = validEntry();
+    flat.remove(QStringLiteral("packages"));
+    const QJsonObject flatPackage = onnxPackage();
+    for (auto it = flatPackage.constBegin(); it != flatPackage.constEnd(); ++it) {
+        flat.insert(it.key(), it.value());
+    }
+    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { flat }, 2), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { flat }), "/nonexistent"), ModelRegistryError);
+
+    EXPECT_THROW(ModelRegistry(manifestWith("packages", QJsonObject {}), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWith("packages", QJsonObject { { QStringLiteral("ncnn"), ncnnPackage() } }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWith("packages", QJsonObject { { QStringLiteral("onnx"), onnxPackage() }, { QStringLiteral("tflite"), onnxPackage("pt") } }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWith("packages", QJsonArray {}), "/nonexistent"), ModelRegistryError);
+
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("onnx", "files", QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("onnx", "files", QJsonArray { QStringLiteral("model.ncnn.bin") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("onnx", "files", QJsonArray { QStringLiteral("model.pt") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("onnx", "files", QJsonArray { QStringLiteral("../escape.onnx") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("ncnn", "files", QJsonArray { QStringLiteral("model.onnx") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("ncnn", "files", QJsonArray { QStringLiteral("model.ncnn.param") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("onnx", "fp16", true), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("ncnn", "fp16", QStringLiteral("yes")), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("onnx", "sha256", QStringLiteral("abc")), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("ncnn", "package", QStringLiteral("a/b")), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("onnx", "url", QJsonValue()), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWithPackage("ncnn", "size", 0), "/nonexistent"), ModelRegistryError);
     EXPECT_THROW(ModelRegistry(manifestWith("task", QStringLiteral("mask")), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifestWith("sha256", QStringLiteral("abc")), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifestWith("files", QJsonArray { QStringLiteral("../escape.onnx") }), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifestWith("package", QStringLiteral("a/b")), "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifestWith("url", QJsonValue()), "/nonexistent"), ModelRegistryError);
     EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry(), validEntry() }), "/nonexistent"), ModelRegistryError);
 
-    QJsonObject other = validEntry();
-    other.insert(QStringLiteral("id"), QStringLiteral("b"));
-    other.insert(QStringLiteral("size"), 2);
+    // One package name for two formats.
+    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry("a", bothFormats("pa", "pa")) }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry("a"), validEntry("b", QJsonObject { { QStringLiteral("onnx"), onnxPackage("pb") }, { QStringLiteral("ncnn"), ncnnPackage("pa") } }) }), "/nonexistent"), ModelRegistryError);
+
+    // A shared package must have the same download in every model.
+    QJsonObject other = validEntry("b", QJsonObject { { QStringLiteral("onnx"), packageObject("pa", QJsonArray { QStringLiteral("model.onnx") }, 2) } });
     EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry(), other }), "/nonexistent"), ModelRegistryError);
 }

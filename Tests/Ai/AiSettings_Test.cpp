@@ -146,7 +146,7 @@ TEST(AiSettings, DefaultsAreOffAutoAndZero)
     for (const ChoiceOption& entry : device->getEntries_mt_safe()) {
         ids.push_back(entry.id);
     }
-    const std::vector<std::string> expected { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino", "vulkan" };
+    const std::vector<std::string> expected { "auto", "cpu", "cuda", "migraphx", "rocm", "vulkan" };
     EXPECT_EQ(expected, ids);
 }
 
@@ -189,6 +189,13 @@ TEST(AiSettings, EnabledAiListsEveryProviderTheLibraryReports)
     for (std::size_t i = 0; i < ncnnProviders.size(); ++i) {
         expected += (i == 0 ? "" : ", ") + ncnnProviders[i];
     }
+    const std::shared_ptr<const InferenceBackend> openvino = InferenceBackend::openvino();
+    ASSERT_TRUE(openvino->available()) << openvino->unavailableReason();
+    expected += "\n" + openvino->name() + ": ";
+    const std::vector<std::string> openvinoProviders = openvino->detectedProviders();
+    for (std::size_t i = 0; i < openvinoProviders.size(); ++i) {
+        expected += (i == 0 ? "" : ", ") + openvinoProviders[i];
+    }
     settings->refreshAiDetectedProviders();
     EXPECT_EQ(expected, settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());
 }
@@ -216,7 +223,8 @@ TEST(AiSettings, EnvironmentOverridesTheDeviceChoice)
     EXPECT_EQ(eAiDeviceCuda, Settings::resolveAiDevice(eAiDeviceAuto, "cuda"));
     EXPECT_EQ(eAiDeviceMigraphx, Settings::resolveAiDevice(eAiDeviceCpu, "MIGraphX"));
     EXPECT_EQ(eAiDeviceAuto, Settings::resolveAiDevice(eAiDeviceRocm, "auto"));
-    EXPECT_EQ(eAiDeviceOpenvino, Settings::resolveAiDevice(eAiDeviceAuto, "OPENVINO"));
+    EXPECT_EQ(eAiDeviceAuto, Settings::resolveAiDevice(eAiDeviceAuto, "OPENVINO"));
+    EXPECT_EQ(eAiDeviceAuto, Settings::resolveAiDevice(eAiDeviceAuto, "openvino"));
     EXPECT_EQ(eAiDeviceRocm, Settings::resolveAiDevice(eAiDeviceRocm, nullptr));
     // A value that names no entry leaves the setting in force.
     EXPECT_EQ(eAiDeviceCpu, Settings::resolveAiDevice(eAiDeviceCpu, "tensorrt"));
@@ -230,6 +238,25 @@ TEST(AiSettings, EnvironmentOverridesTheDeviceChoice)
     EXPECT_EQ(eAiDeviceCpu, settings->getAiDevice());
     qputenv(kDeviceEnv, QByteArray("bogus"));
     EXPECT_EQ(eAiDeviceCuda, settings->getAiDevice());
+}
+
+TEST(AiSettings, AnOpenvinoDeviceReadsAsAuto)
+{
+    AiSettingsRestorer restore;
+    SettingsPtr settings = appPTR->getCurrentSettings();
+    KnobChoicePtr device = settings->getKnobByNameAndType<KnobChoice>("aiDevice");
+    ASSERT_NE(device, nullptr);
+
+    {
+        QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+        saved.setValue(QString::fromUtf8("aiDevice"), QString::fromUtf8("openvino"));
+    }
+    device->setValue((int)eAiDeviceAuto);
+    settings->restoreKnobsFromSettings(std::vector<KnobI*> { device.get() });
+    EXPECT_EQ(eAiDeviceAuto, settings->getAiDevice());
+
+    qputenv(kDeviceEnv, QByteArray("openvino"));
+    EXPECT_EQ(eAiDeviceAuto, settings->getAiDevice());
 }
 
 TEST(AiSettings, ValuesSurviveASaveAndRestore)

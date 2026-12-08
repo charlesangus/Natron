@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write Tests/fixtures/ai/identity.dtmodel, identity-ncnn.dtmodel and upscale.dtmodel, the packages the tests install.
+"""Write Tests/fixtures/ai/identity.dtmodel, identity-ncnn.dtmodel, upscale.dtmodel and upscale-onnx.dtmodel, the packages the tests install.
 
 usage: make-test-dtmodel.py [--out <dir>] [--check]
 
@@ -10,7 +10,8 @@ config.json and the models from make-test-models.py. identity.dtmodel
 (test-identity-ncnn) holds identity.ncnn.param and identity.ncnn.bin as
 model.ncnn.param and model.ncnn.bin; upscale.dtmodel (test-upscale) holds the
 upscale2-nearest and upscale4-nearest ncnn networks as model_x2.ncnn.* and
-model_x4.ncnn.*, as darktable's upscale packages name them.
+model_x4.ncnn.*, as darktable's upscale packages name them; upscale-onnx.dtmodel
+(test-upscale-onnx) holds the same two models in ONNX as model_x2.onnx and model_x4.onnx.
 Timestamps and attributes are fixed, so the same zlib writes byte-identical
 files; the tests pin the results' sha256. --check writes nothing and exits
 non-zero when a committed package differs.
@@ -43,14 +44,14 @@ def identity_config(package="test-identity", backend="onnx"):
     }
 
 
-def upscale_config():
+def upscale_config(package="test-upscale", backend="ncnn"):
     return {
-        "id": "test-upscale",
+        "id": package,
         "name": "test upscale",
         "description": "float32 nearest-neighbour 2x and 4x, for Tests/Native",
         "task": "upscale",
         "arch": "nearest",
-        "backend": "ncnn",
+        "backend": backend,
         "version": "1.0",
         "tiling": True,
         "model_card": {
@@ -73,6 +74,8 @@ PACKAGES = {
                          ("model_x2.ncnn.bin", "upscale2-nearest.ncnn.bin"),
                          ("model_x4.ncnn.param", "upscale4-nearest.ncnn.param"),
                          ("model_x4.ncnn.bin", "upscale4-nearest.ncnn.bin")]),
+    "upscale-onnx.dtmodel": ("test-upscale-onnx", lambda: upscale_config("test-upscale-onnx", "onnx"),
+                             [("model_x2.onnx", "upscale2-nearest.onnx"), ("model_x4.onnx", "upscale4-nearest.onnx")]),
 }
 
 

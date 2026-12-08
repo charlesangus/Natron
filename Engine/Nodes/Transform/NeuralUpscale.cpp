@@ -441,6 +441,9 @@ void
 NeuralUpscale::appendNodeContentHash(ContentHasher& h) const
 {
     _colourspace.appendHash(h);
+    if (_model) {
+        _model->appendHash(h);
+    }
 }
 
 void
@@ -724,10 +727,25 @@ NeuralUpscale::clearError()
     }
 }
 
+void
+NeuralUpscale::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+NeuralUpscale::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 NeuralUpscale::renderOp(const RenderActionArgs& args,
                         const StagePlan& plan)
 {
+    const LoopEndCooks::Scope running(&_cooks);
     const int f = factor();
     KnobChoicePtr filterKnob = _alphaFilter.lock();
     const AlphaFilterEnum filter = (filterKnob && (filterKnob->getValueAtTime(args.time, 0, args.view) == (int)eAlphaFilterLanczos)) ? eAlphaFilterLanczos : eAlphaFilterCubic;
@@ -772,10 +790,11 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
 
             return false;
         }
+        const AiSessionOptions options = AiSessionOptions::forModel(*resolved->entry, resolved->files.front(), AiGraphOptimization::eAll);
         try {
-            session = InferenceSession::open(resolved->files.front(), AiSessionOptions::forModel(*resolved->entry, AiGraphOptimization::eAll));
+            session = InferenceSession::open(resolved->files.front(), options);
         } catch (const AiError& e) {
-            const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front());
+            const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front(), options);
             postError((backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what()));
 
             return false;
@@ -792,7 +811,7 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
 
         return true;
     };
-    const auto isAborted = [this]() { return aborted(); };
+    const auto isAborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
 
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         const ImagePtr& dstImage = it->second;

@@ -923,7 +923,7 @@ RotoObjectSelect::runJob(Job* job)
                 throw std::runtime_error("The model package lacks its encoder or decoder.");
             }
             job->segmenter = std::make_shared<Segmenter>(job->model.files[0], job->model.files[1], job->model.config,
-                                                         AiSessionOptions::forModel(*job->model.entry, AiGraphOptimization::eAll));
+                                                         AiSessionOptions::forModel(*job->model.entry, job->model.files[0], AiGraphOptimization::eAll));
             job->segmenterModelId = job->key.modelId;
         }
         Job* abortSource = job;

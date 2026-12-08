@@ -82,7 +82,9 @@ try:
     from guitest import check, report, require
 
     with open(os.path.join(gt.ROOT, "Engine", "Ai", "data", "ai_models.json")) as f:
-        MANIFEST = {e["id"]: e for e in json.load(f)["models"]}
+        # Each model's fields are those of the package it runs from: ncnn when it has one.
+        MANIFEST = {e["id"]: dict(e, **e["packages"].get("ncnn", e["packages"]["onnx"]))
+                    for e in json.load(f)["models"]}
 
     app = NatronEngine.natron.getActiveInstance()
     settings = NatronEngine.natron.getSettings()
@@ -210,9 +212,8 @@ try:
         return os.path.join(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation), "models")
 
     def installed(model_id):
-        entry = MANIFEST[model_id]
-        folder = os.path.join(models_dir(), entry["package"])
-        return all(os.path.isfile(os.path.join(folder, name)) for name in entry["files"])
+        return all(os.path.isfile(os.path.join(models_dir(), package["package"], name))
+                   for package in MANIFEST[model_id]["packages"].values() for name in package["files"])
 
     def download_dialog():
         w = QApplication.activeModalWidget()

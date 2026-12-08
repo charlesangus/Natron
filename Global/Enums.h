@@ -566,7 +566,6 @@ enum AiDeviceEnum {
     eAiDeviceCuda,
     eAiDeviceMigraphx,
     eAiDeviceRocm,
-    eAiDeviceOpenvino,
     eAiDeviceVulkan,
 };
 

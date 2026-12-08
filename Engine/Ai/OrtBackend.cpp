@@ -157,13 +157,6 @@ appendProvider(const OrtLoader& loader,
         }
         break;
     }
-    case eAiDeviceOpenvino: {
-        const std::string deviceType = gpuIndex > 0 ? "GPU." + deviceId : std::string("GPU");
-        const char* keys[] = { "device_type" };
-        const char* values[] = { deviceType.c_str() };
-        status = api->SessionOptionsAppendExecutionProvider(sessionOptions, "OpenVINO", keys, values, 1);
-        break;
-    }
     case eAiDeviceAuto:
     case eAiDeviceCpu:
     case eAiDeviceVulkan:
@@ -534,7 +527,7 @@ public:
             return result;
         }
         for (const std::string& provider : _loader->providers()) {
-            for (AiDeviceEnum device : { eAiDeviceCpu, eAiDeviceCuda, eAiDeviceMigraphx, eAiDeviceRocm, eAiDeviceOpenvino }) {
+            for (AiDeviceEnum device : { eAiDeviceCpu, eAiDeviceCuda, eAiDeviceMigraphx, eAiDeviceRocm }) {
                 if ((provider == OrtLoader::providerName(device)) && (std::find(result.begin(), result.end(), device) == result.end())) {
                     result.push_back(device);
                 }
@@ -561,8 +554,6 @@ public:
         case eAiDeviceMigraphx:
         case eAiDeviceRocm:
             return "amd:" + index;
-        case eAiDeviceOpenvino:
-            return "intel:" + index;
         case eAiDeviceAuto:
         case eAiDeviceCpu:
         case eAiDeviceVulkan:

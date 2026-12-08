@@ -37,6 +37,8 @@
 #include <system_error>
 #include <tuple>
 
+#include <QThreadPool>
+
 #include "Engine/Ai/AiLog.h"
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelRegistry.h"
@@ -70,6 +72,9 @@ struct CacheKey {
     int64_t mtime;
     // An ncnn model's weights file, which can be replaced on its own. 0 for other models.
     int64_t weightsMtime;
+    // A Vulkan failure caches the fallback session under this key, so a reinstalled fallback
+    // model must change it. 0 without AiSessionOptions::cpuModelPath.
+    int64_t cpuModelMtime;
     AiSessionOptions options;
     const InferenceBackend* backend;
 
@@ -83,6 +88,9 @@ struct CacheKey {
         }
         if (weightsMtime != other.weightsMtime) {
             return weightsMtime < other.weightsMtime;
+        }
+        if (cpuModelMtime != other.cpuModelMtime) {
+            return cpuModelMtime < other.cpuModelMtime;
         }
         if (options < other.options) {
             return true;
@@ -155,24 +163,87 @@ AiSessionOptions::fromPreferences(AiGraphOptimization optimization)
 
 AiSessionOptions
 AiSessionOptions::forModel(const AiModelEntry& entry,
+                           const std::string& modelPath,
                            AiGraphOptimization optimization)
 {
     AiSessionOptions options = fromPreferences(optimization);
+    const AiModelPackageRef* ncnn = entry.package(AiModelFormat::eNcnn);
 
-    options.float16 = entry.fp16;
-    options.float16Storage = entry.fp16Storage;
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    if (settings && !entry.files.empty() && NcnnBackend::isModelPath(entry.files.front())) {
-        options.gpuUuid = natronComputeGpuUuid(*settings);
+    if (ncnn && NcnnBackend::isModelPath(modelPath)) {
+        options.float16 = ncnn->fp16;
+        options.float16Storage = ncnn->fp16Storage;
+        SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+        if (settings) {
+            options.gpuUuid = natronComputeGpuUuid(*settings);
+        }
+        const std::string onnx = aiOnnxCounterpart(entry, modelPath);
+        std::error_code ec;
+        if (!onnx.empty() && std::filesystem::is_regular_file(onnx, ec)) {
+            options.cpuModelPath = onnx;
+        }
     }
 
     return options;
 }
 
+AiSessionOptions
+AiSessionOptions::cpuModelOptions() const
+{
+    AiSessionOptions cpu;
+
+    cpu.device = eAiDeviceCpu;
+    cpu.threads = threads;
+    cpu.optimization = optimization;
+
+    return cpu;
+}
+
 bool
 AiSessionOptions::operator<(const AiSessionOptions& other) const
 {
-    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16, float16Storage) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16, other.float16Storage);
+    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16, float16Storage, cpuModelPath) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16, other.float16Storage, other.cpuModelPath);
+}
+
+AiModelFormat
+InferenceSession::formatFor(const AiModelEntry& entry,
+                            const AiSessionOptions& options)
+{
+    if (!entry.package(AiModelFormat::eNcnn) || !InferenceBackend::ncnn()->available()) {
+        return AiModelFormat::eOnnx;
+    }
+
+    return NcnnBackend::runsOnGpu(options) ? AiModelFormat::eNcnn : AiModelFormat::eOnnx;
+}
+
+namespace {
+AiSessionOptions
+preferenceOptions()
+{
+    AiSessionOptions options = AiSessionOptions::fromPreferences(AiGraphOptimization::eAll);
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+
+    if (settings) {
+        options.gpuUuid = natronComputeGpuUuid(*settings);
+    }
+
+    return options;
+}
+} // anonymous namespace
+
+AiModelFormat
+InferenceSession::formatFor(const AiModelEntry& entry)
+{
+    return formatFor(entry, preferenceOptions());
+}
+
+void
+InferenceSession::prepareFormatChoice()
+{
+    if (!InferenceBackend::ncnn()->available()) {
+        return;
+    }
+    const AiSessionOptions options = preferenceOptions();
+    QThreadPool::globalInstance()->start([options]() { (void)NcnnBackend::runsOnGpu(options); });
 }
 
 void
@@ -220,7 +291,7 @@ std::shared_ptr<InferenceSession>
 InferenceSession::open(const std::string& modelPath,
                        const AiSessionOptions& options)
 {
-    return open(modelPath, options, InferenceBackend::forModel(modelPath));
+    return open(modelPath, options, InferenceBackend::forModel(modelPath, options));
 }
 
 std::shared_ptr<InferenceSession>
@@ -244,7 +315,12 @@ InferenceSession::open(const std::string& modelPath,
         }
         weightsMtime = (int64_t)weights.time_since_epoch().count();
     }
-    const CacheKey key { modelPath, (int64_t)mtime.time_since_epoch().count(), weightsMtime, options, backend.get() };
+    int64_t cpuModelMtime = 0;
+    if (!options.cpuModelPath.empty()) {
+        const std::filesystem::file_time_type cpuModel = std::filesystem::last_write_time(options.cpuModelPath, ec);
+        cpuModelMtime = ec ? 0 : (int64_t)cpuModel.time_since_epoch().count();
+    }
+    const CacheKey key { modelPath, (int64_t)mtime.time_since_epoch().count(), weightsMtime, cpuModelMtime, options, backend.get() };
     Cache& c = cache();
     std::promise<std::shared_ptr<InferenceSession>> promise;
     {
@@ -265,14 +341,21 @@ InferenceSession::open(const std::string& modelPath,
 
     std::shared_ptr<InferenceSession> session;
     try {
-        session.reset(new InferenceSession);
-        session->_impl = backend->openSession(modelPath, options);
-        session->_backend = backend;
-        session->_modelPath = modelPath;
-        session->_options = options;
-        session->_device = session->_impl->device();
-        session->_inputs = session->_impl->inputs();
-        session->_outputs = session->_impl->outputs();
+        try {
+            session.reset(new InferenceSession);
+            session->_impl = backend->openSession(modelPath, options);
+            session->_backend = backend;
+            session->_modelPath = modelPath;
+            session->_options = options;
+            session->_device = session->_impl->device();
+            session->_inputs = session->_impl->inputs();
+            session->_outputs = session->_impl->outputs();
+        } catch (const AiGpuUnavailable&) {
+            if (options.cpuModelPath.empty()) {
+                throw;
+            }
+            session = open(options.cpuModelPath, options.cpuModelOptions(), InferenceBackend::openvino());
+        }
     } catch (...) {
         promise.set_exception(std::current_exception());
         std::lock_guard<std::mutex> lock(c.mutex);

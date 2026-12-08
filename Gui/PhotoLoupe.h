@@ -43,9 +43,12 @@ NATRON_NAMESPACE_ENTER
  * its A (and, with two photos, B) input with the wipe on. close() removes them and puts back the
  * Viewer's inputs, wipe and clip setting as show() found them.
  *
- * An image is a Read on the file. A take is the take's project file read into a hidden Group
- * whose Output is fed by the RenderOutput whose purpose is "thumbnail", else the first
- * RenderOutput by name, else what the take's first Viewer shows. Nothing here edits the project's
+ * Each shown photo is a hidden Group. For an image it holds a Read on the file and, for a camera
+ * raw file, the default Develop RAW chain under it (RawDevelop::buildHeadlessChain()). For a take
+ * it holds the take's project file, and the picture is the RenderOutput whose purpose is
+ * "thumbnail", else the first RenderOutput by name, else what the take's first Viewer shows. The
+ * Group's Output is fed by that picture through a Crop to its display window with black past it,
+ * so nothing outside the display window is drawn, whatever edge mode the picture carries. Nothing here edits the project's
  * nodes; the Viewer's input connections and knobs are what change, and close() undoes that. While
  * open, a save writes the Viewer's knobs as show() found them and no connection to a photo.
  * Main thread only.
@@ -104,6 +107,7 @@ private:
     ViewerTab* findViewerTab() const;
     ViewerTab* activeOrRecentViewerTab() const;
     std::string build(const Source& source, Slot* slot);
+    NodePtr createContainer(NodeGroupPtr* group);
     std::string buildRead(const Source& source, Slot* slot);
     std::string buildTake(const Source& source, Slot* slot);
     void release(Slot* slot, const NodePtr& viewerNode);

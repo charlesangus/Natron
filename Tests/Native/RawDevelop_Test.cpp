@@ -67,6 +67,33 @@ NATRON_NAMESPACE_USING
 namespace {
 const char* const kRawPath = "/shots/raw/IMG_0001.CR2";
 
+// Whether every value of every int, choice, bool and double knob of a matches b's knob of the
+// same name, reporting each difference as a test failure.
+void
+expectSameKnobValues(const NodePtr& a,
+                     const NodePtr& b)
+{
+    const EffectInstancePtr effectB = b->getEffectInstance();
+    for (const KnobIPtr& knob : a->getEffectInstance()->getKnobs()) {
+        const KnobIPtr other = effectB->getKnobByName(knob->getName());
+        EXPECT_TRUE(bool(other)) << a->getPluginID() << "." << knob->getName();
+        if (!other) {
+            continue;
+        }
+        for (int d = 0; d < knob->getDimension(); ++d) {
+            if (const std::shared_ptr<Knob<int>> i = std::dynamic_pointer_cast<Knob<int>>(knob)) {
+                EXPECT_EQ(i->getValue(d), std::dynamic_pointer_cast<Knob<int>>(other)->getValue(d)) << a->getPluginID() << "." << knob->getName() << "[" << d << "]";
+            } else if (const std::shared_ptr<Knob<bool>> v = std::dynamic_pointer_cast<Knob<bool>>(knob)) {
+                EXPECT_EQ(v->getValue(d), std::dynamic_pointer_cast<Knob<bool>>(other)->getValue(d)) << a->getPluginID() << "." << knob->getName() << "[" << d << "]";
+            } else if (const std::shared_ptr<Knob<double>> x = std::dynamic_pointer_cast<Knob<double>>(knob)) {
+                const double va = x->getValue(d);
+                const double vb = std::dynamic_pointer_cast<Knob<double>>(other)->getValue(d);
+                EXPECT_TRUE((va == vb) || ((va != va) && (vb != vb))) << a->getPluginID() << "." << knob->getName() << "[" << d << "]: " << va << " vs " << vb;
+            }
+        }
+    }
+}
+
 std::map<std::string, int>
 countByPlugin(const ProjectPtr& project)
 {
@@ -172,6 +199,102 @@ TEST_F(RawDevelopTest, DenoisePreferenceInsertsDenoiseProfiledAfterTheDemosaic)
     EXPECT_EQ(chain.denoise, chain.inputColor->getInput(0));
     EXPECT_EQ(chain.inputColor, chain.colorCalibration->getInput(0));
     EXPECT_EQ(read->getGroup(), chain.denoise->getGroup());
+}
+
+// The chain built with nothing to see or undo is the interactive one, node for node and knob for
+// knob, without the backdrop or a node interface.
+TEST_F(RawDevelopTest, TheHeadlessChainIsTheInteractiveOneWithoutTheBackdrop)
+{
+    NodePtr interactiveRead = createRawRead();
+    ASSERT_TRUE(bool(interactiveRead));
+    const RawDevelop::Chain interactive = RawDevelop::buildChain(interactiveRead);
+    ASSERT_TRUE(interactive.complete());
+
+    const std::map<std::string, int> before = countByPlugin(getApp()->getProject());
+    NodePtr read = createRawRead();
+    ASSERT_TRUE(bool(read));
+    const RawDevelop::Chain chain = RawDevelop::buildHeadlessChain(read, false);
+    ASSERT_TRUE(chain.hasDevelopNodes());
+    EXPECT_FALSE(chain.complete());
+    EXPECT_FALSE(bool(chain.backdrop));
+    EXPECT_FALSE(bool(chain.denoise));
+    const std::map<std::string, int> after = countByPlugin(getApp()->getProject());
+    EXPECT_EQ(before.at(PLUGINID_NATRON_BACKDROP), after.at(PLUGINID_NATRON_BACKDROP));
+
+    const std::vector<std::pair<NodePtr, NodePtr>> pairs = {
+        { interactive.prepare, chain.prepare },
+        { interactive.temperature, chain.temperature },
+        { interactive.highlights, chain.highlights },
+        { interactive.demosaic, chain.demosaic },
+        { interactive.inputColor, chain.inputColor },
+        { interactive.colorCalibration, chain.colorCalibration },
+    };
+    NodePtr previous = read;
+    for (const std::pair<NodePtr, NodePtr>& pair : pairs) {
+        EXPECT_EQ(pair.first->getPluginID(), pair.second->getPluginID());
+        EXPECT_EQ(previous, pair.second->getInput(0)) << pair.second->getPluginID();
+        EXPECT_EQ(read->getGroup(), pair.second->getGroup()) << pair.second->getPluginID();
+        EXPECT_FALSE(bool(pair.second->getNodeGui())) << pair.second->getPluginID();
+        EXPECT_TRUE(pair.second->isPartOfProject()) << pair.second->getPluginID();
+        expectSameKnobValues(pair.first, pair.second);
+        previous = pair.second;
+    }
+    EXPECT_EQ(eDataKindImage, chain.colorCalibration->getEffectiveOutputDataKind());
+}
+
+TEST_F(RawDevelopTest, TheHeadlessChainFollowsTheDenoisePreference)
+{
+    KnobBoolPtr preference = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRawDenoise");
+    ASSERT_TRUE(bool(preference));
+    preference->setValue(true);
+    NodePtr read = createRawRead();
+    RawDevelop::Chain chain;
+    if (read) {
+        chain = RawDevelop::buildHeadlessChain(read, false);
+    }
+    preference->setValue(false);
+    ASSERT_TRUE(bool(read));
+    ASSERT_TRUE(chain.hasDevelopNodes());
+    ASSERT_TRUE(bool(chain.denoise));
+    EXPECT_EQ(std::string(PLUGINID_NATRON_DENOISEPROFILED), chain.denoise->getPluginID());
+    EXPECT_EQ(chain.demosaic, chain.denoise->getInput(0));
+    EXPECT_EQ(chain.denoise, chain.inputColor->getInput(0));
+}
+
+// A preview graph's chain: internal nodes, under an internal Read, that a save never writes.
+TEST_F(RawDevelopTest, AnOutOfProjectHeadlessChainIsNotSaved)
+{
+    CreateNodeArgs args(PLUGINID_NATRON_READ, getApp()->getProject());
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    NodePtr read = getApp()->createNode(args);
+    ASSERT_TRUE(bool(read));
+    KnobFilePtr file = read->getEffectInstance()->getKnobByNameAndType<KnobFile>(kOfxImageEffectFileParamName);
+    ASSERT_TRUE(bool(file));
+    file->setValue(std::string(kRawPath));
+
+    const RawDevelop::Chain chain = RawDevelop::buildHeadlessChain(read, true);
+    ASSERT_TRUE(chain.hasDevelopNodes());
+    EXPECT_FALSE(bool(chain.backdrop));
+    for (const NodePtr& node : { chain.prepare, chain.temperature, chain.highlights, chain.demosaic, chain.inputColor, chain.colorCalibration }) {
+        EXPECT_FALSE(node->isPartOfProject()) << node->getPluginID();
+        EXPECT_FALSE(bool(node->getNodeGui())) << node->getPluginID();
+    }
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    QString saved;
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(project->saveProject(dirPath, QString::fromUtf8("preview.ntp"), &saved));
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, QString::fromUtf8("preview.ntp")));
+    const std::map<std::string, int> counts = countByPlugin(project);
+    EXPECT_EQ(0u, counts.count(PLUGINID_NATRON_READ));
+    EXPECT_EQ(0u, counts.count(PLUGINID_NATRON_RAWPREPARE));
+    EXPECT_EQ(0u, counts.count(PLUGINID_NATRON_RAWCOLORCALIBRATION));
 }
 
 // Only a node the user creates in the interface asks for the chain: never Python's createNode(),
@@ -311,7 +434,7 @@ protected:
     }
 
     // As demosaicOf(), also reporting whether the chain has a DenoiseProfiled node.
-    std::string chainOf(const RawFixture& fixture, bool* hasDenoise)
+    std::string chainOf(const RawFixture& fixture, bool* hasDenoise, bool headless = false)
     {
         NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_READ));
         EXPECT_TRUE(bool(read));
@@ -324,9 +447,10 @@ protected:
             return std::string();
         }
         file->setValue(fixture.path());
-        const RawDevelop::Chain chain = RawDevelop::buildChain(read);
-        EXPECT_TRUE(chain.complete()) << fixture.file;
-        if (!chain.complete()) {
+        const RawDevelop::Chain chain = headless ? RawDevelop::buildHeadlessChain(read, false) : RawDevelop::buildChain(read);
+        EXPECT_TRUE(chain.hasDevelopNodes()) << fixture.file;
+        EXPECT_EQ(!headless, bool(chain.backdrop)) << fixture.file;
+        if (!chain.hasDevelopNodes()) {
             return std::string();
         }
         EXPECT_EQ(chain.highlights, chain.demosaic->getInput(0)) << fixture.file;
@@ -394,5 +518,23 @@ TEST_F(RawDevelopDemosaicTest, NeuralDemosaicLeavesOutDenoiseProfiledEvenWithThe
 
     setNeural(false);
     EXPECT_EQ(std::string(PLUGINID_NATRON_RAWDEMOSAIC), chainOf(bayerFixture(), &hasDenoise));
+    EXPECT_TRUE(hasDenoise);
+}
+
+TEST_F(RawDevelopDemosaicTest, TheHeadlessChainPicksTheSameDemosaicAndDenoise)
+{
+    std::string error;
+    ASSERT_TRUE(_models->install(&error)) << error;
+    setDenoise(true);
+    bool hasDenoise = true;
+
+    setNeural(true);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_RAWNEURALDENOISE), chainOf(bayerFixture(), &hasDenoise, true));
+    EXPECT_FALSE(hasDenoise);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_RAWDEMOSAIC), chainOf(xtransFixture(), &hasDenoise, true));
+    EXPECT_TRUE(hasDenoise);
+
+    setNeural(false);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_RAWDEMOSAIC), chainOf(bayerFixture(), &hasDenoise, true));
     EXPECT_TRUE(hasDenoise);
 }

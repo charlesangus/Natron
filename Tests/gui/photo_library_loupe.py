@@ -16,11 +16,17 @@ Asserts, on a catalog of 3 imported images where the first also has the take mai
     marked modified (the auto-save delay is set to 1 s so a triggered one would land);
   - selecting two tiles makes them the Viewer's A and B inputs with the wipe on; a third selection
     goes back to one image; Esc then restores the Viewer;
-  - on a Viewer with no inputs, whose A and B are both none, closing the loupe leaves A and B none.
+  - on a Viewer with no inputs, whose A and B are both none, closing the loupe leaves A and B none;
+  - the take's Read repeats its edge pixels (Black Outside off), yet the loupe draws nothing outside the
+    take's format: its hidden group feeds the Output through a Crop, and the view around the picture is not
+    the picture's colour;
+  - with the camera raw fixtures checked out (Git LFS), an imported CR2 shows developed: the loupe's group
+    holds the Develop RAW chain under its Read, then the Crop.
 
 Shots: photo-library-loupe.png (one image), photo-library-compare.png (two images in the wipe).
 """
 import os
+import shutil
 import sys
 import traceback
 import zipfile
@@ -33,6 +39,8 @@ SETTLE_MS = 500
 WATCHDOG_S = 180
 IMAGE_COUNT = 3
 IMAGE_SIZES = [(96, 64), (160, 120), (200, 100)]
+RAW_FIXTURE = "canon-eos-5d-mark-iii.cr2"
+DEVELOP_CHAIN = ["RawPrepare", "RawTemperature", "RawHighlights", "RawDemosaic", "RawInputColor", "RawColorCalibration"]
 
 ROLE_BASE = 0x0100 + 1
 IMAGE_ID, TAKE_ID, FILE_NAME, _PATH, _THUMB, RATING, PICK, LABEL, _MISSING, _SIDECAR, TAKE_COUNT, TAKE_NAME = range(ROLE_BASE, ROLE_BASE + 12)
@@ -107,6 +115,9 @@ try:
         require(viewer is not None, "the project has a Viewer")
         read = app.createReader(os.path.join(photos, "img_000.jpg"))
         require(read is not None, "create the take's Read")
+        black_outside = read.getParam("blackOutside")
+        require(black_outside is not None, "the take's Read has Black Outside")
+        black_outside.set(False)
         output = app.createNode("RenderOutput")
         require(output is not None, "create a RenderOutput", gt.plugin_problem("RenderOutput"))
         purpose = output.getParam("purpose")
@@ -276,6 +287,16 @@ try:
             ok = yield ("until", settled(cond), timeout)
             check(ok, "%s (observed %s, loupe error %r)" % (label, observed(), prop("natronPhotoLibraryLoupeError")))
 
+        def loupe_groups():
+            return [n for n in app.getChildren() if n.getScriptName().startswith("Natron_Photo_Loupe_")]
+
+        def output_feed(group):
+            """The node feeding group's Output, or None."""
+            for child in group.getChildren():
+                if child.getPluginID() == "Output":
+                    return child.getInput(0)
+            return None
+
         def untouched(label):
             check(node_names() == project_nodes, "%s: the project's node list is unchanged (%r)" % (label, node_names()))
             check(viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == project_input,
@@ -366,6 +387,19 @@ try:
         sizes = [str(s) for s in prop("natronPhotoLibraryLoupeSizes")]
         check(sizes == ["96x64"], "at the image's size (%r)" % sizes)
         check(py_viewer.getAInput() == (inputs() or [-1])[0], "on the Viewer's A")
+        groups = loupe_groups()
+        feed = output_feed(groups[0]) if len(groups) == 1 else None
+        check(feed is not None and feed.getPluginID() == "Crop" and feed.getInput(0) is not None
+              and feed.getInput(0).getScriptName().startswith("RenderOutput"),
+              "the take's group feeds its Output through a Crop of the RenderOutput (%r)"
+              % ([g.getScriptName() for g in groups], feed and feed.getPluginID()))
+        ok = yield ("until", settled(viewer_draws_image), 30.0)
+        yield ("sleep", SETTLE_MS)
+        take_colour = viewer_pixel(0.5, 0.5)
+        take_outside = [viewer_pixel(0.03, 0.5), viewer_pixel(0.97, 0.5), viewer_pixel(0.5, 0.01), viewer_pixel(0.5, 0.99)]
+        check(ok and take_colour is not None and all(o is not None and not near(o, take_colour) for o in take_outside),
+              "the take's Read repeats its edges, yet outside the take's format is not its colour (image %r, outside %r)"
+              % (take_colour, take_outside))
         untouched("take")
         press(Qt.Key_Escape)
         yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and py_viewer.getAInput() == previous_a,
@@ -460,6 +494,42 @@ try:
         press(Qt.Key_Escape)
         yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and py_viewer.getAInput() == -1 and py_viewer.getBInput() == -1,
                           "Esc leaves the empty Viewer with no A and no B", live_inputs)
+
+        gt.section("a camera raw file")
+        fixture = os.path.join(gt.FIXTURES, "raw", RAW_FIXTURE)
+        # A checkout without Git LFS has pointer files, which no reader decodes.
+        if not (os.path.exists(fixture) and os.path.getsize(fixture) > (1 << 20)):
+            report("SKIP the camera raw section: %s is not checked out" % fixture)
+        else:
+            raws = os.path.join(root, "raws")
+            os.makedirs(raws, exist_ok=True)
+            if not os.path.exists(os.path.join(raws, RAW_FIXTURE)):
+                shutil.copyfile(fixture, os.path.join(raws, RAW_FIXTURE))
+            yield from gt.run_modal(import_photos, "PhotoImportDialog",
+                                    lambda d: d.findChild(QListWidget, "photoImportSources").addItem(raws))
+            ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT + 1
+                        and not panel.property("natronPhotoLibraryBusy")
+                        and not panel.property("natronPhotoLibraryLoading"), 120.0)
+            require(ok and row_of(RAW_FIXTURE) >= 0, "the grid lists the raw file (%r rows)" % panel.property("natronPhotoLibraryRows"))
+            select([row_of(RAW_FIXTURE)])
+            yield from expect(lambda: len(sources()) == 1 and sources()[0].startswith("read:") and sources()[0].endswith(RAW_FIXTURE),
+                              "the raw tile opens the loupe on a Read of it", sources, timeout=60.0)
+            groups = loupe_groups()
+            require(len(groups) == 1, "one loupe group (%r)" % [g.getScriptName() for g in groups])
+            chain = []
+            node = output_feed(groups[0])
+            check(node is not None and node.getPluginID() == "Crop", "the raw's group feeds its Output through a Crop (%r)"
+                  % (node and node.getPluginID()))
+            node = node.getInput(0) if node is not None else None
+            while node is not None and node.getPluginID() != "Read":
+                chain.insert(0, node.getPluginID())
+                node = node.getInput(0)
+            # A neural demosaic and the denoise preference change the chain; this run has neither.
+            check(node is not None and chain == DEVELOP_CHAIN,
+                  "the Crop is fed by the Develop RAW chain under the Read (%r, from %r)" % (chain, node and node.getPluginID()))
+            press(Qt.Key_Escape)
+            yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and not loupe_groups(),
+                              "Esc closes the raw loupe and removes its group", lambda: prop("natronPhotoLibraryLoupe"))
 
         faulthandler.cancel_dump_traceback_later()
 

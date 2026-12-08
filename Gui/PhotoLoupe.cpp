@@ -47,8 +47,15 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Raw/RawDevelop.h"
+#include "Engine/Nodes/Transform/Crop.h"
+#include "Engine/OutputEffectInstance.h"
+#include "Engine/OutputSchedulerThread.h"
 #include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -146,6 +153,93 @@ pickOutput(const NodePtr& groupNode,
     }
 
     return pickTakeOutput(nodes, feeds);
+}
+
+/// A node of group, outside the project and with no interface, as every node of the loupe is.
+NodePtr
+createHidden(const AppInstancePtr& app,
+             const NodeCollectionPtr& group,
+             const std::string& pluginID)
+{
+    CreateNodeArgs args(pluginID, group);
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+
+    return app->createNode(args);
+}
+
+/// The display window of what node puts out at time, in canonical coordinates: its format, else
+/// its region of definition when it has no format.
+bool
+displayWindowOf(const NodePtr& node,
+                double time,
+                RectD* window)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (!effect) {
+        return false;
+    }
+    const NodeMetadataConstPtr metadata = effect->getMetadata(time, ViewIdx(0));
+    if (metadata && !metadata->getOutputFormat().isNull()) {
+        *window = metadata->getOutputFormat().toCanonical_noClipping(0, metadata->getPixelAspectRatio(-1));
+
+        return true;
+    }
+    bool isProjectFormat = false;
+
+    return effect->getRegionOfDefinition_public(node->getHashValue(), time, RenderScale::identity, ViewIdx(0), window, &isProjectFormat) == eStatusOK;
+}
+
+/// Feeds group's Output with picture cropped to its display window with black past it, so the
+/// Viewer, which does not clip the loupe to the project's format, draws the picture's own
+/// rectangle and nothing a Stretch edge mode would repeat around it. Returns the error, empty on
+/// success.
+std::string
+outputThroughDisplayWindow(const AppInstancePtr& app,
+                           const NodeCollectionPtr& group,
+                           const NodePtr& picture)
+{
+    RectD window;
+    if (!displayWindowOf(picture, app->getTimeLine()->currentFrame(), &window) || window.isNull()) {
+        return "The picture has no display window";
+    }
+    NodePtr crop = createHidden(app, group, PLUGINID_NATRON_CROP);
+    KnobChoice* extent = crop ? dynamic_cast<KnobChoice*>(crop->getKnobByName(kNativeGeneratorParamExtent).get()) : nullptr;
+    KnobDouble* bottomLeft = crop ? dynamic_cast<KnobDouble*>(crop->getKnobByName(kNativeGeneratorParamBottomLeft).get()) : nullptr;
+    KnobDouble* size = crop ? dynamic_cast<KnobDouble*>(crop->getKnobByName(kNativeGeneratorParamSize).get()) : nullptr;
+    KnobChoice* edgeMode = crop ? dynamic_cast<KnobChoice*>(crop->getKnobByName(kEdgeModeParam).get()) : nullptr;
+    if (!extent || !bottomLeft || !size || !edgeMode) {
+        return "Cannot crop the picture to its display window";
+    }
+    extent->setValueFromID(kNativeGeneratorExtentSize, 0);
+    bottomLeft->setValue(window.x1, ViewSpec::all(), 0);
+    bottomLeft->setValue(window.y1, ViewSpec::all(), 1);
+    size->setValue(window.width(), ViewSpec::all(), 0);
+    size->setValue(window.height(), ViewSpec::all(), 1);
+    edgeMode->setValue(static_cast<int>(EdgeModeChoice::Black));
+    if (!NodeCollection::connectNodes(0, picture, crop)) {
+        return "Cannot crop the picture to its display window";
+    }
+    NodePtr output = createHidden(app, group, PLUGINID_NATRON_OUTPUT);
+    if (!output || !output->connectInput(crop, 0)) {
+        return "Cannot show the picture";
+    }
+
+    return std::string();
+}
+
+void
+abortViewerRender(const NodePtr& viewerNode)
+{
+    ViewerInstance* viewer = viewerNode ? dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get()) : nullptr;
+    const RenderEnginePtr engine = viewer ? viewer->getRenderEngine() : RenderEnginePtr();
+    if (engine) {
+        engine->abortRenderingAutoRestart();
+    }
 }
 } // namespace
 
@@ -266,38 +360,69 @@ PhotoLoupe::freeViewerInput(const NodePtr& viewerNode,
     return -1;
 }
 
+NodePtr
+PhotoLoupe::createContainer(NodeGroupPtr* group)
+{
+    CreateNodeArgs args(PLUGINID_NATRON_GROUP, NodeCollectionPtr());
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, kLoupeNamePrefix + std::to_string(++_serial));
+    NodePtr groupNode = _gui->getApp()->createNode(args);
+    *group = groupNode ? std::dynamic_pointer_cast<NodeGroup>(groupNode->getEffectInstance()) : NodeGroupPtr();
+    if (groupNode && !*group) {
+        groupNode->destroyNode(true, false);
+        groupNode.reset();
+    }
+
+    return groupNode;
+}
+
 std::string
 PhotoLoupe::buildRead(const Source& source,
                       Slot* slot)
 {
-    std::string pluginID = appPTR->getReaderPluginIDForFile(source.imagePath, _gui->getApp()->getProject());
+    const AppInstancePtr app = _gui->getApp();
+    const std::string failure = "Cannot read " + source.imagePath;
+    NodeGroupPtr group;
+    NodePtr groupNode = createContainer(&group);
+    if (!groupNode) {
+        return failure;
+    }
+    std::string pluginID = appPTR->getReaderPluginIDForFile(source.imagePath, app->getProject());
     if (pluginID.empty()) {
         pluginID = PLUGINID_NATRON_READ;
     }
-    CreateNodeArgs args(pluginID, NodeCollectionPtr());
-    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
-    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
-    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
-    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
-    args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, kLoupeNamePrefix + std::to_string(++_serial));
-    NodePtr read = _gui->getApp()->createNode(args);
-    if (!read) {
-        return "Cannot read " + source.imagePath;
-    }
-    KnobFile* fileKnob = dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get());
+    NodePtr read = createHidden(app, group, pluginID);
+    KnobFile* fileKnob = read ? dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get()) : nullptr;
     if (!fileKnob) {
-        read->destroyNode(true, false);
+        groupNode->destroyNode(true, false);
 
-        return "Cannot read " + source.imagePath;
-    }
-    // The Viewer repeats a Stretch image's edge pixels over the whole view once it no longer clips to the
-    // project, so the loupe asks for black outside to draw the picture's own rectangle and nothing else.
-    KnobBool* blackOutside = dynamic_cast<KnobBool*>(read->getKnobByName(kBlackOutsideParam).get());
-    if (blackOutside) {
-        blackOutside->setValue(true);
+        return failure;
     }
     fileKnob->setValue(source.imagePath);
-    slot->root = read;
+
+    NodePtr picture = read;
+    if (RawExtensions::isRawPath(source.imagePath)) {
+        // The undeveloped mosaic is not the picture: the loupe shows the default development a
+        // raw Read gets in the node graph.
+        const RawDevelop::Chain chain = RawDevelop::buildHeadlessChain(read, true);
+        if (!chain.hasDevelopNodes()) {
+            groupNode->destroyNode(true, false);
+
+            return "Cannot develop " + source.imagePath;
+        }
+        picture = chain.colorCalibration;
+    }
+    const std::string error = outputThroughDisplayWindow(app, group, picture);
+    if (!error.empty()) {
+        groupNode->destroyNode(true, false);
+
+        return error + ": " + source.imagePath;
+    }
+    slot->root = groupNode;
     slot->description = "read:" + source.imagePath;
 
     return std::string();
@@ -331,16 +456,9 @@ PhotoLoupe::buildTake(const Source& source,
             }
         }
 
-        CreateNodeArgs args(PLUGINID_NATRON_GROUP, NodeCollectionPtr());
-        args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
-        args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
-        args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
-        args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
-        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
-        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, kLoupeNamePrefix + std::to_string(++_serial));
-        NodePtr groupNode = _gui->getApp()->createNode(args);
-        NodeGroupPtr group = groupNode ? std::dynamic_pointer_cast<NodeGroup>(groupNode->getEffectInstance()) : NodeGroupPtr();
-        if (!group) {
+        NodeGroupPtr group;
+        NodePtr groupNode = createContainer(&group);
+        if (!groupNode) {
             return "Cannot open the take " + file;
         }
 
@@ -352,16 +470,9 @@ PhotoLoupe::buildTake(const Source& source,
         if (!target) {
             error = "The take " + file + " has no RenderOutput and its Viewer shows nothing";
         } else {
-            CreateNodeArgs outArgs(PLUGINID_NATRON_OUTPUT, group);
-            outArgs.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
-            outArgs.setProperty<bool>(kCreateNodeArgsPropSilent, true);
-            outArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
-            outArgs.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
-            outArgs.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
-            outArgs.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
-            NodePtr output = _gui->getApp()->createNode(outArgs);
-            if (!output || !output->connectInput(target, 0)) {
-                error = "Cannot show the take " + file;
+            error = outputThroughDisplayWindow(_gui->getApp(), group, target);
+            if (!error.empty()) {
+                error += ": the take " + file;
             }
         }
         if (!error.empty()) {
@@ -393,6 +504,9 @@ PhotoLoupe::release(Slot* slot,
 {
     if (slot->root) {
         if (viewerNode && viewerNode->isActivated() && slot->viewerInput >= 0 && viewerNode->getInput(slot->viewerInput) == slot->root) {
+            // The destroy below waits for the slot's nodes to stop rendering, so the render
+            // drawing them is told to stop first rather than run to its end.
+            abortViewerRender(viewerNode);
             viewerNode->disconnectInput(slot->viewerInput);
         }
         slot->root->destroyNode(true, false);

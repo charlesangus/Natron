@@ -9,8 +9,10 @@
 
 // The camera buffer GpuTexelPaint::setCamera() writes, past the floats paint_dabs reads: the ray's
 // origin and direction at the view's bottom-left corner, what each moves by across the view's
-// width and height, whether it is perspective, then the map's width and height. A perspective
-// camera moves the direction and an orthographic one the origin, both affine in the point.
+// width and height, whether it is perspective, then the map's width and height and the region of
+// the view it covers: its bottom-left corner and size, in units of the view's width and height. A
+// perspective camera moves the direction and an orthographic one the origin, both affine in the
+// point.
 static const uint kPaintViewOrigin = 28u;
 static const uint kPaintViewDirection = 31u;
 static const uint kPaintViewAcross = 34u;
@@ -18,6 +20,10 @@ static const uint kPaintViewUp = 37u;
 static const uint kPaintViewPerspective = 40u;
 static const uint kPaintViewMapWidth = 41u;
 static const uint kPaintViewMapHeight = 42u;
+static const uint kPaintViewRegion = 43u;
+
+// Set in an owners entry for a triangle of the targets, with or without st.
+static const uint kPaintViewTarget = 0x80000000u;
 
 // How far outside its triangle, in weight, a point may lie and still be on it, so that a point on
 // an edge two triangles share lands on one of them.
@@ -26,6 +32,9 @@ static const float kPaintViewOnEdge = 1e-5;
 struct PaintViewHit
 {
     bool found;
+    // Whether the point lands on a target's triangle, st or not: what CameraSampler::samplePaint()
+    // takes as a hit.
+    bool onTarget;
     // Index into the targets' concatenated triangles.
     uint triangle;
     float3 weights;
@@ -115,8 +124,9 @@ int paintViewTile(float2 st)
 
 // The surface at paint-space (x, y) of a view viewWidth x viewHeight, as Setup::raycast() finds it.
 // map is the view map; camera, points and drawn the buffers the depth map is drawn from; owners holds
-// per drawn triangle its target triangle + 1 where that has st, 0 otherwise; st the targets' st, six
-// floats per triangle. A point off the view is a miss.
+// per drawn triangle its target triangle + 1 where that has st, 0 otherwise, with kPaintViewTarget
+// set for any target's triangle; st the targets' st, six floats per triangle. A point off the map's
+// region is a miss.
 PaintViewHit paintViewResolve(StructuredBuffer<uint> map, StructuredBuffer<float> camera, StructuredBuffer<float> points,
                               StructuredBuffer<uint> drawn, StructuredBuffer<uint> owners, StructuredBuffer<float> st,
                               float viewWidth, float viewHeight, float x, float y)
@@ -126,8 +136,10 @@ PaintViewHit paintViewResolve(StructuredBuffer<uint> map, StructuredBuffer<float
     const float u = x / viewWidth;
     const float v = y / viewHeight;
     const PaintViewRay ray = paintViewRay(camera, u, v);
-    const int x0 = int(floor(u * float(width) - 0.5));
-    const int y0 = int(floor(v * float(height) - 0.5));
+    const float mu = (u - camera[kPaintViewRegion]) / camera[kPaintViewRegion + 2u];
+    const float mv = (v - camera[kPaintViewRegion + 1u]) / camera[kPaintViewRegion + 3u];
+    const int x0 = int(floor(mu * float(width) - 0.5));
+    const int y0 = int(floor(mv * float(height) - 0.5));
     PaintViewCandidate best;
     best.drawn = 0u;
     best.distance = 0.0;
@@ -137,8 +149,9 @@ PaintViewHit paintViewResolve(StructuredBuffer<uint> map, StructuredBuffer<float
     paintViewConsider(best, points, drawn, paintViewEntry(map, width, height, x0, y0 + 1), ray);
     paintViewConsider(best, points, drawn, paintViewEntry(map, width, height, x0 + 1, y0 + 1), ray);
 
-    const bool onView = (u >= 0.0) && (u <= 1.0) && (v >= 0.0) && (v <= 1.0);
-    const uint owner = (onView && (best.drawn != 0u)) ? owners[best.drawn - 1u] : 0u;
+    const bool onView = (mu >= 0.0) && (mu <= 1.0) && (mv >= 0.0) && (mv <= 1.0);
+    const uint entry = (onView && (best.drawn != 0u)) ? owners[best.drawn - 1u] : 0u;
+    const uint owner = entry & ~kPaintViewTarget;
     const uint triangle = (owner != 0u) ? owner - 1u : 0u;
     const float3 w = best.weights;
     const uint chosen = (best.drawn != 0u) ? best.drawn - 1u : 0u;
@@ -151,6 +164,7 @@ PaintViewHit paintViewResolve(StructuredBuffer<uint> map, StructuredBuffer<float
     hit.st = w.x * float2(st[s], st[s + 1u]) + w.y * float2(st[s + 2u], st[s + 3u]) + w.z * float2(st[s + 4u], st[s + 5u]);
     hit.tile = paintViewTile(hit.st);
     hit.found = (owner != 0u) && (hit.tile >= 1001);
+    hit.onTarget = (entry & kPaintViewTarget) != 0u;
     return hit;
 }
 

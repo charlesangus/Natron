@@ -149,6 +149,34 @@ pageKey(const Paint::PageKey& key)
     return out;
 }
 
+Paint::Image
+image(const TexelSplat::ThroughImage& image)
+{
+    Paint::Image out;
+    switch (image.kind) {
+    case TexelSplat::ThroughImage::eKindPlaced:
+        out.kind = Paint::Image::Kind::placed;
+        break;
+    case TexelSplat::ThroughImage::eKindProjected:
+        out.kind = Paint::Image::Kind::projected;
+        break;
+    default:
+        out.kind = Paint::Image::Kind::none;
+        break;
+    }
+    out.owner = image.owner;
+    if (image.rgba && (image.width > 0) && (image.height > 0)) {
+        out.rgba = std::span<const float>(image.rgba, (std::size_t)image.width * (std::size_t)image.height * 4);
+    }
+    out.width = image.width;
+    out.height = image.height;
+    std::copy_n(image.paintToImage, 6, out.paintToImage.begin());
+    std::copy_n(image.worldToImage, 16, out.worldToImage.begin());
+    std::copy_n(image.worldToView, 16, out.worldToView.begin());
+
+    return out;
+}
+
 void
 toFloats(const TexelPages::PageData& page,
          float* data)

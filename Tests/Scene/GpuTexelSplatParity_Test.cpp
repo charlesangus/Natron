@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <ostream>
 #include <span>
@@ -45,6 +46,7 @@
 
 #include <gtest/gtest.h>
 
+#include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec2f.h>
@@ -54,8 +56,10 @@
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/camera.h>
 
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
+#include "Engine/Nodes/Scene/PaintThroughProjection.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/TexelSplat.h"
@@ -330,12 +334,35 @@ twoTileScene()
     return scene;
 }
 
+// Where a Clone or through Reveal takes its colour from, relative to the stroke.
+enum SourceEnum {
+    eSourceNone,
+    // Clear of the stroke's own path.
+    eSourceBeside,
+    // Overlapping the stroke's own path.
+    eSourceOverlapping,
+    // Partly off the view, where the CPU still casts into the scene.
+    eSourceOffView,
+};
+
+// What a through sampler reads.
+enum ThroughEnum {
+    eThroughNone,
+    // An image placed on the paint.
+    eThroughScreen,
+    // An image projected from a camera: Reveal reads it at the texel's world point.
+    eThroughCamera,
+};
+
 struct Case {
     RotoStrokeType type = eRotoStrokeTypeSolid;
     bool surface = false;
     bool buildUp = false;
     double opacity = 1.;
     bool allChannels = true;
+    SourceEnum source = eSourceNone;
+    bool fromBase = false;
+    ThroughEnum through = eThroughNone;
 };
 
 void
@@ -355,9 +382,15 @@ PrintTo(const Case& c,
     case eRotoStrokeTypeReveal:
         *os << "Reveal";
         break;
+    case eRotoStrokeTypeClone:
+        *os << "Clone";
+        break;
     default:
         break;
     }
+    const char* const sources[] = { "", "Beside", "Overlapping", "OffView" };
+    const char* const throughs[] = { "", "ThroughScreen", "ThroughCamera" };
+    *os << sources[c.source] << (c.fromBase ? "FromBase" : "") << throughs[c.through];
     *os << (c.surface ? "Surface" : "View") << (c.buildUp ? "BuildUp" : "") << "Opacity" << c.opacity << (c.allChannels ? "Rgba" : "RB");
 }
 
@@ -410,14 +443,84 @@ parityCases()
             cases.push_back(c);
         }
     }
+    // The brushes that read another place: Clone from the paint on both footprints, from the base,
+    // through an image, onto its own path and from off the view; Reveal through an image on the
+    // paint and through one projected onto the world.
+    const auto sampling = [&cases](RotoStrokeType type, SourceEnum source, bool fromBase, ThroughEnum through, bool surface) {
+        Case c;
+        c.type = type;
+        c.source = source;
+        c.fromBase = fromBase;
+        c.through = through;
+        c.surface = surface;
+        c.buildUp = surface;
+        c.opacity = surface ? 0.6 : 1.;
+        cases.push_back(c);
+    };
+    sampling(eRotoStrokeTypeClone, eSourceBeside, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceBeside, false, eThroughNone, true);
+    sampling(eRotoStrokeTypeClone, eSourceBeside, true, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceBeside, false, eThroughScreen, false);
+    sampling(eRotoStrokeTypeClone, eSourceOverlapping, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceOffView, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeReveal, eSourceBeside, false, eThroughScreen, false);
+    sampling(eRotoStrokeTypeReveal, eSourceNone, false, eThroughCamera, true);
 
     return cases;
 }
 
-Paint::Mode
-deviceMode(RotoStrokeType type)
+// A plate whose every texel differs from its neighbours, its alpha below 1 in places so that it
+// shows the paint under it.
+std::shared_ptr<PaintThrough::Plate>
+throughPlate(double aspect)
 {
-    switch (type) {
+    std::shared_ptr<PaintThrough::Plate> plate = std::make_shared<PaintThrough::Plate>();
+    plate->width = 96;
+    plate->height = std::max(1, (int)std::lround(96. / aspect));
+    plate->aspect = double(plate->width) / plate->height;
+    plate->rgba.resize((std::size_t)plate->width * plate->height * 4);
+    for (int y = 0; y < plate->height; ++y) {
+        for (int x = 0; x < plate->width; ++x) {
+            float* texel = plate->rgba.data() + ((std::size_t)y * plate->width + x) * 4;
+            texel[0] = float(x) / plate->width;
+            texel[1] = float(y) / plate->height;
+            texel[2] = float((x * 7 + y * 13) % 17) / 16.f;
+            texel[3] = 0.4f + 0.6f * float((x + y) % 5) / 4.f;
+        }
+    }
+
+    return plate;
+}
+
+// The case's through sampler: a plate on the paint view, or one projected by a camera that sees
+// what view sees.
+std::shared_ptr<const TexelSplat::ThroughSampler>
+throughSampler(const Case& c,
+               const PaintMeshIndex& index,
+               const PaintView& view)
+{
+    const double aspect = view.width / view.height;
+    if (c.through == eThroughScreen) {
+        return std::make_shared<PaintThrough::ScreenSampler>(throughPlate(aspect), aspect);
+    }
+    if (c.through != eThroughCamera) {
+        return nullptr;
+    }
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    PXR_NS::GfCamera camera;
+    camera.SetFromViewAndProjectionMatrix(view.frustum.ComputeViewMatrix(), view.frustum.ComputeProjectionMatrix());
+    PXR_NS::UsdGeomCamera::Define(stage, PXR_NS::SdfPath("/Projector")).SetFromCamera(camera, PXR_NS::UsdTimeCode(1.));
+    PaintThrough::Projector projector;
+    std::string error;
+    EXPECT_TRUE(projector.resolve(stage, "/Projector", PXR_NS::UsdTimeCode(1.), aspect, PaintThrough::eFitModeFill, &error)) << error;
+
+    return std::make_shared<PaintThrough::CameraSampler>(throughPlate(aspect), projector, &index, view.frustum, view.width, view.height);
+}
+
+Paint::Mode
+deviceMode(const Case& c)
+{
+    switch (c.type) {
     case eRotoStrokeTypeEraser:
         return Paint::Mode::eraser;
     case eRotoStrokeTypeDodge:
@@ -425,7 +528,15 @@ deviceMode(RotoStrokeType type)
     case eRotoStrokeTypeBurn:
         return Paint::Mode::burn;
     case eRotoStrokeTypeReveal:
-        return Paint::Mode::reveal;
+        if (c.through == eThroughNone) {
+            return Paint::Mode::reveal;
+        }
+        return (c.through == eThroughScreen) ? Paint::Mode::throughPaint : Paint::Mode::throughWorld;
+    case eRotoStrokeTypeClone:
+        if (c.through != eThroughNone) {
+            return Paint::Mode::throughPaint;
+        }
+        return c.fromBase ? Paint::Mode::cloneBase : Paint::Mode::clone;
     default:
         return Paint::Mode::solid;
     }
@@ -454,6 +565,12 @@ makeStroke(const Scene& scene,
     std::copy(kColour, kColour + 3, stroke.color);
     const bool channels[4] = { true, c.allChannels, true, c.allChannels };
     std::copy(channels, channels + 4, stroke.channels);
+    const double size = stroke.brush.brushSizePixel;
+    const double shifts[][2] = { { 0., 0. }, { 0.4 * size, 1.2 * size }, { 0.3 * size, 0.2 * size }, { 0.6 * view.width, 0.5 * size } };
+    stroke.sourceTransform[2] = shifts[c.source][0];
+    stroke.sourceTransform[5] = shifts[c.source][1];
+    stroke.cloneFromBase = c.fromBase;
+    stroke.throughScreen = c.through != eThroughCamera;
 
     return stroke;
 }
@@ -596,6 +713,30 @@ halfSteps(float a,
     return (int)std::min<long long>(std::llabs(ordered(a) - ordered(b)), 1 << 20);
 }
 
+// The device derives a dab's alpha, and so the mask, in float from float positions where the CPU
+// derives it in double; the two masks differ by some float epsilons. Every brush moves a channel
+// from below toward a target by the mask, so the channels differ by up to that many epsilons times
+// the larger of the two. Half floats resolve far finer than that near 0, where Burn and Dodge's
+// targets well past 1 and the touched weight Eraser drives toward 0 cancel; there a channel may
+// differ by more than a half step and still match to float resolution.
+const double kMaskEpsilons = 64.;
+
+double
+maskTolerance(RotoStrokeType type,
+              float below,
+              bool colour)
+{
+    double target = 1.;
+    if (colour && (type == eRotoStrokeTypeBurn)) {
+        target = (below > 0.f) ? 1. - (1. - below) / below : below;
+    } else if (colour && (type == eRotoStrokeTypeDodge)) {
+        target = (below < 1.f) ? below / (1. - below) : below;
+    }
+    const double magnitude = std::max({ 1., std::abs((double)below), std::abs(target) });
+
+    return kMaskEpsilons * std::numeric_limits<float>::epsilon() * magnitude;
+}
+
 // Whether flags holds a set texel within radius texels of (x, y), in either direction.
 bool
 anyWithin(const std::vector<uint8_t>& flags,
@@ -657,6 +798,8 @@ struct Tally {
     int compared = 0;
     int maxSteps = 0;
     double maxAbs = 0.;
+    int floatResolution = 0;
+    int floatResolutionSteps = 0;
     int coverageDiffs = 0;
     int coverageFollowers = 0;
     int visibilityDiffs = 0;
@@ -718,7 +861,8 @@ protected:
         std::string error;
         ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
         const PaintView view = paintView(scene.camera);
-        const TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        stroke.through = throughSampler(c, index, view);
 
         TexelPages cpuPages(kTileSize, greyBase());
         TexelPages gpuPages(kTileSize, greyBase());
@@ -743,16 +887,20 @@ protected:
 
         Tally tally;
         for (int tile : scene.tiles) {
-            ASSERT_NO_FATAL_FAILURE(compareTile(index, view, tile, cpuPages, gpuPages, &tally));
+            ASSERT_NO_FATAL_FAILURE(compareTile(index, view, c.type, tile, cpuPages, gpuPages, &tally));
         }
 
         std::cout << "[ parity   ] " << scene.name << "/" << caseName(c) << ": painted " << tally.painted << " of " << tally.covered
                   << " covered; max " << tally.maxSteps << " half steps, max |delta| " << tally.maxAbs << " over " << tally.compared
-                  << " texels; visibility differs on " << tally.visibilityDiffs << " (" << tally.visibilityOnEdge << " on an occlusion edge, "
+                  << " texels, " << tally.floatResolution << " more within float resolution of the blend (max "
+                  << tally.floatResolutionSteps << " half steps); visibility differs on " << tally.visibilityDiffs << " (" << tally.visibilityOnEdge << " on an occlusion edge, "
                   << tally.visibilityBesideEdge << " beside one), gutter texels following them " << tally.gutterFollowers
                   << "; coverage differs on " << tally.coverageDiffs << ", texels following it " << tally.coverageFollowers << std::endl;
 
-        EXPECT_GT(tally.painted, 500) << "the stroke should paint a fair part of the scene";
+        // A source off the view may land past the scene's edge, where the stroke paints nothing.
+        if (c.source != eSourceOffView) {
+            EXPECT_GT(tally.painted, 500) << "the stroke should paint a fair part of the scene";
+        }
         EXPECT_LE(tally.maxSteps, 1);
         EXPECT_EQ(0, tally.failures);
         EXPECT_LE(tally.visibilityDiffs, (int)(0.005 * tally.painted)) << "of " << tally.painted << " painted texels";
@@ -792,7 +940,13 @@ protected:
         _paint->setTileSize(kTileSize);
 
         Paint::Brush brush;
-        brush.mode = deviceMode(c.type);
+        brush.mode = deviceMode(c);
+        std::copy_n(stroke.sourceTransform, 9, brush.sourceTransform.begin());
+        if (stroke.through) {
+            TexelSplat::ThroughImage image;
+            ASSERT_TRUE(stroke.through->deviceImage(&image));
+            brush.image = TexelSplatDevice::image(image);
+        }
         brush.surfaceFootprint = c.surface;
         brush.buildUp = stroke.buildUp;
         brush.color = { (float)stroke.color[0], (float)stroke.color[1], (float)stroke.color[2] };
@@ -851,11 +1005,12 @@ protected:
         _paint->dropPages();
     }
 
-    // Every texel of the tile: equal within a half step, or explained by a visibility difference
-    // beside an occlusion edge, a coverage difference on an island's edge, or the gutter grown from
-    // either.
+    // Every texel of the tile: equal within a half step or within maskTolerance(), or explained by a
+    // visibility difference beside an occlusion edge, a coverage difference on an island's edge, or
+    // the gutter grown from either.
     void compareTile(const PaintMeshIndex& index,
                      const PaintView& view,
+                     RotoStrokeType type,
                      int tile,
                      TexelPages& cpuPages,
                      TexelPages& gpuPages,
@@ -957,6 +1112,17 @@ protected:
                 if (steps <= 1) {
                     ++tally->compared;
                     tally->maxSteps = std::max(tally->maxSteps, steps);
+                    tally->maxAbs = std::max(tally->maxAbs, delta);
+                    continue;
+                }
+                bool withinFloat = true;
+                for (int k = 0; k < 5; ++k) {
+                    const double apart = std::abs((double)cpu[i][k] - (double)gpu[i][k]);
+                    withinFloat = withinFloat && ((halfSteps(cpu[i][k], gpu[i][k]) <= 1) || (apart <= maskTolerance(type, prior[i][k], k < 4)));
+                }
+                if (withinFloat) {
+                    ++tally->floatResolution;
+                    tally->floatResolutionSteps = std::max(tally->floatResolutionSteps, steps);
                     tally->maxAbs = std::max(tally->maxAbs, delta);
                     continue;
                 }

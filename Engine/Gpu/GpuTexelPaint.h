@@ -117,7 +117,43 @@ public:
         burn,
         // The base over the paint.
         reveal,
+        // What the view shows where the source transform takes the texel's view point, over the
+        // paint: the paint before the stroke, or the base.
+        clone,
+        cloneBase,
+        // The image over the paint: where the source transform takes the texel's view point, or
+        // where its surface point projects into a camera image.
+        throughPaint,
+        throughWorld,
     };
+
+    // A through sampler's image as the throughPaint and throughWorld modes read it.
+    struct Image {
+        enum class Kind : uint32_t {
+            none = 0,
+            // Placed on the paint: paintToImage takes a paint-space (x, y) to the image's (u, v)
+            // as u = m0 x + m1 y + m2, v = m3 x + m4 y + m5.
+            placed,
+            // Projected from a camera: worldToImage takes a world point, as a row vector, to the
+            // image's clip space and worldToView to its camera's view space; row-major as
+            // GfMatrix4d holds them.
+            projected,
+        };
+        Kind kind = Kind::none;
+        // Who holds the image; layDabs() uploads it again only when this changes.
+        std::shared_ptr<const void> owner;
+        // width x height float rgba, row 0 at the bottom.
+        std::span<const float> rgba;
+        int width = 0;
+        int height = 0;
+        std::array<double, 6> paintToImage {};
+        std::array<double, 16> worldToImage {};
+        std::array<double, 16> worldToView {};
+    };
+
+    // What layDabs() fails with when the stroke needs more than one of the device's images or buffers
+    // can hold, which no memory freed elsewhere would change.
+    static constexpr VkResult kTooLarge = VK_ERROR_TOO_MANY_OBJECTS;
 
     // Reads what pages hold before the stroke, kPageFloats floats per page in the keys' order. The keys
     // come sorted by tile, plane, then row by row, so that pages sharing a band of the tile's file are
@@ -136,6 +172,10 @@ public:
         double depthBias = 0.01;
         // Whether paint grows into the seam gutter, as it does where TexelSplat has a coverage.
         bool gutter = true;
+        // The clone and throughPaint modes: the paint-space point a view point copies from, this
+        // times (x, y, 1), row-major.
+        std::array<double, 9> sourceTransform { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+        Image image;
     };
 
     // What the surface map holds at one texel: the target mesh and triangle covering it, -1 for
@@ -322,6 +362,17 @@ private:
     GpuStatus recordDepthMap(GpuRecordContext& ctx);
     GpuStatus recordViewMap(GpuRecordContext& ctx);
     uint64_t viewMapBytes() const;
+    // Points the view map at the region of the view, in depth map pixels, that the source transform
+    // takes the dabs' view footprints to, padded and keeping the one it covers already if it holds
+    // them; the camera's floats for it go into upload. Fails with kTooLarge where the region is
+    // unbounded or past the device's image limits.
+    GpuStatus planViewRegion(const Brush& brush, std::span<const Dab> dabs, Upload& upload);
+    // Points the view map at region, its camera floats going into upload.
+    GpuStatus useRegion(const std::array<int, 4>& region, Upload& upload);
+    // Uploads the brush's image unless it is the one on the device.
+    GpuStatus planImage(const Image& image, Upload& upload);
+    // The pages paintDabSources marks after the probe pass, for the plane of `plane`.
+    std::vector<PageKey> markedSources(int plane) const;
     GpuStatus assignPaintSlots(std::span<const PageKey> keys);
     // Copies each key's page, kPageFloats floats from `at` in the upload, to its slot and starts its stroke.
     void addPageCopies(Upload& upload, std::span<const PageKey> keys, VkDeviceSize at);
@@ -378,7 +429,25 @@ private:
     GpuBuffer depthMap_;
     bool viewCurrent_ = false;
     std::unique_ptr<GpuTexture> viewColour_;
+    // The view map's own depth attachment when its region differs from the depth map in size.
+    std::unique_ptr<GpuTexture> viewDepth_;
     GpuBuffer viewMap_;
+    // x, y, width and height in depth map pixels; the whole depth map unless planViewRegion() moved it.
+    std::array<int, 4> viewRegion_ {};
+
+    // Per UDIM tile from 1001, its index among the tiles the targets' st reaches, -1 for none.
+    GpuBuffer tileIndex_;
+    std::vector<int32_t> compactTiles_;
+    int compactTileCount_ = 0;
+    // Per page of those tiles: which pages the clone modes read, then their paint slots + 1.
+    GpuBuffer sources_;
+    GpuBuffer sourcesStaging_;
+
+    GpuBuffer image_;
+    GpuBuffer imageParams_;
+    std::shared_ptr<const void> imageOwner_;
+    // Bound where a mode reads none of a binding.
+    GpuBuffer placeholder_;
 
     GpuBuffer surfaceAtlas_;
     uint32_t surfaceCapacity_ = 0;

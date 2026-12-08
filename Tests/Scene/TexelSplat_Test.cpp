@@ -1257,9 +1257,9 @@ TEST_F(TexelSplatTest, ASolidStrokeIsLaidOnTheGpuWhenOneIsAvailable)
     ASSERT_TRUE(eraser.paint(context, dabAt(eRotoStrokeTypeEraser, camera, GfVec3d(0.), 1., 1., 0.5), &error)) << error;
     EXPECT_EQ(gpuActive() ? TexelSplat::eBackendGpu : TexelSplat::eBackendCpu, eraser.backend());
 
-    TexelSplat::LiveStroke clone;
-    ASSERT_TRUE(clone.paint(context, dabAt(eRotoStrokeTypeClone, camera, GfVec3d(0.), 1., 1., 0.5), &error)) << error;
-    EXPECT_EQ(TexelSplat::eBackendCpu, clone.backend()) << "Clone is not laid on the GPU";
+    TexelSplat::LiveStroke blur;
+    ASSERT_TRUE(blur.paint(context, dabAt(eRotoStrokeTypeBlur, camera, GfVec3d(0.), 1., 1., 0.5), &error)) << error;
+    EXPECT_EQ(TexelSplat::eBackendCpu, blur.backend()) << "Blur is not laid on the GPU";
 
     context.gpu = false;
     TexelSplat::LiveStroke off;

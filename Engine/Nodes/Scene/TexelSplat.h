@@ -218,6 +218,36 @@ struct DeviceStats {
  * paint, or one projected from a camera onto the world. Both return false where there is nothing,
  * which leaves the texel as it was.
  **/
+/**
+ * @brief A ThroughSampler's image as the GPU samples it. A placed image maps a paint-space (x, y) to
+ * its (u, v) as u = m0 x + m1 y + m2, v = m3 x + m4 y + m5 by paintToImage. A projected one maps a
+ * world point, a row vector, to its clip space by worldToImage and to its camera's view space by
+ * worldToView, and finds a paint-space point's world point by casting it through view, of
+ * viewWidth by viewHeight paint units, into index.
+ **/
+struct ThroughImage {
+    enum KindEnum {
+        eKindNone,
+        eKindPlaced,
+        eKindProjected
+    };
+
+    KindEnum kind = eKindNone;
+    // Holds rgba; the device uploads the image again only when this changes.
+    std::shared_ptr<const void> owner;
+    // width x height float RGBA, row 0 at the bottom.
+    const float* rgba = nullptr;
+    int width = 0;
+    int height = 0;
+    double paintToImage[6] = {};
+    double worldToImage[16] = {};
+    double worldToView[16] = {};
+    const PaintMeshIndex* index = nullptr;
+    PXR_NS::GfFrustum view;
+    double viewWidth = 0.;
+    double viewHeight = 0.;
+};
+
 class ThroughSampler {
 public:
     virtual ~ThroughSampler() { }
@@ -225,6 +255,9 @@ public:
     virtual bool sampleWorld(const double pos[3], float rgba[4]) const = 0;
 
     virtual bool samplePaint(double x, double y, float rgba[4]) const = 0;
+
+    // False where the GPU cannot sample this the way samplePaint() and sampleWorld() do.
+    virtual bool deviceImage(ThroughImage* /*image*/) const { return false; }
 };
 
 struct Stroke {
@@ -275,6 +308,7 @@ extern const char* const kFallbackUnsupportedDevice;
 extern const char* const kFallbackBrush;
 extern const char* const kFallbackDeviceError;
 extern const char* const kFallbackOutOfMemory;
+extern const char* const kFallbackTooLarge;
 
 /**
  * @brief One stroke laid into context.pages as it grows. Each paint() lays only the dabs added since

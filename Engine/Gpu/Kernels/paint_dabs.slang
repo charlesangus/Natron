@@ -3,6 +3,8 @@
 // depth map, and takes every dab's opacity into the stroke's mask before the blend toward what the
 // brush makes of the texel.
 
+import paintview;
+
 // Per page: its paint slot, its surface slot, the tile coordinates of its texel (0, 0), then where
 // its dabs begin in paintDabBins and how many there are.
 [[vk::binding(0, 0)]] StructuredBuffer<int> paintDabEntries;
@@ -28,8 +30,26 @@
 [[vk::binding(11, 0)]] RWStructuredBuffer<uint> paintDabLaid;
 // Per page, the dabs that reach it, in stroke order.
 [[vk::binding(12, 0)]] StructuredBuffer<uint> paintDabBins;
-// Per paint slot: the rgba of its page's base, read by the Eraser and Reveal modes only.
+// Per paint slot: the rgba of its page's base, read by the Eraser, Reveal and clone-base modes only.
 [[vk::binding(13, 0)]] StructuredBuffer<float> paintDabBase;
+// What paintview reads, for the modes that look the view up.
+[[vk::binding(14, 0)]] StructuredBuffer<uint> paintDabViewMap;
+[[vk::binding(15, 0)]] StructuredBuffer<float> paintDabViewPoints;
+[[vk::binding(16, 0)]] StructuredBuffer<uint> paintDabViewDrawn;
+[[vk::binding(17, 0)]] StructuredBuffer<uint> paintDabViewOwners;
+[[vk::binding(18, 0)]] StructuredBuffer<float> paintDabSt;
+// Per UDIM tile from 1001, its index among the tiles the targets' st reaches, -1 for none.
+[[vk::binding(19, 0)]] StructuredBuffer<int> paintDabTileIndex;
+// Per page of those tiles, row by row: in the probe pass 1 where a clone reads it; otherwise its
+// paint slot + 1, 0 where it has none.
+[[vk::binding(20, 0)]] RWStructuredBuffer<uint> paintDabSources;
+// A through sampler's width x height float rgba image, row 0 at its bottom.
+[[vk::binding(21, 0)]] StructuredBuffer<float> paintDabImage;
+// Its kind (0 none, 1 an image placed on the paint, 2 one projected from a camera), width and
+// height; then from 4 paint space to the image as x = m0 u + m1 v + m2, y = m3 u + m4 v + m5; then
+// from 12 the projector's clip x, y and w columns and from 24 the projector view's z column, each
+// four floats a world point (x, y, z, 1) is dotted with.
+[[vk::binding(22, 0)]] StructuredBuffer<float> paintDabImageParams;
 
 // GpuTexelPaint::Mode.
 static const uint kPaintDabSolid = 0u;
@@ -37,9 +57,17 @@ static const uint kPaintDabEraser = 1u;
 static const uint kPaintDabDodge = 2u;
 static const uint kPaintDabBurn = 3u;
 static const uint kPaintDabReveal = 4u;
+static const uint kPaintDabClone = 5u;
+static const uint kPaintDabCloneBase = 6u;
+static const uint kPaintDabThroughPaint = 7u;
+static const uint kPaintDabThroughWorld = 8u;
+
+// In flags: the probe pass, which marks the pages the clone modes read and lays nothing.
+static const uint kPaintDabProbe = 128u;
 
 // flags: bit 0 Build Up, bit 1 the Surface footprint, bit 2 the perspective camera, bits 3 to 6 the
-// painted channels. mode: one of the kPaintDab modes.
+// painted channels, then kPaintDabProbe. mode: one of the kPaintDab modes. size: the texels on a
+// tile's side, and side its pages'. transform: the rows of the stroke's source transform.
 struct PaintDabParams
 {
     uint dabCount;
@@ -52,8 +80,11 @@ struct PaintDabParams
     float blue;
     float bias;
     uint mode;
-    uint pad1;
-    uint pad2;
+    int size;
+    int side;
+    float4 transform0;
+    float4 transform1;
+    float4 transform2;
 };
 [[vk::push_constant]] ConstantBuffer<PaintDabParams> paintDab;
 
@@ -120,6 +151,193 @@ float paintDabDodge(float below)
 float paintDabBurn(float below)
 {
     return (below > 0.0) ? 1.0 - (1.0 - below) / below : below;
+}
+
+// Where the source transform takes view point (x, y); ok is false where TexelSplat's
+// transformPoint() fails.
+struct PaintDabSource
+{
+    bool ok;
+    float x;
+    float y;
+};
+
+PaintDabSource paintDabTransform(float x, float y)
+{
+    const float w = paintDab.transform2.x * x + paintDab.transform2.y * y + paintDab.transform2.z;
+    PaintDabSource o;
+    o.x = (paintDab.transform0.x * x + paintDab.transform0.y * y + paintDab.transform0.z) / w;
+    o.y = (paintDab.transform1.x * x + paintDab.transform1.y * y + paintDab.transform1.z) / w;
+    o.ok = (abs(w) > 0.0) && !isinf(o.x) && !isnan(o.x) && !isinf(o.y) && !isnan(o.y);
+    return o;
+}
+
+// The view's surface at paint-space (x, y).
+PaintViewHit paintDabLookUp(float x, float y)
+{
+    return paintViewResolve(paintDabViewMap, paintDabCamera, paintDabViewPoints, paintDabViewDrawn, paintDabViewOwners, paintDabSt,
+                            paintDabCamera[26], paintDabCamera[27], x, y);
+}
+
+// The paintDabSources entry of the page holding texel (x, y) of tile, or of none: -1.
+int paintDabSourceEntry(int tile, int x, int y)
+{
+    const bool known = (tile >= 1001) && (tile <= 11000);
+    const int compact = paintDabTileIndex[clamp(tile - 1001, 0, 9999)];
+    const int page = (y / 64) * paintDab.side + x / 64;
+    return (known && (compact >= 0)) ? compact * paintDab.side * paintDab.side + page : -1;
+}
+
+// The paint slot + 1 of the page holding texel (x, y) of tile, 0 for none.
+uint paintDabSourceSlot(int tile, int x, int y)
+{
+    const int entry = paintDabSourceEntry(tile, x, y);
+    return (entry >= 0) ? paintDabSources[uint(entry)] : 0u;
+}
+
+// Texel (x, y) of the page in paint slot + 1 `slot`, from the base or from the paint before the
+// stroke.
+float4 paintDabSourceTexel(uint slot, int x, int y, bool fromBase)
+{
+    const uint local = uint(x % 64) + uint(y % 64) * 64u;
+    const uint s = (slot > 0u) ? slot - 1u : 0u;
+    const uint b = s * 16384u + 4u * local;
+    const uint p = s * 20480u + 4u * local;
+    return fromBase ? float4(paintDabBase[b], paintDabBase[b + 1u], paintDabBase[b + 2u], paintDabBase[b + 3u])
+                    : float4(paintDabPre[p], paintDabPre[p + 1u], paintDabPre[p + 2u], paintDabPre[p + 3u]);
+}
+
+// The corners Sampler::bilinear() reads for a hit, clamped to the tile.
+struct PaintDabCorners
+{
+    int x0;
+    int x1;
+    int y0;
+    int y1;
+    float wx;
+    float wy;
+};
+
+PaintDabCorners paintDabCorners(PaintViewHit hit)
+{
+    const PaintViewBilinear b = paintViewBilinear(hit.tile, hit.st, paintDab.size);
+    PaintDabCorners c;
+    c.x0 = clamp(b.x0, 0, paintDab.size - 1);
+    c.x1 = clamp(b.x0 + 1, 0, paintDab.size - 1);
+    c.y0 = clamp(b.y0, 0, paintDab.size - 1);
+    c.y1 = clamp(b.y0 + 1, 0, paintDab.size - 1);
+    c.wx = b.wx;
+    c.wy = b.wy;
+    return c;
+}
+
+// Marks the page of texel (x, y) of tile as one a clone reads.
+void paintDabMarkSource(int tile, int x, int y)
+{
+    const int entry = paintDabSourceEntry(tile, x, y);
+    if (entry >= 0) {
+        paintDabSources[uint(entry)] = 1u;
+    }
+}
+
+// What Sampler::bilinear() reads at a hit, from the base or the paint before the stroke; found is
+// false where a page it reads is not on the device.
+struct PaintDabSample
+{
+    bool found;
+    float4 rgba;
+};
+
+PaintDabSample paintDabBilinear(PaintViewHit hit, bool fromBase)
+{
+    const PaintDabCorners c = paintDabCorners(hit);
+    const uint s00 = paintDabSourceSlot(hit.tile, c.x0, c.y0);
+    const uint s10 = paintDabSourceSlot(hit.tile, c.x1, c.y0);
+    const uint s01 = paintDabSourceSlot(hit.tile, c.x0, c.y1);
+    const uint s11 = paintDabSourceSlot(hit.tile, c.x1, c.y1);
+    float4 rgba = float4(0.0);
+    rgba += ((1.0 - c.wx) * (1.0 - c.wy)) * paintDabSourceTexel(s00, c.x0, c.y0, fromBase);
+    rgba += (c.wx * (1.0 - c.wy)) * paintDabSourceTexel(s10, c.x1, c.y0, fromBase);
+    rgba += ((1.0 - c.wx) * c.wy) * paintDabSourceTexel(s01, c.x0, c.y1, fromBase);
+    rgba += (c.wx * c.wy) * paintDabSourceTexel(s11, c.x1, c.y1, fromBase);
+    PaintDabSample o;
+    o.found = (s00 != 0u) && (s10 != 0u) && (s01 != 0u) && (s11 != 0u);
+    o.rgba = rgba;
+    return o;
+}
+
+float4 paintDabImageTexel(int x, int y)
+{
+    const uint i = 4u * (uint(y) * uint(paintDabImageParams[1]) + uint(x));
+    return float4(paintDabImage[i], paintDabImage[i + 1u], paintDabImage[i + 2u], paintDabImage[i + 3u]);
+}
+
+// PaintThrough::sampleBilinear() of the image at (u, v).
+float4 paintDabImageBilinear(float u, float v)
+{
+    const int w = int(paintDabImageParams[1]);
+    const int h = int(paintDabImageParams[2]);
+    const float fx = clamp(u * float(w) - 0.5, 0.0, float(w - 1));
+    const float fy = clamp(v * float(h) - 0.5, 0.0, float(h - 1));
+    const int x0 = int(floor(fx));
+    const int y0 = int(floor(fy));
+    const int x1 = min(x0 + 1, w - 1);
+    const int y1 = min(y0 + 1, h - 1);
+    const float tx = fx - float(x0);
+    const float ty = fy - float(y0);
+    const float4 a = paintDabImageTexel(x0, y0) * (1.0 - tx) + paintDabImageTexel(x1, y0) * tx;
+    const float4 b = paintDabImageTexel(x0, y1) * (1.0 - tx) + paintDabImageTexel(x1, y1) * tx;
+    return a * (1.0 - ty) + b * ty;
+}
+
+float paintDabImageDot(uint at, float3 p)
+{
+    return p.x * paintDabImageParams[at] + p.y * paintDabImageParams[at + 1u] + p.z * paintDabImageParams[at + 2u] + paintDabImageParams[at + 3u];
+}
+
+// The camera image's sampleWorld() at world point p.
+PaintDabSample paintDabImageWorld(float3 p)
+{
+    const float px = paintDabImageDot(12u, p);
+    const float py = paintDabImageDot(16u, p);
+    const float pw = paintDabImageDot(20u, p);
+    const float depth = paintDabImageDot(24u, p);
+    const float u = px / pw;
+    const float v = py / pw;
+    PaintDabSample o;
+    o.found = (paintDabImageParams[0] == 2.0) && (pw > 0.0) && (depth < 0.0) && (u >= 0.0) && (u <= 1.0) && (v >= 0.0) && (v <= 1.0);
+    o.rgba = float4(0.0);
+    if (o.found) {
+        o.rgba = paintDabImageBilinear(u, v);
+    }
+    return o;
+}
+
+// The image's samplePaint() at paint-space (x, y).
+PaintDabSample paintDabImagePaint(float x, float y)
+{
+    const float kind = paintDabImageParams[0];
+    const float u = paintDabImageParams[4] * x + paintDabImageParams[5] * y + paintDabImageParams[6];
+    const float v = paintDabImageParams[7] * x + paintDabImageParams[8] * y + paintDabImageParams[9];
+    const bool placed = (kind == 1.0) && (u >= 0.0) && (u <= 1.0) && (v >= 0.0) && (v <= 1.0);
+    PaintDabSample o;
+    o.found = placed;
+    o.rgba = float4(0.0);
+    if (placed) {
+        o.rgba = paintDabImageBilinear(u, v);
+    }
+    if (kind == 2.0) {
+        const PaintViewHit hit = paintDabLookUp(x, y);
+        const PaintDabSample projected = paintDabImageWorld(hit.position);
+        o.found = hit.onTarget && projected.found;
+        o.rgba = projected.rgba;
+    }
+    return o;
+}
+
+float4 paintDabOver(float4 source, float4 below)
+{
+    return source + below * (1.0 - source.w);
 }
 
 [shader("compute")]
@@ -198,6 +416,22 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
     if (!hit) {
         return;
     }
+    const uint mode = paintDab.mode;
+    const bool cloning = (mode == kPaintDabClone) || (mode == kPaintDabCloneBase);
+    const PaintDabSource source = paintDabTransform(viewX, viewY);
+    if ((paintDab.flags & kPaintDabProbe) != 0u) {
+        if (cloning && (mask > 0.0) && source.ok) {
+            const PaintViewHit found = paintDabLookUp(source.x, source.y);
+            if (found.found) {
+                const PaintDabCorners c = paintDabCorners(found);
+                paintDabMarkSource(found.tile, c.x0, c.y0);
+                paintDabMarkSource(found.tile, c.x1, c.y0);
+                paintDabMarkSource(found.tile, c.x0, c.y1);
+                paintDabMarkSource(found.tile, c.x1, c.y1);
+            }
+        }
+        return;
+    }
     paintDabMask[texel] = mask;
     if (!(mask > 0.0)) {
         return;
@@ -205,8 +439,37 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
     const uint rgba = paintSlot * 20480u + 4u * local;
     const uint touched = paintSlot * 20480u + 16384u + local;
     const float4 below = float4(paintDabPre[rgba], paintDabPre[rgba + 1u], paintDabPre[rgba + 2u], paintDabPre[rgba + 3u]);
-    const uint mode = paintDab.mode;
     float4 target = float4(paintDab.red, paintDab.green, paintDab.blue, 1.0);
+    // Where the source has nothing, as off the surface or behind an occluder, the texel stays as it
+    // was though its mask grew.
+    bool sampled = true;
+    if (cloning) {
+        const PaintViewHit found = paintDabLookUp(source.x, source.y);
+        PaintDabSample copied;
+        copied.found = false;
+        copied.rgba = float4(0.0);
+        if (source.ok && found.found) {
+            copied = paintDabBilinear(found, mode == kPaintDabCloneBase);
+        }
+        sampled = copied.found;
+        target = paintDabOver(copied.rgba, below);
+    } else if (mode == kPaintDabThroughPaint) {
+        PaintDabSample copied;
+        copied.found = false;
+        copied.rgba = float4(0.0);
+        if (source.ok) {
+            copied = paintDabImagePaint(source.x, source.y);
+        }
+        sampled = copied.found;
+        target = paintDabOver(copied.rgba, below);
+    } else if (mode == kPaintDabThroughWorld) {
+        const PaintDabSample revealed = paintDabImageWorld(p);
+        sampled = revealed.found;
+        target = paintDabOver(revealed.rgba, below);
+    }
+    if (!sampled) {
+        return;
+    }
     if ((mode == kPaintDabEraser) || (mode == kPaintDabReveal)) {
         const uint b = paintSlot * 16384u + 4u * local;
         const float4 base = float4(paintDabBase[b], paintDabBase[b + 1u], paintDabBase[b + 2u], paintDabBase[b + 3u]);

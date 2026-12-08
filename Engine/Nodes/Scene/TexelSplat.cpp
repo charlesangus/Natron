@@ -1404,10 +1404,12 @@ namespace {
         return (type == eRotoStrokeTypeClone) || ((type == eRotoStrokeTypeReveal) && stroke.through) || (type == eRotoStrokeTypeBlur) || (type == eRotoStrokeTypeSharpen);
     }
 
-    // The brushes the GPU lays: those that read only the texel and its base.
+    // The brushes the GPU lays: those that read the texel, its base, the paint or base the view
+    // shows elsewhere, or a through image the device can sample.
     bool
     layableOnDevice(const Stroke& stroke)
     {
+        ThroughImage image;
         switch (stroke.type) {
         case eRotoStrokeTypeSolid:
         case eRotoStrokeTypeEraser:
@@ -1415,7 +1417,8 @@ namespace {
         case eRotoStrokeTypeBurn:
             return true;
         case eRotoStrokeTypeReveal:
-            return !stroke.through;
+        case eRotoStrokeTypeClone:
+            return !stroke.through || stroke.through->deviceImage(&image);
         default:
             return false;
         }
@@ -2068,6 +2071,8 @@ namespace {
     // Dabs laid per device call: a cancel is seen between calls, never inside one, so the device
     // always holds every dab it was given.
     const std::size_t kDeviceBatch = 256;
+    // What layDevice() fails with for a through sampler the device cannot follow.
+    const VkResult kDeviceBrushResult = VK_ERROR_FEATURE_NOT_PRESENT;
 
     // Past this many pages a shared painter's surface map is drawn again for the next stroke rather than kept.
     const std::size_t kKeptSurfacePages = 2048;
@@ -2227,6 +2232,7 @@ const char* const kFallbackUnsupportedDevice = "GPU unsupported";
 const char* const kFallbackBrush = "brush not on the GPU";
 const char* const kFallbackDeviceError = "GPU error";
 const char* const kFallbackOutOfMemory = "out of device memory";
+const char* const kFallbackTooLarge = "too large for the GPU";
 
 struct LiveStroke::Implementation {
     explicit Implementation(bool journal)
@@ -2482,9 +2488,16 @@ struct LiveStroke::Implementation {
 #ifdef NATRON_HAVE_GPU
     void deviceFailed(const gpu::GpuStatus& status)
     {
+        backend = eBackendCpu;
+        // A stroke the device cannot hold, or a sampler it cannot follow, leaves the painter sound.
+        if ((status.result == DevicePaint::kTooLarge) || (status.result == kDeviceBrushResult)) {
+            fallback = (status.result == DevicePaint::kTooLarge) ? kFallbackTooLarge : kFallbackBrush;
+            releaseDevice();
+
+            return;
+        }
         const bool memory = (status.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) || (status.result == VK_ERROR_OUT_OF_HOST_MEMORY) || status.budgetContention;
         fallback = memory ? kFallbackOutOfMemory : kFallbackDeviceError;
-        backend = eBackendCpu;
         // A shared painter goes too: the next stroke starts on a painter of its own.
         if (device) {
             std::lock_guard<std::timed_mutex> lock(device->mutex);
@@ -2591,11 +2604,30 @@ struct LiveStroke::Implementation {
             brush.mode = DevicePaint::Mode::burn;
             break;
         case eRotoStrokeTypeReveal:
-            brush.mode = DevicePaint::Mode::reveal;
+            brush.mode = !stroke.through ? DevicePaint::Mode::reveal : (stroke.throughScreen ? DevicePaint::Mode::throughPaint : DevicePaint::Mode::throughWorld);
+            break;
+        case eRotoStrokeTypeClone:
+            brush.mode = stroke.through ? DevicePaint::Mode::throughPaint : (stroke.cloneFromBase ? DevicePaint::Mode::cloneBase : DevicePaint::Mode::clone);
             break;
         default:
             brush.mode = DevicePaint::Mode::solid;
             break;
+        }
+        std::copy_n(stroke.sourceTransform, 9, brush.sourceTransform.begin());
+        if (stroke.through) {
+            ThroughImage image;
+            const bool sampled = stroke.through->deviceImage(&image);
+            // A projected image finds a paint-space point's surface in the device's view of the
+            // stroke's own meshes and camera; it can stand in for no other.
+            const bool sameView = (image.kind != ThroughImage::eKindProjected)
+                || ((image.index == s.index) && (image.view == s.view.frustum) && (image.viewWidth == s.view.width) && (image.viewHeight == s.view.height));
+            if (!sampled || !sameView) {
+                status->result = kDeviceBrushResult;
+                status->message = "the through sampler cannot be sampled on the device";
+
+                return failed();
+            }
+            brush.image = TexelSplatDevice::image(image);
         }
         brush.surfaceFootprint = surface;
         brush.buildUp = stroke.buildUp;

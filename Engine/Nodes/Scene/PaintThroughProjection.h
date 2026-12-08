@@ -65,6 +65,13 @@ public:
                  double* u,
                  double* v) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief What toInput() takes a world point by: to the input's clip space, where x / w and y / w
+     * are its coordinates, and to the camera's view space. False when the camera never resolved.
+     **/
+    bool matrices(PXR_NS::GfMatrix4d* worldToProjector,
+                  PXR_NS::GfMatrix4d* worldToView) const WARN_UNUSED_RETURN;
+
 private:
     PXR_NS::GfMatrix4d _worldToProjector;
     PXR_NS::GfMatrix4d _worldToView;
@@ -109,6 +116,8 @@ public:
 
     virtual bool samplePaint(double x, double y, float rgba[4]) const OVERRIDE FINAL;
 
+    virtual bool deviceImage(TexelSplat::ThroughImage* image) const OVERRIDE FINAL;
+
 private:
     std::shared_ptr<const Plate> _plate;
     Matrix3 _paintToPlate;
@@ -134,6 +143,8 @@ public:
 
     virtual bool samplePaint(double x, double y, float rgba[4]) const OVERRIDE FINAL;
 
+    virtual bool deviceImage(TexelSplat::ThroughImage* image) const OVERRIDE FINAL;
+
 private:
     std::shared_ptr<const Plate> _plate;
     Projector _projector;
@@ -152,6 +163,8 @@ public:
     virtual bool sampleWorld(const double pos[3], float rgba[4]) const OVERRIDE FINAL;
 
     virtual bool samplePaint(double x, double y, float rgba[4]) const OVERRIDE FINAL;
+
+    virtual bool deviceImage(TexelSplat::ThroughImage* image) const OVERRIDE FINAL;
 };
 } // namespace PaintThrough
 

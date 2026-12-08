@@ -28,8 +28,15 @@ namespace {
     constexpr int kDabFloats = 16;
     constexpr int kDabEntryInts = 6;
     constexpr int kGutterEntryInts = 20;
-    // paint_dabs reads the first 28; paintview the ray and map size after them.
-    constexpr int kCameraFloats = 43;
+    // paint_dabs reads the first 28; paintview the ray, the map's size and its region after them.
+    constexpr int kCameraFloats = 47;
+    constexpr int kRegionFloat = 41;
+    // How far past the points the source transform takes the dabs to the view map reaches, in its
+    // pixels, so that paintview's nearest pixels around a point are all drawn.
+    constexpr int kRegionMargin = 2;
+    constexpr int kTileCount = 10000;
+    // The bits of a DabPush's flags past the channels.
+    constexpr uint32_t kProbeFlag = 128u;
     constexpr VkDeviceSize kViewPixelBytes = 4 * sizeof(uint32_t);
     constexpr int kProbeWords = 16;
     // PaintMeshIndex's least occlusion bias, which keeps a surface from hiding itself.
@@ -89,10 +96,11 @@ namespace {
         float blue;
         float bias;
         uint32_t mode;
-        uint32_t pad1;
-        uint32_t pad2;
+        int32_t size;
+        int32_t side;
+        float transform[3][4];
     };
-    static_assert(sizeof(DabPush) == 48);
+    static_assert(sizeof(DabPush) == 96);
 
     struct GutterPush {
         uint32_t pageCount;
@@ -368,7 +376,8 @@ GpuTexelPaint::atlasBytes() const
 uint64_t
 GpuTexelPaint::viewMapBytes() const
 {
-    return (viewColour_ ? uint64_t(viewColour_->packedBytes()) : 0u) + uint64_t(viewMap_.size());
+    return (viewColour_ ? uint64_t(viewColour_->packedBytes()) : 0u) + (viewDepth_ ? uint64_t(viewDepth_->packedBytes()) : 0u) + uint64_t(viewMap_.size())
+        + uint64_t(sources_.size()) + uint64_t(image_.size());
 }
 
 int64_t
@@ -583,7 +592,7 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
                 const bool hasSt = (firstTarget >= 0) && (t < mesh.hasSt.size()) && mesh.hasSt[t] && (6 * t + 6 <= mesh.st.size());
                 const int64_t target = (firstTarget >= 0) ? firstTarget + int64_t(t) : -1;
                 drawnTargets_.push_back(int32_t(target));
-                owners.push_back(hasSt ? uint32_t(target + 1) : 0u);
+                owners.push_back((hasSt ? uint32_t(target + 1) : 0u) | ((target >= 0) ? 0x80000000u : 0u));
             }
         }
     };
@@ -629,6 +638,41 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     for (const Mesh& mesh : occluders) {
         addDepth(mesh, -1);
     }
+    // The tiles a point on the targets can land in, with room for st a lookup interpolates a little
+    // past a triangle's corners.
+    std::vector<int32_t> tileIndex(kTileCount, -1);
+    compactTileCount_ = 0;
+    for (std::size_t t = 0; t < flags.size(); ++t) {
+        if (!(flags[t] & 1u)) {
+            continue;
+        }
+        float lo[2] = { st[6 * t], st[6 * t + 1] };
+        float hi[2] = { lo[0], lo[1] };
+        for (int k = 1; k < 3; ++k) {
+            for (int i = 0; i < 2; ++i) {
+                lo[i] = std::min(lo[i], st[6 * t + std::size_t(2 * k + i)]);
+                hi[i] = std::max(hi[i], st[6 * t + std::size_t(2 * k + i)]);
+            }
+        }
+        const int u0 = std::max(0, int(std::floor(lo[0] - 1e-3f)));
+        const int u1 = std::min(9, int(std::floor(hi[0] + 1e-3f)));
+        const int v0 = std::max(0, int(std::floor(lo[1] - 1e-3f)));
+        const int v1 = std::min(999, int(std::floor(hi[1] + 1e-3f)));
+        for (int v = v0; v <= v1; ++v) {
+            for (int u = u0; u <= u1; ++u) {
+                int32_t& entry = tileIndex[std::size_t(10 * v + u)];
+                if (entry < 0) {
+                    entry = compactTileCount_++;
+                }
+            }
+        }
+    }
+    compactTiles_.assign(std::size_t(compactTileCount_), 0);
+    for (int i = 0; i < kTileCount; ++i) {
+        if (tileIndex[std::size_t(i)] >= 0) {
+            compactTiles_[std::size_t(tileIndex[std::size_t(i)])] = 1001 + i;
+        }
+    }
 
     meshesSet_ = false;
     depthCurrent_ = false;
@@ -650,7 +694,11 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     if (s.ok()) {
         s = ensureBuffer(viewOwners_, owners.size() * sizeof(uint32_t));
     }
+    if (s.ok()) {
+        s = ensureBuffer(tileIndex_, tileIndex.size() * sizeof(int32_t));
+    }
     Upload upload;
+    upload.copy(bytesOf(tileIndex), tileIndex_);
     upload.copy(bytesOf(points), depthPoints_);
     upload.copy(bytesOf(depthTriangles), depthTriangles_);
     upload.copy(bytesOf(st), targetSt_);
@@ -722,14 +770,18 @@ GpuTexelPaint::setCamera(const Camera& camera)
         values.push_back(float(top[std::size_t(i)] - corner[std::size_t(i)]));
     }
     values.push_back(camera.perspective ? 1.f : 0.f);
-    values.push_back(float(camera.mapWidth));
-    values.push_back(float(camera.mapHeight));
-    if (!cameraSet_ || (camera.mapWidth != camera_.mapWidth) || (camera.mapHeight != camera_.mapHeight)) {
+    const std::array<int, 4> whole { 0, 0, int(camera.mapWidth), int(camera.mapHeight) };
+    for (float v : { float(camera.mapWidth), float(camera.mapHeight), 0.f, 0.f, 1.f, 1.f }) {
+        values.push_back(v);
+    }
+    if (!cameraSet_ || (camera.mapWidth != camera_.mapWidth) || (camera.mapHeight != camera_.mapHeight) || (viewRegion_ != whole)) {
         depthColour_.reset();
         depthAttachment_.reset();
         viewColour_.reset();
+        viewDepth_.reset();
         viewMap_.reset();
     }
+    viewRegion_ = whole;
     cameraSet_ = false;
     depthCurrent_ = false;
     viewCurrent_ = false;
@@ -841,15 +893,26 @@ GpuStatus
 GpuTexelPaint::recordViewMap(GpuRecordContext& ctx)
 {
     GpuStatus s;
+    const uint32_t width = uint32_t(viewRegion_[2]);
+    const uint32_t height = uint32_t(viewRegion_[3]);
+    const bool whole = (width == camera_.mapWidth) && (height == camera_.mapHeight);
+    if (viewColour_ && ((viewColour_->desc().width != width) || (viewColour_->desc().height != height))) {
+        viewColour_.reset();
+        viewDepth_.reset();
+        viewMap_.reset();
+    }
     if (!viewColour_) {
-        const uint64_t bytes = 2 * uint64_t(camera_.mapWidth) * camera_.mapHeight * kViewPixelBytes;
+        const uint64_t bytes = (whole ? 2 : 3) * uint64_t(width) * height * kViewPixelBytes;
         s = withinBudget(bytes);
         if (s.ok()) {
-            s = GpuTexture::createAttachment(device_, camera_.mapWidth, camera_.mapHeight, VK_FORMAT_R32G32B32A32_UINT, viewColour_);
+            s = GpuTexture::createAttachment(device_, width, height, VK_FORMAT_R32G32B32A32_UINT, viewColour_);
         }
     }
-    if (s.ok() && !depthAttachment_) {
-        s = GpuTexture::createDepthAttachment(device_, camera_.mapWidth, camera_.mapHeight, depthAttachment_);
+    if (s.ok() && whole && !depthAttachment_) {
+        s = GpuTexture::createDepthAttachment(device_, width, height, depthAttachment_);
+    }
+    if (s.ok() && !whole && !viewDepth_) {
+        s = GpuTexture::createDepthAttachment(device_, width, height, viewDepth_);
     }
     if (s.ok()) {
         s = ensureBuffer(viewMap_, viewColour_->packedBytes());
@@ -857,11 +920,23 @@ GpuTexelPaint::recordViewMap(GpuRecordContext& ctx)
     if (!s.ok()) {
         return s;
     }
+    // The region's own projection: clip space taken from the view's [u0, u0 + du] x [v0, v0 + dv]
+    // to the whole of [-1, 1], worked in double so that the whole view keeps the camera's rows.
+    const double u0 = double(viewRegion_[0]) / camera_.mapWidth;
+    const double v0 = double(viewRegion_[1]) / camera_.mapHeight;
+    const double du = double(viewRegion_[2]) / camera_.mapWidth;
+    const double dv = double(viewRegion_[3]) / camera_.mapHeight;
     ViewPush push {};
-    for (int i = 0; i < 16; ++i) {
-        push.rows[i] = float(camera_.viewProjection[std::size_t(i)]);
+    for (int i = 0; i < 4; ++i) {
+        const double* row = camera_.viewProjection.data() + 4 * i;
+        const double x = whole ? row[0] : (row[0] + (1. - 2. * u0) * row[3]) / du - row[3];
+        const double y = whole ? row[1] : (row[1] + (1. - 2. * v0) * row[3]) / dv - row[3];
+        push.rows[4 * i] = float(x);
+        push.rows[4 * i + 1] = float(y);
+        push.rows[4 * i + 2] = float(row[2]);
+        push.rows[4 * i + 3] = float(row[3]);
     }
-    s = ctx.beginRasterUint(*viewColour_, { 0u, 0u, 0u, 0u }, depthAttachment_.get(), 1.f);
+    s = ctx.beginRasterUint(*viewColour_, { 0u, 0u, 0u, 0u }, whole ? depthAttachment_.get() : viewDepth_.get(), 1.f);
     if (s.ok() && (depthTriangleCount_ > 0)) {
         s = ctx.draw(GpuRasterId::paint_view, GpuRasterBlend::Replace, { &depthPoints_, &depthTriangles_ }, bytesOf(push),
                      3 * depthTriangleCount_);
@@ -877,17 +952,183 @@ GpuTexelPaint::recordViewMap(GpuRecordContext& ctx)
 }
 
 GpuStatus
+GpuTexelPaint::useRegion(const std::array<int, 4>& region,
+                         Upload& upload)
+{
+    if (region == viewRegion_) {
+        return {};
+    }
+    const uint32_t limit = device_.info().maxImageDimension2D;
+    if ((region[2] <= 0) || (region[3] <= 0) || (uint32_t(region[2]) > limit) || (uint32_t(region[3]) > limit)) {
+        return failure(kTooLarge, "the view the brush samples is past the device's image size");
+    }
+    const std::vector<float> values { float(region[2]),
+                                      float(region[3]),
+                                      float(double(region[0]) / camera_.mapWidth),
+                                      float(double(region[1]) / camera_.mapHeight),
+                                      float(double(region[2]) / camera_.mapWidth),
+                                      float(double(region[3]) / camera_.mapHeight) };
+    upload.copy(bytesOf(values), cameraBuffer_, VkDeviceSize(kRegionFloat) * sizeof(float));
+    viewRegion_ = region;
+    viewCurrent_ = false;
+
+    return {};
+}
+
+GpuStatus
+GpuTexelPaint::planViewRegion(const Brush& brush,
+                              std::span<const Dab> dabs,
+                              Upload& upload)
+{
+    const double viewWidth = camera_.viewWidth;
+    const double viewHeight = camera_.viewHeight;
+    // The view points a dab paints: a surface footprint's texels may lie anywhere on the view.
+    std::vector<std::array<double, 4>> boxes;
+    if (brush.surfaceFootprint) {
+        boxes.push_back({ 0., 0., viewWidth, viewHeight });
+    } else {
+        for (const Dab& dab : dabs) {
+            const double r = std::max(dab.externalRadius, 0.);
+            const std::array<double, 4> box { std::max(dab.centerX - r, 0.), std::max(dab.centerY - r, 0.), std::min(dab.centerX + r, viewWidth),
+                                              std::min(dab.centerY + r, viewHeight) };
+            if ((box[0] <= box[2]) && (box[1] <= box[3])) {
+                boxes.push_back(box);
+            }
+        }
+    }
+    if (boxes.empty()) {
+        return {};
+    }
+    const std::array<double, 9>& t = brush.sourceTransform;
+    double lo[2] = { std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
+    double hi[2] = { -lo[0], -lo[1] };
+    int sign = 0;
+    bool bounded = true;
+    // A projective map takes a box on one side of its vanishing line to the hull of its corners.
+    for (const std::array<double, 4>& box : boxes) {
+        for (int k = 0; k < 4; ++k) {
+            const double x = (k & 1) ? box[2] : box[0];
+            const double y = (k & 2) ? box[3] : box[1];
+            const double w = t[6] * x + t[7] * y + t[8];
+            const int side = (w > 0.) ? 1 : ((w < 0.) ? -1 : 0);
+            bounded = bounded && (side != 0) && ((sign == 0) || (side == sign));
+            sign = side;
+            const double sx = (t[0] * x + t[1] * y + t[2]) / w / viewWidth * camera_.mapWidth;
+            const double sy = (t[3] * x + t[4] * y + t[5]) / w / viewHeight * camera_.mapHeight;
+            bounded = bounded && std::isfinite(sx) && std::isfinite(sy);
+            lo[0] = std::min(lo[0], sx);
+            lo[1] = std::min(lo[1], sy);
+            hi[0] = std::max(hi[0], sx);
+            hi[1] = std::max(hi[1], sy);
+        }
+    }
+    const double limit = device_.info().maxImageDimension2D;
+    if (!bounded || (hi[0] - lo[0] > limit) || (hi[1] - lo[1] > limit)) {
+        return failure(kTooLarge, "the view the brush samples is unbounded or past the device's image size");
+    }
+    const int x0 = int(std::floor(lo[0])) - kRegionMargin;
+    const int y0 = int(std::floor(lo[1])) - kRegionMargin;
+    const std::array<int, 4> wanted { x0, y0, int(std::ceil(hi[0])) + kRegionMargin - x0, int(std::ceil(hi[1])) + kRegionMargin - y0 };
+    const std::array<int, 4>& held = viewRegion_;
+    if ((held[0] <= wanted[0]) && (held[1] <= wanted[1]) && (held[0] + held[2] >= wanted[0] + wanted[2]) && (held[1] + held[3] >= wanted[1] + wanted[3])) {
+        return {};
+    }
+
+    return useRegion(wanted, upload);
+}
+
+GpuStatus
+GpuTexelPaint::planImage(const Image& image,
+                         Upload& upload)
+{
+    std::vector<float> params(32, 0.f);
+    params[0] = float(uint32_t(image.kind));
+    params[1] = float(image.width);
+    params[2] = float(image.height);
+    for (int i = 0; i < 6; ++i) {
+        params[std::size_t(4 + i)] = float(image.paintToImage[std::size_t(i)]);
+    }
+    // A world point as a row vector times the matrix: each output column, dotted with (x, y, z, 1).
+    const int columns[3] = { 0, 1, 3 };
+    for (int c = 0; c < 3; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            params[std::size_t(12 + 4 * c + r)] = float(image.worldToImage[std::size_t(4 * r + columns[c])]);
+        }
+    }
+    for (int r = 0; r < 4; ++r) {
+        params[std::size_t(24 + r)] = float(image.worldToView[std::size_t(4 * r + 2)]);
+    }
+    const bool hasImage = image.kind != Image::Kind::none;
+    const uint64_t bytes = hasImage ? uint64_t(image.width) * uint64_t(image.height) * 4 * sizeof(float) : 0;
+    if (hasImage && ((image.width <= 0) || (image.height <= 0) || (image.rgba.size() < std::size_t(bytes / sizeof(float))))) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the through image is smaller than its size");
+    }
+    GpuStatus s = ensureBuffer(imageParams_, params.size() * sizeof(float));
+    if (!s.ok()) {
+        return s;
+    }
+    upload.copy(bytesOf(params), imageParams_);
+    if (!hasImage || (image.owner && (image.owner == imageOwner_))) {
+        return s;
+    }
+    const uint64_t range = device_.info().maxStorageBufferRange;
+    if ((range > 0) && (bytes > range)) {
+        return failure(kTooLarge, "the through image is past the device's storage buffer range");
+    }
+    imageOwner_.reset();
+    image_.reset();
+    s = withinBudget(bytes);
+    if (s.ok()) {
+        s = ensureBuffer(image_, bytes);
+    }
+    if (s.ok()) {
+        upload.copy(std::as_bytes(image.rgba.first(std::size_t(bytes / sizeof(float)))), image_);
+        imageOwner_ = image.owner;
+    }
+
+    return s;
+}
+
+std::vector<GpuTexelPaint::PageKey>
+GpuTexelPaint::markedSources(int plane) const
+{
+    const int side = pagesPerSide();
+    const uint32_t* words = static_cast<const uint32_t*>(sourcesStaging_.mapped());
+    std::vector<PageKey> keys;
+    for (int tile = 0; tile < compactTileCount_; ++tile) {
+        for (int page = 0; page < side * side; ++page) {
+            if (words[std::size_t(tile) * std::size_t(side * side) + std::size_t(page)] != 0u) {
+                keys.push_back(PageKey { compactTiles_[std::size_t(tile)], plane, page % side, page / side });
+            }
+        }
+    }
+
+    return keys;
+}
+
+GpuStatus
 GpuTexelPaint::buildViewMap()
 {
     if (!meshesSet_ || !cameraSet_) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "the view map needs meshes and a camera");
     }
+    Upload upload;
+    GpuStatus s = useRegion({ 0, 0, int(camera_.mapWidth), int(camera_.mapHeight) }, upload);
+    if (s.ok()) {
+        s = stage(upload);
+    }
+    if (!s.ok()) {
+        return s;
+    }
     if (viewCurrent_ && depthCurrent_) {
         return {};
     }
     const bool drawDepth = !depthCurrent_;
-    const GpuStatus s = run([this, drawDepth](GpuRecordContext& ctx) {
-        GpuStatus r = drawDepth ? recordDepthMap(ctx) : GpuStatus();
+    s = run([this, drawDepth, &upload](GpuRecordContext& ctx) {
+        GpuStatus r = recordUpload(ctx, upload);
+        if (r.ok() && drawDepth) {
+            r = recordDepthMap(ctx);
+        }
         if (r.ok()) {
             r = recordViewMap(ctx);
         }
@@ -909,7 +1150,7 @@ GpuStatus
 GpuTexelPaint::readViewMap(std::vector<ViewPixel>& pixels)
 {
     GpuStatus s = buildViewMap();
-    const std::size_t count = std::size_t(camera_.mapWidth) * camera_.mapHeight;
+    const std::size_t count = std::size_t(viewRegion_[2]) * std::size_t(viewRegion_[3]);
     const VkDeviceSize bytes = VkDeviceSize(count) * kViewPixelBytes;
     GpuBuffer staging;
     if (s.ok()) {
@@ -1403,17 +1644,37 @@ GpuTexelPaint::layDabs(const Brush& brush,
     const std::vector<PageKey> paintKeys = brush.gutter ? targets : candidates;
 
     const bool readsBase = (brush.mode == Mode::eraser) || (brush.mode == Mode::reveal);
+    const bool cloning = (brush.mode == Mode::clone) || (brush.mode == Mode::cloneBase);
+    const bool through = (brush.mode == Mode::throughPaint) || (brush.mode == Mode::throughWorld);
+    const bool readsView = cloning || ((brush.mode == Mode::throughPaint) && (brush.image.kind == Image::Kind::projected));
 
-    // Pages are read before any slot is taken, so that a stopped read leaves the painter as it was.
+    // The region and image are planned with this call's upload; where it never reaches the device
+    // they are taken as not there, so that the next call uploads them again.
+    const auto forgetPlanned = [this]() {
+        viewRegion_ = {};
+        viewCurrent_ = false;
+        imageOwner_.reset();
+    };
     Upload upload;
-    std::vector<PageKey> baseRead;
-    VkDeviceSize baseAt = 0;
-    GpuStatus s = readsBase ? planBase(candidates, brush.readBase, upload, baseRead, baseAt) : GpuStatus();
+    GpuStatus s = readsView ? planViewRegion(brush, dabs, upload) : GpuStatus();
+    if (s.ok() && through) {
+        s = planImage(brush.image, upload);
+    }
     if (!s.ok()) {
+        forgetPlanned();
+
         return s;
     }
-    s = planPages(paintKeys, readPages, upload);
+    // Pages are read before any slot is taken, so that a stopped read leaves the painter as it was.
+    std::vector<PageKey> baseRead;
+    VkDeviceSize baseAt = 0;
+    s = readsBase ? planBase(candidates, brush.readBase, upload, baseRead, baseAt) : GpuStatus();
+    if (s.ok()) {
+        s = planPages(paintKeys, readPages, upload);
+    }
     if (!s.ok()) {
+        forgetPlanned();
+
         return s;
     }
     std::vector<SurfaceChunk> chunks;
@@ -1423,6 +1684,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
         s = planSurface(surfaceKeys, chunks, storeEntries);
     }
     if (!s.ok()) {
+        forgetPlanned();
         dropSurface();
         dropPages();
 
@@ -1532,6 +1794,25 @@ GpuTexelPaint::layDabs(const Brush& brush,
     if (s.ok()) {
         s = ensureBuffer(storeEntries_, storeEntries.size() * sizeof(int32_t));
     }
+    if (s.ok()) {
+        s = ensureBuffer(placeholder_, std::max(kPaintSlotBytes, kBaseSlotBytes));
+    }
+    // The clone modes' table of the pages they read: per page of the tiles the targets reach.
+    const std::size_t sourceEntries = cloning ? std::size_t(compactTileCount_) * std::size_t(side) * std::size_t(side) : 0;
+    const VkDeviceSize sourceBytes = VkDeviceSize(std::max<std::size_t>(sourceEntries, 1)) * sizeof(uint32_t);
+    if (s.ok() && cloning) {
+        s = withinBudget(sourceBytes <= sources_.size() ? 0 : 2 * sourceBytes);
+        if (s.ok() && (sourceBytes > device_.info().maxStorageBufferRange) && (device_.info().maxStorageBufferRange > 0)) {
+            s = failure(kTooLarge, "the pages a clone may read are past the device's storage buffer range");
+        }
+        if (s.ok()) {
+            s = ensureBuffer(sources_, sourceBytes);
+        }
+        if (s.ok() && (sourcesStaging_.size() < sourceBytes)) {
+            sourcesStaging_.reset();
+            s = GpuBuffer::createStaging(device_, sourceBytes, kGpuBufferDefaultUsage, sourcesStaging_);
+        }
+    }
     upload.copy(bytesOf(dabValues), dabs_);
     upload.copy(bytesOf(stopValues), stops_);
     upload.copy(bytesOf(dabEntries), dabEntries_);
@@ -1546,6 +1827,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
         s = stage(upload);
     }
     if (!s.ok()) {
+        forgetPlanned();
         dropSurface();
         dropPages();
 
@@ -1566,25 +1848,143 @@ GpuTexelPaint::layDabs(const Brush& brush,
                             brush.color[2],
                             float(std::max(brush.depthBias, kMinimumBias)),
                             uint32_t(brush.mode),
-                            0u,
-                            0u };
+                            int32_t(size_),
+                            int32_t(side),
+                            { { float(brush.sourceTransform[0]), float(brush.sourceTransform[1]), float(brush.sourceTransform[2]), 0.f },
+                              { float(brush.sourceTransform[3]), float(brush.sourceTransform[4]), float(brush.sourceTransform[5]), 0.f },
+                              { float(brush.sourceTransform[6]), float(brush.sourceTransform[7]), float(brush.sourceTransform[8]), 0.f } } };
+    DabPush probePush = dabPush;
+    probePush.flags |= kProbeFlag;
     const GutterPush gutterPush { uint32_t(targets.size()), int32_t(size_), 0u, 0u };
     const bool drawDepth = !depthCurrent_;
+    const bool drawView = readsView && !viewCurrent_;
+    const auto bound = [this](GpuBuffer& buffer) -> GpuBuffer* { return (buffer.size() > 0) ? &buffer : &placeholder_; };
+    const auto layDispatch = [&](GpuRecordContext& ctx, const DabPush& push) {
+        const bool fromBase = readsBase || (brush.mode == Mode::cloneBase);
+        return ctx.dispatch(GpuKernelId::paint_dabs,
+                            { &dabEntries_,
+                              &surfaceAtlas_,
+                              &targetTriangles_,
+                              &targetFlags_,
+                              &cameraBuffer_,
+                              &depthMap_,
+                              &dabs_,
+                              &stops_,
+                              &pre_,
+                              &out_,
+                              &mask_,
+                              &laid_,
+                              &dabBins_,
+                              fromBase ? bound(base_) : &pre_,
+                              readsView ? bound(viewMap_) : &placeholder_,
+                              &depthPoints_,
+                              &depthTriangles_,
+                              &viewOwners_,
+                              &targetSt_,
+                              &tileIndex_,
+                              cloning ? &sources_ : &placeholder_,
+                              through ? bound(image_) : &placeholder_,
+                              through ? &imageParams_ : &placeholder_ },
+                            push, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
+    };
+    const auto mapsDrawn = [&]() {
+        if (drawDepth) {
+            depthCurrent_ = true;
+            ++counters_.depthMaps;
+        }
+        if (drawView) {
+            viewCurrent_ = true;
+            ++counters_.viewMaps;
+        }
+    };
+    const auto failedRun = [&](const GpuStatus& status) {
+        depthCurrent_ = false;
+        forgetPlanned();
+        dropSurface();
+        dropPages();
+
+        return status;
+    };
+
+    // A clone reads pages no dab reaches: a first pass marks them, so that they are read and
+    // uploaded before the dabs are laid. A stroke's clone copies the paint as it was before the
+    // stroke, never its own dabs, so one pass of each serves every dab in the call.
+    bool mapsInFirstPass = false;
+    if (cloning) {
+        s = run([&](GpuRecordContext& ctx) {
+            GpuStatus r = recordUpload(ctx, upload);
+            if (r.ok() && drawDepth) {
+                r = recordDepthMap(ctx);
+            }
+            if (r.ok() && drawView) {
+                r = recordViewMap(ctx);
+            }
+            if (r.ok()) {
+                r = recordSurface(ctx, chunks);
+            }
+            if (r.ok()) {
+                r = ctx.fillBuffer(sources_, sourceBytes, 0u);
+            }
+            if (r.ok()) {
+                ctx.computeBarrier();
+                r = layDispatch(ctx, probePush);
+            }
+            if (r.ok()) {
+                r = ctx.copyBuffer(sources_, 0, sourcesStaging_, 0, sourceBytes);
+            }
+            return r;
+        });
+        if (!s.ok()) {
+            return failedRun(s);
+        }
+        mapsDrawn();
+        mapsInFirstPass = true;
+        const int plane = candidates.front().plane;
+        const std::vector<PageKey> sourceKeys = markedSources(plane);
+        Upload second;
+        std::vector<PageKey> sourceBase;
+        VkDeviceSize sourceBaseAt = 0;
+        s = (brush.mode == Mode::cloneBase) ? planBase(sourceKeys, brush.readBase, second, sourceBase, sourceBaseAt) : GpuStatus();
+        if (s.ok()) {
+            s = planPages(sourceKeys, readPages, second);
+        }
+        if (s.ok()) {
+            s = finishBase(second, sourceBase, sourceBaseAt);
+        }
+        std::vector<uint32_t> table(sourceEntries, 0u);
+        const uint32_t* marked = static_cast<const uint32_t*>(sourcesStaging_.mapped());
+        for (std::size_t i = 0, k = 0; s.ok() && (i < sourceEntries); ++i) {
+            if (marked[i] != 0u) {
+                table[i] = paintSlots_.find(sourceKeys[k++])->second + 1u;
+            }
+        }
+        if (s.ok() && readBack) {
+            s = planRead(readBack->keys, read);
+        }
+        second.copy(bytesOf(table), sources_);
+        if (s.ok()) {
+            s = stage(second);
+        }
+        if (!s.ok()) {
+            return failedRun(s);
+        }
+        upload = std::move(second);
+    }
 
     s = run([&](GpuRecordContext& ctx) {
         GpuStatus r = recordUpload(ctx, upload);
-        if (r.ok() && drawDepth) {
+        if (r.ok() && drawDepth && !mapsInFirstPass) {
             r = recordDepthMap(ctx);
         }
-        if (r.ok()) {
+        if (r.ok() && drawView && !mapsInFirstPass) {
+            r = recordViewMap(ctx);
+        }
+        if (r.ok() && !mapsInFirstPass) {
             r = recordSurface(ctx, chunks);
         }
         if (r.ok()) {
             ctx.computeBarrier();
-            r = ctx.dispatch(GpuKernelId::paint_dabs,
-                             { &dabEntries_, &surfaceAtlas_, &targetTriangles_, &targetFlags_, &cameraBuffer_, &depthMap_, &dabs_,
-                               &stops_, &pre_, &out_, &mask_, &laid_, &dabBins_, readsBase ? &base_ : &pre_ },
-                             dabPush, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
+            r = layDispatch(ctx, dabPush);
         }
         if (r.ok() && !targets.empty()) {
             ctx.computeBarrier();
@@ -1597,16 +1997,10 @@ GpuTexelPaint::layDabs(const Brush& brush,
         return r;
     });
     if (!s.ok()) {
-        depthCurrent_ = false;
-        viewCurrent_ = false;
-        dropSurface();
-        dropPages();
-
-        return s;
+        return failedRun(s);
     }
-    if (drawDepth) {
-        depthCurrent_ = true;
-        ++counters_.depthMaps;
+    if (!mapsInFirstPass) {
+        mapsDrawn();
     }
     if (readBack) {
         readBack->data->assign(readBack->keys.size() * std::size_t(kPageFloats), 0.f);
@@ -1755,6 +2149,8 @@ GpuTexelPaint::dropPages()
 {
     paintSlots_.clear();
     basePages_.clear();
+    image_.reset();
+    imageOwner_.reset();
     if (uploadStaging_.size() > kKeptStagingBytes) {
         uploadStaging_.reset();
     }

@@ -78,6 +78,9 @@ struct Mesh {
 Paint::PageKey pageKey(const TexelPages::PageKey& key);
 TexelPages::PageKey pageKey(const Paint::PageKey& key);
 
+// A through sampler's image as the device takes it; it points into image's rgba.
+Paint::Image image(const TexelSplat::ThroughImage& image);
+
 // A page as the device lays it out, Paint::kPageFloats floats, and back.
 void toFloats(const TexelPages::PageData& page, float* data);
 void fromFloats(const float* data, TexelPages::PageData* page);

@@ -442,8 +442,9 @@ public:
      * traced spot is often a caustic, its peak a hundred times its mean weight, with much of its light
      * in a wide, faint spread that carries the centroid of coma, a pupil phase or a cat-eye cut; levels
      * of the peak drop that spread. Each weight is instead rounded to a few steps per octave below the
-     * peak, down to a floor some octaves under it, and then the sum is normalised to 1 again: the
-     * rounding error is relative, so the faint spread keeps its light. Of a few step counts and
+     * peak, down to a floor some octaves under it, never coarser than kTextureLevels levels of the
+     * peak, and then the sum is normalised to 1 again: the rounding error is relative, so the faint
+     * spread keeps its light, and the bright octaves keep the spot's shape. Of a few step counts and
      * floors, the one with the fewest runs that keeps the centroid within 2% of its shift (plus 0.02
      * px) and the spread, the mean squared distance from the centroid, within 1.5% is used, or the
      * weights unrounded when none does. Equal weights stay equal.

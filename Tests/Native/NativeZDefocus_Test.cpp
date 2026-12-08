@@ -34,6 +34,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -4212,24 +4213,37 @@ TEST_F(NativeZDefocusTest, AutoLayersMatchADenseRenderOnAHighlightRamp)
         EXPECT_LE(rowDiffs[(std::size_t)y], 0.01 * rowSums[(std::size_t)y]) << "row " << y;
     }
 
-    // Past Hybrid's 16 pixel knee, where its slices thin out.
+    // Past Hybrid's 16 pixel knee, where its slices thin out. Slices off whole pixels of radius cut
+    // their discs' edges at other fractions of a pixel than Absolute's do, which alternates the
+    // line's slope from pixel to pixel around the dense one even where Hybrid slices more densely;
+    // a 1 2 1 filter cancels that alternation and keeps a step a slice spacing of 2 px or more
+    // leaves.
     const auto radiusAt = [width](int x) {
         return std::abs(x + 0.5 - width / 2.);
     };
+    const auto smoothed = [line](const RenderedPlane& plane,
+                                 int x) {
+        return 0.25 * (double)pixelAt(plane, x - 1, line, 0) + 0.5 * (double)pixelAt(plane, x, line, 0) + 0.25 * (double)pixelAt(plane, x + 1, line, 0);
+    };
     double denseSlope = 0.;
     double slopeError = 0.;
+    int worst = -1;
     int compared = 0;
-    for (int x = 0; x + 1 < width; ++x) {
-        if ((radiusAt(x) < 17.) || (radiusAt(x + 1) < 17.)) {
+    for (int x = 1; x + 2 < width; ++x) {
+        if ((radiusAt(x - 1) < 17.) || (radiusAt(x + 2) < 17.)) {
             continue;
         }
-        const double d = (double)pixelAt(dense, x + 1, line, 0) - (double)pixelAt(dense, x, line, 0);
-        const double h = (double)pixelAt(hybrid, x + 1, line, 0) - (double)pixelAt(hybrid, x, line, 0);
+        const double d = smoothed(dense, x + 1) - smoothed(dense, x);
+        const double h = smoothed(hybrid, x + 1) - smoothed(hybrid, x);
         denseSlope = std::max(denseSlope, std::abs(d));
-        slopeError = std::max(slopeError, std::abs(h - d));
+        if (std::abs(h - d) > slopeError) {
+            slopeError = std::abs(h - d);
+            worst = x;
+        }
         ++compared;
     }
     ASSERT_GT(compared, 0);
     ASSERT_GT(denseSlope, 0.);
+    std::printf("Hybrid slope error %.6f at x %d (radius %.1f), dense slope up to %.6f\n", slopeError, worst, worst >= 0 ? radiusAt(worst) : 0., denseSlope);
     EXPECT_LE(slopeError, 0.1 * denseSlope);
 }

@@ -1528,14 +1528,18 @@ runCount(const std::vector<float>& weights,
 }
 
 // Each weight rounded to steps steps per octave below peak, the octave of weights more than octaves
-// octaves under it taking the steps of the last.
+// octaves under it taking the steps of the last. No step is coarser than linear's: the moments the
+// choice checks are blind to a spot's shape, and a few steps across its bright octaves band a
+// lobed or elliptical spot into contours the grid squares off.
 std::vector<float>
 octaveRounded(const std::vector<float>& weights,
               float peak,
               int steps,
-              int octaves)
+              int octaves,
+              int linear)
 {
     std::vector<float> out(weights.size(), 0.f);
+    const double linearStep = (double)peak / linear;
 
     for (std::size_t i = 0; i < weights.size(); ++i) {
         const float w = weights[i];
@@ -1543,7 +1547,7 @@ octaveRounded(const std::vector<float>& weights,
             continue;
         }
         const int octave = std::clamp(std::ilogb((double)peak / (double)w), 0, octaves);
-        const double step = std::ldexp((double)peak / steps, -(octave + 1));
+        const double step = std::min(linearStep, std::ldexp((double)peak / steps, -(octave + 1)));
         out[i] = (float)(std::round(w / step) * step);
     }
 
@@ -1572,7 +1576,7 @@ BokehKernel::tracedQuantised() const
     std::size_t bestRuns = runCount(_weights, w);
     for (const int steps : kTracedStepsPerOctave) {
         for (const int octaves : kTracedOctaves) {
-            BokehKernel kernel(_haloX, _haloY, octaveRounded(_weights, peak, steps, octaves));
+            BokehKernel kernel(_haloX, _haloY, octaveRounded(_weights, peak, steps, octaves, kTextureLevels));
             if (!kernel.normalise()) {
                 continue;
             }

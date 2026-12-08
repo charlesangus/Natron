@@ -1180,8 +1180,9 @@ TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
     std::vector<double> hx, hy;
     ASSERT_TRUE(table->tracePoint(u, 1., 1, 400, &hx, &hy));
     const double toPx = rInf / table->thinLensRadiusAtInfinityMm();
-    // Splatted as the kernel splats the stop; the fan and the kernel's taps are both cut at the same
-    // fraction of their peaks, under which a handful of the 400 traced rays says little about a tap.
+    // Splatted as the kernel splats the stop. The fan and the drawn kernel are both cut at the same
+    // fraction of their peaks, under which a handful of the 400x400 traced rays says little about a
+    // tap. The gather's rounding is left out: it moves weights near any such cut across it.
     std::map<std::pair<int, int>, double> hits;
     for (size_t i = 0; i < hx.size(); ++i) {
         const double x = hx[i] * toPx, y = hy[i] * toPx;
@@ -1203,17 +1204,30 @@ TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
             fan.insert(h.first);
         }
     }
-    float meshedPeak = 0.f;
-    for (const float w : meshed.weights()) {
-        meshedPeak = std::max(meshedPeak, w);
+    const BokehKernel drawn = BokehKernel::fromTracedExact(lens, u * rInf, u * rInf, BokehShapeParams(), traced);
+    float drawnPeak = 0.f;
+    for (const float w : drawn.weights()) {
+        drawnPeak = std::max(drawnPeak, w);
     }
-    for (int dy = -meshed.haloY(); dy <= meshed.haloY(); ++dy) {
-        for (int dx = -meshed.haloX(); dx <= meshed.haloX(); ++dx) {
-            if (meshed.at(dx, dy) >= cut * meshedPeak) {
+    for (int dy = -drawn.haloY(); dy <= drawn.haloY(); ++dy) {
+        for (int dx = -drawn.haloX(); dx <= drawn.haloX(); ++dx) {
+            if (drawn.at(dx, dy) >= cut * drawnPeak) {
                 taps.emplace(dx, dy);
             }
         }
     }
+    // Rounded for the gather, the kernel reads no tap the drawn spot leaves dark.
+    ASSERT_EQ(meshed.haloX(), drawn.haloX());
+    ASSERT_EQ(meshed.haloY(), drawn.haloY());
+    int strays = 0;
+    for (int dy = -meshed.haloY(); dy <= meshed.haloY(); ++dy) {
+        for (int dx = -meshed.haloX(); dx <= meshed.haloX(); ++dx) {
+            if ((meshed.at(dx, dy) != 0.f) && (drawn.at(dx, dy) == 0.f)) {
+                ++strays;
+            }
+        }
+    }
+    EXPECT_EQ(strays, 0);
     size_t both = 0;
     for (const auto& t : taps) {
         both += fan.count(t);

@@ -83,11 +83,11 @@ shaderClasses()
 const char* const kSurface = "/Mat/Surface";
 
 HdMaterialNetwork2
-surfaceNetwork()
+surfaceNetwork(const std::string& nodeDef = "ND_standard_surface_surfaceshader")
 {
     HdMaterialNetwork2 network;
     HdMaterialNode2 surface;
-    surface.nodeTypeId = TfToken("ND_standard_surface_surfaceshader");
+    surface.nodeTypeId = TfToken(nodeDef);
     network.nodes[SdfPath(kSurface)] = surface;
     network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath(kSurface), TfToken("out") };
     return network;
@@ -379,6 +379,56 @@ TEST(MtlxMoonRayBackend, NormalMapFeedsTheMaterialsNormalMap)
     EXPECT_EQ(0, countNodes(translation, "ND_normalmap_float"));
     for (const MtlxApproximation& approximation : translation.approximations) {
         EXPECT_NE("normal", approximation.input);
+    }
+}
+
+TEST(MtlxMoonRayBackend, OpenPbrGeometryNormalMapFeedsTheMaterialsNormalMap)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_open_pbr_surface_surfaceshader");
+    addNode(network, "Noise", "ND_noise3d_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float");
+    connect(network, "Noise", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "geometry_normal");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* material = materialOf(translation);
+    ASSERT_NE(nullptr, material);
+    const MtlxNode* converter = upstreamOf(translation, *material, "input_normal");
+    ASSERT_NE(nullptr, converter);
+    EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
+    const MtlxNode* colour = upstreamOf(translation, *converter, "input");
+    ASSERT_NE(nullptr, colour);
+    EXPECT_EQ("ND_noise3d_vector3", colour->nodeDef);
+    EXPECT_EQ(0, countNodes(translation, "ND_normalmap_float"));
+    EXPECT_EQ(nullptr, upstreamOf(translation, *material, "independent_clearcoat_normal"));
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        EXPECT_NE("geometry_normal", approximation.input);
+    }
+}
+
+TEST(MtlxMoonRayBackend, OpenPbrCoatNormalMapFeedsTheIndependentClearcoatNormal)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("ND_open_pbr_surface_surfaceshader");
+    addNode(network, "Noise", "ND_noise3d_vector3");
+    addNode(network, "Bumps", "ND_normalmap_float");
+    connect(network, "Noise", "out", "Bumps", "in");
+    connect(network, "Bumps", "out", "Surface", "geometry_coat_normal");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* material = materialOf(translation);
+    ASSERT_NE(nullptr, material);
+    EXPECT_EQ(nullptr, upstreamOf(translation, *material, "input_normal"));
+    const MtlxNode* converter = upstreamOf(translation, *material, "independent_clearcoat_normal");
+    ASSERT_NE(nullptr, converter);
+    EXPECT_EQ("RgbToNormalMap", converter->nodeDef);
+    ASSERT_EQ(1u, material->parameters.count("use_independent_clearcoat_normal"));
+    EXPECT_TRUE(material->parameters.at("use_independent_clearcoat_normal").value.Get<bool>());
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        EXPECT_NE("geometry_coat_normal", approximation.input);
     }
 }
 

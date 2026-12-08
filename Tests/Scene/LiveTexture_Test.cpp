@@ -1587,6 +1587,40 @@ TEST_F(LiveTextureTest, AMissingNormalMapLeavesTheGeometrysNormal)
     EXPECT_TRUE(surfaceParameter(network, "normal").IsEmpty());
 }
 
+// The encoded tangent-space colour (0.5, 0.5, 1) decodes to the unperturbed normal.
+TEST_F(LiveTextureTest, AMissingTextureFeedingANormalMapGivesTheNeutralNormal)
+{
+    const std::string uri = uriOf("GoneNormalMapColour");
+    const PXR_NS::GfVec3f neutral(0.5f, 0.5f, 1.f);
+    const std::pair<const char*, const char*> cases[] = {
+        { "ND_normalmap_float", "in" },
+        { "ND_normalmap_vector2", "in" },
+        { "cycles_normal_map", "color" },
+        { "RgbToNormalMap", "input" },
+    };
+    for (const std::pair<const char*, const char*>& entry : cases) {
+        PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(uri, entry.second, "rgb");
+        network.nodes[PXR_NS::SdfPath(kSurfaceNode)].nodeTypeId = PXR_NS::TfToken(entry.first);
+        applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &network);
+
+        EXPECT_FALSE(hasTextureNode(network)) << entry.first;
+        EXPECT_EQ(0u, surfaceConnections(network, entry.second)) << entry.first;
+        EXPECT_EQ(PXR_NS::VtValue(neutral), surfaceParameter(network, entry.second)) << entry.first;
+    }
+
+    PXR_NS::HdMaterialNetwork2 cycles = makeTexturedNetwork(uri, "color", "rgb");
+    cycles.nodes[PXR_NS::SdfPath(kSurfaceNode)].nodeTypeId = PXR_NS::TfToken("cycles_normal_map");
+    applyFilter(LiveTextureSceneIndex::makeCyclesMaterialFilter(), &cycles);
+    EXPECT_EQ(0u, surfaceConnections(cycles, "color"));
+    EXPECT_EQ(PXR_NS::VtValue(neutral), surfaceParameter(cycles, "color"));
+
+    PXR_NS::HdMaterialNetwork2 other = makeTexturedNetwork(uri, "in", "rgb");
+    applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &other);
+    const PXR_NS::VtValue magenta = surfaceParameter(other, "in");
+    ASSERT_TRUE(magenta.IsHolding<PXR_NS::GfVec3f>());
+    EXPECT_EQ(PXR_NS::GfVec3f(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2]), magenta.UncheckedGet<PXR_NS::GfVec3f>());
+}
+
 TEST_F(LiveTextureTest, TheCyclesFilterTurnsATransformIntoAMappingNode)
 {
     const PXR_NS::SdfPath readerPath("/Material/Reader");

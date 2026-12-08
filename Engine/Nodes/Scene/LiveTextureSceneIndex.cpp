@@ -285,29 +285,55 @@ missingOutput(const GfVec4f& colour,
     return VtValue();
 }
 
+// Whether input is the encoded tangent-space colour a normal-map node of type decodes: MaterialX's
+// normalmap, Cycles' normal map node, or MoonRay's RgbToNormalMap.
+bool
+isNormalMapColour(const TfToken& type,
+                  const TfToken& input)
+{
+    static const TfToken cyclesNormalMap("cycles_normal_map");
+    static const TfToken rgbToNormalMap("RgbToNormalMap");
+    static const TfToken color("color");
+    static const TfToken rgb("input");
+    static const TfToken in("in");
+    static const std::string materialX("ND_normalmap_");
+
+    if (type == cyclesNormalMap) {
+        return input == color;
+    }
+    if (type == rgbToNormalMap) {
+        return input == rgb;
+    }
+
+    return (input == in) && (type.GetString().compare(0, materialX.size(), materialX) == 0);
+}
+
 void
 replaceWithMissingColour(HdMaterialNetworkInterface* network,
                          const TfToken& texture,
                          bool cycles)
 {
     // A colour has no value meaning "unperturbed" for a normal, so with the texture gone it keeps
-    // the geometry's. An authored fallback on the texture loses to the colour: it signals an error.
+    // the geometry's; a normal map's encoded colour gets the one that decodes to it. An authored
+    // fallback on the texture loses to the colour: it signals an error.
     static const TfToken normalInput("normal");
 
     const GfVec4f colour(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
+    const GfVec4f neutralNormal(0.5f, 0.5f, 1.f, 1.f);
     const TfToken textureType = network->GetNodeType(texture);
 
     for (const TfToken& node : network->GetNodeNames()) {
         if (node == texture) {
             continue;
         }
+        const TfToken nodeType = network->GetNodeType(node);
         for (const TfToken& input : network->GetNodeInputConnectionNames(node)) {
             const HdMaterialNetworkInterface::InputConnectionVector connections = network->GetNodeInputConnection(node, input);
             HdMaterialNetworkInterface::InputConnectionVector kept;
             VtValue value;
             for (const HdMaterialNetworkInterface::InputConnection& connection : connections) {
                 if (connection.upstreamNodeName == texture) {
-                    value = missingOutput(colour, textureType, connection.upstreamOutputName);
+                    value = missingOutput(isNormalMapColour(nodeType, input) ? neutralNormal : colour, textureType, connection.upstreamOutputName);
                 } else {
                     kept.push_back(connection);
                 }

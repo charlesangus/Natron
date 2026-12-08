@@ -858,15 +858,15 @@ public:
      **/
     void setSettings(const std::map<std::string, PXR_NS::VtValue>& settings);
 
-    // The sample cap in samples per pixel on every delegate; <= 0 for the delegate's default, the
-    // prim's samples if it sets them. MoonRay takes it as the pixel samples whose square reaches it
-    // (MoonRaySettings::pixelSamplesFor), so it may render more than the cap while counting up to it.
     /**
      * @brief The colour MaterialX constants are converted into, as Request::mtlxColour. A change of
      * its cacheKey() retranslates the materials and restarts.
      **/
     void setMtlxColour(const std::shared_ptr<const MtlxColour>& colour);
 
+    // The sample cap in samples per pixel on every delegate; <= 0 for the delegate's default, the
+    // prim's samples if it sets them. MoonRay takes it as the pixel samples whose square reaches it
+    // (MoonRaySettings::pixelSamplesFor), so it may render more than the cap while counting up to it.
     // A change restarts.
     void setMaxSamples(int samples);
 

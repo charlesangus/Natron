@@ -1,11 +1,10 @@
 # MaterialX
 
-MaterialX materials render in a renderer once it has a translation backend; Cycles
-and MoonRay get theirs in their own milestones, and a renderer without one is not
-translated. A renderer with a backend is given its own native nodes: Natron
-translates the material's MaterialX network when the renderer asks for it, and the
-renderer never sees MaterialX. Storm is not translated. It
-draws MaterialX through USD's own MaterialX support, as authored.
+Cycles and MoonRay translate MaterialX natively: Natron translates the material's
+MaterialX network into the renderer's own nodes when the renderer asks for it, and
+the renderer never sees MaterialX. A renderer without a translation backend is not
+translated and gets the material as authored; Storm draws it through USD's own
+MaterialX support.
 
 ## Getting a MaterialX material in
 
@@ -247,7 +246,8 @@ from closures.
   transforms.
 - **Expansions:** MoonRay maps have one output, so `separate2`, `separate3` and `separate4` become
   one `extract` per connected output. `dot` nodes are removed and their links joined, and an
-  unconnected `dot` becomes a constant of its type. `normalmap` feeds the material's normal input.
+  unconnected `dot` becomes a constant of its type. `normalmap` feeds the material's normal input;
+  on `open_pbr_surface`, one on `geometry_coat_normal` feeds the clearcoat's own normal.
   MoonRay's `switch` stops at `in5`, so a constant `which` that selects `in6` to `in10` has that
   input moved to `in1`. The worley `style` input is dropped at its default, the distance style,
   which is the only one MoonRay's worley noise has. Matrix values are passed in single precision,

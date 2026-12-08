@@ -322,7 +322,7 @@ All classes live in `Engine/Nodes/Scene/Mtlx/`.
   - Inlines nodegraphs that the backend does not map, using flattened `_`-joined names.
   - Applies the backend's mapping per node and rejects whole materials.
   - Output: a translated `MtlxNetwork` plus diagnostics.
-- **`MtlxBackend`** (an interface; `MtlxCyclesBackend` lives in M443 and `MtlxMoonrayBackend` in M442)
+- **`MtlxBackend`** (an interface, implemented by `MtlxCyclesBackend` and `MtlxMoonRayBackend`)
   - Holds the target context token and the atomic set it supports.
   - Provides per-node mappings: id rename, input renames and scales, swizzles, constants, and an expand hook.
   - Provides terminal mapping for surface, displacement and volume, and `fallback()`, the whole-material magenta.
@@ -352,4 +352,4 @@ Tests:
 
 - Storm look check: belongs with M445 - USDOpenPBR Node's own UAT, not this design (section 7). The GUI viewer drawing no geometry is a separate harness limit.
 - The `mtlx_ref` GUI cases in `engine`, `both` and `remap` (GLX lost on `:0`). `mtlx_ref_remap_moonray` in batch built no engine (an image-cache hit), so the remap evidence for usdMtlx comes from Cycles only.
-- Colour space on constants, and a non-default document `colorspace` (section 4).
+- A non-default document `colorspace` (section 4): whether usdMtlx folds it into each input's `colorSpace` is unverified.

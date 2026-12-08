@@ -1435,6 +1435,7 @@ GuiAppInstance::declareCurrentAppVariable_Python()
     std::stringstream ss;
 
     ss << appIDStr << " = " << NATRON_GUI_PYTHON_MODULE_NAME << ".natron.getGuiInstance(" << getAppID() << ") \n";
+    ss << "root = " << appIDStr << "\n";
 
     std::string script = ss.str();
     std::string err;

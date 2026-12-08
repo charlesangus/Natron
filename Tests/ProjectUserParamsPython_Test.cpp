@@ -31,6 +31,8 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Project.h"
 #include "Engine/UserKnobEdit.h"
 
@@ -51,6 +53,11 @@ protected:
     std::string app() const
     {
         return getApp()->getAppIDString();
+    }
+
+    KnobIntPtr projectInt(const std::string& name)
+    {
+        return std::dynamic_pointer_cast<KnobInt>(getApp()->getProject()->getKnobByName(name));
     }
 
     void expectValueError(const std::string& script)
@@ -116,4 +123,105 @@ TEST_F(ProjectUserParamsPythonTest, RefusesAClashingNameInTheUserKnobEditor)
 
     EXPECT_FALSE(bool(createUserKnob(getApp()->getProject().get(), spec, &error)));
     EXPECT_FALSE(error.empty());
+}
+
+TEST_F(ProjectUserParamsPythonTest, RootNamesTheApp)
+{
+    const std::string a = app();
+    std::string error;
+
+    ASSERT_TRUE(run("assert root is " + a + "\n", &error)) << error;
+}
+
+TEST_F(ProjectUserParamsPythonTest, ABlurSizeReadsProjectParamsThroughRootAndFollowsTheirEdits)
+{
+    const std::string a = app();
+    std::string error;
+    ASSERT_TRUE(run(a + ".createIntParam('shotNumber', 'Shot Number')\n" + a + ".shotNumber.set(3)\n", &error)) << error;
+    KnobIntPtr shotNumber = projectInt("shotNumber");
+    KnobIntPtr frameRange = projectInt("frameRange");
+    ASSERT_TRUE(bool(shotNumber));
+    ASSERT_TRUE(bool(frameRange));
+
+    NodePtr first = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR), PLUGIN_MAJOR_NATRON_BLUR);
+    NodePtr second = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR), PLUGIN_MAJOR_NATRON_BLUR);
+    ASSERT_TRUE(first && second);
+    KnobDoublePtr firstSize = std::dynamic_pointer_cast<KnobDouble>(first->getKnobByName(kBlurParamSize));
+    KnobDoublePtr secondSize = std::dynamic_pointer_cast<KnobDouble>(second->getKnobByName(kBlurParamSize));
+    ASSERT_TRUE(firstSize && secondSize);
+
+    const int firstFrame = frameRange->getValue(0);
+    ASSERT_NO_THROW(firstSize->setExpression(0, "root.frameRange.get()[0]", false, true));
+    ASSERT_NO_THROW(secondSize->setExpression(0, "root.shotNumber.get() * 2", false, true));
+    EXPECT_EQ(double(firstFrame), firstSize->getValue(0));
+    EXPECT_EQ(6., secondSize->getValue(0));
+
+    const U64 firstBefore = first->getHashValue();
+    const U64 secondBefore = second->getHashValue();
+
+    frameRange->setValue(firstFrame + 10, ViewSpec::all(), 0);
+    EXPECT_EQ(double(firstFrame + 10), firstSize->getValue(0));
+    EXPECT_NE(firstBefore, first->getHashValue());
+    EXPECT_EQ(secondBefore, second->getHashValue());
+
+    shotNumber->setValue(8);
+    EXPECT_EQ(16., secondSize->getValue(0));
+    EXPECT_NE(secondBefore, second->getHashValue());
+}
+
+TEST_F(ProjectUserParamsPythonTest, AProjectParamExpressionTracksTheParamsItReads)
+{
+    const std::string a = app();
+    std::string error;
+    ASSERT_TRUE(run(a + ".createIntParam('shotNumber', 'Shot Number')\n" + a + ".shotNumber.set(3)\n" + a + ".createIntParam('nextShot', 'Next Shot')\n", &error)) << error;
+    KnobIntPtr shotNumber = projectInt("shotNumber");
+    KnobIntPtr nextShot = projectInt("nextShot");
+    ASSERT_TRUE(shotNumber && nextShot);
+
+    ASSERT_NO_THROW(nextShot->setExpression(0, "root.shotNumber.get() + 1", false, true));
+    EXPECT_EQ(4, nextShot->getValue(0));
+
+    KnobI::ListenerDimsMap listeners;
+    shotNumber->getListeners(listeners);
+    EXPECT_TRUE(listeners.find(nextShot) != listeners.end());
+
+    shotNumber->setValue(10);
+    EXPECT_EQ(11, nextShot->getValue(0));
+}
+
+TEST_F(ProjectUserParamsPythonTest, ProjectParamsReadingEachOtherTerminate)
+{
+    const std::string a = app();
+    std::string error;
+    ASSERT_TRUE(run(a + ".createIntParam('cycleA', 'Cycle A')\n" + a + ".createIntParam('cycleB', 'Cycle B')\n", &error)) << error;
+    KnobIntPtr cycleA = projectInt("cycleA");
+    KnobIntPtr cycleB = projectInt("cycleB");
+    ASSERT_TRUE(cycleA && cycleB);
+
+    ASSERT_NO_THROW(cycleA->setExpression(0, "root.cycleB.get() + 1", false, false));
+    ASSERT_NO_THROW(cycleB->setExpression(0, "root.cycleA.get() + 1", false, false));
+
+    KnobI::ListenerDimsMap listenersOfA;
+    KnobI::ListenerDimsMap listenersOfB;
+    cycleA->getListeners(listenersOfA);
+    cycleB->getListeners(listenersOfB);
+    EXPECT_TRUE(listenersOfA.find(cycleB) != listenersOfA.end());
+    EXPECT_TRUE(listenersOfB.find(cycleA) != listenersOfB.end());
+
+    cycleA->getValue(0);
+    cycleB->getValue(0);
+    cycleA->setValue(5);
+    cycleB->getValue(0);
+}
+
+TEST_F(ProjectUserParamsPythonTest, AProjectParamReadingItselfThroughRootTerminates)
+{
+    const std::string a = app();
+    std::string error;
+    ASSERT_TRUE(run(a + ".createIntParam('selfRead', 'Self Read')\n", &error)) << error;
+    KnobIntPtr selfRead = projectInt("selfRead");
+    ASSERT_TRUE(bool(selfRead));
+
+    ASSERT_NO_THROW(selfRead->setExpression(0, "root.selfRead.get() + 1", false, false));
+    selfRead->getValue(0);
 }

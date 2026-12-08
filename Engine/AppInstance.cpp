@@ -2754,6 +2754,7 @@ AppInstance::declareCurrentAppVariable_Python()
     std::stringstream ss;
 
     ss << "app" << _imp->_appID + 1 << " = " << NATRON_ENGINE_PYTHON_MODULE_NAME << ".natron.getInstance(" << _imp->_appID << ") \n";
+    ss << "root = app" << _imp->_appID + 1 << "\n";
     if (appPTR->isBackground()) {
         ss << "app = app1\n";
     }

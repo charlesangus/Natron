@@ -3221,7 +3221,7 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
     if (appID != "app") {
         ss << tabStr << "app = " << appID << "\n";
     }
-
+    ss << tabStr << "root = " << appID << "\n";
 
     //Define all nodes reachable through expressions in the scope
 
@@ -3284,6 +3284,14 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         ss << tabStr << "thisNode = " << node->getScriptName_mt_safe() <<  "\n";
         ss << tabStr << "thisParam = thisNode." << name << "\n";
         ///Now define the variables in the scope
+        ss << tabStr << "random = thisParam.random\n";
+        ss << tabStr << "randomInt = thisParam.randomInt\n";
+        ss << tabStr << "curve = thisParam.curve\n";
+    }
+    if (dynamic_cast<Project*>(holder)) {
+        // Not appID.<name>: only declared parameters are attributes of the app, and this must
+        // name every project parameter the expression can sit on.
+        ss << tabStr << "thisParam = " << appID << ".getProjectParam('" << name << "')\n";
         ss << tabStr << "random = thisParam.random\n";
         ss << tabStr << "randomInt = thisParam.randomInt\n";
         ss << tabStr << "curve = thisParam.curve\n";

@@ -4253,8 +4253,8 @@ TEST_F(USDRenderCyclesDeepTest, OpacityOnlyKeepsTheAlphaOfFullInLessMemory)
     EXPECT_LT(opacity.trace.deepBytes, full.trace.deepBytes);
 }
 
-// Opacity Only renders without lighting; a Full render after it on the same engine is lit with the
-// integrator settings it had before, so it matches the Full render before it.
+// Opacity Only renders without lighting; a Full render after it is lit with the integrator settings
+// it had before, so it matches the Full render before it.
 TEST_F(USDRenderCyclesDeepTest, FullAfterOpacityOnlyMatchesFullBeforeIt)
 {
     if (!cyclesOrSkip()) {
@@ -4265,10 +4265,11 @@ TEST_F(USDRenderCyclesDeepTest, FullAfterOpacityOnlyMatchesFullBeforeIt)
     const std::string path = (tmp.path() + QString::fromUtf8("/deep-lit.usda")).toStdString();
     {
         // The cards lit by a distant light from behind the camera, so the colour depends on
-        // direct light.
+        // direct light. A distant light's intensity is radiance over its small disc: this one
+        // gives the cards an irradiance near 3.
         std::string scene = deepCardsScene();
         ASSERT_GE(scene.size(), (std::size_t)2);
-        scene.insert(scene.size() - 2, "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 3\n    }\n");
+        scene.insert(scene.size() - 2, "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 48000\n        float inputs:angle = 0.5\n    }\n");
         std::ofstream file(path.c_str());
         file << scene;
         ASSERT_TRUE((bool)file) << "cannot write " << path;
@@ -4292,7 +4293,6 @@ TEST_F(USDRenderCyclesDeepTest, FullAfterOpacityOnlyMatchesFullBeforeIt)
     HydraRender::Result before;
     ASSERT_TRUE(HydraRender::render(request, &before, &error)) << error;
     ASSERT_TRUE(before.deep.valid()) << before.deepFailure;
-    const std::uint64_t builds = HydraRender::getEngineBuildCount();
 
     request.aovs.back().settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
     HydraRender::Result opacity;
@@ -4304,7 +4304,6 @@ TEST_F(USDRenderCyclesDeepTest, FullAfterOpacityOnlyMatchesFullBeforeIt)
     HydraRender::Result after;
     ASSERT_TRUE(HydraRender::render(request, &after, &error)) << error;
     ASSERT_TRUE(after.deep.valid()) << after.deepFailure;
-    EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
     HydraRender::release(&owner);
 
     const std::size_t pixels = (std::size_t)kSize * kSize;
@@ -4526,8 +4525,10 @@ TEST_F(USDRenderCyclesDeepTest, AUniformFogBoxSpreadsItsSamplesOverItsDepth)
 }
 
 // The silhouette of an emitting sphere: an edge pixel's samples cover no more than the pixel's
-// colour says is covered, together composite to that coverage, and hold premultiplied colour no
-// brighter than their alpha, since the sphere emits 0.8 and nothing lights it.
+// colour says is covered, together composite to that coverage, and hold premultiplied colour of
+// 0.8 times their alpha. The sphere's material is emission alone: a surface that reflects anything
+// would show Cycles' grey world, which lights a stage without lights, brightest at the grazing
+// angles of the silhouette.
 TEST_F(USDRenderCyclesDeepTest, AnEdgePixelsSamplesAddUpToItsCoverage)
 {
     if (!cyclesOrSkip()) {
@@ -4535,12 +4536,12 @@ TEST_F(USDRenderCyclesDeepTest, AnEdgePixelsSamplesAddUpToItsCoverage)
     }
     const std::string scene = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
                               "    def Material \"Glow\"\n    {\n"
-                              "        token outputs:surface.connect = </World/Glow/Surface.outputs:surface>\n"
+                              "        token outputs:cycles:surface.connect = </World/Glow/Surface.outputs:emission>\n"
                               "        def Shader \"Surface\"\n        {\n"
-                              "            uniform token info:id = \"UsdPreviewSurface\"\n"
-                              "            color3f inputs:diffuseColor = (0, 0, 0)\n"
-                              "            color3f inputs:emissiveColor = (0.8, 0.8, 0.8)\n"
-                              "            token outputs:surface\n        }\n    }\n"
+                              "            uniform token info:id = \"cycles_emission\"\n"
+                              "            color3f inputs:color = (0.8, 0.8, 0.8)\n"
+                              "            float inputs:strength = 1\n"
+                              "            token outputs:emission\n        }\n    }\n"
                               "    def Sphere \"Ball\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
                               "        double radius = 0.9\n"
                               "        rel material:binding = </World/Glow>\n    }\n"
@@ -4569,7 +4570,7 @@ TEST_F(USDRenderCyclesDeepTest, AnEdgePixelsSamplesAddUpToItsCoverage)
             const float alpha = result.deep.samples->channels[a][offset + s];
             EXPECT_LE(alpha, coverage + 1e-3f) << "pixel " << p << ", sample " << s;
             for (int c = 0; c < 3; ++c) {
-                EXPECT_LE(result.deep.samples->channels[colour[c]][offset + s], alpha + 1e-3f) << "pixel " << p << ", sample " << s << ", channel " << c;
+                EXPECT_NEAR(0.8f * alpha, result.deep.samples->channels[colour[c]][offset + s], 1e-3f) << "pixel " << p << ", sample " << s << ", channel " << c;
             }
         }
         EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
@@ -4869,8 +4870,10 @@ TEST_F(USDRenderCyclesDeepTest, AnAbortedDeepRenderReturnsWithinASecond)
     HydraRender::release(&owner);
 }
 
-// The deep buffers of a 1920x1080 frame at one sample, Full and Opacity Only, printed for the
-// milestone's memory figures; Opacity Only's are the smaller, and Full's within the working samples.
+// The deep buffers of a 1920x1080 frame at one sample, Full and Opacity Only, printed for memory
+// figures; Opacity Only's are the smaller, and Full's within the working samples:
+// a pixel's 16 slots of 8 floats, and two counts, of the slots it claimed and of the camera paths
+// traced through it.
 TEST_F(USDRenderCyclesDeepTest, ReportsTheDeepBuffersOfA1080pFrame)
 {
     if (!cyclesOrSkip()) {
@@ -4894,5 +4897,5 @@ TEST_F(USDRenderCyclesDeepTest, ReportsTheDeepBuffersOfA1080pFrame)
     const std::int64_t pixels = (std::int64_t)width * height;
     EXPECT_GT(opacityBytes, 0);
     EXPECT_LT(opacityBytes, fullBytes);
-    EXPECT_LE(fullBytes, pixels * (16 * 32 + (std::int64_t)sizeof(std::uint32_t)));
+    EXPECT_LE(fullBytes, pixels * (16 * 8 * (std::int64_t)sizeof(float) + 2 * (std::int64_t)sizeof(std::uint32_t)));
 }

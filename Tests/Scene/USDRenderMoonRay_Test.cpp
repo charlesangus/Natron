@@ -3233,7 +3233,14 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMat
     }
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
-    const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));
+    // deepScene's Sun is radiance 3 over a disc of half a degree, which leaves the Veil near black:
+    // here it gives an irradiance near 3, so a render without light differs from a lit one.
+    std::string scene = deepScene(true, 0.);
+    const std::string dimSun = "float inputs:intensity = 3\n";
+    const std::size_t sun = scene.find(dimSun);
+    ASSERT_NE(std::string::npos, sun);
+    scene.replace(sun, dimSun.size(), "float inputs:intensity = 48000\n        float inputs:angle = 0.5\n");
+    const std::string path = writeDeepScene(tmp, "veil-back-lit.usda", scene);
     ASSERT_FALSE(path.empty());
     NodePtr reader;
     NodePtr node = createGraph(path.c_str(), &reader);

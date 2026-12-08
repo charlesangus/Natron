@@ -42,6 +42,7 @@
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Tests/Scene/GeoSceneIndexFixtures.h"
 
 #include <pxr/base/gf/matrix4d.h>
@@ -1464,6 +1465,92 @@ TEST(GeoSceneIndex, AStandInFlattensInstancersNestedInItsPrototype)
         EXPECT_EQ(corners[7], GfVec3f(5.f, 2.f, 0.f)) << mode;
 
         EXPECT_EQ(pointsOf(index->GetPrim(standInOf(root, "centroid"))), VtVec3fArray({ GfVec3f(2.5f, 1.f, 0.f) })) << mode;
+    }
+}
+
+namespace {
+
+void
+expectNear(const GfVec3d& actual,
+           const GfVec3d& expected,
+           const std::string& what)
+{
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_NEAR(actual[k], expected[k], 1e-5) << what << " axis " << k;
+    }
+}
+
+} // namespace
+
+TEST(GeoSceneIndex, NativeBoundsMatchTheServedExtentOfWidePointsAndCurves)
+{
+    const std::vector<std::pair<std::string, GeoDetailConstPtr>> details = {
+        { "points with pscale", makePoints(0.25f) },
+        { "points with default widths", makePoints(0.f) },
+        { "one curve", makeCurve() },
+        { "two curves", makeCurves() },
+    };
+    for (const auto& [name, detail] : details) {
+        const GeoSceneIndexRefPtr index = serve(detail);
+        const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+        ASSERT_TRUE(convert != nullptr) << name;
+        std::size_t checked = 0;
+        for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+            const GeoUsdPrimKindEnum kind = convert->partitionKind(partition);
+            if ((kind != eGeoUsdPrimPoints) && (kind != eGeoUsdPrimCurves)) {
+                continue;
+            }
+            ++checked;
+            const SdfPath path = convert->partitionPath(partition);
+            const std::string what = name + " " + path.GetString();
+            EXPECT_GT(convert->partitionWidthPadding(partition), 0.f) << what;
+            const HdExtentSchema extent = HdExtentSchema::GetFromParent(index->GetPrim(index->indexPath(path)).dataSource);
+            const GfVec3d lo = typed<GfVec3d>(extent.GetMin());
+            const GfVec3d hi = typed<GfVec3d>(extent.GetMax());
+
+            GeoBounds byPartition, byPrim;
+            ASSERT_TRUE(GeoViewerLayer::partitionBounds(*convert, partition, &byPartition)) << what;
+            expectNear(GfVec3d(byPartition.min[0], byPartition.min[1], byPartition.min[2]), lo, what + " partition min");
+            expectNear(GfVec3d(byPartition.max[0], byPartition.max[1], byPartition.max[2]), hi, what + " partition max");
+            ASSERT_TRUE(GeoViewerLayer::primBounds(*convert, path.GetString(), &byPrim)) << what;
+            expectNear(GfVec3d(byPrim.min[0], byPrim.min[1], byPrim.min[2]), lo, what + " prim min");
+            expectNear(GfVec3d(byPrim.max[0], byPrim.max[1], byPrim.max[2]), hi, what + " prim max");
+        }
+        EXPECT_GT(checked, 0u) << name;
+    }
+}
+
+TEST(GeoSceneIndex, AStandInCoversTheServedExtentOfWidePoints)
+{
+    for (const GeoUsdConvertOptions& options : { GeoUsdConvertOptions(), nativeOptions() }) {
+        const bool native = options.packedMode == eGeoUsdPackedNativeInstances;
+        const std::string mode = native ? "native" : "point instancer";
+        const GeoSceneIndexRefPtr index = serve(makeLodCopies({ "full", "box", "centroid" }, makePoints(0.25f)), SdfPath::AbsoluteRootPath(), options);
+        const std::map<SdfPath, TfToken> prims = pullAll(*index);
+        const SdfPath root = native ? nativeRoot() : lodRoot();
+
+        SdfPath gprim;
+        for (const auto& [path, type] : prims) {
+            if (path.HasPrefix(root) && (type == HdPrimTypeTokens->points)) {
+                gprim = path;
+            }
+        }
+        ASSERT_FALSE(gprim.IsEmpty()) << mode;
+        const HdExtentSchema extent = HdExtentSchema::GetFromParent(index->GetPrim(gprim).dataSource);
+        const GfVec3d lo = typed<GfVec3d>(extent.GetMin());
+        const GfVec3d hi = typed<GfVec3d>(extent.GetMax());
+        const VtVec3fArray positions = pointsOf(index->GetPrim(gprim));
+        ASSERT_FALSE(positions.empty()) << mode;
+        EXPECT_LT(lo[0], double(positions[0][0])) << mode;
+
+        const VtVec3fArray corners = pointsOf(index->GetPrim(standInOf(root, "box")));
+        ASSERT_EQ(corners.size(), 8u) << mode;
+        expectNear(GfVec3d(corners[0]), lo, mode + " box min");
+        expectNear(GfVec3d(corners[7]), hi, mode + " box max");
+
+        const VtVec3fArray centroid = pointsOf(index->GetPrim(standInOf(root, "centroid")));
+        ASSERT_EQ(centroid.size(), 1u) << mode;
+        expectNear(GfVec3d(centroid[0]), (lo + hi) * 0.5, mode + " centroid");
     }
 }
 

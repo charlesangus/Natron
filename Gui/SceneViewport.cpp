@@ -161,9 +161,11 @@
 #include <pxr/imaging/glf/simpleLight.h>
 #include <pxr/imaging/glf/simpleMaterial.h>
 #include <pxr/imaging/hd/legacyRenderControlInterface.h>
+#include <pxr/imaging/hd/purposeSchema.h>
 #include <pxr/imaging/hd/renderer.h>
 #include <pxr/imaging/hd/selection.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/selectionTracker.h>
 #include <pxr/imaging/hdx/taskControllerSceneIndex.h>
@@ -693,6 +695,29 @@ nativePathFor(const SdfPath& prefix,
     }
 
     return SdfPath();
+}
+
+/**
+ * Whether framing counts the prim @p index serves at @p path, as UsdGeomBBoxCache with the
+ * default and proxy purposes counts a stage prim: visible, and of one of those purposes.
+ **/
+bool
+nativeFramed(const HdSceneIndexBase& index,
+             const SdfPath& path)
+{
+    const HdSceneIndexPrim prim = index.GetPrim(path);
+    if (const HdBoolDataSourceHandle visibility = HdVisibilitySchema::GetFromParent(prim.dataSource).GetVisibility()) {
+        if (!visibility->GetTypedValue(0.f)) {
+            return false;
+        }
+    }
+    if (const HdTokenDataSourceHandle purpose = HdPurposeSchema::GetFromParent(prim.dataSource).GetPurpose()) {
+        const TfToken value = purpose->GetTypedValue(0.f);
+
+        return value.IsEmpty() || (value == HdRenderTagTokens->geometry) || (value == HdRenderTagTokens->proxy);
+    }
+
+    return true;
 }
 
 // Published so that a harness can hold the viewer to display states never editing the stage.
@@ -8240,8 +8265,14 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
         if (stage) {
             range = bboxes.ComputeWorldBound(stage->GetPseudoRoot()).ComputeAlignedRange();
         }
-        if (nativeDetail && (!nativeDetail->pointMap().empty() || !nativeDetail->primitiveMap().empty())) {
-            unionNative(&range, geoDetailBounds(*nativeDetail));
+        if (nativeDetail) {
+            for (std::size_t partition = 0; partition < native->partitionCount(); ++partition) {
+                GeoBounds partitionBounds;
+                if (nativeFramed(*_imp->geoSceneIndex, _imp->geoSceneIndex->indexPath(native->partitionPath(partition)))
+                    && GeoViewerLayer::partitionBounds(*native, partition, &partitionBounds)) {
+                    unionNative(&range, partitionBounds);
+                }
+            }
         }
         std::lock_guard<std::mutex> summaryLock(_imp->summaryMutex);
         _imp->pivotBounds = range;

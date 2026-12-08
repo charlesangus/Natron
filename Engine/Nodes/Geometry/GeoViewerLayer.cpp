@@ -398,11 +398,19 @@ GeoViewerLayer::partitionBounds(const GeoUsdConvert& convert,
     for (std::size_t point : convert.partitionPoints(partition)) {
         addPoint(GeoOffset(point));
     }
-    if (any && bounds) {
+    if (!any) {
+        return false;
+    }
+    const double pad = convert.partitionWidthPadding(partition);
+    for (int i = 0; i < 3; ++i) {
+        out.min[i] -= pad;
+        out.max[i] += pad;
+    }
+    if (bounds) {
         *bounds = out;
     }
 
-    return any;
+    return true;
 } // GeoViewerLayer::partitionBounds
 
 bool

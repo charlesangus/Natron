@@ -623,6 +623,13 @@ public:
     const std::vector<std::size_t>& partitionPoints(std::size_t partition) const;
 
     /**
+     * @brief How far a points or curves partition draws beyond its positions, by which its served
+     * extent is padded: geoUsdWidthPadding() of its widths. 0 for the other kinds and without
+     * widths. Builds the partition's values when its widths come from the detail. Any thread.
+     **/
+    float partitionWidthPadding(std::size_t partition) const;
+
+    /**
      * @brief The converts of the prototypes of a partition holding packed geometry, one per
      * distinct packed detail, in the order the instancer lists them; empty for the other kinds.
      * Their specs sit at their paths in this convert.
@@ -830,6 +837,12 @@ std::vector<PXR_NS::SdfPath> geoUsdRangeMatrixTransforms(const std::vector<const
  * same points, normals, other vectors and packed transforms on every frame: every one any of them keeps, sorted.
  **/
 std::vector<PXR_NS::SdfPath> geoUsdRangeKeptValues(const std::vector<const GeoUsdConvert*>& converts);
+
+/**
+ * @brief Half the widest of @p widths, a float array: how far points or curves of those widths
+ * reach beyond their positions, as UsdGeom's ComputeExtent pads them. 0 for anything else.
+ **/
+float geoUsdWidthPadding(const PXR_NS::VtValue& widths);
 
 /** @brief GeoMatrix4 (column vectors) as a GfMatrix4d (row vectors), and back. */
 PXR_NS::GfMatrix4d geoUsdMatrix(const GeoMatrix4& m);

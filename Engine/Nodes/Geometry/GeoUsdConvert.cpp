@@ -1571,6 +1571,19 @@ uniformDict(const GeoAttribute& a,
 
 } // namespace
 
+float
+geoUsdWidthPadding(const VtValue& widths)
+{
+    float widest = 0.f;
+    if (widths.IsHolding<VtFloatArray>()) {
+        for (const float width : widths.UncheckedGet<VtFloatArray>()) {
+            widest = std::max(widest, width);
+        }
+    }
+
+    return 0.5f * widest;
+}
+
 GfMatrix4d
 geoUsdMatrix(const GeoMatrix4& m)
 {
@@ -4454,6 +4467,21 @@ GeoUsdConvert::partitionPrototypes(std::size_t partition) const
     return _partitions.at(partition)->prototypes;
 }
 
+float
+GeoUsdConvert::partitionWidthPadding(std::size_t partition) const
+{
+    const Partition& p = *_partitions.at(partition);
+    if ((p.kind != eGeoUsdPrimPoints) && !isCurveKind(p.kind)) {
+        return 0.f;
+    }
+    VtValue widths;
+    if (!field(p.path.AppendProperty(UsdGeomTokens->widths), SdfFieldKeys->Default, &widths)) {
+        return 0.f;
+    }
+
+    return geoUsdWidthPadding(widths);
+}
+
 GeoUsdPrimKindEnum
 GeoUsdConvert::partitionKind(std::size_t partition) const
 {
@@ -5408,8 +5436,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     }
 
     if (!points.empty() && ((p.kind == eGeoUsdPrimPoints) || isCurveKind(p.kind))) {
-        // Points and curves draw half their width beyond their positions.
-        float widest = 0.f;
+        float padding = 0.f;
         for (const PropertyPlan& plan : p.properties) {
             if (plan.name != UsdGeomTokens->widths) {
                 continue;
@@ -5419,15 +5446,13 @@ GeoUsdConvert::buildValues(const Partition& p,
                 const auto authored = values.find(p.path.AppendProperty(plan.name));
                 widths = (authored != values.end()) ? &authored->second : nullptr;
             }
-            if (widths && widths->IsHolding<VtFloatArray>()) {
-                for (const float width : widths->UncheckedGet<VtFloatArray>()) {
-                    widest = std::max(widest, width);
-                }
+            if (widths) {
+                padding = std::max(padding, geoUsdWidthPadding(*widths));
             }
         }
-        if (widest > 0.f) {
+        if (padding > 0.f) {
             VtVec3fArray extent = extentOf(points);
-            const GfVec3f pad(0.5f * widest);
+            const GfVec3f pad(padding);
             extent[0] -= pad;
             extent[1] += pad;
             values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);

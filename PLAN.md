@@ -903,6 +903,7 @@ future core work has solid ground to build on.
 | M843 | Paint Into Storm UDIM Texture | todo | M842 |  | E9 | F11 |  | [M843-paint-into-storm-udim-texture.md](PLAN/MILESTONES/M843-paint-into-storm-udim-texture.md) |
 | M844 | Async Paint Undo And Sync | todo | M843 |  | E9 | F11 |  | [M844-async-paint-undo-and-sync.md](PLAN/MILESTONES/M844-async-paint-undo-and-sync.md) |
 | M845 | GPU Clone And Smear Brushes | todo | M842 |  | E9 | F11 |  | [M845-gpu-clone-and-smear-brushes.md](PLAN/MILESTONES/M845-gpu-clone-and-smear-brushes.md) |
+| M846 | USDRender Refine Stale Owner Fix | todo | - |  | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |
 
 # Epics
 

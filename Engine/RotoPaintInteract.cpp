@@ -28,7 +28,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <limits>
+#include <stdexcept>
 
 #include <QCoreApplication>
 #include <QLineF>
@@ -937,7 +939,19 @@ RotoPaintInteract::makeStroke(bool prepareForLater,
         }
         std::string name = context->generateUniqueName(itemName);
         strokeBeingPaint.reset( new RotoStrokeItem( strokeType, context, name, RotoLayerPtr() ) );
-        strokeBeingPaint->createNodes(false);
+        try {
+            strokeBeingPaint->createNodes(false);
+        } catch (const std::exception& e) {
+            // Called from tool and pen events, which an exception must not leave: the stroke is
+            // dropped and the host reports why it cannot paint.
+            strokeBeingPaint->deactivateNodes();
+            strokeBeingPaint.reset();
+            const std::string message = std::string("Cannot paint with this brush: ") + e.what();
+            std::cerr << message << std::endl;
+            context->getNode()->setPersistentMessage(eMessageTypeError, message);
+
+            return;
+        }
     }
 
     assert(strokeBeingPaint);
@@ -1649,7 +1663,7 @@ RotoPaintInteract::finishStroke()
 {
     RotoContextPtr context = getContext();
 
-    assert(strokeBeingPaint);
+    // A pen-up has no stroke when makeStroke() could not create the stroke's nodes.
     if (!strokeBeingPaint) {
         return;
     }

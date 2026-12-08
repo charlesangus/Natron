@@ -27,8 +27,11 @@
 
 #include "Global/Macros.h"
 
+#include <exception>
 #include <list>
+#include <sstream>
 #include <string>
+#include <typeinfo>
 #include <utility>
 
 #include <gtest/gtest.h>
@@ -40,12 +43,17 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
+#include "Engine/Plugin.h"
 #include "Engine/Project.h"
+#include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPaint.h"
@@ -175,6 +183,118 @@ paintThroughBuilder(const RotoPaintInteractPtr& interact,
     EXPECT_EQ(2, found);
 } // paintThroughBuilder
 
+// The arguments RotoDrawableItem::createNodes() creates a stroke's effect node with.
+CreateNodeArgs
+smearNodeArgs()
+{
+    CreateNodeArgs args(PLUGINID_NATRON_ROTOSMEAR, NodeCollectionPtr());
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropTrustPluginID, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true);
+
+    return args;
+}
+
+/**
+ * Where creating a RotoSmear node stops, for a remote run: whether the plug-in is found and
+ * creatable, then what loading a node of it throws, done as AppInstance::createNodeInternal()
+ * does, which reports an exception with an empty message as a silent failure.
+ **/
+std::string
+diagnoseSmearNodeCreation(const AppInstancePtr& app)
+{
+    std::ostringstream out;
+    Plugin* plugin = 0;
+    try {
+        plugin = appPTR->getPluginBinary(QString::fromUtf8(PLUGINID_NATRON_ROTOSMEAR), -1, -1, false);
+    } catch (const std::exception& e) {
+        out << "status: plug-in not found (" << e.what() << ")";
+
+        return out.str();
+    }
+    out << "plug-in found, major " << plugin->getMajorVersion()
+        << ", user creatable " << plugin->getIsUserCreatable()
+        << ", internal only " << plugin->getIsForInternalUseOnly()
+        << ", activated " << plugin->isActivated()
+        << ", deprecated " << plugin->getIsDeprecated()
+        << ", built-in " << (plugin->getLibraryBinary() != 0) << "; ";
+
+    CreateNodeArgs args = smearNodeArgs();
+    const NodeCollectionPtr group = app->getProject();
+    const NodePtr node = std::make_shared<Node>(app, group, plugin);
+    group->addNode(node);
+    try {
+        node->load(args);
+        out << "loading a node of it succeeds here";
+        node->destroyNode(true, false);
+    } catch (const std::exception& e) {
+        group->removeNode(node.get());
+        out << "status: failed, Node::load() threw " << typeid(e).name() << " \"" << e.what() << "\"";
+    } catch (...) {
+        group->removeNode(node.get());
+        out << "status: failed, Node::load() threw a non-standard exception";
+    }
+
+    return out.str();
+}
+
+/**
+ * Builds a Smear stroke on the host's curve context and creates its nodes, as picking the Smear
+ * tool does, and checks they include the RotoSmear effect node.
+ **/
+void
+expectSmearStrokeCreatesItsNodes(const AppInstancePtr& app,
+                                 const NodePtr& host)
+{
+    const RotoContextPtr context = host->getRotoContext();
+    ASSERT_TRUE(bool(context));
+    const RotoStrokeItemPtr stroke = std::make_shared<RotoStrokeItem>(eRotoStrokeTypeSmear, context, context->generateUniqueName(kRotoPaintSmearBaseName), RotoLayerPtr());
+
+    std::string thrown;
+    try {
+        stroke->createNodes(false);
+    } catch (const std::exception& e) {
+        thrown = std::string(typeid(e).name()) + " \"" + e.what() + "\"";
+    }
+    if (!thrown.empty() || !stroke->getEffectNode()) {
+        ADD_FAILURE() << host->getPluginID() << ": a Smear stroke's createNodes() "
+                      << (thrown.empty() ? std::string("left no effect node") : "threw " + thrown)
+                      << "; " << diagnoseSmearNodeCreation(app);
+
+        return;
+    }
+    EXPECT_EQ(std::string(PLUGINID_NATRON_ROTOSMEAR), stroke->getEffectNode()->getPluginID());
+    EXPECT_TRUE(bool(stroke->getMergeNode()));
+    EXPECT_EQ(stroke, stroke->getEffectNode()->getAttachedRotoItem());
+}
+
+/**
+ * Picks the Smear tool and paints a stroke through the builder, which must leave a Smear stroke
+ * with its effect node in the target layer.
+ **/
+void
+paintSmearThroughBuilder(const RotoPaintInteractPtr& interact,
+                         const RotoContextPtr& context,
+                         const RotoLayerPtr& layer)
+{
+    const KnobButtonPtr smear = interact->smearAction.lock();
+    const KnobGroupPtr effectRole = interact->effectBrushToolGroup.lock();
+    ASSERT_TRUE(smear && effectRole);
+
+    const double time = context->getTimelineCurrentTime();
+    pickPaintTool(interact, smear, effectRole);
+    ASSERT_TRUE(interact->beginPaintStroke(layer, QPointF(100., 100.), 1., time, 1.));
+    EXPECT_TRUE(interact->continuePaintStroke(QPointF(140., 100.), 1., 2.));
+    const RotoStrokeItemPtr smeared = interact->finishPaintStroke();
+    ASSERT_TRUE(bool(smeared)) << "no Smear stroke was painted";
+    EXPECT_EQ(eRotoStrokeTypeSmear, smeared->getBrushType());
+    EXPECT_TRUE(bool(smeared->getEffectNode()));
+    EXPECT_EQ(layer ? layer : context->getOrCreateBaseLayer(), smeared->getParentLayer());
+
+    landNeatRender();
+}
+
 } // anonymous namespace
 
 class RotoPaintHostTest
@@ -229,6 +349,62 @@ TEST_F(RotoPaintHostTest, RotoPaintPaintsBuilderStrokesIntoTheBaseLayer)
     ASSERT_TRUE(bool(context));
 
     paintThroughBuilder(effect->getInteract(), context, RotoLayerPtr());
+
+    getApp()->getProject()->reset(false, true);
+}
+
+TEST_F(RotoPaintHostTest, RotoSmearNodeWithoutAStrokeIsItsSource)
+{
+    getApp()->getProject()->reset(false, true);
+
+    CreateNodeArgs args = smearNodeArgs();
+    const NodePtr node = getApp()->createNode(args);
+    if (!node) {
+        ADD_FAILURE() << "creating a RotoSmear node failed; " << diagnoseSmearNodeCreation(getApp());
+
+        return;
+    }
+    double inputTime = 0.;
+    ViewIdx inputView(0);
+    int inputNb = -1;
+    bool identity = false;
+    EXPECT_NO_THROW(identity = node->getEffectInstance()->isIdentity_public(false, 0, 0., RenderScale::identity, RectI(0, 0, 64, 64), ViewIdx(0), &inputTime, &inputView, &inputNb));
+    EXPECT_TRUE(identity);
+    EXPECT_EQ(0, inputNb);
+    node->destroyNode(true, false);
+
+    getApp()->getProject()->reset(false, true);
+}
+
+TEST_F(RotoPaintHostTest, RotoPaintSmearStrokesCreateTheirNodes)
+{
+    getApp()->getProject()->reset(false, true);
+
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTOPAINT));
+    ASSERT_TRUE(bool(node));
+    RotoPaint* effect = dynamic_cast<RotoPaint*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    expectSmearStrokeCreatesItsNodes(getApp(), node);
+    paintSmearThroughBuilder(effect->getInteract(), node->getRotoContext(), RotoLayerPtr());
+
+    getApp()->getProject()->reset(false, true);
+}
+
+TEST_F(RotoPaintHostTest, USDTexturePaintSmearStrokesCreateTheirNodes)
+{
+    getApp()->getProject()->reset(false, true);
+
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(bool(node));
+    USDTexturePaint* effect = dynamic_cast<USDTexturePaint*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    expectSmearStrokeCreatesItsNodes(getApp(), node);
+
+    const RotoLayerPtr session = effect->addSession(SceneRaster::ExplicitCamera());
+    ASSERT_TRUE(bool(session));
+    paintSmearThroughBuilder(effect->getPaintInteract(), node->getRotoContext(), session);
 
     getApp()->getProject()->reset(false, true);
 }

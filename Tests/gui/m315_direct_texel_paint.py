@@ -11,7 +11,9 @@ goes once its texels are in the texture. Tiles 1001 and 1002 are rendered throug
 set to each and read back: both islands hold red (pure red survives any colour transform). A Ctrl+left drag
 then orbits, with no bake progress drawn, and the Edit menu's Undo takes the stroke off both tiles. Last,
 the reverse drag brings the default view back, and one Buffer stroke over the front face is baked by an
-orbit and lands only in the front face's island in tile 1001, tile 1002 staying clean.
+orbit and lands only in the front face's island in tile 1001, tile 1002 staying clean. Then the viewer
+toolbar's Smear brush drags that red down the front face, once in Buffer (baked by an orbit) and once in
+Direct, from the default view each time: each changes tile 1001, and Natron keeps running.
 
 Mouse events are sent to the SceneViewport (synthesized window-system events do not reach Natron's
 widgets under Xvfb). Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots and results.txt
@@ -196,6 +198,48 @@ try:
                         inside += 1
         return red, inside
 
+    def tile_pixels(udim, name):
+        """Tile udim of the output rendered through the Write, as RGBA8 bytes, or None."""
+        path = os.path.join(work_dir, name)
+        if os.path.exists(path):
+            os.remove(path)
+        paint.getParam("outputTile").setValue(udim)
+        write.getParam("filename").setValue(path)
+        app.renderBlocking(write, 1, 1)
+        image = QImage(path)
+        if image.isNull():
+            return None
+        image = image.convertToFormat(QImage.Format_RGBA8888)
+        return bytes(image.constBits())[:image.sizeInBytes()]
+
+    # Wrappers of the toolbar actions triggered, kept alive with the run.
+    held = []
+
+    def pick_brush(tool_id):
+        """Picks the brush whose tool ID is tool_id in the viewer toolbar's tool menus."""
+        for button in widgets_of("ViewerToolButton"):
+            try:
+                if not button.isVisible():
+                    continue
+                for act in button.actions():
+                    data = act.data()
+                    if data and len(data) > 1 and data[1] == tool_id:
+                        held.append(act)
+                        act.trigger()
+                        QApplication.processEvents()
+                        return
+            except RuntimeError:
+                continue
+        require(False, "the viewer toolbar offers the %s brush" % tool_id)
+
+    def back_to_default_view(v, turn):
+        """Undoes the Ctrl+left drag turn, so stroke points are measured in the default view again."""
+        drag(v, v.rect().center(), QPoint(-turn[0], -turn[1]), Qt.ControlModifier)
+        home = free_camera()
+        report("NOTE free camera turned back to %r" % (home,))
+        require(len(home) == 7 and abs(home[4] - 35.) < 0.5 and abs(home[5] - 25.) < 0.5,
+                "the reverse Ctrl+left drag brings back the default view the stroke points are measured in")
+
     def view_point(v, at):
         """The view pixel showing at, in cube half-widths right of and above the view centre."""
         scale = 0.25 * min(v.width(), v.height())
@@ -286,11 +330,7 @@ try:
         shot("m315-direct-undone.png")
 
         section("Buffer stroke")
-        drag(v, v.rect().center(), QPoint(-ORBIT[0], -ORBIT[1]), Qt.ControlModifier)
-        home = free_camera()
-        report("NOTE free camera turned back to %r" % (home,))
-        require(len(home) == 7 and abs(home[4] - 35.) < 0.5 and abs(home[5] - 25.) < 0.5,
-                "the reverse Ctrl+left drag brings back the default view the stroke points are measured in")
+        back_to_default_view(v, ORBIT)
         paint.getParam("paintModel").setValue(BUFFER)
         QApplication.processEvents()
         v.activateWindow()
@@ -312,6 +352,49 @@ try:
         check(mixed[1001][1] == mixed[1001][0], "every red texel in tile 1001 lies in the front face's island (%d of %d)"
               % (mixed[1001][1], mixed[1001][0]))
         check(mixed[1002][0] == 0, "tile 1002 stays clean (%d)" % mixed[1002][0])
+
+        # Smear has no stroke without its RotoSmear node, and failing to create it once closed Natron.
+        section("Buffer Smear stroke")
+        back_to_default_view(v, (0, 40))
+        pick_brush("SmearTool")
+        before = tile_pixels(1001, "tile-1001-before-buffer-smear.png")
+        require(before is not None, "tile 1001 renders before the Buffer Smear stroke")
+        v.activateWindow()
+        v.setFocus()
+        generation = bake_generation()
+        front = view_point(v, FRONT_CENTRE)
+        drag(v, front, QPoint(0, 30), steps=20)
+        ok = yield ("until", lambda: overlay_count() > 0, POLL_TIMEOUT_S)
+        report("NOTE the Buffer Smear stroke is drawn over the view: %r" % (ok,))
+        drag(v, v.rect().center(), QPoint(0, 40), Qt.ControlModifier)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
+        check(ok, "the Buffer Smear session's bake landed (bakeGeneration %d, was %d)"
+              % (bake_generation(), generation))
+        yield ("until", lambda: overlay_count() == 0, POLL_TIMEOUT_S)
+        yield ("sleep", SETTLE_MS)
+        shot("m315-buffer-smear.png")
+        after = tile_pixels(1001, "tile-1001-buffer-smear.png")
+        check(after is not None and after != before, "the Buffer Smear stroke changes tile 1001")
+
+        section("Direct Smear stroke")
+        back_to_default_view(v, (0, 40))
+        paint.getParam("paintModel").setValue(DIRECT)
+        QApplication.processEvents()
+        before = tile_pixels(1001, "tile-1001-before-direct-smear.png")
+        require(before is not None, "tile 1001 renders before the Direct Smear stroke")
+        v.activateWindow()
+        v.setFocus()
+        generation = bake_generation()
+        front = view_point(v, FRONT_CENTRE)
+        drag(v, front + QPoint(10, 0), QPoint(0, -30), steps=20)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
+        check(ok, "the Direct Smear stroke's texels landed (bakeGeneration %d, was %d)"
+              % (bake_generation(), generation))
+        yield ("until", lambda: overlay_count() == 0, POLL_TIMEOUT_S)
+        yield ("sleep", SETTLE_MS)
+        shot("m315-direct-smear.png")
+        after = tile_pixels(1001, "tile-1001-direct-smear.png")
+        check(after is not None and after != before, "the Direct Smear stroke changes tile 1001")
 
     run(steps())
 except Exception:

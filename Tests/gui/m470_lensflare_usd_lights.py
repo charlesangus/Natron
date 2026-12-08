@@ -32,6 +32,7 @@ CHANGE_PICKUP_MS = 400
 PLUGIN_ID = "LensFlare"
 SCENE_INPUT_LABEL = "Scene"
 DEPTH_INPUT_LABEL = "Depth"
+INITIALISMS = ("usd",)
 USD_KNOBS = ("usdLights", "camera", "lightPattern", "usdIntensityScale", "depthLayer", "occlusionSamples",
              "occlusionTolerance")
 CAMERA_Z = 5.0
@@ -71,13 +72,18 @@ try:
         return views[0] if views else None
 
     def grab_viewer():
+        """(image, banner_bottom): the viewer's pixels, and the first row below its persistent-message
+        banner (0 without one). None if there is no viewer."""
         w = viewer_widget()
         if w is None:
             return None
         QApplication.processEvents()
         origin = w.mapToGlobal(w.rect().topLeft())
         image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
-        return image.copy(origin.x(), origin.y(), w.width(), w.height()).convertToFormat(QImage.Format_RGBX8888)
+        banner = w.property("natronPersistentMessageRect")
+        banner_bottom = banner.bottom() + 1 if banner is not None and banner.isValid() and not banner.isEmpty() else 0
+        return (image.copy(origin.x(), origin.y(), w.width(), w.height()).convertToFormat(QImage.Format_RGBX8888),
+                banner_bottom)
 
     def viewer_rendered():
         w = viewer_widget()
@@ -93,16 +99,20 @@ try:
 
     def save_image(image, name):
         path = os.path.join(gt.OUT, name + ".png")
-        if image is not None and image.save(path):
+        if image is not None and image[0].save(path):
             report("SHOT " + path)
         else:
             report("NOTE could not save screenshot " + path)
 
-    def lit_pixels(image, reference):
-        """The set of (x, y) where image differs from reference by more than LIT_THRESHOLD, or None if
-        either is missing. Without numpy every other pixel of every other row is read."""
-        if image is None or reference is None or image.size() != reference.size():
+    def lit_pixels(grab, reference):
+        """The set of (x, y) where grab's image differs from reference's by more than LIT_THRESHOLD, or
+        None if either is missing. Rows under either grab's message banner are skipped: USDRender's
+        warning banner only appears once LensFlare pulls the Depth input, so it is absent from the
+        USD Lights off reference. Without numpy every other pixel of every other row is read."""
+        if grab is None or reference is None or grab[0].size() != reference[0].size():
             return None
+        image, top = grab[0], max(grab[1], reference[1])
+        reference = reference[0]
         width, height = image.width(), image.height()
         try:
             import numpy
@@ -112,6 +122,7 @@ try:
                 return data.reshape(height, img.bytesPerLine())[:, :width * 4].reshape(height, width, 4)[:, :, :3].astype(numpy.int16)
 
             lit = numpy.abs(pixels(image) - pixels(reference)).sum(axis=2) > LIT_THRESHOLD
+            lit[:top] = False
             ys, xs = numpy.nonzero(lit)
             return set(zip(xs.tolist(), ys.tolist()))
         except ImportError:
@@ -120,7 +131,7 @@ try:
         db = bytes(reference.constBits())[:reference.sizeInBytes()]
         stride = image.bytesPerLine()
         lit = set()
-        for y in range(0, height, FALLBACK_STEP):
+        for y in range(top, height, FALLBACK_STEP):
             for x in range(0, width, FALLBACK_STEP):
                 i = y * stride + 4 * x
                 if abs(da[i] - db[i]) + abs(da[i + 1] - db[i + 1]) + abs(da[i + 2] - db[i + 2]) > LIT_THRESHOLD:
@@ -128,7 +139,9 @@ try:
         return lit
 
     def readable(script_name):
-        return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", script_name[0].upper() + script_name[1:])
+        """The label a script name reads as: words split at case changes, an initialism kept upper case."""
+        words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", script_name).split()
+        return " ".join(w.upper() if w.lower() in INITIALISMS else w[0].upper() + w[1:] for w in words)
 
     def set_zoom(text):
         """Picks text ("100%", "Fit"...) in the viewer's zoom menu."""

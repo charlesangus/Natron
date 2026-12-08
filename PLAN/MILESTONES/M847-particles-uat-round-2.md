@@ -117,7 +117,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 847.3: GPU form
 
-- [ ] M847.P3.T1 — particlenoise.slang and ParticleNoise's GPU form
+- [x] M847.P3.T1 — particlenoise.slang and ParticleNoise's GPU form
   - files: `Engine/Gpu/Kernels/particlenoise.{slang,cmake}` (new; fragments are globbed), `Engine/Nodes/Particles/ParticleNoise.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Port `particlecurlnoise.slang` and its host side (`ParticleCurlNoise.cpp` ~120-310) to the new field. Use `-fp-mode precise` and softdouble for every double operation, in the CPU's order.
@@ -130,7 +130,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - The work charge scales with the sample count × octaves; `kCurlWork` is the reference.
   - verify: `ParticleLoopGpu_Test`: `NoiseMatchesTheCpu` is bit-exact across these cases: each Field in 3D and 2D; Simplex with six octaves; Value with Ridged; Cellular with Manhattan and F2 − F1; Smooth F1; White Vector; a Perlin warp; Velocity with a clamped Blend; group and scale. `CpuOnlyNoiseDeclinesTheGpuForm` names the option in the reason. The CI lavapipe leg compiles the kernel within the first-submit wait, with GPU frames greater than 0.
   - size: L
-- [ ] M847.P3.T2 — Graph-level GPU parity for ParticleNoise
+- [x] M847.P3.T2 — Graph-level GPU parity for ParticleNoise
   - files: `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach: Mirror `ParticleLoopGpuGraphTest, CurlNoiseMatchesTheCpu` (~2121) with a ParticleNoise node in a real ParticleLoop, in 3D and 2D. Add a case where Type Cubic makes the loop run on the CPU, and the plan reason names ParticleNoise. Extend `ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly` with ParticleNoise. Use the old gtest.
   - verify: `ParticleLoopGpuGraphTest.NoiseMatchesTheCpu`, `ParticleLoopGpuGraphTest.CpuOnlyNoiseRunsTheLoopOnTheCpu` and `ParticleLoopGpuTest.PixelTwinsUsedIn2DOnly` pass.

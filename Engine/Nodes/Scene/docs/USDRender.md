@@ -255,6 +255,15 @@ compacts each pixel's samples with the Deep settings on USDRenderSettings, as
 it does MoonRay's. Deep Merge Distance (`cyclesDeepMergeDistance`) merges only
 surface samples there; volume samples merge only to fit Deep Max Samples.
 
+Cycles splits a volume into deep samples by how its opacity builds up along
+the ray: a thin or faint volume gives one or two samples, a deep, dense one
+more. Volume Compression (`cyclesVolumeCompression`), 0 to 10, sets how far
+the samples may stray from the volume's true opacity before neighbouring ones
+merge: 0 keeps every piece Cycles traces, each step up doubles the error
+allowed, and 10 gives one sample per stretch of volume. The default is 4.
+Half of Deep Working Samples caps the samples a volume can keep; past it, the
+neighbours whose merge loses least merge.
+
 ## Subdivision surfaces
 
 Cycles and MoonRay render a mesh as a subdivision surface when their

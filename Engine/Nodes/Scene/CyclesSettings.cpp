@@ -244,6 +244,7 @@ make()
         s.engineDefault = true;
         add("deep", s);
     }
+    add("deep", ranged(setting("cycles:film:deep_volume_compression", "volumeCompression", "How far a volume's deep samples may stray from its true opacity, front to back, before neighbouring ones merge into one. 0 keeps every piece Cycles traces, up to half of Deep Working Samples; each step up doubles the error allowed, and 10 makes each stretch of volume between surfaces one sample. Higher gives fewer samples and smaller deep images; a thin volume needs fewer samples than a deep, dense one at any value.", VtValue(4.0f)), 0, 10));
     add("deep", ranged(setting(kHydraDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; the nearest are kept and the closest in depth merge to get there. 0 keeps as many as the pixel has.", VtValue(0)), 0, 32));
     add("deep", ranged(setting(kHydraDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f)), 0, 1));
     add("deep", ranged(setting(kHydraDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Samples of the deep output behind surfaces that cover this much of their pixel are dropped. 1 drops none.", VtValue(1.f)), 0, 1));

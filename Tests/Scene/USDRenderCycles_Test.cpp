@@ -1670,6 +1670,7 @@ cyclesScriptNames()
         { "cycles:film:mist_start", "cyclesMistStart" },
         { "cycles:film:pass_alpha_threshold", "cyclesPassAlphaThreshold" },
         { "cycles:film:deep_merge_threshold", "cyclesDeepMergeDistance" },
+        { "cycles:film:deep_volume_compression", "cyclesVolumeCompression" },
         { "natron:deepMaxSamples", "cyclesDeepMaxSamples" },
         { "natron:deepAlphaCull", "cyclesDeepAlphaCull" },
         { "natron:deepOcclusionCutoff", "cyclesDeepOcclusionCutoff" },
@@ -1709,7 +1710,7 @@ cyclesLayout()
         { "cyclesLightContributions", "cycles", false, { "cyclesUseDirectLight", "cyclesUseIndirectLight", "cyclesUseDiffuse", "cyclesUseGlossy", "cyclesUseTransmission", "cyclesUseEmission" } },
         { "cyclesFilm", "cycles", false, { "cyclesExposure", "cyclesFilterType", "cyclesFilterWidth", "cyclesTransparent", "cyclesTransparentGlass", "cyclesTransparentRoughnessThreshold", "cyclesUseApproximateShadowCatcher" } },
         { "cyclesPasses", "cycles", false, { "cyclesMistStart", "cyclesMistDepth", "cyclesMistFalloff", "cyclesCryptomattePasses", "cyclesCryptomatteDepth", "cyclesPassAlphaThreshold" } },
-        { "cyclesDeep", "cycles", false, { "cyclesDeepMergeDistance", "cyclesDeepMaxSamples", "cyclesDeepAlphaCull", "cyclesDeepOcclusionCutoff", "cyclesDeepWorkingSamples", "cyclesDeepPeel" } },
+        { "cyclesDeep", "cycles", false, { "cyclesDeepMergeDistance", "cyclesVolumeCompression", "cyclesDeepMaxSamples", "cyclesDeepAlphaCull", "cyclesDeepOcclusionCutoff", "cyclesDeepWorkingSamples", "cyclesDeepPeel" } },
         { "cyclesWorld", "cycles", false, { "cyclesUseShader", "cyclesVisibility", "cyclesLightgroup" } },
         { "cyclesAdvanced", "cycles", false, { "cyclesSamplingPattern", "cyclesScramblingDistance", "cyclesAaSamples", "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesMotionBlur", "cyclesUsePixelJitter", "cyclesUseCustomPixelJitterSample", "cyclesCustomPixelJitterSample", "cyclesSampleSubset" } },
         { "cyclesSampleSubset", "cyclesAdvanced", false, { "cyclesSampleOffset", "cyclesUseSampleSubset", "cyclesSampleSubsetOffset", "cyclesSampleSubsetLength" } },
@@ -4322,10 +4323,11 @@ TEST_F(USDRenderCyclesDeepTest, FullAfterOpacityOnlyMatchesFullBeforeIt)
 }
 
 namespace {
-// An absorbing, emitting fog of density 0.5 (it scatters nothing, so lighting plays no part) filling
-// a box over the whole of /World/Cam's view from z = 1 back to z = back, a homogeneous volume.
+// An absorbing, emitting fog of density density (it scatters nothing, so lighting plays no part)
+// filling a box over the whole of /World/Cam's view from z = 1 back to z = back, a homogeneous volume.
 std::string
-fogBoxScene(double back)
+fogBoxScene(double back,
+            double density = 0.5)
 {
     const std::string middle = std::to_string((1. + back) / 2.);
     const std::string half = std::to_string((1. - back) / 2.);
@@ -4335,15 +4337,16 @@ fogBoxScene(double back)
            "        token outputs:cycles:volume.connect = </World/Fog/Volume.outputs:Volume>\n"
            "        def Shader \"Volume\"\n        {\n"
            "            uniform token info:id = \"cycles_principled_volume\"\n"
-           "            float inputs:density = 0.5\n"
-           "            color3f inputs:color = (0, 0, 0)\n"
-           "            color3f inputs:absorption_color = (0, 0, 0)\n"
-           "            float inputs:emission_strength = 1\n"
-           "            color3f inputs:emission_color = (1, 0.5, 0.25)\n"
-           "            token outputs:Volume\n        }\n    }\n"
-           "    def Cube \"Box\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
-           "        double size = 2\n"
-           "        double3 xformOp:translate = (0, 0, "
+           "            float inputs:density = "
+        + std::to_string(density) + "\n"
+                                    "            color3f inputs:color = (0, 0, 0)\n"
+                                    "            color3f inputs:absorption_color = (0, 0, 0)\n"
+                                    "            float inputs:emission_strength = 1\n"
+                                    "            color3f inputs:emission_color = (1, 0.5, 0.25)\n"
+                                    "            token outputs:Volume\n        }\n    }\n"
+                                    "    def Cube \"Box\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                    "        double size = 2\n"
+                                    "        double3 xformOp:translate = (0, 0, "
         + middle + ")\n"
                    "        float3 xformOp:scale = (4, 4, "
         + half + ")\n"
@@ -4445,6 +4448,59 @@ volumeSamples(const HydraDeepBuffer& deep,
     }
 
     return out;
+}
+
+// The length per unit of depth of pixel's camera ray: /World/Cam's default 15.2908 mm vertical
+// aperture over its 50 mm focal length spans the square frame, as the render fills it.
+double
+raySlant(std::size_t pixel)
+{
+    const double halfTangent = 15.2908 / (2. * 50.);
+    const double tx = (((double)(pixel % kSize) + 0.5) / kSize * 2. - 1.) * halfTangent;
+    const double ty = (((double)(pixel / kSize) + 0.5) / kSize * 2. - 1.) * halfTangent;
+
+    return std::sqrt(1. + tx * tx + ty * ty);
+}
+
+// Checks pixel's samples in deep, with its Z, ZBack and A channels at z, zBack and a and flattening
+// to an alpha of flattened, against a fog box of density density from depth 9 to back: its segments
+// run from 9 to back without gap or overlap, each with the opacity of its own length of fog, and
+// together they have the opacity of the whole box. How many segments there are.
+std::size_t
+expectUniformFogSegments(const HydraDeepBuffer& deep,
+                         int z,
+                         int zBack,
+                         int a,
+                         std::size_t pixel,
+                         double flattened,
+                         double density,
+                         double back,
+                         const std::string& what)
+{
+    const double slant = raySlant(pixel);
+    std::vector<std::pair<float, float>> segments = volumeSamples(deep, z, zBack, pixel);
+    EXPECT_FALSE(segments.empty()) << what << ", pixel " << pixel;
+    if (segments.empty()) {
+        return 0;
+    }
+    std::sort(segments.begin(), segments.end());
+    EXPECT_NEAR(9., segments.front().first, 1e-2) << what << ", pixel " << pixel;
+    EXPECT_NEAR(back, segments.back().second, 1e-2) << what << ", pixel " << pixel;
+    for (std::size_t s = 1; s < segments.size(); ++s) {
+        EXPECT_NEAR(segments[s - 1].second, segments[s].first, 1e-3) << what << ", pixel " << pixel << ", segment " << s;
+    }
+    const std::uint64_t offset = deep.samples->offsets[pixel];
+    for (std::uint32_t s = 0; s < deep.samples->sampleCounts[pixel]; ++s) {
+        const double front = deep.samples->channels[z][offset + s];
+        const double behind = deep.samples->channels[zBack][offset + s];
+        if (behind > front + 1e-3) {
+            EXPECT_NEAR(1. - std::exp(-density * (behind - front) * slant), deep.samples->channels[a][offset + s], 1e-3)
+                << what << ", pixel " << pixel << ", segment " << front << " to " << behind;
+        }
+    }
+    EXPECT_NEAR(1. - std::exp(-density * (back - 9.) * slant), flattened, 1e-3) << what << ", pixel " << pixel;
+
+    return segments.size();
 }
 } // anon namespace
 
@@ -4576,6 +4632,235 @@ TEST_F(USDRenderCyclesDeepTest, AnEdgePixelsSamplesAddUpToItsCoverage)
         EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
     }
     EXPECT_GT(edgePixels, 20);
+}
+
+// A card whose opacity falls from 1 at x = 0 to 0 at its edge at x = 0.5, its material emission and
+// transparency mixed by that ramp, so its colour is 0.8 times its opacity and nothing else lights
+// it. Over the ramp each pixel's coverage is the card's opacity at its centre, and its deep samples
+// hold just that: their alpha is never above the coverage, their colour never above 0.8 times
+// their alpha, and they flatten to the coverage.
+TEST_F(USDRenderCyclesDeepTest, ASoftEdgedCardsSamplesStayWithinItsCoverage)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const std::string scene = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
+                              "    def Material \"Ramp\"\n    {\n"
+                              "        token outputs:cycles:surface.connect = </World/Ramp/Mix.outputs:closure>\n"
+                              "        def Shader \"Coords\"\n        {\n"
+                              "            uniform token info:id = \"cycles_texture_coordinate\"\n"
+                              "            point3f outputs:object\n        }\n"
+                              "        def Shader \"Split\"\n        {\n"
+                              "            uniform token info:id = \"cycles_separate_xyz\"\n"
+                              "            color3f inputs:vector.connect = </World/Ramp/Coords.outputs:object>\n"
+                              "            float outputs:x\n        }\n"
+                              "        def Shader \"Range\"\n        {\n"
+                              "            uniform token info:id = \"cycles_map_range\"\n"
+                              "            float inputs:value.connect = </World/Ramp/Split.outputs:x>\n"
+                              "            float inputs:from_min = 0\n"
+                              "            float inputs:from_max = 0.5\n"
+                              "            float outputs:result\n        }\n"
+                              "        def Shader \"Glow\"\n        {\n"
+                              "            uniform token info:id = \"cycles_emission\"\n"
+                              "            color3f inputs:color = (0.8, 0.8, 0.8)\n"
+                              "            float inputs:strength = 1\n"
+                              "            token outputs:emission\n        }\n"
+                              "        def Shader \"Clear\"\n        {\n"
+                              "            uniform token info:id = \"cycles_transparent_bsdf\"\n"
+                              "            color3f inputs:color = (1, 1, 1)\n"
+                              "            token outputs:BSDF\n        }\n"
+                              "        def Shader \"Mix\"\n        {\n"
+                              "            uniform token info:id = \"cycles_mix_closure\"\n"
+                              "            float inputs:fac.connect = </World/Ramp/Range.outputs:result>\n"
+                              "            token inputs:closure1.connect = </World/Ramp/Glow.outputs:emission>\n"
+                              "            token inputs:closure2.connect = </World/Ramp/Clear.outputs:BSDF>\n"
+                              "            token outputs:closure\n        }\n    }\n"
+                              "    def Mesh \"Card\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                              "        int[] faceVertexCounts = [4]\n        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                              "        point3f[] points = [(-2, -2, 0), (0.5, -2, 0), (0.5, 2, 0), (-2, 2, 0)]\n"
+                              "        uniform token subdivisionScheme = \"none\"\n        uniform bool doubleSided = 1\n"
+                              "        rel material:binding = </World/Ramp>\n    }\n"
+                              "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+                              "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(scene, kSize, transparentFilm(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const int a = deepChannel(result.deep, "A");
+    const int colour[3] = { deepChannel(result.deep, "R"), deepChannel(result.deep, "G"), deepChannel(result.deep, "B") };
+    ASSERT_TRUE(a >= 0 && colour[0] >= 0 && colour[1] >= 0 && colour[2] >= 0);
+
+    // The width of a pixel on the z = 0 plane, 10 units from the camera.
+    const double pixelWidth = 10. * 15.2908 / 50. / kSize;
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    ASSERT_EQ(pixels * 4, result.rgba.size());
+    int edgePixels = 0;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const float coverage = result.rgba[p * 4 + 3];
+        const double x = ((double)(p % kSize) + 0.5 - kSize / 2.) * pixelWidth;
+        // The pixel filter reaches past the pixel, so the ramp's ends are left out.
+        if ((x > 2. * pixelWidth) && (x < 0.5 - 2. * pixelWidth)) {
+            EXPECT_NEAR(1. - x / 0.5, coverage, 0.02) << "pixel " << p << " at x = " << x;
+        }
+        if ((coverage < 0.02f) || (coverage > 0.98f)) {
+            continue;
+        }
+        ++edgePixels;
+        const std::uint64_t offset = result.deep.samples->offsets[p];
+        const std::uint32_t count = result.deep.samples->sampleCounts[p];
+        ASSERT_GT(count, 0u) << "pixel " << p << " is " << coverage << " covered";
+        for (std::uint32_t s = 0; s < count; ++s) {
+            const float alpha = result.deep.samples->channels[a][offset + s];
+            EXPECT_GE(alpha, 0.f) << "pixel " << p << ", sample " << s;
+            EXPECT_LE(alpha, coverage + 1e-3f) << "pixel " << p << " is " << coverage << " covered, sample " << s;
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_LE(result.deep.samples->channels[colour[c]][offset + s], 0.8f * alpha + 1e-3f)
+                    << "pixel " << p << ", sample " << s << ", channel " << c;
+            }
+        }
+        EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
+    }
+    EXPECT_GT(edgePixels, 10 * kSize);
+}
+
+// A fog whose density falls from 2 within 0.1 of its centre to 0 at 0.45, as does its emission, so
+// each stretch of it gives off light in step with the light it stops: a sample's colour is its
+// alpha times the emission colour, up to the noise of the paths. At its soft edge each pixel's
+// deep samples stay within the pixel's coverage and flatten to it.
+TEST_F(USDRenderCyclesDeepTest, ASoftFogsEdgeSamplesStayWithinItsCoverage)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const std::string scene = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
+                              "    def Material \"Puff\"\n    {\n"
+                              "        token outputs:cycles:volume.connect = </World/Puff/Volume.outputs:volume>\n"
+                              "        def Shader \"Coords\"\n        {\n"
+                              "            uniform token info:id = \"cycles_texture_coordinate\"\n"
+                              "            point3f outputs:object\n        }\n"
+                              "        def Shader \"Radius\"\n        {\n"
+                              "            uniform token info:id = \"cycles_vector_math\"\n"
+                              "            uniform token inputs:math_type = \"length\"\n"
+                              "            vector3f inputs:vector1.connect = </World/Puff/Coords.outputs:object>\n"
+                              "            float outputs:value\n        }\n"
+                              "        def Shader \"Falloff\"\n        {\n"
+                              "            uniform token info:id = \"cycles_map_range\"\n"
+                              "            float inputs:value.connect = </World/Puff/Radius.outputs:value>\n"
+                              "            float inputs:from_min = 0.2\n"
+                              "            float inputs:from_max = 0.9\n"
+                              "            float inputs:to_min = 2\n"
+                              "            float inputs:to_max = 0\n"
+                              "            bool inputs:clamp = 1\n"
+                              "            float outputs:result\n        }\n"
+                              "        def Shader \"Volume\"\n        {\n"
+                              "            uniform token info:id = \"cycles_principled_volume\"\n"
+                              "            float inputs:density.connect = </World/Puff/Falloff.outputs:result>\n"
+                              "            float inputs:emission_strength.connect = </World/Puff/Falloff.outputs:result>\n"
+                              "            color3f inputs:color = (0, 0, 0)\n"
+                              "            color3f inputs:absorption_color = (0, 0, 0)\n"
+                              "            color3f inputs:emission_color = (1, 0.5, 0.25)\n"
+                              "            token outputs:volume\n        }\n    }\n"
+                              "    def Cube \"Box\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                              "        double size = 2\n"
+                              "        float3 xformOp:scale = (0.5, 0.5, 0.5)\n"
+                              "        uniform token[] xformOpOrder = [\"xformOp:scale\"]\n"
+                              "        rel material:binding = </World/Puff>\n    }\n"
+                              "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+                              "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(scene, kSize, transparentFilm(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const int a = deepChannel(result.deep, "A");
+    const int colour[3] = { deepChannel(result.deep, "R"), deepChannel(result.deep, "G"), deepChannel(result.deep, "B") };
+    ASSERT_TRUE(a >= 0 && colour[0] >= 0 && colour[1] >= 0 && colour[2] >= 0);
+    const float emission[3] = { 1.f, 0.5f, 0.25f };
+    // The noise of 64 paths' light, which the samples' alpha, marched on its own, does not share.
+    const float noise = 0.03f;
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    ASSERT_EQ(pixels * 4, result.rgba.size());
+    int edgePixels = 0;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const float coverage = result.rgba[p * 4 + 3];
+        if ((coverage < 0.02f) || (coverage > 0.98f)) {
+            continue;
+        }
+        ++edgePixels;
+        const std::uint64_t offset = result.deep.samples->offsets[p];
+        const std::uint32_t count = result.deep.samples->sampleCounts[p];
+        ASSERT_GT(count, 0u) << "pixel " << p << " is " << coverage << " covered";
+        for (std::uint32_t s = 0; s < count; ++s) {
+            const float alpha = result.deep.samples->channels[a][offset + s];
+            EXPECT_GE(alpha, 0.f) << "pixel " << p << ", sample " << s;
+            EXPECT_LE(alpha, coverage + noise) << "pixel " << p << " is " << coverage << " covered, sample " << s;
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_LE(result.deep.samples->channels[colour[c]][offset + s], emission[c] * alpha + noise)
+                    << "pixel " << p << ", sample " << s << ", channel " << c;
+            }
+        }
+        EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], noise) << "pixel " << p;
+    }
+    EXPECT_GT(edgePixels, 20);
+}
+
+// A fog box splits into deep samples by how its opacity builds up, not into a fixed count: one 0.2
+// deep at density 0.05, which stops 1% of the light, is one sample, while one 4 deep at density 2,
+// which stops all but 0.03%, is several. Either way the samples add up to the box's opacity.
+TEST_F(USDRenderCyclesDeepTest, AThinFaintFogIsOneSampleAndADeepDenseOneSeveral)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result thin;
+    ASSERT_TRUE(renderDeepResult(fogBoxScene(0.8, 0.05), kSize, transparentFilm(), false, &thin));
+    ASSERT_TRUE(thin.deep.valid()) << thin.deepFailure;
+    HydraRender::Result dense;
+    ASSERT_TRUE(renderDeepResult(fogBoxScene(-3., 2.), kSize, transparentFilm(), false, &dense));
+    ASSERT_TRUE(dense.deep.valid()) << dense.deepFailure;
+
+    const int z = deepChannel(thin.deep, "Z");
+    const int zBack = deepChannel(thin.deep, "ZBack");
+    const int a = deepChannel(thin.deep, "A");
+    ASSERT_TRUE(z >= 0 && zBack >= 0 && a >= 0);
+    ASSERT_EQ(thin.deep.channelNames, dense.deep.channelNames);
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        EXPECT_EQ(1u, expectUniformFogSegments(thin.deep, z, zBack, a, p, flattenDeep(thin.deep, p)[3], 0.05, 9.2, "thin fog")) << "pixel " << p;
+        EXPECT_GE(expectUniformFogSegments(dense.deep, z, zBack, a, p, flattenDeep(dense.deep, p)[3], 2., 13., "dense fog"), 3u) << "pixel " << p;
+    }
+}
+
+// Volume Compression trades samples for error: at 0 the dense fog box keeps as many samples as
+// Deep Working Samples lets a volume have, at 10 one, and both add up to the box's opacity.
+TEST_F(USDRenderCyclesDeepTest, VolumeCompressionZeroKeepsMoreSamplesThanTen)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    std::map<std::string, PXR_NS::VtValue> lossless = transparentFilm();
+    lossless["cycles:film:deep_volume_compression"] = PXR_NS::VtValue(0.f);
+    HydraRender::Result fine;
+    ASSERT_TRUE(renderDeepResult(fogBoxScene(-3., 2.), kSize, lossless, false, &fine));
+    ASSERT_TRUE(fine.deep.valid()) << fine.deepFailure;
+    std::map<std::string, PXR_NS::VtValue> coarsest = transparentFilm();
+    coarsest["cycles:film:deep_volume_compression"] = PXR_NS::VtValue(10.f);
+    HydraRender::Result coarse;
+    ASSERT_TRUE(renderDeepResult(fogBoxScene(-3., 2.), kSize, coarsest, false, &coarse));
+    ASSERT_TRUE(coarse.deep.valid()) << coarse.deepFailure;
+
+    const int z = deepChannel(fine.deep, "Z");
+    const int zBack = deepChannel(fine.deep, "ZBack");
+    const int a = deepChannel(fine.deep, "A");
+    ASSERT_TRUE(z >= 0 && zBack >= 0 && a >= 0);
+    ASSERT_EQ(fine.deep.channelNames, coarse.deep.channelNames);
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const std::size_t fineSegments = expectUniformFogSegments(fine.deep, z, zBack, a, p, flattenDeep(fine.deep, p)[3], 2., 13., "compression 0");
+        const std::size_t coarseSegments = expectUniformFogSegments(coarse.deep, z, zBack, a, p, flattenDeep(coarse.deep, p)[3], 2., 13., "compression 10");
+        EXPECT_EQ(1u, coarseSegments) << "pixel " << p;
+        EXPECT_GT(fineSegments, coarseSegments) << "pixel " << p;
+    }
 }
 
 // A VDB fog gives segment samples where the camera sees its sphere, within the sphere's depths. The

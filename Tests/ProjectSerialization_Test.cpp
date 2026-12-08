@@ -1149,3 +1149,200 @@ TEST_F(BaseTest, PastedCopyOfANodeLinkedToAProjectVariableJoinsItsGroup)
     pastedKnob->setValue(0.75, ViewSpec::all(), 0);
     EXPECT_DOUBLE_EQ(0.75, gain->getValue(0));
 }
+
+namespace {
+
+// Every user knob of the project, except the variables page and its group, by name.
+std::vector<std::string>
+projectUserKnobNamesBesidesVariables(const ProjectPtr& project)
+{
+    std::vector<std::string> names;
+    const KnobsVec& knobs = project->getKnobs();
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        const std::string& name = (*it)->getName();
+        if ((*it)->isUserKnob() && (name != kProjectParamRFVPage) && (name != kProjectParamRFVVariables)) {
+            names.push_back(name);
+        }
+    }
+
+    return names;
+}
+
+} // namespace
+
+// Project user pages keep their knobs' definitions, values, an expression and the page order
+// through a save and load, and a reset removes them while the variables page stays.
+TEST_F(BaseTest, ProjectUserPagesSurviveSaveAndLoad)
+{
+    ProjectPtr project = getApp()->getProject();
+    KnobGroupPtr group = project->getRFVGroup();
+    ASSERT_TRUE(group != nullptr);
+
+    KnobStringPtr shotVariable = project->createStringKnob("rfvShot", "Shot Variable");
+    ASSERT_TRUE(shotVariable != nullptr);
+    ASSERT_TRUE(group->addKnob(shotVariable));
+    shotVariable->setValue(std::string("sh020"));
+
+    KnobPagePtr shotPage = project->createPageKnob("shotPage", "Shot Page");
+    KnobPagePtr lookPage = project->createPageKnob("lookPage", "Look Page");
+    ASSERT_TRUE(shotPage && lookPage);
+
+    KnobIntPtr count = project->createIntKnob("projCount", "Proj Count", 1);
+    KnobDoublePtr scale = project->createDoubleKnob("projScale", "Proj Scale", 1);
+    KnobDoublePtr doubled = project->createDoubleKnob("projDoubled", "Proj Doubled", 1);
+    KnobStringPtr shot = project->createStringKnob("projShot", "Proj Shot");
+    KnobChoicePtr mode = project->createChoiceKnob("projMode", "Proj Mode");
+    KnobBoolPtr enabled = project->createBoolKnob("projEnabled", "Proj Enabled");
+    ASSERT_TRUE(count && scale && doubled && shot && mode && enabled);
+    shotPage->addKnob(count);
+    shotPage->addKnob(scale);
+    shotPage->addKnob(doubled);
+    shotPage->addKnob(shot);
+    lookPage->addKnob(mode);
+    lookPage->addKnob(enabled);
+
+    count->setValue(7);
+    // Left at its default, so only the user page carries it.
+    scale->setDefaultValue(1.5);
+    shot->setValue(std::string("sh010"));
+    std::vector<ChoiceOption> modes;
+    modes.push_back(ChoiceOption("low"));
+    modes.push_back(ChoiceOption("medium"));
+    modes.push_back(ChoiceOption("high"));
+    mode->populateChoices(modes);
+    mode->setValueFromID("medium", 0);
+    ASSERT_EQ(std::string("medium"), mode->getActiveEntry().id);
+    enabled->setValue(true);
+    const std::string doubledExpression("app.getProjectParam('projCount').getValue() * 2");
+    doubled->setExpression(0, doubledExpression, false, false);
+    ASSERT_EQ(doubledExpression, doubled->getExpression(0));
+
+    setKnobPagesOrder(*project, std::list<std::string>(1, "lookPage"));
+    const std::list<std::string> pagesOrder = getKnobPagesOrder(*project);
+    ASSERT_EQ(std::string("lookPage"), pagesOrder.front());
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("project-user-pages.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+
+    {
+        const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
+        std::set<std::string> savedPages;
+        for (const Serialization::GroupKnobSerialization& page : saved.userPages) {
+            savedPages.insert(page.name);
+        }
+        EXPECT_EQ(std::set<std::string>({ "shotPage", "lookPage" }), savedPages);
+        EXPECT_EQ(pagesOrder, saved.pagesOrder);
+        bool scaleSaved = false;
+        for (const Serialization::GroupKnobSerialization& page : saved.userPages) {
+            for (const Serialization::GroupKnobChildSerialization& child : page.children) {
+                scaleSaved = scaleSaved || (!child.isGroup && (child.knob.name == "projScale"));
+            }
+        }
+        EXPECT_TRUE(scaleSaved);
+        const std::set<std::string> pageKnobs = { "projCount", "projScale", "projDoubled", "projShot", "projMode", "projEnabled" };
+        for (const Serialization::KnobSerialization& knob : saved.projectKnobs) {
+            EXPECT_TRUE(pageKnobs.find(knob.name) == pageKnobs.end()) << knob.name;
+        }
+    }
+
+    count.reset();
+    scale.reset();
+    doubled.reset();
+    shot.reset();
+    mode.reset();
+    enabled.reset();
+    shotPage.reset();
+    lookPage.reset();
+    shotVariable.reset();
+    project->reset(false, true);
+
+    EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
+    EXPECT_FALSE(project->getKnobByName("shotPage"));
+    EXPECT_FALSE(project->getKnobByName("projCount"));
+    EXPECT_FALSE(project->getKnobByName("rfvShot"));
+    EXPECT_TRUE(project->getKnobByName(kProjectParamRFVPage) != nullptr);
+    EXPECT_TRUE(project->getRFVGroup() == group);
+
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    EXPECT_EQ(pagesOrder, getKnobPagesOrder(*project));
+
+    KnobPagePtr shotPage2 = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName("shotPage"));
+    KnobPagePtr lookPage2 = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName("lookPage"));
+    ASSERT_TRUE(shotPage2 && lookPage2);
+    EXPECT_TRUE(shotPage2->isUserKnob());
+    EXPECT_EQ(std::string("Shot Page"), shotPage2->getLabel());
+    EXPECT_EQ(std::string("Look Page"), lookPage2->getLabel());
+
+    KnobIntPtr count2 = std::dynamic_pointer_cast<KnobInt>(project->getKnobByName("projCount"));
+    KnobDoublePtr scale2 = std::dynamic_pointer_cast<KnobDouble>(project->getKnobByName("projScale"));
+    KnobDoublePtr doubled2 = std::dynamic_pointer_cast<KnobDouble>(project->getKnobByName("projDoubled"));
+    KnobStringPtr shot2 = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("projShot"));
+    KnobChoicePtr mode2 = std::dynamic_pointer_cast<KnobChoice>(project->getKnobByName("projMode"));
+    KnobBoolPtr enabled2 = std::dynamic_pointer_cast<KnobBool>(project->getKnobByName("projEnabled"));
+    ASSERT_TRUE(count2 && scale2 && doubled2 && shot2 && mode2 && enabled2);
+
+    const KnobIPtr loaded[] = { count2, scale2, doubled2, shot2, mode2, enabled2 };
+    const char* const labels[] = { "Proj Count", "Proj Scale", "Proj Doubled", "Proj Shot", "Proj Mode", "Proj Enabled" };
+    for (std::size_t i = 0; i < 6; ++i) {
+        EXPECT_TRUE(loaded[i]->isUserKnob()) << loaded[i]->getName();
+        EXPECT_EQ(std::string(labels[i]), loaded[i]->getLabel());
+    }
+    EXPECT_TRUE(count2->getParentKnob() == shotPage2);
+    EXPECT_TRUE(mode2->getParentKnob() == lookPage2);
+
+    EXPECT_EQ(7, count2->getValue());
+    EXPECT_DOUBLE_EQ(1.5, scale2->getValue());
+    EXPECT_DOUBLE_EQ(1.5, scale2->getDefaultValue(0));
+    EXPECT_EQ(std::string("sh010"), shot2->getValue());
+    EXPECT_EQ(std::string("medium"), mode2->getActiveEntry().id);
+    EXPECT_EQ((std::size_t)3, mode2->getEntries_mt_safe().size());
+    EXPECT_TRUE(enabled2->getValue());
+    EXPECT_EQ(doubledExpression, doubled2->getExpression(0));
+
+    KnobString* shotVariable2 = dynamic_cast<KnobString*>(project->getKnobByName("rfvShot").get());
+    ASSERT_TRUE(shotVariable2 != NULL);
+    EXPECT_TRUE(shotVariable2->getParentKnob() == project->getRFVGroup());
+    EXPECT_EQ(std::string("sh020"), shotVariable2->getValue());
+
+    project->reset(false, true);
+    EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
+}
+
+// The variables page saves no user page and no page order of its own.
+TEST_F(BaseTest, ProjectVariablesPageSavesNoUserPage)
+{
+    ProjectPtr project = getApp()->getProject();
+    KnobGroupPtr group = project->getRFVGroup();
+    ASSERT_TRUE(group != nullptr);
+
+    KnobDoublePtr gain = project->createDoubleKnob("rfvGain", "Gain", 1);
+    ASSERT_TRUE(gain != nullptr);
+    ASSERT_TRUE(group->addKnob(gain));
+    gain->setValue(0.25);
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("project-variables-page.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+
+    const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
+    EXPECT_TRUE(saved.userPages.empty());
+    EXPECT_TRUE(saved.pagesOrder.empty());
+
+    gain.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    KnobDouble* gain2 = dynamic_cast<KnobDouble*>(project->getKnobByName("rfvGain").get());
+    ASSERT_TRUE(gain2 != NULL);
+    EXPECT_TRUE(gain2->getParentKnob() == project->getRFVGroup());
+    EXPECT_DOUBLE_EQ(0.25, gain2->getValue());
+    EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
+}

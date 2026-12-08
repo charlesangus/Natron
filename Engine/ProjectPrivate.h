@@ -207,6 +207,8 @@ public:
                                    const std::list<Format>& serializedAdditionalFormats,
                                    const std::list<LayerRegistryEntry>& serializedLayers,
                                    const std::list<Serialization::KnobSerialization>& projectSerializedValues,
+                                   const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                   const std::list<std::string>& pagesOrder,
                                    SequenceTime currentTime,
                                    const std::list<Serialization::NodeSerializationPtr>& serializedNodes,
                                    const QString& name,
@@ -233,6 +235,28 @@ public:
      * @brief Deletes the project's Reverse-Flow Variables, leaving rfvGroup empty.
      **/
     void clearRFVVariables();
+
+    /**
+     * @brief Creates the saved user pages with their groups and knobs and their values, then
+     * applies pagesOrder. A page, group or knob whose name a project knob already has, such as the
+     * variables page, is dropped with a load warning.
+     * @returns userPages without what was dropped.
+     **/
+    std::list<Serialization::GroupKnobSerialization> restoreUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                                                      const std::list<std::string>& pagesOrder);
+
+    /**
+     * @brief Restores the expressions and links saved with the knobs of the user pages. Called once
+     * every node exists, before KnobHelper::restoreLinkGroups(). A link whose target is missing is
+     * left out with a load warning.
+     **/
+    void restoreUserPageLinksAndExpressions(const std::list<Serialization::GroupKnobSerialization>& userPages,
+                                            const NodesList& allNodes);
+
+    /**
+     * @brief Deletes every user knob of the project but the variables page and its group.
+     **/
+    void clearUserKnobs();
 
     bool findFormat(int index, Format* format) const;
     bool findFormat(const std::string& formatSpec, Format* format) const;

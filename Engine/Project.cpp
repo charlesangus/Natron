@@ -3710,6 +3710,7 @@ Project::doResetEnd(bool aboutToQuit)
 
         Q_EMIT projectNameChanged(QString::fromUtf8(NATRON_PROJECT_UNTITLED), false);
         _imp->clearRFVVariables();
+        _imp->clearUserKnobs();
         const KnobsVec & knobs = getKnobs();
 
         beginChanges();

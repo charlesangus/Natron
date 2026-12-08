@@ -360,6 +360,16 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
         variables[i]->toSerialization(&serialization->projectKnobs.back());
     }
 
+    // The variables page is part of every project and its variables are saved above.
+    userKnobPagesToSerialization(*this, &serialization->userPages);
+    serialization->userPages.remove_if([](const Serialization::GroupKnobSerialization& page) {
+        return page.name == kProjectParamRFVPage;
+    });
+    // Without user pages the built-in pages are in the order the project creates them in.
+    if (!serialization->userPages.empty()) {
+        serialization->pagesOrder = getKnobPagesOrder(*this);
+    }
+
     serialization->timelineCurrentTime = currentFrame();
     serialization->creationDate = getProjectCreationTime();
 }
@@ -418,6 +428,8 @@ ProjectPrivate::restoreFromSerialization(const Serialization::ProjectSerializati
                                      serializedAdditionalFormats,
                                      serializedLayers,
                                      serialization.projectKnobs,
+                                     serialization.userPages,
+                                     serialization.pagesOrder,
                                      serialization.timelineCurrentTime,
                                      serialization.nodes.nodes,
                                      name,

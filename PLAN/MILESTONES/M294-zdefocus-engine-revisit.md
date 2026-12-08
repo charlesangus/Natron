@@ -46,7 +46,7 @@ Acceptance sketch:
   - approach: test three suspects through the harness: (a) adjacent slices of one surface occluding each other under the tent split and over-composite (`weightRow`, `compositeWorker`); (b) aliased intermediate-depth pixels isolated in their own slice at higher counts; (c) slices spread over the camera's full CoC range instead of the image's populated range (`ZDefocus::slices`). Prototype one variant per suspect (hard assignment, additive compositing of adjacent slices, populated-range spacing) and score each at 8, 16 and 32 layers.
   - verify: the report gains a section naming the cause with numbers, and one variant under which grazingFloor and aliasedEdge edge RMSE do not rise from 8 to 16 to 32 layers.
   - size: L
-- [ ] M294.P1.T3 — Find where the gather loses light
+- [-] ~~M294.P1.T3 — Find where the gather loses light~~ (cancelled: user leaves light behaviour as is)
   - files: `Tests/Native/NativeZDefocus_Test.cpp`, `docs/defocus/harness-results.md`
   - approach: render a lone highlight on black and on constant alpha with a plain, Pupil Phase ramp, coma and cat-eye traced kernel, and total the image after each stage: kernel sum, cell gather, centroid split and bilinear blend, band crop to the halo, finish divide. Reproduce M475's −1.3% / −5.5% / +2.5% and attribute each to a stage.
   - verify: the per-stage losses in the report add up to the measured totals within 0.1%; the test records today's totals as expected values.
@@ -79,13 +79,13 @@ Acceptance sketch:
 
 - [ ] M294.P3.T1 — Auto layer count (`layers` 0) with empty-slice skipping
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}` (layers knob, `slices()`), `Tests/Native/NativeZDefocus_Test.cpp`
-  - approach: at 0, derive the slice count from the user-chosen step rule (see Decisions) over the CoC range, from parameters alone so the GPU needs no readback. Skip slices with no members in the render window via a per-slice occupancy mask written by the CoC pass. Knob minimum 0, default 0 (no backward compatibility).
+  - approach: at 0, derive the slice count from a new `autoLayerStep` choice, label "Auto Layer Step": Hybrid (default; 1 px radius steps up to ~16 px, ~5% relative above), Absolute (≤1 px between slices), Relative (~5% radius ratio per slice), over the CoC range, from parameters alone so the GPU needs no readback. Skip slices with no members in the render window via a per-slice occupancy mask written by the CoC pass. Knob minimum 0, default 0 (no backward compatibility).
   - verify: on a depth ramp of highlights, Auto matches a 128-layer render within 1% L1 per row with no step in an R-channel derivative plot; every harness scene at Auto is within 2% of the best fixed count.
   - size: L
 
 ## Phase 294.4: Kernel fidelity and light conservation (CPU)
 
-- [ ] M294.P4.T1 — Light-conserving gather for spatially varying kernels
+- [-] ~~M294.P4.T1 — Light-conserving gather for spatially varying kernels~~ (cancelled: user leaves light behaviour as is)
   - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/BokehKernel.{h,cpp}`
   - approach: fix the stage(s) P1.T3 blames; the expected fix is scatter-equivalent normalisation (gather a constant 1 with the transposed cell kernels and divide the source by it before the slice's gather), only for traced, aperture and aberration kernels.
   - verify: P1.T3's lone-highlight totals within ±0.2% for plain, Pupil Phase, coma and cat-eye kernels, and on constant alpha.
@@ -108,9 +108,9 @@ Acceptance sketch:
   - approach: log2(size) jump-flood passes per slice with holes, limited to the holes' bounding box, then the alpha-weighted local gather; no readback.
   - verify: parity with P2.T2 on blurFgSharpBg and eclipsedBokeh.
   - size: L
-- [ ] M294.P5.T3 — Layer fix, occupancy skip and light normalisation on the GPU
+- [ ] M294.P5.T3 — Layer fix and occupancy skip on the GPU
   - files: as P5.T1
-  - approach: mirror P2.T3, P3.T1's occupancy mask (empty slices exit early) and P4.T1's normalisation pass.
+  - approach: mirror P2.T3 and P3.T1's occupancy mask (empty slices exit early).
   - verify: parity on every harness scene and on the traced Pupil Phase fixture.
   - size: L
 - [ ] M294.P5.T4 — VRAM budget instead of fixed GPU size limits; cancel between slices
@@ -156,3 +156,4 @@ Acceptance sketch:
 
 - 2026-11-01 — **GPU residency (user, /cat-plan):** asked whether the GPU should do only the scatter, as Niik-l's does, the user chose fully GPU-resident.
 - 2026-12-08 — Elaborated (PM, opus consultant). Code lives on feature/f13-zdefocus-rework. Open for the user before the named tasks: the Auto step rule (P3.T1), the performance budget (P7.T3) and whether light normalisation's cost is acceptable (P4.T1). P2.T3 is re-briefed from P1.T2's finding. M478 may touch BokehKernel/LensTable (P4.T2 rebase risk).
+- 2026-12-08 — **User answers:** Auto layer spacing is user-controllable via an Auto Layer Step choice (Hybrid default, Absolute, Relative), not a fixed rule. The gather's light behaviour stays as is, so P1.T3 and P4.T1 are cancelled and P5.T3 drops normalisation. Performance is record-only, with no timing gate.

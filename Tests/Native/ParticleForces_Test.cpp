@@ -198,6 +198,26 @@ targetPoints(const std::vector<Vec3>& positions,
     return b.finish();
 }
 
+// count positions spread over [-extent, extent]^3 by a fixed sequence.
+std::vector<Vec3>
+scattered(int count,
+          double extent)
+{
+    std::vector<Vec3> out;
+    std::uint32_t state = 12345u;
+
+    for (int i = 0; i < count; ++i) {
+        Vec3 p;
+        for (std::size_t c = 0; c < 3; ++c) {
+            state = state * 1664525u + 1013904223u;
+            p[c] = extent * (2. * (double)(state >> 8) / (double)(1u << 24) - 1.);
+        }
+        out.push_back(p);
+    }
+
+    return out;
+}
+
 double
 distance(const Vec3& a,
          const Vec3& b)

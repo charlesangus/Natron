@@ -152,6 +152,7 @@ try:
             (apply_probe, "mode", "Mode"),
             (apply_probe, "sourceRoot", "Source Root"),
             (apply_probe, "primPattern", "Prim Pattern"),
+            (apply_probe, "matchBy", "Match By"),
         ]
         for node, name, label in labels:
             check(param(node, name).getLabel() == label,
@@ -189,6 +190,11 @@ try:
         pattern = param(apply_probe, "primPattern")
         pattern.setValue("/set/chairs/*")
         check(pattern.getValue() == "/set/chairs/*", "Prim Pattern reads back (%r)" % (pattern.getValue(),))
+        match_by = param(apply_probe, "matchBy")
+        check(choice_id(match_by) == "path", "Match By defaults to Path (%r)" % (choice_id(match_by),))
+        set_choice(match_by, "name")
+        check(choice_id(match_by) == "name", "Match By reads back Name")
+        set_choice(match_by, "path")
 
         # 2. The warning without a LayerBreak, and its clearing.
         section("warning")

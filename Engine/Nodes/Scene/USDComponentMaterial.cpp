@@ -32,6 +32,7 @@
 
 #include <QStringList>
 
+#include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -145,6 +146,10 @@ struct USDComponentMaterial::Memo {
     std::mutex mutex;
     U64 bakeKey = 0;
     BakedLook baked;
+    // The last name matches, by a digest of the look, the scene and the targets they were found for.
+    U64 namesKey = 0;
+    std::map<PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>> named;
+    LookNameReport nameReport;
     // What the check of one result found, by a digest of the result and what was applied: the
     // check composes the result, which a re-evaluation of the same stack need not do again.
     std::map<U64, std::string> findings;
@@ -210,6 +215,36 @@ USDComponentMaterial::initializeKnobs()
     page->addKnob(sourceRoot);
     _sourceRoot = sourceRoot;
 
+    _targetPattern.create(this, page, kUSDComponentMaterialParamTargetPattern, tr("Target Pattern"),
+                          tr("The prims of the Scene input the look's bindings land on, each getting its own copy of them, "
+                             "such as /ASSET/geo//chair. Empty takes /ASSET/geo//<leaf>, where <leaf> is the last name of the "
+                             "source root the look resolves to: a look baked at /chair lands on every prim named chair "
+                             "under /ASSET/geo, such as /ASSET/geo/render/chair and /ASSET/geo/proxy/chair; a look whose "
+                             "source root is /ASSET lands on /ASSET. The look's materials land once under /ASSET/mtl, "
+                             "whatever the pattern matches."));
+
+    KnobChoicePtr matchBy = createKnob<KnobChoice>(tr("Match By"));
+    matchBy->setName(kUSDComponentMaterialParamMatchBy);
+    matchBy->setHintToolTip(tr("How the look's prims under the source root find the prims they bind under each target."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("path", tr("Path").toStdString(),
+                                       tr("At the same path under the target as under the source root: the look's /chair/seat "
+                                          "binds /ASSET/geo/render/chair/seat.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("name", tr("Name").toStdString(),
+                                       tr("At every prim under the target with the same name, wherever it sits: the look's "
+                                          "/chair/seat binds /ASSET/geo/render/stool/legs/seat. A GeomSubset binds the subset of "
+                                          "that name under a prim named like the look's parent. A binding on the source root "
+                                          "binds the target itself.")
+                                           .toStdString()));
+        matchBy->populateChoices(options);
+    }
+    matchBy->setDefaultValue((int)eLookMatchPath);
+    matchBy->setAnimationEnabled(false);
+    page->addKnob(matchBy);
+    _matchBy = matchBy;
+
     KnobStringPtr variantSet = createKnob<KnobString>(tr("Variant Set"));
     variantSet->setName(kUSDComponentMaterialParamVariantSet);
     variantSet->setHintToolTip(tr("The variant set of the component's materials that this look is a variant of."));
@@ -267,6 +302,7 @@ USDComponentMaterial::reloadFile()
             std::lock_guard<std::mutex> lock(_memo->mutex);
             _memo->bakeKey = 0;
             _memo->baked = BakedLook();
+            _memo->namesKey = 0;
             _memo->findings.clear();
         }
         KnobFilePtr reloadedFile = _file.lock();
@@ -489,28 +525,116 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
         _memo->findings.clear();
     }
 
+    const PXR_NS::SdfPath assetPath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kComponentWorkingRoot));
+    const PXR_NS::SdfLayerRefPtr bakedLayer = baked.layer;
+    const PXR_NS::SdfPath sourceRoot = baked.sourceRoot;
+    QStringList warnings;
+    if (!baked.warnings.empty()) {
+        warnings += QString::fromStdString(baked.warnings);
+    }
+
+    // The targets: what the pattern matches in the Scene input, the component's geometry.
+    std::string pattern = _targetPattern.getExpression();
+    if (PrimSelector::isBlank(pattern)) {
+        pattern = (sourceRoot == assetPath) ? assetPath.GetString() : assetPath.AppendChild(PXR_NS::TfToken(kComponentGeometryScope)).GetString() + "//" + sourceRoot.GetName();
+    }
+    KnobChoicePtr matchByKnob = _matchBy.lock();
+    const LookMatchEnum matchBy = (matchByKnob && (matchByKnob->getValue() == (int)eLookMatchName)) ? eLookMatchName : eLookMatchPath;
+    SceneQueryPool::Lease targetLease;
+    SceneNodeAuthoring::PatternMatches matched;
+    if (!SceneNodeAuthoring::matchPattern(&_targetMatches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &targetLease, &matched, errorMessage, true)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    LookMapping mapping;
+    mapping.sourceRoot = sourceRoot;
+    mapping.targets = matched.paths;
+    mapping.materialsRoot = assetPath;
+    mapping.matchBy = matchBy;
+    if (matched.paths.empty()) {
+        warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(pattern, matched, tr("the look's materials are added but bind nothing").toStdString()));
+    } else if (matchBy == eLookMatchName) {
+        ContentHasher namesHash;
+        namesHash.appendU64(bakeKey);
+        namesHash.appendU64(upstream.getStackHash());
+        namesHash.appendBool(args.context.includesEverything());
+        if (!args.context.includesEverything()) {
+            namesHash.appendU64(args.context.loadSet->getHash());
+        }
+        for (const PXR_NS::SdfPath& target : mapping.targets) {
+            namesHash.appendString(target.GetString());
+        }
+        const U64 namesKey = namesHash.finalize();
+        LookNameReport nameReport;
+        bool cached = false;
+        {
+            std::lock_guard<std::mutex> lock(_memo->mutex);
+            if (_memo->namesKey == namesKey) {
+                mapping.named = _memo->named;
+                nameReport = _memo->nameReport;
+                cached = true;
+            }
+        }
+        if (!cached) {
+            if (!targetLease.getStage()) {
+                targetLease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+            }
+            const PXR_NS::UsdStageRefPtr stage = targetLease.getStage();
+            if (!stage) {
+                if (errorMessage->empty()) {
+                    *errorMessage = tr("USD could not compose the Scene input.").toStdString();
+                }
+                setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                return eStatusFailed;
+            }
+            nameReport = SceneLook::matchByName(stage, bakedLayer, &mapping, abortedFunc);
+            if (nameReport.aborted) {
+                return eStatusFailed;
+            }
+            std::lock_guard<std::mutex> lock(_memo->mutex);
+            _memo->namesKey = namesKey;
+            _memo->named = mapping.named;
+            _memo->nameReport = nameReport;
+        }
+        warnings += SceneLook::describeNameMatches(nameReport);
+    }
+    targetLease.release();
+
     ContentHasher facts;
     facts.appendU64(bakeKey);
     facts.appendBool(asVariant);
     facts.appendString(variantSet);
     facts.appendString(variantName);
+    facts.appendString(pattern);
+    facts.appendU64((U64)matchBy);
+    facts.appendU64(mapping.targets.size());
+    for (const PXR_NS::SdfPath& target : mapping.targets) {
+        facts.appendString(target.GetString());
+    }
+    for (const std::pair<const PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>>& target : mapping.named) {
+        facts.appendString(target.first.GetString());
+        for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPathVector>& lookPrim : target.second) {
+            facts.appendString(lookPrim.first.GetString());
+            facts.appendU64(lookPrim.second.size());
+            for (const PXR_NS::SdfPath& match : lookPrim.second) {
+                facts.appendString(match.GetString());
+            }
+        }
+    }
     const U64 factsDigest = facts.finalize();
 
-    const PXR_NS::SdfPath assetPath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kComponentWorkingRoot));
-    const PXR_NS::SdfLayerRefPtr bakedLayer = baked.layer;
-    const PXR_NS::SdfPath sourceRoot = baked.sourceRoot;
-    SceneLayerMemo::AuthorFunc author = [bakedLayer, sourceRoot, assetPath, variantSet, variantName, asVariant, abortedFunc](const SceneLayerEdit& edit,
-                                                                                                                             std::string* error) {
+    SceneLayerMemo::AuthorFunc author = [bakedLayer, mapping, assetPath, variantSet, variantName, asVariant, abortedFunc](const SceneLayerEdit& edit,
+                                                                                                                          std::string* error) {
         SceneNodeAuthoring::authorLayerMetadata(edit);
-        const PXR_NS::SdfPathVector targets(1, assetPath);
-
         if (!asVariant) {
-            if (!SceneLook::remapLook(bakedLayer, sourceRoot, targets, edit.layer, nullptr, error, abortedFunc)) {
+            if (!SceneLook::remapLook(bakedLayer, mapping, edit.layer, nullptr, error, abortedFunc)) {
                 return false;
             }
         } else {
             const PXR_NS::SdfLayerRefPtr scratch = PXR_NS::SdfLayer::CreateAnonymous("look");
-            if (!scratch || !SceneLook::remapLook(bakedLayer, sourceRoot, targets, scratch, nullptr, error, abortedFunc)) {
+            if (!scratch || !SceneLook::remapLook(bakedLayer, mapping, scratch, nullptr, error, abortedFunc)) {
                 if (error->empty()) {
                     *error = tr("USD could not create a layer for the look.").toStdString();
                 }
@@ -620,15 +744,19 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
         }
         LookCheckOptions checkOptions;
         checkOptions.aborted = abortedFunc;
-        LookMapping mapping;
-        mapping.sourceRoot = sourceRoot;
-        mapping.targets.push_back(assetPath);
         const LookCheckReport report = SceneLook::checkLook(stage, bakedLayer, mapping, checkOptions);
         // A cancelled check is not cached, so the next evaluation checks again.
         if (report.aborted) {
             return eStatusFailed;
         }
-        findings = SceneLook::describeCheck(report).join(QLatin1Char('\n')).toStdString();
+        QStringList lines = SceneLook::describeCheck(report);
+        if (report.missingCount > 0) {
+            lines += tr("The look lands by %1 under the prims Target Pattern %2 matches: %3")
+                         .arg((matchBy == eLookMatchName) ? tr("name") : tr("path"))
+                         .arg(QString::fromStdString(pattern))
+                         .arg(SceneLook::namePaths(mapping.targets, mapping.targets.size()));
+        }
+        findings = lines.join(QLatin1Char('\n')).toStdString();
         std::lock_guard<std::mutex> lock(_memo->mutex);
         // Dropping one entry keeps the findings of the other stacks in use.
         while (_memo->findings.size() > 16) {
@@ -637,10 +765,6 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
         _memo->findings[findingsKey] = findings;
     }
 
-    QStringList warnings;
-    if (!baked.warnings.empty()) {
-        warnings += QString::fromStdString(baked.warnings);
-    }
     if (!findings.empty()) {
         warnings += QString::fromStdString(findings);
     }

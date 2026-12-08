@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -124,12 +125,70 @@ struct LookReport {
 };
 
 /**
+ * @brief How a look's prims under its source root find the prims they land on under a target.
+ **/
+enum LookMatchEnum {
+    // At the same path relative to the target.
+    eLookMatchPath = 0,
+    // At the prims under the target with the same name (SceneLook::matchByName()).
+    eLookMatchName
+};
+
+/**
  * @brief Where a look's source root lands: one copy of its subtree per target.
  **/
 struct LookMapping {
     PXR_NS::SdfPath sourceRoot;
-    // Empty means the look is applied unchanged, at the source root.
+    // Empty means the look is applied unchanged, at the source root (checkLook() only).
     PXR_NS::SdfPathVector targets;
+    // Where the look's materials under sourceRoot land, moved from sourceRoot to here and copied
+    // once for every target. Empty copies them under each target.
+    PXR_NS::SdfPath materialsRoot;
+    LookMatchEnum matchBy = eLookMatchPath;
+    // By name: for each target, the prims each look prim that matchByName() resolved lands on, by
+    // the look prim's path. A look prim it holds no entry for, or an empty one, lands nowhere.
+    std::map<PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>> named;
+};
+
+/**
+ * @brief A look prim that matches several prims by name under one target.
+ **/
+struct LookNameAmbiguity {
+    PXR_NS::SdfPath lookPrim;
+    PXR_NS::SdfPath target;
+    PXR_NS::SdfPathVector matches;
+};
+
+/**
+ * @brief A prim that several look prims match by name.
+ **/
+struct LookNameShare {
+    PXR_NS::SdfPath prim;
+    PXR_NS::SdfPathVector lookPrims;
+};
+
+/**
+ * @brief A look prim that matches nothing by name under a target.
+ **/
+struct LookNameMiss {
+    PXR_NS::SdfPath lookPrim;
+    PXR_NS::SdfPath target;
+};
+
+/**
+ * @brief What SceneLook::matchByName() found. The lists hold the first kLookMaxPathsNamed findings;
+ * the counts hold all of them.
+ **/
+struct LookNameReport {
+    std::vector<LookNameAmbiguity> ambiguous;
+    std::size_t ambiguousCount = 0;
+    std::vector<LookNameShare> shared;
+    std::size_t sharedCount = 0;
+    std::vector<LookNameMiss> unmatched;
+    std::size_t unmatchedCount = 0;
+    // Prims under the targets whose payloads are not loaded, which were not searched below.
+    std::size_t unloadedCount = 0;
+    bool aborted = false;
 };
 
 /**
@@ -267,6 +326,42 @@ bool remapLook(const PXR_NS::SdfLayerHandle& look,
                const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
+ * @brief remapLook() under mapping. With mapping.materialsRoot set, the look's Material subtrees
+ * under the source root are copied once, at their paths with the source root replaced by
+ * materialsRoot, and every path into them points there; a target equal to materialsRoot keeps
+ * them in its own copy. By name, nothing is copied per target but, for every look prim under the
+ * source root that holds properties or applied API schemas, those, on an over at each prim
+ * mapping.named gives it under the target (the source root itself landing on the target); paths
+ * into look prims point at the prims they land on, a collection's includes and excludes listing
+ * every one of them. The materials then land under each target as by path, unless materialsRoot
+ * is set. Fails too when a material's place lies inside a target other than materialsRoot, or a
+ * target inside it.
+ **/
+bool remapLook(const PXR_NS::SdfLayerHandle& look,
+               const LookMapping& mapping,
+               const PXR_NS::SdfLayerHandle& out,
+               LookRemapReport* report,
+               std::string* errorMessage,
+               const std::function<bool()>& aborted = std::function<bool()>());
+
+/**
+ * @brief Fills mapping->named for mapping->matchBy eLookMatchName: for every target, each look
+ * prim under the source root that holds properties or applied API schemas, or that a collection of
+ * such a prim includes or excludes, lands on the prims stage defines under the target (not the
+ * target itself) with its name. A match that is a GeomSubset must sit directly under a prim named
+ * like the look prim's parent, or under the target when that parent is the source root. Prims
+ * below payloads the stage has not loaded are not searched. Returns the matches that are
+ * ambiguous, shared or missing; with report->aborted set when aborted returned true.
+ **/
+LookNameReport matchByName(const PXR_NS::UsdStageRefPtr& stage,
+                           const PXR_NS::SdfLayerHandle& look,
+                           LookMapping* mapping,
+                           const std::function<bool()>& aborted = std::function<bool()>());
+
+// One readable line per kind of finding report holds; empty when it holds none.
+QStringList describeNameMatches(const LookNameReport& report);
+
+/**
  * @brief The collections that the look's collection bindings under sourceRoot name and that lie
  * outside it, in path order. A remapped copy leaves their paths unchanged, so the scene must hold
  * them; a reference to sourceRoot drops them.
@@ -276,7 +371,9 @@ std::vector<PXR_NS::SdfPath> collectionsOutsideRoot(const PXR_NS::SdfLayerHandle
 
 /**
  * @brief Checks a stage that holds the look applied under mapping. For every prim under
- * mapping.sourceRoot that look binds (any purpose present in the look), at every target: a prim
+ * mapping.sourceRoot that look binds (any purpose present in the look), at every target, at the
+ * path it lands on (by name, at every prim mapping.named gives it, none when it matched nothing,
+ * which matchByName() reports), with its materials where mapping.materialsRoot puts them: a prim
  * the stage does not define is missing, unless it lies below a payload the stage has not loaded,
  * where it is only counted; a prim inside an instance is blocked (see
  * LookCheckOptions::viaReference); and a prim whose resolved material for the purpose differs

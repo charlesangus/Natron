@@ -116,6 +116,10 @@ struct USDApplyLook::Memo {
     // What the check of one result found, by a digest of the result and what was applied: the
     // check composes the result, which a re-evaluation of the same stack need not do again.
     std::map<U64, std::string> findings;
+    // The last name matches, by a digest of the look, the scene and the targets they were found for.
+    U64 namesKey = 0;
+    std::map<PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>> named;
+    LookNameReport nameReport;
 };
 
 USDApplyLook::USDApplyLook(NodePtr node)
@@ -194,6 +198,29 @@ USDApplyLook::initializeKnobs()
     _primPattern.create(this, page, kUSDApplyLookParamPrimPattern, tr("Prim Pattern"),
                         tr("The prims the look is applied to, each getting its own copy, such as /set/chairs/*. Empty "
                            "applies it at the source root's own path. Unused by Sublayer mode."));
+
+    KnobChoicePtr matchBy = createKnob<KnobChoice>(tr("Match By"));
+    matchBy->setName(kUSDApplyLookParamMatchBy);
+    matchBy->setHintToolTip(tr("How the look's prims under the source root find the prims they bind under each matched prim. "
+                               "Layer mode only."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("path", tr("Path").toStdString(),
+                                       tr("At the same path under the matched prim as under the source root: the look's "
+                                          "/chair/seat binds /set/chair_01/seat.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("name", tr("Name").toStdString(),
+                                       tr("At every prim under the matched prim with the same name, wherever it sits: the "
+                                          "look's /chair/seat binds /set/stool/legs/seat. A GeomSubset binds the subset of that "
+                                          "name under a prim named like the look's parent. A binding on the source root binds "
+                                          "the matched prim itself.")
+                                           .toStdString()));
+        matchBy->populateChoices(options);
+    }
+    matchBy->setDefaultValue((int)eLookMatchPath);
+    matchBy->setAnimationEnabled(false);
+    page->addKnob(matchBy);
+    _matchBy = matchBy;
 } // USDApplyLook::initializeKnobs
 
 USDApplyLook::ModeEnum
@@ -221,6 +248,9 @@ USDApplyLook::refreshKnobsEnabled()
     }
     if (pattern) {
         pattern->setAllDimensionsEnabled(remaps);
+    }
+    if (KnobChoicePtr matchBy = _matchBy.lock()) {
+        matchBy->setAllDimensionsEnabled(getMode() == eModeLayer);
     }
     if (file) {
         file->setAllDimensionsEnabled(fromFile);
@@ -255,6 +285,7 @@ USDApplyLook::reloadFile()
             _memo->lookKey = 0;
             _memo->look.Reset();
             _memo->file.Reset();
+            _memo->namesKey = 0;
             _memo->findings.clear();
         }
         KnobFilePtr reloadedFile = _file.lock();
@@ -480,6 +511,8 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
     facts.appendU64(look.key);
     PXR_NS::SdfPath sourceRoot;
     PXR_NS::SdfPathVector targets;
+    LookMapping mapping;
+    std::string pattern;
     SceneLayerMemo::AuthorFunc author;
     std::vector<PXR_NS::SdfPath> outside;
     if (mode != eModeSublayer) {
@@ -536,7 +569,7 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             }
         }
 
-        const std::string pattern = _primPattern.getExpression();
+        pattern = _primPattern.getExpression();
         if (PrimSelector::isBlank(pattern)) {
             targets.push_back(sourceRoot);
         } else {
@@ -556,10 +589,72 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             }
             targets = matched.paths;
         }
+        mapping.sourceRoot = sourceRoot;
+        mapping.targets = targets;
+        KnobChoicePtr matchByKnob = _matchBy.lock();
+        if ((mode == eModeLayer) && matchByKnob && (matchByKnob->getValue() == (int)eLookMatchName)) {
+            mapping.matchBy = eLookMatchName;
+            ContentHasher namesHash;
+            namesHash.appendU64(look.key);
+            namesHash.appendString(sourceRoot.GetString());
+            namesHash.appendU64(upstream.getStackHash());
+            namesHash.appendBool(args.context.includesEverything());
+            if (!args.context.includesEverything()) {
+                namesHash.appendU64(args.context.loadSet->getHash());
+            }
+            for (const PXR_NS::SdfPath& target : targets) {
+                namesHash.appendString(target.GetString());
+            }
+            const U64 namesKey = namesHash.finalize();
+            LookNameReport nameReport;
+            bool cached = false;
+            {
+                std::lock_guard<std::mutex> lock(_memo->mutex);
+                if (_memo->namesKey == namesKey) {
+                    mapping.named = _memo->named;
+                    nameReport = _memo->nameReport;
+                    cached = true;
+                }
+            }
+            if (!cached) {
+                SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+                const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+                if (!stage) {
+                    if (errorMessage->empty()) {
+                        *errorMessage = tr("USD could not compose the scene.").toStdString();
+                    }
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                    return eStatusFailed;
+                }
+                nameReport = SceneLook::matchByName(stage, look.layer, &mapping, [this]() {
+                    return aborted();
+                });
+                if (nameReport.aborted) {
+                    return eStatusFailed;
+                }
+                std::lock_guard<std::mutex> lock(_memo->mutex);
+                _memo->namesKey = namesKey;
+                _memo->named = mapping.named;
+                _memo->nameReport = nameReport;
+            }
+            warnings += SceneLook::describeNameMatches(nameReport);
+        }
         facts.appendString(sourceRoot.GetString());
+        facts.appendU64((U64)mapping.matchBy);
         facts.appendU64(targets.size());
         for (const PXR_NS::SdfPath& target : targets) {
             facts.appendString(target.GetString());
+        }
+        for (const std::pair<const PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>>& target : mapping.named) {
+            facts.appendString(target.first.GetString());
+            for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPathVector>& lookPrim : target.second) {
+                facts.appendString(lookPrim.first.GetString());
+                facts.appendU64(lookPrim.second.size());
+                for (const PXR_NS::SdfPath& match : lookPrim.second) {
+                    facts.appendString(match.GetString());
+                }
+            }
         }
         if (mode == eModeReference) {
             const std::string assetPath = look.file ? look.file->GetIdentifier() : std::string();
@@ -597,11 +692,11 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             };
         } else {
             const PXR_NS::SdfLayerRefPtr lookLayer = look.layer;
-            author = [this, lookLayer, sourceRoot, targets](const SceneLayerEdit& edit,
-                                                            std::string* error) {
+            author = [this, lookLayer, mapping](const SceneLayerEdit& edit,
+                                                std::string* error) {
                 SceneNodeAuthoring::authorLayerMetadata(edit);
 
-                return SceneLook::remapLook(lookLayer, sourceRoot, targets, edit.layer, nullptr, error, [this]() {
+                return SceneLook::remapLook(lookLayer, mapping, edit.layer, nullptr, error, [this]() {
                     return aborted();
                 });
             };
@@ -719,15 +814,12 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             return aborted();
         };
         if (mode != eModeSublayer) {
-            LookMapping mapping;
-            mapping.sourceRoot = sourceRoot;
-            mapping.targets = targets;
             report = SceneLook::checkLook(stage, look.layer, mapping, checkOptions);
         } else {
             for (const PXR_NS::SdfPrimSpecHandle& root : look.layer->GetPseudoRoot()->GetNameChildren()) {
-                LookMapping mapping;
-                mapping.sourceRoot = root->GetPath();
-                mergeCheck(SceneLook::checkLook(stage, look.layer, mapping, checkOptions), &report);
+                LookMapping rootMapping;
+                rootMapping.sourceRoot = root->GetPath();
+                mergeCheck(SceneLook::checkLook(stage, look.layer, rootMapping, checkOptions), &report);
                 if (report.aborted || aborted()) {
                     report.aborted = true;
                     break;
@@ -739,6 +831,11 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
         lines += SceneLook::describeCheck(report);
+        if ((report.missingCount > 0) && (mode != eModeSublayer)) {
+            const QString where = PrimSelector::isBlank(pattern) ? tr("at the source root's own path %1").arg(QString::fromStdString(sourceRoot.GetString()))
+                                                                 : tr("under the prims Prim Pattern %1 matches: %2").arg(QString::fromStdString(pattern)).arg(SceneLook::namePaths(targets, targets.size()));
+            lines += tr("The look lands by %1 %2").arg((mapping.matchBy == eLookMatchName) ? tr("name") : tr("path")).arg(where);
+        }
         findings = lines.join(QLatin1Char('\n')).toStdString();
         std::lock_guard<std::mutex> lock(_memo->mutex);
         if (_memo->findings.size() > 16) {

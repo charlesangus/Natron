@@ -69,6 +69,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
 #include "Engine/UserKnobEdit.h"
@@ -145,6 +146,22 @@ isPinnedKnob(const KnobIPtr& knob)
     }
 
     return false;
+}
+
+// The project's variables page keeps its own editor, so edit mode leaves it and what it holds
+// alone. A node's page holding an RFV group still takes new knobs.
+bool
+isOnProjectVariablesPage(const KnobIPtr& knob)
+{
+    if (!knob || !dynamic_cast<Project*>(knob->getHolder())) {
+        return false;
+    }
+    KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(knob);
+    if (!page) {
+        page = knob->getTopLevelPage();
+    }
+
+    return page && (page->getName() == kProjectParamRFVPage);
 }
 
 int
@@ -376,7 +393,7 @@ private:
     {
         KnobPagePtr page = _page.lock();
 
-        return page && page->isUserKnob() && !isPinnedKnob(page);
+        return page && page->isUserKnob() && !isOnProjectVariablesPage(page);
     }
 
     // A built-in page takes drops only while the holder has no user page to put them on.
@@ -390,7 +407,7 @@ private:
         std::list<KnobPage*> userPages;
         holder->getUserPages(userPages);
         for (std::list<KnobPage*>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
-            if (!isPinnedKnob((*it)->shared_from_this())) {
+            if (!isOnProjectVariablesPage((*it)->shared_from_this())) {
                 return false;
             }
         }
@@ -1304,7 +1321,7 @@ KnobEditMode::getInsertionPoint(KnobIPtr* parent,
     holder->getUserPages(userPages);
     for (std::list<KnobPage*>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
         KnobIPtr page = (*it)->shared_from_this();
-        if (!isPinnedKnob(page)) {
+        if (!isOnProjectVariablesPage(page)) {
             *parent = page;
 
             return;
@@ -1422,10 +1439,10 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
     }
     KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(parent);
     KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(parent);
-    if (page && !_imp->isEditable(page)) {
+    if (page && (!page->isUserKnob() || isOnProjectVariablesPage(page))) {
         page.reset();
     }
-    if (group && !_imp->isEditable(group)) {
+    if (group && (!group->isUserKnob() || isOnProjectVariablesPage(group))) {
         group.reset();
     }
     KnobIPtr knob;
@@ -1733,7 +1750,7 @@ void
 KnobEditMode::onTabBarClicked(int index)
 {
     KnobPagePtr page = _imp->pageAtTab(index);
-    if (page && _imp->isEditable(page)) {
+    if (page && page->isUserKnob() && !isOnProjectVariablesPage(page)) {
         setSelectedKnob(page);
     }
 }

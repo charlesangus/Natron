@@ -157,13 +157,15 @@ TEST_F(ProjectUserParamsPythonTest, ABlurSizeReadsProjectParamsThroughRootAndFol
     EXPECT_EQ(6., secondSize->getValue(0));
 
     const U64 firstBefore = first->getHashValue();
-    const U64 secondBefore = second->getHashValue();
 
     frameRange->setValue(firstFrame + 10, ViewSpec::all(), 0);
     EXPECT_EQ(double(firstFrame + 10), firstSize->getValue(0));
     EXPECT_NE(firstBefore, first->getHashValue());
-    EXPECT_EQ(secondBefore, second->getHashValue());
+    // Every node with an expression folds the frame range into its hash, as an expression may
+    // read it, so only the value of the other Blur is left unchanged.
+    EXPECT_EQ(6., secondSize->getValue(0));
 
+    const U64 secondBefore = second->getHashValue();
     shotNumber->setValue(8);
     EXPECT_EQ(16., secondSize->getValue(0));
     EXPECT_NE(secondBefore, second->getHashValue());

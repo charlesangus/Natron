@@ -163,6 +163,8 @@ TEST(ProjectUserPagesYaml, RoundTripsPagesAndNestedGroup)
     noteDimension.value = Serialization::KnobValueSerialization(std::in_place_type<std::string>, std::string("hello"));
     noteDimension.defaultValue = Serialization::KnobValueSerialization(std::in_place_type<std::string>, std::string());
     note.knob.dimensions.push_back(noteDimension);
+    // The decoder gives every String knob a string animation, empty when it has no keys.
+    note.knob.stringAnimation.emplace();
     nested.group.children.push_back(note);
     page.children.push_back(nested);
 
@@ -1152,7 +1154,7 @@ TEST_F(BaseTest, PastedCopyOfANodeLinkedToAProjectVariableJoinsItsGroup)
 
 namespace {
 
-// Every user knob of the project, except the variables page and its group, by name.
+// Every user knob of the project outside the variables page, by name.
 std::vector<std::string>
 projectUserKnobNamesBesidesVariables(const ProjectPtr& project)
 {
@@ -1160,9 +1162,14 @@ projectUserKnobNamesBesidesVariables(const ProjectPtr& project)
     const KnobsVec& knobs = project->getKnobs();
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
         const std::string& name = (*it)->getName();
-        if ((*it)->isUserKnob() && (name != kProjectParamRFVPage) && (name != kProjectParamRFVVariables)) {
-            names.push_back(name);
+        if (!(*it)->isUserKnob() || (name == kProjectParamRFVPage)) {
+            continue;
         }
+        const KnobPagePtr page = (*it)->getTopLevelPage();
+        if (page && (page->getName() == kProjectParamRFVPage)) {
+            continue;
+        }
+        names.push_back(name);
     }
 
     return names;

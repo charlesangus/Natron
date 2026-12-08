@@ -169,7 +169,8 @@ def steps():
                                                Qt.LeftButton, Qt.NoModifier))
         QApplication.processEvents()
     check(not cm.selected(PROJ), "clicking the Variables page selects nothing (selected %r)" % cm.selected(PROJ))
-    check(cm.properties(PROJ) is None, "no property form is offered for the Variables page")
+    check(cm.visible_child(PROJ, QLineEdit, "KnobEditPropertiesName") is None,
+          "no property form is offered for the Variables page")
     check(project_param(PROJ, "int1") is None, "nothing was added by the refused drop")
     gt.shot("m247_project_variables_page.png")
 
@@ -198,9 +199,11 @@ def steps():
     gt.require(ok, "redo brought the knob back")
     yield ("sleep", 300)
     gt.require(cm.select(PROJ, "int1"), "int1 is selected again")
+    ok = yield ("until", lambda: cm.visible_child(PROJ, QLineEdit, "KnobEditPropertiesName") is not None, 3.0)
+    gt.require(ok, "the property form of int1 is shown")
 
     gt.section("name errors")
-    cm.commit_line(PROJ, "KnobEditPropertiesName", "projectPath")
+    gt.require(cm.commit_line(PROJ, "KnobEditPropertiesName", "projectPath"), "typed projectPath into the script name")
     ok = yield ("until", lambda: bool(cm.property_error(PROJ)), 3.0)
     check(ok, "a name of a built-in project parameter shows an inline error (%r)" % cm.property_error(PROJ))
     check(project_param(PROJ, "int1") is not None, "nothing was renamed")
@@ -214,6 +217,7 @@ def steps():
     gt.require(cm.commit_line(PROJ, "KnobEditPropertiesLabel", "Shot Number"), "typed a label")
     ok = yield ("until", lambda: project_param(PROJ, "shotNumber").getLabel() == "Shot Number", 5.0)
     check(ok, "the label is Shot Number")
+    gt.require(show_tab(USER_TAB), "the User tab is shown")
     yield ("sleep", 300)
     check(cm.label_widget(PROJ, "Shot Number") is not None, "Shot Number is shown on the page")
 
@@ -303,8 +307,8 @@ def steps():
     ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
     gt.require(ok, "the variables dialog reopened (modal is %r)" % modal_class())
     tree = modal().findChildren(QTreeWidget)[0]
-    found = tree.findItems("Shots", Qt.MatchExactly | Qt.MatchRecursive, 0)
-    gt.require(len(found) == 1, "the dialog lists Shots")
+    found = tree.findItems("shots", Qt.MatchExactly | Qt.MatchRecursive, 0)
+    gt.require(len(found) == 1, "the dialog lists shots")
     tree.setCurrentItem(found[0])
     QApplication.processEvents()
     click_later("ManageUserParamsDialog", "Edit...")

@@ -2,7 +2,9 @@
 "Shot Number" (script name shotNumber) from the palette on a user page, the project and a Blur's
 expression `root.shotNumber.get()` follow it, one Ctrl+Z removes an add, a name clashing with a
 built-in project parameter shows the editor's inline error, and the Variables page offers no
-edit-mode control (no selection, no drop, no palette target).
+edit-mode control (no selection, no drop, no palette target). With edit mode off, renaming a path
+variable through the Variables page's Edit dialog rewrites a Write's file, and one Ctrl+Z restores
+the variable's name and the Write's file together.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
@@ -18,9 +20,9 @@ import guitest as gt
 from guitest import check
 import knob_edit_common as cm
 
-from PySide6.QtCore import QEvent, QMetaObject, QPoint, Qt
+from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QTabWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QTabWidget, QTreeWidget, QWidget
 import shiboken6
 
 PROJ = "project"
@@ -78,6 +80,58 @@ def has_tab(text):
 def expression_of(p):
     e = p.getExpression(0)
     return e[0] if isinstance(e, (tuple, list)) else (e or "")
+
+
+TYPE_TEXT = 11  # AddKnobDialog::eParamDataTypeTextInput
+DIALOG_TIMEOUT_S = 20.0
+_held = []
+
+
+def modal():
+    w = QApplication.activeModalWidget()
+    if w is not None and not any(w is h for h in _held):
+        _held.append(w)
+    return w
+
+
+def modal_class():
+    w = modal()
+    return gt.class_name(w) if w is not None else None
+
+
+def click_later(dialog_class, *texts):
+    def fire():
+        dialog = modal()
+        if dialog is None or gt.class_name(dialog) != dialog_class:
+            check(False, "%s is the modal dialog to click %r in (modal is %r)" % (dialog_class, texts, modal_class()))
+            return
+        for b in dialog.findChildren(QAbstractButton):
+            if b.text().replace("&", "") in texts:
+                b.click()
+                return
+        check(False, "%s has a %r button" % (dialog_class, texts))
+    QTimer.singleShot(0, fire)
+
+
+def by_tooltip(dialog, cls, needle):
+    for w in dialog.findChildren(cls):
+        if needle in w.toolTip():
+            return w
+    return None
+
+
+def fill_add_knob_dialog(name, label, type_index=None):
+    dialog = modal()
+    name_edit = by_tooltip(dialog, QLineEdit, "used in Python scripts")
+    label_edit = by_tooltip(dialog, QLineEdit, "displayed on the graphical user interface")
+    gt.require(name_edit is not None and label_edit is not None, "found the name and label fields")
+    name_edit.setText(name)
+    label_edit.setText(label)
+    if type_index is not None:
+        for w in dialog.findChildren(QWidget):
+            if gt.class_name(w) == "ComboBox" and "data type of the parameter" in w.toolTip():
+                QMetaObject.invokeMethod(w, "setCurrentIndex", Q_ARG(int, type_index))
+    QApplication.processEvents()
 
 
 def steps():
@@ -205,6 +259,76 @@ def steps():
     check(ok, "edit mode ends")
     check(not any(w.isVisible() for w in project_panel().findChildren(QLineEdit, "KnobEditPropertiesName")),
           "no property form remains")
+
+    gt.section("variable rename is one undo step")
+    gt.require(show_tab(VARIABLES_TAB), "the Variables tab is shown")
+    yield ("sleep", 300)
+
+    def edit_variables_button():
+        for b in project_panel().findChildren(QAbstractButton):
+            if b.text().replace("&", "") == "Edit variables..." and b.isVisible():
+                return b
+        return None
+
+    button = edit_variables_button()
+    gt.require(button is not None, "the Variables page has its own Edit variables... button")
+    button.click()
+    ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
+    gt.require(ok, "Edit variables... opened the variables dialog (modal is %r)" % modal_class())
+    click_later("ManageUserParamsDialog", "Add...")
+    ok = yield ("until", lambda: modal_class() == "AddKnobDialog", DIALOG_TIMEOUT_S)
+    gt.require(ok, "the add dialog opened (modal is %r)" % modal_class())
+    fill_add_knob_dialog("shots", "Shots", TYPE_TEXT)
+    click_later("AddKnobDialog", "OK", "Ok")
+    ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
+    gt.require(ok, "the variables dialog is back after adding shots (modal is %r)" % modal_class())
+    click_later("ManageUserParamsDialog", "Close")
+    ok = yield ("until", lambda: modal() is None, DIALOG_TIMEOUT_S)
+    gt.require(ok, "closed the variables dialog")
+
+    shots = project_param(PROJ, "shots")
+    gt.require(shots is not None, "shots is a project variable")
+    shots.set("/tmp/m247_shots")
+    app = cm.natron_app()
+    write = app.createNode("Write")
+    gt.require(write is not None, "create Write", gt.plugin_problem("Write"))
+    filename = write.getParam("filename")
+    filename.set("[shots]/plate.####.exr")
+    ok = yield ("until", lambda: filename.getValue() == "[shots]/plate.####.exr", 5.0)
+    gt.require(ok, "the Write's file spells the variable (%r)" % filename.getValue())
+
+    button = edit_variables_button()
+    gt.require(button is not None, "the Edit variables... button is still there")
+    button.click()
+    ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
+    gt.require(ok, "the variables dialog reopened (modal is %r)" % modal_class())
+    tree = modal().findChildren(QTreeWidget)[0]
+    found = tree.findItems("Shots", Qt.MatchExactly | Qt.MatchRecursive, 0)
+    gt.require(len(found) == 1, "the dialog lists Shots")
+    tree.setCurrentItem(found[0])
+    QApplication.processEvents()
+    click_later("ManageUserParamsDialog", "Edit...")
+    ok = yield ("until", lambda: modal_class() == "AddKnobDialog", DIALOG_TIMEOUT_S)
+    gt.require(ok, "the edit dialog opened (modal is %r)" % modal_class())
+    fill_add_knob_dialog("footage", "Footage")
+    click_later("AddKnobDialog", "OK", "Ok")
+    ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
+    gt.require(ok, "the variables dialog is back after the rename (modal is %r)" % modal_class())
+    click_later("ManageUserParamsDialog", "Close")
+    ok = yield ("until", lambda: modal() is None, DIALOG_TIMEOUT_S)
+    gt.require(ok, "closed the variables dialog")
+
+    ok = yield ("until", lambda: filename.getValue() == "[footage]/plate.####.exr", 5.0)
+    check(ok, "the Write's file follows the rename (%r)" % filename.getValue())
+    check(project_param(PROJ, "footage") is not None and project_param(PROJ, "shots") is None,
+          "the variable is now footage")
+
+    gt.require(cm.undo(), "undo")
+    ok = yield ("until", lambda: project_param(PROJ, "shots") is not None, 5.0)
+    check(ok, "one Ctrl+Z brought the variable name back")
+    check(project_param(PROJ, "footage") is None, "footage is gone after the one undo")
+    ok = yield ("until", lambda: filename.getValue() == "[shots]/plate.####.exr", 5.0)
+    check(ok, "the same undo restored the Write's file (%r)" % filename.getValue())
 
 
 cm.start(steps())

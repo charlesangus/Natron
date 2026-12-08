@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <ostream>
 #include <sstream>
@@ -89,6 +90,7 @@ joined(std::vector<CandidateConfig> a,
     return a;
 }
 
+// ZDefocus at a fixed layer count with Edge Split and Fill Behind off, the gather alone.
 CandidateConfig
 zdefocusConfig(int layers)
 {
@@ -97,8 +99,55 @@ zdefocusConfig(int layers)
     c.engine = "zdefocus";
     c.name = zdefocusConfigName(layers);
     c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamLayers, std::vector<double>(1, (double)layers)));
+    c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitOff)));
+    c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamFillBehind, std::vector<double>(1, 0.)));
 
     return c;
+}
+
+// The name of a configuration at Edge Split Unmix and Fill Behind on, the node's defaults.
+std::string
+shippingConfigName(const std::string& layers)
+{
+    return layers + "-splitUnmix-fillOn";
+}
+
+// ZDefocus at a fixed layer count with the node's default Edge Split and Fill Behind.
+CandidateConfig
+shippingConfig(int layers)
+{
+    CandidateConfig c;
+
+    c.engine = "zdefocus";
+    c.name = shippingConfigName(zdefocusConfigName(layers));
+    c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamLayers, std::vector<double>(1, (double)layers)));
+
+    return c;
+}
+
+std::string
+autoConfigName(const char* step)
+{
+    return shippingConfigName(std::string("auto-") + step);
+}
+
+// ZDefocus at Auto layers with the Auto Layer Step `step`, otherwise at the node's defaults.
+CandidateConfig
+autoConfig(const char* step)
+{
+    CandidateConfig c;
+
+    c.engine = "zdefocus";
+    c.name = autoConfigName(step);
+    c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamAutoLayerStep, std::string(step)));
+
+    return c;
+}
+
+std::vector<CandidateConfig>
+autoConfigs()
+{
+    return { autoConfig(kZDefocusParamAutoLayerStepHybrid), autoConfig(kZDefocusParamAutoLayerStepAbsolute), autoConfig(kZDefocusParamAutoLayerStepRelative) };
 }
 
 std::vector<CandidateConfig>
@@ -152,7 +201,7 @@ groupedSceneNames()
 std::vector<CandidateConfig>
 candidateConfigs()
 {
-    std::vector<CandidateConfig> configs = joined(zdefocusConfigs(kLayerCounts), edgeSplitConfigs());
+    std::vector<CandidateConfig> configs = joined(joined(zdefocusConfigs(kLayerCounts), edgeSplitConfigs()), autoConfigs());
 
     for (NiiklEdgeMode edge : { NiiklEdgeMode::Unmix, NiiklEdgeMode::Snap, NiiklEdgeMode::Off }) {
         for (bool fill : { true, false }) {
@@ -561,9 +610,9 @@ TEST_F(DefocusHarnessDiagnosisTest, GroupedOcclusion)
 }
 
 /**
- * ZDefocus at 16 layers with each Edge Split, with and without Fill Behind, on the grouped scenes
- * and sharpFgBlurBg. It always runs, since the remote gate cannot set the environment.
- * The CSV and the tables go to standard output, as LayerCounts' do.
+ * ZDefocus at 16 layers with each Edge Split, with and without Fill Behind, and at Auto layers with
+ * the node's defaults, on the grouped scenes and sharpFgBlurBg. It always runs, since the remote
+ * gate cannot set the environment. The CSV and the tables go to standard output, as LayerCounts' do.
  **/
 TEST_F(DefocusHarnessDiagnosisTest, EdgeSplitAndFill)
 {
@@ -572,7 +621,7 @@ TEST_F(DefocusHarnessDiagnosisTest, EdgeSplitAndFill)
     const int samples = 32;
     std::vector<std::string> scenes = groupedSceneNames();
     scenes.push_back("sharpFgBlurBg");
-    const std::vector<CandidateConfig> configs = joined({ zdefocusConfig(16) }, edgeSplitConfigs());
+    const std::vector<CandidateConfig> configs = joined(joined({ zdefocusConfig(16) }, edgeSplitConfigs()), { autoConfig(kZDefocusParamAutoLayerStepHybrid) });
     const std::vector<HarnessRow> rows = run(width, height, samples, configs, std::string(), scenes);
 
     EXPECT_EQ(scenes.size() * configs.size(), rows.size());
@@ -585,4 +634,45 @@ TEST_F(DefocusHarnessDiagnosisTest, EdgeSplitAndFill)
               << csv.str() << "----- END defocus-edge-split results.csv -----\n";
     std::cout << "----- BEGIN defocus-edge-split results.md -----\n"
               << md.str() << "----- END defocus-edge-split results.md -----" << std::endl;
+}
+
+/**
+ * On every scene, ZDefocus at Auto layers with the node's defaults scores an edge RMSE within 2% of
+ * the best of 8, 16, 32 and 64 fixed layers with the same Edge Split and Fill Behind, so that Auto
+ * never needs a layer count picked by hand. It always runs, as EdgeSplitAndFill does, and prints
+ * its table the same way.
+ **/
+TEST_F(DefocusHarnessDiagnosisTest, AutoLayersMatchTheBestFixedCount)
+{
+    const int width = 256;
+    const int height = 144;
+    const int samples = 32;
+    std::vector<CandidateConfig> configs;
+    for (int layers : kGroupedLayerCounts) {
+        configs.push_back(shippingConfig(layers));
+    }
+    configs.push_back(autoConfig(kZDefocusParamAutoLayerStepHybrid));
+    const std::vector<HarnessRow> rows = run(width, height, samples, configs, std::string());
+
+    EXPECT_EQ(fixtureSceneNames().size() * configs.size(), rows.size());
+    expectFinite(rows);
+    for (const std::string& scene : fixtureSceneNames()) {
+        const HarnessRow* autoRow = findRow(rows, scene, autoConfigName(kZDefocusParamAutoLayerStepHybrid));
+        ASSERT_TRUE(autoRow != nullptr) << scene;
+        double best = std::numeric_limits<double>::infinity();
+        std::string bestName;
+        for (int layers : kGroupedLayerCounts) {
+            const HarnessRow* r = findRow(rows, scene, shippingConfigName(zdefocusConfigName(layers)));
+            ASSERT_TRUE(r != nullptr) << scene << " " << layers;
+            if (r->score.edgeRmse < best) {
+                best = r->score.edgeRmse;
+                bestName = r->config;
+            }
+        }
+        EXPECT_LE(autoRow->score.edgeRmse, 1.02 * best) << scene << ": best fixed " << bestName;
+    }
+    std::ostringstream csv;
+    writeCsv(csv, rows);
+    std::cout << "----- BEGIN defocus-auto-layers results.csv -----\n"
+              << csv.str() << "----- END defocus-auto-layers results.csv -----" << std::endl;
 }

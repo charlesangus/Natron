@@ -1470,6 +1470,29 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
                         const BokehTracedParams& traced,
                         double* clipped)
 {
+    return buildTraced(lens, radiusX, radiusY, iris, traced, clipped, false);
+}
+
+BokehKernel
+BokehKernel::fromTracedExact(const LensTrace::KernelLookup& lens,
+                             double radiusX,
+                             double radiusY,
+                             const BokehShapeParams& iris,
+                             const BokehTracedParams& traced,
+                             double* clipped)
+{
+    return buildTraced(lens, radiusX, radiusY, iris, traced, clipped, true);
+}
+
+BokehKernel
+BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
+                         double radiusX,
+                         double radiusY,
+                         const BokehShapeParams& iris,
+                         const BokehTracedParams& traced,
+                         double* clipped,
+                         bool exact)
+{
     if (clipped) {
         *clipped = 0.;
     }
@@ -1485,7 +1508,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         plain.filterSlopeX = traced.chiefSlopeX;
         plain.filterSlopeY = traced.chiefSlopeY;
 
-        return gatherKernel(plain, radiusX, radiusY);
+        return exact ? shaped(plain, radiusX, radiusY) : gatherKernel(plain, radiusX, radiusY);
     }
     plain.frontFilter = BokehFrontFilter();
     if (!std::isfinite(radiusX) || !std::isfinite(radiusY)) {
@@ -1598,7 +1621,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
             return BokehKernel();
         }
 
-        return kernel.quantised(kTextureLevels);
+        return exact ? kernel : kernel.quantised(kTracedLevels);
     }
     // The lens's map relative to the ideal lens, whose stop image is the iris as drawn; the stop's
     // inversion through focus is folded into the sign of the rims' side, o.
@@ -1734,8 +1757,8 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         return BokehKernel();
     }
 
-    return kernel.quantised(kTextureLevels);
-} // BokehKernel::fromTraced
+    return exact ? kernel : kernel.quantised(kTracedLevels);
+} // BokehKernel::buildTraced
 
 double
 BokehKernel::frontFilterMean(const LensTrace::KernelLookup& lens,

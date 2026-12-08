@@ -87,6 +87,10 @@
 #define kZDefocusParamSceneUnitFeet "feet"
 #define kZDefocusParamFocalPoint "focalPoint"
 #define kZDefocusParamLayers "layers"
+#define kZDefocusParamAutoLayerStep "autoLayerStep"
+#define kZDefocusParamAutoLayerStepHybrid "hybrid"
+#define kZDefocusParamAutoLayerStepAbsolute "absolute"
+#define kZDefocusParamAutoLayerStepRelative "relative"
 #define kZDefocusParamEdgeSplit "edgeSplit"
 #define kZDefocusParamEdgeSplitOff "off"
 #define kZDefocusParamEdgeSplitSnap "snap"
@@ -137,14 +141,27 @@ enum class ZDefocusOutput {
     Slices
 };
 
+/**
+ * The Auto Layer Step knob's options, in its order: how far apart in blur radius Auto places the
+ * slices, 1 px up to kAutoHybridKnee px then kAutoRelativeStep of the radius, 1 px everywhere, or
+ * kAutoRelativeStep of the radius everywhere.
+ **/
+enum class ZDefocusAutoLayerStep {
+    Hybrid,
+    Absolute,
+    Relative
+};
+
 struct ZDefocusParams {
     DepthOfFieldParams dof;
     /// The sampled depth becomes depth * depthGain + depthBias, before the depth units apply.
     double depthGain = 1.;
     double depthBias = 0.;
-    int layers = 16;
-    ZDefocusEdgeSplitMode edgeSplit = ZDefocusEdgeSplitMode::Off;
-    bool fillBehind = false;
+    /// The slices, 0 for as many as the blur's range needs at autoLayerStep's spacing.
+    int layers = 0;
+    ZDefocusAutoLayerStep autoLayerStep = ZDefocusAutoLayerStep::Hybrid;
+    ZDefocusEdgeSplitMode edgeSplit = ZDefocusEdgeSplitMode::Unmix;
+    bool fillBehind = true;
     double aspectRatio = 1.;
     BokehShapeParams shape;
     LensAberrationParams lens;
@@ -274,10 +291,33 @@ public:
     static constexpr int kCappedSlicesFront = 4;
     static constexpr int kCappedSlicesBehind = 3;
 
+    /// Auto's Hybrid step is 1 px of blur radius up to this radius, in canonical pixels.
+    static constexpr double kAutoHybridKnee = 16.;
+    /// The ratio less 1 between neighbouring slices' blur radii where Auto steps relatively.
+    static constexpr double kAutoRelativeStep = 0.05;
+    /// The most slices Auto places on one side of focus, which Absolute reaches past 256 px of radius.
+    static constexpr int kMaxAutoSlicesPerSide = 256;
+
+    /**
+     * @brief How many slices Auto places on a side of focus whose largest blur radius is radius
+     * canonical pixels: 0 for none, otherwise at least 1 and at most kMaxAutoSlicesPerSide.
+     **/
+    static int autoSliceCount(ZDefocusAutoLayerStep step,
+                              double radius) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The unsigned circles of confusion of Auto's slices on a side of focus whose largest
+     * is side, ascending and ending at side, for a kernel radiusPerCoc canonical pixels of radius
+     * per unit of circle of confusion; the slice in focus is not among them.
+     **/
+    static std::vector<double> autoSideCocs(ZDefocusAutoLayerStep step,
+                                            double side,
+                                            double radiusPerCoc) WARN_UNUSED_RETURN;
+
     /**
      * @brief The slices, nearest first, at context's scale: one in focus and the others spread
      * evenly over the circles of confusion in front of it and behind it, in proportion to those
-     * ranges. Empty when no slice blurs at this scale. A traced lens whose Max Size caps some
+     * ranges, or with Layers at 0 placed by autoSideCocs() on each side that blurs. Empty when no slice blurs at this scale. A traced lens whose Max Size caps some
      * depths' circles adds kCappedSlicesFront and kCappedSlicesBehind capped slices past the
      * outermost one of each side, spread in relative defocus up to its extreme, so that capped
      * blurs keep the shape of their true defocus.
@@ -565,6 +605,7 @@ private:
     KnobChoiceWPtr _sceneUnit;
     KnobDoubleWPtr _focalPoint;
     KnobIntWPtr _layers;
+    KnobChoiceWPtr _autoLayerStep;
     KnobChoiceWPtr _edgeSplit;
     KnobBoolWPtr _fillBehind;
     KnobDoubleWPtr _aspectRatio;

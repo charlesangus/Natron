@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1196,7 +1197,7 @@ TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
     }
     std::set<std::pair<int, int>> fan, taps;
     for (const auto& h : hits) {
-        if (h.second * 2 * BokehKernel::kTextureLevels >= peak) {
+        if (h.second * 2 * BokehKernel::kTracedLevels >= peak) {
             fan.insert(h.first);
         }
     }
@@ -1722,4 +1723,187 @@ TEST(BokehKernel, FrontFilterOffIsBitIdenticalWithOrWithoutTheFootprint)
     stripped.useFootprint = false;
     const BokehKernel without = BokehKernel::fromTraced(stripped, 20., 20., BokehShapeParams(), traced);
     EXPECT_EQ(kernelDifference(with, without), 0.);
+}
+
+namespace {
+
+// The Double Gauss at f/2 focused at 5 m on a 20 mm field, green only, at Draft quality, with terms.
+std::shared_ptr<const LensTrace::LensTable>
+draftDoubleGauss(const Optics::PupilTerms& terms)
+{
+    static Optics::GlassCatalogue catalogue;
+    static const bool loaded = [] {
+        std::string error;
+        const bool ok = catalogue.load(kGlassJson, &error);
+        EXPECT_TRUE(ok) << error;
+
+        return ok;
+    }();
+    if (!loaded) {
+        return nullptr;
+    }
+    Optics::Prescription lens;
+    EXPECT_TRUE(Optics::builtinLens("dgauss50", &lens));
+    LensTrace::LensTableParams p;
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 5000.;
+    p.fieldRadiusMm = 20.;
+    p.colour = false;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    p.terms = terms;
+    std::string error;
+    std::shared_ptr<const LensTrace::LensTable> built = LensTrace::LensTable::build(lens, catalogue, p, &error);
+    EXPECT_TRUE(built != nullptr) << error;
+
+    return built;
+}
+
+// A pupil phase image of 256 x 256 pixels rising from 0 at the left to 1 at the right.
+Optics::PupilTerms
+rampPhase(double strength)
+{
+    const int n = 256;
+    std::shared_ptr<std::vector<float>> image = std::make_shared<std::vector<float>>((std::size_t)n * n);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            (*image)[(std::size_t)y * n + x] = (float)x / (float)(n - 1);
+        }
+    }
+    Optics::PupilTerms terms;
+    terms.phase.strength = strength;
+    terms.phase.setImage(image, n, n, 11);
+
+    return terms;
+}
+
+// The kernel of the green channel at relative defocus u and field radius rho along +x, drawn by its
+// spot mesh at rInf pixels of blur radius at infinity; *cuts takes whether the lens's rims cut it.
+BokehKernel
+meshKernel(const LensTrace::LensTable& table,
+           double u,
+           double rho,
+           double rInf,
+           bool exact,
+           bool* cuts = nullptr)
+{
+    // The lookup holds some tens of kilobytes of mesh.
+    std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
+    table.lookupAtAngle(u, rho, 1, 0., lookup.get());
+    EXPECT_TRUE(lookup->useMesh);
+    if (cuts) {
+        *cuts = lookup->rim.cuts;
+    }
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    traced.beyondFocus = u > 0.;
+    traced.radiusAtInfinityX = rInf;
+    traced.radiusAtInfinityY = rInf;
+    const double r = std::abs(u) * rInf;
+
+    return exact ? BokehKernel::fromTracedExact(*lookup, r, r, BokehShapeParams(), traced) : BokehKernel::fromTraced(*lookup, r, r, BokehShapeParams(), traced);
+}
+
+struct KernelMoments {
+    double x = 0.;
+    double y = 0.;
+    // The mean squared distance of the weight from its centroid.
+    double spread = 0.;
+};
+
+KernelMoments
+kernelMoments(const BokehKernel& kernel)
+{
+    double sum = 0.;
+    double mx = 0.;
+    double my = 0.;
+    double mxx = 0.;
+
+    for (int dy = -kernel.haloY(); dy <= kernel.haloY(); ++dy) {
+        for (int dx = -kernel.haloX(); dx <= kernel.haloX(); ++dx) {
+            const double w = kernel.at(dx, dy);
+            sum += w;
+            mx += w * dx;
+            my += w * dy;
+            mxx += w * ((double)dx * dx + (double)dy * dy);
+        }
+    }
+    KernelMoments m;
+    if (sum > 0.) {
+        m.x = mx / sum;
+        m.y = my / sum;
+        m.spread = mxx / sum - m.x * m.x - m.y * m.y;
+    }
+
+    return m;
+}
+
+// The part of exact's centroid offset from the centre tap that rounded's centroid keeps, along it.
+double
+centroidKept(const KernelMoments& rounded,
+             const KernelMoments& exact)
+{
+    const double shift2 = exact.x * exact.x + exact.y * exact.y;
+
+    return shift2 > 0. ? (rounded.x * exact.x + rounded.y * exact.y) / shift2 : 1.;
+}
+} // anonymous namespace
+
+// Coma, a pupil phase ramp and a cat-eye cut move a traced spot's light to one side, much of it in
+// weights far below the spot's caustic peak. Rounded for the gather, the kernel keeps that shift and
+// its spread.
+TEST(BokehKernel, TracedQuantisationKeepsTheCentroidAndSpread)
+{
+    Optics::PupilTerms coma;
+    coma.coma = -0.8;
+    const std::shared_ptr<const LensTrace::LensTable> comaTable = draftDoubleGauss(coma);
+    const std::shared_ptr<const LensTrace::LensTable> phaseTable = draftDoubleGauss(rampPhase(1.));
+    const std::shared_ptr<const LensTrace::LensTable> catEyeTable = doubleGauss();
+    ASSERT_TRUE(comaTable != nullptr);
+    ASSERT_TRUE(phaseTable != nullptr);
+    ASSERT_TRUE(catEyeTable != nullptr);
+
+    struct Fixture {
+        const char* name;
+        const LensTrace::LensTable* table;
+        double rho;
+        bool cut;
+    };
+    const Fixture fixtures[] = {
+        { "pupil phase", phaseTable.get(), 0., false },
+        { "coma", comaTable.get(), 0.7, false },
+        { "cat-eye", catEyeTable.get(), 1., true },
+    };
+    const double u = -0.5;
+    const double rInf = 48.;
+    for (const Fixture& f : fixtures) {
+        bool cuts = false;
+        const BokehKernel exact = meshKernel(*f.table, u, f.rho, rInf, true, &cuts);
+        const BokehKernel gathered = meshKernel(*f.table, u, f.rho, rInf, false);
+        if (f.cut) {
+            EXPECT_TRUE(cuts) << f.name;
+        }
+        ASSERT_EQ(exact.haloX(), gathered.haloX()) << f.name;
+        ASSERT_EQ(exact.haloY(), gathered.haloY()) << f.name;
+        EXPECT_EQ(exact.quantised(BokehKernel::kTracedLevels).weights(), gathered.weights()) << f.name;
+        EXPECT_NEAR(kernelSum(gathered), 1., 1e-5) << f.name;
+
+        const KernelMoments e = kernelMoments(exact);
+        const KernelMoments g = kernelMoments(gathered);
+        ASSERT_GT(std::hypot(e.x, e.y), 1.) << f.name << ": the fixture must move the light measurably";
+        const double kept = centroidKept(g, e);
+        EXPECT_GE(kept, 0.95) << f.name;
+        EXPECT_LE(kept, 1.05) << f.name;
+        EXPECT_NEAR(g.spread / e.spread, 1., 0.02) << f.name;
+
+        const BokehKernel coarse = exact.quantised(BokehKernel::kTextureLevels);
+        const KernelMoments c = kernelMoments(coarse);
+        const std::size_t coarseRuns = coarse.runs().size();
+        const std::size_t gatheredRuns = gathered.runs().size();
+        std::printf("%s: centroid (%.3f, %.3f) px, kept %.4f at %d levels, %.4f at %d; spread %+.4f, %+.4f; "
+                    "runs %zu at %d levels, %zu at %d (x%.2f), exact %zu\n",
+                    f.name, e.x, e.y, kept, BokehKernel::kTracedLevels, centroidKept(c, e), BokehKernel::kTextureLevels,
+                    g.spread / e.spread - 1., c.spread / e.spread - 1., gatheredRuns, BokehKernel::kTracedLevels, coarseRuns,
+                    BokehKernel::kTextureLevels, coarseRuns ? (double)gatheredRuns / (double)coarseRuns : 0., exact.runs().size());
+    }
 }

@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -277,7 +278,8 @@ class DefocusReferenceZDefocusTest
 };
 
 // ZDefocus at the scene's lens leaves the in-focus foreground as the pinhole saw it, at every
-// layer count the harness scores.
+// layer count the harness scores with Edge Split and Fill Behind off, at Auto layers so too, and
+// at Auto layers with the node's defaults.
 TEST_F(DefocusReferenceZDefocusTest, InFocusForegroundMatchesPinhole)
 {
     const FixtureScene f = makeFixtureScene("sharpFgBlurBg", 64, 36);
@@ -285,10 +287,18 @@ TEST_F(DefocusReferenceZDefocusTest, InFocusForegroundMatchesPinhole)
     ZDefocusCandidate candidate(getApp());
 
     // The foreground card covers x < 32, y < 27; the background's blur reaches under 2 pixels in.
-    for (int layers : { 8, 16, 32 }) {
+    const std::vector<std::pair<int, bool>> cases = { { 8, false }, { 16, false }, { 32, false }, { 0, false }, { 0, true } };
+    for (const std::pair<int, bool>& c : cases) {
+        const int layers = c.first;
+        std::vector<ZDefocusKnobOverride> overrides = { zdefocusKnobOverride(kZDefocusParamLayers, std::vector<double>(1, (double)layers)) };
+        if (!c.second) {
+            overrides.push_back(zdefocusKnobOverride(kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitOff)));
+            overrides.push_back(zdefocusKnobOverride(kZDefocusParamFillBehind, std::vector<double>(1, 0.)));
+        }
+        SCOPED_TRACE(c.second ? "node defaults" : "edge split and fill off");
         std::vector<float> out;
         std::string error;
-        ASSERT_TRUE(candidate.render(f.scene.camera, p, { zdefocusKnobOverride(kZDefocusParamLayers, std::vector<double>(1, (double)layers)) }, &out, &error)) << layers << ": " << error;
+        ASSERT_TRUE(candidate.render(f.scene.camera, p, overrides, &out, &error)) << layers << ": " << error;
         ASSERT_EQ(p.rgba.size(), out.size()) << layers;
         double worst = 0.;
         for (int y = 0; y < 23; ++y) {

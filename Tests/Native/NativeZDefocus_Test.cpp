@@ -281,11 +281,16 @@ protected:
         return setKnobValues(zdefocus, std::string(kEnableMaskKnobName) + "_Mask", { on ? 1. : 0. }) && setKnobValues(zdefocus, kOfxMixParamName, { on ? mix : 1. });
     }
 
-    // A ZDefocus of `source` reading its depth from `depthChannel`, in Manual mode at `size`.
+    /**
+     * A ZDefocus of `source` reading its depth from `depthChannel`, in Manual mode at `size`. Unless
+     * shipping, at 16 fixed layers with Edge Split and Fill Behind off, which the tests here measure
+     * the gather's own properties against; shipping keeps the node's defaults.
+     **/
     NodePtr makeZDefocus(const NodePtr& source,
                          const std::string& depthChannel,
                          double focalPlane,
-                         double size)
+                         double size,
+                         bool shipping = false)
     {
         NodePtr zdefocus = createNode(QString::fromUtf8(PLUGINID_NATRON_ZDEFOCUS), PLUGIN_MAJOR_NATRON_ZDEFOCUS);
 
@@ -299,6 +304,11 @@ protected:
         EXPECT_TRUE(setDepthChannel(zdefocus, depthChannel));
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalPlane, { focalPlane }));
         EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamSize, { size }));
+        if (!shipping) {
+            EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 16. }));
+            EXPECT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitOff)));
+            EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 0. }));
+        }
 
         return zdefocus;
     }
@@ -2450,7 +2460,7 @@ TEST_F(NativeZDefocusTest, GoldenTracedLens)
         setParitySourceNoise(source, true);
         setParitySourceOrigin(source, 0, 0);
         setParitySourceExtraLayer(source, true);
-        NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", c.focalPlane, 0.);
+        NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", c.focalPlane, 0., true);
         ASSERT_TRUE(bool(zdefocus));
         ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
         ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
@@ -2525,7 +2535,7 @@ TEST_F(NativeZDefocusCreativeTest, GoldenCreativeTerms)
             }
         }
 
-        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0., true);
         ASSERT_TRUE(bool(zdefocus));
         ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
         ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
@@ -2590,7 +2600,7 @@ TEST_F(NativeZDefocusTest, GoldenApertureAndFrontFilter)
             }
         }
 
-        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0., true);
         ASSERT_TRUE(bool(zdefocus));
         ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
         ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
@@ -2677,7 +2687,7 @@ TEST_F(NativeZDefocusTest, GoldenAnamorphicLens)
         }
     }
 
-    NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0., true);
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
@@ -3577,8 +3587,8 @@ TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsTheKernelByTheTracedLan
     const std::pair<double, double> none = kernelCentroid(creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0));
     const std::pair<double, double> ramp = kernelCentroid(creativeKernel(terms, false, false, 0, 0, 0));
     const double movedX = ramp.first - none.first;
-    EXPECT_LT(movedX, 0.5 * expectedX) << "the kernel moves towards -x by at least half the traced shift";
-    EXPECT_GT(movedX, 0.85 * expectedX) << "and by less than all of it, its tail cut";
+    EXPECT_LT(movedX, 0.95 * expectedX) << "the kernel moves towards -x by nearly the full traced shift";
+    EXPECT_GT(movedX, 1.05 * expectedX) << "and by no more than it";
     EXPECT_NEAR(expectedY, ramp.second - none.second, 0.05);
 }
 
@@ -4039,4 +4049,188 @@ TEST_F(NativeZDefocusTest, EdgeSplitAndFillAreRegionIndependent)
             EXPECT_EQ(0u, differing) << modes[config] << " fill " << fills[config] << " " << window.x1 << "," << window.y1 << " " << window.x2 << "," << window.y2;
         }
     }
+}
+
+// A new node cuts its slices by Auto at the Hybrid step, with Edge Split on Unmix and Fill Behind on.
+TEST_F(NativeZDefocusTest, DefaultsAreAutoLayersWithUnmixAndFill)
+{
+    NodePtr zdefocus = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".A", 1., 10., true);
+    ASSERT_TRUE(bool(zdefocus));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    EXPECT_EQ(0, params.layers);
+    EXPECT_TRUE(params.autoLayerStep == ZDefocusAutoLayerStep::Hybrid);
+    EXPECT_TRUE(params.edgeSplit == ZDefocusEdgeSplitMode::Unmix);
+    EXPECT_TRUE(params.fillBehind);
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 1. }));
+    EXPECT_EQ(2, effect->getParams(kTime, ViewIdx(0)).layers);
+}
+
+// Each Auto Layer Step's slices per side of focus, by the side's largest blur radius in pixels.
+TEST(NativeZDefocusAutoLayersTest, SliceCountsFollowTheStepRule)
+{
+    const ZDefocusAutoLayerStep hybrid = ZDefocusAutoLayerStep::Hybrid;
+    const ZDefocusAutoLayerStep absolute = ZDefocusAutoLayerStep::Absolute;
+    const ZDefocusAutoLayerStep relative = ZDefocusAutoLayerStep::Relative;
+
+    EXPECT_EQ(0, ZDefocus::autoSliceCount(hybrid, 0.));
+    EXPECT_EQ(1, ZDefocus::autoSliceCount(absolute, 0.4));
+    EXPECT_EQ(1, ZDefocus::autoSliceCount(relative, 1.));
+    EXPECT_EQ(16, ZDefocus::autoSliceCount(hybrid, 16.));
+    EXPECT_EQ(16, ZDefocus::autoSliceCount(absolute, 16.));
+    // 16 + ln(8) / ln(1.05) = 58.6 and 16 + ln(16) / ln(1.05) = 72.8.
+    EXPECT_EQ(59, ZDefocus::autoSliceCount(hybrid, 128.));
+    EXPECT_EQ(73, ZDefocus::autoSliceCount(hybrid, 256.));
+    EXPECT_EQ(128, ZDefocus::autoSliceCount(absolute, 128.));
+    // 1 + ln(128) / ln(1.05) = 100.4.
+    EXPECT_EQ(101, ZDefocus::autoSliceCount(relative, 128.));
+    EXPECT_EQ(ZDefocus::kMaxAutoSlicesPerSide, ZDefocus::autoSliceCount(absolute, 1000.));
+}
+
+// Auto's slices on a side rise to the side's largest circle of confusion, each at most a pixel of
+// radius or 5% of the radius past the one before, whichever is more, and only Hybrid's and
+// Relative's ever more than a pixel.
+TEST(NativeZDefocusAutoLayersTest, SlicesAreNoFartherApartThanTheStep)
+{
+    const double radiusPerCoc = 0.5;
+    for (ZDefocusAutoLayerStep step : { ZDefocusAutoLayerStep::Hybrid, ZDefocusAutoLayerStep::Absolute, ZDefocusAutoLayerStep::Relative }) {
+        for (double radius : { 0.7, 3., 16., 40., 128., 250. }) {
+            SCOPED_TRACE(std::to_string((int)step) + " at " + std::to_string(radius));
+            const double side = radius / radiusPerCoc;
+            const std::vector<double> cocs = ZDefocus::autoSideCocs(step, side, radiusPerCoc);
+            ASSERT_EQ((std::size_t)ZDefocus::autoSliceCount(step, radius), cocs.size());
+            EXPECT_DOUBLE_EQ(side, cocs.back());
+            double previous = 0.;
+            for (double coc : cocs) {
+                const double r = coc * radiusPerCoc;
+                ASSERT_GT(r, previous);
+                const double allowed = (step == ZDefocusAutoLayerStep::Absolute) ? previous + 1. : std::max(previous + 1., previous * (1. + ZDefocus::kAutoRelativeStep));
+                EXPECT_LE(r, allowed + 1e-9) << "after " << previous;
+                previous = r;
+            }
+        }
+    }
+}
+
+// Auto places its slices at the same circles of confusion at every render scale, only their
+// kernels shrinking with it, and one side's count follows that side's largest blur radius.
+TEST_F(NativeZDefocusTest, AutoSlicesAreTheSameAtEveryRenderScale)
+{
+    NodePtr zdefocus = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".A", 0.5, 60., true);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 60. }));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    ASSERT_EQ(0, params.layers);
+    const DepthOfField dof(params.dof);
+
+    PassContext full;
+    full.scale = RenderScale::fromMipmapLevel(0);
+    full.pixelAspectRatio = 1.;
+    PassContext half = full;
+    half.scale = RenderScale::fromMipmapLevel(1);
+    const std::vector<ZDefocusSlice> atFull = ZDefocus::slices(params, full);
+    const std::vector<ZDefocusSlice> atHalf = ZDefocus::slices(params, half);
+    // A kernel's radius in canonical pixels per unit of circle of confusion, its diameter.
+    const double radiusOfCoc = 0.5;
+    const int nFront = ZDefocus::autoSliceCount(params.autoLayerStep, dof.frontMax() * radiusOfCoc);
+    const int nBack = ZDefocus::autoSliceCount(params.autoLayerStep, dof.backMax() * radiusOfCoc);
+    ASSERT_GT(nFront + nBack, 0);
+    ASSERT_EQ((std::size_t)(nFront + 1 + nBack), atFull.size());
+    ASSERT_EQ(atFull.size(), atHalf.size());
+    EXPECT_EQ(0., atFull[(std::size_t)nFront].coc);
+    for (std::size_t k = 0; k < atFull.size(); ++k) {
+        EXPECT_DOUBLE_EQ(atFull[k].coc, atHalf[k].coc) << k;
+        EXPECT_NEAR(atFull[k].radiusX / 2., atHalf[k].radiusX, 1e-9) << k;
+        EXPECT_NEAR(atFull[k].radiusY / 2., atHalf[k].radiusY, 1e-9) << k;
+        if (k > 0) {
+            EXPECT_LT(atFull[k - 1].coc, atFull[k].coc) << k;
+        }
+    }
+}
+
+/**
+ * A bright line across a depth ramp from in front of the focus at the left to behind it at the
+ * right, each column's blur radius its distance in pixels from the middle: Auto at the Hybrid step
+ * renders every row within 1% L1 of Auto at the Absolute step, whose 129 slices sit a pixel of
+ * radius apart as 128 layers' would, and the red along the line keeps the dense render's slope,
+ * with no step where Hybrid's slices are 5% apart.
+ **/
+TEST_F(NativeZDefocusTest, AutoLayersMatchADenseRenderOnAHighlightRamp)
+{
+    const int width = 128;
+    const int height = 40;
+    const int line = 20;
+    setFormat(width, height);
+    const RectI window(0, 0, width, height);
+
+    // Inverse distance from 2 to 0, focused at 1 with a Size of 128: coc = 128 (1 - depth).
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(ramp));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { 0., 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { (double)width, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor0, { 0., 0., 0., 2. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor1, { 0., 0., 0., 0. }));
+    NodePtr highlight = makeConstant(RectI(0, line, width, line + 1), { 4., 4., 4., 0. });
+    ASSERT_TRUE(bool(highlight));
+    setBlackOutside(highlight, true);
+    NodePtr plus = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+    ASSERT_TRUE(bool(plus));
+    ASSERT_TRUE(setKnobValue(plus, kNativeMergeParamOperation, std::string("plus")));
+    connectNodes(ramp, plus, 0, true);
+    connectNodes(highlight, plus, 1, true);
+
+    NodePtr zdefocus = makeZDefocus(plus, std::string(kNatronColorViewRGBA) + ".A", 1., 128.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 128. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 0. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamAutoLayerStep, std::string(kZDefocusParamAutoLayerStepAbsolute)));
+    RenderedPlane dense;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &dense));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamAutoLayerStep, std::string(kZDefocusParamAutoLayerStepHybrid)));
+    RenderedPlane hybrid;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &hybrid));
+
+    std::vector<double> rowSums((std::size_t)height, 0.);
+    std::vector<double> rowDiffs((std::size_t)height, 0.);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                rowSums[(std::size_t)y] += std::abs((double)pixelAt(dense, x, y, c));
+                rowDiffs[(std::size_t)y] += std::abs((double)pixelAt(hybrid, x, y, c) - (double)pixelAt(dense, x, y, c));
+            }
+        }
+    }
+    const double brightest = *std::max_element(rowSums.begin(), rowSums.end());
+    ASSERT_GT(brightest, 0.);
+    for (int y = 0; y < height; ++y) {
+        if (rowSums[(std::size_t)y] < 0.01 * brightest) {
+            continue;
+        }
+        EXPECT_LE(rowDiffs[(std::size_t)y], 0.01 * rowSums[(std::size_t)y]) << "row " << y;
+    }
+
+    // Past Hybrid's 16 pixel knee, where its slices thin out.
+    const auto radiusAt = [width](int x) {
+        return std::abs(x + 0.5 - width / 2.);
+    };
+    double denseSlope = 0.;
+    double slopeError = 0.;
+    int compared = 0;
+    for (int x = 0; x + 1 < width; ++x) {
+        if ((radiusAt(x) < 17.) || (radiusAt(x + 1) < 17.)) {
+            continue;
+        }
+        const double d = (double)pixelAt(dense, x + 1, line, 0) - (double)pixelAt(dense, x, line, 0);
+        const double h = (double)pixelAt(hybrid, x + 1, line, 0) - (double)pixelAt(hybrid, x, line, 0);
+        denseSlope = std::max(denseSlope, std::abs(d));
+        slopeError = std::max(slopeError, std::abs(h - d));
+        ++compared;
+    }
+    ASSERT_GT(compared, 0);
+    ASSERT_GT(denseSlope, 0.);
+    EXPECT_LE(slopeError, 0.1 * denseSlope);
 }

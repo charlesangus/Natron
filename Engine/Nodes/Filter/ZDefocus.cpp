@@ -148,8 +148,8 @@ const uint16_t kClassInFocus = 1;
 const uint16_t kClassBehind = 2;
 // The bits of +infinity: those of the positive finite floats are below, and of every negative value above.
 const uint32_t kDepthInfinityBits = 0x7f800000u;
-// A defensive bound on a ZDefocusDepthClasses' steps, past the slices of the most Layers.
-const std::size_t kMaxDepthClassSteps = 4 * kMaxLayers;
+// A defensive bound on a ZDefocusDepthClasses' steps, past the most slices fixed or Auto Layers place.
+const std::size_t kMaxDepthClassSteps = 4 * (2 * ZDefocus::kMaxAutoSlicesPerSide + 1 + ZDefocus::kCappedSlicesFront + ZDefocus::kCappedSlicesBehind);
 
 // Millimetres per scene unit, in the order of the Scene Unit options.
 const double kSceneUnitMillimetres[] = { 1., 10., 1000., 25.4, 304.8 };
@@ -1673,6 +1673,7 @@ ZDefocus::ZDefocus(NodePtr node)
     , _sceneUnit()
     , _focalPoint()
     , _layers()
+    , _autoLayerStep()
     , _edgeSplit()
     , _fillBehind()
     , _aspectRatio()
@@ -1983,15 +1984,35 @@ ZDefocus::initializeKnobs()
     KnobIntPtr layersKnob = AppManager::createKnob<KnobInt>(this, tr("Layers"));
     layersKnob->setName(kZDefocusParamLayers);
     layersKnob->setHintToolTip(tr("How many depth slices the defocus is cut into, one in focus and the rest shared between the bokeh sizes in front "
-                                  "of it and behind it. More slices give smoother steps and take longer."));
-    layersKnob->setMinimum(2);
+                                  "of it and behind it. More slices give smoother steps and take longer. At 0, Auto: as many slices as the "
+                                  "largest bokeh needs at the Auto Layer Step spacing, and slices no pixel falls in are skipped."));
+    layersKnob->setMinimum(0);
     layersKnob->setMaximum(kMaxLayers);
-    layersKnob->setDisplayMinimum(2);
+    layersKnob->setDisplayMinimum(0);
     layersKnob->setDisplayMaximum(kMaxLayers);
-    layersKnob->setDefaultValue(16);
+    layersKnob->setDefaultValue(0);
     layersKnob->setAnimationEnabled(false);
     page->addKnob(layersKnob);
     _layers = layersKnob;
+
+    KnobChoicePtr autoLayerStepKnob = AppManager::createKnob<KnobChoice>(this, tr("Auto Layer Step"));
+    autoLayerStepKnob->setName(kZDefocusParamAutoLayerStep);
+    autoLayerStepKnob->setHintToolTip(tr("With Layers at 0, how far apart in bokeh radius the slices are placed. Closer slices give smoother "
+                                         "steps between bokeh sizes and take longer."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kZDefocusParamAutoLayerStepHybrid, tr("Hybrid").toStdString(),
+                                       tr("At most 1 pixel of radius apart up to a 16 pixel radius, then 5% of the radius apart.").toStdString()));
+        options.push_back(ChoiceOption(kZDefocusParamAutoLayerStepAbsolute, tr("Absolute").toStdString(),
+                                       tr("At most 1 pixel of radius apart, up to 256 slices on each side of focus.").toStdString()));
+        options.push_back(ChoiceOption(kZDefocusParamAutoLayerStepRelative, tr("Relative").toStdString(),
+                                       tr("5% of the radius apart, and at most 1 pixel apart below a 1 pixel radius.").toStdString()));
+        autoLayerStepKnob->populateChoices(options);
+    }
+    autoLayerStepKnob->setDefaultValue(0);
+    autoLayerStepKnob->setAnimationEnabled(false);
+    page->addKnob(autoLayerStepKnob);
+    _autoLayerStep = autoLayerStepKnob;
 
     KnobChoicePtr edgeSplitKnob = AppManager::createKnob<KnobChoice>(this, tr("Edge Split"));
     edgeSplitKnob->setName(kZDefocusParamEdgeSplit);
@@ -2009,7 +2030,7 @@ ZDefocus::initializeKnobs()
                                            .toStdString()));
         edgeSplitKnob->populateChoices(options);
     }
-    edgeSplitKnob->setDefaultValue(0);
+    edgeSplitKnob->setDefaultValue(2);
     edgeSplitKnob->setAnimationEnabled(false);
     page->addKnob(edgeSplitKnob);
     _edgeSplit = edgeSplitKnob;
@@ -2019,7 +2040,7 @@ ZDefocus::initializeKnobs()
     fillBehindKnob->setHintToolTip(tr("Fills what nearer objects hide of each depth, where their blur would let it show through, by extending the "
                                       "nearest colour seen at that depth. Without it the blurred edge of a nearer object shows a thin dark "
                                       "or transparent ring over what lies behind it."));
-    fillBehindKnob->setDefaultValue(false);
+    fillBehindKnob->setDefaultValue(true);
     fillBehindKnob->setAnimationEnabled(false);
     page->addKnob(fillBehindKnob);
     _fillBehind = fillBehindKnob;
@@ -2249,7 +2270,19 @@ ZDefocus::getParams(double time,
         }
     }
 
-    params.layers = std::clamp((int)reader.value(_layers), 2, kMaxLayers);
+    const int layers = (int)reader.value(_layers);
+    params.layers = (layers <= 0) ? 0 : std::clamp(layers, 2, kMaxLayers);
+    switch ((int)reader.value(_autoLayerStep)) {
+    case 1:
+        params.autoLayerStep = ZDefocusAutoLayerStep::Absolute;
+        break;
+    case 2:
+        params.autoLayerStep = ZDefocusAutoLayerStep::Relative;
+        break;
+    default:
+        params.autoLayerStep = ZDefocusAutoLayerStep::Hybrid;
+        break;
+    }
     switch ((int)reader.value(_edgeSplit)) {
     case 1:
         params.edgeSplit = ZDefocusEdgeSplitMode::Snap;
@@ -2382,6 +2415,83 @@ ZDefocus::radii(const ZDefocusParams& params,
     radii(params, context, std::min(maxSize, std::abs(coc) * scale), radiusX, radiusY);
 }
 
+namespace {
+// The Auto spacing as a warp of the blur radius r, in canonical pixels: slices sit one unit of
+// autoWarp() apart or closer, so its slope is the slices per pixel of radius.
+double
+autoWarp(ZDefocusAutoLayerStep step,
+         double r)
+{
+    const double logStep = std::log1p(ZDefocus::kAutoRelativeStep);
+    switch (step) {
+    case ZDefocusAutoLayerStep::Absolute:
+
+        return r;
+    case ZDefocusAutoLayerStep::Relative:
+
+        return (r <= 1.) ? r : (1. + std::log(r) / logStep);
+    case ZDefocusAutoLayerStep::Hybrid:
+    default: {
+        const double knee = ZDefocus::kAutoHybridKnee;
+
+        return (r <= knee) ? r : (knee + std::log(r / knee) / logStep);
+    }
+    }
+}
+
+double
+autoUnwarp(ZDefocusAutoLayerStep step,
+           double u)
+{
+    const double logStep = std::log1p(ZDefocus::kAutoRelativeStep);
+    switch (step) {
+    case ZDefocusAutoLayerStep::Absolute:
+
+        return u;
+    case ZDefocusAutoLayerStep::Relative:
+
+        return (u <= 1.) ? u : std::exp((u - 1.) * logStep);
+    case ZDefocusAutoLayerStep::Hybrid:
+    default: {
+        const double knee = ZDefocus::kAutoHybridKnee;
+
+        return (u <= knee) ? u : (knee * std::exp((u - knee) * logStep));
+    }
+    }
+}
+} // anon namespace
+
+int
+ZDefocus::autoSliceCount(ZDefocusAutoLayerStep step,
+                         double radius)
+{
+    if (!(radius > 0.)) {
+        return 0;
+    }
+
+    return std::clamp((int)std::ceil(autoWarp(step, radius) - 1e-9), 1, kMaxAutoSlicesPerSide);
+}
+
+std::vector<double>
+ZDefocus::autoSideCocs(ZDefocusAutoLayerStep step,
+                       double side,
+                       double radiusPerCoc)
+{
+    std::vector<double> result;
+    const double radius = side * radiusPerCoc;
+    const int n = autoSliceCount(step, radius);
+    if (n == 0) {
+        return result;
+    }
+    const double uMax = autoWarp(step, radius);
+    for (int i = 1; i < n; ++i) {
+        result.push_back(side * autoUnwarp(step, uMax * i / n) / radius);
+    }
+    result.push_back(side);
+
+    return result;
+}
+
 std::vector<ZDefocusSlice>
 ZDefocus::slices(const ZDefocusParams& params,
                  const PassContext& context)
@@ -2402,33 +2512,48 @@ ZDefocus::slices(const ZDefocusParams& params,
     if (!frontBlurs && !backBlurs) {
         return result;
     }
-    // Besides the slice in focus, each side that blurs gets a share of the rest, at least one.
-    const int rest = std::max(1, params.layers - 1);
+    std::vector<double> centres;
     int nFront = 0;
     int nBack = 0;
-    if (frontBlurs && backBlurs && rest < 2) {
-        // One slice to share: it goes to the side that blurs more.
-        if (front >= back) {
-            nFront = 1;
-        } else {
-            nBack = 1;
+    if (params.layers == 0) {
+        // Steps are canonical pixels of the widest kernel axis of the most scaled channel, so that
+        // the slices sit at the same circles of confusion at every render scale.
+        const double par = (context.pixelAspectRatio > 0.) ? context.pixelAspectRatio : 1.;
+        const double radiusPerCoc = std::max(1., scale) * std::max(1., params.aspectRatio / par) / 2.;
+        const std::vector<double> frontCocs = frontBlurs ? ZDefocus::autoSideCocs(params.autoLayerStep, front, radiusPerCoc) : std::vector<double>();
+        const std::vector<double> backCocs = backBlurs ? ZDefocus::autoSideCocs(params.autoLayerStep, back, radiusPerCoc) : std::vector<double>();
+        nFront = (int)frontCocs.size();
+        nBack = (int)backCocs.size();
+        for (auto it = frontCocs.rbegin(); it != frontCocs.rend(); ++it) {
+            centres.push_back(-*it);
         }
-    } else if (frontBlurs && backBlurs) {
-        nFront = std::clamp((int)std::lround(rest * front / (front + back)), 1, std::max(1, rest - 1));
-        nBack = std::max(1, rest - nFront);
-    } else if (frontBlurs) {
-        nFront = rest;
+        centres.push_back(0.);
+        centres.insert(centres.end(), backCocs.begin(), backCocs.end());
     } else {
-        nBack = rest;
-    }
-
-    std::vector<double> centres;
-    for (int i = nFront; i >= 1; --i) {
-        centres.push_back(-front * i / nFront);
-    }
-    centres.push_back(0.);
-    for (int i = 1; i <= nBack; ++i) {
-        centres.push_back(back * i / nBack);
+        // Besides the slice in focus, each side that blurs gets a share of the rest, at least one.
+        const int rest = std::max(1, params.layers - 1);
+        if (frontBlurs && backBlurs && rest < 2) {
+            // One slice to share: it goes to the side that blurs more.
+            if (front >= back) {
+                nFront = 1;
+            } else {
+                nBack = 1;
+            }
+        } else if (frontBlurs && backBlurs) {
+            nFront = std::clamp((int)std::lround(rest * front / (front + back)), 1, std::max(1, rest - 1));
+            nBack = std::max(1, rest - nFront);
+        } else if (frontBlurs) {
+            nFront = rest;
+        } else {
+            nBack = rest;
+        }
+        for (int i = nFront; i >= 1; --i) {
+            centres.push_back(-front * i / nFront);
+        }
+        centres.push_back(0.);
+        for (int i = 1; i <= nBack; ++i) {
+            centres.push_back(back * i / nBack);
+        }
     }
     for (double coc : centres) {
         ZDefocusSlice slice;

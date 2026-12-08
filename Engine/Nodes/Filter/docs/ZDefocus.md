@@ -29,8 +29,17 @@ Defocus's (see `Defocus.md`); the kernel library is `BokehKernel`.
    The image's width is the width of the output format times its pixel aspect ratio.
 3. **Slices.** The depths are cut into `layers` slices: one in focus, and the others spread evenly
    over the diameters in front of it and behind it, in proportion to those ranges and at least one
-   for each side that blurs. A pixel falls between two slices and is shared between them by a tent
-   weight. A pixel whose bokeh would be below half a pixel of radius is in focus.
+   for each side that blurs. At `layers` 0, the default, Auto places as many slices on each side
+   as its largest bokeh needs at the `autoLayerStep` spacing, in bokeh radius R (canonical pixels,
+   of the widest axis of the most scaled channel): Hybrid (the default) at most 1 pixel apart up
+   to R = 16 and 5% of the radius apart past it, Absolute at most 1 pixel apart, Relative 5% apart
+   past R = 1. A side whose largest radius is R gets ceil(u(R)) slices, at most 256, evenly spaced
+   in u, where u(R) = R for Absolute, 16 + ln(R / 16) / ln(1.05) past 16 for Hybrid, and
+   1 + ln(R) / ln(1.05) past 1 for Relative: a 256-pixel Max Size, radius 128, gives Hybrid 59
+   slices a side. The slices depend on the parameters alone, sit at the same diameters at every
+   render scale, and a slice no pixel falls in is skipped. A pixel falls between two slices and is
+   shared between them by a tent weight. A pixel whose bokeh would be below half a pixel of radius
+   is in focus.
 4. **Gather.** Each slice gathers its layer and its coverage with its own kernel (radii from its
    diameter, `aspectRatio` and the pixel aspect ratio). The slices are laid over one another back
    to front, the farthest first, each normalised by its coverage, so a sharp foreground does not
@@ -331,7 +340,7 @@ catalogue disperses as those two numbers give.
 - **Slices** colours each pixel by the slice its gather weighs most: white for the slice in focus,
   and the others in red, orange, yellow, green, cyan, blue, purple and magenta by their distance
   from it, the hues cycling every eight slices so that neighbours always differ. The bands show how
-  the depth is cut: with too few `layers`, a surface that should defocus smoothly crosses few
+  the depth is cut: with too few fixed `layers`, a surface that should defocus smoothly crosses few
   bands over a wide range of blur and steps between them; raise `layers` until each such surface
   spans several narrow bands, and lower it while large areas stay in one band. With a lens
   aberration the slices follow the most scaled channel.
@@ -367,7 +376,10 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `filmbackOffset` | Filmback Offset | 0 | Lens, Filmback Offset method: the sensor's travel beyond the infinity focus in millimetres; displayed -5 to 5; 0 focuses at infinity, positive closer |
 | `sceneUnit` | Scene Unit | Metres | Lens: the depth channel's unit (Millimetres, Centimetres, Metres, Inches, Feet) |
 | `focalPoint` | Focal Point | (0.5, 0.5) | Normalised image point; moving it sets Focal Plane to the depth there; a viewer overlay |
-| `layers` | Layers | 16 | Number of depth slices, 2 to 64; more are smoother and slower |
+| `layers` | Layers | 0 | Number of depth slices, 2 to 64, or 0 for Auto; more are smoother and slower |
+| `autoLayerStep` | Auto Layer Step | Hybrid | Auto: how far apart the slices sit in bokeh radius: Hybrid, Absolute or Relative |
+| `edgeSplit` | Edge Split | Unmix | A pixel on a depth edge: Off at its own depth, Snap to the nearer or farther depth, Unmix split between them by colour |
+| `fillBehind` | Fill Behind | On | Fills what nearer objects hide where their blur reveals it, from the nearest colour seen at that depth |
 | `aspectRatio` | Aspect Ratio | 1 | The bokeh's width over its height; 0.1 to 10 |
 | `kernelType` | Kernel Type | Disc | Disc, Blades or Image, each slice stretched over its own diameter |
 | `blades` | Blades | 6 | Blades kernel: 3 to 16 |
@@ -438,7 +450,8 @@ Notes:
   `maxSize` defaults to 50 and is at most 500.
 - Lens mode has a `sceneUnit` knob, so that the depth channel's unit compares with the focal
   length.
-- `layers` is 2 to 64 slices, each normalised by its coverage, always laid back to front.
+- `layers` is 2 to 64 slices, or Auto at 0, each normalised by its coverage, always laid back to
+  front.
 - Highlight boost lifts the values above `highlightThreshold` before the defocus, and the Focal
   Plane output marks the regions in front of, in and behind the focus.
 - There is no deep input.

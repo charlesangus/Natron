@@ -539,10 +539,12 @@ jobs:
             "Result: ${JOB_STATUS:-unknown}" \
             "Artifacts: ${artifacts[*]:-none}"
 
-  # Two shards off one build tree keep each within its step bound. ctest -I's stride
-  # interleaves the alphabetically clustered heavy suites, which splits the run time about evenly.
+  # Two shards off one build tree keep each within its step bound. ctest -I's stride splits
+  # the suites in registration order, so neighbouring suites land in different shards; a recent
+  # 1347-suite gate ran about 5095 s and 5189 s. A ctest_regex run has one shard, so it does not
+  # hold a second runner slot.
   ctest:
-    name: Test · ${{ matrix.shard }} of 2
+    name: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
     needs: [dev-image, remote-build]
     if: >-
       !cancelled() && inputs.tests && !inputs.from_run
@@ -551,7 +553,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: ${{ fromJSON(inputs.ctest_regex != '' && '[1]' || '[1, 2]') }}
     env:
       SHARD: ${{ matrix.shard }}
     container:
@@ -647,8 +649,8 @@ jobs:
 
       # Without the step bound, a suite that outlives ctest's own per-suite timeout holds the job
       # until GitHub's six-hour limit. A debug suite runs for about 50 minutes, as in PR CI.
-      # A ctest_regex run is not sharded: shard 1 runs every match, so a regex that matches
-      # nothing still fails, and shard 2 runs nothing.
+      # A ctest_regex run is not sharded: its one shard runs every match, so a regex that
+      # matches nothing still fails.
       - name: Run ctest suite
         timeout-minutes: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 60 }}
         env:
@@ -668,12 +670,7 @@ jobs:
               exit 1
             fi
           fi
-          if [[ -n "$NATRON_CTEST_REGEX" ]]; then
-            if (( SHARD != 1 )); then
-              echo "ctest_regex runs in shard 1 only"
-              exit 0
-            fi
-          else
+          if [[ -z "$NATRON_CTEST_REGEX" ]]; then
             export NATRON_CTEST_SHARD="$SHARD/2"
           fi
           grep -m1 'model name' /proc/cpuinfo; nproc; grep -o -w 'avx512f' /proc/cpuinfo | head -1 || true
@@ -739,7 +736,7 @@ jobs:
         if: always()
         env:
           JOB_STATUS: ${{ job.status }}
-          SUMMARY_TITLE: Test · ${{ matrix.shard }} of 2
+          SUMMARY_TITLE: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
         run: tools/ci/summary.sh ctest "build/$PRESET" "ctest-log-$PRESET-$GITHUB_SHA-shard$SHARD"
 
   # Gathers the shards' test logs into the one artifact tools/ci/remote/build.sh downloads; each
@@ -793,7 +790,7 @@ jobs:
         run: |
           ci-src/tools/ci/summary.sh legs "Test results · $PRESET" \
             "Build · $PRESET=$BUILD_RESULT" \
-            "Test · both shards=$CTEST_RESULT" \
+            "Test · shards=$CTEST_RESULT" \
             "Log artifact=ctest-logs-$PRESET-$GITHUB_SHA"
 
   # Resolves what the GUI jobs run: the script matrix, the commit whose scripts and fixtures they

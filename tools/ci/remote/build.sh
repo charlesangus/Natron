@@ -21,7 +21,9 @@
 #                        The suite runs in two shards (`ctest -I 1,,2` and
 #                        `-I 2,,2`); their logs, ctest-shard<i>.log, are
 #                        concatenated into ctest.log, and a result line per
-#                        shard plus the combined counts are printed.
+#                        shard plus the combined counts are printed. Counts are
+#                        each shard's main run; the last line of ctest.log is the
+#                        combined result in ctest's format.
 #   --ctest-regex <re> -> implies --tests; the ctest job runs only the ctest
 #                        entries matching <re> (`ctest -R`; one entry per gtest
 #                        suite, e.g. '^NativeBlurTest$'), and a regex matching
@@ -832,39 +834,61 @@ CTEST_RESULT_LINES=()
 
 # Concatenates the shards' logs into ctest.log and each seed's into ctest-seed<seed>.log, so the
 # directory reads as one unsharded run, and records each shard's ctest result line and the sums.
+# The last line of ctest.log is the combined result in ctest's own format, because callers read
+# the overall result with `grep -E 'tests passed|tests failed' ctest.log | tail -1`.
 # An artifact from a run without shards already has ctest.log and is left as it is.
 merge_ctest_shards() {
-    local dir="$1" shard log line failed total sum_failed=0 sum_total=0 complete=true seeds=() seed name
+    local dir="$1" shard log line rerun failed total sum_failed=0 sum_total=0 seeds=() seed name
+    local missing=() re='tests passed, ([0-9]+) tests? failed out of ([0-9]+)' note combined
     [[ -n "$(find "${dir}" -maxdepth 1 -name 'ctest-shard*.log' -print -quit)" ]] || return 0
     : >"${dir}/ctest.log"
     for ((shard = 1; shard <= CTEST_SHARDS; shard++)); do
         log="${dir}/ctest-shard${shard}.log"
         if [[ ! -f "${log}" ]]; then
             CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: no log")
-            complete=false
+            missing+=("${shard}")
             continue
         fi
         {
             echo "== ctest shard ${shard} of ${CTEST_SHARDS} =="
             cat "${log}"
         } >>"${dir}/ctest.log"
-        line="$(grep -E 'tests passed, [0-9]+ tests? failed out of [0-9]+' "${log}" | tail -n 1 || true)"
+        # The first result line is the shard's main run; a second one is test.sh's serial
+        # --rerun-failed pass over the failures, which counts only those cases.
+        line="$(grep -E "${re}" "${log}" | sed -n 1p || true)"
         if [[ -z "${line}" ]]; then
             CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: no result line (timed out or cancelled?)")
-            complete=false
+            missing+=("${shard}")
             continue
         fi
-        CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: ${line}")
-        failed="$(sed -E 's/.*tests passed, ([0-9]+) tests? failed out of ([0-9]+).*/\1/' <<<"${line}")"
-        total="$(sed -E 's/.*tests passed, ([0-9]+) tests? failed out of ([0-9]+).*/\2/' <<<"${line}")"
+        [[ "${line}" =~ ${re} ]]
+        failed="${BASH_REMATCH[1]}"
+        total="${BASH_REMATCH[2]}"
         sum_failed=$((sum_failed + failed))
         sum_total=$((sum_total + total))
+        note=""
+        if ((failed > 0)); then
+            rerun="$(grep -E "${re}" "${log}" | sed -n 2p || true)"
+            if [[ "${rerun}" =~ ${re} ]]; then
+                if ((BASH_REMATCH[1] == 0)); then
+                    note=" (rerun of the failures passed: flaky)"
+                else
+                    note=" (rerun of the failures: ${BASH_REMATCH[1]} still failed)"
+                fi
+            else
+                note=" (no rerun result)"
+            fi
+        fi
+        CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: ${line}${note}")
     done
-    if [[ "${complete}" == "true" ]]; then
-        CTEST_RESULT_LINES+=("all shards: $((sum_total - sum_failed)) passed, ${sum_failed} failed out of ${sum_total}")
+    if ((${#missing[@]} == 0 && sum_total > 0)); then
+        combined="$(printf '%d%% tests passed, %d tests failed out of %d' \
+            $((100 * (sum_total - sum_failed) / sum_total)) "${sum_failed}" "${sum_total}")"
     else
-        CTEST_RESULT_LINES+=("all shards: incomplete, ${sum_failed} failed out of ${sum_total} reported")
+        combined="ctest incomplete, no result from shard(s) ${missing[*]:-?}: ${sum_failed} tests failed out of ${sum_total} reported"
     fi
+    echo "${combined}" >>"${dir}/ctest.log"
+    CTEST_RESULT_LINES+=("all shards: ${combined}")
     while IFS= read -r name; do
         [[ "${name}" =~ ^ctest-shard[0-9]+-seed([0-9]+)\.log$ ]] && seeds+=("${BASH_REMATCH[1]}")
     done < <(find "${dir}" -maxdepth 1 -name 'ctest-shard*-seed*.log' -printf '%f\n' | sort -u)

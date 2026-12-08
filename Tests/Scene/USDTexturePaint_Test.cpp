@@ -66,6 +66,7 @@
 #include <QThread>
 
 #include "BaseTest.h"
+#include "GpuPaintContext.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -361,10 +362,23 @@ expectColor(const BufferPixel& pixel,
 class USDTexturePaintTest
     : public BaseTest {
 protected:
+    // Direct strokes are laid on the GPU where a device exists, on the CPU where none does.
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        _gpu.reset(new GpuPaintContext());
+    }
+
     virtual void TearDown() OVERRIDE
     {
         SceneQueryPool::instance().releaseIdle();
+        _gpu.reset();
         BaseTest::TearDown();
+    }
+
+    bool gpuActive() const
+    {
+        return _gpu && _gpu->active();
     }
 
     // A USDTexturePaint starts in the Buffer model, which these tests assume unless they set Direct.
@@ -504,6 +518,9 @@ protected:
 
         return stroke;
     }
+
+private:
+    std::unique_ptr<GpuPaintContext> _gpu;
 };
 
 TEST_F(USDTexturePaintTest, SessionsStrokesAndKnobsSurviveSaveAndLoad)
@@ -2264,6 +2281,7 @@ TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
     USDTexturePaint* effect = getUSDTexturePaint(paint);
     USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
     const TexturePaintBase::PaintMemoryStats before = TexturePaintBase::getPaintMemoryStats();
+    const TexturePaintBase::PaintPhaseStats phaseBefore = TexturePaintBase::getPaintPhaseStats();
     const USDTexturePaintCache::TileIoStats tilesBefore = USDTexturePaintCache::getTileIoStats();
     EXPECT_GE(before.nodes, 1u);
 
@@ -2300,6 +2318,14 @@ TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
     EXPECT_GE(tiles.readBytes, tilesBefore.readBytes);
     EXPECT_GE(tiles.writes, tilesBefore.writes);
     EXPECT_GE(tiles.writeBytes, tilesBefore.writeBytes);
+
+    const TexturePaintBase::PaintPhaseStats phase = TexturePaintBase::getPaintPhaseStats();
+    if (gpuActive()) {
+        EXPECT_GT(phase.gpuDabStrokes, phaseBefore.gpuDabStrokes) << "Solid strokes are laid on the GPU";
+        EXPECT_GT(phase.gpuDabNs, phaseBefore.gpuDabNs);
+    } else {
+        EXPECT_EQ(phaseBefore.gpuDabStrokes, phase.gpuDabStrokes);
+    }
 }
 
 TEST_F(USDTexturePaintTest, PaintMemoryHoldsPagesVersionsAndJournalsToOneBudget)

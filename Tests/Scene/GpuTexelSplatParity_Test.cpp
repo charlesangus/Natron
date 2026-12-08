@@ -70,6 +70,7 @@
 #include "Engine/Gpu/GpuTexelPaint.h"
 #include "Engine/GpuContext.h"
 #include "Gpu/GpuTestDevice.h"
+#include "GpuPaintContext.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -1010,29 +1011,11 @@ class GpuLiveStrokeParity : public gputest::SkippableTest {
 protected:
     void SetUp() override
     {
-        GpuContext* app = appPTR->getGpuContext();
-        if (app) {
-            app->waitForInit(std::chrono::seconds(60));
-        }
-        if (!app || !app->isAvailable()) {
-            GpuContextOptions options;
-            options.mode = GpuResolvedMode::Force;
-            options.device = gputest::cpuFallbackSelector();
-            std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
-            options.infoLog = [unavailable](const std::string& line) {
-                *unavailable = line;
-            };
-            std::unique_ptr<GpuContext> forced(new GpuContext(options));
-            const bool ready = forced->waitForInit(std::chrono::seconds(60)) && forced->isAvailable();
-            const std::string message = unavailable->empty() ? std::string("no Vulkan device") : *unavailable;
-            GPUTEST_DEVICE_OR_SKIP_TEST(ready, message);
-            _swappedContext = appPTR->swapGpuContextForTests(std::move(forced));
-            _swapped = true;
+        _context.reset(new GpuPaintContext());
+        if (!_context->active()) {
+            GPUTEST_SKIP_TEST() << "no GPU context that can draw float and visibility attachments";
         }
         _runtime = appPTR->getGpuContext()->runtime();
-        if (!Paint::supported(_runtime->device())) {
-            GPUTEST_SKIP_TEST() << "the device cannot draw float or visibility attachments";
-        }
     }
 
     void TearDown() override
@@ -1040,11 +1023,7 @@ protected:
         if (_runtime) {
             _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
         }
-        if (_swapped) {
-            std::unique_ptr<GpuContext> forced = appPTR->swapGpuContextForTests(std::move(_swappedContext));
-            forced.reset();
-            _swapped = false;
-        }
+        _context.reset();
         _check.expectClean("the test");
     }
 
@@ -1097,8 +1076,7 @@ protected:
     gputest::ValidationCheck _check;
 
 private:
-    std::unique_ptr<GpuContext> _swappedContext;
-    bool _swapped = false;
+    std::unique_ptr<GpuPaintContext> _context;
 };
 
 std::vector<Case>

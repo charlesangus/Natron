@@ -40,6 +40,8 @@
 
 #include <gtest/gtest.h>
 
+#include "GpuPaintContext.h"
+
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
@@ -386,7 +388,31 @@ cubeCornerCamera()
 }
 } // anonymous namespace
 
-TEST(TexelSplat, ADabOnTheSeamPaintsBothIslandsAlike)
+// Solid strokes, which TexelSplat lays on the GPU when the application has one that can, run on the
+// GPU where a device exists and on the CPU where none does.
+class TexelSplatTest
+    : public ::testing::Test {
+protected:
+    void SetUp() OVERRIDE FINAL
+    {
+        _gpu.reset(new GpuPaintContext());
+    }
+
+    void TearDown() OVERRIDE FINAL
+    {
+        _gpu.reset();
+    }
+
+    bool gpuActive() const
+    {
+        return _gpu && _gpu->active();
+    }
+
+private:
+    std::unique_ptr<GpuPaintContext> _gpu;
+};
+
+TEST_F(TexelSplatTest, ADabOnTheSeamPaintsBothIslandsAlike)
 {
     PaintMeshIndex index;
     buildSeamCube(&index);
@@ -418,7 +444,7 @@ TEST(TexelSplat, ADabOnTheSeamPaintsBothIslandsAlike)
     EXPECT_EQ(0, touchedIn(tile, kIslandGap));
 }
 
-TEST(TexelSplat, ADabOnATileEdgePaintsBothTilesAlike)
+TEST_F(TexelSplatTest, ADabOnATileEdgePaintsBothTilesAlike)
 {
     PaintMeshIndex index;
     buildSeamCube(&index);
@@ -445,7 +471,7 @@ TEST(TexelSplat, ADabOnATileEdgePaintsBothTilesAlike)
     EXPECT_GT(touchedIn(top, kTopFace), 100);
 }
 
-TEST(TexelSplat, BackFacesTakeNoPaint)
+TEST_F(TexelSplatTest, BackFacesTakeNoPaint)
 {
     PaintMeshIndex index;
     buildSeamCube(&index);
@@ -464,7 +490,7 @@ TEST(TexelSplat, BackFacesTakeNoPaint)
     EXPECT_EQ(0, touchedIn(tile, kIslandGap));
 }
 
-TEST(TexelSplat, OneThreadAndManyPaintTheSame)
+TEST_F(TexelSplatTest, OneThreadAndManyPaintTheSame)
 {
     PaintMeshIndex index;
     buildSeamCube(&index);
@@ -503,7 +529,7 @@ TEST(TexelSplat, OneThreadAndManyPaintTheSame)
     }
 }
 
-TEST(TexelSplat, SolidLaysItsColourAndEraserRestoresTheBase)
+TEST_F(TexelSplatTest, SolidLaysItsColourAndEraserRestoresTheBase)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -536,7 +562,7 @@ TEST(TexelSplat, SolidLaysItsColourAndEraserRestoresTheBase)
     EXPECT_NEAR(0.3f, tile.touchedAt(128, 128), 1e-3);
 }
 
-TEST(TexelSplat, DodgeAndBurnFollowRotoPaint)
+TEST_F(TexelSplatTest, DodgeAndBurnFollowRotoPaint)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -568,7 +594,7 @@ TEST(TexelSplat, DodgeAndBurnFollowRotoPaint)
     }
 }
 
-TEST(TexelSplat, RevealOverPaintGivesBackTheBase)
+TEST_F(TexelSplatTest, RevealOverPaintGivesBackTheBase)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -596,7 +622,7 @@ TEST(TexelSplat, RevealOverPaintGivesBackTheBase)
     EXPECT_NEAR(0.f, tile.at(128, 175)[2], 1e-3);
 }
 
-TEST(TexelSplat, CloneCopiesASquareToItsOffset)
+TEST_F(TexelSplatTest, CloneCopiesASquareToItsOffset)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -637,7 +663,7 @@ TEST(TexelSplat, CloneCopiesASquareToItsOffset)
     EXPECT_EQ(32 * 32, inside);
 }
 
-TEST(TexelSplat, CloneFromOffTheMeshLeavesTexelsAlone)
+TEST_F(TexelSplatTest, CloneFromOffTheMeshLeavesTexelsAlone)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -696,7 +722,7 @@ public:
 };
 } // namespace
 
-TEST(TexelSplat, RevealThroughReturnsTheSamplersColourInBothModes)
+TEST_F(TexelSplatTest, RevealThroughReturnsTheSamplersColourInBothModes)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -717,7 +743,7 @@ TEST(TexelSplat, RevealThroughReturnsTheSamplersColourInBothModes)
     }
 }
 
-TEST(TexelSplat, RevealThroughOutsideTheSamplerLeavesTheTexel)
+TEST_F(TexelSplatTest, RevealThroughOutsideTheSamplerLeavesTheTexel)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -745,7 +771,7 @@ TEST(TexelSplat, RevealThroughOutsideTheSamplerLeavesTheTexel)
     }
 }
 
-TEST(TexelSplat, CloneThroughSamplesTheOffsetPaintPoint)
+TEST_F(TexelSplatTest, CloneThroughSamplesTheOffsetPaintPoint)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -768,7 +794,7 @@ TEST(TexelSplat, CloneThroughSamplesTheOffsetPaintPoint)
     EXPECT_NEAR(x + 100 * unitsPerTexel, 0.5 * (sampler->minX + sampler->maxX), 3 * unitsPerTexel);
 }
 
-TEST(TexelSplat, SmearDragsColourAlongTheStroke)
+TEST_F(TexelSplatTest, SmearDragsColourAlongTheStroke)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -836,7 +862,7 @@ struct SeamEdge {
 const int kSeamRow = 127;
 } // anonymous namespace
 
-TEST(TexelSplat, BlurAcrossTheSeamIsSymmetric)
+TEST_F(TexelSplatTest, BlurAcrossTheSeamIsSymmetric)
 {
     SeamEdge scene;
     buildSeamCube(&scene.index);
@@ -855,7 +881,7 @@ TEST(TexelSplat, BlurAcrossTheSeamIsSymmetric)
     EXPECT_GT(tile.at(kFrontFace.x2 - 16, kSeamRow)[0], 0.98f);
 }
 
-TEST(TexelSplat, SharpenRaisesTheContrastAcrossTheSeam)
+TEST_F(TexelSplatTest, SharpenRaisesTheContrastAcrossTheSeam)
 {
     SeamEdge scene;
     buildSeamCube(&scene.index);
@@ -866,7 +892,7 @@ TEST(TexelSplat, SharpenRaisesTheContrastAcrossTheSeam)
     EXPECT_LT(tile.at(kRightFace.x1, kSeamRow)[0], -0.01f);
 }
 
-TEST(TexelSplat, ViewAndSurfaceFootprintsAgreeFacingTheCamera)
+TEST_F(TexelSplatTest, ViewAndSurfaceFootprintsAgreeFacingTheCamera)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -889,7 +915,7 @@ TEST(TexelSplat, ViewAndSurfaceFootprintsAgreeFacingTheCamera)
     EXPECT_NEAR(0.3 * kQuadTile, bounds[0].width(), 2);
 }
 
-TEST(TexelSplat, AtAGrazingAngleOnlyTheViewFootprintStretches)
+TEST_F(TexelSplatTest, AtAGrazingAngleOnlyTheViewFootprintStretches)
 {
     PaintMeshIndex index;
     buildIndex(&index, { turnedQuad(75.) });
@@ -911,7 +937,7 @@ TEST(TexelSplat, AtAGrazingAngleOnlyTheViewFootprintStretches)
     EXPECT_GT(view.width(), 2 * surface.width());
 }
 
-TEST(TexelSplat, PaintAtAnIslandEdgeGrowsATwoTexelGutter)
+TEST_F(TexelSplatTest, PaintAtAnIslandEdgeGrowsATwoTexelGutter)
 {
     PaintMeshIndex index;
     // The island is texels 64 to 191 of the tile in each direction.
@@ -1017,7 +1043,7 @@ expectSameTiles(const TexelPages& a,
 } // anonymous namespace
 
 // Each brush, its stroke growing a point at a time, ends as painting the whole stroke at once does.
-TEST(TexelSplat, AStrokeLaidAsItGrowsEndsAsTheWholeStroke)
+TEST_F(TexelSplatTest, AStrokeLaidAsItGrowsEndsAsTheWholeStroke)
 {
     PaintMeshIndex index;
     buildSeamCube(&index);
@@ -1052,7 +1078,7 @@ TEST(TexelSplat, AStrokeLaidAsItGrowsEndsAsTheWholeStroke)
 }
 
 // A changed earlier point lays the stroke again from its start, and the journal puts the pages back.
-TEST(TexelSplat, ALiveStrokeWhoseStartChangedIsLaidAgain)
+TEST_F(TexelSplatTest, ALiveStrokeWhoseStartChangedIsLaidAgain)
 {
     PaintMeshIndex index;
     buildSeamCube(&index);
@@ -1084,7 +1110,7 @@ TEST(TexelSplat, ALiveStrokeWhoseStartChangedIsLaidAgain)
 
 // A stroke carried into a new sub-stroke drops the visibility it kept for the earlier ones, so the
 // cache holds the pages of the sub-stroke being laid, and the pixels are those of laying it whole.
-TEST(TexelSplat, ACarriedStrokeDropsVisibilityAtANewSubStroke)
+TEST_F(TexelSplatTest, ACarriedStrokeDropsVisibilityAtANewSubStroke)
 {
     PaintMeshIndex index;
     buildIndex(&index, { frontQuad() });
@@ -1146,7 +1172,7 @@ TEST(TexelSplat, ACarriedStrokeDropsVisibilityAtANewSubStroke)
 // A texel's visibility tested once and shared by every dab over it, across the updates of a growing
 // stroke, paints what testing every texel of every dab on its own does, a strip in front of the
 // quad hiding part of it.
-TEST(TexelSplat, SharedVisibilityTestsPaintAsTestingEveryDab)
+TEST_F(TexelSplatTest, SharedVisibilityTestsPaintAsTestingEveryDab)
 {
     SceneRaster::TriangulatedMesh strip;
     strip.path = SdfPath("/Strip");
@@ -1206,4 +1232,33 @@ TEST(TexelSplat, SharedVisibilityTestsPaintAsTestingEveryDab)
         EXPECT_GT(live.visibilityTests(), 0u) << what;
         EXPECT_GT(live.visibilityReused(), 2 * live.visibilityTests()) << what;
     }
+}
+
+TEST_F(TexelSplatTest, ASolidStrokeIsLaidOnTheGpuWhenOneIsAvailable)
+{
+    PaintMeshIndex index;
+    buildIndex(&index, { frontQuad() });
+    const SceneRaster::ExplicitCamera camera = orthoCamera();
+    TexelPages pages(kQuadTile, constantBase(0.5f, 0.5f, 0.5f, 1.f));
+    TexelSplat::Context context = contextFor(index, camera, &pages);
+
+    TexelSplat::LiveStroke live;
+    std::string error;
+    ASSERT_TRUE(live.paint(context, dabAt(eRotoStrokeTypeSolid, camera, GfVec3d(0.), 1., 1., 0.6), &error)) << error;
+    if (gpuActive()) {
+        EXPECT_EQ(TexelSplat::eBackendGpu, live.backend());
+        EXPECT_EQ(std::string(), live.fallbackReason());
+        EXPECT_GT(live.deviceNs(), 0u);
+    } else {
+        EXPECT_EQ(TexelSplat::eBackendCpu, live.backend());
+    }
+
+    TexelSplat::LiveStroke eraser;
+    ASSERT_TRUE(eraser.paint(context, dabAt(eRotoStrokeTypeEraser, camera, GfVec3d(0.), 1., 1., 0.5), &error)) << error;
+    EXPECT_EQ(TexelSplat::eBackendCpu, eraser.backend()) << "only Solid is laid on the GPU";
+
+    context.gpu = false;
+    TexelSplat::LiveStroke off;
+    ASSERT_TRUE(off.paint(context, dabAt(eRotoStrokeTypeSolid, camera, GfVec3d(0.), 1., 1., 0.6), &error)) << error;
+    EXPECT_EQ(TexelSplat::eBackendCpu, off.backend());
 }

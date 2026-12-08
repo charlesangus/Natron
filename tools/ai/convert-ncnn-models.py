@@ -4,6 +4,7 @@
 usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...] [--files <name.onnx>,...]
                                          [--tile-sizes 256,512] [--cache-dir <dir>]
                                          [--weights-fp16] [--timeout <seconds>] [--free-spatial]
+                                         [--keep-intermediates <dir>]
                                          [--fragment-out ncnn-manifest-fragment.json
                                           --release-base-url <url>]
        python3 -I convert-ncnn-models.py --self-test
@@ -23,6 +24,11 @@ unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .on
   <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx peak RSS,
                                           pnnx log tail on failure
   <fragment-out>                          manifest entries for the converted models, for the ncnn backend
+  <keep-intermediates>/<package>/<stem>/  with --keep-intermediates, for every attempted file whatever the
+                                          outcome: pnnx's full output (pnnx-output.log, stdout and stderr
+                                          interleaved), its .pnnx.param, _pnnx.py, .pnnx.onnx, .ncnn.param and
+                                          _ncnn.py as far as it wrote them, and pnnx-gdb.log, a backtrace from a
+                                          second run under gdb, when pnnx aborted on std::stoi and gdb is on PATH
 
 Models with a dynamic axis are traced at the first tile size (and two prompt points) and given the
 second tile size (and three points) as pnnx's inputshape2, so the converted network keeps a dynamic shape.
@@ -349,8 +355,9 @@ def unsupported_ops(param_path):
     return bad
 
 
-def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
-    """Convert one .onnx in a fresh directory; returns (ok, info, files)."""
+def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work, keep=None):
+    """Convert one .onnx in a fresh directory; returns (ok, info, files). With keep, copies pnnx's
+    intermediates and log there, and a gdb backtrace when pnnx aborted on std::stoi."""
     shapes = shapes_for(inputs, tiles[0])
     cmd = [str(pnnx), onnx_path.name, "inputshape=" + shape_arg(inputs, shapes), "fp16=%d" % int(weights_fp16)]
     info = {"inputs": inputs, "inputshape": shape_arg(inputs, shapes)}
@@ -369,6 +376,10 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
     info["pnnxExit"] = code
     info["pnnxPeakRssMiB"] = round(rss_kib / 1024.0, 1)
     stem = onnx_path.stem
+    if keep is not None:
+        info["intermediates"] = keep_intermediates(work, onnx_path.name, keep)
+        if code == -signal.SIGABRT and "stoi" in log:
+            info["gdbLog"] = gdb_backtrace(cmd, work, timeout, keep / "pnnx-gdb.log")
     param = work / (stem + ".ncnn.param")
     binf = work / (stem + ".ncnn.bin")
     if code != 0 or not param.is_file() or not binf.is_file():
@@ -383,6 +394,33 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
     info["paramSha256"] = sha256_file(param)
     info["binSha256"] = sha256_file(binf)
     return True, info, [param, binf]
+
+
+def keep_intermediates(work, onnx_name, keep):
+    """Copies what pnnx wrote in work, except the input and the weight .bin files, to keep; returns the names.
+    pnnx writes .pnnx.param, _pnnx.py and .pnnx.onnx before its ncnn pass, so they exist after a crash there."""
+    shutil.rmtree(keep, ignore_errors=True)
+    keep.mkdir(parents=True)
+    kept = []
+    for f in sorted(work.iterdir()):
+        if f.is_file() and f.name != onnx_name and not f.name.endswith(".bin"):
+            shutil.copyfile(f, keep / f.name)
+            kept.append(f.name)
+    return kept
+
+
+def gdb_backtrace(cmd, work, timeout, log_path):
+    """Runs cmd once more under gdb in batch mode and writes its output, ending in the backtrace of the abort,
+    to log_path; returns log_path's name, or why there is none."""
+    gdb = shutil.which("gdb")
+    if gdb is None:
+        return "no gdb on PATH"
+    with open(log_path, "wb") as log_file:
+        proc = subprocess.Popen([gdb, "-batch", "-ex", "run", "-ex", "bt", "--args"] + cmd, cwd=work,
+                                stdout=log_file, stderr=subprocess.STDOUT,
+                                env={"PATH": os.environ.get("PATH", ""), "HOME": str(work)})
+        code, _ = wait_with_rusage(proc, timeout)
+    return log_path.name if code != "timeout" else log_path.name + " (gdb timed out)"
 
 
 def wait_with_rusage(proc, timeout):
@@ -562,6 +600,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=3600, help="seconds allowed per pnnx run")
     ap.add_argument("--free-spatial", action="store_true",
                     help="trace fixed-size 4D models at --tile-sizes too (fully convolutional graphs only)")
+    ap.add_argument("--keep-intermediates", type=Path,
+                    help="copy pnnx's log, intermediate files and any stoi backtrace here, per package and file")
     ap.add_argument("--fragment-out", type=Path, help="write the manifest fragment here (needs --release-base-url)")
     ap.add_argument("--release-base-url", help="where the .ncnn.dtmodel assets will be published, no trailing slash")
     args = ap.parse_args()
@@ -680,7 +720,10 @@ def main():
                     shape_arg(inputs, shapes_for(inputs, file_tiles[0])),
                     shape_arg(inputs, shapes_for(inputs, file_tiles[1], 3)) if has_dynamic_axes(inputs) else "-"),
                     flush=True)
-                ok, info, files = run_pnnx(pnnx, traced, inputs, file_tiles, args.weights_fp16, args.timeout, work)
+                keep = (args.keep_intermediates.resolve() / package / onnx_path.stem
+                        if args.keep_intermediates else None)
+                ok, info, files = run_pnnx(pnnx, traced, inputs, file_tiles, args.weights_fp16, args.timeout, work,
+                                           keep)
                 entry.update(info)
                 for f in files:
                     shutil.copyfile(f, ncnn_dir / f.name)

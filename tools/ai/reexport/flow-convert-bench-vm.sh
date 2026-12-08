@@ -6,8 +6,11 @@
 # OUT (default /root/work/out), WORK (default /root/work/flow-convert), COUNTS (default 2,4,8), REPS (the
 # bench's timed runs, default 3), TRACE_SIZES (pnnx's trace and inputshape2 sizes, WIDTHxHEIGHT, default
 # 256x192,384x256: different sides keep height and width distinct symbols), BENCH_SIZE (default 1024x576,
-# a 1920x1080 frame at the node's default Max Inference Size) and RELEASE_BASE_URL may be set. Steps, in
-# order, each logged to $OUT/<step>.log with its exit status in $OUT/flow-convert-bench-steps.txt:
+# a 1920x1080 frame at the node's default Max Inference Size), RELEASE_BASE_URL and MODE may be set.
+# MODE=convert-only runs export, convcheck-venv, convert-self-test, manifest, reference, convert-first and,
+# when that passes, convert, then exits with convert-first-check's status (or convert's): no bench, epe,
+# convert-repeat or stage. Steps, in order, each logged to $OUT/<step>.log with its exit status in
+# $OUT/flow-convert-bench-steps.txt:
 #   export             flow-vm.sh into $WORK/export: the unrolled package from two processes, checked
 #                      against the Loop model (its own steps in $OUT/flow-steps.txt)
 #   convcheck-venv     convcheck-venv.sh's converter venv
@@ -18,8 +21,11 @@
 #                      referenced to the published model.onnx fed iterations=K, traced at TRACE_SIZES
 #   reference          the published Loop package unpacked to $WORK/reference-src
 #   convert-first      the smallest count alone into $WORK/convert-first; when pnnx fails on it the run
-#                      stops here, the report naming the op from pnnx's log, and exits 1
-#   convert            every count into $WORK/convert, one at a time, with its fragment
+#                      stops here, the report naming the op from pnnx's log, and exits 1. pnnx's full log,
+#                      its intermediates (.pnnx.param, _pnnx.py, .pnnx.onnx, .ncnn.param as far as written)
+#                      and, after a std::stoi abort, a gdb backtrace go to $OUT/convert-first/intermediates
+#   convert            every count into $WORK/convert, one at a time, with its fragment; intermediates
+#                      in $OUT/convert/intermediates
 #   convert-repeat     the same conversion again into $WORK/convert-repeat, compared file by file
 #   bench              bench-inference.py --no-trim at BENCH_SIZE into $OUT/bench: ncnn (Vulkan fp32, fp16
 #                      storage, fp16, CPU), OpenVINO and ORT on each count against the Loop model at that count
@@ -27,7 +33,7 @@
 #                      ncnn Vulkan fp32, on a shifted 1024x576 pair, into $OUT/flow-epe.json
 #   stage              stage-flow.py stage
 # Fetch from $OUT: flow-bench-report.md, stage-report.json, ncnn-reexport-flow-fragment.json,
-# staged/flow/, bench/, flow-epe.json, the *-report.json copies, machine.txt and the logs.
+# staged/flow/, bench/, flow-epe.json, the *-report.json copies, the intermediates, machine.txt and the logs.
 # Exits 0 when flow-bench-report.md was written after the full run, whatever the verdicts; the steps'
 # exit statuses are in the report.
 set -uo pipefail
@@ -45,11 +51,19 @@ MAIN_MANIFEST="$REPO/Engine/Ai/data/ai_models.json"
 PACKAGE=optical-flow-searaft-m
 MODEL=optical-flow-searaft-m
 FIRST_FILE="model_i${COUNTS%%,*}.onnx"
+MODE=${MODE:-full}
+case "$MODE" in
+full | convert-only) ;;
+*)
+    echo "MODE must be full or convert-only, not $MODE" >&2
+    exit 2
+    ;;
+esac
 
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v curl >/dev/null 2>&1; then
+if ! command -v curl >/dev/null 2>&1 || ! command -v gdb >/dev/null 2>&1; then
     apt-get update -qq
-    apt-get install -y -qq ca-certificates curl >/dev/null
+    apt-get install -y -qq ca-certificates curl gdb >/dev/null
 fi
 
 mkdir -p "$OUT" "$WORK"
@@ -100,8 +114,10 @@ STAGE="$HERE/stage-flow.py"
 REEXPORT="$WORK/reexport"
 
 step convert-self-test "$PY" -I "$CONVERT" --self-test
-step bench-self-test "$PY" -I "$BENCH" --self-test
-step stage-self-test "$PY" -I "$STAGE" self-test
+if [ "$MODE" = full ]; then
+    step bench-self-test "$PY" -I "$BENCH" --self-test
+    step stage-self-test "$PY" -I "$STAGE" self-test
+fi
 
 rm -rf "${WORK:?}/reexport"
 step manifest "$PY" -I "$STAGE" manifest --package "$EXPORTED" --manifest "$MAIN_MANIFEST" --out "$REEXPORT" \
@@ -122,22 +138,33 @@ stage() {
 }
 
 rm -rf "${WORK:?}/convert-first" "${WORK:?}/convert" "${WORK:?}/convert-repeat" "${OUT:?}/bench"
+rm -rf "${OUT:?}/convert-first" "${OUT:?}/convert"
 rm -f "$OUT/flow-epe.json"
 step convert-first "$PY" -I "$CONVERT" --manifest "$REEXPORT/reexport-manifest.json" --models "$MODEL" \
-    --files "$FIRST_FILE" --out "$WORK/convert-first" --timeout 3600
+    --files "$FIRST_FILE" --out "$WORK/convert-first" --timeout 3600 \
+    --keep-intermediates "$OUT/convert-first/intermediates"
 mkdir -p "$OUT/convert-first"
 cp "$WORK/convert-first/convert-report.json" "$OUT/convert-first/" 2>/dev/null
 if ! step convert-first-check "$PY" -I "$STAGE" check-convert --report "$WORK/convert-first/convert-report.json" \
     --file "$FIRST_FILE"; then
-    stage
+    if [ "$MODE" = full ]; then
+        stage
+    fi
     cat "$STEPS"
-    echo "$FIRST_FILE did not convert; see $OUT/convert-first-check.log" >&2
+    echo "$FIRST_FILE did not convert; see $OUT/convert-first-check.log and $OUT/convert-first/intermediates" >&2
     exit 1
 fi
 
 step convert "$PY" -I "$CONVERT" --manifest "$REEXPORT/reexport-manifest.json" --models "$MODEL" \
-    --out "$WORK/convert" --timeout 3600 \
+    --out "$WORK/convert" --timeout 3600 --keep-intermediates "$OUT/convert/intermediates" \
     --fragment-out "$WORK/convert/ncnn-fragment.json" --release-base-url "$RELEASE_BASE_URL"
+CONVERT_RC=$?
+if [ "$MODE" = convert-only ]; then
+    mkdir -p "$OUT/convert"
+    cp "$WORK/convert"/*.json "$OUT/convert/" 2>/dev/null
+    cat "$STEPS"
+    exit "$CONVERT_RC"
+fi
 step convert-repeat "$PY" -I "$CONVERT" --manifest "$REEXPORT/reexport-manifest.json" --models "$MODEL" \
     --out "$WORK/convert-repeat" --timeout 3600
 rm -rf "${WORK:?}/convert-repeat/src" "${WORK:?}/convert-repeat/ncnn" "${WORK:?}/convert-repeat/packages"

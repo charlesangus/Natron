@@ -499,6 +499,52 @@ class Surgery:
             return None
         return index
 
+    def size_entry(self, name):
+        """Whether the one-element tensor name is Unsqueeze(Gather(Shape(x), k), [0]) for a constant scalar k,
+        which pnnx turns into x.size(k)."""
+        unsqueeze = self.producer(name, "Unsqueeze")
+        gather = self.producer(unsqueeze.input[0], "Gather") if unsqueeze is not None else None
+        if gather is None or self.ints(unsqueeze.input[1]) != [0] or attribute(gather, "axis", 0) != 0:
+            return False
+        shape = self.producer(gather.input[0], "Shape")
+        index = self.const(gather.input[1])
+        return (shape is not None and attribute(shape, "start") is None and attribute(shape, "end") is None and
+                index is not None and index.ndim == 0)
+
+    def scalar_value(self, name):
+        """The int that the integer scalar or one-element tensor name always holds, from constants and the static
+        dims of shape inference through Gather(Shape), Unsqueeze, Squeeze, integer Cast, Add, Sub, Mul and Div;
+        None when it depends on a dynamic dim or another op."""
+        from onnx import TensorProto
+
+        value = self.const(name)
+        if value is not None:
+            return int(value.ravel()[0]) if value.size == 1 and value.dtype.kind in "iu" else None
+        node = self.producers.get(name)
+        if node is None:
+            return None
+        if node.op_type in ("Unsqueeze", "Squeeze"):
+            return self.scalar_value(node.input[0])
+        if node.op_type == "Cast":
+            return self.scalar_value(node.input[0]) if attribute(node, "to") in (TensorProto.INT64,
+                                                                                 TensorProto.INT32) else None
+        if node.op_type == "Gather":
+            shape = self.producer(node.input[0], "Shape")
+            index = self.ints(node.input[1])
+            dims = self.dims.get(shape.input[0]) if shape is not None else None
+            if (dims is None or index is None or len(index) != 1 or attribute(node, "axis", 0) != 0 or
+                    attribute(shape, "start") is not None or attribute(shape, "end") is not None or
+                    not -len(dims) <= index[0] < len(dims)):
+                return None
+            dim = dims[index[0]]
+            return dim if dim else None
+        if node.op_type in ("Add", "Sub", "Mul", "Div"):
+            a, b = (self.scalar_value(n) for n in node.input)
+            if a is None or b is None or (node.op_type == "Div" and (b <= 0 or a < 0)):
+                return None
+            return {"Add": a + b, "Sub": a - b, "Mul": a * b, "Div": a // b if b else None}[node.op_type]
+        return None
+
     def replace(self, old, new_nodes):
         """Puts new_nodes, which must produce old's outputs, where old was."""
         nodes = list(self.graph.node)
@@ -507,8 +553,38 @@ class Surgery:
         self.graph.node.extend(nodes[:at] + new_nodes + nodes[at + 1:])
         self.index()
 
+    def toposort(self):
+        """Orders the nodes so that each comes after the producers of its inputs, keeping the existing order
+        wherever it already allows that."""
+        import heapq
+
+        nodes = list(self.graph.node)
+        made_by = {name: i for i, node in enumerate(nodes) for name in node.output}
+        waiting = [0] * len(nodes)
+        users = [[] for _ in nodes]
+        for i, node in enumerate(nodes):
+            for p in {made_by[name] for name in node.input if name in made_by}:
+                waiting[i] += 1
+                users[p].append(i)
+        ready = [i for i, count in enumerate(waiting) if count == 0]
+        heapq.heapify(ready)
+        order = []
+        while ready:
+            i = heapq.heappop(ready)
+            order.append(i)
+            for u in users[i]:
+                waiting[u] -= 1
+                if waiting[u] == 0:
+                    heapq.heappush(ready, u)
+        if len(order) != len(nodes):
+            sys.exit("converter rewrite: the rewritten graph has a cycle")
+        del self.graph.node[:]
+        self.graph.node.extend(nodes[i] for i in order)
+        self.index()
+
     def prune(self):
         """Drops the nodes and initializers no graph output depends on."""
+        self.toposort()
         live = {o.name for o in self.graph.output}
         kept = []
         for node in reversed(list(self.graph.node)):
@@ -529,6 +605,95 @@ def int_constant(name, values):
 
     return helper.make_node("Constant", [], [name], name=name,
                             value=numpy_helper.from_array(np.array(values, dtype=np.int64), name + "_v"))
+
+
+def float_constant(name, values, dims):
+    import numpy as np
+    from onnx import helper, numpy_helper
+
+    return helper.make_node("Constant", [], [name], name=name, value=numpy_helper.from_array(
+        np.array(values, dtype=np.float32).reshape(dims), name + "_v"))
+
+
+class Lines:
+    """Float lines sized by one dim of a tensor, built without Range, ConstantOfShape, Expand or a computed Slice,
+    none of which pnnx converts to ncnn. Each method returns (name, nodes), with no nodes when an earlier call made
+    the same line; the caller puts the nodes in the graph and the Surgery's toposort orders them."""
+
+    # Float32 holds every integer up to 2**24 exactly, and Cast(int64 -> float) of a larger index rounds, so a
+    # count that stops at 2**24 is exact wherever the original values are.
+    DOUBLINGS = 24
+
+    def __init__(self):
+        self.made = set()
+
+    def take(self, name, build):
+        if name in self.made:
+            return name, []
+        self.made.add(name)
+        return name, build(name)
+
+    def ones(self, source, axis, along):
+        """Ones of shape [1, 1, 1, n] for along 3 or [1, 1, n, 1] for along 2, n = source.shape[axis]. A
+        nearest Resize of a constant 1x1 tensor to sizes holding source.size(axis), which pnnx converts to an
+        ncnn Interp whose size follows the tensor at run time."""
+        from onnx import helper
+
+        def build(name):
+            p = name + "/"
+            parts = [int_constant(p + "one%d" % i, [1]) for i in range(4) if i != along]
+            entries = [n.output[0] for n in parts]
+            entries.insert(along, p + "n")
+            return parts + [
+                int_constant(p + "axis", axis), int_constant(p + "unsqueeze_axes", [0]),
+                helper.make_node("Shape", [source], [p + "shape"], name=p + "shape"),
+                helper.make_node("Gather", [p + "shape", p + "axis"], [p + "dim"], name=p + "dim", axis=0),
+                helper.make_node("Unsqueeze", [p + "dim", p + "unsqueeze_axes"], [p + "n"], name=p + "n"),
+                helper.make_node("Concat", entries, [p + "sizes"], name=p + "sizes", axis=0),
+                float_constant(p + "unit", [1.0], [1, 1, 1, 1]),
+                helper.make_node("Resize", [p + "unit", "", "", p + "sizes"], [name], name=name, mode="nearest",
+                                 coordinate_transformation_mode="asymmetric", nearest_mode="floor"),
+            ]
+
+        return self.take("lines/%s/ones%d_%d" % (source, axis, along), build)
+
+    def ramp(self, source, axis, along):
+        """0, 1, ..., n - 1 as floats along axis along, shaped as ones(). A prefix count of the ones by doubling:
+        each round adds a copy shifted by 2**k, the shift being a constant Pad and a Slice with a constant negative
+        end, so the ramp is a sum of ones and zeros and exact."""
+        from onnx import helper
+
+        def build(name):
+            p = name + "/"
+            total, nodes = self.ones(source, axis, along)
+            nodes = nodes + [int_constant(p + "starts", [0]), int_constant(p + "axes", [along])]
+            for k in range(self.DOUBLINGS):
+                shift = 1 << k
+                n = p + "d%d" % k
+                pads = [0] * 8
+                pads[along] = shift
+                nodes += [int_constant(n + "_pads", pads), int_constant(n + "_ends", [-shift]),
+                          helper.make_node("Pad", [total, n + "_pads"], [n + "_padded"], name=n + "_padded",
+                                           mode="constant"),
+                          helper.make_node("Slice", [n + "_padded", p + "starts", n + "_ends", p + "axes"],
+                                           [n + "_shifted"], name=n + "_shifted"),
+                          helper.make_node("Add", [total, n + "_shifted"], [n + "_count"], name=n + "_count")]
+                total = n + "_count"
+            return nodes + [float_constant(p + "one", [1.0], []),
+                            helper.make_node("Sub", [total, p + "one"], [name], name=name)]
+
+        return self.take("lines/%s/ramp%d_%d" % (source, axis, along), build)
+
+    def length(self, source, axis):
+        """[1, 1, 1, 1] holding source.shape[axis] as a float: a row of ones times a column of ones."""
+        from onnx import helper
+
+        def build(name):
+            row, nodes = self.ones(source, axis, 3)
+            column, more = self.ones(source, axis, 2)
+            return nodes + more + [helper.make_node("MatMul", [row, column], [name], name=name)]
+
+        return self.take("lines/%s/length%d" % (source, axis), build)
 
 
 def flatten_correlation(s):
@@ -734,14 +899,16 @@ def range_limit_dims(s, rng, source):
     return s.shape_dims(limit, source)
 
 
-def rewrite_coords_grid(s):
-    """Rewrites coords_grid(N, H, W) + flow in each refinement step without Expand. The export computes it as
+def rewrite_coords_grid(s, lines):
+    """Rewrites coords_grid(N, H, W) + flow in each refinement step without Expand or Range. The export computes
+    it as
       x, y  = Expand(Reshape(Range(0, W, 1), [1, W]), [H, W]), Expand(Reshape(Range(0, H, 1), [H, 1]), [H, W])
       grid  = Tile(Expand(Unsqueeze(Cast(Concat(x[None], y[None]), float), 0), ones(4)), [N, 1, 1, 1])
       out   = grid + flow                                                  flow: [N, 2, H, W]
-    with Expands whose shape is computed, which pnnx does not convert. The rewrite adds the Range as a
-    [1, 1, 1, W] row to flow channel 0 and as a [1, 1, H, 1] column to flow channel 1 and concatenates the two,
-    letting the Add broadcast what the Expands and the Tile spelled out; every element is the same sum."""
+    with Expands whose shape is computed and Ranges, neither of which pnnx converts. The rewrite adds a
+    [1, 1, 1, W] float ramp from Lines to flow channel 0 and a [1, 1, H, 1] one to flow channel 1 and
+    concatenates the two, letting the Add broadcast what the Expands and the Tile spelled out; every element is
+    the same sum."""
     from onnx import TensorProto, helper, numpy_helper
 
     count = 0
@@ -775,30 +942,30 @@ def rewrite_coords_grid(s):
         if (concat is None or s.ints(unsqueeze.input[1]) != [0] or attribute(cast, "to") != TensorProto.FLOAT or
                 attribute(concat, "axis") != 0 or len(concat.input) != 2):
             continue
-        lines = []
+        matched = []
         for part, axis in zip(concat.input, (1, 0)):
             one = s.producer(part, "Unsqueeze")
             grid = s.producer(one.input[0], "Expand") if one is not None else None
             line = grid_line(s, grid, axis) if grid is not None and s.ints(one.input[1]) == [0] else None
-            lines.append((grid, line))
-        if any(line is None for _, line in lines):
+            matched.append((grid, line))
+        if any(line is None for _, line in matched):
             continue
-        (x_grid, (x_range, x_length)), (y_grid, (y_range, y_length)) = lines
+        (x_grid, (x_range, x_length)), (y_grid, (y_range, y_length)) = matched
         if (x_grid.input[1] != y_grid.input[1] or s.shape_parts(x_grid.input[1]) != [y_length, x_length] or
                 range_limit_dims(s, x_range, flow) != [3] or range_limit_dims(s, y_range, flow) != [2]):
             continue
 
         prefix = add.name + "_grid/"
-        new = [int_constant(prefix + "row_shape", [1, 1, 1, -1]), int_constant(prefix + "column_shape", [1, 1, -1, 1])]
+        new = []
         sums = []
-        for c, (rng, shape) in enumerate(((x_range, "row_shape"), (y_range, "column_shape"))):
+        for c, axis in enumerate((3, 2)):
             n = prefix + "c%d" % c
-            new += [helper.make_node("Reshape", [rng.output[0], prefix + shape], [n + "_index"], name=n + "_index"),
-                    helper.make_node("Cast", [n + "_index"], [n + "_coord"], name=n + "_coord", to=TensorProto.FLOAT),
-                    int_constant(n + "_starts", [c]), int_constant(n + "_ends", [c + 1]), int_constant(n + "_axes", [1]),
-                    helper.make_node("Slice", [flow, n + "_starts", n + "_ends", n + "_axes"], [n + "_flow"],
-                                     name=n + "_flow")]
-            operands = [n + "_coord", n + "_flow"] if grid_first else [n + "_flow", n + "_coord"]
+            coord, nodes = lines.ramp(flow, axis, axis)
+            new += nodes + [
+                int_constant(n + "_starts", [c]), int_constant(n + "_ends", [c + 1]), int_constant(n + "_axes", [1]),
+                helper.make_node("Slice", [flow, n + "_starts", n + "_ends", n + "_axes"], [n + "_flow"],
+                                 name=n + "_flow")]
+            operands = [coord, n + "_flow"] if grid_first else [n + "_flow", coord]
             new.append(helper.make_node("Add", operands, [n + "_sum"], name=n + "_sum"))
             sums.append(n + "_sum")
         new.append(helper.make_node("Concat", sums, list(add.output), name=prefix + "concat", axis=1))
@@ -807,24 +974,212 @@ def rewrite_coords_grid(s):
     return count
 
 
-def converter_rewrite(model, correlations=4, upsamplers=1, grids=1):
+def unsqueezed(s, name):
+    """The scalar that name unsqueezes at axis 0, or name itself."""
+    unsqueeze = s.producer(name, "Unsqueeze")
+    return unsqueeze.input[0] if unsqueeze is not None and s.ints(unsqueeze.input[1]) == [0] else name
+
+
+def leading_dim(s, name):
+    """The scalar that gives the first dim of name when name is Reshape(x, [d, ...]), possibly followed by
+    arithmetic with rank-0 constants; None otherwise."""
+    node = s.producers.get(name)
+    while node is not None and node.op_type in ("Add", "Sub", "Mul", "Div"):
+        scalars = [n for n in node.input if s.const(n) is not None and s.const(n).ndim == 0]
+        if len(scalars) != 1:
+            return None
+        node = s.producers.get(node.input[1] if node.input[0] == scalars[0] else node.input[0])
+    if node is None or node.op_type != "Reshape":
+        return None
+    parts = s.shape_parts(node.input[1])
+    return unsqueezed(s, parts[0]) if parts and isinstance(parts[0], str) else None
+
+
+def drop_unit_fill(s):
+    """Rewrites the window offsets of each step's correlation lookup without ConstantOfShape. The export computes
+      delta = C * Reshape(ConstantOfShape([N, 1, H, W], 1.0), [N*H*W, 1, 1, 1])        C: [1, 9, 9, 2] constant
+      out_i = Reshape(coords, [N*H*W, 1, 1, 2]) / r_i + delta
+    where pnnx converts no ConstantOfShape to a computed shape. Times one, delta is C broadcast to N*H*W rows, and
+    each out_i has N*H*W rows from its other operand, so out_i = Reshape(...) / r_i + C holds the same elements.
+    Matches only when that other operand's row count is the same scalar as the one the ones were reshaped to."""
+    import numpy as np
+    from onnx import numpy_helper
+
+    count = 0
+    outputs = {o.name for o in s.graph.output}
+    for mul in [n for n in s.graph.node if n.op_type == "Mul"]:
+        for k in (0, 1):
+            constant = s.const(mul.input[k])
+            reshape = s.producer(mul.input[1 - k], "Reshape")
+            fill = s.producer(reshape.input[0], "ConstantOfShape") if reshape is not None else None
+            value = attribute(fill, "value") if fill is not None else None
+            if (constant is None or constant.ndim != 4 or constant.shape[0] != 1 or value is None or
+                    numpy_helper.to_array(value).dtype != np.float32 or
+                    not np.all(numpy_helper.to_array(value) == 1.0)):
+                continue
+            parts = s.shape_parts(reshape.input[1])
+            if parts is None or len(parts) != 4 or parts[1:] != [1, 1, 1] or not isinstance(parts[0], str):
+                continue
+            rows = unsqueezed(s, parts[0])
+            adds = s.users(mul.output[0])
+            if mul.output[0] in outputs or not adds or any(
+                    add.op_type != "Add" or list(add.input).count(mul.output[0]) != 1 or
+                    s.ranks.get(add.input[1] if add.input[0] == mul.output[0] else add.input[0]) != 4 or
+                    leading_dim(s, add.input[1] if add.input[0] == mul.output[0] else add.input[0]) != rows
+                    for add in adds):
+                continue
+            for add in adds:
+                add.input[list(add.input).index(mul.output[0])] = mul.input[k]
+            s.index()
+            count += 1
+            break
+    return count
+
+
+def rewrite_shape_divisors(s, lines):
+    """Rewrites each x / Cast(t.shape[k] - 1, float) on a rank-4 x, the grid_sample normalisation of each step's
+    correlation lookup, as x / (length - 1.0) with length from Lines. pnnx keeps t.size(k) inside the arithmetic
+    and has no ncnn form for it. Both divisors are the same float for every size below 2**24."""
+    from onnx import TensorProto, helper
+
+    count = 0
+    for div in [n for n in s.graph.node if n.op_type == "Div"]:
+        cast = s.producer(div.input[1], "Cast")
+        sub = s.producer(cast.input[0], "Sub") if cast is not None else None
+        gather = s.producer(sub.input[0], "Gather") if sub is not None else None
+        shape = s.producer(gather.input[0], "Shape") if gather is not None else None
+        index = s.const(gather.input[1]) if gather is not None else None
+        if (shape is None or attribute(cast, "to") != TensorProto.FLOAT or s.ints(sub.input[1]) != [1] or
+                attribute(gather, "axis", 0) != 0 or attribute(shape, "start") is not None or
+                attribute(shape, "end") is not None or index is None or index.ndim != 0 or
+                s.ranks.get(div.input[0]) != 4 or s.ranks.get(shape.input[0]) is None):
+            continue
+        axis = int(index) % s.ranks[shape.input[0]]
+        length, new = lines.length(shape.input[0], axis)
+        n = div.name + "_divisor/"
+        new = new + [float_constant(n + "one", [1.0], []),
+                     helper.make_node("Sub", [length, n + "one"], [n + "value"], name=n + "value"),
+                     helper.make_node("Div", [div.input[0], n + "value"], list(div.output), name=div.name)]
+        s.replace(div, new)
+        count += 1
+    return count
+
+
+def fold_reshape_shapes(s):
+    """Writes each Reshape shape built by a Concat as constants and x.size(k) entries only. pnnx writes any other
+    computed entry as a bare operand, which its ncnn pass parses as an int (stoi) and aborts on. An entry whose
+    value shape inference fixes becomes that constant, and a single entry it does not fix becomes -1, which
+    Reshape infers from the element count: the same value whenever the other entries are not zero. A shape left
+    with no size entry becomes one constant. Leaves shapes with two such entries for the converter check."""
+    import onnx
+
+    count = 0
+    for reshape in [n for n in s.graph.node if n.op_type == "Reshape"]:
+        concat = s.producer(reshape.input[1], "Concat")
+        if concat is None:
+            continue
+        entries, changed = [], False
+        for part in concat.input:
+            values = s.ints(part)
+            known = s.scalar_value(part) if values is None else None
+            if values is not None:
+                entries += values
+                changed = changed or len(values) != 1
+            elif known is not None and known > 0:
+                entries.append(known)
+                changed = True
+            else:
+                entries.append(part)
+        computed = [i for i, e in enumerate(entries) if isinstance(e, str) and not s.size_entry(e)]
+        if len(computed) > 1 or (computed and -1 in entries):
+            continue
+        if computed:
+            entries[computed[0]] = -1
+            changed = True
+        if not changed:
+            continue
+        prefix = reshape.name + "_shape/"
+        if all(isinstance(e, int) for e in entries):
+            new = [int_constant(prefix + "shape", entries)]
+        else:
+            new = [int_constant(prefix + "e%d" % i, [e]) for i, e in enumerate(entries) if isinstance(e, int)]
+            parts = [prefix + "e%d" % i if isinstance(e, int) else e for i, e in enumerate(entries)]
+            new.append(onnx.helper.make_node("Concat", parts, [prefix + "shape"], name=prefix + "shape", axis=0))
+        folded = onnx.NodeProto()
+        folded.CopyFrom(reshape)
+        folded.input[1] = prefix + "shape"
+        s.replace(reshape, new + [folded])
+        count += 1
+    return count
+
+
+def fold_shape_scalars(s):
+    """Writes each float scalar that arithmetic on data takes and that shape inference fixes, such as the
+    correlation scale Sqrt(Cast(C, float)) for a static channel count C, as a constant. pnnx keeps size() inside
+    such arithmetic and has no ncnn form for it. The constant is computed in float32 with the same correctly
+    rounded Cast and Sqrt, so it is the same value."""
+    import numpy as np
+    from onnx import TensorProto
+
+    def value(name):
+        node = s.producers.get(name)
+        if node is None or s.ranks.get(name) != 0:
+            return None
+        if node.op_type == "Cast" and attribute(node, "to") == TensorProto.FLOAT:
+            known = s.scalar_value(node.input[0])
+            return None if known is None else np.float32(known)
+        if node.op_type == "Sqrt":
+            inner = value(node.input[0])
+            return None if inner is None else np.sqrt(inner)
+        return None
+
+    count = 0
+    for node in [n for n in s.graph.node if n.op_type in ("Add", "Sub", "Mul", "Div", "Pow", "Max", "Min")]:
+        for k, name in enumerate(node.input):
+            known = value(name)
+            if known is None:
+                continue
+            constant = "%s_folded%d" % (node.name, k)
+            s.graph.node.append(float_constant(constant, [known], []))
+            node.input[k] = constant
+            count += 1
+    s.index()
+    return count
+
+
+def converter_rewrite(model, correlations=4, upsamplers=1, grids=1, divisors=8):
     """Rewrites the rank-6 correlation volumes and the rank-7 convex upsampler at rank 4 or below, and each step's
-    coordinate grid without Expand, for converters (pnnx and ncnn) that take no tensor above rank 4, write a
-    reduction whose axes are an input as one over no axes and convert no Expand to a computed shape. Exits unless
-    it finds the expected numbers of correlation volumes, upsamplers and grids."""
+    coordinate grid, window offsets and grid_sample divisors without Range, ConstantOfShape, Expand or a size()
+    inside arithmetic, then writes every Reshape shape as constants and size() entries and each static float
+    scalar of shape arithmetic as a constant. The converters (pnnx and
+    ncnn) take no tensor above rank 4, write a reduction whose axes are an input as one over no axes and convert
+    none of those ops. Exits unless it finds the expected numbers of correlation volumes, upsamplers and grids,
+    one window offset per grid and divisors per grid."""
     s = Surgery(model)
-    found = (flatten_correlation(s), rewrite_upsampler(s), rewrite_coords_grid(s))
+    lines = Lines()
+    found = (flatten_correlation(s), rewrite_upsampler(s), rewrite_coords_grid(s, lines), drop_unit_fill(s),
+             rewrite_shape_divisors(s, lines))
     s.prune()
-    expected = (correlations, upsamplers, grids)
+    fold_reshape_shapes(s)
+    fold_shape_scalars(s)
+    s.prune()
+    expected = (correlations, upsamplers, grids, grids, divisors * grids)
     if found != expected:
-        sys.exit("converter rewrite: found %d correlation volumes, %d upsamplers and %d coordinate grids, "
-                 "expected %d, %d and %d" % (found + expected))
+        sys.exit("converter rewrite: found %d correlation volumes, %d upsamplers, %d coordinate grids, %d window "
+                 "offsets and %d grid_sample divisors, expected %d, %d, %d, %d and %d" % (found + expected))
+
+
+SHAPE_ARITHMETIC = {"Shape", "Gather", "Unsqueeze", "Squeeze", "Concat", "Cast", "Add", "Sub", "Mul", "Div", "Slice",
+                    "Floor", "Ceil", "Sqrt", "Max", "Min", "Neg", "Mod", "Reshape", "Equal", "Where"}
 
 
 def converter_problems(model_bytes):
     """In the top-level graph: each tensor above rank 4 or of unknown rank after strict shape inference, each
     reduction whose axes are an input, each Expand to a computed shape, each Pad without a mode attribute or with
-    computed pads, and each Reshape whose shape is a Concat with a constant part of more than one element."""
+    computed pads, each Range, each ConstantOfShape to a computed shape, each Reshape or Resize size entry that is
+    neither a constant nor x.size(k), each Reshape shape Concat with a constant part of more than one element, each
+    computed parameter of Slice, Tile, Split, Unsqueeze, Squeeze, Gather or Resize on data, and each arithmetic op
+    on data that takes a value computed from tensor shapes."""
     import onnx
 
     model = onnx.shape_inference.infer_shapes(onnx.load_from_string(model_bytes), strict_mode=True, data_prop=True)
@@ -840,11 +1195,38 @@ def converter_problems(model_bytes):
         value = attribute(node, "value") if node.op_type == "Constant" else None
         if value is not None:
             constants[node.output[0]] = value.dims
+    s = Surgery(model)
+    from_shapes = set()
+    for node in model.graph.node:
+        inputs = [name for name in node.input if name]
+        if node.op_type == "Shape" or (
+                node.op_type in SHAPE_ARITHMETIC and all(n in constants or n in from_shapes for n in inputs) and
+                any(n in from_shapes for n in inputs)):
+            from_shapes.update(node.output)
+
+    def size_entries(node, name, what):
+        if name in constants:
+            return []
+        concat = producers.get(name)
+        if concat is None or concat.op_type != "Concat":
+            return ["%s %s takes a computed %s that is not a Concat" % (node.op_type, node.name, what)]
+        found = []
+        for part in concat.input:
+            if part in constants:
+                if node.op_type == "Reshape" and list(constants[part]) != [1]:
+                    found.append("Reshape %s: its shape Concat takes %s, a constant of shape %s"
+                                 % (node.name, part, list(constants[part])))
+            elif not s.size_entry(part):
+                found.append("%s %s: %s entry %s is computed, not a constant or a size(), and pnnx writes it as a "
+                             "bare operand" % (node.op_type, node.name, what, part))
+        return found
+
     problems = []
     for init in model.graph.initializer:
         if len(init.dims) > 4:
             problems.append("initializer %s has rank %d" % (init.name, len(init.dims)))
     for node in model.graph.node:
+        computed = lambda names: [n for n in names if n and n not in constants]
         if node.op_type.startswith("Reduce") and len(node.input) > 1 and node.input[1]:
             problems.append("%s %s takes its axes as an input" % (node.op_type, node.name))
         if node.op_type == "Expand" and node.input[1] not in constants:
@@ -852,13 +1234,29 @@ def converter_problems(model_bytes):
         if node.op_type == "Pad":
             if attribute(node, "mode") is None:
                 problems.append("Pad %s has no mode attribute" % node.name)
-            if any(name and name not in constants for name in node.input[1:]):
+            if computed(node.input[1:]):
                 problems.append("Pad %s takes computed pads or value" % node.name)
-        if node.op_type == "Reshape" and node.input[1] in producers and producers[node.input[1]].op_type == "Concat":
-            for part in producers[node.input[1]].input:
-                if part in constants and list(constants[part]) != [1]:
-                    problems.append("Reshape %s: its shape Concat takes %s, a constant of shape %s"
-                                    % (node.name, part, list(constants[part])))
+        if node.op_type == "Range":
+            problems.append("Range %s: pnnx converts no Range to ncnn" % node.name)
+        if node.op_type == "ConstantOfShape" and computed(node.input):
+            problems.append("ConstantOfShape %s takes a computed shape" % node.name)
+        if node.op_type == "Reshape":
+            problems += size_entries(node, node.input[1], "shape")
+        if node.op_type == "Resize":
+            if computed(node.input[1:3]):
+                problems.append("Resize %s takes a computed roi or scales" % node.name)
+            if len(node.input) > 3 and node.input[3]:
+                problems += size_entries(node, node.input[3], "sizes")
+        if (node.op_type in ("Slice", "Tile", "Split", "Unsqueeze", "Squeeze", "Gather") and
+                not any(name in from_shapes for name in node.output)):
+            for name in computed(node.input[1:]):
+                problems.append("%s %s takes the computed parameter %s" % (node.op_type, node.name, name))
+        if (node.op_type in ("Add", "Sub", "Mul", "Div", "Pow", "Max", "Min") and
+                not any(name in from_shapes for name in node.output)):
+            for name in node.input:
+                if name in from_shapes:
+                    problems.append("%s %s takes %s, computed from tensor shapes, which pnnx keeps as size() "
+                                    "arithmetic with no ncnn form" % (node.op_type, node.name, name))
         for name in node.output:
             if not name:
                 continue
@@ -871,8 +1269,9 @@ def converter_problems(model_bytes):
 
 
 def synthetic_model():
-    """A small graph holding one correlation volume, one convex upsampler and one coordinate grid built op for op
-    as the torch export builds them, with outputs corr, flow and coords."""
+    """A small graph holding one correlation volume, one convex upsampler, one coordinate grid, one set of window
+    offsets and one grid_sample divisor built op for op as the torch export builds them, with outputs corr, flow,
+    coords, offsets and norm."""
     import numpy as np
     from onnx import TensorProto, helper, numpy_helper
 
@@ -899,7 +1298,9 @@ def synthetic_model():
 
     b, c, h, w = (dim("fmap1", i, "c/d%d" % i) for i in range(4))
     hw = node("Mul", [h, w], "c/hw")
-    flat = shape("c/flat", [b, 1, c, hw])
+    per_group = node("Div", [c, const("c/groups", 1)], "c/per_group")
+    per_group = node("Cast", [node("Cast", [per_group], "c/int", to=TensorProto.INT64)], "c/int2", to=TensorProto.INT64)
+    flat = shape("c/flat", [b, 1, per_group, hw])
     left = node("Transpose", [node("Reshape", ["fmap1", flat], "c/f1")], "c/f1t", perm=[0, 1, 3, 2])
     volume = node("MatMul", [left, node("Reshape", ["fmap2", flat], "c/f2")], "c/matmul")
     six = node("Reshape", [volume, shape("c/six", [b, 1, h, w, h, w])], "c/r6")
@@ -952,13 +1353,27 @@ def synthetic_model():
     tiled = node("Tile", [node("Expand", [grid, ones], "g/expand"), shape("g/repeats", [batch, 1, 1, 1])], "g/tile")
     node("Add", [tiled, "step_flow"], "coords")
 
+    moved = node("Transpose", ["step_flow"], "f/moved", perm=[0, 2, 3, 1])
+    tb, th, tw = (dim(moved, i, "f/d%d" % i) for i in range(3))
+    rows = node("Mul", [node("Mul", [tb, th], "f/bh"), tw], "f/rows")
+    unit = node("ConstantOfShape", [shape("f/unit_shape", [tb, 1, th, tw])], "f/unit",
+                value=numpy_helper.from_array(np.array([1.0], dtype=np.float32), "f/unit_v"))
+    window = const("f/window", np.arange(162).reshape(1, 9, 9, 2) - 80.5, np.float32)
+    delta = node("Mul", [window, node("Reshape", [unit, shape("f/unit_rows", [rows, 1, 1, 1])], "f/unit_rows_r")],
+                 "f/delta")
+    centres = node("Reshape", [moved, shape("f/centre_rows", [rows, 1, 1, 2])], "f/centres")
+    offsets = node("Add", [node("Div", [centres, const("f/half", 2.0, np.float32)], "f/scaled"), delta], "offsets")
+    span = node("Sub", [dim("fmap1", 3, "f/w"), const("f/one", 1)], "f/span")
+    node("Div", [offsets, node("Cast", [span], "f/span_f", to=TensorProto.FLOAT)], "norm")
+
     value = lambda name, dims: helper.make_tensor_value_info(name, TensorProto.FLOAT, dims)
     graph = helper.make_graph(
         nodes, "synthetic",
         [value("fmap1", [1, 4, "h", "w"]), value("fmap2", [1, 4, "h", "w"]), value("mask", [1, 576, "fh", "fw"]),
          value("flow8", [1, 2, "fh", "fw"]), value("step_flow", [1, 2, "gh", "gw"])],
         [value("corr", [None, 1, None, None]), value("flow", [1, 2, None, None]),
-         value("coords", [None, 2, None, None])])
+         value("coords", [None, 2, None, None]), value("offsets", [None, 9, 9, 2]),
+         value("norm", [None, 9, 9, 2])])
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)])
     model.ir_version = 8
     return model
@@ -974,11 +1389,12 @@ def self_test():
     original = synthetic_model()
     onnx.checker.check_model(original, full_check=True)
     rewritten = synthetic_model()
-    converter_rewrite(rewritten, correlations=1, upsamplers=1, grids=1)
+    converter_rewrite(rewritten, correlations=1, upsamplers=1, grids=1, divisors=1)
     onnx.checker.check_model(rewritten, full_check=True)
     ok = True
     problems = converter_problems(original.SerializeToString())
-    for kind in ("has rank", "takes its axes", "Expand", "no mode attribute"):
+    for kind in ("has rank", "takes its axes", "Expand", "no mode attribute", "bare operand", "Range",
+                 "ConstantOfShape", "computed from tensor shapes"):
         if not any(kind in problem for problem in problems):
             print("self-test: the converter check finds nothing with '%s' in the synthetic graph" % kind)
             ok = False
@@ -993,7 +1409,7 @@ def self_test():
                  "step_flow": rng.standard_normal((1, 2, gh, gw), dtype=np.float32) * 3}
         expected = reference.run(None, feeds)
         got = candidate.run(None, feeds)
-        for name, e, g in zip(("corr", "flow", "coords"), expected, got):
+        for name, e, g in zip(("corr", "flow", "coords", "offsets", "norm"), expected, got):
             if e.shape != g.shape:
                 result = "shape %s, expected %s" % (g.shape, e.shape)
             elif np.array_equal(e, g):
@@ -1011,7 +1427,10 @@ def check_converter(label, model_bytes):
         print("%s: %s" % (label, problem))
     if not problems:
         print("%s: no tensor above rank 4, no reduction with axes as an input, no Expand to a computed shape, no Pad "
-              "without a mode or with computed pads, no Reshape shape Concat with a longer constant part" % label)
+              "without a mode or with computed pads, no Range, no ConstantOfShape to a computed shape, no Reshape "
+              "or Resize size entry other than a constant or a size(), no Reshape shape Concat with a longer "
+              "constant part, no computed Slice, Tile, Split, Unsqueeze, Squeeze, Gather or Resize parameter and "
+              "no arithmetic on data with a value computed from tensor shapes" % label)
     return not problems
 
 

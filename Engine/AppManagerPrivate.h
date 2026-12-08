@@ -94,6 +94,7 @@ public:
     //if this app is background, see the ProcessInputChannel def
     bool _loaded; //< true when the first instance is completely loaded.
     bool terminationRequested = false; //< requestTermination() has run, main thread only
+    bool loadFailed = false; //< loadFromArgs() stopped on an error, main thread only
     QString _binaryPath; //< the path to the application's binary
 
     // Sticky: once a headless render has failed, this stays true for the

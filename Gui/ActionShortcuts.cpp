@@ -147,6 +147,7 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateUpstream);
     (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateDownstram);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectUp);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphSelectAllUpstream);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectDown);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectAll);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectAllVisible);
@@ -161,6 +162,9 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionGraphDisableNodes);
     (void)QT_TR_NOOP(kShortcutDescActionGraphToggleAutoPreview);
     (void)QT_TR_NOOP(kShortcutDescActionGraphToggleAutoTurbo);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphToolbarModeUniversal);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphToolbarModeUSD);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphToolbarModeGeometry);
     (void)QT_TR_NOOP(kShortcutDescActionGraphTogglePreview);
     (void)QT_TR_NOOP(kShortcutDescActionGraphForcePreview);
     (void)QT_TR_NOOP(kShortcutDescActionGraphShowCacheSize);
@@ -576,7 +580,9 @@ getSceneGraphBulkKeyBindings()
             { "bbox", "Draw BBox" },
             { "passThrough", "Draw Pass Through" },
             { "geometry", "Draw Geometry" },
-            { "loadAndDraw", "Load + Draw" },
+            { "geometryLoad", "Draw Geometry (Load Payloads)" },
+            { "geometryForced", "Draw Geometry (Forced)" },
+            { "geometryLoadForced", "Draw Geometry (Load, Forced)" },
             { "hide", "Hide" },
             { "clearBelow", "Clear Below" },
         };
@@ -626,6 +632,7 @@ const std::vector<SceneGraphBulkKeyBinding>&
 getSceneGraphFoldKeyBindings()
 {
     static const std::vector<SceneGraphBulkKeyBinding> bindings = {
+        { "sceneGraphUnfoldSelected", "Scene Graph: Unfold One Level", "unfold", "oneLevel" },
         { "sceneGraphUnfoldBelow", "Scene Graph: Unfold All Below", "unfold", "below" },
         { "sceneGraphUnfoldTo_assembly", "Scene Graph: Unfold To Assembly", "unfold", "assembly" },
         { "sceneGraphUnfoldTo_component", "Scene Graph: Unfold To Component", "unfold", "component" },
@@ -684,7 +691,7 @@ getViewer3DDefaultKeyBindings()
         // Draw states of the picked box or the selection: down opens rows up, up boxes their parents.
         { kShortcutIDActionViewer3DDrawPassThrough, kShortcutDescActionViewer3DDrawPassThrough, Qt::NoModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DDrawGeometry, kShortcutDescActionViewer3DDrawGeometry, Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
-        { kShortcutIDActionViewer3DDrawLoadAndDraw, kShortcutDescActionViewer3DDrawLoadAndDraw, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DDrawGeometryLoad, kShortcutDescActionViewer3DDrawGeometryLoad, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DDrawParentBBox, kShortcutDescActionViewer3DDrawParentBBox, Qt::NoModifier, Qt::Key_Up, Qt::NoModifier, Qt::Key(0) },
         // Maya's pickwalk, on Alt: the plain arrows step frames and set draw states.
         { kShortcutIDActionViewer3DPickwalkParent, kShortcutDescActionViewer3DPickwalkParent, Qt::AltModifier, Qt::Key_Left, Qt::NoModifier, Qt::Key(0) },

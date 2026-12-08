@@ -404,6 +404,7 @@ class ImageBitMapMarker_RAII
     bool _isValid;
     bool _committed;
     bool _retracted;
+    bool _withdrawn;
     bool _pendingRegionsRetracted;
     bool _renderFullScale;
 
@@ -420,6 +421,7 @@ public:
         , _isValid(true)
         , _committed(false)
         , _retracted(false)
+        , _withdrawn(false)
         , _pendingRegionsRetracted(false)
         , _renderFullScale(renderFullScale)
     {
@@ -463,10 +465,33 @@ public:
         _retracted = true;
     }
 
+    // The rendered pixels are right for this render but are no node's output for its hash: whoever
+    // waits on them renders again, as after retract(), while the holders of this render's image
+    // still read the rectangles as rendered.
+    void withdraw()
+    {
+        _retracted = true;
+        _withdrawn = true;
+    }
+
     // Whether a rectangle this render waited on was retracted by its renderer.
     bool pendingRegionsRetracted() const
     {
         return _pendingRegionsRetracted;
+    }
+
+    // Read once the rectangles are reserved: the refining pass of another request marks its images before it publishes
+    // their rectangles, so a reservation that found them rendered sees the mark too.
+    bool holdsAnotherRequestsPass(std::uint64_t sequence) const
+    {
+        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = _image.begin(); it != _image.end(); ++it) {
+            const ImagePtr cacheImage = _renderFullScale ? it->second.fullscaleImage : it->second.downscaleImage;
+            if (cacheImage && cacheImage->getEntryHeader() && !cacheImage->getEntryHeader()->servesRequest(sequence)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     void waitForPendingRegions()
@@ -501,7 +526,7 @@ public:
                 cacheImage = it->second.fullscaleImage;
             }
             if (cacheImage && cacheImage->usesBitMap()) {
-                _effect->_imp->unmarkImageAsBeingRendered(cacheImage, _rectsToRender, !_isValid || !_committed || _retracted, _retracted);
+                _effect->_imp->unmarkImageAsBeingRendered(cacheImage, _rectsToRender, !_isValid || !_committed || _retracted, _retracted, _isValid && _withdrawn);
             }
         }
     }
@@ -1348,6 +1373,12 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
 #if NATRON_ENABLE_TRIMAP
         // scoped_ptr
         guard.reset(new ImageBitMapMarker_RAII(layersToRender->layers, renderFullScaleThenDownscale, roi, this));
+        if (guard->holdsAnotherRequestsPass(renderSequence)) {
+            guard->retract();
+            guard.reset();
+
+            return renderRoI(args, outputLayers);
+        }
         rectsLeftToRender = guard->getRectsToRender();
 #else // !NATRON_ENABLE_TRIMAP
         isLayerCached->getRestToRender(roi, rectsLeftToRender);
@@ -1680,6 +1711,12 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
         if (!guard) {
             // scoped_ptr
             guard.reset(new ImageBitMapMarker_RAII(layersToRender->layers, renderFullScaleThenDownscale, roi, this));
+            if (guard->holdsAnotherRequestsPass(renderSequence)) {
+                guard->retract();
+                guard.reset();
+
+                return renderRoI(args, outputLayers);
+            }
         }
 #endif // NATRON_ENABLE_TRIMAP
     } // hasSomethingToRender
@@ -1831,9 +1868,12 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
     }
 #endif // NATRON_ENABLE_TRIMAP
 
-    // An edit or a mark during the render means these images may hold another state's pixels.
-    // They leave the cache before their rectangles are published, so no waiter reads them.
-    const bool keepRenderedInCache = !renderSucceeded || !hasSomethingToRender || isDuringPaintStroke || clean.allowsStoreUnder(nodeHash);
+    // An edit or a mark during the render means these images may hold another state's pixels, and
+    // a refining pass is not the node's output for its hash. They leave the cache before their
+    // rectangles are published, so no waiter reads them.
+    const bool refiningOutput = renderSucceeded && hasSomethingToRender && abortInfo && abortInfo->isRefiningOutputOf(this);
+    const bool staleOutput = !clean.allowsStoreUnder(nodeHash);
+    const bool keepRenderedInCache = !renderSucceeded || !hasSomethingToRender || isDuringPaintStroke || (!staleOutput && !refiningOutput);
     if (!keepRenderedInCache) {
         std::set<ImagePtr> rendered;
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {
@@ -1845,8 +1885,13 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
             rendered.insert(layersToRender->onTheFlyPlanes->images.begin(), layersToRender->onTheFlyPlanes->images.end());
         }
         for (std::set<ImagePtr>::const_iterator it = rendered.begin(); it != rendered.end(); ++it) {
-            if (*it) {
-                appPTR->removeFromNodeCache(*it);
+            if (!*it) {
+                continue;
+            }
+            appPTR->removeFromNodeCache(*it);
+            // Marked only once out of the cache, so the render again of a request that finds the mark misses it.
+            if (!staleOutput && (*it)->getEntryHeader()) {
+                (*it)->getEntryHeader()->refiningPassOf.store(renderSequence);
             }
         }
     }
@@ -1855,8 +1900,12 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
     if (renderSucceeded) {
         if (keepRenderedInCache) {
             guard->commit();
-        } else {
+        } else if (staleOutput) {
             guard->retract();
+        } else {
+            // Consumers later in this request hold the image in their input lists and must reuse
+            // it: cleared rectangles would make each of them render the refining node again.
+            guard->withdraw();
         }
     }
     const bool pendingRegionsRetracted = guard->pendingRegionsRetracted();

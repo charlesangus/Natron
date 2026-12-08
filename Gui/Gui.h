@@ -115,6 +115,20 @@ public:
 
     NodeGraph* getLastSelectedGraph() const;
 
+    /**
+     * @brief Rebuilds the left toolbar if the last selected graph calls for other buttons: inside a
+     * network builder, one button per target of the builder listing its node types, and one for
+     * Backdrop, Dot and Input; anywhere else, one button per grouping of the nodes menu.
+     **/
+    void refreshNodesToolBoxContext();
+
+    /**
+     * @brief Queues refreshNodesToolBoxContext() when graph is the last selected one, for a node
+     * created, removed or brought back in it: a builder then refuses or takes other node types.
+     * Queued because a node being removed is still active while its GUI hears of it.
+     **/
+    void refreshNodesToolBoxContextLater(NodeGraph* graph);
+
     void setActiveViewer(ViewerTab* viewer);
     ViewerTab* getActiveViewer() const;
 
@@ -398,6 +412,24 @@ public:
 
     QVBoxLayout* getPropertiesLayout() const;
     PropertiesBinWrapper* getPropertiesBin() const;
+
+    enum PropertiesPaneStateEnum {
+        eShown,
+        eHiddenTab,
+        eNotInLayout
+    };
+
+    // eHiddenTab: the pane sits in a tab widget but another tab is in front of it.
+    // eNotInLayout: the pane is in no tab widget (closed or never placed).
+    PropertiesPaneStateEnum getPropertiesPaneState() const;
+
+    // Makes the Properties tab current in its tab widget and raises the window holding it when floating.
+    void revealPropertiesPane();
+
+    // Shows the panel in a floating window, raising it; a panel that already floats stays floating.
+    // A window that is not already showing is placed beside anchorGlobalPos (the cursor when null),
+    // right of it when that fits on the screen holding it, left otherwise, and kept on that screen.
+    void showPanelFloating(DockablePanel* panel, const QPoint& anchorGlobalPos = QPoint(), bool forcePlacement = false, const QRect& avoidGlobalRect = QRect());
     const RegisteredTabs & getRegisteredTabs() const;
 
     void updateLastSequenceOpenedPath(const QString & path);
@@ -483,6 +515,17 @@ public:
 
     void setLeftToolBarVisible(bool visible);
 
+    /**
+     * @brief Sets what the left toolbar's buttons offer, saves it in the settings and rebuilds the
+     * toolbar. A mode whose grouping has no submenu shows the Universal buttons.
+     **/
+    void setToolbarMode(ToolbarModeEnum mode);
+    ToolbarModeEnum getToolbarMode() const;
+
+    // "universal", "usd" or "geometry", as saved in the settings and taken by Python.
+    static std::string toolbarModeName(ToolbarModeEnum mode);
+    static bool toolbarModeFromName(const std::string& name, ToolbarModeEnum* mode);
+
     void redrawAllViewers();
 
     void renderAllViewers(bool canAbort);
@@ -548,6 +591,13 @@ public:
      */
     static bool isFocusStealingPossible();
     PanelWidget* getCurrentPanelFocus() const;
+
+    /*
+     * @brief The panel that key presses are routed to: the one under the mouse pointer while no text field
+     * is being edited, otherwise (or when the pointer is over no panel) the click-focus panel.
+     */
+    PanelWidget* getKeyRoutingPanel() const;
+    PanelWidget* getKeyReleaseRoutingPanel(int key) const;
 
     void setLastKeyPressVisitedClickFocus(bool visited);
     void setLastKeyUpVisitedClickFocus(bool visited);

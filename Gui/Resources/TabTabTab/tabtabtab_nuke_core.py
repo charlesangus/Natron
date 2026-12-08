@@ -466,10 +466,18 @@ class NodeModel(QtCore.QAbstractListModel):
             if force_non_anchored:
                 search_string = search_string[1:]
 
+            # A host's item may list aliases, searched like the name's start
+            # but never shown: "float" finds a scalar constant.
+            searches = [search_string]
+            group = menupath.rpartition("/")[0]
+            for alias in n.get('aliases', ()):
+                alias_string = ("%s [%s]" % (alias, group)).lower()
+                searches.append(alias_string[1:] if force_non_anchored else alias_string)
+
             shortcut = n.get('shortcut')
             display_text = "%s (%s)" % (uiname, shortcut) if shortcut else uiname
 
-            if consec_find(filtertext, search_string, anchored):
+            if any(consec_find(filtertext, candidate, anchored) for candidate in searches):
                 # Matches, get weighting and add to list of stuff
                 score = self.weights.get(n['menupath'])
 
@@ -480,7 +488,7 @@ class NodeModel(QtCore.QAbstractListModel):
                     'menuobj': n['menuobj'],
                     'score': score})
 
-            elif not force_consecutive and nonconsec_find(filtertext, search_string, anchored):
+            elif not force_consecutive and any(nonconsec_find(filtertext, candidate, anchored) for candidate in searches):
                 # Matches, get weighting and add to list of stuff
                 score = self.weights.get(n['menupath'])
 
@@ -1030,6 +1038,11 @@ class TabTabTabWidget(QtWidgets.QDialog):
         # Row ops keep the selection, but the selected row may be gone.
         self.move_selection(where="first")
 
+    def prefill(self, text):
+        """Make the next show open with text in the input, in place of the
+        query the last choice left; "" opens it empty."""
+        self._pending_text = text
+
     def _take_pending_text(self):
         """Put the query the last choice left into the input without
         filtering, and return it, or None when the input already holds it."""
@@ -1303,7 +1316,9 @@ def _create_tabtabtab_widget(plugin, space_mode_order, scroll_enabled=False):
     return widget
 
 
-def launch(plugin, space_mode_order=None, scroll_enabled=False):
+def launch(plugin, space_mode_order=None, scroll_enabled=False, initial_text=None):
+    """Show the popup, creating it on first use. initial_text, when not
+    None, is what the input opens with, see TabTabTabWidget.prefill()."""
     global _tabtabtab_instance
 
     if _tabtabtab_instance is not None:
@@ -1340,6 +1355,8 @@ def launch(plugin, space_mode_order=None, scroll_enabled=False):
             # running takes effect on the warm/preloaded instance without
             # requiring a restart.
             _tabtabtab_instance.things_model.set_scroll_enabled(scroll_enabled)
+            if initial_text is not None:
+                _tabtabtab_instance.prefill(initial_text)
             _tabtabtab_instance.under_cursor()
             _tabtabtab_instance.show()
             _tabtabtab_instance.raise_()
@@ -1353,6 +1370,8 @@ def launch(plugin, space_mode_order=None, scroll_enabled=False):
             _tabtabtab_instance = None
 
     _tabtabtab_instance = _create_tabtabtab_widget(plugin, space_mode_order, scroll_enabled=scroll_enabled)
+    if initial_text is not None:
+        _tabtabtab_instance.prefill(initial_text)
     _tabtabtab_instance.under_cursor()
     _tabtabtab_instance.show()
     _tabtabtab_instance.raise_()

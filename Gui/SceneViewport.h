@@ -139,7 +139,8 @@ public:
 
     // How the free camera looks at its pivot: in perspective, or orthographic along an axis of
     // the stage. Front looks along -Z on a Y-up stage and along +Y on a Z-up one, Right along -X,
-    // and Top down the up axis.
+    // and Top down the up axis. Orthographic looks along the perspective view's angles, as an
+    // orthographic camera looked through does, and stays orthographic when tumbled.
     enum ViewModeEnum {
         eViewModePerspective = 0,
         eViewModeFront,
@@ -147,7 +148,8 @@ public:
         eViewModeRight,
         eViewModeLeft,
         eViewModeTop,
-        eViewModeBottom
+        eViewModeBottom,
+        eViewModeOrthographic
     };
 
     // The camera that is not a prim of the stage: it orbits pivot at distance, azimuth and
@@ -214,6 +216,8 @@ public:
         // with one: a delegate that cannot renders the stage's lights instead.
         bool headlightAsked = false;
         bool headlight = false;
+        // What the delegate could not take of the scene as of its last pass, empty if nothing.
+        QString warning;
     };
 
     /**
@@ -772,6 +776,27 @@ public:
      **/
     bool getViewPose(int width, int height, CameraPose* pose, bool* busy = nullptr) const;
 
+    // The free camera's camera-to-world (a Gf row-major matrix), before an orthographic view
+    // backs its eye off, on a stage whose up axis is Z when zUp is set, else Y.
+    static void freeCameraToWorld(const FreeCamera& camera, bool zUp, double cameraToWorld[16]);
+
+    /**
+     * @brief The free camera that sees what pose sees, turning about the point pivotDepth ahead
+     * of it. It has no roll or film-back offset, so a rolled pose loses its roll and an offset
+     * one its offset. Its elevation is held within the free camera's limits; looking straight up
+     * or down, its heading comes from the pose's up. An orthographic pose keeps orthographicFovY
+     * as the field of view, which Perspective then uses, and sets the distance to match its
+     * view height.
+     **/
+    static FreeCamera freeCameraFromPose(const CameraPose& pose, bool zUp, double orthographicFovY);
+
+    /**
+     * @brief Moves the free camera to the pose of the camera looked through, and stops looking
+     * through that camera. Changes nothing and returns false when the stage is busy. A camera
+     * that cannot be read leaves the free camera where it was.
+     **/
+    bool adoptLookThrough();
+
     // What a framing frames, worked out apart from moving the camera.
     struct FrameBounds {
         double min[3] = { 0., 0., 0. };
@@ -800,7 +825,8 @@ public:
      **/
     void frameSelection();
 
-    // Turns the free camera by degrees, in perspective.
+    // Turns the free camera by degrees, in perspective unless the view is Orthographic. Looking
+    // through a camera, this and pan() and dolly() start from its pose.
     void tumble(double azimuthDegrees, double elevationDegrees);
 
     // Slides the free camera's pivot in the view plane by a pixel delta of a view height pixels high.
@@ -1353,6 +1379,9 @@ public:
         unsigned long long limit = 0;
         unsigned long long demoted = 0;
         unsigned long long culled = 0;
+        // The units a forced draw state keeps from the budget, an instance being one, and their faces.
+        unsigned long long exempt = 0;
+        unsigned long long exemptFaces = 0;
         // The unit too heavy to draw within the limit on its own, empty for none.
         std::string aloneOverLimit;
         long long aloneOverLimitInstance = -1;
@@ -1591,8 +1620,6 @@ public:
     void setGeoDisplayOptions(const GeoDisplayOptions& options);
 
     void setLookThroughCamera(const QString& path);
-
-    void frameScene();
 
     void frameSelection();
 
@@ -2010,6 +2037,10 @@ public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
+    // A slot, so that scripts reach it through the meta object; natronSceneFramedBounds then
+    // holds the bounds it framed.
+    void frameScene();
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -2019,8 +2050,8 @@ public Q_SLOTS:
     void cancelPendingLoads();
 
     /**
-     * @brief This viewer's draw state on a prim path, by script name: bbox, expand, geometry, loadAndDraw
-     * or hide. False if the path or the name is not one. Never edits a stage or waits on Hydra.
+     * @brief This viewer's draw state on a prim path, by script name: bbox, passThrough, geometry,
+     * geometryLoad, geometryForced, geometryLoadForced or hide. False if the path or the name is not one. Never edits a stage or waits on Hydra.
      **/
     bool setDrawState(const QString& path, const QString& state);
     void clearDrawState(const QString& path);
@@ -2153,6 +2184,7 @@ protected:
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
     void focusOutEvent(QFocusEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
     void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:

@@ -806,6 +806,15 @@ Settings::initializeKnobsUserInterface()
                                                  "The wheel is never shorter than the column of sliders beside it."));
     _uiPage->addKnob(_colorTrackballWheelWidth);
 
+    // Set from the left toolbar's mode button rather than from the preferences.
+    _nodeToolbarMode = AppManager::createKnob<KnobString>(this, tr("Node Toolbar Mode"));
+    _nodeToolbarMode->setName("nodeToolbarMode");
+    _nodeToolbarMode->setHintToolTip(tr("What the left toolbar's buttons offer: universal, one button per node category; "
+                                        "usd or geometry, one button per submenu of that category."));
+    _nodeToolbarMode->setDefaultValue("universal");
+    _nodeToolbarMode->setSecretByDefault(true);
+    _uiPage->addKnob(_nodeToolbarMode);
+
     _defaultLayoutFile = AppManager::createKnob<KnobFile>( this, tr("Default layout file") );
     _defaultLayoutFile->setName("defaultLayout");
     _defaultLayoutFile->setHintToolTip( tr("When set, %1 uses the given layout file "
@@ -4143,6 +4152,7 @@ Settings::getEdgeKindColor(DataKindEnum kind,
         return true;
     case eDataKindImage:
     case eDataKindPolymorphic:
+    case eDataKindNetwork:
     default:
         return false;
     }
@@ -4253,6 +4263,19 @@ Settings::ColorTrackballFeedbackEnum
 Settings::getColorTrackballFeedback() const
 {
     return (ColorTrackballFeedbackEnum)_colorTrackballFeedback->getValue();
+}
+
+std::string
+Settings::getNodeToolbarMode() const
+{
+    return _nodeToolbarMode->getValue();
+}
+
+void
+Settings::setNodeToolbarMode(const std::string& mode)
+{
+    _nodeToolbarMode->setValue(mode);
+    saveSetting(_nodeToolbarMode.get());
 }
 
 Settings::ColorTrackballWheelWidthEnum

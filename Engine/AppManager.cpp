@@ -174,8 +174,13 @@
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
+#include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Nodes/Test/OverlayImageGuiTestNode.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
+#include "Engine/Nodes/Test/PortTestNode.h"
 
 #include "Engine/NodeGroup.h"
 #include "Engine/Utils.h"
@@ -2276,6 +2281,8 @@ AppManager::loadBuiltinNodePlugins()
     registerBuiltInPlugin<RotoSmear>(QString::fromUtf8(""), false, true);
     registerBuiltInPlugin<PrecompNode>(QString::fromUtf8(NATRON_IMAGES_PATH "precompNodeIcon.png"), false, false);
     registerBuiltInPlugin<TrackerNode>(QString::fromUtf8(NATRON_IMAGES_PATH "trackerNodeIcon.png"), false, false);
+    registerBuiltInPlugin<USDMaterialBuilder>(QString::fromUtf8(NATRON_IMAGES_PATH "NativeNodes/USDPreviewSurface.png"), false, false);
+    NetworkBuilder::registerBuilderPlugin(PLUGINID_NATRON_USDMATERIALBUILDER, USDMaterialBuilder::builderTargets());
     registerBuiltInPlugin<JoinViewsNode>(QString::fromUtf8(NATRON_IMAGES_PATH "joinViewsNode.png"), false, false);
     registerBuiltInPlugin<OneViewNode>(QString::fromUtf8(NATRON_IMAGES_PATH "oneViewNode.png"), false, false);
 
@@ -2284,7 +2291,13 @@ AppManager::loadBuiltinNodePlugins()
     if (qgetenv(kNatronGuiTestNodesEnvVar) == "1") {
         registerNativePlugin<OverlayTestNode>();
         registerNativePlugin<OverlayImageGuiTestNode>();
+        PortTestNode::registerPlugins();
     }
+
+    // One plug-in per shader of each renderer's manifest, created by ID and kept out of menus.
+    (void)registerBuiltinShaderPlugins();
+    registerShaderOutputPlugin();
+    registerShaderParameterPlugin();
 
     // Registered in the background too, so that a script that loads and saves a project keeps its
     // viewers. Without a viewer widget a viewer never renders.

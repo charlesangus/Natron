@@ -932,6 +932,36 @@ Gui::rebuildNodesToolBox()
 }
 
 void
+Gui::setToolbarMode(ToolbarModeEnum mode)
+{
+    _imp->_toolbarMode = mode;
+    appPTR->getCurrentSettings()->setNodeToolbarMode(toolbarModeName(mode));
+    _imp->refreshToolbarModeButton();
+    _imp->rebuildNodesToolBox();
+}
+
+ToolbarModeEnum
+Gui::getToolbarMode() const
+{
+    return _imp->_toolbarMode;
+}
+
+void
+Gui::refreshNodesToolBoxContext()
+{
+    _imp->refreshNodesToolBoxContext();
+}
+
+void
+Gui::refreshNodesToolBoxContextLater(NodeGraph* graph)
+{
+    if (!graph || (graph != _imp->_lastFocusedGraph)) {
+        return;
+    }
+    QMetaObject::invokeMethod(this, [this]() { _imp->refreshNodesToolBoxContext(); }, Qt::QueuedConnection);
+}
+
+void
 Gui::setToolButtonMenuOpened(QToolButton* button)
 {
     _imp->_toolButtonMenuOpened = button;

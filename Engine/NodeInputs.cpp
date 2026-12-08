@@ -30,8 +30,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <list>
 #include <ofxImageEffect.h>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -48,6 +50,9 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
@@ -168,7 +173,7 @@ applyNodeRedirectionsUpstream(const NodePtr& node,
     if (!node) {
         return node;
     }
-    NodeGroup* isGrp = node->isEffectGroup();
+    NodeGroup* isGrp = node->isPassThroughGroup();
     if (isGrp) {
         //The node is a group, instead jump directly to the output node input of the  group
         return applyNodeRedirectionsUpstream(isGrp->getOutputNodeInput(useGuiInput), useGuiInput);
@@ -206,7 +211,7 @@ applyNodeRedirectionsDownstream(int recurseCounter,
                                 bool useGuiOutputs,
                                 NodesList& translated)
 {
-    NodeGroup* isGrp = node->isEffectGroup();
+    NodeGroup* isGrp = node->isPassThroughGroup();
 
     if (isGrp) {
         //The node is a group, meaning it should not be taken into account, instead jump directly to the input nodes output of the group
@@ -228,7 +233,7 @@ applyNodeRedirectionsDownstream(int recurseCounter,
             return;
         }
         isGrp = dynamic_cast<NodeGroup*>( collection.get() );
-        if (isGrp) {
+        if (isGrp && isGrp->isPassThrough()) {
             NodesWList groupOutputs;
             if (useGuiOutputs) {
                 groupOutputs = isGrp->getNode()->getGuiOutputs();
@@ -286,12 +291,18 @@ Node::getOutputsWithGroupRedirection(NodesList& outputs) const
     if ( !redirections.empty() ) {
         outputs.insert( outputs.begin(), redirections.begin(), redirections.end() );
     } else {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs.push_back(output);
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs.push_back(output);
+                }
             }
+        }
+        NodePtr builder = getBuilderOfResultNode();
+        if (builder) {
+            outputs.push_back(std::move(builder));
         }
     }
 }
@@ -302,14 +313,20 @@ Node::appendOutputsWithGroupRedirection(std::vector<NodePtr>* outputs) const
     // The redirections only start at a group, a GroupOutput or a precomp's output node; any
     // other node's outputs are its own, and the downstream walks of every edit read them.
     const EffectInstance* effect = _imp->effect.get();
-    const bool mayRedirect = isEffectGroup() || dynamic_cast<const GroupOutput*>(effect) || _imp->precomp.lock();
+    const bool mayRedirect = isPassThroughGroup() || dynamic_cast<const GroupOutput*>(effect) || _imp->precomp.lock();
     if (!mayRedirect) {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs->push_back(std::move(output));
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs->push_back(std::move(output));
+                }
             }
+        }
+        NodePtr builder = getBuilderOfResultNode();
+        if (builder) {
+            outputs->push_back(std::move(builder));
         }
 
         return;
@@ -325,7 +342,7 @@ Node::appendDraftFlagDependents(std::vector<NodePtr>* dependents) const
     appendOutputsWithGroupRedirection(dependents);
     // The flag is read through raw inputs, so a container's own outputs read it even where the
     // redirection skips them for the nodes inside.
-    const bool redirected = isEffectGroup() || dynamic_cast<const GroupOutput*>(_imp->effect.get()) || _imp->precomp.lock();
+    const bool redirected = isPassThroughGroup() || dynamic_cast<const GroupOutput*>(_imp->effect.get()) || _imp->precomp.lock();
     if (redirected) {
         QMutexLocker l(&_imp->outputsMutex);
         for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
@@ -363,13 +380,13 @@ Node::appendOutputsThroughOneRedirection(std::vector<NodePtr>* outputs) const
     };
     const std::size_t start = outputs->size();
 
-    if (NodeGroup* isGrp = isEffectGroup()) {
+    if (NodeGroup* isGrp = isPassThroughGroup()) {
         NodesList inputsOutputs;
         isGrp->getInputsOutputs(&inputsOutputs, false);
         outputs->insert(outputs->end(), inputsOutputs.begin(), inputsOutputs.end());
     } else if (dynamic_cast<const GroupOutput*>(_imp->effect.get())) {
         NodeGroup* group = dynamic_cast<NodeGroup*>(getGroup().get());
-        NodePtr groupNode = group ? group->getNode() : NodePtr();
+        NodePtr groupNode = (group && group->isPassThrough()) ? group->getNode() : NodePtr();
         if (groupNode) {
             appendOutputsOf(*groupNode);
         }
@@ -393,6 +410,18 @@ Node::isPrecompOutputNode() const
     PrecompNodePtr precomp = _imp->precomp.lock();
 
     return precomp && (precomp->getOutputNode().get() == this);
+}
+
+NodePtr
+Node::getBuilderOfResultNode() const
+{
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    if (!network || !network->layout().builderResult) {
+        return NodePtr();
+    }
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(getGroup().get());
+
+    return builder ? builder->getNode() : NodePtr();
 }
 
 NodePtr
@@ -977,7 +1006,7 @@ Node::canConnectInput(const NodePtr& input,
         }
     }
 
-    NodeGroup* isGrp = input->isEffectGroup();
+    NodeGroup* isGrp = input->isPassThroughGroup();
     if ( isGrp && !isGrp->getOutputNode(true) ) {
         return eCanConnectInput_groupHasNoOutput;
     }
@@ -1050,6 +1079,11 @@ Node::canConnectInput(const NodePtr& input,
         if (kindRet != eCanConnectInput_ok) {
             return kindRet;
         }
+    }
+
+    // Unlike kinds, this judges the two nodes alone, so it holds while loading too.
+    if (NetworkNode::checkInputConnection(input, *this, inputNumber) != NetworkNode::eConnectionOk) {
+        return eCanConnectInput_incompatiblePorts;
     }
 
     return eCanConnectInput_ok;
@@ -1759,8 +1793,17 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
     }
 }
 
+static const NodeSpec*
+nativeNodeSpec(const EffectInstancePtr& effect)
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(effect.get());
+
+    return native ? native->nodeSpec() : nullptr;
+}
+
 int
-Node::getPreferredInputInternal(bool connected) const
+Node::getPreferredInputInternal(bool connected,
+                                const std::function<bool(int)>& accepts) const
 {
     int nInputs = getNInputs();
 
@@ -1779,7 +1822,7 @@ Node::getPreferredInputInternal(bool connected) const
             //printf("%d->%s\n", i, inputLabel.c_str());
             if (inputLabel == kOfxImageEffectSimpleSourceClipName) {
                 inputs[i] = getInput(i);
-                if ( (connected && inputs[i]) || (!connected && !inputs[i]) ) {
+                if (accepts(i) && ((connected && inputs[i]) || (!connected && !inputs[i]))) {
                     return i;
                 }
             } else if (inputLabel == "A") {
@@ -1806,17 +1849,32 @@ Node::getPreferredInputInternal(bool connected) const
     }
     if (inputToFind != -1) {
         inputs[inputToFind] = getInput(inputToFind);
-        if ( (connected && inputs[inputToFind]) || (!connected && !inputs[inputToFind]) ) {
+        if (accepts(inputToFind) && ((connected && inputs[inputToFind]) || (!connected && !inputs[inputToFind]))) {
             return inputToFind;
         }
     }
     if (foundOther != -1) {
         inputs[foundOther] = getInput(foundOther);
-        if ( (connected && inputs[foundOther]) || (!connected && !inputs[foundOther]) ) {
+        if (accepts(foundOther) && ((connected && inputs[foundOther]) || (!connected && !inputs[foundOther]))) {
             return foundOther;
         }
     }
 
+    const NodeSpec* spec = nativeNodeSpec(_imp->effect);
+    if (spec) {
+        for (int i = 0; i < nInputs; ++i) {
+            const InputSpec* input = spec->resolveInput(i).spec;
+            if (!input || (input->role != InputRole::Source) || !accepts(i)) {
+                continue;
+            }
+            if (!inputs[i]) {
+                inputs[i] = getInput(i);
+            }
+            if ((connected && inputs[i]) || (!connected && !inputs[i])) {
+                return i;
+            }
+        }
+    }
 
     for (int i = 0; i < nInputs; ++i) {
         if (!inputs[i]) {
@@ -1831,7 +1889,7 @@ Node::getPreferredInputInternal(bool connected) const
     std::list<int> optionalEmptyMasks;
 
     for (int i = 0; i < nInputs; ++i) {
-        if ( _imp->effect->isInputRotoBrush(i) ) {
+        if (_imp->effect->isInputRotoBrush(i) || !accepts(i)) {
             continue;
         }
         if ( (connected && inputs[i]) || (!connected && !inputs[i]) ) {
@@ -1875,15 +1933,92 @@ Node::getPreferredInputInternal(bool connected) const
 } // Node::getPreferredInputInternal
 
 int
+Node::getPreferredInputInternal(bool connected,
+                                const std::optional<DataKindEnum>& upstreamKind,
+                                const std::vector<int>& excludedInputs) const
+{
+    const auto isFree = [&](int i) {
+        return std::find(excludedInputs.begin(), excludedInputs.end(), i) == excludedInputs.end();
+    };
+    if (upstreamKind) {
+        const DataKindEnum kind = *upstreamKind;
+        const EffectInstancePtr effect = _imp->effect;
+        const std::function<bool(int)> declared = [&](int i) {
+            if (!isFree(i)) {
+                return false;
+            }
+            if (kind == eDataKindPolymorphic) {
+                return true;
+            }
+            const DataKindEnum inputKind = effect->getInputDataKind(i);
+
+            return inputKind == kind || inputKind == eDataKindPolymorphic;
+        };
+        int found = getPreferredInputInternal(connected, declared);
+        if (found != -1) {
+            return found;
+        }
+        const std::function<bool(int)> viaAdapter = [&](int i) {
+            return isFree(i) && inputAcceptsKindViaAdapter(i, kind);
+        };
+        found = getPreferredInputInternal(connected, viaAdapter);
+        if (found != -1) {
+            return found;
+        }
+    }
+    if (!excludedInputs.empty()) {
+        return getPreferredInputInternal(connected, std::function<bool(int)>(isFree));
+    }
+    static const std::function<bool(int)> any = [](int) {
+        return true;
+    };
+
+    return getPreferredInputInternal(connected, any);
+}
+
+int
 Node::getPreferredInput() const
 {
-    return getPreferredInputInternal(true);
+    return getPreferredInputInternal(true, std::optional<DataKindEnum>(), std::vector<int>());
+}
+
+int
+Node::getDeclaredDisabledInput() const
+{
+    const NodeSpec* spec = nativeNodeSpec(_imp->effect);
+
+    return spec ? spec->disabledInput : -1;
+}
+
+int
+Node::getDisabledInput() const
+{
+    const int declared = getDeclaredDisabledInput();
+
+    return (declared != -1) ? declared : getPreferredInput();
+}
+
+NodePtr
+Node::getDisabledInputNode() const
+{
+    if (getDeclaredDisabledInput() != -1) {
+        return getInput(getDisabledInput());
+    }
+
+    return getPreferredInputNode();
 }
 
 int
 Node::getPreferredInputForConnection() const
 {
-    return getPreferredInputInternal(false);
+    return getPreferredInputInternal(false, std::optional<DataKindEnum>(), std::vector<int>());
+}
+
+int
+Node::getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                     const std::vector<int>& excludedInputs) const
+{
+    return getPreferredInputInternal(false, upstreamKind, excludedInputs);
 }
 
 NodePtr
@@ -1992,6 +2127,7 @@ Node::onInputChanged(int inputNb,
     }
 
     refreshMaskEnabledNess(inputNb);
+    _imp->effect->onInputConnectionChanged(inputNb);
 
     InspectorNode* isInspector = dynamic_cast<InspectorNode*>(this);
     if (isInspector) {
@@ -2276,9 +2412,15 @@ InspectorNode::refreshActiveInputs(int inputNbChanged,
     Q_EMIT refreshOptionalState();
 }
 
-int
-InspectorNode::getPreferredInputInternal(bool connected) const
+// Inputs in excludedInputs count as connected.
+static int
+inspectorPreferredInput(const InspectorNode& node,
+                        bool connected,
+                        const std::vector<int>& excludedInputs)
 {
+    const auto taken = [&](int i) {
+        return node.getInput(i) || (std::find(excludedInputs.begin(), excludedInputs.end(), i) != excludedInputs.end());
+    };
     bool useInputA = false;
     if (!connected) {
         // For the merge node, use the preference (only when not connected)
@@ -2296,11 +2438,11 @@ InspectorNode::getPreferredInputInternal(bool connected) const
         otherName = "A";
     }
     int foundOther = -1;
-    int maxinputs = getNInputs();
+    int maxinputs = node.getNInputs();
     for (int i = 0; i < maxinputs; ++i) {
-        std::string inputLabel = getInputLabel(i);
+        std::string inputLabel = node.getInputLabel(i);
         if (inputLabel == inputNameToFind) {
-            NodePtr inp = getInput(i);
+            const bool inp = taken(i);
             if ( (connected && inp) || (!connected && !inp) ) {
                 return i;
             }
@@ -2309,21 +2451,27 @@ InspectorNode::getPreferredInputInternal(bool connected) const
         }
     }
     if (foundOther != -1) {
-        NodePtr inp = getInput(foundOther);
+        const bool inp = taken(foundOther);
         if ( (connected && inp) || (!connected && !inp) ) {
             return foundOther;
         }
     }
 
-    int maxInputs = getNInputs();
+    int maxInputs = node.getNInputs();
     for (int i = 0; i < maxInputs; ++i) {
-        NodePtr inp = getInput(i);
+        const bool inp = taken(i);
         if ( (!inp && !connected) || (inp && connected) ) {
             return i;
         }
     }
 
     return -1;
+}
+
+int
+InspectorNode::getPreferredInputInternal(bool connected) const
+{
+    return inspectorPreferredInput(*this, connected, std::vector<int>());
 }
 
 int
@@ -2336,6 +2484,13 @@ int
 InspectorNode::getPreferredInputForConnection() const
 {
     return getPreferredInputInternal(false);
+}
+
+int
+InspectorNode::getPreferredInputForConnection(const std::optional<DataKindEnum>& /*upstreamKind*/,
+                                              const std::vector<int>& excludedInputs) const
+{
+    return inspectorPreferredInput(*this, false, excludedInputs);
 }
 
 void

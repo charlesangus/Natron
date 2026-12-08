@@ -30,21 +30,24 @@
 #include <algorithm> // min, max
 #include <stdexcept>
 
-#include <QTextStream>
-#include <QWaitCondition>
-#include <QMutex>
-#include <QCoreApplication>
 #include <QAction>
-#include <QSettings>
-#include <QDebug>
-#include <QThread>
+#include <QActionGroup>
 #include <QCheckBox>
-#include <QTimer>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDebug>
+#include <QMutex>
+#include <QSettings>
 #include <QTextEdit>
+#include <QTextStream>
+#include <QThread>
+#include <QTimer>
+#include <QWaitCondition>
 
 #include <QScreen>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
+#include <QActionEvent>
 #include <QCloseEvent>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include <QApplication>
@@ -57,6 +60,9 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include <QImage>
 #include <QKeySequence>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
 #include <QProgressDialog>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -73,6 +79,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Lut.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/PortTypes.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
@@ -113,6 +121,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/SequenceFileDialog.h"
 #include "Gui/SpinBox.h"
 #include "Gui/Splitter.h"
+#include "Gui/TabMenuBridge.h"
 #include "Gui/TabWidget.h"
 #include "Gui/ThemedIcon.h"
 #include "Gui/ViewerGL.h"
@@ -206,6 +215,9 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _geoSpreadsheetPanel(0)
     , _dopeSheetEditor(0)
     , _toolBox(0)
+    , _toolbarMode(eToolbarModeUniversal)
+    , _toolbarModeButton(0)
+    , _toolbarModeFallback(false)
     , _propertiesBin(0)
     , _propertiesScrollArea(0)
     , _propertiesContainer(0)
@@ -512,6 +524,15 @@ public:
     }
 
 private:
+    // QToolButton::setMenu adds the menu's action to the button, so every menu a toolbar button is
+    // given, wherever it is built, arrives here.
+    virtual void actionEvent(QActionEvent* e) OVERRIDE FINAL
+    {
+        if ((e->type() == QEvent::ActionAdded) && e->action()) {
+            flowMenuIntoColumns(e->action()->menu());
+        }
+        QToolButton::actionEvent(e);
+    }
 
     virtual void mousePressEvent(QMouseEvent* e) OVERRIDE FINAL
     {
@@ -582,24 +603,468 @@ private:
     }
 };
 
+struct ToolbarModeDesc {
+    ToolbarModeEnum mode;
+    const char* name;
+    // The nodes menu grouping whose submenus get the buttons, null for the Universal buttons.
+    const char* grouping;
+    const char* lucideIcon;
+    const char* shortcutID;
+    const char* shortcutDescription;
+};
+
+const ToolbarModeDesc toolbarModes[] = {
+    { eToolbarModeUniversal, "universal", nullptr, "layout-grid",
+      kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
+    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, "box",
+      kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
+    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, "shapes",
+      kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
+};
+
+const ToolbarModeDesc&
+toolbarModeDesc(ToolbarModeEnum mode)
+{
+    for (const ToolbarModeDesc& desc : toolbarModes) {
+        if (desc.mode == mode) {
+            return desc;
+        }
+    }
+
+    return toolbarModes[0];
+}
+
+QIcon
+toolbarModeIcon(ToolbarModeEnum mode)
+{
+    return ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH "lucide/") + QString::fromUtf8(toolbarModeDesc(mode).lucideIcon) + QString::fromUtf8(".svg"),
+                            TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE));
+}
+
+// The nodes menu escapes '&' in titles so QMenu does not take it for a mnemonic marker.
+QString
+plainMenuTitle(const QMenu* menu)
+{
+    QString title = menu->title();
+
+    title.replace(QString::fromUtf8("&&"), QString::fromUtf8("&"));
+
+    return title;
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+std::string
+Gui::toolbarModeName(ToolbarModeEnum mode)
+{
+    return toolbarModeDesc(mode).name;
+}
+
+bool
+Gui::toolbarModeFromName(const std::string& name,
+                         ToolbarModeEnum* mode)
+{
+    for (const ToolbarModeDesc& desc : toolbarModes) {
+        if (name == desc.name) {
+            *mode = desc.mode;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+GuiPrivate::createToolbarModeButton()
+{
+    if (!Gui::toolbarModeFromName(appPTR->getCurrentSettings()->getNodeToolbarMode(), &_toolbarMode)) {
+        _toolbarMode = eToolbarModeUniversal;
+    }
+
+    QToolButton* button = new AutoRaiseToolButton(_gui, _toolBox);
+    button->setObjectName(QString::fromUtf8("toolbarModeButton"));
+    button->setFixedSize(TO_DPIX(NATRON_TOOL_BUTTON_SIZE), TO_DPIY(NATRON_TOOL_BUTTON_SIZE));
+    button->setPopupMode(QToolButton::InstantPopup);
+
+    QMenu* menu = new Menu(button);
+    QActionGroup* group = new QActionGroup(menu);
+    group->setExclusive(true);
+    Gui* gui = _gui;
+    for (const ToolbarModeDesc& desc : toolbarModes) {
+        ActionWithShortcut* action = new ActionWithShortcut(kShortcutGroupNodegraph, desc.shortcutID, desc.shortcutDescription, menu);
+        action->setIcon(toolbarModeIcon(desc.mode));
+        action->setCheckable(true);
+        action->setData((int)desc.mode);
+        group->addAction(action);
+        menu->addAction(action);
+        // The menu is only a widget of the window while it pops up; the shortcut must work without it.
+        _gui->addAction(action);
+        const ToolbarModeEnum mode = desc.mode;
+        QObject::connect(action, &QAction::triggered, _gui, [gui, mode]() {
+            gui->setToolbarMode(mode);
+        });
+        _toolbarModeActions.push_back(action);
+    }
+    button->setMenu(menu);
+
+    _toolBox->addWidget(button);
+    _toolBox->addSeparator();
+    _toolbarModeButton = button;
+    refreshToolbarModeButton();
+}
+
+void
+GuiPrivate::refreshToolbarModeButton()
+{
+    if (!_toolbarModeButton) {
+        return;
+    }
+    // The saved mode stays checked so that it comes back once its category has submenus.
+    _toolbarModeButton->setIcon(toolbarModeIcon(_toolbarModeFallback ? eToolbarModeUniversal : _toolbarMode));
+    for (QAction* action : _toolbarModeActions) {
+        const bool current = action->data().toInt() == (int)_toolbarMode;
+        action->setChecked(current);
+        if (current) {
+            QString text = action->text();
+            if (_toolbarModeFallback) {
+                text += tr(" (no submenus, showing every category)");
+            }
+            _toolbarModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(text, NATRON_NAMESPACE::WhiteSpaceNormal));
+        }
+    }
+}
+
+bool
+GuiPrivate::addToolbarModeToolButtons(QMenu* nodesMenu)
+{
+    const ToolbarModeDesc& desc = toolbarModeDesc(_toolbarMode);
+    if (!desc.grouping) {
+        return false;
+    }
+    const QString grouping = QString::fromUtf8(desc.grouping);
+    QAction* category = nullptr;
+    bool anyGrouping = false;
+    for (QAction* action : nodesMenu->actions()) {
+        if (!action->menu() || !action->property(kNodesMenuPropPluginOwned).toBool()) {
+            continue;
+        }
+        anyGrouping = true;
+        if (action->property(kNodesMenuPropGrouping).toString() == grouping) {
+            category = action;
+        }
+    }
+    std::vector<QAction*> submenus, leaves;
+    if (category) {
+        for (QAction* action : category->menu()->actions()) {
+            if (action->isSeparator()) {
+                continue;
+            }
+            (action->menu() ? submenus : leaves).push_back(action);
+        }
+    }
+    if (submenus.empty()) {
+        // Before the plug-ins are loaded the nodes menu has no grouping yet: nothing is missing.
+        if (anyGrouping) {
+            _toolbarModeFallback = true;
+            if (_toolbarModeFallbackWarned.insert(_toolbarMode).second) {
+                appPTR->writeToErrorLog_mt_safe(tr("Toolbar Mode"), QDateTime::currentDateTime(),
+                                                tr("The %1 node category has no submenus, so the left toolbar shows every category.").arg(grouping));
+            }
+        }
+
+        return false;
+    }
+
+    const QIcon categoryIcon = category->property(kNodesMenuPropToolButtonIcon).value<QIcon>();
+    for (QAction* action : submenus) {
+        QIcon icon = action->menu()->icon();
+        if (icon.isNull()) {
+            icon = categoryIcon;
+        }
+        QToolButton* button = addToolButton(icon, plainMenuTitle(action->menu()));
+        button->setMenu(action->menu());
+    }
+    if (!leaves.empty()) {
+        QToolButton* button = addToolButton(categoryIcon, tr("Other"));
+        QMenu* menu = new Menu(button);
+        for (QAction* leaf : leaves) {
+            menu->addAction(leaf);
+        }
+        button->setMenu(menu);
+    }
+
+    return true;
+}
 
 void
 GuiPrivate::addToolButton(QAction* groupingMenuAction)
+{
+    QToolButton* button = addToolButton(groupingMenuAction->property(kNodesMenuPropToolButtonIcon).value<QIcon>(),
+                                        groupingMenuAction->property(kNodesMenuPropGrouping).toString());
+    button->setMenu(groupingMenuAction->menu());
+}
+
+QToolButton*
+GuiPrivate::addToolButton(const QIcon& icon,
+                          const QString& label)
 {
     QToolButton* button = new AutoRaiseToolButton(_gui, _toolBox);
 
     //button->setArrowType(Qt::NoArrow); // has no effect (arrow is still displayed)
     //button->setToolButtonStyle(Qt::ToolButtonIconOnly); // has no effect (arrow is still displayed)
-    button->setIcon(groupingMenuAction->property(kNodesMenuPropToolButtonIcon).value<QIcon>());
-    button->setMenu(groupingMenuAction->menu());
+    button->setIcon(icon);
 
     const QSize toolButtonSize( TO_DPIX(NATRON_TOOL_BUTTON_SIZE), TO_DPIY(NATRON_TOOL_BUTTON_SIZE) );
     button->setFixedSize(toolButtonSize);
     button->setPopupMode(QToolButton::InstantPopup);
-    const QString label = groupingMenuAction->property(kNodesMenuPropGrouping).toString();
     button->setToolTip(NATRON_NAMESPACE::convertFromPlainText(label.trimmed(), NATRON_NAMESPACE::WhiteSpaceNormal));
     _nodesToolBoxActions.push_back(_toolBox->addWidget(button));
+
+    return button;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+QStringList
+networkActionTargets(const QAction* action)
+{
+    return action->property(kNodesMenuPropNetworkTargets).toString().split(QLatin1Char(','), Qt::SkipEmptyParts);
+}
+
+bool
+actionTextLessThan(const QAction* a,
+                   const QAction* b)
+{
+    return a->text().compare(b->text(), Qt::CaseInsensitive) < 0;
+}
+
+// An action of the toolbox's own menu that triggers source, the nodes menu's, which creates the
+// node where any other nodes menu action would.
+void
+addForwardingAction(QMenu* menu,
+                    QAction* source)
+{
+    QAction* action = menu->addAction(source->icon(), source->text());
+
+    action->setToolTip(source->toolTip());
+    action->setProperty(kNodesMenuPropPluginID, source->property(kNodesMenuPropPluginID));
+    QObject::connect(action, &QAction::triggered, source, &QAction::trigger);
+}
+
+void
+collectNetworkActions(QMenu* menu,
+                      std::vector<QAction*>* found)
+{
+    for (QAction* action : menu->actions()) {
+        if (QMenu* submenu = action->menu()) {
+            collectNetworkActions(submenu, found);
+        } else if (!action->property(kNodesMenuPropPluginID).toString().isEmpty()) {
+            found->push_back(action);
+        }
+    }
+}
+
+// The nodes menu's action creating pluginID and the top-level grouping action it is under.
+QAction*
+findNodesMenuAction(QMenu* menu,
+                    const QString& pluginID,
+                    QAction** topLevel)
+{
+    for (QAction* action : menu->actions()) {
+        QAction* found = nullptr;
+        if (QMenu* submenu = action->menu()) {
+            found = findNodesMenuAction(submenu, pluginID, topLevel);
+            if (found) {
+                *topLevel = action;
+            }
+        } else if (action->property(kNodesMenuPropPluginID).toString() == pluginID) {
+            found = action;
+        }
+        if (found) {
+            return found;
+        }
+    }
+
+    return nullptr;
+}
+
+// A swatch in the colour of the stripe the headers of target's nodes carry.
+QIcon
+networkTargetIcon(const std::string& target)
+{
+    QColor color(Qt::gray);
+    PortColor stripe;
+    if (networkTargetColor(target, &stripe)) {
+        color = QColor(stripe.r, stripe.g, stripe.b);
+    }
+    const int size = TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE);
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+    {
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const double radius = size / 6.;
+        QPainterPath path;
+        path.addRoundedRect(QRectF(1., 1., size - 2., size - 2.), radius, radius);
+        painter.fillPath(path, color);
+    }
+
+    return QIcon(pixmap);
+}
+
+// One submenu per category, in alphabetical order, then the node types with none.
+QMenu*
+networkTargetMenu(QWidget* parent,
+                  const QString& target,
+                  const std::vector<QAction*>& actions)
+{
+    std::map<QString, std::vector<QAction*>> byCategory;
+    for (QAction* action : actions) {
+        byCategory[action->property(kNodesMenuPropNetworkCategory).toString()].push_back(action);
+    }
+    QMenu* menu = new Menu(parent);
+    menu->menuAction()->setProperty(kNodesMenuPropNetworkTargets, target);
+    for (std::pair<const QString, std::vector<QAction*>>& entry : byCategory) {
+        std::sort(entry.second.begin(), entry.second.end(), actionTextLessThan);
+        if (entry.first.isEmpty()) {
+            continue;
+        }
+        QMenu* submenu = new Menu(entry.first, menu);
+        submenu->menuAction()->setProperty(kNodesMenuPropGrouping, entry.first);
+        menu->addMenu(submenu);
+        for (QAction* action : entry.second) {
+            addForwardingAction(submenu, action);
+        }
+    }
+    const std::map<QString, std::vector<QAction*>>::const_iterator uncategorised = byCategory.find(QString());
+    if (uncategorised != byCategory.end()) {
+        for (QAction* action : uncategorised->second) {
+            addForwardingAction(menu, action);
+        }
+    }
+
+    return menu;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+void
+GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
+                                  const std::optional<std::vector<std::string>>& pluginIds)
+{
+    std::vector<QAction*> actions;
+    if (QMenu* networkMenu = appPTR->getNetworkNodesMenu()) {
+        collectNetworkActions(networkMenu, &actions);
+    }
+    if (pluginIds) {
+        const auto refused = [&pluginIds](QAction* action) {
+            const std::string pluginID = action->property(kNodesMenuPropPluginID).toString().toStdString();
+
+            return std::find(pluginIds->begin(), pluginIds->end(), pluginID) == pluginIds->end();
+        };
+        actions.erase(std::remove_if(actions.begin(), actions.end(), refused), actions.end());
+    }
+    std::vector<std::string> listed = targets;
+    // A builder without targets takes the node types of every target, as its Tab menu lists.
+    if (listed.empty()) {
+        for (QAction* action : actions) {
+            for (const QString& target : networkActionTargets(action)) {
+                if (std::find(listed.begin(), listed.end(), target.toStdString()) == listed.end()) {
+                    listed.push_back(target.toStdString());
+                }
+            }
+        }
+    }
+    // A Parameter feeds every renderer's network, so it is offered once, beside Input, rather
+    // than under each target's button.
+    const QString parameterID = QString::fromUtf8(PLUGINID_NATRON_SHADERPARAMETER);
+    QAction* parameter = nullptr;
+    for (const std::string& target : listed) {
+        const QString name = QString::fromStdString(target);
+        std::vector<QAction*> ofTarget;
+        for (QAction* action : actions) {
+            if (!networkActionTargets(action).contains(name)) {
+                continue;
+            }
+            if (action->property(kNodesMenuPropPluginID).toString() == parameterID) {
+                parameter = action;
+            } else {
+                ofTarget.push_back(action);
+            }
+        }
+        if (ofTarget.empty()) {
+            continue;
+        }
+        QToolButton* button = addToolButton(networkTargetIcon(target), QString::fromStdString(networkTargetLabel(target)));
+        button->setMenu(networkTargetMenu(button, name, ofTarget));
+    }
+
+    QAction* topLevel = nullptr;
+    std::vector<QAction*> utilities;
+    if (QMenu* nodesMenu = appPTR->getNodesMenu()) {
+        for (const char* pluginID : { PLUGINID_NATRON_BACKDROP, PLUGINID_NATRON_DOT, PLUGINID_NATRON_INPUT }) {
+            QAction* utilityTopLevel = nullptr;
+            if (QAction* utility = findNodesMenuAction(nodesMenu, QString::fromUtf8(pluginID), &utilityTopLevel)) {
+                utilities.push_back(utility);
+                if (!topLevel) {
+                    topLevel = utilityTopLevel;
+                }
+            }
+        }
+    }
+    if (parameter) {
+        utilities.push_back(parameter);
+    }
+    if (utilities.empty()) {
+        return;
+    }
+    QToolButton* button = topLevel ? addToolButton(topLevel->property(kNodesMenuPropToolButtonIcon).value<QIcon>(),
+                                                   topLevel->property(kNodesMenuPropGrouping).toString())
+                                   : addToolButton(utilities.front()->icon(), utilities.front()->text());
+    QMenu* menu = new Menu(button);
+    for (QAction* utility : utilities) {
+        addForwardingAction(menu, utility);
+    }
+    button->setMenu(menu);
+}
+
+std::string
+GuiPrivate::nodesToolBoxContext(std::vector<std::string>* targets,
+                                std::optional<std::vector<std::string>>* pluginIds) const
+{
+    NodeGraph* graph = _lastFocusedGraph ? _lastFocusedGraph : _nodeGraphArea;
+    const std::optional<TabMenuBridge::NetworkFilter> filter = TabMenuBridge::networkFilterOf(graph);
+
+    targets->clear();
+    pluginIds->reset();
+    if (!filter) {
+        return std::string();
+    }
+    *targets = filter->targets;
+    *pluginIds = filter->pluginIds;
+    std::string context = "network:";
+    for (const std::string& target : *targets) {
+        context += target + ",";
+    }
+    if (filter->pluginIds) {
+        context += "types:";
+        for (const std::string& pluginId : *filter->pluginIds) {
+            context += pluginId + ",";
+        }
+    }
+
+    return context;
+}
+
+void
+GuiPrivate::refreshNodesToolBoxContext()
+{
+    std::vector<std::string> targets;
+    std::optional<std::vector<std::string>> pluginIds;
+    if (nodesToolBoxContext(&targets, &pluginIds) != _nodesToolBoxContext) {
+        rebuildNodesToolBox();
+    }
 }
 
 void
@@ -618,8 +1083,25 @@ GuiPrivate::rebuildNodesToolBox()
     }
     _nodesToolBoxActions.clear();
 
+    std::vector<std::string> targets;
+    std::optional<std::vector<std::string>> pluginIds;
+    _nodesToolBoxContext = nodesToolBoxContext(&targets, &pluginIds);
+    _toolbarModeFallback = false;
+    if (!_nodesToolBoxContext.empty()) {
+        addNetworkToolButtons(targets, pluginIds);
+        refreshToolbarModeButton();
+
+        return;
+    }
     QMenu* nodesMenu = appPTR->getNodesMenu();
     if (!nodesMenu) {
+        refreshToolbarModeButton();
+
+        return;
+    }
+    const bool modeShown = addToolbarModeToolButtons(nodesMenu);
+    refreshToolbarModeButton();
+    if (modeShown) {
         return;
     }
     QList<QAction*> actions = nodesMenu->actions();

@@ -29,6 +29,9 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include <QPointF>
 #include <QString>
@@ -45,6 +48,19 @@ NATRON_NAMESPACE_ENTER
  * GUI thread only; at most one menu is open at a time.
  **/
 namespace TabMenuBridge {
+// Lists network node types instead of the nodes menu's: those supporting the current target.
+struct NetworkFilter {
+    // The targets Shift+Tab switches among, the first current until the user picks another. Empty
+    // lists the network node types of every target.
+    std::vector<std::string> targets;
+    // Names whose current target the menu remembers between launches, such as a builder's.
+    std::string key;
+    // When set, only these node types are listed.
+    std::optional<std::vector<std::string>> pluginIds;
+    // Lists Backdrop, Dot and Input too, which a builder takes whatever its targets.
+    bool withUtilityNodes = true;
+};
+
 /**
  * @brief A launch that lists only the node types that can take some data, and hands the one
  * chosen to the caller.
@@ -59,6 +75,14 @@ struct LaunchContext {
     std::function<void(CreateNodeArgs& args)> decorateArgs;
     // Called with the node created, in the undo step that creates it.
     std::function<void(const NodePtr& created)> created;
+    // Called with the node created once that undo step is closed, when it is the history's newest
+    // entry.
+    std::function<void(const NodePtr& created)> stepClosed;
+    // When set, inputKind and needsPrimPathKnob are ignored.
+    std::optional<NetworkFilter> network;
+    // When engaged, the search field opens holding this text in place of the one the last choice
+    // left, which an empty string clears. Disengaged, the field opens as after any other launch.
+    std::optional<std::string> initialText;
 };
 
 // The name the tab menu's adapter knows kind by: "image", "deep", "scene", "polymorphic" or "raw".
@@ -74,6 +98,13 @@ QString dataKindKey(DataKindEnum kind);
 void triggerAction(QAction* action);
 
 /**
+ * @brief While triggerAction() runs the tab menu's choice, the widget that had keyboard focus when
+ * the menu opened, so that the creation can hand focus back to it; null at any other time, or when
+ * that widget is gone.
+ **/
+QWidget* creationFocusOrigin();
+
+/**
  * @brief Triggers action with a node creation context on graph at scenePos, as triggerAction() does
  * for the tab menu's graph, so that a shortcut bound to a nodes menu action creates its node where a
  * plug-in's own shortcut would. Without a graph the action is triggered as is. A filtered launch's
@@ -86,6 +117,8 @@ void triggerActionInGraph(QAction* action, NodeGraph* graph, const QPointF& scen
  * node selected in graph outputs the same kind of data, the menu lists only node types with an
  * input other than a mask that takes that kind. Menu commands stay listed, as does any action in
  * the nodes menu with no plug-in behind it.
+ * Inside a network builder's graph the menu lists instead the network node types supporting the
+ * builder's current target, and Backdrop; see NetworkFilter.
  * A Python failure is reported in the Script Editor and on stderr.
  **/
 void launch(NodeGraph* graph);
@@ -95,8 +128,17 @@ void launch(NodeGraph* graph);
  * undo step, with nothing selected in graph so that the node it creates connects to nothing by
  * itself; context.created is then called with that node. The selection ends as after any tab menu
  * choice, with the node created selected; the selection the user had before is not restored.
+ * Returns false when the menu could not be opened, such as when its Python module failed to load;
+ * the context is then dropped.
  **/
-void launch(NodeGraph* graph, const LaunchContext& context);
+bool launch(NodeGraph* graph, const LaunchContext& context);
+
+/**
+ * @brief The filter of a builder's graph: the builder's targets, keyed by its name, and, when the
+ * builder refuses a new node of some network node type (NetworkBuilder::refusesNewNode()), only the
+ * types it takes. Null for any other graph.
+ **/
+std::optional<NetworkFilter> networkFilterOf(NodeGraph* graph);
 
 /**
  * @brief Puts the bundled tabtabtab folder (<bin>/../Resources/tabtabtab) on sys.path, imports the

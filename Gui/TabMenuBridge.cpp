@@ -32,6 +32,7 @@
 #include <unordered_set>
 
 #include <QAction>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDir>
@@ -46,6 +47,9 @@
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Settings.h"
 
 #include "Gui/Gui.h"
@@ -63,6 +67,10 @@ QPointF g_scenePos;
 // The filtered launch's context, until the menu's choice is triggered, the menu closes without
 // one, or the next launch.
 std::shared_ptr<TabMenuBridge::LaunchContext> g_context;
+// The widget that had keyboard focus when the menu last opened, and the one handed to the action
+// being triggered, which reads it through creationFocusOrigin().
+QPointer<QWidget> g_focusOrigin;
+QPointer<QWidget> g_triggerFocusOrigin;
 
 // Puts back the context that was set before, however the action returns, so that an action
 // triggered from inside another one hands the outer action its context back; an app the action
@@ -153,8 +161,10 @@ reportAdapterCall(const char* function,
     if (app && !output.empty()) {
         app->appendToScriptEditor(output);
     }
+    // Text on stderr without an exception, such as a warning, may predate the call: it is passed on
+    // as is, not as a failure.
     if (failed || !err.empty()) {
-        const std::string message = std::string("tabtabtab_natron.") + function + "() failed:\n" + err;
+        const std::string message = failed ? std::string("tabtabtab_natron.") + function + "() failed:\n" + err : err;
         if (app) {
             app->appendToScriptEditor(message);
         }
@@ -162,24 +172,38 @@ reportAdapterCall(const char* function,
     }
 }
 
-// Calls the adapter's function with args, a new reference or null for none, which it releases. The
-// function is looked up per call so that a script may replace it. The GIL must be held.
-void
+// Calls the adapter's function with args and kwargs, new references or null for none, which it
+// releases, and returns whether the call returned. The function is looked up per call so that a
+// script may replace it. The GIL must be held.
+bool
 callAdapter(const char* function,
             PyObject* args,
-            const GuiAppInstancePtr& app)
+            const GuiAppInstancePtr& app,
+            PyObject* kwargs = nullptr)
 {
     if (!g_adapter) {
         Py_XDECREF(args);
+        Py_XDECREF(kwargs);
 
-        return;
+        return false;
     }
     PyObject* callable = PyObject_GetAttrString(g_adapter, function);
-    PyObject* result = callable ? PyObject_CallObject(callable, args) : nullptr;
+    PyObject* result = nullptr;
+    if (callable) {
+        PyObject* positional = args ? args : PyTuple_New(0);
+        result = PyObject_Call(callable, positional, kwargs);
+        if (!args) {
+            Py_DECREF(positional);
+        }
+    }
     Py_XDECREF(callable);
     Py_XDECREF(args);
+    Py_XDECREF(kwargs);
+    const bool returned = (result != nullptr);
     Py_XDECREF(result);
-    reportAdapterCall(function, !result, app);
+    reportAdapterCall(function, !returned, app);
+
+    return returned;
 }
 
 // The menu's filter, as the adapter's launch() takes it; see tabtabtab_natron.launch().
@@ -190,27 +214,103 @@ struct MenuFilter {
     // Whether the filter says needsPrimPathKnob, true or false.
     bool withPrimPathKnob = false;
     bool needsPrimPathKnob = false;
+    // Replaces the kind filter.
+    const TabMenuBridge::NetworkFilter* network = nullptr;
 };
 
+// A new tuple of Python strings; null when one cannot be made.
+PyObject*
+stringTuple(const std::vector<std::string>& strings)
+{
+    PyObject* tuple = PyTuple_New((Py_ssize_t)strings.size());
+
+    if (!tuple) {
+        return nullptr;
+    }
+    for (std::size_t i = 0; i < strings.size(); ++i) {
+        PyObject* item = PyUnicode_FromString(strings[i].c_str());
+        if (!item) {
+            Py_DECREF(tuple);
+
+            return nullptr;
+        }
+        PyTuple_SetItem(tuple, (Py_ssize_t)i, item);
+    }
+
+    return tuple;
+}
+
+// Sets context[key] to the strings, as a tuple: a list would make the context unhashable.
 void
+setStrings(PyObject* context,
+           const char* key,
+           const std::vector<std::string>& strings)
+{
+    PyObject* tuple = stringTuple(strings);
+
+    if (!tuple) {
+        PyErr_Clear();
+
+        return;
+    }
+    PyDict_SetItemString(context, key, tuple);
+    Py_DECREF(tuple);
+}
+
+// The adapter's network context; see tabtabtab_natron.launch().
+PyObject*
+networkContext(const TabMenuBridge::NetworkFilter& network)
+{
+    PyObject* context = PyDict_New();
+    std::vector<std::string> labels;
+
+    for (const std::string& target : network.targets) {
+        labels.push_back(networkTargetLabel(target));
+    }
+    setStrings(context, "networkTargets", network.targets);
+    setStrings(context, "networkTargetLabels", labels);
+    PyObject* key = PyUnicode_FromString(network.key.c_str());
+    if (key) {
+        PyDict_SetItemString(context, "networkKey", key);
+        Py_DECREF(key);
+    } else {
+        PyErr_Clear();
+    }
+    if (network.pluginIds) {
+        setStrings(context, "networkPluginIds", *network.pluginIds);
+    }
+    PyDict_SetItemString(context, "networkUtilityNodes", network.withUtilityNodes ? Py_True : Py_False);
+
+    return context;
+}
+
+bool
 openMenu(NodeGraph* graph,
-         const MenuFilter& filter)
+         const MenuFilter& filter,
+         const std::optional<std::string>& initialText = std::nullopt)
 {
     Gui* gui = graph->getGui();
     GuiAppInstancePtr app = gui ? gui->getApp() : GuiAppInstancePtr();
     if (!app) {
-        return;
+        return false;
     }
 
     PythonGILLocker pgl;
+    if (!g_adapter) {
+        return false;
+    }
     PyObject* appObject = PyObject_GetAttrString(NATRON_PYTHON_NAMESPACE::getMainModule(), app->getAppIDString().c_str());
     if (!appObject) {
         reportAdapterCall("launch", true, app);
 
-        return;
+        return false;
     }
     PyObject* args;
-    if (filter.kindKey) {
+    if (filter.network) {
+        PyObject* context = networkContext(*filter.network);
+        args = PyTuple_Pack(2, appObject, context);
+        Py_DECREF(context);
+    } else if (filter.kindKey) {
         PyObject* context = PyDict_New();
         PyObject* kind = PyUnicode_FromString(TabMenuBridge::dataKindKey(filter.kind).toStdString().c_str());
         PyDict_SetItemString(context, filter.kindKey, kind);
@@ -224,7 +324,33 @@ openMenu(NodeGraph* graph,
         args = PyTuple_Pack(1, appObject);
     }
     Py_DECREF(appObject);
-    callAdapter("launch", args, app);
+    PyObject* kwargs = nullptr;
+    if (initialText) {
+        kwargs = PyDict_New();
+        PyObject* text = PyUnicode_FromStringAndSize(initialText->data(), (Py_ssize_t)initialText->size());
+        if (text) {
+            PyDict_SetItemString(kwargs, "initial_text", text);
+            Py_DECREF(text);
+        } else {
+            PyErr_Clear();
+        }
+    }
+
+    return callAdapter("launch", args, app, kwargs);
+}
+
+// Where in graph's scene a node created now lands: at the cursor, or at the middle of the view
+// when the cursor is elsewhere, as it is for a launch from a viewer.
+QPointF
+launchScenePos(NodeGraph* graph)
+{
+    const QWidget* vp = graph->viewport();
+    const QPoint local = vp ? vp->mapFromGlobal(QCursor::pos()) : QPoint();
+    if (vp && !vp->rect().contains(local)) {
+        return graph->mapToScene(vp->rect().center());
+    }
+
+    return graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
 }
 
 // The kind every selected node outputs, false when the selection is empty, mixed, or holds a node
@@ -349,18 +475,24 @@ triggerInContext(QAction* action,
 
     QString text = action->text();
     text.remove(QLatin1Char('&'));
-    UndoStepScope step(gui->getUndoHistory(), QCoreApplication::translate("TabMenuBridge", "Create %1").arg(text));
-
-    graph->clearSelection();
-    const NodesList before = collection->getNodes();
+    NodePtr created;
     {
-        NodeCreationContextScope scope(app, collection, scenePos);
-        NodesMenuArgsDecoratorScope decorator(context.decorateArgs);
-        action->trigger();
+        UndoStepScope step(gui->getUndoHistory(), QCoreApplication::translate("TabMenuBridge", "Create %1").arg(text));
+
+        graph->clearSelection();
+        const NodesList before = collection->getNodes();
+        {
+            NodeCreationContextScope scope(app, collection, scenePos);
+            NodesMenuArgsDecoratorScope decorator(context.decorateArgs);
+            action->trigger();
+        }
+        created = firstAddedNode(before, collection->getNodes());
+        if (created && context.created) {
+            context.created(created);
+        }
     }
-    const NodePtr created = firstAddedNode(before, collection->getNodes());
-    if (created && context.created) {
-        context.created(created);
+    if (created && context.stepClosed) {
+        context.stepClosed(created);
     }
 }
 } // anonymous namespace
@@ -382,6 +514,8 @@ dataKindKey(DataKindEnum kind)
         return QString::fromUtf8("raw");
     case eDataKindGeometry:
         return QString::fromUtf8("geometry");
+    case eDataKindNetwork:
+        return QString::fromUtf8("network");
     }
 
     return QString();
@@ -414,15 +548,29 @@ triggerAction(QAction* action)
     // One choice per launch, and a nested trigger from inside the action is a plain one.
     std::shared_ptr<LaunchContext> context;
     context.swap(g_context);
+    QPointer<QWidget> origin;
+    origin.swap(g_focusOrigin);
     if (!action) {
         return;
     }
+    QPointer<QWidget> outerOrigin = g_triggerFocusOrigin;
+    g_triggerFocusOrigin = origin;
+    struct OriginRestore {
+        QPointer<QWidget> outer;
+        ~OriginRestore() { g_triggerFocusOrigin = outer; }
+    } restoreOrigin { outerOrigin };
     if (context) {
         triggerInContext(action, *context, g_target.data(), g_scenePos);
 
         return;
     }
     triggerActionInGraph(action, g_target.data(), g_scenePos);
+}
+
+QWidget*
+creationFocusOrigin()
+{
+    return g_triggerFocusOrigin.data();
 }
 
 void
@@ -441,32 +589,76 @@ launch(NodeGraph* graph)
     }
 
     g_target = graph;
-    g_scenePos = graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
+    g_scenePos = launchScenePos(graph);
     g_context.reset();
+    g_focusOrigin = QApplication::focusWidget();
     MenuFilter filter;
-    if (selectedOutputKind(graph, &filter.kind)) {
+    const std::optional<NetworkFilter> network = networkFilterOf(graph);
+    if (network) {
+        filter.network = &*network;
+    } else if (selectedOutputKind(graph, &filter.kind)) {
         filter.kindKey = "selectedKind";
     }
     openMenu(graph, filter);
 }
 
-void
+bool
 launch(NodeGraph* graph,
        const LaunchContext& context)
 {
     if (!graph || !graph->getGui() || !graph->getGui()->getApp()) {
-        return;
+        return false;
     }
 
     g_target = graph;
-    g_scenePos = graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
+    g_scenePos = launchScenePos(graph);
     g_context = std::make_shared<LaunchContext>(context);
+    g_focusOrigin = QApplication::focusWidget();
     MenuFilter filter;
-    filter.kindKey = "inputKind";
-    filter.kind = context.inputKind;
-    filter.withPrimPathKnob = true;
-    filter.needsPrimPathKnob = context.needsPrimPathKnob;
-    openMenu(graph, filter);
+    if (g_context->network) {
+        filter.network = &*g_context->network;
+    } else {
+        filter.kindKey = "inputKind";
+        filter.kind = context.inputKind;
+        filter.withPrimPathKnob = true;
+        filter.needsPrimPathKnob = context.needsPrimPathKnob;
+    }
+    if (!openMenu(graph, filter, context.initialText)) {
+        g_context.reset();
+
+        return false;
+    }
+
+    return true;
+}
+
+std::optional<NetworkFilter>
+networkFilterOf(NodeGraph* graph)
+{
+    NodeCollectionPtr group = graph ? graph->getGroup() : NodeCollectionPtr();
+    NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(group.get());
+
+    if (!builder) {
+        return std::nullopt;
+    }
+    NetworkFilter filter;
+    filter.targets = builder->getTargets();
+    NodePtr node = builder->getNode();
+    filter.key = node ? node->getFullyQualifiedName() : std::string();
+    std::vector<std::string> creatable;
+    bool anyRefused = false;
+    for (const std::pair<std::string, std::vector<std::string>>& registered : NetworkNode::registeredPlugins()) {
+        if (builder->refusesNewNode(registered.first, nullptr)) {
+            anyRefused = true;
+        } else {
+            creatable.push_back(registered.first);
+        }
+    }
+    if (anyRefused) {
+        filter.pluginIds = creatable;
+    }
+
+    return filter;
 }
 
 void

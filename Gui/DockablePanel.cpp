@@ -211,7 +211,7 @@ DockablePanel::DockablePanel(Gui* gui,
             _imp->_headerLayout->addWidget(_imp->_centerNodeButton);
 
             NodeGroup* isGroup = dynamic_cast<NodeGroup*>(isEffect);
-            if ( isGroup && (isGroup->getPluginID() == PLUGINID_NATRON_GROUP) ) {
+            if (isGroup && (isGroup->getPluginID() == PLUGINID_NATRON_GROUP)) {
                 QIcon enterPix;
                 appPTR->getIcon(NATRON_PIXMAP_ENTER_GROUP, iconSize, &enterPix);
                 _imp->_enterInGroupButton = new Button(enterPix, QString(), _imp->_headerWidget);
@@ -1426,21 +1426,53 @@ DockablePanel::floatPanel()
         _imp->_isClosed = false;
     }
     if (!_imp->_floating) {
-        _imp->_floating = true;
-        assert(!_imp->_floatingWidget);
-
-        QSize curSize = sizeHint();
-
-
-        _imp->_floatingWidget = new FloatingWidget(_imp->_gui, _imp->_gui);
-        QObject::connect( _imp->_floatingWidget, SIGNAL(closed()), this, SLOT(closePanel()) );
-        _imp->_container->removeWidget(this);
-        _imp->_floatingWidget->setWidget(this);
-        _imp->_floatingWidget->resize(curSize);
-        _imp->_gui->registerFloatingWindow(_imp->_floatingWidget);
+        attachFloatingWindow();
     } else {
         releaseFloatingWindow();
         _imp->_gui->addVisibleDockablePanel(this);
+    }
+    Gui* gui = getGui();
+    if (gui) {
+        gui->buildTabFocusOrderPropertiesBin();
+    }
+    notifyForegroundChanged();
+
+    return _imp->_floatingWidget;
+}
+
+void
+DockablePanel::attachFloatingWindow()
+{
+    _imp->_floating = true;
+    assert(!_imp->_floatingWidget);
+
+    QSize curSize = sizeHint();
+
+    _imp->_floatingWidget = new FloatingWidget(_imp->_gui, _imp->_gui);
+    QObject::connect(_imp->_floatingWidget, SIGNAL(closed()), this, SLOT(closePanel()));
+    _imp->_container->removeWidget(this);
+    _imp->_floatingWidget->setWidget(this);
+    _imp->_floatingWidget->resize(curSize);
+    _imp->_gui->registerFloatingWindow(_imp->_floatingWidget);
+}
+
+FloatingWidget*
+DockablePanel::openFloating()
+{
+    const bool wasClosed = isClosed();
+
+    // Floating first: a panel that opens while floating is never docked into the bin, so it evicts nobody.
+    if (!_imp->_floating) {
+        attachFloatingWindow();
+    }
+    if (wasClosed) {
+        setClosedInternal(false);
+    }
+    if (_imp->_minimized) {
+        if (_imp->_minimize) {
+            _imp->_minimize->setChecked(false);
+        }
+        minimizeOrMaximize(false);
     }
     Gui* gui = getGui();
     if (gui) {

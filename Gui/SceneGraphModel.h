@@ -39,6 +39,7 @@
 
 #include <pxr/pxr.h>
 
+#include "Engine/ScenePayload.h"
 #include "Global/GlobalDefines.h"
 
 // Only pxr.h's namespace macros and forward declarations, like SceneViewport.h: the panel's header
@@ -239,8 +240,14 @@ public:
     // and the rows below it to the graph.
     typedef std::function<void(const QString& path, int state)> DrawStateWriter;
 
-    // "BBox", "Pass Through", "Geometry", "Load + Draw" or "Hide".
+    // "BBox", "Pass Through", "Geometry", "Geometry (Load Payloads)", "Hide",
+    // "Geometry (Forced)" or "Geometry (Load, Forced)".
     static QString drawStateLabel(int state);
+
+    // The state the Geometry button and the 3D viewer's Draw Geometry key set: the variant last picked
+    // from the Geometry menu, shared by every panel and viewer for the session. Plain Geometry at launch.
+    static SceneDrawStateEnum geometryVariant();
+    static void setGeometryVariant(SceneDrawStateEnum state);
 
     // Status line phrases of the scene graph's bulk commands, for the panel and the viewer alike.
     // "1 row", "3 rows".

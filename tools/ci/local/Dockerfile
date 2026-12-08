@@ -8,8 +8,8 @@
 # Everything the build needs (bar one documented exception below) is already
 # present in aswf/ci-vfxall:2027-clang21.1. This file adds the Cycles Hydra
 # render delegate, MoonRay and its Hydra render delegate, the Mesa relink,
-# the Slang and glslang toolchains and ccache's HTTPS storage helper, so no
-# build downloads them.
+# the Slang and glslang toolchains, ccache's HTTPS storage helper and the mold
+# linker, so no build downloads them.
 #
 # Why ci-vfxall and not ci-baseqt (which this used through M7): ci-baseqt
 # ships Qt/PySide and the base libraries but no OpenColorIO, OpenImageIO, or
@@ -43,8 +43,8 @@ FROM aswf/ci-vfxall:2027-clang21.1
 # compressed it adds to the AppImage.
 # NATRON_CYCLES_SHA256 is of <NATRON_CYCLES_REPO>/archive/<commit>.tar.gz.
 ARG NATRON_CYCLES_REPO=https://github.com/charlesangus/cycles
-ARG NATRON_CYCLES_COMMIT=3d9d10a5dc6c04950cfd7c0a69d7c2cef4781c88
-ARG NATRON_CYCLES_SHA256=2a9746a9dee63f54efb0b1469beb622cdbe6da2579d42dc08140249a2b5ef471
+ARG NATRON_CYCLES_COMMIT=d3275b3ec3916fc55689b51ed92f580dd0e7ed9b
+ARG NATRON_CYCLES_SHA256=78b3a3c8be53894f1c9dcd7a966a7241b5e3a6335c4f44b0fa48bc3e98e7ae90
 ARG NATRON_CYCLES_OIDN=ON
 COPY build-cycles.sh /tmp/build-cycles.sh
 RUN NATRON_CYCLES_REPO="$NATRON_CYCLES_REPO" \
@@ -67,7 +67,7 @@ RUN NATRON_CYCLES_REPO="$NATRON_CYCLES_REPO" \
 # is fetched for the build only. Right after Cycles: the other slow layer,
 # changed more often than Cycles, so its rebuilds leave the Cycles layer cached.
 ARG NATRON_MOONRAY_REPO=https://github.com/charlesangus/openmoonray.git
-ARG NATRON_MOONRAY_COMMIT=8aee2ff740218536e24ff46bb851c2036ba35637
+ARG NATRON_MOONRAY_COMMIT=66f5d0281a234aba7d0a49a874f0527a148405db
 ARG NATRON_MOONRAY_ISPC_VERSION=v1.21.0
 ARG NATRON_MOONRAY_ISPC_SHA256=fe658893799af46c9cac0153f0bdc9a2ff93541fff9b17cf6b09ffc7576cfdcc
 COPY build-moonray.sh /tmp/build-moonray.sh
@@ -218,3 +218,23 @@ ENV GLSLANG_ROOT=/opt/glslang
 # the jobs on the bare ASWF image also run, and dev-image-tag.sh hashes it.
 COPY install-git-lfs.sh /tmp/install-git-lfs.sh
 RUN /tmp/install-git-lfs.sh && rm -f /tmp/install-git-lfs.sh
+
+# --- mold: the debug build's linker ---------------------------------------
+# CMakeLists.txt links Debug builds with mold and -gsplit-dwarf when ld.mold is
+# on PATH (NATRON_DEBUG_LINK_LOW_MEMORY); without it they fall back to lld or
+# GNU ld, whose debug Tests link peaks near the 16 GB runner's limit. The same
+# release tools/ci/local/measure-link-memory.sh fetches. GCC's -fuse-ld=mold
+# runs ld.mold from PATH.
+ARG NATRON_MOLD_VERSION=3.0.0
+ARG NATRON_MOLD_SHA256=6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189
+ARG NATRON_MOLD_URL=https://github.com/rui314/mold/releases/download/v${NATRON_MOLD_VERSION}/mold-${NATRON_MOLD_VERSION}-x86_64-linux.tar.gz
+RUN set -eu; \
+    tarball=/tmp/mold.tar.gz; \
+    wget -q -O "$tarball" "$NATRON_MOLD_URL"; \
+    echo "${NATRON_MOLD_SHA256}  ${tarball}" | sha256sum -c -; \
+    mkdir -p /opt/mold; \
+    tar -xzf "$tarball" -C /opt/mold --strip-components=1; \
+    rm -f "$tarball"; \
+    ln -sfn /opt/mold/bin/mold /usr/local/bin/mold; \
+    ln -sfn /opt/mold/bin/ld.mold /usr/local/bin/ld.mold; \
+    test "$(ld.mold --version | cut -d' ' -f2)" = "$NATRON_MOLD_VERSION"

@@ -109,6 +109,7 @@ Gui::setupUi()
     _imp->_toolBox->setToolButtonStyle(Qt::ToolButtonIconOnly);
     _imp->_toolBox->setOrientation(Qt::Vertical);
     _imp->_toolBox->setMaximumWidth( TO_DPIX(NATRON_TOOL_BUTTON_SIZE) );
+    _imp->createToolbarModeButton();
 
     if (_imp->leftToolBarDisplayedOnHoverOnly) {
         _imp->refreshLeftToolBarVisibility( mapFromGlobal( QCursor::pos() ) );
@@ -273,7 +274,7 @@ Gui::removeGroupGui(NodeGraph* tab,
     tab->hide();
 
     if (_imp->_lastFocusedGraph == tab) {
-        _imp->_lastFocusedGraph = 0;
+        setLastSelectedGraph(0);
     }
     TabWidget* container = dynamic_cast<TabWidget*>( tab->parentWidget() );
     if (container) {
@@ -296,6 +297,7 @@ Gui::setLastSelectedGraph(NodeGraph* graph)
 {
     assert( QThread::currentThread() == qApp->thread() );
     _imp->_lastFocusedGraph = graph;
+    _imp->refreshNodesToolBoxContext();
 }
 
 NodeGraph*

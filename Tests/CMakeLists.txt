@@ -54,6 +54,7 @@ set(Tests_SOURCES
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
     DeepBlur_Test.cpp
+    DeepChainRender_Test.cpp
     DeepChannelNodes_Test.cpp
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp
@@ -190,6 +191,7 @@ set(Tests_SOURCES
     KnobQueuedValueChange_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
+    NodeAutoConnect_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
     NodeConvert_Test.cpp
@@ -287,6 +289,7 @@ set(Tests_SOURCES
     ViewerMarkerCategories_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
+    RefiningOutputCache_Test.cpp
     ProjectOCIODefaults_Test.cpp
     ProjectOCIOPlugins_Test.cpp
     ProjectOCIO_Test.cpp
@@ -366,6 +369,9 @@ list(APPEND Tests_SOURCES ${Tests_NATIVE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the serialization-boundary tests.
 file(GLOB Tests_SERIALIZATION_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Serialization/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_SERIALIZATION_SOURCES})
+# Same CONFIGURE_DEPENDS auto-pickup for the port network tests.
+file(GLOB Tests_NETWORK_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Network/*_Test.cpp)
+list(APPEND Tests_SOURCES ${Tests_NETWORK_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the optical-flow library tests.
 file(GLOB Tests_FLOW_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Flow/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_FLOW_SOURCES})
@@ -517,6 +523,7 @@ set(GuiTests_SOURCES
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp
+    SceneViewportCamera_Test.cpp
     ShuffleMatrix_Test.cpp
     SpinBox_Test.cpp
     StallMonitor_Test.cpp
@@ -539,7 +546,7 @@ set(GuiTests_SOURCES
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp SceneViewportCamera_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui
@@ -601,6 +608,21 @@ if(EXISTS "${NATRON_USD_PREFIX}/plugin/usd/hdCycles.so")
 else()
     set(NATRON_CYCLES_BUNDLED OFF)
 endif()
+# Cases that fail only now and then under load, registered again one suite per entry for
+# `test.sh repeat` (build.sh --repeat-test Repeat.<suite>:<N>), with Cycles' debug log on so a
+# failing iteration's log shows the delegate's scene updates. Disabled, as a plain ctest run already
+# runs them in their own suites; the repeat runs the registered command itself, whatever DISABLED.
+# Only a build with Cycles bundled runs these cases; elsewhere they skip, so a repeat there proves nothing.
+set(NATRON_REPEAT_ENV "CYCLES_LOGGING=1" "CYCLES_LOGGING_LEVEL=debug")
+if(NATRON_CYCLES_BUNDLED)
+    list(APPEND NATRON_REPEAT_ENV "NATRON_TEST_REQUIRE_CYCLES=1")
+endif()
+string(REPLACE ";" "\;" NATRON_REPEAT_ENV "${NATRON_REPEAT_ENV}")
+natron_add_gtest_suites(Tests
+    TEST_PREFIX Repeat.
+    TEST_FILTER "VolumeRenderCycles.ALiveFieldEditMovesTheVolume:CyclesDelegate.DrawFilterHidesPrimsAndLights"
+    PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S} DISABLED TRUE ENVIRONMENT "${NATRON_REPEAT_ENV}"
+)
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake)
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/SuiteProperties.cmake)
@@ -617,4 +639,11 @@ if(Python3_Interpreter_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/bench/gui/compare.py --self-test)
     add_test(NAME TabTabTabPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/run_tabtabtab_tests.py)
+    add_test(NAME NodeIconCentring
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/icons/recentre_icons.py
+                     --check ${CMAKE_SOURCE_DIR}/Gui/Resources/Images/NativeNodes)
+    add_test(NAME ShaderManifestPython
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/test_shader_manifest.py)
+    add_test(NAME ShaderDocsPython
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/shaders/audit_shader_nodes.py --check-docs)
 endif()

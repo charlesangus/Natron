@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <optional>
 #include <set>
 
 CLANG_DIAG_OFF(deprecated)
@@ -92,6 +93,7 @@ struct ViewerTabPrivate
     SceneBreadcrumbBar* sceneBreadcrumbBar;
     // The node the scene view last showed: loads asked for on another node's scene are dropped.
     NodeWPtr sceneLoadsNode;
+    bool sceneCookErrorShown = false;
     // The node the scene view last showed, for sceneViewedNodeChanged().
     NodeWPtr sceneViewedNode;
     // Reselect for the scene view; null until the scene view exists.
@@ -200,6 +202,8 @@ struct ViewerTabPrivate
     ComboBox* timeFormat;
     Button* turboButton;
     QTimer mustSetUpPlaybackButtonsTimer;
+    // The timeline frame this tab's playback was paused on, until it has stopped and shows that frame.
+    std::optional<int> pausedFrame;
 
     ViewerStaleCueTiming staleCueTiming;
     // The inputs applyStaleCueInput() combines: the viewer node's last staleChanged() and the 3D

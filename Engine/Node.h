@@ -34,6 +34,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -50,6 +51,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Markdown.h"
+#include "Engine/Nodes/Network/PortDescriptor.h"
 #include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
 #include "Global/KeySymbols.h"
@@ -315,6 +317,12 @@ public:
     void setEffect(const EffectInstancePtr& liveInstance);
 
     EffectInstancePtr getEffectInstance() const;
+
+    /**
+     * @brief getEffectiveOutputDataKind(), or empty if the node has no effect yet or its kind is
+     * ambiguous. A pass-through such as a Dot or a Group reports the kind flowing through it.
+     **/
+    std::optional<DataKindEnum> getOutputDataKindIfKnown() const;
 
     /**
      * @brief Whether effect is this node's effect, or whether it still has one, without racing the
@@ -649,6 +657,9 @@ public:
     ViewerInstance* isEffectViewer() const;
     NodeGroup* isEffectGroup() const;
 
+    // isEffectGroup() for a group that NodeGroup::isPassThrough(), null for any other node.
+    NodeGroup* isPassThroughGroup() const;
+
     /**
      * @brief Returns a pointer to the rotoscoping context if the node is in the paint context, otherwise NULL.
      **/
@@ -878,6 +889,17 @@ public:
 
     int getInputNumberFromLabel(const std::string& inputLabel) const;
 
+    /**
+     * @brief The port input inputNb connects, for a network node. A classic node, and an input out
+     * of range, have none.
+     **/
+    std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const;
+
+    /**
+     * @brief The named outputs of a network node, in order; empty for a classic node.
+     **/
+    std::vector<OutputPortDescriptor> getOutputPorts() const;
+
     bool isInputOnlyAlpha(int inputNb) const;
 
     bool isInputConnected(int inputNb) const;
@@ -907,9 +929,35 @@ public:
      * if all inputs are connected.
      **/
     virtual int getPreferredInputForConnection()  const;
+
+    /**
+     * @brief Same as above, preferring inputs that take upstreamKind: first those declaring it (or
+     * polymorphic), then those accepting it through an adapter, then the kind-blind choice. Inputs
+     * in excludedInputs count as taken, for a caller planning several connections before making
+     * any of them.
+     **/
+    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                               const std::vector<int>& excludedInputs = std::vector<int>()) const;
     virtual int getPreferredInput() const;
 
     NodePtr getPreferredInputNode() const;
+
+    /**
+     * @brief The disabledInput a native node's NodeSpec names, or -1 when it names none.
+     **/
+    int getDeclaredDisabledInput() const;
+
+    /**
+     * @brief The input a disabled node passes through: getDeclaredDisabledInput() when it names
+     * one, otherwise getPreferredInput().
+     **/
+    int getDisabledInput() const;
+
+    /**
+     * @brief The node connected to getDisabledInput(), resolved as getPreferredInputNode() does
+     * when the NodeSpec names no disabledInput.
+     **/
+    NodePtr getDisabledInputNode() const;
 
     void setRenderThreadSafety(RenderSafetyEnum safety);
     RenderSafetyEnum getCurrentRenderThreadSafety() const;
@@ -962,8 +1010,13 @@ public:
     ////////////////////////////////////////////////////////////////////////////////////
 
 private:
-
-    int getPreferredInputInternal(bool connected) const;
+    int getPreferredInputInternal(bool connected,
+                                  const std::function<bool(int)>& accepts) const;
+    int getPreferredInputInternal(bool connected,
+                                  const std::optional<DataKindEnum>& upstreamKind,
+                                  const std::vector<int>& excludedInputs) const;
+    bool inputAcceptsKindViaAdapter(int inputNb,
+                                    DataKindEnum kind) const;
 
 public:
 
@@ -980,7 +1033,8 @@ public:
     void getOutputs_mt_safe(NodesWList& outputs) const;
 
     /**
-     * @brief Same as above but enters into subgroups
+     * @brief Same as above but enters into subgroups, and goes on from a builder's result node to
+     * the builder, which makes its result from that node without an output leading to it.
      **/
     void getOutputsWithGroupRedirection(NodesList& outputs) const;
 
@@ -1001,6 +1055,12 @@ public:
      * @brief Whether this node is the output node of the precomp it is part of.
      **/
     bool isPrecompOutputNode() const;
+
+    /**
+     * @brief The builder whose result node this is (see NetworkBuilder::getResultNode()); null for
+     * any other node.
+     **/
+    NodePtr getBuilderOfResultNode() const;
 
     /**
      * @brief Walks the body of a loop running from begins up to tail, closed by end: the nodes the
@@ -1035,6 +1095,8 @@ public:
         eCanConnectInput_differentFPS,
         eCanConnectInput_multiResNotSupported,
         eCanConnectInput_incompatibleDataKind,
+        // Both are network nodes, and NetworkNode::checkInputConnection() refuses the connection.
+        eCanConnectInput_incompatiblePorts,
     };
 
     /**
@@ -2741,8 +2803,11 @@ private:
     void appendDraftFlagDependents(std::vector<NodePtr>* dependents) const;
 
     // The nodes an edit of which reaches this one through appendOutputsWithGroupRedirection(), one
-    // step up: the inputs, the output node of an input that is a group or a precomp, and a
-    // GroupInput's container.
+    // step up: the inputs, the output node of an input that is a group or a precomp, the result
+    // node of an input that is a builder, and a GroupInput's container. A builder does not list its
+    // own result node: its Inputs list the builder, so the walk would cycle through them and
+    // memoize their stamps without what feeds the builder; its input-related data never reads its
+    // result anyway.
     void appendInputEditSources(std::vector<NodePtr>* sources) const;
 
     // The newest input-edit stamp of any node upstream of this one, memoized. Main thread only.
@@ -3025,6 +3090,8 @@ public:
      **/
     virtual bool connectInput(const NodePtr& input, int inputNumber) OVERRIDE;
     virtual int getPreferredInputForConnection() const OVERRIDE FINAL;
+    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                               const std::vector<int>& excludedInputs = std::vector<int>()) const OVERRIDE FINAL;
     virtual int getPreferredInput() const OVERRIDE FINAL;
 
     void refreshActiveInputs(int inputNbChanged, bool isASide);

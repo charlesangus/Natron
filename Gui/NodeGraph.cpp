@@ -38,7 +38,10 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
+#include <QEvent>
 #include <QPaintEvent>
+#include <QPointer>
 #include <QPolygonF>
 #include <QScrollBar>
 #include <QTimer>
@@ -51,6 +54,9 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/MissingPluginNode.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
@@ -67,6 +73,9 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphLowDetailLayer.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGui.h"
+#include "Gui/NodeSettingsPanel.h"
+#include "Gui/PortNodeGui.h"
+#include "Gui/TabMenuBridge.h"
 #include "Gui/UndoHistory.h"
 
 #include "Global/QtCompat.h"
@@ -188,15 +197,15 @@ NodeGraph::NodeGraph(Gui* gui,
 
     // The splice and kiss previews draw the pipes the drop would leave, in the Selection colour,
     // in place of the edges those pipes replace.
-    _imp->_hintInputEdge = new Edge(0, 0, NodeGuiPtr(), _imp->_nodeRoot);
+    _imp->_hintInputEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
     _imp->_hintInputEdge->setUseHighlight(true);
     _imp->_hintInputEdge->hide();
 
-    _imp->_hintOutputEdge = new Edge(0, 0, NodeGuiPtr(), _imp->_nodeRoot);
+    _imp->_hintOutputEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
     _imp->_hintOutputEdge->setUseHighlight(true);
     _imp->_hintOutputEdge->hide();
 
-    _imp->_kissPreviewEdge = new Edge(0, 0, NodeGuiPtr(), _imp->_nodeRoot);
+    _imp->_kissPreviewEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
     _imp->_kissPreviewEdge->setUseHighlight(true);
     // Above the other pipes, which share z 15 and would otherwise paint over it in creation order
     // (the dragged node's own free input arrow lies along the preview), but still under the nodes.
@@ -656,6 +665,54 @@ NodeGraph::visibleWidgetRect() const
     return viewport()->rect();
 }
 
+namespace {
+// Watches input between a creation and its deferred focus restore. A press anywhere outside the graph
+// and the Tab menu is the user choosing where focus goes, which the restore must then leave alone. The
+// graph's ancestors are ignored too: a key the graph does not take, such as the one whose shortcut
+// made the node, is passed up to them.
+class CreationFocusGuard
+    : public QObject {
+public:
+    explicit CreationFocusGuard(NodeGraph* graph)
+        : QObject(graph)
+        , _graph(graph)
+    {
+        qApp->installEventFilter(this);
+    }
+
+    bool userMovedFocus() const
+    {
+        return _userMovedFocus;
+    }
+
+protected:
+    bool eventFilter(QObject* watched,
+                     QEvent* event) override
+    {
+        const QEvent::Type type = event->type();
+        if (!_userMovedFocus && ((type == QEvent::MouseButtonPress) || (type == QEvent::KeyPress))) {
+            QWidget* widget = qobject_cast<QWidget*>(watched);
+            if (widget && (widget != _graph) && !_graph->isAncestorOf(widget) && !widget->isAncestorOf(_graph) && !isInTabMenu(widget)) {
+                _userMovedFocus = true;
+            }
+        }
+
+        return false;
+    }
+
+private:
+    static bool isInTabMenu(QWidget* widget)
+    {
+        QWidget* window = widget->window();
+
+        return window && (QLatin1String(window->metaObject()->className()) == QLatin1String("TabTabTabWidget"));
+    }
+
+    NodeGraph* _graph;
+    bool _userMovedFocus = false;
+};
+} // anonymous namespace
+
 NodeGuiPtr
 NodeGraph::createNodeGUI(const NodePtr & node,
                          const CreateNodeArgs& args)
@@ -664,12 +721,16 @@ NodeGraph::createNodeGUI(const NodePtr & node,
     Dot* isDot = dynamic_cast<Dot*>( node->getEffectInstance().get() );
     Backdrop* isBd = dynamic_cast<Backdrop*>( node->getEffectInstance().get() );
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( node->getEffectInstance().get() );
-
+    NetworkNode* isNetwork = dynamic_cast<NetworkNode*>(node->getEffectInstance().get());
+    // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
+    const bool isMissingShader = dynamic_cast<MissingPluginNode*>(node->getEffectInstance().get()) && dynamic_cast<NetworkBuilder*>(node->getGroup().get());
 
     if (isDot) {
         node_ui.reset( new DotGui(_imp->_nodeRoot) );
     } else if (isBd) {
         node_ui.reset( new BackdropGui(_imp->_nodeRoot) );
+    } else if (isNetwork || isMissingShader) {
+        node_ui.reset(new PortNodeGui(_imp->_nodeRoot));
     } else {
         node_ui.reset( new NodeGui(_imp->_nodeRoot) );
     }
@@ -728,6 +789,26 @@ NodeGraph::createNodeGUI(const NodePtr & node,
         }
     }
 
+    // Creations made by code turn the panel off, so asking for it marks a creation made by the user,
+    // even for the nodes whose panel stays shut.
+    const bool userCreation = args.getProperty<bool>(kCreateNodeArgsPropSettingsOpened) && !serialization;
+    if (userCreation) {
+        // Opening the panel or closing the Tab menu can leave keyboard focus outside the graph, and the
+        // next Tab would then miss it. Qt finishes its own focus handling after this call returns, hence
+        // the deferral. The guard is the timer's context and a child of the graph, so the call is dropped
+        // if the graph is destroyed first.
+        CreationFocusGuard* guard = new CreationFocusGuard(this);
+        const NodeGuiWPtr createdWeak = node_ui;
+        const QPointer<QWidget> origin = TabMenuBridge::creationFocusOrigin();
+        QTimer::singleShot(0, guard, [this, guard, createdWeak, origin]() {
+            const bool userMovedFocus = guard->userMovedFocus();
+            guard->deleteLater();
+            if (!userMovedFocus) {
+                restoreFocusAfterCreation(createdWeak.lock(), origin.data());
+            }
+        });
+    }
+
     bool addUndoRedo = args.getProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand);
     if (addUndoRedo) {
         NodeCreationStageLog::Scope stage("undoPush");
@@ -745,6 +826,38 @@ NodeGraph::createNodeGUI(const NodePtr & node,
 
     return node_ui;
 } // NodeGraph::createNodeGUI
+
+void
+NodeGraph::restoreFocusAfterCreation(const NodeGuiPtr& created,
+                                     QWidget* origin)
+{
+    // A Tab menu opened from another panel, such as a viewer, gives focus back there, so creating a
+    // node never moves the user to the graph or raises the graph's window.
+    const bool originOutsideGraph = origin && (origin != this) && !isAncestorOf(origin) && origin->isVisible();
+    if (!originOutsideGraph && !isVisible()) {
+        return;
+    }
+    QWidget* focused = QApplication::focusWidget();
+    if (focused && ((focused == this) || isAncestorOf(focused) || (originOutsideGraph && ((focused == origin) || origin->isAncestorOf(focused))))) {
+        return;
+    }
+    if (focused) {
+        // Only focus the creation itself moved is taken back: the Tab menu's window, or the new panel.
+        // A widget the user has clicked into since is left alone.
+        const bool inTabMenu = QLatin1String(focused->window()->metaObject()->className()) == QLatin1String("TabTabTabWidget");
+        NodeSettingsPanel* panel = created ? created->getSettingPanel() : nullptr;
+        const bool inPanel = panel && ((focused == panel) || panel->isAncestorOf(focused));
+        if (!inTabMenu && !inPanel) {
+            return;
+        }
+    }
+    QWidget* target = originOutsideGraph ? origin : this;
+    target->setFocus(Qt::OtherFocusReason);
+    QWidget* targetWindow = target->window();
+    if (targetWindow && !targetWindow->isActiveWindow()) {
+        targetWindow->activateWindow();
+    }
+}
 
 void
 NodeGraph::pushUndoCommand(QUndoCommand* command,

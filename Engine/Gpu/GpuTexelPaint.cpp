@@ -72,7 +72,7 @@ namespace {
         float green;
         float blue;
         float bias;
-        uint32_t pad0;
+        uint32_t mode;
         uint32_t pad1;
         uint32_t pad2;
     };
@@ -184,6 +184,8 @@ namespace {
     constexpr VkDeviceSize kKeptAtlasBytes = VkDeviceSize(64) << 20;
     // pre_, out_ and fill_, then mask_, laid_ and filled_.
     constexpr VkDeviceSize kPaintSlotBytes = 3 * kPageBytes + 3 * kTexelWordBytes;
+    // A page's base: the rgba that leads its kPageFloats.
+    constexpr VkDeviceSize kBaseSlotBytes = 4 * kTexelWordBytes;
 
     std::atomic<uint64_t> gBudgetForTests { 0 };
 
@@ -280,7 +282,7 @@ GpuTexelPaint::setBudgetForTests(uint64_t bytes)
 uint64_t
 GpuTexelPaint::atlasBytes() const
 {
-    return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes;
+    return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(baseCapacity_) * kBaseSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes;
 }
 
 int64_t
@@ -990,6 +992,61 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
     return s;
 }
 
+GpuStatus
+GpuTexelPaint::planBase(std::span<const PageKey> keys,
+                        const ReadPages& readBase,
+                        Upload& upload,
+                        std::vector<PageKey>& read,
+                        VkDeviceSize& at)
+{
+    read.clear();
+    for (const PageKey& key : keys) {
+        if (!basePages_.count(key)) {
+            read.push_back(key);
+        }
+    }
+    if (read.empty()) {
+        return {};
+    }
+    if (!readBase) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the brush reads the base but has no way to read it");
+    }
+    std::sort(read.begin(), read.end(), rowMajor);
+    at = upload.reserve(read.size() * std::size_t(kPageBytes));
+    std::string error;
+    if (!readBase(read, reinterpret_cast<float*>(upload.bytes.data() + at), &error)) {
+        GpuStatus stopped = failure(VK_INCOMPLETE, error.empty() ? std::string("the base reads were stopped") : error);
+        stopped.aborted = error.empty();
+
+        return stopped;
+    }
+    counters_.pagesRead += read.size();
+
+    return {};
+}
+
+GpuStatus
+GpuTexelPaint::finishBase(Upload& upload,
+                          std::span<const PageKey> read,
+                          VkDeviceSize at)
+{
+    if (read.empty()) {
+        return {};
+    }
+    const GpuStatus s = growAtlases({ { &base_, kBaseSlotBytes } }, baseCapacity_, uint32_t(paintSlots_.size()));
+    if (!s.ok()) {
+        return s;
+    }
+    for (std::size_t i = 0; i < read.size(); ++i) {
+        const VkDeviceSize slot = paintSlots_.find(read[i])->second;
+        upload.copies.push_back(Upload::Copy { &base_, at + i * kPageBytes, slot * kBaseSlotBytes, kBaseSlotBytes });
+        basePages_.insert(read[i]);
+    }
+    counters_.pagesUploaded += read.size();
+
+    return s;
+}
+
 std::vector<GpuTexelPaint::PageKey>
 GpuTexelPaint::gutterTargets(std::span<const PageKey> pages) const
 {
@@ -1042,15 +1099,26 @@ GpuTexelPaint::layDabs(const Brush& brush,
     const std::vector<PageKey> surfaceKeys = brush.gutter ? gutterTargets(targets) : candidates;
     const std::vector<PageKey> paintKeys = brush.gutter ? targets : candidates;
 
+    const bool readsBase = (brush.mode == Mode::eraser) || (brush.mode == Mode::reveal);
+
     // Pages are read before any slot is taken, so that a stopped read leaves the painter as it was.
     Upload upload;
-    GpuStatus s = planPages(paintKeys, readPages, upload);
+    std::vector<PageKey> baseRead;
+    VkDeviceSize baseAt = 0;
+    GpuStatus s = readsBase ? planBase(candidates, brush.readBase, upload, baseRead, baseAt) : GpuStatus();
+    if (!s.ok()) {
+        return s;
+    }
+    s = planPages(paintKeys, readPages, upload);
     if (!s.ok()) {
         return s;
     }
     std::vector<SurfaceChunk> chunks;
     std::vector<int32_t> storeEntries;
-    s = planSurface(surfaceKeys, chunks, storeEntries);
+    s = finishBase(upload, baseRead, baseAt);
+    if (s.ok()) {
+        s = planSurface(surfaceKeys, chunks, storeEntries);
+    }
     if (!s.ok()) {
         dropSurface();
         dropPages();
@@ -1194,7 +1262,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
                             brush.color[1],
                             brush.color[2],
                             float(std::max(brush.depthBias, kMinimumBias)),
-                            0u,
+                            uint32_t(brush.mode),
                             0u,
                             0u };
     const GutterPush gutterPush { uint32_t(targets.size()), int32_t(size_), 0u, 0u };
@@ -1212,7 +1280,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
             ctx.computeBarrier();
             r = ctx.dispatch(GpuKernelId::paint_dabs,
                              { &dabEntries_, &surfaceAtlas_, &targetTriangles_, &targetFlags_, &cameraBuffer_, &depthMap_, &dabs_,
-                               &stops_, &pre_, &out_, &mask_, &laid_, &dabBins_ },
+                               &stops_, &pre_, &out_, &mask_, &laid_, &dabBins_, readsBase ? &base_ : &pre_ },
                              dabPush, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
         }
         if (r.ok() && !targets.empty()) {
@@ -1382,6 +1450,7 @@ void
 GpuTexelPaint::dropPages()
 {
     paintSlots_.clear();
+    basePages_.clear();
     if (uploadStaging_.size() > kKeptStagingBytes) {
         uploadStaging_.reset();
     }
@@ -1390,6 +1459,10 @@ GpuTexelPaint::dropPages()
             atlas->reset();
         }
         paintCapacity_ = 0;
+    }
+    if (VkDeviceSize(baseCapacity_) * kBaseSlotBytes > kKeptAtlasBytes) {
+        base_.reset();
+        baseCapacity_ = 0;
     }
 }
 

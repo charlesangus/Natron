@@ -1404,6 +1404,23 @@ namespace {
         return (type == eRotoStrokeTypeClone) || ((type == eRotoStrokeTypeReveal) && stroke.through) || (type == eRotoStrokeTypeBlur) || (type == eRotoStrokeTypeSharpen);
     }
 
+    // The brushes the GPU lays: those that read only the texel and its base.
+    bool
+    layableOnDevice(const Stroke& stroke)
+    {
+        switch (stroke.type) {
+        case eRotoStrokeTypeSolid:
+        case eRotoStrokeTypeEraser:
+        case eRotoStrokeTypeDodge:
+        case eRotoStrokeTypeBurn:
+            return true;
+        case eRotoStrokeTypeReveal:
+            return !stroke.through;
+        default:
+            return false;
+        }
+    }
+
     /**
      * Adds dabs to the masks of the pages under them, each page copied into changed from works when
      * there, and lays the brush again from before on the texels whose mask they changed. Laying a
@@ -2286,7 +2303,7 @@ struct LiveStroke::Implementation {
         if (!now.gpu) {
             return;
         }
-        if (stroke.type != eRotoStrokeTypeSolid) {
+        if (!layableOnDevice(stroke)) {
             fallback = kFallbackBrush;
 
             return;
@@ -2563,6 +2580,23 @@ struct LiveStroke::Implementation {
 
         const bool surface = now.footprint == eFootprintSurface;
         DevicePaint::Brush brush;
+        switch (stroke.type) {
+        case eRotoStrokeTypeEraser:
+            brush.mode = DevicePaint::Mode::eraser;
+            break;
+        case eRotoStrokeTypeDodge:
+            brush.mode = DevicePaint::Mode::dodge;
+            break;
+        case eRotoStrokeTypeBurn:
+            brush.mode = DevicePaint::Mode::burn;
+            break;
+        case eRotoStrokeTypeReveal:
+            brush.mode = DevicePaint::Mode::reveal;
+            break;
+        default:
+            brush.mode = DevicePaint::Mode::solid;
+            break;
+        }
         brush.surfaceFootprint = surface;
         brush.buildUp = stroke.buildUp;
         brush.color = { (float)stroke.color[0], (float)stroke.color[1], (float)stroke.color[2] };
@@ -2575,9 +2609,10 @@ struct LiveStroke::Implementation {
         bool readStopped = false;
         // The keys come row by row; each row's pages share their file's bands, so one thread reads a
         // row while others read theirs, and a band is decoded once however many pages it serves.
-        const DevicePaint::ReadPages readPages = [&](std::span<const DevicePaint::PageKey> keys,
-                                                     float* data,
-                                                     std::string* message) {
+        const auto readFrom = [&](const PageSource& source,
+                                  std::span<const DevicePaint::PageKey> keys,
+                                  float* data,
+                                  std::string* message) {
             std::vector<std::size_t> rows;
             for (std::size_t i = 0; i < keys.size(); ++i) {
                 if ((i == 0) || (keys[i].tile != keys[i - 1].tile) || (keys[i].plane != keys[i - 1].plane) || (keys[i].py != keys[i - 1].py)) {
@@ -2603,7 +2638,7 @@ struct LiveStroke::Implementation {
                         return;
                     }
                     PageData page;
-                    if (!before.read(TexelSplatDevice::pageKey(keys[i]), &page, &errors[r])) {
+                    if (!source.read(TexelSplatDevice::pageKey(keys[i]), &page, &errors[r])) {
                         failed[r] = 1;
                         stop = true;
 
@@ -2623,6 +2658,17 @@ struct LiveStroke::Implementation {
             readStopped = cancelled.load();
 
             return !readStopped;
+        };
+        const DevicePaint::ReadPages readPages = [&](std::span<const DevicePaint::PageKey> keys,
+                                                     float* data,
+                                                     std::string* message) {
+            return readFrom(before, keys, data, message);
+        };
+        const PageSource base(now.base);
+        brush.readBase = [&](std::span<const DevicePaint::PageKey> keys,
+                             float* data,
+                             std::string* message) {
+            return readFrom(base, keys, data, message);
         };
 
         std::vector<PageKey> readKeys;
@@ -2889,7 +2935,7 @@ LiveStroke::paint(const Context& context,
     }
     if (st.backend == eBackendNone) {
         st.chooseBackend(context, stroke);
-    } else if ((st.backend == eBackendGpu) && (stroke.type != eRotoStrokeTypeSolid)) {
+    } else if ((st.backend == eBackendGpu) && !layableOnDevice(stroke)) {
         st.releaseDevice();
         st.backend = eBackendCpu;
         st.fallback = kFallbackBrush;

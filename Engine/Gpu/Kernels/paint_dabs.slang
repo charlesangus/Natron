@@ -1,6 +1,7 @@
-// Lays a batch of Solid dabs, in stroke order, on the texels of a set of atlas pages, as TexelSplat
-// lays them: each texel's surface point comes from the surface atlas, is tested against the paint
-// camera's depth map, and takes every dab's opacity into the stroke's mask before the blend.
+// Lays a batch of dabs, in stroke order, on the texels of a set of atlas pages, as TexelSplat lays
+// them: each texel's surface point comes from the surface atlas, is tested against the paint camera's
+// depth map, and takes every dab's opacity into the stroke's mask before the blend toward what the
+// brush makes of the texel.
 
 // Per page: its paint slot, its surface slot, the tile coordinates of its texel (0, 0), then where
 // its dabs begin in paintDabBins and how many there are.
@@ -27,9 +28,18 @@
 [[vk::binding(11, 0)]] RWStructuredBuffer<uint> paintDabLaid;
 // Per page, the dabs that reach it, in stroke order.
 [[vk::binding(12, 0)]] StructuredBuffer<uint> paintDabBins;
+// Per paint slot: the rgba of its page's base, read by the Eraser and Reveal modes only.
+[[vk::binding(13, 0)]] StructuredBuffer<float> paintDabBase;
+
+// GpuTexelPaint::Mode.
+static const uint kPaintDabSolid = 0u;
+static const uint kPaintDabEraser = 1u;
+static const uint kPaintDabDodge = 2u;
+static const uint kPaintDabBurn = 3u;
+static const uint kPaintDabReveal = 4u;
 
 // flags: bit 0 Build Up, bit 1 the Surface footprint, bit 2 the perspective camera, bits 3 to 6 the
-// painted channels.
+// painted channels. mode: one of the kPaintDab modes.
 struct PaintDabParams
 {
     uint dabCount;
@@ -41,7 +51,7 @@ struct PaintDabParams
     float green;
     float blue;
     float bias;
-    uint pad0;
+    uint mode;
     uint pad1;
     uint pad2;
 };
@@ -98,6 +108,18 @@ float paintDabAlpha(uint d, float r)
 float paintDabBlend(float from, float to, float m, bool on)
 {
     return on ? from + (to - from) * m : from;
+}
+
+// MergeOps' separable color-dodge and color-burn of a value with itself, as TexelSplat's brushTexel()
+// asks mergeRow for them.
+float paintDabDodge(float below)
+{
+    return (below < 1.0) ? below / (1.0 - below) : below;
+}
+
+float paintDabBurn(float below)
+{
+    return (below > 0.0) ? 1.0 - (1.0 - below) / below : below;
 }
 
 [shader("compute")]
@@ -182,10 +204,23 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
     }
     const uint rgba = paintSlot * 20480u + 4u * local;
     const uint touched = paintSlot * 20480u + 16384u + local;
-    paintDabOut[rgba] = paintDabBlend(paintDabPre[rgba], paintDab.red, mask, (paintDab.flags & 8u) != 0u);
-    paintDabOut[rgba + 1u] = paintDabBlend(paintDabPre[rgba + 1u], paintDab.green, mask, (paintDab.flags & 16u) != 0u);
-    paintDabOut[rgba + 2u] = paintDabBlend(paintDabPre[rgba + 2u], paintDab.blue, mask, (paintDab.flags & 32u) != 0u);
-    paintDabOut[rgba + 3u] = paintDabBlend(paintDabPre[rgba + 3u], 1.0, mask, (paintDab.flags & 64u) != 0u);
-    paintDabOut[touched] = mask + paintDabPre[touched] * (1.0 - mask);
+    const float4 below = float4(paintDabPre[rgba], paintDabPre[rgba + 1u], paintDabPre[rgba + 2u], paintDabPre[rgba + 3u]);
+    const uint mode = paintDab.mode;
+    float4 target = float4(paintDab.red, paintDab.green, paintDab.blue, 1.0);
+    if ((mode == kPaintDabEraser) || (mode == kPaintDabReveal)) {
+        const uint b = paintSlot * 16384u + 4u * local;
+        const float4 base = float4(paintDabBase[b], paintDabBase[b + 1u], paintDabBase[b + 2u], paintDabBase[b + 3u]);
+        target = (mode == kPaintDabEraser) ? base : base + below * (1.0 - base.w);
+    } else if (mode == kPaintDabDodge) {
+        target = float4(paintDabDodge(below.x), paintDabDodge(below.y), paintDabDodge(below.z), paintDabDodge(below.w));
+    } else if (mode == kPaintDabBurn) {
+        target = float4(paintDabBurn(below.x), paintDabBurn(below.y), paintDabBurn(below.z), paintDabBurn(below.w));
+    }
+    paintDabOut[rgba] = paintDabBlend(below.x, target.x, mask, (paintDab.flags & 8u) != 0u);
+    paintDabOut[rgba + 1u] = paintDabBlend(below.y, target.y, mask, (paintDab.flags & 16u) != 0u);
+    paintDabOut[rgba + 2u] = paintDabBlend(below.z, target.z, mask, (paintDab.flags & 32u) != 0u);
+    paintDabOut[rgba + 3u] = paintDabBlend(below.w, target.w, mask, (paintDab.flags & 64u) != 0u);
+    const float touchedBefore = paintDabPre[touched];
+    paintDabOut[touched] = (mode == kPaintDabEraser) ? touchedBefore * (1.0 - mask) : mask + touchedBefore * (1.0 - mask);
     paintDabLaid[texel] = 1u;
 }

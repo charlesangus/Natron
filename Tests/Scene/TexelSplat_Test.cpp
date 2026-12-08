@@ -388,8 +388,8 @@ cubeCornerCamera()
 }
 } // anonymous namespace
 
-// Solid strokes, which TexelSplat lays on the GPU when the application has one that can, run on the
-// GPU where a device exists and on the CPU where none does.
+// Solid, Eraser, Dodge, Burn and base Reveal strokes, which TexelSplat lays on the GPU when the
+// application has one that can, run on the GPU where a device exists and on the CPU where none does.
 class TexelSplatTest
     : public ::testing::Test {
 protected:
@@ -1255,7 +1255,11 @@ TEST_F(TexelSplatTest, ASolidStrokeIsLaidOnTheGpuWhenOneIsAvailable)
 
     TexelSplat::LiveStroke eraser;
     ASSERT_TRUE(eraser.paint(context, dabAt(eRotoStrokeTypeEraser, camera, GfVec3d(0.), 1., 1., 0.5), &error)) << error;
-    EXPECT_EQ(TexelSplat::eBackendCpu, eraser.backend()) << "only Solid is laid on the GPU";
+    EXPECT_EQ(gpuActive() ? TexelSplat::eBackendGpu : TexelSplat::eBackendCpu, eraser.backend());
+
+    TexelSplat::LiveStroke clone;
+    ASSERT_TRUE(clone.paint(context, dabAt(eRotoStrokeTypeClone, camera, GfVec3d(0.), 1., 1., 0.5), &error)) << error;
+    EXPECT_EQ(TexelSplat::eBackendCpu, clone.backend()) << "Clone is not laid on the GPU";
 
     context.gpu = false;
     TexelSplat::LiveStroke off;

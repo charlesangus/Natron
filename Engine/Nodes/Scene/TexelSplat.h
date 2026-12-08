@@ -179,9 +179,10 @@ struct Context {
      **/
     bool reuseVisibility = true;
     /**
-     * Whether a Solid stroke may be laid on the application's GPU, when it has one that can. The
-     * GPU tests visibility against a depth map, so texels beside an occlusion edge may differ from
-     * the CPU's; reuseVisibility and the visibility counters are the CPU's alone.
+     * Whether a Solid, Eraser, Dodge, Burn or base Reveal stroke may be laid on the application's
+     * GPU, when it has one that can. The GPU tests visibility against a depth map, so texels beside
+     * an occlusion edge may differ from the CPU's; reuseVisibility and the visibility counters are
+     * the CPU's alone.
      **/
     bool gpu = true;
     /**

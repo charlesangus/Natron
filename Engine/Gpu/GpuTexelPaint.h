@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -21,7 +22,7 @@ class GpuKernelRegistry;
 class GpuPipelineCache;
 class GpuRecordContext;
 
-// Lays Solid paint strokes on texture pages on the device, as TexelSplat lays them on the CPU: a
+// Lays the per-texel paint brushes on texture pages on the device, as TexelSplat lays them on the CPU: a
 // depth map of the paint camera for visibility, a texture-space map of which target triangle covers
 // each texel and where, and a page atlas that the dabs are laid into in stroke order, with the seam
 // gutter grown around the laid paint.
@@ -103,7 +104,30 @@ public:
         double worldPerUnit = 0.;
     };
 
+    // What a brush lays under its mask, as TexelSplat's brushTexel() makes it from the texel's paint
+    // before the stroke and its base.
+    enum class Mode : uint32_t {
+        // The brush's colour, opaque.
+        solid = 0,
+        // The base, with touched falling by the mask.
+        eraser,
+        // The paint colour-dodged and colour-burnt with itself.
+        dodge,
+        burn,
+        // The base over the paint.
+        reveal,
+    };
+
+    // Reads what pages hold before the stroke, kPageFloats floats per page in the keys' order. The keys
+    // come sorted by tile, plane, then row by row, so that pages sharing a band of the tile's file are
+    // read together. False fails the call, with *error set unless the reader was stopped.
+    using ReadPages = std::function<bool(std::span<const PageKey> keys, float* data, std::string* error)>;
+
     struct Brush {
+        Mode mode = Mode::solid;
+        // Where the eraser and reveal modes read the base, as readPages reads the paint; each page's
+        // base is read once, beside its paint, and kept until dropPages().
+        ReadPages readBase;
         bool surfaceFootprint = false;
         bool buildUp = false;
         std::array<float, 3> color {};
@@ -120,11 +144,6 @@ public:
         int triangle = -1;
         std::array<float, 3> weights {};
     };
-
-    // Reads what pages hold before the stroke, kPageFloats floats per page in the keys' order. The keys
-    // come sorted by tile, plane, then row by row, so that pages sharing a band of the tile's file are
-    // read together. False fails the call, with *error set unless the reader was stopped.
-    using ReadPages = std::function<bool(std::span<const PageKey> keys, float* data, std::string* error)>;
 
     // Where layDabs() reads pages back once its dabs are laid, as readPages() does.
     struct ReadBack {
@@ -269,6 +288,11 @@ private:
     // Copies each key's page, kPageFloats floats from `at` in the upload, to its slot and starts its stroke.
     void addPageCopies(Upload& upload, std::span<const PageKey> keys, VkDeviceSize at);
     GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload);
+    // Reads the base of each key's page that has none on the device yet into the upload; slots are
+    // taken by finishBase() once the paint's are.
+    GpuStatus planBase(std::span<const PageKey> keys, const ReadPages& readBase, Upload& upload, std::vector<PageKey>& read, VkDeviceSize& at);
+    // Grows the base atlas to the paint slots and copies the bases planBase() read to theirs.
+    GpuStatus finishBase(Upload& upload, std::span<const PageKey> read, VkDeviceSize at);
     // Sizes the read staging buffer for one chunk of the read.
     GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
     // Records the chunk of the read's pages that begins at `first`.
@@ -327,6 +351,10 @@ private:
     GpuBuffer filled_;
     uint32_t paintCapacity_ = 0;
     std::map<PageKey, uint32_t> paintSlots_;
+    // Per paint slot, the rgba of its page's base, for the pages in basePages_.
+    GpuBuffer base_;
+    uint32_t baseCapacity_ = 0;
+    std::set<PageKey> basePages_;
 
     GpuBuffer dabs_;
     GpuBuffer stops_;

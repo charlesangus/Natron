@@ -80,7 +80,7 @@ Isolate Ghost renders only the ghost whose number is in Ghost, which shows what 
 
 ## Outputs and layers
 
-RGBA carries the comp, the ghosts plus the starbursts, with alpha 0. The node also produces five RGB layers, each rendered only when something downstream reads it, so a render that asks for one layer runs only that layer's work: reading starburstAperture alone traces and rasterises no ghost.
+RGBA carries the comp, the ghosts plus the starbursts, with alpha 0. The node also produces five RGB layers, each rendered only when something downstream reads it, so a render that asks for one layer runs only that layer's work: reading starburstAperture alone traces and rasterises no ghost. On the CPU, all the layers one render asks for, RGBA among them, come from one draw rather than one each; layers already in the cache are not drawn again. A GPU render path is not covered by this.
 
 - flare: the ghosts alone.
 - starburst: the starbursts alone. The comp is flare plus starburst.

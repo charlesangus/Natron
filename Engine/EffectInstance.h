@@ -148,6 +148,13 @@ public:
     // the input's Color plane look up the same entry.
     typedef std::map<ImageLayerDesc, std::bitset<4>> ProcessChannelsPerPlaneMap;
 
+    // The channels the node processes on the given output plane: the layer knob's bits for that
+    // plane, else the node-wide bits (nodes without a layer knob, and planes rendered because the
+    // selection resolved to nothing).
+    static std::bitset<4> processChannelsForPlane(const ProcessChannelsPerPlaneMap& perPlane,
+                                                  const ImageLayerDesc& plane,
+                                                  const std::bitset<4>& defaultChannels);
+
     // A getComponentsNeededAndProduced_public() answer. The actions cache hands the stored
     // instance to every hit, so a hit costs no copy.
     struct ComponentsNeededResults {
@@ -1748,8 +1755,16 @@ public:
 
     bool getThreadLocalRotoPaintTreeNodes(NodesList* nodes) const;
 
-
     virtual bool isMultiPlanar() const
+    {
+        return false;
+    }
+
+    // A multi-planar effect that overrides this to true still has its planes and the channels of
+    // each planned from its host layer knob, like a non-multi-planar effect, and gets those
+    // per-plane channels in RenderActionArgs::processChannelsPerPlane. Every other multi-planar
+    // effect plans its own planes.
+    virtual bool hostPlansMultiPlanarLayers() const
     {
         return false;
     }
@@ -1870,6 +1885,9 @@ public:
         bool useOpenGL;
         EffectInstance::OpenGLContextEffectDataPtr glContextData;
         std::bitset<4> processChannels;
+        // The channels processed on each output plane, filled only for an effect whose
+        // hostPlansMultiPlanarLayers() is true; a plane missing from it takes processChannels.
+        ProcessChannelsPerPlaneMap processChannelsPerPlane;
     };
 
     // A deep input is fetched once per time getFramesNeeded() asked for, so an input's deep

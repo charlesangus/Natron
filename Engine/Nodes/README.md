@@ -981,7 +981,7 @@ and everything the host does around its pixel maths is declared, not
 overridden. It is float-only, tile-capable, multi-resolution, supports render
 scale, and is not multiplanar: the host's layer knob decides which planes are
 rendered and which channels of each are processed, and the render is called
-once per plane. Spatial parameters scale by `mappedScale`. Per-instance state
+once per plane. LensFlare is the exception: it is multi-planar and keeps a host layer knob, so the host still plans its planes but renders every requested layer, RGBA included, from one draw on the CPU (a GPU path would plan one plane per task and is not covered). Spatial parameters scale by `mappedScale`. Per-instance state
 is knobs only; `Params` and lookup tables are built per render call.
 
 A flat image node is three declarations and a few functions:

@@ -3694,15 +3694,18 @@ EffectInstance::Implementation::tiledRenderingFunctor(const RectToRender& rectTo
     }
 } // EffectInstance::tiledRenderingFunctor
 
-// The channels the node processes on the given output plane: the layer knob's bits for that
-// plane, else the node-wide bits (nodes without a layer knob, and planes rendered because the
-// selection resolved to nothing).
-static std::bitset<4>
-processChannelsForPlane(const EffectInstance::ProcessChannelsPerPlaneMap& perPlane,
-                        const ImageLayerDesc& plane,
-                        const std::bitset<4>& defaultChannels)
+static bool
+hostPlansPlanes(const EffectInstance& effect)
 {
-    EffectInstance::ProcessChannelsPerPlaneMap::const_iterator found = perPlane.find(plane);
+    return !effect.isMultiPlanar() || effect.hostPlansMultiPlanarLayers();
+}
+
+std::bitset<4>
+EffectInstance::processChannelsForPlane(const ProcessChannelsPerPlaneMap& perPlane,
+                                        const ImageLayerDesc& plane,
+                                        const std::bitset<4>& defaultChannels)
+{
+    ProcessChannelsPerPlaneMap::const_iterator found = perPlane.find(plane);
 
     return found == perPlane.end() ? defaultChannels : found->second;
 }
@@ -3841,6 +3844,9 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
     RenderActionArgs actionArgs;
     actionArgs.byPassCache = byPassCache;
     actionArgs.processChannels = processChannels;
+    if (_publicInterface->isMultiPlanar() && _publicInterface->hostPlansMultiPlanarLayers()) {
+        actionArgs.processChannelsPerPlane = layers.processChannelsPerPlane;
+    }
     actionArgs.mappedScale = RenderScale::fromMipmapLevel(firstLayer.renderMappedImage->getMipmapLevel());
     assert(isSupportedRenderScale(_publicInterface->supportsRenderScaleMaybe(), actionArgs.mappedScale));
     actionArgs.originalScale = RenderScale::fromMipmapLevel(mipmapLevel);
@@ -3849,6 +3855,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
 
     std::list<std::pair<ImageLayerDesc, ImagePtr>> tmpLayers;
     bool multiPlanar = _publicInterface->isMultiPlanar();
+    const bool planesInClipLayout = hostPlansPlanes(*_publicInterface);
 
     actionArgs.roi = renderMappedRectToRender;
 
@@ -4023,7 +4030,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
          * This is also needed if the plug-in does not support the number of components of the renderMappedImage
          */
         ImageLayerDesc prefComp;
-        if (multiPlanar) {
+        if (!planesInClipLayout) {
             prefComp = _publicInterface->getNode()->findClosestSupportedComponents( -1, it->second.renderMappedImage->getComponents() );
         } else {
             prefComp = outputClipPrefsComps;
@@ -4093,7 +4100,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
         if (!multiPlanar) {
             assert( !it->empty() );
             tls->currentRenderArgs.outputLayerBeingRendered = it->front().first;
-            actionArgs.processChannels = processChannelsForPlane(layers.processChannelsPerPlane, it->front().first, processChannels);
+            actionArgs.processChannels = EffectInstance::processChannelsForPlane(layers.processChannelsPerPlane, it->front().first, processChannels);
         }
         actionArgs.outputLayers = *it;
 
@@ -4221,7 +4228,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
         // of plane L the node does not process come from the preferred input's plane L, with
         // L's own bits: one bitset and one source image for every plane would shuffle planes.
         const ImagePtr originalInputImage = findInputImageForPlane(tls->currentRenderArgs.inputImages, preferredInput, it->first);
-        const std::bitset<4> planeProcessChannels = processChannelsForPlane(layers.processChannelsPerPlane, it->first, processChannels);
+        const std::bitset<4> planeProcessChannels = EffectInstance::processChannelsForPlane(layers.processChannelsPerPlane, it->first, processChannels);
 
         // The other half of the host-owned "(Un)premult by": the plug-in was handed a source
         // divided by unPremultDivisorImage, so multiply what it rendered back by the same
@@ -6744,11 +6751,10 @@ EffectInstance::computeComponentsNeededAndProduced(double time,
         return;
     }
 
-    if ( !isMultiPlanar() ) {
+    if (hostPlansPlanes(*this)) {
         getComponentsNeededDefault(time, view, comps, passThroughLayers, passThroughTime, passThroughView, processChannels, processChannelsPerPlane, passThroughInputNb);
         return;
     }
-
 
     // call the getClipComponents action
 

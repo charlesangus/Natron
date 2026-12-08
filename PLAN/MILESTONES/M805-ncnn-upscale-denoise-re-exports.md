@@ -31,7 +31,7 @@ Gets the upscale and denoise models that failed ncnn conversion in M770 - Infere
 
 ## Phase 805.1: RealPLKSR
 
-- [ ] M805.P1.T1 — Replace the 5D tile with a 4D channel tile
+- [x] M805.P1.T1 — Replace the 5D tile with a 4D channel tile
   - files: `tools/ai/reexport-upscale.py` (new), `tools/ai/reexport/` (shared helpers if M804 - ncnn Segmentation Re-exports has landed them)
   - approach: download `upscale-realplksr` by sha256 into a new empty directory, load both ONNX files with `onnx`, print the subgraph around each `Tile` (the Reshape in, the repeats `(1,1,4|16,1,1)`, the Reshape out, DepthToSpace). Rewrite it as a `Concat` along the channel axis of N copies of the 4D input so the ordering equals the original `Tile`'s, remove the dead reshapes, and check no tensor above rank 4 remains. If the layout cannot be matched exactly, re-export from the model's source instead and say so in `## Decisions`. Run with `python3 -I`; the ORT comparison runs on the VM.
   - verify: on a VM, the rewritten x2 and x4 models match the originals on ORT CPU at max rel error at most 1e-6 on a seeded input and a `Tests/fixtures/` crop, and the rank check passes.
@@ -47,7 +47,7 @@ Gets the upscale and denoise models that failed ncnn conversion in M770 - Infere
 
 ## Phase 805.3: NAFNet
 
-- [ ] M805.P3.T1 — Find the miscompiled NAFNet op with a per-blob comparison
+- [x] M805.P3.T1 — Find the miscompiled NAFNet op with a per-blob comparison
   - files: `tools/ai/ncnn-blob-compare.py` (new, general: any model)
   - approach: take `denoise-nafnet`'s ONNX; with the `onnx` package add each intermediate tensor as a graph output (in chunks if ORT rejects hundreds of outputs), run ORT CPU, then run the ncnn conversion's blobs through `ncnn.Extractor` by name (pnnx keeps the mapping in the `.pnnx.param`) on CPU and on Vulkan fp32, and print the first blob in topological order whose relative error exceeds 1e-3, with its op type and neighbours. Run on a VM; the model is 108 MB and the NAFNet input is small, so one VM session covers it.
   - verify: the script finds the first diverging blob for NAFNet on ncnn CPU and on Vulkan; run on `denoise-nind` (known good) it reports no divergence.
@@ -74,3 +74,5 @@ Gets the upscale and denoise models that failed ncnn conversion in M770 - Infere
 - 2026-12-05 — Re-exports are planned now, before M774 - Remove ONNX Runtime (user: "plan re-exports now").
 - 2026-12-05 — Publishing happens once, in M806 - ncnn Flow Model Re-export, not per milestone.
 - 2026-12-08 — P1.T1 rewrite (tools/ai/reexport-upscale.py): RealPLKSR's `Unsqueeze → Tile [1,1,r,1,1] → Reshape [1,3r,H,W]` gives channel j = x[j // r], i.e. a per-channel repeat, not r copies of the whole input. The rank-4 replacement slices each input channel and concatenates each slice r times (still a channel-axis Concat, exact); a whole-input Concat would be wrong. Locally: no tensor above rank 4 after strict shape inference, rewrite deterministic. ORT parity on the VM pending. If pnnx rejects repeated Concat inputs at conversion, the fallback is a 1×1 Conv with 0/1 weights.
+- 2026-12-08 — P1.T1 done (c9ae66a9f5; VM cloud-gpu-20261208T104004Z): rewritten RealPLKSR x2 and x4 are bit-identical to the originals on ORT CPU (max rel 0 on a seeded input and the moonray-texture crop), nothing above rank 4 after strict shape inference (Tile and Unsqueeze removed), rewrite deterministic.
+- 2026-12-08 — P3.T1 done (tools/ai/ncnn-blob-compare.py, 7f023d22b2; same VM). pnnx keeps ONNX names only for inputs, outputs and constants, so the tool pairs blobs by value guided by graph structure. NIND (control): no blob over 1e-3 on CPU or Vulkan fp32 (output 6.7e-6 / 4.8e-6). NAFNet on Vulkan fp32: output inf; first diverging blob is `Reduction mean_230` with `-23303=0` (empty axis list), fed by `/encoders.0/encoders.0.0/norm1/ReduceMean` — the same pnnx bug M804 hit in SAM's LayerNorm2d (ReduceMean with axes as an input written as an ncnn Reduction over no axes); first harmful blob `pow_1` right after. NAFNet's CPU leg was killed (exit -9, out of memory or the 30 min timeout) extracting 2118 blobs; the Vulkan result names the culprit. P3.T2 applies M804's fix (channel means as 1x1 convolutions).

@@ -236,6 +236,23 @@ PXR_PLUGINS_DIR="${SCRIPT%.py}.pxrplugins"
 if [ -d "$PXR_PLUGINS_DIR" ]; then
     export PXR_PLUGINPATH_NAME="$PXR_PLUGINS_DIR${PXR_PLUGINPATH_NAME:+:$PXR_PLUGINPATH_NAME}"
 fi
+# Environment a script needs from launch (the GPU context reads NATRON_GPU and NATRON_GPU_DEVICE
+# before any script runs) goes in <script>.environment: one NAME=value per line, taken literally,
+# with blank lines and # comments skipped.
+ENV_FILE="${SCRIPT%.py}.environment"
+if [ -f "$ENV_FILE" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            '' | '#'*) continue ;;
+        esac
+        name="${line%%=*}"
+        if [ "$name" = "$line" ] || ! [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "$ENV_FILE: not a NAME=value line: $line" >&2
+            exit 2
+        fi
+        export "$name=${line#*=}"
+    done < "$ENV_FILE"
+fi
 
 if [ "$APPIMAGE" -eq 0 ] && [ ! -d "$OFX_PLUGIN_PATH" ]; then
     echo "OFX_PLUGIN_PATH $OFX_PLUGIN_PATH does not exist" >&2

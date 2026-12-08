@@ -3997,30 +3997,39 @@ struct USDTexturePaintDirect {
         // Whether only the settled part of the live stroke is laid, its last segment waiting for the pen.
         bool partial = false;
 
-        // live's backend, fallback reason and GPU time when last counted.
+        // The pen strokes of the item already counted, live's fallback reason then, and live's GPU time.
+        // Each pen-down of a multi-stroke item is a stroke of its own, all of them laid by one live stroke.
         struct Counted {
-            TexelSplat::BackendEnum backend = TexelSplat::eBackendNone;
+            std::size_t subStrokes = 0;
             std::string fallback;
             std::uint64_t deviceNs = 0;
         };
         Counted counted;
 
-        // Adds what live chose and spent on the GPU since the last count to the paint phase counters.
-        void countDevice()
+        // Counts each pen stroke of the item once, by the backend that first laid it, and adds the GPU
+        // time live spent since the last count.
+        void countDevice(std::size_t subStrokes)
         {
             PaintPhaseCounters& counters = paintPhaseCounters();
-            if ((counted.backend == TexelSplat::eBackendNone) && (live->backend() == TexelSplat::eBackendGpu)) {
-                ++counters.gpuDabStrokes;
-            }
-            counted.backend = live->backend();
-            const std::string& fallback = live->fallbackReason();
-            if (!fallback.empty() && (fallback != counted.fallback)) {
-                std::lock_guard<std::mutex> lock(counters.fallbacksMutex);
-                ++counters.gpuDabFallbacks[fallback];
-            }
-            counted.fallback = fallback;
             counters.gpuDabNs += (quint64)(live->deviceNs() - counted.deviceNs);
             counted.deviceNs = live->deviceNs();
+            if (live->backend() == TexelSplat::eBackendNone) {
+                return;
+            }
+            const quint64 fresh = (subStrokes > counted.subStrokes) ? (quint64)(subStrokes - counted.subStrokes) : 0;
+            counted.subStrokes = std::max(counted.subStrokes, subStrokes);
+            const std::string& fallback = live->fallbackReason();
+            if (live->backend() == TexelSplat::eBackendGpu) {
+                counters.gpuDabStrokes += fresh;
+            } else if (!fallback.empty()) {
+                // A pen stroke counted on the GPU that the device then dropped falls back as well.
+                const quint64 fallbacks = ((fresh == 0) && (counted.subStrokes > 0) && (fallback != counted.fallback)) ? 1 : fresh;
+                if (fallbacks > 0) {
+                    std::lock_guard<std::mutex> lock(counters.fallbacksMutex);
+                    counters.gpuDabFallbacks[fallback] += fallbacks;
+                }
+            }
+            counted.fallback = fallback;
         }
     };
 
@@ -4889,8 +4898,16 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     // The stroke being painted carries on from what it laid, whatever changed in it.
     const bool carry = (prefix + 1 == direct.laid.size()) && (prefix < items.size()) && direct.laid[prefix].live && (direct.laid[prefix].item == items[prefix].get()) && !direct.laid[prefix].weak.expired();
     bool replay = false;
+    // A stroke taken off and laid again in this pass, edited or replayed, keeps the count of its pen strokes.
+    std::map<const RotoDrawableItem*, USDTexturePaintDirect::Laid::Counted> recounted;
+    const auto keepCount = [&recounted](const USDTexturePaintDirect::Laid& entry) {
+        if (!entry.weak.expired()) {
+            recounted[entry.item] = entry.counted;
+        }
+    };
     while (direct.laid.size() > prefix + (carry ? 1 : 0)) {
         USDTexturePaintDirect::Laid& last = direct.laid.back();
+        keepCount(last);
         settle(last);
         std::vector<TexelPages::Snapshot> journal;
         std::string restoreError;
@@ -4901,6 +4918,9 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         direct.laid.pop_back();
     }
     if (replay) {
+        for (const USDTexturePaintDirect::Laid& entry : direct.laid) {
+            keepCount(entry);
+        }
         direct.pages->clear();
         direct.laid.clear();
         ++_directReplays;
@@ -4939,6 +4959,11 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             entry.item = items[i].get();
             entry.weak = items[i];
             entry.live.reset(new TexelSplat::LiveStroke);
+            std::map<const RotoDrawableItem*, USDTexturePaintDirect::Laid::Counted>::const_iterator kept = recounted.find(entry.item);
+            if (kept != recounted.end()) {
+                entry.counted.subStrokes = kept->second.subStrokes;
+                entry.counted.fallback = kept->second.fallback;
+            }
             direct.laid.push_back(std::move(entry));
         }
         USDTexturePaintDirect::Laid& entry = direct.laid.back();
@@ -4955,7 +4980,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 std::string paintError;
                 // A stroke that fails keeps its hash stale, so that the next reconcile carries on with it.
                 const bool painted = entry.live->paint(context, stroke, &paintError);
-                entry.countDevice();
+                entry.countDevice(stroke.points.size());
                 if (painted) {
                     break;
                 }

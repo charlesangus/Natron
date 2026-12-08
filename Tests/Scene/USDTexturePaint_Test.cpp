@@ -75,6 +75,7 @@
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/GpuContext.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
@@ -2326,6 +2327,114 @@ TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
     } else {
         EXPECT_EQ(phaseBefore.gpuDabStrokes, phase.gpuDabStrokes);
     }
+}
+
+namespace {
+// Puts the pen down again on stroke across (u, v): a multi-stroke's next pen stroke.
+void
+addPenStroke(const NodePtr& paint,
+             const RotoStrokeItemPtr& stroke,
+             double u,
+             double v)
+{
+    double x = 0.;
+    double y = 0.;
+
+    USDTexturePaintView::viewToPaintSpace(viewCamera().aspect, u, v, &x, &y);
+    stroke->appendPoint(true, RotoPoint(x - 20., y, 1., 1.));
+    stroke->appendPoint(false, RotoPoint(x, y, 1., 2.));
+    stroke->appendPoint(false, RotoPoint(x + 20., y, 1., 3.));
+    stroke->setStrokeFinished();
+    paint->getRotoContext()->refreshRotoPaintTree();
+}
+
+quint64
+fallbacksOf(const TexturePaintBase::PaintPhaseStats& stats,
+            const std::string& reason)
+{
+    std::map<std::string, quint64>::const_iterator it = stats.gpuDabFallbacks.find(reason);
+
+    return (it == stats.gpuDabFallbacks.end()) ? 0 : it->second;
+}
+
+quint64
+fallbacksOf(const TexturePaintBase::PaintPhaseStats& stats)
+{
+    quint64 total = 0;
+
+    for (const std::pair<const std::string, quint64>& reason : stats.gpuDabFallbacks) {
+        total += reason.second;
+    }
+
+    return total;
+}
+
+class GpuOffForTest {
+public:
+    GpuOffForTest()
+    {
+        GpuContextOptions options;
+        options.mode = GpuResolvedMode::Off;
+        _saved = appPTR->swapGpuContextForTests(std::unique_ptr<GpuContext>(new GpuContext(options)));
+    }
+
+    ~GpuOffForTest()
+    {
+        appPTR->swapGpuContextForTests(std::move(_saved));
+    }
+
+    GpuOffForTest(const GpuOffForTest&) = delete;
+    GpuOffForTest& operator=(const GpuOffForTest&) = delete;
+
+private:
+    std::unique_ptr<GpuContext> _saved;
+};
+} // anon namespace
+
+TEST_F(USDTexturePaintTest, DirectPenStrokesCountOnceEachOnTheGpuOrAsAFallback)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const int penStrokes = 4;
+    // One item of penStrokes pen strokes, then an item of one.
+    const auto paintStrokes = [&](const std::string& name) {
+        RotoStrokeItemPtr multi = addBrushStroke(paint, session, eRotoStrokeTypeSolid, name, kRedU, 0.5);
+        setColor(multi, 1., 0., 0.);
+        endStroke(paint);
+        awaitDirectCatchUp(paint, session);
+        for (int i = 1; i < penStrokes; ++i) {
+            addPenStroke(paint, multi, kRedU + 0.02 * i, 0.5);
+            endStroke(paint);
+            awaitDirectCatchUp(paint, session);
+        }
+        setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, name + "Single", kRedU, 0.45), 0., 1., 0.);
+        endStroke(paint);
+        awaitDirectCatchUp(paint, session);
+    };
+
+    const TexturePaintBase::PaintPhaseStats before = TexturePaintBase::getPaintPhaseStats();
+    paintStrokes("device");
+    const TexturePaintBase::PaintPhaseStats after = TexturePaintBase::getPaintPhaseStats();
+    if (gpuActive()) {
+        EXPECT_EQ(before.gpuDabStrokes + penStrokes + 1, after.gpuDabStrokes);
+        EXPECT_EQ(fallbacksOf(before), fallbacksOf(after));
+    } else {
+        EXPECT_EQ(before.gpuDabStrokes, after.gpuDabStrokes);
+        EXPECT_EQ(fallbacksOf(before, "no GPU") + penStrokes + 1, fallbacksOf(after, "no GPU"));
+    }
+
+    GpuOffForTest off;
+    const TexturePaintBase::PaintPhaseStats cpuBefore = TexturePaintBase::getPaintPhaseStats();
+    paintStrokes("cpu");
+    const TexturePaintBase::PaintPhaseStats cpuAfter = TexturePaintBase::getPaintPhaseStats();
+    EXPECT_EQ(cpuBefore.gpuDabStrokes, cpuAfter.gpuDabStrokes);
+    EXPECT_EQ(fallbacksOf(cpuBefore, "no GPU") + penStrokes + 1, fallbacksOf(cpuAfter, "no GPU"));
+    EXPECT_EQ(fallbacksOf(cpuBefore) + penStrokes + 1, fallbacksOf(cpuAfter));
 }
 
 TEST_F(USDTexturePaintTest, PaintMemoryHoldsPagesVersionsAndJournalsToOneBudget)

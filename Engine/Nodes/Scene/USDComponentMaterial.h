@@ -61,8 +61,8 @@ NATRON_NAMESPACE_ENTER
  * travels to the output. The layer holds a look baked from the Look input, or from the File
  * while the input is unconnected (SceneLook::bakeLook, with the materials under the source root
  * in a scope named mtl). The look's bindings land on every prim the Target Pattern matches in the
- * Scene input, by path or by name (SceneLook::matchByName), and its materials land once under
- * /ASSET/mtl. With a Variant Name the look is authored as that variant of the Variant Set on
+ * Scene input, by path or by name (SceneLook::matchByName), and its materials land once, each
+ * directly under /ASSET/mtl. With a Variant Name the look is authored as that variant of the Variant Set on
  * /ASSET; the viewer shows it through a layer flagged as context (SceneLayerEntry::context) that
  * publishing leaves out. The look is read without loading any payload. The node checks the result
  * (SceneLook::checkLook) and warns about the prims the look binds that the geometry lacks, or that

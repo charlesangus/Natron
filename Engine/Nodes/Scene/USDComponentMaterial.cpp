@@ -25,6 +25,7 @@
 
 #include "USDComponentMaterial.h"
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -220,8 +221,10 @@ USDComponentMaterial::initializeKnobs()
                              "such as /ASSET/geo//chair. Empty takes /ASSET/geo//<leaf>, where <leaf> is the last name of the "
                              "source root the look resolves to: a look baked at /chair lands on every prim named chair "
                              "under /ASSET/geo, such as /ASSET/geo/render/chair and /ASSET/geo/proxy/chair; a look whose "
-                             "source root is /ASSET lands on /ASSET. The look's materials land once under /ASSET/mtl, "
-                             "whatever the pattern matches."));
+                             "source root is /ASSET lands on /ASSET. A match inside another match is dropped, so a "
+                             "/ASSET/geo/render/chair/chair under /ASSET/geo/render/chair gets the look only through its "
+                             "parent. The look's materials land once directly under /ASSET/mtl, whatever the pattern "
+                             "matches."));
 
     KnobChoicePtr matchBy = createKnob<KnobChoice>(tr("Match By"));
     matchBy->setName(kUSDComponentMaterialParamMatchBy);
@@ -549,9 +552,23 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
     }
     LookMapping mapping;
     mapping.sourceRoot = sourceRoot;
-    mapping.targets = matched.paths;
-    mapping.materialsRoot = assetPath;
+    // A prim named like the source root often sits inside one, and a look cannot land on a target
+    // inside another target, so only the outermost matches are targets.
+    std::vector<PXR_NS::SdfPath> sortedMatches = matched.paths;
+    std::sort(sortedMatches.begin(), sortedMatches.end());
+    for (const PXR_NS::SdfPath& match : sortedMatches) {
+        if (mapping.targets.empty() || !match.HasPrefix(mapping.targets.back())) {
+            mapping.targets.push_back(match);
+        }
+    }
+    mapping.materialsScope = assetPath.AppendChild(PXR_NS::TfToken(kComponentMaterialScope));
     mapping.matchBy = matchBy;
+    for (const LookCollision& collision : SceneLook::materialCollisions(bakedLayer, mapping)) {
+        warnings += tr("%1 and %2 share a name; %2 lands as %3.")
+                        .arg(QString::fromStdString(collision.occupant.GetString()))
+                        .arg(QString::fromStdString(collision.source.GetString()))
+                        .arg(QString::fromStdString(collision.bakedAs.GetString()));
+    }
     if (matched.paths.empty()) {
         warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(pattern, matched, tr("the look's materials are added but bind nothing").toStdString()));
     } else if (matchBy == eLookMatchName) {
@@ -731,7 +748,9 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
             known = true;
         }
     }
-    if (!known) {
+    // With no target the look binds nothing, so there is nothing to check beyond the warning that
+    // the pattern matched nothing.
+    if (!known && !mapping.targets.empty()) {
         SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(*outputScene, args.context.loadSet, errorMessage);
         const PXR_NS::UsdStageRefPtr stage = lease.getStage();
         if (!stage) {

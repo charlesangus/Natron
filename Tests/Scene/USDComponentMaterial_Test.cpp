@@ -337,15 +337,16 @@ TEST_F(USDComponentMaterialTest, AssignChainBecomesMaterialVariant)
         variantBinds = variantBinds || (relationship->GetName().rfind(PXR_NS::UsdShadeTokens->materialBinding.GetString(), 0) == 0);
     }
     EXPECT_TRUE(variantBinds);
-    EXPECT_TRUE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET{mtl=cloth}geo/mats/Cloth"))));
-    EXPECT_FALSE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET/geo/mats/Cloth"))));
+    EXPECT_TRUE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET{mtl=cloth}mtl/Cloth"))));
+    EXPECT_FALSE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET{mtl=cloth}geo/mats/Cloth"))));
+    EXPECT_FALSE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET/mtl/Cloth"))));
 
     std::string error;
     SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
     const PXR_NS::UsdStageRefPtr stage = lease.getStage();
     ASSERT_TRUE(bool(stage)) << error;
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/ASSET/geo/chair/seat")).IsValid());
-    EXPECT_EQ("/ASSET/geo/mats/Cloth", boundMaterial(stage, "/ASSET/geo/chair/seat"));
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundMaterial(stage, "/ASSET/geo/chair/seat"));
 }
 
 TEST_F(USDComponentMaterialTest, BakedLookBindsRenderChairByPath)
@@ -488,6 +489,135 @@ TEST_F(USDComponentMaterialTest, TargetPatternMatchingNothingWarns)
     const QString text = message(node, &type);
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_TRUE(text.contains(QString::fromUtf8("/ASSET/geo//table"))) << text.toStdString();
+    EXPECT_FALSE(text.contains(QString::fromUtf8("/chair/seat"))) << text.toStdString();
+    EXPECT_FALSE(text.contains(QString::fromUtf8("lands by"))) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, DefaultPatternKeepsTheOutermostMatch)
+{
+    const std::string nested = geometry("chair", std::string(kSeatWithTop) + "    def Xform \"chair\"\n    {\n    }\n");
+    NodePtr node = material(component(nested, kProxy), chairLook("Cloth"), "cloth");
+    ASSERT_TRUE(bool(node));
+
+    const ScenePayload payload = evaluate(node);
+    std::string error;
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE(bool(stage)) << error;
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundMaterial(stage, "/ASSET/geo/render/chair/seat"));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/ASSET/geo/render/chair/chair/seat")).IsValid());
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, MaterialsInsideTheRootLandInTheMaterialScope)
+{
+    const std::string source = "#usda 1.0\n"
+                               "def Xform \"chair\"\n{\n"
+        + std::string(kSeatWithTop)
+        + "    def Mesh \"legs\"\n    {\n    }\n"
+          "    def Scope \"Materials\"\n    {\n"
+          "        def Material \"Cloth\"\n        {\n        }\n"
+          "    }\n"
+          "    def Xform \"trim\"\n    {\n"
+          "        def Material \"Paint\"\n        {\n        }\n"
+          "    }\n"
+          "}\n"
+          "def Scope \"materials\"\n{\n"
+          "    def Material \"Cloth\"\n    {\n    }\n"
+          "}\n";
+    NodePtr seat = assign(reading("inside.usda", source), "/chair/seat", "/chair/Materials/Cloth");
+    NodePtr legs = assign(seat, "/chair/legs", "/materials/Cloth");
+    NodePtr top = assign(legs, "/chair/seat/top", "/chair/trim/Paint");
+    NodePtr bake = after(PLUGINID_NATRON_USDBAKELOOK, after(PLUGINID_NATRON_USDLAYERBREAK, top));
+    ASSERT_TRUE(bool(bake));
+    setString(bake, kUSDBakeLookParamRootPrim, "/chair");
+    NodePtr node = material(component(chairGeometry("chair"), std::string()), bake, "cloth");
+    ASSERT_TRUE(bool(node));
+
+    const ScenePayload payload = evaluate(node);
+    std::string error;
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE(bool(stage)) << error;
+    // The material moved into the look's own mtl scope keeps its name; the other Cloth is numbered.
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundMaterial(stage, "/ASSET/geo/chair/legs"));
+    EXPECT_EQ("/ASSET/mtl/Cloth_1", boundMaterial(stage, "/ASSET/geo/chair/seat"));
+    EXPECT_EQ("/ASSET/mtl/Paint", boundMaterial(stage, "/ASSET/geo/chair/seat/top"));
+    for (const char* stray : { "/ASSET/Materials", "/ASSET/trim", "/ASSET/seat", "/ASSET/geo/chair/Materials", "/ASSET/geo/chair/trim" }) {
+        EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(stray)).IsValid()) << stray;
+    }
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/ASSET/mtl/Cloth_1"))) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, NameModeSharedPrimTakesTheFirstLookPrim)
+{
+    const char* const source = "#usda 1.0\n"
+                               "def Xform \"chair\"\n{\n"
+                               "    def Mesh \"seat\"\n    {\n    }\n"
+                               "    def Xform \"back\"\n    {\n"
+                               "        def Mesh \"seat\"\n        {\n        }\n"
+                               "    }\n"
+                               "}\n"
+                               "def Scope \"materials\"\n{\n"
+                               "    def Material \"Cloth\"\n    {\n    }\n"
+                               "    def Material \"Wood\"\n    {\n    }\n"
+                               "}\n";
+    NodePtr seat = assign(reading("shared.usda", source), "/chair/seat", "/materials/Cloth");
+    NodePtr back = assign(seat, "/chair/back/seat", "/materials/Wood");
+    NodePtr bake = after(PLUGINID_NATRON_USDBAKELOOK, after(PLUGINID_NATRON_USDLAYERBREAK, back));
+    ASSERT_TRUE(bool(bake));
+    setString(bake, kUSDBakeLookParamRootPrim, "/chair");
+    NodePtr node = material(component(geometry("stool", "    def Mesh \"seat\"\n    {\n    }\n"), std::string()), bake, "cloth");
+    ASSERT_TRUE(bool(node));
+    setString(node, kUSDComponentMaterialParamTargetPattern, "/ASSET/geo/stool");
+    setMatchBy(node, eLookMatchName);
+
+    const ScenePayload payload = evaluate(node);
+    std::string error;
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE(bool(stage)) << error;
+    // /chair/back/seat sorts before /chair/seat.
+    EXPECT_EQ("/ASSET/mtl/Wood", boundMaterial(stage, "/ASSET/geo/stool/seat"));
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/ASSET/geo/stool/seat takes the bindings of /chair/back/seat, not those of /chair/seat"))) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, NameModeSubsetNeedsItsParentMatched)
+{
+    const std::string bench = std::string("    def Mesh \"bench\"\n    {\n"
+                                          "        int[] faceVertexCounts = [3, 3]\n"
+                                          "        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]\n"
+                                          "        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                                          "        def GeomSubset \"top\"\n        {\n"
+                                          "            uniform token elementType = \"face\"\n"
+                                          "            uniform token familyName = \"materialBind\"\n"
+                                          "            int[] indices = [0]\n"
+                                          "        }\n"
+                                          "    }\n");
+    NodePtr node = material(component(geometry("stool", std::string(kSeatWithTop) + bench), std::string()), chairLook("Cloth"), "cloth");
+    ASSERT_TRUE(bool(node));
+    setString(node, kUSDComponentMaterialParamTargetPattern, "/ASSET/geo/stool");
+    setMatchBy(node, eLookMatchName);
+
+    const ScenePayload payload = evaluate(node);
+    std::string error;
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    ASSERT_TRUE(bool(stage)) << error;
+    EXPECT_EQ("/ASSET/mtl/Metal", boundMaterial(stage, "/ASSET/geo/stool/seat/top"));
+    EXPECT_EQ("", boundMaterial(stage, "/ASSET/geo/stool/bench/top"));
+    EXPECT_EQ("", boundMaterial(stage, "/ASSET/geo/stool/bench"));
 }
 
 TEST_F(USDComponentMaterialTest, MissingPrimsWarnWithTheTargets)

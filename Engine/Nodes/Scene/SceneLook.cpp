@@ -542,9 +542,19 @@ scaleTimeSamples(const PXR_NS::VtValue& samples,
     return PXR_NS::VtValue(scaled);
 }
 
+const PXR_NS::TfToken&
+scopeTypeName()
+{
+    static const PXR_NS::TfToken name("Scope");
+
+    return name;
+}
+
 // Creates the ancestors of path in out, keeping the specifier and type the look gives them. With
-// to set, path lies under to, moved there from from in the look: its ancestors below to take those
-// of the look's prims they came from, and to and its own ancestors, which the scene has, are overs.
+// to set, path lies under to, moved there from from in the look: its ancestors below to take the
+// specifiers of the look's prims they came from, and to and its own ancestors, which the scene has,
+// are overs. Those moved ancestors keep only a Scope type: the scene's own prims of that name may
+// sit elsewhere, and a copied geometry type would add stray geometry there.
 bool
 defineAncestors(const PXR_NS::SdfLayerHandle& look,
                 const PXR_NS::SdfLayerHandle& out,
@@ -573,8 +583,32 @@ defineAncestors(const PXR_NS::SdfLayerHandle& look,
         }
         if (source) {
             spec->SetSpecifier(source->GetSpecifier());
-            spec->SetTypeName(source->GetTypeName().GetString());
+            if (to.IsEmpty() || (source->GetTypeName() == scopeTypeName())) {
+                spec->SetTypeName(source->GetTypeName().GetString());
+            }
         }
+    }
+
+    return true;
+}
+
+// Makes scope a defined prim in out, so the prims under it are defined over a scene that lacks it.
+// A type out already gives it stays.
+bool
+defineScope(const PXR_NS::SdfLayerHandle& out,
+            const PXR_NS::SdfPath& scope)
+{
+    PXR_NS::SdfPrimSpecHandle spec = out->GetPrimAtPath(scope);
+
+    if (!spec) {
+        spec = PXR_NS::SdfCreatePrimInLayer(out, scope);
+    }
+    if (!spec) {
+        return false;
+    }
+    spec->SetSpecifier(PXR_NS::SdfSpecifierDef);
+    if (spec->GetTypeName().IsEmpty()) {
+        spec->SetTypeName(scopeTypeName().GetString());
     }
 
     return true;
@@ -653,21 +687,25 @@ copySubtree(const PXR_NS::SdfLayerHandle& look,
     return PXR_NS::SdfCopySpec(look, source, out, destination, copyValue, copyChildren);
 }
 
-const PXR_NS::TfToken&
-materialTypeName()
+// Shaders and node graphs outside a material are what its connections reach, so they move with the
+// materials rather than being matched or placed like geometry.
+bool
+isShadingType(const PXR_NS::TfToken& typeName)
 {
-    static const PXR_NS::TfToken name("Material");
+    static const PXR_NS::TfToken material("Material");
+    static const PXR_NS::TfToken nodeGraph("NodeGraph");
+    static const PXR_NS::TfToken shader("Shader");
 
-    return name;
+    return (typeName == material) || (typeName == nodeGraph) || (typeName == shader);
 }
 
-// The Material prims the look defines under prim, not looking inside them.
+// The shading prims the look defines under prim, not looking inside them.
 void
 collectMaterials(const PXR_NS::SdfPrimSpecHandle& prim,
                  PXR_NS::SdfPathVector* materials)
 {
     for (const PXR_NS::SdfPrimSpecHandle& child : prim->GetNameChildren()) {
-        if (child->GetTypeName() == materialTypeName()) {
+        if (isShadingType(child->GetTypeName())) {
             materials->push_back(child->GetPath());
         } else {
             collectMaterials(child, materials);
@@ -675,17 +713,87 @@ collectMaterials(const PXR_NS::SdfPrimSpecHandle& prim,
     }
 }
 
-bool
-inMaterial(const PXR_NS::SdfPath& path,
+// The shading prim of materials that holds path; empty when none does.
+PXR_NS::SdfPath
+materialOf(const PXR_NS::SdfPath& path,
            const PXR_NS::SdfPathVector& materials)
 {
     for (const PXR_NS::SdfPath& material : materials) {
         if (path.HasPrefix(material)) {
-            return true;
+            return material;
         }
     }
 
-    return false;
+    return PXR_NS::SdfPath();
+}
+
+bool
+inMaterial(const PXR_NS::SdfPath& path,
+           const PXR_NS::SdfPathVector& materials)
+{
+    return !materialOf(path, materials).IsEmpty();
+}
+
+struct LookShading {
+    // The look's shading prims under the source root, in path order.
+    PXR_NS::SdfPathVector materials;
+    // Where each of them lands under LookMapping::materialsScope; empty without one.
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> placed;
+    std::vector<LookCollision> collisions;
+};
+
+LookShading
+lookShading(const PXR_NS::SdfLayerHandle& look,
+            const LookMapping& mapping)
+{
+    LookShading shading;
+    const PXR_NS::SdfPath& root = mapping.sourceRoot;
+    const PXR_NS::SdfPrimSpecHandle rootSpec = (look && root.IsPrimPath()) ? look->GetPrimAtPath(root) : PXR_NS::SdfPrimSpecHandle();
+
+    if (!rootSpec) {
+        return shading;
+    }
+    collectMaterials(rootSpec, &shading.materials);
+    std::sort(shading.materials.begin(), shading.materials.end());
+    const PXR_NS::SdfPath& scope = mapping.materialsScope;
+    if (!scope.IsPrimPath() || scope.IsAbsoluteRootPath()) {
+        return shading;
+    }
+    // Those already in the look's own scope of that name keep their names before any other.
+    const PXR_NS::SdfPath ownScope = root.AppendChild(scope.GetNameToken());
+    PXR_NS::SdfPathVector ordered;
+    for (const PXR_NS::SdfPath& material : shading.materials) {
+        if (material.GetParentPath() == ownScope) {
+            ordered.push_back(material);
+        }
+    }
+    for (const PXR_NS::SdfPath& material : shading.materials) {
+        if (material.GetParentPath() != ownScope) {
+            ordered.push_back(material);
+        }
+    }
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> takenBy;
+    for (const PXR_NS::SdfPath& source : ordered) {
+        PXR_NS::SdfPath candidate = scope.AppendChild(source.GetNameToken());
+        PXR_NS::SdfPath firstOccupant;
+        for (int n = 1;; ++n) {
+            const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::const_iterator taken = takenBy.find(candidate);
+            if (taken == takenBy.end()) {
+                break;
+            }
+            if (firstOccupant.IsEmpty()) {
+                firstOccupant = taken->second;
+            }
+            candidate = scope.AppendChild(PXR_NS::TfToken(source.GetName() + "_" + std::to_string(n)));
+        }
+        if (!firstOccupant.IsEmpty()) {
+            shading.collisions.push_back(LookCollision { firstOccupant, source, candidate });
+        }
+        takenBy[candidate] = source;
+        shading.placed[source] = candidate;
+    }
+
+    return shading;
 }
 
 using LookNames = std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>;
@@ -695,7 +803,7 @@ using PlaceFn = std::function<PXR_NS::SdfPathVector(const PXR_NS::SdfPath&)>;
 PXR_NS::SdfPathVector
 placePath(const PXR_NS::SdfPath& path,
           const LookMapping& mapping,
-          const PXR_NS::SdfPathVector& materials,
+          const LookShading& shading,
           const PXR_NS::SdfPath& target,
           const LookNames* named)
 {
@@ -704,8 +812,14 @@ placePath(const PXR_NS::SdfPath& path,
     if (!path.HasPrefix(root)) {
         return PXR_NS::SdfPathVector(1, path);
     }
-    if (inMaterial(path, materials)) {
-        return PXR_NS::SdfPathVector(1, path.ReplacePrefix(root, mapping.materialsRoot.IsEmpty() ? target : mapping.materialsRoot));
+    const PXR_NS::SdfPath material = materialOf(path, shading.materials);
+    if (!material.IsEmpty()) {
+        const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::const_iterator placed = shading.placed.find(material);
+        if (placed != shading.placed.end()) {
+            return PXR_NS::SdfPathVector(1, path.ReplacePrefix(material, placed->second));
+        }
+
+        return PXR_NS::SdfPathVector(1, path.ReplacePrefix(root, target));
     }
     if (!named) {
         return PXR_NS::SdfPathVector(1, path.ReplacePrefix(root, target));
@@ -734,7 +848,7 @@ listOpItems(const PXR_NS::SdfPathListOp& op)
 {
     PXR_NS::SdfPathVector items;
 
-    for (const PXR_NS::SdfPathVector& list : { op.GetExplicitItems(), op.GetAddedItems(), op.GetPrependedItems(), op.GetAppendedItems(), op.GetDeletedItems(), op.GetOrderedItems() }) {
+    for (const PXR_NS::SdfPathVector& list : { op.GetExplicitItems(), op.GetPrependedItems(), op.GetAppendedItems(), op.GetDeletedItems() }) {
         items.insert(items.end(), list.begin(), list.end());
     }
 
@@ -766,11 +880,9 @@ placeListOp(const PXR_NS::SdfPathListOp& op,
 
         return placed;
     }
-    placed.SetAddedItems(placeItems(op.GetAddedItems()));
     placed.SetPrependedItems(placeItems(op.GetPrependedItems()));
     placed.SetAppendedItems(placeItems(op.GetAppendedItems()));
     placed.SetDeletedItems(placeItems(op.GetDeletedItems()));
-    placed.SetOrderedItems(placeItems(op.GetOrderedItems()));
 
     return placed;
 }
@@ -840,8 +952,7 @@ removeMaterials(const PXR_NS::SdfLayerHandle& out,
 }
 
 // Copies the properties and applied API schemas of the look's prim at source onto an over at
-// destination in out. A property out already holds there stays: it came from another look prim
-// that matched the same prim, and only one of them can bind it.
+// destination in out, leaving any property out already holds there.
 bool
 copyOnto(const PXR_NS::SdfLayerHandle& look,
          const PXR_NS::SdfPath& source,
@@ -862,7 +973,7 @@ copyOnto(const PXR_NS::SdfLayerHandle& look,
         return false;
     }
     PXR_NS::SdfTokenListOp schemas;
-    if (look->HasField(source, PXR_NS::SdfFieldKeys->APISchemas, &schemas)) {
+    if (look->HasField(source, PXR_NS::UsdTokens->apiSchemas, &schemas)) {
         ComposedCopy::Copier::addApiSchemas(onto, schemas.GetAppliedItems());
     }
     for (const PXR_NS::SdfPropertySpecHandle& property : from->GetProperties()) {
@@ -898,7 +1009,7 @@ namedLookPrims(const PXR_NS::SdfLayerHandle& look,
         if (path.ContainsPrimVariantSelection() || inMaterial(path, materials)) {
             return;
         }
-        if (path.IsPrimPath() && look->HasField(path, PXR_NS::SdfFieldKeys->APISchemas)) {
+        if (path.IsPrimPath() && look->HasField(path, PXR_NS::UsdTokens->apiSchemas)) {
             add(path);
         }
         if (!path.IsPropertyPath()) {
@@ -1166,7 +1277,7 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
     std::string scratchError;
     std::string* error = errorMessage ? errorMessage : &scratchError;
     const PXR_NS::SdfPath& sourceRoot = mapping.sourceRoot;
-    const PXR_NS::SdfPath& materialsRoot = mapping.materialsRoot;
+    const PXR_NS::SdfPath& materialsScope = mapping.materialsScope;
 
     *found = LookRemapReport();
     const auto fail = [&error](const QString& message) {
@@ -1183,8 +1294,8 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
     if (!sourceRoot.IsPrimPath() || sourceRoot.IsAbsoluteRootPath()) {
         return fail(EffectInstance::tr("The source root must be a prim path."));
     }
-    if (!materialsRoot.IsEmpty() && (!materialsRoot.IsPrimPath() || materialsRoot.IsAbsoluteRootPath())) {
-        return fail(EffectInstance::tr("%1 is not a prim path.").arg(pathName(materialsRoot)));
+    if (!materialsScope.IsEmpty() && (!materialsScope.IsPrimPath() || materialsScope.IsAbsoluteRootPath())) {
+        return fail(EffectInstance::tr("%1 is not a prim path.").arg(pathName(materialsScope)));
     }
     const PXR_NS::SdfPrimSpecHandle rootSpec = look->GetPrimAtPath(sourceRoot);
     if (!rootSpec) {
@@ -1205,21 +1316,16 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
             return fail(EffectInstance::tr("The target %1 is inside the target %2.").arg(pathName(target), pathName(sortedTargets[i - 1])));
         }
     }
-    PXR_NS::SdfPathVector materials;
-    collectMaterials(rootSpec, &materials);
-    const bool materialsOnce = !materialsRoot.IsEmpty();
-    const bool materialsRideAlong = materialsOnce && std::binary_search(sortedTargets.begin(), sortedTargets.end(), materialsRoot);
-    if (materialsOnce) {
-        for (const PXR_NS::SdfPath& target : sortedTargets) {
-            if (target == materialsRoot) {
-                continue;
-            }
-            for (const PXR_NS::SdfPath& material : materials) {
-                const PXR_NS::SdfPath placed = material.ReplacePrefix(sourceRoot, materialsRoot);
-                if (placed.HasPrefix(target) || target.HasPrefix(placed)) {
-                    return fail(EffectInstance::tr("The look's material %1 would land at %2, which overlaps the target %3.")
-                                    .arg(pathName(material), pathName(placed), pathName(target)));
-                }
+    const LookShading shading = lookShading(look, mapping);
+    const PXR_NS::SdfPathVector& materials = shading.materials;
+    const bool materialsOnce = !materialsScope.IsEmpty();
+    // A target above the scope is fine: the shading prims are copied after every target, over
+    // whatever the target's copy left there.
+    for (const PXR_NS::SdfPath& target : sortedTargets) {
+        for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& placed : shading.placed) {
+            if (target.HasPrefix(placed.second)) {
+                return fail(EffectInstance::tr("The look's material %1 would land at %2, which holds the target %3.")
+                                .arg(pathName(placed.first), pathName(placed.second), pathName(target)));
             }
         }
     }
@@ -1270,15 +1376,15 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
             const std::map<PXR_NS::SdfPath, LookNames>::const_iterator names = mapping.named.find(target);
             named = (names != mapping.named.end()) ? &names->second : &noNames;
         }
-        const PlaceFn place = [&mapping, &materials, &target, named](const PXR_NS::SdfPath& path) {
-            return placePath(path, mapping, materials, target, named);
+        const PlaceFn place = [&mapping, &shading, &target, named](const PXR_NS::SdfPath& path) {
+            return placePath(path, mapping, shading, target, named);
         };
         const QString failed = EffectInstance::tr("USD could not copy the look to %1.").arg(pathName(target));
         if (!byName) {
             if (!defineAncestors(look, out, target) || !copySubtree(look, sourceRoot, out, target, sourceRoot, target, timeScale)) {
                 return fail(failed);
             }
-            if (materialsOnce && (target != materialsRoot)) {
+            if (materialsOnce) {
                 removeMaterials(out, sourceRoot, target, materials);
             }
             placeSubtree(look, sourceRoot, out, target, place);
@@ -1298,20 +1404,41 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
                 }
             }
         }
-        if ((!materialsOnce || (target == materialsRoot)) && !copyMaterials(target, place)) {
+        if (!materialsOnce && !copyMaterials(target, place)) {
             return fail(failed);
         }
     }
-    if (materialsOnce && !materialsRideAlong) {
-        const PlaceFn place = [&mapping, &materials, &materialsRoot](const PXR_NS::SdfPath& path) {
-            return placePath(path, mapping, materials, materialsRoot, nullptr);
+    if (materialsOnce && !materials.empty()) {
+        // A path from a material into the geometry under the source root can follow one target
+        // only; it follows the first.
+        const PXR_NS::SdfPath first = sortedTargets.empty() ? sourceRoot : sortedTargets.front();
+        const LookNames* named = nullptr;
+        if (byName && !sortedTargets.empty()) {
+            const std::map<PXR_NS::SdfPath, LookNames>::const_iterator names = mapping.named.find(first);
+            named = (names != mapping.named.end()) ? &names->second : &noNames;
+        }
+        const PlaceFn place = [&mapping, &shading, &first, named](const PXR_NS::SdfPath& path) {
+            return placePath(path, mapping, shading, first, named);
         };
-        if (!copyMaterials(materialsRoot, place)) {
-            return fail(EffectInstance::tr("USD could not copy the look's materials to %1.").arg(pathName(materialsRoot)));
+        if (!defineScope(out, materialsScope)) {
+            return fail(EffectInstance::tr("USD could not author %1.").arg(pathName(materialsScope)));
+        }
+        for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& placed : shading.placed) {
+            if (!copySubtree(look, placed.first, out, placed.second, placed.first, placed.second, timeScale)) {
+                return fail(EffectInstance::tr("USD could not copy the look's material %1 to %2.").arg(pathName(placed.first), pathName(placed.second)));
+            }
+            placeSubtree(look, placed.first, out, placed.second, place);
         }
     }
 
     return true;
+}
+
+std::vector<LookCollision>
+materialCollisions(const PXR_NS::SdfLayerHandle& look,
+                   const LookMapping& mapping)
+{
+    return lookShading(look, mapping).collisions;
 }
 
 LookNameReport
@@ -1332,9 +1459,7 @@ matchByName(const PXR_NS::UsdStageRefPtr& stage,
     if (!rootSpec) {
         return report;
     }
-    PXR_NS::SdfPathVector materials;
-    collectMaterials(rootSpec, &materials);
-    const std::set<PXR_NS::SdfPath> lookPrims = namedLookPrims(look, root, materials);
+    const std::set<PXR_NS::SdfPath> lookPrims = namedLookPrims(look, root, lookShading(look, *mapping).materials);
     PXR_NS::SdfPathVector targets = mapping->targets;
     std::sort(targets.begin(), targets.end());
     targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
@@ -1343,6 +1468,7 @@ matchByName(const PXR_NS::UsdStageRefPtr& stage,
     for (const PXR_NS::SdfPath& target : targets) {
         LookNames& named = mapping->named[target];
         std::map<PXR_NS::TfToken, std::vector<PXR_NS::UsdPrim>> byName;
+        std::size_t unloaded = 0;
         const PXR_NS::UsdPrim targetPrim = stage->GetPrimAtPath(target);
         if (targetPrim) {
             const PXR_NS::UsdPrimRange range(targetPrim, PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract));
@@ -1353,25 +1479,36 @@ matchByName(const PXR_NS::UsdStageRefPtr& stage,
                     return report;
                 }
                 if (prim.HasAuthoredPayloads() && !prim.IsLoaded()) {
-                    ++report.unloadedCount;
+                    ++unloaded;
                 }
                 if (prim.GetPath() != target) {
                     byName[prim.GetName()].push_back(prim);
                 }
             }
         }
-        for (const PXR_NS::SdfPath& lookPrim : lookPrims) {
+        report.unloadedCount += unloaded;
+        // The matches of any look prim, by its path; a subset's parent need not be one of lookPrims.
+        std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector> resolved;
+        std::function<PXR_NS::SdfPathVector(const PXR_NS::SdfPath&)> matchesOf = [&](const PXR_NS::SdfPath& lookPrim) -> PXR_NS::SdfPathVector {
+            const std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>::const_iterator known = resolved.find(lookPrim);
+            if (known != resolved.end()) {
+                return known->second;
+            }
             const PXR_NS::SdfPath lookParent = lookPrim.GetParentPath();
             PXR_NS::SdfPathVector matches;
             const std::map<PXR_NS::TfToken, std::vector<PXR_NS::UsdPrim>>::const_iterator candidates = byName.find(lookPrim.GetNameToken());
             if (candidates != byName.end()) {
                 for (const PXR_NS::UsdPrim& candidate : candidates->second) {
-                    // Subsets share names such as "top" across meshes, so one belongs to the mesh
-                    // that matches the look prim's parent.
+                    // Subsets share names such as "top" across meshes, so one belongs to a mesh
+                    // that the look prim's parent matches.
                     if (candidate.IsA<PXR_NS::UsdGeomSubset>()) {
                         const PXR_NS::SdfPath parent = candidate.GetPath().GetParentPath();
-                        const bool sameParent = (lookParent == root) ? (parent == target) : (parent.GetNameToken() == lookParent.GetNameToken());
-                        if (!sameParent) {
+                        bool underMatch = (parent == target);
+                        if (lookParent != root) {
+                            const PXR_NS::SdfPathVector parents = matchesOf(lookParent);
+                            underMatch = std::binary_search(parents.begin(), parents.end(), parent);
+                        }
+                        if (!underMatch) {
                             continue;
                         }
                     }
@@ -1379,15 +1516,30 @@ matchByName(const PXR_NS::UsdStageRefPtr& stage,
                 }
             }
             std::sort(matches.begin(), matches.end());
-            if (matches.empty()) {
+            resolved[lookPrim] = matches;
+
+            return matches;
+        };
+        for (const PXR_NS::SdfPath& lookPrim : lookPrims) {
+            const PXR_NS::SdfPathVector matches = matchesOf(lookPrim);
+            if (matches.empty() && (unloaded > 0)) {
+                noteFinding(&report.unsearched, &report.unsearchedCount, LookNameMiss { lookPrim, target });
+            } else if (matches.empty()) {
                 noteFinding(&report.unmatched, &report.unmatchedCount, LookNameMiss { lookPrim, target });
             } else if (matches.size() > 1) {
                 noteFinding(&report.ambiguous, &report.ambiguousCount, LookNameAmbiguity { lookPrim, target, matches });
             }
+            // One prim takes one look prim's bindings, the first in path order: with several, direct
+            // bindings and collection bindings would each settle on a different one.
+            PXR_NS::SdfPathVector kept;
             for (const PXR_NS::SdfPath& match : matches) {
-                claimed[match].push_back(lookPrim);
+                PXR_NS::SdfPathVector& claim = claimed[match];
+                claim.push_back(lookPrim);
+                if (claim.size() == 1) {
+                    kept.push_back(match);
+                }
             }
-            named[lookPrim] = matches;
+            named[lookPrim] = kept;
         }
     }
     for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPathVector>& claim : claimed) {
@@ -1427,9 +1579,14 @@ describeNameMatches(const LookNameReport& report)
     if (report.sharedCount > 0) {
         QStringList named;
         for (const LookNameShare& share : report.shared) {
-            named += EffectInstance::tr("%1 is matched by %2").arg(pathName(share.prim), namePaths(share.lookPrims, share.lookPrims.size()));
+            if (share.lookPrims.empty()) {
+                continue;
+            }
+            const std::vector<PXR_NS::SdfPath> losers(share.lookPrims.begin() + 1, share.lookPrims.end());
+            named += EffectInstance::tr("%1 takes the bindings of %2, not those of %3")
+                         .arg(pathName(share.prim), pathName(share.lookPrims.front()), namePaths(losers, losers.size()));
         }
-        lines += EffectInstance::tr("Several look prims match these prims by name, and only one of their bindings holds: %1").arg(more(named, report.sharedCount));
+        lines += EffectInstance::tr("Several look prims match these prims by name, and each prim takes only the first one's bindings: %1").arg(more(named, report.sharedCount));
     }
     if (report.unmatchedCount > 0) {
         QStringList named;
@@ -1438,7 +1595,15 @@ describeNameMatches(const LookNameReport& report)
         }
         lines += EffectInstance::tr("These look prims match no prim by name, so their bindings bind nothing: %1").arg(more(named, report.unmatchedCount));
     }
-    if (report.unloadedCount > 0) {
+    if (report.unsearchedCount > 0) {
+        QStringList named;
+        for (const LookNameMiss& miss : report.unsearched) {
+            named += EffectInstance::tr("%1 under %2").arg(pathName(miss.lookPrim), pathName(miss.target));
+        }
+        lines += EffectInstance::tr("%1 prims under the targets have payloads that are not loaded and were not searched by name. These look prims match no loaded prim and may match inside them: %2")
+                     .arg(static_cast<qulonglong>(report.unloadedCount))
+                     .arg(more(named, report.unsearchedCount));
+    } else if (report.unloadedCount > 0) {
         lines += EffectInstance::tr("%1 prims under the targets have payloads that are not loaded, so the prims inside them were not matched by name.")
                      .arg(static_cast<qulonglong>(report.unloadedCount));
     }
@@ -1506,10 +1671,7 @@ checkLook(const PXR_NS::UsdStageRefPtr& stage,
     std::stable_sort(bound.begin(), bound.end(), [](const BoundPrim& a, const BoundPrim& b) {
         return a.prim < b.prim;
     });
-    PXR_NS::SdfPathVector materials;
-    if (const PXR_NS::SdfPrimSpecHandle rootSpec = look->GetPrimAtPath(mapping.sourceRoot)) {
-        collectMaterials(rootSpec, &materials);
-    }
+    const LookShading shading = lookShading(look, mapping);
     const bool byName = (mapping.matchBy == eLookMatchName) && !mapping.targets.empty();
     const LookNames noNames;
 
@@ -1531,8 +1693,8 @@ checkLook(const PXR_NS::UsdStageRefPtr& stage,
             const std::map<PXR_NS::SdfPath, LookNames>::const_iterator names = mapping.named.find(target);
             named = (names != mapping.named.end()) ? &names->second : &noNames;
         }
-        const auto place = [&mapping, &materials, &target, named](const PXR_NS::SdfPath& path) {
-            return placePath(path, mapping, materials, target, named);
+        const auto place = [&mapping, &shading, &target, named](const PXR_NS::SdfPath& path) {
+            return placePath(path, mapping, shading, target, named);
         };
         // A prim bound by several look bindings resolves to one of them; any of those is the look winning.
         std::map<std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::set<PXR_NS::SdfPath>> lookMaterials;

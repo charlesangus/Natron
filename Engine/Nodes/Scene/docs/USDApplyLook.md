@@ -50,14 +50,20 @@ mode is weaker than the matched prims' own opinions, as described below.
     `/set/chairs/chair_01/seat`.
   - Name binds every prim under the match with the same name, wherever it sits:
     the look's `/chair/seat` binds `/set/stool/legs/seat`. A GeomSubset binds
-    the subset of the same name under a prim named like the look's parent of
-    it. A binding on the Source Root binds the match itself. A look prim
-    matching several prims binds all of them and the node warns, naming them; a
-    look prim matching none, and a prim matched by several look prims, of which
-    only one binding holds, warn too. Prims below a payload the viewer has not
-    loaded are not matched, and the node says how many were skipped. The
-    materials under the Source Root still land at the same path under each
-    match as in Path mode.
+    the subset of the same name only under a prim its look parent matched. A
+    binding on the Source Root binds the match itself. A look prim matching
+    several prims binds all of them and the node warns, naming them; a look
+    prim matching none warns too. When several look prims match one prim, only
+    the first of them in path order binds it, and the node warns, naming the
+    prim, that look prim and the others. Prims below a payload the viewer has not loaded are not searched:
+    the node says how many payloads were skipped, and names the look prims that
+    matched nothing as ones that may match inside them rather than as missing.
+    A collection binding that selects its members by expression keeps its
+    expression with only the Source Root swapped for the match, so its members
+    are found by path, not by name. The materials under the Source Root, and any
+    node graphs and shaders outside a material, still land at the same path
+    under each match as in Path mode; the prims between the match and them
+    carry no type unless the look makes them Scopes.
 
 The Look input is read in full below any USDLayerBreak upstream of it: its
 layers under the break are flattened into one, so only the look, not the stage

@@ -8,9 +8,14 @@ USDComponentMaterial for one more material variant, or to a USDComponentOutput.
 The look comes from the **Look** input, whose layers are read without loading any
 payload, or from **File** while the input is unconnected. The node bakes it at
 the source root, with the materials that lie outside the root moved under it into a
-scope named `mtl`. The look's materials land once, under `/ASSET` (so its `mtl`
-scope becomes `/ASSET/mtl`), and its bindings land on every prim of the Scene
-input the **Target Pattern** matches, each binding naming those materials.
+scope named `mtl`. The look's shading prims (its materials, and any node graphs
+and shaders outside a material) land once, each directly under `/ASSET/mtl` by
+its own name, wherever it sat under the source root: `/chair/Materials/Cloth`
+lands at `/ASSET/mtl/Cloth`. Those already in the look's own `mtl` scope keep
+their names first; another with a name already taken lands as `<name>_1`,
+`<name>_2` and so on, and the node warns, naming both. The look's bindings land
+on every prim of the Scene input the **Target Pattern** matches, each binding
+naming those materials.
 
 - **File** is a look file, such as one a USDWrite wrote from a USDBakeLook.
   **Reload** reads it, and the files it brings in, again.
@@ -23,8 +28,11 @@ input the **Target Pattern** matches, each binding naming those materials.
   knob's tooltip shows: a look baked at `/chair` lands on every prim named
   `chair` under `/ASSET/geo`, such as `/ASSET/geo/render/chair` and
   `/ASSET/geo/proxy/chair`, at any depth. A look whose source root is `/ASSET`
-  lands on `/ASSET`. A pattern matching nothing warns, naming the pattern, and
-  adds the materials with nothing bound to them.
+  lands on `/ASSET`. A match inside another match is dropped, for the default
+  and for a pattern you type: `/ASSET/geo/render/chair/chair` gets the look only
+  through `/ASSET/geo/render/chair`. A pattern matching nothing warns, naming
+  the pattern, and adds the materials with nothing bound to them; that warning
+  is the only one.
 - **Match By** says how the look's prims under the source root find the prims
   they bind under each match.
   - Path (the default) binds the prim at the same path under the match as under
@@ -32,12 +40,20 @@ input the **Target Pattern** matches, each binding naming those materials.
     `/ASSET/geo/render/chair/seat`.
   - Name binds every prim under the match with the same name, wherever it sits:
     the look's `/chair/seat` binds `/ASSET/geo/render/stool/legs/seat`. A
-    GeomSubset binds the subset of the same name under a prim named like the
-    look's parent of it, so `/chair/seat/top` binds the `top` subset of each
-    matched `seat`. A binding on the source root binds the match itself. A look
-    prim matching several prims binds all of them and the node warns, naming
-    them; a look prim matching none warns too. Prims below a payload the viewer
-    has not loaded are not matched, and the node says how many were skipped.
+    GeomSubset binds the subset of the same name only under a prim its look
+    parent matched, so `/chair/seat/top` binds the `top` subset of each matched
+    `seat` and not a `top` under a prim named otherwise. A binding on the source
+    root binds the match itself. A look prim matching several prims binds all of
+    them and the node warns, naming them; a look prim matching none warns too.
+    When several look prims match one prim, only the first of them in path
+    order binds it, and the node warns, naming the prim, that look prim and the
+    others. Prims below a payload the
+    viewer has not loaded are not searched: the node says how many payloads
+    were skipped, and names the look prims that matched nothing as ones that
+    may match inside them rather than as missing. A collection binding that
+    selects its members by expression keeps its expression with only the
+    source root swapped for the match, so its members are found by path, not by
+    name.
 - **Variant Set** is the variant set of the component's materials, `mtl` by
   default.
 - **Variant Name** is the name this look has in that set. It follows the node's

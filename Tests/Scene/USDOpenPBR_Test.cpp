@@ -631,6 +631,82 @@ TEST_F(USDOpenPBRTest, UseAlphaWiresTheOpacityFromTheImagesAlpha)
     EXPECT_FALSE(previewOpacity && previewOpacity.HasConnectedSource());
 }
 
+TEST_F(USDOpenPBRTest, AnOpacityTextureFileWinsOverTheImagesAlpha)
+{
+    NodePtr base = node(PLUGINID_NATRON_CONSTANT, "Constant1");
+    NodePtr material = node(PLUGINID_NATRON_USDOPENPBR, "Material1");
+    ASSERT_TRUE(base && material);
+    ASSERT_TRUE(material->connectInput(base, kUSDOpenPBRInputBaseColor));
+    setString(material, std::string("geometry_opacity") + kUSDOpenPBRTextureSuffix, std::string("/nonexistent/opacity.exr"));
+
+    const PXR_NS::UsdStageRefPtr stage = compose(material);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader surface = mtlxSurfaceOf(stage);
+    ASSERT_TRUE(bool(surface));
+    EXPECT_EQ(PXR_NS::TfToken("ND_image_color3"), idOf(sourceOf(surface.GetInput(PXR_NS::TfToken("base_color")))));
+    const PXR_NS::UsdShadeShader opacity = sourceOf(surface.GetInput(PXR_NS::TfToken("geometry_opacity")));
+    EXPECT_EQ(PXR_NS::TfToken("ND_image_float"), idOf(opacity));
+    EXPECT_EQ(std::string("/nonexistent/opacity.exr"), assetOf(opacity));
+
+    PXR_NS::TfToken outputName;
+    const PXR_NS::UsdShadeShader previewOpacity = sourceOf(previewSurfaceOf(stage).GetInput(PXR_NS::TfToken("opacity")), &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("UsdUVTexture"), idOf(previewOpacity));
+    EXPECT_EQ(PXR_NS::TfToken("r"), outputName);
+    EXPECT_EQ(std::string("/nonexistent/opacity.exr"), assetOf(previewOpacity));
+}
+
+TEST_F(USDOpenPBRTest, ThePreviewTextureCarriesTheChosenColorspace)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDOPENPBR, "Material1");
+    ASSERT_TRUE(bool(material));
+    setString(material, std::string("base_color") + kUSDOpenPBRTextureSuffix, std::string("/nonexistent/albedo.exr"));
+    KnobChoice* menu = dynamic_cast<KnobChoice*>(material->getKnobByName(std::string("base_color") + kUSDOpenPBRColorSpaceSuffix).get());
+    ASSERT_TRUE(menu != NULL);
+    KnobString* workingKnob = dynamic_cast<KnobString*>(material->getKnobByName("ocioWorkingSpace").get());
+    ASSERT_TRUE(workingKnob != NULL);
+    const std::string working = workingKnob->getValue();
+    std::string other;
+    bool hasWorking = false;
+    for (const ChoiceOption& entry : menu->getEntries_mt_safe()) {
+        if (entry.id == OcioSpaceKnobs::projectDefaultID()) {
+            continue;
+        }
+        if (entry.id == working) {
+            hasWorking = true;
+        } else {
+            other = entry.id;
+        }
+    }
+    ASSERT_FALSE(other.empty());
+
+    const auto previewTexture = [&material]() {
+        const PXR_NS::UsdStageRefPtr stage = compose(material);
+        EXPECT_TRUE(bool(stage));
+
+        return sourceOf(previewSurfaceOf(stage).GetInput(PXR_NS::TfToken("diffuseColor")));
+    };
+    const auto sourceSpaceOf = [](const PXR_NS::UsdShadeShader& texture) {
+        PXR_NS::TfToken space;
+        EXPECT_TRUE(texture.GetInput(PXR_NS::TfToken("sourceColorSpace")).Get(&space));
+
+        return space;
+    };
+
+    menu->setValueFromID(other, 0);
+    PXR_NS::UsdShadeShader texture = previewTexture();
+    ASSERT_TRUE(bool(texture));
+    EXPECT_EQ(PXR_NS::TfToken(other), texture.GetInput(PXR_NS::TfToken("file")).GetAttr().GetColorSpace());
+    EXPECT_EQ(PXR_NS::TfToken("auto"), sourceSpaceOf(texture));
+
+    if (hasWorking) {
+        menu->setValueFromID(working, 0);
+        texture = previewTexture();
+        ASSERT_TRUE(bool(texture));
+        EXPECT_EQ(PXR_NS::TfToken(working), texture.GetInput(PXR_NS::TfToken("file")).GetAttr().GetColorSpace());
+        EXPECT_EQ(PXR_NS::TfToken("raw"), sourceSpaceOf(texture));
+    }
+}
+
 TEST_F(USDOpenPBRTest, ThePreviewDiffuseIsBaseColorTimesWeight)
 {
     NodePtr material = node(PLUGINID_NATRON_USDOPENPBR, "Material1");

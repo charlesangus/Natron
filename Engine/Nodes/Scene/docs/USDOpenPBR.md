@@ -64,9 +64,9 @@ shows as magenta, and the node shows a warning that names it.
 With Use Alpha on, the default, the alpha of the image on the Base Color input,
 or on Emission Color when Base Color has none, is the surface's Geometry
 Opacity: where it is transparent the surface shows what is behind it, as the
-image would composited over it. An image connected to Geometry Opacity wins over
-it. With Use Alpha off the alpha is not read, and the Geometry Opacity knob is
-the opacity.
+image would composited over it. An image connected to Geometry Opacity, or a
+texture file set on it, wins over it. With Use Alpha off the alpha is not read,
+and the Geometry Opacity knob is the opacity.
 
 ## Preview surface
 
@@ -85,7 +85,9 @@ the material maps to it:
   coverage, a cutout, not glass.
 - Geometry Normal sets `normal`, only when it has a texture or an image input.
 
-Textures and image inputs follow the mapped inputs into the preview. The rest of
+Textures and image inputs follow the mapped inputs into the preview. A colour
+texture file carries its Colorspace menu choice onto the preview texture, which
+reads it raw when the choice is the project's working space. The rest of
 the material, among them transmission, subsurface, fuzz, thin film, anisotropy
 and the coat's colour and normal, has no preview equivalent and is left out.
 

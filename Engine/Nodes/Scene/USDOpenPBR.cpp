@@ -199,7 +199,7 @@ labelOf(const std::string& name)
     return label;
 }
 
-// The script name of a folder's tab: thinFilmTab for Thin Film.
+// The script name of a folder's tab: thinFilm for Thin Film.
 std::string
 tabNameOf(const std::string& folder)
 {
@@ -211,7 +211,7 @@ tabNameOf(const std::string& folder)
         }
     }
 
-    return name + "Tab";
+    return name;
 }
 
 PXR_NS::SdfValueTypeName
@@ -455,6 +455,8 @@ authorMtlxConversion(const PXR_NS::UsdStageRefPtr& stage,
 // The preview's texture of a surface input: a UsdUVTexture named after previewInput, read at
 // coordinates (through the live texture's window when live is set), its rgb or r output connected
 // to input. Its values are multiplied by scaleAt's, and a normal map's -1..1 in 0..1 is undone.
+// A colour file's colorSpace, when not empty, is carried onto the file as its metadata, and
+// colorSpaceIsLinear reads it raw.
 bool
 authorPreviewTexture(const PXR_NS::UsdStageRefPtr& stage,
                      const SceneLayerEdit& edit,
@@ -464,6 +466,8 @@ authorPreviewTexture(const PXR_NS::UsdStageRefPtr& stage,
                      const LiveTextureSource* live,
                      bool isColor,
                      bool isNormal,
+                     const std::string& fileColorSpace,
+                     bool colorSpaceIsLinear,
                      bool scaleAnimated,
                      const std::function<float(double)>& scaleAt,
                      const PXR_NS::UsdShadeOutput& coordinates,
@@ -503,8 +507,15 @@ authorPreviewTexture(const PXR_NS::UsdStageRefPtr& stage,
         ? SceneNodeAuthoring::connectLiveTextureCoordinates(stage, edit, materialPath.AppendChild(PXR_NS::TfToken(previewInput + "Transform")), *live, coordinates, st)
         : st.ConnectToSource(coordinates);
 
-    return authorFile(file.GetAttr())
-        && colorSpace.Set(PXR_NS::TfToken(isColor ? "auto" : "raw"))
+    const bool raw = !isColor || (!fileColorSpace.empty() && colorSpaceIsLinear);
+    if (!authorFile(file.GetAttr())) {
+        return false;
+    }
+    if (isColor && !fileColorSpace.empty()) {
+        file.GetAttr().SetColorSpace(PXR_NS::TfToken(fileColorSpace));
+    }
+
+    return colorSpace.Set(PXR_NS::TfToken(raw ? "raw" : "auto"))
         && coordinatesConnected
         && input.ConnectToSource(output);
 } // authorPreviewTexture
@@ -554,8 +565,8 @@ USDOpenPBR::initializeKnobs()
     useAlpha->setHintToolTip(tr("When on, the alpha of the image connected to the Base Color input, or to the Emission "
                                 "Color input when Base Color has none, is the surface's Geometry Opacity: where it is "
                                 "transparent the surface shows what is behind it, as the image would composited over it. "
-                                "An image connected to the Geometry Opacity input wins over it. When off, the alpha is "
-                                "not read.")
+                                "An image connected to the Geometry Opacity input, or a texture file set on it, wins "
+                                "over it. When off, the alpha is not read.")
                                  .toStdString());
     useAlpha->setDefaultValue(true);
     useAlpha->setAnimationEnabled(false);
@@ -830,17 +841,6 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
             recorded[n] = SceneNodeAuthoring::recordLiveTexture(edit, *source);
         }
     }
-    // The image input whose alpha is the opacity: the base colour, the colour a lit surface shows,
-    // or failing that the emission colour.
-    int alphaFrom = -1;
-    if (useAlpha->getValue() && !isLive[kUSDOpenPBRInputGeometryOpacity]) {
-        if (isLive[kUSDOpenPBRInputBaseColor]) {
-            alphaFrom = kUSDOpenPBRInputBaseColor;
-        } else if (isLive[kUSDOpenPBRInputEmissionColor]) {
-            alphaFrom = kUSDOpenPBRInputEmissionColor;
-        }
-    }
-
     // Where each surface input's texture comes from; neither for an untextured one.
     struct TextureSource {
         const LiveTextureSource* live = nullptr;
@@ -855,6 +855,19 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
             sources[i].file = SceneNodeAuthoring::getAnchoredFilePath(texture);
         }
     }
+    // The image input whose alpha is the opacity: the base colour, the colour a lit surface shows,
+    // or failing that the emission colour. Only while Geometry Opacity has neither an image nor a
+    // texture file of its own.
+    const int opacityIndex = inputIndexOf("geometry_opacity");
+    int alphaFrom = -1;
+    if (useAlpha->getValue() && (opacityIndex >= 0) && !sources[opacityIndex].live && sources[opacityIndex].file.empty()) {
+        if (isLive[kUSDOpenPBRInputBaseColor]) {
+            alphaFrom = kUSDOpenPBRInputBaseColor;
+        } else if (isLive[kUSDOpenPBRInputEmissionColor]) {
+            alphaFrom = kUSDOpenPBRInputEmissionColor;
+        }
+    }
+
     auto fileAuthor = [&edit](const TextureSource& source) -> AuthorFileFunc {
         if (source.live) {
             const LiveTextureSource* live = source.live;
@@ -870,6 +883,19 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
         };
     };
 
+    // The colour space a file colour input is read in; empty for any other input.
+    auto fileColorSpaceOf = [this](int i, const TextureSource& source) {
+        std::string space;
+        if ((kUSDOpenPBRInputSpecs[i].type == eUSDOpenPBRValueTypeColor3) && !source.live && _knobs->spaces[i]) {
+            space = _knobs->spaces[i]->space();
+            if (space.empty()) {
+                space = _knobs->spaces[i]->workingSpace();
+            }
+        }
+
+        return space;
+    };
+
     PXR_NS::UsdShadeOutput texcoord;
     auto mtlxCoordinates = [&]() {
         if (!texcoord) {
@@ -882,7 +908,6 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
         return texcoord;
     };
 
-    const int opacityIndex = inputIndexOf("geometry_opacity");
     for (int i = 0; i < kUSDOpenPBRSurfaceInputCount; ++i) {
         const USDOpenPBRInputSpec& spec = kUSDOpenPBRInputSpecs[i];
         const TextureSource& source = sources[i];
@@ -912,13 +937,7 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
 
         const std::string name = spec.name;
         const bool alphaSource = (alphaFrom >= 0) && (name == kLiveInputNames[alphaFrom]);
-        std::string colorSpace;
-        if ((spec.type == eUSDOpenPBRValueTypeColor3) && !source.live && _knobs->spaces[i]) {
-            colorSpace = _knobs->spaces[i]->space();
-            if (colorSpace.empty()) {
-                colorSpace = _knobs->spaces[i]->workingSpace();
-            }
-        }
+        const std::string colorSpace = fileColorSpaceOf(i, source);
         const std::string imageType = alphaSource ? "color4" : mtlxTypeOf(spec.type);
         const PXR_NS::SdfValueTypeName imageOutputType = alphaSource ? PXR_NS::SdfValueTypeNames->Color4f : valueTypeOf(spec.type);
         PXR_NS::UsdShadeOutput imageOutput;
@@ -1017,9 +1036,11 @@ USDOpenPBR::authorLayer(const SceneLayerEdit& edit,
                 scaleAt = [&weightSpec, weight](double frame) { return knobValueOf(weightSpec, weight, frame).Get<float>(); };
             }
             PXR_NS::UsdShadeShader texture;
+            const std::string fileColorSpace = fileColorSpaceOf(index, source);
+            const bool linear = !fileColorSpace.empty() && _knobs->spaces[index] && (fileColorSpace == _knobs->spaces[index]->workingSpace());
             authored = previewReader()
                 && authorPreviewTexture(stage, edit, path, mapping.previewInput, fileAuthor(source), source.live, mapping.isColor, mapping.isNormal,
-                                        weight && isAnimated(weight), scaleAt, previewCoordinates, input, &texture);
+                                        fileColorSpace, linear, weight && isAnimated(weight), scaleAt, previewCoordinates, input, &texture);
             if (authored && (alphaFrom >= 0) && (std::string(mapping.input) == kLiveInputNames[alphaFrom])) {
                 alphaTexture = texture;
             }

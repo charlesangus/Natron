@@ -53,7 +53,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 847.1: Top-level Particles menu
 
-- [ ] M847.P1.T1 — Add PLUGIN_GROUP_PARTICLES and move the particle nodes into it
+- [x] M847.P1.T1 — Add PLUGIN_GROUP_PARTICLES and move the particle nodes into it
   - files: `Global/Macros.h` (~285); `Global/Enums.h` (~188-199); `Gui/GuiApplicationManager.cpp` (pixmap paths ~487-525, `kSubmenuIcons` ~1363-1381, `namedGroupsOrdered` ~1397, `getIconForGrouping` ~1424-1475, `sortPluginOwnedSubmenus` ~1944); `Gui/DocumentationManager.cpp` (~56-90, ~403-421); `Engine/AppInstance.cpp` (~1925-1944); `Engine/Nodes/Loop/LoopPair.{h,cpp}` (h:63 comment, cpp:64); the `NodeSpec.grouping` of ParticleEmit, ParticleEmitImage, ParticleInteract, ParticleCollide, ParticleKill, ParticleWrangle, ParticleRender and the seven force nodes; `Tests/gui/m820_particle_menu.py`, `Tests/gui/m820_particle_loop_defaults.py` (~189-207), `Tests/gui/m158_nodes_menu.py` (`NAMED_ORDER` :57)
   - approach:
     - `#define PLUGIN_GROUP_PARTICLES "Particles"` after `PLUGIN_GROUP_VDB`.
@@ -66,7 +66,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - The scripts change `["3D", "Particles"]` to `["Particles"]` and the matching message text. `NAMED_ORDER` gets "Particles" after "VDB". The m820 icon check now asserts the top-level Particles action's icon.
   - verify: `LoopPair_Test` passes. GUI `m820_particle_menu.py`, `m820_particle_loop_defaults.py`, `m158_nodes_menu.py` and `m615_loops.py` pass. `rg -n 'PLUGIN_GROUP_3D "/Particles|"3D", "Particles"|3D/Particles'` over the tree is empty.
   - size: M
-- [ ] M847.P1.T2 — Toolbox check for the Particles button
+- [x] M847.P1.T2 — Toolbox check for the Particles button
   - files: `Tests/gui/toolbar_group_icons.py`
   - approach: Find the "Particles" button as the script finds Raw and Loop (~64-81). Assert that its icon is not null, and that its Alpha8 mask differs from the puzzle, 3D and Loop masks. Assert that it sits right after the VDB button. Save the toolbar screenshot as today. Update the docstring.
   - verify: GUI `Tests/gui/toolbar_group_icons.py` passes.
@@ -74,7 +74,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 847.2: ParticleNoise on the CPU
 
-- [ ] M847.P2.T1 — The ParticleNoise field sampler
+- [x] M847.P2.T1 — The ParticleNoise field sampler
   - files: `Engine/Nodes/Particles/ParticleNoiseField.{h,cpp}` (new), `Tests/Native/ParticleNoise_Test.cpp` (new; the Native tests are globbed)
   - approach:
     - `ParticleNoiseFieldParams` holds `NoiseCore::NoiseParams` (the stream-0 seed), `NoiseRanks`, field (Curl / Vector / Gradient), planar, and frequency and offset as `std::array<double, 3>`. It also holds `w = (float)(time × animationSpeed)`.
@@ -97,12 +97,12 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - `EveryTypeAndOutputIsFinite`: this covers all 6 types and all 11 outputs.
     - `GpuSupportFlagsTheCpuOnlyOptions`
   - size: M
-- [ ] M847.P2.T2 — Draw the ParticleNoise icon
+- [x] M847.P2.T2 — Draw the ParticleNoise icon
   - files: `Gui/Resources/Icons/natron/particle-noise.svg` (new), `Gui/Resources/Icons/SOURCES.txt`, `Gui/GuiResources.qrc`
   - approach: Draw a noise field (wavy flow lines with dots) on a 24×24 Lucide grid. Use `stroke="currentColor"`, width 2, round caps and joins, as the M820 particle icons do. It must read differently from `particle-force.svg` and `particle-wind.svg`. Add a SOURCES row ("Natron custom … Lucide-grid | GPL-2.0-or-later") and a qrc entry.
   - verify: `xmllint --noout` passes on the file. `rg` finds the file in both SOURCES.txt and the qrc.
   - size: M
-- [ ] M847.P2.T3 — The ParticleNoise node, CPU path
+- [x] M847.P2.T3 — The ParticleNoise node, CPU path
   - files: `Engine/Nodes/Particles/ParticleNoise.{h,cpp,reg.inc}` (new; the reg files are globbed, `Engine/CMakeLists.txt:88`), `Tests/Native/ParticleNoise_Test.cpp`, `Tests/gui/m820_particle_menu.py` (`FORCE_IDS`)
   - approach:
     - Model the node on ParticleCurlNoise (`ParticleCurlNoise.{h,cpp}`) and derive from `ParticleForceNode` only. P3 adds the GPU form.
@@ -187,3 +187,4 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
   - `gain` replaces ParticleCurlNoise's `roughness`.
 - 2026-12-08 — Mode stays Force / Velocity with Blend. Velocity with Blend 1 is "set velocity". No dt-free "add velocity" mode (planner).
 - 2026-12-08 — The CPU samples the field per point inside `particleForceApply` rather than through a temporary GeoAttribNoise attribute. The GPU kernel mirrors that sampler bit for bit and follows the lavapipe rules: storage-buffer parameters, one sampling site, no variable-index array writes, a single exit (planner).
+- 2026-12-08 — Pixel and 3D knobs both stay visible on ParticleNoise, as on every other force (body nodes get no notice of the solver's Space change); in 2D, Curl and Gradient normalise by the largest of |frequency x| and |frequency y| only; Warp Amount defaults to 0.5 like the Noise node (PM, on implementer questions).

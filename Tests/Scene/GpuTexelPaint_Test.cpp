@@ -50,11 +50,13 @@
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GlInterop.h"
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
 #include "Engine/Gpu/GpuTexelPaint.h"
@@ -750,6 +752,211 @@ protected:
         EXPECT_GT(compared, Paint::kPageTexels * 3);
     }
 
+    // Lays a dab over the middle pages of a tile whose texture under the stroke has transparent
+    // stripes, composes the changed pages on the device, and checks every texel of every rectangle
+    // against what LiveTextureStore::patchFrozen() writes for the same pages. Through an exportable
+    // buffer where the device has one, composed twice: the second compose takes the buffer back from
+    // the first and waits for its semaphore.
+    void checkCompose(bool premultiplied)
+    {
+        const int size = 320;
+        std::vector<MeshData> targets(1);
+        addQuad(&targets[0], kFlat, GfVec2d(0.), GfVec2d(1.));
+        ASSERT_NO_FATAL_FAILURE(setMeshes(targets, std::vector<MeshData>()));
+        const TestCamera camera = makeCamera(orthoCamera(5., kFlatViewHeight), kPaintSpace, kPaintSpace, 256);
+        gpu::GpuStatus s = _paint->setCamera(camera.camera);
+        ASSERT_TRUE(s.ok()) << s.message;
+        _paint->setTileSize(size);
+
+        // Premultiplied, every value a half.
+        const auto under = [](int x, int y) {
+            std::array<float, 4> texel = { 0.f, 0.f, 0.f, 0.f };
+            if (((x / 6 + y / 9) % 3) != 0) {
+                const float alpha = 0.25f * float(1 + (x + 2 * y) % 4);
+                texel = { alpha * float((x * 3) % 8) / 8.f, alpha * float((y * 5) % 8) / 8.f, alpha * float((x + y) % 4) / 4.f, alpha };
+            }
+            return texel;
+        };
+        const auto readUnder = [&under](std::span<const Paint::PageKey> pageKeys, float* data) {
+            for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+                float* page = data + i * std::size_t(Paint::kPageFloats);
+                for (int t = 0; t < Paint::kPageTexels; ++t) {
+                    const std::array<float, 4> texel = under(pageKeys[i].px * Paint::kPageSize + t % Paint::kPageSize,
+                                                             pageKeys[i].py * Paint::kPageSize + t / Paint::kPageSize);
+                    std::copy(texel.begin(), texel.end(), page + 4 * t);
+                    page[4 * Paint::kPageTexels + t] = 0.f;
+                }
+            }
+        };
+        int belowReads = 0;
+        const Paint::ReadPages readPages = [&readUnder](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            readUnder(pageKeys, data);
+            return true;
+        };
+        const Paint::ReadPages readBelow = [&readUnder, &belowReads](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            readUnder(pageKeys, data);
+            belowReads += int(pageKeys.size());
+            return true;
+        };
+
+        std::vector<Paint::PageKey> middle;
+        for (int py = 1; py <= 3; ++py) {
+            for (int px = 1; px <= 3; ++px) {
+                middle.push_back(Paint::PageKey { 1001, 0, px, py });
+            }
+        }
+        Paint::Brush brush;
+        brush.color = { 0.8f, 0.3f, 0.1f };
+        brush.gutter = false;
+        Paint::Dab dab;
+        dab.centerX = 520.;
+        dab.centerY = 480.;
+        dab.internalRadius = 60.;
+        dab.externalRadius = 120.;
+        dab.opacity = 0.6;
+        s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages);
+        ASSERT_TRUE(s.ok()) << s.message;
+        const std::vector<Paint::PageKey> dirty = _paint->dirtyPages();
+        EXPECT_EQ(middle.size(), dirty.size());
+
+        const bool external = premultiplied ? false : _device->info().externalMemoryFd;
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        if (external && _device->info().externalSemaphoreFd) {
+            s = gpu::createExportableSemaphore(*_device, &semaphore);
+            ASSERT_TRUE(s.ok()) << s.message;
+        }
+        Paint::Compose request;
+        request.premultiplied = premultiplied;
+        request.below = readBelow;
+        request.external = external;
+        if (semaphore != VK_NULL_HANDLE) {
+            request.signals = std::span<const VkSemaphore>(&semaphore, 1);
+        }
+        std::vector<Paint::ComposedRect> rects;
+        s = _paint->compose(request, rects);
+        if (external && s.ok()) {
+            const uint64_t generation = _paint->composedGeneration();
+            request.pages = dirty;
+            request.signals = {};
+            if (semaphore != VK_NULL_HANDLE) {
+                request.waits = std::span<const VkSemaphore>(&semaphore, 1);
+            }
+            s = _paint->compose(request, rects);
+            EXPECT_EQ(generation, _paint->composedGeneration()) << "the buffer is kept while it is large enough";
+        }
+        if (semaphore != VK_NULL_HANDLE) {
+            _device->waitIdle();
+            vkDestroySemaphore(_device->device(), semaphore, nullptr);
+        }
+        ASSERT_TRUE(s.ok()) << s.message;
+        EXPECT_TRUE(_paint->dirtyPages().empty()) << "composed pages stop counting as changed";
+        ASSERT_EQ(3u, rects.size()) << "a rectangle per row of changed pages";
+        EXPECT_EQ(premultiplied ? 0 : 16, belowReads) << "the pages around the changed ones are read once";
+        std::vector<float> texels;
+        s = _paint->readComposed(texels);
+        ASSERT_TRUE(s.ok()) << s.message;
+        ASSERT_EQ(std::size_t(_paint->composedBytes() / sizeof(float)), texels.size());
+
+        std::vector<uint8_t> laid;
+        std::vector<float> published;
+        const std::vector<Paint::PageKey> keys = tilePages(1001, size);
+        s = _paint->readPages(keys, published, laid);
+        ASSERT_TRUE(s.ok()) << s.message;
+        const std::string colour = "rgba";
+        Paint* const paint = _paint.get();
+        const LiveTextureStore::PatchRender render = [&, paint](int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba) {
+            EXPECT_EQ(1001, tile);
+            EXPECT_EQ(colour, layer);
+            rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 0.f);
+            for (int y = std::max(rect.y1, 0); y < std::min(rect.y2, size); ++y) {
+                for (int x = std::max(rect.x1, 0); x < std::min(rect.x2, size); ++x) {
+                    const Paint::PageKey key { 1001, 0, x / Paint::kPageSize, y / Paint::kPageSize };
+                    std::array<float, 4> texel = under(x, y);
+                    if (paint->hasPage(key)) {
+                        const std::size_t page = std::size_t(key.py * (size / Paint::kPageSize) + key.px);
+                        const int local = (y % Paint::kPageSize) * Paint::kPageSize + x % Paint::kPageSize;
+                        const float* from = published.data() + page * std::size_t(Paint::kPageFloats) + 4 * local;
+                        texel = { from[0], from[1], from[2], from[3] };
+                    }
+                    std::copy(texel.begin(), texel.end(), rgba->data() + (std::size_t(y - rect.y1) * std::size_t(rect.width()) + std::size_t(x - rect.x1)) * 4);
+                }
+            }
+            return true;
+        };
+
+        // Never dereferenced: the store keys frozen textures by the node's address alone.
+        static const char nodeToken = 0;
+        const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+        const U64 hash = 0xc0de;
+        LiveTextureStore& store = LiveTextureStore::instance();
+        struct Unfreeze {
+            LiveTextureStore& store;
+            const Node* node;
+            ~Unfreeze()
+            {
+                (void)store.thaw(node);
+                store.clear();
+            }
+        } unfreeze { store, node };
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
+        ASSERT_TRUE(bool(buffer));
+        LiveTextureOrigin origin;
+        origin.node = node;
+        origin.contentHash = hash;
+        origin.layer = colour;
+        origin.premultiplied = premultiplied;
+        origin.window = RectI(0, 0, size, size);
+        store.insert("natron://gpu-compose-test/rgba", buffer, origin);
+        store.freeze(node, hash);
+
+        int compared = 0;
+        int filled = 0;
+        for (std::size_t r = 0; r < rects.size(); ++r) {
+            const Paint::ComposedRect& rect = rects[r];
+            EXPECT_EQ(1001, rect.tile);
+            EXPECT_EQ(0, rect.plane);
+            EXPECT_EQ(Paint::kPageSize, rect.painted[0]);
+            EXPECT_EQ(int(r + 1) * Paint::kPageSize, rect.painted[1]);
+            EXPECT_EQ(4 * Paint::kPageSize, rect.painted[2]);
+            const RectI painted(rect.painted[0], rect.painted[1], rect.painted[2], rect.painted[3]);
+            const std::vector<LiveTexturePatch> patches = store.patchFrozen(node, 0., 1001, true, painted, render);
+            ASSERT_EQ(1u, patches.size());
+            const LiveTexturePatch& patch = patches.front();
+            ASSERT_EQ(RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height), patch.rect);
+            ASSERT_TRUE(bool(patch.rgba));
+            const std::size_t count = std::size_t(rect.width) * std::size_t(rect.height) * 4;
+            ASSERT_EQ(count, patch.rgba->size());
+            ASSERT_EQ(0u, rect.offset % sizeof(float));
+            ASSERT_LE(rect.offset / sizeof(float) + count, texels.size());
+            const float* got = texels.data() + rect.offset / sizeof(float);
+            for (std::size_t i = 0; i < count; ++i) {
+                const double want = (*patch.rgba)[i];
+                EXPECT_LE(std::abs(double(got[i]) - want), halfUlp(want))
+                    << "rect " << r << " texel " << (i / 4) % std::size_t(rect.width) << ", " << (i / 4) / std::size_t(rect.width) << " channel "
+                    << i % 4 << ": " << got[i] << " against " << want;
+                ++compared;
+                if (HasFailure()) {
+                    return;
+                }
+            }
+            for (std::size_t t = 0; t < count; t += 4) {
+                const float* texel = patch.rgba->data() + t;
+                const int x = rect.x + int(t / 4) % rect.width;
+                const int y = rect.y + int(t / 4) / rect.width;
+                const std::array<float, 4> was = under(x, y);
+                if ((texel[3] == 0.f) && ((texel[0] != was[0]) || (texel[1] != was[1]) || (texel[2] != was[2]))) {
+                    ++filled;
+                }
+            }
+        }
+        EXPECT_GT(compared, 3 * 3 * Paint::kPageTexels * 4);
+        if (premultiplied) {
+            EXPECT_EQ(0, filled) << "a premultiplied texture is not filled";
+        } else {
+            EXPECT_GT(filled, 100) << "the transparent texels near covered ones are filled";
+        }
+    }
+
     std::vector<Paint::Dab> strokeDabs(bool surface) const
     {
         std::vector<Paint::Dab> dabs;
@@ -840,6 +1047,16 @@ GPU_TEST_F(GpuTexelPaintTest, StrokeSurfaceFootprint)
     brush.color = { 0.7f, 0.2f, 0.4f };
     brush.surfaceFootprint = true;
     checkStroke(brush, strokeDabs(true), 10);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightMatchesPatchFrozen)
+{
+    checkCompose(false);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedMatchesPatchFrozen)
+{
+    checkCompose(true);
 }
 } // namespace
 

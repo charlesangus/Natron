@@ -394,7 +394,7 @@ try:
         feed = output_feed(groups[0]) if len(groups) == 1 else None
         check(feed is not None and feed.getPluginID() == "Crop" and feed.getInput(0) is not None
               and feed.getInput(0).getScriptName().startswith("RenderOutput"),
-              "the take's group feeds its Output through a Crop of the RenderOutput (%r)"
+              "the take's group feeds its Output through a Crop of the RenderOutput (%r, %r)"
               % ([g.getScriptName() for g in groups], feed and feed.getPluginID()))
         ok = yield ("until", settled(viewer_draws_image), 30.0)
         yield ("sleep", SETTLE_MS)

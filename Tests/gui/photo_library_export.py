@@ -6,7 +6,7 @@ Asserts, on a catalog of 3 imported 3000x2000 images without takes:
   - with img_000 and img_001 selected, Export... opens the Export dialog, the Web JPEG 2048 preset
     can be picked, and with a destination folder set the dialog counts 2 files to write;
   - Export runs in the queue under the grid, which ends with no error and 2 files written;
-  - the destination then holds img_000.jpg and img_001.jpg, both JPEGs 2048 px on their long edge,
+  - the destination then holds export/img_000.jpg and export/img_001.jpg, both JPEGs 2048 px on their long edge,
     and nothing for img_002.
 
 Shots: photo-library-export-dialog.png (the dialog with the count) and
@@ -216,10 +216,10 @@ try:
         yield ("sleep", SETTLE_MS)
         gt.shot("photo-library-export-queue.png")
 
-        expected = sorted(os.path.join(destination, "img_%03d.jpg" % i) for i in (0, 1))
+        expected = sorted(os.path.join(destination, "export", "img_%03d.jpg" % i) for i in (0, 1))
         check(sorted(files) == expected, "the queue lists the two files written (%s)" % files)
-        present = sorted(os.listdir(destination)) if os.path.isdir(destination) else []
-        check(present == ["img_000.jpg", "img_001.jpg"], "the destination holds exactly the two JPEGs (%s)" % present)
+        present = sorted(os.path.join(d, f) for d, _, fs in os.walk(destination) for f in fs)
+        check(present == expected, "the destination holds exactly the two JPEGs (%s)" % present)
         for path in expected:
             reader = QImageReader(path)
             size = reader.size()

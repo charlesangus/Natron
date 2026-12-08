@@ -165,3 +165,4 @@
 - 2026-12-06 — f19-uat-visible-defaults-and-body-viewing: PopSource visible defaults (pscale 0.05, 5000/s, upward velocity); body nodes view End's cached t-1 state → DECISIONS/2026-12-06-f19-uat-visible-defaults-and-body-viewing.md
 - 2026-12-06 — packed-usd-children-in-native-viewer: native viewer draws geometry under packed USD overrides; parity reference composes over a defined parent (user) → DECISIONS/2026-12-06-packed-usd-children-in-native-viewer.md
 - 2026-12-07 — deepmerge-main-input-and-particle-loop-menu: disabled DeepMerge passes B (its main input); particle loop Begin/End in the Loop menu, Particle Loop entry stays in Particles → DECISIONS/2026-12-07-deepmerge-main-input-and-particle-loop-menu.md
+- 2026-12-08 — f41-uat-round-1-fixes: F41 UAT round 1 fixes (handle flash, stale cue progress, drag backpressure, faster GeoTransform cook) on F41; geo drag preview is a separate milestone (user) → DECISIONS/2026-12-08-f41-uat-round-1-fixes.md

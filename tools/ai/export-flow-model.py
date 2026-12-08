@@ -4,6 +4,7 @@
 usage: export-flow-model.py --weights <spring-M.safetensors> --sea-raft <checkout>
                             [--out <dir>] [--unroll <K>[,<K>...]] [--verify]
        export-flow-model.py --check-control-flow <model.onnx|package.dtmodel>...
+       export-flow-model.py --self-test
 
 The model is SEA-RAFT (github.com/princeton-vl/SEA-RAFT, BSD-3-Clause) at
 commit SEA_RAFT_COMMIT, variant Tartan-C-T-TSKH-spring540x960-M with the
@@ -32,6 +33,14 @@ attributes.model_i<K>.iterations. ncnn and OpenVINO cancel a run only between
 graph nodes, and a Loop runs every iteration as one node, so the unrolled models
 keep abort latency at one node.
 
+The unrolled models are also rewritten so that no tensor is above rank 4 and no
+reduction takes its axes as an input, which pnnx and ncnn need: the four
+correlation volumes drop a rank-6 Reshape and Transpose that only move a size-1
+axis, and the convex upsampler's rank-7 softmax, unfold and ReduceSum become a
+rank-4 Softmax, Slices of the padded flow, Mul and Add per neighbour and a
+DepthToSpace. The rewrite moves the same values and sums the nine neighbours in
+order, so it can differ from the original only in summation order.
+
 The package is a zip laid out like a darktable-ai release asset, with fixed
 timestamps, so with the same weights and the same torch and onnx versions
 (TORCH_VERSION, ONNX_VERSION) a second run writes a byte-identical file.
@@ -44,8 +53,14 @@ largest difference of at most UNROLL_MAX_REL of the reference's largest
 magnitude, on a seeded 384x256 pair and on the shifted 1024x576 pair. Either way
 it then fails if any graph or subgraph of an exported model holds a Loop, If or
 Scan node, naming each one, so --verify without --unroll always fails on the
-Loop. --check-control-flow runs only that last check, on .onnx files or on the
-.onnx members of packages, and needs only onnx.
+Loop. With --unroll it last fails if, after strict shape inference, a model
+holds a tensor above rank 4 or of unknown rank, or a reduction with axes as an
+input. --check-control-flow runs only the control-flow check, on .onnx files or
+on the .onnx members of packages, and needs only onnx. --self-test runs the
+rank-4 rewrite on a small graph built like the export's correlation and
+upsampler and fails unless the result passes the rank check and gives
+identical outputs under onnx's reference evaluator; it needs only onnx and
+numpy.
 
 The export needs torch, safetensors, numpy, scipy (SEA-RAFT's utils import
 it), huggingface_hub (its RAFT class derives from a hub mixin) and onnx;
@@ -358,10 +373,10 @@ def join_unrolled(enc, stp, hd, count):
     rename_graph(hd.graph, "head/", {"net": net, "flow_8x": flow, "flow": "flow"})
     nodes += list(hd.graph.node)
     return finish(nodes, "sea_raft_m_i%d" % count, [],
-                  list(enc.graph.initializer) + initializers + list(hd.graph.initializer))
+                  list(enc.graph.initializer) + initializers + list(hd.graph.initializer), rewrite=rank4_rewrite)
 
 
-def finish(nodes, name, extra_inputs, initializers):
+def finish(nodes, name, extra_inputs, initializers, rewrite=None):
     import onnx
     from onnx import TensorProto, helper
 
@@ -374,8 +389,464 @@ def finish(nodes, name, extra_inputs, initializers):
                               producer_name="Natron tools/ai/export-flow-model.py", producer_version="1")
     model.ir_version = 8
     model.doc_string = "SEA-RAFT M (Tartan-C-T-TSKH-spring540x960-M), BSD-3-Clause, commit " + SEA_RAFT_COMMIT
+    if rewrite:
+        rewrite(model)
     onnx.checker.check_model(model, full_check=True)
     return model.SerializeToString()
+
+
+def attribute(node, name, default=None):
+    from onnx import helper
+
+    for a in node.attribute:
+        if a.name == name:
+            return helper.get_attribute_value(a)
+    return default
+
+
+class Surgery:
+    """Producer, consumer, constant and rank lookups over a model's top-level graph, for rewrites that replace
+    one node with a list of nodes and leave the nodes they bypass for prune()."""
+
+    def __init__(self, model):
+        import onnx
+
+        self.model = model
+        self.graph = model.graph
+        inferred = onnx.shape_inference.infer_shapes(model)
+        self.ranks = {}
+        for value in list(inferred.graph.value_info) + list(inferred.graph.input) + list(inferred.graph.output):
+            tensor = value.type.tensor_type
+            self.ranks[value.name] = len(tensor.shape.dim) if tensor.HasField("shape") else None
+        for init in self.graph.initializer:
+            self.ranks[init.name] = len(init.dims)
+        self.initializers = {init.name: init for init in self.graph.initializer}
+        self.index()
+
+    def index(self):
+        self.producers, self.consumers = {}, {}
+        for node in self.graph.node:
+            for name in node.output:
+                self.producers[name] = node
+            for name in node.input:
+                self.consumers.setdefault(name, []).append(node)
+
+    def producer(self, name, op_type):
+        node = self.producers.get(name)
+        return node if node is not None and node.op_type == op_type else None
+
+    def users(self, name):
+        return self.consumers.get(name, [])
+
+    def const(self, name):
+        from onnx import numpy_helper
+
+        if name in self.initializers:
+            return numpy_helper.to_array(self.initializers[name])
+        node = self.producer(name, "Constant")
+        value = attribute(node, "value") if node is not None else None
+        return None if value is None else numpy_helper.to_array(value)
+
+    def ints(self, name):
+        value = self.const(name)
+        return None if value is None else [int(v) for v in value.ravel()]
+
+    def shape_parts(self, name):
+        """The entries of a shape tensor built by a Concat of one-element tensors: an int for each constant
+        entry, the one-element tensor's name for each other entry."""
+        concat = self.producer(name, "Concat")
+        if concat is None:
+            return self.ints(name)
+        parts = []
+        for part in concat.input:
+            value = self.ints(part)
+            if value is None:
+                parts.append(part)
+            elif len(value) == 1:
+                parts.append(value[0])
+            else:
+                return None
+        return parts
+
+    def shape_dims(self, name, source):
+        """The axes of source whose sizes multiply to the scalar or one-element tensor name, when name is
+        Gather(Shape(source), axis), a Mul of such, or an Unsqueeze of either; None otherwise."""
+        unsqueeze = self.producer(name, "Unsqueeze")
+        if unsqueeze is not None:
+            return self.shape_dims(unsqueeze.input[0], source)
+        mul = self.producer(name, "Mul")
+        if mul is not None:
+            a, b = (self.shape_dims(n, source) for n in mul.input)
+            return None if a is None or b is None else sorted(a + b)
+        gather = self.producer(name, "Gather")
+        if gather is None or attribute(gather, "axis", 0) != 0:
+            return None
+        shape = self.producer(gather.input[0], "Shape")
+        index = self.ints(gather.input[1])
+        if shape is None or shape.input[0] != source or attribute(shape, "start") is not None or not index:
+            return None
+        return index
+
+    def replace(self, old, new_nodes):
+        """Puts new_nodes, which must produce old's outputs, where old was."""
+        nodes = list(self.graph.node)
+        at = next(i for i, node in enumerate(nodes) if list(node.output) == list(old.output))
+        del self.graph.node[:]
+        self.graph.node.extend(nodes[:at] + new_nodes + nodes[at + 1:])
+        self.index()
+
+    def prune(self):
+        """Drops the nodes and initializers no graph output depends on."""
+        live = {o.name for o in self.graph.output}
+        kept = []
+        for node in reversed(list(self.graph.node)):
+            if any(name in live for name in node.output):
+                kept.append(node)
+                live.update(node.input)
+        del self.graph.node[:]
+        self.graph.node.extend(reversed(kept))
+        initializers = [init for init in self.graph.initializer if init.name in live]
+        del self.graph.initializer[:]
+        self.graph.initializer.extend(initializers)
+        self.index()
+
+
+def int_constant(name, values):
+    import numpy as np
+    from onnx import helper, numpy_helper
+
+    return helper.make_node("Constant", [], [name], name=name,
+                            value=numpy_helper.from_array(np.array(values, dtype=np.int64), name + "_v"))
+
+
+def flatten_correlation(s):
+    """Rewrites each correlation volume of CorrBlock.corr at rank 4. The export computes it as
+      Reshape(m, [B, 1, H, W, H2, W2]) -> Transpose(0, 2, 3, 1, 4, 5) -> Div(scalar) -> Reshape([B*H*W, 1, H2, W2])
+    with m = fmap1^T fmap2 as [B, 1, H*W, H2*W2]. The Transpose moves only the size-1 axis, so the data never moves
+    and Div(m, scalar) -> Reshape([-1, 1, H2, W2]) gives the same tensor without the rank-6 intermediates."""
+    from onnx import helper
+
+    count = 0
+    for div in [n for n in s.graph.node if n.op_type == "Div"]:
+        transpose = s.producer(div.input[0], "Transpose")
+        if transpose is None or attribute(transpose, "perm") != [0, 2, 3, 1, 4, 5]:
+            continue
+        reshape6 = s.producer(transpose.input[0], "Reshape")
+        dims = s.shape_parts(reshape6.input[1]) if reshape6 is not None else None
+        if dims is None or len(dims) != 6 or dims[1] != 1:
+            continue
+        if s.ranks.get(div.input[1]) != 0:
+            continue
+        if s.users(reshape6.output[0]) != [transpose] or s.users(transpose.output[0]) != [div]:
+            continue
+        others = [n for n in s.users(div.output[0]) if n.op_type != "Shape"]
+        if len(others) != 1 or others[0].op_type != "Reshape" or others[0].input[0] != div.output[0]:
+            continue
+        reshape4 = others[0]
+        out_dims = s.shape_parts(reshape4.input[1])
+        if out_dims is None or len(out_dims) != 4:
+            continue
+        sources = [s.shape_dims(d, div.output[0]) if isinstance(d, str) else None for d in out_dims]
+        if sources != [[0, 1, 2], [3], [4], [5]]:
+            continue
+        prefix = reshape4.name + "_rank4/"
+        new = [int_constant(prefix + "lead", [-1, 1])]
+        pieces = [prefix + "lead"]
+        for k, dim in ((4, dims[4]), (5, dims[5])):
+            if isinstance(dim, int):
+                new.append(int_constant(prefix + "dim%d" % k, [dim]))
+                pieces.append(prefix + "dim%d" % k)
+            else:
+                pieces.append(dim)
+        new += [
+            helper.make_node("Div", [reshape6.input[0], div.input[1]], [prefix + "scaled"], name=prefix + "div"),
+            helper.make_node("Concat", pieces, [prefix + "shape"], name=prefix + "shape", axis=0),
+            helper.make_node("Reshape", [prefix + "scaled", prefix + "shape"], list(reshape4.output),
+                             name=prefix + "reshape"),
+        ]
+        s.replace(reshape4, new)
+        count += 1
+    return count
+
+
+def unfold_indices_ok(s, name):
+    """Whether name is Unsqueeze(Range(0, n, 1), 0) + [[0], [1], [2]], the row or column indices of F.unfold
+    with a 3x3 kernel."""
+    add = s.producer(name, "Add")
+    if add is None:
+        return False
+    for offsets, other in ((add.input[1], add.input[0]), (add.input[0], add.input[1])):
+        if s.ints(offsets) == [0, 1, 2] and s.const(offsets).shape == (3, 1):
+            unsqueeze = s.producer(other, "Unsqueeze")
+            rng = s.producer(unsqueeze.input[0], "Range") if unsqueeze is not None else None
+            return (rng is not None and s.ints(unsqueeze.input[1]) == [0] and s.ints(rng.input[0]) == [0]
+                    and s.ints(rng.input[2]) == [1])
+    return False
+
+
+def rewrite_upsampler(s):
+    """Rewrites RAFT's convex upsampling at rank 4. The export computes it as
+      mask  = Softmax(Reshape(m, [N, 1, 9, f, f, H, W]), axis 2)          m: [N, 9*f*f, H, W]
+      up    = Reshape(F.unfold(flow, 3x3, padding 1), [N, C, 9, 1, 1, H, W]), the unfold as Pad, two Gathers,
+              Transpose and Reshape
+      out   = Reshape(Transpose(ReduceSum(mask * up, axes [2]), (0, 1, 4, 2, 5, 3)), [N, C, f*H, f*W])
+    with ranks up to 7 and a ReduceSum whose axes are an input. The rewrite keeps the channel order of m, k*f*f + s
+    for neighbour k = 3*row + column and sub-pixel s, takes the softmax over k as axis 1 of [N, 9, f*f*H, W],
+    reads each neighbour as a Slice of the padded flow, sums the nine products per flow channel in neighbour order
+    with Mul and Add, and lays out the [N, C*f*f, H, W] sum with DepthToSpace in CRD order, which is the
+    Transpose and Reshape above."""
+    from onnx import helper
+
+    INT64_MAX = (1 << 63) - 1
+    count = 0
+    for softmax in [n for n in s.graph.node if n.op_type == "Softmax"]:
+        if attribute(softmax, "axis") != 2:
+            continue
+        reshape = s.producer(softmax.input[0], "Reshape")
+        dims = s.shape_parts(reshape.input[1]) if reshape is not None else None
+        if dims is None or len(dims) != 7 or dims[1:3] != [1, 9] or not isinstance(dims[3], int) or dims[3] != dims[4]:
+            continue
+        factor = dims[3]
+        mask = reshape.input[0]
+        if s.ranks.get(mask) != 4 or len(s.users(softmax.output[0])) != 1:
+            continue
+        mul = s.users(softmax.output[0])[0]
+        if mul.op_type != "Mul" or len(s.users(mul.output[0])) != 1:
+            continue
+        up = mul.input[1] if mul.input[0] == softmax.output[0] else mul.input[0]
+        reduce = s.users(mul.output[0])[0]
+        axes = s.ints(reduce.input[1]) if len(reduce.input) > 1 else attribute(reduce, "axes")
+        if reduce.op_type != "ReduceSum" or axes != [2] or attribute(reduce, "keepdims", 1) != 0:
+            continue
+        users = s.users(reduce.output[0])
+        if len(users) != 1 or users[0].op_type != "Transpose" or attribute(users[0], "perm") != [0, 1, 4, 2, 5, 3]:
+            continue
+        users = s.users(users[0].output[0])
+        if len(users) != 1 or users[0].op_type != "Reshape":
+            continue
+        out = users[0]
+        out_dims = s.shape_parts(out.input[1])
+        up_reshape = s.producer(up, "Reshape")
+        up_dims = s.shape_parts(up_reshape.input[1]) if up_reshape is not None else None
+        if (out_dims is None or len(out_dims) != 4 or up_dims is None or len(up_dims) != 7 or
+                not isinstance(up_dims[1], int) or up_dims[2:5] != [9, 1, 1] or out_dims[1] != up_dims[1]):
+            continue
+        channels = up_dims[1]
+        flat = s.producer(up_reshape.input[0], "Reshape")
+        swap = s.producer(flat.input[0], "Transpose") if flat is not None else None
+        if swap is None or attribute(swap, "perm") != [0, 1, 2, 4, 3, 5]:
+            continue
+        columns = s.producer(swap.input[0], "Gather")
+        rows = s.producer(columns.input[0], "Gather") if columns is not None else None
+        pad = s.producer(rows.input[0], "Pad") if rows is not None else None
+        if (pad is None or attribute(columns, "axis") != 4 or attribute(rows, "axis") != 2 or
+                not unfold_indices_ok(s, columns.input[1]) or not unfold_indices_ok(s, rows.input[1])):
+            continue
+        if (s.ints(pad.input[1]) != [0, 0, 1, 1, 0, 0, 1, 1] or attribute(pad, "mode", b"constant") != b"constant" or
+                (len(pad.input) > 2 and pad.input[2] and s.ints(pad.input[2]) != [0]) or
+                s.ranks.get(pad.input[0]) != 4):
+            continue
+
+        prefix = out.name + "_rank4/"
+        area = factor * factor
+        new = [int_constant(prefix + "grouped", [0, 9, -1, 0]), int_constant(prefix + "flat", [0, 9 * area, -1, 0]),
+               helper.make_node("Reshape", [mask, prefix + "grouped"], [prefix + "logits"], name=prefix + "group"),
+               helper.make_node("Softmax", [prefix + "logits"], [prefix + "weights"], name=prefix + "softmax", axis=1),
+               helper.make_node("Reshape", [prefix + "weights", prefix + "flat"], [prefix + "mask"],
+                                name=prefix + "ungroup")]
+
+        def slice_node(name, source, starts, ends, axes):
+            n = prefix + name
+            return [int_constant(n + "_starts", starts), int_constant(n + "_ends", ends),
+                    int_constant(n + "_axes", axes),
+                    helper.make_node("Slice", [source, n + "_starts", n + "_ends", n + "_axes"], [n], name=n)]
+
+        for k in range(9):
+            new += slice_node("mask%d" % k, prefix + "mask", [k * area], [(k + 1) * area], [1])
+        sums = []
+        for c in range(channels):
+            total = None
+            for k in range(9):
+                row, column = divmod(k, 3)
+                end = lambda offset: offset - 2 if offset < 2 else INT64_MAX
+                new += slice_node("up%d_%d" % (c, k), pad.output[0], [c, row, column], [c + 1, end(row), end(column)],
+                                  [1, 2, 3])
+                term = prefix + "term%d_%d" % (c, k)
+                new.append(helper.make_node("Mul", [prefix + "mask%d" % k, prefix + "up%d_%d" % (c, k)], [term],
+                                            name=term))
+                if total is not None:
+                    term_sum = prefix + "sum%d_%d" % (c, k)
+                    new.append(helper.make_node("Add", [total, term], [term_sum], name=term_sum))
+                    term = term_sum
+                total = term
+            sums.append(total)
+        new += [helper.make_node("Concat", sums, [prefix + "sums"], name=prefix + "sums", axis=1),
+                helper.make_node("DepthToSpace", [prefix + "sums"], list(out.output), name=prefix + "shuffle",
+                                 blocksize=factor, mode="CRD")]
+        s.replace(out, new)
+        count += 1
+    return count
+
+
+def rank4_rewrite(model, expected=(4, 1)):
+    """Rewrites the rank-6 correlation volumes and the rank-7 convex upsampler at rank 4 or below, for converters
+    (pnnx and ncnn) that take no tensor above rank 4 and write a reduction whose axes are an input as one over no
+    axes. Exits unless it finds the expected numbers of correlation volumes and upsamplers."""
+    s = Surgery(model)
+    found = (flatten_correlation(s), rewrite_upsampler(s))
+    s.prune()
+    if found != tuple(expected):
+        sys.exit("rank-4 rewrite: found %d correlation volumes and %d upsamplers, expected %d and %d"
+                 % (found + tuple(expected)))
+
+
+def rank_problems(model_bytes):
+    """Each tensor above rank 4 or of unknown rank after strict shape inference, and each reduction whose axes are
+    an input, in the top-level graph."""
+    import onnx
+
+    model = onnx.shape_inference.infer_shapes(onnx.load_from_string(model_bytes), strict_mode=True, data_prop=True)
+    ranks = {}
+    for value in list(model.graph.value_info) + list(model.graph.input) + list(model.graph.output):
+        tensor = value.type.tensor_type
+        ranks[value.name] = len(tensor.shape.dim) if tensor.HasField("shape") else None
+    problems = []
+    for init in model.graph.initializer:
+        if len(init.dims) > 4:
+            problems.append("initializer %s has rank %d" % (init.name, len(init.dims)))
+    for node in model.graph.node:
+        if node.op_type.startswith("Reduce") and len(node.input) > 1 and node.input[1]:
+            problems.append("%s %s takes its axes as an input" % (node.op_type, node.name))
+        for name in node.output:
+            if not name:
+                continue
+            rank = ranks.get(name)
+            if rank is None:
+                problems.append("%s %s: %s has unknown rank" % (node.op_type, node.name, name))
+            elif rank > 4:
+                problems.append("%s %s: %s has rank %d" % (node.op_type, node.name, name, rank))
+    return problems
+
+
+def synthetic_model():
+    """A small graph holding one correlation volume and one convex upsampler built op for op as the torch export
+    builds them, with outputs corr and flow."""
+    import numpy as np
+    from onnx import TensorProto, helper, numpy_helper
+
+    nodes = []
+
+    def node(op, inputs, name, **attrs):
+        nodes.append(helper.make_node(op, inputs, [name], name=name, **attrs))
+        return name
+
+    def const(name, values, dtype=np.int64):
+        value = numpy_helper.from_array(np.array(values, dtype=dtype), name + "_v")
+        nodes.append(helper.make_node("Constant", [], [name], name=name, value=value))
+        return name
+
+    def dim(source, axis, name):
+        return node("Gather", [node("Shape", [source], name + "_shape"), const(name + "_axis", axis)], name, axis=0)
+
+    def one(x, name):
+        return node("Unsqueeze", [x, const(name + "_axes", [0])], name)
+
+    def shape(name, parts):
+        return node("Concat", [const("%s_%d" % (name, i), [p]) if isinstance(p, int) else one(p, "%s_%d" % (name, i))
+                               for i, p in enumerate(parts)], name, axis=0)
+
+    b, c, h, w = (dim("fmap1", i, "c/d%d" % i) for i in range(4))
+    hw = node("Mul", [h, w], "c/hw")
+    flat = shape("c/flat", [b, 1, c, hw])
+    left = node("Transpose", [node("Reshape", ["fmap1", flat], "c/f1")], "c/f1t", perm=[0, 1, 3, 2])
+    volume = node("MatMul", [left, node("Reshape", ["fmap2", flat], "c/f2")], "c/matmul")
+    six = node("Reshape", [volume, shape("c/six", [b, 1, h, w, h, w])], "c/r6")
+    moved = node("Transpose", [six], "c/t6", perm=[0, 2, 3, 1, 4, 5])
+    scale = node("Sqrt", [node("Cast", [c], "c/cast", to=TensorProto.FLOAT)], "c/sqrt")
+    scaled = node("Div", [moved, scale], "c/div")
+    d = [dim(scaled, i, "c/o%d" % i) for i in range(6)]
+    lead = node("Mul", [node("Mul", [d[0], d[1]], "c/m01"), d[2]], "c/m012")
+    node("Reshape", [scaled, shape("c/four", [lead, d[3], d[4], d[5]])], "corr")
+
+    n, ch, fh, fw = (dim("flow8", i, "u/d%d" % i) for i in range(4))
+    weights = node("Reshape", ["mask", shape("u/mshape", [n, 1, 9, 8, 8, fh, fw])], "u/mask7")
+    weights = node("Softmax", [weights], "u/softmax", axis=2)
+    scaled_flow = node("Mul", ["flow8", const("u/eight", 8.0, np.float32)], "u/flow")
+    padded = node("Pad", [scaled_flow, const("u/pads", [0, 0, 1, 1, 0, 0, 1, 1])], "u/pad")
+
+    def indices(axis, name):
+        size = node("Sub", [node("Add", [dim(scaled_flow, axis, name + "_n"), const(name + "_two", 2)], name + "_add"),
+                            const(name + "_two2", 2)], name + "_sub")
+        line = node("Range", [const(name + "_start", 0), size, const(name + "_step", 1)], name + "_range")
+        return node("Add", [one(line, name + "_row"), const(name + "_offsets", [[0], [1], [2]])], name)
+
+    rows = node("Gather", [padded, indices(2, "u/ri")], "u/rows", axis=2)
+    cols = node("Gather", [rows, indices(3, "u/ci")], "u/cols", axis=4)
+    patches = node("Transpose", [cols], "u/patches", perm=[0, 1, 2, 4, 3, 5])
+    unfolded = node("Reshape", [patches, shape("u/ushape", [n, node("Mul", [ch, const("u/nine", 9)], "u/c9"), -1])],
+                    "u/unfold")
+    up = node("Reshape", [unfolded, shape("u/upshape", [n, 2, 9, 1, 1, fh, fw])], "u/up7")
+    summed = node("ReduceSum", [node("Mul", [weights, up], "u/product"), const("u/axes", [2])], "u/sum", keepdims=0)
+    shuffled = node("Transpose", [summed], "u/shuffle", perm=[0, 1, 4, 2, 5, 3])
+    big = [node("Mul", [x, const("u/f%d" % i, 8)], "u/big%d" % i) for i, x in enumerate((fh, fw))]
+    node("Reshape", [shuffled, shape("u/outshape", [n, 2] + big)], "flow")
+
+    value = lambda name, dims: helper.make_tensor_value_info(name, TensorProto.FLOAT, dims)
+    graph = helper.make_graph(
+        nodes, "synthetic",
+        [value("fmap1", [1, 4, "h", "w"]), value("fmap2", [1, 4, "h", "w"]), value("mask", [1, 576, "fh", "fw"]),
+         value("flow8", [1, 2, "fh", "fw"])],
+        [value("corr", [None, 1, None, None]), value("flow", [1, 2, None, None])])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)])
+    model.ir_version = 8
+    return model
+
+
+def self_test():
+    """Whether the rank-4 rewrite of the synthetic graph leaves nothing above rank 4 and gives the same outputs as
+    the original under onnx's reference evaluator, at several sizes."""
+    import numpy as np
+    import onnx
+    from onnx.reference import ReferenceEvaluator
+
+    original = synthetic_model()
+    onnx.checker.check_model(original, full_check=True)
+    rewritten = synthetic_model()
+    rank4_rewrite(rewritten, expected=(1, 1))
+    onnx.checker.check_model(rewritten, full_check=True)
+    ok = True
+    if not rank_problems(original.SerializeToString()):
+        print("self-test: the synthetic graph has nothing for the rank check to find")
+        ok = False
+    ok = check_rank("self-test rewritten graph", rewritten.SerializeToString()) and ok
+    reference, candidate = ReferenceEvaluator(original), ReferenceEvaluator(rewritten)
+    rng = np.random.default_rng(5)
+    for h, w, fh, fw in ((3, 5, 2, 3), (4, 4, 5, 4), (6, 7, 7, 6)):
+        feeds = {"fmap1": rng.standard_normal((1, 4, h, w), dtype=np.float32),
+                 "fmap2": rng.standard_normal((1, 4, h, w), dtype=np.float32),
+                 "mask": rng.standard_normal((1, 576, fh, fw), dtype=np.float32) * 4,
+                 "flow8": rng.standard_normal((1, 2, fh, fw), dtype=np.float32) * 3}
+        expected = reference.run(None, feeds)
+        got = candidate.run(None, feeds)
+        for name, e, g in zip(("corr", "flow"), expected, got):
+            if e.shape != g.shape:
+                result = "shape %s, expected %s" % (g.shape, e.shape)
+            elif np.array_equal(e, g):
+                result = "shape %s, identical" % (g.shape,)
+            else:
+                result = "shape %s, max rel %.2e" % (g.shape, max_rel(e, g))
+            print("self-test %dx%d, %dx%d %s: %s" % (w, h, fw, fh, name, result))
+            ok = ok and result.endswith("identical")
+    return ok
+
+
+def check_rank(label, model_bytes):
+    problems = rank_problems(model_bytes)
+    for problem in problems:
+        print("%s: %s" % (label, problem))
+    if not problems:
+        print("%s: no tensor above rank 4, no reduction with axes as an input" % label)
+    return not problems
 
 
 def control_flow_nodes(graph, where):
@@ -573,10 +1044,14 @@ def main():
     parser.add_argument("--verify", action="store_true", help="check the model with ONNX Runtime on the CPU")
     parser.add_argument("--check-control-flow", nargs="+", metavar="FILE",
                         help="only check these .onnx files or packages for Loop, If and Scan nodes")
+    parser.add_argument("--self-test", action="store_true",
+                        help="only check the rank-4 rewrite on a small synthetic graph (needs onnx and numpy)")
     args = parser.parse_args()
 
     if args.check_control_flow:
         return 0 if check_control_flow_files(args.check_control_flow) else 1
+    if args.self_test:
+        return 0 if self_test() else 1
     if not args.weights or not args.sea_raft:
         parser.error("--weights and --sea-raft are required")
 
@@ -624,6 +1099,12 @@ def main():
         ok = check_control_flow(name, data) and ok
     if not ok:
         sys.exit("an exported model holds a Loop, If or Scan node")
+    if args.unroll:
+        for (name, data) in files:
+            ok = check_rank(name, data) and ok
+        if not ok:
+            sys.exit("an unrolled model holds a tensor above rank 4 or of unknown rank, or a reduction with axes "
+                     "as an input")
     return 0
 
 

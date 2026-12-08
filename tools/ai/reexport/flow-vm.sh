@@ -7,9 +7,10 @@
 #   venv            uv venv with export-flow-model.py's torch and onnx pins, onnxruntime and the export's
 #                   other imports; pip freeze in $OUT/pip-freeze-flow.txt
 #   sources         SEA-RAFT at the pinned commit and the spring-M weights
+#   self-test       export-flow-model.py --self-test: the rank-4 rewrite on a small synthetic graph
 #   unrolled        export-flow-model.py --unroll $COUNTS --verify into $WORK/unrolled: the Loop model against
-#                   PyTorch, each model_i<K>.onnx against the Loop model at iterations=K, the shift, and the
-#                   no-Loop/If/Scan check
+#                   PyTorch, each model_i<K>.onnx against the Loop model at iterations=K, the shift, the
+#                   no-Loop/If/Scan check and the rank-4 check
 #   unrolled-repeat the same export without --verify in a second process into $WORK/unrolled-repeat
 #   repeat-compare  the two runs' package and .onnx sha256s, which must be equal
 #   loop-verify     export-flow-model.py --verify without --unroll into $WORK/loop; passes when the export
@@ -151,6 +152,7 @@ step venv setup_venv
 cat "$OUT/machine.txt"
 
 step sources fetch_sources
+step self-test "$PY" -I "$EXPORT" --self-test
 
 rm -rf "${WORK:?}/unrolled" "${WORK:?}/unrolled-repeat" "${WORK:?}/loop"
 step unrolled /usr/bin/time -v "$PY" -I "$EXPORT" --weights "$WEIGHTS" --sea-raft "$SEA_RAFT" \
@@ -180,6 +182,9 @@ cp "$WORK/unrolled/$PACKAGE.dtmodel" "$OUT/package/" 2>/dev/null
     echo
     echo "control flow:"
     grep -h "Loop, If or Scan\|Loop node" "$OUT/unrolled.log" "$OUT/loop-verify.log" "$OUT/published-check.log"
+    echo
+    echo "rank 4:"
+    grep -h "rank\|axes as an input\|identical" "$OUT/self-test.log" "$OUT/unrolled.log"
     echo
     grep -h "Maximum resident set size\|Elapsed (wall clock)" "$OUT/unrolled.log"
     echo

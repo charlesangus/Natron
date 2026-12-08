@@ -451,11 +451,10 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
         return;
     }
     const uint rgba = paintSlot * 20480u + 4u * local;
-    const uint touched = paintSlot * 20480u + 16384u + local;
     const float4 below = float4(paintDabPre[rgba], paintDabPre[rgba + 1u], paintDabPre[rgba + 2u], paintDabPre[rgba + 3u]);
     float4 target = float4(paintDab.red, paintDab.green, paintDab.blue, 1.0);
-    // Where the source has nothing, as off the surface or behind an occluder, the texel stays as it
-    // was though its mask grew.
+    // Where the source has nothing, as off the surface or behind an occluder, the texel is put back
+    // as it was before the stroke and not laid, though its mask grew and an earlier call laid it.
     bool sampled = true;
     if (cloning) {
         const PaintViewHit found = paintDabLookUp(source.x, source.y);
@@ -481,7 +480,14 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
         sampled = revealed.found;
         target = paintDabOver(revealed.rgba, below);
     }
+    const uint touched = paintSlot * 20480u + 16384u + local;
     if (!sampled) {
+        paintDabOut[rgba] = below.x;
+        paintDabOut[rgba + 1u] = below.y;
+        paintDabOut[rgba + 2u] = below.z;
+        paintDabOut[rgba + 3u] = below.w;
+        paintDabOut[touched] = paintDabPre[touched];
+        paintDabLaid[texel] = 0u;
         return;
     }
     if ((mode == kPaintDabEraser) || (mode == kPaintDabReveal)) {

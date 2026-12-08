@@ -179,10 +179,10 @@ struct Context {
      **/
     bool reuseVisibility = true;
     /**
-     * Whether a Solid, Eraser, Dodge, Burn or base Reveal stroke may be laid on the application's
-     * GPU, when it has one that can. The GPU tests visibility against a depth map, so texels beside
-     * an occlusion edge may differ from the CPU's; reuseVisibility and the visibility counters are
-     * the CPU's alone.
+     * Whether every stroke the GPU can lay, as TexelSplat.cpp's layableOnDevice() judges its brush
+     * and through sampler, may be laid on the application's GPU, when it has one that can. The GPU
+     * tests visibility against a depth map, so texels beside an occlusion edge may differ from the
+     * CPU's; reuseVisibility and the visibility counters are the CPU's alone.
      **/
     bool gpu = true;
     /**
@@ -214,11 +214,6 @@ struct DeviceStats {
 };
 
 /**
- * @brief Colour for a stroke to take from somewhere other than the base: an image placed on the
- * paint, or one projected from a camera onto the world. Both return false where there is nothing,
- * which leaves the texel as it was.
- **/
-/**
  * @brief A ThroughSampler's image as the GPU samples it. A placed image maps a paint-space (x, y) to
  * its (u, v) as u = m0 x + m1 y + m2, v = m3 x + m4 y + m5 by paintToImage. A projected one maps a
  * world point, a row vector, to its clip space by worldToImage and to its camera's view space by
@@ -248,6 +243,11 @@ struct ThroughImage {
     double viewHeight = 0.;
 };
 
+/**
+ * @brief Colour for a stroke to take from somewhere other than the base: an image placed on the
+ * paint, or one projected from a camera onto the world. Both return false where there is nothing,
+ * which leaves the texel as it was.
+ **/
 class ThroughSampler {
 public:
     virtual ~ThroughSampler() { }

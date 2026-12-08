@@ -820,6 +820,9 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     depthCurrent_ = false;
     viewCurrent_ = false;
     hierarchyCurrent_ = false;
+    hierarchyNodes_.reset();
+    hierarchyOrder_.reset();
+    hierarchyNodeCount_ = 0;
     dropSurface();
     GpuStatus s = ensureBuffer(depthPoints_, points.size() * sizeof(float));
     if (s.ok()) {
@@ -1185,6 +1188,9 @@ GpuTexelPaint::planHierarchy(Upload& upload)
 {
     if (hierarchyCurrent_) {
         return {};
+    }
+    if (drawnCorners_.size() != 3 * std::size_t(depthTriangleCount_)) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the triangles to build the ray hierarchy from are no longer held");
     }
     // A leaf holds its first triangle's place in 29 bits.
     if (drawnCorners_.size() / 3 >= (std::size_t(1) << 29)) {
@@ -1786,13 +1792,26 @@ GpuTexelPaint::layDabs(const Brush& brush,
 
     // The image and the hierarchy are planned with this call's upload; where it never reaches the
     // device they are taken as not there, so that the next call uploads them again.
-    const auto forgetPlanned = [this]() {
+    bool hierarchyPlanned = false;
+    const auto forgetPlanned = [this, &hierarchyPlanned]() {
         imageOwner_.reset();
-        hierarchyCurrent_ = false;
+        if (hierarchyPlanned) {
+            hierarchyCurrent_ = false;
+        }
+    };
+    // The hierarchy is built once per set of meshes, so the drawn triangles it is built from are let
+    // go once it is on the device.
+    const auto uploaded = [this, &hierarchyPlanned]() {
+        if (hierarchyPlanned) {
+            std::vector<float>().swap(drawnPoints_);
+            std::vector<uint32_t>().swap(drawnCorners_);
+            hierarchyPlanned = false;
+        }
     };
     Upload upload;
     GpuStatus s = through ? planImage(brush.image, upload) : GpuStatus();
     if (s.ok() && (blurring || readsView)) {
+        hierarchyPlanned = !hierarchyCurrent_;
         s = planHierarchy(upload);
     }
     if (!s.ok()) {
@@ -1990,8 +2009,9 @@ GpuTexelPaint::layDabs(const Brush& brush,
     upload.copy(bytesOf(binValues), dabBins_);
     upload.copy(bytesOf(gutterEntries), gutterEntries_);
     upload.copy(bytesOf(storeEntries), storeEntries_);
+    // The probing path plans its read after the probe, with the source pages' slots taken.
     PendingRead read;
-    if (s.ok() && readBack) {
+    if (s.ok() && readBack && !probing) {
         s = planRead(readBack->keys, read);
     }
     if (s.ok()) {
@@ -2137,7 +2157,8 @@ GpuTexelPaint::layDabs(const Brush& brush,
         return r;
     };
     // Each dab lays into the scratch buffer from the paint as the dabs before it left it, then the
-    // scratch is stored into the paint; a stop is taken between dabs.
+    // scratch is stored into the paint; the dabs' work is charged as they go, so that they run as
+    // bounded submits a stop can fall between.
     const auto smearLay = [&](GpuRecordContext& ctx) {
         GpuStatus r;
         for (std::size_t d = 0; r.ok() && (d < dabs.size()); ++d) {
@@ -2206,6 +2227,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
         if (!s.ok()) {
             return failedRun(s);
         }
+        uploaded();
         mapsDrawn();
         mapsInFirstPass = true;
         const int plane = candidates.front().plane;
@@ -2265,6 +2287,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
     if (!s.ok()) {
         return failedRun(s);
     }
+    uploaded();
     if (!mapsInFirstPass) {
         mapsDrawn();
     }
@@ -2432,6 +2455,12 @@ GpuTexelPaint::dropPages()
     }
     if (smearScratch_.size() > kKeptAtlasBytes) {
         smearScratch_.reset();
+    }
+    if (sources_.size() > kKeptAtlasBytes) {
+        sources_.reset();
+    }
+    if (sourcesStaging_.size() > kKeptStagingBytes) {
+        sourcesStaging_.reset();
     }
 }
 

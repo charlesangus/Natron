@@ -343,6 +343,9 @@ enum SourceEnum {
     eSourceOverlapping,
     // Partly off the view, where the CPU still casts into the scene.
     eSourceOffView,
+    // Half the path on along it: on the surface for the first dabs, past its end for the last, so
+    // that texels both halves of the stroke reach are laid again where their source misses.
+    eSourceAlongPath,
 };
 
 // What a through sampler reads.
@@ -397,7 +400,7 @@ PrintTo(const Case& c,
     default:
         break;
     }
-    const char* const sources[] = { "", "Beside", "Overlapping", "OffView" };
+    const char* const sources[] = { "", "Beside", "Overlapping", "OffView", "AlongPath" };
     const char* const throughs[] = { "", "ThroughScreen", "ThroughCamera" };
     *os << sources[c.source] << (c.fromBase ? "FromBase" : "") << throughs[c.through];
     *os << (c.surface ? "Surface" : "View") << (c.buildUp ? "BuildUp" : "") << "Opacity" << c.opacity << (c.allChannels ? "Rgba" : "RB");
@@ -472,6 +475,8 @@ parityCases()
     sampling(eRotoStrokeTypeClone, eSourceBeside, false, eThroughScreen, false);
     sampling(eRotoStrokeTypeClone, eSourceOverlapping, false, eThroughNone, false);
     sampling(eRotoStrokeTypeClone, eSourceOffView, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceAlongPath, false, eThroughNone, false);
+    sampling(eRotoStrokeTypeClone, eSourceAlongPath, false, eThroughNone, true);
     sampling(eRotoStrokeTypeReveal, eSourceBeside, false, eThroughScreen, false);
     sampling(eRotoStrokeTypeReveal, eSourceNone, false, eThroughCamera, true);
 
@@ -581,7 +586,13 @@ makeStroke(const Scene& scene,
     const bool channels[4] = { true, c.allChannels, true, c.allChannels };
     std::copy(channels, channels + 4, stroke.channels);
     const double size = stroke.brush.brushSizePixel;
-    const double shifts[][2] = { { 0., 0. }, { 0.4 * size, 1.2 * size }, { 0.3 * size, 0.2 * size }, { 0.6 * view.width, 0.5 * size } };
+    const Point& first = line.front().first;
+    const Point& last = line.back().first;
+    const double shifts[][2] = { { 0., 0. },
+                                 { 0.4 * size, 1.2 * size },
+                                 { 0.3 * size, 0.2 * size },
+                                 { 0.6 * view.width, 0.5 * size },
+                                 { 0.5 * (last.x - first.x), 0.5 * (last.y - first.y) } };
     stroke.sourceTransform[2] = shifts[c.source][0];
     stroke.sourceTransform[5] = shifts[c.source][1];
     stroke.cloneFromBase = c.fromBase;
@@ -985,8 +996,9 @@ protected:
                   << tally.gutterFollowers
                   << "; coverage differs on " << tally.coverageDiffs << ", texels following it " << tally.coverageFollowers << std::endl;
 
-        // A source off the view may land past the scene's edge, where the stroke paints nothing.
-        if (c.source != eSourceOffView) {
+        // A source off the view or along the path may land past the scene's edge, where the stroke
+        // paints nothing.
+        if ((c.source != eSourceOffView) && (c.source != eSourceAlongPath)) {
             EXPECT_GT(tally.painted, 500) << "the stroke should paint a fair part of the scene";
         }
         EXPECT_LE(tally.maxSteps, 1);

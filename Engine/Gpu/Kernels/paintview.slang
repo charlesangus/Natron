@@ -136,7 +136,10 @@ int paintViewTile(float2 st)
 PaintViewHit paintViewHitOf(PaintViewCandidate best, bool onView, StructuredBuffer<float> points, StructuredBuffer<uint> drawn,
                             StructuredBuffer<uint> owners, StructuredBuffer<float> st)
 {
-    const uint entry = (onView && (best.drawn != 0u)) ? owners[best.drawn - 1u] : 0u;
+    uint entry = 0u;
+    if (onView && (best.drawn != 0u)) {
+        entry = owners[best.drawn - 1u];
+    }
     const uint owner = entry & ~kPaintViewTarget;
     const uint triangle = (owner != 0u) ? owner - 1u : 0u;
     const float3 w = best.weights;
@@ -145,9 +148,16 @@ PaintViewHit paintViewHitOf(PaintViewCandidate best, bool onView, StructuredBuff
     PaintViewHit hit;
     hit.triangle = triangle;
     hit.weights = w;
-    hit.position = w.x * paintViewPoint(points, drawn, chosen, 0u) + w.y * paintViewPoint(points, drawn, chosen, 1u)
-                   + w.z * paintViewPoint(points, drawn, chosen, 2u);
-    hit.st = w.x * float2(st[s], st[s + 1u]) + w.y * float2(st[s + 2u], st[s + 3u]) + w.z * float2(st[s + 4u], st[s + 5u]);
+    // Read only with a hit: without one the buffers may be empty placeholders.
+    hit.position = float3(0.0);
+    if (best.drawn != 0u) {
+        hit.position = w.x * paintViewPoint(points, drawn, chosen, 0u) + w.y * paintViewPoint(points, drawn, chosen, 1u)
+                       + w.z * paintViewPoint(points, drawn, chosen, 2u);
+    }
+    hit.st = float2(0.0);
+    if (owner != 0u) {
+        hit.st = w.x * float2(st[s], st[s + 1u]) + w.y * float2(st[s + 2u], st[s + 3u]) + w.z * float2(st[s + 4u], st[s + 5u]);
+    }
     hit.tile = paintViewTile(hit.st);
     hit.found = (owner != 0u) && (hit.tile >= 1001);
     hit.onTarget = (entry & kPaintViewTarget) != 0u;

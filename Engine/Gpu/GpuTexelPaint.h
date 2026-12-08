@@ -433,8 +433,9 @@ private:
     GpuBuffer viewOwners_;
     std::vector<int32_t> drawnTargets_;
     bool meshesSet_ = false;
-    // The drawn triangles' points and corners as uploaded, kept for planHierarchy(), and its
-    // hierarchy: per node eight words, as paintview reads them, and the triangles by leaf.
+    // The drawn triangles' points and corners as uploaded, kept for planHierarchy() until its
+    // hierarchy is on the device, and that hierarchy, kept until the meshes change: per node eight
+    // words, as paintview reads them, and the triangles by leaf.
     std::vector<float> drawnPoints_;
     std::vector<uint32_t> drawnCorners_;
     GpuBuffer hierarchyNodes_;

@@ -222,7 +222,7 @@ future core work has solid ground to build on.
 | M770 | Inference Engine Spike | done | - | natron-executor-3 | E16 |  |  | [M770-inference-engine-spike.md](PLAN/MILESTONES/M770-inference-engine-spike.md) |
 | M771 | Inference Backend Interface | done | - | natron-executor-3 | E16 |  |  | [M771-inference-backend-interface.md](PLAN/MILESTONES/M771-inference-backend-interface.md) |
 | M772 | ncnn Inference Backend | done | M770, M771 | natron-executor-3 | E16 | F49 |  | [M772-ncnn-inference-backend.md](PLAN/MILESTONES/M772-ncnn-inference-backend.md) |
-| M773 | OpenVINO CPU Backend | doing | M770, M772 | natron-executor-3 | E16 | F49 |  | [M773-openvino-cpu-backend.md](PLAN/MILESTONES/M773-openvino-cpu-backend.md) |
+| M773 | OpenVINO CPU Backend | done | M770, M772 | natron-executor-3 | E16 | F49 |  | [M773-openvino-cpu-backend.md](PLAN/MILESTONES/M773-openvino-cpu-backend.md) |
 | M774 | Remove ONNX Runtime | todo | M772, M804, M805, M806 |  | E16 | F49 |  | [M774-remove-onnx-runtime.md](PLAN/MILESTONES/M774-remove-onnx-runtime.md) |
 | M775 | Build Download Mirror | todo | M757 |  | E2 |  |  | [M775-build-download-mirror.md](PLAN/MILESTONES/M775-build-download-mirror.md) |
 | M776 | Asset Cache Resilience | todo | M775 |  | E2 |  |  | [M776-asset-cache-resilience.md](PLAN/MILESTONES/M776-asset-cache-resilience.md) |

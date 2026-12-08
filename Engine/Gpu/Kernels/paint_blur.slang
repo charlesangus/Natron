@@ -83,7 +83,7 @@ PaintBlurSpot paintBlurCast(float3 origin, float3 toward)
     const float reach = length(offset);
     const float3 direction = (reach > 0.0) ? offset / reach : float3(0.0, 0.0, 1.0);
     const PaintViewCandidate best = paintViewTrace(paintBlurNodes, paintBlurOrder, paintBlur.nodeCount, paintBlurPoints, paintBlurDrawn, origin,
-                                                   direction, 0.0, (reach > 0.0) ? reach : -1.0, false, 0.0);
+                                                   direction, 0.0, (reach > 0.0) ? reach : -1.0, false);
     const uint owner = (best.drawn != 0u) ? (paintBlurOwners[best.drawn - 1u] & ~kPaintViewTarget) : 0u;
     const uint s = 6u * ((owner != 0u) ? owner - 1u : 0u);
     const float3 w = best.weights;

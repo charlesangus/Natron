@@ -191,15 +191,72 @@ float3 paintViewNodeVector(StructuredBuffer<uint> nodes, uint node, uint at)
     return float3(asfloat(nodes[i]), asfloat(nodes[i + 1u]), asfloat(nodes[i + 2u]));
 }
 
+// Where a ray meets triangle (a, b, c), by the Pluecker test Embree's robust scenes run, which
+// PaintMeshIndex's scene is: each edge's side is computed from the edge's own two corners relative
+// to the ray's origin, so the triangle across a shared edge gets the same value negated and no
+// point between them is lost, and the only slack is float epsilon of the edges' sum, far less than
+// any fixed weight margin, so a ray grazing an occluder's outer edge misses it as Embree's does.
+// Weights and distance are as rtcIntersect1() reports them; either facing is met.
+struct PaintViewMeeting
+{
+    bool met;
+    float distance;
+    float3 weights;
+};
+
+// Embree's stable_triangle_normal(): of the two crosses that give the normal, per axis the one
+// whose products cancel less.
+float3 paintViewStableNormal(float3 a, float3 b, float3 c)
+{
+    const float abX = a.z * b.y;
+    const float abY = a.x * b.z;
+    const float abZ = a.y * b.x;
+    const float bcX = b.z * c.y;
+    const float bcY = b.x * c.z;
+    const float bcZ = b.y * c.x;
+    const float3 crossAb = float3(a.y * b.z - abX, a.z * b.x - abY, a.x * b.y - abZ);
+    const float3 crossBc = float3(b.y * c.z - bcX, b.z * c.x - bcY, b.x * c.y - bcZ);
+    return float3((abs(abX) < abs(bcX)) ? crossAb.x : crossBc.x, (abs(abY) < abs(bcY)) ? crossAb.y : crossBc.y,
+                  (abs(abZ) < abs(bcZ)) ? crossAb.z : crossBc.z);
+}
+
+PaintViewMeeting paintViewMeet(float3 a, float3 b, float3 c, float3 origin, float3 direction)
+{
+    const float3 v0 = a - origin;
+    const float3 v1 = b - origin;
+    const float3 v2 = c - origin;
+    const float3 e0 = v2 - v0;
+    const float3 e1 = v0 - v1;
+    const float3 e2 = v1 - v2;
+    const float u = dot(cross(e0, v2 + v0), direction);
+    const float v = dot(cross(e1, v0 + v1), direction);
+    const float w = dot(cross(e2, v1 + v2), direction);
+    const float uvw = u + v + w;
+    // std::numeric_limits<float>::epsilon(), Embree's ulp.
+    const float eps = 1.1920929e-7 * abs(uvw);
+    const bool inside = (min(u, min(v, w)) >= -eps) || (max(u, max(v, w)) <= eps);
+    const float3 normal = paintViewStableNormal(e0, e1, e2);
+    const float den = 2.0 * dot(normal, direction);
+    const float t = 2.0 * dot(v0, normal);
+    const float scale = (abs(uvw) < 1e-18) ? 0.0 : 1.0 / uvw;
+    const float w1 = min(u * scale, 1.0);
+    const float w2 = min(v * scale, 1.0);
+    PaintViewMeeting meeting;
+    meeting.met = inside && (den != 0.0);
+    meeting.distance = (den != 0.0) ? t / den : 0.0;
+    meeting.weights = float3(1.0 - w1 - w2, w1, w2);
+    return meeting;
+}
+
 // The nearest drawn triangle a ray meets from tNear to tFar, in units of its direction, as Embree's
 // rtcIntersect1() finds it, through the hierarchy GpuTexelPaint::planHierarchy() builds: per node
 // in depth-first order, eight words: its box's low and high corners as float bits, the node past its
 // subtree, then for a leaf (first << 3) | count of its triangles in order, 0 for an inner node,
 // whose first child follows it. With anyHit the walk ends at the first triangle met, as
-// rtcOccluded1() needs no more. A point within onEdge, in weight, outside a triangle counts as on it.
+// rtcOccluded1() needs no more.
 PaintViewCandidate paintViewTrace(StructuredBuffer<uint> nodes, StructuredBuffer<uint> order, uint nodeCount,
                                   StructuredBuffer<float> points, StructuredBuffer<uint> drawn, float3 origin,
-                                  float3 direction, float tNear, float tFar, bool anyHit, float onEdge)
+                                  float3 direction, float tNear, float tFar, bool anyHit)
 {
     // Axis-parallel rays would multiply a zero by an infinity in the slab test.
     const float3 safe = float3(abs(direction.x) > 1e-20 ? direction.x : 1e-20, abs(direction.y) > 1e-20 ? direction.y : 1e-20,
@@ -226,23 +283,13 @@ PaintViewCandidate paintViewTrace(StructuredBuffer<uint> nodes, StructuredBuffer
             const uint first = packed >> 3;
             for (uint k = 0u; k < count; ++k) {
                 const uint triangle = order[first + k];
-                const float3 p0 = paintViewPoint(points, drawn, triangle, 0u);
-                const float3 e1 = paintViewPoint(points, drawn, triangle, 1u) - p0;
-                const float3 e2 = paintViewPoint(points, drawn, triangle, 2u) - p0;
-                const float3 across = cross(direction, e2);
-                const float det = dot(e1, across);
-                const float3 fromCorner = origin - p0;
-                const float3 up = cross(fromCorner, e1);
-                const float scale = (det != 0.0) ? 1.0 / det : 0.0;
-                const float w1 = dot(fromCorner, across) * scale;
-                const float w2 = dot(direction, up) * scale;
-                const float w0 = 1.0 - w1 - w2;
-                const float t = dot(e2, up) * scale;
+                const PaintViewMeeting meeting = paintViewMeet(paintViewPoint(points, drawn, triangle, 0u), paintViewPoint(points, drawn, triangle, 1u),
+                                                               paintViewPoint(points, drawn, triangle, 2u), origin, direction);
                 // Of triangles met at one distance, the last walked to is kept.
-                if ((det != 0.0) && (min(w0, min(w1, w2)) >= -onEdge) && (t >= tNear) && (t <= best.distance)) {
+                if (meeting.met && (meeting.distance >= tNear) && (meeting.distance <= best.distance)) {
                     best.drawn = triangle + 1u;
-                    best.distance = t;
-                    best.weights = float3(w0, w1, w2);
+                    best.distance = meeting.distance;
+                    best.weights = meeting.weights;
                 }
             }
         }
@@ -266,8 +313,7 @@ PaintViewHit paintViewCast(StructuredBuffer<uint> nodes, StructuredBuffer<uint> 
     const float farDepth = camera[kPaintViewFar];
     const float tNear = perspective ? 1.0 : 0.0;
     const float tFar = perspective ? farDepth / nearDepth : farDepth - nearDepth;
-    const PaintViewCandidate best = paintViewTrace(nodes, order, nodeCount, points, drawn, ray.origin, ray.direction, tNear, tFar, false,
-                                                   kPaintViewOnEdge);
+    const PaintViewCandidate best = paintViewTrace(nodes, order, nodeCount, points, drawn, ray.origin, ray.direction, tNear, tFar, false);
     return paintViewHitOf(best, true, points, drawn, owners, st);
 }
 
@@ -286,8 +332,7 @@ bool paintViewSeen(StructuredBuffer<uint> nodes, StructuredBuffer<uint> order, u
     const float3 direction = (perspective && (distance > 0.0)) ? offset / distance : toward;
     const float tNear = perspective ? distance * bias : depth * bias;
     const float tFar = perspective ? distance * (1.0 - nearDepth / depth) : depth - nearDepth;
-    const PaintViewCandidate blocker = paintViewTrace(nodes, order, nodeCount, points, drawn, p, direction, tNear, tFar, true,
-                                                      kPaintViewOnEdge);
+    const PaintViewCandidate blocker = paintViewTrace(nodes, order, nodeCount, points, drawn, p, direction, tNear, tFar, true);
     return !(tFar > tNear) || (blocker.drawn == 0u);
 }
 

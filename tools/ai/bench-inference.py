@@ -64,7 +64,17 @@ as without the option. A decoder whose inputs changed gets the same prompts in b
 original takes point_coords and point_labels with the host's (0,0)/-1 point appended; a re-exported
 SAM decoder takes sparse_embeddings and sparse_bias encoded as the host does it from the package's
 prompt_encoder weights file, a re-exported SegNext decoder takes click_maps. Both decoders are fed
-the original encoder's outputs. The resized cases keep their own OpenVINO reference.
+the original encoder's outputs. The resized cases keep their own OpenVINO reference. The reference's
+own ORT CPU run is timed like the other engines and kept in the report as `ort-reference`.
+
+A --manifest entry may name, per model file, a different reference file and extra reference inputs:
+    "referenceFiles": {"model_i2.onnx": {"file": "model.onnx", "feeds": {"iterations": [2]}}}
+compares model_i2.onnx with the reference package's model.onnx fed iterations=2 (a fixed-count flow
+model against the model taking the count as an input). A feed must name an input of the reference
+graph; its values are cast to that input's type.
+
+--tile-sizes lists the sizes a model with dynamic height and width runs at, each an edge (256) or
+WIDTHxHEIGHT (1024x576); case labels give WIDTHxHEIGHT.
 
 Inputs are seeded (numpy default_rng, seed 770) in the range the node feeds the model: [0, 1] for
 the denoisers, upscalers and the SegNext encoder (which normalises inside), and for the RawNIND
@@ -217,10 +227,23 @@ class Case:
         self.resized = resized
 
 
+def tile_hw(text):
+    """(height, width) of a --tile-sizes element: an edge or WIDTHxHEIGHT."""
+    text = str(text).strip().lower()
+    if "x" in text:
+        width, height = text.split("x", 1)
+        return int(height), int(width)
+    return int(text), int(text)
+
+
+def size_label(size):
+    return "%dx%d" % (size[1], size[0])
+
+
 def spatial_sizes(inputs, tiles):
     first = inputs[0]["dims"]
     if len(first) == 4 and (first[2] is None or first[3] is None):
-        return [(t, t) for t in tiles]
+        return list(tiles)
     if len(first) == 4:
         return [(first[2], first[3])]
     return [None]
@@ -228,12 +251,11 @@ def spatial_sizes(inputs, tiles):
 
 def other_size(fixed, tiles):
     """A tile size other than the model's fixed one, the largest smaller one first to keep it cheap."""
-    others = [t for t in tiles if (t, t) != tuple(fixed)]
+    others = [t for t in tiles if t != tuple(fixed)]
     if not others:
         return None
-    smaller = [t for t in others if t < min(fixed)]
-    t = max(smaller) if smaller else min(others)
-    return (t, t)
+    smaller = [t for t in others if max(t) < min(fixed)]
+    return max(smaller) if smaller else min(others)
 
 
 def read_prompt_weights(path):
@@ -341,6 +363,30 @@ def self_test():
             raise AssertionError("short file accepted")
     finally:
         tmp.unlink()
+
+    assert tile_hw("1024x576") == (576, 1024) and tile_hw(" 256 ") == (256, 256)
+    assert size_label((576, 1024)) == "1024x576"
+    assert other_size((512, 512), [(256, 256), (512, 512)]) == (256, 256)
+    assert other_size((512, 512), [(512, 512)]) is None
+    loop_in = [{"name": "image1", "dtype": np.float32, "dims": [1, 3, None, None]},
+               {"name": "image2", "dtype": np.float32, "dims": [1, 3, None, None]},
+               {"name": "iterations", "dtype": np.float32, "dims": [1]}]
+    fixed_in = loop_in[:2]
+    sizes = [tile_hw("64x48")]
+    fixed_cases = make_cases("flow", "model_i2", fixed_in, "optical-flow", sizes, {})
+    loop_cases = make_cases("flow", "model", loop_in, "optical-flow", sizes, {})
+    assert [c.label for c in fixed_cases] == [c.label for c in loop_cases], [c.label for c in loop_cases]
+    assert fixed_cases[0].label == "seeded 64x48" and fixed_cases[0].feeds["image1"].shape == (1, 3, 48, 64)
+    for fixed, loop in zip(fixed_cases, loop_cases):
+        apply_reference_feeds(loop, loop_in, {"iterations": [2]})
+        assert loop.feeds["iterations"].dtype == np.float32 and loop.feeds["iterations"].tolist() == [2.0]
+        assert all(np.array_equal(fixed.feeds[n], loop.feeds[n]) for n in ("image1", "image2")), fixed.label
+    try:
+        apply_reference_feeds(loop_cases[0], fixed_in, {"iterations": [2]})
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a feed the reference graph lacks was accepted")
     print("self-test ok")
 
 
@@ -412,7 +458,7 @@ def make_cases(package, stem, inputs, task, tiles, encoder_outputs, package_dir=
             if is_sam_encoder:
                 arr = ((arr * 255.0 - IMAGENET_MEAN[None, :, None, None]) / IMAGENET_STD[None, :, None, None]).astype(np.float32)
             feeds[inp["name"]] = arr.astype(inp["dtype"])
-        label = "seeded" + ("" if size is None else " %dx%d" % size)
+        label = "seeded" + ("" if size is None else " " + size_label(size))
         cases.append(Case(label, feeds, size))
 
         if image_to_image and size is not None and CROP.is_file():
@@ -429,10 +475,10 @@ def make_cases(package, stem, inputs, task, tiles, encoder_outputs, package_dir=
                     real[n] = ((crop * 255.0 - IMAGENET_MEAN[:, None, None]) / IMAGENET_STD[:, None, None])[None].astype(np.float32)
                 else:
                     real[n] = (real_crop(*size, linear=True) if task in LINEAR_TASKS else crop)[None].astype(inp["dtype"])
-            cases.append(Case("real crop %dx%d" % size, real, size))
+            cases.append(Case("real crop " + size_label(size), real, size))
         elif task == BAYER_TASK and size is not None and len(inputs) == 1 and inputs[0]["dims"][1] == 4 and CROP.is_file():
             real = {inputs[0]["name"]: bayer_crop(*size)[None].astype(inputs[0]["dtype"])}
-            cases.append(Case("real crop mosaic %dx%d" % size, real, size))
+            cases.append(Case("real crop mosaic " + size_label(size), real, size))
 
     first = inputs[0]["dims"] if inputs else []
     fixed_spatial = len(first) == 4 and first[2] is not None and first[3] is not None
@@ -445,9 +491,18 @@ def make_cases(package, stem, inputs, task, tiles, encoder_outputs, package_dir=
             for inp in inputs:
                 dims = feed_dims([1, inp["dims"][1], None, None], size)
                 feeds[inp["name"]] = alt_rng.uniform(lo, hi, dims).astype(inp["dtype"])
-            label = "seeded %dx%d resized (fixed %dx%d)" % (size + (first[2], first[3]))
+            label = "seeded %s resized (fixed %s)" % (size_label(size), size_label((first[2], first[3])))
             cases.append(Case(label, feeds, size, resized=True))
     return cases
+
+
+def apply_reference_feeds(case, inputs, feeds):
+    """Overrides the case's feeds with a referenceFiles entry's values, cast to the inputs' types."""
+    by_name = {i["name"]: i for i in inputs}
+    for name, values in feeds.items():
+        if name not in by_name:
+            raise RuntimeError("reference feed %s is not an input of the reference graph (%s)" % (name, ", ".join(by_name)))
+        case.feeds[name] = np.asarray(values, by_name[name]["dtype"]).reshape(feed_dims(by_name[name]["dims"]))
 
 
 def probe_vulkan():
@@ -909,7 +964,7 @@ def main():
     ap.add_argument("--self-test", action="store_true", help="check the prompt encodings against hand-computed values and exit")
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
     ap.add_argument("--reps", type=int, default=3)
-    ap.add_argument("--tile-sizes", default="256,512")
+    ap.add_argument("--tile-sizes", default="256,512", help="sizes for dynamic height and width, each an edge or WIDTHxHEIGHT")
     ap.add_argument("--threads", type=int, default=physical_cores(), help="default: physical cores available")
     ap.add_argument("--budget", type=float, default=90.0, help="seconds of timed runs allowed per engine and case")
     ap.add_argument("--engine-timeout", type=int, default=1200, help="seconds before one engine's run on one case is abandoned")
@@ -940,7 +995,10 @@ def main():
     if not args.converted:
         sys.exit("--converted is needed unless --refilter")
 
-    tiles = [int(t) for t in args.tile_sizes.split(",")]
+    try:
+        tiles = [tile_hw(t) for t in args.tile_sizes.split(",")]
+    except ValueError:
+        sys.exit("--tile-sizes takes sizes, each an edge or WIDTHxHEIGHT")
     manifest = json.loads(args.manifest.read_text())
     reference_entries = {entry_id(e): e for e in json.loads(args.reference_manifest.read_text())["models"]}
     reference_src = args.reference_src or args.converted / "src"
@@ -977,7 +1035,9 @@ def main():
             if ref_entry is None:
                 cases_out["-"] = {"error": "id not in the reference manifest %s" % args.reference_manifest}
                 continue
-            ref_path = reference_src / ref_package / fname
+            ref_spec = e.get("referenceFiles", {}).get(fname, {})
+            ref_fname = ref_spec.get("file", fname)
+            ref_path = reference_src / ref_package / ref_fname
             ref_paths = (ref_path, None, None)
             distinct = ref_path.resolve() != onnx_path.resolve()
             if not onnx_path.is_file():
@@ -1002,9 +1062,12 @@ def main():
                 ref_cases = ref_inputs = ref_outputs = None
                 if distinct:
                     ref_inputs, ref_outputs = graph_io(ref_path)
-                    ref_cases = make_cases(ref_package, stem, ref_inputs, e["task"], tiles, enc_out, ref_path.parent)
+                    ref_cases = make_cases(ref_package, Path(ref_fname).stem, ref_inputs, e["task"], tiles, enc_out,
+                                           ref_path.parent)
                     if [c.label for c in cases if not c.resized] != [c.label for c in ref_cases if not c.resized]:
                         raise RuntimeError("the reference and candidate graphs give different cases")
+                    for ref_case in ref_cases:
+                        apply_reference_feeds(ref_case, ref_inputs, ref_spec.get("feeds", {}))
             except Exception as exc:
                 cases_out["-"] = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
                 continue
@@ -1026,9 +1089,9 @@ def main():
                     continue
                 if distinct:
                     ref_case = ref_cases[case_index]
-                    r, ref = run_isolated(args.engine_timeout, "ort", args, vk, ref_paths, ref_inputs, ref_outputs, ref_case, None, True)
+                    r, ref = run_isolated(args.engine_timeout, "ort", args, vk, ref_paths, ref_inputs, ref_outputs, ref_case, None, trimmed)
+                    res["ort-reference"] = r
                     if ref is None:
-                        res["ort-reference"] = r
                         cases_out[case.label] = {"engines": res}
                         print("   %-18s reference %s" % (case.label, fmt_cell(r)), flush=True)
                         continue

@@ -25,7 +25,10 @@ unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .on
   <fragment-out>                          manifest entries for the converted models, for the ncnn backend
 
 Models with a dynamic axis are traced at the first tile size (and two prompt points) and given the
-second tile size (and three points) as pnnx's inputshape2, so the converted network keeps a dynamic shape. Fixed-size models are
+second tile size (and three points) as pnnx's inputshape2, so the converted network keeps a dynamic shape.
+A tile size is an edge (256, square) or WIDTHxHEIGHT (384x256); a model whose height and width are
+different symbols should be traced at sizes whose sides differ, or pnnx may take one axis for the
+other. Fixed-size models are
 converted at their own size, unless --free-spatial is given: then the height and width of every 4D
 graph input and output are cleared and the graph's recorded intermediate shapes dropped before pnnx
 runs, so the model is traced at the tile sizes like a dynamic one. That is only right for a fully
@@ -37,6 +40,8 @@ inputshape and inputshape2 are printed and recorded.
 --files converts only the named .onnx files of the selected packages (e.g. one model of a package that
 holds two). The manifest may be flat (package, files, url, sha256, size on each entry, as a re-export
 manifest) or per-format (those fields under packages.onnx, as Engine/Ai/data/ai_models.json).
+
+Each pnnx run's peak RSS is its own (wait4), recorded as pnnxPeakRssMiB.
 
 A manifest entry may carry "ncnnConvert": {"freeSpatial": bool, "tileSizes": [trace, inputshape2]};
 those settings apply to that entry's .onnx files in place of --free-spatial and --tile-sizes (any
@@ -51,7 +56,6 @@ import http.client
 import importlib.metadata
 import json
 import os
-import resource
 import shutil
 import signal
 import stat
@@ -281,8 +285,26 @@ def free_spatial(src, dest):
     return fixed
 
 
+def tile_hw(size):
+    """(height, width) of a tile size: an edge (int or "256") or "WIDTHxHEIGHT"."""
+    if isinstance(size, (tuple, list)):
+        return int(size[0]), int(size[1])
+    text = str(size).strip().lower()
+    if "x" in text:
+        width, height = text.split("x", 1)
+        return int(height), int(width)
+    return int(text), int(text)
+
+
+def size_token(text):
+    """A --tile-sizes element as given: an int edge or a "WIDTHxHEIGHT" string; raises ValueError."""
+    tile_hw(text)
+    return int(text) if text.strip().isdigit() else text.strip().lower()
+
+
 def shapes_for(inputs, tile, other=2):
     """One shape per input. Dynamic axes: batch 1, channels 3, height and width the tile, others `other`."""
+    hw = tile_hw(tile)
     shapes = []
     for inp in inputs:
         dims = inp["dims"]
@@ -295,7 +317,7 @@ def shapes_for(inputs, tile, other=2):
             elif len(dims) == 4 and i == 1:
                 out.append(3)
             elif len(dims) == 4:
-                out.append(tile)
+                out.append(hw[i - 2])
             else:
                 out.append(other)
         shapes.append(out)
@@ -338,17 +360,14 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
         info["inputshape2"] = shape_arg(inputs, shapes2)
     info["command"] = cmd[1:]
     shutil.copyfile(onnx_path, work / onnx_path.name)
-    rss_before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    try:
-        proc = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=timeout, env={"PATH": os.environ.get("PATH", ""), "HOME": str(work)})
-        log = proc.stdout.decode("utf-8", "replace")
-        code = proc.returncode
-    except subprocess.TimeoutExpired as e:
-        log = (e.stdout or b"").decode("utf-8", "replace")
-        code = "timeout"
+    log_path = work / "pnnx-output.log"
+    with open(log_path, "wb") as log_file:
+        proc = subprocess.Popen(cmd, cwd=work, stdout=log_file, stderr=subprocess.STDOUT,
+                                env={"PATH": os.environ.get("PATH", ""), "HOME": str(work)})
+        code, rss_kib = wait_with_rusage(proc, timeout)
+    log = log_path.read_bytes().decode("utf-8", "replace")
     info["pnnxExit"] = code
-    info.update(peak_rss(rss_before))
+    info["pnnxPeakRssMiB"] = round(rss_kib / 1024.0, 1)
     stem = onnx_path.stem
     param = work / (stem + ".ncnn.param")
     binf = work / (stem + ".ncnn.bin")
@@ -366,13 +385,27 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
     return True, info, [param, binf]
 
 
-def peak_rss(rss_before):
-    # RUSAGE_CHILDREN holds the largest peak of any child waited for so far, so it only names this
-    # child's peak when it grew; otherwise this child's peak is at most the earlier maximum.
-    rss_after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    if rss_after > rss_before:
-        return {"pnnxPeakRssMiB": round(rss_after / 1024.0, 1)}
-    return {"pnnxPeakRssAtMostMiB": round(rss_before / 1024.0, 1)}
+def wait_with_rusage(proc, timeout):
+    """(exit code, or "timeout" after a kill; peak RSS in KiB) of a child, from its own rusage.
+
+    getrusage(RUSAGE_CHILDREN) only holds the largest peak of every child so far, so a later, smaller
+    run could not be measured; wait4 reports the one child. Linux carries the parent's RSS at the fork
+    into the child's peak, so the figure is never below this script's own size."""
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    while True:
+        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+        if pid:
+            break
+        if time.monotonic() > deadline:
+            proc.kill()
+            pid, status, usage = os.wait4(proc.pid, 0)
+            timed_out = True
+            break
+        time.sleep(0.2)
+    # Popen must not wait for a pid that is already reaped.
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    return ("timeout" if timed_out else proc.returncode), usage.ru_maxrss
 
 
 def failure_context(code):
@@ -407,7 +440,7 @@ def file_settings(entries, free_spatial, tiles):
         opts = e.get("ncnnConvert")
         if not opts:
             continue
-        sizes = [int(t) for t in opts.get("tileSizes", tiles)]
+        sizes = [size_token(str(t)) for t in opts.get("tileSizes", tiles)]
         if len(sizes) != 2:
             raise ValueError("%s: ncnnConvert.tileSizes takes two sizes, not %s" % (e["id"], sizes))
         for f in e["files"]:
@@ -495,6 +528,22 @@ def self_test():
         else:
             raise AssertionError("%s was not refused" % op)
     print("self-test: fully convolutional graphs accepted, size-baking %s refused" % ", ".join(bad))
+
+    assert tile_hw(256) == (256, 256) and tile_hw("384x256") == (256, 384), tile_hw("384x256")
+    assert size_token("384X256") == "384x256" and size_token("64") == 64
+    flow_inputs = [{"name": "image1", "dtype": "f32", "dims": [None, 3, None, None]}]
+    assert shapes_for(flow_inputs, "256x192") == [[1, 3, 192, 256]], shapes_for(flow_inputs, "256x192")
+    proc = subprocess.Popen([sys.executable, "-c", "b = bytearray(96 << 20); b[::4096] = b'x' * len(b[::4096])"])
+    code, rss = wait_with_rusage(proc, 60)
+    assert code == 0 and rss >= 90 * 1024, (code, rss)
+    small = subprocess.Popen([sys.executable, "-c", "pass"])
+    code, small_rss = wait_with_rusage(small, 60)
+    assert code == 0 and small_rss < rss, (code, small_rss, rss)
+    slow = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    code, _ = wait_with_rusage(slow, 0.5)
+    assert code == "timeout", code
+    print("self-test: WIDTHxHEIGHT tile sizes, per-run peak RSS (%.0f then %.0f MiB) and the timeout kill"
+          % (rss / 1024.0, small_rss / 1024.0))
     return 0
 
 
@@ -505,7 +554,8 @@ def main():
     ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
     ap.add_argument("--files", default="", help="comma list of .onnx file names to convert; default all in each package")
-    ap.add_argument("--tile-sizes", default="256,512", help="trace size and inputshape2 size for dynamic-shape models")
+    ap.add_argument("--tile-sizes", default="256,512",
+                    help="trace size and inputshape2 size for dynamic-shape models, each an edge or WIDTHxHEIGHT")
     ap.add_argument("--cache-dir", type=Path, help="keeps verified downloads, keyed by sha256, between runs")
     ap.add_argument("--pnnx", help="pnnx ELF binary; default is the one in the installed pnnx package")
     ap.add_argument("--weights-fp16", action="store_true", help="store weights as fp16 (pnnx's own default); halves the size, costs parity")
@@ -520,7 +570,10 @@ def main():
     if args.out is None:
         ap.error("--out is required")
 
-    tiles = [int(t) for t in args.tile_sizes.split(",")]
+    try:
+        tiles = [size_token(t) for t in args.tile_sizes.split(",")]
+    except ValueError:
+        sys.exit("--tile-sizes takes two sizes, each an edge or WIDTHxHEIGHT")
     if len(tiles) != 2:
         sys.exit("--tile-sizes takes two sizes")
     if args.fragment_out and not args.release_base_url:

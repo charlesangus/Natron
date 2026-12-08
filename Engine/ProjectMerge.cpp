@@ -291,6 +291,42 @@ namespace {
         toSavedKnobs(project->nodes.nodes);
     }
 
+    // A file does not record a plug-in knob's dimension count, but the merge takes it from any
+    // side that does to tell a folded knob from a one-dimension one, so the live side keeps it.
+    void
+    toMergeKnobs(std::list<Serialization::KnobSerialization>* knobs)
+    {
+        std::map<std::string, int> counts;
+        for (const Serialization::KnobSerialization& knob : *knobs) {
+            counts[knob.name] = knob.dimension;
+        }
+        toSavedKnobs(knobs);
+        for (Serialization::KnobSerialization& knob : *knobs) {
+            const std::map<std::string, int>::const_iterator count = counts.find(knob.name);
+            if (count != counts.end()) {
+                knob.dimension = count->second;
+            }
+        }
+    }
+
+    void
+    toMergeKnobs(const std::list<Serialization::NodeSerializationPtr>& nodes)
+    {
+        for (const Serialization::NodeSerializationPtr& node : nodes) {
+            if (node) {
+                toMergeKnobs(&node->knobs);
+                toMergeKnobs(node->children);
+            }
+        }
+    }
+
+    void
+    toMergeKnobs(Serialization::ProjectSerialization* project)
+    {
+        toMergeKnobs(&project->projectKnobs);
+        toMergeKnobs(project->nodes.nodes);
+    }
+
     // Selecting a shape makes a Roto node's item knobs show that shape's knobs and enables them,
     // records the selection in its roto context, and picking a viewer tool shows or hides its
     // tool knobs. None of it changes what the node renders, so a comparison leaves it out.
@@ -2019,7 +2055,7 @@ namespace {
         // Base and theirs are read from files, so mine is put in the saved form too: a knob saved
         // even at its default (a channel set) compares equal to the file's copy instead of reading
         // as an edit, which would keep a node the version removes.
-        toSavedKnobs(&mine);
+        toMergeKnobs(&mine);
         const Serialization::ProjectSerialization& base = *entry.base;
         const Serialization::MergePlan plan = Serialization::planMerge(base, mine, theirs, templateKey);
         Serialization::MergeResult merged = Serialization::threeWayMerge(base, mine, theirs, plan, options);

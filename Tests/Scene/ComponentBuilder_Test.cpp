@@ -799,7 +799,7 @@ TEST_F(ComponentBuilderTest, PublishedComponentListedByGallery)
             continue;
         }
         EXPECT_EQ("assets/chair/chair.usd", entry.componentRelPath.toStdString());
-        const PXR_NS::UsdStageRefPtr layerStage = PXR_NS::UsdStage::Open(QDir(root).filePath(entry.relPath).toStdString(), PXR_NS::UsdStage::LoadNone);
+        const PXR_NS::UsdStageRefPtr layerStage = PXR_NS::UsdStage::Open(QDir(root).filePath(entry.relPath).toStdString(), PXR_NS::UsdStage::LoadAll);
         ASSERT_TRUE(bool(layerStage)) << entry.relPath.toStdString();
         const PXR_NS::UsdPrim chair = layerStage->GetPrimAtPath(PXR_NS::SdfPath("/chair"));
         ASSERT_TRUE(bool(chair)) << entry.relPath.toStdString();

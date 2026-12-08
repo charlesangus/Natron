@@ -1015,6 +1015,7 @@ future core work has solid ground to build on.
     - Project-level settings no longer travel with templates, since a template is a defined subgraph. Drop them from template merges, which lets the Merge Conflicts panel go.
     - No-overlap layout is part of this round, not a separate milestone.
     - The version list rescans on events: panel open, template-import changes, name or folder edits, and the first menu open. There is no watcher or timer. All of these rescans give way to a Refresh button.
+    - The Update To Target preview also shows the local edits the merge keeps, in the green local tint (user, 2026-12-07).
     - Plan: `.local/tmp/f33-uat3-plan.md`. Batches: B1 diff correctness, B2 panels and popover, B3 update flow, B4 layout room.
 
 

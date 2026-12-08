@@ -2690,9 +2690,20 @@ struct LiveStroke::Implementation {
             std::vector<DevicePaint::PageKey> around;
             if (hold && now.composeAround) {
                 for (const DevicePaint::PageKey& key : paint->gutterTargets(brush.gutter ? paint->gutterTargets(keys) : keys)) {
-                    if (!written.count(TexelSplatDevice::pageKey(key))) {
-                        around.push_back(key);
+                    if (written.count(TexelSplatDevice::pageKey(key))) {
+                        continue;
                     }
+                    const auto windowed = now.composeWindows.find(std::make_pair(key.tile, key.plane));
+                    if (windowed != now.composeWindows.end()) {
+                        const std::array<int, 4>& window = windowed->second;
+                        const int x = key.px * DevicePaint::kPageSize;
+                        const int y = key.py * DevicePaint::kPageSize;
+                        if ((x >= window[2]) || (x + DevicePaint::kPageSize <= window[0]) || (y >= window[3])
+                            || (y + DevicePaint::kPageSize <= window[1])) {
+                            continue;
+                        }
+                    }
+                    around.push_back(key);
                 }
             }
             const bool last = (end == walked.size()) && !hold;

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -39,6 +40,12 @@ namespace {
 using PageKey = LivePaintFeed::PageKey;
 
 constexpr uint64_t kTexelBytes = 4 * sizeof(float);
+#ifdef NATRON_HAVE_GPU
+// A subscriber that leaves a device delivery untaken this long, a few frames, is skipped by later
+// composes until it takes something again.
+constexpr std::chrono::milliseconds kLagging(50);
+std::atomic<int64_t> gLaggingMs { kLagging.count() };
+#endif
 
 #ifdef NATRON_HAVE_GPU
 std::atomic<uint64_t> gSemaphoreGeneration { 0 };
@@ -138,6 +145,10 @@ struct Channel {
     // Signalled by GL and not yet waited for by a compose.
     bool donePending = false;
     std::optional<LivePaintFeed::Delivery> onDevice;
+    // Since when the subscriber has had a device delivery to take, replaced or not; empty without one.
+    std::optional<std::chrono::steady_clock::time_point> waitingSince;
+    // Composes skip the subscriber, owing it the pages instead, until it takes something again.
+    bool lagging = false;
 
     void forgetSemaphores()
     {
@@ -159,7 +170,7 @@ struct Channel {
     bool holdsDelivery() const
     {
 #ifdef NATRON_HAVE_GPU
-        if (onDevice) {
+        if (onDevice || (lagging && !owed.empty())) {
             return true;
         }
 #endif
@@ -188,6 +199,12 @@ struct NodeState {
     // Under lease.
     bool dropped = false;
     std::set<PageKey> stroke;
+    // Under the feed's mutex: a publish was deferred until a subscriber takes its device delivery.
+    bool deferred = false;
+#ifdef NATRON_HAVE_GPU
+    // Under the feed's mutex: set when the last compose that did not wait for its work failed after.
+    std::shared_ptr<std::atomic<bool>> composeFailed;
+#endif
 };
 
 bool
@@ -259,6 +276,7 @@ struct LivePaintFeed::Implementation {
     uint64_t sequence = 0;
     std::map<int, Subscriber> subscribers;
     std::map<const Node*, std::shared_ptr<NodeState>> nodes;
+    std::map<const Node*, std::function<void()>> drains;
 
     std::shared_ptr<NodeState> nodeState(const Node* node)
     {
@@ -309,6 +327,11 @@ struct LivePaintFeed::Implementation {
                 entry.second.channels.erase(channel);
             } else {
                 channel->second.owed.clear();
+#ifdef NATRON_HAVE_GPU
+                channel->second.onDevice.reset();
+                channel->second.waitingSince.reset();
+                channel->second.lagging = false;
+#endif
             }
             entry.second.forgets.insert(node);
             if (entry.second.gate) {
@@ -412,14 +435,33 @@ LivePaintFeed::publish(const Node* node,
         bool signalReady = false;
     };
     std::vector<Plan> plans;
+    // The subscribers skipped as lagging, owed what this publish composes.
+    std::vector<int> skipped;
     std::set<PageKey> extra;
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         const std::vector<std::pair<int, Channel*>> channels = _imp->channelsFor(node, *state, targets);
         bool behind = false;
+        bool ready = false;
         for (const std::pair<int, Channel*>& entry : channels) {
             Channel& channel = *entry.second;
-            behind = behind || (!rects && channel.onDevice);
+            if (!rects) {
+                if (!channel.lagging && channel.onDevice && channel.waitingSince && (now - *channel.waitingSince > std::chrono::milliseconds(gLaggingMs.load(std::memory_order_relaxed)))) {
+                    channel.lagging = true;
+                    channel.owePending();
+                    channel.waitingSince.reset();
+                }
+                if (channel.lagging) {
+                    skipped.push_back(entry.first);
+                    continue;
+                }
+            }
+            if (channel.onDevice) {
+                behind = true;
+            } else {
+                ready = true;
+            }
             Plan plan;
             plan.subscriber = entry.first;
             const std::optional<gpu::GlHandoffPath> path = _imp->subscribers[entry.first].path;
@@ -448,25 +490,18 @@ LivePaintFeed::publish(const Node* node,
             }
             plans.push_back(plan);
         }
-        if (behind) {
-            // A viewport has not taken the last delivery yet: composing again would only replace it
-            // before it is shown, so the pages wait for the publish after it is taken.
+        if (!rects && (plans.empty() || (behind && !ready))) {
             const std::vector<PageKey> pages = request.pages.empty() ? paint.dirtyPages() : std::vector<PageKey>(request.pages.begin(), request.pages.end());
-            for (const std::pair<int, Channel*>& entry : channels) {
-                entry.second->owed.insert(pages.begin(), pages.end());
-            }
             state->stroke.insert(pages.begin(), pages.end());
-
-            return {};
-        }
-        if (plans.empty() && !rects) {
-            // The pages stay changed in paint, composed with the next publish a subscriber wants.
-            if (request.pages.empty()) {
-                const std::vector<PageKey> dirty = paint.dirtyPages();
-                state->stroke.insert(dirty.begin(), dirty.end());
-            } else {
-                state->stroke.insert(request.pages.begin(), request.pages.end());
+            for (const std::pair<int, Channel*>& entry : channels) {
+                // Without a subscriber composed for, the pages stay changed in paint and are owed to
+                // those skipped. Otherwise none has taken its last delivery yet: composing again would
+                // only replace it before it is shown, so the pages wait for the first to take it.
+                if (entry.second->lagging || !plans.empty()) {
+                    entry.second->owed.insert(pages.begin(), pages.end());
+                }
             }
+            state->deferred = state->deferred || !plans.empty();
 
             return {};
         }
@@ -501,6 +536,11 @@ LivePaintFeed::publish(const Node* node,
     // for it itself before its next use of the device.
     const auto ordered = [](const Plan& plan) { return (plan.path == gpu::GlHandoffPath::ZeroCopy) && plan.signalReady; };
     compose.wait = plans.empty() || !std::all_of(plans.begin(), plans.end(), ordered);
+    std::shared_ptr<std::atomic<bool>> failedLater;
+    if (!compose.wait) {
+        failedLater = std::make_shared<std::atomic<bool>>(false);
+        compose.failedLater = [this, node]() { composeFailed(node); };
+    }
     std::vector<ComposedRect> local;
     std::vector<ComposedRect>& composed = rects ? *rects : local;
     const gpu::GpuStatus s = paint.compose(compose, composed);
@@ -525,6 +565,31 @@ LivePaintFeed::publish(const Node* node,
                 }
             }
         }
+        for (int id : skipped) {
+            const std::map<int, Subscriber>::iterator subscriber = _imp->subscribers.find(id);
+            if (subscriber == _imp->subscribers.end()) {
+                continue;
+            }
+            const std::map<const Node*, Channel>::iterator channel = subscriber->second.channels.find(node);
+            if (channel != subscriber->second.channels.end()) {
+                channel->second.owed.insert(pages.begin(), pages.end());
+            }
+        }
+        const struct Settle {
+            Implementation& imp;
+            const Node* node;
+
+            // A subscriber left without a device delivery is no longer waiting to take one.
+            ~Settle()
+            {
+                for (auto& subscriber : imp.subscribers) {
+                    const std::map<const Node*, Channel>::iterator channel = subscriber.second.channels.find(node);
+                    if ((channel != subscriber.second.channels.end()) && !channel->second.onDevice) {
+                        channel->second.waitingSince.reset();
+                    }
+                }
+            }
+        } settle { *_imp, node };
         if (!s) {
             // The semaphores' states are unknown.
             for (const Plan& plan : plans) {
@@ -541,6 +606,8 @@ LivePaintFeed::publish(const Node* node,
             return s;
         }
         state->stroke.insert(pages.begin(), pages.end());
+        state->deferred = false;
+        state->composeFailed = failedLater;
         // An empty compose neither waits nor signals.
         if (composed.empty()) {
             return s;
@@ -581,7 +648,12 @@ LivePaintFeed::publish(const Node* node,
             if (plan.path) {
                 delivery.buffer = &paint.composed();
                 delivery.generation = paint.composedGeneration();
+                delivery.composeFailed = failedLater;
                 channel.onDevice = std::move(delivery);
+                channel.lagging = false;
+                if (!channel.waitingSince) {
+                    channel.waitingSince = now;
+                }
             } else {
                 delivery.host = texels;
                 channel.onHost.push_back(std::move(delivery));
@@ -595,7 +667,65 @@ LivePaintFeed::publish(const Node* node,
 
     return s;
 } // LivePaintFeed::publish
+
+void
+LivePaintFeed::setLaggingForTests(std::chrono::milliseconds lag)
+{
+    gLaggingMs.store((lag.count() > 0) ? int64_t(lag.count()) : int64_t(kLagging.count()), std::memory_order_relaxed);
+}
+
+void
+LivePaintFeed::composeFailed(const Node* node)
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    const std::map<const Node*, std::shared_ptr<NodeState>>::iterator state = _imp->nodes.find(node);
+    if ((state != _imp->nodes.end()) && state->second->composeFailed) {
+        state->second->composeFailed->store(true, std::memory_order_release);
+    }
+    for (auto& subscriber : _imp->subscribers) {
+        const std::map<const Node*, Channel>::iterator channel = subscriber.second.channels.find(node);
+        if (channel == subscriber.second.channels.end()) {
+            continue;
+        }
+        channel->second.owePending();
+        channel->second.waitingSince.reset();
+        channel->second.forgetSemaphores();
+    }
+}
 #endif // NATRON_HAVE_GPU
+
+void
+LivePaintFeed::setDrain(const Node* node,
+                        std::function<void()> drain)
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    if (drain) {
+        _imp->drains[node] = std::move(drain);
+    } else {
+        _imp->drains.erase(node);
+    }
+}
+
+bool
+LivePaintFeed::owes(const Node* node) const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    for (const auto& subscriber : _imp->subscribers) {
+        const std::map<const Node*, Channel>::const_iterator channel = subscriber.second.channels.find(node);
+        if (channel == subscriber.second.channels.end() || channel->second.owed.empty()) {
+            continue;
+        }
+#ifdef NATRON_HAVE_GPU
+        if (channel->second.lagging) {
+            continue;
+        }
+#endif
+
+        return true;
+    }
+
+    return false;
+}
 
 void
 LivePaintFeed::publishHost(const Node* node,
@@ -638,7 +768,9 @@ LivePaintFeed::endStroke(const Node* node)
         const std::map<const Node*, std::shared_ptr<NodeState>>::iterator state = _imp->nodes.find(node);
         if (state != _imp->nodes.end()) {
             state->second->stroke.clear();
+            state->second->deferred = false;
         }
+        _imp->drains.erase(node);
         notify = _imp->askToForget(node, false);
     }
     // So that a viewport lets its imports go without waiting for its next frame.
@@ -663,6 +795,7 @@ LivePaintFeed::dropNode(const Node* node)
         state->dropped = true;
         std::lock_guard<std::mutex> lock(_imp->mutex);
         notify = _imp->askToForget(node, true);
+        _imp->drains.erase(node);
         const std::map<const Node*, std::shared_ptr<NodeState>>::iterator found = _imp->nodes.find(node);
         if ((found != _imp->nodes.end()) && (found->second == state)) {
             _imp->nodes.erase(found);
@@ -697,6 +830,23 @@ LivePaintFeed::consume(int subscriber,
                        const std::function<Consumed(Delivery&)>& job,
                        const std::function<void(const Node*)>& forget)
 {
+    // Called last, once every lock below is let go.
+    struct Drains {
+        std::vector<std::function<void()>> calls;
+
+        ~Drains()
+        {
+            for (const std::function<void()>& call : calls) {
+                call();
+            }
+        }
+    } drains;
+    [[maybe_unused]] const auto drainOf = [this, &drains](const Node* node) {
+        const std::map<const Node*, std::function<void()>>::const_iterator drain = _imp->drains.find(node);
+        if (drain != _imp->drains.end()) {
+            drains.calls.push_back(drain->second);
+        }
+    };
     std::vector<const Node*> nodes;
     std::set<const Node*> forgets;
     {
@@ -706,10 +856,19 @@ LivePaintFeed::consume(int subscriber,
             return;
         }
         forgets.swap(found->second.forgets);
-        for (const auto& channel : found->second.channels) {
+        for (auto& channel : found->second.channels) {
             if (channel.second.holdsDelivery()) {
                 nodes.push_back(channel.first);
             }
+#ifdef NATRON_HAVE_GPU
+            // Back: the next publish composes what it is owed.
+            if (channel.second.lagging) {
+                channel.second.lagging = false;
+                if (!channel.second.owed.empty()) {
+                    drainOf(channel.first);
+                }
+            }
+#endif
         }
     }
     // Before any delivery, which may then import a node's new buffer afresh.
@@ -762,6 +921,11 @@ LivePaintFeed::consume(int subscriber,
             if (channel->second.onDevice) {
                 Delivery delivery = std::move(*channel->second.onDevice);
                 channel->second.onDevice.reset();
+                channel->second.waitingSince.reset();
+                if (state->deferred) {
+                    state->deferred = false;
+                    drainOf(node);
+                }
                 if (delivery.path == gpu::GlHandoffPath::ZeroCopy) {
                     semaphores = channel->second.semaphores;
                     if (semaphores) {

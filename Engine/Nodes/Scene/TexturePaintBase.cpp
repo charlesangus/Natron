@@ -561,6 +561,7 @@ TexturePaintBase::~TexturePaintBase()
     }
     // The store compares the node's address, which a later node may take.
     if (const Node* frozen = _frozenNode.exchange(nullptr)) {
+        LivePaintFeed::instance().setDrain(frozen, nullptr);
         (void)LiveTextureStore::instance().thaw(frozen);
     }
     USDTexturePaintBaker::retire(std::move(_baker));
@@ -4100,6 +4101,8 @@ struct USDTexturePaintDirect {
     std::shared_ptr<TexelSplat::DeviceCache> device = std::make_shared<TexelSplat::DeviceCache>();
     // Whether the last hand-off composed a fill band, so read the pages around the paint.
     bool composeAround = true;
+    // The windows the last hand-off composed in, whose pages around are read.
+    std::map<std::pair<int, int>, std::array<int, 4>> composeWindows;
     std::shared_ptr<const TexelSplat::Coverage> coverage;
     SceneRaster::ExplicitCamera camera;
     TexelSplat::FootprintEnum footprint = TexelSplat::eFootprintSurface;
@@ -4384,7 +4387,8 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
                    gpu::GpuTexelPaint& paint)
 {
     const std::vector<gpu::GpuTexelPaint::PageKey> dirty = paint.dirtyPages();
-    if (dirty.empty()) {
+    // A publish the viewports deferred is owed to them even when nothing new was laid.
+    if (dirty.empty() && !LivePaintFeed::instance().owes(node)) {
         return;
     }
     std::set<int> tiles;
@@ -4422,6 +4426,7 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
         }
     }
     direct.composeAround = !targets.empty() && !request.premultiplied;
+    direct.composeWindows = request.windows;
     if (targets.empty()) {
         return;
     }
@@ -5139,6 +5144,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
 #ifdef NATRON_HAVE_GPU
         context.holdOnDevice = handOff && settledOnly;
         context.composeAround = context.holdOnDevice && direct.composeAround;
+        context.composeWindows = direct.composeWindows;
         context.laidOnDevice = context.holdOnDevice ? laidOnDevice : nullptr;
 #endif
         TexelSplat::Stroke stroke;
@@ -5728,6 +5734,24 @@ TexturePaintBase::freezeStroke()
     _strokeUnpatched = false;
     LiveTextureStore::instance().freeze(node.get(), address, isFrameVaryingOrAnimated_Recursive());
     _frozenNode = node.get();
+    // A viewport took a delivery while a hand-off waited for it: the pen's paint is asked again, on
+    // the main thread as the pen asks it, so that what it owes shows with the pen held still.
+    const Node* const frozen = node.get();
+    const std::weak_ptr<TexturePaintBase> weak = weakSelf();
+    LivePaintFeed::instance().setDrain(frozen, [weak, frozen]() {
+        QCoreApplication* qapp = QCoreApplication::instance();
+        if (!qapp) {
+            return;
+        }
+        QMetaObject::invokeMethod(qapp, [weak, frozen]() {
+            const std::shared_ptr<TexturePaintBase> self = weak.lock();
+            if (!self || !self->_strokeFrozen.load() || (self->_frozenNode.load() != frozen) || !self->_directPenDown.load()) {
+                return;
+            }
+            if (const RotoLayerPtr session = self->_directSession.lock()) {
+                self->requestDirectPaint(session, self->_directTime, ViewIdx(self->_directView), false);
+            } }, Qt::QueuedConnection);
+    });
     const quint64 freezes = ++_strokeFreezes;
     {
         std::lock_guard<std::mutex> lock(_directMutex);
@@ -6825,7 +6849,9 @@ TexturePaintBase::quitBackgroundWork(bool /*blocking*/)
 {
     if (_strokeFrozen.exchange(false)) {
         forgetLiveTextureAddress();
-        (void)LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
+        const Node* const frozen = _frozenNode.exchange(nullptr);
+        LivePaintFeed::instance().setDrain(frozen, nullptr);
+        (void)LiveTextureStore::instance().thaw(frozen);
         ++_strokeCommits;
         if (const NodePtr node = getNode()) {
             node->markHashDirty();

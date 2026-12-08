@@ -28,11 +28,14 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Global/Enums.h"
@@ -207,6 +210,9 @@ struct Context {
     // device's compose() that laidOnDevice is expected to run: what it reads them from, pages, must
     // not change before it does.
     bool composeAround = false;
+    // With composeAround, the windows the compose is clipped to, as gpu::GpuTexelPaint::Compose's
+    // windows: the pages around wholly outside a tile and plane's window are not read.
+    std::map<std::pair<int, int>, std::array<int, 4>> composeWindows;
     // Called, with the device's paint to itself, once a paint() laid its dabs on the GPU, before
     // anything is read back.
     std::function<void(gpu::GpuTexelPaint& paint)> laidOnDevice;

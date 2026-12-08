@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -39,6 +40,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1605,8 +1607,104 @@ GPU_TEST_F(GpuTexelPaintTest, ComposeAfterPagesChangeReadsThemAgain)
     EXPECT_TRUE(expected == after);
 }
 
-// A publish while a subscriber has not taken the last device delivery composes nothing; the one after
-// it is taken composes the pages of both.
+// A page read around the stroke that a later dab paints is copied on the device rather than read
+// again, and composes as reading it does.
+GPU_TEST_F(GpuTexelPaintTest, RingPageLaterPaintedIsNotReadAgain)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    const int size = 320;
+    _paint->setTileSize(size);
+    const Paint::ReadPages readPages = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+            float* page = data + i * std::size_t(Paint::kPageFloats);
+            for (int t = 0; t < Paint::kPageTexels; ++t) {
+                const float alpha = ((t + pageKeys[i].px) % 3 != 0) ? 0.5f : 0.f;
+                page[4 * t] = alpha * 0.1f * float(pageKeys[i].px + 1);
+                page[4 * t + 1] = alpha * 0.1f * float(pageKeys[i].py + 1);
+                page[4 * t + 2] = alpha * 0.25f;
+                page[4 * t + 3] = alpha;
+                page[4 * Paint::kPageTexels + t] = 0.f;
+            }
+        }
+        return true;
+    };
+    std::vector<Paint::PageKey> middle;
+    for (int py = 1; py <= 3; ++py) {
+        for (int px = 1; px <= 3; ++px) {
+            middle.push_back(Paint::PageKey { 1001, 0, px, py });
+        }
+    }
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Dab dab;
+    dab.centerX = 520.;
+    dab.centerY = 480.;
+    dab.internalRadius = 60.;
+    dab.externalRadius = 120.;
+    dab.opacity = 0.6;
+    const Paint::PageKey edge { 1001, 0, 0, 2 };
+    Paint::Dab edgeDab = dab;
+    edgeDab.centerX = 0.5 * Paint::kPageSize * kPaintSpace / size;
+    edgeDab.centerY = 2.5 * Paint::kPageSize * kPaintSpace / size;
+    edgeDab.internalRadius = 20.;
+    edgeDab.externalRadius = 40.;
+    const auto paintBoth = [&](bool around, std::vector<float>* texels) {
+        const std::vector<Paint::PageKey> ring = around ? _paint->gutterTargets(middle) : std::vector<Paint::PageKey>();
+        ASSERT_TRUE(std::find(ring.begin(), ring.end(), edge) != ring.end() || !around);
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring);
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = _paint->layDabs(brush, std::span<const Paint::Dab>(&edgeDab, 1), std::span<const Paint::PageKey>(&edge, 1), readPages);
+        ASSERT_TRUE(s.ok()) << s.message;
+        Paint::Compose request;
+        request.below = readPages;
+        std::vector<Paint::ComposedRect> rects;
+        s = _paint->compose(request, rects);
+        ASSERT_TRUE(s.ok()) << s.message;
+        ASSERT_FALSE(rects.empty());
+        s = _paint->readComposed(*texels);
+        ASSERT_TRUE(s.ok()) << s.message;
+    };
+
+    std::vector<float> expected;
+    ASSERT_NO_FATAL_FAILURE(paintBoth(false, &expected));
+    _paint->dropPages();
+    const Paint::Counters before = _paint->counters();
+    std::vector<float> got;
+    ASSERT_NO_FATAL_FAILURE(paintBoth(true, &got));
+    EXPECT_EQ(1u, _paint->counters().belowPagesReused - before.belowPagesReused);
+    EXPECT_EQ(9u, _paint->counters().pagesRead - before.pagesRead) << "the edge page was read once, around the stroke";
+    EXPECT_TRUE(expected == got);
+}
+
+namespace {
+    // Holds how long a device delivery stays untaken before its subscriber is skipped.
+    struct LaggingForTest {
+        explicit LaggingForTest(std::chrono::milliseconds lag)
+        {
+            LivePaintFeed::setLaggingForTests(lag);
+        }
+
+        ~LaggingForTest()
+        {
+            LivePaintFeed::setLaggingForTests(std::chrono::milliseconds(0));
+        }
+    };
+
+    struct Subscribed {
+        int id;
+        const Node* node;
+
+        ~Subscribed()
+        {
+            LivePaintFeed::instance().dropNode(node);
+            LivePaintFeed::instance().unsubscribe(id);
+        }
+    };
+} // anonymous namespace
+
+// A publish while a subscriber has not taken the last device delivery composes nothing; taking it wakes
+// the node's drain, which composes the pages deferred with no further paint.
 GPU_TEST_F(GpuTexelPaintTest, LivePaintComposesOncePerDelivery)
 {
     if (!_device->info().externalMemoryFd) {
@@ -1614,6 +1712,7 @@ GPU_TEST_F(GpuTexelPaintTest, LivePaintComposesOncePerDelivery)
 
         return;
     }
+    const LaggingForTest lagging(std::chrono::hours(1));
     const int size = 320;
     ASSERT_NO_FATAL_FAILURE(setUpFlat());
     _paint->setTileSize(size);
@@ -1634,15 +1733,7 @@ GPU_TEST_F(GpuTexelPaintTest, LivePaintComposesOncePerDelivery)
     static const char nodeToken = 0;
     const Node* node = reinterpret_cast<const Node*>(&nodeToken);
     LivePaintFeed& feed = LivePaintFeed::instance();
-    struct Subscribed {
-        int id;
-        const Node* node;
-        ~Subscribed()
-        {
-            LivePaintFeed::instance().dropNode(node);
-            LivePaintFeed::instance().unsubscribe(id);
-        }
-    } const subscribed { feed.subscribe([uri](const std::string& wanted) { return wanted == uri; }, std::function<void()>()), node };
+    const Subscribed subscribed { feed.subscribe([uri](const std::string& wanted) { return wanted == uri; }, std::function<void()>()), node };
     feed.setPath(subscribed.id, gpu::GlHandoffPath::ZeroCopyHostSync);
 
     Paint::Brush brush;
@@ -1668,6 +1759,12 @@ GPU_TEST_F(GpuTexelPaintTest, LivePaintComposesOncePerDelivery)
     };
     Paint::Compose request;
     request.below = below;
+    int drains = 0;
+    gpu::GpuStatus drained;
+    feed.setDrain(node, [&]() {
+        ++drains;
+        drained = feed.publish(node, *_paint, request, targets, nullptr);
+    });
 
     gpu::GpuStatus s = lay(1, 1);
     ASSERT_TRUE(s.ok()) << s.message;
@@ -1681,20 +1778,242 @@ GPU_TEST_F(GpuTexelPaintTest, LivePaintComposesOncePerDelivery)
     ASSERT_TRUE(s.ok()) << s.message;
     EXPECT_EQ(1u, _paint->counters().composes) << "the first delivery was not taken yet";
     EXPECT_FALSE(_paint->dirtyPages().empty()) << "the pages wait in the paint";
+    EXPECT_TRUE(feed.owes(node));
 
+    // The pen pauses: nothing is laid or published from here but by the drain.
     consume();
     ASSERT_EQ(1u, delivered.size());
     EXPECT_TRUE(delivered[0] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 1 } }));
+    EXPECT_EQ(1, drains) << "taking the delivery wakes the drain";
+    EXPECT_TRUE(drained.ok()) << drained.message;
+    EXPECT_EQ(2u, _paint->counters().composes) << "the deferred tail composes with no further paint";
+    EXPECT_FALSE(feed.owes(node));
+    consume();
+    ASSERT_EQ(2u, delivered.size());
+    EXPECT_TRUE(delivered[1] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 3, 1 } })) << "the deferred tail";
+    EXPECT_EQ(1, drains) << "nothing was deferred meanwhile";
 
     s = lay(3, 3);
     ASSERT_TRUE(s.ok()) << s.message;
     s = feed.publish(node, *_paint, request, targets, nullptr);
     ASSERT_TRUE(s.ok()) << s.message;
-    EXPECT_EQ(2u, _paint->counters().composes);
+    EXPECT_EQ(3u, _paint->counters().composes);
+    s = lay(1, 3);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(3u, _paint->counters().composes) << "the third delivery was not taken yet";
     consume();
-    ASSERT_EQ(2u, delivered.size());
-    EXPECT_TRUE(delivered[1] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 3, 1 }, Paint::PageKey { 1001, 0, 3, 3 } }))
-        << "the deferred pages and the new ones";
+    EXPECT_EQ(2, drains);
+    EXPECT_EQ(4u, _paint->counters().composes);
+    consume();
+    ASSERT_EQ(4u, delivered.size());
+    EXPECT_TRUE(delivered[2] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 3, 3 } }));
+    EXPECT_TRUE(delivered[3] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 3 } }));
+    feed.setDrain(node, nullptr);
+}
+
+// A subscriber that never takes its deliveries holds back no other: the one that takes them gets every
+// publish, and once the first lags it no longer grows what each compose writes.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintSlowSubscriberDoesNotBlock)
+{
+    if (!_device->info().externalMemoryFd) {
+        std::printf("[  SKIPPED ] the device exports no memory\n");
+
+        return;
+    }
+    std::unique_ptr<LaggingForTest> lagging(new LaggingForTest(std::chrono::hours(1)));
+    const int size = 320;
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+
+    const std::string uri = "natron://live-paint-slow-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    const auto wants = [uri](const std::string& wanted) { return wanted == uri; };
+    const Subscribed shown { feed.subscribe(wants, std::function<void()>()), node };
+    const Subscribed hidden { feed.subscribe(wants, std::function<void()>()), node };
+    feed.setPath(shown.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+    feed.setPath(hidden.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+    int drains = 0;
+    feed.setDrain(node, [&drains]() { ++drains; });
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Compose request;
+    request.below = below;
+    std::vector<std::vector<Paint::PageKey>> delivered;
+    const auto paintPage = [&](int px, int py) {
+        Paint::Dab dab;
+        dab.centerX = (double(px) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.centerY = (double(py) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.internalRadius = 20.;
+        dab.externalRadius = 40.;
+        dab.opacity = 0.6;
+        const Paint::PageKey page { 1001, 0, px, py };
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), std::span<const Paint::PageKey>(&page, 1), below);
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = feed.publish(node, *_paint, request, targets, nullptr);
+        ASSERT_TRUE(s.ok()) << s.message;
+        const std::size_t before = delivered.size();
+        feed.consume(shown.id, [&](LivePaintFeed::Delivery& delivery) {
+            delivered.push_back(delivery.pages);
+
+            return LivePaintFeed::Consumed();
+        });
+        ASSERT_EQ(before + 1, delivered.size()) << "the shown subscriber gets every publish";
+        const std::vector<Paint::PageKey>& pages = delivered.back();
+        EXPECT_TRUE(std::find(pages.begin(), pages.end(), page) != pages.end());
+    };
+
+    ASSERT_NO_FATAL_FAILURE(paintPage(1, 1));
+    ASSERT_NO_FATAL_FAILURE(paintPage(3, 1));
+    EXPECT_EQ(2u, _paint->counters().composes);
+    EXPECT_TRUE(feed.pending(hidden.id));
+
+    // The hidden subscriber's delivery is now past its lag: it is skipped, and owed the pages instead.
+    lagging.reset();
+    lagging.reset(new LaggingForTest(std::chrono::milliseconds(1)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ASSERT_NO_FATAL_FAILURE(paintPage(3, 3));
+    EXPECT_EQ(3u, _paint->counters().composes);
+    EXPECT_TRUE(delivered.back() == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 3, 3 } }))
+        << "the skipped subscriber's pages are no longer composed for it";
+    ASSERT_NO_FATAL_FAILURE(paintPage(1, 3));
+    EXPECT_EQ(4u, _paint->counters().composes);
+    EXPECT_FALSE(feed.owes(node)) << "only the skipped subscriber is owed pages";
+    EXPECT_EQ(0, drains);
+
+    // Back, it is handed nothing stale and wakes the drain to compose what it is owed.
+    EXPECT_TRUE(feed.pending(hidden.id));
+    int stale = 0;
+    feed.consume(hidden.id, [&stale](LivePaintFeed::Delivery&) {
+        ++stale;
+
+        return LivePaintFeed::Consumed();
+    });
+    EXPECT_EQ(0, stale);
+    EXPECT_EQ(1, drains);
+    EXPECT_TRUE(feed.owes(node));
+    feed.setDrain(node, nullptr);
+}
+
+// A compose that fails once submitted leaves no delivery waiting on the ready semaphore it never
+// signals: one not taken yet is dropped and owed, one being taken says so, and new semaphores follow.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintFailedAsyncComposeWaitsOnNothing)
+{
+    if (!_device->info().externalMemoryFd || !_device->info().externalSemaphoreFd) {
+        std::printf("[  SKIPPED ] the device exports no memory or semaphores\n");
+
+        return;
+    }
+    const LaggingForTest lagging(std::chrono::hours(1));
+    const int size = 320;
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+
+    const std::string uri = "natron://live-paint-failed-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    const Subscribed subscribed { feed.subscribe([uri](const std::string& wanted) { return wanted == uri; }, std::function<void()>()), node };
+    feed.setPath(subscribed.id, gpu::GlHandoffPath::ZeroCopy);
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Compose request;
+    request.below = below;
+    const auto paintPage = [&](int px, int py) {
+        Paint::Dab dab;
+        dab.centerX = (double(px) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.centerY = (double(py) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.internalRadius = 20.;
+        dab.externalRadius = 40.;
+        dab.opacity = 0.6;
+        const Paint::PageKey page { 1001, 0, px, py };
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), std::span<const Paint::PageKey>(&page, 1), below);
+        ASSERT_TRUE(s.ok()) << s.message;
+        s = feed.publish(node, *_paint, request, targets, nullptr);
+        ASSERT_TRUE(s.ok()) << s.message;
+    };
+
+    // Not taken yet when the failure is found.
+    ASSERT_NO_FATAL_FAILURE(paintPage(1, 1));
+    EXPECT_TRUE(feed.pending(subscribed.id));
+    feed.composeFailed(node);
+    EXPECT_FALSE(feed.pending(subscribed.id)) << "no delivery waits on the dead semaphore";
+    EXPECT_TRUE(feed.owes(node));
+    gpu::GpuStatus s = _paint->awaitCompose();
+    ASSERT_TRUE(s.ok()) << s.message;
+
+    // Being taken when the failure is found.
+    ASSERT_NO_FATAL_FAILURE(paintPage(3, 1));
+    uint64_t generation = 0;
+    bool flaggedBefore = true;
+    bool flaggedAfter = false;
+    std::vector<Paint::PageKey> pages;
+    feed.consume(subscribed.id, [&](LivePaintFeed::Delivery& delivery) {
+        EXPECT_TRUE(delivery.path == gpu::GlHandoffPath::ZeroCopy);
+        EXPECT_TRUE(delivery.waitReady);
+        EXPECT_TRUE(delivery.composeFailed != nullptr);
+        generation = delivery.semaphoreGeneration;
+        pages = delivery.pages;
+        flaggedBefore = delivery.composeFailed && delivery.composeFailed->load();
+        feed.composeFailed(node);
+        flaggedAfter = delivery.composeFailed && delivery.composeFailed->load();
+
+        return LivePaintFeed::Consumed();
+    });
+    EXPECT_TRUE(pages == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 1 }, Paint::PageKey { 1001, 0, 3, 1 } }))
+        << "the dropped delivery's pages are composed again";
+    EXPECT_FALSE(flaggedBefore);
+    EXPECT_TRUE(flaggedAfter) << "the GL side skips its wait on ready";
+    s = _paint->awaitCompose();
+    ASSERT_TRUE(s.ok()) << s.message;
+
+    // A later compose has semaphores of its own, and one that finished is not marked.
+    ASSERT_NO_FATAL_FAILURE(paintPage(3, 3));
+    std::shared_ptr<const std::atomic<bool>> flag;
+    uint64_t next = 0;
+    feed.consume(subscribed.id, [&](LivePaintFeed::Delivery& delivery) {
+        flag = delivery.composeFailed;
+        next = delivery.semaphoreGeneration;
+
+        return LivePaintFeed::Consumed();
+    });
+    EXPECT_NE(generation, next) << "the semaphores of the failed compose are not used again";
+    ASSERT_TRUE(flag != nullptr);
+    EXPECT_FALSE(flag->load()) << "a compose that finished is not marked";
+    s = _paint->awaitCompose();
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_FALSE(flag->load());
 }
 
 GPU_TEST_F(GpuTexelPaintTest, LivePaintZeroCopy)

@@ -173,6 +173,9 @@ public:
         // False returns once the work is submitted, for a reader that waits on signalSemaphores: the
         // painter's next call that uses the device, awaitCompose() included, waits for it first.
         bool wait = true;
+        // With wait false, called by the wait that finds the submitted work failed, as the device was
+        // lost or the work timed out: signalSemaphores are then never signalled.
+        std::function<void()> failedLater;
     };
 
     // The band LiveTextureStore fills the colour of transparent texels over.
@@ -191,6 +194,9 @@ public:
         uint64_t pagesReadBack = 0;
         // The pages around the stroke read for compose(), by it or ahead of it by layDabs().
         uint64_t belowPagesRead = 0;
+        // The painted pages copied on the device from the pages around a stroke read before, rather
+        // than read again.
+        uint64_t belowPagesReused = 0;
         uint64_t composes = 0;
     };
 
@@ -266,7 +272,8 @@ public:
     VkDeviceSize composedBytes() const { return composedBytes_; }
     // The last compose()'s texels, as composed() holds them, read back to the host.
     GpuStatus readComposed(std::vector<float>& texels);
-    // Waits for the work of a compose() that did not wait for it.
+    // Waits for the work of a compose() that did not wait for it. Returns an aborted VK_INCOMPLETE,
+    // still owing the wait, once the stop callback returns true.
     GpuStatus awaitCompose();
 
     // Ends the stroke: every page is forgotten, and the atlases, staging and compose buffers past
@@ -313,8 +320,16 @@ private:
             VkDeviceSize bytes = 0;
         };
 
+        // A copy between two of the painter's buffers, recorded after the copies from staging.
+        struct DeviceCopy {
+            const GpuBuffer* src = nullptr;
+            const GpuBuffer* dst = nullptr;
+            VkBufferCopy region {};
+        };
+
         std::vector<std::byte> bytes;
         std::vector<Copy> copies;
+        std::vector<DeviceCopy> deviceCopies;
 
         // Zeroed room for `size` bytes, where the returned offset begins.
         VkDeviceSize reserve(std::size_t size);
@@ -371,6 +386,8 @@ private:
     VkSemaphore composeTimeline_ = VK_NULL_HANDLE;
     uint64_t composeSubmitted_ = 0;
     uint64_t composeReached_ = 0;
+    // The failedLater of the compose awaitCompose() waits for.
+    std::function<void()> composeFailed_;
 
     // Reused by every submit; dropped after a failed one, which the device may still be running. The
     // read staging buffer holds one chunk of a read.

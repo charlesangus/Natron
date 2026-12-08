@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <compare>
 #include <cstdint>
 #include <functional>
@@ -136,6 +138,9 @@ public:
         VkSemaphore done = VK_NULL_HANDLE;
         uint64_t semaphoreGeneration = 0;
         bool waitReady = false;
+        // Set once the compose that wrote buffer failed after it was submitted: ready is never
+        // signalled, and GL must not wait on it.
+        std::shared_ptr<const std::atomic<bool>> composeFailed;
         /**
          * Keeps buffer and the semaphores alive, and dropNode() waiting, until reset. The job resets
          * it once it has imported what it needs, before waiting on GL work, and must not touch
@@ -188,17 +193,41 @@ public:
      * @brief Composes the changed pages of paint, as request asks, for every subscriber that wants a
      * target of them, and delivers them. request's external, waits, signalSemaphores, pages and wait
      * are chosen here. Without a subscriber it composes only when rects is given, as asked, and
-     * otherwise leaves the pages changed for a later subscriber. Without rects, while a subscriber
-     * has not taken its last device delivery, it composes nothing and owes the pages to every
-     * subscriber, so that a paint composes at most once per frame shown. *rects receives what
-     * compose() wrote. The paint must outlive its deliveries: dropNode() before it goes.
+     * otherwise leaves the pages changed for a later subscriber. Without rects, while every
+     * subscriber has yet to take its last device delivery, it composes nothing, owes the pages to
+     * them and calls the node's drain once one takes it, so that a paint composes at most once per
+     * frame shown. A subscriber that leaves a device delivery untaken for longer than a few frames,
+     * hidden or no longer drawing, is skipped and owed the pages until it takes something again.
+     * *rects receives what compose() wrote. The paint must outlive its deliveries: dropNode()
+     * before it goes.
      **/
     gpu::GpuStatus publish(const Node* node,
                            gpu::GpuTexelPaint& paint,
                            const gpu::GpuTexelPaint::Compose& request,
                            const Targets& targets,
                            std::vector<ComposedRect>* rects);
+
+    /**
+     * @brief The node's compose that publish() did not wait for failed once submitted: its device
+     * deliveries not taken yet are dropped and owed, and its semaphores forgotten. Called by the
+     * painter's wait that finds it; never takes a node's use.
+     **/
+    void composeFailed(const Node* node);
+
+    // How long a device delivery stays untaken before its subscriber is skipped; zero restores the
+    // default of a few frames.
+    static void setLaggingForTests(std::chrono::milliseconds lag);
 #endif
+
+    /**
+     * @brief Sets what consume() calls, with none of the feed's locks held and on the consuming
+     * thread, once a subscriber takes a delivery while a publish of node was deferred, or comes back
+     * after it was skipped: drain publishes the pages owed. Empty clears it; endStroke() and
+     * dropNode() clear it too.
+     **/
+    void setDrain(const Node* node, std::function<void()> drain);
+    // Whether a subscriber that is not skipped is owed pages of node.
+    bool owes(const Node* node) const;
 
     // Delivers texels composed on the host, laid out as rects say, to every subscriber, as the
     // Readback rung does.
@@ -207,8 +236,8 @@ public:
                      std::shared_ptr<const std::vector<float>> texels,
                      const Targets& targets);
 
-    // The stroke is over: a later subscriber is not owed its pages, and every subscriber is asked
-    // to forget what it imported for the node.
+    // The stroke is over: a later subscriber is not owed its pages, a device delivery not taken yet
+    // is dropped, and every subscriber is asked to forget what it imported for the node.
     void endStroke(const Node* node);
     /**
      * @brief Drops the node's deliveries and asks every subscriber to forget what it imported for it,

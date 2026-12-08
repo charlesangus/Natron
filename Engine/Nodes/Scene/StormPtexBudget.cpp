@@ -974,6 +974,13 @@ LivePaintGl::Implementation::consumeOne(LivePaintFeed::Delivery& delivery,
     }
     // GL holds its own references to what it imported: the painter may let them go from here.
     delivery.lease.reset();
+    // A compose that failed once submitted never signals ready, and work the device abandoned may
+    // never finish: GL must not wait for either.
+    const bool unreachable = delivery.device->isLost() || delivery.device->hasAbandonedWork()
+        || (delivery.composeFailed && delivery.composeFailed->load(std::memory_order_acquire));
+    if (s && unreachable) {
+        s = gpu::GpuStatus { VK_ERROR_DEVICE_LOST, "live paint: the compose failed after it was submitted" };
+    }
     if (s && zeroCopy && delivery.waitReady) {
         const unsigned int buffers[] = { import.glBuffer };
         s = gl->wait(import.glReady, buffers);
@@ -1007,7 +1014,10 @@ LivePaintGl::Implementation::consumeOne(LivePaintFeed::Delivery& delivery,
         }
     }
     if (!s) {
-        (void)gl->finish();
+        // A wait queued on a semaphore the device will not signal would hold glFinish() forever.
+        if (!unreachable) {
+            (void)gl->finish();
+        }
         releaseImport(import);
         imports.erase(delivery.node);
         const bool lost = gpu::isDeviceLost(s);
@@ -1084,7 +1094,9 @@ LivePaintGl::releaseGL()
     _imp->releasePrograms();
 #ifdef NATRON_HAVE_GPU
     if (_imp->gl) {
-        (void)_imp->gl->finish();
+        if (!_imp->device || (!_imp->device->isLost() && !_imp->device->hasAbandonedWork())) {
+            (void)_imp->gl->finish();
+        }
         for (std::pair<const Node* const, Implementation::Import>& import : _imp->imports) {
             _imp->releaseImport(import.second);
         }

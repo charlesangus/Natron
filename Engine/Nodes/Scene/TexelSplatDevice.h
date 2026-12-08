@@ -91,7 +91,7 @@ typedef std::function<bool(const TexelPages::PageKey& key, TexelPages::PageData*
  * Reads the page of each key, sorted row by row, into data as toFloats() lays it out. A row's pages
  * share their file's bands, so each row is read on a thread of its own, at most threads at once,
  * under a TexelPages::BandHold, and a band is decoded once however many pages it serves. False with
- * error set when a page could not be read; false with error empty once cancelled returns true.
+ * error set when a page could not be read; false with error empty when cancelled() returned true.
  **/
 bool readRows(std::span<const Paint::PageKey> keys, float* data, int threads, const std::function<bool()>& cancelled,
               const ReadPage& read, std::string* error);

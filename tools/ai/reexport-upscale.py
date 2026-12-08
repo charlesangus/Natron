@@ -16,7 +16,7 @@ realplksr:
      the original Tile and Reshape (channel j of the result is input channel j // r; the self-test
      proves it). Remove the Unsqueeze, Tile and the dead shape arithmetic behind the Reshape.
   4. Check with strict onnx shape inference that no tensor above rank 4 (or of unknown rank)
-     remains, rewrite each file a second time to check the bytes are identical, and write the
+     remains, rewrite each file a second time in the same process (a repeat check, not a cross-process one), and write the
      rewritten files with the package's other members to <out>/realplksr/.
   5. With --ort, run the original and the rewritten model on ORT CPU on a seeded random image and on
      the Tests/fixtures/moonray-texture.png crop, and fail above max rel DATA_MOVEMENT_REL: the
@@ -51,7 +51,7 @@ bsrgan:
 
 package:
   Runs realplksr, bsrgan and nafnet, then writes <out>/reexport-manifest.json: every source manifest
-  entry whose package passed, in the flat layout of M804's re-export manifest (package, files in the
+  entry whose package passed, in the flat re-export manifest layout convert-ncnn-models.py reads (package, files in the
   source entry's order, url a file:// path to <out>/packages/<package>.dtmodel, sha256, size, and the
   licence and card fields copied), plus "ncnnConvert" ({"freeSpatial", "tileSizes"}) for the entries
   in NCNN_CONVERT, which convert-ncnn-models.py applies to that entry's files. <out>/package-report.json
@@ -59,7 +59,8 @@ package:
 
 Every command writes the rewritten files to <out>/<command>/ and the package, with the source's
 member names in the source's order, fixed timestamps and permissions, to
-<out>/packages/<package>.dtmodel, and writes it a second time to check the bytes are identical.
+<out>/packages/<package>.dtmodel, and writes it a second time in the same process to check the repeat is identical; running the
+command twice and comparing the sha256s is the cross-process check.
 --cache-dir keeps the downloaded source packages, keyed by sha256, between runs.
 
 --self-test builds small models with the same Unsqueeze, Tile, shape-chain Reshape, Add and
@@ -701,7 +702,7 @@ def run_rewrite(args, command, package, rewrite, show, gate):
         target.write_bytes(new)
         kind, target_rel = gate(sites)
         m = {"sourceSha256": sha256_bytes(data), "sha256": sha256_bytes(new), "size": len(new),
-             "deterministic": again == new, "sites": sites, "gate": {"kind": kind, "maxRel": target_rel}, **info}
+             "repeatIdentical": again == new, "sites": sites, "gate": {"kind": kind, "maxRel": target_rel}, **info}
         m["unchanged"] = new == data
         del data, again
         with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -709,7 +710,7 @@ def run_rewrite(args, command, package, rewrite, show, gate):
             shutil.copyfile(f, src_copy)
             m["ranksBefore"] = rank4.rank_check(src_copy, strict=False)
         m["ranksAfter"] = ranks(target)
-        if not m["deterministic"]:
+        if not m["repeatIdentical"]:
             rep["failures"].append("%s: two rewrites differ" % f.name)
         if not m["ranksAfter"]["ok"]:
             rep["failures"].append("%s: ranks after rewrite %s" % (f.name, m["ranksAfter"]))
@@ -721,9 +722,9 @@ def run_rewrite(args, command, package, rewrite, show, gate):
                 rep["failures"].append("%s: ORT rewritten vs original above max rel %g (%s gate)" % (
                     f.name, target_rel, kind))
         rep["models"][f.name] = m
-        print("%s: %s -> %s, removed %d nodes, ranks after %s, deterministic %s%s" % (
+        print("%s: %s -> %s, removed %d nodes, ranks after %s, in-process repeat identical %s%s" % (
             f.name, m["sourceSha256"][:12], m["sha256"][:12], len(info["removedNodes"]),
-            m["ranksAfter"], m["deterministic"],
+            m["ranksAfter"], m["repeatIdentical"],
             "" if not args.ort else ", unchanged, ORT not run" if m["unchanged"] else
             ", ORT seeded maxRel %g crop maxRel %g (%s gate %g)" % (
                 m["ort"].get("seeded", {}).get("maxRel", float("nan")),
@@ -735,10 +736,10 @@ def run_rewrite(args, command, package, rewrite, show, gate):
     rep["packageSize"] = zip_path.stat().st_size
     again_path = zip_path.with_suffix(".repeat.tmp")
     write_source_package(archive, files, again_path)
-    rep["packageDeterministic"] = convert.sha256_file(again_path) == rep["packageSha256"]
+    rep["packageRepeatIdentical"] = convert.sha256_file(again_path) == rep["packageSha256"]
     again_path.unlink()
-    if not rep["packageDeterministic"]:
-        rep["failures"].append("%s: a second packaging gave different bytes" % zip_path.name)
+    if not rep["packageRepeatIdentical"]:
+        rep["failures"].append("%s: a second in-process packaging gave different bytes" % zip_path.name)
     rep["ok"] = not rep["failures"]
     (out_dir / ("%s-report.json" % command)).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
     for line in rep["failures"]:
@@ -807,7 +808,7 @@ def cmd_package(args):
         rep = json.loads(rep_path.read_text()) if rep_path.is_file() else {"ok": False, "failures": [error or "no report"]}
         summary["packages"][package] = {
             "command": command, "ok": bool(rep.get("ok")) and error is None,
-            "deterministic": rep.get("packageDeterministic"), "sha256": rep.get("packageSha256"),
+            "repeatIdentical": rep.get("packageRepeatIdentical"), "sha256": rep.get("packageSha256"),
             "size": rep.get("packageSize"), "members": rep.get("packageMembers", []),
             "unchangedFiles": sorted(n for n, m in rep.get("models", {}).items() if m.get("unchanged")),
             "failures": rep.get("failures", []) + ([error] if error else [])}
@@ -827,7 +828,7 @@ def cmd_package(args):
             continue
         entries.append(flat)
     # The source manifest is schema 3 (per-format packages); the converter and the bench read these flat
-    # entries as they read M804's re-export manifest.
+    # entries in the re-export manifest layout.
     manifest = {"schema": 2, "source": source.get("source"), "models": entries}
     (out_dir / "reexport-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     summary["models"] = [e["id"] for e in entries]

@@ -4,7 +4,8 @@
 usage: python3 -I stage-upscale-denoise.py reference --manifest <ai_models.json> --models <id>,...
                                                      --dest <dir> [--cache-dir <dir>]
        python3 -I stage-upscale-denoise.py stage --out <dir> --release-base-url <url> [--reexport <dir>]
-                                                 [--convert <dir>] [--convert-repeat <dir>] [--bench <dir>]
+                                                 [--reexport-repeat <dir>] [--convert <dir>] [--convert-repeat <dir>]
+                                                 [--bench <dir>]
                                                  [--models <id>,...] [--steps <file>]
        python3 -I stage-upscale-denoise.py self-test
 
@@ -13,6 +14,8 @@ to <dest>/<package>/ (its .onnx files and config.json) for bench-inference.py --
 
 stage reads
   <reexport>/reexport-manifest.json, package-report.json  reexport-upscale.py package (default <out>/reexport)
+  <reexport-repeat>/package-report.json                    the package command again in a second process
+                                                           (default <out>/reexport-repeat)
   <convert>/convert-report.json, src/, packages/           convert-ncnn-models.py on that manifest
                                                            (default <out>/convert)
   <convert-repeat>/convert-report.json                     the same conversion again (default <out>/convert-repeat)
@@ -27,7 +30,9 @@ A model is kept when
     config.json's input_sizes for the file (NODE_DEFAULT_TILE without one) is among those cases' sizes,
   - its ncnn entry lists <stem>.ncnn.param and <stem>.ncnn.bin for the source entry's .onnx files, in
     that order,
-  - its re-export package came out byte-identical when written twice, and
+  - its re-export package came out byte-identical when written twice in one process, and, when
+    <reexport-repeat>/package-report.json exists, with the same sha256 from a second process (a missing
+    repeat report is noted, not a reason to drop),
   - the conversion rerun gave byte-identical files and zip.
 A package (the .ncnn.dtmodel and the re-exported .dtmodel) is staged under <out>/staged/upscale-denoise/
 when any of its models is kept; the files of a dropped model stay in it, and the report says so.
@@ -107,8 +112,17 @@ def tile_failure(convert_dir, package, onnx_files, files):
 def conversion_settings(convert_rep, package):
     out = {}
     for name, m in ((convert_rep or {}).get("packages", {}).get(package, {}).get("models", {})).items():
-        out[name] = {k: m.get(k) for k in ("freeSpatial", "tileSizes", "inputshape", "inputshape2", "pnnxPeakRssMiB")}
+        out[name] = {k: m.get(k) for k in ("freeSpatial", "tileSizes", "inputshape", "inputshape2", "pnnxPeakRssMiB",
+                                                                  "pnnxPeakRssAtMostMiB")}
     return out
+
+
+def peak_text(c):
+    if c.get("pnnxPeakRssMiB") is not None:
+        return ", pnnx %.0f MiB" % c["pnnxPeakRssMiB"]
+    if c.get("pnnxPeakRssAtMostMiB") is not None:
+        return ", pnnx at most %.0f MiB" % c["pnnxPeakRssAtMostMiB"]
+    return ""
 
 
 def stage(args):
@@ -117,6 +131,7 @@ def stage(args):
     reexport = args.reexport or out / "reexport"
     convert_dir = args.convert or out / "convert"
     repeat_dir = args.convert_repeat or out / "convert-repeat"
+    package_repeat = seg.read_json((args.reexport_repeat or out / "reexport-repeat") / "package-report.json")
     bench_dir = args.bench or out / "bench"
     manifest = seg.read_json(reexport / "reexport-manifest.json") or {"models": []}
     pkg_rep = seg.read_json(reexport / "package-report.json") or {"packages": {}}
@@ -162,8 +177,18 @@ def stage(args):
         reexported = pkg_rep.get("packages", {}).get(package)
         if not reexported or not reexported.get("ok"):
             why.append("re-export package failed: %s" % "; ".join((reexported or {}).get("failures", ["no result"])))
-        elif reexported.get("deterministic") is not True:
-            why.append("re-export package not byte-identical when written twice")
+        elif reexported.get("repeatIdentical") is not True:
+            why.append("re-export package not byte-identical when written twice in one process")
+        notes = []
+        if reexported and reexported.get("ok"):
+            if package_repeat is None:
+                notes.append("re-export package not compared across processes")
+            else:
+                again = package_repeat.get("packages", {}).get(package, {}).get("sha256")
+                if again is None:
+                    notes.append("re-export package not compared across processes (no repeat result)")
+                elif again != reexported.get("sha256"):
+                    why.append("re-export package differs between two processes")
         onnx_src = Path(entry["url"][len("file://"):]) if entry.get("url", "").startswith("file://") else None
         ncnn_zip = convert_dir / "packages" / (package + ".ncnn.dtmodel")
         if onnx_src is None or not onnx_src.is_file():
@@ -173,7 +198,9 @@ def stage(args):
         identical = same.get(package, {}).get("identical")
         if identical is not True:
             why.append("conversion rerun not byte-identical (%s)" % {False: "differs", None: "not checked"}[identical])
-        decisions[mid] = {"kept": not why, "why": why, "package": package, "deterministic": identical,
+        kept = not why
+        why += notes
+        decisions[mid] = {"kept": kept, "why": why, "package": package, "deterministic": identical,
                           "tiles": tiles, "conversion": conversion_settings(convert_rep, package),
                           "fp16": (ncnn or {}).get("fp16", False), "fp16Storage": (ncnn or {}).get("fp16Storage", False),
                           "_ncnn": ncnn, "_onnxSrc": onnx_src, "_ncnnZip": ncnn_zip, "_entry": entry}
@@ -258,7 +285,7 @@ def write_markdown(bench, out, args, bench_rep, bench_dir, convert_rep, pkg_rep,
         tiles = "; ".join("%s %d, bench %s" % (f, t["nodeTile"], ", ".join("%dx%d" % tuple(s) for s in t["benchSizes"]) or "-")
                           for f, t in d["tiles"].items()) or "-"
         conv = "; ".join("%s %s%s" % (f, "free spatial, traced %s" % c["inputshape"] if c.get("freeSpatial") else "fixed",
-                                      "" if c.get("pnnxPeakRssMiB") is None else ", pnnx %.0f MiB" % c["pnnxPeakRssMiB"])
+                                      peak_text(c))
                          for f, c in d["conversion"].items() if f in d["tiles"]) or "-"
         rows.append([mid, "kept" if d["kept"] else "dropped", "%s / %s" % (d["fp16"], d["fp16Storage"]), tiles, conv,
                      {True: "yes", False: "NO", None: "not checked"}[d["deterministic"]], "; ".join(d["why"]) or "-"])
@@ -283,9 +310,9 @@ def write_markdown(bench, out, args, bench_rep, bench_dir, convert_rep, pkg_rep,
     L += ["## Re-exported ONNX packages", ""]
     rows = []
     for package, p in pkg_rep.get("packages", {}).items():
-        rows.append([package, p.get("ok"), p.get("deterministic"), p.get("sha256"), p.get("size"),
+        rows.append([package, p.get("ok"), p.get("repeatIdentical"), p.get("sha256"), p.get("size"),
                      ", ".join(p.get("unchangedFiles", [])) or "-", "; ".join(p.get("failures", [])) or "-"])
-    L += seg.md_table(["package", "ok", "byte-identical twice", "sha256", "size", "unchanged files", "failures"], rows) + [""]
+    L += seg.md_table(["package", "ok", "identical on in-process repeat", "sha256", "size", "unchanged files", "failures"], rows) + [""]
 
     if convert_rep:
         L += ["## Conversion", "", "pnnx %s (binary sha256 %s), onnx %s, fp32 weights." % (
@@ -338,10 +365,11 @@ def self_test():
             ncnn_zip.write_bytes(b"ncnn " + package.encode())
             (convert_dir / "src" / package).mkdir(parents=True)
             (convert_dir / "src" / package / "config.json").write_text(json.dumps(configs[package]))
-            pkg_rep[package] = {"ok": True, "deterministic": True, "sha256": seg.sha256_file(onnx_zip),
+            pkg_rep[package] = {"ok": True, "repeatIdentical": True, "sha256": seg.sha256_file(onnx_zip),
                                 "size": onnx_zip.stat().st_size, "unchangedFiles": [], "failures": []}
             files = {f: {"paramSha256": "p" + f, "binSha256": "b" + f, "freeSpatial": f == "model_x2.onnx",
-                         "tileSizes": [64, 128], "inputshape": "[1,3,64,64]f32"} for f in ids.values()}
+                         "tileSizes": [64, 128], "inputshape": "[1,3,64,64]f32",
+                         **({"pnnxPeakRssAtMostMiB": 2048.0} if f == "model_x2.onnx" else {})} for f in ids.values()}
             conv[package] = {"status": "ok", "zipSha256": seg.sha256_file(ncnn_zip), "models": files}
             repeat[package] = {"status": "ok", "zipSha256": "other" if package == "dn" else seg.sha256_file(ncnn_zip),
                                "models": files}
@@ -367,12 +395,14 @@ def self_test():
                           (reexport / "package-report.json", {"packages": pkg_rep}),
                           (convert_dir / "convert-report.json", {"packages": conv}),
                           (repeat_dir / "convert-report.json", {"packages": repeat}),
+                          (out / "reexport-repeat" / "package-report.json", {"packages": {
+                              "up": {"sha256": pkg_rep["up"]["sha256"]}, "dn": {"sha256": "other"}}}),
                           (bench_dir / "bench-report.json", {"models": bench_models, "parityFilter": {
                               "maxTol": 3e-2, "meanTol": 2e-3, "models": verdicts}}),
                           (bench_dir / "ncnn-manifest-fragment.parity-ok.json", {"models": kept})):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(doc))
-        args = argparse.Namespace(out=out, reexport=None, convert=None, convert_repeat=None, bench=None,
+        args = argparse.Namespace(out=out, reexport=None, reexport_repeat=None, convert=None, convert_repeat=None, bench=None,
                                   models="", steps=None, release_base_url="https://example.invalid/rel/")
         decisions, fragment = stage(args)
 
@@ -382,6 +412,7 @@ def self_test():
         dn = decisions["dn"]
         assert not dn["kept"]
         assert any("rerun not byte-identical (differs)" in w for w in dn["why"]), dn["why"]
+        assert any("differs between two processes" in w for w in dn["why"]), dn["why"]
         assert any("nodes cut 768x768 tiles, the bench checked 512x512" in w for w in dn["why"]), dn["why"]
         ids = [e["id"] for e in fragment["models"]]
         assert ids == ["up-x2-ncnn", "up-x2"], ids
@@ -393,7 +424,10 @@ def self_test():
         assert staged == sorted(["up.ncnn.dtmodel", "up.dtmodel", FRAGMENT_NAME]), staged
         assert json.loads((out / "stage-report.json").read_text())["models"]["up-x2"]["tiles"] == {
             "model_x2.onnx": {"nodeTile": 512, "benchSizes": [[512, 512]]}}
-        assert "free spatial, traced [1,3,64,64]f32" in (out / "bench-report.md").read_text()
+        assert "free spatial, traced [1,3,64,64]f32, pnnx at most 2048 MiB" in (out / "bench-report.md").read_text()
+        (out / "reexport-repeat" / "package-report.json").unlink()
+        decisions, _ = stage(args)
+        assert decisions["up-x2"]["kept"] and any("not compared across processes" in w for w in decisions["up-x2"]["why"])
     assert node_tile({"attributes": {"input_sizes": [768]}}, "model") == 768
     assert node_tile({"attributes": {"model_x4": {"input_sizes": [256]}, "input_sizes": [9]}}, "model_x4") == 256
     assert node_tile({}, "model") == NODE_DEFAULT_TILE
@@ -412,6 +446,7 @@ def main():
     st.add_argument("--out", type=Path, required=True)
     st.add_argument("--release-base-url", required=True)
     st.add_argument("--reexport", type=Path, help="reexport-upscale.py package's --out; default <out>/reexport")
+    st.add_argument("--reexport-repeat", type=Path, help="the package command's second --out; default <out>/reexport-repeat")
     st.add_argument("--convert", type=Path, help="the conversion's --out; default <out>/convert")
     st.add_argument("--convert-repeat", type=Path, help="the repeat conversion's --out; default <out>/convert-repeat")
     st.add_argument("--bench", type=Path, help="the bench's --out; default <out>/bench")

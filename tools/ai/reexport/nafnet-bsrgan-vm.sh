@@ -22,7 +22,7 @@
 #                       512x512, which is traced as is without --free-spatial; its report, with pnnx's
 #                       shapes and peak RSS, is $OUT/bsrgan-x2-convert-report.json (the ncnn files stay
 #                       under $WORK)
-# $OUT/nafnet-bsrgan-summary.txt holds the numbers the milestone records: NAFNet's ORT max rel and its
+# $OUT/nafnet-bsrgan-summary.txt holds the numbers of the run: NAFNet's ORT max rel and its
 # gate, the ncnn output parity per mode, the blob walk's verdict when it ran, and BSRGAN x2's pnnx
 # shapes, status and peak pnnx RSS. Exits non-zero when a step failed or an expectation is not met.
 set -uo pipefail

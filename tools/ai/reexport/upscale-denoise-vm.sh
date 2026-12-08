@@ -11,6 +11,8 @@
 #   reexport           reexport-upscale.py package --ort into $WORK/reexport: the rewritten RealPLKSR and
 #                      NAFNet packages, BSRGAN repacked, reexport-manifest.json (BSRGAN x2 carries
 #                      ncnnConvert: free spatial, traced at 64 with inputshape2 128)
+#   reexport-repeat    the same package step again in a second process into $WORK/reexport-repeat, for the
+#                      cross-process comparison of the package sha256s
 #   bench-self-test    bench-inference.py --self-test
 #   reference          the original packages unpacked to $WORK/reference-src (the ORT CPU reference)
 #   convert            convert-ncnn-models.py on the re-export manifest into $WORK/convert, one model at a
@@ -92,6 +94,13 @@ rm -rf "${WORK:?}/reexport-work"
 mkdir -p "$OUT/reexport"
 cp "$REEXPORT"/*.json "$OUT/reexport/" 2>/dev/null
 
+rm -rf "${WORK:?}/reexport-repeat" "${WORK:?}/reexport-repeat-work"
+step reexport-repeat "$PY" -I "$UPSCALE" package --out "$WORK/reexport-repeat" --work "$WORK/reexport-repeat-work" \
+    --manifest "$MAIN_MANIFEST" --cache-dir "$CACHE" --ort
+rm -rf "${WORK:?}/reexport-repeat-work"
+mkdir -p "$OUT/reexport-repeat"
+cp "$WORK/reexport-repeat"/*.json "$OUT/reexport-repeat/" 2>/dev/null
+
 step bench-self-test "$PY" -I "$REPO/tools/ai/bench-inference.py" --self-test
 
 rm -rf "${WORK:?}/reference-src"
@@ -118,7 +127,7 @@ step bench "$PY" -I "$REPO/tools/ai/bench-inference.py" --converted "$WORK/conve
 
 rm -f "$OUT/bench-report.md"
 step stage "$PY" -I "$HERE/stage-upscale-denoise.py" stage --out "$OUT" --release-base-url "$RELEASE_BASE_URL" \
-    --reexport "$REEXPORT" --convert "$WORK/convert" --convert-repeat "$WORK/convert-repeat" \
+    --reexport "$REEXPORT" --reexport-repeat "$OUT/reexport-repeat" --convert "$WORK/convert" --convert-repeat "$WORK/convert-repeat" \
     --bench "$OUT/bench" --models "$MODELS" --steps "$STEPS"
 
 cat "$STEPS"

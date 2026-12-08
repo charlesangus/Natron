@@ -6,6 +6,7 @@ usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...]
                                          [--weights-fp16] [--timeout <seconds>] [--free-spatial]
                                          [--fragment-out ncnn-manifest-fragment.json
                                           --release-base-url <url>]
+       python3 -I convert-ncnn-models.py --self-test
 
 Needs a venv holding the pinned pnnx wheel plus onnx and numpy:
     pip install pnnx==20261020 onnx==1.23.2 numpy
@@ -191,12 +192,80 @@ def graph_inputs(onnx_path):
     return result
 
 
+ALWAYS_SIZE_BAKING = ("Reshape", "Expand", "ConstantOfShape", "Flatten", "Shape")
+
+
+def constant_values(graph):
+    """name -> numpy array for the initializers and Constant nodes of a graph."""
+    from onnx import numpy_helper
+
+    values = {i.name: numpy_helper.to_array(i) for i in graph.initializer}
+    for node in graph.node:
+        if node.op_type == "Constant":
+            for a in node.attribute:
+                if a.name == "value":
+                    values[node.output[0]] = numpy_helper.to_array(a.t)
+    return values
+
+
+def check_fully_convolutional(model):
+    """Raises RuntimeError naming the first op that would bake a spatial size into the traced graph.
+
+    Refused: Reshape, Expand, ConstantOfShape, Flatten and Shape; Resize or Upsample given `sizes`
+    (`scales` is fine); Slice, Pad, Tile and Gather whose operands are not constants or touch the
+    height and width axes (2 and 3, or a negative axis)."""
+    consts = constant_values(model.graph)
+    attrs_of = lambda node: {a.name: a for a in node.attribute}
+
+    def refuse(node, why):
+        raise RuntimeError("--free-spatial needs a fully convolutional graph: %s node %s %s" % (
+            node.op_type, node.name or node.output[0], why))
+
+    def const_list(node, index):
+        name = node.input[index] if len(node.input) > index else ""
+        if not name:
+            return None
+        if name not in consts:
+            refuse(node, "has a computed operand %d" % index)
+        return [int(v) for v in consts[name].ravel()]
+
+    for node in model.graph.node:
+        op = node.op_type
+        if op in ALWAYS_SIZE_BAKING:
+            refuse(node, "fixes the shape")
+        elif op == "Resize":
+            if len(node.input) > 3 and node.input[3]:
+                refuse(node, "is given sizes, not scales")
+        elif op == "Upsample":
+            pass
+        elif op == "Slice":
+            axes = const_list(node, 3)
+            if axes is None or any(a in (2, 3) or a < 0 for a in axes):
+                refuse(node, "cuts the height or width, or its axes are not given")
+        elif op == "Pad":
+            pads = const_list(node, 1) if len(node.input) > 1 else None
+            if pads is None and "pads" in attrs_of(node):
+                pads = list(attrs_of(node)["pads"].ints)
+            if pads is None or len(pads) != 8 or any(pads[i] for i in (2, 3, 6, 7)):
+                refuse(node, "pads the height or width by a constant")
+        elif op == "Tile":
+            repeats = const_list(node, 1)
+            if repeats is None or len(repeats) != 4 or repeats[2] != 1 or repeats[3] != 1:
+                refuse(node, "repeats the height or width")
+        elif op == "Gather":
+            axis = attrs_of(node)["axis"].i if "axis" in attrs_of(node) else 0
+            if axis not in (0, 1):
+                refuse(node, "indexes the height or width")
+
+
 def free_spatial(src, dest):
     """Writes src to dest with the height and width of its 4D inputs and outputs cleared and no
-    intermediate shapes; returns {name: original dims} of the tensors it changed."""
+    intermediate shapes; returns {name: original dims} of the tensors it changed. Raises RuntimeError
+    when the graph is not fully convolutional (see check_fully_convolutional)."""
     import onnx
 
     model = onnx.load(str(src))
+    check_fully_convolutional(model)
     g = model.graph
     inits = {i.name for i in g.initializer}
     fixed = {}
@@ -392,9 +461,47 @@ def find_pnnx(arg):
     return path
 
 
+def self_test():
+    import numpy as np
+    from onnx import TensorProto, helper, numpy_helper
+
+    def model(nodes, inits=()):
+        x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, 8, 8])
+        y = helper.make_tensor_value_info("y", TensorProto.FLOAT, None)
+        return helper.make_model(helper.make_graph(nodes, "g", [x], [y], list(inits)))
+
+    def i64(name, values):
+        return numpy_helper.from_array(np.array(values, dtype=np.int64), name)
+
+    scales = numpy_helper.from_array(np.array([1, 1, 2, 2], dtype=np.float32), "scales")
+    ok = model([helper.make_node("Relu", ["x"], ["r"]),
+                helper.make_node("Resize", ["r", "", "scales"], ["y"], mode="nearest")], [scales])
+    check_fully_convolutional(ok)
+    bad = {
+        "Reshape": model([helper.make_node("Reshape", ["x", "shape"], ["y"])], [i64("shape", [1, -1])]),
+        "Flatten": model([helper.make_node("Flatten", ["x"], ["y"])]),
+        "Resize": model([helper.make_node("Resize", ["x", "", "", "sizes"], ["y"])], [i64("sizes", [1, 3, 16, 16])]),
+        "Slice": model([helper.make_node("Slice", ["x", "st", "en", "ax"], ["y"])],
+                       [i64("st", [0]), i64("en", [4]), i64("ax", [2])]),
+        "Tile": model([helper.make_node("Tile", ["x", "rep"], ["y"])], [i64("rep", [1, 1, 2, 1])]),
+        "Gather": model([helper.make_node("Gather", ["x", "idx"], ["y"], axis=3)], [i64("idx", [0])]),
+        "Pad": model([helper.make_node("Pad", ["x", "pads"], ["y"])], [i64("pads", [0, 0, 1, 1, 0, 0, 1, 1])]),
+    }
+    for op, m in bad.items():
+        try:
+            check_fully_convolutional(m)
+        except RuntimeError as exc:
+            assert op in str(exc), str(exc)
+        else:
+            raise AssertionError("%s was not refused" % op)
+    print("self-test: fully convolutional graphs accepted, size-baking %s refused" % ", ".join(bad))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--self-test", action="store_true", help="check the --free-spatial graph check and exit")
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
     ap.add_argument("--files", default="", help="comma list of .onnx file names to convert; default all in each package")
@@ -408,6 +515,10 @@ def main():
     ap.add_argument("--fragment-out", type=Path, help="write the manifest fragment here (needs --release-base-url)")
     ap.add_argument("--release-base-url", help="where the .ncnn.dtmodel assets will be published, no trailing slash")
     args = ap.parse_args()
+    if args.self_test:
+        sys.exit(self_test())
+    if args.out is None:
+        ap.error("--out is required")
 
     tiles = [int(t) for t in args.tile_sizes.split(",")]
     if len(tiles) != 2:

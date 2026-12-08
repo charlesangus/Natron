@@ -271,19 +271,22 @@ struct ZDefocusState {
     int splitPlanes = 0;
 
     // With Fill Behind: per used slice, the farthest slice of its occlusion group; per opening
-    // slice, its group's nearest slice and largest blur radius; each slice's radius in pixels; and
-    // the jump flood's steps. Per plane job, over the scratch, the hole, the group's weight and the
-    // nearer blur's radius, the flood's two buffers, and each pixel's fill: the seed it copies,
-    // scaled. The fill applies to the slices of the group fillOpener opens.
+    // slice, its group's nearest slice; each slice's signed radius in pixels; and the jump flood's
+    // steps. Per plane job, over the scratch, the hole, the group's weight and the nearer blur's
+    // signed radius as the pixels are placed; the hole, the weight a seed needs, and the group's
+    // signed radius at each pixel's own depth; the flood's two buffers, and each pixel's fill: the
+    // seed it copies, scaled. The fill applies to the slices of the group fillOpener opens.
     bool fillBehind = false;
     std::vector<int> groupOpener;
     std::vector<int> groupNearest;
-    std::vector<float> groupReach;
-    std::vector<float> sliceRadius;
+    std::vector<float> sliceSigned;
     std::vector<int> floodSteps;
     std::vector<float> fillHole;
     std::vector<float> fillWeight;
     std::vector<float> fillReach;
+    std::vector<float> fillSeedHole;
+    std::vector<float> fillSeedWeight;
+    std::vector<float> fillRadius;
     std::vector<int32_t> flood[2];
     std::vector<int32_t> fillSeed;
     std::vector<float> fillScale;
@@ -316,6 +319,9 @@ struct ZDefocusState {
             fillHole.resize(pixels);
             fillWeight.resize(pixels);
             fillReach.resize(pixels);
+            fillSeedHole.resize(pixels);
+            fillSeedWeight.resize(pixels);
+            fillRadius.resize(pixels);
             flood[0].resize(pixels);
             flood[1].resize(pixels);
             fillSeed.resize(pixels);
@@ -466,36 +472,93 @@ struct ZDefocusState {
         }
     }
 
+    /// The signed blur radius of a tent between slices k and k + 1, frac of the way to k + 1.
+    float tentRadius(int k,
+                     float frac) const
+    {
+        if ((frac > 0.f) && (k + 1 < (int)sliceSigned.size())) {
+            return (1.f - frac) * sliceSigned[k] + frac * sliceSigned[k + 1];
+        }
+
+        return sliceSigned[k];
+    }
+
     /**
-     * @brief At index at of cocRect, for the occlusion group of slices nearest .. farthest: the
-     * coverage of nearer slices, up to 1, and the largest of their blur radii; and the group's own.
+     * @brief Adds a tent of weight w between slices k and k + 1, frac of the way to k + 1, to the
+     * coverage of the occlusion group of slices nearest .. farthest: to hole and, by its signed
+     * radius, to holeRadius where it is nearer, to weight where it is in the group.
+     **/
+    void addTent(int k,
+                 float frac,
+                 float w,
+                 int nearest,
+                 int farthest,
+                 float* hole,
+                 float* holeRadius,
+                 float* weight) const
+    {
+        const float r = tentRadius(k, frac);
+        const int ks[2] = { k, k + 1 };
+        const float ws[2] = { w * (1.f - frac), w * frac };
+        for (int j = 0; j < 2; ++j) {
+            if (!(ws[j] > 0.f) || (ks[j] > farthest)) {
+                continue;
+            }
+            if (ks[j] < nearest) {
+                *hole += ws[j];
+                *holeRadius += ws[j] * r;
+            } else {
+                *weight += ws[j];
+            }
+        }
+    }
+
+    /**
+     * @brief At index at of cocRect, for the occlusion group of slices nearest .. farthest: as the
+     * pixel is placed, the coverage of nearer slices, up to 1, their mean signed blur radius, and
+     * the group's own coverage; and at the pixel's own depth, before any edge split, the coverage
+     * of nearer slices, the coverage with which the pixel can seed the fill, and its signed radius.
      **/
     void groupCoverage(std::size_t at,
                        int nearest,
                        int farthest,
                        float* hole,
                        float* weight,
-                       float* reach) const
+                       float* reach,
+                       float* seedHole,
+                       float* seedWeight,
+                       float* radius) const
     {
-        Part part[4];
-        const int n = parts(at, part);
+        const int32_t c = candidateOf.empty() ? -1 : candidateOf[at];
+        const bool split = (c >= 0) && !splits[c].whole;
         float h = 0.f;
+        float hr = 0.f;
         float w = 0.f;
-        float r = 0.f;
-        for (int i = 0; i < n; ++i) {
-            if (!(part[i].w > 0.f) || (part[i].k > farthest)) {
-                continue;
-            }
-            if (part[i].k < nearest) {
-                h += part[i].w;
-                r = std::max(r, sliceRadius[part[i].k]);
-            } else {
-                w += part[i].w;
-            }
+        if (split) {
+            const SplitPixel& pixel = splitPixels[c];
+            addTent(pixel.frontSlice, pixel.frontFrac, splits[c].frontWeight, nearest, farthest, &h, &hr, &w);
+            addTent(pixel.backSlice, pixel.backFrac, splits[c].backWeight, nearest, farthest, &h, &hr, &w);
+        } else {
+            addTent(slice[at], frac[at], 1.f, nearest, farthest, &h, &hr, &w);
         }
         *hole = std::min(1.f, h);
         *weight = w;
-        *reach = r;
+        *reach = (h > 0.f) ? hr / h : 0.f;
+
+        float ownHole = 0.f;
+        float ownRadius = 0.f;
+        float ownWeight = 0.f;
+        if (split) {
+            addTent(slice[at], frac[at], 1.f, nearest, farthest, &ownHole, &ownRadius, &ownWeight);
+        } else {
+            ownHole = h;
+            ownWeight = w;
+        }
+        *seedHole = std::min(1.f, ownHole);
+        // A split pixel's colours are estimates mixed across its edge, and its weight in the group
+        // is not the one its fill would be scaled by, so it never seeds.
+        *seedWeight = split ? 0.f : ownWeight;
+        *radius = tentRadius(slice[at], frac[at]);
     }
 };
 
@@ -1089,7 +1152,7 @@ unmixWorker(const ZDefocusStatePtr& state)
     };
 }
 
-/// The hole, group weight and nearer blur radius of the occlusion group slice opener opens, every pixel.
+/// The coverage of the occlusion group slice opener opens and of what is nearer, every pixel.
 Worker
 fillHoleWorker(const ZDefocusStatePtr& state,
                int opener)
@@ -1100,27 +1163,34 @@ fillHoleWorker(const ZDefocusStatePtr& state,
         float* const hole = state->fillHole.data();
         float* const weight = state->fillWeight.data();
         float* const reach = state->fillReach.data();
+        float* const seedHole = state->fillSeedHole.data();
+        float* const seedWeight = state->fillSeedWeight.data();
+        float* const radius = state->fillRadius.data();
         const int nearest = s->groupNearest[opener];
         const PassScratch* buffers = &scratch;
 
-        return [s, opener, hole, weight, reach, nearest, buffers](int y) {
+        return [s, opener, hole, weight, reach, seedHole, seedWeight, radius, nearest, buffers](int y) {
             const std::size_t base = s->cocIndex(*buffers, y);
             const std::size_t row = (std::size_t)y * (std::size_t)buffers->width;
             for (int x = 0; x < buffers->width; ++x) {
-                s->groupCoverage(base + x, nearest, opener, hole + row + x, weight + row + x, reach + row + x);
+                const std::size_t i = row + (std::size_t)x;
+                s->groupCoverage(base + x, nearest, opener, hole + i, weight + i, reach + i, seedHole + i, seedWeight + i, radius + i);
             }
         };
     };
 }
 
-/// The fill's seeds, every pixel, into the first flood buffer.
+/**
+ * @brief The fill's seeds, every pixel, into the first flood buffer: from the pixels' own depths,
+ * so that an edge split moving a pixel nearer does not push the seeds back from the edge.
+ **/
 Worker
 fillSeedWorker(const ZDefocusStatePtr& state)
 {
     return [state](const PassScratch& scratch) -> PassRowFn {
         state->reserveFill(scratch);
-        const float* const hole = state->fillHole.data();
-        const float* const weight = state->fillWeight.data();
+        const float* const hole = state->fillSeedHole.data();
+        const float* const weight = state->fillSeedWeight.data();
         int32_t* const seeds = state->flood[0].data();
         const PassScratch* buffers = &scratch;
 
@@ -1162,14 +1232,14 @@ fillWorker(const ZDefocusStatePtr& state,
         const float* const hole = state->fillHole.data();
         const float* const weight = state->fillWeight.data();
         const float* const reach = state->fillReach.data();
+        const float* const radius = state->fillRadius.data();
         const int32_t* const nearest = state->flood[state->floodSteps.size() % 2].data();
         int32_t* const seed = state->fillSeed.data();
         float* const scale = state->fillScale.data();
-        const double groupReach = state->groupReach[opener];
         const PassScratch* buffers = &scratch;
 
-        return [hole, weight, reach, nearest, seed, scale, groupReach, buffers](int y) {
-            ZDefocusFill::fillRow(hole, weight, reach, nearest, buffers->width, y, groupReach, seed, scale);
+        return [hole, weight, reach, radius, nearest, seed, scale, buffers](int y) {
+            ZDefocusFill::fillRow(hole, weight, reach, radius, nearest, buffers->width, y, seed, scale);
         };
     };
 }
@@ -1411,7 +1481,7 @@ edgeMargin(const ZDefocusParams& params,
     return margin;
 }
 
-/// Each used slice's occlusion group, the groups' nearest slices and reach, and the fill's flood.
+/// Each used slice's occlusion group and signed radius, the groups' nearest slices, and the fill's flood.
 void
 setUpFill(const std::vector<ZDefocusSlice>& sliceList,
           const std::vector<unsigned char>& used,
@@ -1420,13 +1490,12 @@ setUpFill(const std::vector<ZDefocusSlice>& sliceList,
     const int n = (int)sliceList.size();
 
     state->fillBehind = true;
-    state->sliceRadius.assign((std::size_t)n, 0.f);
+    state->sliceSigned.assign((std::size_t)n, 0.f);
     for (int k = 0; k < n; ++k) {
-        state->sliceRadius[k] = (float)std::max(sliceList[k].radiusX, sliceList[k].radiusY);
+        state->sliceSigned[k] = (float)std::copysign(std::max(sliceList[k].radiusX, sliceList[k].radiusY), sliceList[k].coc);
     }
     state->groupOpener.assign((std::size_t)n, -1);
     state->groupNearest.assign((std::size_t)n, -1);
-    state->groupReach.assign((std::size_t)n, 0.f);
     int opener = -1;
     for (int k = n - 1; k >= 0; --k) {
         if (!used[k]) {
@@ -1437,7 +1506,6 @@ setUpFill(const std::vector<ZDefocusSlice>& sliceList,
         }
         state->groupOpener[k] = opener;
         state->groupNearest[opener] = k;
-        state->groupReach[opener] = std::max(state->groupReach[opener], state->sliceRadius[k]);
     }
     state->floodSteps = ZDefocusFill::floodSteps(fillReach(sliceList));
 }

@@ -3837,13 +3837,16 @@ TEST(NativeZDefocusFillTest, FloodFindsTheNearestSeedWithinReach)
         EXPECT_EQ(15 * width + 8, from[(std::size_t)15 * width + x]) << x;
     }
 
-    std::vector<float> reach((std::size_t)width * height, 5.f);
+    // Nearer content 5 pixels of blur in front of the focus over a group 3 behind it.
+    std::vector<float> reach((std::size_t)width * height, -5.f);
+    std::vector<float> radius((std::size_t)width * height, 3.f);
     std::vector<int32_t> seed((std::size_t)width * height);
     std::vector<float> scale((std::size_t)width * height);
     for (int y = 0; y < height; ++y) {
-        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), from, width, y, 3., seed.data(), scale.data());
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), from, width, y, seed.data(), scale.data());
     }
     // Filled out to 5 + 3 + the slack from the seed, inside the hole only.
+    EXPECT_EQ(5. + 3. + ZDefocusFill::kSlackPixels, ZDefocusFill::occlusionReach(-5., 3.));
     for (int x = 0; x < width; ++x) {
         const bool filled = (x >= 10) && (x <= 8 + 5 + 3 + (int)ZDefocusFill::kSlackPixels);
         EXPECT_EQ(filled, seed[(std::size_t)15 * width + x] >= 0) << x;
@@ -3863,6 +3866,7 @@ TEST(NativeZDefocusFillTest, NothingNearerFillsNothing)
         weight[(std::size_t)3 * width + x] = 1.f;
     }
     std::vector<float> reach((std::size_t)width * height, 0.f);
+    std::vector<float> radius((std::size_t)width * height, 4.f);
     std::vector<int32_t> nearest((std::size_t)width * height);
     for (int y = 0; y < height; ++y) {
         ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, nearest.data());
@@ -3870,11 +3874,71 @@ TEST(NativeZDefocusFillTest, NothingNearerFillsNothing)
     std::vector<int32_t> seed((std::size_t)width * height);
     std::vector<float> scale((std::size_t)width * height);
     for (int y = 0; y < height; ++y) {
-        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), nearest.data(), width, y, 4., seed.data(), scale.data());
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), nearest.data(), width, y, seed.data(), scale.data());
     }
     for (std::size_t i = 0; i < seed.size(); ++i) {
         EXPECT_EQ(-1, seed[i]) << i;
         EXPECT_EQ(0.f, scale[i]) << i;
+    }
+}
+
+TEST(NativeZDefocusFillTest, OcclusionReachFollowsTheDepthStep)
+{
+    // A blurred occluder over an in-focus group reveals as far as its own blur, plus the slack.
+    EXPECT_EQ(8. + ZDefocusFill::kSlackPixels, ZDefocusFill::occlusionReach(-8., 0.));
+    // Across the focus the two blurs add.
+    EXPECT_NEAR(6.8 + 3.8 + ZDefocusFill::kSlackPixels, ZDefocusFill::occlusionReach(-6.8, 3.8), 1e-9);
+    // On one side of the focus only their difference shows.
+    EXPECT_NEAR(6. + ZDefocusFill::kSlackPixels, ZDefocusFill::occlusionReach(4., 10.), 1e-9);
+    // An in-focus occluder lets nothing through its edge.
+    EXPECT_EQ(0., ZDefocusFill::occlusionReach(0., 5.));
+    // Below the parallax that tells an occluder from one surface, nothing is filled.
+    EXPECT_LT(ZDefocusFill::occlusionReach(-3.1, -2.8), 0.);
+    EXPECT_LT(ZDefocusFill::occlusionReach(1.3, 1.6), 0.);
+}
+
+// A floor receding from the bottom row, its blur growing by a quarter pixel a row, cut into a near
+// group below row 20 and a far one from row 20 up: nothing hides the far group, so nothing fills it.
+TEST(NativeZDefocusFillTest, RecedingPlaneFillsNothing)
+{
+    const int width = 24;
+    const int height = 40;
+    const int seam = 20;
+    std::vector<float> hole((std::size_t)width * height, 0.f);
+    std::vector<float> weight((std::size_t)width * height, 0.f);
+    std::vector<float> reach((std::size_t)width * height, 0.f);
+    std::vector<float> radius((std::size_t)width * height, 0.f);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            const float r = -6.f + 0.25f * y;
+            hole[i] = (y < seam) ? 1.f : 0.f;
+            weight[i] = (y < seam) ? 0.f : 1.f;
+            reach[i] = (y < seam) ? r : 0.f;
+            radius[i] = r;
+        }
+    }
+    std::vector<int32_t> a((std::size_t)width * height);
+    std::vector<int32_t> b((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, a.data());
+    }
+    int32_t* from = a.data();
+    int32_t* to = b.data();
+    for (int step : ZDefocusFill::floodSteps(20.)) {
+        for (int y = 0; y < height; ++y) {
+            ZDefocusFill::floodRow(from, width, height, y, step, to);
+        }
+        std::swap(from, to);
+    }
+    ASSERT_TRUE(from[(std::size_t)(seam - 1) * width + 5] >= 0);
+    std::vector<int32_t> seed((std::size_t)width * height);
+    std::vector<float> scale((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), radius.data(), from, width, y, seed.data(), scale.data());
+    }
+    for (std::size_t i = 0; i < seed.size(); ++i) {
+        EXPECT_EQ(-1, seed[i]) << i;
     }
 }
 
@@ -3903,6 +3967,38 @@ TEST_F(NativeZDefocusTest, FillBehindIsANoOpWithNothingNearer)
         }
     }
     EXPECT_EQ(0u, differing);
+}
+
+// A plane receding from the focus at the bottom row to far behind it at the top, its colour
+// changing with its depth: the occlusion groups cut it into bands, but nothing hides any of it.
+TEST_F(NativeZDefocusTest, FillBehindLeavesARecedingPlaneAlone)
+{
+    NodePtr plane = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(plane));
+    ASSERT_TRUE(setKnobValues(plane, kRampParamPoint0, { 0., (double)kWindow.y1 }));
+    ASSERT_TRUE(setKnobValues(plane, kRampParamPoint1, { 0., (double)kWindow.y2 }));
+    ASSERT_TRUE(setKnobValues(plane, kRampParamColor0, { 0.9, 0.2, 0.1, 1. }));
+    ASSERT_TRUE(setKnobValues(plane, kRampParamColor1, { 0.1, 0.4, 0.9, 0.4 }));
+    NodePtr zdefocus = makeZDefocus(plane, std::string(kNatronColorViewRGBA) + ".A", 1., 30.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 30. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 8. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string("stretch")));
+
+    RenderedPlane off;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &off));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    RenderedPlane on;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &on));
+    float largest = 0.f;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                largest = std::max(largest, std::abs(pixelAt(on, x, y, c) - pixelAt(off, x, y, c)));
+            }
+        }
+    }
+    EXPECT_LT(largest, 1e-5f);
 }
 
 // The edge split and the fill read past each pixel, so a part of the image renders as the whole does.

@@ -139,14 +139,33 @@ floodRow(const int32_t* from,
     }
 }
 
+double
+occlusionReach(double occluderRadius,
+               double seedRadius)
+{
+    const double parallax = std::abs(occluderRadius - seedRadius);
+
+    if (!(parallax >= kMinParallax)) {
+        return -1.;
+    }
+    const double occluder = std::abs(occluderRadius);
+
+    // A hidden point shows only within the difference of the two signed blurs of the edge that hides
+    // it. Past the nearer blur's own width the nearer content is all but opaque, so a hidden pixel
+    // further in than that width again changes nothing; behind a sharp occluder the fill would only
+    // trade the average of what shows beside it for a copy of one pixel, so it fades out with the
+    // nearer blur.
+    return std::min(parallax, occluder + std::min(occluder, std::abs(seedRadius))) + std::min(occluder, kSlackPixels);
+}
+
 void
 fillRow(const float* hole,
         const float* weight,
         const float* reach,
+        const float* radius,
         const int32_t* nearest,
         int width,
         int y,
-        double groupReach,
         int32_t* seed,
         float* scale)
 {
@@ -159,8 +178,8 @@ fillRow(const float* hole,
         if ((amount <= kMinHole) || (s < 0) || !(weight[s] > 0.f)) {
             continue;
         }
-        const double limit = (double)reach[i] + groupReach + kSlackPixels;
-        if ((double)distance2(x, y, s, width) > limit * limit) {
+        const double limit = occlusionReach(reach[i], radius[s]);
+        if ((limit < 0.) || ((double)distance2(x, y, s, width) > limit * limit)) {
             continue;
         }
         seed[i] = s;

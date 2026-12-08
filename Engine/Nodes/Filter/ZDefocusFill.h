@@ -51,6 +51,14 @@ constexpr float kSeedWeight = 0.5f;
 /// Below this nearer coverage a pixel is not hidden.
 constexpr float kMinHole = 1e-3f;
 
+/**
+ * Below this difference in blur radius, in pixels, between a hidden pixel and its seed, the two
+ * are one surface the occlusion grouping happened to cut: a seed is at least two pixels from what
+ * hides the group, and a surface whose blur changes as fast as its distance there is steep past any
+ * real one, so the cut hides nothing.
+ **/
+constexpr double kMinParallax = 2.;
+
 /// The steps of a jump flood that finds every seed within reach pixels: L, L / 2, .. 1, which reach 2L - 1.
 std::vector<int> floodSteps(double reach) WARN_UNUSED_RETURN;
 
@@ -82,18 +90,27 @@ void floodRow(const int32_t* from,
 /**
  * @brief Row y of the fill: where nearer content covers a pixel more than the group leaves
  * uncovered, by hole less the group's weight, the seed nearest it fills the difference, scale times
- * the seed's own weight and colour, when it lies within reach, the nearer content's blur radius
- * there, plus groupReach, the group's own, plus the slack. Elsewhere seed is -1 and scale 0.
+ * the seed's own weight and colour. reach is the nearer content's signed blur radius at each pixel
+ * and radius the group's own at each pixel, both in pixels and negative in front of the focus; the
+ * seed is copied when it lies within the occlusion's reach of the pixel. Elsewhere seed is -1 and
+ * scale 0.
  **/
 void fillRow(const float* hole,
              const float* weight,
              const float* reach,
+             const float* radius,
              const int32_t* nearest,
              int width,
              int y,
-             double groupReach,
              int32_t* seed,
              float* scale);
+
+/**
+ * @brief How far from a seed of signed blur radius seedRadius a pixel hidden by nearer content of
+ * signed blur radius occluderRadius is filled, in pixels; negative where it is not filled at all.
+ **/
+double occlusionReach(double occluderRadius,
+                      double seedRadius) WARN_UNUSED_RETURN;
 } // namespace ZDefocusFill
 
 NATRON_NAMESPACE_EXIT

@@ -1081,8 +1081,16 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
 
                 return eStatusFailed;
             }
+            std::string modelFile;
+            try {
+                modelFile = opticalFlowModelFile(resolved->directory, resolved->files, neuralIterationsForQuality(params.quality));
+            } catch (const AiError& e) {
+                updateFormatMessage(e.what());
+
+                return eStatusFailed;
+            }
             std::string openError;
-            const std::shared_ptr<InferenceSession> session = neuralSession(resolved->files.front(), *resolved->entry, &openError);
+            const std::shared_ptr<InferenceSession> session = neuralSession(modelFile, *resolved->entry, &openError);
             if (!session) {
                 updateFormatMessage(openError);
 

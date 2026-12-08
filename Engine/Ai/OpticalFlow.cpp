@@ -26,12 +26,22 @@
 #include "OpticalFlow.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <vector>
 
+#include <QtCore/QByteArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QJsonValue>
+
+#include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/Tensor.h"
 
 NATRON_NAMESPACE_ENTER
@@ -296,6 +306,57 @@ estimateOpticalFlow(const std::shared_ptr<InferenceSession>& session,
     const OpticalFlowGeometry geo = opticalFlowGeometry(from.width(), from.height(), spec);
 
     return runDirection(*session, packFrame(from, geo, spec), packFrame(to, geo, spec), from.width(), from.height(), geo, spec.iterations, abort);
+}
+
+std::string
+opticalFlowModelFile(const std::string& packageDirectory,
+                     const std::vector<std::string>& files,
+                     int iterations)
+{
+    if (files.empty()) {
+        throw AiError("The flow model lists no file.");
+    }
+    const std::string configPath = (std::filesystem::path(packageDirectory) / "config.json").string();
+    std::ifstream in(configPath, std::ios::binary);
+    if (!in) {
+        throw AiError("Cannot read " + configPath);
+    }
+    const std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+    int exact = -1, above = -1, largest = -1;
+    int aboveCount = INT_MAX, largestCount = INT_MIN;
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        ModelConfig config;
+        try {
+            config = parseModelConfig(json, std::filesystem::path(files[i]).filename().string());
+        } catch (const ModelPackageError& e) {
+            throw AiError(configPath + ": " + e.what());
+        }
+        const QJsonValue value = QJsonDocument::fromJson(QByteArray::fromStdString(config.attributesJson)).object().value(QStringLiteral(kOpticalFlowIterationsAttribute));
+        if (!value.isDouble()) {
+            continue;
+        }
+        const int count = value.toInt();
+        if ((count == iterations) && (exact < 0)) {
+            exact = (int)i;
+        }
+        if ((count > iterations) && (count < aboveCount)) {
+            above = (int)i;
+            aboveCount = count;
+        }
+        if (count > largestCount) {
+            largest = (int)i;
+            largestCount = count;
+        }
+    }
+    int picked = largest;
+    if (exact >= 0) {
+        picked = exact;
+    } else if (above >= 0) {
+        picked = above;
+    }
+
+    return files[(picked >= 0) ? (std::size_t)picked : 0];
 }
 
 NATRON_NAMESPACE_EXIT

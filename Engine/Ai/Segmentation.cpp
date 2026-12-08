@@ -153,6 +153,33 @@ openSession(const std::string& path,
     return backend ? InferenceSession::open(path, options, backend) : InferenceSession::open(path, options);
 }
 
+// The decoder is light enough that a GPU costs more than it saves, and some decoder graphs
+// (SegNext's Concat->Reshape) break under ONNX Runtime's graph optimisation.
+AiSessionOptions
+decoderOptionsFrom(const AiSessionOptions& options)
+{
+    AiSessionOptions decoder = options.cpuModelOptions();
+
+    decoder.optimization = AiGraphOptimization::eDisabled;
+
+    return decoder;
+}
+
+Segmenter::Graphs
+unroutedGraphs(const std::string& encoderPath,
+               const std::string& decoderPath,
+               const AiSessionOptions& encoderOptions)
+{
+    Segmenter::Graphs graphs;
+
+    graphs.encoderPath = encoderPath;
+    graphs.decoderPath = decoderPath;
+    graphs.encoderOptions = encoderOptions;
+    graphs.decoderOptions = decoderOptionsFrom(encoderOptions);
+
+    return graphs;
+}
+
 inline int
 luma709(const uint8_t* p)
 {
@@ -801,18 +828,43 @@ Segmenter::Segmenter(const std::string& encoderPath,
                      const ModelConfig& config,
                      const AiSessionOptions& encoderOptions,
                      const std::shared_ptr<const InferenceBackend>& backend)
+    : Segmenter(unroutedGraphs(encoderPath, decoderPath, encoderOptions), config, backend)
+{
+}
+
+Segmenter::Graphs
+Segmenter::route(const AiModelEntry& entry,
+                 const std::vector<std::string>& files)
+{
+    Graphs graphs;
+
+    selectModelFiles(files, &graphs.encoderPath, &graphs.decoderPath);
+    graphs.encoderOptions = AiSessionOptions::forModel(entry, graphs.encoderPath, AiGraphOptimization::eAll);
+    const AiSessionOptions decoder = AiSessionOptions::forModel(entry, graphs.decoderPath, AiGraphOptimization::eDisabled);
+    graphs.decoderOptions = decoderOptionsFrom(decoder);
+    graphs.decoderOnnxPath = decoder.cpuModelPath;
+
+    return graphs;
+}
+
+Segmenter::Segmenter(const Graphs& graphs,
+                     const ModelConfig& config,
+                     const std::shared_ptr<const InferenceBackend>& backend)
     : _arch(archFromConfig(config))
 {
     _inputSize = attributeInt(config, "input_size", kDefaultInputSize);
-    _encoder = openSession(encoderPath, encoderOptions, backend);
+    const std::string& encoderPath = graphs.encoderPath;
+    _encoder = openSession(encoderPath, graphs.encoderOptions, backend);
 
-    // The decoder is light enough that a GPU costs more than it saves, and some decoder graphs
-    // (SegNext's Concat->Reshape) break under ONNX Runtime's graph optimisation.
-    AiSessionOptions decoderOptions;
-    decoderOptions.device = eAiDeviceCpu;
-    decoderOptions.threads = encoderOptions.threads;
-    decoderOptions.optimization = AiGraphOptimization::eDisabled;
-    _decoder = openSession(decoderPath, decoderOptions, backend);
+    std::string decoderPath = graphs.decoderPath;
+    if (isNcnnParamFile(decoderPath) && !isNcnnParamFile(_encoder->modelPath())) {
+        if (graphs.decoderOnnxPath.empty()) {
+            throw AiError("The encoder runs its ONNX counterpart " + _encoder->modelPath() + " for want of a GPU, but the decoder "
+                          + decoderPath + " has no ONNX counterpart installed to run beside it.");
+        }
+        decoderPath = graphs.decoderOnnxPath;
+    }
+    _decoder = openSession(decoderPath, graphs.decoderOptions, backend ? backend : _encoder->backend());
 
     const std::vector<AiTensorInfo>& encOutputs = _encoder->outputs();
     const std::vector<AiTensorInfo>& decInputs = _decoder->inputs();

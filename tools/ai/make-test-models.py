@@ -426,6 +426,26 @@ def flow_iterations():
                  [tail, tail_end, head, per])
 
 
+def flow_fixed(count):
+    # An unrolled SEA-RAFT stand-in: the two images only, no 'iterations' input, and the flow of
+    # flow-iterations.onnx at count iterations, so a test sees which variant ran.
+    tail = helper.make_tensor("tail_start", TensorProto.INT64, [1], [2])
+    tail_end = helper.make_tensor("tail_end", TensorProto.INT64, [1], [4])
+    head = helper.make_tensor("flow_head", TensorProto.INT64, [2], [1, 2])
+    zero = helper.make_tensor("zero", TensorProto.FLOAT, [1], [0.0])
+    offset = helper.make_tensor("offset", TensorProto.FLOAT, [1, 2, 1, 1],
+                                [count * FLOW_ITERATIONS_DX, count * FLOW_ITERATIONS_DY])
+    return model("flow_i%d" % count,
+                 [helper.make_node("Shape", ["image1"], ["dims"]),
+                  helper.make_node("Slice", ["dims", "tail_start", "tail_end"], ["size"]),
+                  helper.make_node("Concat", ["flow_head", "size"], ["flow_dims"], axis=0),
+                  helper.make_node("ConstantOfShape", ["flow_dims"], ["zeros"], value=zero),
+                  helper.make_node("Add", ["zeros", "offset"], ["flow"])],
+                 [image_value("image1", TensorProto.FLOAT), image_value("image2", TensorProto.FLOAT)],
+                 [helper.make_tensor_value_info("flow", TensorProto.FLOAT, [1, 2, "height", "width"])],
+                 [tail, tail_end, head, offset])
+
+
 MODELS = {
     "identity.onnx": lambda: identity(TensorProto.FLOAT, "identity"),
     "identity-fp16.onnx": lambda: identity(TensorProto.FLOAT16, "identity_fp16"),
@@ -440,12 +460,38 @@ MODELS = {
     "flow-order.onnx": flow_order,
     "flow-position.onnx": flow_position,
     "flow-iterations.onnx": flow_iterations,
+    "flow-i2.onnx": lambda: flow_fixed(2),
+    "flow-i8.onnx": lambda: flow_fixed(8),
     "seg-segnext-encoder.onnx": segnext_encoder,
     "seg-segnext-decoder.onnx": segnext_decoder,
     "seg-sam-encoder.onnx": sam_encoder,
     "seg-sam-decoder.onnx": sam_decoder,
     "seg-sam-decoder-points.onnx": sam_decoder_points,
 }
+
+
+def segnext_encoder_ncnn():
+    # seg-segnext-encoder.onnx's channel mean, as a 1x1 convolution.
+    net = ncnn_fixtures.Net()
+    net.layer("Input", "image", [], ["image"], "0=%d 1=%d 2=3" % (SEG_SIZE, SEG_SIZE))
+    net.convolution("mean", "image", "image_feats", 1, 3, 1, [1.0 / 3.0] * 3)
+    return net.result()
+
+
+def segnext_decoder_ncnn():
+    # seg-segnext-decoder.onnx's mask: BinaryOp 0=1 subtracts, 0=2 multiplies, 0=0 adds, by the
+    # scalar 2= under 1=1; the signed click sum is a 1x1 convolution over the two click maps.
+    net = ncnn_fixtures.Net()
+    for name, channels in (("image_feats", 1), ("click_maps", 2), ("prev_mask", 1)):
+        net.layer("Input", name, [], [name], "0=%d 1=%d 2=%d" % (SEG_SIZE, SEG_SIZE, channels))
+    net.layer("BinaryOp", "centre", ["image_feats"], ["centred"], "0=1 1=1 2=0.5")
+    net.layer("BinaryOp", "gain", ["centred"], ["image_logits"], "0=2 1=1 2=40.0")
+    net.convolution("clicks", "click_maps", "click_logits", 1, 2, 1, [SEGNEXT_CLICK_GAIN, -SEGNEXT_CLICK_GAIN])
+    net.layer("BinaryOp", "feedback", ["prev_mask"], ["feedback_logits"], "0=2 1=1 2=%.1f" % SEGNEXT_FEEDBACK_GAIN)
+    net.layer("BinaryOp", "prompt", ["image_logits", "click_logits"], ["prompted"], "0=0")
+    net.layer("BinaryOp", "refine", ["prompted", "feedback_logits"], ["logits"], "0=0")
+    net.layer("Sigmoid", "probability", ["logits"], ["mask"])
+    return net.result()
 
 
 # Each is written as <name>.ncnn.param and <name>.ncnn.bin. There is no float16 variant: ncnn
@@ -456,6 +502,8 @@ NCNN_MODELS = {
     "scale2": ncnn_fixtures.scale2,
     "upscale2-nearest": lambda: ncnn_fixtures.upscale_nearest(2),
     "upscale4-nearest": lambda: ncnn_fixtures.upscale_nearest(4),
+    "seg-segnext-encoder": segnext_encoder_ncnn,
+    "seg-segnext-decoder": segnext_decoder_ncnn,
 }
 
 

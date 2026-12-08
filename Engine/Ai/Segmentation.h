@@ -183,8 +183,8 @@ std::string tooManyPromptsMessage(int limit);
  * set of prompts into a mask. Ported from darktable's src/common/ai/segmentation.c.
  *
  * The encoder runs on the device Preferences choose, the decoder always on the CPU with graph
- * optimisation disabled, as darktable does. Every method may be called from any thread; calls are
- * serialised.
+ * optimisation disabled, as darktable does, and on the encoder's engine and in its format. Every
+ * method may be called from any thread; calls are serialised.
  **/
 class Segmenter {
 public:
@@ -198,15 +198,46 @@ public:
     // How many encodings stay cached; past it the least recently used is dropped.
     static constexpr std::size_t kCacheCapacity = 4;
 
+    // The two graphs of a model and the options each opens with.
+    struct Graphs {
+        std::string encoderPath;
+        std::string decoderPath;
+        AiSessionOptions encoderOptions;
+        // The CPU, with graph optimisation disabled.
+        AiSessionOptions decoderOptions;
+        /**
+         * @brief The decoder's installed ONNX counterpart when decoderPath is an ncnn graph, opened
+         * instead of it when the encoder finds no GPU and runs its own counterpart. Empty otherwise.
+         **/
+        std::string decoderOnnxPath;
+    };
+
     /**
-     * @brief Opens both graphs, the encoder with encoderOptions (usually
-     * AiSessionOptions::fromPreferences()), the decoder on the CPU. config gives the architecture
-     * ("sam2", "sam" or "segnext") and the input_size, prev_mask_size, prompt_points,
-     * prompt_encoder (a SAM weights file beside the decoder) and click_radius attributes. A null
-     * backend means InferenceBackend::process(). Throws AiError when a graph cannot be opened, or
-     * does not have the inputs and outputs of a segmentation decoder taking host-encoded prompts,
-     * or the weights file is missing or malformed, or the architecture is not a segmentation one.
+     * @brief The graphs among files, a model's files in the format InferenceSession::formatFor()
+     * picked for entry, chosen by selectModelFiles(), each with the options
+     * AiSessionOptions::forModel() gives it: every graph optimisation for the encoder, and for the
+     * decoder the CPU with optimisation disabled. Throws AiError when either graph is missing.
      **/
+    static Graphs route(const AiModelEntry& entry,
+                        const std::vector<std::string>& files);
+
+    /**
+     * @brief Opens both graphs: the encoder with graphs.encoderOptions, then the decoder with
+     * graphs.decoderOptions on the engine the encoder opened on, and from graphs.decoderOnnxPath
+     * when the encoder fell back to its ONNX counterpart, so that both halves run in one format.
+     * config gives the architecture ("sam2", "sam" or "segnext") and the input_size,
+     * prev_mask_size, prompt_points, prompt_encoder (a SAM weights file beside the decoder) and
+     * click_radius attributes. A null backend means InferenceBackend::forModel() for the encoder.
+     * Throws AiError when a graph cannot be opened, or does not have the inputs and outputs of a
+     * segmentation decoder taking host-encoded prompts, or the weights file is missing or
+     * malformed, or the architecture is not a segmentation one, or the encoder fell back to ONNX
+     * and the decoder has no ONNX counterpart.
+     **/
+    Segmenter(const Graphs& graphs,
+              const ModelConfig& config,
+              const std::shared_ptr<const InferenceBackend>& backend = std::shared_ptr<const InferenceBackend>());
+
+    // As above, for a pair of one format with no counterparts, the decoder on the CPU.
     Segmenter(const std::string& encoderPath,
               const std::string& decoderPath,
               const ModelConfig& config,
@@ -249,6 +280,17 @@ public:
     int inputSize() const
     {
         return _inputSize;
+    }
+
+    // The sessions the graphs opened as, after any fallback to an ONNX counterpart.
+    const std::shared_ptr<InferenceSession>& encoderSession() const
+    {
+        return _encoder;
+    }
+
+    const std::shared_ptr<InferenceSession>& decoderSession() const
+    {
+        return _decoder;
     }
 
     /**

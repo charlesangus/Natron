@@ -32,6 +32,7 @@ shaped `[1, 3, height, width]`, and return one output, `output`.
 | `flow-order.onnx` | the same inputs and output as `flow-constant.onnx`, with a flow equal at every pixel to (mean of `image2` - mean of `image1`) times 1/255 for dx and 2/255 for dy, so swapping the images flips its sign |
 | `flow-position.onnx` | the same inputs and output, with dx the column and dy the row of each pixel of the padded input, so a crop at the wrong offset shows |
 | `flow-iterations.onnx` | the same images and output plus a third input, `iterations`, float `[1]`, as the packaged SEA-RAFT model takes; the flow is dx 1 and dy 2 per iteration at every pixel, so `OpticalFlow_Test` sees the iteration count the runner feeds |
+| `flow-i2.onnx`, `flow-i8.onnx` | unrolled stand-ins for the packaged SEA-RAFT variants: the images and output of `flow-constant.onnx` with no `iterations` input, and the flow `flow-iterations.onnx` returns at 2 and at 8 iterations (dx 2, dy 4 and dx 8, dy 16), so a test sees which variant a quality opened |
 | `identity.dtmodel` | `identity.onnx` packed as a darktable-ai package, `test-identity`, by `tools/ai/make-test-dtmodel.py` |
 | `rawdenoise.dtmodel` | `test-rawdenoise`, by `tools/ai/make-test-rawdenoise.py`: ncnn Bayer stand-ins with a static `[1, 4, 128, 128]` input that set each output 2x2 block to its block's (R, mean G, B), `model_bayer` times 1000 under `match_gain`, `model_bayer_absolute` as is under `absolute`, and `model_bayer_planes` reading neighbouring blocks, each as `.ncnn.param` and `.ncnn.bin` |
 | `rawdenoise-onnx.dtmodel` | `test-rawdenoise-onnx`, by `tools/ai/make-test-rawdenoise.py`: the same three models as ONNX (`<stem>.onnx`, a convolution then `DepthToSpace`), with the same config |
@@ -40,5 +41,6 @@ shaped `[1, 3, height, width]`, and return one output, `output`.
 | `identity.ncnn.*` | float32 identity as a 1x1 convolution with identity weights, any height and width. There is no float16 network: ncnn stores a float32 model at half precision when the session's `float16` option asks |
 | `identity-64.ncnn.*` | the same with an Input layer declaring `[3, 64, 64]` |
 | `scale2.ncnn.*` | the same convolution with weights 2 |
+| `seg-segnext-encoder.ncnn.*`, `seg-segnext-decoder.ncnn.*` | `seg-segnext-encoder.onnx` and `seg-segnext-decoder.onnx` as ncnn networks, with the same input and output names and Input layers declaring their sizes: the channel mean as a 1x1 convolution, then the same mask from `BinaryOp`s, a 1x1 convolution over the click maps and a `Sigmoid` |
 | `upscale2-nearest.ncnn.*`, `upscale4-nearest.ncnn.*` | the identity convolution then an `Interp` in nearest mode: output pixel (x, y) is input pixel (x/2, y/2) or (x/4, y/4) |
 | `identity-ncnn.dtmodel` | `identity.ncnn.*` packed as `test-identity-ncnn` with `backend: ncnn`, by `tools/ai/make-test-dtmodel.py` |

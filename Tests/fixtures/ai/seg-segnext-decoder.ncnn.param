@@ -1,0 +1,12 @@
+7767517
+10 10
+Input image_feats 0 1 image_feats 0=64 1=64 2=1
+Input click_maps 0 1 click_maps 0=64 1=64 2=2
+Input prev_mask 0 1 prev_mask 0=64 1=64 2=1
+BinaryOp centre 1 1 image_feats centred 0=1 1=1 2=0.5
+BinaryOp gain 1 1 centred image_logits 0=2 1=1 2=40.0
+Convolution clicks 1 1 click_maps click_logits 0=1 1=1 5=1 6=2
+BinaryOp feedback 1 1 prev_mask feedback_logits 0=2 1=1 2=4.0
+BinaryOp prompt 2 1 image_logits click_logits prompted 0=0
+BinaryOp refine 2 1 prompted feedback_logits logits 0=0
+Sigmoid probability 1 1 logits mask

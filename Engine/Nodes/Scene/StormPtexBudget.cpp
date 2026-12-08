@@ -25,12 +25,12 @@
 
 #include "StormPtexBudget.h"
 
+#include "Engine/Nodes/Scene/LivePaintFeed.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GlInterop.h"
 #include "Engine/Gpu/GpuBuffer.h"
-#include "Engine/Nodes/Scene/LivePaintFeed.h"
 #endif
 
 #include <algorithm>
@@ -437,6 +437,7 @@ struct LivePaintGl::Implementation {
     // Indexed by LiveGlTexture::half.
     GLuint box[2] = { 0, 0 };
     GLuint premultiply[2] = { 0, 0 };
+    int subscriber = 0;
 
 #ifdef NATRON_HAVE_GPU
     struct Import {
@@ -451,7 +452,6 @@ struct LivePaintGl::Implementation {
         unsigned int glDone = 0;
     };
 
-    int subscriber = 0;
     std::unique_ptr<gpu::GlExternal> gl;
     gpu::GpuDevice* device = nullptr;
     std::optional<gpu::GlHandoffPath> path;
@@ -642,6 +642,32 @@ struct LivePaintGl::Implementation {
         return true;
     }
 
+    // Writes a delivery in host memory; false when it holds none.
+    bool writeHostDelivery(const LivePaintFeed::Delivery& delivery,
+                           const LiveGlTextures& textures)
+    {
+        if (!delivery.host) {
+            return false;
+        }
+        std::vector<MipTarget> mips;
+        const PixelStoreState pixelStore;
+        std::vector<float> scratch;
+        const std::size_t floats = delivery.host->size();
+        for (const LivePaintFeed::Upload& upload : delivery.uploads) {
+            const std::size_t first = std::size_t(upload.offset / sizeof(float));
+            const std::size_t last = first + (std::size_t(upload.rect.height() - 1) * std::size_t(upload.rowLength) + std::size_t(upload.rect.width())) * 4;
+            if (upload.rect.isNull() || (last > floats)) {
+                continue;
+            }
+            for (const LiveGlTexture& texture : textures(upload.uri, upload.layer, upload.width, upload.height)) {
+                writeFromHost(delivery.host->data() + first, upload.rowLength, upload.rect, texture, mips, scratch);
+            }
+        }
+        rebuildMips(mips);
+
+        return true;
+    }
+
     void setRung(const std::string& name,
                  const std::string& why)
     {
@@ -756,27 +782,8 @@ LivePaintGl::Implementation::consumeOne(const LivePaintFeed::Delivery& delivery,
         choose(*delivery.device, loader);
         consumed.path = path;
     }
-    std::vector<MipTarget> mips;
     if (!delivery.path) {
-        if (!delivery.host) {
-            consumed.failed = true;
-
-            return consumed;
-        }
-        const PixelStoreState pixelStore;
-        std::vector<float> scratch;
-        const std::size_t floats = delivery.host->size();
-        for (const LivePaintFeed::Upload& upload : delivery.uploads) {
-            const std::size_t first = std::size_t(upload.offset / sizeof(float));
-            const std::size_t last = first + (std::size_t(upload.rect.height() - 1) * std::size_t(upload.rowLength) + std::size_t(upload.rect.width())) * 4;
-            if (upload.rect.isNull() || (last > floats)) {
-                continue;
-            }
-            for (const LiveGlTexture& texture : textures(upload.uri, upload.layer, upload.width, upload.height)) {
-                writeFromHost(delivery.host->data() + first, upload.rowLength, upload.rect, texture, mips, scratch);
-            }
-        }
-        rebuildMips(mips);
+        consumed.failed = !writeHostDelivery(delivery, textures);
 
         return consumed;
     }
@@ -814,6 +821,7 @@ LivePaintGl::Implementation::consumeOne(const LivePaintFeed::Delivery& delivery,
         const unsigned int buffers[] = { import.glBuffer };
         s = gl->wait(import.glReady, buffers);
     }
+    std::vector<MipTarget> mips;
     if (s) {
         const PixelStoreState pixelStore;
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, import.glBuffer);
@@ -863,19 +871,14 @@ LivePaintGl::LivePaintGl(std::function<bool(const std::string& uri)> wants,
 {
     _imp->wants = std::move(wants);
     _imp->notify = std::move(notify);
-#ifdef NATRON_HAVE_GPU
     _imp->subscriber = LivePaintFeed::instance().subscribe(_imp->wants, _imp->notify);
-#endif
 }
 
 LivePaintGl::~LivePaintGl()
 {
-#ifdef NATRON_HAVE_GPU
     LivePaintFeed::instance().unsubscribe(_imp->subscriber);
-#endif
 }
 
-#ifdef NATRON_HAVE_GPU
 bool
 LivePaintGl::pending() const
 {
@@ -886,11 +889,22 @@ void
 LivePaintGl::consume(const LiveGlTextures& textures,
                      const ProcLoader& loader)
 {
+#ifdef NATRON_HAVE_GPU
     LivePaintFeed::instance().consume(_imp->subscriber, [this, &textures, &loader](const LivePaintFeed::Delivery& delivery) {
         return _imp->consumeOne(delivery, textures, loader);
     });
+#else
+    (void)loader;
+    LivePaintFeed::instance().consume(_imp->subscriber, [this, &textures](const LivePaintFeed::Delivery& delivery) {
+        LivePaintFeed::Consumed consumed;
+        consumed.failed = !_imp->writeHostDelivery(delivery, textures);
+
+        return consumed;
+    });
+#endif
 }
 
+#ifdef NATRON_HAVE_GPU
 void
 LivePaintGl::prepare(gpu::GpuDevice& device,
                      const ProcLoader& loader)

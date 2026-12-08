@@ -1604,7 +1604,7 @@ private:
     // Bumped by each commit, in the node's hash.
     std::atomic<quint64> _strokeCommits { 0 };
     // A frozen stroke painted what the viewports' textures were not rewritten with: a plane other
-    // than colour, or any paint in a build with no GPU hand-off.
+    // than colour.
     std::atomic<bool> _strokeUnpatched { false };
     // getNonPaintDigest() when the stroke was frozen; main thread.
     bool _frozenNonPaintValid = false;

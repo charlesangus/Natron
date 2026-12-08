@@ -112,6 +112,8 @@ LiveGlTextures stormLiveTextures(PXR_NS::Hgi* hgi, const std::string& renderInst
  * texels the feed read back. The rung is chosen for the device of the first delivery, from
  * NATRON_VIEWER_HANDOFF=zerocopy|hostsync|readback (cpu is readback here) or setForcedRungForTests()
  * down, and steps down when a rung fails; until it is chosen the feed delivers in host memory.
+ * Without GPU support every delivery is in host memory, written as on the Readback rung, and no rung
+ * is chosen.
  *
  * Every call but the constructor, the destructor and the counters needs the context current. The
  * destructor only unsubscribes: releaseGL() first, or the context's own end, frees the GL objects.
@@ -128,11 +130,12 @@ public:
     LivePaintGl(const LivePaintGl&) = delete;
     LivePaintGl& operator=(const LivePaintGl&) = delete;
 
-#ifdef NATRON_HAVE_GPU
     // Whether the feed has a delivery for this context. Any thread.
     bool pending() const;
     // Writes every delivery waiting, choosing the rung first if it is not yet.
     void consume(const LiveGlTextures& textures, const ProcLoader& loader);
+
+#ifdef NATRON_HAVE_GPU
     // Chooses the rung for device now, rather than at the first delivery.
     void prepare(gpu::GpuDevice& device, const ProcLoader& loader);
     // Makes every rung choice start at path, or follow NATRON_VIEWER_HANDOFF again when empty.

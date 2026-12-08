@@ -28,8 +28,8 @@
 
 #include "Global/Macros.h"
 
-#ifdef NATRON_HAVE_GPU
-
+#include <array>
+#include <compare>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -40,9 +40,11 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/RectI.h"
+#ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GlInterop.h"
 #include "Engine/Gpu/GpuTexelPaint.h"
-#include "Engine/RectI.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -60,11 +62,36 @@ NATRON_NAMESPACE_ENTER
  * is replaced by the next one, which composes the pages of both; a host delivery (the Readback rung)
  * holds its own texels and queues. A subscriber that joins mid-stroke, or whose GL side fails, is owed
  * every page the stroke composed so far.
+ *
+ * Without GPU support only host deliveries exist: publishHost() hands every viewport what the CPU wrote.
  **/
 class LivePaintFeed {
 public:
+#ifdef NATRON_HAVE_GPU
     using PageKey = gpu::GpuTexelPaint::PageKey;
     using ComposedRect = gpu::GpuTexelPaint::ComposedRect;
+#else
+    // As gpu::GpuTexelPaint has them.
+    struct PageKey {
+        int tile = 1001;
+        int plane = 0;
+        int px = 0;
+        int py = 0;
+
+        auto operator<=>(const PageKey&) const = default;
+    };
+
+    struct ComposedRect {
+        int tile = 1001;
+        int plane = 0;
+        int x = 0;
+        int y = 0;
+        int width = 0;
+        int height = 0;
+        uint64_t offset = 0;
+        std::array<int, 4> painted {};
+    };
+#endif
 
     // A texture the composed texels of a tile and plane land in, as
     // LiveTextureStore::getFrozenTargets() finds it: window in the tile's texels.
@@ -91,29 +118,33 @@ public:
 
     struct Delivery {
         const Node* node = nullptr;
+        std::shared_ptr<const std::vector<float>> host;
+        std::vector<Upload> uploads;
+        std::vector<PageKey> pages;
+#ifdef NATRON_HAVE_GPU
         gpu::GpuDevice* device = nullptr;
         // The rung the texels were handed over for; empty when they are in host.
         std::optional<gpu::GlHandoffPath> path;
         // The composed buffer and its generation, for a device rung.
         const gpu::GpuBuffer* buffer = nullptr;
         uint64_t generation = 0;
-        std::shared_ptr<const std::vector<float>> host;
-        std::vector<Upload> uploads;
         // ZeroCopy only: GL waits on ready, when waitReady, before reading, and signals done after.
         VkSemaphore ready = VK_NULL_HANDLE;
         VkSemaphore done = VK_NULL_HANDLE;
         bool waitReady = false;
-        std::vector<PageKey> pages;
+#endif
     };
 
     // What a subscriber did with a delivery.
     struct Consumed {
-        // `done` was signalled on the GL side.
-        bool signalled = false;
         // Nothing reached the textures; the pages are composed again for the subscriber.
         bool failed = false;
+#ifdef NATRON_HAVE_GPU
+        // `done` was signalled on the GL side.
+        bool signalled = false;
         // The rung later deliveries take; empty keeps the current one.
         std::optional<gpu::GlHandoffPath> path;
+#endif
     };
 
     using Wants = std::function<bool(const std::string& uri)>;
@@ -133,6 +164,8 @@ public:
     int subscribe(Wants wants, std::function<void()> notify);
     // The subscriber's GL side must have deleted what it imported for it first.
     void unsubscribe(int subscriber);
+
+#ifdef NATRON_HAVE_GPU
     // The rung the subscriber's later deliveries take; empty for host memory.
     void setPath(int subscriber, std::optional<gpu::GlHandoffPath> path);
 
@@ -147,6 +180,7 @@ public:
                            const gpu::GpuTexelPaint::Compose& request,
                            const Targets& targets,
                            std::vector<ComposedRect>* rects);
+#endif
 
     // Delivers texels composed on the host, laid out as rects say, to every subscriber, as the
     // Readback rung does.
@@ -175,7 +209,5 @@ private:
 };
 
 NATRON_NAMESPACE_EXIT
-
-#endif // NATRON_HAVE_GPU
 
 #endif // Engine_Nodes_Scene_LivePaintFeed_h

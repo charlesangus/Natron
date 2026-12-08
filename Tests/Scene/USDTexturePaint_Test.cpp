@@ -90,6 +90,7 @@
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Metadata/MetadataView.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/LivePaintFeed.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/PaintThroughProjection.h"
@@ -6955,7 +6956,6 @@ totalRenders()
     return total;
 }
 
-#ifdef NATRON_HAVE_GPU
 // What a viewport on the Readback rung writes into a texture from one delivery: rect in the
 // texture's texels, rgba its rows bottom-up.
 struct Delivered {
@@ -6998,11 +6998,8 @@ takeDeliveries(int subscriber,
         return consumed;
     });
 }
-#endif // NATRON_HAVE_GPU
 } // anon namespace
 
-#ifdef NATRON_HAVE_GPU
-// Without the GPU hand-off no viewport is shown the stroke as it is laid, so none adopts in place.
 TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
 {
     QTemporaryDir dir;
@@ -7202,7 +7199,8 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
 }
 
 // The pen-up sync leaves each stored texture of the painted tiles, which the stroke rewrote in
-// place, as the node renders the tile: on the GPU where a device exists, on the CPU where none does.
+// place, as the node renders the tile: on the GPU where a device exists, on the CPU where none does
+// or the build has no GPU support.
 TEST_F(USDTexturePaintTest, AfterPenUpTheStoredTextureIsTheNodesRender)
 {
     QTemporaryDir dir;
@@ -7313,7 +7311,6 @@ TEST_F(USDTexturePaintTest, AfterPenUpTheStoredTextureIsTheNodesRender)
     }
     EXPECT_GT(changed, 0u) << "the stroke reached the stored texture";
 }
-#endif // NATRON_HAVE_GPU
 
 namespace {
 // Writes a kSmallTile square texture at path whose red and blue alternate texel by texel, with no

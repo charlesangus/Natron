@@ -25,8 +25,6 @@
 
 #include "LivePaintFeed.h"
 
-#ifdef NATRON_HAVE_GPU
-
 #include <algorithm>
 #include <deque>
 #include <mutex>
@@ -40,6 +38,7 @@ using PageKey = LivePaintFeed::PageKey;
 
 constexpr uint64_t kTexelBytes = 4 * sizeof(float);
 
+#ifdef NATRON_HAVE_GPU
 class Semaphores {
 public:
     explicit Semaphores(gpu::GpuDevice& device)
@@ -73,16 +72,18 @@ public:
     VkSemaphore ready = VK_NULL_HANDLE;
     VkSemaphore done = VK_NULL_HANDLE;
 };
+#endif // NATRON_HAVE_GPU
 
 struct Channel {
+    std::deque<LivePaintFeed::Delivery> onHost;
+    std::set<PageKey> owed;
+#ifdef NATRON_HAVE_GPU
     std::shared_ptr<Semaphores> semaphores;
     // Signalled by a compose and not yet waited for by GL.
     bool readyPending = false;
     // Signalled by GL and not yet waited for by a compose.
     bool donePending = false;
     std::optional<LivePaintFeed::Delivery> onDevice;
-    std::deque<LivePaintFeed::Delivery> onHost;
-    std::set<PageKey> owed;
 
     void forgetSemaphores()
     {
@@ -90,12 +91,26 @@ struct Channel {
         readyPending = false;
         donePending = false;
     }
+#endif
+
+    bool holdsDelivery() const
+    {
+#ifdef NATRON_HAVE_GPU
+        if (onDevice) {
+            return true;
+        }
+#endif
+
+        return !onHost.empty();
+    }
 };
 
 struct Subscriber {
     LivePaintFeed::Wants wants;
     std::function<void()> notify;
+#ifdef NATRON_HAVE_GPU
     std::optional<gpu::GlHandoffPath> path;
+#endif
     std::map<const Node*, Channel> channels;
 };
 
@@ -154,11 +169,13 @@ uploadsFor(const Subscriber& subscriber,
     return uploads;
 }
 
+#ifdef NATRON_HAVE_GPU
 bool
 onDeviceRung(const std::optional<gpu::GlHandoffPath>& path)
 {
     return path && (*path != gpu::GlHandoffPath::Readback);
 }
+#endif
 } // anonymous namespace
 
 struct LivePaintFeed::Implementation {
@@ -252,6 +269,7 @@ LivePaintFeed::unsubscribe(int subscriber)
     _imp->subscribers.erase(subscriber);
 }
 
+#ifdef NATRON_HAVE_GPU
 void
 LivePaintFeed::setPath(int subscriber,
                        std::optional<gpu::GlHandoffPath> path)
@@ -443,6 +461,7 @@ LivePaintFeed::publish(const Node* node,
 
     return s;
 } // LivePaintFeed::publish
+#endif // NATRON_HAVE_GPU
 
 void
 LivePaintFeed::publishHost(const Node* node,
@@ -525,7 +544,7 @@ LivePaintFeed::pending(int subscriber) const
         return false;
     }
     for (const auto& channel : found->second.channels) {
-        if (channel.second.onDevice || !channel.second.onHost.empty()) {
+        if (channel.second.holdsDelivery()) {
             return true;
         }
     }
@@ -545,7 +564,7 @@ LivePaintFeed::consume(int subscriber,
             return;
         }
         for (const auto& channel : found->second.channels) {
-            if (channel.second.onDevice || !channel.second.onHost.empty()) {
+            if (channel.second.holdsDelivery()) {
                 nodes.emplace_back(channel.first, _imp->nodeState(channel.first));
             }
         }
@@ -553,7 +572,9 @@ LivePaintFeed::consume(int subscriber,
     for (const std::pair<const Node*, std::shared_ptr<NodeState>>& node : nodes) {
         const std::shared_lock<std::shared_mutex> use(node.second->use);
         std::vector<Delivery> deliveries;
+#ifdef NATRON_HAVE_GPU
         std::shared_ptr<Semaphores> semaphores;
+#endif
         {
             std::lock_guard<std::mutex> lock(_imp->mutex);
             const std::map<int, Subscriber>::iterator found = _imp->subscribers.find(subscriber);
@@ -566,6 +587,7 @@ LivePaintFeed::consume(int subscriber,
             }
             deliveries.assign(std::make_move_iterator(channel->second.onHost.begin()), std::make_move_iterator(channel->second.onHost.end()));
             channel->second.onHost.clear();
+#ifdef NATRON_HAVE_GPU
             if (channel->second.onDevice) {
                 Delivery delivery = std::move(*channel->second.onDevice);
                 channel->second.onDevice.reset();
@@ -581,6 +603,7 @@ LivePaintFeed::consume(int subscriber,
                 }
                 deliveries.push_back(std::move(delivery));
             }
+#endif
         }
         for (const Delivery& delivery : deliveries) {
             const Consumed consumed = job(delivery);
@@ -589,16 +612,21 @@ LivePaintFeed::consume(int subscriber,
             if (found == _imp->subscribers.end()) {
                 return;
             }
+#ifdef NATRON_HAVE_GPU
             if (consumed.path) {
                 found->second.path = consumed.path;
             }
+#endif
             const std::map<const Node*, Channel>::iterator channel = found->second.channels.find(node.first);
             if (channel == found->second.channels.end()) {
                 continue;
             }
-            const bool sameSemaphores = semaphores && (channel->second.semaphores == semaphores);
             if (consumed.failed) {
                 channel->second.owed.insert(delivery.pages.begin(), delivery.pages.end());
+            }
+#ifdef NATRON_HAVE_GPU
+            const bool sameSemaphores = semaphores && (channel->second.semaphores == semaphores);
+            if (consumed.failed) {
                 if (sameSemaphores) {
                     channel->second.forgetSemaphores();
                 }
@@ -610,10 +638,9 @@ LivePaintFeed::consume(int subscriber,
                     channel->second.donePending = true;
                 }
             }
+#endif
         }
     }
 } // LivePaintFeed::consume
 
 NATRON_NAMESPACE_EXIT
-
-#endif // NATRON_HAVE_GPU

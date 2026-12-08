@@ -123,9 +123,9 @@
 #include "Engine/Transform.h"
 #include "Serialization/NodeSerialization.h"
 
+#include "Engine/Nodes/Scene/LivePaintFeed.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuTexelPaint.h"
-#include "Engine/Nodes/Scene/LivePaintFeed.h"
 #include "Engine/Nodes/Scene/TexelSplatDevice.h"
 #endif
 
@@ -4350,7 +4350,6 @@ publishedPage(const USDTexturePaintDirect::Published& published,
     return (page == row->second->end()) ? TexelPages::PagePtr() : page->second;
 }
 
-#ifdef NATRON_HAVE_GPU
 // A viewport's view of a texture of node's: what LivePaintFeed hands it texels for.
 LivePaintFeed::Target
 feedTarget(const LiveTextureTarget& target)
@@ -4365,6 +4364,7 @@ feedTarget(const LiveTextureTarget& target)
     return into;
 }
 
+#ifdef NATRON_HAVE_GPU
 /**
  * Hands the colour texels the GPU laid into direct's pages since the last hand-off, composed on the
  * device as the node renders them, to the viewports showing node's frozen textures, and notes the
@@ -5607,7 +5607,6 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
             handed.swap(direct.deviceComposed);
         }
     }
-#ifdef NATRON_HAVE_GPU
     // Once the textures hold the stroke, a viewport that joins is owed none of its pages.
     struct EndStroke {
         const Node* node;
@@ -5620,7 +5619,6 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
             }
         }
     } const endStroke { node, final };
-#endif
     if (!after) {
         return;
     }
@@ -5639,10 +5637,6 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
     if (keys.empty()) {
         return;
     }
-#ifndef NATRON_HAVE_GPU
-    // No viewport takes the texels: the textures it holds no longer show what the node renders.
-    _strokeUnpatched = true;
-#endif
     const std::map<int, std::vector<RectI>> changed = pageRuns(keys, direct.size);
     const KnobIntPtr outputTile = _outputTile.lock();
     const int untiledTile = outputTile ? outputTile->getValue() : 1001;
@@ -5685,12 +5679,10 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
         return true;
     };
     for (const std::pair<const int, std::vector<RectI>>& tile : changed) {
-        LiveTextureStore::Rewritten rewritten;
-#ifdef NATRON_HAVE_GPU
         // The viewports showing a texture take what was written into it from host memory, as the
         // Readback rung does.
         const int at = tile.first;
-        rewritten = [node, at](const LiveTextureTarget& target, const RectI& rect, const std::vector<float>& rgba) {
+        const LiveTextureStore::Rewritten rewritten = [node, at](const LiveTextureTarget& target, const RectI& rect, const std::vector<float>& rgba) {
             LivePaintFeed::ComposedRect composed;
             composed.tile = at;
             composed.plane = 0;
@@ -5703,7 +5695,6 @@ TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
             targets[std::make_pair(at, 0)].push_back(feedTarget(target));
             LivePaintFeed::instance().publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, composed), std::make_shared<const std::vector<float>>(rgba), targets);
         };
-#endif
         for (const RectI& rect : tile.second) {
             (void)LiveTextureStore::instance().rewriteFrozen(node, direct.time, tile.first, tile.first == untiledTile, rect, render, rewritten);
         }
@@ -5907,9 +5898,7 @@ TexturePaintBase::abandonStroke()
     // Whatever was written meanwhile is in the textures of the address held.
     forgetLiveTextureAddress();
     const Node* const frozen = _frozenNode.exchange(nullptr);
-#ifdef NATRON_HAVE_GPU
     LivePaintFeed::instance().endStroke(frozen);
-#endif
     (void)LiveTextureStore::instance().thaw(frozen);
     notePaintBusy();
 }

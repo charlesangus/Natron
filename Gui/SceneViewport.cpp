@@ -2687,13 +2687,11 @@ struct SceneViewportRenderer::Implementation {
         if (!livePaint || !engine || !RenderDelegates::isStorm(rendererId)) {
             return;
         }
-#ifdef NATRON_HAVE_GPU
         QOpenGLContext* context = QOpenGLContext::currentContext();
         if (context && livePaint->pending()) {
             livePaint->consume(stormLiveTextures(engine->GetHgi(), engineInstanceId), [context](const char* name) { return (void*)context->getProcAddress(name); });
             livePatchUploads.fetch_add(1, std::memory_order_relaxed);
         }
-#endif
     }
 
     // After the renders of a frame that streamed textures: what they and the frame cost sizes the

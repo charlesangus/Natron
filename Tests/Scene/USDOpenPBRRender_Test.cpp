@@ -103,9 +103,9 @@ NATRON_NAMESPACE_USING
 
 namespace {
 const char* const kSphere = "/World/Sphere";
-const int kLookSize = 128;
-const int kCyclesSamples = 32;
-const int kMoonRaySamples = 16;
+const int kLookSize = 64;
+const int kCyclesSamples = 16;
+const int kMoonRaySamples = 4;
 const int kStormSize = 64;
 // Storm draws without a backend of Natron's, under the display name its scene indices register for.
 const char* const kStormDisplayName = "GL";
@@ -412,7 +412,13 @@ protected:
     {
         OpenPBRRenderTest::SetUp();
         _size = kLookSize;
-        HydraRender::setRendererSettings(kMoonRayRendererId, MoonRayShaderTestUtils::pixelSamples(kMoonRaySamples));
+        std::map<std::string, PXR_NS::VtValue> settings = MoonRayShaderTestUtils::pixelSamples(kMoonRaySamples);
+        // Each pixel sample fans out into light x bsdf samples, which dominates the render time.
+        settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(1);
+        settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(1);
+        settings["moonray:sceneVariable:bssrdf_samples"] = PXR_NS::VtValue(1);
+        settings["moonray:sceneVariable:max_depth"] = PXR_NS::VtValue(4);
+        HydraRender::setRendererSettings(kMoonRayRendererId, settings);
     }
 };
 

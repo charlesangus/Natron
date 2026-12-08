@@ -68,6 +68,9 @@ set(_natron_long_suite_timeouts
     USDRenderCyclesMtlxSurfacesTest 900
     # About 42 s alone for its 48 sphere renders, about four times that beside other suites.
     USDRenderMoonRayMtlxSurfacesTest 900
+    # Six 64 px renders per delegate at low sample counts; the timeout is headroom for a loaded runner.
+    USDOpenPBRRenderMoonRayTest 600
+    USDOpenPBRRenderCyclesTest 600
     # Debug under load: every case renders the chain several times, and one pass of the suite
     # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
     # attaches, which also trips the cases' wall-clock guards.

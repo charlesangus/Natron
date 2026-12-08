@@ -95,13 +95,15 @@ std::string importTemplate(Gui* gui,
 /**
  * @brief ProjectMerge::updateFromTemplate() on the open project as one undo step, which also puts
  * the import's base and the saved conflicts back. An empty path is the file the import records.
- * A partly applied update is still recorded so it can be undone. When the update raised
+ * A partly applied update is still recorded so it can be undone. The knobs in keepMine keep their
+ * live state. When the update raised
  * conflicts, the graph comparison is cleared and the first conflicted node framed.
  **/
 ProjectMerge::UpdateResult updateFromTemplate(Gui* gui,
                                               const std::string& templateKey,
                                               const QString& path,
-                                              bool allowMismatch = false);
+                                              bool allowMismatch = false,
+                                              const ProjectMerge::KnobPins& keepMine = ProjectMerge::KnobPins());
 
 /**
  * @brief Calls edit with a TemplateEdit whose applier records its graph edits, with the template

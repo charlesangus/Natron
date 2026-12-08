@@ -206,8 +206,6 @@ class PanelWidget;
 class PreferencesPanel;
 class PortNodeGui;
 class ProgressPanel;
-class MergeConflictPanel;
-class NodeDiffPanel;
 class NodeGraphDiffOverlay;
 class NodeGraphMergeBar;
 class MergeConflictPreview;

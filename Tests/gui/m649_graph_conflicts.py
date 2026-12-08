@@ -6,8 +6,7 @@ fed from a new Feed. It is imported, the artist sets Val's size to 2, keys Key's
 10 and feeds Rd from Artist, and the update to version 2 raises a value conflict on Val, one
 whole-knob conflict on Key's animated size and an input conflict on Rd.
 
-The Merge Conflicts panel does not open, the merge bar is in conflict mode and the graph frames the
-first conflicted node. Clicking Val's badge opens the popover with the choices the conflict lists;
+No dialog opens, the merge bar is in conflict mode and the graph frames the first conflicted node. Clicking Val's badge opens the popover with the choices the conflict lists;
 Theirs resolves it and closes the popover, Edit > Undo brings it back, and Theirs again resolves
 it. Key's one conflict offers Mine, Theirs and Base and no per-key choice, and All Mine resolves it
 and is undone. Alt+Down and Alt+Up frame the conflicted nodes in turn and open their popovers. On
@@ -16,11 +15,12 @@ feeds Rd from Feed; Edit > Undo feeds it from Artist again.
 
 A comparison with a saved copy, after Val's size and Up's position change, hides the badges and
 puts the merge bar in comparison mode with the conflicts counted as waiting, and Alt+Down opens no
-popover; Alt+Shift+Down and Alt+Shift+Up frame and select the changed nodes. The Node Diff panel's
-Take on Val's size gives it the saved value as one undo step, its Revert Node does the same for the
-whole node, and Up, which only moved, gets a disabled Revert Node and no Take. Clearing the comparison brings the badges back. All Theirs on the merge bar
-resolves everything and is undone, and the project saved and reopened opens no panel and still
-draws Rd's structural preview.
+popover; Alt+Shift+Down and Alt+Shift+Up frame and select the changed nodes. Val's popover reads
+that its size knob differs with Ours active; Theirs gives it the saved value as one undo step, and
+Revert Local Changes does the same for the whole node. Up, which only moved, lists "Moved" with a
+disabled Revert Local Changes and no Ours or Theirs. Clearing the comparison brings the badges
+back. All Theirs on the merge bar resolves everything and is undone, and the project saved and
+reopened opens no dialog and still draws Rd's structural preview.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m649_graph_conflicts.py
 """
@@ -103,9 +103,6 @@ try:
             except RuntimeError:
                 continue
         return None
-
-    def panel_shown():
-        return any(p.isVisible() for p in gt.widgets_of("MergeConflictPanel"))
 
     def bar_count_text():
         label = widget(QLabel, "mergeBarConflictCount", True)
@@ -296,8 +293,11 @@ try:
             require(node.connectInput(0, source), "connect %s to %s" % (source.getScriptName(), name))
         return node
 
-    def diff_rows():
-        return [str(r) for r in app.getNodeDiffRows()]
+    def popover_rows():
+        return [str(r) for r in app.getMergePopoverRows()]
+
+    def knob_heading(rows):
+        return [r for r in rows if r.startswith("Knob ") and r.endswith(" differs, use:")]
 
     def steps():
         gt.section("templates")
@@ -360,7 +360,6 @@ try:
         require(graph is not None, "the node graph is up")
         check(framed(app.getNode(names[0])), "the update frames %s, the first conflicted node" % names[0])
         yield ("sleep", SETTLE_MS)
-        check(not panel_shown(), "the Merge Conflicts panel does not open by itself after the update")
         check(QApplication.activeModalWidget() is None, "the update raises no modal dialog")
         for name in names:
             check(app.isMergeConflictBadgeShown(app.getNode(name)), "%s carries the conflict badge" % name)
@@ -523,37 +522,46 @@ try:
             QApplication.sendEvent(p, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
             QApplication.processEvents()
 
-        gt.section("diff panel picks")
-        app.selectNode(val, True)
-        ok = yield ("until", lambda: "Val" in diff_rows() and widget(QPushButton, "nodeDiffTake_Val_size") is not None, POLL_TIMEOUT_S)
-        check(ok, "the Node Diff panel lists Val with a Take on size (%r)" % diff_rows())
-        check(widget(QPushButton, "nodeDiffRevertNode_Val") is not None, "the Node Diff panel offers Revert Node on Val")
-        take = widget(QPushButton, "nodeDiffTake_Val_size")
-        if click_button(take, "Take on Val's size in the Node Diff panel"):
+        gt.section("popover picks")
+        require(app.openMergePopover(val), "open Val's popover during the comparison")
+        ok = yield ("until", lambda: popover_rows()[:1] == [val.getLabel()] and widget(QPushButton, "mergePopoverTheirs_size", True) is not None, POLL_TIMEOUT_S)
+        check(ok, "Val's popover lists it with Theirs on size (%r)" % popover_rows())
+        check(len(knob_heading(popover_rows())) == 1, "Val's popover reads that its size knob differs (%r)" % popover_rows())
+        ours = widget(QPushButton, "mergePopoverOurs_size", True)
+        check(ours is not None and ours.isChecked(), "Ours is the active choice on Val's size")
+        revert = widget(QPushButton, "mergePopoverRevertNode", True)
+        check(revert is not None and revert.text() == "Revert Local Changes", "Val's popover offers Revert Local Changes (%r)" % (revert.text() if revert else None))
+        theirs = widget(QPushButton, "mergePopoverTheirs_size", True)
+        if click_button(theirs, "Theirs on Val's size in the popover"):
             ok = yield ("until", lambda: size_is(val, SUPERVISOR_SIZE), POLL_TIMEOUT_S)
-            check(ok, "Take gives Val the saved size (%r)" % (size_of(val),))
+            check(ok, "Theirs gives Val the saved size (%r)" % (size_of(val),))
             ok = yield ("until", lambda: app.getDiffTint(val) == "", POLL_TIMEOUT_S)
-            check(ok, "after Take Val no longer differs (%r)" % app.getDiffTint(val))
-            if undo("Take from the Node Diff panel"):
+            check(ok, "after Theirs Val no longer differs (%r)" % app.getDiffTint(val))
+            if undo("Theirs from the popover"):
                 yield ("sleep", SETTLE_MS)
-                check(size_is(val, EDITED_SIZE), "undoing Take gives Val the edited size again (%r)" % (size_of(val),))
+                check(size_is(val, EDITED_SIZE), "undoing Theirs gives Val the edited size again (%r)" % (size_of(val),))
                 ok = yield ("until", lambda: app.getDiffTint(val) == "changed", POLL_TIMEOUT_S)
-                check(ok, "undoing Take marks Val changed again (%r)" % app.getDiffTint(val))
-        app.selectNode(val, True)
-        ok = yield ("until", lambda: widget(QPushButton, "nodeDiffRevertNode_Val") is not None, POLL_TIMEOUT_S)
-        revert = widget(QPushButton, "nodeDiffRevertNode_Val")
-        if click_button(revert, "Revert Node on Val in the Node Diff panel"):
+                check(ok, "undoing Theirs marks Val changed again (%r)" % app.getDiffTint(val))
+        require(app.openMergePopover(val), "open Val's popover again")
+        ok = yield ("until", lambda: widget(QPushButton, "mergePopoverRevertNode", True) is not None and popover_rows()[:1] == [val.getLabel()], POLL_TIMEOUT_S)
+        revert = widget(QPushButton, "mergePopoverRevertNode", True)
+        if click_button(revert, "Revert Local Changes on Val in the popover"):
             ok = yield ("until", lambda: size_is(val, SUPERVISOR_SIZE), POLL_TIMEOUT_S)
-            check(ok, "Revert Node gives Val the saved size (%r)" % (size_of(val),))
+            check(ok, "Revert Local Changes gives Val the saved size (%r)" % (size_of(val),))
             ok = yield ("until", lambda: app.getDiffTint(val) == "", POLL_TIMEOUT_S)
-            check(ok, "after Revert Node Val no longer differs (%r)" % app.getDiffTint(val))
-        app.selectNode(up, True)
-        ok = yield ("until", lambda: "Up" in diff_rows() and widget(QPushButton, "nodeDiffRevertNode_Up") is not None, POLL_TIMEOUT_S)
-        check(ok, "the Node Diff panel lists Up (%r)" % diff_rows())
-        revert = widget(QPushButton, "nodeDiffRevertNode_Up")
-        check(revert is not None and not revert.isEnabled(), "Revert Node is disabled on Up, which only moved")
-        check(not any(w.objectName().startswith("nodeDiffTake_Up_") for w in QApplication.allWidgets() if isinstance(w, QPushButton)),
-              "the Node Diff panel offers no Take on Up")
+            check(ok, "after Revert Local Changes Val no longer differs (%r)" % app.getDiffTint(val))
+        require(app.openMergePopover(up), "open Up's popover")
+        ok = yield ("until", lambda: popover_rows() == [up.getLabel(), "Moved"] and widget(QPushButton, "mergePopoverRevertNode", True) is not None, POLL_TIMEOUT_S)
+        check(ok, "Up's popover lists only that it moved (%r)" % popover_rows())
+        revert = widget(QPushButton, "mergePopoverRevertNode", True)
+        check(revert is not None and not revert.isEnabled(), "Revert Local Changes is disabled on Up, which only moved")
+        check(not any(w.isVisible() and (w.objectName().startswith("mergePopoverOurs_") or w.objectName().startswith("mergePopoverTheirs_"))
+                      for w in QApplication.allWidgets() if isinstance(w, QPushButton)),
+              "Up's popover offers no Ours or Theirs")
+        p = popover()
+        if p is not None:
+            QApplication.sendEvent(p, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+            QApplication.processEvents()
 
         gt.section("clear comparison")
         clear = widget(QPushButton, "mergeBarClearComparison", True)
@@ -583,7 +591,7 @@ try:
         ok = yield ("until", lambda: app.getNode("Rd") is not None and bar_counts(count), POLL_TIMEOUT_S)
         check(ok, "the reopened shot's merge bar counts its conflicts (%r, %r)" % (app.mergeBarMode(), bar_count_text()))
         yield ("sleep", SETTLE_MS)
-        check(not panel_shown(), "the Merge Conflicts panel does not open by itself on load")
+        check(QApplication.activeModalWidget() is None, "the reopened shot raises no modal dialog")
         rd = app.getNode("Rd")
         look_at(rd)
         require(app.openMergePopover(rd), "open the reopened Rd's popover")

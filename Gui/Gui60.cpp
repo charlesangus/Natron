@@ -26,7 +26,9 @@
 #include "Gui.h"
 
 #include <list>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -297,7 +299,7 @@ Gui::previewTemplateUpdate(const std::string& templateKey,
     }
     switch (preview.status) {
     case ProjectMerge::UpdateStatus::eUpdated:
-        _imp->pendingTemplateUpdate = GuiPrivate::PendingTemplateUpdate { templateKey, path, allowMismatch, preview.summary.source, baseline };
+        _imp->pendingTemplateUpdate = GuiPrivate::PendingTemplateUpdate { templateKey, path, allowMismatch, preview.summary.source, baseline, ProjectMerge::KnobPins() };
         setGraphComparison(preview.summary, tr("the update to %1").arg(name));
         if (preview.conflicts.empty()) {
             getApp()->showStatusMessage(tr("Review the update to %1, then Apply Update").arg(name));
@@ -362,6 +364,29 @@ Gui::hasPendingTemplateUpdate() const
 }
 
 bool
+Gui::isKnobKeptInUpdate(const std::string& nodeId,
+                        const std::string& knob) const
+{
+    return _imp->pendingTemplateUpdate && (_imp->pendingTemplateUpdate->keepOurs.count(std::make_pair(nodeId, knob)) > 0);
+}
+
+void
+Gui::setKnobKeptInUpdate(const std::string& nodeId,
+                         const std::string& knob,
+                         bool keep)
+{
+    if (!_imp->pendingTemplateUpdate) {
+        return;
+    }
+    ProjectMerge::KnobPins& pins = _imp->pendingTemplateUpdate->keepOurs;
+    const std::pair<std::string, std::string> pin(nodeId, knob);
+    const bool changed = keep ? pins.insert(pin).second : (pins.erase(pin) > 0);
+    if (changed) {
+        Q_EMIT graphComparisonChanged();
+    }
+}
+
+bool
 Gui::applyTemplateUpdate()
 {
     if (!_imp->pendingTemplateUpdate) {
@@ -380,7 +405,7 @@ Gui::applyTemplateUpdate()
     }
     clearGraphComparison();
 
-    const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, pending.templateKey, pending.path, pending.allowMismatch);
+    const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, pending.templateKey, pending.path, pending.allowMismatch, pending.keepOurs);
     switch (result.status) {
     case ProjectMerge::UpdateStatus::eUpdated:
         if (result.conflicts.empty()) {
@@ -714,6 +739,50 @@ QString
 Gui::getGraphComparisonDescription() const
 {
     return _imp->graphComparisonDescription;
+}
+
+void
+Gui::refreshMergeConflictBadges()
+{
+    const ProjectPtr project = getApp() ? getApp()->getProject() : ProjectPtr();
+    if (!project) {
+        return;
+    }
+    std::map<std::string, std::size_t> counts;
+    for (const Serialization::MergeConflict& conflict : project->getMergeConflicts()) {
+        if (!conflict.nodeId.empty()) {
+            ++counts[conflict.nodeId];
+        }
+    }
+    const auto nodeGuiOf = [&project](const std::string& id) {
+        const NodePtr node = project->findNodeById(id);
+
+        return node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
+    };
+    for (const std::string& id : _imp->mergeConflictBadged) {
+        if (counts.find(id) == counts.end()) {
+            if (const NodeGuiPtr nodeGui = nodeGuiOf(id)) {
+                nodeGui->setMergeConflictCount(0);
+            }
+        }
+    }
+    // A node whose NodeGui does not exist yet badges itself when it is made, so it is tracked
+    // all the same, for its badge to clear once its conflicts are gone.
+    _imp->mergeConflictBadged.clear();
+    for (const auto& entry : counts) {
+        if (const NodeGuiPtr nodeGui = nodeGuiOf(entry.first)) {
+            nodeGui->setMergeConflictCount(entry.second);
+        }
+        _imp->mergeConflictBadged.insert(entry.first);
+    }
+}
+
+void
+Gui::onProjectLoadedForMerge()
+{
+    clearGraphComparison();
+    // The conflict list is set before the nodes are made.
+    refreshMergeConflictBadges();
 }
 
 void

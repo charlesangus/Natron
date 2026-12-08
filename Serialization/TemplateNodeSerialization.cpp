@@ -161,5 +161,13 @@ eraseTemplateNodes(std::list<NodeSerializationPtr>* nodes)
     }
 }
 
+void
+eraseProjectSettings(ProjectSerialization* project)
+{
+    project->projectKnobs.clear();
+    project->additionalFormats.clear();
+    project->layers.clear();
+}
+
 } // namespace Serialization
 NATRON_NAMESPACE_EXIT

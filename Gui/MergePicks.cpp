@@ -299,8 +299,14 @@ revert(NodeGraph* graph,
         return false;
     }
 
-    return pick(graph, tr("Revert to Other"), ProjectMerge::revertOperations(graph->getGui()->getApp()->getProject(), *summary, ids),
+    return pick(graph, revertLabel(graph->getGui()), ProjectMerge::revertOperations(graph->getGui()->getApp()->getProject(), *summary, ids),
                 std::vector<ProjectMerge::PendingSplice>(), error);
+}
+
+QString
+revertLabel(Gui* gui)
+{
+    return (gui && gui->hasPendingTemplateUpdate()) ? tr("Take Update") : tr("Revert Local Changes");
 }
 
 bool
@@ -398,7 +404,7 @@ addMenuActions(QMenu* menu,
              [](NodeGraph* g, const std::vector<std::string>& n, QString* e) { return restore(g, n, ProjectMerge::SpliceMode::eEverywhere, e); });
     }
     if (changed) {
-        bind(addAction(menu, tr("Revert to Other"), "actionGraphRevertToOther"), revert);
+        bind(addAction(menu, revertLabel(graph->getGui()), "actionGraphRevertLocalChanges"), revert);
     }
     if (added) {
         bind(addAction(menu, tr("Remove"), "actionGraphRemoveAdded"), removeAdded);

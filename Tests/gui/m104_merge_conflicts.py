@@ -1,16 +1,17 @@
-"""The Merge Conflicts panel, its resolution buttons and the conflict badge, in the real application.
+"""The merge popover's conflict buttons, the merge bar and the conflict badge, in the real application.
 
 A template (Blur1 -> Blur2) is saved as version 1 and as version 2, where Blur1's size is 4. It is
 imported, the artist sets Blur1's size to 2, and the update to version 2 raises one conflict on that
-folded knob, for all its dimensions. The panel does not open by itself: the node graph's merge bar
-counts the conflict and the graph frames Blur1, which carries the badge. Open Panel on the merge bar
-shows the panel, which lists the conflict under Blur1 with the count in its tab. The conflict is resolved with Theirs, Base, Mine and Accept in turn, each undone with Edit > Undo,
-which brings the conflict back. Resolve All Theirs clears the list and the badge; undoing it brings
-them back, and the project saved like that and reopened puts the merge bar in conflict mode with
-the same count; resolving everything from the panel clears the badge the reopened Blur1 came up with.
+folded knob, for all its dimensions. No dialog opens: the node graph's merge bar counts the conflict
+and the graph frames Blur1, which carries the badge. Next Conflict on the merge bar opens Blur1's
+popover, which lists the conflict. The conflict is resolved from the popover with Theirs, Base and
+Mine in turn, each undone with Edit > Undo, which brings the conflict back. All Theirs clears the
+conflicts and the badge; undoing it brings them back, and the project saved like that and reopened
+puts the merge bar in conflict mode with the same count; All Theirs in the reopened Blur1's popover
+clears the badge it came up with.
 
 Then an input conflict: version 2 of a second template feeds Blur2 from a new Blur3, the artist
-feeds it from Artist, and the update keeps Artist with a conflict listed under Blur2. Theirs
+feeds it from Artist, and the update keeps Artist with a conflict in Blur2's popover. Theirs there
 reconnects Blur2 to Blur3, and Edit > Undo puts Artist back and the conflict with it.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m104_merge_conflicts.py
@@ -30,7 +31,7 @@ SUPERVISOR_SIZE = 4.0
 
 try:
     from PySide6.QtCore import QPointF
-    from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QPushButton, QTabBar, QTreeWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QPushButton
 
     import NatronEngine
 
@@ -78,18 +79,6 @@ try:
                 continue
         return None
 
-    def panel():
-        for w in gt.widgets_of("MergeConflictPanel"):
-            return w
-        return None
-
-    def panel_shown():
-        p = panel()
-        return p is not None and p.isVisible()
-
-    def tree():
-        return widget(QTreeWidget, "mergeConflictTree")
-
     def shown_widget(cls, name):
         """The visible widget of class cls called name: every node graph has its own merge bar."""
         for w in QApplication.allWidgets():
@@ -132,98 +121,54 @@ try:
         view.centerOn(QPointF(x + 5000.0, y + 5000.0))
         QApplication.processEvents()
 
-    def open_panel(label):
-        """Opens the Merge Conflicts panel with the merge bar's Open Panel button."""
-        b = shown_widget(QPushButton, "mergeBarOpenPanel")
-        require(b is not None and b.isEnabled(), "%s: the merge bar shows Open Panel" % label)
-        b.click()
-        QApplication.processEvents()
-        ok = yield ("until", panel_shown, POLL_TIMEOUT_S)
-        require(ok, "%s: Open Panel shows the Merge Conflicts panel" % label)
-
     def button(name):
         return widget(QPushButton, name)
 
-    def rows():
-        """The conflict rows of the panel, as (node row text, conflict row text, selected). A
-        child item's wrapper dies with its parent's, and every refresh() deletes the items, so only
-        plain values leave this function."""
-        t = tree()
-        found = []
-        if t is None:
-            return found
-        for g in range(t.topLevelItemCount()):
-            group = t.topLevelItem(g)
-            for i in range(group.childCount()):
-                row = group.child(i)
-                found.append((group.text(0), row.text(0), row.isSelected()))
-        return found
+    def conflict_nodes():
+        return [str(c["node"]) for c in app.getMergeConflicts()]
 
-    def tab_label():
-        """The text of the tab the panel is docked in, or "" when it is in none."""
-        for bar in QApplication.allWidgets():
+    def popover_rows():
+        return [str(r) for r in app.getMergePopoverRows()]
+
+    def open_popover(node, label):
+        """Opens node's merge popover and returns its conflict row, or None when it lists none."""
+        require(app.openMergePopover(node), "%s: open %s's popover" % (label, node.getScriptName()))
+        ok = yield ("until", lambda: popover_rows()[:1] == [node.getLabel()], POLL_TIMEOUT_S)
+        require(ok, "%s: the popover is on %s (%r)" % (label, node.getScriptName(), popover_rows()))
+        rows = popover_rows()
+        return rows[1] if len(rows) > 1 else None
+
+    def open_next_conflict(label):
+        """Opens the popover of the next conflicted node with the merge bar's Next Conflict button."""
+        b = shown_widget(QPushButton, "mergeBarNextConflict")
+        require(b is not None and b.isEnabled(), "%s: the merge bar shows Next Conflict" % label)
+        b.click()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: app.isMergePopoverOpen() and len(popover_rows()) > 1, POLL_TIMEOUT_S)
+        require(ok, "%s: Next Conflict opens a conflicted node's popover" % label)
+
+    def choice_button(text):
+        """The popover's button for the first conflict's choice reading text."""
+        for w in QApplication.allWidgets():
             try:
-                if not isinstance(bar, QTabBar):
-                    continue
-                for i in range(bar.count()):
-                    if bar.tabText(i).startswith("Merge Conflicts"):
-                        return bar.tabText(i)
+                if (isinstance(w, QPushButton) and w.objectName().startswith("mergePopoverChoice_0_")
+                        and w.text() == text and w.isVisible()):
+                    return w
             except RuntimeError:
                 continue
-        return ""
+        return None
 
     def size_of(node):
         param = node.getParam(SIZE)
         return (param.getValue(0), param.getValue(1))
 
     def click(name):
-        b = button(name)
+        b = shown_widget(QPushButton, name)
         if not check(b is not None and b.isEnabled(), "the %s button is enabled" % name):
             return False
         b.click()
         QApplication.processEvents()
         return True
-
-    def select_row(group_text, text, label):
-        """Selects the conflict row named text under the node row group_text and returns text, or
-        None when the row is gone or no longer selected once events have run."""
-        t = tree()
-        selected = False
-        for g in range(t.topLevelItemCount()):
-            group = t.topLevelItem(g)
-            if group.text(0) != group_text:
-                continue
-            for i in range(group.childCount()):
-                row = group.child(i)
-                if row.text(0) == text:
-                    t.clearSelection()
-                    t.setCurrentItem(row)
-                    row.setSelected(True)
-                    selected = True
-                    break
-            break
-        if not check(selected, "the %s row is in the panel (%r)" % (label, text)):
-            return None
-        QApplication.processEvents()
-        again = [chosen for g, r, chosen in rows() if g == group_text and r == text]
-        if not check(any(again), "the %s row stays selected (%r)" % (label, text)):
-            return None
-        return text
-
-    def select_first():
-        t = tree()
-        found = rows()
-        if not check(t is not None and len(found) > 0, "the panel lists a conflict to select"):
-            return None
-        return select_row(found[0][0], found[0][1], "first")
-
-    def select_under(node_name):
-        """Selects the first conflict listed under node_name and returns its text, or None."""
-        t = tree()
-        found = [(group, text) for group, text, _ in rows() if node_name in group]
-        if not check(t is not None and len(found) > 0, "the panel lists a conflict under " + node_name):
-            return None
-        return select_row(found[0][0], found[0][1], node_name)
 
     def source_of(node):
         source = node.getInput(0)
@@ -239,16 +184,13 @@ try:
         except ValueError:
             return None
 
-    def check_panel(count, label):
-        found = rows()
-        check(len(found) == count, "%s: the panel lists %d conflicts (got %d)" % (label, count, len(found)))
-        tab = tab_label()
+    def check_conflicts(count, label):
+        found = conflict_nodes()
+        check(len(found) == count, "%s: the project holds %d conflicts (got %d)" % (label, count, len(found)))
         if count:
-            check(("(%d)" % count) in tab, "%s: the panel's tab shows the count (%r)" % (label, tab))
+            check(bar_counts(count), "%s: the merge bar counts them (%r, %r)" % (label, app.mergeBarMode(), bar_count()))
         else:
-            check("(" not in tab, "%s: the panel's tab shows no count (%r)" % (label, tab))
-        summary = widget(QLabel, "mergeConflictSummary")
-        report("NOTE %s: summary %r" % (label, summary.text() if summary is not None else None))
+            check(app.mergeBarMode() != "conflicts", "%s: the merge bar counts no conflict (%r)" % (label, app.mergeBarMode()))
 
     def steps():
         gt.section("templates")
@@ -296,28 +238,31 @@ try:
         check(ok, "the merge bar counts the conflict after the update (%r, %r)" % (app.mergeBarMode(), bar_count()))
         check(framed(blur1), "the update frames Blur1, the first conflicted node")
         yield ("sleep", SETTLE_MS)
-        check(not panel_shown(), "the Merge Conflicts panel does not open by itself after the update")
+        check(QApplication.activeModalWidget() is None, "the update raises no modal dialog")
         gt.shot("m104_merge_conflicts_bar.png")
-        yield from open_panel("after the update")
+        yield from open_next_conflict("after the update")
         yield ("sleep", SETTLE_MS)
-        count = len(rows())
         check(count == 1, "the folded size raises one conflict for all its dimensions (got %d)" % count)
-        check_panel(count, "after the update")
-        check(all("Blur1" in group for group, _, _ in rows()), "every conflict is listed under Blur1")
+        check_conflicts(count, "after the update")
+        check(all(n == "Blur1" for n in conflict_nodes()), "every conflict is on Blur1 (%r)" % (conflict_nodes(),))
+        check(popover_rows()[:1] == [blur1.getLabel()], "Next Conflict opens Blur1's popover (%r)" % (popover_rows(),))
         check(size_of(blur1) == (ARTIST_SIZE, ARTIST_SIZE), "the update kept the artist's size (%r)" % (size_of(blur1),))
         check(app.isMergeConflictBadgeShown(blur1), "Blur1 carries the conflict badge")
         check(not app.isMergeConflictBadgeShown(blur2), "Blur2 carries no conflict badge")
         gt.shot("m104_merge_conflicts.png")
 
-        for side, expected in (("Theirs", SUPERVISOR_SIZE), ("Base", None), ("Mine", ARTIST_SIZE), ("Accept", ARTIST_SIZE)):
+        for side, expected in (("Theirs", SUPERVISOR_SIZE), ("Base", None), ("Mine", ARTIST_SIZE)):
             gt.section("resolve " + side)
-            text = select_first()
-            require(text is not None, "select a conflict")
+            text = yield from open_popover(blur1, side)
+            require(text is not None, "%s: Blur1's popover lists a conflict" % side)
             dim = dimension_of(text)
             report("NOTE %s: resolving %r" % (side, text))
-            require(click("mergeConflict" + side), "resolve with " + side)
+            b = choice_button(side)
+            require(b is not None and b.isEnabled(), "the popover offers " + side)
+            b.click()
+            QApplication.processEvents()
             yield ("sleep", SETTLE_MS)
-            check_panel(count - 1, "after " + side)
+            check_conflicts(count - 1, "after " + side)
             value = size_of(blur1)
             if "all dimensions" in text:
                 want = base_size if expected is None else (expected, expected)
@@ -328,41 +273,42 @@ try:
                 check(abs(value[1 - dim] - ARTIST_SIZE) < 1e-9, "%s leaves the other dimension alone (%r)" % (side, value))
             if undo("the %s resolution" % side):
                 yield ("sleep", SETTLE_MS)
-                check_panel(count, "after undoing " + side)
+                check_conflicts(count, "after undoing " + side)
                 check(size_of(blur1) == (ARTIST_SIZE, ARTIST_SIZE), "undoing %s restores the size (%r)" % (side, size_of(blur1)))
                 check(app.isMergeConflictBadgeShown(blur1), "undoing %s keeps the badge" % side)
 
         gt.section("resolve all")
-        require(click("mergeConflictAllTheirs"), "Resolve All Theirs")
+        yield from open_popover(blur1, "all")
+        require(click("mergePopoverAllTheirs"), "All Theirs")
         yield ("sleep", SETTLE_MS)
-        check_panel(0, "after Resolve All Theirs")
-        check(size_of(blur1) == (SUPERVISOR_SIZE, SUPERVISOR_SIZE), "Resolve All Theirs gives the template's size (%r)" % (size_of(blur1),))
+        check_conflicts(0, "after All Theirs")
+        check(size_of(blur1) == (SUPERVISOR_SIZE, SUPERVISOR_SIZE), "All Theirs gives the template's size (%r)" % (size_of(blur1),))
         check(not app.isMergeConflictBadgeShown(blur1), "the badge goes away once every conflict is resolved")
-        if undo("Resolve All Theirs"):
+        if undo("All Theirs"):
             yield ("sleep", SETTLE_MS)
-            check_panel(count, "after undoing Resolve All Theirs")
-            check(app.isMergeConflictBadgeShown(blur1), "undoing Resolve All Theirs brings the badge back")
+            check_conflicts(count, "after undoing All Theirs")
+            check(app.isMergeConflictBadgeShown(blur1), "undoing All Theirs brings the badge back")
 
         gt.section("reopen")
         require(app.saveProjectAs(shot), "save the shot with its conflicts")
         require(app.resetProject(), "reset the project")
         yield ("sleep", SETTLE_MS)
-        check(len(rows()) == 0, "the panel lists nothing after the reset")
+        check(len(conflict_nodes()) == 0, "the reset project holds no conflict")
         require(app.loadProject(shot) is not None, "reopen the shot")
         check(QApplication.activeModalWidget() is None, "opening a project with conflicts raises no modal dialog")
-        ok = yield ("until", lambda: app.getNode("Blur1") is not None and len(rows()) > 0, POLL_TIMEOUT_S)
-        require(ok, "the reopened shot lists its conflicts")
+        ok = yield ("until", lambda: app.getNode("Blur1") is not None and len(conflict_nodes()) > 0, POLL_TIMEOUT_S)
+        require(ok, "the reopened shot holds its conflicts")
         ok = yield ("until", lambda: bar_counts(count), POLL_TIMEOUT_S)
         check(ok, "the reopened shot's merge bar counts its conflicts (%r, %r)" % (app.mergeBarMode(), bar_count()))
         yield ("sleep", SETTLE_MS)
         check(QApplication.activeModalWidget() is None, "the conflicts are reported on the graph, not a modal dialog")
-        if not panel_shown():
-            yield from open_panel("after reopening")
-        check_panel(count, "after reopening")
+        yield from open_next_conflict("after reopening")
+        check_conflicts(count, "after reopening")
+        check(popover_rows()[:1] == [app.getNode("Blur1").getLabel()], "Next Conflict opens the reopened Blur1's popover (%r)" % (popover_rows(),))
         check(app.isMergeConflictBadgeShown(app.getNode("Blur1")), "the reopened Blur1 carries the badge")
-        require(click("mergeConflictAllTheirs"), "Resolve All Theirs in the reopened shot")
+        require(click("mergePopoverAllTheirs"), "All Theirs in the reopened shot")
         yield ("sleep", SETTLE_MS)
-        check_panel(0, "after resolving the reopened conflicts")
+        check_conflicts(0, "after resolving the reopened conflicts")
         check(not app.isMergeConflictBadgeShown(app.getNode("Blur1")), "resolving the reopened conflicts clears the badge the load put on Blur1")
 
         gt.section("input templates")
@@ -405,28 +351,29 @@ try:
         require(status == "updated", "the input template's update merges (got %r)" % status)
         in_count = len(app.getMergeConflicts())
         require(in_count > 0, "the update raises the input conflict (got %d)" % in_count)
-        ok = yield ("until", lambda: bar_counts(in_count) and len(rows()) == in_count, POLL_TIMEOUT_S)
-        require(ok, "the merge bar counts the input conflict and the panel lists it")
-        if not panel_shown():
-            yield from open_panel("after the input update")
+        ok = yield ("until", lambda: bar_counts(in_count), POLL_TIMEOUT_S)
+        require(ok, "the merge bar counts the input conflict")
         yield ("sleep", SETTLE_MS)
-        in_count = len(rows())
         require(app.getNode("Blur3") is not None, "the update added Blur3")
         check(source_of(blur2) == "Artist", "the update kept the artist's input (%r)" % source_of(blur2))
         check(app.isMergeConflictBadgeShown(blur2), "Blur2 carries the conflict badge")
 
         gt.section("resolve input Theirs")
-        text = select_under("Blur2")
-        require(text is not None, "select the input conflict")
+        check("Blur2" in conflict_nodes(), "the input conflict is on Blur2 (%r)" % (conflict_nodes(),))
+        text = yield from open_popover(blur2, "input")
+        require(text is not None, "Blur2's popover lists the input conflict")
         report("NOTE input: resolving %r" % text)
-        require(click("mergeConflictTheirs"), "resolve the input conflict with Theirs")
+        b = choice_button("Theirs")
+        require(b is not None and b.isEnabled(), "the popover offers Theirs for the input conflict")
+        b.click()
+        QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
-        check_panel(in_count - 1, "after the input Theirs")
+        check_conflicts(in_count - 1, "after the input Theirs")
         check(source_of(blur2) == "Blur3", "Theirs feeds Blur2 from Blur3 (%r)" % source_of(blur2))
         gt.shot("m104_merge_conflicts_input.png")
         if undo("the input Theirs resolution"):
             yield ("sleep", SETTLE_MS)
-            check_panel(in_count, "after undoing the input Theirs")
+            check_conflicts(in_count, "after undoing the input Theirs")
             check(source_of(blur2) == "Artist", "undoing Theirs feeds Blur2 from Artist again (%r)" % source_of(blur2))
             check(app.isMergeConflictBadgeShown(blur2), "undoing the input Theirs keeps the badge")
 

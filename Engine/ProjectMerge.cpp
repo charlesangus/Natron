@@ -162,7 +162,7 @@ namespace {
                    NodeChange* change)
     {
         for (const std::string& name : change->knobs) {
-            change->knobChanges.push_back(NodeChange::KnobChange { name, knobNamed(*before.node, name), knobNamed(*after.node, name) });
+            change->knobChanges.push_back(NodeChange::KnobChange { name, name, knobNamed(*before.node, name), knobNamed(*after.node, name) });
         }
         for (const std::string& label : change->inputs) {
             change->inputChanges.push_back(NodeChange::InputChange { label, inputNamed(*before.node, label), inputNamed(*after.node, label) });
@@ -227,6 +227,33 @@ namespace {
                 keepMineDefaultKnobs(found->second.node->knobs, &node->knobs);
             }
             keepMineDefaultKnobs(mine, node->children);
+        }
+    }
+
+    void
+    keepPinnedKnobs(const FlatNodes& mine,
+                    const KnobPins& pins,
+                    const std::list<Serialization::NodeSerializationPtr>& merged)
+    {
+        for (const Serialization::NodeSerializationPtr& node : merged) {
+            if (!node) {
+                continue;
+            }
+            FlatNodes::const_iterator found = mine.find(node->id);
+            if (!node->id.empty() && (found != mine.end())) {
+                for (const KnobPins::value_type& pin : pins) {
+                    if (pin.first != node->id) {
+                        continue;
+                    }
+                    node->knobs.remove_if([&pin](const Serialization::KnobSerialization& knob) {
+                        return knob.name == pin.second;
+                    });
+                    if (const std::optional<Serialization::KnobSerialization> kept = knobNamed(*found->second.node, pin.second)) {
+                        node->knobs.push_back(*kept);
+                    }
+                }
+            }
+            keepPinnedKnobs(mine, pins, node->children);
         }
     }
 
@@ -1081,7 +1108,8 @@ namespace {
     prepareUpdate(const ProjectPtr& project,
                   const std::string& templateKey,
                   const QString& newPath,
-                  bool allowMismatch)
+                  bool allowMismatch,
+                  const KnobPins& keepMine = KnobPins())
     {
         PreparedUpdate prepared;
         const std::list<Serialization::TemplateImportSerialization> imports = project->getTemplateImports();
@@ -1184,6 +1212,7 @@ namespace {
         flatten(prepared.before.nodes.nodes, std::string(), &mineNodes, &mineOrder);
         keepMineDefaultKnobs(mineNodes, prepared.after.nodes.nodes);
         keepMineDefaultKnobs(prepared.before.projectKnobs, &prepared.after.projectKnobs);
+        keepPinnedKnobs(mineNodes, keepMine, prepared.after.nodes.nodes);
         placeAddedNodes(theirs, plan, mineNodes, &prepared.after);
         prepared.ops = Serialization::diffSnapshots(prepared.before, prepared.after);
         prepared.conflicts = std::move(merged.conflicts);
@@ -1199,11 +1228,12 @@ updateFromTemplate(const ProjectPtr& project,
                    const std::string& templateKey,
                    const QString& newPath,
                    const OpApplier& applier,
-                   bool allowMismatch)
+                   bool allowMismatch,
+                   const KnobPins& keepMine)
 {
     assert(QThread::currentThread() == qApp->thread());
     UpdateResult result;
-    PreparedUpdate prepared = prepareUpdate(project, templateKey, newPath, allowMismatch);
+    PreparedUpdate prepared = prepareUpdate(project, templateKey, newPath, allowMismatch, keepMine);
     if (prepared.status != UpdateStatus::eUpdated) {
         result.status = prepared.status;
         result.error = prepared.error;
@@ -1512,6 +1542,16 @@ compare(const ProjectPtr& project,
             removed.placedX = removed.x + offset.first;
             removed.placedY = removed.y + offset.second;
             summary.nodes.push_back(std::move(removed));
+        }
+    }
+    for (NodeChange& change : summary.nodes) {
+        const NodePtr node = change.knobChanges.empty() ? NodePtr() : project->findNodeById(change.nodeId);
+        for (NodeChange::KnobChange& knob : change.knobChanges) {
+            const KnobIPtr live = node ? node->getKnobByName(knob.name) : KnobIPtr();
+            const std::string label = live ? live->getLabel() : std::string();
+            if (!label.empty()) {
+                knob.label = label;
+            }
         }
     }
     summary.other = std::make_shared<const Serialization::ProjectSerialization>(std::move(before));

@@ -170,7 +170,8 @@ is one undo step.
    `<name>_v001.ntpz` in the publish folder.
 3. **The artist imports it.** File > Import Template... brings the nodes and the Template node
    into the shot. The artist edits it like any other part of the script: changes knobs, adds
-   nodes, rewires.
+   nodes, rewires. A template carries nodes only: the shot's project settings (formats, layers,
+   frame range and the rest) are never compared with or changed by the template.
 4. **The supervisor publishes version 2,** either from the same script, or after importing the
    template into a fresh script. Versions are numbered by template ID, not by file name: Publish
    writes the version after the one the shot was last merged with or published as, under the
@@ -186,8 +187,8 @@ is one undo step.
 6. **The artist applies it.** **Apply Update** on the merge bar merges the version into the shot:
    - nodes the artist added stay where they are, and nodes the supervisor added appear;
    - knobs only one side changed take that side's value;
-   - knobs both changed keep the artist's value and are listed in the Merge Conflicts panel,
-     where each can be switched to the template's value;
+   - knobs both changed keep the artist's value and become merge conflicts, which the node's
+     popover can switch to the template's value;
    - the whole update is one undo step.
 
    Clear Comparison instead drops the update and leaves the shot as it was.
@@ -307,8 +308,9 @@ offer several.
   and the expressions and inputs of the other restored nodes that name it follow.
 - **Restore (Keep My Wiring)** and **Restore (Splice Everywhere)** restore the same way but
   settle rewired readers without asking (see below).
-- **Revert to Other** (changed nodes) gives the node every changed parameter, input and
-  appearance the other version has.
+- **Revert Local Changes** (changed nodes) gives the node every changed parameter, input and
+  appearance the other version has. While a template update is previewed it reads **Take
+  Update**, as it takes what the update brings for the node.
 - **Remove** (added nodes) deletes the node and connects its readers as deleting it in the node
   graph does: to the source of its one connected input, and to nothing when several are connected.
 - **Restore Position** (moved nodes) moves the node back to where the other version has it. It
@@ -327,7 +329,7 @@ input in the project:
   leaves it with no choice, and **Restore (Splice Everywhere)** connects it.
 
 Pending splice choices are merge conflicts like any other: they carry the badge, appear in the
-popover and the Merge Conflicts panel, and are saved with the project. While the comparison is
+popover, and are saved with the project. While the comparison is
 shown they wait with the other conflicts, and the merge bar counts them; clear the comparison to
 choose.
 
@@ -340,14 +342,16 @@ gets a new node ID, so the same node can be restored into each import of the tem
 Click the conflict badge of a node with merge conflicts (its tooltip says "Click to resolve")
 to open the merge popover beside it. It lists each of the node's conflicts with a button for
 each choice it can take, and **All Mine** and **All Theirs** for all of them. Each choice is
-one undo step. While a comparison shows a node as changed, click the change marker on the node
-to open the same popover with a **Changes** section: **Take** beside each changed parameter
-gives it the other version's value, and **Revert Node** does what Revert to Other does.
-
-The **Node Diff** panel, which lists what differs on the selected nodes, offers the same two
-picks: **Revert Node** on the heading of each changed node, and **Take** on the first row of each
-changed parameter. They are the same undo steps as in the popover. Revert Node is disabled on a
-node that only moved; use Restore Position for that.
+one undo step. While a comparison shows a node as added, changed or moved, click the change
+marker on the node to open the same popover listing every change: added, renamed, each changed
+parameter, inputs, position, appearance, user parameters, roto shapes, tracks and the plug-in.
+Each changed parameter reads "Knob <label> differs, use:" with **Ours** and **Theirs**, the
+active one checked. **Theirs** gives it the other version's value, as one undo step. In a plain
+comparison **Ours** only confirms the value already there. While a template update is previewed,
+**Ours** pins the parameter: Apply Update keeps its current value, whatever the update brings,
+and **Theirs** unpins it. **Revert Local Changes** (**Take Update** in an update preview) does
+what the merge bar's pick of that name does; it is disabled on a node that only moved, where
+Restore Position applies.
 
 The popover is not modal. It refreshes after every choice, and closes on Escape, on a click
 elsewhere, or once nothing on the node is left to choose.
@@ -361,8 +365,8 @@ Input, insert-on-the-same-link, reparent, delete-modify and pending splice confl
 wiring rather than a value. While the popover of a node with such a conflict is open, each side
 is drawn faintly on the graph: dashed wires in the side's colour for its connections, the
 deleted node of a delete-modify conflict as a ghost, and for an insert the side's nodes
-outlined and the other side's dimmed. Hover a choice, in the popover or the Merge Conflicts
-panel, to draw that side in full. Click a side's preview ghost or the end of its wire to take
+outlined and the other side's dimmed. Hover a choice in the popover to draw that side in
+full. Click a side's preview ghost or the end of its wire to take
 that side. Conflicts reopened from a saved project keep their previews.
 
 ### The merge bar
@@ -376,14 +380,14 @@ both, and is hidden when there is neither.
   Update** as well. When merge conflicts are waiting, such as the splice
   choices a Restore adds, it counts them too.
 - While the project has merge conflicts it counts them and offers **Previous Conflict**,
-  **Next Conflict**, **All Mine**, **All Theirs** and **Open Panel**.
+  **Next Conflict**, **All Mine** and **All Theirs**.
 
 Starting a comparison hides the conflict badges, their popover sections and previews, and
 conflict navigation until it is cleared; an update that raises
 conflicts clears the comparison first. After such an update the graph frames the first node
-with a conflict. The Merge Conflicts panel does not open by itself, after an update or when a
-project with conflicts is opened; **Open Panel** shows it. It offers the same choices as the
-popover.
+with a conflict. Conflicts that belong to no node in the graph, such as project settings both
+sides of a project merge changed, are the last stop of Previous and Next Conflict: it opens a
+**Project** popover above the merge bar with the same choices.
 
 The node graph's menu has the same navigation, which frames the node and opens its popover:
 
@@ -405,7 +409,7 @@ raises `RuntimeError` with the reason when the pick fails:
   `"keepMine"` or `"everywhere"`, as Restore, Restore (Keep My Wiring) and Restore (Splice
   Everywhere).
 - `app.revertFromComparison(effects)`, `app.removeAddedFromComparison(effects)` and
-  `app.restorePositionFromComparison(effects)` are Revert to Other, Remove and Restore Position.
+  `app.restorePositionFromComparison(effects)` are Revert Local Changes, Remove and Restore Position.
 - `app.takeKnobFromComparison(effect, knobName)` is Take on one parameter.
 - `app.getComparisonGhosts()` lists the ghosts as dicts with `name`, `nodeId`, `group` (empty
   at the top level) and `selected`; `app.selectComparisonGhosts(nodeNames)` selects exactly the

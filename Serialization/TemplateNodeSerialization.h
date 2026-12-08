@@ -78,6 +78,14 @@ std::vector<const NodeSerialization*> findTemplateNodes(const std::list<NodeSeri
  **/
 void eraseTemplateNodes(std::list<NodeSerializationPtr>* nodes);
 
+struct ProjectSerialization;
+
+/**
+ * @brief Clears project's own knobs, formats and layers. A template is a subgraph, so a template
+ * snapshot keeps only its nodes and never brings the settings of the project it came from.
+ **/
+void eraseProjectSettings(ProjectSerialization* project);
+
 } // namespace Serialization
 NATRON_NAMESPACE_EXIT
 

@@ -32,6 +32,7 @@
 #include "Serialization/Merge/MergePrivate.h"
 #include "Serialization/Merge/MergeRules.h"
 #include "Serialization/Merge/MergeScope.h"
+#include "Serialization/TemplateNodeSerialization.h"
 #include "Serialization/Yaml/BlobSink.h"
 #include "Serialization/Yaml/ProjectYaml.h"
 #include "Serialization/Yaml/YamlScalars.h"
@@ -744,6 +745,7 @@ threeWayMerge(const ProjectSerialization& base,
 
     std::shared_ptr<ProjectSerialization> newBase = std::make_shared<ProjectSerialization>(theirs);
     newBase->templates.clear();
+    eraseProjectSettings(newBase.get());
     bool found = false;
     for (TemplateImportSerialization& entry : result.merged.templates) {
         if (entry.key == plan.templateKey) {

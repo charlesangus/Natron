@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -190,8 +191,8 @@ public:
     CurveEditor *_curveEditor;
     ProgressPanel* _progressPanel;
     SceneGraphPanel* _sceneGraphPanel;
-    MergeConflictPanel* _mergeConflictPanel;
-    NodeDiffPanel* _nodeDiffPanel;
+    // The nodes last given a merge conflict badge.
+    std::set<std::string> mergeConflictBadged;
     Menu* menuUpdateFromTemplate;
     std::shared_ptr<ProjectMerge::ChangeSummary> graphComparison;
     QString graphComparisonDescription;
@@ -204,6 +205,8 @@ public:
         bool allowMismatch = false;
         std::shared_ptr<const Serialization::ProjectSerialization> source;
         std::shared_ptr<const Serialization::ProjectSerialization> baseline;
+        // The knobs the user chose to keep as they are, whatever the update gives them.
+        ProjectMerge::KnobPins keepOurs;
     };
     std::optional<PendingTemplateUpdate> pendingTemplateUpdate;
     QPointer<QDialog> templateUpdateReportDialog;
@@ -345,9 +348,6 @@ public:
 
     void createSceneGraphPanelGui();
 
-    void createMergeConflictPanelGui();
-
-    void createNodeDiffPanelGui();
     void createGeoSpreadsheetPanelGui();
 
     ///If there's only 1 non-floating pane in the main window, return it, otherwise returns NULL

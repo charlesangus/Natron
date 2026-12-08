@@ -260,9 +260,6 @@ public:
     // rectangle past the last.
     RectD getDiffGhostRect(int index, Group* group = 0) const;
 
-    // The rows of the Node Diff panel, headings included.
-    QStringList getNodeDiffRows() const;
-
     /**
      * @brief Brings back the removed nodes the comparison draws as ghosts named in nodeNames (script
      * names or node IDs), or the selected ghosts when it is empty, as one undo step on each graph
@@ -273,7 +270,7 @@ public:
     bool restoreFromComparison(const QStringList& nodeNames = QStringList(), const QString& splice = QString());
 
     /**
-     * @brief Revert to Other, Take, Remove and Restore Position on the nodes of effects, each one
+     * @brief Revert Local Changes, Take, Remove and Restore Position on the nodes of effects, each one
      * undo step on each graph holding them. False when none of the nodes has that pick; raises
      * RuntimeError when the pick fails.
      **/
@@ -302,6 +299,13 @@ public:
     // Opens the merge popover of effect's node; false when it has no conflict or comparison change.
     bool openMergePopover(Effect* effect);
     bool isMergePopoverOpen() const;
+
+    /**
+     * @brief The texts the open merge popover shows, its heading (the node's label, or Project)
+     * first, then each conflict, and each change as the graph comparison lists it, without the
+     * buttons; empty when no popover is open.
+     **/
+    QStringList getMergePopoverRows() const;
 
     // What the merge bar of group's node graph, the top level's by default, shows: "comparison",
     // "conflicts" or "none".

@@ -69,7 +69,6 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Menu.h"
 #include "Gui/MergeConflictPreview.h"
 #include "Gui/MergePopover.h"
-#include "Gui/NodeDiffPanel.h"
 #include "Gui/NodeGraphDiffOverlay.h"
 #include "Gui/NodeGraphLowDetailLayer.h"
 #include "Gui/NodeGraphMergeBar.h"
@@ -388,15 +387,6 @@ NodeGraphDiffOverlay*
 NodeGraph::getDiffOverlay() const
 {
     return _imp->_diffOverlay;
-}
-
-void
-NodeGraph::noteSelectionChanged()
-{
-    Gui* gui = getGui();
-    if (gui && gui->getGraphComparison() && gui->getNodeDiffPanel()) {
-        gui->getNodeDiffPanel()->scheduleRefresh(this);
-    }
 }
 
 void

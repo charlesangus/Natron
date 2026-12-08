@@ -11,7 +11,7 @@ selects the ghosts of P1 and P2, and Restore Selected on the merge bar brings th
 Restoring Grp brings it back with GBlur inside. Restoring S leaves C3 on Other, since the artist
 rewired it, and adds a splice choice on C3, which the merge bar counts as waiting: Splice In feeds
 C3 from S, Edit > Undo brings the choice back and Keep My Wiring keeps Other. Take on Grade1's multiply gives it the base value and leaves
-gamma, Revert to Other gives gamma the base value too, Remove deletes Added and bridges D1 to D3,
+gamma, Revert Local Changes gives gamma the base value too, Remove deletes Added and bridges D1 to D3,
 and Restore Position puts Mover back. The merge bar's counts follow every pick, and Clear Comparison
 hides the bar.
 
@@ -395,12 +395,12 @@ try:
 
         gt.section("revert")
         before = dict(counts)
-        require(app.revertFromComparison([grade]), "Revert to Other on Grade1")
+        require(app.revertFromComparison([grade]), "Revert Local Changes on Grade1")
         yield ("sleep", SETTLE_MS)
-        check(close(values_of(grade.getParam("gamma")), base_gamma), "Revert to Other gives gamma the base value (%r)" % (values_of(grade.getParam("gamma")),))
+        check(close(values_of(grade.getParam("gamma")), base_gamma), "Revert Local Changes gives gamma the base value (%r)" % (values_of(grade.getParam("gamma")),))
         check(app.getDiffTint(grade) == "", "Grade1 is no longer marked (%r)" % app.getDiffTint(grade))
         counts = yield from expect_counts({"added": before["added"], "changed": before["changed"] - 1,
-                                           "removed": before["removed"], "moved": before["moved"]}, "after Revert to Other")
+                                           "removed": before["removed"], "moved": before["moved"]}, "after Revert Local Changes")
 
         gt.section("remove")
         before = dict(counts)

@@ -47,6 +47,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/MergeConflictPreview.h"
 #include "Gui/MergeConflictResolve.h"
 #include "Gui/MergePicks.h"
+#include "Gui/NodeChangeRows.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphDiffOverlay.h"
 #include "Gui/NodeGui.h"
@@ -106,7 +107,10 @@ addLabel(QLayout* layout,
 MergePopover::MergePopover(NodeGraph* graph)
     : QFrame(graph->viewport())
     , _graph(graph)
+    , _open(false)
+    , _forProject(false)
     , _nodeId()
+    , _rows()
     , _layout(0)
     , _content(0)
     , _error(0)
@@ -161,6 +165,23 @@ MergePopover::conflictsOf(const ProjectPtr& project,
     return indices;
 }
 
+std::vector<std::size_t>
+MergePopover::projectConflictsOf(const ProjectPtr& project)
+{
+    std::vector<std::size_t> indices;
+    if (!project) {
+        return indices;
+    }
+    const std::vector<Serialization::MergeConflict>& conflicts = project->getMergeConflicts();
+    for (std::size_t i = 0; i < conflicts.size(); ++i) {
+        if (!nodeGuiOf(project, conflicts[i].nodeId)) {
+            indices.push_back(i);
+        }
+    }
+
+    return indices;
+}
+
 bool
 MergePopover::resolveSide(Gui* gui,
                           const std::vector<std::size_t>& indices,
@@ -170,7 +191,7 @@ MergePopover::resolveSide(Gui* gui,
     error->clear();
     const ProjectPtr project = gui->getApp()->getProject();
     const std::vector<Serialization::MergeConflict>& conflicts = project->getMergeConflicts();
-    // Conflicts that cannot take the side stay, as the Merge Conflicts panel leaves them.
+    // Conflicts that cannot take the side stay, for their own Accept.
     std::vector<std::size_t> choosable;
     for (std::size_t index : indices) {
         if ((index < conflicts.size()) && ProjectMerge::canChooseSide(project, conflicts[index], side)) {
@@ -184,13 +205,39 @@ MergePopover::resolveSide(Gui* gui,
 bool
 MergePopover::isOpen() const
 {
-    return !_nodeId.empty();
+    return _open;
+}
+
+bool
+MergePopover::isOpenForProject() const
+{
+    return _open && _forProject;
 }
 
 std::string
 MergePopover::nodeId() const
 {
     return _nodeId;
+}
+
+QStringList
+MergePopover::rows() const
+{
+    return _open ? _rows : QStringList();
+}
+
+void
+MergePopover::open()
+{
+    if (!_open) {
+        qApp->installEventFilter(this);
+    }
+    _open = true;
+    _error->hide();
+    rebuild();
+    if (_open) {
+        setFocus(Qt::PopupFocusReason);
+    }
 }
 
 bool
@@ -200,26 +247,33 @@ MergePopover::openFor(const NodeGuiPtr& node)
     if (!internal) {
         return false;
     }
-    if (!isOpen()) {
-        qApp->installEventFilter(this);
-    }
+    _forProject = false;
     _nodeId = internal->getNodeId();
-    _error->hide();
-    rebuild();
-    if (isOpen()) {
-        setFocus(Qt::PopupFocusReason);
-    }
+    open();
 
-    return isOpen();
+    return _open;
+}
+
+bool
+MergePopover::openForProject()
+{
+    _forProject = true;
+    _nodeId.clear();
+    open();
+
+    return _open;
 }
 
 void
 MergePopover::dismiss()
 {
-    if (!isOpen()) {
+    if (!_open) {
         return;
     }
+    _open = false;
+    _forProject = false;
     _nodeId.clear();
+    _rows.clear();
     qApp->removeEventFilter(this);
     hide();
     if (MergeConflictPreview* preview = _graph->getMergePreview()) {
@@ -242,22 +296,25 @@ MergePopover::showError(const QString& error)
 void
 MergePopover::rebuild()
 {
-    if (!isOpen()) {
+    if (!_open) {
         return;
     }
     Gui* gui = _graph->getGui();
     const ProjectPtr project = gui ? gui->getApp()->getProject() : ProjectPtr();
-    const NodeGuiPtr node = nodeGuiOf(project, _nodeId);
-    if (!node || (node->getDagGui() != _graph)) {
+    const NodeGuiPtr node = _forProject ? NodeGuiPtr() : nodeGuiOf(project, _nodeId);
+    if (!project || (!_forProject && (!node || (node->getDagGui() != _graph)))) {
         dismiss();
 
         return;
     }
     const ProjectMerge::ChangeSummary* summary = gui->getGraphComparison();
     // A comparison hides the conflicts until it is cleared.
-    const std::vector<std::size_t> indices = summary ? std::vector<std::size_t>() : conflictsOf(project, _nodeId);
-    const ProjectMerge::NodeChange* change = summary ? summary->find(_nodeId) : 0;
-    if (change && ((change->kind != ProjectMerge::NodeChange::eChanged) || NodeGraphDiffOverlay::isOnlyMoved(*change))) {
+    std::vector<std::size_t> indices;
+    if (!summary) {
+        indices = _forProject ? projectConflictsOf(project) : conflictsOf(project, _nodeId);
+    }
+    const ProjectMerge::NodeChange* change = (summary && !_forProject) ? summary->find(_nodeId) : 0;
+    if (change && (change->kind == ProjectMerge::NodeChange::eRemoved)) {
         change = 0;
     }
     if (indices.empty() && !change) {
@@ -270,18 +327,27 @@ MergePopover::rebuild()
         _content->hide();
         _content->deleteLater();
     }
+    _rows.clear();
     _content = new QWidget(this);
     QVBoxLayout* box = new QVBoxLayout(_content);
     box->setContentsMargins(0, 0, 0, 0);
     box->setSpacing(4);
-    addLabel(box, _content, QString::fromStdString(node->getNode()->getLabel()), true);
+    const auto addRow = [this](QLayout* layout, const QString& text, bool bold) {
+        _rows << text;
+
+        return addLabel(layout, _content, text, bold);
+    };
+    addRow(box, _forProject ? tr("Project") : QString::fromStdString(node->getNode()->getLabel()), true);
 
     const std::vector<Serialization::MergeConflict>& conflicts = project->getMergeConflicts();
     for (std::size_t k = 0; k < indices.size(); ++k) {
         const std::size_t index = indices[k];
         const Serialization::MergeConflict& conflict = conflicts[index];
-        const QString label = ProjectMerge::conflictLabel(conflict);
-        addLabel(box, _content, label, false);
+        QString label = ProjectMerge::conflictLabel(conflict);
+        if (_forProject && !(conflict.nodeId.empty() && conflict.baseNodeId.empty())) {
+            label = tr("A node not in the graph: %1").arg(label);
+        }
+        addRow(box, label, false);
         QHBoxLayout* row = new QHBoxLayout;
         row->setSpacing(4);
         const std::vector<ProjectMerge::ConflictChoice> choices = ProjectMerge::availableChoices(project, conflict);
@@ -306,6 +372,17 @@ MergePopover::rebuild()
                 showError(done ? QString() : error);
             });
         }
+        if (choices.empty()) {
+            QPushButton* accept = addButton(row, _content, tr("Accept"), QString::fromUtf8("mergePopoverAccept_%1").arg(k),
+                                            tr("The merge chose for you: keep what it chose."));
+            QObject::connect(accept, &QPushButton::clicked, this, [this, conflict]() {
+                Gui* g = _graph->getGui();
+                const std::vector<std::size_t> now = MergeConflictResolve::indicesOf(g, std::vector<Serialization::MergeConflict>(1, conflict));
+                if (!now.empty()) {
+                    MergeConflictResolve::accept(g, now);
+                }
+            });
+        }
         row->addStretch();
         box->addLayout(row);
     }
@@ -313,20 +390,20 @@ MergePopover::rebuild()
         QHBoxLayout* row = new QHBoxLayout;
         row->setSpacing(4);
         QPushButton* allMine = addButton(row, _content, tr("All Mine"), QString::fromUtf8("mergePopoverAllMine"),
-                                         tr("Give every conflict of this node the state this project had."));
+                                         tr("Give every conflict listed here the state this project had."));
         QPushButton* allTheirs = addButton(row, _content, tr("All Theirs"), QString::fromUtf8("mergePopoverAllTheirs"),
-                                           tr("Give every conflict of this node the state the template had."));
+                                           tr("Give every conflict listed here the state the other side had."));
         row->addStretch();
         box->addLayout(row);
-        std::vector<Serialization::MergeConflict> mine;
+        std::vector<Serialization::MergeConflict> listed;
         for (std::size_t index : indices) {
-            mine.push_back(conflicts[index]);
+            listed.push_back(conflicts[index]);
         }
-        const auto bindAll = [this, mine](QPushButton* button, ProjectMerge::ConflictSide side) {
-            QObject::connect(button, &QPushButton::clicked, this, [this, mine, side]() {
+        const auto bindAll = [this, listed](QPushButton* button, ProjectMerge::ConflictSide side) {
+            QObject::connect(button, &QPushButton::clicked, this, [this, listed, side]() {
                 QString error;
                 Gui* g = _graph->getGui();
-                showError(resolveSide(g, MergeConflictResolve::indicesOf(g, mine), side, &error) ? QString() : error);
+                showError(resolveSide(g, MergeConflictResolve::indicesOf(g, listed), side, &error) ? QString() : error);
             });
         };
         bindAll(allMine, ProjectMerge::ConflictSide::eMine);
@@ -339,31 +416,69 @@ MergePopover::rebuild()
     }
 
     if (change) {
-        addLabel(box, _content, tr("Changes"), true);
         const std::string nodeId = _nodeId;
-        for (const ProjectMerge::NodeChange::KnobChange& knob : change->knobChanges) {
-            QHBoxLayout* row = new QHBoxLayout;
-            row->setSpacing(4);
-            addLabel(row, _content, QString::fromStdString(knob.name), false);
-            row->addStretch();
-            QPushButton* take = addButton(row, _content, tr("Take"), QString::fromUtf8("mergePopoverTake_%1").arg(QString::fromStdString(knob.name)),
-                                          tr("Give %1 the value the compared version has.").arg(QString::fromStdString(knob.name)));
-            const std::string knobName = knob.name;
-            QObject::connect(take, &QPushButton::clicked, this, [this, nodeId, knobName]() {
-                QString error;
-                showError(MergePicks::takeKnob(_graph, nodeId, knobName, &error) ? QString() : error);
-            });
-            box->addLayout(row);
+        const bool update = gui->hasPendingTemplateUpdate();
+        std::string lastKnob;
+        for (const NodeChangeRows::Row& line : NodeChangeRows::describe(*change)) {
+            if (!line.knob.empty() && (line.knob != lastKnob)) {
+                const std::string knobName = line.knob;
+                std::string knobLabel = knobName;
+                for (const ProjectMerge::NodeChange::KnobChange& knob : change->knobChanges) {
+                    if (knob.name == knobName) {
+                        knobLabel = knob.label;
+                    }
+                }
+                const QString label = QString::fromStdString(knobLabel);
+                const QString name = QString::fromStdString(knobName);
+                const bool kept = update && gui->isKnobKeptInUpdate(nodeId, knobName);
+                QHBoxLayout* row = new QHBoxLayout;
+                row->setSpacing(4);
+                addRow(row, tr("Knob %1 differs, use:").arg(label), true);
+                row->addStretch();
+                QPushButton* ours = addButton(row, _content, tr("Ours"), QString::fromUtf8("mergePopoverOurs_%1").arg(name),
+                                              update ? tr("Keep %1 as it is now when the update is applied.").arg(label)
+                                                     : tr("Keep %1 as it is in this graph.").arg(label));
+                QPushButton* theirs = addButton(row, _content, tr("Theirs"), QString::fromUtf8("mergePopoverTheirs_%1").arg(name),
+                                                update ? tr("Give %1 the value the update brings, now.").arg(label)
+                                                       : tr("Give %1 the value the compared version has.").arg(label));
+                ours->setCheckable(true);
+                theirs->setCheckable(true);
+                // Outside an update preview the graph keeps its own value until Theirs is chosen.
+                const bool oursActive = !update || kept;
+                ours->setChecked(oursActive);
+                theirs->setChecked(!oursActive);
+                QObject::connect(ours, &QPushButton::clicked, this, [this, ours, nodeId, knobName, update]() {
+                    ours->setChecked(true);
+                    if (update) {
+                        _graph->getGui()->setKnobKeptInUpdate(nodeId, knobName, true);
+                    }
+                });
+                QObject::connect(theirs, &QPushButton::clicked, this, [this, theirs, nodeId, knobName]() {
+                    theirs->setChecked(true);
+                    _graph->getGui()->setKnobKeptInUpdate(nodeId, knobName, false);
+                    QString error;
+                    showError(MergePicks::takeKnob(_graph, nodeId, knobName, &error) ? QString() : error);
+                });
+                box->addLayout(row);
+                lastKnob = knobName;
+            }
+            addRow(box, line.text, false);
         }
-        QHBoxLayout* row = new QHBoxLayout;
-        QPushButton* revert = addButton(row, _content, tr("Revert Node"), QString::fromUtf8("mergePopoverRevertNode"),
-                                        tr("Give the node the state the compared version has."));
-        row->addStretch();
-        box->addLayout(row);
-        QObject::connect(revert, &QPushButton::clicked, this, [this, nodeId]() {
-            QString error;
-            showError(MergePicks::revert(_graph, std::vector<std::string>(1, nodeId), &error) ? QString() : error);
-        });
+        if (change->kind == ProjectMerge::NodeChange::eChanged) {
+            QHBoxLayout* row = new QHBoxLayout;
+            const QString revertText = MergePicks::revertLabel(gui);
+            QPushButton* revert = addButton(row, _content, revertText, QString::fromUtf8("mergePopoverRevertNode"),
+                                            update ? tr("Give the node what the update would make of it, now.")
+                                                   : tr("Give the node the state the compared version has."));
+            // Moving a node back is Restore Position; reverting would only do the same.
+            revert->setEnabled(!NodeGraphDiffOverlay::isOnlyMoved(*change));
+            row->addStretch();
+            box->addLayout(row);
+            QObject::connect(revert, &QPushButton::clicked, this, [this, nodeId]() {
+                QString error;
+                showError(MergePicks::revert(_graph, std::vector<std::string>(1, nodeId), &error) ? QString() : error);
+            });
+        }
     }
 
     _layout->insertWidget(0, _content);
@@ -376,7 +491,15 @@ MergePopover::rebuild()
 void
 MergePopover::reposition()
 {
-    if (!isOpen()) {
+    if (!_open) {
+        return;
+    }
+    const QSize area = _graph->viewport()->size();
+    const int gap = 8;
+    if (_forProject) {
+        // The merge bar runs along the bottom of the graph, just below its view.
+        move(gap, std::max(0, area.height() - height() - gap));
+
         return;
     }
     Gui* gui = _graph->getGui();
@@ -387,8 +510,6 @@ MergePopover::reposition()
     const QRectF scene = node->mapToScene(node->boundingRect()).boundingRect();
     const QPoint right = _graph->mapFromScene(scene.topRight());
     const QPoint left = _graph->mapFromScene(scene.topLeft());
-    const QSize area = _graph->viewport()->size();
-    const int gap = 8;
     int x = right.x() + gap;
     if ((x + width() > area.width()) && (left.x() - gap - width() >= 0)) {
         x = left.x() - gap - width();
@@ -424,7 +545,7 @@ MergePopover::eventFilter(QObject* watched,
                 preview->clearHover();
             }
         }
-    } else if (isOpen() && (e->type() == QEvent::MouseButtonPress)) {
+    } else if (_open && (e->type() == QEvent::MouseButtonPress)) {
         QWidget* widget = qobject_cast<QWidget*>(watched);
         // The graph handles its own clicks: one on a preview ghost picks and leaves the popover open.
         if (widget && (widget != this) && !isAncestorOf(widget) && (widget != _graph) && !_graph->isAncestorOf(widget)) {

@@ -57,7 +57,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Gui.h"
 #include "Gui/MergeConflictResolve.h"
 #include "Gui/MergePicks.h"
-#include "Gui/NodeDiffPanel.h"
+#include "Gui/MergePopover.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphDiffOverlay.h"
 #include "Gui/NodeGraphMergeBar.h"
@@ -1186,14 +1186,6 @@ GuiApp::getDiffGhostRect(int index,
     return RectD(rect.left(), rect.top(), rect.right(), rect.bottom());
 }
 
-QStringList
-GuiApp::getNodeDiffRows() const
-{
-    NodeDiffPanel* panel = getInternalGuiApp()->getGui()->getNodeDiffPanel();
-
-    return panel ? panel->getRows() : QStringList();
-}
-
 namespace {
 // The graph that draws change: its group's, or the top level's.
 NodeGraph*
@@ -1461,11 +1453,13 @@ GuiApp::openMergePopover(Effect* effect)
     return graph && graph->openMergePopover(nodeUi);
 }
 
-bool
-GuiApp::isMergePopoverOpen() const
+namespace {
+// The graph whose merge popover is open, or null.
+NodeGraph*
+graphWithOpenPopover(const GuiAppInstancePtr& app)
 {
-    Gui* gui = getInternalGuiApp()->getGui();
-    const ProjectPtr project = getInternalGuiApp()->getProject();
+    Gui* gui = app->getGui();
+    const ProjectPtr project = app->getProject();
     std::set<NodeGraph*> graphs;
     graphs.insert(gui->getNodeGraph());
     NodesList nodes;
@@ -1477,11 +1471,27 @@ GuiApp::isMergePopoverOpen() const
     }
     for (NodeGraph* graph : graphs) {
         if (graph && graph->isMergePopoverOpen()) {
-            return true;
+            return graph;
         }
     }
 
-    return false;
+    return 0;
+}
+} // anon namespace
+
+bool
+GuiApp::isMergePopoverOpen() const
+{
+    return graphWithOpenPopover(getInternalGuiApp()) != 0;
+}
+
+QStringList
+GuiApp::getMergePopoverRows() const
+{
+    NodeGraph* graph = graphWithOpenPopover(getInternalGuiApp());
+    MergePopover* popover = graph ? graph->getMergePopover() : 0;
+
+    return popover ? popover->rows() : QStringList();
 }
 
 QString

@@ -1535,8 +1535,8 @@ Project::reportLoadWarnings()
 {
     QStringList warnings = getLoadWarnings();
 
-    // The Merge Conflicts panel lists the conflicts and opens by itself, so a dialog on top would
-    // only be one more thing to dismiss; the error log still holds the line.
+    // The node graph's merge bar counts the conflicts and badges their nodes, so a dialog on top
+    // would only be one more thing to dismiss; the error log still holds the line.
     const std::size_t conflictCount = getMergeConflicts().size();
     if (conflictCount > 0) {
         warnings.removeAll(mergeConflictWarning(conflictCount));

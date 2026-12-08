@@ -60,6 +60,12 @@ bool restore(NodeGraph* graph,
              ProjectMerge::SpliceMode mode,
              QString* error);
 
+/**
+ * @brief The name of revert(): Revert Local Changes, or Take Update while the comparison previews
+ * a template update, where the compared version is what the update would make of the graph.
+ **/
+QString revertLabel(Gui* gui);
+
 // Gives changed nodes the compared version's state.
 bool revert(NodeGraph* graph,
             const std::vector<std::string>& nodeIds,
@@ -83,7 +89,7 @@ bool restorePosition(NodeGraph* graph,
 
 /**
  * @brief Adds to menu the picks that apply to the selection of graph: Restore and its splice
- * variants for ghosts, Revert to Other for changed nodes, Remove for added ones and Restore
+ * variants for ghosts, revertLabel() for changed nodes, Remove for added ones and Restore
  * Position for moved ones. Each acts on the part of the selection it applies to.
  **/
 void addMenuActions(QMenu* menu,

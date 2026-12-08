@@ -1,15 +1,16 @@
-"""The node-graph comparison overlay and the Node Diff panel, in the real application.
+"""The node-graph comparison overlay and the merge popover's change rows, in the real application.
 
 A base project holds Blur1 -> Blur2 -> Blur3 and a lone Blur4, with Blur1's size at 3. After it is
 saved, Blur1's size goes to 5, Blur2 is deleted without reconnecting, Blur3's size gets keys at
 frames 1 and 10, and Blur5 is created. Comparing with the saved base tints Blur5 as added and
-Blur1 and Blur3 as changed, leaves Blur4 untinted and draws one ghost, for Blur2. Selecting Blur1
-lists its size change, selecting Blur3 its keys and its input, which lost Blur2. Clear Comparison
-in the panel removes every tint and the ghost; so does clearing it from Python after comparing again.
+Blur1 and Blur3 as changed, leaves Blur4 untinted and draws one ghost, for Blur2. Blur1's popover
+reads "Knob <label> differs, use:" then its size change, Blur3's its keys and its input, which lost
+Blur2, and Blur5's that it was added. Clear Comparison on the merge bar closes the popover and
+removes every tint and the ghost; so does clearing it from Python after comparing again.
 
 Then a second base is saved with Blur5 wired to Blur1 just below it. Moving every node by the same
-amount marks nothing; moving Blur4 further marks it as moved, outlined and not tinted, and the
-panel lists "Moved" for it. Deleting Blur5 draws its ghost beside Blur1's moved position.
+amount marks nothing; moving Blur4 further marks it as moved, outlined and not tinted, and its
+popover lists "Moved". Deleting Blur5 draws its ghost beside Blur1's moved position.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m104_diff_overlay.py
 """
@@ -46,10 +47,14 @@ try:
                 continue
         return None
 
-    def panel_shown():
-        for w in gt.widgets_of("NodeDiffPanel"):
-            return w.isVisible()
-        return False
+    def bar_compares():
+        return str(app.mergeBarMode()) == "comparison"
+
+    def popover_rows():
+        return [str(r) for r in app.getMergePopoverRows()]
+
+    def is_knob_heading(row):
+        return row.startswith("Knob ") and row.endswith(" differs, use:")
 
     def blur(name, x, y, source=None):
         node = app.createNode(BLUR)
@@ -64,11 +69,10 @@ try:
         return dict((name, app.getDiffTint(app.getNode(name))) for name in names)
 
     def rows_for(node):
-        """Selects node alone and returns the panel's rows once they list it."""
-        app.selectNode(node, True)
-        name = node.getScriptName()
-        listed = lambda: name in [str(r) for r in app.getNodeDiffRows()]
-        yield ("until", listed, POLL_TIMEOUT_S)
+        """Opens node's merge popover and waits until it lists the node."""
+        require(app.openMergePopover(node), "open the merge popover of " + node.getScriptName())
+        label = node.getLabel()
+        yield ("until", lambda: popover_rows()[:1] == [label], POLL_TIMEOUT_S)
 
     def check_cleared(label, names):
         found = tints(names)
@@ -114,18 +118,28 @@ try:
         check(sorted(changed) == ["Blur1", "Blur3"], "two nodes are tinted as changed, Blur1 and Blur3 (%r)" % changed)
         check(found["Blur4"] == "", "the untouched Blur4 is not tinted (%r)" % found["Blur4"])
         check(app.getDiffGhostCount() == 1, "one ghost is drawn, for Blur2 (got %d)" % app.getDiffGhostCount())
-        ok = yield ("until", panel_shown, POLL_TIMEOUT_S)
-        check(ok, "the Node Diff panel is shown by the comparison")
+        ok = yield ("until", bar_compares, POLL_TIMEOUT_S)
+        check(ok, "the merge bar shows the comparison")
         gt.shot("m104_diff_overlay.png")
 
-        gt.section("panel")
+        gt.section("popover")
         yield from rows_for(app.getNode("Blur1"))
-        rows = [str(r) for r in app.getNodeDiffRows()]
+        rows = popover_rows()
         report("NOTE Blur1 rows %r" % rows)
-        check(rows == ["Blur1", "size: 3" + ARROW + "5"], "Blur1 lists its size change (%r)" % rows)
+        check(len(rows) == 3 and rows[0] == "Blur1" and is_knob_heading(rows[1]) and rows[2] == "size: 3" + ARROW + "5",
+              "Blur1 reads that its size knob differs, then its size change (%r)" % rows)
+        check(widget(QPushButton, "mergePopoverOurs_size") is not None and widget(QPushButton, "mergePopoverTheirs_size") is not None,
+              "Blur1's size row offers Ours and Theirs")
+        ours = widget(QPushButton, "mergePopoverOurs_size")
+        check(ours is not None and ours.isChecked(), "outside an update preview Ours is the active choice")
+
+        yield from rows_for(app.getNode("Blur5"))
+        rows = popover_rows()
+        report("NOTE Blur5 rows %r" % rows)
+        check(rows == ["Blur5", "Added"], "Blur5 lists that it was added (%r)" % rows)
 
         yield from rows_for(app.getNode("Blur3"))
-        rows = [str(r) for r in app.getNodeDiffRows()]
+        rows = popover_rows()
         report("NOTE Blur3 rows %r" % rows)
         check(rows[:1] == ["Blur3"], "Blur3's heading comes first (%r)" % rows)
         keys = [r for r in rows if r.startswith(SIZE) and "2 keys" in r and "added at 1, 10" in r]
@@ -133,16 +147,18 @@ try:
         lost = [r for r in rows if r.startswith("Input") and r.endswith(": Blur2" + ARROW + "none")]
         check(len(lost) == 1, "Blur3 lists its input losing Blur2 (%r)" % rows)
         report("NOTE Blur3 input %r is labelled %r" % (lost, input_label))
-        gt.shot("m104_diff_panel.png")
+        heading = [r for r in rows if is_knob_heading(r)]
+        check(len(heading) == 1, "Blur3 reads that one knob differs (%r)" % rows)
+        gt.shot("m104_diff_popover.png")
 
         gt.section("clear")
-        clear = widget(QPushButton, "nodeDiffClear")
+        clear = widget(QPushButton, "mergeBarClearComparison")
         require(clear is not None and clear.isEnabled(), "the Clear Comparison button is enabled")
         clear.click()
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         check_cleared("after Clear Comparison", names)
-        check(len(app.getNodeDiffRows()) == 0, "the panel lists nothing after Clear Comparison")
+        check(len(app.getMergePopoverRows()) == 0, "the popover is closed after Clear Comparison")
 
         require(app.compareWithFile(base), "compare with the base again")
         ok = yield ("until", lambda: app.getDiffGhostCount() == 1, POLL_TIMEOUT_S)
@@ -167,8 +183,8 @@ try:
         yield ("sleep", SETTLE_MS)
 
         require(app.compareWithFile(layout_base), "compare the moved graph with the layout base")
-        ok = yield ("until", panel_shown, POLL_TIMEOUT_S)
-        check(ok, "the Node Diff panel is shown by the layout comparison")
+        ok = yield ("until", bar_compares, POLL_TIMEOUT_S)
+        check(ok, "the merge bar shows the layout comparison")
         yield ("sleep", SETTLE_MS)
         found = tints(layout_names)
         report("NOTE tints after moving everything %r" % found)
@@ -188,7 +204,7 @@ try:
         check(moved == ["Blur4"], "one node is outlined as moved, Blur4 (%r)" % moved)
         check(all(t == "" for n, t in found.items() if n != "Blur4"), "no other node is marked (%r)" % found)
         yield from rows_for(blur4)
-        rows = [str(r) for r in app.getNodeDiffRows()]
+        rows = popover_rows()
         report("NOTE Blur4 rows %r" % rows)
         check(rows == ["Blur4", "Moved"], "Blur4 lists only that it moved (%r)" % rows)
         gt.shot("m104_diff_moved.png")

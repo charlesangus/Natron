@@ -36,6 +36,7 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QFrame>
 #include <QString>
+#include <QStringList>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -50,10 +51,15 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief A frameless, non-modal popover beside one node of a graph: a button for each choice of
- * each of the node's merge conflicts, with All Mine and All Theirs, and, while the graph
- * comparison shows the node as changed, Take for each changed parameter and Revert Node.
- * Hovering a choice previews it on the graph. It closes on Escape, on a click elsewhere than on
- * the graph, and once nothing is left to choose; the graph closes it on its own clicks.
+ * each of the node's merge conflicts, Accept for those the merge chose without a choice, with All
+ * Mine and All Theirs. While the graph comparison shows the node as added or changed, it lists
+ * every change instead: each changed knob reads "Knob <label> differs, use:" with Ours and
+ * Theirs, followed by its values, then inputs, rename, user knobs, roto shapes, tracks, position
+ * and the rest, with Revert Local Changes (Take Update in an update preview). Opened for the
+ * project, it sits above the merge bar and lists the conflicts of no node in the graph, project
+ * settings among them. Hovering a choice previews it on the graph. It closes on Escape, on a click
+ * elsewhere than on the graph, and once nothing is left to show; the graph closes it on its own
+ * clicks.
  **/
 class MergePopover
     : public QFrame {
@@ -66,13 +72,20 @@ public:
 
     virtual ~MergePopover() OVERRIDE;
 
-    // Shows the popover for node; returns false, leaving it closed, when node has nothing to choose.
+    // Shows the popover for node; returns false, leaving it closed, when node has nothing to show.
     bool openFor(const NodeGuiPtr& node);
 
-    bool isOpen() const;
+    // Shows the conflicts of no node in the graph; returns false, leaving it closed, when there are none.
+    bool openForProject();
 
-    // The node the popover is open for, empty when closed.
+    bool isOpen() const;
+    bool isOpenForProject() const;
+
+    // The node the popover is open for, empty when closed or open for the project.
     std::string nodeId() const;
+
+    // The texts the popover shows, heading first, without its buttons; empty when closed.
+    QStringList rows() const;
 
     // Keeps the popover beside its node after the view moved.
     void reposition();
@@ -90,6 +103,9 @@ public:
     static std::vector<std::size_t> conflictsOf(const ProjectPtr& project,
                                                 const std::string& nodeId);
 
+    // The indices of the project's merge conflicts about no node it holds.
+    static std::vector<std::size_t> projectConflictsOf(const ProjectPtr& project);
+
 public Q_SLOTS:
     void dismiss();
     void rebuild();
@@ -100,9 +116,13 @@ protected:
 
 private:
     void showError(const QString& error);
+    void open();
 
     NodeGraph* _graph;
+    bool _open;
+    bool _forProject;
     std::string _nodeId;
+    QStringList _rows;
     QVBoxLayout* _layout;
     QWidget* _content;
     QLabel* _error;

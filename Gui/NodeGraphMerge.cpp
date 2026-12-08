@@ -60,7 +60,11 @@ liveNodeGui(const ProjectPtr& project,
     return node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
 }
 
-// The nodes with merge conflicts, in the order their first conflict is listed.
+// Stands for the conflicts of no node in the graph among node IDs, which are hexadecimal UUIDs.
+const char* const kProjectConflictsId = "project";
+
+// The nodes with merge conflicts, in the order their first conflict is listed, then
+// kProjectConflictsId when some conflicts are about no node in the graph.
 std::vector<std::string>
 conflictedNodeIds(const ProjectPtr& project)
 {
@@ -68,10 +72,16 @@ conflictedNodeIds(const ProjectPtr& project)
     if (!project) {
         return ids;
     }
+    bool detached = false;
     for (const Serialization::MergeConflict& conflict : project->getMergeConflicts()) {
-        if (std::find(ids.begin(), ids.end(), conflict.nodeId) == ids.end() && liveNodeGui(project, conflict.nodeId)) {
+        if (!liveNodeGui(project, conflict.nodeId)) {
+            detached = true;
+        } else if (std::find(ids.begin(), ids.end(), conflict.nodeId) == ids.end()) {
             ids.push_back(conflict.nodeId);
         }
+    }
+    if (detached) {
+        ids.push_back(kProjectConflictsId);
     }
 
     return ids;
@@ -171,7 +181,7 @@ NodeGraph::frameFirstMergeConflict(Gui* gui)
 {
     const ProjectPtr project = (gui && gui->getApp()) ? gui->getApp()->getProject() : ProjectPtr();
     const std::vector<std::string> ids = conflictedNodeIds(project);
-    if (ids.empty()) {
+    if (ids.empty() || (ids.front() == kProjectConflictsId)) {
         return false;
     }
     const NodeGuiPtr node = liveNodeGui(project, ids.front());
@@ -223,6 +233,14 @@ NodeGraph::goToMergeConflict(int step)
         return;
     }
     const std::string id = ids[stepFrom(ids, _imp->mergeCursorId, step)];
+    if (id == kProjectConflictsId) {
+        _imp->mergeCursorId = id;
+        if (_imp->mergePopover) {
+            _imp->mergePopover->openForProject();
+        }
+
+        return;
+    }
     const NodeGuiPtr node = liveNodeGui(project, id);
     // Conflicts span the whole project: the node may be in another group's graph.
     NodeGraph* graph = node ? node->getDagGui() : 0;

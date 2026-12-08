@@ -389,8 +389,6 @@ public:
 
     // The first Scene Graph panel, "sceneGraph", which closing only hides.
     SceneGraphPanel* getSceneGraphPanel() const;
-    MergeConflictPanel* getMergeConflictPanel() const;
-    NodeDiffPanel* getNodeDiffPanel() const;
 
     GeoSpreadsheetPanel* getGeoSpreadsheetPanel() const;
 
@@ -453,15 +451,6 @@ public:
 
     PanelWidget* ensureProgressPanelVisible();
     void ensureScriptEditorVisible();
-
-    /**
-     * @brief Makes the Merge Conflicts panel the current tab of its pane, docking it first, when it
-     * is in none, in a pane holding neither the node graph nor the properties, which it is used with.
-     **/
-    void ensureMergeConflictPanelVisible();
-
-    // Like ensureMergeConflictPanelVisible(), for the Node Diff panel.
-    void ensureNodeDiffPanelVisible();
 
     /*Useful function that saves on disk the image in png format.
        The name of the image will be the hash key of the image.*/
@@ -803,6 +792,12 @@ public Q_SLOTS:
     void onUpdateFromTemplateMenuAboutToShow();
     void onUpdateFromTemplateActionTriggered();
 
+    // Gives each node the count of its merge conflicts as a badge, clearing those that have none left.
+    void refreshMergeConflictBadges();
+
+    // A loaded project replaces the graph the comparison was made against, and makes the nodes to badge.
+    void onProjectLoadedForMerge();
+
 public:
     /**
      * @brief Writes the template import templateKey as its next version in its publish folder.
@@ -853,6 +848,18 @@ public:
      **/
     bool applyTemplateUpdate();
     bool hasPendingTemplateUpdate() const;
+
+    /**
+     * @brief Whether Apply Update leaves the knob named knob of the node nodeId as it is now,
+     * instead of giving it what the update merged. False when no update is pending.
+     **/
+    bool isKnobKeptInUpdate(const std::string& nodeId,
+                            const std::string& knob) const;
+
+    // Sets what isKnobKeptInUpdate() answers for the pending update; does nothing without one.
+    void setKnobKeptInUpdate(const std::string& nodeId,
+                             const std::string& knob,
+                             bool keep);
 
     /**
      * @brief The report of the last update applied, and the file it was appended to, empty when
@@ -923,8 +930,6 @@ public:
 private:
 
     void setCurrentPanelFocus(PanelWidget* widget);
-
-    void ensureSidePanelVisible(PanelWidget* panel);
 
     void noteViewerFocused(ViewerTab* viewer);
 

@@ -324,6 +324,7 @@ Project::importTemplate(const QString& filePath,
         entry.version = 1;
     }
     Serialization::eraseTemplateNodes(&imported.nodes.nodes);
+    Serialization::eraseProjectSettings(&imported);
     entry.base = std::make_shared<Serialization::ProjectSerialization>(imported);
 
     std::list<Serialization::NodeSerializationPtr> nodes;

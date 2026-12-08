@@ -217,9 +217,6 @@ public:
     // Shows the first node with a merge conflict in its graph and opens its popover.
     static bool frameFirstMergeConflict(Gui* gui);
 
-    // Call when a node of this graph was selected or deselected.
-    void noteSelectionChanged();
-
     // Emits selectionChanged once control returns to the event loop.
     void scheduleSelectionChanged();
 

@@ -27,6 +27,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QString>
@@ -58,6 +59,9 @@ typedef std::function<std::vector<Serialization::OpResult>(const std::vector<Ser
 std::vector<Serialization::OpResult> applyAllOrNothing(const ProjectPtr& project,
                                                        const std::vector<Serialization::GraphOp>& ops,
                                                        bool* restored = nullptr);
+
+// Knobs by node ID and knob name.
+typedef std::set<std::pair<std::string, std::string>> KnobPins;
 
 enum class UpdateStatus {
     // The merge changed the graph or raised conflicts.
@@ -91,7 +95,8 @@ struct UpdateResult {
  * @brief Merges a version of a template into the project: base is the import's stored snapshot,
  * mine is the live project, theirs is the template file newPath without its template node. A file
  * whose template ID is not the import's is refused as eTemplateMismatch unless allowMismatch is
- * set. The operations that turn the live graph into the merged one go through applier
+ * set. The knobs in keepMine keep their live state whatever the merge gives them. The
+ * operations that turn the live graph into the merged one go through applier
  * (applyAllOrNothing() when it is empty). When one fails, the graph is put back as it was before
  * the update. When all of them apply, the import's base, path and version become theirs, and the
  * project's saved conflicts become the earlier ones still open plus this merge's; when merging the
@@ -101,7 +106,8 @@ UpdateResult updateFromTemplate(const ProjectPtr& project,
                                 const std::string& templateKey,
                                 const QString& newPath,
                                 const OpApplier& applier = OpApplier(),
-                                bool allowMismatch = false);
+                                bool allowMismatch = false,
+                                const KnobPins& keepMine = KnobPins());
 
 // A published version of a template. date (ISO 8601 UTC) and author are what the file's manifest
 // recorded when it was written, empty when it recorded nothing.
@@ -184,6 +190,8 @@ struct NodeChange {
 
     struct KnobChange {
         std::string name;
+        // The live knob's label, or its name when the live node has no such knob.
+        std::string label;
         // Absent when the knob is at its default on that side.
         std::optional<Serialization::KnobSerialization> before;
         std::optional<Serialization::KnobSerialization> after;

@@ -267,7 +267,8 @@ ProjectMerge::UpdateResult
 updateFromTemplate(Gui* gui,
                    const std::string& templateKey,
                    const QString& path,
-                   bool allowMismatch)
+                   bool allowMismatch,
+                   const ProjectMerge::KnobPins& keepMine)
 {
     const ProjectPtr project = gui->getApp()->getProject();
     QString file = path;
@@ -284,7 +285,7 @@ updateFromTemplate(Gui* gui,
     const ProjectMerge::OpApplier applier = [graph, project, text, command](const std::vector<Serialization::GraphOp>& ops) {
         return ApplyGraphOpsCommand::applyAndRecord(graph, project, ops, text, command);
     };
-    ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project, templateKey, file, applier, allowMismatch);
+    ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project, templateKey, file, applier, allowMismatch, keepMine);
     push(gui, command);
     if (!result.conflicts.empty()) {
         frameRaisedConflicts(gui);

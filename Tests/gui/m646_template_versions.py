@@ -48,7 +48,7 @@ try:
     from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                                   QPlainTextEdit, QPushButton, QTreeWidget)
+                                   QPlainTextEdit, QPushButton)
 
     import guitest as gt
     from guitest import check, require
@@ -92,15 +92,7 @@ try:
         return True
 
     def conflict_rows():
-        found = 0
-        for w in QApplication.allWidgets():
-            try:
-                if isinstance(w, QTreeWidget) and w.objectName() == "mergeConflictTree":
-                    for g in range(w.topLevelItemCount()):
-                        found += w.topLevelItem(g).childCount()
-            except RuntimeError:
-                continue
-        return found
+        return len(app.getMergeConflicts())
 
     def blur(name, x, y, source=None):
         node = app.createNode(BLUR)

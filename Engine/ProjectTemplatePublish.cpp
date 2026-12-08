@@ -274,6 +274,7 @@ Project::publishTemplate(const std::string& key,
     written.templates.clear();
     written.mergeConflicts.clear();
     Serialization::eraseTemplateNodes(&written.nodes.nodes);
+    Serialization::eraseProjectSettings(&written);
     entry.base = std::make_shared<Serialization::ProjectSerialization>(written);
     entry.version = next;
     entry.path = filePath.toStdString();

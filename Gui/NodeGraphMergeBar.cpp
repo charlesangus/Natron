@@ -128,7 +128,7 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
     QPushButton* previousChange = addButton(comparison, _comparison, tr("Previous Change"), "mergeBarPreviousChange", tr("Frame the previous changed node."));
     QPushButton* nextChange = addButton(comparison, _comparison, tr("Next Change"), "mergeBarNextChange", tr("Frame the next changed node."));
     _restoreSelected = addButton(comparison, _comparison, tr("Restore Selected"), "mergeBarRestoreSelected", tr("Bring the selected removed nodes back."));
-    _revertSelected = addButton(comparison, _comparison, tr("Revert Selected"), "mergeBarRevertSelected", tr("Give the selected changed nodes the state the compared version has."));
+    _revertSelected = addButton(comparison, _comparison, tr("Revert Local Changes"), "mergeBarRevertSelected", QString());
     _applyUpdate = addButton(comparison, _comparison, tr("Apply Update"), "mergeBarApplyUpdate",
                              tr("Merge the template version into the graph, keeping the edits made here, and show a report of what changed."));
     _applyUpdate->hide();
@@ -140,11 +140,10 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
     conflicts->setContentsMargins(0, 0, 0, 0);
     conflicts->setSpacing(4);
     _conflictCount = addLabel(conflicts, _conflicts, "mergeBarConflictCount");
-    QPushButton* previousConflict = addButton(conflicts, _conflicts, tr("Previous Conflict"), "mergeBarPreviousConflict", tr("Frame the previous node with a merge conflict."));
-    QPushButton* nextConflict = addButton(conflicts, _conflicts, tr("Next Conflict"), "mergeBarNextConflict", tr("Frame the next node with a merge conflict."));
+    QPushButton* previousConflict = addButton(conflicts, _conflicts, tr("Previous Conflict"), "mergeBarPreviousConflict", tr("Frame the previous node with a merge conflict, or show the project's own conflicts."));
+    QPushButton* nextConflict = addButton(conflicts, _conflicts, tr("Next Conflict"), "mergeBarNextConflict", tr("Frame the next node with a merge conflict, or show the project's own conflicts."));
     QPushButton* allMine = addButton(conflicts, _conflicts, tr("All Mine"), "mergeBarAllMine", tr("Give every merge conflict the state this project had."));
     QPushButton* allTheirs = addButton(conflicts, _conflicts, tr("All Theirs"), "mergeBarAllTheirs", tr("Give every merge conflict the state the template had."));
-    QPushButton* openPanel = addButton(conflicts, _conflicts, tr("Open Panel"), "mergeBarOpenPanel", tr("Show the Merge Conflicts panel."));
     layout->addWidget(_conflicts, 1);
 
     _error = new QLabel(this);
@@ -183,9 +182,6 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
     };
     bindAll(allMine, ProjectMerge::ConflictSide::eMine);
     bindAll(allTheirs, ProjectMerge::ConflictSide::eTheirs);
-    QObject::connect(openPanel, &QPushButton::clicked, this, [this]() {
-        _graph->getGui()->ensureMergeConflictPanelVisible();
-    });
 
     Gui* gui = graph->getGui();
     if (gui) {
@@ -286,6 +282,9 @@ NodeGraphMergeBar::refresh()
             _counts->setText(tr("%1 added, %2 changed, %3 removed, %4 moved").arg(added).arg(changed).arg(removed).arg(moved));
         }
         _applyUpdate->setVisible(update);
+        _revertSelected->setText(MergePicks::revertLabel(gui));
+        _revertSelected->setToolTip(update ? tr("Give the selected changed nodes what the update would make of them, now.")
+                                           : tr("Give the selected changed nodes the state the compared version has."));
         _counts->setToolTip(_counts->text());
         const std::size_t waiting = gui->getApp()->getProject()->getMergeConflicts().size();
         _waitingConflicts->setText((waiting == 1) ? tr("1 merge conflict waiting") : tr("%1 merge conflicts waiting").arg(waiting));

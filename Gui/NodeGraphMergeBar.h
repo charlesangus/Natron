@@ -46,9 +46,11 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief A bar along the bottom of a node graph, below its view. While the Gui shows a graph
  * comparison it names what is compared, counts the added, changed, removed and moved nodes and
- * offers Previous Change, Next Change, Restore Selected, Revert Selected and Clear Comparison.
- * Otherwise, while the project has merge conflicts, it counts them and offers Previous Conflict,
- * Next Conflict, All Mine, All Theirs and Open Panel. It is hidden when there is neither.
+ * offers Previous Change, Next Change, Restore Selected, Revert Local Changes (Take Update in an
+ * update preview) and Clear Comparison. Otherwise, while the project has merge conflicts, it counts
+ * them and offers Previous Conflict, Next Conflict, All Mine and All Theirs; stepping reaches the
+ * conflicts of no node in the graph too, shown in a popover above the bar. It is hidden when
+ * there is neither.
  **/
 class NodeGraphMergeBar
     : public QFrame {

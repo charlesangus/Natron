@@ -165,7 +165,7 @@ public:
         // signals once it is done. They are signalled only when rects comes back not empty; after a
         // failure their state is unknown and the caller makes new ones.
         std::span<const VkSemaphore> waits;
-        std::span<const VkSemaphore> signals;
+        std::span<const VkSemaphore> signalSemaphores;
     };
 
     // The band LiveTextureStore fills the colour of transparent texels over.
@@ -194,6 +194,8 @@ public:
     ~GpuTexelPaint();
     GpuTexelPaint(const GpuTexelPaint&) = delete;
     GpuTexelPaint& operator=(const GpuTexelPaint&) = delete;
+
+    GpuDevice& device() const { return device_; }
 
     // Each submit's wait returns early, failed with VK_INCOMPLETE, once stop returns true.
     void setStop(std::function<bool()> stop);

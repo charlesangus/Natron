@@ -344,7 +344,7 @@ private:
     GpuStatus beginCommandBuffer(VkCommandBuffer& out);
     // A null `cmd` submits the waits alone.
     GpuStatus submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreSubmitInfo> waits, uint64_t timeoutNs,
-                           const std::function<bool()>& stop, std::span<const VkSemaphoreSubmitInfo> signals = {});
+                           const std::function<bool()>& stop, std::span<const VkSemaphoreSubmitInfo> signalSemaphores = {});
     // Hands the submitted work behind `fence`, and everything the context holds, to GpuDevice::retireWhenSignalled().
     void retireWork(VkFence fence);
     std::shared_ptr<void> takeHoldings(std::shared_ptr<void> finalizer);

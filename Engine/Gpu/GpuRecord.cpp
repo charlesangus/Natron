@@ -1493,7 +1493,7 @@ GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>&
 
 GpuStatus
 GpuRecordContext::submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreSubmitInfo> waits, uint64_t timeoutNs,
-                               const std::function<bool()>& stop, std::span<const VkSemaphoreSubmitInfo> signals)
+                               const std::function<bool()>& stop, std::span<const VkSemaphoreSubmitInfo> signalSemaphores)
 {
     GpuDevice& device = registry_.device();
     const VkDevice vk = device.device();
@@ -1509,8 +1509,8 @@ GpuRecordContext::submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreS
     submit.pWaitSemaphoreInfos = waits.data();
     submit.commandBufferInfoCount = cmd ? 1 : 0;
     submit.pCommandBufferInfos = cmd ? &ci : nullptr;
-    submit.signalSemaphoreInfoCount = static_cast<uint32_t>(signals.size());
-    submit.pSignalSemaphoreInfos = signals.data();
+    submit.signalSemaphoreInfoCount = static_cast<uint32_t>(signalSemaphores.size());
+    submit.pSignalSemaphoreInfos = signalSemaphores.data();
     GpuStatus s = device.submit(queue_, std::span<const VkSubmitInfo2>(&submit, 1), fence);
     bool mayBePending = (s.result == VK_ERROR_DEVICE_LOST);
     if (s) {

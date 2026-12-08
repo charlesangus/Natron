@@ -1261,6 +1261,8 @@ struct SceneViewportRenderer::Implementation {
     std::vector<LiveTexturePatch> livePatches;
     std::atomic<bool> livePatchesOwed { false };
     std::atomic<quint64> livePatchUploads { 0 };
+    // Writes live paint into the engine's textures in this context; made and dropped under stageMutex.
+    std::unique_ptr<LivePaintGl> livePaint;
     // The passes the last Storm frame ran, and whether the fill was complete when it began.
     std::atomic<int> lastFramePasses { 0 };
     std::atomic<bool> lastFrameFillComplete { false };
@@ -2689,8 +2691,23 @@ struct SceneViewportRenderer::Implementation {
             patches.swap(livePatches);
             livePatchesOwed = false;
         }
-        if (!patches.empty() && engine && RenderDelegates::isStorm(rendererId)) {
-            uploadLiveTexturePatches(engine->GetHgi(), engineInstanceId, patches);
+        if (!livePaint || !engine || !RenderDelegates::isStorm(rendererId)) {
+            return;
+        }
+        const LiveGlTextures textures = stormLiveTextures(engine->GetHgi(), engineInstanceId);
+        bool uploaded = false;
+        if (!patches.empty()) {
+            livePaint->upload(patches, textures);
+            uploaded = true;
+        }
+#ifdef NATRON_HAVE_GPU
+        QOpenGLContext* context = QOpenGLContext::currentContext();
+        if (context && livePaint->pending()) {
+            livePaint->consume(textures, [context](const char* name) { return (void*)context->getProcAddress(name); });
+            uploaded = true;
+        }
+#endif
+        if (uploaded) {
             livePatchUploads.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -2950,6 +2967,9 @@ struct SceneViewportRenderer::Implementation {
     void releaseEngineHeldGL(bool contextGoes)
     {
         dropEngine();
+        if (livePaint) {
+            livePaint->releaseGL();
+        }
         if (contextGoes) {
             (void)destroyRetiredEngines(true);
         }
@@ -6665,6 +6685,37 @@ quint64
 SceneViewportRenderer::getLivePatchUploadCount() const
 {
     return _imp->livePatchUploads.load(std::memory_order_relaxed);
+}
+
+void
+SceneViewportRenderer::watchLivePaint(const std::function<void()>& arrived)
+{
+    const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
+    // No GL context need be current here: releaseEngineHeldGL() deleted what it made in its own.
+    _imp->livePaint.reset();
+    if (!arrived) {
+        return;
+    }
+    Implementation* imp = _imp.get();
+    _imp->livePaint.reset(new LivePaintGl(
+        // Any engine's: the render thread owns which is this one's, and the frame looks again.
+        [](const std::string& uri) { return !StormTextureBudget::getLiveTextureIdentifiers(std::string(), uri).empty(); },
+        [imp, arrived]() {
+            imp->livePatchesOwed = true;
+            arrived();
+        }));
+}
+
+QString
+SceneViewportRenderer::getLivePaintRung() const
+{
+    return _imp->livePaint ? QString::fromStdString(_imp->livePaint->rung()) : QString();
+}
+
+quint64
+SceneViewportRenderer::getLivePatchReadbacks() const
+{
+    return _imp->livePaint ? _imp->livePaint->readbacks() : 0;
 }
 
 void
@@ -14235,6 +14286,8 @@ SceneViewport::SceneViewport(QWidget* parent)
             imp->postToView([this]() { update(); });
         }
     });
+    // Runs on a painting node's thread.
+    _imp->renderer.watchLivePaint([this, imp = _imp.get()]() { imp->postToView([this]() { update(); }); });
     _imp->renderLoopSignalled = [this, imp = _imp.get()](GLsync fence) {
         imp->postToView([this, fence]() {
             _imp->signalledFence = fence;
@@ -14495,6 +14548,7 @@ SceneViewport::~SceneViewport()
     }
     LiveTextureStore::instance().removePatchListener(_imp->livePatchListener);
     _imp->closeView();
+    _imp->renderer.watchLivePaint(std::function<void()>());
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());
     _imp->geoDisplay->setMeshListener(std::function<void()>());
@@ -14595,6 +14649,8 @@ SceneViewport::publishPaintCounters()
     setProperty("natronLiveTextureMaxVersionsPerKey", QVariant::fromValue<qulonglong>(stats.maxVersionsPerKey));
     setProperty("natronLivePrepareCount", QVariant::fromValue<qulonglong>(stats.prepareCount));
     setProperty("natronPaintPagesBytes", QVariant::fromValue<qulonglong>(TexelPages::sharedResidentBytes()));
+    setProperty("natronLivePaintRung", _imp->renderer.getLivePaintRung());
+    setProperty("natronLivePatchReadbacks", QVariant::fromValue<qulonglong>(_imp->renderer.getLivePatchReadbacks()));
     setProperty("natronCountersPublishedMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
 }
 

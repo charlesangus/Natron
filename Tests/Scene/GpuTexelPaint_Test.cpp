@@ -30,12 +30,19 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -47,6 +54,7 @@
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/tf/token.h>
+#include <pxr/imaging/garch/glApi.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/stage.h>
 
@@ -60,6 +68,9 @@
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
 #include "Engine/Gpu/GpuTexelPaint.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/LivePaintFeed.h"
+#include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Gpu/GpuTestDevice.h"
 #endif
 
@@ -492,6 +503,109 @@ flatWorldAt(double viewX,
     return GfVec3d((viewX / kPaintSpace - 0.5) * kFlatViewHeight, (viewY / kPaintSpace - 0.5) * kFlatViewHeight, 0.);
 }
 
+class ScopedEnv {
+public:
+    // A null value unsets the variable.
+    ScopedEnv(const char* name,
+              const char* value)
+        : _name(name)
+    {
+        const char* old = std::getenv(name);
+        _hadOld = old != nullptr;
+        if (old) {
+            _old = old;
+        }
+        if (value) {
+            ::setenv(name, value, 1);
+        } else {
+            ::unsetenv(name);
+        }
+    }
+
+    ~ScopedEnv()
+    {
+        if (_hadOld) {
+            ::setenv(_name.c_str(), _old.c_str(), 1);
+        } else {
+            ::unsetenv(_name.c_str());
+        }
+    }
+
+private:
+    std::string _name;
+    std::string _old;
+    bool _hadOld = false;
+};
+
+// True when the test must stop: no 4.5 context could be made, which fails the test only under
+// NATRON_TEST_REQUIRE_GL=1.
+bool
+skipWithoutGL()
+{
+    // The dev image's /usr/local glvnd lists only NVIDIA; the system directory holds Mesa. Set before
+    // the first EGL use, as the render thread's context is made once.
+    if (!std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES") && !std::getenv("__EGL_VENDOR_LIBRARY_DIRS") && (::access("/usr/share/glvnd/egl_vendor.d", F_OK) == 0)
+        && (::access("/usr/local/share/glvnd/egl_vendor.d", F_OK) == 0)) {
+        ::setenv("__EGL_VENDOR_LIBRARY_DIRS", "/usr/share/glvnd/egl_vendor.d", 1);
+    }
+    std::string error;
+    if (!HydraRender::contextDescription(&error).empty()) {
+        return false;
+    }
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << error << " (NATRON_TEST_REQUIRE_GL=1)";
+
+        return true;
+    }
+    std::printf("[  SKIPPED ] live paint in GL: %s\n", error.c_str());
+
+    return true;
+}
+
+// A Storm-like texture: a 2D array of the format Storm gives float UDIM tiles, with every mip level.
+GLuint
+makeTextureArray(int size,
+                 int layers,
+                 int levels,
+                 bool half)
+{
+    GLuint texture = 0;
+    glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &texture);
+    glTextureStorage3D(texture, levels, half ? GL_RGBA16F : GL_RGBA32F, size, size, layers);
+    const float zero[4] = { 0.f, 0.f, 0.f, 0.f };
+    for (int level = 0; level < levels; ++level) {
+        glClearTexImage(texture, level, GL_RGBA, GL_FLOAT, zero);
+    }
+
+    return texture;
+}
+
+int
+mipLevels(int size)
+{
+    int levels = 1;
+    while ((size >> levels) > 0) {
+        ++levels;
+    }
+
+    return levels;
+}
+
+std::vector<float>
+readLayer(GLuint texture,
+          int level,
+          int layer,
+          int size)
+{
+    const int width = std::max(1, size >> level);
+    std::vector<float> texels(std::size_t(width) * std::size_t(width) * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glGetTextureSubImage(texture, level, 0, 0, layer, width, width, 1, GL_RGBA, GL_FLOAT, GLsizei(texels.size() * sizeof(float)), texels.data());
+
+    return texels;
+}
+
 class GpuTexelPaintTest : public gputest::SkippableTest {
 protected:
     void SetUp() override
@@ -830,14 +944,14 @@ protected:
         request.below = readBelow;
         request.external = external;
         if (semaphore != VK_NULL_HANDLE) {
-            request.signals = std::span<const VkSemaphore>(&semaphore, 1);
+            request.signalSemaphores = std::span<const VkSemaphore>(&semaphore, 1);
         }
         std::vector<Paint::ComposedRect> rects;
         s = _paint->compose(request, rects);
         if (external && s.ok()) {
             const uint64_t generation = _paint->composedGeneration();
             request.pages = dirty;
-            request.signals = {};
+            request.signalSemaphores = {};
             if (semaphore != VK_NULL_HANDLE) {
                 request.waits = std::span<const VkSemaphore>(&semaphore, 1);
             }
@@ -957,6 +1071,192 @@ protected:
         }
     }
 
+    /**
+     * Paints two strokes into a tile, publishes each to two subscribers on the forced rung, each
+     * writing a layer of its own texture array, and checks every texel the composes wrote against
+     * what they composed. Both subscribers share the render thread's context, the only one a test
+     * has, but each imports into it for itself. A plain GL texture array stands in for Storm's.
+     **/
+    void checkLivePaint(gpu::GlHandoffPath forced)
+    {
+        if (skipWithoutGL()) {
+            return;
+        }
+        const ScopedEnv env("NATRON_VIEWER_HANDOFF", nullptr);
+        LivePaintGl::setForcedRungForTests(forced);
+        struct Unforce {
+            ~Unforce() { LivePaintGl::setForcedRungForTests(std::nullopt); }
+        } unforce;
+
+        const int size = 320;
+        std::vector<MeshData> meshes(1);
+        addQuad(&meshes[0], kFlat, GfVec2d(0.), GfVec2d(1.));
+        ASSERT_NO_FATAL_FAILURE(setMeshes(meshes, std::vector<MeshData>()));
+        const TestCamera camera = makeCamera(orthoCamera(5., kFlatViewHeight), kPaintSpace, kPaintSpace, 256);
+        gpu::GpuStatus s = _paint->setCamera(camera.camera);
+        ASSERT_TRUE(s.ok()) << s.message;
+        _paint->setTileSize(size);
+
+        const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+                float* page = data + i * std::size_t(Paint::kPageFloats);
+                for (int t = 0; t < Paint::kPageTexels; ++t) {
+                    const float alpha = ((t % 7) == 0) ? 0.f : 0.5f;
+                    page[4 * t] = alpha * 0.25f;
+                    page[4 * t + 1] = alpha * 0.5f;
+                    page[4 * t + 2] = alpha * 0.75f;
+                    page[4 * t + 3] = alpha;
+                    page[4 * Paint::kPageTexels + t] = 0.f;
+                }
+            }
+            return true;
+        };
+        std::vector<Paint::PageKey> middle;
+        for (int py = 1; py <= 3; ++py) {
+            for (int px = 1; px <= 3; ++px) {
+                middle.push_back(Paint::PageKey { 1001, 0, px, py });
+            }
+        }
+
+        const std::string uri = "natron://live-paint-test/rgba";
+        LivePaintFeed::Targets targets;
+        LivePaintFeed::Target target;
+        target.uri = uri;
+        target.layer = 0;
+        target.width = size;
+        target.height = size;
+        target.window = RectI(0, 0, size, size);
+        targets[std::make_pair(1001, 0)].push_back(target);
+
+        const int levels = mipLevels(size);
+        const int layers[2] = { 1, 0 };
+        GLuint textures[2] = { 0, 0 };
+        std::unique_ptr<LivePaintGl> consumers[2];
+        for (std::unique_ptr<LivePaintGl>& consumer : consumers) {
+            consumer.reset(new LivePaintGl([uri](const std::string& wanted) { return wanted == uri; }, []() {}));
+        }
+        const auto texturesOf = [&](int i) -> LiveGlTextures {
+            return [&, i](const std::string& wanted, int layer, int width, int height) {
+                std::vector<LiveGlTexture> found;
+                if ((wanted == uri) && (layer == 0) && (width == size) && (height == size)) {
+                    LiveGlTexture live;
+                    live.id = textures[i];
+                    live.layered = true;
+                    live.layer = layers[i];
+                    live.width = size;
+                    live.height = size;
+                    live.levels = levels;
+                    found.push_back(live);
+                }
+                return found;
+            };
+        };
+
+        static const char nodeToken = 0;
+        const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+        LivePaintFeed& feed = LivePaintFeed::instance();
+        std::string error;
+        bool reached = true;
+        std::string reason;
+        ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>& getProcAddress) {
+            for (int i = 0; i < 2; ++i) {
+                textures[i] = makeTextureArray(size, 2, levels, false);
+                consumers[i]->prepare(*_device, getProcAddress);
+                if (consumers[i]->rung() != gpu::overrideName(forced)) {
+                    reached = false;
+                    reason = consumers[i]->rungReason();
+                }
+            }
+        },
+                                             &error))
+            << error;
+        struct Release {
+            std::unique_ptr<LivePaintGl>* consumers;
+            GLuint* textures;
+            const Node* node;
+            ~Release()
+            {
+                std::string error;
+                (void)HydraRender::withContext([this](const std::function<void*(const char*)>&) {
+                    for (int i = 0; i < 2; ++i) {
+                        consumers[i]->releaseGL();
+                        glDeleteTextures(1, &textures[i]);
+                    }
+                },
+                                               &error);
+                LivePaintFeed::instance().endStroke(node);
+                LivePaintFeed::instance().dropNode(node);
+                consumers[0].reset();
+                consumers[1].reset();
+            }
+        } release { consumers, textures, node };
+        if (!reached) {
+            std::printf("[  SKIPPED ] the %s rung is out of reach here: %s\n", gpu::overrideName(forced), reason.c_str());
+
+            return;
+        }
+
+        Paint::Brush brush;
+        brush.color = { 0.8f, 0.3f, 0.1f };
+        brush.gutter = false;
+        for (int round = 0; round < 2; ++round) {
+            Paint::Dab dab;
+            dab.centerX = 480. + 90. * round;
+            dab.centerY = 470. + 30. * round;
+            dab.internalRadius = 50.;
+            dab.externalRadius = 110.;
+            dab.opacity = 0.6;
+            s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, below);
+            ASSERT_TRUE(s.ok()) << s.message;
+
+            Paint::Compose request;
+            request.below = below;
+            std::vector<Paint::ComposedRect> rects;
+            s = feed.publish(node, *_paint, request, targets, &rects);
+            ASSERT_TRUE(s.ok()) << s.message;
+            ASSERT_FALSE(rects.empty());
+            EXPECT_TRUE(consumers[0]->pending() && consumers[1]->pending()) << "round " << round;
+
+            std::vector<float> got[2];
+            ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>& getProcAddress) {
+                for (int i = 0; i < 2; ++i) {
+                    consumers[i]->consume(texturesOf(i), getProcAddress);
+                }
+                for (int i = 0; i < 2; ++i) {
+                    got[i] = readLayer(textures[i], 0, layers[i], size);
+                }
+            },
+                                                 &error))
+                << error;
+            std::vector<float> composed;
+            s = _paint->readComposed(composed);
+            ASSERT_TRUE(s.ok()) << s.message;
+
+            for (int i = 0; i < 2; ++i) {
+                EXPECT_EQ(gpu::overrideName(forced), consumers[i]->rung()) << consumers[i]->rungReason();
+                EXPECT_FALSE(consumers[i]->pending());
+                EXPECT_EQ(0u, consumers[i]->readbacks());
+                int compared = 0;
+                for (const Paint::ComposedRect& rect : rects) {
+                    const RectI inside = RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height).intersect(target.window);
+                    for (int y = inside.y1; y < inside.y2; ++y) {
+                        for (int x = inside.x1; x < inside.x2; ++x) {
+                            const std::size_t from = std::size_t(rect.offset / sizeof(float)) + (std::size_t(y - rect.y) * std::size_t(rect.width) + std::size_t(x - rect.x)) * 4;
+                            ASSERT_LE(from + 4, composed.size());
+                            const float* texel = got[i].data() + (std::size_t(y) * std::size_t(size) + std::size_t(x)) * 4;
+                            for (int c = 0; c < 4; ++c) {
+                                ASSERT_EQ(composed[from + std::size_t(c)], texel[c])
+                                    << "consumer " << i << " round " << round << " texel " << x << ", " << y << " channel " << c;
+                            }
+                            ++compared;
+                        }
+                    }
+                }
+                EXPECT_GT(compared, 3 * 3 * Paint::kPageTexels) << "consumer " << i << " round " << round;
+            }
+        }
+    } // checkLivePaint
+
     std::vector<Paint::Dab> strokeDabs(bool surface) const
     {
         std::vector<Paint::Dab> dabs;
@@ -1058,6 +1358,118 @@ GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedMatchesPatchFrozen)
 {
     checkCompose(true);
 }
+
+GPU_TEST_F(GpuTexelPaintTest, LivePaintZeroCopy)
+{
+    checkLivePaint(gpu::GlHandoffPath::ZeroCopy);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, LivePaintHostSync)
+{
+    checkLivePaint(gpu::GlHandoffPath::ZeroCopyHostSync);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, LivePaintReadback)
+{
+    checkLivePaint(gpu::GlHandoffPath::Readback);
+}
+
+// Overlapping, unaligned patches into a plain GL texture array of Storm's format: every level then
+// matches the whole chain regenerated from the same level 0, with nothing read back to the host.
+class LivePaintMipTest : public ::testing::TestWithParam<bool> {
+};
+
+TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const bool half = GetParam();
+    const int size = 256;
+    const int levels = mipLevels(size);
+    const int layer = 1;
+    const auto texel = [](int x, int y, int c, int seed) {
+        return float(((x * (7 + seed) + y * (13 + c) + c * 5 + seed * 3) % 37)) / 36.f;
+    };
+    const RectI rects[] = { RectI(13, 7, 61, 50), RectI(40, 33, 101, 90), RectI(99, 88, 100, 89), RectI(201, 200, 256, 256), RectI(0, 255, 3, 256) };
+    std::vector<LiveTexturePatch> patches;
+    for (std::size_t r = 0; r < sizeof(rects) / sizeof(rects[0]); ++r) {
+        LiveTexturePatch patch;
+        patch.uri = "natron://live-paint-mips/rgba";
+        patch.layer = layer;
+        patch.width = size;
+        patch.height = size;
+        patch.rect = rects[r];
+        std::shared_ptr<std::vector<float>> rgba = std::make_shared<std::vector<float>>();
+        for (int y = patch.rect.y1; y < patch.rect.y2; ++y) {
+            for (int x = patch.rect.x1; x < patch.rect.x2; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    rgba->push_back(texel(x, y, c, int(r) + 1));
+                }
+            }
+        }
+        patch.rgba = rgba;
+        patches.push_back(patch);
+    }
+
+    std::string error;
+    uint64_t readbacks = 1;
+    ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>&) {
+        const GLuint painted = makeTextureArray(size, 2, levels, half);
+        const GLuint generated = makeTextureArray(size, 2, levels, half);
+        std::vector<float> base(std::size_t(size) * std::size_t(size) * 4);
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    base[(std::size_t(y) * std::size_t(size) + std::size_t(x)) * 4 + std::size_t(c)] = texel(x, y, c, 0);
+                }
+            }
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTextureSubImage3D(painted, 0, 0, 0, layer, size, size, 1, GL_RGBA, GL_FLOAT, base.data());
+        glGenerateTextureMipmap(painted);
+
+        LivePaintGl live([](const std::string&) { return true; }, []() {});
+        live.upload(patches, [&](const std::string&, int at, int width, int height) {
+            std::vector<LiveGlTexture> found;
+            if ((at == layer) && (width == size) && (height == size)) {
+                LiveGlTexture texture;
+                texture.id = painted;
+                texture.layered = true;
+                texture.layer = layer;
+                texture.width = size;
+                texture.height = size;
+                texture.levels = levels;
+                texture.half = half;
+                found.push_back(texture);
+            }
+            return found;
+        });
+        readbacks = live.readbacks();
+
+        glCopyImageSubData(painted, GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, generated, GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, size, size, 2);
+        glGenerateTextureMipmap(generated);
+        for (int level = 0; level < levels; ++level) {
+            const std::vector<float> got = readLayer(painted, level, layer, size);
+            const std::vector<float> want = readLayer(generated, level, layer, size);
+            ASSERT_EQ(want.size(), got.size());
+            for (std::size_t i = 0; i < got.size(); ++i) {
+                const double tolerance = half ? halfUlp(want[i]) : 1e-6;
+                ASSERT_LE(std::abs(double(got[i]) - double(want[i])), tolerance)
+                    << "level " << level << " texel " << (i / 4) % std::size_t(std::max(1, size >> level)) << ", "
+                    << (i / 4) / std::size_t(std::max(1, size >> level)) << " channel " << i % 4;
+            }
+        }
+        live.releaseGL();
+        glDeleteTextures(1, &painted);
+        glDeleteTextures(1, &generated);
+    },
+                                         &error))
+        << error;
+    EXPECT_EQ(0u, readbacks) << "mip levels are rebuilt on the GPU";
+}
+
+INSTANTIATE_TEST_CASE_P(Formats, LivePaintMipTest, ::testing::Values(false, true));
 } // namespace
 
 #endif // NATRON_HAVE_GPU

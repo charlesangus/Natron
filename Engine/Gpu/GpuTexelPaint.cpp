@@ -1680,8 +1680,8 @@ GpuTexelPaint::compose(const Compose& request,
         if (r.ok() && request.external) {
             r = ctx.releaseToExternal(composed_, 0, composed_.size());
         }
-        for (std::size_t i = 0; (i < request.signals.size()) && r.ok(); ++i) {
-            ctx.signalExternalSemaphore(request.signals[i]);
+        for (std::size_t i = 0; (i < request.signalSemaphores.size()) && r.ok(); ++i) {
+            ctx.signalExternalSemaphore(request.signalSemaphores[i]);
         }
         return r;
     });

@@ -106,8 +106,11 @@ public:
     void deleteSemaphore(unsigned int* glSemaphore);
 
     // Signals glSemaphore once every GL command issued so far is done, handing glBuffer over to the
-    // waiting API, and flushes so that the signal is submitted.
+    // waiting API, and flushes so that the signal is submitted. A zero glBuffer hands nothing over.
     GpuStatus signal(unsigned int glSemaphore, unsigned int glBuffer);
+    // Makes the GL commands issued after it wait until glSemaphore is signalled, taking the given buffers
+    // over from the signalling API; glBuffers may be empty for a wait that reads nothing.
+    GpuStatus wait(unsigned int glSemaphore, std::span<const unsigned int> glBuffers);
     // Blocks until every GL command issued so far is done.
     GpuStatus finish();
 

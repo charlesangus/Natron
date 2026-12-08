@@ -29,10 +29,21 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#ifdef NATRON_HAVE_GPU
+namespace gpu {
+class GpuDevice;
+enum class GlHandoffPath;
+}
+#endif
 
 PXR_NAMESPACE_OPEN_SCOPE
 class Hgi;
@@ -66,15 +77,89 @@ void applyStormPtexBudget(PXR_NS::Hgi* hgi);
 
 struct LiveTexturePatch;
 
+// A GL texture image live paint writes into: level 0 and every mip level below it.
+struct LiveGlTexture {
+    unsigned int id = 0;
+    // A layer of a GL_TEXTURE_2D_ARRAY, else a GL_TEXTURE_2D.
+    bool layered = false;
+    int layer = 0;
+    int width = 0;
+    int height = 0;
+    int levels = 1;
+    // GL_RGBA16F, else GL_RGBA32F.
+    bool half = false;
+    // Rows top-down, as Storm reads a flipped texture.
+    bool flip = false;
+    // Straight texels are premultiplied on the way in.
+    bool premultiply = false;
+};
+
+// The images the texels of uri land in: layer, width and height as LiveTexturePatch has them.
+using LiveGlTextures = std::function<std::vector<LiveGlTexture>(const std::string& uri, int layer, int width, int height)>;
+
 /**
- * @brief Writes the texels of patches into the textures the materials of renderInstanceId's Storm
- * engine hold for them, so a stroke shows before its texture is read again. A texture held by no
- * material yet, of other dimensions or of another format is left for that read. Needs the
- * engine's GL context current, between its renders.
+ * @brief The textures the materials of renderInstanceId's Storm engine on hgi hold for a live
+ * texture. A texture held by no material yet, of other dimensions or of another format is left for
+ * its next read. Call with the engine's GL context current, between its renders.
  **/
-void uploadLiveTexturePatches(PXR_NS::Hgi* hgi,
-                              const std::string& renderInstanceId,
-                              const std::vector<LiveTexturePatch>& patches);
+LiveGlTextures stormLiveTextures(PXR_NS::Hgi* hgi, const std::string& renderInstanceId);
+
+/**
+ * @brief Writes live paint into the textures of one GL context, so a stroke shows before its
+ * texture is read again, and rebuilds the mip levels below what it wrote on the GPU.
+ *
+ * With GPU support it subscribes to LivePaintFeed and takes the composed texels by the hand-off
+ * ladder: ZeroCopy imports the composed buffer once per generation and orders its reads with the
+ * feed's semaphores, ZeroCopyHostSync imports it too and ends with a glFinish(), Readback uploads the
+ * texels the feed read back. The rung is chosen for the device of the first delivery, from
+ * NATRON_VIEWER_HANDOFF=zerocopy|hostsync|readback (cpu is readback here) or setForcedRungForTests()
+ * down, and steps down when a rung fails; until it is chosen the feed delivers in host memory.
+ *
+ * Every call but the constructor, the destructor and the counters needs the context current. The
+ * destructor only unsubscribes: releaseGL() first, or the context's own end, frees the GL objects.
+ **/
+class LivePaintGl {
+public:
+    using ProcLoader = std::function<void*(const char*)>;
+
+    // wants picks the live textures the context shows; notify is called from the publishing thread
+    // after each delivery.
+    LivePaintGl(std::function<bool(const std::string& uri)> wants,
+                std::function<void()> notify);
+    ~LivePaintGl();
+    LivePaintGl(const LivePaintGl&) = delete;
+    LivePaintGl& operator=(const LivePaintGl&) = delete;
+
+    // Writes the texels of patches as the Readback rung writes a delivery.
+    void upload(const std::vector<LiveTexturePatch>& patches, const LiveGlTextures& textures);
+
+#ifdef NATRON_HAVE_GPU
+    // Whether the feed has a delivery for this context. Any thread.
+    bool pending() const;
+    // Writes every delivery waiting, choosing the rung first if it is not yet.
+    void consume(const LiveGlTextures& textures, const ProcLoader& loader);
+    // Chooses the rung for device now, rather than at the first delivery.
+    void prepare(gpu::GpuDevice& device, const ProcLoader& loader);
+    // Makes every rung choice start at path, or follow NATRON_VIEWER_HANDOFF again when empty.
+    static void setForcedRungForTests(std::optional<gpu::GlHandoffPath> path);
+#endif
+
+    // Deletes every GL object made in the context; later calls make them again.
+    void releaseGL();
+
+    // The rung, as NATRON_VIEWER_HANDOFF names it, empty until chosen. Any thread.
+    std::string rung() const;
+    // Why the rung is below ZeroCopy. Any thread.
+    std::string rungReason() const;
+    // The levels read back to the host to rebuild mip levels below them, which happens only where the
+    // context cannot run the GPU pass. Any thread.
+    uint64_t readbacks() const;
+
+    struct Implementation;
+
+private:
+    std::unique_ptr<Implementation> _imp;
+};
 
 NATRON_NAMESPACE_EXIT
 

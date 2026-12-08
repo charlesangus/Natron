@@ -112,6 +112,18 @@ samUserPromptLimit(int slots)
     return slots - SegmentationPrompts::kSamNotAPointSlots - SegmentationPrompts::kSamRefinementSlots;
 }
 
+int
+checkedSamUserPromptLimit(const ModelConfig& config)
+{
+    const int slots = attributeInt(config, "prompt_points", SegmentationPrompts::kSamDefaultSlots);
+    const int limit = samUserPromptLimit(slots);
+    if (limit < 1) {
+        throw AiError("The model " + config.id + " has " + std::to_string(slots) + " prompt points, too few to segment with.");
+    }
+
+    return limit;
+}
+
 uint32_t
 readLittleEndian32(const std::vector<uint8_t>& bytes,
                    std::size_t offset)
@@ -859,11 +871,12 @@ Segmenter::Segmenter(const std::string& encoderPath,
         _biasInput = bias.name;
         _hasMaskInput = decInputs[nEnc + 3].name;
         _promptSlots = attributeInt(config, "prompt_points", SegmentationPrompts::kSamDefaultSlots);
-        _userPromptLimit = samUserPromptLimit(_promptSlots);
-        if (_userPromptLimit < 1) {
-            throw AiError("The model " + config.id + " has " + std::to_string(_promptSlots) + " prompt points, too few to segment with.");
-        }
+        _userPromptLimit = checkedSamUserPromptLimit(config);
         const std::string weightsName = attributeString(config, "prompt_encoder", "prompt_encoder.bin");
+        if (weightsName.empty() || (std::filesystem::path(weightsName).filename() != std::filesystem::path(weightsName))) {
+            throw AiError("The model " + config.id + " names its prompt-encoder weights \"" + weightsName
+                          + "\", which is not a file name beside the decoder.");
+        }
         _promptWeights = SegmentationPrompts::readSamWeights((std::filesystem::path(decoderPath).parent_path() / weightsName).string());
         if ((embeddings.shape.size() != 3) || (embeddings.shape[1] != _promptSlots) || (embeddings.shape[2] != _promptWeights.embedDim)) {
             throw AiError(decoderPath + " takes " + embeddings.name + " shaped " + Tensor::shapeString(embeddings.shape) + " where [1, "
@@ -1123,7 +1136,33 @@ Segmenter::userPromptLimit(const ModelConfig& config)
         return 0;
     }
 
-    return std::max(1, samUserPromptLimit(attributeInt(config, "prompt_points", SegmentationPrompts::kSamDefaultSlots)));
+    return checkedSamUserPromptLimit(config);
+}
+
+void
+Segmenter::selectModelFiles(const std::vector<std::string>& files,
+                            std::string* encoderPath,
+                            std::string* decoderPath)
+{
+    encoderPath->clear();
+    decoderPath->clear();
+    for (const std::string& file : files) {
+        const std::filesystem::path path(file);
+        const std::string extension = path.extension().string();
+        if ((extension != ".onnx") && (extension != ".param")) {
+            continue;
+        }
+        const std::string name = path.filename().string();
+        const std::string stem = name.substr(0, name.find('.'));
+        if (stem == "encoder") {
+            *encoderPath = file;
+        } else if (stem == "decoder") {
+            *decoderPath = file;
+        }
+    }
+    if (encoderPath->empty() || decoderPath->empty()) {
+        throw AiError(std::string("The model package lacks its ") + (encoderPath->empty() ? "encoder" : "decoder") + " graph.");
+    }
 }
 
 void

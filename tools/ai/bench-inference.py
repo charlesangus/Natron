@@ -25,7 +25,8 @@ Engines, per model file and input size:
 Each cell is the median of --reps timed runs after one warm-up run, in ms, with the error against
 ort's output: max abs, max abs relative to the reference's largest magnitude, and mean abs relative
 to the 99th percentile of the reference's magnitude. The warm-up run is the one checked. `ort-self` repeats ort; a
-difference other than 0 is marked `nondet` in the markdown. A Vulkan device that is software
+difference other than 0 is marked `nondet` in the markdown. With --reference-manifest it repeats the
+reference graph instead and is labelled "(reference repeat)", not a determinism check of the candidate. A Vulkan device that is software
 (llvmpipe) gets one run of the first case only, flagged `sw`, because its time says nothing about a
 GPU. Where an engine cannot run a model the cell says why in one word: `unavailable`, `skipped`,
 `not-converted` or `error`, and the report json has the message. A cell whose output holds NaN or
@@ -740,13 +741,15 @@ def fmt_cell(r):
     return cell
 
 
-def fmt_self(r):
+def fmt_self(r, of_reference=False):
     if r is None:
         return "-"
     if r.get("status") != "ok":
         return r.get("status", "-")
     if "maxAbs" not in r:
         return "no comparison"
+    if of_reference:
+        return "%g (reference repeat)" % r["maxAbs"] + (" ref nondet" if r["maxAbs"] != 0 else "")
     return "%g" % r["maxAbs"] + (" nondet" if r["maxAbs"] != 0 else "")
 
 
@@ -766,7 +769,7 @@ def markdown(report):
                     continue
                 lines.append("| %s | %s | %s | %s | %s |" % (
                     mid, fname, label, " | ".join(fmt_cell(res["engines"].get(e)) for e in ENGINES),
-                    fmt_self(res["engines"].get("ort-self"))))
+                    fmt_self(res["engines"].get("ort-self"), res.get("ortSelfOf") == "reference")))
     return "\n".join(lines) + "\n"
 
 
@@ -1036,6 +1039,8 @@ def main():
                 if distinct:
                     res["ort-self"] = run_isolated(args.engine_timeout, "ort", args, vk, ref_paths, ref_inputs, ref_outputs, ref_case, ref, True)[0]
                 cases_out[case.label] = {"engines": res}
+                if distinct:
+                    cases_out[case.label]["ortSelfOf"] = "reference"
 
     report["seconds"] = round(time.time() - t_start, 1)
     if args.fragment:

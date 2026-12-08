@@ -768,6 +768,20 @@ TEST_F(AiSegmentation, SamPaddingSlotsLeaveTheMaskAsTheLiveSlotsMakeIt)
     }
 }
 
+TEST_F(AiSegmentation, ModelFilesAreChosenByStemNotPosition)
+{
+    std::string encoder, decoder;
+
+    Segmenter::selectModelFiles({ "/p/decoder.onnx", "/p/encoder.onnx", "/p/prompt_encoder.bin" }, &encoder, &decoder);
+    EXPECT_EQ("/p/encoder.onnx", encoder);
+    EXPECT_EQ("/p/decoder.onnx", decoder);
+    Segmenter::selectModelFiles({ "/p/decoder.ncnn.param", "/p/encoder.ncnn.param", "/p/prompt_encoder.bin" }, &encoder, &decoder);
+    EXPECT_EQ("/p/encoder.ncnn.param", encoder);
+    EXPECT_EQ("/p/decoder.ncnn.param", decoder);
+    EXPECT_THROW(Segmenter::selectModelFiles({ "/p/decoder.onnx", "/p/prompt_encoder.bin" }, &encoder, &decoder), AiError);
+    EXPECT_THROW(Segmenter::selectModelFiles({ "/p/encoder.onnx" }, &encoder, &decoder), AiError);
+}
+
 TEST_F(AiSegmentation, SamRefusesMorePromptsThanItsLimit)
 {
     const std::string message = "This model takes at most 26 prompt points, a box counting as two: remove a prompt or clear.";
@@ -874,6 +888,9 @@ TEST_F(AiSegmentation, DecodersAndWeightsOutsideTheContractAreRefused)
               aiErrorOf([] { fakeSam(",\"prompt_points\":32,\"prompt_encoder\":\"no-such-prompt-encoder.bin\""); }).find("missing"));
     // The decoder takes 32 slots.
     EXPECT_FALSE(aiErrorOf([] { fakeSam(std::string(",\"prompt_points\":16,\"prompt_encoder\":\"") + kSamWeights + "\""); }).empty());
+    EXPECT_NE(std::string::npos,
+              aiErrorOf([] { fakeSam(std::string(",\"prompt_points\":32,\"prompt_encoder\":\"../") + kSamWeights + "\""); }).find("not a file name"));
+    EXPECT_THROW(Segmenter::userPromptLimit(fakeConfig("sam2", ",\"prompt_points\":3")), AiError);
     // Without the attributes, prompt_encoder.bin is looked for and is not there.
     EXPECT_FALSE(aiErrorOf([] { fakeSam(std::string()); }).empty());
     EXPECT_TRUE(aiErrorOf([] { fakeSam(); }).empty());

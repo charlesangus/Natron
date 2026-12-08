@@ -931,10 +931,9 @@ RotoObjectSelect::runJob(Job* job)
         }
 
         if (!job->segmenter || (job->segmenterModelId != job->key.modelId)) {
-            if (job->model.files.size() < 2) {
-                throw std::runtime_error("The model package lacks its encoder or decoder.");
-            }
-            job->segmenter = std::make_shared<Segmenter>(job->model.files[0], job->model.files[1], job->model.config,
+            std::string encoderPath, decoderPath;
+            Segmenter::selectModelFiles(job->model.files, &encoderPath, &decoderPath);
+            job->segmenter = std::make_shared<Segmenter>(encoderPath, decoderPath, job->model.config,
                                                          AiSessionOptions::forModel(*job->model.entry, AiGraphOptimization::eAll));
             job->segmenterModelId = job->key.modelId;
         }

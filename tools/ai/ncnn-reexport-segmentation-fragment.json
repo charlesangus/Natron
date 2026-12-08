@@ -7,10 +7,10 @@
       "name": "SAM 2.1 Hiera Tiny",
       "package": "mask-object-sam21-tiny.ncnn",
       "files": [
-        "decoder.ncnn.param",
-        "decoder.ncnn.bin",
         "encoder.ncnn.param",
         "encoder.ncnn.bin",
+        "decoder.ncnn.param",
+        "decoder.ncnn.bin",
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-tiny.ncnn.dtmodel",
@@ -31,10 +31,10 @@
       "name": "SAM 2.1 Hiera Small",
       "package": "mask-object-sam21-small.ncnn",
       "files": [
-        "decoder.ncnn.param",
-        "decoder.ncnn.bin",
         "encoder.ncnn.param",
         "encoder.ncnn.bin",
+        "decoder.ncnn.param",
+        "decoder.ncnn.bin",
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-small.ncnn.dtmodel",
@@ -55,10 +55,10 @@
       "name": "SAM 2.1 Hiera Base Plus",
       "package": "mask-object-sam21-base-plus.ncnn",
       "files": [
-        "decoder.ncnn.param",
-        "decoder.ncnn.bin",
         "encoder.ncnn.param",
         "encoder.ncnn.bin",
+        "decoder.ncnn.param",
+        "decoder.ncnn.bin",
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-base-plus.ncnn.dtmodel",
@@ -79,10 +79,10 @@
       "name": "SegNext ViT-B SAx2 HQ",
       "package": "mask-object-segnext-b2hq.ncnn",
       "files": [
-        "decoder.ncnn.param",
-        "decoder.ncnn.bin",
         "encoder.ncnn.param",
-        "encoder.ncnn.bin"
+        "encoder.ncnn.bin",
+        "decoder.ncnn.param",
+        "decoder.ncnn.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-segnext-b2hq.ncnn.dtmodel",
       "sha256": "72801360a1f054712f9bc806d647b86b88f2df3fb395ed82471d07b518c8cabc",
@@ -101,8 +101,8 @@
       "name": "SAM 2.1 Hiera Tiny",
       "package": "mask-object-sam21-tiny",
       "files": [
-        "decoder.onnx",
         "encoder.onnx",
+        "decoder.onnx",
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-tiny.dtmodel",
@@ -120,8 +120,8 @@
       "name": "SAM 2.1 Hiera Small",
       "package": "mask-object-sam21-small",
       "files": [
-        "decoder.onnx",
         "encoder.onnx",
+        "decoder.onnx",
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-small.dtmodel",
@@ -139,8 +139,8 @@
       "name": "SAM 2.1 Hiera Base Plus",
       "package": "mask-object-sam21-base-plus",
       "files": [
-        "decoder.onnx",
         "encoder.onnx",
+        "decoder.onnx",
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-base-plus.dtmodel",
@@ -158,8 +158,8 @@
       "name": "SegNext ViT-B SAx2 HQ",
       "package": "mask-object-segnext-b2hq",
       "files": [
-        "decoder.onnx",
-        "encoder.onnx"
+        "encoder.onnx",
+        "decoder.onnx"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-segnext-b2hq.dtmodel",
       "sha256": "3eefe471c4d5b1170306d8f578fd0b0c9abc922b8b2b62cff46a6e9faedf6fcf",

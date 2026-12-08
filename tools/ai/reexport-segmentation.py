@@ -1475,7 +1475,7 @@ def run_package(model_id, args, upstreams, rep):
         if not same:
             rep["failures"].append("a second packaging gave different bytes")
     rep["package"] = {"file": target.name, "sha256": digest, "size": target.stat().st_size,
-                      "members": sorted(members)}
+                      "members": list(members)}
     shutil.rmtree(next(iter(shipped.values())).parent, ignore_errors=True)
 
 

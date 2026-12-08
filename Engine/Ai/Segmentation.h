@@ -227,6 +227,14 @@ public:
      **/
     static int userPromptLimit(const ModelConfig& config);
 
+    /**
+     * @brief The encoder and decoder graphs among a resolved package's files, found by file stem
+     * (encoder.onnx, encoder.ncnn.param) whatever their order. Throws AiError when either is missing.
+     **/
+    static void selectModelFiles(const std::vector<std::string>& files,
+                                 std::string* encoderPath,
+                                 std::string* decoderPath);
+
     Arch arch() const
     {
         return _arch;

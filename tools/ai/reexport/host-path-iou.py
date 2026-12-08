@@ -22,7 +22,7 @@ for two prompts: one positive click at the crop centre, and a box over the crop'
 run's mask is the one Segmenter keeps (highest iou_predictions, first on ties), thresholded at logit
 0 at the decoder's 256x256 resolution; the IoU against the reference's mask is reported, plus whether
 the same mask index was picked and the IoU of every mask index. The target is IoU >= --target on
-ncnn-vk32; the others are reported.
+both ort-reexport and ncnn-vk32 for every prompt; the others are reported.
 """
 
 import argparse
@@ -40,7 +40,7 @@ CROP = REPO / "Tests" / "fixtures" / "moonray-texture.png"
 INPUT_SIZE = 1024
 IMAGE_MEAN = np.array([123.675, 116.28, 103.53], np.float32)
 IMAGE_STD = np.array([58.395, 57.12, 57.375], np.float32)
-JUDGED = "ncnn-vk32"
+JUDGED = ["ort-reexport", "ncnn-vk32"]
 CANDIDATES = ["ort-reexport", "ncnn-vk32", "ncnn-vk16", "ncnn-vk16s"]
 
 
@@ -269,7 +269,7 @@ def main():
     if vk.get("displayDropped"):
         print("vulkan: found only without DISPLAY=%s" % vk["displayDropped"], flush=True)
     report = {"crop": str(CROP.relative_to(REPO)), "cropSize": [width, height], "target": float(args.target),
-              "judged": JUDGED, "threshold": "logit > 0 at the decoder's 256x256 output", "vulkan": vk, "models": {}}
+              "judged": " and ".join(JUDGED), "threshold": "logit > 0 at the decoder's 256x256 output", "vulkan": vk, "models": {}}
     failed = []
     for model_id in sam:
         package = packages[model_id]
@@ -279,9 +279,11 @@ def main():
                             args.converted / "ncnn" / package, image, scale, prompts, vk, args.threads, args.engine_timeout)
         except Exception as exc:
             res = {"package": package, "error": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
-        judged = res.get("engines", {}).get(JUDGED, {})
-        ious = [float(judged[p]["iou"]) for p in prompts if p in judged]
-        res["pass"] = bool(len(ious) == len(prompts) and min(ious) >= args.target)
+        ious = []
+        for engine in JUDGED:
+            judged = res.get("engines", {}).get(engine, {})
+            ious += [float(judged[p]["iou"]) for p in prompts if p in judged]
+        res["pass"] = bool(len(ious) == len(JUDGED) * len(prompts) and min(ious) >= args.target)
         if not res["pass"]:
             failed.append(model_id)
         for label, cell in res.get("engines", {}).items():
@@ -295,7 +297,7 @@ def main():
         report["models"][model_id] = res
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n")
-    print("%d SAM model(s), %d below IoU %.2f on %s: %s" % (len(sam), len(failed), args.target, JUDGED, ", ".join(failed) or "none"))
+    print("%d SAM model(s), %d below IoU %.2f on %s: %s" % (len(sam), len(failed), args.target, " and ".join(JUDGED), ", ".join(failed) or "none"))
     sys.exit(1 if failed or not sam else 0)
 
 

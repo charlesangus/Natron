@@ -17,7 +17,9 @@ and host-path-iou.json. A model is kept when
     fp16Storage as the filter set them),
   - ORT CPU and OpenVINO f32 on the re-exported ONNX are within the same tolerances of the original
     package on ORT CPU on every case (OpenVINO's default precision is reported, not judged), and
-  - for SAM, the host path reached the IoU target on ncnn-vk32 for every prompt.
+  - for SAM, the host path reached the IoU target on both ort-reexport and ncnn-vk32 for every prompt,
+  - the conversion rerun was byte-identical, and
+  - the first model file of each entry is the encoder (Segmenter's callers take the encoder first).
 For every kept model it copies <package>.ncnn.dtmodel and the re-exported <id>.dtmodel to
 <out>/staged/segmentation/ and writes <out>/ncnn-reexport-segmentation-fragment.json (a copy goes
 beside the staged packages): the ncnn entries in the layout of tools/ai/ncnn-manifest-fragment.json,
@@ -39,6 +41,7 @@ FRAGMENT_NAME = "ncnn-reexport-segmentation-fragment.json"
 NCNN_KEYS = ["id", "sourceId", "task", "name", "package", "files", "url", "sha256", "size", "weightsLicence",
              "trainingDataLicence", "osaid", "cardUrl", "default", "fp16", "fp16Storage"]
 ONNX_JUDGED = ["ort", "ov-f32"]
+PROMPTS = ("click", "box")
 ENGINE_SUMMARY = ["ort", "ov", "ov-f32", "ncnn-cpu", "ncnn-vk32", "ncnn-vk16s", "ncnn-vk16"]
 
 
@@ -164,14 +167,27 @@ def md_table(header, rows):
     return lines
 
 
-def vk16s_below_target(iou_rep, mid):
-    """Prompts whose ncnn-vk16s IoU is below the target, comma-joined; "" when none or not measured."""
+def host_path_failure(iou_rep, mid, engine):
+    """Why an engine's host-path cell cannot back a precision option for a model: it is missing, errored,
+    lacks a prompt, or is below the target. "" when every prompt reached the target."""
     res = (iou_rep or {}).get("models", {}).get(mid, {})
-    cell = res.get("engines", {}).get("ncnn-vk16s")
-    if not cell or "error" in cell:
-        return ""
+    cell = res.get("engines", {}).get(engine)
+    if not cell:
+        return "%s host path not measured" % engine
+    if "error" in cell:
+        return "%s host path errored: %s" % (engine, cell["error"])
     target = iou_rep.get("target", 0.0)
-    return ", ".join(p for p, c in cell.items() if isinstance(c, dict) and "iou" in c and c["iou"] < target)
+    missing = [p for p in PROMPTS if not isinstance(cell.get(p), dict) or "iou" not in cell[p]]
+    if missing:
+        return "%s host path lacks %s" % (engine, ", ".join(missing))
+    low = [p for p in PROMPTS if cell[p]["iou"] < target]
+    if low:
+        return "%s IoU below %s on %s" % (engine, target, ", ".join(low))
+    return ""
+
+
+def first_stem(files, suffixes):
+    return next((Path(f).stem.split(".")[0] for f in files if f.endswith(suffixes)), None)
 
 
 def stage(args):
@@ -213,6 +229,10 @@ def stage(args):
         ncnn = ncnn_kept.get(mid)
         if ncnn is None:
             why.append("ncnn parity filter: %s" % verdicts.get(mid + "-ncnn", {}).get("why", "no verdict (bench or conversion missing)"))
+        for label, names, suffixes in (("re-exported entry", entry.get("files", []), (".onnx",)),
+                                       ("ncnn entry", (ncnn or {}).get("files", []), (".param",))):
+            if names and first_stem(names, suffixes) != "encoder":
+                why.append("%s lists %s first, not the encoder" % (label, first_stem(names, suffixes)))
         onnx_why = onnx_parity(bench, files, max_tol, mean_tol)
         if onnx_why:
             why.append("re-exported ONNX: %s" % onnx_why)
@@ -230,6 +250,8 @@ def stage(args):
             why.append("re-exported package missing at %s" % entry["url"])
         if not ncnn_zip.is_file():
             why.append("converted package missing at %s" % ncnn_zip)
+        if same.get(package, {}).get("identical") is not True:
+            why.append("conversion rerun not byte-identical (%s)" % {False: "differs", None: "not checked"}[same.get(package, {}).get("identical")])
         decision = {"kept": not why, "why": why, "deterministic": same.get(package, {}).get("identical")}
         decisions[mid] = decision
         if why:
@@ -246,11 +268,14 @@ def stage(args):
             (staged_dir / onnx_src.name).unlink()
             continue
         nent = {k: ncnn[k] for k in NCNN_KEYS if k in ncnn}
-        if mid.startswith("mask-object-sam") and nent.get("fp16Storage"):
-            low = vk16s_below_target(iou_rep, mid)
-            if low:
-                nent["fp16Storage"] = False
-                decision["why"].append("fp16Storage dropped: ncnn-vk16s IoU below %s on %s" % ((iou_rep or {}).get("target"), low))
+        if mid.startswith("mask-object-sam"):
+            for option, engine in (("fp16Storage", "ncnn-vk16s"), ("fp16", "ncnn-vk16")):
+                if not nent.get(option):
+                    continue
+                failure = host_path_failure(iou_rep, mid, engine)
+                if failure:
+                    nent[option] = False
+                    decision["why"].append("%s dropped: %s" % (option, failure))
         nent["url"] = "%s/%s" % (base, ncnn_zip.name)
         ncnn_entries.append(nent)
         oent = dict(entry)
@@ -306,7 +331,7 @@ def write_markdown(bench, out, args, bench_rep, convert_rep, iou_rep, same, deci
     if iou_rep:
         L += ["## SAM host path", "",
               "Crop %s (%dx%d), fitted into 1024 as Segmenter::preprocess does; mask = highest iou_prediction, %s. "
-              "Reference: original package on ORT CPU with point_coords/point_labels. Target IoU >= %s on %s." % (
+              "Reference: original package on ORT CPU with point_coords/point_labels. Target IoU >= %s on %s, every prompt." % (
                   iou_rep["crop"], iou_rep["cropSize"][0], iou_rep["cropSize"][1], iou_rep["threshold"], iou_rep["target"],
                   iou_rep["judged"]), ""]
         rows = []

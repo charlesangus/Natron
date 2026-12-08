@@ -23,3 +23,4 @@ Acceptance sketch:
 ## Decisions
 
 - 2026-12-07 — Queue model B: a region with any raster member records wholly on the graphics queue; compute-only regions keep the async compute queue (user, 2026-12-07). The readback model (R1/R2/R3) is still open.
+- 2026-12-07 — Readback model R2: LensFlare's ghost preprocess (cull, divisions, grid fit) runs before the region records — CPU or its own small GPU submission — cached per light direction; no mid-region sync point. Checked: preprocess reads only knobs and light direction; the optional Ghost Aperture and Starburst Aperture image inputs feed only the raster and starburst passes, so R2 holds whether LensFlare heads a region or sits inside one behind a GPU-resident aperture input (user, 2026-12-07).

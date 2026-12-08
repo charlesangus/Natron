@@ -1016,7 +1016,6 @@ future core work has solid ground to build on.
     - No-overlap layout is part of this round, not a separate milestone.
     - The version list rescans on events: panel open, template-import changes, name or folder edits, and the first menu open. There is no watcher or timer. All of these rescans give way to a Refresh button.
     - Plan: `.local/tmp/f33-uat3-plan.md`. Batches: B1 diff correctness, B2 panels and popover, B3 update flow, B4 layout room.
-- **M826 - Raster In The Region Recorder: readback model (/cat-plan, 2026-12-07):** queue model B chosen (user). Still open: how LensFlare gets its per-light ghost preprocess statistics inside a region — R1 mid-region readback, R2 compute before the region, R3 ghost selection on the GPU. Trade-offs put to the user 2026-12-07; planner recommends R2.
 
 
 

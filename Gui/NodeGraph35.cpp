@@ -29,8 +29,11 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <iterator>
 #include <limits>
+#include <list>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -53,6 +56,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
+#include "Engine/TemplateNode.h"
 #include "Engine/TimeLine.h"
 
 #include "Gui/ActionShortcuts.h"
@@ -61,13 +65,16 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/LoopBlockOverlay.h"
 #include "Gui/Menu.h"
+#include "Gui/MergePicks.h"
 #include "Gui/NodeGraphStacking.h"
 #include "Gui/NodeGui.h"
 #include "Gui/PortNodeGui.h"
 #include "Gui/SequenceFileDialog.h"
 
 #include "Global/QtCompat.h"
+#include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -795,6 +802,158 @@ NodeGraph::showMenu(const QPoint & pos)
     QObject::connect( frameAllNodes, SIGNAL(triggered()), this, SLOT(centerOnAllNodes()) );
     viewMenu->addAction(frameAllNodes);
 
+    viewMenu->addSeparator();
+    QAction* nextConflict = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNextMergeConflict,
+                                                   kShortcutDescActionGraphNextMergeConflict, viewMenu);
+    nextConflict->setObjectName(QString::fromUtf8("actionGraphNextMergeConflict"));
+    QObject::connect(nextConflict, SIGNAL(triggered()), this, SLOT(goToNextMergeConflict()));
+    viewMenu->addAction(nextConflict);
+    QAction* previousConflict = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphPreviousMergeConflict,
+                                                       kShortcutDescActionGraphPreviousMergeConflict, viewMenu);
+    previousConflict->setObjectName(QString::fromUtf8("actionGraphPreviousMergeConflict"));
+    QObject::connect(previousConflict, SIGNAL(triggered()), this, SLOT(goToPreviousMergeConflict()));
+    viewMenu->addAction(previousConflict);
+    // A comparison hides the conflicts until it is cleared.
+    nextConflict->setEnabled(!getGui()->getGraphComparison());
+    previousConflict->setEnabled(!getGui()->getGraphComparison());
+    QAction* nextChange = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphNextComparisonChange,
+                                                 kShortcutDescActionGraphNextComparisonChange, viewMenu);
+    nextChange->setObjectName(QString::fromUtf8("actionGraphNextComparisonChange"));
+    QObject::connect(nextChange, SIGNAL(triggered()), this, SLOT(goToNextComparisonChange()));
+    viewMenu->addAction(nextChange);
+    QAction* previousChange = new ActionWithShortcut(kShortcutGroupNodegraph, kShortcutIDActionGraphPreviousComparisonChange,
+                                                     kShortcutDescActionGraphPreviousComparisonChange, viewMenu);
+    previousChange->setObjectName(QString::fromUtf8("actionGraphPreviousComparisonChange"));
+    QObject::connect(previousChange, SIGNAL(triggered()), this, SLOT(goToPreviousComparisonChange()));
+    viewMenu->addAction(previousChange);
+
+    // The actions on one template apply when the selected nodes that belong to a template, as its
+    // hull counts them, all belong to the same one. Add to Template takes the selected nodes that
+    // belong to no template, Remove from Template the selected members, each out of its own.
+    const ProjectPtr project = getGui()->getApp()->getProject();
+    NodesList graphNodes;
+    {
+        const NodesGuiList& all = getAllActiveNodes();
+        for (NodesGuiList::const_iterator it = all.begin(); it != all.end(); ++it) {
+            if (NodePtr node = (*it)->getNode()) {
+                graphNodes.push_back(node);
+            }
+        }
+    }
+    const LoopBlockOverlay::TemplateHulls hulls = LoopBlockOverlay::templateHulls(graphNodes, project);
+    std::string templateKey;
+    std::set<std::string> candidates;
+    bool anyMember = false;
+    NodesList toAdd;
+    std::map<std::string, NodesList> toRemove;
+    for (const NodeGuiPtr& gui : selectedNodes) {
+        const NodePtr node = gui->getNode();
+        if (!node) {
+            continue;
+        }
+        const bool isTemplate = dynamic_cast<TemplateNode*>(node->getEffectInstance().get()) != 0;
+        const std::set<std::string> keys = LoopBlockOverlay::templatesOf(node, hulls);
+        if (keys.empty()) {
+            if (!isTemplate) {
+                toAdd.push_back(node);
+            }
+            continue;
+        }
+        if (!anyMember) {
+            candidates = keys;
+            anyMember = true;
+        } else {
+            std::set<std::string> common;
+            std::set_intersection(candidates.begin(), candidates.end(), keys.begin(), keys.end(), std::inserter(common, common.end()));
+            candidates.swap(common);
+        }
+        if (!isTemplate) {
+            for (const std::string& key : keys) {
+                if (project->hasTemplateImport(key)) {
+                    toRemove[key].push_back(node);
+                }
+            }
+        }
+    }
+    if ((candidates.size() == 1) && project->hasTemplateImport(*candidates.begin())) {
+        templateKey = *candidates.begin();
+    }
+    const std::list<Serialization::TemplateImportSerialization> imports = project->getTemplateImports();
+    // With one template in view there is no doubt which one to add to.
+    std::string addKey = templateKey;
+    if (addKey.empty() && (imports.size() == 1)) {
+        addKey = imports.front().key;
+    }
+
+    QAction* updateToLatestAction = 0;
+    QAction* updateFromFileAction = 0;
+    QAction* compareWithTemplateBaseAction = 0;
+    QAction* addToTemplateAction = 0;
+    QAction* removeFromTemplateAction = 0;
+    QMenu* updateToVersionMenu = 0;
+    QMenu* addToTemplateMenu = 0;
+    if (!templateKey.empty()) {
+        _imp->_menu->addSeparator();
+        updateToLatestAction = _imp->_menu->addAction(tr("Update to Latest"));
+        updateToLatestAction->setObjectName(QString::fromUtf8("actionGraphUpdateToLatest"));
+        updateToVersionMenu = _imp->_menu->addMenu(tr("Update to Version"));
+        updateToVersionMenu->setObjectName(QString::fromUtf8("menuGraphUpdateToVersion"));
+        updateFromFileAction = _imp->_menu->addAction(tr("Update from File..."));
+        updateFromFileAction->setObjectName(QString::fromUtf8("actionGraphUpdateFromFile"));
+        compareWithTemplateBaseAction = _imp->_menu->addAction(tr("Compare with Base"));
+        compareWithTemplateBaseAction->setObjectName(QString::fromUtf8("actionGraphCompareWithTemplateBase"));
+
+        TemplateNode* templateEffect = 0;
+        if (NodePtr templateNode = project->findTemplateNode(templateKey)) {
+            templateEffect = dynamic_cast<TemplateNode*>(templateNode->getEffectInstance().get());
+        }
+        const bool scanned = templateEffect && templateEffect->hasScannedVersions();
+        const std::vector<ProjectMerge::TemplateVersion> versions = scanned ? templateEffect->getPublishedVersions() : std::vector<ProjectMerge::TemplateVersion>();
+        for (const ProjectMerge::TemplateVersion& version : versions) {
+            QAction* action = updateToVersionMenu->addAction(TemplateNode::versionLabel(version));
+            action->setObjectName(QString::fromUtf8("actionGraphUpdateToVersion%1").arg(version.version));
+            action->setData(version.path);
+            action->setToolTip(version.path);
+        }
+        if (versions.empty()) {
+            QAction* none = updateToVersionMenu->addAction(scanned ? tr("No published version") : tr("Versions not listed yet: press Refresh on the Template node"));
+            none->setEnabled(false);
+        }
+    }
+    if (!imports.empty() && !toAdd.empty()) {
+        if (templateKey.empty()) {
+            _imp->_menu->addSeparator();
+        }
+        if (!addKey.empty()) {
+            addToTemplateAction = _imp->_menu->addAction(tr("Add to Template"));
+            addToTemplateAction->setObjectName(QString::fromUtf8("actionGraphAddToTemplate"));
+        } else {
+            addToTemplateMenu = _imp->_menu->addMenu(tr("Add to Template"));
+            addToTemplateMenu->setObjectName(QString::fromUtf8("menuGraphAddToTemplate"));
+            for (const Serialization::TemplateImportSerialization& entry : imports) {
+                const QString name = entry.name.empty() ? QString::fromStdString(entry.key) : QString::fromStdString(entry.name);
+                QAction* action = addToTemplateMenu->addAction(tr("%1 (%2)").arg(name).arg(QString::fromStdString(entry.key)));
+                action->setObjectName(QString::fromUtf8("actionGraphAddToTemplate:") + QString::fromStdString(entry.key));
+                action->setData(QString::fromStdString(entry.key));
+            }
+        }
+    }
+    if (!toRemove.empty()) {
+        if (templateKey.empty() && !addToTemplateAction && !addToTemplateMenu) {
+            _imp->_menu->addSeparator();
+        }
+        removeFromTemplateAction = _imp->_menu->addAction(tr("Remove from Template"));
+        removeFromTemplateAction->setObjectName(QString::fromUtf8("actionGraphRemoveFromTemplate"));
+    }
+
+    MergePicks::addMenuActions(_imp->_menu, this);
+
+    QAction* clearComparisonAction = 0;
+    if (getGui()->getGraphComparison()) {
+        _imp->_menu->addSeparator();
+        clearComparisonAction = _imp->_menu->addAction(tr("Clear Comparison"));
+        clearComparisonAction->setObjectName(QString::fromUtf8("actionGraphClearComparison"));
+    }
 
     _imp->_menu->addSeparator();
 
@@ -805,10 +964,29 @@ NodeGraph::showMenu(const QPoint & pos)
     appPTR->setNodesMenuTarget(getGui(), _imp->_menu);
 
     QAction* ret = _imp->_menu->exec(pos);
-    if (ret == findAction) {
+    if (!ret) {
+        return;
+    }
+    if (ret == updateToLatestAction) {
+        getGui()->updateTemplateToLatest(templateKey);
+    } else if (ret == updateFromFileAction) {
+        getGui()->updateTemplateFromFile(templateKey);
+    } else if (ret == compareWithTemplateBaseAction) {
+        getGui()->compareWithTemplateBase(templateKey);
+    } else if (updateToVersionMenu && (ret->parent() == updateToVersionMenu)) {
+        getGui()->updateTemplateFromPath(templateKey, ret->data().toString());
+    } else if (ret == addToTemplateAction) {
+        getGui()->addToTemplate(addKey, toAdd);
+    } else if (addToTemplateMenu && (ret->parent() == addToTemplateMenu)) {
+        getGui()->addToTemplate(ret->data().toString().toStdString(), toAdd);
+    } else if (ret == removeFromTemplateAction) {
+        getGui()->removeFromTemplates(toRemove);
+    } else if (ret == clearComparisonAction) {
+        getGui()->clearGraphComparison();
+    } else if (ret == findAction) {
         popFindDialog();
     } else if (ret == createNode) {
-            popCreateNodeDialog();
+        popCreateNodeDialog();
     } else if (ret == duplicateAction) {
         // Duplicate at mouse click position:
         QPointF scenePos = mapToScene( mapFromGlobal(pos) );

@@ -114,6 +114,7 @@
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Settings.h"
 #include "Engine/TLSHolder.h"
+#include "Engine/TemplateNode.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Timer.h"
 #include "Engine/TrackMarker.h"
@@ -6039,6 +6040,36 @@ Node::notifyOutputsOfDeletion()
     }
 }
 
+int
+Node::getInputReconnectedOnDelete() const
+{
+    int firstNonOptionalInput = -1;
+    int firstOptionalInput = -1;
+    bool hasOnlyOneInputConnected = false;
+    // guiInputs is only written on the main thread.
+    for (std::size_t i = 0; i < _imp->guiInputs.size(); ++i) {
+        if (!_imp->guiInputs[i].lock()) {
+            continue;
+        }
+        if (!_imp->effect->isInputOptional(i)) {
+            if (firstNonOptionalInput == -1) {
+                firstNonOptionalInput = (int)i;
+                hasOnlyOneInputConnected = true;
+            } else {
+                hasOnlyOneInputConnected = false;
+            }
+        } else if (firstOptionalInput == -1) {
+            firstOptionalInput = (int)i;
+            hasOnlyOneInputConnected = !hasOnlyOneInputConnected;
+        }
+    }
+    if (!hasOnlyOneInputConnected) {
+        return -1;
+    }
+
+    return (firstNonOptionalInput != -1) ? firstNonOptionalInput : firstOptionalInput;
+}
+
 void
 Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
                  bool disconnectAll,
@@ -6179,42 +6210,11 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         }
     }
 
-    ///if the node has 1 non-optional input, attempt to connect the outputs to the input of the current node
-    ///this node is the node the outputs should attempt to connect to
     NodePtr inputToConnectTo;
-    NodePtr firstOptionalInput;
-    int firstNonOptionalInput = -1;
     if (reconnect) {
-        bool hasOnlyOneInputConnected = false;
-
-        ///No need to lock guiInputs is only written to by the mainthread
-        for (std::size_t i = 0; i < _imp->guiInputs.size(); ++i) {
-            NodePtr input = _imp->guiInputs[i].lock();
-            if (input) {
-                if ( !_imp->effect->isInputOptional(i) ) {
-                    if (firstNonOptionalInput == -1) {
-                        firstNonOptionalInput = i;
-                        hasOnlyOneInputConnected = true;
-                    } else {
-                        hasOnlyOneInputConnected = false;
-                    }
-                } else if (!firstOptionalInput) {
-                    firstOptionalInput = input;
-                    if (hasOnlyOneInputConnected) {
-                        hasOnlyOneInputConnected = false;
-                    } else {
-                        hasOnlyOneInputConnected = true;
-                    }
-                }
-            }
-        }
-
-        if (hasOnlyOneInputConnected) {
-            if (firstNonOptionalInput != -1) {
-                inputToConnectTo = getRealGuiInput(firstNonOptionalInput);
-            } else if (firstOptionalInput) {
-                inputToConnectTo = firstOptionalInput;
-            }
+        const int bridged = getInputReconnectedOnDelete();
+        if (bridged != -1) {
+            inputToConnectTo = _imp->effect->isInputOptional(bridged) ? _imp->guiInputs[bridged].lock() : getRealGuiInput(bridged);
         }
     }
     /*Removing this node from the output of all inputs*/
@@ -6356,6 +6356,9 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
     }
     LoopEnd::onGraphChanged();
     emitLinksChanged(NodesList());
+    if (TemplateNode* isTemplate = dynamic_cast<TemplateNode*>(_imp->effect.get())) {
+        isTemplate->onNodeDeactivated();
+    }
 
     ///If the node is a group, deactivate all nodes within the group
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
@@ -6638,6 +6641,9 @@ Node::activate(const std::list<NodePtr> & outputsToRestore,
     }
     Q_EMIT activated(triggerRender);
     emitLinksChanged(NodesList());
+    if (TemplateNode* isTemplate = dynamic_cast<TemplateNode*>(_imp->effect.get())) {
+        isTemplate->onNodeActivated();
+    }
 
     const bool batchingPython = pythonDeclarationBatchDepth > 0;
     if (batchingPython) {
@@ -10213,11 +10219,11 @@ Node::updateEffectLabelKnob(const QString & name)
 bool
 Node::canOthersConnectToThisNode() const
 {
-    if ( dynamic_cast<Backdrop*>( _imp->effect.get() ) ) {
+    if (dynamic_cast<Backdrop*>(_imp->effect.get()) || dynamic_cast<TemplateNode*>(_imp->effect.get())) {
         return false;
-    } else if ( dynamic_cast<GroupOutput*>( _imp->effect.get() ) ) {
+    } else if (dynamic_cast<GroupOutput*>(_imp->effect.get())) {
         return false;
-    } else if ( _imp->effect->isWriter() && (_imp->effect->getSequentialPreference() == eSequentialPreferenceOnlySequential) ) {
+    } else if (_imp->effect->isWriter() && (_imp->effect->getSequentialPreference() == eSequentialPreferenceOnlySequential)) {
         return false;
     }
     ///In debug mode only allow connections to Writer nodes

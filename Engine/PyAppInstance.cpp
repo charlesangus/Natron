@@ -26,27 +26,37 @@
 #include "PyAppInstance.h"
 
 #include <cassert>
-#include <stdexcept>
+#include <optional>
 #include <sstream> // stringstream
+#include <stdexcept>
 
+#include <QCoreApplication>
 #include <QDebug>
+#include <QThread>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/GraphOpApply.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectMerge.h"
+#include "Engine/ProjectTemplate.h"
 #include "Engine/PyParameter.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/Settings.h"
 #include "Engine/UndoRecorder.h"
 
 #include "Engine/EngineFwd.h"
+
+#include "Serialization/Merge/MergeConflict.h"
+#include "Serialization/Ops/SnapshotDiff.h"
+#include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 NATRON_PYTHON_NAMESPACE_ENTER
@@ -561,6 +571,377 @@ App::loadProject(const QString& filename)
     }
 
     return new App(app);
+}
+
+namespace {
+bool
+setDictString(PyObject* dict,
+              const char* key,
+              const std::string& value)
+{
+    PyObject* item = PyUnicode_FromStringAndSize(value.data(), (Py_ssize_t)value.size());
+    const bool ok = item && (PyDict_SetItemString(dict, key, item) == 0);
+    Py_XDECREF(item);
+
+    return ok;
+}
+
+PyObject*
+stringList(const std::vector<std::string>& values)
+{
+    PyObject* list = PyList_New((Py_ssize_t)values.size());
+    for (std::size_t i = 0; list && (i < values.size()); ++i) {
+        PyObject* item = PyUnicode_FromStringAndSize(values[i].data(), (Py_ssize_t)values[i].size());
+        if (!item) {
+            Py_DECREF(list);
+
+            return 0;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, item);
+    }
+
+    return list;
+}
+
+PyObject*
+conflictDict(const ProjectPtr& project,
+             std::size_t index,
+             const Serialization::MergeConflict& conflict)
+{
+    PyObject* dict = PyDict_New();
+    if (!dict) {
+        return 0;
+    }
+    const NodePtr node = conflict.nodeId.empty() ? NodePtr() : project->findNodeById(conflict.nodeId);
+    std::vector<std::string> names;
+    std::vector<std::string> labels;
+    for (const ProjectMerge::ConflictChoice& choice : ProjectMerge::availableChoices(project, conflict)) {
+        names.push_back(ProjectMerge::choiceName(choice));
+        labels.push_back(choice.label.toStdString());
+    }
+    PyObject* indexItem = PyLong_FromSize_t(index);
+    PyObject* choices = stringList(names);
+    PyObject* choiceLabels = stringList(labels);
+    const bool ok = indexItem && choices && choiceLabels && (PyDict_SetItemString(dict, "index", indexItem) == 0) && setDictString(dict, "node", node ? node->getFullyQualifiedName() : std::string()) && setDictString(dict, "nodeId", conflict.nodeId) && setDictString(dict, "kind", std::string(Serialization::mergeConflictKindName(conflict.kind))) && setDictString(dict, "label", ProjectMerge::conflictLabel(conflict).toStdString()) && (PyDict_SetItemString(dict, "choices", choices) == 0) && (PyDict_SetItemString(dict, "choiceLabels", choiceLabels) == 0);
+    Py_XDECREF(indexItem);
+    Py_XDECREF(choices);
+    Py_XDECREF(choiceLabels);
+    if (!ok) {
+        Py_DECREF(dict);
+
+        return 0;
+    }
+
+    return dict;
+}
+
+// The collection group names in app, the project's root for None. False with error set when it
+// is not a group of app, or is a PyPlug that is not unlocked for editing.
+bool
+targetCollection(const AppInstancePtr& app,
+                 Group* group,
+                 NodeCollectionPtr* collection,
+                 QString* error)
+{
+    if (!group) {
+        *collection = std::dynamic_pointer_cast<NodeCollection>(app->getProject());
+
+        return true;
+    }
+    App* isApp = dynamic_cast<App*>(group);
+    Effect* isEffect = dynamic_cast<Effect*>(group);
+    if (isApp) {
+        if (isApp->getInternalApp() == app) {
+            *collection = std::dynamic_pointer_cast<NodeCollection>(app->getProject());
+        }
+    } else if (isEffect) {
+        NodePtr node = isEffect->getInternalNode();
+        if (node && node->getApp() == app && node->getEffectInstance()) {
+            NodeGroupPtr isGroup = std::dynamic_pointer_cast<NodeGroup>(node->getEffectInstance()->shared_from_this());
+            if (!isGroup) {
+                *error = QString::fromUtf8("%1 is not a group").arg(QString::fromStdString(node->getScriptName_mt_safe()));
+
+                return false;
+            }
+            if (Project::isLockedPyPlug(isGroup)) {
+                *error = QString::fromUtf8("%1 is a PyPlug that is not unlocked for editing").arg(QString::fromStdString(node->getScriptName_mt_safe()));
+
+                return false;
+            }
+            *collection = isGroup;
+        }
+    }
+    if (!*collection) {
+        *error = QString::fromUtf8("The group is not a group of this application");
+
+        return false;
+    }
+
+    return true;
+}
+} // anon namespace
+
+PyObject*
+App::getMergeConflicts() const
+{
+    const ProjectPtr project = getInternalApp()->getProject();
+    const std::vector<Serialization::MergeConflict> conflicts = project ? project->getMergeConflicts() : std::vector<Serialization::MergeConflict>();
+    PyObject* list = PyList_New((Py_ssize_t)conflicts.size());
+    for (std::size_t i = 0; list && (i < conflicts.size()); ++i) {
+        PyObject* dict = conflictDict(project, i, conflicts[i]);
+        if (!dict) {
+            Py_DECREF(list);
+
+            return 0;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, dict);
+    }
+
+    return list;
+}
+
+bool
+App::resolveMergeConflict(int index,
+                          const QString& choice)
+{
+    const AppInstancePtr app = getInternalApp();
+    const ProjectPtr project = app->getProject();
+    const std::vector<Serialization::MergeConflict> conflicts = project->getMergeConflicts();
+    const auto fail = [&app](const QString& message) {
+        app->appendToScriptEditor(message.toStdString());
+
+        return false;
+    };
+    if ((index < 0) || ((std::size_t)index >= conflicts.size())) {
+        return fail(tr("There is no merge conflict %1.").arg(index));
+    }
+    const Serialization::MergeConflict& conflict = conflicts[(std::size_t)index];
+    ProjectMerge::ConflictChoice found;
+    if (!ProjectMerge::findChoice(project, conflict, choice.toStdString(), &found)) {
+        return fail(tr("Merge conflict %1 offers no choice %2.").arg(index).arg(choice));
+    }
+    std::vector<Serialization::GraphOp> ops;
+    QString error;
+    const bool built = found.option.empty() ? ProjectMerge::sideOperations(project, conflict, found.side, &ops, &error)
+                                            : ProjectMerge::optionOperations(project, conflict, found.option, &ops, &error);
+    if (!built) {
+        return fail(error);
+    }
+    if (!ops.empty()) {
+        Serialization::ProjectSerialization before;
+        project->toSerialization(&before);
+        const std::vector<Serialization::OpResult> results = applyGraphOps(project, ops);
+        bool applied = (results.size() == ops.size());
+        for (const Serialization::OpResult& result : results) {
+            if (!result.applied()) {
+                applied = false;
+                error = QString::fromStdString(result.message);
+                break;
+            }
+        }
+        if (!applied) {
+            Serialization::ProjectSerialization live;
+            project->toSerialization(&live);
+            ignore_result(applyGraphOps(project, Serialization::diffSnapshots(Serialization::editableState(live), Serialization::editableState(before))));
+
+            return fail(error.isEmpty() ? tr("The resolution was not applied.") : error);
+        }
+    }
+    std::vector<Serialization::MergeConflict> kept = conflicts;
+    kept.erase(kept.begin() + index);
+    project->setMergeConflicts(kept);
+
+    return true;
+} // App::resolveMergeConflict
+
+std::list<Effect*>
+App::importTemplateChecked(const QString& filename,
+                           Group* group,
+                           QString* error,
+                           ImportTemplateError* errorKind)
+{
+    std::list<Effect*> ret;
+    *errorKind = eImportTemplateErrorNone;
+    if (QThread::currentThread() != qApp->thread()) {
+        *errorKind = eImportTemplateErrorFailed;
+        *error = QString::fromUtf8("importTemplate() can only be called from the main thread");
+
+        return ret;
+    }
+
+    AppInstancePtr app = getInternalApp();
+    NodeCollectionPtr collection;
+    if (!targetCollection(app, group, &collection, error)) {
+        *errorKind = eImportTemplateErrorBadGroup;
+
+        return ret;
+    }
+
+    const ProjectPtr project = app->getProject();
+    const std::list<Serialization::TemplateImportSerialization> importsBefore = project->getTemplateImports();
+    QString importError;
+    NodesList nodes = project->importTemplate(filename, collection, &importError);
+    for (const NodePtr& node : nodes) {
+        recordPythonNodeCreated(node);
+    }
+    if (project->getTemplateImports().size() > importsBefore.size()) {
+        recordPythonTemplateImport(project, importsBefore, nodes);
+    }
+    if (!importError.isEmpty()) {
+        *errorKind = eImportTemplateErrorFailed;
+        *error = importError;
+
+        return ret;
+    }
+    for (const NodePtr& node : nodes) {
+        ret.push_back(new Effect(node));
+    }
+
+    return ret;
+}
+
+std::list<Effect*>
+App::importTemplate(const QString& /*filename*/,
+                    Group* /*group*/)
+{
+    // The binding's inject code calls importTemplateChecked() and never reaches this body.
+    return std::list<Effect*>();
+}
+
+Effect*
+App::defineTemplateChecked(const std::list<Effect*>& nodes,
+                           const QString& name,
+                           Group* group,
+                           QString* error)
+{
+    if (QThread::currentThread() != qApp->thread()) {
+        *error = QString::fromUtf8("defineTemplate() can only be called from the main thread");
+
+        return 0;
+    }
+    AppInstancePtr app = getInternalApp();
+    NodeCollectionPtr collection;
+    if (!targetCollection(app, group, &collection, error)) {
+        return 0;
+    }
+    NodesList members;
+    for (Effect* effect : nodes) {
+        NodePtr node = effect ? effect->getInternalNode() : NodePtr();
+        if (!node || (node->getApp() != app)) {
+            *error = QString::fromUtf8("A node to make a template of is not a node of this application");
+
+            return 0;
+        }
+        members.push_back(node);
+    }
+    const ProjectPtr project = app->getProject();
+    NodePtr templateNode;
+    app->runTemplateEdit(QString::fromUtf8("Define Template"), [&](TemplateEdit* edit) {
+        if (!project->defineTemplate(members, name.toStdString(), collection, edit)) {
+            *error = edit->error;
+
+            return false;
+        }
+        templateNode = edit->templateNode;
+
+        return true;
+    });
+    if (!templateNode) {
+        if (error->isEmpty()) {
+            *error = QString::fromUtf8("The template was not defined");
+        }
+
+        return 0;
+    }
+
+    return new Effect(templateNode);
+}
+
+Effect*
+App::defineTemplate(const std::list<Effect*>& /*nodes*/,
+                    const QString& /*name*/,
+                    Group* /*group*/)
+{
+    // The binding's inject code calls defineTemplateChecked() and never reaches this body.
+    return 0;
+}
+
+QString
+App::publishTemplateChecked(const QString& templateKey,
+                            QString* error)
+{
+    if (QThread::currentThread() != qApp->thread()) {
+        *error = QString::fromUtf8("publishTemplate() can only be called from the main thread");
+
+        return QString();
+    }
+    AppInstancePtr app = getInternalApp();
+    const ProjectPtr project = app->getProject();
+    // Not an undo step: like a save, it writes a file that an undo would not take back.
+    TemplateEdit edit;
+    if (!project->publishTemplate(templateKey.toStdString(), error, &edit)) {
+        return QString();
+    }
+
+    return edit.path;
+}
+
+QString
+App::publishTemplate(const QString& /*templateKey*/)
+{
+    // The binding's inject code calls publishTemplateChecked() and never reaches this body.
+    return QString();
+}
+
+QString
+App::updateTemplateToLatestChecked(const QString& templateKey,
+                                   QString* error)
+{
+    if (QThread::currentThread() != qApp->thread()) {
+        *error = QString::fromUtf8("updateTemplateToLatest() can only be called from the main thread");
+
+        return QString();
+    }
+    AppInstancePtr app = getInternalApp();
+    const ProjectPtr project = app->getProject();
+    std::optional<Serialization::TemplateImportSerialization> entry;
+    for (const Serialization::TemplateImportSerialization& import : project->getTemplateImports()) {
+        if (import.key == templateKey.toStdString()) {
+            entry = import;
+        }
+    }
+    if (!entry) {
+        *error = QString::fromUtf8("The project has no template import named %1").arg(templateKey);
+
+        return QString();
+    }
+    const QString dir = QString::fromStdString(entry->publishDir);
+    const std::optional<ProjectMerge::TemplateVersion> latest = ProjectMerge::findLatestVersion(dir, entry->templateId);
+    if (!latest) {
+        *error = QString::fromUtf8("No version of the template %1 is published in \"%2\"").arg(QString::fromStdString(entry->name)).arg(dir);
+
+        return QString();
+    }
+    ProjectMerge::UpdateResult result;
+    app->runTemplateEdit(QString::fromUtf8("Update from Template"), [&](TemplateEdit* edit) {
+        result = ProjectMerge::updateFromTemplate(project, entry->key, latest->path, edit->applier);
+
+        return result.ok;
+    });
+    if (result.status == ProjectMerge::UpdateStatus::eError) {
+        *error = result.error;
+
+        return QString();
+    }
+
+    return ProjectTemplateDetail::updateStatusName(result.status);
+}
+
+QString
+App::updateTemplateToLatest(const QString& /*templateKey*/)
+{
+    // The binding's inject code calls updateTemplateToLatestChecked() and never reaches this body.
+    return QString();
 }
 
 ///Close the current project but keep the window

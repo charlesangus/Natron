@@ -20,6 +20,8 @@
 #include "Serialization/Yaml/ProjectYaml.h"
 
 #include <algorithm>
+#include <map>
+#include <memory>
 #include <vector>
 
 #include "Serialization/Yaml/YamlPrivate.h"
@@ -28,6 +30,197 @@ NATRON_NAMESPACE_ENTER
 namespace Serialization {
 
 namespace {
+
+    // A template base's blob tables live beside it, under templates/<key>/, so its document names
+    // them exactly as the template file did.
+    class PrefixedBlobSink
+        : public BlobSink {
+    public:
+        PrefixedBlobSink(BlobSink& sink,
+                         std::string prefix)
+            : _sink(sink)
+            , _prefix(std::move(prefix))
+        {
+        }
+
+        bool addMember(const std::string& path,
+                       std::vector<std::byte> bytes) override
+        {
+            return _sink.addMember(_prefix + path, std::move(bytes));
+        }
+
+    private:
+        BlobSink& _sink;
+        std::string _prefix;
+    };
+
+    class PrefixedBlobSource
+        : public BlobSource {
+    public:
+        PrefixedBlobSource(const BlobSource& source,
+                           std::string prefix)
+            : _source(source)
+            , _prefix(std::move(prefix))
+        {
+        }
+
+        std::optional<std::span<const std::byte>> findMember(std::string_view path) const override
+        {
+            return _source.findMember(_prefix + std::string(path));
+        }
+
+    private:
+        const BlobSource& _source;
+        std::string _prefix;
+    };
+
+    std::string
+    templateFolder(const std::string& key)
+    {
+        return "templates/" + key + "/";
+    }
+
+    void
+    emitTemplates(YAML::Emitter& em,
+                  const std::list<TemplateImportSerialization>& templates,
+                  BlobSink& sink)
+    {
+        using namespace YamlDetail;
+        std::map<std::string, const TemplateImportSerialization*> sorted;
+        for (const TemplateImportSerialization& entry : templates) {
+            sorted[entry.key] = &entry;
+        }
+        em << YAML::BeginMap;
+        for (const auto& item : sorted) {
+            const TemplateImportSerialization& entry = *item.second;
+            emitKey(em, entry.key);
+            em << YAML::Value << YAML::BeginMap;
+            emitKey(em, "id");
+            em << YAML::Value;
+            emitString(em, entry.templateId);
+            emitKey(em, "name");
+            em << YAML::Value;
+            emitString(em, entry.name);
+            emitKey(em, "version");
+            em << YAML::Value;
+            emitInt(em, entry.version);
+            emitKey(em, "publishDir");
+            em << YAML::Value;
+            emitString(em, entry.publishDir);
+            emitKey(em, "path");
+            em << YAML::Value;
+            emitString(em, entry.path);
+            emitKey(em, "hash");
+            em << YAML::Value;
+            emitString(em, entry.contentHash);
+            emitKey(em, "importedAt");
+            em << YAML::Value;
+            emitString(em, entry.importedAt);
+            if (!entry.excluded.empty()) {
+                emitKey(em, "excluded");
+                em << YAML::Value;
+                emitStringList(em, std::vector<std::string>(entry.excluded.begin(), entry.excluded.end()));
+            }
+            if (!entry.pushed.empty()) {
+                emitKey(em, "pushed");
+                em << YAML::Value << YAML::BeginMap;
+                for (const std::pair<const std::string, std::pair<double, double>>& offset : entry.pushed) {
+                    emitDoublePair(em, offset.first, offset.second.first, offset.second.second);
+                }
+                em << YAML::EndMap;
+            }
+            if (!entry.grown.empty()) {
+                emitKey(em, "grown");
+                em << YAML::Value << YAML::BeginMap;
+                for (const std::pair<const std::string, std::pair<double, double>>& growth : entry.grown) {
+                    emitDoublePair(em, growth.first, growth.second.first, growth.second.second);
+                }
+                em << YAML::EndMap;
+            }
+            em << YAML::EndMap;
+            if (entry.base) {
+                PrefixedBlobSink baseSink(sink, templateFolder(entry.key));
+                const std::string text = encodeProjectYaml(*entry.base, baseSink);
+                const std::byte* begin = reinterpret_cast<const std::byte*>(text.data());
+                sink.addMember(templateBaseMember(entry.key), std::vector<std::byte>(begin, begin + text.size()));
+            }
+        }
+        em << YAML::EndMap;
+    }
+
+    std::list<TemplateImportSerialization>
+    readTemplates(const YAML::Node& node,
+                  const BlobSource& source,
+                  YamlWarnings* warnings)
+    {
+        using namespace YamlDetail;
+        if (!node.IsMap()) {
+            fail(node, "project.templates", "expected a map");
+        }
+        std::list<TemplateImportSerialization> templates;
+        for (const auto& item : node) {
+            TemplateImportSerialization entry;
+            entry.key = readString(item.first, "project.templates");
+            const std::string context = "project.templates." + entry.key;
+            if (!isValidTemplateKey(entry.key)) {
+                fail(item.first, context, "a template key is made of letters, digits and underscores");
+            }
+            MapReader entryReader(item.second, context, warnings);
+            const YAML::Node id = entryReader.get("id");
+            if (!id) {
+                warn(warnings, "template " + entry.key + " has no template ID: it is not loaded as a template");
+                continue;
+            }
+            entry.templateId = readString(id, context + ".id");
+            entry.name = readString(entryReader.get("name"), context + ".name");
+            entry.version = readInt(entryReader.get("version"), context + ".version");
+            entry.publishDir = readString(entryReader.get("publishDir"), context + ".publishDir");
+            entry.path = readString(entryReader.get("path"), context + ".path");
+            entry.contentHash = readString(entryReader.get("hash"), context + ".hash");
+            entry.importedAt = readString(entryReader.get("importedAt"), context + ".importedAt");
+            if (const YAML::Node excluded = entryReader.get("excluded")) {
+                for (const std::string& nodeId : readStringVector(excluded, context + ".excluded")) {
+                    entry.excluded.insert(nodeId);
+                }
+            }
+            if (const YAML::Node pushed = entryReader.get("pushed")) {
+                if (!pushed.IsMap()) {
+                    fail(pushed, context + ".pushed", "expected a map");
+                }
+                for (const auto& offset : pushed) {
+                    const std::string nodeId = readKey(offset.first, context + ".pushed");
+                    const std::vector<double> value = readDoubleVector(offset.second, context + ".pushed." + nodeId, 2);
+                    entry.pushed[nodeId] = std::make_pair(value[0], value[1]);
+                }
+            }
+            if (const YAML::Node grown = entryReader.get("grown")) {
+                if (!grown.IsMap()) {
+                    fail(grown, context + ".grown", "expected a map");
+                }
+                for (const auto& growth : grown) {
+                    const std::string nodeId = readKey(growth.first, context + ".grown");
+                    const std::vector<double> value = readDoubleVector(growth.second, context + ".grown." + nodeId, 2);
+                    entry.grown[nodeId] = std::make_pair(value[0], value[1]);
+                }
+            }
+            entryReader.finish();
+            const std::optional<std::span<const std::byte>> baseBytes = source.findMember(templateBaseMember(entry.key));
+            if (baseBytes) {
+                PrefixedBlobSource baseSource(source, templateFolder(entry.key));
+                const std::string_view text(reinterpret_cast<const char*>(baseBytes->data()), baseBytes->size());
+                YamlWarnings baseWarnings;
+                entry.base = std::make_shared<ProjectSerialization>(decodeProjectYaml(text, baseSource, &baseWarnings));
+                for (const std::string& warning : baseWarnings) {
+                    warn(warnings, "template " + entry.key + " base: " + warning);
+                }
+            } else {
+                warn(warnings, "template " + entry.key + " has no " + templateBaseMember(entry.key) + ": it cannot be updated by a merge");
+            }
+            templates.push_back(std::move(entry));
+        }
+
+        return templates;
+    }
 
     void
     emitSavedBy(YAML::Emitter& em,
@@ -239,9 +432,14 @@ encodeProjectYaml(const ProjectSerialization& project,
     em << YAML::Value;
     emitInt(em, project.timelineCurrentTime);
     em << YAML::EndMap;
+    if (!project.templates.empty()) {
+        emitKey(em, "templates");
+        em << YAML::Value;
+        emitTemplates(em, project.templates, sink);
+    }
     emitKey(em, "nodes");
     em << YAML::Value;
-    emitNodeMap(em, project.nodes.nodes, std::string(), sink, &usedPaths, true);
+    emitNodeMap(em, project.nodes.nodes, std::string(), sink, &usedPaths, true, true);
     em << YAML::EndMap;
 
     return documentText(em);
@@ -292,6 +490,9 @@ decodeProjectYaml(std::string_view text,
             project.timelineCurrentTime = readInt(current, "project.timeline.current");
         }
         timelineReader.finish();
+    }
+    if (YAML::Node templates = reader.get("templates")) {
+        project.templates = readTemplates(templates, source, warnings);
     }
     if (YAML::Node nodes = reader.get("nodes")) {
         project.nodes.nodes = readNodeMap(nodes, source, "nodes", warnings);

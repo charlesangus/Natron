@@ -30,18 +30,23 @@
 
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QDialog>
 #include <QMessageBox>
 #include <QMutex>
 #include <QPointer>
 #include <QSize>
 #include <QToolBar>
+#include <QUndoCommand>
 #include <QWaitCondition>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -53,6 +58,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiFwd.h"
 #include "Gui/LogWindow.h"
 
+#include "Engine/ProjectMerge.h"
 
 #define kPropertiesBinName "properties"
 
@@ -187,6 +193,38 @@ public:
     CurveEditor *_curveEditor;
     ProgressPanel* _progressPanel;
     SceneGraphPanel* _sceneGraphPanel;
+    // The nodes last given a merge conflict badge.
+    std::set<std::string> mergeConflictBadged;
+    Menu* menuUpdateFromTemplate;
+    std::shared_ptr<ProjectMerge::ChangeSummary> graphComparison;
+    QString graphComparisonDescription;
+
+    // An update shown as the graph comparison, made by Apply Update while that comparison, by its
+    // source, is the one shown.
+    struct PendingTemplateUpdate {
+        std::string templateKey;
+        QString path;
+        bool allowMismatch = false;
+        std::shared_ptr<const Serialization::ProjectSerialization> source;
+        std::shared_ptr<const Serialization::ProjectSerialization> baseline;
+        // The knobs the user chose to keep as they are, whatever the update gives them.
+        ProjectMerge::KnobPins keepOurs;
+    };
+    std::optional<PendingTemplateUpdate> pendingTemplateUpdate;
+    QPointer<QDialog> templateUpdateReportDialog;
+    QString templateUpdateReport;
+    QString templateUpdateReportPath;
+    // The undo entry of the last update applied, until another entry becomes the newest done one.
+    // Never compared again once cleared, so a later command at the same address is not taken for it.
+    const QUndoCommand* templateUpdateCommand = nullptr;
+
+    // What the last update appended to its report file, which Undo Update takes back out.
+    struct TemplateReportAppend {
+        QString path;
+        qint64 offset = 0;
+        QByteArray text;
+    };
+    std::optional<TemplateReportAppend> templateUpdateReportAppend;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
 

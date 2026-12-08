@@ -559,6 +559,31 @@ public:
      **/
     bool adoptNodeId(const std::string& id, QString* refusal);
 
+    /**
+     * @brief The template import the node came from, by its key in the project's template list,
+     * and the ID of the node in that template; both empty for a node the artist made. Saved with
+     * the project and the clipboard, never with a preset. MT-safe.
+     **/
+    std::string getOriginTemplate() const;
+    std::string getOriginNode() const;
+    void setOrigin(const std::string& templateKey, const std::string& templateNodeId);
+
+    /**
+     * @brief Takes the origin saved with the node. A project load always does; a paste or a
+     * duplicate does only when no other active node of the project has that origin, so the copy of
+     * a template node is the artist's own node and the template keeps merging into the original.
+     * A node pasted from another shot keeps its origin, so a merge given that template's base
+     * still finds it.
+     **/
+    void restoreSerializedOrigin(const std::string& templateKey, const std::string& templateNodeId);
+
+    /**
+     * @brief Exchanges the persistent IDs and origins of a and b, which must belong to the same
+     * project. Group from selection and ungroup make copies of the nodes they move, and the copies
+     * take over the originals' identities so a template merge still finds them.
+     **/
+    static void swapIdentity(const NodePtr& a, const NodePtr& b);
+
 private:
     static bool claimCacheID(const std::string& cacheID);
     static void releaseCacheID(const std::string& cacheID);
@@ -1358,6 +1383,13 @@ public:
        @param reconnect If set to true Natron will attempt to re-connect disconnected output to an input of this node
        @param hideGui When true, the node gui will be notified so it gets hidden
      */
+    /**
+     * @brief The input whose source a delete with reconnection connects this node's readers to,
+     * or -1 when it disconnects them: the one connected input that is not optional, or the one
+     * connected optional input when none that is not optional is connected.
+     **/
+    int getInputReconnectedOnDelete() const;
+
     void deactivate(const std::list<NodePtr> & outputsToDisconnect = std::list<NodePtr>(),
                     bool disconnectAll = true,
                     bool reconnect = true,

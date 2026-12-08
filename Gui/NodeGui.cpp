@@ -131,6 +131,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
+#include "Serialization/Merge/MergeConflict.h"
 #include "Serialization/NodeSerialization.h"
 
 #define NATRON_STATE_INDICATOR_OFFSET 5
@@ -192,6 +193,47 @@ makeChainLinkIcon(double diameter)
     rotation.rotate(-45.);
 
     return rotation.map(icon);
+}
+
+/**
+ * @brief An exclamation mark centred on (0,0), sized for a badge of the given diameter and meant to
+ * be stroked with round caps, which turn its zero-length lower stroke into the dot.
+ **/
+static QPainterPath
+makeWarningIcon(double diameter)
+{
+    const double rad = diameter / 2.;
+    QPainterPath icon;
+    icon.moveTo(0., -0.5 * rad);
+    icon.lineTo(0., 0.1 * rad);
+    icon.moveTo(0., 0.45 * rad);
+    icon.lineTo(0., 0.45 * rad);
+
+    return icon;
+}
+
+// Where the merge conflict badge sits: on the top edge, left of the expression badge at the
+// top-right corner.
+static QPointF
+mergeConflictBadgeCenter(const QPointF& topRight)
+{
+    const double offset = TO_DPIX(NATRON_ELLIPSE_WARN_DIAMETER) / 2. + TO_DPIX(NATRON_LINK_BADGE_DIAMETER) / 2. + TO_DPIX(2);
+
+    return QPointF(topRight.x() - offset, topRight.y());
+}
+
+// A delta, for what changed.
+static QPainterPath
+makeChangeIcon(double diameter)
+{
+    const double rad = diameter / 2.;
+    QPainterPath icon;
+    icon.moveTo(0., -0.42 * rad);
+    icon.lineTo(0.42 * rad, 0.32 * rad);
+    icon.lineTo(-0.42 * rad, 0.32 * rad);
+    icon.closeSubpath();
+
+    return icon;
 }
 
 static QColor
@@ -463,6 +505,9 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _overlayLocked(false)
     , _availableViewsIndicator()
     , _passThroughIndicator()
+    , _mergeConflictIndicator()
+    , _mergeConflictCount(0)
+    , _changeMarkerIndicator()
     , identityStateSet(false)
 {
 }
@@ -1275,6 +1320,27 @@ NodeGui::createGui()
                                                                             NATRON_NAMESPACE::WhiteSpaceNormal));
     _linkedNodeIndicator->setActive(false);
 
+    _mergeConflictIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeWarningIcon(linkDiam), mergeConflictBadgeCenter(bbox.topRight()), linkDiam,
+                                                       QColor(232, 160, 20), QColor(30, 30, 30)));
+    _mergeConflictIndicator->setActive(false);
+    _changeMarkerIndicator.reset(new NodeGuiIndicator(_indicatorLayer, makeChangeIcon(linkDiam), mergeConflictBadgeCenter(bbox.topRight()), linkDiam,
+                                                      QColor(255, 176, 30), QColor(30, 30, 30)));
+    _changeMarkerIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("This node differs from the compared version. Click to review the changes."),
+                                                                              NATRON_NAMESPACE::WhiteSpaceNormal));
+    _changeMarkerIndicator->setActive(false);
+    {
+        const std::string nodeId = node->getNodeId();
+        std::size_t conflicts = 0;
+        if (!nodeId.empty()) {
+            for (const Serialization::MergeConflict& conflict : node->getApp()->getProject()->getMergeConflicts()) {
+                if (conflict.nodeId == nodeId) {
+                    ++conflicts;
+                }
+            }
+        }
+        setMergeConflictCount(conflicts);
+    }
+
     onAvailableViewsChanged();
 
     GroupInput* isGroupInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
@@ -1671,6 +1737,12 @@ NodeGui::resize(int width,
     }
     if (_passThroughIndicator) {
         _passThroughIndicator->refreshPosition(bottomRight);
+    }
+    if (_mergeConflictIndicator) {
+        _mergeConflictIndicator->refreshPosition(mergeConflictBadgeCenter(topRight));
+    }
+    if (_changeMarkerIndicator) {
+        _changeMarkerIndicator->refreshPosition(mergeConflictBadgeCenter(topRight));
     }
 
     refreshUserColorBorderGeometry();
@@ -4082,6 +4154,20 @@ NodeGuiIndicator::isActive() const
     return _layer->badge(_index).active;
 }
 
+bool
+NodeGuiIndicator::containsScenePos(const QPointF& scenePos) const
+{
+    const NodeGuiDecorations::Badge& b = _layer->badge(_index);
+    if (!b.active || !_layer->isVisible()) {
+        return false;
+    }
+    const QPointF local = _layer->mapFromScene(scenePos);
+    const double rad = b.ellipseRect.width() / 2. + b.ellipsePen.widthF();
+    const QPointF d = local - b.ellipseRect.center();
+
+    return (d.x() * d.x() + d.y() * d.y()) <= rad * rad;
+}
+
 void
 NodeGuiIndicator::refreshPosition(const QPointF & center)
 {
@@ -4838,6 +4924,10 @@ NodeGui::setCurrentColor(const QColor & c)
     Q_EMIT colorChanged(c);
     refreshCurrentBrush();
     refreshPanelColorIndicator();
+    // A template's hull takes its template node's colour.
+    if (_graph && (QThread::currentThread() == qApp->thread())) {
+        _graph->scheduleLoopBlockRefresh(false);
+    }
 }
 
 void
@@ -5558,6 +5648,69 @@ NodeGui::setOverlayLocked(bool locked)
 {
     assert( QThread::currentThread() == qApp->thread() );
     _overlayLocked = locked;
+}
+
+bool
+NodeGui::isMergeConflictBadgeShown() const
+{
+    return _mergeConflictIndicator && _mergeConflictIndicator->isActive();
+}
+
+void
+NodeGui::setMergeConflictCount(std::size_t count)
+{
+    _mergeConflictCount = count;
+    refreshMergeConflictBadge();
+}
+
+void
+NodeGui::refreshMergeConflictBadge()
+{
+    if (!_mergeConflictIndicator) {
+        return;
+    }
+    NodeGraph* graph = getDagGui();
+    Gui* gui = graph ? graph->getGui() : 0;
+    const bool comparing = gui && gui->getGraphComparison();
+    if ((_mergeConflictCount == 0) || comparing) {
+        if (_mergeConflictIndicator->isActive()) {
+            _mergeConflictIndicator->setActive(false);
+        }
+
+        return;
+    }
+    const QString tooltip = (_mergeConflictCount == 1) ? tr("This node has an unresolved merge conflict. Click to resolve.")
+                                                       : tr("This node has %1 unresolved merge conflicts. Click to resolve.").arg(_mergeConflictCount);
+    _mergeConflictIndicator->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tooltip, NATRON_NAMESPACE::WhiteSpaceNormal));
+    if (!_mergeConflictIndicator->isActive()) {
+        _mergeConflictIndicator->setActive(true);
+    }
+}
+
+bool
+NodeGui::isMergeConflictBadgeAt(const QPointF& scenePos) const
+{
+    return _mergeConflictIndicator && _mergeConflictIndicator->containsScenePos(scenePos);
+}
+
+void
+NodeGui::setChangeMarkerShown(bool shown)
+{
+    if (_changeMarkerIndicator && (_changeMarkerIndicator->isActive() != shown)) {
+        _changeMarkerIndicator->setActive(shown);
+    }
+}
+
+bool
+NodeGui::isChangeMarkerShown() const
+{
+    return _changeMarkerIndicator && _changeMarkerIndicator->isActive();
+}
+
+bool
+NodeGui::isChangeMarkerAt(const QPointF& scenePos) const
+{
+    return _changeMarkerIndicator && _changeMarkerIndicator->containsScenePos(scenePos);
 }
 
 void

@@ -65,6 +65,7 @@
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
+#include "Gui/PropertiesBinWrapper.h"
 #include "Gui/RenderDialog.h"
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/ScriptEditor.h"

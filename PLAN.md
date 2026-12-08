@@ -1035,6 +1035,8 @@ future core work has solid ground to build on.
   - **Locally deleted nodes:** an update to a version that still has nodes the user deleted locally must show them in the update preview, not only in the compare.
   - **Name and label (user rule):** a node always shows its script name on the first line, under every circumstance, and its label on a separate line below. Nothing may make the first line show anything else. Fix it in F33.
   - **Node creation:** normal (non-template) node creation avoiding overlap is out of scope for F33; leave it.
+  - **Merge bar layout (user, 2026-12-08):** O1, two fixed rows. Row 1 is the status with coloured count swatches, which double as the legend. Row 2 holds icon buttons with tooltips (< > for changes, |< >| for conflicts, a rewind icon for Revert Local), Restore, Apply Update, Ours All, Theirs All and close.
+  - **Plan:** `.local/tmp/f33-uat4-plan.md`. Batches: B1a engine diff, B1b Transform center and label removal, B2 name drawing and hull joins, B3 popover, bar and overlay, B4 finishing the label removal and import renames.
 - **M265 - Native Expression Evaluator — parked (user, 2026-12-03):** kept for future reference, blocked and unclaimed, and untagged from F12 - Expression Speed so F12 can ship without it (user). M264 - Expression Result Cache measured cold first-frame expression time at 5,000 mixed nodes at 54.4 ms, under the 100 ms threshold; revisit only if real projects show expression time mattering. Unblock by a human decision.
 
 

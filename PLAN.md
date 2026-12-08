@@ -1009,6 +1009,13 @@ future core work has solid ground to build on.
   - **Template report:** add OK and undo-update buttons.
   - **Layout:** added nodes never overlap; surrounding nodes are pushed out to make room.
   - **Target version list:** it seems to update on its own. Find out how, and replace it with a refresh button (no auto-detection).
+  - **Decisions (user, 2026-12-07):**
+    - A node's name must be unique and is the only thing shown as its name. The label is the descriptive text under it, so a merge must never make a node appear to have another node's name.
+    - Incoming ghost nodes are blue. Green stays "added locally" and red is only for removals.
+    - Project-level settings no longer travel with templates, since a template is a defined subgraph. Drop them from template merges, which lets the Merge Conflicts panel go.
+    - No-overlap layout is part of this round, not a separate milestone.
+    - The version list rescans on events: panel open, template-import changes, name or folder edits, and the first menu open. There is no watcher or timer. All of these rescans give way to a Refresh button.
+    - Plan: `.local/tmp/f33-uat3-plan.md`. Batches: B1 diff correctness, B2 panels and popover, B3 update flow, B4 layout room.
 - **M826 - Raster In The Region Recorder: readback model (/cat-plan, 2026-12-07):** queue model B chosen (user). Still open: how LensFlare gets its per-light ghost preprocess statistics inside a region — R1 mid-region readback, R2 compute before the region, R3 ghost selection on the GPU. Trade-offs put to the user 2026-12-07; planner recommends R2.
 
 

@@ -8,8 +8,10 @@ Navigation preset 0. PAINT_PERF_STROKES (default 40) short strokes of the brush 
 Reveal, Blur, Smear, Dodge or Burn) are dragged across the quad, one
 after the other. After each pen-up the script waits until the view is settled (the scene synced, the node's
 hidden paintIdle knob set, no open-stroke overlay and no "Updating scene" cue) and the stroke landed (the
-hidden bakeGeneration knob advanced). A stroke that settles without landing fails a check and the run
-goes on.
+hidden bakeGeneration knob advanced). It then waits for the hidden paintSynced knob, set once the
+stroke's pages are read back and written into the stored textures, before reading the row, so the
+file-backed counters hold the stroke; settle_ms leaves that wait out. A stroke that settles without
+landing fails a check and the run goes on.
 
 One JSON object per line goes to $NATRON_GUI_TEST_OUT/m819_paint_perf.jsonl: a header with the scene, texture,
 wiring and GL renderer, a baseline row (stroke -1) read before the first stroke, then one object per stroke
@@ -157,6 +159,10 @@ try:
 
     def paint_idle():
         knob = paint.getParam("paintIdle")
+        return knob is not None and bool(knob.getValue())
+
+    def paint_synced():
+        knob = paint.getParam("paintSynced")
         return knob is not None and bool(knob.getValue())
 
     def cue_text():
@@ -360,6 +366,8 @@ try:
         require(ok, "the scene view shows the quad (%r)" % (v.property("natronSceneError") if v else None,))
         ok = yield ("until", settled, SETTLE_TIMEOUT_S)
         require(ok, "the view settles before the first stroke")
+        ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)
+        require(ok, "the painted pages are synced before the first stroke")
 
         renderer = gl_renderer()
         software_gl = any(name in (renderer or "").lower() for name in SOFTWARE_GL)
@@ -409,6 +417,9 @@ try:
             ok = yield ("until", done_and_landed, SETTLE_TIMEOUT_S)
             settle_ms = (time.time() - released) * 1000.
             require(ok or settled(), "stroke %d settles within %d s" % (n, SETTLE_TIMEOUT_S))
+            # The file-backed counters hold the stroke only once its pages are synced, which settle_ms leaves out.
+            ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)
+            require(ok, "stroke %d's pages sync within %d s" % (n, SETTLE_TIMEOUT_S))
             row = read_row(v, {"stroke": n, "settle_ms": round(settle_ms, 1),
                                "cue_ms": round(cue_seen_s[0] * 1000., 1), "bake_generation": bake_generation()})
             published = row.get("natronDirectPublishCount")

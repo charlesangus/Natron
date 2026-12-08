@@ -35,6 +35,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "Engine/AppManager.h"
@@ -2044,6 +2045,14 @@ namespace {
         std::unique_ptr<PageData> data;
     };
 
+    // The latest PageSync of each pages, which lands those before it.
+    std::mutex gSyncsMutex;
+    std::map<const TexelPages*, std::weak_ptr<PageSync>> gLatestSyncs;
+    // PageSyncs holding a download, which the runtime's teardown waits for.
+    std::atomic<int> gSyncDownloads { 0 };
+    // Set while the runtime's teardown waits: a sync's wait stops and the sync fails.
+    std::atomic<bool> gSyncsStopping { false };
+
 #ifdef NATRON_HAVE_GPU
     typedef gpu::GpuTexelPaint DevicePaint;
 
@@ -2079,6 +2088,8 @@ namespace {
         // newerPages takes them over with the device and journals each before it lays on it; any other
         // reads them back into newerPages first.
         std::set<TexelPages::PageKey> newer;
+        // Those of newer a PageSync takes to newerPages, which need no reading back.
+        std::set<TexelPages::PageKey> newerSynced;
         TexelPages* newerPages = nullptr;
         // Context::releasingDevice of the last stroke that handed its paint on.
         std::function<void()> releasing;
@@ -2102,6 +2113,7 @@ namespace {
             meshBuild = 0;
             pagesOwner = 0;
             newer.clear();
+            newerSynced.clear();
             newerPages = nullptr;
         }
 
@@ -2109,9 +2121,17 @@ namespace {
         // and leaves the paint without a stop.
         void syncNewer()
         {
-            if (paint && newerPages && !newer.empty()) {
+            std::vector<TexelPages::PageKey> keys;
+            for (const TexelPages::PageKey& key : newer) {
+                if (!newerSynced.count(key)) {
+                    keys.push_back(key);
+                }
+            }
+            if (paint && newerPages && !keys.empty()) {
+                // Landed first, so that what was read back last is what the pages keep.
+                std::string landError;
+                (void)landSyncs(newerPages, [this]() { return yielding.load(); }, &landError);
                 paint->setStop([this]() { return yielding.load(); });
-                const std::vector<TexelPages::PageKey> keys(newer.begin(), newer.end());
                 std::vector<gpu::GpuTexelPaint::PageKey> deviceKeys;
                 for (const TexelPages::PageKey& key : keys) {
                     deviceKeys.push_back(TexelSplatDevice::pageKey(key));
@@ -2132,6 +2152,7 @@ namespace {
                 paint->setStop(nullptr);
             }
             newer.clear();
+            newerSynced.clear();
             newerPages = nullptr;
         }
     };
@@ -2192,6 +2213,12 @@ namespace {
                 for (const std::shared_ptr<DevicePainter>& painter : live) {
                     painter->yielding = false;
                 }
+                gSyncsStopping = true;
+                while ((gSyncDownloads.load() > 0) && (std::chrono::steady_clock::now() < deadline)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                released = released && (gSyncDownloads.load() == 0);
+                gSyncsStopping = false;
 
                 return released;
             });
@@ -2290,11 +2317,18 @@ restoreOnDevice(const Context& context,
     if (!painter || !context.pages || keys.empty()) {
         return false;
     }
+    {
+        std::string landError;
+        if (!landSyncs(context.pages, context.cancelled, &landError)) {
+            return false;
+        }
+    }
     std::lock_guard<std::timed_mutex> lock(painter->mutex);
     DevicePainter& device = *painter;
     if (device.newerPages == context.pages) {
         for (const PageKey& key : keys) {
             device.newer.erase(key);
+            device.newerSynced.erase(key);
         }
     }
     if (!device.paint || (device.pagesOwner != 0)) {
@@ -2350,6 +2384,7 @@ void
 forgetDevicePages(const Context& context)
 {
 #ifdef NATRON_HAVE_GPU
+    forgetSyncs(context.pages);
     const std::shared_ptr<DevicePainter> painter = sharedPainter(context);
     if (!painter || !context.pages) {
         return;
@@ -2359,6 +2394,7 @@ forgetDevicePages(const Context& context)
         return;
     }
     painter->newer.clear();
+    painter->newerSynced.clear();
     painter->newerPages = nullptr;
     if (painter->paint && (painter->pagesOwner == 0)) {
         painter->paint->dropPages();
@@ -2373,6 +2409,189 @@ const char* const kFallbackUnsupportedDevice = "GPU unsupported";
 const char* const kFallbackBrush = "brush not on the GPU";
 const char* const kFallbackDeviceError = "GPU error";
 const char* const kFallbackOutOfMemory = "out of device memory";
+
+struct PageSync::Implementation {
+    std::timed_mutex mutex;
+    // 0 while owed, 1 once landed, 2 once failed.
+    std::atomic<int> state { 0 };
+    std::vector<PageKey> keys;
+    TexelPages* pages = nullptr;
+    PageSyncPtr before;
+    // What the stroke journalled of keys: a page it no longer lays on goes back to it.
+    std::map<PageKey, TexelPages::Snapshot> journals;
+#ifdef NATRON_HAVE_GPU
+    std::shared_ptr<gpu::GpuTexelPaint::Download> download;
+    std::shared_ptr<void> hold;
+#endif
+
+    void release()
+    {
+#ifdef NATRON_HAVE_GPU
+        if (download) {
+            download.reset();
+            --gSyncDownloads;
+        }
+        hold.reset();
+#endif
+        before.reset();
+        journals.clear();
+    }
+
+    bool fail()
+    {
+        state = 2;
+        release();
+
+        return false;
+    }
+
+    // Under mutex, once the download is done.
+    bool write()
+    {
+#ifdef NATRON_HAVE_GPU
+        if (!download) {
+            return true;
+        }
+        std::vector<float> data;
+        std::vector<std::uint8_t> laid;
+        download->unpack(data, laid);
+        const int threads = appPTR ? std::max(1, appPTR->getNCPUsAvailableForEffect()) : 1;
+        std::vector<std::uint8_t> failed(keys.size(), 0);
+        parallelForOnGlobalPool((int)keys.size(), threads, [&](int i) {
+            std::string error;
+            if (laid[i]) {
+                PageData page;
+                TexelSplatDevice::fromFloats(data.data() + std::size_t(i) * (std::size_t)gpu::GpuTexelPaint::kPageFloats, &page);
+                failed[i] = pages->write(keys[i], page, &error) ? 0 : 1;
+            } else {
+                const std::map<PageKey, TexelPages::Snapshot>::const_iterator journal = journals.find(keys[i]);
+                if (journal != journals.end()) {
+                    failed[i] = pages->restore(std::vector<TexelPages::Snapshot>(1, journal->second), &error) ? 0 : 1;
+                }
+            }
+        });
+
+        return std::find(failed.begin(), failed.end(), 1) == failed.end();
+#else
+        return true;
+#endif
+    }
+};
+
+PageSync::PageSync()
+    : _imp(new Implementation)
+{
+}
+
+PageSync::~PageSync()
+{
+    _imp->release();
+}
+
+bool
+PageSync::land(const std::function<bool()>& cancelled)
+{
+    Implementation& st = *_imp;
+    const auto stopped = [&cancelled]() { return (cancelled && cancelled()) || gSyncsStopping.load(); };
+    std::unique_lock<std::timed_mutex> lock(st.mutex, std::defer_lock);
+    while (!lock.try_lock_for(std::chrono::milliseconds(10))) {
+        if (st.state.load() != 0) {
+            return st.state.load() == 1;
+        }
+        if (stopped()) {
+            return false;
+        }
+    }
+    if (st.state.load() != 0) {
+        return st.state.load() == 1;
+    }
+    if (st.before) {
+        if (!st.before->land(cancelled)) {
+            return st.before->failed() ? st.fail() : false;
+        }
+        st.before.reset();
+    }
+#ifdef NATRON_HAVE_GPU
+    if (st.download) {
+        const gpu::GpuStatus status = st.download->wait(30'000'000'000ull, stopped);
+        if (status.aborted && !gSyncsStopping.load()) {
+            return false;
+        }
+        if (!status.ok()) {
+            return st.fail();
+        }
+    }
+#endif
+    if (!st.write()) {
+        return st.fail();
+    }
+    st.state = 1;
+    st.release();
+
+    return true;
+}
+
+bool
+PageSync::landed() const
+{
+    return _imp->state.load() == 1;
+}
+
+bool
+PageSync::failed() const
+{
+    return _imp->state.load() == 2;
+}
+
+const std::vector<TexelPages::PageKey>&
+PageSync::keys() const
+{
+    return _imp->keys;
+}
+
+bool
+landSyncs(TexelPages* pages,
+          const std::function<bool()>& cancelled,
+          std::string* error)
+{
+    PageSyncPtr latest;
+    {
+        std::lock_guard<std::mutex> lock(gSyncsMutex);
+        const std::map<const TexelPages*, std::weak_ptr<PageSync>>::iterator found = gLatestSyncs.find(pages);
+        if (found == gLatestSyncs.end()) {
+            return true;
+        }
+        latest = found->second.lock();
+        if (!latest) {
+            gLatestSyncs.erase(found);
+
+            return true;
+        }
+    }
+    if (latest->land(cancelled)) {
+        std::lock_guard<std::mutex> lock(gSyncsMutex);
+        const std::map<const TexelPages*, std::weak_ptr<PageSync>>::iterator found = gLatestSyncs.find(pages);
+        if ((found != gLatestSyncs.end()) && (found->second.lock() == latest)) {
+            gLatestSyncs.erase(found);
+        }
+
+        return true;
+    }
+    if (latest->failed()) {
+        *error = "The device was lost before the paint held there reached the pages.";
+    } else {
+        error->clear();
+    }
+
+    return false;
+}
+
+void
+forgetSyncs(const TexelPages* pages)
+{
+    std::lock_guard<std::mutex> lock(gSyncsMutex);
+    gLatestSyncs.erase(pages);
+}
 
 struct LiveStroke::Implementation {
     explicit Implementation(bool journal)
@@ -2402,6 +2621,10 @@ struct LiveStroke::Implementation {
         if (!keepsJournal) {
             return fail(error, "A stroke laid without a journal cannot be laid again.");
         }
+        // A sync landing later would lay the stroke over the pages again.
+        if (!landSyncs(context.pages, nullptr, error)) {
+            return false;
+        }
         std::vector<TexelPages::Snapshot> journal;
         for (const std::pair<const PageKey, Written>& entry : written) {
             journal.push_back(entry.second.journal);
@@ -2428,6 +2651,7 @@ struct LiveStroke::Implementation {
         }
         deviceDabs.clear();
         pending.clear();
+        synced.clear();
 #endif
     }
 
@@ -2529,6 +2753,7 @@ struct LiveStroke::Implementation {
         sharedDevice = false;
         deviceDabs.clear();
         pending.clear();
+        synced.clear();
 #endif
     }
 
@@ -2658,6 +2883,7 @@ struct LiveStroke::Implementation {
     {
         for (std::size_t i = 0; i < keys.size(); ++i) {
             device->newer.erase(keys[i]);
+            device->newerSynced.erase(keys[i]);
         }
         std::map<PageKey, Written> added;
         for (std::size_t i = 0; i < keys.size(); ++i) {
@@ -2787,6 +3013,19 @@ struct LiveStroke::Implementation {
             device->newerPages = now.pages;
             pending.insert(device->newer.begin(), device->newer.end());
         } else if (restart) {
+            // The pages the device drops are uploaded again from the pages, which must hold every sync.
+            if (!landSyncs(now.pages, [&s]() { return s.cancelled(); }, error)) {
+                device->pagesOwner = 0;
+                if (!error->empty()) {
+                    status->result = VK_ERROR_DEVICE_LOST;
+                    status->message = *error;
+                    error->clear();
+
+                    return eDeviceFailed;
+                }
+
+                return eDeviceStopped;
+            }
             paint->dropPages();
             if (device->pagesOwner != id) {
                 // Another stroke's surface map may hold far more pages than this one reaches.
@@ -3051,6 +3290,9 @@ struct LiveStroke::Implementation {
             return outcome;
         }
         if (!held(now)) {
+            if (!landSyncs(now.pages, [&s]() { return s.cancelled(); }, error)) {
+                return eDeviceStopped;
+            }
             const PageSource before(now.pages, &written);
             std::map<PageKey, Written> added;
             if (!journalFirst(now, before, outs, &added, error) || !writeOuts(now, s.threads, added, outs, error)) {
@@ -3104,6 +3346,8 @@ struct LiveStroke::Implementation {
     std::vector<Dab> deviceDabs;
     // The pages the device changed that the pages have not taken yet.
     std::set<PageKey> pending;
+    // The pages syncHeld() handed to a PageSync since the device's pages were last dropped.
+    std::set<PageKey> synced;
 #endif
 };
 
@@ -3199,6 +3443,9 @@ LiveStroke::paint(const Context& context,
     }
 #endif
 
+    if (!landSyncs(context.pages, context.cancelled, error)) {
+        return false;
+    }
     s.visibility = &st.visibility;
     const PageSource before(context.pages, &st.written);
     Works changed;
@@ -3313,7 +3560,7 @@ LiveStroke::takeJournal()
 #ifdef NATRON_HAVE_GPU
     // A stroke still held on the device: the pages hold every page it changed as it was before it, but
     // those another stroke left there, and a DeviceCache's device keeps what it laid for the next stroke.
-    if (st.device && !st.pending.empty()) {
+    if (st.device && (!st.pending.empty() || !st.synced.empty())) {
         std::lock_guard<std::timed_mutex> lock(st.device->mutex);
         DevicePainter& painter = *st.device;
         if (painter.paint && (painter.pagesOwner == st.id)) {
@@ -3331,6 +3578,15 @@ LiveStroke::takeJournal()
                 }
             }
             painter.newer.insert(st.pending.begin(), st.pending.end());
+            painter.newer.insert(st.synced.begin(), st.synced.end());
+            for (const PageKey& key : st.synced) {
+                if (!st.pending.count(key)) {
+                    painter.newerSynced.insert(key);
+                }
+            }
+            for (const PageKey& key : st.pending) {
+                painter.newerSynced.erase(key);
+            }
             painter.newerPages = st.context.pages;
             if (!st.sharedDevice || !painter.paint->carryPages().ok()) {
                 painter.syncNewer();
@@ -3338,6 +3594,7 @@ LiveStroke::takeJournal()
             painter.pagesOwner = 0;
         }
         st.pending.clear();
+        st.synced.clear();
     }
 #endif
     st.clear();
@@ -3345,6 +3602,98 @@ LiveStroke::takeJournal()
     st.settled = true;
 
     return journal;
+}
+
+PageSyncPtr
+LiveStroke::syncHeld()
+{
+    PageSyncPtr nothing(new PageSync);
+    nothing->_imp->state = 1;
+#ifdef NATRON_HAVE_GPU
+    Implementation& st = *_imp;
+    if (!st.device || st.pending.empty() || !st.context.pages) {
+        return nothing;
+    }
+    std::lock_guard<std::timed_mutex> lock(st.device->mutex);
+    DevicePainter& painter = *st.device;
+    if (!painter.paint || (painter.pagesOwner != st.id)) {
+        return PageSyncPtr();
+    }
+    // Those another stroke left on the device are not this one's to journal, as takeJournal() leaves them.
+    std::vector<Out> outs;
+    for (const PageKey& key : st.pending) {
+        if (!st.written.count(key) && !painter.newer.count(key)) {
+            Out out;
+            out.key = key;
+            out.laid = true;
+            outs.push_back(std::move(out));
+        }
+    }
+    const PageSource before(st.context.pages, &st.written);
+    std::map<PageKey, Written> added;
+    std::string error;
+    if (!st.journalFirst(st.context, before, outs, &added, &error)) {
+        return PageSyncPtr();
+    }
+    PageSyncPtr sync(new PageSync);
+    PageSync::Implementation& out = *sync->_imp;
+    out.keys.assign(st.pending.begin(), st.pending.end());
+    out.pages = st.context.pages;
+    std::vector<DevicePaint::PageKey> deviceKeys;
+    deviceKeys.reserve(out.keys.size());
+    for (const PageKey& key : out.keys) {
+        deviceKeys.push_back(TexelSplatDevice::pageKey(key));
+    }
+    for (std::pair<const PageKey, Written>& entry : added) {
+        st.written[entry.first] = std::move(entry.second);
+    }
+    for (const PageKey& key : out.keys) {
+        const std::map<PageKey, Written>::const_iterator written = st.written.find(key);
+        if (written != st.written.end()) {
+            out.journals[key] = written->second.journal;
+        }
+    }
+    if (!painter.paint->startDownload(deviceKeys, out.download).ok()) {
+        // Without room for a download of its own, the copy is read back here, still before the next stroke lays.
+        std::vector<float> data;
+        std::vector<std::uint8_t> laid;
+        if (!landSyncs(out.pages, nullptr, &error) || !painter.paint->readPages(deviceKeys, data, laid).ok()) {
+            return PageSyncPtr();
+        }
+        for (std::size_t i = 0; i < out.keys.size(); ++i) {
+            std::string writeError;
+            if (laid[i]) {
+                PageData page;
+                TexelSplatDevice::fromFloats(data.data() + i * (std::size_t)DevicePaint::kPageFloats, &page);
+                (void)st.context.pages->write(out.keys[i], page, &writeError);
+            } else if (out.journals.count(out.keys[i])) {
+                (void)st.context.pages->restore(std::vector<TexelPages::Snapshot>(1, out.journals[out.keys[i]]), &writeError);
+            }
+        }
+        out.state = 1;
+        out.journals.clear();
+        st.synced.insert(st.pending.begin(), st.pending.end());
+        st.pending.clear();
+
+        return sync;
+    }
+    if (out.download) {
+        ++gSyncDownloads;
+    }
+    out.hold = painter.hold;
+    {
+        std::lock_guard<std::mutex> syncs(gSyncsMutex);
+        std::weak_ptr<PageSync>& latest = gLatestSyncs[out.pages];
+        out.before = latest.lock();
+        latest = sync;
+    }
+    st.synced.insert(st.pending.begin(), st.pending.end());
+    st.pending.clear();
+
+    return sync;
+#else
+    return nothing;
+#endif
 }
 
 void

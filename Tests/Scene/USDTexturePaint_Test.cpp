@@ -2647,6 +2647,14 @@ paintIdleKnob(const NodePtr& paint)
     return idle && idle->getValue();
 }
 
+bool
+paintSyncedKnob(const NodePtr& paint)
+{
+    const KnobBoolPtr synced = getKnob<KnobBool>(paint, kUSDTexturePaintParamPaintSynced);
+
+    return synced && synced->getValue();
+}
+
 // Runs the main thread's event loop for ms.
 void
 pumpFor(int ms)
@@ -7255,7 +7263,7 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     }
 
     EXPECT_TRUE(view->penUp());
-    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    EXPECT_TRUE(pumpUntil([&]() { return paintSyncedKnob(paint); }, 30000));
     EXPECT_FALSE(effect->isStrokeFrozen());
     EXPECT_GT(landings->getValue(), generation);
     const int landed = landings->getValue();
@@ -7322,7 +7330,7 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
             }
         }
         EXPECT_TRUE(view->penUp()) << "stroke " << later;
-        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000)) << "stroke " << later;
+        EXPECT_TRUE(pumpUntil([&]() { return paintSyncedKnob(paint) && !effect->isStrokeFrozen(); }, 30000)) << "stroke " << later;
         LiveTextureSource now;
         ASSERT_TRUE(readSource(&now)) << "stroke " << later;
         EXPECT_EQ(before.contentHash, now.contentHash) << "stroke " << later << " keeps the texture's address";
@@ -7353,7 +7361,7 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     AddStrokeUndoCommand command(interact, stroke);
     command.redo();
     command.undo();
-    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
+    EXPECT_TRUE(pumpUntil([&]() { return paintSyncedKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
     LiveTextureSource undone;
     ASSERT_TRUE(readSource(&undone));
     EXPECT_EQ(before.contentHash, undone.contentHash) << "an undo keeps the texture's address";
@@ -7433,7 +7441,7 @@ TEST_F(USDTexturePaintTest, AfterPenUpTheStoredTextureIsTheNodesRender)
         pumpFor(50);
     }
     EXPECT_TRUE(view->penUp());
-    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
+    EXPECT_TRUE(pumpUntil([&]() { return paintSyncedKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
 
     std::size_t changed = 0;
     for (const Held& one : held) {
@@ -7597,7 +7605,7 @@ TEST_F(USDTexturePaintTest, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesIn
             EXPECT_TRUE(view->penMotion(u, v, 1., 2. + motion)) << "stroke " << i;
         }
         EXPECT_TRUE(view->penUp()) << "stroke " << i;
-        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000)) << "stroke " << i;
+        EXPECT_TRUE(pumpUntil([&]() { return paintSyncedKnob(paint) && !effect->isStrokeFrozen(); }, 30000)) << "stroke " << i;
         RotoStrokeItemPtr added;
         for (const RotoStrokeItemPtr& candidate : allStrokes(paint)) {
             if (std::find(strokesBefore.begin(), strokesBefore.end(), candidate) == strokesBefore.end()) {
@@ -7621,7 +7629,7 @@ TEST_F(USDTexturePaintTest, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesIn
     const quint64 deviceUndos = effect->getDirectDeviceUndoCount();
     const auto settle = [&](const std::string& step, int state) {
         SCOPED_TRACE(step);
-        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
+        EXPECT_TRUE(pumpUntil([&]() { return paintSyncedKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
         LiveTextureSource now;
         ASSERT_TRUE(readSource(&now));
         EXPECT_EQ(source.contentHash, now.contentHash) << "the texture keeps its address";
@@ -7650,6 +7658,412 @@ TEST_F(USDTexturePaintTest, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesIn
     } else {
         EXPECT_EQ(deviceUndos, effect->getDirectDeviceUndoCount());
     }
+}
+
+class USDTexturePaintSyncTest
+    : public USDTexturePaintTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        TexturePaintBase::setPenUpSyncDelayForTesting(0);
+        USDTexturePaintTest::TearDown();
+    }
+
+    // The stored textures, or rendered tiles, of each held tile.
+    typedef std::vector<std::vector<float>> Tiles;
+
+    struct Scene {
+        NodePtr paint;
+        NodePtr material;
+        USDTexturePaint* effect = nullptr;
+        double time = 0.;
+        LiveTextureSource source;
+        // Each tile with the texture showing it, 0 for a single texture.
+        std::vector<std::pair<int, std::string>> held;
+    };
+
+    // A direct-painting scene in dir whose painted texture a viewer has stored.
+    void makeScene(const QTemporaryDir& dir,
+                   Scene* scene)
+    {
+        RotoLayerPtr unused;
+        scene->paint = createPaintedQuads(dir, &unused);
+        ASSERT_TRUE(bool(scene->paint));
+        useSmallTiles(scene->paint);
+        scene->effect = getUSDTexturePaint(scene->paint);
+        ASSERT_TRUE(scene->effect != nullptr);
+        setPaintModel(scene->paint, USDTexturePaint::ePaintModelDirect);
+        pickBrush(scene->effect);
+        EXPECT_TRUE(pumpUntil([&]() { return paintSyncedKnob(scene->paint); }, 30000));
+
+        scene->material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
+        ASSERT_TRUE(bool(scene->material));
+        ASSERT_TRUE(scene->material->connectInput(scene->paint, kUSDLayerTexturePaintInputPaint));
+        scene->time = scene->paint->getRotoContext()->getTimelineCurrentTime();
+        std::string error;
+        ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*scene->material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", &scene->source, &error)) << error;
+
+        std::atomic<int> failed(-1);
+        const LiveTextureSource source = scene->source;
+        const double time = scene->time;
+        std::thread preparer([&failed, source, time]() { failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, source), time); });
+        EXPECT_TRUE(pumpUntil([&]() { return failed.load() != -1; }, 60000));
+        preparer.join();
+        ASSERT_EQ(0, failed.load());
+
+        if (scene->source.isUdim()) {
+            for (int tile : scene->source.getTiles(scene->time)) {
+                scene->held.push_back(std::make_pair(tile, scene->source.getTileUri(scene->time, tile)));
+            }
+        } else {
+            scene->held.push_back(std::make_pair(0, scene->source.getUri(scene->time)));
+        }
+        ASSERT_FALSE(scene->held.empty());
+    }
+
+    // A pen stroke across the red quad, the index-th of a run, left to land.
+    void stroke(const Scene& scene,
+                int index)
+    {
+        USDTexturePaintInteract* view = scene.effect->getViewInteract();
+        ASSERT_TRUE(view != nullptr);
+        double u = kRedU + 0.01 * index;
+        const double v = 0.45 + 0.01 * index;
+        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, u, v, 1., 1., scene.time)) << "stroke " << index;
+        for (int motion = 0; motion < 3; ++motion) {
+            u += 0.02;
+            EXPECT_TRUE(view->penMotion(u, v, 1., 2. + motion)) << "stroke " << index;
+        }
+        EXPECT_TRUE(view->penUp()) << "stroke " << index;
+    }
+
+    static bool landed(const Scene& scene)
+    {
+        return paintIdleKnob(scene.paint) && !scene.effect->isStrokeFrozen();
+    }
+
+    static bool synced(const Scene& scene)
+    {
+        return paintSyncedKnob(scene.paint) && !scene.effect->isStrokeFrozen();
+    }
+
+    // Whether the pen-up sync of what just landed is still to run: on the GPU it waits out the delay
+    // set, without one nothing is held back.
+    void expectSyncOwed(const Scene& scene)
+    {
+        EXPECT_TRUE(scene.effect->isPaintIdle());
+        if (gpuActive()) {
+            EXPECT_FALSE(scene.effect->isPaintSynced()) << "the pages are still on the device";
+            EXPECT_FALSE(paintSyncedKnob(scene.paint));
+        } else {
+            EXPECT_TRUE(scene.effect->isPaintSynced());
+        }
+    }
+
+    static void readStored(const Scene& scene,
+                           Tiles* stored)
+    {
+        stored->clear();
+        for (const std::pair<int, std::string>& one : scene.held) {
+            const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(one.second);
+            ASSERT_TRUE(bool(buffer)) << one.second;
+            ASSERT_EQ(kSmallTile, buffer->getWidth()) << one.second;
+            ASSERT_EQ(kSmallTile, buffer->getHeight()) << one.second;
+            std::vector<float> texels;
+            for (int y = 0; y < kSmallTile; ++y) {
+                texels.insert(texels.end(), buffer->getRow(y), buffer->getRow(y) + std::size_t(kSmallTile) * 4);
+            }
+            stored->push_back(texels);
+        }
+    }
+
+    // The tiles the node renders, straight and filled as the store holds them.
+    static void renderStraight(const Scene& scene,
+                               Tiles* rendered)
+    {
+        rendered->clear();
+        appPTR->clearAllCaches();
+        for (const std::pair<int, std::string>& one : scene.held) {
+            const ImagePtr image = scene.source.isUdim() ? renderUdimTile(scene.paint, one.first) : renderTile(scene.paint);
+            std::vector<float> texels = tileTexels(image);
+            ASSERT_EQ(std::size_t(kSmallTile) * kSmallTile * 4, texels.size()) << one.second;
+            LiveTextureStore::unpremultiplyAndFill(kSmallTile, kSmallTile, &texels);
+            rendered->push_back(texels);
+        }
+    }
+
+    static std::size_t differences(const Tiles& a,
+                                   const Tiles& b)
+    {
+        EXPECT_EQ(a.size(), b.size());
+        std::size_t count = 0;
+        for (std::size_t i = 0; (i < a.size()) && (i < b.size()); ++i) {
+            count += countDifferences(a[i], b[i], 1e-4f);
+        }
+
+        return count;
+    }
+
+    // Lays count strokes in a new scene in dir, each after the last's pen-up has synced, and gives its
+    // stored textures and rendered tiles.
+    void paintSynchronously(const QTemporaryDir& dir,
+                            int count,
+                            Tiles* stored,
+                            Tiles* rendered)
+    {
+        TexturePaintBase::setPenUpSyncDelayForTesting(0);
+        ASSERT_TRUE(dir.isValid());
+        Scene scene;
+        makeScene(dir, &scene);
+        ASSERT_FALSE(HasFatalFailure());
+        for (int i = 0; i < count; ++i) {
+            stroke(scene, i);
+            ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000)) << "stroke " << i;
+        }
+        readStored(scene, stored);
+        renderStraight(scene, rendered);
+    }
+
+    // A render of the output tile on a worker thread, as a viewer's.
+    static ImagePtr renderOffMain(const NodePtr& paint,
+                                  const AbortableRenderInfoPtr& abortInfo,
+                                  long* millis)
+    {
+        appPTR->clearAllCaches();
+        ImagePtr image;
+        std::atomic<bool> done(false);
+        const Clock::time_point start = Clock::now();
+        std::thread worker([&]() {
+            RectI rendered;
+            image = renderNodeImage(paint, 1., ViewIdx(0), 0, RectI(0, 0, kSmallTile, kSmallTile), ImageLayerDesc::getRGBAComponents(), &rendered, abortInfo);
+            done = true;
+        });
+        if (abortInfo) {
+            pumpFor(300);
+            abortInfo->setAborted();
+        }
+        const Clock::time_point asked = Clock::now();
+        EXPECT_TRUE(pumpUntil([&]() { return done.load(); }, 60000));
+        worker.join();
+        *millis = millisSince(abortInfo ? asked : start);
+
+        return image;
+    }
+};
+
+TEST_F(USDTexturePaintSyncTest, PenUpLandsIdleBeforeItsPagesSync)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+    Tiles before;
+    readStored(scene, &before);
+
+    TexturePaintBase::setPenUpSyncDelayForTesting(3000);
+    stroke(scene, 0);
+    const Clock::time_point penUp = Clock::now();
+    ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
+    if (gpuActive()) {
+        EXPECT_LT(millisSince(penUp), 3000) << "the pen-up lands without waiting for its pages";
+    }
+    expectSyncOwed(scene);
+
+    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+    EXPECT_TRUE(scene.effect->isPaintSynced());
+    Tiles stored;
+    readStored(scene, &stored);
+    EXPECT_GT(differences(before, stored), 0u) << "the sync wrote the stroke into the stored texture";
+}
+
+TEST_F(USDTexturePaintSyncTest, SyncedPagesAndStoredTexturesMatchASynchronousRun)
+{
+    Tiles expectedStored;
+    Tiles expectedRendered;
+    QTemporaryDir referenceDir;
+    paintSynchronously(referenceDir, 1, &expectedStored, &expectedRendered);
+    ASSERT_FALSE(HasFatalFailure());
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+    const quint64 privateReplays = scene.effect->getDirectPrivateReplayCount();
+    TexturePaintBase::setPenUpSyncDelayForTesting(1500);
+    stroke(scene, 0);
+    ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
+    expectSyncOwed(scene);
+    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+
+    Tiles stored;
+    readStored(scene, &stored);
+    EXPECT_EQ(0u, differences(expectedStored, stored));
+    EXPECT_EQ(privateReplays, scene.effect->getDirectPrivateReplayCount()) << "the synced pages serve the render";
+    Tiles rendered;
+    renderStraight(scene, &rendered);
+    EXPECT_EQ(0u, differences(expectedRendered, rendered));
+    EXPECT_EQ(0u, differences(stored, rendered));
+}
+
+TEST_F(USDTexturePaintSyncTest, StrokesLaidWhileThePenUpSyncRunsLayAsASynchronousRun)
+{
+    const int kStrokes = 3;
+    Tiles expectedStored;
+    Tiles expectedRendered;
+    QTemporaryDir referenceDir;
+    paintSynchronously(referenceDir, kStrokes, &expectedStored, &expectedRendered);
+    ASSERT_FALSE(HasFatalFailure());
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+    const quint64 replays = scene.effect->getDirectReplayCount();
+    TexturePaintBase::setPenUpSyncDelayForTesting(1500);
+    for (int i = 0; i < kStrokes; ++i) {
+        stroke(scene, i);
+        ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000)) << "stroke " << i;
+        expectSyncOwed(scene);
+    }
+    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+    EXPECT_EQ(replays, scene.effect->getDirectReplayCount()) << "each stroke carried on from the pages held";
+
+    Tiles stored;
+    readStored(scene, &stored);
+    EXPECT_EQ(0u, differences(expectedStored, stored));
+    Tiles rendered;
+    renderStraight(scene, &rendered);
+    EXPECT_EQ(0u, differences(expectedRendered, rendered));
+}
+
+TEST_F(USDTexturePaintSyncTest, UndoWhileThePenUpSyncRunsRestoresTheTexture)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+    Tiles before;
+    readStored(scene, &before);
+    RotoCurveInteractPtr interact = RotoCurveInteract::create(scene.effect);
+    ASSERT_TRUE(bool(interact));
+
+    TexturePaintBase::setPenUpSyncDelayForTesting(1500);
+    const std::vector<RotoStrokeItemPtr> strokesBefore = allStrokes(scene.paint);
+    stroke(scene, 0);
+    ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
+    RotoStrokeItemPtr added;
+    for (const RotoStrokeItemPtr& candidate : allStrokes(scene.paint)) {
+        if (std::find(strokesBefore.begin(), strokesBefore.end(), candidate) == strokesBefore.end()) {
+            added = candidate;
+        }
+    }
+    ASSERT_TRUE(bool(added));
+    AddStrokeUndoCommand command(interact, added);
+    command.redo();
+    expectSyncOwed(scene);
+
+    command.undo();
+    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+    Tiles stored;
+    readStored(scene, &stored);
+    EXPECT_EQ(0u, differences(before, stored)) << "the undo took the stroke back out";
+    Tiles rendered;
+    renderStraight(scene, &rendered);
+    EXPECT_EQ(0u, differences(before, rendered));
+
+    command.redo();
+    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+    readStored(scene, &stored);
+    EXPECT_GT(differences(before, stored), 0u) << "the redo laid it again";
+    renderStraight(scene, &rendered);
+    EXPECT_EQ(0u, differences(stored, rendered));
+}
+
+TEST_F(USDTexturePaintSyncTest, ARenderAndBakeOutputRightAfterPenUpShowTheStroke)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+    const std::string red = setBakeOutputPath(scene.paint, dir);
+    long millis = 0;
+    const ImagePtr unpainted = renderOffMain(scene.paint, AbortableRenderInfoPtr(), &millis);
+
+    TexturePaintBase::setPenUpSyncDelayForTesting(1500);
+    stroke(scene, 0);
+    ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
+    expectSyncOwed(scene);
+    const ImagePtr painted = renderOffMain(scene.paint, AbortableRenderInfoPtr(), &millis);
+    ASSERT_TRUE(bool(painted));
+    EXPECT_GT(countDifferences(tileTexels(unpainted), tileTexels(painted), 1e-4f), 0u) << "the render shows the stroke";
+    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+    const std::vector<float> settled = tileTexels(renderTile(scene.paint));
+    EXPECT_EQ(0u, countDifferences(settled, tileTexels(painted), 1e-4f));
+
+    stroke(scene, 1);
+    ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
+    expectSyncOwed(scene);
+    std::vector<std::string> files;
+    ASSERT_TRUE(bool(bakeOutput(scene.paint, &files)));
+    EXPECT_NE(files.end(), std::find(files.begin(), files.end(), red));
+    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+    std::vector<float> baked;
+    bool resampled = true;
+    std::string error;
+    ASSERT_TRUE(MaterialBake::readBaseTile(red, kSmallTile, &baked, &resampled, &error)) << error;
+    EXPECT_FALSE(resampled);
+    EXPECT_GT(countDifferences(settled, baked, 1e-3f), 0u) << "the bake holds the second stroke";
+    EXPECT_EQ(0u, countDifferences(tileTexels(renderTile(scene.paint)), baked, 1e-3f));
+}
+
+TEST_F(USDTexturePaintSyncTest, AnAbortedRenderDuringAPenUpSyncReturnsPromptly)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+
+    TexturePaintBase::setPenUpSyncDelayForTesting(10000);
+    stroke(scene, 0);
+    ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
+    expectSyncOwed(scene);
+    long millis = 0;
+    const ImagePtr image = renderOffMain(scene.paint, AbortableRenderInfo::create(true, 0), &millis);
+    EXPECT_LT(millis, 1000) << "the abort reached the wait for the pen-up sync";
+    if (gpuActive()) {
+        EXPECT_FALSE(bool(image)) << "an aborted render hands back no image";
+        EXPECT_FALSE(scene.effect->isPaintSynced()) << "the render was aborted while the sync ran";
+    }
+    ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
+}
+
+TEST_F(USDTexturePaintSyncTest, DeletingTheNodeDuringAPenUpSyncIsClean)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+
+    TexturePaintBase::setPenUpSyncDelayForTesting(10000);
+    stroke(scene, 0);
+    ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
+    expectSyncOwed(scene);
+
+    const Clock::time_point start = Clock::now();
+    scene.material->destroyNode(false, false);
+    scene.paint->destroyNode(false, false);
+    scene.effect = nullptr;
+    scene.material.reset();
+    scene.paint.reset();
+    pumpFor(500);
+    EXPECT_LT(millisSince(start), 5000) << "the sync stopped rather than ran out its delay";
 }
 
 namespace {

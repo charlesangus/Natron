@@ -64,6 +64,7 @@
 #define kTexturePaintParamBakedOutput "bakedOutput"
 #define kTexturePaintParamBakeGeneration "bakeGeneration"
 #define kTexturePaintParamPaintIdle "paintIdle"
+#define kTexturePaintParamPaintSynced "paintSynced"
 #define kTexturePaintParamOutputTile "outputTile"
 #define kTexturePaintParamOutputMode "outputMode"
 
@@ -96,6 +97,7 @@ class USDTexturePaintBaker;
 struct USDTexturePaintFileStep;
 class USDTexturePaintInteract;
 struct USDTexturePaintDirect;
+struct TexturePaintPenUpSyncs;
 class PaintMeshSource;
 
 namespace SceneRaster {
@@ -955,6 +957,16 @@ public:
     bool isPaintIdle() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief isPaintIdle(), and the pages and stored textures hold every landed stroke: a stroke
+     * lands while its paint is still on the GPU, and a job then brings them up to date. The hidden
+     * paintSynced knob follows it, within a poll interval, for scripts. Main thread.
+     **/
+    bool isPaintSynced() const WARN_UNUSED_RETURN;
+
+    // Holds each pen-up sync back for ms milliseconds before it starts; 0 for none. Any thread.
+    static void setPenUpSyncDelayForTesting(int ms);
+
+    /**
      * @brief Runs hook on the baker at the start of every Direct paint's work, before it paints; a
      * false return fails the paint, with the error hook sets, if any. Null removes it.
      **/
@@ -1391,7 +1403,8 @@ private:
                      bool keepLive,
                      const std::function<bool()>& cancelled,
                      const U64* unlessPast,
-                     std::string* error);
+                     std::string* error,
+                     bool holdPenUp = false);
 
     // Opens what direct paints with: the meshes' index, the bases, the pages. False with *error
     // empty when cancelled, leaving direct unprepared.
@@ -1400,7 +1413,11 @@ private:
                             const std::function<bool()>& cancelled,
                             std::string* error);
 
-    // Lays the strokes of direct's session not laid yet, under direct's mutex.
+    /**
+     * @brief Lays the strokes of direct's session not laid yet, under direct's mutex. With
+     * holdPenUp, a frozen colour stroke's last paint stays on the GPU, and a download of it is
+     * left on direct's syncs for the pen-up sync to land.
+     **/
     bool reconcileDirectPaint(USDTexturePaintDirect& direct,
                               const RotoLayerPtr& session,
                               const std::vector<RotoLayerPtr>* only,
@@ -1408,7 +1425,8 @@ private:
                               const std::vector<U64>& hashes,
                               bool keepLive,
                               const std::function<bool()>& cancelled,
-                              std::string* error);
+                              std::string* error,
+                              bool holdPenUp = false);
 
     /**
      * @brief For a Reveal or Clone stroke of item whose Source is a paint-through input, the
@@ -1438,6 +1456,20 @@ private:
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
     void pollPaintIdle();
+    // Sets paintSynced once isPaintSynced(), polling until then. Main thread.
+    void pollPaintSynced();
+    /**
+     * @brief Waits, polling aborted, until the pen-up syncs owed or running have landed, so that
+     * what reads the pages or the stored textures finds every landed stroke there. False when
+     * aborted. Returns at once on the main thread, which never waits on the GPU.
+     **/
+    bool awaitPaintSync(const std::function<bool()>& aborted) const WARN_UNUSED_RETURN;
+    /**
+     * @brief Starts a job, on a thread of its own, that lands direct's pen-up syncs, publishes the
+     * pages they complete and rewrites the stored textures from them, frozen or, once
+     * commitStroke() thaws them, pinned. The baker.
+     **/
+    void startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& direct);
     // Sets paintIdle now when nothing is left, without waiting for the poll. Main thread.
     void settlePaintIdle();
     // The catch-up scheduleDirectCatchUp() posted, now rather than when it is delivered. Main thread.
@@ -1532,6 +1564,10 @@ private:
     KnobIntWPtr _bakeGeneration;
     KnobBoolWPtr _paintIdle;
     bool _paintIdlePollQueued = false;
+    KnobBoolWPtr _paintSynced;
+    bool _paintSyncedPollQueued = false;
+    // Shared with the pen-up sync jobs, which may outlive the node.
+    const std::shared_ptr<TexturePaintPenUpSyncs> _penUpSyncs;
     // The stroke commits when memory was last trimmed. Main thread.
     quint64 _trimmedCommits = 0;
     KnobIntWPtr _outputTile;

@@ -1643,6 +1643,117 @@ GpuTexelPaint::readPages(std::span<const PageKey> keys,
     return s;
 }
 
+GpuTexelPaint::Download::Download(GpuDevice& device)
+    : device_(device)
+{
+}
+
+GpuTexelPaint::Download::~Download()
+{
+    if (timeline_ != VK_NULL_HANDLE) {
+        const VkDevice vk = device_.device();
+        const VkSemaphore timeline = timeline_;
+        device_.destroyWhenRetired([vk, timeline]() { vkDestroySemaphore(vk, timeline, nullptr); });
+    }
+}
+
+GpuStatus
+GpuTexelPaint::Download::wait(uint64_t timeoutNs,
+                              const std::function<bool()>& stop)
+{
+    if (reached_ || (timeline_ == VK_NULL_HANDLE)) {
+        return {};
+    }
+    GpuStatus s;
+    for (uint64_t waitedNs = 0;;) {
+        const uint64_t slice = std::min(kStopPollNs / 4, timeoutNs - waitedNs);
+        s = device_.waitSemaphore(timeline_, 1, slice);
+        waitedNs += slice;
+        if (s.result != VK_TIMEOUT) {
+            break;
+        }
+        if (waitedNs >= timeoutNs) {
+            return s;
+        }
+        if (stop && stop()) {
+            GpuStatus stopped { VK_INCOMPLETE, "texel paint: the wait for a download was stopped" };
+            stopped.aborted = true;
+
+            return stopped;
+        }
+    }
+    reached_ = s.ok();
+    // What retired with the copy is released by a reap, which nothing else may run for a while.
+    device_.reapRetired();
+
+    return s;
+}
+
+void
+GpuTexelPaint::Download::unpack(std::vector<float>& data,
+                                std::vector<uint8_t>& laid) const
+{
+    data.assign(keys_.size() * std::size_t(kPageFloats), 0.f);
+    laid.assign(keys_.size(), 0);
+    for (std::size_t h = 0; h < held_.size(); ++h) {
+        const GpuBuffer& staging = (*staging_)[h / kReadChunkPages];
+        const std::byte* base = static_cast<const std::byte*>(staging.mapped());
+        const std::size_t i = held_[h];
+        unpackPage(base + (h % kReadChunkPages) * kReadPageBytes, data.data() + i * std::size_t(kPageFloats), laid[i]);
+    }
+}
+
+GpuStatus
+GpuTexelPaint::startDownload(std::span<const PageKey> keys,
+                             std::shared_ptr<Download>& out)
+{
+    std::shared_ptr<Download> download(new Download(device_));
+    download->keys_.assign(keys.begin(), keys.end());
+    download->staging_ = std::make_shared<std::vector<GpuBuffer>>();
+    std::vector<uint32_t> slots;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const std::map<PageKey, uint32_t>::const_iterator it = paintSlots_.find(keys[i]);
+        if (it != paintSlots_.end()) {
+            download->held_.push_back(i);
+            slots.push_back(it->second);
+        }
+    }
+    if (slots.empty()) {
+        out = download;
+
+        return {};
+    }
+    std::unique_ptr<GpuRecordContext> ctx;
+    GpuStatus s = GpuRecordContext::createRaster(registry_, ctx, nullptr, pipelines_);
+    if (s.ok()) {
+        s = device_.createTimelineSemaphore(0, download->timeline_);
+    }
+    for (std::size_t first = 0; s.ok() && (first < slots.size()); first += kReadChunkPages) {
+        const std::size_t count = std::min(kReadChunkPages, slots.size() - first);
+        GpuBuffer staging;
+        s = GpuBuffer::createStaging(device_, stagingSize(count * kReadPageBytes), kGpuBufferDefaultUsage, staging);
+        if (s.ok()) {
+            download->staging_->push_back(std::move(staging));
+            s = recordSlotCopies(*ctx, std::span<const uint32_t>(slots).subspan(first, count), download->staging_->back());
+        }
+    }
+    if (s.ok()) {
+        ctx->hold(download->staging_);
+        bool submitted = false;
+        s = ctx->submitAndRetire({ download->timeline_, 1 }, 30'000'000'000ull, {}, &submitted);
+        ++counters_.submits;
+        counters_.pagesReadBack += slots.size();
+        if (!submitted && s.ok()) {
+            s = GpuStatus { VK_INCOMPLETE, "texel paint: the download was not submitted" };
+        }
+    }
+    if (s.ok()) {
+        out = download;
+    }
+
+    return s;
+}
+
 std::vector<GpuTexelPaint::PageKey>
 GpuTexelPaint::dirtyPages() const
 {

@@ -309,6 +309,49 @@ extern const char* const kFallbackDeviceError;
 extern const char* const kFallbackOutOfMemory;
 
 /**
+ * @brief A copy to the pages of what a stroke held on the device laid, started by
+ * LiveStroke::syncHeld() without waiting for the device. Until it lands, the pages lack it: whatever
+ * reads or writes them first calls landSyncs(), but for a stroke laid on the device, which takes the
+ * pages from there.
+ **/
+class PageSync {
+public:
+    ~PageSync();
+
+    PageSync(const PageSync&) = delete;
+    PageSync& operator=(const PageSync&) = delete;
+
+    /**
+     * Lands every sync of the same pages started before this one, then waits for the copy and writes
+     * the pages. Once landed or failed it returns at once. False when cancelled returned true first,
+     * which leaves it to a later call, or when it failed: the device was lost, and the pages lack the
+     * paint for good.
+     **/
+    bool land(const std::function<bool()>& cancelled);
+    bool landed() const;
+    bool failed() const;
+    const std::vector<TexelPages::PageKey>& keys() const;
+
+    struct Implementation;
+
+private:
+    friend class LiveStroke;
+    PageSync();
+
+    std::unique_ptr<Implementation> _imp;
+};
+typedef std::shared_ptr<PageSync> PageSyncPtr;
+
+/**
+ * @brief Lands every sync of pages still owed to them, as PageSync::land(). True when there was none
+ * or all landed.
+ **/
+bool landSyncs(TexelPages* pages, const std::function<bool()>& cancelled, std::string* error) WARN_UNUSED_RETURN;
+
+// After pages were cleared or dropped: the syncs owed to them are dropped unlanded.
+void forgetSyncs(const TexelPages* pages);
+
+/**
  * @brief One stroke laid into context.pages as it grows. Each paint() lays only the dabs added since
  * the one before, and leaves the pages exactly as paint() of the whole stroke would. When an earlier
  * dab, a setting or the context but for its callbacks changed, the pages the stroke wrote are put
@@ -338,6 +381,15 @@ public:
      * device.
      **/
     std::vector<TexelPages::Snapshot> takeJournal();
+
+    /**
+     * After a paint() held on the device: starts a PageSync of the pages it changed there since the
+     * last call, journalling those it had not written yet as the pages hold them now. The stroke goes
+     * on from them, and takeJournal() leaves them on the device for the next stroke. One already
+     * landed when the stroke holds nothing on the device; null when the device could not hand the
+     * pages over, which then lack what it laid there.
+     **/
+    PageSyncPtr syncHeld();
 
     // While set, a paint() that is not held on the device is laid as if it were, so its pages are left
     // on the device for takeJournal().

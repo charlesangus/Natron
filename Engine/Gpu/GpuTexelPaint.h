@@ -271,6 +271,42 @@ public:
     // A page never uploaded reads as zeros the stroke did not lay on.
     GpuStatus readPages(std::span<const PageKey> keys, std::vector<float>& data, std::vector<uint8_t>& laid);
 
+    /**
+     * A copy of pages to the host that startDownload() submitted without waiting for it. Later work
+     * on the painter is ordered after the copy on the queue, so it may go on at once; the copy reads
+     * the pages as they were when it was started.
+     **/
+    class Download {
+    public:
+        ~Download();
+        Download(const Download&) = delete;
+        Download& operator=(const Download&) = delete;
+
+        // Waits for the copy up to timeoutNs, checking stop every few milliseconds. VK_TIMEOUT once
+        // timed out, an aborted VK_INCOMPLETE once stop returned true; either may be waited for again.
+        GpuStatus wait(uint64_t timeoutNs, const std::function<bool()>& stop);
+        // After wait() succeeded: each key's page as readPages() reads it.
+        void unpack(std::vector<float>& data, std::vector<uint8_t>& laid) const;
+        const std::vector<PageKey>& keys() const { return keys_; }
+
+    private:
+        friend class GpuTexelPaint;
+        explicit Download(GpuDevice& device);
+
+        GpuDevice& device_;
+        std::vector<PageKey> keys_;
+        // Per held page, its index in keys_.
+        std::vector<std::size_t> held_;
+        // One per kReadChunkPages pages held, shared with the device's retirement of the copy so that
+        // a Download dropped first does not free what the copy writes.
+        std::shared_ptr<std::vector<GpuBuffer>> staging_;
+        VkSemaphore timeline_ = VK_NULL_HANDLE;
+        bool reached_ = false;
+    };
+
+    // Starts copying keys' pages to the host. A key the painter does not hold reads as zeros it did not lay on.
+    GpuStatus startDownload(std::span<const PageKey> keys, std::shared_ptr<Download>& out);
+
     // The pages layDabs() or uploadPages() changed since the last compose(), sorted.
     std::vector<PageKey> dirtyPages() const;
 

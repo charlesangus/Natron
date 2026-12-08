@@ -70,6 +70,8 @@
 #include "Serialization/NodeSerialization.h"
 #include "Serialization/ProjectBundleTestHelpers.h"
 #include "Serialization/ProjectSerialization.h"
+#include "Serialization/Yaml/BlobSink.h"
+#include "Serialization/Yaml/ProjectYaml.h"
 
 #include <ofxImageEffect.h>
 #include <ofxNatron.h>
@@ -123,6 +125,75 @@ writeBytes(const QString& path,
 }
 
 } // namespace
+
+TEST(ProjectUserPagesYaml, RoundTripsPagesAndNestedGroup)
+{
+    Serialization::ProjectSerialization project;
+
+    Serialization::GroupKnobSerialization page;
+    page.name = "userPage";
+    page.label = "Shot";
+
+    Serialization::GroupKnobChildSerialization count;
+    count.knob.name = "count";
+    count.knob.typeName = "Int";
+    count.knob.label = "Count";
+    count.knob.isUserKnob = true;
+    count.knob.isPersistent = true;
+    count.knob.dimension = 1;
+    Serialization::KnobDimensionSerialization countDimension;
+    countDimension.value = Serialization::KnobValueSerialization(std::in_place_type<int>, 7);
+    countDimension.defaultValue = Serialization::KnobValueSerialization(std::in_place_type<int>, 7);
+    count.knob.dimensions.push_back(countDimension);
+    page.children.push_back(count);
+
+    Serialization::GroupKnobChildSerialization nested;
+    nested.isGroup = true;
+    nested.group.name = "details";
+    nested.group.label = "Details";
+    nested.group.isOpened = true;
+    Serialization::GroupKnobChildSerialization note;
+    note.knob.name = "note";
+    note.knob.typeName = "String";
+    note.knob.label = "Note";
+    note.knob.isUserKnob = true;
+    note.knob.isPersistent = true;
+    note.knob.dimension = 1;
+    Serialization::KnobDimensionSerialization noteDimension;
+    noteDimension.value = Serialization::KnobValueSerialization(std::in_place_type<std::string>, std::string("hello"));
+    noteDimension.defaultValue = Serialization::KnobValueSerialization(std::in_place_type<std::string>, std::string());
+    note.knob.dimensions.push_back(noteDimension);
+    nested.group.children.push_back(note);
+    page.children.push_back(nested);
+
+    project.userPages.push_back(page);
+    project.pagesOrder = { "userPage", "Node" };
+
+    Serialization::MemoryBlobStore blobs;
+    const std::string text = Serialization::encodeProjectYaml(project, blobs);
+    EXPECT_NE(std::string::npos, text.find("userPages"));
+
+    const Serialization::ProjectSerialization read = Serialization::decodeProjectYaml(text, blobs);
+    EXPECT_EQ(project.pagesOrder, read.pagesOrder);
+    ASSERT_EQ(1u, read.userPages.size());
+    EXPECT_TRUE(project.userPages.front() == read.userPages.front());
+    ASSERT_EQ(2u, read.userPages.front().children.size());
+    EXPECT_TRUE(read.userPages.front().children.back().isGroup);
+    EXPECT_EQ(std::string("note"), read.userPages.front().children.back().group.children.front().knob.name);
+}
+
+TEST(ProjectUserPagesYaml, EmptyPagesWriteNoKeys)
+{
+    Serialization::ProjectSerialization project;
+    Serialization::MemoryBlobStore blobs;
+    const std::string text = Serialization::encodeProjectYaml(project, blobs);
+    EXPECT_EQ(std::string::npos, text.find("userPages"));
+    EXPECT_EQ(std::string::npos, text.find("pages"));
+
+    const Serialization::ProjectSerialization read = Serialization::decodeProjectYaml(text, blobs);
+    EXPECT_TRUE(read.userPages.empty());
+    EXPECT_TRUE(read.pagesOrder.empty());
+}
 
 TEST(ProjectOpenTarget, ClassifiesBundlesFoldersAndRefusals)
 {

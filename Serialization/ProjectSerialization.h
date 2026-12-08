@@ -87,6 +87,10 @@ struct ProjectSerialization {
     // The persistent project knobs that differ from their defaults.
     std::list<KnobSerialization> projectKnobs;
 
+    // The user-defined pages with their knobs and groups, and the order of all pages by name.
+    std::list<GroupKnobSerialization> userPages;
+    std::list<std::string> pagesOrder;
+
     std::list<FormatSerialization> additionalFormats;
     std::list<LayerRegistryEntrySerialization> layers;
     int timelineCurrentTime;
@@ -99,6 +103,8 @@ struct ProjectSerialization {
         , projectId()
         , nodes()
         , projectKnobs()
+        , userPages()
+        , pagesOrder()
         , additionalFormats()
         , layers()
         , timelineCurrentTime(0)

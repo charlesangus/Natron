@@ -301,6 +301,104 @@ cpuSurface(const std::vector<MeshData>& meshes,
     return covers;
 }
 
+struct EdgePlacement {
+    // Signed, positive inside, in texels.
+    std::array<double, 3> distances {};
+    std::array<double, 3> weights {};
+};
+
+// Texel (x, y)'s centre against the triangle's three edges, placed in the tile as rasterizeTexels()
+// places it; false for a degenerate triangle.
+bool
+placeOnEdges(const MeshData& mesh,
+             int triangle,
+             int tile,
+             int size,
+             int x,
+             int y,
+             EdgePlacement* placement)
+{
+    const float tileU = float((tile - 1001) % 10);
+    const float tileV = float((tile - 1001) / 10);
+    double tx[3];
+    double ty[3];
+
+    for (int k = 0; k < 3; ++k) {
+        tx[k] = (mesh.st[std::size_t(6 * triangle + 2 * k)] - tileU) * double(size);
+        ty[k] = (mesh.st[std::size_t(6 * triangle + 2 * k + 1)] - tileV) * double(size);
+    }
+    const double area = (tx[1] - tx[0]) * (ty[2] - ty[0]) - (ty[1] - ty[0]) * (tx[2] - tx[0]);
+    if (area == 0.) {
+        return false;
+    }
+    const double sign = (area > 0.) ? 1. : -1.;
+    const double px = x + 0.5;
+    const double py = y + 0.5;
+    double sum = 0.;
+    for (int i = 0; i < 3; ++i) {
+        const int a = (i + 1) % 3;
+        const int b = (i + 2) % 3;
+        const double length = std::hypot(tx[b] - tx[a], ty[b] - ty[a]);
+        if (!(length > 0.)) {
+            return false;
+        }
+        const double e = sign * ((tx[b] - tx[a]) * (py - ty[a]) - (ty[b] - ty[a]) * (px - tx[a]));
+        placement->distances[std::size_t(i)] = e / length;
+        placement->weights[std::size_t(i)] = e;
+        sum += e;
+    }
+    if (!(sum > 0.)) {
+        return false;
+    }
+    for (double& w : placement->weights) {
+        w /= sum;
+    }
+
+    return true;
+}
+
+/**
+ * Whether two owners of a texel are both right: its centre lies on an edge of each, within the
+ * difference between the device's float corners and rasterizeTexels()' double ones of the same float
+ * st, so the edge rule's tie-break falls on whichever side rounding put it. The device's weights
+ * are checked against its own triangle.
+ **/
+bool
+edgeTie(const std::vector<MeshData>& meshes,
+        const Cover& expected,
+        const Paint::SurfaceTexel& got,
+        int tile,
+        int size,
+        int x,
+        int y)
+{
+    const double kTieTexels = 1e-4;
+
+    if ((got.mesh < 0) || (std::size_t(got.mesh) >= meshes.size()) || (got.triangle < 0) || (got.triangle >= meshes[std::size_t(got.mesh)].triangleCount())) {
+        return false;
+    }
+    EdgePlacement cpu;
+    EdgePlacement device;
+    if (!placeOnEdges(meshes[std::size_t(expected.mesh)], expected.triangle, tile, size, x, y, &cpu) || !placeOnEdges(meshes[std::size_t(got.mesh)], got.triangle, tile, size, x, y, &device)) {
+        return false;
+    }
+    const auto onEdge = [kTieTexels](const EdgePlacement& p) {
+        const double nearest = std::min({ std::abs(p.distances[0]), std::abs(p.distances[1]), std::abs(p.distances[2]) });
+        const double deepestOut = std::min({ p.distances[0], p.distances[1], p.distances[2] });
+
+        return (nearest <= kTieTexels) && (deepestOut >= -kTieTexels);
+    };
+    if (!onEdge(cpu) || !onEdge(device)) {
+        return false;
+    }
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_NEAR(device.weights[std::size_t(k)], got.weights[std::size_t(k)], 1e-5)
+            << "edge tie in tile " << tile << " at texel " << x << ", " << y;
+    }
+
+    return true;
+}
+
 std::vector<Paint::PageKey>
 tilePages(int tile,
           int size)
@@ -492,8 +590,9 @@ protected:
     }
 
     // Every texel of every page of the tiles against rasterizeTexels() over the same triangles: the
-    // device keeps the last triangle covering a texel, with its weights; the two may differ only on
-    // texel centres within rounding of a shared edge.
+    // device keeps the last triangle covering a texel, with its weights. A texel whose centre lies
+    // on a shared edge within rounding may go to either triangle; edgeTie() checks those and they
+    // are not counted against the bound.
     void checkSurface(const std::vector<MeshData>& targets,
                       const std::vector<int>& tiles,
                       int size)
@@ -502,6 +601,7 @@ protected:
         _paint->setTileSize(size);
         int covered = 0;
         int differing = 0;
+        int ties = 0;
         for (int tile : tiles) {
             const std::vector<Paint::PageKey> keys = tilePages(tile, size);
             gpu::GpuStatus s = _paint->prepareSurface(keys);
@@ -527,7 +627,11 @@ protected:
                     const bool sameOwner = covers.empty() ? (got.mesh == -1)
                                                           : ((got.mesh == covers.back().mesh) && (got.triangle == covers.back().triangle));
                     if (!sameOwner) {
-                        ++differing;
+                        if (!covers.empty() && edgeTie(targets, covers.back(), got, tile, size, x, y)) {
+                            ++ties;
+                        } else {
+                            ++differing;
+                        }
                     }
                     for (const Cover& cover : covers) {
                         if ((cover.mesh == got.mesh) && (cover.triangle == got.triangle)) {
@@ -541,7 +645,7 @@ protected:
             }
         }
         EXPECT_GT(covered, 0);
-        EXPECT_LE(differing, std::max(4, covered / 200)) << "of " << covered << " covered texels";
+        EXPECT_LE(differing, std::max(4, covered / 200)) << "of " << covered << " covered texels, " << ties << " more on shared edges";
     }
 
     // Lays the dabs on the flat quad, split into batches of `batch` dabs over successive calls, and

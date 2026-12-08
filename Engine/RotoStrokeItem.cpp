@@ -828,8 +828,16 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
 
     getTransformAtTime(time, &transform);
 
+    // appendPoint() grows strokes on the main thread while renders and bakes evaluate it, so the
+    // vector is copied under the lock rather than iterated in place.
+    std::vector<RotoStrokeItemPrivate::StrokeCurves> curves;
+    {
+        QMutexLocker k(&itemMutex);
+        curves = _imp->strokes;
+    }
+
     bool bboxSet = false;
-    for (std::vector<RotoStrokeItemPrivate::StrokeCurves>::const_iterator it = _imp->strokes.begin(); it != _imp->strokes.end(); ++it) {
+    for (std::vector<RotoStrokeItemPrivate::StrokeCurves>::const_iterator it = curves.begin(); it != curves.end(); ++it) {
         KeyFrameSet xSet, ySet, pSet;
         {
             QMutexLocker k(&itemMutex);
@@ -838,7 +846,7 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
             pSet = it->pressureCurve->getKeyFrames_mt_safe();
         }
         assert( xSet.size() == ySet.size() && xSet.size() == pSet.size() );
-        if (settledOnly && (it + 1 == _imp->strokes.end())) {
+        if (settledOnly && (it + 1 == curves.end())) {
             if (xSet.empty() || (xSet.size() != ySet.size()) || (xSet.size() != pSet.size())) {
                 continue;
             }
@@ -848,7 +856,7 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
             // A lone point is drawn as a dot on it, but once a second point comes the stroke's dabs
             // carry on the spacing of the strokes before it and fall elsewhere; the first stroke
             // starts its spacing at its first point, where the dot is.
-            if (xSet.empty() || ((xSet.size() == 1) && (it != _imp->strokes.begin()))) {
+            if (xSet.empty() || ((xSet.size() == 1) && (it != curves.begin()))) {
                 continue;
             }
         }

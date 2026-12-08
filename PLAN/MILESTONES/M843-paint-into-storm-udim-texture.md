@@ -32,7 +32,7 @@ This milestone writes the paint straight from the device page atlas into Storm's
 
 ## Phase 843.1: Device composition
 
-- [ ] M843.P1.T1 — Compose dirty texels on the device
+- [x] M843.P1.T1 — Compose dirty texels on the device
   - files: `Engine/Gpu/Kernels/paint_compose.slang` (new), `Engine/Gpu/GpuTexelPaint.{h,cpp}`
   - approach: port the `PatchRender` of `patchFrozenTextures` (painted page, else the page of `below`) and `LiveTextureStore::patchFrozen`'s un-premultiply and `LiveTextureBuffer::kTransparentFillBand` fill to one kernel. It reads the atlas and a device copy of the `below` pages around the dirty rectangles and writes level-0 texels, packed per rectangle, into an exportable buffer (`GpuBuffer::createExportable`). Dirty rectangles come from the atlas's per-`paint()` dirty page set, grown by the fill band. Pages of `below` are uploaded once per stroke on first need.
   - verify: a new case in `Tests/Scene/GpuTexelPaint_Test.cpp` lays a stroke and compares the kernel's texels for every dirty rectangle with what `patchFrozen` writes into a stored buffer on the CPU, for premultiplied and straight sources. Values match within one half ulp.
@@ -40,13 +40,13 @@ This milestone writes the paint straight from the device page atlas into Storm's
 
 ## Phase 843.2: Into Storm
 
-- [ ] M843.P2.T1 — Hand the texels to the viewport's GL context
+- [x] M843.P2.T1 — Hand the texels to the viewport's GL context
   - files: `Gui/SceneViewport.cpp` (`uploadLivePatches` ~2684, `queueLiveTexturePatches` ~6645), `Engine/Nodes/Scene/StormPtexBudget.{h,cpp}`, `Engine/Gpu/GlInterop.{h,cpp}` (`GlExternal`)
   - approach: each viewport showing the painting node subscribes to the atlas output instead of the store's patch listener. Between renders, with the GL context current, it imports the exportable buffer once per stroke (`GlExternal::importBuffer`), waits on an exported semaphore signalled by the compose submit (`importSemaphore`), and copies each rectangle into the Storm texture's layer with `glTextureSubImage3D` from `GL_PIXEL_UNPACK_BUFFER`. Use the ladder as `HydraHandoff` and `ViewerHandoff` do: ZeroCopy, then HostSync, then Readback. Record the rung in a view property.
   - verify: a GL test under Xvfb (the GL-tests-under-Xvfb recipe) paints a stroke into a Storm UDIM texture on each rung, forced through the override variable. It reads level 0 back in the test only and matches the P1.T1 texels exactly.
   - size: L
 
-- [ ] M843.P2.T2 — Rebuild dirty mip regions on the GL side
+- [x] M843.P2.T2 — Rebuild dirty mip regions on the GL side
   - files: `Engine/Nodes/Scene/StormPtexBudget.cpp` (`rebuildMipRegions` ~153, `writeLevel` ~133)
   - approach: replace the CPU 2×2 box and its `glGetTextureSubImage` readback with a GL pass in the same context, a small compute or fragment program. For each level, it box-filters the aligned region of the level above into the level below, with the same aligned-rectangle and cluster logic as now, and writes in place. Count readbacks in a view property (`natronLivePatchReadbacks`), which must stay 0.
   - verify: the GL test from P2.T1 compares every mip level of a texture painted with overlapping, unaligned rectangles against `glGenerateTextureMipmap` on a copy, within 1e-6. The readback counter is 0.
@@ -54,7 +54,7 @@ This milestone writes the paint straight from the device page atlas into Storm's
 
 ## Phase 843.3: Remove the CPU patch path
 
-- [ ] M843.P3.T1 — Route strokes through the GPU hand-off and sync at pen-up
+- [x] M843.P3.T1 — Route strokes through the GPU hand-off and sync at pen-up
   - files: `Engine/Nodes/Scene/TexturePaintBase.{h,cpp}` (`patchFrozenTextures` ~5349, `commitStroke` ~5550, `freezeStroke` ~5434), `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (`patchFrozen`, `LiveTexturePatch`, patch listeners), `Engine/Nodes/Scene/TexelSplat.cpp` (the interim per-`paint()` readback from M842 - GPU Dab Rasteriser), `Gui/SceneViewport.cpp`
   - approach: on the GPU backend, `paint()` no longer reads pages back. Each publish hands the atlas output to the subscribed viewports. At pen-up, before `commitStroke` adopts, the stroke's touched pages are read back once into `TexelPages`, and the store's frozen buffer is rewritten from the composed texels, so adoption still holds. Delete `patchFrozen`, `patchFrozenTextures`, `LiveTexturePatch`, the patch listeners and `uploadLiveTexturePatches`. The CPU fallback stroke rewrites the Storm texture from the pages through the same hand-off, using the Readback rung's upload. No compatibility shim.
   - verify: `USDTexturePaint_Test`, `LiveTexture_Test` and the adoption gtest from M819 - Texture Painting UAT Round 1 pass. A new gtest checks that after pen-up the store's buffer equals the node's render over the painted tile. The F11 paint GUI scripts pass on the remote gate, and the bench shows `natronStrokePatchFrozenMs` gone and `natronLivePatchReadbacks` 0.
@@ -62,7 +62,7 @@ This milestone writes the paint straight from the device page atlas into Storm's
 
 ## Phase 843.4: Measure
 
-- [ ] M843.P4.T1 — Before/after GPU-VM bench
+- [x] M843.P4.T1 — Before/after GPU-VM bench
   - files: `Tests/gui/m819_paint_perf.py`, `tools/bench/paint_perf_summary.py`, the `## Decisions` of this file
   - approach: with the cloud-gpu skill, run the bench in one sitting on an M842 - GPU Dab Rasteriser AppImage and on this branch's AppImage. Record p50/p95 for the three targets, the hand-off rung, the pen-up sync time and the RSS line in Decisions. No latency threshold applies here.
   - verify: the Decisions entry names both data directories. On this branch, move → frame p95 is below M842's, and readbacks stay 0.
@@ -70,3 +70,7 @@ This milestone writes the paint straight from the device page atlas into Storm's
 
 **Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, including the new GpuTexelPaint cases and the adoption tests. The GL Storm hand-off and mip tests pass under Xvfb on every rung. The F11 paint GUI scripts pass, including `m819_paint_perf` with `natronLivePatchReadbacks` 0. The GPU-VM bench (P4.T1) is recorded and the RSS steady-window line passes. Latency numbers are recorded, not gated. User checks are collected at F11 - Texture Painting's UAT.
 - 2026-12-08 — P4.T1 first bench (cloud-gpu-20261208T152238Z, RTX 5070; base 5186b42419 vs branch AppImage from 28831b21e4; 40 Solid, 4K, Direct): rung zerocopy, natronLivePatchReadbacks 0, 40/40 GPU strokes, RSS window PASS (base +27.4 MB, branch −56.6 MB). p50/p95 base → branch: pen-down 90/257 → 29/267 ms; move 15.6/107 → 9.0/140 ms; pen-up 216/624 → 458/848 ms (pen-up sync p50 105 ms, synchronous until M844). Steady-state strokes 9-38: branch move p95 ≈ 27 ms with no move over 50 ms (base ≈ 42 ms); first-touch strokes 1-8 are worse on the branch (12-25 moves over 50 ms per stroke vs 8-16), which puts all-moves p95 above M842's — the verify line fails. Diagnosing the first-touch cost before the PR.
+- 2026-12-08 — First-touch fix (a5ee8bae7e; consultant diagnosis): compose's fill-band ring pages were read one at a time on the paint thread without a band hold (re-decoding bands M842's parallel pass had just decoded), compose re-ran before GL took the last delivery, and the paint thread waited on the compose fence. Now the ring is read in the same row-parallel pass as the dabs (shared TexelSplatDevice::readRows), compose runs at most once per delivered frame (later pages go to `owed`), and the compose fence is left to the next use. New counter natronGpuComposeRingPagesRead. Side effect: if the pen rests while held, the last deferred pages show at the next paint() or pen-up.
+- 2026-12-08 — GPU-off builds (-DNATRON_GPU=OFF, also broken on main's nightly) fixed in this branch: HydraRenderImpl's UtilityRenderBuffer include, UtilityProfile's GPU includes, a misplaced #endif hiding the pick-AOV types, GPU test helpers and GPU-only test bodies guarded, GPU-only suites' ctest properties gated on NATRON_GPU, GpuTests target given NATRON_HAVE_GPU. GPU-off ctest then ran 1246/1247 (ColorWarp expectation fixed after). Inbox entry filed for main.
+- 2026-12-08 — P4.T1 done. Bench cloud-gpu-20261208T164716Z (RTX 5070; base ship/f11 5186b42419 (M842) vs branch 3c3407b9a0; 40 Solid, 4K, Direct; data dirs base/ and branch/). Branch: rung zerocopy, natronLivePatchReadbacks 0, 40/40 GPU strokes, 0 fallbacks, ring pages read 1229. p50/p95 base → branch: pen-down 92/249 → 27/87 ms; move 17.5/118 → 8.8/44 ms (below M842's — verify met); pen-up 240/636 → 440/917 ms with pen-up sync p50 ~105 ms (synchronous; M844 makes it async). First-touch strokes 1-7: moves over 50 ms per stroke 11-17 → 0-6. RSS window PASS (base +18.5 MB, branch −14.6 MB). Earlier bench cloud-gpu-20261208T152238Z (before the first-touch fix) failed the verify (move p95 140 vs 107).
+- 2026-12-08 — Review round 1 (opus, before the PR opened): 7 important + 4 nits, all fixed in cda8c74d14 (notify waits on unsubscribe, delivery order by sequence, process-wide buffer/semaphore generations, retire-after-fence, compose buffers budgeted and released, GL imports forgotten on dropNode/endStroke, dropNode off the GL wait, compose clamped to the target window, no compose without subscribers, explicit half rounding). Deferred: an exported composed buffer is freed at the next compose needing ≤ 1/4 of it, not at stroke end.

@@ -142,6 +142,7 @@ make()
     reflectionDepth.name = "reflectionDepth";
     reflectionDepth.tooltip = "How many reflections a ray from the camera takes, Max Ray Depth permitting. 1 shows what a surface reflects, 2 also what the reflection reflects. At 0 surfaces reflect only the lights, and dome lights as highlights.";
     reflectionDepth.defaultValue = VtValue(0);
+    reflectionDepth.overrideDefault = true;
     reflectionDepth.hasRange = true;
     reflectionDepth.minimum = 0;
     reflectionDepth.displayMaximum = 8;
@@ -153,6 +154,7 @@ make()
     refractionDepth.name = "refractionDepth";
     refractionDepth.tooltip = "How many refractions a ray from the camera takes through surfaces with an opacity below 1 and an ior other than 1, Max Ray Depth permitting; a total internal reflection counts as one. Going into a solid and out again takes 2. Light through surfaces with an ior of 1 goes on straight and counts against Max Ray Depth only. Each face is an interface on its own: which way its normal points, from its winding, decides which side is inside, so a closed solid needs its faces pointing outward.";
     refractionDepth.defaultValue = VtValue(0);
+    refractionDepth.overrideDefault = true;
     refractionDepth.hasRange = true;
     refractionDepth.minimum = 0;
     refractionDepth.displayMaximum = 8;

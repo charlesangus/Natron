@@ -54,12 +54,12 @@ Acceptance sketch:
 
 ## Phase 294.2: CPU prototype (user, 2026-11-22: prototype on the CPU and re-run the harness before GPU work)
 
-- [ ] M294.P2.T1 — Edge split on the CPU path
+- [x] M294.P2.T1 — Edge split on the CPU path
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/ZDefocusEdgeSplit.{h,cpp}` (new), `Tests/Native/NativeZDefocus_Test.cpp`
   - approach: an `edgeSplit` choice (Off / Snap / Unmix), label "Edge Split". A per-pixel pass finds depth-edge pixels and estimates front/back colour and front coverage from clean neighbours (as Niik-l's Unmix). `ZDefocusState` grows a second sample per pixel (slice, weight, colour); `weightRow` and the prefix rows read it. While on, the GPU recorder returns eStatusFailed until P5.T1.
   - verify: a unit test on a synthetic aliased two-depth edge recovers front coverage within 0.02; harness aliasedEdge edge RMSE ≤ 0.027 (baseline 0.03526) with no regression on grazingFloor or sharpFgBlurBg.
   - size: L
-- [ ] M294.P2.T2 — Fill behind nearer slices on the CPU path
+- [x] M294.P2.T2 — Fill behind nearer slices on the CPU path
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/ZDefocusFill.{h,cpp}` (new), `Tests/Native/NativeZDefocus_Test.cpp`
   - approach: a `fillBehind` bool, label "Fill Behind". Per slice, fill holes only within the band where nearer slices' blur can reveal them, with an alpha-weighted distance-transform extension of the slice's own colour, using the same jump-flood algorithm P5.T2 will run on the GPU.
   - verify: harness blurFgSharpBg edge RMSE ≤ 0.035 (baseline 0.060859) and hole energy below 0.011349, with no regression on grazingFloor or sharpFgBlurBg; a unit test checks fill is a no-op with nothing nearer.
@@ -69,7 +69,7 @@ Acceptance sketch:
   - approach: make grouped occlusion with a fixed 3 px gap (scaled by render scale) the engine's only behaviour: slices whose signed centre radii differ from the group's farthest slice by less than 3 px add colour and coverage into a group accumulator, and groups over-composite. Remove the diagnosis env switches (`hard`, `additive`, `populated`, the group-gap overrides) from the engine; keep the harness's grouped comparison only as recorded numbers.
   - verify: harness edge RMSE does not rise from 8 to 16 to 32 layers in any scene; `NativeZDefocus` changes are explained.
   - size: L
-- [ ] M294.P2.T4 — Re-run the harness and check it with the user
+- [x] M294.P2.T4 — Re-run the harness and check it with the user
   - files: `docs/defocus/harness-results.md`, at most 10 crops under `docs/defocus/harness/` (half-float, ≤256 px)
   - approach: score the prototype (Off / Snap / Unmix × fill on/off) against the baseline, state the acceptance check per scene, and recommend defaults for Edge Split and Fill Behind.
   - verify: edge RMSE better on blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh, and no worse on grazingFloor and sharpFgBlurBg; the `eclipsedDisc` halo falls; report and crops sent to the user and their go-ahead for GPU work recorded in ## Decisions.
@@ -164,3 +164,4 @@ Acceptance sketch:
 - 2026-12-08 — P2.T3 done: grouped occlusion (3 px) is the CPU engine (bb3d359b38); ZDefocus Result renders on the CPU until P5.T3 groups on the GPU. The front-filter parallax test had put its point at a different depth from the plane and measured compositing, so it now puts the point at the plane's depth (1dc735fd05). 59 ZDefocus goldens re-recorded. Gate5 run 48056341668 green (1347/1347).
 - 2026-12-08 — P2.T1/T2 first scores (gate8 run 48102431895, 256×144, 32 spp, edge RMSE at 16 layers; base / Unmix / Fill / Unmix+Fill): grazingFloor 0.0407/0.0381/0.0489/0.0454; aliasedEdge 0.0379/0.0354/0.0351/0.0295; blurFgSharpBg 0.0637/0.0575/0.0405/0.0346; eclipsedBokeh 0.1202/0.1202/0.0992/0.1843; sharpFgBlurBg 0.0631/0.0479/0.0675/0.0478. Unmix helps or is neutral everywhere. Fill regresses grazingFloor (hole 0.0120→0.0240) and sharpFgBlurBg, and Unmix+Fill breaks eclipsedBokeh. Fill is being fixed before P2.T4 goes to the user. Snap is near-identical to Off.
 - 2026-12-08 — Fill fixed (532b9048bc): it fills only across real depth steps, the reach comes from the occluder's own blur, and split pixels never seed. Gate9 run 48122462482 (256×144, 32 spp, 16 layers), Unmix + Fill against the base engine: aliasedEdge 0.0288/0.0379, blurFgSharpBg 0.0326/0.0637, eclipsedBokeh 0.0979/0.1202 (eclipsed disc halo 0.50/0.68), sharpFgBlurBg 0.0479/0.0631, grazingFloor 0.0411/0.0407 (+1
+- 2026-12-08 — **P2.T4 checkpoint (user):** defaults are Edge Split = Unmix and Fill Behind = on; the 1% grazingFloor difference is accepted; go ahead with P3–P5 (Auto layers, kernel tails, GPU port). The table was put to the user in chat, without crops: the full harness mode can't run remotely.

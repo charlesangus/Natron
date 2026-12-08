@@ -17,8 +17,9 @@ Checks:
     them, an outside tag edit appears unasked, and a read-only library refuses with a message;
   - an asset drags out as its absolute path, and its tooltip shows that path;
   - dropping the chair on the node graph of a saved project makes one USDReference at the drop,
-    named chair with prim /chair and File [Project]/library/assets/chair/chair.usd, whose scene
-    holds the component's /chair prim;
+    named by its class (USDReference<N>) with the asset name chair in its label, prim
+    /chair and File [Project]/library/assets/chair/chair.usd, whose scene holds the
+    component's /chair prim;
   - dropping two assets makes two nodes side by side, and one undo removes both;
   - dropping a variant layer references its variants/ file;
   - double-clicking an asset makes a USDReference connected to the selected node, and Enter on two
@@ -37,6 +38,7 @@ Run through Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
 """
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -569,6 +571,10 @@ try:
     def references():
         return dict((n.getScriptName(), n) for n in app.getChildren() if n.getPluginID() == REFERENCE_ID)
 
+    def node_label(node):
+        param = node.getParam("userTextArea")
+        return param.getValue() if param is not None else None
+
     def created_since(before):
         now = references()
         return [now[name] for name in sorted(now) if name not in before]
@@ -638,11 +644,12 @@ try:
         check(ok, "the dropped chair's scene writes out: %r" % (writer.getPersistentMessage() or ""))
         if ok:
             stage = Usd.Stage.Open(out)
-            prim = stage.GetPrimAtPath("/chair") if stage else None
-            check(prim is not None and prim.IsValid(), "the scene holds the component's /chair prim")
+            prim_path = "/chair"
+            prim = stage.GetPrimAtPath(prim_path) if stage else None
+            check(prim is not None and prim.IsValid(), "the scene holds the component's %s prim" % prim_path)
             if prim is not None and prim.IsValid():
                 kind = Usd.ModelAPI(prim).GetKind()
-                check(kind == "component", "/chair keeps its component kind: %r" % kind)
+                check(kind == "component", "%s keeps its component kind: %r" % (prim_path, kind))
         writer.destroy()
         yield ("sleep", SETTLE_MS)
         close_stray_windows()
@@ -663,7 +670,9 @@ try:
         check(len(made) == 1, "dropping the chair makes one USDReference: %r" % [n.getScriptName() for n in made])
         require(made, "the chair drop made a node")
         chair = made[0]
-        check(chair.getScriptName() == "chair", "it is named after the asset: %r" % chair.getScriptName())
+        check(re.match(r"^USDReference\d+$", chair.getScriptName()) is not None,
+              "it is named by its class: %r" % chair.getScriptName())
+        check(node_label(chair) == "chair", "its label is the asset name: %r" % node_label(chair))
         file_value = chair.getParam("file").getValue()
         check(file_value == expected_file, "its File is %r: %r" % (expected_file, file_value))
         prim_path = chair.getParam("primPath").getValue()
@@ -707,7 +716,11 @@ try:
             expected_variant = "[Project]/" + os.path.relpath(os.path.join(assets, "chair", "variants", "chair_oak.usd"), project_root)
             value = made[0].getParam("file").getValue()
             check(value == expected_variant, "it references %r: %r" % (expected_variant, value))
-            check(made[0].getScriptName() == "chair_oak", "it is named after the layer: %r" % made[0].getScriptName())
+            check(re.match(r"^USDReference\d+$", made[0].getScriptName()) is not None,
+                  "it is named by its class: %r" % made[0].getScriptName())
+            check(node_label(made[0]) == "chair_oak", "its label is the layer name: %r" % node_label(made[0]))
+            oak_prim = made[0].getParam("primPath").getValue()
+            check(oak_prim == "/chair_oak", "its prim is /chair_oak: %r" % oak_prim)
         shot("m585-19-drop-variant.png")
         layers.setChecked(False)
         yield from wait_names(library_files(), variant_layers)
@@ -716,7 +729,7 @@ try:
             found = []
             for i in range(node.getMaxInputCount()):
                 src = node.getInput(i)
-                if src is not None and src.getScriptName() == "chair":
+                if src is not None and src.getScriptName() == chair.getScriptName():
                     found.append(i)
             return found
 

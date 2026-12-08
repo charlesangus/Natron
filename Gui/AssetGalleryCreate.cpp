@@ -24,6 +24,7 @@
 #include "Gui/AssetGalleryCreate.h"
 
 #include <memory>
+#include <set>
 #include <string>
 
 #include <QtCore/QCoreApplication>
@@ -32,8 +33,10 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AssetGalleryScan.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/USDReference.h"
 #include "Engine/UndoRecorder.h"
 #include "Gui/BackdropGui.h"
@@ -77,14 +80,21 @@ createReferences(Gui* gui,
     // Only the first node is auto-connected: auto-connect hands the selected node's outputs over to
     // the node it creates, so a second auto-connected node would take the first one as its output
     // and chain them. The others go beside the first and join the selected node the same way.
+    // Prim paths already taken in the group, so a repeated asset name gets chair, chair1, ... as
+    // node names do.
+    std::set<std::string> usedPrimPaths;
+    for (const NodePtr& existing : group->getNodes()) {
+        const KnobStringPtr existingPrim = std::dynamic_pointer_cast<KnobString>(existing->getKnobByName(kSceneParamPrimPath));
+        if (existingPrim) {
+            usedPrimPaths.insert(existingPrim->getValue());
+        }
+    }
     bool firstFeedsAnchor = false;
     bool firstTakesAnchor = false;
     NodesGuiList createdGuis;
     for (const QString& path : paths) {
         const bool follower = !scenePos && !created.empty();
         CreateNodeArgs args(PLUGINID_NATRON_USDREFERENCE, group);
-        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName,
-                                      AssetGalleryScan::nodeNameForAsset(QFileInfo(path).completeBaseName()).toStdString());
         args.addParamDefaultValue<std::string>(kUSDReferenceParamFile, AssetGalleryScan::fileKnobValue(project, path).toStdString());
         if (scenePos || follower) {
             args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
@@ -94,6 +104,22 @@ createReferences(Gui* gui,
         const NodePtr node = app->createNode(args);
         if (!node) {
             continue;
+        }
+        const std::string baseName = QFileInfo(path).completeBaseName().toStdString();
+        // A value other than the node-name default is what stops the prim path following renames.
+        const KnobStringPtr primKnob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kSceneParamPrimPath));
+        if (primKnob) {
+            const std::string stem = "/" + AssetGalleryScan::nodeNameForAsset(QString::fromStdString(baseName)).toStdString();
+            std::string primPath = stem;
+            for (int suffix = 1; usedPrimPaths.count(primPath) > 0; ++suffix) {
+                primPath = stem + std::to_string(suffix);
+            }
+            usedPrimPaths.insert(primPath);
+            primKnob->setValue(primPath);
+        }
+        const KnobStringPtr labelKnob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kUserLabelKnobName));
+        if (labelKnob) {
+            labelKnob->setValue(baseName);
         }
         const NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(node->getNodeGui());
         if (nodeGui) {

@@ -43,9 +43,10 @@ namespace AssetGalleryCreate {
  * @brief Creates one USDReference per asset path in graph's group, as one undo step, and returns
  * the nodes created.
  *
- * Each node is named after its file (AssetGalleryScan::nodeNameForAsset()), so its prim is
- * /<name>, and its File is the path as AssetGalleryScan::fileKnobValue() spells it. With
- * scenePos the nodes are placed there unconnected, side by side. Without it the first node
+ * Each node keeps its class-based name and shows the asset's name in its label. Its prim path is
+ * /<AssetGalleryScan::nodeNameForAsset()>, numbered when already taken in the group, and its File
+ * is the path as AssetGalleryScan::fileKnobValue() spells it. With scenePos the nodes are placed
+ * there unconnected, side by side. Without it the first node
  * auto-connects to the graph's selection like a node created from the toolbar, and each other node
  * is placed beside it and connected to the same selected node on the same side, so the nodes are
  * not chained; the created nodes end up selected.

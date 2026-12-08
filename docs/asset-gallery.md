@@ -132,8 +132,10 @@ USD files.
 
 ## Creating nodes
 
-Each asset becomes one USDReference, named after the asset (made into a valid node name) so that
-its default prim path is `/<asset>`.
+Each asset becomes one USDReference. The node keeps its class-based name (USDReference1,
+USDReference2, ...) and shows the asset's name in its label under that name. Its prim path is
+set to `/<asset>` (made into a valid prim name, numbered when another node already uses it), so the
+scene reads `/chair` whatever the node is called.
 
 - **Drag** assets onto a node graph. The nodes are placed, unconnected, at the cursor, offset
   sideways when several are dropped, and the whole drop is one undo step. A drop over a group's

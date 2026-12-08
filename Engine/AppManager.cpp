@@ -756,6 +756,7 @@ AppManager::loadFromArgs(const CLArgs& cl)
         initPython(); // calls Py_InitializeEx(), which calls setlocale()
     } catch (const std::runtime_error& e) {
         std::cerr << e.what() << std::endl;
+        _imp->loadFailed = true;
 
         return false;
     }
@@ -788,11 +789,19 @@ AppManager::loadFromArgs(const CLArgs& cl)
     bool ret = false;
     try {
         ret = loadInternal(cl);
-    } catch (const std::runtime_error& e) {
+    } catch (const std::exception& e) {
+        // In the GUI this includes an exception that left an event handler and ended exec().
         std::cerr << e.what() << std::endl;
+        _imp->loadFailed = true;
     }
     return ret;
 } // loadFromArgs
+
+bool
+AppManager::hasLoadFailed() const
+{
+    return _imp->loadFailed;
+}
 
 bool
 AppManager::load(int argc,

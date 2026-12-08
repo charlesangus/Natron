@@ -679,8 +679,9 @@ TEST_F(USDOpenPBRTest, ThePreviewTextureCarriesTheChosenColorspace)
     }
     ASSERT_FALSE(other.empty());
 
-    const auto previewTexture = [&material]() {
-        const PXR_NS::UsdStageRefPtr stage = compose(material);
+    PXR_NS::UsdStageRefPtr stage;
+    const auto previewTexture = [&material, &stage]() {
+        stage = compose(material);
         EXPECT_TRUE(bool(stage));
 
         return sourceOf(previewSurfaceOf(stage).GetInput(PXR_NS::TfToken("diffuseColor")));

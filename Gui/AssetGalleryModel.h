@@ -150,7 +150,7 @@ public:
     void invalidateThumbnailRequests();
 
     // How long after the last invalidation the dropped rows are announced.
-    static const int kRerequestDelayMs = 40;
+    static constexpr int kRerequestDelayMs = 40;
 
     AssetGalleryThumbnails* thumbnails() const;
 

@@ -49,10 +49,10 @@ public:
         eModeList
     };
 
-    static const int kMinIconSize = 48;
-    static const int kMaxIconSize = 512;
-    static const int kDefaultIconSize = 128;
-    static const int kListIconSize = 32;
+    static constexpr int kMinIconSize = 48;
+    static constexpr int kMaxIconSize = 512;
+    static constexpr int kDefaultIconSize = 128;
+    static constexpr int kListIconSize = 32;
 
     explicit AssetGalleryDelegate(QObject* parent = nullptr);
 

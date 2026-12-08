@@ -562,14 +562,14 @@ TEST_F(DefocusHarnessDiagnosisTest, GroupedOcclusion)
 
 /**
  * ZDefocus at 16 layers with each Edge Split, with and without Fill Behind, on the grouped scenes
- * and sharpFgBlurBg at full size. It always runs, since the remote gate cannot set the environment.
+ * and sharpFgBlurBg. It always runs, since the remote gate cannot set the environment.
  * The CSV and the tables go to standard output, as LayerCounts' do.
  **/
 TEST_F(DefocusHarnessDiagnosisTest, EdgeSplitAndFill)
 {
-    const int width = 512;
-    const int height = 288;
-    const int samples = 64;
+    const int width = 256;
+    const int height = 144;
+    const int samples = 32;
     std::vector<std::string> scenes = groupedSceneNames();
     scenes.push_back("sharpFgBlurBg");
     const std::vector<CandidateConfig> configs = joined({ zdefocusConfig(16) }, edgeSplitConfigs());

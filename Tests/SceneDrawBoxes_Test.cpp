@@ -1321,8 +1321,19 @@ TEST(SceneDrawBoxes, NativeUnitsArePartitionsUnderThePrefixWithTheirBoundsAndFac
     EXPECT_EQ(mesh->max, GfVec3f(3, 1, 0));
     EXPECT_EQ(curves->faces, 3u);
     EXPECT_FALSE(curves->mesh);
-    EXPECT_EQ(curves->min, GfVec3f(5, 0, 0));
-    EXPECT_EQ(curves->max, GfVec3f(8, 0, 0));
+    float curvesPadding = 0.f;
+    for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+        if (convert->partitionPath(partition) == SdfPath("/geo/b")) {
+            curvesPadding = convert->partitionWidthPadding(partition);
+        }
+    }
+    ASSERT_GT(curvesPadding, 0.f);
+    EXPECT_NEAR(curves->min[0], 5.f - curvesPadding, 1e-6);
+    EXPECT_NEAR(curves->min[1], -curvesPadding, 1e-6);
+    EXPECT_NEAR(curves->min[2], -curvesPadding, 1e-6);
+    EXPECT_NEAR(curves->max[0], 8.f + curvesPadding, 1e-6);
+    EXPECT_NEAR(curves->max[1], curvesPadding, 1e-6);
+    EXPECT_NEAR(curves->max[2], curvesPadding, 1e-6);
 
     SceneDrawFilter::Rules rules;
     rules[SdfPath("/Native/geo/b")] = SceneDrawFilter::eRuleHide;

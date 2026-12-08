@@ -7,17 +7,18 @@
 #   venv            uv venv with export-flow-model.py's torch and onnx pins, onnxruntime and the export's
 #                   other imports; pip freeze in $OUT/pip-freeze-flow.txt
 #   sources         SEA-RAFT at the pinned commit and the spring-M weights
-#   self-test       export-flow-model.py --self-test: the rank-4 rewrite on a small synthetic graph
+#   self-test       export-flow-model.py --self-test: both converter rewrites on a small synthetic graph
 #   unrolled        export-flow-model.py --unroll $COUNTS --verify into $WORK/unrolled: the Loop model against
-#                   PyTorch, each model_i<K>.onnx against the Loop model at iterations=K, the shift, the
-#                   no-Loop/If/Scan check and the rank-4 check
+#                   PyTorch, each model_i<K>.onnx and model_i<K>.ncnn-source.onnx against the Loop model at
+#                   iterations=K, the shift, the no-Loop/If/Scan check and the converter checks
 #   unrolled-repeat the same export without --verify in a second process into $WORK/unrolled-repeat
-#   repeat-compare  the two runs' package and .onnx sha256s, which must be equal
+#   repeat-compare  the two runs' package, ncnn-source zip and .onnx sha256s, which must be equal
 #   loop-verify     export-flow-model.py --verify without --unroll into $WORK/loop; passes when the export
 #                   fails and names the Loop node
 #   published-check --check-control-flow on the published Loop package (must name the Loop) and on the
-#                   unrolled package (must find none)
-# Fetch from $OUT: flow-report.txt, flow-steps.txt, the logs and package/optical-flow-searaft-m.dtmodel.
+#                   unrolled package and its ncnn sources (must find none)
+# Fetch from $OUT: flow-report.txt, flow-steps.txt, the logs, package/optical-flow-searaft-m.dtmodel and
+# package/optical-flow-searaft-m.ncnn-source.zip.
 # Exits 0 when every step passed.
 set -uo pipefail
 
@@ -102,7 +103,7 @@ for m in json.load(open(sys.argv[1]))["models"]:
 
 compare_runs() {
     local rc=0 name a b
-    for name in "$PACKAGE.dtmodel" $(cd "$WORK/unrolled" && ls model_i*.onnx); do
+    for name in "$PACKAGE.dtmodel" "$PACKAGE.ncnn-source.zip" $(cd "$WORK/unrolled" && ls model_i*.onnx); do
         a=$(sha256sum <"$WORK/unrolled/$name" | cut -d' ' -f1)
         b=$(sha256sum <"$WORK/unrolled-repeat/$name" 2>/dev/null | cut -d' ' -f1)
         if [ "$a" = "$b" ]; then
@@ -137,7 +138,8 @@ published_check() {
         echo "expected the published Loop package to fail the check"
         rc=1
     fi
-    "$PY" -I "$EXPORT" --check-control-flow "$WORK/unrolled/$PACKAGE.dtmodel" || rc=1
+    "$PY" -I "$EXPORT" --check-control-flow "$WORK/unrolled/$PACKAGE.dtmodel" \
+        "$WORK/unrolled/$PACKAGE.ncnn-source.zip" || rc=1
     return "$rc"
 }
 
@@ -164,7 +166,7 @@ step loop-verify loop_verify
 step published-check published_check
 
 mkdir -p "$OUT/package"
-cp "$WORK/unrolled/$PACKAGE.dtmodel" "$OUT/package/" 2>/dev/null
+cp "$WORK/unrolled/$PACKAGE.dtmodel" "$WORK/unrolled/$PACKAGE.ncnn-source.zip" "$OUT/package/" 2>/dev/null
 
 {
     echo "counts: $COUNTS"
@@ -183,8 +185,8 @@ cp "$WORK/unrolled/$PACKAGE.dtmodel" "$OUT/package/" 2>/dev/null
     echo "control flow:"
     grep -h "Loop, If or Scan\|Loop node" "$OUT/unrolled.log" "$OUT/loop-verify.log" "$OUT/published-check.log"
     echo
-    echo "rank 4:"
-    grep -h "rank\|axes as an input\|identical" "$OUT/self-test.log" "$OUT/unrolled.log"
+    echo "converter checks:"
+    grep -h "rank\|axes as an input\|identical\|cannot convert\|pnnx" "$OUT/self-test.log" "$OUT/unrolled.log"
     echo
     grep -h "Maximum resident set size\|Elapsed (wall clock)" "$OUT/unrolled.log"
     echo

@@ -11,14 +11,15 @@
 # when that passes, convert, then exits with convert-first-check's status (or convert's): no bench, epe,
 # convert-repeat or stage. Steps, in order, each logged to $OUT/<step>.log with its exit status in
 # $OUT/flow-convert-bench-steps.txt:
-#   export             flow-vm.sh into $WORK/export: the unrolled package from two processes, checked
-#                      against the Loop model (its own steps in $OUT/flow-steps.txt)
+#   export             flow-vm.sh into $WORK/export: the unrolled package and its ncnn sources from two
+#                      processes, checked against the Loop model (its own steps in $OUT/flow-steps.txt)
 #   convcheck-venv     convcheck-venv.sh's converter venv
 #   convert-self-test  convert-ncnn-models.py --self-test
 #   bench-self-test    bench-inference.py --self-test
 #   stage-self-test    stage-flow.py self-test
 #   manifest           stage-flow.py manifest into $WORK/reexport: reexport-manifest.json, each model_i<K>.onnx
-#                      referenced to the published model.onnx fed iterations=K, traced at TRACE_SIZES
+#                      referenced to the published model.onnx fed iterations=K, traced at TRACE_SIZES and
+#                      converted from its model_i<K>.ncnn-source.onnx
 #   reference          the published Loop package unpacked to $WORK/reference-src
 #   convert-first      the smallest count alone into $WORK/convert-first; when pnnx fails on it the run
 #                      stops here, the report naming the op from pnnx's log, and exits 1. pnnx's full log,
@@ -28,7 +29,8 @@
 #                      in $OUT/convert/intermediates
 #   convert-repeat     the same conversion again into $WORK/convert-repeat, compared file by file
 #   bench              bench-inference.py --no-trim at BENCH_SIZE into $OUT/bench: ncnn (Vulkan fp32, fp16
-#                      storage, fp16, CPU), OpenVINO and ORT on each count against the Loop model at that count
+#                      storage, fp16, CPU) on each count's converted ncnn source, OpenVINO and ORT on its
+#                      packaged model_i<K>.onnx, against the Loop model at that count
 #   epe                stage-flow.py epe: end-point error of each count against the largest, on ORT CPU and
 #                      ncnn Vulkan fp32, on a shifted 1024x576 pair, into $OUT/flow-epe.json
 #   stage              stage-flow.py stage
@@ -121,7 +123,7 @@ fi
 
 rm -rf "${WORK:?}/reexport"
 step manifest "$PY" -I "$STAGE" manifest --package "$EXPORTED" --manifest "$MAIN_MANIFEST" --out "$REEXPORT" \
-    --tile-sizes "$TRACE_SIZES"
+    --tile-sizes "$TRACE_SIZES" --ncnn-sources "$WORK/export/unrolled/$PACKAGE.ncnn-source.zip"
 mkdir -p "$OUT/reexport"
 cp "$REEXPORT/reexport-manifest.json" "$OUT/reexport/" 2>/dev/null
 

@@ -33,50 +33,59 @@ attributes.model_i<K>.iterations. ncnn and OpenVINO cancel a run only between
 graph nodes, and a Loop runs every iteration as one node, so the unrolled models
 keep abort latency at one node.
 
-The unrolled models are also rewritten into forms pnnx and ncnn convert: no
-tensor above rank 4, no reduction taking its axes as an input, no Expand to a
-computed shape, no Pad without a mode, and no Reshape whose shape Concat has a
-constant part longer than one element (pnnx keeps such a part as an operand and
-its batch-index pass then fails to parse the shape). The four correlation
-volumes drop a rank-6 Reshape and Transpose that only move a size-1 axis and
-build their shape from one-element constants. The convex upsampler's rank-7
-softmax, unfold and ReduceSum become a rank-4 Softmax, Slices of the padded
-flow, Mul and Add per neighbour and a DepthToSpace, and its Pad gets an explicit
-constant mode. Each step's coordinate grid, a meshgrid Expanded to the flow's
-size, stacked, Tiled over the batch and added to the flow, becomes each Range
-reshaped to a row or column, added to its flow channel by broadcasting, and the
-two channels concatenated. Each step's correlation lookup, which samples a
-9x9 window from a volume holding one correlation map per pixel (a batch of
-H*W, which ncnn has no form for, and H*W*H2*W2 floats: about 340 MB at level 0
-for a 1024x576 frame), instead samples each pyramid level of the second image's
+Each unrolled model comes in two forms. model_i<K>.onnx, the one packaged and
+the one ONNX Runtime and OpenVINO run, only drops the tensors above rank 4: the
+four correlation volumes lose a rank-6 Reshape and Transpose that only move a
+size-1 axis and build their shape from one-element constants, and the convex
+upsampler's rank-7 softmax, unfold and ReduceSum become a rank-4 Softmax, Slices
+of the padded flow, Mul and Add per neighbour and a DepthToSpace, with an
+explicit constant mode on its Pad. Its lookup keeps sampling the correlation
+volumes with a batch of H*W, which runs several times faster on the CPU.
+
+model_i<K>.ncnn-source.onnx, written next to it and zipped into
+optical-flow-searaft-m.ncnn-source.zip but not packaged, is what
+convert-ncnn-models.py hands pnnx in place of model_i<K>.onnx (the manifest's
+ncnnConvert names it per file). On top of the same rewrites it has no
+reduction taking its axes as an input, no Expand to a computed shape, no Pad
+without a mode, no Range, ConstantOfShape or Tile, no Resize of a constant and
+no Reshape whose shape Concat has a constant part longer than one element (pnnx
+keeps such a part as an operand and its batch-index pass then fails to parse
+the shape). Each step's coordinate grid, a meshgrid Expanded to the flow's size,
+stacked, Tiled over the batch and added to the flow, becomes a ramp per axis,
+doubled up by Pad, Slice and Add from a line of ones (the flow cut to one row or
+column, times 0 plus 1), added to its flow channel by broadcasting, and the two
+channels concatenated. Each step's correlation lookup, which samples a 9x9
+window from a volume holding one correlation map per pixel (a batch of H*W,
+which ncnn has no form for, and H*W*H2*W2 floats: about 340 MB at level 0 for a
+1024x576 frame), instead samples each pyramid level of the second image's
 features once per window offset and takes the dot product with the first
 image's features, one channel per offset in the order the lookup gave them.
-The rewrite moves the same values, sums the nine neighbours in order and
-builds the same sampling grids, so it can differ from the original only in
-summation order.
+The rewrite moves the same values, sums the nine neighbours in order and builds
+the same sampling grids, so it can differ from the original only in summation
+order.
 
 The package is a zip laid out like a darktable-ai release asset, with fixed
 timestamps, so with the same weights and the same torch and onnx versions
-(TORCH_VERSION, ONNX_VERSION) a second run writes a byte-identical file.
---verify runs the exported model with ONNX Runtime on the CPU. It fails
-unless the flow matches SEA-RAFT's own PyTorch forward on a 384x256 pair, at
-several iteration counts, and unless on a 1024x576 pair whose second image is
-the first shifted, the flow matches the shift. With --unroll it instead fails
-unless each model_i<K>.onnx matches the Loop model run with iterations=K, at a
-largest difference of at most UNROLL_MAX_REL of the reference's largest
-magnitude, on a seeded 384x256 pair and on the shifted 1024x576 pair. Either way
-it then fails if any graph or subgraph of an exported model holds a Loop, If or
-Scan node, naming each one, so --verify without --unroll always fails on the
-Loop. With --unroll it last fails if, after strict shape inference, a model
-holds a tensor above rank 4 or of unknown rank, a tensor computed from the
-images with a batch other than 1, a reduction with axes as an
-input, an Expand to a computed shape, a Pad without a mode or with computed pads,
-or a Reshape shape Concat with a constant part longer than one element. --check-control-flow runs only the control-flow check, on .onnx files or
-on the .onnx members of packages, and needs only onnx. --self-test runs the
-converter rewrite on a small graph built like the export's correlation lookup,
-upsampler and coordinate grid and fails unless the result passes that check and gives
-identical outputs under onnx's reference evaluator, the lookup's within
-LOOKUP_MAX_REL; it needs only onnx and numpy.
+(TORCH_VERSION, ONNX_VERSION) a second run writes a byte-identical file; so is
+the ncnn-source zip, without config.json. --verify runs the exported model with
+ONNX Runtime on the CPU. It fails unless the flow matches SEA-RAFT's own
+PyTorch forward on a 384x256 pair, at several iteration counts, and unless on a
+1024x576 pair whose second image is the first shifted, the flow matches the
+shift. With --unroll it instead fails unless each model_i<K>.onnx matches the
+Loop model run with iterations=K at a largest difference of at most
+STANDARD_MAX_REL of the reference's largest magnitude, and each ncnn source at
+most UNROLL_MAX_REL, on a seeded 384x256 pair and on the shifted 1024x576 pair.
+Either way it then fails if any graph or subgraph of an exported model holds a
+Loop, If or Scan node, naming each one, so --verify without --unroll always
+fails on the Loop. With --unroll it last fails if, after strict shape
+inference, a model holds a tensor above rank 4 or of unknown rank, or an ncnn
+source holds anything else pnnx or ncnn cannot convert (see
+converter_problems). --check-control-flow runs only the control-flow check, on
+.onnx files or on the .onnx members of packages, and needs only onnx.
+--self-test runs both rewrites on a small graph built like the export's
+correlation lookup, upsampler and coordinate grid and fails unless each result
+passes its check and gives identical outputs under onnx's reference evaluator,
+the alternate lookup's within LOOKUP_MAX_REL; it needs only onnx and numpy.
 
 The export needs torch, safetensors, numpy, scipy (SEA-RAFT's utils import
 it), huggingface_hub (its RAFT class derives from a hub mixin) and onnx;
@@ -99,10 +108,13 @@ OPSET = 17
 PACKAGE = "optical-flow-searaft-m"
 MODEL_FILE = "model.onnx"
 UNROLLED_FILE = "model_i%d.onnx"
-# The correlation lookup computes each window value as a sampled-feature dot
-# product (alternate correlation) instead of sampling a precomputed volume, so
-# float summation order differs and the gap grows over iterations. 1e-4 bounds
-# that, far inside the node tolerance.
+NCNN_SOURCE_FILE = "model_i%d.ncnn-source.onnx"
+NCNN_SOURCES = PACKAGE + ".ncnn-source.zip"
+STANDARD_MAX_REL = 1e-5
+# The alternate correlation lookup computes each window value as a sampled-feature
+# dot product instead of sampling a precomputed volume, so float summation order
+# differs and the gap grows over iterations. 1e-4 bounds that, far inside the
+# node tolerance.
 UNROLL_MAX_REL = 1e-4
 LOOKUP_MAX_REL = 1e-6
 CONTROL_FLOW_OPS = ("Loop", "If", "Scan")
@@ -364,8 +376,9 @@ def join(enc, stp, hd):
                   list(enc.graph.initializer) + list(stp.graph.initializer) + list(hd.graph.initializer))
 
 
-def join_unrolled(enc, stp, hd, count):
-    """The pieces as one graph with count copies of the step in sequence instead of a Loop."""
+def join_unrolled(enc, stp, hd, count, alternate=False):
+    """The pieces as one graph with count copies of the step in sequence instead of a Loop, through
+    converter_rewrite with alternate. Renames the pieces in place."""
     import onnx
 
     rename_graph(enc.graph, "enc/", {n: n for n in ["image1", "image2"]})
@@ -395,7 +408,7 @@ def join_unrolled(enc, stp, hd, count):
     nodes += list(hd.graph.node)
     return finish(nodes, "sea_raft_m_i%d" % count, [],
                   list(enc.graph.initializer) + initializers + list(hd.graph.initializer),
-                  rewrite=lambda model: converter_rewrite(model, grids=count))
+                  rewrite=lambda model: converter_rewrite(model, grids=count, alternate=alternate))
 
 
 def finish(nodes, name, extra_inputs, initializers, rewrite=None):
@@ -651,26 +664,29 @@ class Lines:
         return name, build(name)
 
     def ones(self, source, axis, along):
-        """Ones of shape [1, 1, 1, n] for along 3 or [1, 1, n, 1] for along 2, n = source.shape[axis]. A
-        nearest Resize of a constant 1x1 tensor to sizes holding source.size(axis), which pnnx converts to an
-        ncnn Interp whose size follows the tensor at run time."""
+        """Ones of shape [1, 1, 1, n] for along 3 or [1, 1, n, 1] for along 2, n = source.shape[axis] for a
+        rank-4 source with a batch of 1 and axis 2 or 3: the source cut to its first element on the other two
+        non-batch axes by constant Slices, moved by a Transpose when along is not axis, times 0 plus 1. pnnx
+        keeps neither a Resize of a constant nor a size() it would need for the shape, and x * 0 + 1 is exactly
+        1 for every finite x."""
         from onnx import helper
 
         def build(name):
             p = name + "/"
-            parts = [int_constant(p + "one%d" % i, [1]) for i in range(4) if i != along]
-            entries = [n.output[0] for n in parts]
-            entries.insert(along, p + "n")
-            return parts + [
-                int_constant(p + "axis", axis), int_constant(p + "unsqueeze_axes", [0]),
-                helper.make_node("Shape", [source], [p + "shape"], name=p + "shape"),
-                helper.make_node("Gather", [p + "shape", p + "axis"], [p + "dim"], name=p + "dim", axis=0),
-                helper.make_node("Unsqueeze", [p + "dim", p + "unsqueeze_axes"], [p + "n"], name=p + "n"),
-                helper.make_node("Concat", entries, [p + "sizes"], name=p + "sizes", axis=0),
-                float_constant(p + "unit", [1.0], [1, 1, 1, 1]),
-                helper.make_node("Resize", [p + "unit", "", "", p + "sizes"], [name], name=name, mode="nearest",
-                                 coordinate_transformation_mode="asymmetric", nearest_mode="floor"),
-            ]
+            cut = [a for a in (1, 2, 3) if a != axis]
+            nodes = [int_constant(p + "starts", [0, 0]), int_constant(p + "ends", [1, 1]),
+                     int_constant(p + "axes", cut),
+                     helper.make_node("Slice", [source, p + "starts", p + "ends", p + "axes"], [p + "cut"],
+                                      name=p + "cut")]
+            line = p + "cut"
+            if along != axis:
+                perm = [0, 1, 2, 3]
+                perm[axis], perm[along] = along, axis
+                nodes.append(helper.make_node("Transpose", [line], [p + "moved"], name=p + "moved", perm=perm))
+                line = p + "moved"
+            return nodes + [float_constant(p + "zero", [0.0], []), float_constant(p + "one", [1.0], []),
+                            helper.make_node("Mul", [line, p + "zero"], [p + "zeros"], name=p + "zeros"),
+                            helper.make_node("Add", [p + "zeros", p + "one"], [name], name=name)]
 
         return self.take("lines/%s/ones%d_%d" % (source, axis, along), build)
 
@@ -1225,8 +1241,9 @@ def rewrite_correlation_lookup(s, lines):
     T, a batch of H*W that ncnn has no form for, and needs H*W*H2*W2 floats at level 0. corr_l is fmap1 . fmap2_l /
     scale at each pixel, and bilinear sampling with zero padding is linear in the sampled map, so sampling fmap2_l
     and taking the dot product with fmap1 gives the same values. Window offset k = a*B + b becomes channel k of the
-    level, the order the Reshape gives it: the grid for k is channels 2k and 2k + 1 of the centres tiled A*B times
-    plus D flattened, put through the same Mul, Div and Sub as the original, so it holds the same floats. A 1x1
+    level, the order the Reshape gives it: the grid for k is channels 2k and 2k + 1 of A*B copies of the centres
+    concatenated on the last axis (a Concat rather than a Tile, which pnnx has no ncnn form for) plus D flattened,
+    put through the same Mul, Div and Sub as the original, so it holds the same floats. A 1x1
     Conv with unit weights sums the product over channels. The values differ from the original only in summation
     order."""
     import numpy as np
@@ -1327,9 +1344,8 @@ def rewrite_correlation_lookup(s, lines):
                 new += nodes
                 lengths.append(length)
             new += [
-                int_constant(p + "repeats", [1, 1, 1, count_k]),
                 helper.make_node("Div", [lv["coords"], lv["r"]], [p + "centres"], name=p + "centres"),
-                helper.make_node("Tile", [p + "centres", p + "repeats"], [p + "tiled"], name=p + "tiled"),
+                helper.make_node("Concat", [p + "centres"] * count_k, [p + "tiled"], name=p + "tiled", axis=3),
                 float_constant(p + "window", lv["window"].ravel(), [1, 1, 1, 2 * count_k]),
                 helper.make_node("Add", [p + "tiled", p + "window"], [p + "shifted"], name=p + "shifted"),
                 float_constant(p + "twos", interleave(lv["twos"]).ravel(), [1, 1, 1, 2 * count_k]),
@@ -1339,7 +1355,7 @@ def rewrite_correlation_lookup(s, lines):
                 helper.make_node("Sub", [lengths[0], p + "span_x_one"], [p + "span_x"], name=p + "span_x"),
                 helper.make_node("Sub", [lengths[1], p + "span_y_one"], [p + "span_y"], name=p + "span_y"),
                 helper.make_node("Concat", [p + "span_x", p + "span_y"], [p + "span"], name=p + "span", axis=3),
-                helper.make_node("Tile", [p + "span", p + "repeats"], [p + "spans"], name=p + "spans"),
+                helper.make_node("Concat", [p + "span"] * count_k, [p + "spans"], name=p + "spans", axis=3),
                 helper.make_node("Div", [p + "doubled", p + "spans"], [p + "scaled"], name=p + "scaled"),
                 float_constant(p + "ones", interleave(lv["ones"]).ravel(), [1, 1, 1, 2 * count_k]),
                 helper.make_node("Sub", [p + "scaled", p + "ones"], [p + "grid"], name=p + "grid"),
@@ -1376,43 +1392,51 @@ def onnx_copy(node):
     return copy
 
 
-def converter_rewrite(model, correlations=4, upsamplers=1, grids=1, divisors=8):
-    """Rewrites the rank-6 correlation volumes and the rank-7 convex upsampler at rank 4 or below, and each step's
-    coordinate grid, window offsets and grid_sample divisors without Range, ConstantOfShape, Expand or a size()
-    inside arithmetic, then each step's correlation lookup to sample the feature pyramid instead of the per-pixel
-    correlation volumes, and writes every Reshape shape as constants and size() entries and each static float
-    scalar of shape arithmetic as a constant. The converters (pnnx and ncnn) take no tensor above rank 4 or with a
-    batch other than 1, write a reduction whose axes are an input as one over no axes and convert none of those
-    ops. Exits unless it finds the expected numbers of correlation volumes, upsamplers and grids, one window
-    offset and one lookup per grid and divisors per grid."""
+def converter_rewrite(model, correlations=4, upsamplers=1, grids=1, divisors=8, alternate=True):
+    """Rewrites the rank-6 correlation volumes and the rank-7 convex upsampler at rank 4 or below. With alternate,
+    also rewrites each step's coordinate grid, window offsets and grid_sample divisors without Range,
+    ConstantOfShape, Expand or a size() inside arithmetic, then each step's correlation lookup to sample the
+    feature pyramid instead of the per-pixel correlation volumes, and writes every Reshape shape as constants and
+    size() entries and each static float scalar of shape arithmetic as a constant. The converters (pnnx and ncnn)
+    take no tensor above rank 4 or with a batch other than 1, write a reduction whose axes are an input as one over
+    no axes and convert none of those ops. Without alternate the lookup keeps its batch of H*W, which ONNX Runtime
+    and OpenVINO run several times faster on the CPU. Exits unless it finds the expected numbers of correlation
+    volumes and upsamplers and, with alternate, of grids, one window offset and one lookup per grid and divisors
+    per grid."""
     s = Surgery(model)
-    lines = Lines()
-    found = (flatten_correlation(s), rewrite_upsampler(s), rewrite_coords_grid(s, lines), drop_unit_fill(s),
-             rewrite_shape_divisors(s, lines))
-    found += (rewrite_correlation_lookup(s, lines),)
+    found = (flatten_correlation(s), rewrite_upsampler(s))
+    expected = (correlations, upsamplers)
+    if alternate:
+        lines = Lines()
+        found += (rewrite_coords_grid(s, lines), drop_unit_fill(s), rewrite_shape_divisors(s, lines))
+        found += (rewrite_correlation_lookup(s, lines),)
+        expected += (grids, grids, divisors * grids, grids)
     s.prune()
-    fold_reshape_shapes(s)
-    fold_shape_scalars(s)
-    s.prune()
-    expected = (correlations, upsamplers, grids, grids, divisors * grids, grids)
+    if alternate:
+        fold_reshape_shapes(s)
+        fold_shape_scalars(s)
+        s.prune()
     if found != expected:
-        sys.exit("converter rewrite: found %d correlation volumes, %d upsamplers, %d coordinate grids, %d window "
-                 "offsets, %d grid_sample divisors and %d correlation lookups, expected %d, %d, %d, %d, %d and %d"
-                 % (found + expected))
+        what = ["correlation volumes", "upsamplers", "coordinate grids", "window offsets", "grid_sample divisors",
+                "correlation lookups"][:len(found)]
+        sys.exit("converter rewrite: found %s, expected %s" % (
+            ", ".join("%d %s" % (n, w) for n, w in zip(found, what)), ", ".join(str(n) for n in expected)))
 
 
 SHAPE_ARITHMETIC = {"Shape", "Gather", "Unsqueeze", "Squeeze", "Concat", "Cast", "Add", "Sub", "Mul", "Div", "Slice",
                     "Floor", "Ceil", "Sqrt", "Max", "Min", "Neg", "Mod", "Reshape", "Equal", "Where"}
 
 
-def converter_problems(model_bytes):
-    """In the top-level graph: each tensor above rank 4 or of unknown rank after strict shape inference, each
-    tensor of rank 2 or more computed from the graph inputs, not from shapes, whose first dim is not 1, each
-    reduction whose axes are an input, each Expand to a computed shape, each Pad without a mode attribute or with
-    computed pads, each Range, each ConstantOfShape to a computed shape, each Reshape or Resize size entry that is
-    neither a constant nor x.size(k), each Reshape shape Concat with a constant part of more than one element, each
-    computed parameter of Slice, Tile, Split, Unsqueeze, Squeeze, Gather or Resize on data, and each arithmetic op
-    on data that takes a value computed from tensor shapes."""
+def converter_problems(model_bytes, ncnn=True):
+    """In the top-level graph: each tensor above rank 4 or of unknown rank after strict shape inference, and with
+    ncnn (the checks for the pnnx source) also each tensor of rank 2 or more computed from the graph inputs, not
+    from shapes, whose first dim is not 1, each reduction whose axes are an input, each Expand to a computed shape,
+    each Pad without a mode attribute or with computed pads, each Range, ConstantOfShape and Tile, each Resize of
+    a constant or to computed sizes, each Reshape size entry that is neither a constant nor x.size(k), each Reshape
+    shape Concat with a constant part of more than one element, each computed parameter of Slice, Split,
+    Unsqueeze, Squeeze, Gather or Resize on data, and each arithmetic op on data that takes a value computed from
+    tensor shapes. pnnx leaves a Tile, a Resize of a constant and the size() expressions of computed Resize sizes
+    unconverted."""
     import onnx
 
     model = onnx.shape_inference.infer_shapes(onnx.load_from_string(model_bytes), strict_mode=True, data_prop=True)
@@ -1467,6 +1491,18 @@ def converter_problems(model_bytes):
         if len(init.dims) > 4:
             problems.append("initializer %s has rank %d" % (init.name, len(init.dims)))
     for node in model.graph.node:
+        for name in node.output:
+            rank = ranks.get(name) if name else 0
+            if rank is None:
+                problems.append("%s %s: %s has unknown rank" % (node.op_type, node.name, name))
+            elif rank > 4:
+                problems.append("%s %s: %s has rank %d" % (node.op_type, node.name, name, rank))
+            elif (ncnn and rank >= 2 and name in from_data and name not in from_shapes and
+                  batches.get(name) != 1):
+                problems.append("%s %s: %s has batch %s, and ncnn holds no batch" % (node.op_type, node.name, name,
+                                                                                     batches.get(name)))
+        if not ncnn:
+            continue
         computed = lambda names: [n for n in names if n and n not in constants]
         if node.op_type.startswith("Reduce") and len(node.input) > 1 and node.input[1]:
             problems.append("%s %s takes its axes as an input" % (node.op_type, node.name))
@@ -1479,16 +1515,22 @@ def converter_problems(model_bytes):
                 problems.append("Pad %s takes computed pads or value" % node.name)
         if node.op_type == "Range":
             problems.append("Range %s: pnnx converts no Range to ncnn" % node.name)
-        if node.op_type == "ConstantOfShape" and computed(node.input):
-            problems.append("ConstantOfShape %s takes a computed shape" % node.name)
+        if node.op_type == "ConstantOfShape":
+            problems.append("ConstantOfShape %s: pnnx converts no ConstantOfShape to ncnn" % node.name)
+        if node.op_type == "Tile":
+            problems.append("Tile %s: pnnx converts no Tile to ncnn" % node.name)
         if node.op_type == "Reshape":
             problems += size_entries(node, node.input[1], "shape")
         if node.op_type == "Resize":
+            if node.input[0] in constants:
+                problems.append("Resize %s resizes the constant %s, which pnnx keeps as an operand" % (
+                    node.name, node.input[0]))
             if computed(node.input[1:3]):
                 problems.append("Resize %s takes a computed roi or scales" % node.name)
-            if len(node.input) > 3 and node.input[3]:
-                problems += size_entries(node, node.input[3], "sizes")
-        if (node.op_type in ("Slice", "Tile", "Split", "Unsqueeze", "Squeeze", "Gather") and
+            if computed(node.input[3:4]):
+                problems.append("Resize %s takes the computed sizes %s, whose size() entries pnnx leaves as "
+                                "expressions" % (node.name, node.input[3]))
+        if (node.op_type in ("Slice", "Split", "Unsqueeze", "Squeeze", "Gather") and
                 not any(name in from_shapes for name in node.output)):
             for name in computed(node.input[1:]):
                 problems.append("%s %s takes the computed parameter %s" % (node.op_type, node.name, name))
@@ -1498,17 +1540,6 @@ def converter_problems(model_bytes):
                 if name in from_shapes:
                     problems.append("%s %s takes %s, computed from tensor shapes, which pnnx keeps as size() "
                                     "arithmetic with no ncnn form" % (node.op_type, node.name, name))
-        for name in node.output:
-            if not name:
-                continue
-            rank = ranks.get(name)
-            if rank is None:
-                problems.append("%s %s: %s has unknown rank" % (node.op_type, node.name, name))
-            elif rank > 4:
-                problems.append("%s %s: %s has rank %d" % (node.op_type, node.name, name, rank))
-            elif rank >= 2 and name in from_data and name not in from_shapes and batches.get(name) != 1:
-                problems.append("%s %s: %s has batch %s, and ncnn holds no batch" % (node.op_type, node.name, name,
-                                                                                     batches.get(name)))
     return problems
 
 
@@ -1649,26 +1680,54 @@ def synthetic_model():
     return model
 
 
+def constant_resize_model():
+    """A graph that resizes a constant to sizes taken from its input's shape, as a coordinate ramp built from a
+    Resize of ones would."""
+    from onnx import TensorProto, helper
+
+    nodes = [float_constant("unit", [1.0], [1, 1, 1, 1]), int_constant("starts", [2]), int_constant("ends", [4]),
+             helper.make_node("Shape", ["x"], ["shape"], name="shape"),
+             helper.make_node("Slice", ["shape", "starts", "ends"], ["hw"], name="hw"),
+             helper.make_node("Resize", ["unit", "", "", "hw"], ["ones"], name="ones", mode="nearest", axes=[2, 3]),
+             helper.make_node("Add", ["x", "ones"], ["y"], name="y")]
+    graph = helper.make_graph(nodes, "constant_resize",
+                              [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "h", "w"])],
+                              [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 1, None, None])])
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    model.ir_version = 8
+    return model
+
+
 def self_test():
-    """Whether the converter rewrite of the synthetic graph leaves nothing for the converter check to find and
-    gives the same outputs as the original under onnx's reference evaluator, at several sizes."""
+    """Whether the standard and the alternate converter rewrites of the synthetic graph leave nothing for their
+    converter checks to find and give the same outputs as the original under onnx's reference evaluator, at
+    several sizes, and whether the ncnn check finds each kind of problem it looks for."""
     import numpy as np
     import onnx
     from onnx.reference import ReferenceEvaluator
 
     original = synthetic_model()
     onnx.checker.check_model(original, full_check=True)
-    rewritten = synthetic_model()
-    converter_rewrite(rewritten, correlations=2, upsamplers=1, grids=1, divisors=4)
-    onnx.checker.check_model(rewritten, full_check=True)
+    standard = synthetic_model()
+    converter_rewrite(standard, correlations=2, upsamplers=1, alternate=False)
+    alternate = synthetic_model()
+    converter_rewrite(alternate, correlations=2, upsamplers=1, grids=1, divisors=4)
     ok = True
+    for model in (standard, alternate):
+        onnx.checker.check_model(model, full_check=True)
     problems = converter_problems(original.SerializeToString())
+    problems += converter_problems(constant_resize_model().SerializeToString())
     for kind in ("has rank", "takes its axes", "Expand", "no mode attribute", "bare operand", "Range",
-                 "ConstantOfShape", "computed from tensor shapes", "has batch"):
+                 "ConstantOfShape", "Tile", "resizes the constant", "computed sizes", "computed from tensor shapes",
+                 "has batch"):
         if not any(kind in problem for problem in problems):
-            print("self-test: the converter check finds nothing with '%s' in the synthetic graph" % kind)
+            print("self-test: the ncnn converter check finds nothing with '%s' in the synthetic graphs" % kind)
             ok = False
-    ok = check_converter("self-test rewritten graph", rewritten.SerializeToString()) and ok
+    if not any("has rank" in p for p in converter_problems(original.SerializeToString(), ncnn=False)):
+        print("self-test: the standard converter check finds no rank above 4 in the synthetic graph")
+        ok = False
+    ok = check_converter("self-test standard graph", standard.SerializeToString(), ncnn=False) and ok
+    ok = check_converter("self-test alternate graph", alternate.SerializeToString()) and ok
 
     def evaluable(model):
         # onnx's reference GridSample implements only the opset 20 name of bilinear sampling, "linear".
@@ -1680,9 +1739,10 @@ def self_test():
                     a.s = b"linear"
         return ReferenceEvaluator(copy)
 
-    reference, candidate = evaluable(original), evaluable(rewritten)
+    reference = evaluable(original)
+    candidates = (("standard", evaluable(standard)), ("alternate", evaluable(alternate)))
     rng = np.random.default_rng(5)
-    # The lookup sums each dot product in another order, so only it may differ, and only by rounding.
+    # The alternate lookup sums each dot product in another order, so only it may differ, and only by rounding.
     for h, w, fh, fw, gh, gw in ((4, 6, 2, 3, 1, 1), (5, 4, 5, 4, 3, 5), (6, 7, 7, 6, 6, 4)):
         feeds = {"fmap1": rng.standard_normal((1, 4, h, w), dtype=np.float32),
                  "fmap2": rng.standard_normal((1, 4, h, w), dtype=np.float32),
@@ -1691,31 +1751,37 @@ def self_test():
                  "step_flow": rng.standard_normal((1, 2, gh, gw), dtype=np.float32) * 3,
                  "lookup_flow": rng.standard_normal((1, 2, h, w), dtype=np.float32) * 3}
         expected = reference.run(None, feeds)
-        got = candidate.run(None, feeds)
-        for name, e, g in zip(("flow", "coords", "lookup"), expected, got):
-            if e.shape != g.shape:
-                result, passed = "shape %s, expected %s" % (g.shape, e.shape), False
-            elif np.array_equal(e, g):
-                result, passed = "shape %s, identical" % (g.shape,), True
-            else:
-                rel = max_rel(e, g)
-                result, passed = "shape %s, max rel %.2e" % (g.shape, rel), name == "lookup" and rel <= LOOKUP_MAX_REL
-            print("self-test %dx%d, %dx%d, %dx%d %s: %s" % (w, h, fw, fh, gw, gh, name, result))
-            ok = ok and passed
+        for label, candidate in candidates:
+            got = candidate.run(None, feeds)
+            for name, e, g in zip(("flow", "coords", "lookup"), expected, got):
+                if e.shape != g.shape:
+                    result, passed = "shape %s, expected %s" % (g.shape, e.shape), False
+                elif np.array_equal(e, g):
+                    result, passed = "shape %s, identical" % (g.shape,), True
+                else:
+                    rel = max_rel(e, g)
+                    result = "shape %s, max rel %.2e" % (g.shape, rel)
+                    passed = label == "alternate" and name == "lookup" and rel <= LOOKUP_MAX_REL
+                print("self-test %s %dx%d, %dx%d, %dx%d %s: %s" % (label, w, h, fw, fh, gw, gh, name, result))
+                ok = ok and passed
     return ok
 
 
-def check_converter(label, model_bytes):
-    problems = converter_problems(model_bytes)
+def check_converter(label, model_bytes, ncnn=True):
+    problems = converter_problems(model_bytes, ncnn)
     for problem in problems:
         print("%s: %s" % (label, problem))
-    if not problems:
+    if problems:
+        pass
+    elif ncnn:
         print("%s: no tensor above rank 4, no data with a batch other than 1, no reduction with axes as an input, "
-              "no Expand to a computed shape, no Pad without a mode or with computed pads, no Range, no "
-              "ConstantOfShape to a computed shape, no Reshape or Resize size entry other than a constant or a "
-              "size(), no Reshape shape Concat with a longer constant part, no computed Slice, Tile, Split, "
-              "Unsqueeze, Squeeze, Gather or Resize parameter and no arithmetic on data with a value computed from "
-              "tensor shapes" % label)
+              "no Expand to a computed shape, no Pad without a mode or with computed pads, no Range, "
+              "ConstantOfShape or Tile, no Resize of a constant or to computed sizes, no Reshape size entry other "
+              "than a constant or a size(), no Reshape shape Concat with a longer constant part, no computed Slice, "
+              "Split, Unsqueeze, Squeeze, Gather or Resize parameter and no arithmetic on data with a value "
+              "computed from tensor shapes" % label)
+    else:
+        print("%s: no tensor above rank 4 or of unknown rank" % label)
     return not problems
 
 
@@ -1774,9 +1840,10 @@ def member(name):
     return info
 
 
-def package(files, path, counts=None):
+def package(files, path, counts=None, config=True):
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr(member("config.json"), json.dumps(config_json(counts), indent=4) + "\n")
+        if config:
+            archive.writestr(member("config.json"), json.dumps(config_json(counts), indent=4) + "\n")
         for name, data in files:
             archive.writestr(member(name), data)
 
@@ -1852,8 +1919,9 @@ def max_rel(reference, got):
 
 
 def matches_loop(loop_bytes, variants):
-    """Whether each unrolled model (count, path) gives what the Loop model gives with iterations=count, on a
-    seeded pair and on the shifted pair, and whether its flow on the shifted pair matches the shift."""
+    """Whether each unrolled model (count, path, largest relative difference, form) gives what the Loop model
+    gives with iterations=count, on a seeded pair and on the shifted pair, and whether its flow on the shifted
+    pair matches the shift."""
     import time
 
     import numpy as np
@@ -1866,7 +1934,7 @@ def matches_loop(loop_bytes, variants):
     margin = 32
     reference = ort.InferenceSession(loop_bytes, providers=["CPUExecutionProvider"])
     ok = True
-    for count, path in variants:
+    for count, path, tolerance, form in variants:
         session = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
         print("%s inputs:" % os.path.basename(path), [(i.name, i.type, i.shape) for i in session.get_inputs()])
         for label, (first, second) in pairs:
@@ -1878,11 +1946,11 @@ def matches_loop(loop_bytes, variants):
             (flow,) = session.run(["flow"], {"image1": first, "image2": second})
             unrolled_time = time.monotonic() - start
             rel = max_rel(expected, flow)
-            line = ("iterations %d, %s: max rel %.2e against the Loop model (Loop %.2f s, unrolled %.2f s)"
-                    % (count, label, rel, loop_time, unrolled_time))
-            if rel > UNROLL_MAX_REL:
+            line = ("iterations %d, %s form, %s: max rel %.2e against the Loop model (Loop %.2f s, unrolled %.2f s)"
+                    % (count, form, label, rel, loop_time, unrolled_time))
+            if rel > tolerance:
                 ok = False
-                line += ", over %.0e" % UNROLL_MAX_REL
+                line += ", over %.0e" % tolerance
             if label.startswith("shifted"):
                 inner = flow[0, :, margin:-margin, margin:-margin]
                 err = np.hypot(inner[0] - dx, inner[1] - dy)
@@ -1939,41 +2007,53 @@ def main():
     piece_bytes = [piece.SerializeToString() for piece in export_pieces(model)]
     fresh = lambda: [onnx.load_from_string(b) for b in piece_bytes]
     loop_bytes = join(*fresh())
+    sources = []
     if args.unroll:
         files = [(UNROLLED_FILE % count, join_unrolled(*fresh(), count)) for count in args.unroll]
+        sources = [(NCNN_SOURCE_FILE % count, join_unrolled(*fresh(), count, alternate=True))
+                   for count in args.unroll]
     else:
         files = [(MODEL_FILE, loop_bytes)]
     os.makedirs(args.out, exist_ok=True)
-    paths = []
-    for name, data in files:
+    paths = {}
+    for name, data in files + sources:
         path = os.path.join(args.out, name)
         with open(path, "wb") as f:
             f.write(data)
-        paths.append(path)
+        paths[name] = path
         print("%s: %d bytes, sha256 %s" % (path, len(data), hashlib.sha256(data).hexdigest()))
-    archive = os.path.join(args.out, PACKAGE + ".dtmodel")
-    package(files, archive, args.unroll)
-    print("%s: %d bytes, sha256 %s" % (archive, os.path.getsize(archive), sha256_file(archive)))
+    archives = [(os.path.join(args.out, PACKAGE + ".dtmodel"), files, True)]
+    if sources:
+        archives.append((os.path.join(args.out, NCNN_SOURCES), sources, False))
+    for archive, members, config in archives:
+        package(members, archive, args.unroll, config)
+        print("%s: %d bytes, sha256 %s" % (archive, os.path.getsize(archive), sha256_file(archive)))
 
     if not args.verify:
         return 0
     if not matches_torch(loop_bytes, model, [0, 1, 4, 8]):
         sys.exit("the ONNX model does not match the PyTorch model")
     if args.unroll:
-        if not matches_loop(loop_bytes, list(zip(args.unroll, paths))):
+        variants = []
+        for count in args.unroll:
+            variants += [(count, paths[UNROLLED_FILE % count], STANDARD_MAX_REL, "standard"),
+                         (count, paths[NCNN_SOURCE_FILE % count], UNROLL_MAX_REL, "ncnn-source")]
+        if not matches_loop(loop_bytes, variants):
             sys.exit("an unrolled model does not match the Loop model, or its flow does not match the shift")
-    elif not verify(paths[0], [0, 1, 2, 4, 6, 8, 12]):
+    elif not verify(paths[MODEL_FILE], [0, 1, 2, 4, 6, 8, 12]):
         sys.exit("the flow on the shifted pair does not match the shift")
     ok = True
-    for (name, data) in files:
+    for (name, data) in files + sources:
         ok = check_control_flow(name, data) and ok
     if not ok:
         sys.exit("an exported model holds a Loop, If or Scan node")
     if args.unroll:
         for (name, data) in files:
+            ok = check_converter(name, data, ncnn=False) and ok
+        for (name, data) in sources:
             ok = check_converter(name, data) and ok
         if not ok:
-            sys.exit("an unrolled model holds something pnnx or ncnn cannot convert")
+            sys.exit("an unrolled model holds something its converter cannot convert")
     return 0
 
 

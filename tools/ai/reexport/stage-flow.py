@@ -4,6 +4,7 @@ flow-convert-bench-vm.sh (SEA-RAFT unrolled at fixed refinement counts).
 
 usage: python3 -I stage-flow.py manifest --package <optical-flow-searaft-m.dtmodel> --manifest <ai_models.json>
                                          --out <dir> [--tile-sizes 256x192,384x256]
+                                         [--ncnn-sources <optical-flow-searaft-m.ncnn-source.zip>]
        python3 -I stage-flow.py check-convert --report <convert-report.json> --file model_i2.onnx
        python3 -I stage-flow.py epe --onnx-dir <dir> --ncnn-dir <dir> --out <flow-epe.json>
                                     [--threads N] [--skip-vulkan]
@@ -17,13 +18,18 @@ source manifest's optical-flow-searaft-m entry in the flat re-export layout conv
 bench-inference.py read, its files the package's model_i<K>.onnx in increasing K (the counts come from
 config.json's attributes.model_i<K>.iterations), licence and card fields copied, plus
   "referenceFiles"  each file's reference: the published Loop package's .onnx fed iterations=K
-  "ncnnConvert"     {"tileSizes": [trace, inputshape2]} when --tile-sizes is given
+  "ncnnConvert"     {"tileSizes": [trace, inputshape2]} when --tile-sizes is given, and
+                    "sourcePackage" (the ncnn-source zip, copied to <out>/packages/ too) and
+                    "files": {"model_i<K>.onnx": {"source": "model_i<K>.ncnn-source.onnx"}}, so that
+                    convert-ncnn-models.py hands pnnx each variant's ncnn source while ORT and OpenVINO
+                    run the packaged model_i<K>.onnx. --ncnn-sources defaults to the zip beside --package;
+                    each variant must have its source in it.
 
 check-convert prints one file's conversion result from a convert-report.json (status, pnnx exit and
 signal, peak RSS, unsupported ops, and pnnx's log tail on failure, which names the op it died on) and
 exits 1 unless it converted.
 
-epe runs every model_i<K>.onnx on ORT CPU and its converted model_i<K>.ncnn.param/.bin on ncnn Vulkan
+epe runs every packaged model_i<K>.onnx on ORT CPU and its converted model_i<K>.ncnn.param/.bin on ncnn Vulkan
 with every fp16 option off, on the 1024x576 pair whose second image is the first shifted by (7, -4)
 (export-flow-model.py's shifted_pair), and writes, per engine and K, the end-point error (the length
 of the flow difference, in pixels at that size) against the largest K on the same engine over the
@@ -32,7 +38,8 @@ whole frame, and against the true shift inside a 32-pixel margin; and per K, ncn
 stage reads
   <reexport>/reexport-manifest.json        manifest's output (default <out>/reexport)
   <export>/<package>.dtmodel               the unrolled export, and the same export from a second process
-  <export-repeat>/<package>.dtmodel        (defaults <out>/export/unrolled and <out>/export/unrolled-repeat)
+  <export-repeat>/<package>.dtmodel        (defaults <out>/export/unrolled and <out>/export/unrolled-repeat),
+                                           each with its <package>.ncnn-source.zip
   <convert>/convert-report.json, src/, ncnn/, packages/   the conversion (default <out>/convert)
   <convert-repeat>/convert-report.json     the conversion again (default <out>/convert-repeat)
   <convert-first>/convert-report.json      the K=2-only conversion run first (optional)
@@ -41,10 +48,12 @@ stage reads
 A variant (one K) passes when it converted, ncnn Vulkan fp32 is within the node tolerances of the Loop
 model fed iterations=K on ORT CPU on every case checked against it, ORT and OpenVINO f32 on the
 unrolled ONNX are too, and the bench ran it at the node's usual frame (NODE_FRAME, a 1920x1080 frame
-at the default Max Inference Size). The package is staged when any variant passes, the unrolled
-export was byte-identical from two processes and the conversion rerun gave byte-identical files and
-zip; the fragment's entries then list only the passing variants' files, in increasing K, and fp16 /
-fp16Storage hold only when every listed variant passed ncnn-vk16 / ncnn-vk16s. Writes
+at the default Max Inference Size). ncnn runs what pnnx made of the ncnn source; ORT and OpenVINO run,
+and are timed on, the packaged model_i<K>.onnx. The package is staged when any variant passes, the
+unrolled export and its ncnn sources were byte-identical from two processes, the manifest's packages
+are the export's and the conversion rerun gave byte-identical files and zip; the fragment's entries
+then list only the passing variants' files, in increasing K, and fp16 / fp16Storage hold only when
+every listed variant passed ncnn-vk16 / ncnn-vk16s. Writes
 <out>/staged/flow/ (both packages and the fragment), <out>/ncnn-reexport-flow-fragment.json,
 <out>/stage-report.json and <out>/flow-bench-report.md in every case, naming what is missing.
 
@@ -68,6 +77,11 @@ PACKAGE = "optical-flow-searaft-m"
 FRAGMENT_NAME = "ncnn-reexport-flow-fragment.json"
 STAGED_SUBDIR = "flow"
 VARIANT = re.compile(r"^model_i(\d+)\.onnx$")
+SOURCES_ZIP = PACKAGE + ".ncnn-source.zip"
+
+
+def ncnn_source_name(name):
+    return Path(name).stem + ".ncnn-source.onnx"
 # OpticalFlowSpec's maxInferenceSize (1024) on a 1920x1080 frame, as width and height.
 NODE_FRAME = (1024, 576)
 SHIFT = (7, -4)
@@ -138,15 +152,31 @@ def cmd_manifest(args):
         if key not in flat and key != "packages":
             flat[key] = value
     flat["referenceFiles"] = {name: {"file": reference_files[0], "feeds": {"iterations": [k]}} for k, name in variants}
+    convert_opts = {}
     if args.tile_sizes:
         sizes = [t.strip().lower() for t in args.tile_sizes.split(",")]
         if len(sizes) != 2:
             sys.exit("--tile-sizes takes two sizes")
-        flat["ncnnConvert"] = {"tileSizes": sizes}
+        convert_opts["tileSizes"] = sizes
+    sources_path = Path(args.ncnn_sources) if args.ncnn_sources else Path(args.package).parent / SOURCES_ZIP
+    if not sources_path.is_file():
+        sys.exit("no ncnn sources at %s" % sources_path)
+    with zipfile.ZipFile(sources_path) as z:
+        members = {Path(i.filename).name for i in z.infolist() if not i.is_dir()}
+    missing = [ncnn_source_name(name) for _, name in variants if ncnn_source_name(name) not in members]
+    if missing:
+        sys.exit("%s lacks %s" % (sources_path, ", ".join(missing)))
+    sources_target = packages / SOURCES_ZIP
+    shutil.copyfile(sources_path, sources_target)
+    convert_opts["sourcePackage"] = {"url": sources_target.as_uri(), "sha256": seg.sha256_file(sources_target),
+                                     "size": sources_target.stat().st_size}
+    convert_opts["files"] = {name: {"source": ncnn_source_name(name)} for _, name in variants}
+    flat["ncnnConvert"] = convert_opts
     manifest = {"schema": 2, "source": source.get("source"), "models": [flat]}
     (out / "reexport-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print("reexport-manifest.json: %s, %s, %d bytes, sha256 %s" % (
-        flat["id"], ", ".join(flat["files"]), flat["size"], flat["sha256"]))
+    print("reexport-manifest.json: %s, %s, %d bytes, sha256 %s; ncnn sources %d bytes, sha256 %s" % (
+        flat["id"], ", ".join(flat["files"]), flat["size"], flat["sha256"], convert_opts["sourcePackage"]["size"],
+        convert_opts["sourcePackage"]["sha256"]))
     return flat
 
 
@@ -353,6 +383,15 @@ def stage(args):
     export_identical = export_sha is not None and export_sha == repeat_sha
     if not export_identical:
         package_why.append("unrolled export not byte-identical from two processes (%s against %s)" % (export_sha, repeat_sha))
+    sources_sha = seg.sha256_file(export_dir / SOURCES_ZIP) if (export_dir / SOURCES_ZIP).is_file() else None
+    sources_repeat_sha = seg.sha256_file(export_repeat / SOURCES_ZIP) if (export_repeat / SOURCES_ZIP).is_file() else None
+    if sources_sha is None or sources_sha != sources_repeat_sha:
+        package_why.append("ncnn sources not byte-identical from two processes (%s against %s)" % (
+            sources_sha, sources_repeat_sha))
+    manifest_sources = ((entry or {}).get("ncnnConvert") or {}).get("sourcePackage", {}).get("sha256")
+    if entry is not None and sources_sha is not None and manifest_sources != sources_sha:
+        package_why.append("the manifest's ncnn sources are not the export's (%s against %s)" % (
+            manifest_sources, sources_sha))
     if onnx_staged_src is None or not onnx_staged_src.is_file():
         package_why.append("re-exported package missing at %s" % (entry or {}).get("url"))
     elif entry and seg.sha256_file(onnx_staged_src) != entry["sha256"]:
@@ -377,6 +416,8 @@ def stage(args):
         why = []
         if conv.get("status") != "ok":
             why.append("conversion %s" % (conv.get("status") or "not run"))
+        elif conv.get("source") != ncnn_source_name(fname):
+            why.append("converted %s, not its ncnn source %s" % (conv.get("source") or fname, ncnn_source_name(fname)))
         verdict = bench.parity_verdict({fname: cases}, max_tol, mean_tol) if cases else {
             "kept": False, "why": "not benched", "fp16": False, "fp16Storage": False}
         if not verdict["kept"]:
@@ -393,7 +434,8 @@ def stage(args):
             "fp16": verdict["fp16"], "fp16Storage": verdict["fp16Storage"],
             "pnnxPeakRssMiB": conv.get("pnnxPeakRssMiB", conv.get("pnnxPeakRssAtMostMiB")),
             "conversion": {k2: conv.get(k2) for k2 in ("status", "pnnxExit", "pnnxSignal", "inputshape", "inputshape2",
-                                                       "tileSizes", "unsupportedOps", "error")},
+                                                       "tileSizes", "unsupportedOps", "error", "source",
+                                                       "sourceSha256")},
             "onnxBytes": file_size(convert_dir / "src" / PACKAGE / fname),
             "ncnnBinBytes": file_size(convert_dir / "ncnn" / PACKAGE / (stem + ".ncnn.bin")),
             "ncnnParamBytes": file_size(convert_dir / "ncnn" / PACKAGE / (stem + ".ncnn.param")),
@@ -452,7 +494,8 @@ def stage(args):
             loop_bytes = e.get("packages", {}).get("onnx", e).get("size")
     summary = {"maxTol": max_tol, "meanTol": mean_tol, "nodeFrame": list(NODE_FRAME), "packageWhy": package_why,
                "kept": kept, "variants": variants, "staged": staged, "exportSha256": export_sha,
-               "exportRepeatSha256": repeat_sha, "determinism": same, "firstConversion": first_conv,
+               "exportRepeatSha256": repeat_sha, "ncnnSourcesSha256": sources_sha,
+               "ncnnSourcesRepeatSha256": sources_repeat_sha, "determinism": same, "firstConversion": first_conv,
                "ncnnZipBytes": pkg_conv.get("zipSize"), "onnxPackageBytes": (entry or {}).get("size"), "loopPackageBytes": loop_bytes,
                "steps": {s[0]: (s[1] if len(s) > 1 else "") for s in steps}}
     (out / "stage-report.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -495,7 +538,9 @@ def write_markdown(bench, out, args, summary, bench_files, bench_dir, epe, conve
     L += ["## Decision", "",
           "A variant passes when ncnn Vulkan fp32, ORT and OpenVINO f32 on it are within max rel %g / mean rel %g "
           "(the node tests' tolerances) of the published Loop model fed iterations=K on ORT CPU, on every case "
-          "the bench checked, including the node's %dx%d frame." % ((summary["maxTol"], summary["meanTol"]) + NODE_FRAME), ""]
+          "the bench checked, including the node's %dx%d frame. ncnn runs the conversion of each variant's ncnn "
+          "source (alternate correlation lookup, batch 1); ORT and OpenVINO run, and are timed on, the packaged "
+          "model_i<K>.onnx (the standard lookup, batch H*W)." % ((summary["maxTol"], summary["meanTol"]) + NODE_FRAME), ""]
     L += ["- Kept (listed in the fragment): %s" % (", ".join(summary["kept"]) or "none")]
     for why in summary["packageWhy"]:
         L.append("- Package: %s" % why)
@@ -589,6 +634,10 @@ def self_test():
                 z.writestr(info, json.dumps(config))
                 for k in counts:
                     z.writestr(zipfile.ZipInfo(PACKAGE + "/model_i%d.onnx" % k, (1980, 1, 1, 0, 0, 0)), b"k%d" % k)
+            with zipfile.ZipFile(d / SOURCES_ZIP, "w") as z:
+                for k in counts:
+                    z.writestr(zipfile.ZipInfo(PACKAGE + "/model_i%d.ncnn-source.onnx" % k, (1980, 1, 1, 0, 0, 0)),
+                               b"s%d" % k)
         source = {"schema": 3, "source": "test", "models": [
             {"id": PACKAGE, "task": "optical-flow", "name": "SEA-RAFT M", "default": True, "weightsLicence": "BSD-3-Clause",
              "trainingDataLicence": "mixed", "osaid": "Open Source AI", "cardUrl": "https://example.invalid/card",
@@ -596,10 +645,28 @@ def self_test():
                                    "sha256": "0" * 64, "size": 74374782}}}]}
         (out / "source.json").write_text(json.dumps(source))
         flat = cmd_manifest(argparse.Namespace(package=export_dir / (PACKAGE + ".dtmodel"), manifest=out / "source.json",
-                                               out=out / "reexport", tile_sizes="256x192,384x256"))
+                                               out=out / "reexport", tile_sizes="256x192,384x256", ncnn_sources=None))
         assert flat["files"] == ["model_i2.onnx", "model_i4.onnx", "model_i8.onnx"], flat["files"]
         assert flat["referenceFiles"]["model_i4.onnx"] == {"file": "model.onnx", "feeds": {"iterations": [4]}}
-        assert flat["ncnnConvert"] == {"tileSizes": ["256x192", "384x256"]} and "packages" not in flat
+        staged_sources = out / "reexport" / "packages" / SOURCES_ZIP
+        assert flat["ncnnConvert"] == {
+            "tileSizes": ["256x192", "384x256"],
+            "sourcePackage": {"url": staged_sources.as_uri(), "sha256": seg.sha256_file(export_dir / SOURCES_ZIP),
+                              "size": staged_sources.stat().st_size},
+            "files": {"model_i%d.onnx" % k: {"source": "model_i%d.ncnn-source.onnx" % k} for k in counts}}, flat
+        assert "packages" not in flat
+        convert = load("convert_ncnn_models", HERE.parent / "convert-ncnn-models.py")
+        settings, _ = convert.file_settings([flat], False, [256, 512])
+        assert settings["model_i8.onnx"]["source"] == "model_i8.ncnn-source.onnx", settings
+        with zipfile.ZipFile(out / "short.zip", "w") as z:
+            z.writestr(PACKAGE + "/model_i2.ncnn-source.onnx", b"s2")
+        try:
+            cmd_manifest(argparse.Namespace(package=export_dir / (PACKAGE + ".dtmodel"), manifest=out / "source.json",
+                                            out=out / "reexport-short", tile_sizes=None, ncnn_sources=out / "short.zip"))
+        except SystemExit as exc:
+            assert "model_i4.ncnn-source.onnx" in str(exc), exc
+        else:
+            raise AssertionError("ncnn sources lacking variants were accepted")
         assert flat["weightsLicence"] == "BSD-3-Clause" and flat["default"] is True
 
         convert_dir = out / "convert"
@@ -612,6 +679,7 @@ def self_test():
             (convert_dir / "ncnn" / PACKAGE / (stem + ".ncnn.bin")).write_bytes(b"b" * (900 * k))
             (convert_dir / "ncnn" / PACKAGE / (stem + ".ncnn.param")).write_bytes(b"p" * 10)
             models[stem + ".onnx"] = {"status": "ok", "pnnxExit": 0, "pnnxPeakRssMiB": 1024.0 * k,
+                                      "source": stem + ".ncnn-source.onnx",
                                       "paramSha256": "p%d" % k, "binSha256": "b%d" % k,
                                       "inputshape": "[1,3,192,256]f32,[1,3,192,256]f32"}
         ncnn_zip = convert_dir / "packages" / (PACKAGE + ".ncnn.dtmodel")
@@ -660,6 +728,21 @@ def self_test():
         assert "| 4 | ok | 4.0 GB | 0.0 MB |" in report, report
         assert "Loop model package (ORT today): 74.4 MB" in report, report
         assert "| 2 | 200 | 160 | 120 | 600 | 900 | 2000 | 2100 | 0.600 / 1.000 |" in report, report
+        assert "timed on, the packaged model_i<K>.onnx" in report, report
+
+        models["model_i4.onnx"].pop("source")
+        (convert_dir / "convert-report.json").write_text(json.dumps(conv))
+        summary, _ = stage(args)
+        assert summary["kept"] == ["model_i8.onnx"], summary["kept"]
+        assert "not its ncnn source" in summary["variants"]["model_i4.onnx"]["why"][0], summary["variants"]
+        models["model_i4.onnx"]["source"] = "model_i4.ncnn-source.onnx"
+        (convert_dir / "convert-report.json").write_text(json.dumps(conv))
+
+        sources_bytes = (repeat_dir / SOURCES_ZIP).read_bytes()
+        (repeat_dir / SOURCES_ZIP).write_bytes(b"other")
+        summary, fragment = stage(args)
+        assert not summary["kept"] and any("ncnn sources not byte-identical" in w for w in summary["packageWhy"])
+        (repeat_dir / SOURCES_ZIP).write_bytes(sources_bytes)
 
         (repeat_dir / (PACKAGE + ".dtmodel")).write_bytes(b"other")
         summary, fragment = stage(args)
@@ -684,6 +767,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     man = sub.add_parser("manifest")
     man.add_argument("--package", type=Path, required=True)
+    man.add_argument("--ncnn-sources", type=Path,
+                     help="the export's %s; default the one beside --package" % SOURCES_ZIP)
     man.add_argument("--manifest", type=Path, required=True)
     man.add_argument("--out", type=Path, required=True)
     man.add_argument("--tile-sizes", help="trace and inputshape2 sizes for pnnx, each an edge or WIDTHxHEIGHT")

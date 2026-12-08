@@ -495,8 +495,9 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  *
  * Attribute classes map detail -> constant, primitive -> uniform, point -> vertex and
  * vertex -> faceVarying, and names map P -> points, N -> normals, uv -> primvars:st (with
- * options.translateUvToSt), Cd -> primvars:displayColor, pscale -> widths (points and curves),
- * the rest to primvars:<name>, or to custom attributes <name> (options.customAttributes).
+ * options.translateUvToSt), Cd -> primvars:displayColor, pscale -> widths (points and curves;
+ * pscale is a radius and widths a diameter, so widths are twice pscale, and halved when read
+ * back), the rest to primvars:<name>, or to custom attributes <name> (options.customAttributes).
  * `path`, `name`, kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr,
  * kGeoUsdRootXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdReadPrimsAttr and the packed intrinsics
  * are not exported. Primitive groups matching options.subsetGroups

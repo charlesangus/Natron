@@ -588,12 +588,12 @@ GeoScatter::initializeKnobs()
 
     KnobDoublePtr pscale = createKnob<KnobDouble>(tr("Pscale").toStdString());
     pscale->setName(kGeoScatterParamPscale);
-    pscale->setHintToolTip(tr("Written to every point as pscale, which GeoToUSD and the viewer draw as the point's width. "
-                              "The default suits points on geometry about a unit across.")
+    pscale->setHintToolTip(tr("Written to every point as pscale, the point's radius. GeoToUSD and the viewer draw each "
+                              "point twice this wide. The default suits points on geometry about a unit across.")
                                .toStdString());
     pscale->setDefaultValue(0.01);
     pscale->setDisplayMinimum(0.);
-    pscale->setDisplayMaximum(1.);
+    pscale->setDisplayMaximum(0.1);
     page->addKnob(pscale);
     _pscale = pscale;
 

@@ -409,6 +409,78 @@ samplesOf(const VtDictionary& stats,
     return -1;
 }
 
+int
+intOf(const VtValue& value,
+      int fallback)
+{
+    if (value.IsHolding<int>()) {
+        return value.UncheckedGet<int>();
+    }
+    if (value.IsHolding<unsigned int>()) {
+        return (int)value.UncheckedGet<unsigned int>();
+    }
+    if (value.IsHolding<long>()) {
+        return (int)value.UncheckedGet<long>();
+    }
+    if (value.IsHolding<long long>()) {
+        return (int)value.UncheckedGet<long long>();
+    }
+    if (value.IsHolding<double>()) {
+        return (int)value.UncheckedGet<double>();
+    }
+    if (value.IsHolding<float>()) {
+        return (int)value.UncheckedGet<float>();
+    }
+
+    return fallback;
+}
+
+// The delegate's setting of its samples per pixel: Hydra's generic one, or one of its own ending
+// in "samples".
+TfToken
+samplesSettingKey(const UsdImagingGLRendererSettingsList& settings)
+{
+    for (const UsdImagingGLRendererSetting& setting : settings) {
+        if (setting.key == HdRenderSettingsTokens->convergedSamplesPerPixel) {
+            return setting.key;
+        }
+    }
+    for (const UsdImagingGLRendererSetting& setting : settings) {
+        const std::string& key = setting.key.GetString();
+        const std::string suffix = ":samples";
+        if ((setting.type == UsdImagingGLRendererSetting::TYPE_INT) && ((key == "samples") || ((key.size() > suffix.size()) && (key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)))) {
+            return setting.key;
+        }
+    }
+
+    return TfToken();
+}
+
+// The samples per pixel engine's settings ask for, 0 if it says none. MoonRay's pixel samples are a
+// scene variable its delegate does not declare, and the square root of the samples per pixel the
+// count is.
+int
+targetSamplesOf(UsdImagingGLEngine* engine,
+                bool moonRay)
+{
+    const UsdImagingGLRendererSettingsList list = engine->GetRendererSettingsList();
+    const TfToken key = moonRay ? TfToken(MoonRaySettings::samplesKey()) : samplesSettingKey(list);
+    int target = 0;
+    if (!key.IsEmpty()) {
+        target = intOf(engine->GetRendererSetting(key), 0);
+        for (const UsdImagingGLRendererSetting& setting : list) {
+            if ((target <= 0) && (setting.key == key)) {
+                target = intOf(setting.defValue, 0);
+            }
+        }
+    }
+    if (moonRay && (target > 0)) {
+        target *= target;
+    }
+
+    return target;
+}
+
 // What Natron Utility's stats say of the passes its running or last frame has shown.
 struct UtilityShownPasses {
     std::uint64_t frame = 0;
@@ -1350,6 +1422,15 @@ struct EngineEntry {
     // Whether a cancel left the delegate stopped. It stays so until the next render, or its threads
     // would resume the cancelled frame.
     bool stopped = false;
+    // Whether a request holding the frame paused the delegate's own threads. They stay paused until the engine renders
+    // again; a paused Cycles or MoonRay session ends as a running one does, so an engine let go of needs no resume.
+    bool paused = false;
+    // When the delegate was last paused, and how many seconds its time limit was raised by, from timeLimitBase, for
+    // the pauses of the frame it is drawing. Cycles counts its limit in wall time from the frame's start, paused or
+    // not; raised by each pause, the limit counts only the time spent drawing.
+    std::chrono::steady_clock::time_point pausedAt;
+    double timeLimitRaise = 0.;
+    double timeLimitBase = 0.;
     // The render settings the engine was made with: the request's, setRendererSettings()'s on top.
     std::map<std::string, VtValue> settings;
     // The stage's rate the engine was made at: the delegate reads the scene's globals only as it
@@ -1399,13 +1480,22 @@ struct EngineEntry {
 
     // What the engine last rendered, which its AOVs hold until it renders again.
     bool rendered = false;
-    // Whether that render returned before Natron Utility's frame converged, for a request that refines, and the
-    // frame (kUtilityStatFrame) and passes shown it returned at: a request for the same render goes on from there.
+    // Whether that render returned before its frame converged, for a request that refines, and the frame
+    // (kUtilityStatFrame) and passes Natron Utility showed, or the samples Cycles or MoonRay counted, it returned at:
+    // a request for the same render goes on from there.
     bool partial = false;
     std::uint64_t partialFrame = 0;
     std::size_t partialPasses = 0;
+    int partialSamples = 0;
     // The request (Request::sequence) that render was for.
     std::uint64_t partialSequence = 0;
+    // Why the engine was made again for that frame: a frame refined over several requests is made again
+    // for a mismatch once, as one rendered in a single request is.
+    std::string partialMismatch;
+    // What that render returns as Result::samples, targetSamples and engineLost.
+    int samples = -1;
+    int targetSamples = -1;
+    bool engineLost = false;
     std::uint64_t serial = 0;
     U64 writeCount = 0;
     // What the delegate could not render of that render's stage, by DelegateSupport and by its
@@ -1754,6 +1844,84 @@ public:
             _retired.push_back(RetiredEngine { std::unique_ptr<SceneStage>(), std::move(entry.engine) });
         }
         entry.engine.reset();
+        entry.paused = false;
+    }
+
+    // Stops the delegate's threads drawing entry's frame further, where it can; the frame keeps its samples.
+    static void pauseEngine(EngineEntry& entry)
+    {
+        if (!entry.paused && entry.engine && entry.engine->IsPauseRendererSupported()) {
+            entry.paused = entry.engine->PauseRenderer();
+            entry.pausedAt = std::chrono::steady_clock::now();
+        }
+    }
+
+    // Lets entry's delegate draw again, before anything renders, restarts or stops it.
+    static void resumeEngine(EngineEntry& entry)
+    {
+        if (entry.paused && entry.engine) {
+            // Raised while still paused, so that the delegate's next pass already reads the new limit.
+            raiseTimeLimit(entry, std::chrono::duration<double>(std::chrono::steady_clock::now() - entry.pausedAt).count());
+            (void)entry.engine->ResumeRenderer();
+        }
+        entry.paused = false;
+    }
+
+    static const TfToken& cyclesTimeLimitKey()
+    {
+        static const TfToken key("cycles:time_limit");
+
+        return key;
+    }
+
+    // The time limit entry's delegate stops its frame at, in seconds; 0 when it has none.
+    static double timeLimit(const EngineEntry& entry)
+    {
+        const VtValue limit = VtValue::Cast<double>(entry.engine->GetRendererSetting(cyclesTimeLimitKey()));
+
+        return limit.IsEmpty() ? 0. : limit.UncheckedGet<double>();
+    }
+
+    static void raiseTimeLimit(EngineEntry& entry,
+                               double seconds)
+    {
+        if (!entry.engine || !CyclesAovs::isCycles(entry.renderer) || (seconds <= 0.)) {
+            return;
+        }
+        const double limit = timeLimit(entry);
+        if (limit <= 0.) {
+            return;
+        }
+        if (entry.timeLimitRaise == 0.) {
+            entry.timeLimitBase = limit;
+        }
+        entry.timeLimitRaise += seconds;
+        entry.engine->SetRendererSetting(cyclesTimeLimitKey(), VtValue(entry.timeLimitBase + entry.timeLimitRaise));
+    }
+
+    // A frame begun again has its whole time limit from its own start.
+    static void restoreTimeLimit(EngineEntry& entry)
+    {
+        if ((entry.timeLimitRaise != 0.) && entry.engine) {
+            entry.engine->SetRendererSetting(cyclesTimeLimitKey(), VtValue(entry.timeLimitBase));
+        }
+        entry.timeLimitRaise = 0.;
+    }
+
+    // Pauses the delegate of owner's frame left refining, keeping its samples; nothing for a frame that converged.
+    void pauseRefining(const void* owner)
+    {
+        std::map<const void*, EngineEntry>::iterator found = _engines.find(owner);
+        if ((found != _engines.end()) && found->second.rendered && found->second.partial) {
+            pauseEngine(found->second);
+        }
+    }
+
+    bool enginePaused(const void* owner) const
+    {
+        std::map<const void*, EngineEntry>::const_iterator found = _engines.find(owner);
+
+        return (found != _engines.end()) && found->second.engine && found->second.paused;
     }
 
     // Deletes the engines let go of during a job. Outside any StormGLSection.
@@ -1785,6 +1953,10 @@ public:
             return false;
         }
         found->second.engine->SetRendererSetting(key, value);
+        // The limit set replaces the one the pauses raised, and a restart must not put that back.
+        if (key == cyclesTimeLimitKey()) {
+            found->second.timeLimitRaise = 0.;
+        }
         found->second.settings[key.GetString()] = value;
         found->second.rendered = false;
 
@@ -1863,6 +2035,7 @@ public:
         for (std::map<const void*, EngineEntry>::iterator it = _engines.begin(); it != _engines.end(); ++it) {
             if (it->second.engine && CyclesAovs::isCycles(it->second.renderer)) {
                 it->second.engine.reset();
+                it->second.paused = false;
                 it->second.rendered = false;
             }
         }
@@ -2213,6 +2386,9 @@ private:
     // which must go first.
     HgiUniquePtr _hgi;
     std::map<const void*, EngineEntry> _engines;
+    // Request::refineKey of each owner's last partial Cycles or MoonRay result, kept past its engine, whose loss
+    // the next request for that key then reports.
+    std::map<const void*, std::uint64_t> _refining;
     // Engines let go of inside a StormGLSection, whose deletion would wait for the engine
     // lifecycle section there: destroyRetiredEngines() deletes them once the job is over. The
     // stage is declared first so that the engine, which reads it, goes first.
@@ -2498,6 +2674,8 @@ RenderThread::makeEngine(EngineEntry& entry,
 {
     const bool cycles = CyclesAovs::isCycles(renderer);
     entry.engine.reset();
+    entry.paused = false;
+    entry.timeLimitRaise = 0.;
     entry.rendered = false;
     entry.stopped = false;
     entry.throughCamera = false;
@@ -2702,6 +2880,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     // A Storm engine goes inside the section: its HgiGL garbage is shared with the main thread's.
     if (rendererChanged && entry.engine) {
         entry.engine.reset();
+        entry.paused = false;
         entry.rendered = false;
     }
     const UsdStageRefPtr& stage = entry.stage->getStage();
@@ -2738,12 +2917,21 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const U64 writeCount = SceneWriteBarrier::getWriteCount();
     entry.lastUse = ++_useSerial;
     const bool sameRender = entry.rendered && !edited && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion);
-    // The windows of one request all copy the same pass of a frame still refining.
-    if (sameRender && (!entry.partial || (request.refine && (request.sequence != 0) && (request.sequence == entry.partialSequence)))) {
+    // The windows of one request all copy the same pass of a frame still refining, as does a request that holds it.
+    if (sameRender && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
+        // Held, the delegate would go on drawing the frame on its own threads, changing the pixels copied from it.
+        if (entry.partial && request.hold) {
+            pauseEngine(entry);
+        }
+
         return &entry;
     }
+    resumeEngine(entry);
     // A frame left refining is still drawing in the delegate: the passes below take it further, never from the start.
     const bool continuing = sameRender && entry.partial;
+    if (!continuing) {
+        restoreTimeLimit(entry);
+    }
     if (!entry.volumesFound) {
         std::vector<SdfPath> volumes = DelegateSupport::volumePrims(stage, cancel ? cancel->requestedFlag() : nullptr);
         if (cancel && cancel->requested()) {
@@ -2853,6 +3041,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.errors.clear();
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
+    entry.samples = -1;
+    entry.targetSamples = -1;
+    entry.engineLost = false;
     if (_gl) {
         for (int pass = 0; pass < kMaxRenderPasses; ++pass) {
             if (cancel && cancel->requested()) {
@@ -2910,7 +3101,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             restartWatch.before(stats, 0);
         }
         std::string sessionFailure;
-        std::string firstMismatch;
+        std::string firstMismatch = continuing ? entry.partialMismatch : std::string();
         bool cancelled = false;
         // MoonRay shows no restart for kRestartUnseen to catch, nor a session that went silent.
         const bool watchStall = MoonRayAovs::isMoonRay(renderer);
@@ -2920,6 +3111,18 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         // partial render, of a later pass of its frame: the delegate's stats still describe the frame an edit
         // cancelled until the next Render() begins the new one.
         const bool refines = waitsForConverged && request.refine && request.interactive;
+        // Cycles and MoonRay accumulate samples into the frame they show: a pass is shown once their count passes the
+        // count last returned, which a frame begun again, on a new engine or after an edit, counts from nothing.
+        const bool moonRay = MoonRayAovs::isMoonRay(renderer);
+        const bool tracerRefines = (cycles || moonRay) && request.refine && request.interactive;
+        // A frame of a refinement key rendered to final without refining, after its engine was lost twice, still
+        // reports the samples it holds.
+        const bool tracerCounts = (cycles || moonRay) && request.interactive && (request.refine || (request.refineKey != 0));
+        const int targetSamples = tracerCounts ? targetSamplesOf(engine, moonRay) : -1;
+        int publishedSamples = continuing ? entry.partialSamples : 0;
+        int samples = -1;
+        bool tracerFinished = false;
+        bool remade = false;
         UtilityShownPasses base;
         if (refines) {
             if (continuing) {
@@ -2947,6 +3150,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     return false;
                 }
                 engine = entry.engine.get();
+                remade = true;
+                publishedSamples = 0;
+                samples = -1;
                 HydraRender::setEngineCamera(engine, engineCamera, &entry.throughCamera);
                 HydraRender::setPurposes(engine, renderer, request.showRender, request.showProxy, request.showGuides, &params);
                 attachment.reset(new RenderCancel::Attachment(cancel, engine));
@@ -2990,10 +3196,18 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.totalSeconds = secondsOf(stats, "totalClockTime");
                 entry.trace.status = annotationOf(stats);
                 recordTimeline(&entry.trace, traceBegan, restartSeen);
+                int counted = -1;
+                if (tracerCounts) {
+                    counted = moonRay ? (moonRayProgressed(stats) ? moonRaySamplesOf(stats, targetSamples, true, converged, samples) : -1) : samplesOf(stats, targetSamples);
+                    if (restartSeen && (counted >= 0)) {
+                        samples = counted;
+                    }
+                }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     // Read again: the stats above predate the convergence.
                     const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, !firstMismatch.empty()) : CyclesFrameCheck();
                     if (check.verdict == CyclesFrameCheck::eAccept) {
+                        tracerFinished = tracerCounts;
                         break;
                     }
                     if (check.verdict == CyclesFrameCheck::eFail) {
@@ -3022,6 +3236,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 if (cancel && cancel->requested()) {
                     cancelled = true;
+                    break;
+                }
+                if (tracerRefines && restartSeen && !converged && (counted > publishedSamples) && (counted < targetSamples)) {
+                    partial = true;
                     break;
                 }
                 if (refines) {
@@ -3130,12 +3348,15 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         if (!cancelled && !checkVolumes()) {
             cancelled = true;
         }
-        entry.partial = partial;
-        entry.partialFrame = shown.frame;
-        entry.partialPasses = shown.passes;
-        entry.partialSequence = request.sequence;
         if (cancelled) {
             *error = "The " + entry.rendererName + " render was cancelled.";
+            // A viewer cancels the frame it refines at every pan or zoom: neither delegate can stop, so the engine
+            // goes on drawing that frame, and the next request for it continues from there.
+            if (tracerRefines && continuing && !remade && !(cancel && cancel->exportCut())) {
+                entry.rendered = true;
+
+                return nullptr;
+            }
             entry.rendered = false;
             entry.partial = false;
             // Edits cancel constantly: an engine no pass of this render reached keeps its session,
@@ -3155,6 +3376,26 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             }
 
             return nullptr;
+        }
+        entry.partial = partial;
+        entry.partialFrame = shown.frame;
+        entry.partialPasses = shown.passes;
+        entry.partialSamples = partial ? samples : 0;
+        entry.partialSequence = request.sequence;
+        entry.partialMismatch = partial ? firstMismatch : std::string();
+        if (tracerCounts) {
+            const std::map<const void*, std::uint64_t>::iterator last = _refining.find(request.owner);
+            entry.engineLost = (last != _refining.end()) && (last->second == request.refineKey) && (freshEngine || remade);
+            entry.targetSamples = targetSamples;
+            entry.samples = (tracerFinished && (moonRay || (samples < 0))) ? targetSamples : samples;
+            if (partial) {
+                _refining[request.owner] = request.refineKey;
+            } else if (last != _refining.end()) {
+                _refining.erase(last);
+            }
+        } else if (partial) {
+            entry.samples = (int)shown.passes;
+            entry.targetSamples = (int)shown.wanted;
         }
         // Only Cycles is probed: making a delegate to ask it its types may start a render.
         if (!entry.supportChecked) {
@@ -3257,6 +3498,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.showGuides = request.showGuides;
     entry.cameraMotion = request.cameraMotion;
     entry.params = params;
+    // A held frame begun again, after an edit, stays at its first pass as one found held stays at its last.
+    if (entry.partial && request.hold) {
+        pauseEngine(entry);
+    }
 
     if (!_gl) {
         // Host memory, which the GPU budget does not count.
@@ -4365,6 +4610,11 @@ render(const Request& request,
             ok = entry && thread.frame(*entry, request.planes, &cancel, request.aovPixels ? &*request.aovPixels : nullptr, result, error);
             if (ok) {
                 result->partial = entry->partial;
+                result->samples = entry->samples;
+                result->targetSamples = entry->targetSamples;
+                result->engineLost = entry->engineLost;
+                // Every window of a request copies the pass that found the loss: only the first may count it.
+                entry->engineLost = false;
             }
         } catch (const std::exception& e) {
             *error = std::string("Hydra failed: ") + e.what();
@@ -4582,6 +4832,8 @@ namespace {
         // Whether the frame is a pass of a render still refining, and the request (Request::sequence) it was taken for.
         bool partial = false;
         std::uint64_t sequence = 0;
+        int samples = -1;
+        int targetSamples = -1;
         // Each plane is taken off the engine when a window first asks for it.
         UtilityDeviceResource film;
         UtilityDevicePicks depth;
@@ -4669,13 +4921,16 @@ recordDeviceWindow(const Request& request,
             frame->depth.releaseIfLost();
             frame->primId.releaseIfLost();
         }
-        // A pass of a refining frame is the frame only for the request it was taken for: any other request takes the
-        // engine on to its next pass, or to convergence when it does not refine, with every plane taken again.
-        const bool samePass = !frame->partial || (request.refine && (request.sequence != 0) && (frame->sequence == request.sequence));
+        // A pass of a refining frame is the frame only for the request it was taken for, or one that holds it: any other
+        // request takes the engine on to its next pass, or to convergence when it does not refine, with every plane taken
+        // again.
+        const bool samePass = !frame->partial || (request.refine && (request.hold || ((request.sequence != 0) && (frame->sequence == request.sequence))));
         if (!frame->valid || !(frame->key == key) || !samePass) {
             // The engine's next frame goes into these films when nothing else holds them.
             frame->valid = false;
             frame->partial = false;
+            frame->samples = -1;
+            frame->targetSamples = -1;
             frame->film = UtilityDeviceResource();
             frame->depth = UtilityDevicePicks();
             frame->primId = UtilityDevicePicks();
@@ -4782,6 +5037,8 @@ recordDeviceWindow(const Request& request,
                     renderedInfo.warning = entry->warning;
                     renderedInfo.errors = entry->errors;
                     renderedInfo.device = entry->device;
+                    renderedInfo.samples = entry->samples;
+                    renderedInfo.targetSamples = entry->targetSamples;
                     ok = true;
                 } catch (const std::exception& e) {
                     *error = std::string("Hydra failed: ") + e.what();
@@ -4814,6 +5071,8 @@ recordDeviceWindow(const Request& request,
             frame->key = key;
             frame->partial = renderedPartial;
             frame->sequence = request.sequence;
+            frame->samples = renderedInfo.samples;
+            frame->targetSamples = renderedInfo.targetSamples;
             frame->warning = renderedInfo.warning;
             frame->errors = renderedInfo.errors;
             frame->device = renderedInfo.device;
@@ -4827,6 +5086,8 @@ recordDeviceWindow(const Request& request,
         info->errors = frame->errors;
         info->device = frame->device;
         info->partial = frame->partial;
+        info->samples = frame->samples;
+        info->targetSamples = frame->targetSamples;
         if (window.plane == ePlanePrimId) {
             info->primPaths = frame->primPaths;
         }
@@ -4886,6 +5147,25 @@ release(const void* owner)
 
     (void)storm.post([&storm, owner]() { storm.releaseEngine(owner); }, false);
     (void)cpu.post([&cpu, owner]() { cpu.releaseEngine(owner); }, false);
+}
+
+void
+pauseRefining(const void* owner)
+{
+    RenderThread& cpu = RenderThread::cpu();
+
+    // The engines are the thread's alone: queued behind a pass in flight, the pause lands once that pass returns.
+    (void)cpu.post([&cpu, owner]() { cpu.pauseRefining(owner); }, false);
+}
+
+bool
+enginePaused(const void* owner)
+{
+    RenderThread& cpu = RenderThread::cpu();
+    std::promise<bool> read;
+    std::future<bool> done = read.get_future();
+
+    return cpu.post([&cpu, owner, &read]() { read.set_value(cpu.enginePaused(owner)); }, false) && done.get();
 }
 
 void
@@ -5272,53 +5552,6 @@ namespace {
     std::mutex gProgressivesMutex;
     std::set<ProgressiveRender::Implementation*> gProgressives;
 
-    int
-    intOf(const VtValue& value,
-          int fallback)
-    {
-        if (value.IsHolding<int>()) {
-            return value.UncheckedGet<int>();
-        }
-        if (value.IsHolding<unsigned int>()) {
-            return (int)value.UncheckedGet<unsigned int>();
-        }
-        if (value.IsHolding<long>()) {
-            return (int)value.UncheckedGet<long>();
-        }
-        if (value.IsHolding<long long>()) {
-            return (int)value.UncheckedGet<long long>();
-        }
-        if (value.IsHolding<double>()) {
-            return (int)value.UncheckedGet<double>();
-        }
-        if (value.IsHolding<float>()) {
-            return (int)value.UncheckedGet<float>();
-        }
-
-        return fallback;
-    }
-
-    // The delegate's setting of its samples per pixel: Hydra's generic one, or one of its own ending
-    // in "samples".
-    TfToken
-    samplesSettingKey(const UsdImagingGLRendererSettingsList& settings)
-    {
-        for (const UsdImagingGLRendererSetting& setting : settings) {
-            if (setting.key == HdRenderSettingsTokens->convergedSamplesPerPixel) {
-                return setting.key;
-            }
-        }
-        for (const UsdImagingGLRendererSetting& setting : settings) {
-            const std::string& key = setting.key.GetString();
-            const std::string suffix = ":samples";
-            if ((setting.type == UsdImagingGLRendererSetting::TYPE_INT) && ((key == "samples") || ((key.size() > suffix.size()) && (key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)))) {
-                return setting.key;
-            }
-        }
-
-        return TfToken();
-    }
-
     void
     lowerThreadPriority()
     {
@@ -5687,22 +5920,8 @@ struct ProgressiveRender::Implementation {
 
             return false;
         }
-        const UsdImagingGLRendererSettingsList list = made->GetRendererSettingsList();
-        // MoonRay's pixel samples are a scene variable its delegate does not declare, and the square
-        // root of the samples per pixel the cap counts.
-        const TfToken key = moonRay ? TfToken(MoonRaySettings::samplesKey()) : samplesSettingKey(list);
-        int cap = 0;
-        if (!key.IsEmpty()) {
-            cap = intOf(made->GetRendererSetting(key), 0);
-            for (const UsdImagingGLRendererSetting& setting : list) {
-                if ((cap <= 0) && (setting.key == key)) {
-                    cap = intOf(setting.defValue, 0);
-                }
-            }
-        }
-        if (moonRay && (cap > 0)) {
-            cap *= cap;
-        }
+        const int cap = targetSamplesOf(made.get(), moonRay);
+        const TfToken key = moonRay ? TfToken(MoonRaySettings::samplesKey()) : samplesSettingKey(made->GetRendererSettingsList());
         // Before the first render, which populates the render index, so seeding sends nothing.
         const SceneDrawFilter::WeakPtr filter = filterId.empty() ? SceneDrawFilter::WeakPtr() : SceneDrawFilter::find(filterId);
         if (SceneDrawFilter* f = get_pointer(filter)) {

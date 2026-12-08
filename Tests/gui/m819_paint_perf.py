@@ -4,7 +4,8 @@ Graph: USDRead(texture-paint-quad.usda) into USDTexturePaint, USDTexturePaint's 
 into it. PAINT_PERF_WIRING picks what Viewer1 shows: "paint" (default) views USDTexturePaint in 3D, as a
 user painting does, so the scene display puts the paint on the meshes as natron:// live textures;
 "upstream" views the USDRead instead. Paint Model is Direct, Tile Resolution 4K (UDIM 1001), Viewer 3D
-Navigation preset 0. PAINT_PERF_STROKES (default 40) short Solid strokes are dragged across the quad, one
+Navigation preset 0. PAINT_PERF_STROKES (default 40) short strokes of the brush PAINT_PERF_BRUSH names (default Solid; Eraser, Clone,
+Reveal, Blur, Smear, Dodge or Burn) are dragged across the quad, one
 after the other. After each pen-up the script waits until the view is settled (the scene synced, the node's
 hidden paintIdle knob set, no open-stroke overlay and no "Updating scene" cue) and the stroke landed (the
 hidden bakeGeneration knob advanced). A stroke that settles without landing fails a check and the run
@@ -18,7 +19,8 @@ the view's properties in PROPERTIES, null where the view does not set one. The d
 moves, 16 ms apart) so frames draw mid-stroke. Six properties time a stroke's phases: natronStrokePaintDirectInStrokeMs
 and natronStrokePaintDirectAfterPenUpMs (time inside paintDirect before and after pen-up), natronStrokePatchFrozenMs
 (patching the frozen textures), natronStrokeCommitMs (commitStroke), natronPenDownToFirstFrameMs (pen-down to the
-first frame carrying a live patch) and natronPenUpToFinalFrameMs (pen-up to the last such frame). Before each row the script calls
+first frame carrying a live patch) and natronPenUpToFinalFrameMs (pen-up to the last such frame).
+natronStrokeMoveToFrameMs is the list of every move's wait for the next patch frame, in move order. Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
 is how old the counters were before that call. Every row but the baseline has "delta", the change of each
 numeric field since the row before, and attributed_bytes, the sum of the ATTRIBUTED properties: what the
@@ -45,6 +47,10 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 STROKES = int(os.environ.get("PAINT_PERF_STROKES", "40"))
 WIRING = os.environ.get("PAINT_PERF_WIRING", "paint")
 TRIM_EVERY = int(os.environ.get("PAINT_PERF_TRIM_EVERY", "0"))
+BRUSH = os.environ.get("PAINT_PERF_BRUSH", "Solid")
+# Brush name to the viewer-toolbar tool id of the paint node's tool knobs.
+BRUSH_TOOLS = {"Solid": "PaintSolidTool", "Eraser": "EraserTool", "Clone": "CloneTool", "Reveal": "RevealTool",
+               "Blur": "BlurTool", "Smear": "SmearTool", "Dodge": "DodgeTool", "Burn": "BurnTool"}
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_TIMEOUT_S = 60.0
@@ -61,6 +67,7 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronStrokeFrames", "natronStrokeMoves",
               "natronStrokeFrameIntervalP50Ms", "natronStrokeFrameIntervalP95Ms", "natronStrokeFrameIntervalMaxMs",
               "natronStrokeMoveToFrameP50Ms", "natronStrokeMoveToFrameP95Ms", "natronStrokeMoveToFrameMaxMs",
+              "natronStrokeMoveToFrameMs",
               "natronStrokePaintDirectInStrokeMs", "natronStrokePaintDirectAfterPenUpMs", "natronStrokePatchFrozenMs",
               "natronStrokeCommitMs", "natronPenUpToFinalFrameMs", "natronPenDownToFirstFrameMs",
               "natronPaintNodes", "natronPaintRenderCount", "natronPaintTileBuildCount", "natronPaintStrokeCommits",
@@ -95,6 +102,7 @@ try:
                          widgets_of)
 
     require(WIRING in ("paint", "upstream"), "PAINT_PERF_WIRING is paint or upstream (%r)" % (WIRING,))
+    require(BRUSH in BRUSH_TOOLS, "PAINT_PERF_BRUSH is one of %s (%r)" % (", ".join(sorted(BRUSH_TOOLS)), BRUSH))
     scene_path = os.path.join(FIXTURES, "texture-paint-quad.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
     jsonl_path = os.path.join(OUT, "m819_paint_perf.jsonl")
@@ -219,6 +227,8 @@ try:
     def jsonable(value):
         if value is None or isinstance(value, (bool, int, float, str)):
             return value
+        if isinstance(value, (list, tuple)):
+            return [jsonable(item) for item in value]
         try:
             return int(value)
         except (TypeError, ValueError):
@@ -288,6 +298,26 @@ try:
         ordered = sorted(values)
         return ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))]
 
+    def pick_brush():
+        """Picks BRUSH in the viewer toolbar's tool menus; the Solid brush is the node's default."""
+        if BRUSH == "Solid":
+            return
+        tool_id = BRUSH_TOOLS[BRUSH]
+        for button in widgets_of("ViewerToolButton"):
+            try:
+                if not button.isVisible():
+                    continue
+                for act in button.actions():
+                    data = act.data()
+                    if data and len(data) > 1 and data[1] == tool_id:
+                        held.append(act)
+                        act.trigger()
+                        QApplication.processEvents()
+                        return
+            except RuntimeError:
+                continue
+        require(False, "the viewer toolbar offers the %s brush (%s)" % (BRUSH, tool_id))
+
     def steps():
         require(paint.connectInput(0, usd), "connect USDTexturePaint to the USDRead")
         if WIRING == "paint":
@@ -332,7 +362,7 @@ try:
         baseline["attributed_bytes"] = attributed_bytes(baseline, software_gl)
         out.write(json.dumps({
             "header": True, "scene": os.path.basename(scene_path), "udim": 1001, "tile_px": 4096,
-            "paint_model": "Direct", "wiring": WIRING, "strokes": STROKES, "trim_every": TRIM_EVERY,
+            "paint_model": "Direct", "wiring": WIRING, "brush": BRUSH, "strokes": STROKES, "trim_every": TRIM_EVERY,
             "gl_renderer": renderer, "software_gl": software_gl,
             "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
             "view_px": [v.width(), v.height()], "display": os.environ.get("DISPLAY"),
@@ -341,6 +371,7 @@ try:
         out.write(json.dumps(baseline) + "\n")
         out.flush()
 
+        pick_brush()
         v.activateWindow()
         v.setFocus()
         width = v.width()

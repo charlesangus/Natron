@@ -12105,6 +12105,9 @@ struct SceneViewport::Implementation {
 
         std::vector<double> intervals;
         std::vector<double> latencies;
+        // Every move's wait for the first patch frame after it, in move order; moves past kStrokeSamples are dropped.
+        std::vector<double> moveLatencies;
+        std::vector<Clock::time_point> pendingMoves;
         size_t intervalNext = 0;
         size_t latencyNext = 0;
         quint64 frames = 0;
@@ -12132,6 +12135,8 @@ struct SceneViewport::Implementation {
         {
             intervals.reserve(kStrokeSamples);
             latencies.reserve(kStrokeSamples);
+            moveLatencies.reserve(kStrokeSamples);
+            pendingMoves.reserve(kStrokeSamples);
         }
 
         static void push(std::vector<double>& ring, size_t& next, double ms)
@@ -12154,6 +12159,8 @@ struct SceneViewport::Implementation {
             phaseAtBegin = TexturePaintBase::getPaintPhaseStats();
             intervals.clear();
             latencies.clear();
+            moveLatencies.clear();
+            pendingMoves.clear();
             intervalNext = 0;
             latencyNext = 0;
             frames = 0;
@@ -12178,6 +12185,9 @@ struct SceneViewport::Implementation {
                 return;
             }
             ++moves;
+            if (pendingMoves.size() + moveLatencies.size() < kStrokeSamples) {
+                pendingMoves.push_back(Clock::now());
+            }
             if (!moveOwed) {
                 moveOwed = true;
                 oldestMove = Clock::now();
@@ -12204,6 +12214,10 @@ struct SceneViewport::Implementation {
             if (haveFrame) {
                 push(intervals, intervalNext, std::chrono::duration<double, std::milli>(now - lastFrame).count());
             }
+            for (const Clock::time_point& movedAt : pendingMoves) {
+                moveLatencies.push_back(std::chrono::duration<double, std::milli>(now - movedAt).count());
+            }
+            pendingMoves.clear();
             if (moveOwed) {
                 push(latencies, latencyNext, std::chrono::duration<double, std::milli>(now - oldestMove).count());
                 moveOwed = false;
@@ -14687,6 +14701,14 @@ SceneViewport::publishStrokeTiming(bool finished)
     setProperty("natronStrokeMoveToFrameP50Ms", percentile(timing.latencies, 0.5));
     setProperty("natronStrokeMoveToFrameP95Ms", percentile(timing.latencies, 0.95));
     setProperty("natronStrokeMoveToFrameMaxMs", maximum(timing.latencies));
+    QVariantList perMove;
+    if (finished) {
+        perMove.reserve(static_cast<qsizetype>(timing.moveLatencies.size()));
+        for (const double ms : timing.moveLatencies) {
+            perMove.push_back(ms);
+        }
+    }
+    setProperty("natronStrokeMoveToFrameMs", perMove);
 }
 
 void

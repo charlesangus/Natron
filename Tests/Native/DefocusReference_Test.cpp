@@ -35,6 +35,7 @@
 #include "BaseTest.h"
 
 #include "Engine/Nodes/Filter/DepthOfField.h"
+#include "Engine/Nodes/Filter/ZDefocus.h"
 
 #include "DefocusReference/AnalyticScene.h"
 #include "DefocusReference/DefocusMetric.h"
@@ -287,7 +288,7 @@ TEST_F(DefocusReferenceZDefocusTest, InFocusForegroundMatchesPinhole)
     for (int layers : { 8, 16, 32 }) {
         std::vector<float> out;
         std::string error;
-        ASSERT_TRUE(candidate.render(f.scene.camera, p, layers, &out, &error)) << layers << ": " << error;
+        ASSERT_TRUE(candidate.render(f.scene.camera, p, { zdefocusKnobOverride(kZDefocusParamLayers, std::vector<double>(1, (double)layers)) }, &out, &error)) << layers << ": " << error;
         ASSERT_EQ(p.rgba.size(), out.size()) << layers;
         double worst = 0.;
         for (int y = 0; y < 23; ++y) {

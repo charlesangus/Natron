@@ -129,10 +129,11 @@ public:
     // Makes and wires the nodes, so a timed render() does not pay for it. Safe to call again.
     bool prepare(std::string* error);
 
-    // Defocuses `pinhole` with `layers` depth slices into premultiplied RGBA of its size.
+    // Defocuses `pinhole` into premultiplied RGBA of its size, with `overrides` set over the
+    // camera's lens. The knobs one render overrides go back to their defaults before the next.
     bool render(const DefocusReference::Camera& camera,
                 const DefocusReference::PinholeImage& pinhole,
-                int layers,
+                const std::vector<ZDefocusKnobOverride>& overrides,
                 std::vector<float>* rgba,
                 std::string* error);
 
@@ -140,6 +141,7 @@ private:
     AppInstancePtr _app;
     NodePtr _source;
     NodePtr _zdefocus;
+    std::vector<std::string> _overridden;
 };
 
 NATRON_NAMESPACE_EXIT

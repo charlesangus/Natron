@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 
 #include <OpenImageIO/imageio.h>
 
@@ -126,6 +127,128 @@ scoreDefocus(int width,
     score.edgeRmse = (score.edgePixels > 0) ? std::sqrt(edgeSum / (4. * score.edgePixels)) : 0.;
     score.halo /= n;
     score.hole /= n;
+
+    return score;
+}
+
+std::vector<unsigned char>
+eclipsedDiscMask(const AnalyticScene& scene,
+                 const std::vector<float>& depth,
+                 double nearDepth)
+{
+    const Camera& camera = scene.camera;
+    const int width = camera.width;
+    const int height = camera.height;
+    const std::size_t n = (std::size_t)width * height;
+    std::vector<unsigned char> mask(n, 0);
+
+    if ((depth.size() < n) || !(nearDepth > 0.)) {
+        return mask;
+    }
+    const auto foreground = [&](int x, int y) {
+        const float d = depth[(std::size_t)y * width + x];
+
+        return (d > 0.f) && (d <= nearDepth * 1.01);
+    };
+    std::vector<std::pair<int, int>> edges;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if (!foreground(x, y)) {
+                continue;
+            }
+            const bool edge = ((x > 0) && !foreground(x - 1, y)) || ((x + 1 < width) && !foreground(x + 1, y))
+                || ((y > 0) && !foreground(x, y - 1)) || ((y + 1 < height) && !foreground(x, y + 1));
+            if (edge) {
+                edges.push_back(std::make_pair(x, y));
+            }
+        }
+    }
+    if (edges.empty()) {
+        return mask;
+    }
+    const double reach = std::abs(camera.cocDiameter(nearDepth)) / 2.;
+    const double v = camera.imageDistance();
+    const double ppm = camera.pixelsPerMillimetre();
+    for (const Primitive& p : scene.primitives) {
+        const double d = -p.centre.z;
+        if ((p.kind != PrimitiveKind::Point) || !(d > 0.)) {
+            continue;
+        }
+        const double cx = p.centre.x / d * v * ppm + width / 2.;
+        const double cy = p.centre.y / d * v * ppm + height / 2.;
+        const int ix = (int)std::floor(cx);
+        const int iy = (int)std::floor(cy);
+        if ((ix < 0) || (ix >= width) || (iy < 0) || (iy >= height)) {
+            continue;
+        }
+        const float seen = depth[(std::size_t)iy * width + ix];
+        if ((seen > 0.f) && (seen < 0.99 * d)) {
+            continue;
+        }
+        double nearest = HUGE_VAL;
+        for (const std::pair<int, int>& e : edges) {
+            const double dx = e.first + 0.5 - cx;
+            const double dy = e.second + 0.5 - cy;
+            nearest = std::min(nearest, dx * dx + dy * dy);
+        }
+        if (std::sqrt(nearest) > reach) {
+            continue;
+        }
+        const double r = std::abs(camera.cocDiameter(d)) / 2. + p.radius;
+        const int x1 = std::max(0, (int)std::floor(cx - r));
+        const int x2 = std::min(width - 1, (int)std::ceil(cx + r));
+        const int y1 = std::max(0, (int)std::floor(cy - r));
+        const int y2 = std::min(height - 1, (int)std::ceil(cy + r));
+        for (int y = y1; y <= y2; ++y) {
+            for (int x = x1; x <= x2; ++x) {
+                const double dx = x + 0.5 - cx;
+                const double dy = y + 0.5 - cy;
+                if (dx * dx + dy * dy <= r * r) {
+                    mask[(std::size_t)y * width + x] = 1;
+                }
+            }
+        }
+    }
+
+    return mask;
+} // eclipsedDiscMask
+
+MaskedScore
+scoreMasked(int width,
+            int height,
+            const std::vector<float>& truth,
+            const std::vector<float>& candidate,
+            const std::vector<unsigned char>& mask)
+{
+    MaskedScore score;
+    const std::size_t n = (std::size_t)width * height;
+    double sum = 0.;
+
+    if ((truth.size() < n * 4) || (candidate.size() < n * 4)) {
+        score.rmse = score.halo = score.hole = HUGE_VAL;
+
+        return score;
+    }
+    for (std::size_t i = 0; i < std::min(n, mask.size()); ++i) {
+        if (!mask[i]) {
+            continue;
+        }
+        const double alpha = std::min(1., std::max(0., (double)truth[i * 4 + 3]));
+        for (int c = 0; c < 4; ++c) {
+            const double d = (double)candidate[i * 4 + c] - truth[i * 4 + c];
+            sum += d * d;
+            if (c < 3) {
+                score.halo += (1. - alpha) * std::max(0., d);
+                score.hole += alpha * std::max(0., -d);
+            }
+        }
+        ++score.pixels;
+    }
+    if (score.pixels > 0) {
+        score.rmse = std::sqrt(sum / (4. * score.pixels));
+        score.halo /= score.pixels;
+        score.hole /= score.pixels;
+    }
 
     return score;
 }

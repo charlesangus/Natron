@@ -74,6 +74,9 @@ set(_natron_long_suite_timeouts
     # The default 300 s for the other cases, plus the MoonRay stall case's own watchdog limit of
     # about 1100 s, the sum of its staged waits, so that a slow wait fails that case, not the suite.
     ProgressiveRenderTest 1500
+    # Twelve 256x144 ZDefocus renders on each of six scenes, each scene with a thin-lens truth
+    # of 64 samples per pixel, all on the CPU.
+    DefocusHarnessDiagnosisTest 900
 )
 
 set(_natron_long_suites "")

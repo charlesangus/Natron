@@ -131,6 +131,29 @@ enum class ZDefocusOutput {
     Slices
 };
 
+/**
+ * Engine variants for diagnosing the layered gather, read from the NATRON_ZDEFOCUS_ENGINE_VARIANT
+ * environment variable, a comma-separated list of hard, additive and populated, so that the
+ * defocus harness can score them without a control users would see or save. Any of them keeps
+ * the render on the CPU.
+ **/
+struct ZDefocusEngineVariant {
+    /// Each pixel goes whole to its nearest slice instead of a tent between two.
+    bool hardAssignment = false;
+    /// Adjacent slices add instead of the nearer occluding the farther; only without aberrations.
+    bool additiveAdjacent = false;
+    /// The slices span the coc range the image's depth holds instead of the lens's whole range;
+    /// only without aberrations.
+    bool populatedRange = false;
+
+    bool any() const
+    {
+        return hardAssignment || additiveAdjacent || populatedRange;
+    }
+
+    static ZDefocusEngineVariant fromEnvironment();
+};
+
 struct ZDefocusParams {
     DepthOfFieldParams dof;
     /// The sampled depth becomes depth * depthGain + depthBias, before the depth units apply.
@@ -147,6 +170,11 @@ struct ZDefocusParams {
     bool apertureMap = false;
     /// Whether a front filter reads the FrontFilter input: its image, read at render time, is the filter's.
     bool frontFilterImage = false;
+    ZDefocusEngineVariant variant;
+    /// Under variant.populatedRange, once the depth is read: the largest front and back coc
+    /// magnitudes any pixel has, which bound the slices; negative until then.
+    double populatedFront = -1.;
+    double populatedBack = -1.;
 
     /// Whether the output is the defocus; every other output is computed per pixel.
     bool gathers() const

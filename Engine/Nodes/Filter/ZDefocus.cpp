@@ -46,6 +46,7 @@
 
 #include <QCoreApplication>
 #include <QString>
+#include <QStringList>
 #include <QThread>
 
 #include "Engine/AppManager.h"
@@ -211,6 +212,13 @@ struct ZDefocusState {
     std::unique_ptr<float[]> coverage;
     std::size_t coverageCapacity = 0;
 
+    // With additive compositing, per pixel, nPlanes + 1 planes each (the last the coverage): the
+    // composite before the slice last laid, and that slice's own colour and coverage.
+    bool additive = false;
+    std::unique_ptr<float[]> behind;
+    std::unique_ptr<float[]> previous;
+    std::size_t additiveCapacity = 0;
+
     static std::size_t tablePlaneSize(const PassScratch& scratch)
     {
         return ((std::size_t)scratch.width + 1) * (std::size_t)scratch.height;
@@ -228,6 +236,12 @@ struct ZDefocusState {
         if (coverageCapacity < pixels) {
             coverage.reset(new float[pixels]);
             coverageCapacity = pixels;
+        }
+        const std::size_t additivePixels = additive ? (std::size_t)scratch.width * (std::size_t)scratch.height * ((std::size_t)scratch.nPlanes + 1) : 0;
+        if (additiveCapacity < additivePixels) {
+            behind.reset(new float[additivePixels]);
+            previous.reset(new float[additivePixels]);
+            additiveCapacity = additivePixels;
         }
     }
 
@@ -292,10 +306,12 @@ clearWorker(const ZDefocusStatePtr& state)
     return [state](const PassScratch& scratch) -> PassRowFn {
         state->reserve(scratch);
         float* const coverage = state->coverage.get();
+        float* const behind = state->additive ? state->behind.get() : nullptr;
+        float* const previous = state->additive ? state->previous.get() : nullptr;
         const int groups = state->coverageGroups;
         const PassScratch* buffers = &scratch;
 
-        return [coverage, groups, buffers](int y) {
+        return [coverage, behind, previous, groups, buffers](int y) {
             const int width = buffers->width;
             const std::size_t row = (std::size_t)y * width;
             const std::size_t stride = (std::size_t)width * (std::size_t)buffers->height;
@@ -305,6 +321,12 @@ clearWorker(const ZDefocusStatePtr& state)
             }
             for (int g = 0; g < groups; ++g) {
                 std::fill(coverage + g * stride + row, coverage + g * stride + row + width, 0.f);
+            }
+            if (behind) {
+                for (int p = 0; p <= buffers->nPlanes; ++p) {
+                    std::fill(behind + p * stride + row, behind + p * stride + row + width, 0.f);
+                    std::fill(previous + p * stride + row, previous + p * stride + row + width, 0.f);
+                }
             }
         };
     };
@@ -343,6 +365,30 @@ prefixWorker(const ZDefocusStatePtr& state,
 }
 
 /**
+ * @brief Slice k's colour c and coverage a laid over dst, the composite of the slices behind it,
+ * without occluding slice k + 1: c plus slice k + 1's colour plus what both coverages leave of
+ * the composite behind k + 1. behind holds that composite and lastColour and lastAlpha slice
+ * k + 1's own, all of which become slice k's for the next slice. With c the coverage itself,
+ * lastColour and lastAlpha are one row: it is read before it is written.
+ **/
+void
+layAdditive(const float* c,
+            const float* a,
+            float* dst,
+            float* behind,
+            float* lastColour,
+            const float* lastAlpha,
+            int n)
+{
+    for (int i = 0; i < n; ++i) {
+        const float laid = c[i] + lastColour[i] + std::max(0.f, 1.f - a[i] - lastAlpha[i]) * behind[i];
+        behind[i] = dst[i];
+        dst[i] = laid;
+        lastColour[i] = c[i];
+    }
+}
+
+/**
  * @brief Over the render window, slice k's defocused layer laid over slot 2 and the coverage:
  * the layer's colour plus what its coverage leaves of the slices behind it.
  **/
@@ -355,6 +401,8 @@ compositeWorker(const ZDefocusStatePtr& state,
         const ZDefocusState* s = state.get();
         const double* const tables = s->tables.get();
         float* const coverage = state->coverage.get();
+        float* const behind = state->additive ? state->behind.get() : nullptr;
+        float* const previous = state->additive ? state->previous.get() : nullptr;
         const std::size_t planeSize = ZDefocusState::tablePlaneSize(scratch);
         const PassScratch* buffers = &scratch;
         const int x1 = std::clamp(s->window.x1 - scratch.rect.x1, 0, scratch.width);
@@ -365,7 +413,7 @@ compositeWorker(const ZDefocusStatePtr& state,
         std::shared_ptr<std::vector<double>> acc = std::make_shared<std::vector<double>>(n);
         std::shared_ptr<std::vector<float>> rows = std::make_shared<std::vector<float>>(2 * n + (std::size_t)scratch.width);
 
-        return [s, k, tables, coverage, planeSize, buffers, x1, x2, y1, y2, n, acc, rows](int y) {
+        return [s, k, tables, coverage, behind, previous, planeSize, buffers, x1, x2, y1, y2, n, acc, rows](int y) {
             if ((y < y1) || (y >= y2) || (x1 == x2)) {
                 return;
             }
@@ -377,6 +425,7 @@ compositeWorker(const ZDefocusStatePtr& state,
             float* const c = a + n;
             float* const w = c + n;
             const std::size_t row = (std::size_t)y * width;
+            const std::size_t stride = (std::size_t)width * (std::size_t)height;
             if (layer.sharp) {
                 s->weightRow(*buffers, k, y, w);
                 std::copy(w + x1, w + x2, a);
@@ -394,9 +443,20 @@ compositeWorker(const ZDefocusStatePtr& state,
                     bokehGatherRow(tables + (std::size_t)p * planeSize, width, height, layer.runs, y, x1, x2, s->edgeMode, acc->data(), c);
                 }
                 float* const dst = buffers->plane(2, p) + row + x1;
+                if (behind) {
+                    layAdditive(c, a, dst, behind + (std::size_t)p * stride + row + x1, previous + (std::size_t)p * stride + row + x1,
+                                previous + (std::size_t)nPlanes * stride + row + x1, x2 - x1);
+                    continue;
+                }
                 for (int i = 0; i < x2 - x1; ++i) {
                     dst[i] = c[i] + std::max(0.f, 1.f - a[i]) * dst[i];
                 }
+            }
+            if (behind) {
+                float* const lastAlpha = previous + (std::size_t)nPlanes * stride + row + x1;
+                layAdditive(a, a, cov, behind + (std::size_t)nPlanes * stride + row + x1, lastAlpha, lastAlpha, x2 - x1);
+
+                return;
             }
             for (int i = 0; i < x2 - x1; ++i) {
                 cov[i] = a[i] + std::max(0.f, 1.f - a[i]) * cov[i];
@@ -722,7 +782,8 @@ resultPasses(int haloX,
 
     // Back to front, each slice laid over the farther ones.
     for (int k = (int)state->layers.size() - 1; k >= 0; --k) {
-        if (!used[k]) {
+        // Additive compositing pairs each slice with the one right behind it, so none is skipped.
+        if (!used[k] && !state->additive) {
             continue;
         }
         const ZDefocusLayer& layer = state->layers[k];
@@ -1507,9 +1568,30 @@ ZDefocus::getParams(double time,
         params.highlight = BokehHighlight();
     }
     params.output = outputOf((int)reader.value(_output));
+    params.variant = ZDefocusEngineVariant::fromEnvironment();
 
     return params;
 } // ZDefocus::getParams
+
+ZDefocusEngineVariant
+ZDefocusEngineVariant::fromEnvironment()
+{
+    ZDefocusEngineVariant variant;
+    const QStringList names = QString::fromLocal8Bit(qgetenv("NATRON_ZDEFOCUS_ENGINE_VARIANT")).split(QLatin1Char(','), Qt::SkipEmptyParts);
+
+    for (const QString& name : names) {
+        const QString n = name.trimmed();
+        if (n == QLatin1String("hard")) {
+            variant.hardAssignment = true;
+        } else if (n == QLatin1String("additive")) {
+            variant.additiveAdjacent = true;
+        } else if (n == QLatin1String("populated")) {
+            variant.populatedRange = true;
+        }
+    }
+
+    return variant;
+}
 
 std::shared_ptr<const Optics::LensPreviewSettings>
 ZDefocus::lensPreview(const KnobReader& reader) const
@@ -1579,8 +1661,8 @@ ZDefocus::slices(const ZDefocusParams& params,
 {
     std::vector<ZDefocusSlice> result;
     const DepthOfField dof(params.dof);
-    const double front = dof.frontMax();
-    const double back = dof.backMax();
+    const double front = (params.populatedFront >= 0.) ? std::min(dof.frontMax(), params.populatedFront) : dof.frontMax();
+    const double back = (params.populatedBack >= 0.) ? std::min(dof.backMax(), params.populatedBack) : dof.backMax();
     double rx = 0.;
     double ry = 0.;
 
@@ -1902,6 +1984,9 @@ ZDefocus::fitsGpu(const ZDefocusParams& params,
                   const LensTrace::LensTable* table)
 {
 #ifdef NATRON_HAVE_GPU
+    if (params.variant.any()) {
+        return false;
+    }
     if (!params.gathers()) {
         return true;
     }
@@ -3018,6 +3103,7 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         return readSideInputs(args.time, args.view, args.mappedScale, &params, read.get());
     };
 
+    std::shared_ptr<const DefocusKernelImage> kernelImage;
     if (!params.gathers()) {
         state->cocRect = args.roi;
         if (params.output == ZDefocusOutput::Slices) {
@@ -3065,8 +3151,9 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         if (inputs->cancelled) {
             return eStatusOK;
         }
+        kernelImage = inputs->kernelImage;
         std::vector<std::shared_ptr<const BokehKernel>> kernels;
-        buildKernels(params, sliceList, inputs->kernelImage.get(), &kernels);
+        buildKernels(params, sliceList, kernelImage.get(), &kernels);
         bool anyBlur = false;
         for (const std::shared_ptr<const BokehKernel>& kernel : kernels) {
             ZDefocusLayer layer;
@@ -3108,6 +3195,7 @@ ZDefocus::renderOp(const RenderActionArgs& args,
             depth.reset();
         }
     }
+    RenderCancellation cancel(this);
     const RectI cocRect = state->cocRect;
     const int cocWidth = cocRect.width();
     const int cocHeight = cocRect.height();
@@ -3116,6 +3204,46 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     state->frac.assign(params.gathers() ? nPixels : 0, 0.f);
     const bool debugOutput = (params.output == ZDefocusOutput::BlurRadius) || (params.output == ZDefocusOutput::Slices);
     state->rgb.assign(debugOutput ? 3 * nPixels : 0, 0.f);
+    if (params.variant.populatedRange && params.gathers() && !params.lens.isActive() && depth) {
+        const DepthOfField rangeDof(params.dof);
+        const RectI bounds = depth->getBounds();
+        const int comps = (int)depth->getComponentsCount();
+        Image::ReadAccess rangeAccess(depth.get());
+        std::vector<float> row((std::size_t)cocWidth, 0.f);
+        double front = 0.;
+        double back = 0.;
+        for (int r = 0; r < cocHeight; ++r) {
+            if (cancel.check()) {
+                return eStatusOK;
+            }
+            PassExec::readChannelRow(depth.get(), &rangeAccess, bounds, comps, depthChannel, cocRect.x1, cocRect.y1 + r, cocWidth, full.edgeMode, row.data());
+            for (float d : row) {
+                const double coc = pixelCoc(params, context, rangeDof, params.adjustedDepth(d));
+                front = std::max(front, -coc);
+                back = std::max(back, coc);
+            }
+        }
+        ZDefocusParams ranged = params;
+        ranged.populatedFront = front;
+        ranged.populatedBack = back;
+        std::vector<ZDefocusSlice> rangedSlices = slices(ranged, context);
+        if (!rangedSlices.empty()) {
+            std::vector<std::shared_ptr<const BokehKernel>> kernels;
+            buildKernels(ranged, rangedSlices, kernelImage.get(), &kernels);
+            state->layers.clear();
+            for (const std::shared_ptr<const BokehKernel>& kernel : kernels) {
+                ZDefocusLayer layer;
+                layer.sharp = !kernel || kernel->isIdentity();
+                if (!layer.sharp) {
+                    layer.runs = kernel->runs();
+                }
+                state->layers.push_back(layer);
+            }
+            params = ranged;
+            sliceList = rangedSlices;
+        }
+    }
+    state->additive = params.variant.additiveAdjacent && params.gathers() && !params.lens.isActive();
     std::vector<unsigned char> used(sliceList.size(), 0);
     std::vector<double> centres;
     for (const ZDefocusSlice& slice : sliceList) {
@@ -3136,7 +3264,6 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         access.reset(new Image::ReadAccess(depth.get()));
     }
     std::mutex usedMutex;
-    RenderCancellation cancel(this);
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
     ZDefocusState* s = state.get();
     PassExec::forEachLineChunk(cocHeight, (std::size_t)cocWidth, nThreads, cancel, [&](int first, int end) {
@@ -3182,6 +3309,12 @@ ZDefocus::renderOp(const RenderActionArgs& args,
                 } else {
                     --k;
                     t = (float)((coc - centres[k]) / (centres[k + 1] - centres[k]));
+                }
+                if (params.variant.hardAssignment) {
+                    if ((t >= 0.5f) && (k + 1 < centres.size())) {
+                        ++k;
+                    }
+                    t = 0.f;
                 }
                 s->slice[base + x] = (uint16_t)k;
                 s->frac[base + x] = t;

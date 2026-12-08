@@ -15,7 +15,6 @@
  * You should have received a copy of the GNU General Public License
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
-
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
 // "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
@@ -29,16 +28,23 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <map>
+#include <ostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QByteArray>
 #include <QDir>
 #include <QString>
+#include <QtGlobal>
 
 #include "BaseTest.h"
+
+#include "Engine/Nodes/Filter/ZDefocus.h"
 
 #include "DefocusReference/AnalyticScene.h"
 #include "DefocusReference/DefocusMetric.h"
@@ -54,27 +60,58 @@ namespace {
 
 const std::uint64_t kSeed = 1;
 const int kCropSize = 256;
+const char* const kVariantEnvironment = "NATRON_ZDEFOCUS_ENGINE_VARIANT";
+const int kLayerCounts[] = { 8, 16, 32 };
 
-// One candidate configuration: ZDefocus at a layer count, or the scatter engine at its settings.
+/**
+ * One candidate configuration: ZDefocus with knob overrides and an engine variant (empty for the
+ * shipping engine), or the scatter engine at its settings.
+ **/
 struct CandidateConfig {
     std::string engine;
     std::string name;
-    int layers = 0;
+    std::string variant;
+    std::vector<ZDefocusKnobOverride> overrides;
     NiiklSettings niikl;
 };
+
+const std::vector<std::string>&
+engineVariants()
+{
+    static const std::vector<std::string> variants = { "hard", "additive", "populated" };
+
+    return variants;
+}
+
+std::string
+zdefocusConfigName(const std::string& variant,
+                   int layers)
+{
+    return (variant.empty() ? std::string() : variant + "-") + "layers" + std::to_string(layers);
+}
+
+std::vector<CandidateConfig>
+zdefocusConfigs(const std::string& variant)
+{
+    std::vector<CandidateConfig> configs;
+
+    for (int layers : kLayerCounts) {
+        CandidateConfig c;
+        c.engine = "zdefocus";
+        c.name = zdefocusConfigName(variant, layers);
+        c.variant = variant;
+        c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamLayers, std::vector<double>(1, (double)layers)));
+        configs.push_back(c);
+    }
+
+    return configs;
+}
 
 std::vector<CandidateConfig>
 candidateConfigs()
 {
-    std::vector<CandidateConfig> configs;
+    std::vector<CandidateConfig> configs = zdefocusConfigs(std::string());
 
-    for (int layers : { 8, 16, 32 }) {
-        CandidateConfig c;
-        c.engine = "zdefocus";
-        c.name = "layers" + std::to_string(layers);
-        c.layers = layers;
-        configs.push_back(c);
-    }
     for (NiiklEdgeMode edge : { NiiklEdgeMode::Unmix, NiiklEdgeMode::Snap, NiiklEdgeMode::Off }) {
         for (bool fill : { true, false }) {
             for (bool positionNormal : { false, true }) {
@@ -97,30 +134,72 @@ candidateConfigs()
     return configs;
 }
 
+// Every engine variant at every layer count, without the shipping engine's configurations.
+std::vector<CandidateConfig>
+variantConfigs()
+{
+    std::vector<CandidateConfig> configs;
+
+    for (const std::string& variant : engineVariants()) {
+        const std::vector<CandidateConfig> v = zdefocusConfigs(variant);
+        configs.insert(configs.end(), v.begin(), v.end());
+    }
+
+    return configs;
+}
+
+std::vector<CandidateConfig>
+joined(std::vector<CandidateConfig> a,
+       const std::vector<CandidateConfig>& b)
+{
+    a.insert(a.end(), b.begin(), b.end());
+
+    return a;
+}
+
 struct HarnessRow {
     std::string scene;
     std::string engine;
     std::string config;
     DefocusScore score;
+    MaskedScore disc;
     double seconds = 0.;
+};
+
+// Sets the engine variant for the renders that follow, and clears it when it goes.
+class ScopedEngineVariant {
+public:
+    explicit ScopedEngineVariant(const std::string& variant)
+    {
+        if (variant.empty()) {
+            qunsetenv(kVariantEnvironment);
+        } else {
+            qputenv(kVariantEnvironment, QByteArray(variant.c_str()));
+        }
+    }
+
+    ~ScopedEngineVariant()
+    {
+        qunsetenv(kVariantEnvironment);
+    }
 };
 
 class DefocusHarnessTest
     : public BaseTest {
 protected:
     /**
-     * Scores every candidate configuration on every scene at width x height against a thin-lens
-     * truth of `samples` per pixel. With a non-empty `reportDir`, writes each scene's truth and
-     * each candidate's result and difference there as crops around the edge band.
+     * Scores each of `configs` on every scene at width x height against a thin-lens truth of
+     * `samples` per pixel. With a non-empty `reportDir`, writes each scene's truth and each
+     * candidate's result and difference there as crops around the edge band.
      **/
     std::vector<HarnessRow> run(int width,
                                 int height,
                                 int samples,
+                                const std::vector<CandidateConfig>& configs,
                                 const std::string& reportDir)
     {
         std::vector<HarnessRow> rows;
         ZDefocusCandidate zdefocus(getApp());
-        const std::vector<CandidateConfig> configs = candidateConfigs();
         std::string prepareError;
 
         // The nodes are made here so that no timed render pays for creating them.
@@ -131,6 +210,7 @@ protected:
             const PinholeImage pinhole = f.scene.renderPinhole(f.pinhole);
             const std::vector<float> truth = f.scene.renderThinLens(samples, kSeed);
             const std::vector<unsigned char> band = edgeBand(f.scene.camera, pinhole.depth);
+            const std::vector<unsigned char> discs = eclipsedDiscMask(f.scene, pinhole.depth, f.nearDepth);
             int cx, cy;
             edgeBandCentre(width, height, band, &cx, &cy);
             std::string error;
@@ -140,9 +220,14 @@ protected:
             }
             for (const CandidateConfig& c : configs) {
                 std::vector<float> result;
+                bool ok = false;
                 const auto start = std::chrono::steady_clock::now();
-                const bool ok = (c.engine == "zdefocus") ? zdefocus.render(f.scene.camera, pinhole, c.layers, &result, &error)
-                                                         : runNiiklDefocus(f.scene.camera, pinhole, c.niikl, &result, &error);
+                if (c.engine == "zdefocus") {
+                    const ScopedEngineVariant variant(c.variant);
+                    ok = zdefocus.render(f.scene.camera, pinhole, c.overrides, &result, &error);
+                } else {
+                    ok = runNiiklDefocus(f.scene.camera, pinhole, c.niikl, &result, &error);
+                }
                 const auto end = std::chrono::steady_clock::now();
                 EXPECT_TRUE(ok) << name << " " << c.engine << " " << c.name << ": " << error;
                 if (!ok) {
@@ -153,6 +238,7 @@ protected:
                 row.engine = c.engine;
                 row.config = c.name;
                 row.score = scoreDefocus(width, height, truth, result, band);
+                row.disc = scoreMasked(width, height, truth, result, discs);
                 row.seconds = std::chrono::duration<double>(end - start).count();
                 rows.push_back(row);
                 if (!reportDir.empty()) {
@@ -167,6 +253,11 @@ protected:
     }
 };
 
+// Each suite is a ctest entry of its own, so the diagnosis gets a timeout of its own.
+class DefocusHarnessDiagnosisTest
+    : public DefocusHarnessTest {
+};
+
 std::string
 formatNumber(double v)
 {
@@ -177,44 +268,111 @@ formatNumber(double v)
     return buffer;
 }
 
+// A masked score's figure, or n/a when the scene has no eclipsed discs.
+std::string
+formatDisc(const MaskedScore& disc,
+           double v)
+{
+    return (disc.pixels > 0) ? formatNumber(v) : std::string("n/a");
+}
+
 void
-writeCsv(const std::string& path,
+writeCsv(std::ostream& out,
          const std::vector<HarnessRow>& rows)
 {
-    std::ofstream out(path);
-
-    out << "scene,engine,config,rmse,edge_rmse,halo,hole,edge_pixels,seconds\n";
+    out << "scene,engine,config,rmse,edge_rmse,halo,hole,edge_pixels,eclipsed_disc_rmse,eclipsed_disc_halo,eclipsed_disc_hole,eclipsed_disc_pixels,seconds\n";
     for (const HarnessRow& r : rows) {
         out << r.scene << "," << r.engine << "," << r.config << "," << formatNumber(r.score.rmse) << "," << formatNumber(r.score.edgeRmse) << ","
-            << formatNumber(r.score.halo) << "," << formatNumber(r.score.hole) << "," << r.score.edgePixels << "," << formatNumber(r.seconds) << "\n";
+            << formatNumber(r.score.halo) << "," << formatNumber(r.score.hole) << "," << r.score.edgePixels << "," << formatDisc(r.disc, r.disc.rmse) << ","
+            << formatDisc(r.disc, r.disc.halo) << "," << formatDisc(r.disc, r.disc.hole) << "," << r.disc.pixels << "," << formatNumber(r.seconds) << "\n";
+    }
+}
+
+const HarnessRow*
+findRow(const std::vector<HarnessRow>& rows,
+        const std::string& scene,
+        const std::string& config)
+{
+    for (const HarnessRow& r : rows) {
+        if ((r.scene == scene) && (r.engine == "zdefocus") && (r.config == config)) {
+            return &r;
+        }
+    }
+
+    return nullptr;
+}
+
+/**
+ * The shipping engine and each variant at 8, 16 and 32 layers: edge RMSE, eclipsed-disc RMSE,
+ * and whether the edge RMSE rises with the layer count.
+ **/
+void
+writeVariantMarkdown(std::ostream& out,
+                     const std::vector<HarnessRow>& rows)
+{
+    std::vector<std::string> variants(1, std::string());
+
+    variants.insert(variants.end(), engineVariants().begin(), engineVariants().end());
+    out << "\n## Layer-count variants\n\n";
+    out << "Edge RMSE and eclipsed-disc RMSE of ZDefocus at 8, 16 and 32 layers; \"rises\" is yes when the edge RMSE grows from 8 to 16 or from 16 to 32.\n\n";
+    out << "| Scene | Variant | Edge 8 | Edge 16 | Edge 32 | Rises | Disc 8 | Disc 16 | Disc 32 |\n";
+    out << "|---|---|---:|---:|---:|---|---:|---:|---:|\n";
+    for (const std::string& scene : fixtureSceneNames()) {
+        for (const std::string& variant : variants) {
+            std::vector<const HarnessRow*> found;
+            for (int layers : kLayerCounts) {
+                found.push_back(findRow(rows, scene, zdefocusConfigName(variant, layers)));
+            }
+            if (!found[0] || !found[1] || !found[2]) {
+                continue;
+            }
+            const bool rises = (found[1]->score.edgeRmse > found[0]->score.edgeRmse) || (found[2]->score.edgeRmse > found[1]->score.edgeRmse);
+            out << "| " << scene << " | " << (variant.empty() ? std::string("shipping") : variant);
+            for (const HarnessRow* r : found) {
+                out << " | " << formatNumber(r->score.edgeRmse);
+            }
+            out << " | " << (rises ? "yes" : "no");
+            for (const HarnessRow* r : found) {
+                out << " | " << formatDisc(r->disc, r->disc.rmse);
+            }
+            out << " |\n";
+        }
     }
 }
 
 // A table per scene, then the edge RMSE each scatter configuration gains from position and normal.
 void
-writeMarkdown(const std::string& path,
+writeMarkdown(std::ostream& out,
               const std::vector<HarnessRow>& rows,
               int width,
               int height,
               int samples)
 {
-    std::ofstream out(path);
     std::map<std::string, double> edgeByKey;
 
     out << "# Defocus harness results\n\n";
     out << width << "x" << height << ", " << samples << " thin-lens samples per pixel, seed " << kSeed << ".\n";
     for (const std::string& scene : fixtureSceneNames()) {
         out << "\n## " << scene << "\n\n";
-        out << "| Engine | Config | RMSE | Edge RMSE | Halo | Hole | Seconds |\n";
-        out << "|---|---|---|---|---|---|---|\n";
+        out << "| Engine | Config | RMSE | Edge RMSE | Halo | Hole | Disc RMSE | Disc halo | Disc hole | Seconds |\n";
+        out << "|---|---|---|---|---|---|---|---|---|---|\n";
         for (const HarnessRow& r : rows) {
             if (r.scene != scene) {
                 continue;
             }
             out << "| " << r.engine << " | " << r.config << " | " << formatNumber(r.score.rmse) << " | " << formatNumber(r.score.edgeRmse) << " | "
-                << formatNumber(r.score.halo) << " | " << formatNumber(r.score.hole) << " | " << formatNumber(r.seconds) << " |\n";
+                << formatNumber(r.score.halo) << " | " << formatNumber(r.score.hole) << " | " << formatDisc(r.disc, r.disc.rmse) << " | "
+                << formatDisc(r.disc, r.disc.halo) << " | " << formatDisc(r.disc, r.disc.hole) << " | " << formatNumber(r.seconds) << " |\n";
             edgeByKey[r.scene + "/" + r.config] = r.score.edgeRmse;
         }
+    }
+    writeVariantMarkdown(out, rows);
+    bool anyScatter = false;
+    for (const HarnessRow& r : rows) {
+        anyScatter = anyScatter || (r.engine == "niikl");
+    }
+    if (!anyScatter) {
+        return;
     }
     out << "\n## Position and normal\n\n";
     out << "Edge RMSE with position and normal minus without; negative means they help.\n\n";
@@ -236,7 +394,7 @@ writeMarkdown(const std::string& path,
                 << formatNumber(b->second - a->second) << " |\n";
         }
     }
-}
+} // writeMarkdown
 
 void
 expectFinite(const std::vector<HarnessRow>& rows)
@@ -248,18 +406,26 @@ expectFinite(const std::vector<HarnessRow>& rows)
         EXPECT_TRUE(std::isfinite(r.score.halo)) << what;
         EXPECT_TRUE(std::isfinite(r.score.hole)) << what;
         EXPECT_GT(r.score.edgePixels, 0) << what;
+        EXPECT_TRUE(std::isfinite(r.disc.rmse)) << what;
+        EXPECT_TRUE(std::isfinite(r.disc.halo)) << what;
+        EXPECT_TRUE(std::isfinite(r.disc.hole)) << what;
     }
 }
 
 } // namespace
 
-// Every scene through every candidate configuration, small and noisy, gives finite scores.
+// Every scene through every candidate configuration and engine variant, small and noisy, gives
+// finite scores, and the reframed eclipsedBokeh has discs for its eclipsed-disc score.
 TEST_F(DefocusHarnessTest, Smoke)
 {
-    const std::vector<HarnessRow> rows = run(64, 36, 16, std::string());
+    const std::vector<CandidateConfig> configs = joined(candidateConfigs(), variantConfigs());
+    const std::vector<HarnessRow> rows = run(64, 36, 16, configs, std::string());
 
-    EXPECT_EQ(fixtureSceneNames().size() * candidateConfigs().size(), rows.size());
+    EXPECT_EQ(fixtureSceneNames().size() * configs.size(), rows.size());
     expectFinite(rows);
+    const HarnessRow* eclipsed = findRow(rows, "eclipsedBokeh", zdefocusConfigName(std::string(), 16));
+    ASSERT_TRUE(eclipsed != nullptr);
+    EXPECT_GT(eclipsed->disc.pixels, 0);
 }
 
 // With NATRON_DEFOCUS_HARNESS_REPORT set to a directory, the full-size run, its CSV, its tables
@@ -276,9 +442,34 @@ TEST_F(DefocusHarnessTest, FullReport)
     const int width = 512;
     const int height = 288;
     const int samples = 256;
-    const std::vector<HarnessRow> rows = run(width, height, samples, reportDir);
+    const std::vector<HarnessRow> rows = run(width, height, samples, joined(candidateConfigs(), variantConfigs()), reportDir);
 
     expectFinite(rows);
-    writeCsv(reportDir + "/results.csv", rows);
-    writeMarkdown(reportDir + "/results.md", rows, width, height, samples);
+    std::ofstream csv(reportDir + "/results.csv");
+    writeCsv(csv, rows);
+    std::ofstream md(reportDir + "/results.md");
+    writeMarkdown(md, rows, width, height, samples);
+}
+
+/**
+ * ZDefocus and its engine variants at 8, 16 and 32 layers on every scene, at a size the remote
+ * gate's ctest timeout holds, which cannot pass the report directory: the CSV and the tables go
+ * to standard output, which `ctest -V` keeps in its log.
+ **/
+TEST_F(DefocusHarnessDiagnosisTest, LayerVariants)
+{
+    const int width = 256;
+    const int height = 144;
+    const int samples = 64;
+    const std::vector<HarnessRow> rows = run(width, height, samples, joined(zdefocusConfigs(std::string()), variantConfigs()), std::string());
+
+    expectFinite(rows);
+    std::ostringstream csv;
+    std::ostringstream md;
+    writeCsv(csv, rows);
+    writeMarkdown(md, rows, width, height, samples);
+    std::cout << "----- BEGIN defocus-diagnosis results.csv -----\n"
+              << csv.str() << "----- END defocus-diagnosis results.csv -----\n";
+    std::cout << "----- BEGIN defocus-diagnosis results.md -----\n"
+              << md.str() << "----- END defocus-diagnosis results.md -----" << std::endl;
 }

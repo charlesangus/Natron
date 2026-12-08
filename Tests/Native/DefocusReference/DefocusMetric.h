@@ -69,6 +69,31 @@ bool writeCrop(const std::string& path,
                int size,
                std::string* error);
 
+/**
+ * The pixels of the discs that out-of-focus emissive points cast where the foreground could eclipse
+ * them: points the pinhole image sees, within one foreground blur radius of the foreground's edge,
+ * each marked with its circle of confusion plus its own radius. The foreground is every surface
+ * within 1% of nearDepth and its blur radius is half the circle of confusion there. Built from
+ * the scene, not the renders, so no candidate shapes it.
+ **/
+std::vector<unsigned char> eclipsedDiscMask(const AnalyticScene& scene,
+                                            const std::vector<float>& depth,
+                                            double nearDepth);
+
+struct MaskedScore {
+    double rmse = 0.;
+    // Per mask pixel, as DefocusScore's are per frame pixel.
+    double halo = 0.;
+    double hole = 0.;
+    int pixels = 0;
+};
+
+MaskedScore scoreMasked(int width,
+                        int height,
+                        const std::vector<float>& truth,
+                        const std::vector<float>& candidate,
+                        const std::vector<unsigned char>& mask);
+
 // The candidate minus the truth, with alpha the absolute alpha error.
 std::vector<float> differenceImage(const std::vector<float>& truth, const std::vector<float>& candidate);
 

@@ -11,8 +11,13 @@ This report scores today's ZDefocus against a test-only port of Niik-l's scatter
   - **RMSE** over the whole frame.
   - **Edge RMSE** over the edge band: pixels within the larger circle of confusion of any depth discontinuity in the pinhole depth. This is the main score.
   - **Halo**: colour the candidate adds where the truth is uncovered. **Hole**: colour it loses where the truth is covered. Both are averaged per pixel of the frame.
+  - **Eclipsed disc RMSE**, **halo** and **hole**: the same, but only over the eclipsed-disc mask, and with halo and hole averaged per mask pixel. The mask is built from the analytic scene, not from any render. It holds the out-of-focus discs of the emissive points the pinhole image sees within one foreground blur radius of the foreground's edge. Each disc is drawn at its point's circle of confusion plus the point's own radius. Scenes with no such disc report n/a.
   - **Seconds**: wall time of one CPU render. ZDefocus's figure includes the node graph's overhead, Niik-l's is a bare function call, and each is a single run, so treat them as orders of magnitude, not a benchmark.
 - The truth carries Monte Carlo noise that every candidate pays equally. Differences in the fourth significant digit are within that noise.
+
+ZDefocus's configurations are knob overrides by script name (`layers` for the layer count), passed to `ZDefocusCandidate::render`. The engine variants below are not knobs: the harness sets `NATRON_ZDEFOCUS_ENGINE_VARIANT` to `hard`, `additive` or `populated` around each variant's render. Any variant keeps ZDefocus on the CPU.
+
+To refresh this report, run the full mode with `NATRON_DEFOCUS_HARNESS_REPORT=<dir>` set (gtest filter `DefocusHarnessTest.FullReport`). It writes `results.csv`, `results.md` and the crops, and covers every configuration above plus every engine variant. The layer-count diagnosis also runs on its own at 256×144 with 64 samples per pixel, as the ctest entry `DefocusHarnessDiagnosisTest`, which needs no environment. It prints its CSV and tables to standard output between `----- BEGIN defocus-diagnosis ... -----` and `----- END ... -----` lines, so `ctest -V -R DefocusHarness` keeps them in the log.
 
 The crops in `harness/` are 256×256 half-float EXRs centred on each scene's edge band. Files ending in `-diff` hold candidate minus truth.
 
@@ -108,6 +113,20 @@ Edge RMSE as Niik-l's ideas are added one at a time, against ZDefocus's best:
 - **Fill** is the largest single gain. It improves every scene and takes blurFgSharpBg from 0.12739 to 0.032236, about half of ZDefocus's 0.060859.
 - **Edge split** gains on edges that mix two depths: aliasedEdge goes from 0.049354 to 0.024011 with Unmix, and blurFgSharpBg from 0.032236 to 0.027563. It is neutral elsewhere. Unmix and Snap are level overall: Unmix is better on blurFgSharpBg, Snap by a hair on aliasedEdge.
 - **Forced slice boundaries** (Split against Fast) give identical scores in five scenes. On grazingFloor, Split is much worse (0.065936 against 0.024732) and takes 0.94489 s against 0.47521 s.
+
+## Layer count and edge error
+
+At 8, 16 and 32 layers, today's ZDefocus edge RMSE rises with the layer count on grazingFloor (0.020349, 0.031808, 0.027623) and aliasedEdge (0.03526, 0.041524, 0.043135). Three suspects, each with a test-only engine variant:
+
+- **Adjacent slices of one surface occlude each other.** The tent split gives a pixel's weight to two neighbouring slices, and the nearer one is composited over the farther one. Variant `additive`: neighbouring slices add instead. Each slice still occludes everything behind its farther neighbour, by the two slices' combined coverage.
+- **Aliased intermediate-depth pixels are isolated in a slice of their own** once the slices are dense. Variant `hard`: each pixel goes whole to its nearest slice, with no tent between two.
+- **The slices span the lens's whole circle-of-confusion range**, not the range the image's depth holds. Variant `populated`: the slices span only the largest front and back circles of confusion any pixel has.
+
+The table is the diagnosis run's "Layer-count variants" table, and the full run's at 512×288. "Shipping" is the engine without a variant.
+
+_Awaiting the gate run: paste the `Layer-count variants` table from `DefocusHarnessDiagnosisTest`'s output here, and from the full run's `results.md` once it is refreshed._
+
+_Cause: to be written from the table. Name the variant under which grazingFloor and aliasedEdge edge RMSE stop rising from 8 to 16 to 32 layers, and give its numbers._
 
 ## GPU residency
 

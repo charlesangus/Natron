@@ -57,8 +57,8 @@ A new `USDOpenPBR` node for quick lookdev: one OpenPBR material per node, author
 
 - [ ] M445.P2.T1 — Render in every renderer
   - files: `Tests/Scene/USDOpenPBRRender_Test.cpp`, reference crops (≤256 px, half-float, zip)
-  - approach: render a sphere with OpenPBR presets (plastic, metal, glass, coated, subsurface) through `USDRender` in Storm, Cycles and MoonRay, plus one live-texture case per renderer.
-  - verify: gtest — each preset matches its per-renderer reference crop with no fallback warning; the live-texture case updates when its source changes.
+  - approach: render a sphere with OpenPBR presets (plastic, metal, glass, coated, subsurface) through `USDRender` in Cycles and MoonRay, plus one live-texture case per renderer. Storm is checked only structurally in CI (the material reaches hdSt with its mtlx network, no fallback warning), because the CI's headless GL is below 4.5 and Storm renders black there; the Storm look check is part of F26 - MaterialX Rendering's UAT.
+  - verify: gtest — each preset matches its per-renderer reference crop (Cycles, MoonRay) with no fallback warning; the live-texture case updates when its source changes; the Storm structural check passes.
   - size: M
 
 - [ ] M445.P2.T2 — Docs, icon and panel layout
@@ -74,3 +74,4 @@ A new `USDOpenPBR` node for quick lookdev: one OpenPBR material per node, author
 - 2026-11-15 — **A new USDOpenPBR node, not a mode on USDMaterial (user, grilling):** USDMaterial becomes USDPreviewSurface (M447 - USDPreviewSurface Rename).
 - 2026-11-15 — **Quick lookdev (user):** every input is a knob with a texture-file knob; eight live image inputs; comprehensive shading belongs in USDMaterialBuilder.
 - 2026-11-15 — **Universal UsdPreviewSurface approximation authored too (user):** for apps and renderers that read no MaterialX.
+- 2026-12-08 — **Storm look check moves to UAT (PM, from M439's decisions):** M439 found Storm renders MaterialX through hdSt (user-confirmed) but CI's headless GL context is below 4.5, so Storm images are black there. P2.T1 renders Cycles and MoonRay references and checks Storm structurally; the user checks Storm's look at F26's UAT.

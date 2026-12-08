@@ -45,8 +45,15 @@ flow, Mul and Add per neighbour and a DepthToSpace, and its Pad gets an explicit
 constant mode. Each step's coordinate grid, a meshgrid Expanded to the flow's
 size, stacked, Tiled over the batch and added to the flow, becomes each Range
 reshaped to a row or column, added to its flow channel by broadcasting, and the
-two channels concatenated. The rewrite moves the same values and sums the nine
-neighbours in order, so it can differ from the original only in summation order.
+two channels concatenated. Each step's correlation lookup, which samples a
+9x9 window from a volume holding one correlation map per pixel (a batch of
+H*W, which ncnn has no form for, and H*W*H2*W2 floats: about 340 MB at level 0
+for a 1024x576 frame), instead samples each pyramid level of the second image's
+features once per window offset and takes the dot product with the first
+image's features, one channel per offset in the order the lookup gave them.
+The rewrite moves the same values, sums the nine neighbours in order and
+builds the same sampling grids, so it can differ from the original only in
+summation order.
 
 The package is a zip laid out like a darktable-ai release asset, with fixed
 timestamps, so with the same weights and the same torch and onnx versions
@@ -61,14 +68,15 @@ magnitude, on a seeded 384x256 pair and on the shifted 1024x576 pair. Either way
 it then fails if any graph or subgraph of an exported model holds a Loop, If or
 Scan node, naming each one, so --verify without --unroll always fails on the
 Loop. With --unroll it last fails if, after strict shape inference, a model
-holds a tensor above rank 4 or of unknown rank, a reduction with axes as an
+holds a tensor above rank 4 or of unknown rank, a tensor computed from the
+images with a batch other than 1, a reduction with axes as an
 input, an Expand to a computed shape, a Pad without a mode or with computed pads,
 or a Reshape shape Concat with a constant part longer than one element. --check-control-flow runs only the control-flow check, on .onnx files or
 on the .onnx members of packages, and needs only onnx. --self-test runs the
-converter rewrite on a small graph built like the export's correlation,
+converter rewrite on a small graph built like the export's correlation lookup,
 upsampler and coordinate grid and fails unless the result passes that check and gives
-identical outputs under onnx's reference evaluator; it needs only onnx and
-numpy.
+identical outputs under onnx's reference evaluator, the lookup's within
+LOOKUP_MAX_REL; it needs only onnx and numpy.
 
 The export needs torch, safetensors, numpy, scipy (SEA-RAFT's utils import
 it), huggingface_hub (its RAFT class derives from a hub mixin) and onnx;
@@ -91,7 +99,12 @@ OPSET = 17
 PACKAGE = "optical-flow-searaft-m"
 MODEL_FILE = "model.onnx"
 UNROLLED_FILE = "model_i%d.onnx"
-UNROLL_MAX_REL = 1e-5
+# The correlation lookup computes each window value as a sampled-feature dot
+# product (alternate correlation) instead of sampling a precomputed volume, so
+# float summation order differs and the gap grows over iterations. 1e-4 bounds
+# that, far inside the node tolerance.
+UNROLL_MAX_REL = 1e-4
+LOOKUP_MAX_REL = 1e-6
 CONTROL_FLOW_OPS = ("Loop", "If", "Scan")
 
 # config/eval/spring-M.json, minus the training-only fields.
@@ -418,11 +431,15 @@ class Surgery:
     one node with a list of nodes and leave the nodes they bypass for prune()."""
 
     def __init__(self, model):
-        import onnx
-
         self.model = model
         self.graph = model.graph
-        inferred = onnx.shape_inference.infer_shapes(model)
+        self.infer()
+
+    def infer(self, data_prop=False):
+        """Takes ranks and dims from shape inference over the graph as it now stands."""
+        import onnx
+
+        inferred = onnx.shape_inference.infer_shapes(self.model, data_prop=data_prop)
         self.ranks, self.dims = {}, {}
         for value in list(inferred.graph.value_info) + list(inferred.graph.input) + list(inferred.graph.output):
             tensor = value.type.tensor_type
@@ -693,7 +710,11 @@ class Lines:
             column, more = self.ones(source, axis, 2)
             return nodes + more + [helper.make_node("MatMul", [row, column], [name], name=name)]
 
-        return self.take("lines/%s/length%d" % (source, axis), build)
+        return self.take(self.length_name(source, axis), build)
+
+    @staticmethod
+    def length_name(source, axis):
+        return "lines/%s/length%d" % (source, axis)
 
 
 def flatten_correlation(s):
@@ -1147,26 +1168,237 @@ def fold_shape_scalars(s):
     return count
 
 
+def correlation_inputs(s, corr):
+    """(fmap1, fmap2, scale) when corr is the rank-4 volume flatten_correlation writes,
+      Reshape(Div(MatMul(Transpose(Reshape(fmap1, [1, 1, C, H*W]), [0, 1, 3, 2]), Reshape(fmap2, [1, 1, C, H2*W2])),
+                  scale), [-1, 1, H2, W2])
+    with fmap1 and fmap2 [1, C, ., .] for a static C, H2 and W2 the sizes of fmap2's axes 2 and 3, and each
+    flattening shape spelled either as constants or from the fmap's own sizes; None otherwise."""
+    reshape = s.producer(corr, "Reshape")
+    div = s.producer(reshape.input[0], "Div") if reshape is not None else None
+    matmul = s.producer(div.input[0], "MatMul") if div is not None else None
+    left = s.producer(matmul.input[0], "Transpose") if matmul is not None else None
+    flat1 = s.producer(left.input[0], "Reshape") if left is not None else None
+    flat2 = s.producer(matmul.input[1], "Reshape") if matmul is not None else None
+    if flat1 is None or flat2 is None or attribute(left, "perm") != [0, 1, 3, 2] or s.ranks.get(div.input[1]) != 0:
+        return None
+    fmap1, fmap2 = flat1.input[0], flat2.input[0]
+    dims1, dims2 = s.dims.get(fmap1), s.dims.get(fmap2)
+    if (dims1 is None or dims2 is None or len(dims1) != 4 or len(dims2) != 4 or dims1[0] != 1 or dims2[0] != 1 or
+            not dims1[1] or dims1[1] != dims2[1]):
+        return None
+
+    def flattened(shape, fmap):
+        parts = s.shape_parts(shape)
+        if parts is None or len(parts) != 4:
+            return False
+        for part, want in zip(parts[:3], (1, 1, dims1[1])):
+            if (part if isinstance(part, int) else s.scalar_value(part)) != want:
+                return False
+        return parts[3] == -1 or (isinstance(parts[3], str) and s.shape_dims(parts[3], fmap) == [2, 3])
+
+    if not flattened(flat1.input[1], fmap1) or not flattened(flat2.input[1], fmap2):
+        return None
+    parts = s.shape_parts(reshape.input[1])
+    if parts is None or len(parts) != 4 or parts[:2] != [-1, 1]:
+        return None
+    for part, axis in zip(parts[2:], (2, 3)):
+        if part != dims2[axis] or not isinstance(part, int):
+            if not isinstance(part, str) or s.shape_dims(part, fmap2) != [axis]:
+                return None
+    return fmap1, fmap2, div.input[1]
+
+
+def scalar_const(s, name):
+    value = s.const(name)
+    return None if value is None or value.size != 1 or value.ndim > 1 else float(value.ravel()[0])
+
+
+def rewrite_correlation_lookup(s, lines):
+    """Rewrites each step's correlation lookup so that every tensor has a batch of 1. After the rewrites above the
+    export computes, for each pyramid level l with corr_l from correlation_inputs,
+      centres = Reshape(T, [-1, 1, 1, 2]) / r_l                      T: the coordinates, [1, H, W, 2]
+      x, y    = Split(centres + D, [1, 1], axis -1)                   D: the [1, A, B, 2] window offsets
+      grid    = Concat(2 x / (corr_l.shape[3] - 1) - 1, 2 y / (corr_l.shape[2] - 1) - 1)
+      out_l   = Reshape(GridSample(corr_l, grid), [1, H, W, -1])      [H*W, 1, A, B] -> [1, H, W, A*B]
+    then Transpose(Concat(out_0, ..., out_3, axis -1), [0, 3, 1, 2]). corr_l holds one H2_l x W2_l map per pixel of
+    T, a batch of H*W that ncnn has no form for, and needs H*W*H2*W2 floats at level 0. corr_l is fmap1 . fmap2_l /
+    scale at each pixel, and bilinear sampling with zero padding is linear in the sampled map, so sampling fmap2_l
+    and taking the dot product with fmap1 gives the same values. Window offset k = a*B + b becomes channel k of the
+    level, the order the Reshape gives it: the grid for k is channels 2k and 2k + 1 of the centres tiled A*B times
+    plus D flattened, put through the same Mul, Div and Sub as the original, so it holds the same floats. A 1x1
+    Conv with unit weights sums the product over channels. The values differ from the original only in summation
+    order."""
+    import numpy as np
+    from onnx import helper, numpy_helper
+
+    # The coordinates come from a Tile to a computed count until rewrite_coords_grid, so only the rewritten graph
+    # shows their batch of 1.
+    s.toposort()
+    s.infer(data_prop=True)
+
+    def fail(node, what):
+        sys.exit("converter rewrite: correlation lookup %s: %s" % (node.name, what))
+
+    def level(reshape, sample):
+        """The matched pieces of one level of the lookup, exiting when any is not as the docstring describes."""
+        corr, grid = sample.input
+        found = correlation_inputs(s, corr)
+        if found is None:
+            fail(sample, "%s is not a correlation volume from flatten_correlation" % corr)
+        fmap1, fmap2, scale = found
+        concat = s.producer(grid, "Concat")
+        if concat is None or len(concat.input) != 2 or attribute(concat, "axis") not in (-1, 3):
+            fail(sample, "the grid is not a Concat of two coordinates on the last axis")
+        split, offsets, twos, ones, spans = None, [], [], [], []
+        for j, part in enumerate(concat.input):
+            sub = s.producer(part, "Sub")
+            div = s.producer(sub.input[0], "Div") if sub is not None else None
+            span = s.producer(div.input[1], "Sub") if div is not None else None
+            mul = s.producer(div.input[0], "Mul") if div is not None else None
+            if sub is None or scalar_const(s, sub.input[1]) is None or span is None or mul is None:
+                fail(sample, "grid coordinate %d is not 2 v / (n - 1) - 1" % j)
+            if span.input[0] != Lines.length_name(corr, 3 - j) or scalar_const(s, span.input[1]) is None:
+                fail(sample, "grid coordinate %d is not divided by %s's size along axis %d less one"
+                     % (j, corr, 3 - j))
+            k = 1 if scalar_const(s, mul.input[1]) is not None else 0
+            this = s.producer(mul.input[1 - k], "Split")
+            if scalar_const(s, mul.input[k]) is None or this is None or list(this.output).index(mul.input[1 - k]) != j:
+                fail(sample, "grid coordinate %d is not a constant times part %d of a Split" % (j, j))
+            if split not in (None, this):
+                fail(sample, "the grid coordinates come from different Splits")
+            split = this
+            twos.append(scalar_const(s, mul.input[k]))
+            ones.append(scalar_const(s, sub.input[1]))
+            spans.append(scalar_const(s, span.input[1]))
+        if (len(split.output) != 2 or attribute(split, "axis") not in (-1, 3) or
+                (len(split.input) > 1 and s.ints(split.input[1]) != [1, 1])):
+            fail(sample, "the Split is not into two ones along the last axis")
+        add = s.producer(split.input[0], "Add")
+        k = 1 if add is not None and s.const(add.input[1]) is not None else 0
+        window = s.const(add.input[k]) if add is not None else None
+        centres = s.producer(add.input[1 - k], "Div") if add is not None else None
+        if (window is None or window.ndim != 4 or window.shape[0] != 1 or window.shape[3] != 2 or centres is None or
+                scalar_const(s, centres.input[1]) is None):
+            fail(sample, "the split coordinates are not centres / r plus constant [1, A, B, 2] offsets")
+        rows = s.producer(centres.input[0], "Reshape")
+        coords = rows.input[0] if rows is not None else None
+        dims = s.dims.get(coords)
+        parts = s.shape_parts(rows.input[1]) if rows is not None else None
+        if (dims is None or len(dims) != 4 or dims[0] != 1 or dims[3] != 2 or parts is None or parts[1:] != [1, 1, 2]
+                or (parts[0] != -1 and (not isinstance(parts[0], str) or
+                                        s.shape_dims(parts[0], coords) != [0, 1, 2]))):
+            fail(sample, "the centres are not coordinates [1, H, W, 2] reshaped to [H*W, 1, 1, 2]")
+        out = s.shape_parts(reshape.input[1])
+        if (out is None or len(out) != 4 or out[3] != -1 or
+                [s.shape_dims(p, coords) if isinstance(p, str) else p for p in out[:3]] != [[0], [1], [2]]):
+            fail(sample, "the sampled windows are not reshaped to [1, H, W, -1] of the coordinates")
+        return dict(fmap1=fmap1, fmap2=fmap2, scale=scale, coords=coords, r=centres.input[1],
+                    window=window.astype(np.float32), twos=twos, ones=ones, spans=spans, sample=sample)
+
+    count = 0
+    for transpose in [n for n in s.graph.node if n.op_type == "Transpose" and attribute(n, "perm") == [0, 3, 1, 2]]:
+        concat = s.producer(transpose.input[0], "Concat")
+        reshapes = [s.producer(n, "Reshape") for n in concat.input] if concat is not None else [None]
+        samples = [s.producer(r.input[0], "GridSample") if r is not None else None for r in reshapes]
+        if any(sample is None for sample in samples):
+            continue
+        if attribute(concat, "axis") not in (-1, 3):
+            fail(transpose, "the levels are not concatenated on the last axis")
+        levels = [level(r, g) for r, g in zip(reshapes, samples)]
+        if len({(lv["fmap1"], lv["coords"]) for lv in levels}) != 1:
+            fail(transpose, "the levels do not share one fmap1 and one set of coordinates")
+        channels = s.dims[levels[0]["fmap1"]][1]
+        weights = "lookup/channel_sum%d" % channels
+        if weights not in s.initializers:
+            init = numpy_helper.from_array(np.ones((1, channels, 1, 1), dtype=np.float32), weights)
+            s.graph.initializer.append(init)
+            s.initializers[weights] = init
+
+        prefix = transpose.name + "_lookup/"
+        new, sums = [], []
+        for i, lv in enumerate(levels):
+            p = prefix + "l%d/" % i
+            count_k = lv["window"].shape[1] * lv["window"].shape[2]
+            interleave = lambda pair: np.tile(np.array(pair, dtype=np.float32), count_k).reshape(1, 1, 1, -1)
+            lengths = []
+            for axis in (3, 2):
+                length, nodes = lines.length(lv["fmap2"], axis)
+                new += nodes
+                lengths.append(length)
+            new += [
+                int_constant(p + "repeats", [1, 1, 1, count_k]),
+                helper.make_node("Div", [lv["coords"], lv["r"]], [p + "centres"], name=p + "centres"),
+                helper.make_node("Tile", [p + "centres", p + "repeats"], [p + "tiled"], name=p + "tiled"),
+                float_constant(p + "window", lv["window"].ravel(), [1, 1, 1, 2 * count_k]),
+                helper.make_node("Add", [p + "tiled", p + "window"], [p + "shifted"], name=p + "shifted"),
+                float_constant(p + "twos", interleave(lv["twos"]).ravel(), [1, 1, 1, 2 * count_k]),
+                helper.make_node("Mul", [p + "shifted", p + "twos"], [p + "doubled"], name=p + "doubled"),
+                float_constant(p + "span_x_one", [lv["spans"][0]], []),
+                float_constant(p + "span_y_one", [lv["spans"][1]], []),
+                helper.make_node("Sub", [lengths[0], p + "span_x_one"], [p + "span_x"], name=p + "span_x"),
+                helper.make_node("Sub", [lengths[1], p + "span_y_one"], [p + "span_y"], name=p + "span_y"),
+                helper.make_node("Concat", [p + "span_x", p + "span_y"], [p + "span"], name=p + "span", axis=3),
+                helper.make_node("Tile", [p + "span", p + "repeats"], [p + "spans"], name=p + "spans"),
+                helper.make_node("Div", [p + "doubled", p + "spans"], [p + "scaled"], name=p + "scaled"),
+                float_constant(p + "ones", interleave(lv["ones"]).ravel(), [1, 1, 1, 2 * count_k]),
+                helper.make_node("Sub", [p + "scaled", p + "ones"], [p + "grid"], name=p + "grid"),
+                int_constant(p + "split", [2] * count_k),
+                helper.make_node("Split", [p + "grid", p + "split"], [p + "grid%d" % k for k in range(count_k)],
+                                 name=p + "split", axis=3),
+            ]
+            dots = []
+            for k in range(count_k):
+                sample = onnx_copy(lv["sample"])
+                sample.input[:] = [lv["fmap2"], p + "grid%d" % k]
+                sample.output[:] = [p + "sample%d" % k]
+                sample.name = p + "sample%d" % k
+                new += [sample,
+                        helper.make_node("Mul", [lv["fmap1"], p + "sample%d" % k], [p + "product%d" % k],
+                                         name=p + "product%d" % k),
+                        helper.make_node("Conv", [p + "product%d" % k, weights], [p + "dot%d" % k],
+                                         name=p + "dot%d" % k, kernel_shape=[1, 1])]
+                dots.append(p + "dot%d" % k)
+            new += [helper.make_node("Concat", dots, [p + "dots"], name=p + "dots", axis=1),
+                    helper.make_node("Div", [p + "dots", lv["scale"]], [p + "corr"], name=p + "corr")]
+            sums.append(p + "corr")
+        new.append(helper.make_node("Concat", sums, list(transpose.output), name=prefix + "levels", axis=1))
+        s.replace(transpose, new)
+        count += 1
+    return count
+
+
+def onnx_copy(node):
+    import onnx
+
+    copy = onnx.NodeProto()
+    copy.CopyFrom(node)
+    return copy
+
+
 def converter_rewrite(model, correlations=4, upsamplers=1, grids=1, divisors=8):
     """Rewrites the rank-6 correlation volumes and the rank-7 convex upsampler at rank 4 or below, and each step's
     coordinate grid, window offsets and grid_sample divisors without Range, ConstantOfShape, Expand or a size()
-    inside arithmetic, then writes every Reshape shape as constants and size() entries and each static float
-    scalar of shape arithmetic as a constant. The converters (pnnx and
-    ncnn) take no tensor above rank 4, write a reduction whose axes are an input as one over no axes and convert
-    none of those ops. Exits unless it finds the expected numbers of correlation volumes, upsamplers and grids,
-    one window offset per grid and divisors per grid."""
+    inside arithmetic, then each step's correlation lookup to sample the feature pyramid instead of the per-pixel
+    correlation volumes, and writes every Reshape shape as constants and size() entries and each static float
+    scalar of shape arithmetic as a constant. The converters (pnnx and ncnn) take no tensor above rank 4 or with a
+    batch other than 1, write a reduction whose axes are an input as one over no axes and convert none of those
+    ops. Exits unless it finds the expected numbers of correlation volumes, upsamplers and grids, one window
+    offset and one lookup per grid and divisors per grid."""
     s = Surgery(model)
     lines = Lines()
     found = (flatten_correlation(s), rewrite_upsampler(s), rewrite_coords_grid(s, lines), drop_unit_fill(s),
              rewrite_shape_divisors(s, lines))
+    found += (rewrite_correlation_lookup(s, lines),)
     s.prune()
     fold_reshape_shapes(s)
     fold_shape_scalars(s)
     s.prune()
-    expected = (correlations, upsamplers, grids, grids, divisors * grids)
+    expected = (correlations, upsamplers, grids, grids, divisors * grids, grids)
     if found != expected:
         sys.exit("converter rewrite: found %d correlation volumes, %d upsamplers, %d coordinate grids, %d window "
-                 "offsets and %d grid_sample divisors, expected %d, %d, %d, %d and %d" % (found + expected))
+                 "offsets, %d grid_sample divisors and %d correlation lookups, expected %d, %d, %d, %d, %d and %d"
+                 % (found + expected))
 
 
 SHAPE_ARITHMETIC = {"Shape", "Gather", "Unsqueeze", "Squeeze", "Concat", "Cast", "Add", "Sub", "Mul", "Div", "Slice",
@@ -1175,6 +1407,7 @@ SHAPE_ARITHMETIC = {"Shape", "Gather", "Unsqueeze", "Squeeze", "Concat", "Cast",
 
 def converter_problems(model_bytes):
     """In the top-level graph: each tensor above rank 4 or of unknown rank after strict shape inference, each
+    tensor of rank 2 or more computed from the graph inputs, not from shapes, whose first dim is not 1, each
     reduction whose axes are an input, each Expand to a computed shape, each Pad without a mode attribute or with
     computed pads, each Range, each ConstantOfShape to a computed shape, each Reshape or Resize size entry that is
     neither a constant nor x.size(k), each Reshape shape Concat with a constant part of more than one element, each
@@ -1183,10 +1416,13 @@ def converter_problems(model_bytes):
     import onnx
 
     model = onnx.shape_inference.infer_shapes(onnx.load_from_string(model_bytes), strict_mode=True, data_prop=True)
-    ranks = {}
+    ranks, batches = {}, {}
     for value in list(model.graph.value_info) + list(model.graph.input) + list(model.graph.output):
         tensor = value.type.tensor_type
         ranks[value.name] = len(tensor.shape.dim) if tensor.HasField("shape") else None
+        if tensor.HasField("shape") and tensor.shape.dim:
+            first = tensor.shape.dim[0]
+            batches[value.name] = first.dim_value if first.HasField("dim_value") else (first.dim_param or "unknown")
     constants = {init.name: init.dims for init in model.graph.initializer}
     producers = {}
     for node in model.graph.node:
@@ -1220,6 +1456,11 @@ def converter_problems(model_bytes):
                 found.append("%s %s: %s entry %s is computed, not a constant or a size(), and pnnx writes it as a "
                              "bare operand" % (node.op_type, node.name, what, part))
         return found
+
+    from_data = {value.name for value in model.graph.input}
+    for node in model.graph.node:
+        if any(name in from_data for name in node.input):
+            from_data.update(node.output)
 
     problems = []
     for init in model.graph.initializer:
@@ -1265,13 +1506,17 @@ def converter_problems(model_bytes):
                 problems.append("%s %s: %s has unknown rank" % (node.op_type, node.name, name))
             elif rank > 4:
                 problems.append("%s %s: %s has rank %d" % (node.op_type, node.name, name, rank))
+            elif rank >= 2 and name in from_data and name not in from_shapes and batches.get(name) != 1:
+                problems.append("%s %s: %s has batch %s, and ncnn holds no batch" % (node.op_type, node.name, name,
+                                                                                     batches.get(name)))
     return problems
 
 
 def synthetic_model():
-    """A small graph holding one correlation volume, one convex upsampler, one coordinate grid, one set of window
-    offsets and one grid_sample divisor built op for op as the torch export builds them, with outputs corr, flow,
-    coords, offsets and norm."""
+    """A small graph holding one convex upsampler, one coordinate grid and one correlation lookup over two pyramid
+    levels, with its correlation volumes, window offsets and grid_sample divisors, built op for op as the torch
+    export builds them, with outputs flow, coords and lookup. The window is 3x5 rather than 9x9, so that the
+    lookup's channel order depends on which window axis is the row."""
     import numpy as np
     from onnx import TensorProto, helper, numpy_helper
 
@@ -1300,16 +1545,26 @@ def synthetic_model():
     hw = node("Mul", [h, w], "c/hw")
     per_group = node("Div", [c, const("c/groups", 1)], "c/per_group")
     per_group = node("Cast", [node("Cast", [per_group], "c/int", to=TensorProto.INT64)], "c/int2", to=TensorProto.INT64)
-    flat = shape("c/flat", [b, 1, per_group, hw])
-    left = node("Transpose", [node("Reshape", ["fmap1", flat], "c/f1")], "c/f1t", perm=[0, 1, 3, 2])
-    volume = node("MatMul", [left, node("Reshape", ["fmap2", flat], "c/f2")], "c/matmul")
-    six = node("Reshape", [volume, shape("c/six", [b, 1, h, w, h, w])], "c/r6")
-    moved = node("Transpose", [six], "c/t6", perm=[0, 2, 3, 1, 4, 5])
+    left = node("Transpose", [node("Reshape", ["fmap1", shape("c/flat", [b, 1, per_group, hw])], "c/f1")], "c/f1t",
+                perm=[0, 1, 3, 2])
     scale = node("Sqrt", [node("Cast", [c], "c/cast", to=TensorProto.FLOAT)], "c/sqrt")
-    scaled = node("Div", [moved, scale], "c/div")
-    d = [dim(scaled, i, "c/o%d" % i) for i in range(6)]
-    lead = node("Mul", [node("Mul", [d[0], d[1]], "c/m01"), d[2]], "c/m012")
-    node("Reshape", [scaled, shape("c/four", [lead, d[3], d[4], d[5]])], "corr")
+    scales = const("c/scales", [1.0, 1.0, 0.5, 0.5], np.float32)
+    volumes, fmap2 = [], "fmap2"
+    for i in range(2):
+        p = "c%d/" % i
+        if i:
+            fmap2 = node("Resize", [fmap2, "", scales], p + "fmap2", mode="linear",
+                         coordinate_transformation_mode="half_pixel")
+        h2, w2 = (dim(fmap2, k, p + "d%d" % k) for k in (2, 3))
+        right = node("Reshape", [fmap2, shape(p + "flat", [b, 1, per_group, node("Mul", [h2, w2], p + "hw")])],
+                     p + "f2")
+        volume = node("MatMul", [left, right], p + "matmul")
+        six = node("Reshape", [volume, shape(p + "six", [b, 1, h, w, h2, w2])], p + "r6")
+        moved = node("Transpose", [six], p + "t6", perm=[0, 2, 3, 1, 4, 5])
+        scaled = node("Div", [moved, scale], p + "div")
+        d = [dim(scaled, k, p + "o%d" % k) for k in range(6)]
+        lead = node("Mul", [node("Mul", [d[0], d[1]], p + "m01"), d[2]], p + "m012")
+        volumes.append(node("Reshape", [scaled, shape(p + "four", [lead, d[3], d[4], d[5]])], p + "corr"))
 
     n, ch, fh, fw = (dim("flow8", i, "u/d%d" % i) for i in range(4))
     weights = node("Reshape", ["mask", shape("u/mshape", [n, 1, 9, 8, 8, fh, fw])], "u/mask7")
@@ -1353,27 +1608,42 @@ def synthetic_model():
     tiled = node("Tile", [node("Expand", [grid, ones], "g/expand"), shape("g/repeats", [batch, 1, 1, 1])], "g/tile")
     node("Add", [tiled, "step_flow"], "coords")
 
-    moved = node("Transpose", ["step_flow"], "f/moved", perm=[0, 2, 3, 1])
+    moved = node("Transpose", ["lookup_flow"], "f/moved", perm=[0, 2, 3, 1])
     tb, th, tw = (dim(moved, i, "f/d%d" % i) for i in range(3))
     rows = node("Mul", [node("Mul", [tb, th], "f/bh"), tw], "f/rows")
     unit = node("ConstantOfShape", [shape("f/unit_shape", [tb, 1, th, tw])], "f/unit",
                 value=numpy_helper.from_array(np.array([1.0], dtype=np.float32), "f/unit_v"))
-    window = const("f/window", np.arange(162).reshape(1, 9, 9, 2) - 80.5, np.float32)
+    window = const("f/window", np.arange(30).reshape(1, 3, 5, 2) * 0.75 - 11.0, np.float32)
     delta = node("Mul", [window, node("Reshape", [unit, shape("f/unit_rows", [rows, 1, 1, 1])], "f/unit_rows_r")],
                  "f/delta")
     centres = node("Reshape", [moved, shape("f/centre_rows", [rows, 1, 1, 2])], "f/centres")
-    offsets = node("Add", [node("Div", [centres, const("f/half", 2.0, np.float32)], "f/scaled"), delta], "offsets")
-    span = node("Sub", [dim("fmap1", 3, "f/w"), const("f/one", 1)], "f/span")
-    node("Div", [offsets, node("Cast", [span], "f/span_f", to=TensorProto.FLOAT)], "norm")
+    windows = []
+    for i, volume in enumerate(volumes):
+        p = "f%d/" % i
+        offsets = node("Add", [node("Div", [centres, const(p + "level", 2.0 ** i, np.float32)], p + "scaled"), delta],
+                       p + "offsets")
+        nodes.append(helper.make_node("Split", [offsets, const(p + "halves", [1, 1])], [p + "x", p + "y"],
+                                      name=p + "split", axis=-1))
+        normalised = []
+        for name, axis in ((p + "x", 3), (p + "y", 2)):
+            span = node("Sub", [dim(volume, axis, name + "_n"), const(name + "_one", 1)], name + "_span")
+            doubled = node("Mul", [name, const(name + "_two", 2.0, np.float32)], name + "_doubled")
+            ratio = node("Div", [doubled, node("Cast", [span], name + "_float", to=TensorProto.FLOAT)], name + "_ratio")
+            normalised.append(node("Sub", [ratio, const(name + "_unit", 1.0, np.float32)], name + "_norm"))
+        grid = node("Concat", normalised, p + "grid", axis=-1)
+        sample = node("GridSample", [volume, grid], p + "sample", align_corners=1, mode="bilinear",
+                      padding_mode="zeros")
+        windows.append(node("Reshape", [sample, shape(p + "out", [tb, th, tw, -1])], p + "window"))
+    node("Transpose", [node("Concat", windows, "f/levels", axis=-1)], "lookup", perm=[0, 3, 1, 2])
 
     value = lambda name, dims: helper.make_tensor_value_info(name, TensorProto.FLOAT, dims)
     graph = helper.make_graph(
         nodes, "synthetic",
         [value("fmap1", [1, 4, "h", "w"]), value("fmap2", [1, 4, "h", "w"]), value("mask", [1, 576, "fh", "fw"]),
-         value("flow8", [1, 2, "fh", "fw"]), value("step_flow", [1, 2, "gh", "gw"])],
-        [value("corr", [None, 1, None, None]), value("flow", [1, 2, None, None]),
-         value("coords", [None, 2, None, None]), value("offsets", [None, 9, 9, 2]),
-         value("norm", [None, 9, 9, 2])])
+         value("flow8", [1, 2, "fh", "fw"]), value("step_flow", [1, 2, "gh", "gw"]),
+         value("lookup_flow", [1, 2, "h", "w"])],
+        [value("flow", [1, 2, None, None]), value("coords", [None, 2, None, None]),
+         value("lookup", [1, 30, None, None])])
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", OPSET)])
     model.ir_version = 8
     return model
@@ -1389,35 +1659,49 @@ def self_test():
     original = synthetic_model()
     onnx.checker.check_model(original, full_check=True)
     rewritten = synthetic_model()
-    converter_rewrite(rewritten, correlations=1, upsamplers=1, grids=1, divisors=1)
+    converter_rewrite(rewritten, correlations=2, upsamplers=1, grids=1, divisors=4)
     onnx.checker.check_model(rewritten, full_check=True)
     ok = True
     problems = converter_problems(original.SerializeToString())
     for kind in ("has rank", "takes its axes", "Expand", "no mode attribute", "bare operand", "Range",
-                 "ConstantOfShape", "computed from tensor shapes"):
+                 "ConstantOfShape", "computed from tensor shapes", "has batch"):
         if not any(kind in problem for problem in problems):
             print("self-test: the converter check finds nothing with '%s' in the synthetic graph" % kind)
             ok = False
     ok = check_converter("self-test rewritten graph", rewritten.SerializeToString()) and ok
-    reference, candidate = ReferenceEvaluator(original), ReferenceEvaluator(rewritten)
+
+    def evaluable(model):
+        # onnx's reference GridSample implements only the opset 20 name of bilinear sampling, "linear".
+        copy = onnx.ModelProto()
+        copy.CopyFrom(model)
+        for node in copy.graph.node:
+            for a in node.attribute:
+                if node.op_type == "GridSample" and a.name == "mode" and a.s == b"bilinear":
+                    a.s = b"linear"
+        return ReferenceEvaluator(copy)
+
+    reference, candidate = evaluable(original), evaluable(rewritten)
     rng = np.random.default_rng(5)
-    for h, w, fh, fw, gh, gw in ((3, 5, 2, 3, 1, 1), (4, 4, 5, 4, 3, 5), (6, 7, 7, 6, 6, 4)):
+    # The lookup sums each dot product in another order, so only it may differ, and only by rounding.
+    for h, w, fh, fw, gh, gw in ((4, 6, 2, 3, 1, 1), (5, 4, 5, 4, 3, 5), (6, 7, 7, 6, 6, 4)):
         feeds = {"fmap1": rng.standard_normal((1, 4, h, w), dtype=np.float32),
                  "fmap2": rng.standard_normal((1, 4, h, w), dtype=np.float32),
                  "mask": rng.standard_normal((1, 576, fh, fw), dtype=np.float32) * 4,
                  "flow8": rng.standard_normal((1, 2, fh, fw), dtype=np.float32) * 3,
-                 "step_flow": rng.standard_normal((1, 2, gh, gw), dtype=np.float32) * 3}
+                 "step_flow": rng.standard_normal((1, 2, gh, gw), dtype=np.float32) * 3,
+                 "lookup_flow": rng.standard_normal((1, 2, h, w), dtype=np.float32) * 3}
         expected = reference.run(None, feeds)
         got = candidate.run(None, feeds)
-        for name, e, g in zip(("corr", "flow", "coords", "offsets", "norm"), expected, got):
+        for name, e, g in zip(("flow", "coords", "lookup"), expected, got):
             if e.shape != g.shape:
-                result = "shape %s, expected %s" % (g.shape, e.shape)
+                result, passed = "shape %s, expected %s" % (g.shape, e.shape), False
             elif np.array_equal(e, g):
-                result = "shape %s, identical" % (g.shape,)
+                result, passed = "shape %s, identical" % (g.shape,), True
             else:
-                result = "shape %s, max rel %.2e" % (g.shape, max_rel(e, g))
+                rel = max_rel(e, g)
+                result, passed = "shape %s, max rel %.2e" % (g.shape, rel), name == "lookup" and rel <= LOOKUP_MAX_REL
             print("self-test %dx%d, %dx%d, %dx%d %s: %s" % (w, h, fw, fh, gw, gh, name, result))
-            ok = ok and result.endswith("identical")
+            ok = ok and passed
     return ok
 
 
@@ -1426,11 +1710,12 @@ def check_converter(label, model_bytes):
     for problem in problems:
         print("%s: %s" % (label, problem))
     if not problems:
-        print("%s: no tensor above rank 4, no reduction with axes as an input, no Expand to a computed shape, no Pad "
-              "without a mode or with computed pads, no Range, no ConstantOfShape to a computed shape, no Reshape "
-              "or Resize size entry other than a constant or a size(), no Reshape shape Concat with a longer "
-              "constant part, no computed Slice, Tile, Split, Unsqueeze, Squeeze, Gather or Resize parameter and "
-              "no arithmetic on data with a value computed from tensor shapes" % label)
+        print("%s: no tensor above rank 4, no data with a batch other than 1, no reduction with axes as an input, "
+              "no Expand to a computed shape, no Pad without a mode or with computed pads, no Range, no "
+              "ConstantOfShape to a computed shape, no Reshape or Resize size entry other than a constant or a "
+              "size(), no Reshape shape Concat with a longer constant part, no computed Slice, Tile, Split, "
+              "Unsqueeze, Squeeze, Gather or Resize parameter and no arithmetic on data with a value computed from "
+              "tensor shapes" % label)
     return not problems
 
 

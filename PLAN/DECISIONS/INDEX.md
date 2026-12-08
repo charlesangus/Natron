@@ -167,3 +167,4 @@
 - 2026-12-07 — deepmerge-main-input-and-particle-loop-menu: disabled DeepMerge passes B (its main input); particle loop Begin/End in the Loop menu, Particle Loop entry stays in Particles → DECISIONS/2026-12-07-deepmerge-main-input-and-particle-loop-menu.md
 - 2026-12-08 — f41-uat-round-1-fixes: F41 UAT round 1 fixes (handle flash, stale cue progress, drag backpressure, faster GeoTransform cook) on F41; geo drag preview is a separate milestone (user) → DECISIONS/2026-12-08-f41-uat-round-1-fixes.md
 - 2026-12-08 — f45-uat-round-1: F45 UAT round 1 — Library panel menu, default raw take (denoise switches, manual EXR bake beside image), stills crop in the take, PhotoTemplates folder → DECISIONS/2026-12-08-f45-uat-round-1.md
+- 2026-12-08 — ctest-step-60-minutes: release ctest step limit 45→60 min so MaterialX parity sweeps fit (user) → DECISIONS/2026-12-08-ctest-step-60-minutes.md

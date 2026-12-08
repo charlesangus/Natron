@@ -246,13 +246,14 @@ protected:
     // Builds the graph for an edge mode and returns the node under test, or null on failure.
     typedef std::function<NodePtr(const char* edgeMode)> Build;
 
-    // Renders the graph under Stretch and Black: the node runs on the GPU, matches the CPU frame
-    // within tolerance, and the two modes render different frames.
-    // With `poisoned`, under a GpuPoolPoisonScope.
+    // Renders the graph under Stretch and Black: the node runs on the GPU, or with `onGpu` false
+    // stays on the CPU, matches the CPU frame within tolerance, and the two modes render different
+    // frames. With `poisoned`, under a GpuPoolPoisonScope.
     void expectBothModesMatch(const char* name,
                               const Build& build,
                               const ParityTolerance& tolerance,
-                              bool poisoned = false)
+                              bool poisoned = false,
+                              bool onGpu = true)
     {
         std::vector<float> frames[2];
         const char* modes[2] = { "stretch", "black" };
@@ -267,7 +268,11 @@ protected:
                 return;
             }
             ASSERT_TRUE(result.ok) << name << " " << modes[m] << ": " << result.error;
-            EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << name << " " << modes[m] << ": the node fell back to the CPU";
+            if (onGpu) {
+                EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << name << " " << modes[m] << ": the node fell back to the CPU";
+            } else {
+                EXPECT_EQ(0u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << name << " " << modes[m] << ": the node ran on the GPU";
+            }
             ASSERT_EQ(result.cpu.size(), result.gpu.size()) << name << " " << modes[m];
             ASSERT_FALSE(result.cpu.empty()) << name << " " << modes[m];
             const ImageDiff diff = compareImages(result.cpu, result.gpu, tolerance);
@@ -457,7 +462,9 @@ TEST_F(NativeEdgeInputsGpuTest, SplineWarpMixPastTheSource)
         return ok ? node : NodePtr(); }, ParityTolerance::resampling());
 }
 
-// The Depth channel is a layer of the small Source, read past its image by the Source's mode.
+// The Depth channel is a layer of the small Source, read past its image by the Source's mode. The
+// Result output renders on the CPU until the GPU composite adds an occlusion group's slices as the
+// CPU does.
 TEST_F(NativeEdgeInputsGpuTest, ZDefocusDepthPastTheSource)
 {
     expectBothModesMatch("ZDefocus Depth", [this](const char* edgeMode) -> NodePtr {
@@ -469,7 +476,7 @@ TEST_F(NativeEdgeInputsGpuTest, ZDefocusDepthPastTheSource)
         }
         depth->set("rgba.R");
         const bool ok = setKnobValues(node, kZDefocusParamFocalPlane, { 0.5 }) && setKnobValues(node, kZDefocusParamSize, { 9. }) && setKnobValues(node, kZDefocusParamMaxSize, { 16. });
-        return ok ? node : NodePtr(); }, ParityTolerance::make(1e-4, 1e-3));
+        return ok ? node : NodePtr(); }, ParityTolerance::make(1e-4, 1e-3), false, false);
 }
 
 // The UV layer is a layer of the small Source, read past its image by the Source's mode.

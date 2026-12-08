@@ -637,16 +637,22 @@ buildMatrixRows()
         NodePtr n = t.withInputs(PLUGINID_NATRON_IDEFOCUS, PLUGIN_MAJOR_NATRON_IDEFOCUS, { { kIDefocusInputSource, b }, { kIDefocusInputMap, t.source(3, 5) } });
         return orNull(n, n && setKnobValues(n, kDefocusParamSize, { 8. }));
     }));
-    rows.push_back(sourceRow("ZDefocus with its Depth past the source", PLUGINID_NATRON_ZDEFOCUS, PLUGIN_MAJOR_NATRON_ZDEFOCUS, ParityTolerance::make(1e-4, 1e-3), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
-        NodePtr n = t.withInputs(PLUGINID_NATRON_ZDEFOCUS, PLUGIN_MAJOR_NATRON_ZDEFOCUS, { { kZDefocusInputSource, b } });
-        KnobChannelSelect* depth = n ? dynamic_cast<KnobChannelSelect*>(n->getKnobByName(kZDefocusParamDepth).get()) : NULL;
-        if (!depth) {
-            ADD_FAILURE() << "ZDefocus depth";
-            return NodePtr();
-        }
-        depth->set("rgba.R");
-        return orNull(n, setKnobValues(n, kZDefocusParamFocalPlane, { 0.5 }) && setKnobValues(n, kZDefocusParamSize, { 9. }) && setKnobValues(n, kZDefocusParamMaxSize, { 16. }));
-    }));
+    {
+        MatrixRow zdefocus = sourceRow("ZDefocus with its Depth past the source", PLUGINID_NATRON_ZDEFOCUS, PLUGIN_MAJOR_NATRON_ZDEFOCUS, ParityTolerance::make(1e-4, 1e-3), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
+            NodePtr n = t.withInputs(PLUGINID_NATRON_ZDEFOCUS, PLUGIN_MAJOR_NATRON_ZDEFOCUS, { { kZDefocusInputSource, b } });
+            KnobChannelSelect* depth = n ? dynamic_cast<KnobChannelSelect*>(n->getKnobByName(kZDefocusParamDepth).get()) : NULL;
+            if (!depth) {
+                ADD_FAILURE() << "ZDefocus depth";
+                return NodePtr();
+            }
+            depth->set("rgba.R");
+            return orNull(n, setKnobValues(n, kZDefocusParamFocalPlane, { 0.5 }) && setKnobValues(n, kZDefocusParamSize, { 9. }) && setKnobValues(n, kZDefocusParamMaxSize, { 16. }));
+        });
+        // Its Result output renders on the CPU until the GPU composite adds an occlusion group's
+        // slices as the CPU does.
+        zdefocus.gpu = false;
+        rows.push_back(zdefocus);
+    }
     rows.push_back(sourceRow("VectorBlur with its UV past the source", PLUGINID_NATRON_VECTORBLUR, PLUGIN_MAJOR_NATRON_VECTORBLUR, ParityTolerance::make(1e-5, 1e-4), Oracle::Materialised, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.withInputs(PLUGINID_NATRON_VECTORBLUR, PLUGIN_MAJOR_NATRON_VECTORBLUR, { { kVectorBlurInputSource, b } });
         KnobLayerSelect* uv = n ? dynamic_cast<KnobLayerSelect*>(n->getKnobByName(kVectorBlurParamUV).get()) : NULL;

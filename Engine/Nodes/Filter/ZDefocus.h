@@ -131,38 +131,6 @@ enum class ZDefocusOutput {
     Slices
 };
 
-/**
- * Engine variants for diagnosing the layered gather, read from the NATRON_ZDEFOCUS_ENGINE_VARIANT
- * environment variable, a comma-separated list of hard, additive, populated and grouped, so that
- * the defocus harness can score them without a control users would see or save. Any of them keeps
- * the render on the CPU. The grouped variant's gap comes from NATRON_ZDEFOCUS_GROUP_GAP_REL or,
- * when that is unset, NATRON_ZDEFOCUS_GROUP_GAP_PX.
- **/
-struct ZDefocusEngineVariant {
-    /// Each pixel goes whole to its nearest slice instead of a tent between two.
-    bool hardAssignment = false;
-    /// Adjacent slices add instead of the nearer occluding the farther; only without aberrations.
-    bool additiveAdjacent = false;
-    /// The slices span the coc range the image's depth holds instead of the lens's whole range;
-    /// only without aberrations.
-    bool populatedRange = false;
-    /// Slices whose signed centre blur radii are all within a gap of each other add as one group,
-    /// and only the groups occlude each other; only without aberrations.
-    bool grouped = false;
-    /// The gap as a fraction of the larger of two radii, when not negative.
-    double groupGapRelative = -1.;
-    /// Otherwise the gap in pixels at full size, scaled by the render scale; a quarter of the
-    /// larger radius when both are negative.
-    double groupGapPixels = -1.;
-
-    bool any() const
-    {
-        return hardAssignment || additiveAdjacent || populatedRange || grouped;
-    }
-
-    static ZDefocusEngineVariant fromEnvironment();
-};
-
 struct ZDefocusParams {
     DepthOfFieldParams dof;
     /// The sampled depth becomes depth * depthGain + depthBias, before the depth units apply.
@@ -179,11 +147,6 @@ struct ZDefocusParams {
     bool apertureMap = false;
     /// Whether a front filter reads the FrontFilter input: its image, read at render time, is the filter's.
     bool frontFilterImage = false;
-    ZDefocusEngineVariant variant;
-    /// Under variant.populatedRange, once the depth is read: the largest front and back coc
-    /// magnitudes any pixel has, which bound the slices; negative until then.
-    double populatedFront = -1.;
-    double populatedBack = -1.;
 
     /// Whether the output is the defocus; every other output is computed per pixel.
     bool gathers() const

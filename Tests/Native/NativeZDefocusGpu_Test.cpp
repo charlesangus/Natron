@@ -74,6 +74,11 @@ const RectI kWindow(0, 0, kParitySourceWidth, kParitySourceHeight);
 // evaluates the circle of confusion in float, which may tip a pixel's tent weight slightly.
 const ParityTolerance kZDefocusTolerance = ParityTolerance::make(1e-4, 1e-3);
 
+// Whether the Result output renders on the GPU. The GPU composite does not yet add the slices of
+// an occlusion group as the CPU does, so ZDefocus keeps its defocus on the CPU, and each case of it
+// expects that fallback and a render equal to the CPU's.
+const bool kResultOnGpu = false;
+
 // The parity source cells that place exact depths.
 const int kDepthCells = (kParitySourceWidth / kParitySourceCellSize) * (kParitySourceHeight / kParitySourceCellSize);
 
@@ -200,6 +205,14 @@ protected:
         return node ? dynamic_cast<ZDefocus*>(node->getEffectInstance().get()) : NULL;
     }
 
+    // Whether zdefocus's output at kTime is one the GPU renders.
+    static bool rendersOnGpu(const NodePtr& zdefocus)
+    {
+        const ZDefocus* effect = effectOf(zdefocus);
+
+        return kResultOnGpu || !effect || !effect->getParams(kTime, ViewIdx(0)).gathers();
+    }
+
     // `box` of `color` over `under`.
     NodePtr makeBoxOver(const NodePtr& under,
                         const RectI& box,
@@ -259,8 +272,12 @@ protected:
             return;
         }
         ASSERT_TRUE(result.ok) << name << ": " << result.error;
-        EXPECT_TRUE(result.ranInRegion(zdefocus)) << name;
-        EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the region fell back to the CPU";
+        if (rendersOnGpu(zdefocus)) {
+            EXPECT_TRUE(result.ranInRegion(zdefocus)) << name;
+            EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the region fell back to the CPU";
+        } else {
+            EXPECT_EQ(0u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the Result output ran on the GPU";
+        }
 
         ASSERT_EQ(result.cpu.size(), result.gpu.size()) << name;
         const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
@@ -301,6 +318,7 @@ TEST_F(NativeZDefocusGpuTest, Eligibility)
 #else
     const bool supported = false;
 #endif
+    const bool resultSupported = supported && kResultOnGpu;
     NodePtr source = makeParitySource();
     NodePtr zdefocus = makeZDefocus(source);
     ZDefocus* effect = effectOf(zdefocus);
@@ -309,12 +327,12 @@ TEST_F(NativeZDefocusGpuTest, Eligibility)
     for (int nComps : { 1, 2, 3, 4 }) {
         GpuQuery q = eligibleQuery();
         q.nComps = nComps;
-        EXPECT_EQ(supported, effect->canRenderOnGpu(q)) << nComps << " components";
+        EXPECT_EQ(resultSupported, effect->canRenderOnGpu(q)) << nComps << " components";
     }
     {
         GpuQuery q = eligibleQuery();
         q.hasMask = true;
-        EXPECT_EQ(supported, effect->canRenderOnGpu(q)) << "mask";
+        EXPECT_EQ(resultSupported, effect->canRenderOnGpu(q)) << "mask";
     }
     for (ImageBitDepthEnum depth : { eImageBitDepthByte, eImageBitDepthShort, eImageBitDepthHalf }) {
         GpuQuery q = eligibleQuery();
@@ -323,11 +341,11 @@ TEST_F(NativeZDefocusGpuTest, Eligibility)
     }
 
     ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(kZDefocusParamKernelTypeBlades)));
-    EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "blades";
+    EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "blades";
 
     // The largest Max Size, a radius of 250, is within the cap of 256.
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 500. }));
-    EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "the largest size";
+    EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "the largest size";
 
     // Twice as wide, a horizontal radius of 500 passes the cap; the focal plane output has no halo.
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 2. }));
@@ -344,12 +362,12 @@ TEST_F(NativeZDefocusGpuTest, Eligibility)
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
     ASSERT_TRUE(setKnobValues(zdefocus, kBokehParamCatEye, { 0.8 }));
     ASSERT_TRUE(setKnobValues(zdefocus, kBokehParamChromaticAberration, { 0.3 }));
-    EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "lens aberrations";
+    EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "lens aberrations";
     NodePtr kernel = makeConstant(RectI(0, 0, 8, 8), { 1., 1., 1., 1. });
     ASSERT_TRUE(bool(kernel));
     connectNodes(kernel, zdefocus, kZDefocusInputKernel, true);
     ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(kZDefocusParamKernelTypeImage)));
-    EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
+    EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
 }
 
 TEST_F(NativeZDefocusGpuTest, ManualDiscMatchesTheCpu)
@@ -777,9 +795,13 @@ TEST_F(NativeZDefocusGpuTest, AnimatedKernelTypeOffTheCurrentFrameStaysOnTheGpu)
             return;
         }
         ASSERT_TRUE(result.ok) << name << ": " << result.error;
-        EXPECT_TRUE(result.ranInRegion(zdefocus)) << name;
-        EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the region fell back to the CPU";
-        EXPECT_TRUE(result.cpuFallbackReasons.empty()) << name;
+        if (kResultOnGpu) {
+            EXPECT_TRUE(result.ranInRegion(zdefocus)) << name;
+            EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the region fell back to the CPU";
+            EXPECT_TRUE(result.cpuFallbackReasons.empty()) << name;
+        } else {
+            EXPECT_EQ(0u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the Result output ran on the GPU";
+        }
         ASSERT_EQ(result.cpu.size(), result.gpu.size()) << name;
         const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
         EXPECT_GT(diff.compared, 0u) << name;
@@ -811,6 +833,14 @@ TEST_F(NativeZDefocusGpuTest, SideInputsShareARegionWithTheSourceProducer)
         return;
     }
     ASSERT_TRUE(result.ok) << result.error;
+    if (!kResultOnGpu) {
+        // No region holds a node that renders on the CPU, so only the render is checked.
+        EXPECT_EQ(0u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << "the Result output ran on the GPU";
+        ASSERT_EQ(result.cpu.size(), result.gpu.size());
+        EXPECT_EQ(0u, compareImages(result.cpu, result.gpu, kZDefocusTolerance).mismatches);
+
+        return;
+    }
 
     int holding = 0;
     bool together = true;

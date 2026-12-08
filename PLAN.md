@@ -474,7 +474,7 @@ future core work has solid ground to build on.
 | M467 | LensFlare GPU Ghosts | blocked | M466, M468, M472, M826 | natron-executor-6 | E24 | F31 | | [M467-lensflare-gpu-ghosts.md](PLAN/MILESTONES/M467-lensflare-gpu-ghosts.md) |
 | M468 | LensFlare Starburst | done | M464, M465, M466 | | E24 | F31 | | [M468-lensflare-starburst.md](PLAN/MILESTONES/M468-lensflare-starburst.md) |
 | M469 | LensFlare Layers And Diagram | done | M466, M468 | | E24 | F31 | | [M469-lensflare-layers-and-diagram.md](PLAN/MILESTONES/M469-lensflare-layers-and-diagram.md) |
-| M470 | LensFlare From USD Lights | doing | M466, M468 | natron-executor-6 | E24 | F31 | | [M470-lensflare-from-usd-lights.md](PLAN/MILESTONES/M470-lensflare-from-usd-lights.md) |
+| M470 | LensFlare From USD Lights | done | M466, M468 | | E24 | F31 | | [M470-lensflare-from-usd-lights.md](PLAN/MILESTONES/M470-lensflare-from-usd-lights.md) |
 | M471 | Lens Browser Previews | todo | M463, M466, M467, M468 |  | E24 | F31 | | [M471-lens-browser-previews.md](PLAN/MILESTONES/M471-lens-browser-previews.md) |
 | M480 | LensFlare Creative Aberrations | todo | M474, M466, M467, M468 |  | E24 |  | | [M480-lensflare-creative-aberrations.md](PLAN/MILESTONES/M480-lensflare-creative-aberrations.md) |
 | M296 | Raw Prepare Output Format | done | M80 | misty-marten | E3 | | | [M296-raw-prepare-output-format.md](PLAN/MILESTONES/M296-raw-prepare-output-format.md) |

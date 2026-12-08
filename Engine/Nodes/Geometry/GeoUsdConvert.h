@@ -270,6 +270,9 @@ struct GeoUsdInputScene {
 
 typedef std::shared_ptr<const GeoUsdInputScene> GeoUsdInputSceneConstPtr;
 
+/** @brief Attribute defaults keyed by property path. */
+typedef std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtValue, PXR_NS::SdfPath::Hash> GeoUsdValueMap;
+
 struct GeoUsdConvertOptions {
     // The path prefix: unpathed primitives and relative path values go under this prim.
     PXR_NS::SdfPath rootPath { "/geo" };
@@ -441,7 +444,9 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * nothing (options.packedUsdPrimitives); the over's transform is the packed transform relative to
  * the recorded parent transform, both in the detail's space, and is left out when it matches the
  * input's local transform. Packed geometry becomes a UsdGeomPointInstancer, native
- * instances, an Xform per primitive or unpacked geometry, by mode. A point instancer cannot hold
+ * instances, an Xform per primitive or unpacked geometry, by mode. Inside packed geometry every
+ * path value, absolute ones included, lies under its prototype, and packed USD primitives are not
+ * exported. A point instancer cannot hold
  * shear, so packed geometry whose transform shears becomes native instances instead, with a
  * warning. Each primitive (each point of a points prim) is carried into its prim's space on its
  * own: geometry whose kGeoUsdSourcePathAttr is the prim's path by the inverse of its
@@ -614,6 +619,31 @@ public:
     /** @brief The offsets of the primitives the partition's prim is made of, in prim order. */
     const std::vector<std::size_t>& partitionPrimitives(std::size_t partition) const;
 
+    /** @brief The offsets of the points no primitive uses that a points partition is made of; empty for the other kinds. */
+    const std::vector<std::size_t>& partitionPoints(std::size_t partition) const;
+
+    /**
+     * @brief How far, at most, a points or curves partition draws beyond its positions, so that
+     * its served extent lies within its positions padded by it: geoUsdWidthPadding() of its widths. 0 for the other kinds and without
+     * widths. Builds the partition's values when its widths come from the detail. Any thread.
+     **/
+    float partitionWidthPadding(std::size_t partition) const;
+
+    /**
+     * @brief The converts of the prototypes of a partition holding packed geometry, one per
+     * distinct packed detail, in the order the instancer lists them; empty for the other kinds.
+     * Their specs sit at their paths in this convert.
+     **/
+    const std::vector<std::shared_ptr<const GeoUsdConvert>>& partitionPrototypes(std::size_t partition) const;
+
+    /**
+     * @brief The partition's attribute defaults that are built from the detail, keyed by property
+     * path, built on first use. Static defaults (subdivisionScheme, a points prim's fallback
+     * widths, ...) are not in it; field() answers those. The arrays are shared, never copied, by
+     * whoever holds them.
+     **/
+    std::shared_ptr<const GeoUsdValueMap> partitionValues(std::size_t partition) const;
+
     /** @brief Whether the partition's attribute values have been built or adopted. */
     bool isPartitionBuilt(std::size_t partition) const;
 
@@ -627,6 +657,10 @@ public:
     /**
      * @brief Takes the built values of every partition of @p previous with the same path, kind
      * and signature. Call before any field query on this object. Returns how many it took.
+     * Of a mesh, curves or points partition not placed at its source that differs but has the
+     * same elements and topology, the next build reuses the arrays whose sources are unchanged,
+     * so a moved mesh rebuilds only its points and extent. Numeric attribute pages are compared
+     * byte for byte; string, dictionary and array attributes and groups by content hash.
      **/
     std::size_t adoptUnchangedPartitions(const GeoUsdConvert& previous);
 
@@ -635,6 +669,13 @@ public:
      * the shared ancestors (root, intermediate prims) and absent paths.
      **/
     int specPartition(const PXR_NS::SdfPath& path) const;
+
+    /**
+     * @brief The convert that builds the spec at @p path: this one, or for a spec inside a packed
+     * prototype the prototype's own convert, through every level of nesting; null when absent.
+     * Its specPartition() and partitionKind() say what the spec is made from.
+     **/
+    const GeoUsdConvert* specOwner(const PXR_NS::SdfPath& path) const;
 
     bool hasSpec(const PXR_NS::SdfPath& path) const;
 
@@ -668,6 +709,7 @@ public:
 
 private:
     struct Partition;
+    struct PartitionPages;
     struct SpecEntry;
     struct PropertyPlan;
 
@@ -704,6 +746,8 @@ private:
                           const PXR_NS::TfToken& typeName);
     SpecEntry& addProperty(const PXR_NS::SdfPath& primPath,
                            const PropertyPlan& plan);
+    // A spec no path holds, for what ensurePrim() and addProperty() refuse; replaced at each call.
+    SpecEntry& scratchSpec();
     void planProperties(Partition& partition);
     // The child names already used beneath the partition's prim: its group subsets, and the
     // prims of other partitions or prototypes below it.
@@ -740,13 +784,25 @@ private:
     void finishSpecs();
     const SpecEntry* findEntry(const PXR_NS::SdfPath& path) const;
     const GeoUsdConvert* delegateFor(const SpecEntry& entry) const;
-    std::shared_ptr<const std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtValue, PXR_NS::SdfPath::Hash>> partitionValues(std::size_t partition) const;
     // With magnitudes, the length of each element of points, normals and other vectors as the
     // detail holds them, before they are carried into the prim's space, by property name.
     void buildValues(const Partition& partition,
-                     std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtValue, PXR_NS::SdfPath::Hash>& values,
+                     GeoUsdValueMap& values,
                      std::unordered_map<PXR_NS::TfToken, std::vector<double>, PXR_NS::TfToken::HashFunctor>* magnitudes = nullptr) const;
     U64 computeSignature(const Partition& partition) const;
+    // The signature without the content of the pages, groups and detail attributes it reads.
+    U64 structureSignature(const Partition& partition) const;
+    std::shared_ptr<const PartitionPages> partitionPages(const Partition& partition) const;
+    // Whether every page, group and detail attribute the partition reads holds what @p old's did
+    // in @p previous, given equal structure signatures.
+    bool samePagedInputs(const GeoUsdConvert& previous,
+                         const Partition& old,
+                         const Partition& partition) const;
+    // Fills partition.carried with old's values that a rebuild would produce unchanged.
+    void carryUnchangedValues(const GeoUsdConvert& previous,
+                              const Partition& old,
+                              const GeoUsdValueMap& oldValues,
+                              const Partition& partition) const;
     void visitPrim(const PXR_NS::SdfPath& path,
                    const std::function<bool(const PXR_NS::SdfPath&)>& visitor,
                    bool* stop) const;
@@ -767,6 +823,7 @@ private:
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;
+    std::unique_ptr<SpecEntry> _scratch;
 };
 
 /**
@@ -780,6 +837,12 @@ std::vector<PXR_NS::SdfPath> geoUsdRangeMatrixTransforms(const std::vector<const
  * same points, normals, other vectors and packed transforms on every frame: every one any of them keeps, sorted.
  **/
 std::vector<PXR_NS::SdfPath> geoUsdRangeKeptValues(const std::vector<const GeoUsdConvert*>& converts);
+
+/**
+ * @brief Half the widest of @p widths, a float array: how far points or curves of those widths
+ * reach beyond their positions, as UsdGeom's ComputeExtent pads them. 0 for anything else.
+ **/
+float geoUsdWidthPadding(const PXR_NS::VtValue& widths);
 
 /** @brief GeoMatrix4 (column vectors) as a GfMatrix4d (row vectors), and back. */
 PXR_NS::GfMatrix4d geoUsdMatrix(const GeoMatrix4& m);

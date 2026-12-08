@@ -62,6 +62,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class GeoUsdConvert;
+
 /**
  * @brief The world bounds of the rows a draw filter boxes, computed on a thread of its own.
  *
@@ -131,6 +133,16 @@ public:
     // The rows to box on a stage under rules, called under the reader's lock.
     using RowLister = std::function<std::vector<PXR_NS::SdfPath>(const PXR_NS::UsdStageRefPtr& stage, const SceneDrawFilter::Rules& rules)>;
 
+    // Geometry drawn beside the stage rather than from it, its prims at prefix; none without a
+    // convert.
+    struct NativeGeometry {
+        std::shared_ptr<const GeoUsdConvert> convert;
+        PXR_NS::SdfPath prefix;
+    };
+
+    // Called under the reader's lock, at the end of each units pass, with or without a stage.
+    using NativeReader = std::function<NativeGeometry()>;
+
     using Prototype = SceneViewBudget::Prototype;
     using Instances = SceneViewBudget::Instances;
     using InstancesPtr = SceneViewBudget::InstancesPtr;
@@ -147,6 +159,8 @@ public:
         U64 drawnGeneration = 0;
         double time = 0.;
         std::vector<Unit> units;
+        // The last of units, the native reader's.
+        std::size_t nativeCount = 0;
         // From the start of the pass to its publication, the waits for the stage's readers and
         // writers included; and of that, the time it held the stage.
         double countMs = 0.;
@@ -240,11 +254,13 @@ public:
 
     using BudgetPtr = std::shared_ptr<const Budget>;
 
-    // Without a lister the rows are boxedRows().
+    // Without a lister the rows are boxedRows(). The units count the native reader's partitions
+    // as nativeUnits() gives them, after the stage's.
     SceneDrawBoxes(const StageReader& reader,
                    const std::function<bool()>& shouldYield,
                    const std::function<void()>& published,
-                   const RowLister& lister = RowLister());
+                   const RowLister& lister = RowLister(),
+                   const NativeReader& native = NativeReader());
 
     ~SceneDrawBoxes();
 
@@ -303,6 +319,20 @@ public:
     // As waitForList(), for the units.
     bool waitForUnits(U64 generation,
                       std::chrono::milliseconds timeout) const;
+
+    /**
+     * @brief One unit per partition of convert the rules draw, at its path under prefix: its world
+     * box from its detail, and its faces as gprimFaces() counts the prim it becomes, a packed
+     * primitive counting its embedded detail's. A point instancer partition is one unit carrying
+     * its instances as a stage PointInstancer's does, so the budget weighs each copy apart and
+     * its world box and faces are its drawn instances'. False, with units partial, once
+     * cancelled() is true.
+     */
+    static bool nativeUnits(const GeoUsdConvert& convert,
+                            const PXR_NS::SdfPath& prefix,
+                            const SceneDrawFilter::Rules& rules,
+                            const std::function<bool()>& cancelled,
+                            std::vector<Unit>* units);
 
     // Faces as the budget counts them for one gprim's own geometry at time: a mesh's faces, a
     // curve's segments, a point cloud's points, and Storm's tessellation for an implicit surface.
@@ -489,6 +519,7 @@ private:
     const std::vector<Unit>& exemptUnits(const UnitsPtr& units, const ForcedRowsPtr& forced, U64 forcedGeneration);
     void publishUnits(const Request& request,
                       std::vector<Unit>&& units,
+                      std::size_t nativeCount,
                       double countMs,
                       double countReadMs);
 
@@ -499,6 +530,7 @@ private:
     const std::function<bool()> _shouldYield;
     const std::function<void()> _published;
     const RowLister _lister;
+    const NativeReader _native;
 
     mutable std::mutex _mutex;
     mutable std::condition_variable _changed;
@@ -551,6 +583,11 @@ private:
     const void* _entriesStage = nullptr;
     U64 _entriesVersion = 0;
     U64 _entriesLoadVersion = 0;
+    // The units of the native geometry last counted, and what they were counted from.
+    std::weak_ptr<const GeoUsdConvert> _nativeConvert;
+    PXR_NS::SdfPath _nativePrefix;
+    SceneDrawFilter::Rules _nativeRules;
+    std::vector<Unit> _nativeUnits;
 
     std::thread _thread;
 };

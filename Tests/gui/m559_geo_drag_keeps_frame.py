@@ -8,6 +8,10 @@ that the viewer evaluates and the 3D view starts a frame for it, as a slider dra
 Checks:
   - the 3D view shows the geometry before the drag;
   - every step of the drag refreshes the viewer's geometry in place (natronGeoRefreshes rises);
+  - on Storm the geometry is served from the scene index (natronGeoIndexAdded above 0), never
+    staged as a natrongeo layer (natronGeoLayerStaged false), and the drag edits its prims in place:
+    the scene index sends no removed or added prim (natronGeoIndexRemoved and natronGeoIndexAdded
+    stay put), only dirtied ones;
   - the view never paints the composing status over the frame on screen while the drag goes on
     (natronSceneComposingPaints stays put), and it keeps showing the scene (natronSceneShown);
   - after the drag the view settles with no error.
@@ -72,8 +76,14 @@ try:
         check(ok, "the first frame has been composed before the drag")
         shot("m559-drag-before.png")
 
+        check(prop("natronSceneRenderer") == "HdStormRendererPlugin",
+              "the view renders with Storm (%r)" % (prop("natronSceneRenderer"),))
+        check(not prop("natronGeoLayerStaged", False), "Storm stages no natrongeo layer for the geometry")
         composing = int(prop("natronSceneComposingPaints", 0) or 0)
         refreshes = int(prop("natronGeoRefreshes", 0) or 0)
+        index_removed = int(prop("natronGeoIndexRemoved", 0) or 0)
+        index_added = int(prop("natronGeoIndexAdded", 0) or 0)
+        check(index_added > 0, "Storm draws the geometry from the scene index (%d prims added)" % index_added)
         report("NOTE before the drag: %d composing paints, %d refreshes" % (composing, refreshes))
         lost_scene = 0
         for i in range(1, STEPS + 1):
@@ -87,6 +97,7 @@ try:
         check(lost_scene == 0, "the view keeps showing the scene during the drag (%d steps without it)" % lost_scene)
         ok = yield ("until", lambda: int(prop("natronGeoRefreshes", 0) or 0) > refreshes, POLL_TIMEOUT_S)
         check(ok, "the drag refreshes the viewer's geometry in place (%r)" % (prop("natronGeoRefreshes"),))
+        check(not prop("natronGeoLayerStaged", False), "the drag stages no natrongeo layer either")
         check(int(prop("natronSceneComposingPaints", 0) or 0) == composing,
               "no composing status is painted over the frame during the drag (%r, was %d)"
               % (prop("natronSceneComposingPaints"), composing))
@@ -94,6 +105,13 @@ try:
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         check(ok, "the view settles on the dragged geometry with no error (%r)" % (prop("natronSceneError"),))
         yield ("sleep", SETTLE_MS)
+        v = view()
+        if v is not None:
+            v.update()
+        yield ("sleep", SETTLE_MS)
+        check(int(prop("natronGeoIndexRemoved", 0) or 0) == index_removed and int(prop("natronGeoIndexAdded", 0) or 0) == index_added,
+              "the drag removes and adds no scene index prim (removed %r, was %d; added %r, was %d)"
+              % (prop("natronGeoIndexRemoved"), index_removed, prop("natronGeoIndexAdded"), index_added))
         check(int(prop("natronSceneComposingPaints", 0) or 0) == composing,
               "settling paints no composing status either (%r)" % (prop("natronSceneComposingPaints"),))
         shot("m559-drag-after.png")

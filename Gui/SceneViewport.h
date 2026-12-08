@@ -948,6 +948,12 @@ public:
     bool isGeoTransformDrag() const;
 
     /**
+     * @brief Whether the view shows geometry, where the selection gets no transform widget: its
+     * prims are a display of the geometry, which only the geometry's own handles edit.
+     **/
+    void setGeometryContext(bool geometry);
+
+    /**
      * @brief The transform widget's tool, frame and origin (SceneTransform::ToolEnum, SpaceEnum
      * and PivotEnum): the handles of the tool on the selected prims.
      **/
@@ -1301,6 +1307,18 @@ public:
     // The renderer chosen: a delegate's id, or kRenderDelegateSceneDefaultId.
     std::string getRendererId() const;
 
+    // GeoSceneIndex::removedNoticeCount() and addedNoticeCount() of the Storm engine's native geometry.
+    void getGeometryNoticeCounts(U64* removed,
+                                 U64* added) const;
+
+    // GeoSceneIndex::dirtyCounts() of the Storm engine's native geometry, as points only, points and
+    // extent, xform only, topology and other.
+    std::array<U64, 5> getGeometryDirtyCounts() const;
+
+    // The segments of the hovered prim's bounds box as resolved for the hover now; empty when
+    // there is none. For scripts, through natronSceneHoverBox.
+    std::vector<std::array<double, 3>> getHoverBoxSegments() const;
+
     // The delegate rendering: the one chosen, or for Scene Default the one the prim names as of
     // the last render.
     std::string getActiveRendererId() const;
@@ -1425,6 +1443,8 @@ public:
         double countMs = 0.;
         double countReadMs = 0.;
         unsigned long long unitsComputed = 0;
+        // Of the latest units, those for the native geometry's partitions.
+        unsigned long long nativeUnits = 0;
         // Of the latest budget the worker solved: its solve, and the building of its boxes.
         double solveMs = 0.;
         double boxesMs = 0.;
@@ -2169,6 +2189,10 @@ Q_SIGNALS:
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
 
+    // A sync landed, so the view has taken in newer scene content, possibly while still out of
+    // date for later requests (main thread).
+    void sceneProgressed();
+
     // What a kind-scoped draw state edit's walk has done, after each slice and when it ends or
     // stops (main thread).
     void scopedDrawProgress(const QString& text, bool running);
@@ -2305,6 +2329,10 @@ private:
 
     // Remembers the handle and the knobs it binds as they are when its drag starts.
     void beginGeoDrag();
+
+    // Writes the component or geometry handle drag's latest move as a live preview once the
+    // scene has synced the last such write, else arms the write timer for when it may.
+    void writeLiveDrag();
 
     /**
      * @brief Writes the geometry handle drag under way, moved by change, to the knobs it binds,
@@ -2457,6 +2485,7 @@ private:
     // Draws the composing status over what the framebuffer has, or the background if it has no scene.
     void paintComposingStatus();
     void noteBlankPaint();
+    void notePresent(const char* branch);
 
     // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
     enum StaleWorkEnum {
@@ -2506,6 +2535,9 @@ private:
      * paintGL(): the render row it shows or hides resizes this widget.
      **/
     void publishActiveRenderer();
+
+    // Syncs the payload again when the delegate rendering now draws native geometry another way.
+    void restageGeometry();
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

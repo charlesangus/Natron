@@ -34,6 +34,8 @@
 #include <utility>
 
 #include "Engine/AppManager.h"
+#include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Settings.h"
 
@@ -90,18 +92,12 @@ struct GeoViewerLayer::Slot {
     bool hasFrame = false;
     std::map<int, Held> held;
     U64 nextOrder = 0;
-    // What the layer last read: the provider sets them.
+    // Whether serve() or serveFrame() has set detail.
+    bool served = false;
+    // What the layer or readDetail() last read.
     int providedFrame = 0;
     bool hasProvidedFrame = false;
 };
-
-namespace {
-
-std::mutex slotsMutex;
-// Under slotsMutex.
-std::map<std::string, std::weak_ptr<GeoViewerLayer::Slot>> slots;
-
-} // namespace
 
 GeoViewerLayer::GeoViewerLayer(const std::string& consumer)
     : _key("geoviewer" + std::to_string(nextViewerLayerId.fetch_add(1)))
@@ -109,10 +105,6 @@ GeoViewerLayer::GeoViewerLayer(const std::string& consumer)
     , _identifier(GeoLayers::identifier(_key, std::string(), std::string(), _consumer))
     , _slot(std::make_shared<Slot>())
 {
-    {
-        std::lock_guard<std::mutex> lock(slotsMutex);
-        slots[_identifier] = _slot;
-    }
     const std::weak_ptr<Slot> weakSlot = _slot;
     GeoLayers::setProvider(_key, [weakSlot]() {
         const std::shared_ptr<Slot> slot = weakSlot.lock();
@@ -129,8 +121,6 @@ GeoViewerLayer::GeoViewerLayer(const std::string& consumer)
 GeoViewerLayer::~GeoViewerLayer()
 {
     GeoLayers::removeProvider(_key, _consumer);
-    std::lock_guard<std::mutex> lock(slotsMutex);
-    slots.erase(_identifier);
 }
 
 const std::string&
@@ -139,37 +129,25 @@ GeoViewerLayer::getIdentifier() const
     return _identifier;
 }
 
-bool
-GeoViewerLayer::serve(const GeoDetailConstPtr& detail,
-                      ScenePayload* payload,
-                      std::string* errorMessage)
+void
+GeoViewerLayer::serve(const GeoDetailConstPtr& detail)
 {
-    {
-        std::lock_guard<std::mutex> lock(_slot->mutex);
-        _slot->detail = detail ? detail : std::make_shared<const GeoDetail>();
-        _slot->sourceNode.reset();
-        _slot->sourceHash = 0;
-        _slot->hasFrame = false;
-        _slot->held.clear();
-    }
-
-    return openPayload(payload, errorMessage);
+    std::lock_guard<std::mutex> lock(_slot->mutex);
+    _slot->detail = detail ? detail : std::make_shared<const GeoDetail>();
+    _slot->sourceNode.reset();
+    _slot->sourceHash = 0;
+    _slot->hasFrame = false;
+    _slot->held.clear();
+    _slot->served = true;
 }
 
-bool
+void
 GeoViewerLayer::serveFrame(const GeoDetailConstPtr& detail,
                            int frame,
                            bool sequential,
-                           ScenePayload* payload,
-                           std::string* errorMessage,
                            const NodeWPtr& sourceNode,
                            U64 sourceHash)
 {
-    bool opened;
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        opened = !_payload.isEmpty();
-    }
     {
         std::lock_guard<std::mutex> lock(_slot->mutex);
         if (!sequential) {
@@ -179,12 +157,11 @@ GeoViewerLayer::serveFrame(const GeoDetailConstPtr& detail,
         held.detail = detail ? detail : std::make_shared<const GeoDetail>();
         held.sourceNode = sourceNode;
         held.sourceHash = sourceHash;
-        if (!opened) {
-            // The layer opens on the first detail, so showing it later edits nothing, and a stage
-            // composing it sees its prims appear as it is synced rather than as a resync.
+        if (!_slot->served) {
             _slot->detail = held.detail;
             _slot->sourceNode = sourceNode;
             _slot->sourceHash = sourceHash;
+            _slot->served = true;
         }
         held.order = _slot->nextOrder++;
         held.bytes = held.detail->getSizeInBytes();
@@ -205,8 +182,6 @@ GeoViewerLayer::serveFrame(const GeoDetailConstPtr& detail,
             _slot->held.erase(oldest);
         }
     }
-
-    return openPayload(payload, errorMessage);
 }
 
 bool
@@ -243,8 +218,8 @@ GeoViewerLayer::showFrame(int frame)
 }
 
 bool
-GeoViewerLayer::openPayload(ScenePayload* payload,
-                            std::string* errorMessage)
+GeoViewerLayer::openLayer(ScenePayload* payload,
+                          std::string* errorMessage)
 {
     std::lock_guard<std::mutex> lock(_mutex);
     if (_payload.isEmpty()) {
@@ -273,6 +248,43 @@ GeoViewerLayer::openPayload(ScenePayload* payload,
     return true;
 }
 
+void
+GeoViewerLayer::closeLayer()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _payload = ScenePayload();
+}
+
+bool
+GeoViewerLayer::refreshLayer(bool* edited,
+                             std::string* errorMessage)
+{
+    if (edited) {
+        *edited = false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_payload.isEmpty()) {
+            return true;
+        }
+    }
+
+    return GeoLayers::refresh(_identifier, errorMessage, edited);
+}
+
+std::shared_ptr<const GeoUsdConvert>
+GeoViewerLayer::layerConvert() const
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_payload.isEmpty()) {
+            return std::shared_ptr<const GeoUsdConvert>();
+        }
+    }
+
+    return geoLayerConvert(SdfLayer::Find(_identifier));
+}
+
 GeoDetailConstPtr
 GeoViewerLayer::getDetail(NodeWPtr* sourceNode,
                           U64* sourceHash) const
@@ -288,73 +300,25 @@ GeoViewerLayer::getDetail(NodeWPtr* sourceNode,
     return _slot->detail;
 }
 
-bool
-GeoViewerLayer::getServedFrame(const std::string& identifier,
-                               int* frame)
+GeoDetailConstPtr
+GeoViewerLayer::readDetail()
 {
-    std::shared_ptr<Slot> slot;
-    {
-        std::lock_guard<std::mutex> lock(slotsMutex);
-        const auto found = slots.find(identifier);
-        if (found != slots.end()) {
-            slot = found->second.lock();
-        }
-    }
-    if (!slot) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(slot->mutex);
+    std::lock_guard<std::mutex> lock(_slot->mutex);
+    _slot->providedFrame = _slot->frame;
+    _slot->hasProvidedFrame = _slot->hasFrame;
+
+    return _slot->detail;
+}
+
+bool
+GeoViewerLayer::getServedFrame(int* frame) const
+{
+    std::lock_guard<std::mutex> lock(_slot->mutex);
     if (frame) {
-        *frame = slot->providedFrame;
+        *frame = _slot->providedFrame;
     }
 
-    return slot->hasProvidedFrame;
-}
-
-std::vector<std::string>
-GeoViewerLayer::findLayers(const ScenePayload& payload)
-{
-    std::vector<std::string> found;
-
-    for (const SceneLayerEntry& entry : SceneOps::getLayers(payload)) {
-        if (entry.layer && GeoLayers::isConsumerLayer(entry.layer->GetIdentifier())) {
-            found.push_back(entry.layer->GetIdentifier());
-        }
-    }
-
-    return found;
-}
-
-bool
-GeoViewerLayer::refreshLayers(const ScenePayload& payload,
-                              bool* edited,
-                              std::string* errorMessage)
-{
-    if (edited) {
-        *edited = false;
-    }
-    bool ok = true;
-    for (const std::string& identifier : findLayers(payload)) {
-        bool layerEdited = false;
-        std::string error;
-        if (!GeoLayers::refresh(identifier, &error, &layerEdited)) {
-            ok = false;
-            if (errorMessage && errorMessage->empty()) {
-                *errorMessage = error;
-            }
-        }
-        if (layerEdited && edited) {
-            *edited = true;
-        }
-    }
-
-    return ok;
-}
-
-std::shared_ptr<const GeoUsdConvert>
-GeoViewerLayer::layerConvert(const std::string& identifier)
-{
-    return geoLayerConvert(SdfLayer::Find(identifier));
+    return _slot->hasProvidedFrame;
 }
 
 bool
@@ -386,6 +350,124 @@ GeoViewerLayer::pickPrimitives(const GeoUsdConvert& convert,
 
     return false;
 }
+
+bool
+GeoViewerLayer::partitionBounds(const GeoUsdConvert& convert,
+                                std::size_t partition,
+                                GeoBounds* bounds)
+{
+    if (!convert.detail() || (partition >= convert.partitionCount())) {
+        return false;
+    }
+    const GeoDetail& detail = *convert.detail();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    GeoBounds out;
+    out.min = { inf, inf, inf };
+    out.max = { -inf, -inf, -inf };
+    bool any = false;
+    const GeoIndexMap& points = detail.pointMap();
+    const auto addPoint = [&](GeoOffset point, double pad) {
+        if ((point < 0) || (point >= points.offsetSize()) || !points.isLive(point)) {
+            return;
+        }
+        const std::array<double, 3> p = detail.pointPosition(point);
+        for (int i = 0; i < 3; ++i) {
+            out.min[i] = std::min(out.min[i], p[i] - pad);
+            out.max[i] = std::max(out.max[i], p[i] + pad);
+        }
+        any = true;
+    };
+    // The served extent of a points prim pads each point by its own half width, as
+    // UsdGeomPoints::ComputeExtent does, so one wide point does not widen the others.
+    const std::vector<std::size_t>& loosePoints = convert.partitionPoints(partition);
+    VtFloatArray pointWidths;
+    if ((convert.partitionKind(partition) == eGeoUsdPrimPoints) && (loosePoints.size() > 1)) {
+        VtValue widths;
+        if (convert.field(convert.partitionPath(partition).AppendProperty(UsdGeomTokens->widths), SdfFieldKeys->Default, &widths)
+            && widths.IsHolding<VtFloatArray>() && (widths.UncheckedGet<VtFloatArray>().size() == loosePoints.size())) {
+            pointWidths = widths.UncheckedGet<VtFloatArray>();
+        }
+    }
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    for (std::size_t offset : convert.partitionPrimitives(partition)) {
+        const GeoOffset primitive = GeoOffset(offset);
+        if ((primitive >= primitives.offsetSize()) || !primitives.isLive(primitive)) {
+            continue;
+        }
+        const GeoPrimitiveTypeEnum type = detail.primitiveType(primitive);
+        if (geoPrimitiveIsPacked(type) || (type == eGeoPrimitiveVDB)) {
+            const GeoBounds nested = (type == eGeoPrimitiveVDB) ? geoVDBBounds(detail, primitive) : geoPackedWorldBounds(detail, primitive);
+            out = any ? geoUnionBounds(out, nested) : nested;
+            any = true;
+            continue;
+        }
+        const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+        for (GeoOffset vertex = vertices.start; vertex < vertices.start + vertices.count; ++vertex) {
+            addPoint(detail.vertexPoint(vertex), 0.);
+        }
+    }
+    for (std::size_t i = 0; i < loosePoints.size(); ++i) {
+        addPoint(GeoOffset(loosePoints[i]), pointWidths.empty() ? 0. : 0.5 * double(pointWidths[i]));
+    }
+    if (!any) {
+        return false;
+    }
+    if (pointWidths.empty()) {
+        const double pad = convert.partitionWidthPadding(partition);
+        for (int i = 0; i < 3; ++i) {
+            out.min[i] -= pad;
+            out.max[i] += pad;
+        }
+    }
+    if (bounds) {
+        *bounds = out;
+    }
+
+    return true;
+} // GeoViewerLayer::partitionBounds
+
+bool
+GeoViewerLayer::primBounds(const GeoUsdConvert& convert,
+                           const std::string& primPath,
+                           GeoBounds* bounds)
+{
+    if (primPath.empty() || !SdfPath::IsValidPathString(primPath) || !convert.detail()) {
+        return false;
+    }
+    const SdfPath path = SdfPath(primPath).GetPrimPath();
+    std::vector<std::size_t> partitions;
+    for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+        const SdfPath& at = convert.partitionPath(partition);
+        // An override sits at its packed USD source's path, anywhere in the hierarchy, so an
+        // ancestor's selection would otherwise frame it alone instead of the ancestor.
+        if ((convert.partitionKind(partition) == eGeoUsdPrimOverride) ? (at == path) : at.HasPrefix(path)) {
+            partitions.push_back(partition);
+        }
+    }
+    if (partitions.empty()) {
+        for (SdfPath at = path.GetParentPath(); !at.IsEmpty() && (at != SdfPath::AbsoluteRootPath()); at = at.GetParentPath()) {
+            const int partition = convert.specPartition(at);
+            if ((partition >= 0) && (convert.partitionPath(std::size_t(partition)) == at)) {
+                partitions.push_back(std::size_t(partition));
+                break;
+            }
+        }
+    }
+    GeoBounds out;
+    bool any = false;
+    for (std::size_t partition : partitions) {
+        GeoBounds b;
+        if (partitionBounds(convert, partition, &b)) {
+            out = any ? geoUnionBounds(out, b) : b;
+            any = true;
+        }
+    }
+    if (any && bounds) {
+        *bounds = out;
+    }
+
+    return any;
+} // GeoViewerLayer::primBounds
 
 void
 GeoComponentSelection::normalize()
@@ -443,9 +525,15 @@ packedPrimitive(const GeoUsdConvert& convert,
                 const GeoViewerLayer::ComponentHit& hit)
 {
     const GeoIndexMap& primitives = convert.detail()->primitiveMap();
+    // GeoSceneIndex serves a native instances partition as an instancer at the partition's path,
+    // whose instance i is the partition's i-th primitive, just as a point instancer's is.
     for (const std::pair<std::string, int>& instancer : hit.instancers) {
         const int partition = partitionAt(convert, instancer.first);
-        if ((partition < 0) || (convert.partitionKind(std::size_t(partition)) != eGeoUsdPrimInstancer)) {
+        if (partition < 0) {
+            continue;
+        }
+        const GeoUsdPrimKindEnum instancing = convert.partitionKind(std::size_t(partition));
+        if ((instancing != eGeoUsdPrimInstancer) && (instancing != eGeoUsdPrimNativeInstances)) {
             continue;
         }
         const std::vector<std::size_t>& offsets = convert.partitionPrimitives(std::size_t(partition));

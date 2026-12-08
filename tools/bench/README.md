@@ -600,6 +600,42 @@ stage nested in another counts only in the inner one, and `other_ms` is the rest
 masks a RotoPaint render draws on its own thread also count in its `tree_ms`. Unset, the timers cost
 one branch each.
 
+## Packed-copy orbit
+
+`geo_instancing_bench.py` times the geometry viewer on packed copies. Preset `million_copy_orbit`
+(the default, chosen with `BENCH_PRESET`) builds GeoPrimitive (`type` grid, `gridRows` 25,
+`gridColumns` 40: 1,000 quads, `gridSize` 0.05) as the Source of a GeoCopyToPoints with
+`packAndInstance` on, whose Target is a GeoScatter (`generateBy` count, `count` 1,000,000) over a
+second GeoPrimitive grid of `gridSize` 10 x 10, and connects Viewer1 to it. It reports
+`cook_to_first_frame_ms` (from connecting the viewer to the first frame presented with the scene in
+it, so the cook and the scene sync are included), then orbits like `budget_orbit` (Alt-drag with the
+interaction stand-in Off) for `BENCH_ORBIT_REPS` segments (default 3) of `BENCH_ORBIT_S` seconds
+(default 4), and reports `orbit_fps` per segment and their median. The median is judged against 30 fps
+only on a real GPU; elsewhere the verdict is `not_valid`. A run takes a few minutes, far inside the
+bench runtime budget. Preset `copy_orbit_10k` (or `BENCH_COPIES`) is a cheap check that the bench runs.
+
+The driver issues an Alt-drag move whenever the viewer has presented a frame since the last move (with a
+100 ms fallback), rather than on a fixed timer, so it never paces the result. `orbit_fps` (also
+`presentedFps`) is the presented-frame count over each segment's wall time; `driveRate` is the mouse moves
+issued per second. Preset `trivial_cube_orbit` (one 0.5 cube, no copies) must report well above 30 fps on
+a GPU; if it does not, the driver or the viewer's frame path is the cap rather than the copies.
+
+On the GPU host, from the repository root, with the display and AppImage of a heavy scene run:
+
+```
+GUI_TEST_HOST_DISPLAY="$DISPLAY" BENCH_GPU=1 GUI_TEST_TIMEOUT=1800 \
+  NATRON_GUI_TEST_OUT=build/bench-gpu/out/copy-orbit-after BENCH_LABEL=after \
+  Tests/gui/run-gui-test.sh tools/bench/geo_instancing_bench.py <Natron.AppImage>
+```
+
+On a cloud GPU, run the same command through the cloud-gpu skill's VM (a real Xorg on its NVIDIA
+GPU), with the AppImage staged there. The result is the `RESULT` line in `results.txt` and one JSON
+line in `<preset>.json`, both under `NATRON_GUI_TEST_OUT`.
+
+A before and after comparison runs in one sitting on one host: run the command for the AppImage
+without the change and again for the one with it, one after the other, each with its own
+`NATRON_GUI_TEST_OUT` and `BENCH_LABEL`, so the two share a GPU and driver state.
+
 ## Heavy scene fixtures
 
 `heavy_scene_make.py` generates the two scenes the scene-viewer budgets run against, under
@@ -968,3 +1004,31 @@ $V run --on <id> -- 'bash tools/bench/particle_gpu_sweep.sh baseline out before.
 ```
 
 Pass a second AppImage (`--upload after.AppImage=after.AppImage`) for a before and after table.
+
+## Geometry viewer drag bench (geo_viewer_drag_bench.py)
+
+Before/after knob drags in the 3D view, a main AppImage against the Feature's, in one sitting. One
+command, no Docker; each size is one Natron launch per AppImage under a private Xvfb with
+`LD_LIBRARY_PATH` unset and a fresh HOME that has `checkForUpdates=false`:
+
+    python3 tools/bench/geo_viewer_drag_bench.py <main.AppImage> <feature.AppImage>
+
+Sizes (`--sizes`, default `box,1m,5m,scatter`): `box` drags GeoTransform translate on a cube; `<N>m`
+(`1m`, `5m`, `2.5m`) the same on a GeoPrimitive grid of about N million points; `scatter` drags
+GeoScatter count. `--reps` drags per launch (2), `--steps` knob changes per drag (10), `--rounds`
+repeats of the whole sequence (1), `--budget-min` (30) after which a launch is skipped. The estimated
+runtime is printed first (about 27 min for the defaults on the N100); builds alternate which goes first
+from size to size.
+
+It records p95 step-to-screen (knob change to the first frame presented once the viewer has taken the
+change in and caught up, polled every millisecond from the view's `natronScene*` properties), the USD
+stage's resynced paths per step, the native scene index's prim add and remove notices per step (n/a on a
+build that does not publish them) and the Hydra input dirties per step (one per dirtied prim, not per
+locator). On builds that publish `natronGeoIndexDirtied`, the native scene index's dirties per step are
+split by locator class: points-only/step (exactly `primvars/points`), points+extent/step (points plus
+the extent a move past the old bounds adds) and other/step (xform, topology or anything else). The
+Feature rows carry a points-only verdict: PASS when a translate drag (`box`, `<N>m`) sent points or
+points+extent dirties, no other dirty, and no prim add or remove notice; FAIL otherwise; n/a for main,
+for `scatter`, and where the classes are not published. Output:
+`build/bench/geo-viewer-drag-<time>/report.md` (also printed), `cells.json`, and per launch a
+`natron.log` and `drag_result.json`.

@@ -1596,7 +1596,10 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
             const std::vector<float> want = readLayer(generated, level, layer, size);
             ASSERT_EQ(want.size(), got.size());
             for (std::size_t i = 0; i < got.size(); ++i) {
-                const double tolerance = half ? halfUlp(want[i]) : 1e-6;
+                // Each rebuilt level is rounded to half before the next is built from it, so the
+                // error can grow by one half-float step per level; the step is taken at the larger
+                // of the two values because a pair straddling a binade boundary has the coarser one.
+                const double tolerance = half ? halfUlp(std::max(std::abs(double(got[i])), std::abs(double(want[i])))) * std::max(level, 1) : 1e-6;
                 ASSERT_LE(std::abs(double(got[i]) - double(want[i])), tolerance)
                     << "level " << level << " texel " << (i / 4) % std::size_t(std::max(1, size >> level)) << ", "
                     << (i / 4) / std::size_t(std::max(1, size >> level)) << " channel " << i % 4;

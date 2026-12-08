@@ -103,6 +103,60 @@ private:
 TexelPages::BaseFill meshColourBase(const std::shared_ptr<const Coverage>& coverage,
                                     const std::vector<PXR_NS::GfVec3f>& colours);
 
+/**
+ * @brief The paint space strokes are laid in for a camera, USDTexturePaintView::paintSpaceBounds() of
+ * its aspect, and the frustum that sees it.
+ **/
+struct PaintView {
+    PXR_NS::GfFrustum frustum;
+    PXR_NS::GfMatrix4d worldToCamera;
+    PXR_NS::GfMatrix4d viewProjection;
+    bool perspective = true;
+    double viewHeight = 1.;
+    double width = 1.;
+    double height = 1.;
+
+    bool init(const SceneRaster::ExplicitCamera& camera, std::string* error) WARN_UNUSED_RETURN;
+
+    // The world size of one paint-space unit at p; 0 behind a perspective camera.
+    double worldPerUnit(const PXR_NS::GfVec3d& p) const;
+
+    bool project(const PXR_NS::GfVec3d& p, double* x, double* y) const;
+
+    PXR_NS::GfRay ray(double x, double y) const;
+};
+
+/**
+ * @brief Where the Surface footprint centres a dab at paint-space (x, y): the nearest surface under
+ * it, and the world size of one paint-space unit there. False when the dab lays nothing.
+ **/
+bool surfaceCentre(const PaintMeshIndex& index,
+                   const PaintView& view,
+                   double x,
+                   double y,
+                   PXR_NS::GfVec3d* centre,
+                   double* worldPerUnit) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The GPU painter that the strokes of one paint context share, so that the meshes, the
+ * camera's depth map and the surface map stay on the device from one stroke to the next while they
+ * still hold. A stroke made without one has a painter of its own.
+ **/
+class DeviceCache {
+public:
+    struct Implementation;
+
+    DeviceCache();
+    ~DeviceCache();
+    DeviceCache(const DeviceCache&) = delete;
+    DeviceCache& operator=(const DeviceCache&) = delete;
+
+    Implementation& implementation() { return *_imp; }
+
+private:
+    std::unique_ptr<Implementation> _imp;
+};
+
 struct Context {
     const PaintMeshIndex* index = nullptr;
     // For the seam gutter: texels no target covers take the paint laid beside them.
@@ -125,12 +179,37 @@ struct Context {
      **/
     bool reuseVisibility = true;
     /**
+     * Whether a Solid stroke may be laid on the application's GPU, when it has one that can. The
+     * GPU tests visibility against a depth map, so texels beside an occlusion edge may differ from
+     * the CPU's; reuseVisibility and the visibility counters are the CPU's alone.
+     **/
+    bool gpu = true;
+    /**
      * Called with pages before the first write to any of them, so that they can be journalled; may
      * be called more than once per stroke, with pages not passed before.
      **/
     std::function<bool(const std::vector<TexelPages::PageKey>& pages, std::string* error)> beforeWrite;
     // When set and true, painting stops and paint() returns false with an empty error.
     std::function<bool()> cancelled;
+    // Shared by the strokes laid with it, one at a time or not; not part of what a stroke is laid with.
+    std::shared_ptr<DeviceCache> device;
+};
+
+// What a stroke's paint()s cost on the GPU.
+struct DeviceStats {
+    // Laying the stroke on the GPU less submitWaitNs: planning dabs, reading pages, packing uploads.
+    std::uint64_t hostNs = 0;
+    // From each submit until the device finished it.
+    std::uint64_t submitWaitNs = 0;
+    std::uint64_t submits = 0;
+    // The file bands decoded while the stroke read pages, other readers' meanwhile included.
+    std::uint64_t bandDecodes = 0;
+    std::uint64_t pagesRead = 0;
+    std::uint64_t pagesUploaded = 0;
+    std::uint64_t pagesReadBack = 0;
+    std::uint64_t surfaceChunks = 0;
+    std::uint64_t meshUploads = 0;
+    std::uint64_t depthMaps = 0;
 };
 
 /**
@@ -182,6 +261,20 @@ struct Stroke {
  **/
 bool paint(const Context& context, const Stroke& stroke, std::string* error) WARN_UNUSED_RETURN;
 
+enum BackendEnum {
+    // Not laid yet.
+    eBackendNone = 0,
+    eBackendCpu,
+    eBackendGpu
+};
+
+// Why a stroke the GPU could have laid is laid on the CPU.
+extern const char* const kFallbackNoGpu;
+extern const char* const kFallbackUnsupportedDevice;
+extern const char* const kFallbackBrush;
+extern const char* const kFallbackDeviceError;
+extern const char* const kFallbackOutOfMemory;
+
 /**
  * @brief One stroke laid into context.pages as it grows. Each paint() lays only the dabs added since
  * the one before, and leaves the pages exactly as paint() of the whole stroke would. When an earlier
@@ -222,6 +315,20 @@ public:
 
     // The pages the visibility tests kept for the sub-stroke being laid.
     std::size_t visibilityPages() const;
+
+    /**
+     * Where the stroke is laid, chosen at its first paint() and kept through its restarts; a GPU
+     * failure moves it to the CPU for good, laying it again there whole.
+     **/
+    BackendEnum backend() const;
+
+    // One of the kFallback reasons when the stroke is on the CPU though it asked for the GPU; empty otherwise.
+    const std::string& fallbackReason() const;
+
+    // How long the stroke's paint()s spent laying it on the GPU, reading the pages back included.
+    std::uint64_t deviceNs() const;
+
+    const DeviceStats& deviceStats() const;
 
 private:
     struct Implementation;

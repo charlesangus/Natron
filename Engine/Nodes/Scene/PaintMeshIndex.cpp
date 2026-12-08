@@ -26,6 +26,7 @@
 #include "PaintMeshIndex.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -205,6 +206,16 @@ struct PaintMeshIndex::Implementation {
     std::vector<SceneRaster::TriangulatedMesh> occluders;
     Key key;
     bool builtFromKey = false;
+    std::uint64_t buildId = nextBuildId();
+
+    // Unique over the process, so that an index rebuilt in place, or one made where another was,
+    // is never taken for what it held before.
+    static std::uint64_t nextBuildId()
+    {
+        static std::atomic<std::uint64_t> ids(0);
+
+        return ++ids;
+    }
 
     ~Implementation()
     {
@@ -223,6 +234,7 @@ struct PaintMeshIndex::Implementation {
         targets.clear();
         occluders.clear();
         builtFromKey = false;
+        buildId = nextBuildId();
     }
 
     bool attach(const SceneRaster::TriangulatedMesh& mesh,
@@ -429,6 +441,12 @@ bool
 PaintMeshIndex::isBuiltFrom(const Key& key) const
 {
     return _imp->builtFromKey && (_imp->key == key);
+}
+
+std::uint64_t
+PaintMeshIndex::buildId() const
+{
+    return _imp->buildId;
 }
 
 const std::vector<SceneRaster::TriangulatedMesh>&

@@ -235,6 +235,25 @@ public:
 
     static void clearBandCache();
 
+    /**
+     * @brief While one lives, the bands readFileRegion() finds or decodes on its thread stay decoded
+     * for every reader, past the cache's last few, so that threads reading many rows of a file at once
+     * decode each band once.
+     **/
+    class BandHold {
+    public:
+        BandHold();
+        ~BandHold();
+        BandHold(const BandHold&) = delete;
+        BandHold& operator=(const BandHold&) = delete;
+
+    private:
+        friend class TexelPages;
+
+        std::vector<std::shared_ptr<void>> _bands;
+        BandHold* _outer;
+    };
+
 private:
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

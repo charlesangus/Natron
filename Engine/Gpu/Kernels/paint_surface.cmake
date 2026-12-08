@@ -1,0 +1,2 @@
+slang_add_raster(paint_surface Kernels/paint_surface.slang VERTEX paintSurfaceVertex FRAGMENT paintSurfaceFragment REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(paint_surface_store Kernels/paint_surface_store.slang ENTRY paint_surface_store REGISTRY NatronGpu)

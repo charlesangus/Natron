@@ -757,9 +757,12 @@ TEST_F(ParticleNoiseTest, ForceAddsScaledField)
         ASSERT_TRUE(ParticleNoise::apply(b, ParticleForceCommonParams(), p, NULL, &error)) << error;
         const std::vector<Vec3> force = vectors(b.detail(), kGeoParticleAttrForce);
         ASSERT_EQ(at.size(), force.size());
+        // The node samples the stored float positions; the derivatives' central differences turn the
+        // rounding of 0.1 to float into more than the tolerance once scaled by 6.
+        const std::vector<Vec3> stored = positions(b.detail());
         double size = 0.;
         for (std::size_t i = 0; i < at.size(); ++i) {
-            const Vec3 value = field(f, at[i]);
+            const Vec3 value = field(f, stored[i]);
             expectVec({ 6. * value[0], 6. * value[1], 6. * value[2] }, force[i], 1e-5, "force " + std::to_string(i));
             size += length(value);
         }

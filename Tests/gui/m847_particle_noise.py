@@ -1,7 +1,7 @@
 """ParticleNoise as a user reaches it: from the Nodes menu's Particles > Forces, in a ParticleLoop, in 3D and 2D.
 
 3D: the default GeoPrimitive grid is selected and Particles > ParticleLoop is triggered. ParticleNoise is
-chosen from Particles > Forces on defaults and wired between the ParticleEmit and the ParticleLoopEnd;
+chosen from Particles > Forces on defaults with the ParticleEmit selected, which inserts it before the ParticleLoopEnd;
 the Viewer plays frames 1 to 48 on the ParticleLoopEnd, and a GeoToUSD behind it is flattened to read the
 particle positions.
 2D: a Constant is selected and ParticleLoop is triggered again; a ParticleNoise from the same menu goes
@@ -235,7 +235,7 @@ try:
         require(ok, "choosing %s builds %s" % (PAIR_KIND, first_name))
 
     def insert_noise(emitter, end, name):
-        """Chooses ParticleNoise from Particles > Forces with the emitter selected and wires it between the emitter and end."""
+        """Chooses ParticleNoise from Particles > Forces with the emitter selected; the menu inserts it between the emitter and end."""
         app.clearSelection()
         app.selectNode(emitter, True)
         action = noise_action()
@@ -245,8 +245,8 @@ try:
         ok = yield ("until", lambda: app.getNode(name) is not None, POLL_TIMEOUT_S)
         require(ok, "choosing %s from the menu creates %s" % (NOISE_ID, name))
         noise = app.getNode(name)
-        require(noise.connectInput(0, emitter), "connect the ParticleEmit into %s" % name)
-        require(end.connectInput(0, noise), "connect %s into the ParticleLoopEnd" % name)
+        require(input_name(noise, 0) == emitter.getScriptName() and input_name(end, 0) == name,
+                "the menu inserts %s between the ParticleEmit and the ParticleLoopEnd (%r, %r)" % (name, input_name(noise, 0), input_name(end, 0)))
         check(noise.getPluginID() == NOISE_ID, "%s is a %s (%s)" % (name, NOISE_ID, noise.getPluginID()))
 
     app.getProjectParam("frameRange").set(1, LAST_FRAME)
@@ -363,8 +363,6 @@ try:
         require(begin is not None and end is not None and emitter is not None, "the 3D loop was built")
         yield from insert_noise(emitter, end, "ParticleNoise2")
         noise = app.getNode("ParticleNoise2")
-        check(input_name(noise, 0) == emitter.getScriptName() and input_name(end, 0) == noise.getScriptName(),
-              "the noise sits between the ParticleEmit and the ParticleLoopEnd (%r, %r)" % (input_name(noise, 0), input_name(end, 0)))
 
         section("3D playback")
         to_usd = make("GeoToUSD", 300, 850)

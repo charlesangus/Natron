@@ -397,6 +397,12 @@ public:
     static std::uint64_t ghostRasterCount();
 
     /**
+     * @brief How many times every LensFlare in the process has drawn the flare for a render
+     * action, whatever planes it drew.
+     **/
+    static std::uint64_t drawCount();
+
+    /**
      * @brief The layer that carries output, which is neither Comp nor Diagram: RGB, the
      * single-channel images repeated in all three.
      **/
@@ -407,6 +413,12 @@ public:
                                              const RenderScale& scale,
                                              ViewIdx view,
                                              RectD* rod) OVERRIDE WARN_UNUSED_RETURN;
+
+    // Every plane of a render comes from one drawFlare(), so they are rendered in one action.
+    virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
 
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
 

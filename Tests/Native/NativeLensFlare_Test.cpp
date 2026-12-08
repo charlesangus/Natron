@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <iostream>
 #include <list>
 #include <map>
 #include <memory>
@@ -1249,6 +1250,97 @@ TEST_F(NativeLensFlareTest, DiagramRegionIsTheDiagramSizeAtTheOrigin)
     EXPECT_EQ(rasters, LensFlare::ghostRasterCount());
 }
 
+namespace {
+
+// Colour first, then every layer the node produces.
+std::list<ImageLayerDesc>
+allPlanes()
+{
+    std::list<ImageLayerDesc> planes;
+
+    planes.push_back(ImageLayerDesc::getRGBAComponents());
+    for (const LensFlareOutputEnum output : kLayerOutputs) {
+        planes.push_back(LensFlare::outputLayer(output));
+    }
+
+    return planes;
+}
+
+void
+expectEachPlaneAloneEqualsAllPlanesTogether(const NodePtr& node,
+                                            const RectI& window,
+                                            const std::string& what)
+{
+    const std::list<ImageLayerDesc> layers = allPlanes();
+    const std::vector<RenderedPlane> together = renderLayers(node, window, layers);
+
+    ASSERT_EQ(layers.size(), together.size()) << what;
+    std::size_t p = 0;
+    for (const ImageLayerDesc& layer : layers) {
+        const std::string id = what + " " + layer.getLayerID();
+        const std::vector<RenderedPlane> alone = renderLayers(node, window, std::list<ImageLayerDesc>(1, layer));
+        ASSERT_EQ(1u, alone.size()) << id;
+        ASSERT_EQ(alone[0].layer.getLayerID(), together[p].layer.getLayerID()) << id;
+        ASSERT_EQ(alone[0].channels, together[p].channels) << id;
+        ASSERT_EQ(alone[0].pixels.size(), together[p].pixels.size()) << id;
+        const std::size_t nComps = alone[0].channels.size();
+        for (std::size_t i = 0; i < alone[0].pixels.size(); ++i) {
+            ASSERT_EQ(alone[0].pixels[i], together[p].pixels[i]) << id << " pixel " << i / nComps << " channel " << i % nComps;
+        }
+        ++p;
+    }
+}
+
+} // namespace
+
+TEST_F(NativeLensFlareTest, EachPlaneAloneEqualsAllPlanesInOneRequest)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+
+    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, kLensFlareOutputComp);
+
+    ASSERT_TRUE(setKnobValues(node, kLensFlareParamDiagramSize, { 320., 160. }));
+    ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputDiagram)));
+    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, kLensFlareOutputDiagram);
+}
+
+TEST_F(NativeLensFlareTest, TargetChannelsMaskOnlyTheTargetPlaneOfAManyPlaneRequest)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+    KnobLayerSelectPtr layerSelect = std::dynamic_pointer_cast<KnobLayerSelect>(node->getLayerKnob());
+    ASSERT_TRUE(layerSelect != nullptr);
+    layerSelect->setChannels(std::vector<std::string>(1, "R"));
+    const std::size_t count = (std::size_t)kFrame.width() * kFrame.height();
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputFlare));
+    const std::vector<RenderedPlane> planes = renderLayers(node, kFrame, layers);
+    ASSERT_EQ(2u, planes.size());
+    ASSERT_EQ(count * 4, planes[0].pixels.size());
+    ASSERT_EQ(count * 3, planes[1].pixels.size());
+    double red = 0.;
+    double flareGreen = 0.;
+    for (std::size_t i = 0; i < count; ++i) {
+        red += planes[0].pixels[i * 4];
+        ASSERT_EQ(0.f, planes[0].pixels[i * 4 + 1]) << "green of pixel " << i;
+        ASSERT_EQ(0.f, planes[0].pixels[i * 4 + 2]) << "blue of pixel " << i;
+        flareGreen += planes[1].pixels[i * 3 + 1];
+    }
+    EXPECT_GT(red, 0.) << "the selected channel is black";
+    EXPECT_GT(flareGreen, 0.) << "the flare layer took the target layer's channels";
+
+    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, "red only");
+}
+
 // This case asserts a wall-clock bound, so it forms its own suite and runs alone while the rest of the fixture's cases run in parallel.
 class NativeLensFlareTiming : public NativeLensFlareTest { };
 
@@ -1332,4 +1424,30 @@ TEST_F(NativeLensFlareTiming, AnAbortMidRenderReturnsWithinASecond)
     EXPECT_LT(LensFlare::traceCount(), before + 6) << "every light was traced before the abort";
     const double ms = (returnedAtNs - abortedAtNs.load()) / 1e6;
     EXPECT_LT(ms, 1000.) << "the render returned " << ms << " ms after the abort";
+}
+
+TEST_F(NativeLensFlareTiming, AllPlanesRenderInOneDraw)
+{
+    resetProject();
+    appPTR->clearAllCaches();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+    node->getEffectInstance()->purgeCaches();
+
+    typedef std::chrono::steady_clock Clock;
+    const std::list<ImageLayerDesc> layers = allPlanes();
+    const std::uint64_t draws = LensFlare::drawCount();
+    const std::uint64_t rasters = LensFlare::ghostRasterCount();
+    const std::uint64_t traces = LensFlare::traceCount();
+    const Clock::time_point start = Clock::now();
+    const std::vector<RenderedPlane> planes = renderLayers(node, kFrame, layers);
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+
+    std::cout << "[ lensflare ] " << layers.size() << " planes in one request: " << ms << " ms, "
+              << LensFlare::drawCount() - draws << " draws, " << LensFlare::ghostRasterCount() - rasters << " ghost rasters, "
+              << LensFlare::traceCount() - traces << " traces" << std::endl;
+    ASSERT_EQ(layers.size(), planes.size());
+    EXPECT_EQ(draws + 1, LensFlare::drawCount()) << "the planes were not drawn together";
 }

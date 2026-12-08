@@ -1748,7 +1748,8 @@ public:
 
     bool getThreadLocalRotoPaintTreeNodes(NodesList* nodes) const;
 
-
+    // A multi-planar effect is handed every plane of a render in one render action. Unless it has
+    // a host layer knob, it also plans its own planes and gets no per-plane channels.
     virtual bool isMultiPlanar() const
     {
         return false;
@@ -1870,6 +1871,9 @@ public:
         bool useOpenGL;
         EffectInstance::OpenGLContextEffectDataPtr glContextData;
         std::bitset<4> processChannels;
+        // The channels processed on each output plane, for an effect handed several planes in one
+        // action; a plane missing from it takes processChannels.
+        ProcessChannelsPerPlaneMap processChannelsPerPlane;
     };
 
     // A deep input is fetched once per time getFramesNeeded() asked for, so an input's deep

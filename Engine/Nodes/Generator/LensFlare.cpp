@@ -1340,6 +1340,7 @@ private:
 namespace {
 std::atomic<std::uint64_t> lensFlareTraces(0);
 std::atomic<std::uint64_t> lensFlareGhostRasters(0);
+std::atomic<std::uint64_t> lensFlareDraws(0);
 
 void
 appendKey(std::vector<std::uint64_t>* key,
@@ -1464,6 +1465,12 @@ std::uint64_t
 LensFlare::ghostRasterCount()
 {
     return lensFlareGhostRasters.load();
+}
+
+std::uint64_t
+LensFlare::drawCount()
+{
+    return lensFlareDraws.load();
 }
 
 const ImageLayerDesc&
@@ -1956,7 +1963,13 @@ LensFlare::renderOp(const RenderActionArgs& args,
         // runStagesCpu writes one row function into every output plane, so each plane gets a pass of its own.
         RenderActionArgs single = args;
         single.outputLayers.assign(1, plane);
-        const StatusEnum status = runStagesCpu(*this, plan, single, StageRowFn(row));
+        const ProcessChannelsPerPlaneMap::const_iterator channels = args.processChannelsPerPlane.find(plane.first);
+        if (channels != args.processChannelsPerPlane.end()) {
+            single.processChannels = channels->second;
+        }
+        StagePlan planePlan = plan;
+        planePlan.processChannels = single.processChannels;
+        const StatusEnum status = runStagesCpu(*this, planePlan, single, StageRowFn(row));
         if (status != eStatusOK) {
             return status;
         }
@@ -2066,6 +2079,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
                      const std::function<bool()>& aborted,
                      const Buffers& buffers)
 {
+    ++lensFlareDraws;
     const LensFlareOp& flare = op();
     const KnobReader reader(args.time, args.view);
     LensFlareOp::Params params = bakeParams(flare, reader);

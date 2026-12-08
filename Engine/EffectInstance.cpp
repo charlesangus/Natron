@@ -3694,6 +3694,20 @@ EffectInstance::Implementation::tiledRenderingFunctor(const RectToRender& rectTo
     }
 } // EffectInstance::tiledRenderingFunctor
 
+// Whether the host's layer knob plans the effect's planes and the channels of each, as for every
+// effect that is not multi-planar. A multi-planar effect with a layer knob is planned the same way
+// and only differs in being handed all its planes in one render action; one without plans its own.
+static bool
+hostPlansPlanes(const EffectInstance& effect)
+{
+    if (!effect.isMultiPlanar()) {
+        return true;
+    }
+    const NodePtr node = effect.getNode();
+
+    return node && node->getLayerKnob();
+}
+
 // The channels the node processes on the given output plane: the layer knob's bits for that
 // plane, else the node-wide bits (nodes without a layer knob, and planes rendered because the
 // selection resolved to nothing).
@@ -3841,6 +3855,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
     RenderActionArgs actionArgs;
     actionArgs.byPassCache = byPassCache;
     actionArgs.processChannels = processChannels;
+    actionArgs.processChannelsPerPlane = layers.processChannelsPerPlane;
     actionArgs.mappedScale = RenderScale::fromMipmapLevel(firstLayer.renderMappedImage->getMipmapLevel());
     assert(isSupportedRenderScale(_publicInterface->supportsRenderScaleMaybe(), actionArgs.mappedScale));
     actionArgs.originalScale = RenderScale::fromMipmapLevel(mipmapLevel);
@@ -3849,6 +3864,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
 
     std::list<std::pair<ImageLayerDesc, ImagePtr>> tmpLayers;
     bool multiPlanar = _publicInterface->isMultiPlanar();
+    const bool planesInClipLayout = hostPlansPlanes(*_publicInterface);
 
     actionArgs.roi = renderMappedRectToRender;
 
@@ -4023,7 +4039,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
          * This is also needed if the plug-in does not support the number of components of the renderMappedImage
          */
         ImageLayerDesc prefComp;
-        if (multiPlanar) {
+        if (!planesInClipLayout) {
             prefComp = _publicInterface->getNode()->findClosestSupportedComponents( -1, it->second.renderMappedImage->getComponents() );
         } else {
             prefComp = outputClipPrefsComps;
@@ -6744,11 +6760,10 @@ EffectInstance::computeComponentsNeededAndProduced(double time,
         return;
     }
 
-    if ( !isMultiPlanar() ) {
+    if (hostPlansPlanes(*this)) {
         getComponentsNeededDefault(time, view, comps, passThroughLayers, passThroughTime, passThroughView, processChannels, processChannelsPerPlane, passThroughInputNb);
         return;
     }
-
 
     // call the getClipComponents action
 

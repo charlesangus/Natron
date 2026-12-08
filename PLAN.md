@@ -1025,6 +1025,15 @@ future core work has solid ground to build on.
 
 
 
+- **F33 - Graph Diff And Merge UAT round 4 (user, 2026-12-08):** round-4 build 71bcf492ce, not accepted; Needs stays uat.
+  - **Spurious changes:** a "renamed" report on a node the user never renamed; a Transform shown as changed <value>-<default> with no edit and no input change; Roto shapes still reported changed. "Revert Local Changes" does nothing on these.
+  - **Moved:** don't report moves or draw ghosts for them; show the nodes at their new positions during the comparison and the update.
+  - **Popover:** clean it up. Heading is the node name, then a knob table: one row per knob label, with columns Ours, Theirs, a Use Ours button and a Use Theirs button. Below the table: "Ours for All" and "Theirs for All". Larger margins.
+  - **Template membership:** any node created inside the template's hull joins the template.
+  - **Merge bar:** may wrap to two lines rather than cut things off. Compress its buttons with icons (previous/next arrows, a rewind-style icon for Revert Local Changes, etc.), with options shown to the user. Show a small legend of what the colours and marks mean.
+  - **Locally deleted nodes:** an update to a version that still has nodes the user deleted locally must show them in the update preview, not only in the compare.
+  - **Name and label (user rule):** a node always shows its script name on the first line, under every circumstance, and its label on a separate line below. Nothing may make the first line show anything else. Fix it in F33.
+  - **Node creation:** normal (non-template) node creation avoiding overlap is out of scope for F33; leave it.
 - **M265 - Native Expression Evaluator — parked (user, 2026-12-03):** kept for future reference, blocked and unclaimed, and untagged from F12 - Expression Speed so F12 can ship without it (user). M264 - Expression Result Cache measured cold first-frame expression time at 5,000 mixed nodes at 54.4 ms, under the 100 ms threshold; revisit only if real projects show expression time mattering. Unblock by a human decision.
 
 

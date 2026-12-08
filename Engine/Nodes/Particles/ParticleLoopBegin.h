@@ -57,7 +57,7 @@ public:
                        "what the simulation starts from at Start Frame; emitters in the body add to it. Emitter "
                        "geometry goes into a ParticleEmit's Source, not into this node. Outside a cook of the "
                        "loop it outputs its input.",
-        .grouping = PLUGIN_GROUP_3D "/Particles",
+        .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-loop.svg",

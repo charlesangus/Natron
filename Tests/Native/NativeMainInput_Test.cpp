@@ -40,6 +40,8 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Deep/DeepConstant.h"
+#include "Engine/Nodes/Deep/DeepMerge.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Geometry/GeoAttribTransfer.h"
@@ -130,12 +132,14 @@ protected:
     }
 
     /**
-     * @brief Connects mainStream to input 0 of a new pluginID node and sideStream to input 1,
-     * disables it and checks that it passes mainStream through. Returns the node.
+     * @brief Connects mainStream to input mainInput of a new pluginID node and sideStream to the
+     * other of inputs 0 and 1, disables it and checks that it passes mainStream through.
+     * Returns the node.
      **/
     NodePtr expectDisabledPassesInputZero(const char* pluginID,
                                           const NodePtr& mainStream,
-                                          const NodePtr& sideStream)
+                                          const NodePtr& sideStream,
+                                          int mainInput = 0)
     {
         NodePtr node = add(pluginID);
         EXPECT_TRUE(mainStream != NULL);
@@ -144,20 +148,20 @@ protected:
             return NodePtr();
         }
         const std::string what = pluginID;
-        connectNodes(mainStream, node, 0, true);
-        connectNodes(sideStream, node, 1, true);
+        connectNodes(mainStream, node, mainInput, true);
+        connectNodes(sideStream, node, 1 - mainInput, true);
         node->getDisabledKnob()->setValue(true);
         const EffectInstancePtr effect = node->getEffectInstance();
 
-        EXPECT_EQ(0, effect->getMainInput()) << what;
-        EXPECT_EQ(0, node->getPreferredInput()) << what;
+        EXPECT_EQ(mainInput, effect->getMainInput()) << what;
+        EXPECT_EQ(mainInput, node->getPreferredInput()) << what;
         EXPECT_TRUE(node->getPreferredInputNode() == mainStream) << what;
         EXPECT_TRUE(effect->getNearestNonDisabled(kTime) == mainStream->getEffectInstance()) << what;
         double inputTime = 0.;
         ViewIdx inputView(0);
         int inputNb = -2;
         EXPECT_TRUE(effect->isIdentity_public(false, effect->getRenderHash(), kTime, RenderScale::identity, RectI(), ViewIdx(0), &inputTime, &inputView, &inputNb)) << what;
-        EXPECT_EQ(0, inputNb) << what;
+        EXPECT_EQ(mainInput, inputNb) << what;
         EXPECT_DOUBLE_EQ(kTime, inputTime) << what;
 
         return node;
@@ -166,13 +170,14 @@ protected:
     // Disconnects mainStream from node: a disabled node without its main stream passes no input
     // rather than a side one, and a node created after a selected one takes it as its main stream.
     void expectNoPassThroughWithoutMain(const NodePtr& node,
-                                        const NodePtr& mainStream)
+                                        const NodePtr& mainStream,
+                                        int mainInput = 0)
     {
         const std::string what = node->getPluginID();
         disconnectNodes(mainStream, node, true);
         EXPECT_EQ(-1, node->getPreferredInput()) << what;
         EXPECT_TRUE(node->getPreferredInputNode() == NULL) << what;
-        EXPECT_EQ(0, node->getPreferredInputForConnection()) << what;
+        EXPECT_EQ(mainInput, node->getPreferredInputForConnection()) << what;
     }
 
     void expectGeometryNode(const char* pluginID)
@@ -224,6 +229,14 @@ TEST_F(NativeMainInputTest, MetadataCopyPassesA)
     NodePtr node = expectDisabledPassesInputZero(PLUGINID_NATRON_METADATACOPY, mainStream, add(PLUGINID_NATRON_CHECKERBOARD));
     ASSERT_TRUE(node != NULL);
     expectNoPassThroughWithoutMain(node, mainStream);
+}
+
+TEST_F(NativeMainInputTest, DeepMergePassesB)
+{
+    NodePtr mainStream = add(PLUGINID_NATRON_DEEPCONSTANT);
+    NodePtr node = expectDisabledPassesInputZero(PLUGINID_NATRON_DEEPMERGE, mainStream, add(PLUGINID_NATRON_DEEPCONSTANT), 1);
+    ASSERT_TRUE(node != NULL);
+    expectNoPassThroughWithoutMain(node, mainStream, 1);
 }
 
 TEST_F(NativeMainInputTest, USDReferencePassesTheScene)

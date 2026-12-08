@@ -6,11 +6,12 @@ Sections:
   - registry: every particle plug-in the menu should list is registered;
   - particles: the 3D/Particles submenu's plug-in-owned entries are, in order, the ParticleLoop pair
     action, ParticleEmit, ParticleEmitImage, the Forces submenu, ParticleInteract, ParticleCollide,
-    ParticleKill, ParticleWrangle, ParticleRender, then the unlisted ParticleLoopBegin and
-    ParticleLoopEnd by text; no force node sits directly under it;
+    ParticleKill, ParticleWrangle, ParticleRender; neither ParticleLoopBegin nor ParticleLoopEnd
+    is listed, and no force node sits directly under it;
+  - loop: the Loop submenu lists ParticleLoopBegin and ParticleLoopEnd, each with an icon;
   - forces: the Forces submenu lists exactly the seven force nodes, by text, and nothing else;
-  - icons: every plug-in-owned entry in both submenus, the Forces submenu entry and the Particles
-    submenu entry in 3D have a non-null icon.
+  - icons: every plug-in-owned entry in both submenus (the ParticleLoop pair action included), the
+    Forces submenu entry and the Particles submenu entry in 3D have a non-null icon.
 
 Shots: m820-particles-menu.png (the open Particles submenu), m820-forces-menu.png (the open Forces
 submenu).
@@ -41,8 +42,10 @@ FORCE_IDS = [
 # Plug-in entries are keyed by ID, the pair action by "pair:<kind>" and a submenu by "menu:<grouping>".
 PARTICLES_ORDER = [
     "pair:" + LOOP_PAIR, "ParticleEmit", "ParticleEmitImage", "menu:" + FORCES_GROUPING, "ParticleInteract",
-    "ParticleCollide", "ParticleKill", "ParticleWrangle", "ParticleRender", "ParticleLoopBegin", "ParticleLoopEnd",
+    "ParticleCollide", "ParticleKill", "ParticleWrangle", "ParticleRender",
 ]
+LOOP_PATH = ["Loop"]
+LOOP_PLUGIN_IDS = ["ParticleLoopBegin", "ParticleLoopEnd"]
 
 try:
     import NatronGui
@@ -113,7 +116,7 @@ try:
 
         gt.section("registry")
         registered = set(NatronGui.natron.getPluginIDs())
-        wanted = [k for k in PARTICLES_ORDER if ":" not in k] + FORCE_IDS
+        wanted = [k for k in PARTICLES_ORDER if ":" not in k] + FORCE_IDS + LOOP_PLUGIN_IDS
         missing = [i for i in wanted if i not in registered]
         require(not missing, "every particle plug-in is registered", repr(missing))
 
@@ -126,9 +129,18 @@ try:
         check(keys == PARTICLES_ORDER, "3D/Particles lists its entries in loop-building order (got %r)" % keys)
         texts = [a.text() for a in entries]
         check(texts[:1] == [LOOP_PAIR], "the first entry is the %s pair action (got %r)" % (LOOP_PAIR, texts[:1]))
-        stray = sorted(set(keys) & set(FORCE_IDS))
+        stray = sorted(set(keys) & (set(FORCE_IDS) | set(LOOP_PLUGIN_IDS)))
         check(not stray, "no force node is listed directly under 3D/Particles (%r)" % stray)
         yield from show_and_shoot(particles, "m820-particles-menu.png")
+
+        gt.section("loop")
+        loop = menu_at(LOOP_PATH)
+        require(loop is not None, "the nodes menu has a Loop submenu")
+        loop_entries = owned_entries(loop)
+        loop_keys = [entry_key(a) for a in loop_entries]
+        report("NOTE Loop entries: %r" % loop_keys)
+        for plugin_id in LOOP_PLUGIN_IDS:
+            check(loop_keys.count(plugin_id) == 1, "the Loop menu lists %s once (got %r)" % (plugin_id, loop_keys))
 
         gt.section("forces")
         forces = submenu_named(particles, FORCES_GROUPING)
@@ -150,9 +162,9 @@ try:
             check(len(holder) == 1 and not holder[0].icon().isNull(), "the %s submenu entry has an icon" % grouping)
         for a in entries + force_entries:
             check(not a.icon().isNull(), "%s has an icon" % entry_key(a))
-        for plugin_id in ("ParticleLoopBegin", "ParticleLoopEnd"):
-            action = [a for a in entries if entry_key(a) == plugin_id]
-            check(len(action) == 1 and not action[0].icon().isNull(), "%s has an icon" % plugin_id)
+        for plugin_id in LOOP_PLUGIN_IDS:
+            action = [a for a in loop_entries if entry_key(a) == plugin_id]
+            check(len(action) == 1 and not action[0].icon().isNull(), "%s has an icon in the Loop menu" % plugin_id)
 
         faulthandler.cancel_dump_traceback_later()
 

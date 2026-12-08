@@ -1633,6 +1633,29 @@ refreshPluginActionProperties(QAction* action,
     action->setProperty(kNodesMenuPropShortcut, plugin ? shortcutText(*plugin) : QString());
 }
 
+// A pair listed outside its begin node's menu has no begin action beside it to take the icon from.
+QIcon
+pluginMenuIcon(const Plugin* plugin)
+{
+    const QString iconPath = plugin ? plugin->getIconFilePath() : QString();
+
+    if (iconPath.isEmpty() || !QFile::exists(iconPath)) {
+        return QIcon();
+    }
+    const int menuSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
+    if (ThemedIcon::isSvgPath(iconPath)) {
+        return ThemedIcon::icon(iconPath, menuSize);
+    }
+    QPixmap pix(iconPath);
+    if (!pix.isNull() && (std::max(pix.width(), pix.height()) != menuSize)) {
+        pix = pix.scaled(menuSize, menuSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    QIcon icon;
+    icon.addPixmap(pix);
+
+    return icon;
+}
+
 // A pair takes its begin node's colour. The begin's shortcut creates the begin alone, so the pair shows none.
 void
 refreshLoopPairActionProperties(QAction* action,
@@ -2285,6 +2308,10 @@ GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
         }
         if (exists) {
             continue;
+        }
+
+        if (icon.isNull()) {
+            icon = pluginMenuIcon(begin);
         }
 
         QAction* action = new QAction(menu);

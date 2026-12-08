@@ -77,7 +77,7 @@ public:
                        "the substep's time in seconds to age, removes the points whose age is past their life or "
                        "whose dead is set, and clears force. An absent mass is 1. Start Frame, Substeps, the "
                        "simulation cache and the loop variables are those of GeoSolverEnd.",
-        .grouping = PLUGIN_GROUP_3D "/Particles",
+        .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-loop.svg",

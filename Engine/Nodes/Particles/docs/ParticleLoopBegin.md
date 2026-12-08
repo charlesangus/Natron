@@ -6,6 +6,9 @@ ParticleLoopBegin opens a particle loop, which the ParticleLoopEnd below it clos
 between them are the loop's body: they cook once per substep and act on the particles, which are
 the points of the geometry.
 
+The ParticleLoopBegin and ParticleLoopEnd nodes are listed on their own in the Nodes menu's Loop
+submenu, beside the other loop nodes.
+
 ## Building a particle loop
 
 Select the geometry the particles should come from, or an image, and choose **ParticleLoop**

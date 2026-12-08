@@ -122,6 +122,22 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
   `natron:renderer`, Natron Utility when it names none (Storm if Natron Utility
   cannot load here). A renderer that is not installed is marked unavailable,
   and rendering with it is an error that says why.
+- Progressive (`progressive`): on by default. Natron Utility, Cycles and MoonRay
+  show the viewer their image as it gathers samples, each pass replacing the
+  last, until it reaches the samples the render settings ask for; the last pass
+  is the final image. This holds when nodes sit between the USDRender and the
+  viewer too: they compute again for each pass, and the viewer's counter shows
+  the samples of the nearest refining USDRender upstream. Off, the viewer waits
+  for the final samples. Renders for a file always wait for them.
+- Pause Refinement (`pauseRefinement`): holds the viewer on the pass it shows.
+  Turning it off continues from the samples already gathered.
+- Playback Samples (`playbackSamples`): First Pass, the default, shows one quick
+  pass for each frame while playing and refines the frame playback stops on.
+  Final Samples waits for every frame's final samples.
+
+None of these three changes the rendered image, so editing them does not
+restart a render. They are greyed out when the renderer is Storm, which renders
+in one pass.
 
 The renderer is chosen in this order:
 

@@ -1716,6 +1716,8 @@ struct GeoUsdConvert::PropertyPlan {
     const GeoUsdType* type = nullptr;
     bool toTexCoord2 = false;
     bool toFloat32 = false;
+    // pscale is a radius and widths a diameter.
+    bool radiusToWidth = false;
     bool dictJson = false;
     VtValue staticDefault;
     bool relationship = false;
@@ -3196,11 +3198,10 @@ GeoUsdConvert::planProperties(Partition& p)
                 plan.typeName = n->Color3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoColour);
             } else if (!plan.custom && name == "pscale" && (f32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 1 && widthsAllowed) {
-                // Widths equal pscale with no factor of two, as common USD importers convert pscale.
                 plan.name = UsdGeomTokens->widths;
                 plan.typeName = n->FloatArray;
                 plan.type = findExportType(eGeoStorageFloat32, 1, eGeoTypeInfoNone);
-                plan.toFloat32 = !f32;
+                plan.radiusToWidth = true;
             } else {
                 plan.name = TfToken((plan.custom ? std::string() : std::string("primvars:")) + TfMakeValidIdentifier(name));
                 if (a.storage() == eGeoStorageDict) {
@@ -4756,9 +4757,9 @@ GeoUsdConvert::carryUnchangedValues(const GeoUsdConvert& previous,
     take(p.path.AppendProperty(UsdGeomTokens->faceVertexIndices));
     take(p.path.AppendProperty(UsdGeomTokens->faceVertexCounts));
     take(p.path.AppendProperty(UsdGeomTokens->curveVertexCounts));
-    if (samePagesAt(od.position(), d.position(), pages->points)) {
+    const bool samePositions = samePagesAt(od.position(), d.position(), pages->points);
+    if (samePositions) {
         take(p.path.AppendProperty(UsdGeomTokens->points));
-        take(p.path.AppendProperty(UsdGeomTokens->extent));
     }
     const std::vector<std::size_t> detailPages { 0 };
     const auto pagesOfClass = [&](GeoAttribClassEnum cls) -> const std::vector<std::size_t>& {
@@ -4776,7 +4777,7 @@ GeoUsdConvert::carryUnchangedValues(const GeoUsdConvert& previous,
         return detailPages;
     };
     const auto samePlan = [](const PropertyPlan& a, const PropertyPlan& b) {
-        return a.typeName == b.typeName && a.variability == b.variability && a.interpolation == b.interpolation && a.elementSize == b.elementSize && a.source == b.source && a.cls == b.cls && a.attribute == b.attribute && a.type == b.type && a.toTexCoord2 == b.toTexCoord2 && a.toFloat32 == b.toFloat32 && a.dictJson == b.dictJson && a.staticDefault == b.staticDefault && a.relationship == b.relationship && a.targets == b.targets && a.asset == b.asset && a.boolean == b.boolean && a.indexed == b.indexed && a.isIndices == b.isIndices && a.defaultOnly == b.defaultOnly && a.firstOnly == b.firstOnly && a.singleValue == b.singleValue && a.custom == b.custom;
+        return a.typeName == b.typeName && a.variability == b.variability && a.interpolation == b.interpolation && a.elementSize == b.elementSize && a.source == b.source && a.cls == b.cls && a.attribute == b.attribute && a.type == b.type && a.toTexCoord2 == b.toTexCoord2 && a.toFloat32 == b.toFloat32 && a.radiusToWidth == b.radiusToWidth && a.dictJson == b.dictJson && a.staticDefault == b.staticDefault && a.relationship == b.relationship && a.targets == b.targets && a.asset == b.asset && a.boolean == b.boolean && a.indexed == b.indexed && a.isIndices == b.isIndices && a.defaultOnly == b.defaultOnly && a.firstOnly == b.firstOnly && a.singleValue == b.singleValue && a.custom == b.custom;
     };
     for (const PropertyPlan& plan : p.properties) {
         const auto before = std::find_if(old.properties.begin(), old.properties.end(), [&](const PropertyPlan& o) {
@@ -4806,6 +4807,18 @@ GeoUsdConvert::carryUnchangedValues(const GeoUsdConvert& previous,
         if (sameGroup(od.findGroup(eGeoAttribClassPrimitive, groupName), d.findGroup(eGeoAttribClassPrimitive, groupName))) {
             take(p.path.AppendChild(name).AppendProperty(UsdGeomTokens->indices));
         }
+    }
+    // Points and curves pad their extent by their widest width.
+    bool sameWidths = true;
+    if (p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind)) {
+        for (const PropertyPlan& plan : p.properties) {
+            if (plan.name == UsdGeomTokens->widths && plan.source == eGeoUsdSourceAttribute && !carried->count(p.path.AppendProperty(plan.name))) {
+                sameWidths = false;
+            }
+        }
+    }
+    if (samePositions && sameWidths) {
+        take(p.path.AppendProperty(UsdGeomTokens->extent));
     }
     std::shared_ptr<const std::vector<std::size_t>> meshPoints;
     {
@@ -5007,6 +5020,9 @@ GeoUsdConvert::buildValues(const Partition& p,
     };
     const std::vector<std::size_t>* pointList = &pointElems;
     std::shared_ptr<const std::vector<std::size_t>> keptPoints;
+    // Left empty when points and extent are carried: the carried extent is only kept with
+    // unchanged widths, so it is already padded.
+    VtVec3fArray points;
     if (p.kind == eGeoUsdPrimOverride) {
         if (!p.unmoved) {
             setTransformValues(values, p.path, ownTransform(p), p.commonTransform);
@@ -5098,7 +5114,6 @@ GeoUsdConvert::buildValues(const Partition& p,
         const SdfPath extentPath = p.path.AppendProperty(UsdGeomTokens->extent);
         if (!(carry(pointsPath) && carry(extentPath))) {
             const std::vector<std::size_t>& elems = *pointList;
-            VtVec3fArray points;
             if (frames.empty() && !magnitudes) {
                 points = gatherPositions(d, elems);
             } else {
@@ -5232,6 +5247,22 @@ GeoUsdConvert::buildValues(const Partition& p,
         }
         std::vector<std::uint64_t> flat = gatherComponents(*a, elems);
         const std::size_t tuple = std::size_t(a->tupleSize());
+        if (plan.radiusToWidth) {
+            VtFloatArray widths(elems.size());
+            if (a->storage() == eGeoStorageFloat64) {
+                const double* src = reinterpret_cast<const double*>(flat.data());
+                for (std::size_t i = 0; i < elems.size(); ++i) {
+                    widths[i] = float(2. * src[i]);
+                }
+            } else {
+                const float* src = reinterpret_cast<const float*>(flat.data());
+                for (std::size_t i = 0; i < elems.size(); ++i) {
+                    widths[i] = 2.f * src[i];
+                }
+            }
+            values[path] = VtValue(widths);
+            continue;
+        }
         // The distinct blocks among the elements, in the order they first appear, and each
         // element's block; the blocks replace flat.
         const auto indexBlocks = [&](std::size_t blockBytes) {
@@ -5373,6 +5404,33 @@ GeoUsdConvert::buildValues(const Partition& p,
             values[path] = plan.type->pack(flat.data(), count);
         } else if (count > 0) {
             values[path] = plan.type->packOne(flat.data());
+        }
+    }
+
+    if (!points.empty() && ((p.kind == eGeoUsdPrimPoints) || isCurveKind(p.kind))) {
+        // Points and curves draw half their width beyond their positions.
+        float widest = 0.f;
+        for (const PropertyPlan& plan : p.properties) {
+            if (plan.name != UsdGeomTokens->widths) {
+                continue;
+            }
+            const VtValue* widths = &plan.staticDefault;
+            if (plan.source == eGeoUsdSourceAttribute) {
+                const auto authored = values.find(p.path.AppendProperty(plan.name));
+                widths = (authored != values.end()) ? &authored->second : nullptr;
+            }
+            if (widths && widths->IsHolding<VtFloatArray>()) {
+                for (const float width : widths->UncheckedGet<VtFloatArray>()) {
+                    widest = std::max(widest, width);
+                }
+            }
+        }
+        if (widest > 0.f) {
+            VtVec3fArray extent = extentOf(points);
+            const GfVec3f pad(0.5f * widest);
+            extent[0] -= pad;
+            extent[1] += pad;
+            values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
         }
     }
 
@@ -6580,6 +6638,32 @@ customAttributeClass(const VtValue& value,
     return eGeoAttribClassDetail;
 }
 
+// Halves widths into pscale radii, keeping double widths double so they read as a double
+// pscale; returns the type the halved value holds.
+SdfValueTypeName
+widthsToRadii(VtValue* value)
+{
+    if (value->IsHolding<VtDoubleArray>()) {
+        VtDoubleArray radii = value->UncheckedGet<VtDoubleArray>();
+        for (std::size_t i = 0; i < radii.size(); ++i) {
+            radii[i] *= 0.5;
+        }
+        *value = VtValue(radii);
+
+        return SdfValueTypeNames->DoubleArray;
+    }
+    *value = VtValue::Cast<VtFloatArray>(*value);
+    if (value->IsHolding<VtFloatArray>()) {
+        VtFloatArray radii = value->UncheckedGet<VtFloatArray>();
+        for (std::size_t i = 0; i < radii.size(); ++i) {
+            radii[i] *= 0.5f;
+        }
+        *value = VtValue(radii);
+    }
+
+    return SdfValueTypeNames->FloatArray;
+}
+
 struct ConstantRead {
     std::string name;
     SdfValueTypeName typeName;
@@ -6649,7 +6733,7 @@ collectConstants(const UsdPrim& prim,
         ConstantRead c;
         if (widths.HasAuthoredValue() && interpolation == UsdGeomTokens->constant && widths.Get(&c.value, time)) {
             c.name = "pscale";
-            c.typeName = widths.GetTypeName();
+            c.typeName = widthsToRadii(&c.value);
             constants.push_back(std::move(c));
         }
     }
@@ -7093,9 +7177,10 @@ geoUsdReadPrim(const UsdPrim& prim,
         if (widths.HasAuthoredValue() && interpolation != UsdGeomTokens->constant) {
             VtValue value;
             widths.Get(&value, time);
+            const SdfValueTypeName widthsType = widthsToRadii(&value);
             GeoAttribClassEnum cls = eGeoAttribClassPoint;
             if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {
-                readValue(target, cls, "pscale", widths.GetTypeName(), 1, value, *offsets);
+                readValue(target, cls, "pscale", widthsType, 1, value, *offsets);
             }
         }
     }

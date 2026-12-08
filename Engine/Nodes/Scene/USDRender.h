@@ -59,6 +59,11 @@
 #define kUSDRenderParamRenderPurpose "renderPurpose"
 #define kUSDRenderParamProxyPurpose "proxyPurpose"
 #define kUSDRenderParamGuidePurpose "guidePurpose"
+#define kUSDRenderParamProgressive "progressive"
+#define kUSDRenderParamPauseRefinement "pauseRefinement"
+#define kUSDRenderParamPlaybackSamples "playbackSamples"
+#define kUSDRenderPlaybackFirstPassId "firstPass"
+#define kUSDRenderPlaybackFinalSamplesId "finalSamples"
 
 // The id of the Settings Prim entry that renders with the stage's active render settings prim
 // (its renderSettingsPrimPath metadata).
@@ -233,6 +238,24 @@ public:
     // scope, once the scene is evaluated and before the summary is kept for the scope. An empty
     // hook removes it.
     static void setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook);
+
+    // The sample counts of the node's last render for a request that accepts refinement, -1 where
+    // the renderer reported none.
+    struct RefinementProgress {
+        int samples = -1;
+        int targetSamples = -1;
+        bool partial = false;
+    };
+    RefinementProgress refinementProgress() const;
+
+    // Whether Pause Refinement is on as last set, also on a render thread while the node renders.
+    bool refinementPaused() const;
+
+    /**
+     * @brief Whether a viewer asking again may get a further pass of the current frame: Progressive is on, Pause
+     * Refinement is off, and the renderer that resolves for the current frame is not Storm. Main thread only.
+     **/
+    bool mayRefine() const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -500,6 +523,32 @@ private:
     // Shows warning, or clears the node's message when it is empty.
     void showWarning(const std::string& warning);
 
+    bool progressive() const;
+
+    /**
+     * @brief Whether the render for refinement, the request's getRefinementInfo(), may return a partial pass:
+     * Progressive is on, and for a playback frame, Playback Samples is First Pass.
+     **/
+    bool refines(const AbortableRenderInfoPtr& refinement) const;
+
+    // Greys out the three refinement knobs while the renderer that resolves for the current frame
+    // is Storm. Main thread only.
+    void updateRefinementKnobs();
+
+    // Whether the renderer that resolves for the current frame is Storm; false while it is not yet known.
+    bool currentRendererIsStorm() const;
+
+    void noteRefinement(const HydraRender::Result& result);
+
+    // How many times in a row the engine refining the frame of refineKey was lost, this one counted
+    // when lost is set.
+    int engineLosses(std::uint64_t refineKey,
+                     bool lost);
+
+    // The warning a frame rendered to final after two engine losses left, until the render hash moves
+    // from hash.
+    std::string engineLossWarning(U64 hash);
+
     /**
      * @brief Shows what a render that stands left to say: the delegate's errors, else the setup's and
      * the delegate's warnings, and the device it rendered on when it named one.
@@ -514,8 +563,9 @@ private:
 
     // The output format in pixels and its pixel aspect ratio: the active prim's resolution and
     // pixel aspect ratio, the project's format without one. *overscan, when given, is the pixels a
-    // Natron Utility render adds on every side of it.
-    void outputFormat(double time, ViewIdx view, RectI* format, double* par, int* overscan = nullptr) const;
+    // Natron Utility render adds on every side of it. False when the render settings could not be
+    // read, the project's format then standing in for theirs.
+    bool outputFormat(double time, ViewIdx view, RectI* format, double* par, int* overscan = nullptr) const;
 
     // The primId table of the output at time and view (every key under kUSDRenderMetadataPrimIdPrefix)
     // under primIdTableHash(), when a render or a reader off the main thread has stored it. Without
@@ -532,6 +582,11 @@ private:
     KnobBoolWPtr _proxyPurpose;
     KnobBoolWPtr _guidePurpose;
     KnobChoiceWPtr _renderer;
+    KnobBoolWPtr _progressive;
+    KnobBoolWPtr _pauseRefinement;
+    KnobChoiceWPtr _playbackSamples;
+    // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
+    std::atomic<int> _pauseRefinementEdit { -1 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by specKey(), the last one stored, the frames the main
@@ -591,6 +646,14 @@ private:
     std::mutex _renderSetupsMutex;
     // Under _renderSetupsMutex: the setups read last, most recently used first.
     std::list<KeptRenderSetup> _renderSetups;
+    mutable std::mutex _refinementMutex;
+    // Under _refinementMutex: the counts refinementProgress() gives, the refine key whose engine
+    // losses are counted, and the engine-loss warning with the render hash it stands for.
+    RefinementProgress _refinementProgress;
+    std::uint64_t _lostRefineKey = 0;
+    int _engineLosses = 0;
+    U64 _engineLossHash = 0;
+    std::string _engineLossWarning;
 };
 
 NATRON_NAMESPACE_EXIT

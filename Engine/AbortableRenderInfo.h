@@ -143,19 +143,43 @@ public:
     /**
      * @brief Lets a progressive renderer return a partial frame for this request instead of
      * rendering to convergence; the requester then asks again until the frame converges. Set by
-     * the viewer only on current-frame requests, never on playback, writers or previews.
+     * the viewer on current-frame and playback requests, never on writers or previews.
      **/
     void setAcceptsRefinement();
 
     bool acceptsRefinement() const;
 
     /**
-     * @brief Called by a renderer that returned a partial frame under acceptsRefinement(), so the
-     * requester knows the output is not final and must not be cached. Cannot be reversed.
+     * @brief Marks this request as a frame of the viewer's playback. A renderer that refines returns at most one
+     * pass for it, and only where it is set to show playback that way; the viewer asks for no pass after it.
      **/
-    void markRefining();
+    void setPlaybackFrame();
+
+    bool isPlaybackFrame() const;
+
+    /**
+     * @brief Called by a renderer that returned a partial frame under acceptsRefinement(), so the
+     * requester knows the output is not final and must not be cached. Cannot be reversed. The
+     * source's output and the outputs of the nodes downstream of it count as refining. samples and
+     * targetSamples are what the pass holds and what the final frame will, -1 where unknown; a later
+     * call for the same source replaces them.
+     **/
+    void markRefining(const Node* source,
+                      int samples = -1,
+                      int targetSamples = -1);
 
     bool isRefining() const;
+
+    // Whether node itself returned a partial pass in this request, marked through markRefining(node).
+    bool isRefiningSource(const Node* node) const;
+
+    // The counts node gave markRefining() in this request; false where it marked none.
+    bool refiningSamples(const Node* node,
+                         int* samples,
+                         int* targetSamples) const;
+
+    // Whether effect's output in this request is not final: effect or a node upstream of it was marked refining.
+    bool isRefiningOutputOf(const EffectInstance* effect) const;
 
     /**
      * @brief Registers the thread as part of this render request. Whenever AbortableThread::setAbortInfo is called, the thread is automatically registered

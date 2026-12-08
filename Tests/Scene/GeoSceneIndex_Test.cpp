@@ -170,6 +170,33 @@ expectExtent(const HdSceneIndexPrim& prim,
     EXPECT_EQ(typed<GfVec3d>(extent.GetMax()), hi) << path;
 }
 
+// Points and curves bound their positions padded by half their widest width, as
+// UsdGeomPoints and UsdGeomCurves compute extent; the sums stay in float as the export's do.
+void
+expectWidthPaddedExtent(const HdSceneIndexPrim& prim,
+                        const VtVec3fArray& points,
+                        const std::string& path)
+{
+    ASSERT_FALSE(points.empty()) << path;
+    const VtValue widths = primvarValue(prim, HdPrimvarsSchemaTokens->widths);
+    ASSERT_TRUE(widths.IsHolding<VtFloatArray>()) << path;
+    float widest = 0.f;
+    for (const float width : widths.UncheckedGet<VtFloatArray>()) {
+        widest = std::max(widest, width);
+    }
+    ASSERT_GT(widest, 0.f) << path;
+    GfVec3f lo = points[0];
+    GfVec3f hi = points[0];
+    for (const GfVec3f& p : points) {
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], p[k]);
+            hi[k] = std::max(hi[k], p[k]);
+        }
+    }
+    const GfVec3f pad(0.5f * widest);
+    expectExtent(prim, GfVec3d(lo - pad), GfVec3d(hi + pad), path);
+}
+
 void
 boundsOf(const GeoDetail& detail,
          GfVec3d* lo,
@@ -684,7 +711,7 @@ TEST(GeoSceneIndex, LoosePointsCarryWidthsAndDisplayColor)
     EXPECT_EQ(interpolationOf(prim, displayColor), HdPrimvarSchemaTokens->vertex);
     EXPECT_EQ(roleOf(prim, displayColor), HdPrimvarSchemaTokens->color);
 
-    expectExtent(prim, GfVec3d(0., 0., 1.), GfVec3d(2., 0., 1.), path.GetString());
+    expectWidthPaddedExtent(prim, points.UncheckedGet<VtVec3fArray>(), path.GetString());
     expectIdentityWorld(prim, path.GetString());
     EXPECT_EQ(originOf(prim), path);
 }
@@ -704,7 +731,7 @@ TEST(GeoSceneIndex, APolylineIsALinearBasisCurve)
     ASSERT_TRUE(points.IsHolding<VtVec3fArray>());
     EXPECT_EQ(points.UncheckedGet<VtVec3fArray>(), VtVec3fArray({ GfVec3f(0.f, 0.f, -1.f), GfVec3f(1.f, 1.f, -1.f), GfVec3f(2.f, 4.f, -1.f) }));
     EXPECT_EQ(interpolationOf(prim, HdPrimvarsSchemaTokens->points), HdPrimvarSchemaTokens->vertex);
-    expectExtent(prim, GfVec3d(0., 0., -1.), GfVec3d(2., 4., -1.), path.GetString());
+    expectWidthPaddedExtent(prim, points.UncheckedGet<VtVec3fArray>(), path.GetString());
     expectIdentityWorld(prim, path.GetString());
     EXPECT_EQ(originOf(prim), path);
 }
@@ -817,12 +844,12 @@ TEST(GeoSceneIndex, AMovePastTheBoundsCountsAsPointsAndExtentDirties)
     EXPECT_EQ(after.other, before.other);
 }
 
-TEST(GeoSceneIndex, APscaleChangeDirtiesOnlyWidths)
+TEST(GeoSceneIndex, APscaleChangeDirtiesWidthsAndTheirExtent)
 {
     const Transition t(makePoints(0.5f), makePoints(0.25f));
     ASSERT_EQ(t.recorder.dirtied.size(), 1u);
     const HdDataSourceLocatorSet& dirty = t.recorder.dirtied.at("/geo/points_0");
-    EXPECT_EQ(dirty, locators({ HdPrimvarsSchema::GetWidthsLocator() })) << describe(dirty);
+    EXPECT_EQ(dirty, locators({ HdPrimvarsSchema::GetWidthsLocator(), HdExtentSchema::GetDefaultLocator() })) << describe(dirty);
     EXPECT_TRUE(t.recorder.added.empty());
     EXPECT_TRUE(t.recorder.removed.empty());
 }
@@ -1135,8 +1162,9 @@ TEST(GeoSceneIndex, NewOptionsOverTheSameDetailDirtyWhatTheyChange)
     EXPECT_TRUE(recorder.removed.empty());
     ASSERT_EQ(recorder.dirtied.size(), 1u);
     const HdDataSourceLocatorSet& dirty = recorder.dirtied.at(path.GetString());
-    EXPECT_EQ(dirty, locators({ HdPrimvarsSchema::GetWidthsLocator() })) << describe(dirty);
+    EXPECT_EQ(dirty, locators({ HdPrimvarsSchema::GetWidthsLocator(), HdExtentSchema::GetDefaultLocator() })) << describe(dirty);
     EXPECT_EQ(primvarValue(index->GetPrim(path), HdPrimvarsSchemaTokens->widths), VtValue(VtFloatArray(1, 0.05f)));
+    expectWidthPaddedExtent(index->GetPrim(path), pointsOf(index->GetPrim(path)), path.GetString());
     index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
 }
 

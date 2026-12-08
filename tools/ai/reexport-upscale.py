@@ -2,8 +2,8 @@
 """Rewrite the upscale models' ONNX graphs so that pnnx can convert them for ncnn.
 
 usage: python -I reexport-upscale.py --self-test [--ort]
-       python -I reexport-upscale.py (realplksr | nafnet) --out <dir> --work <dir> [--manifest <ai_models.json>]
-                                     [--ort]
+       python -I reexport-upscale.py (realplksr | nafnet | bsrgan | package) --out <dir> --work <dir>
+                                     [--manifest <ai_models.json>] [--cache-dir <dir>] [--ort]
 
 realplksr:
   1. Fetch the upscale-realplksr package named by the manifest (sha256-checked) into a new directory
@@ -44,8 +44,23 @@ nafnet:
   the 1e-3 that marks a real divergence in ncnn-blob-compare.py.
   Each model's report entry records the gate it was held to ("gate": kind and maxRel).
 
-Both commands write the rewritten files to <out>/<command>/ and the package, with the source's
-member names in the source's order, to <out>/packages/<package>.dtmodel.
+bsrgan:
+  Fetches upscale-bsrgan and runs the same checks on its x2 and x4 files without changing them (ORT is
+  not run on a byte-identical file). BSRGAN x2 needs no ONNX change: the converter frees its spatial
+  axes (NCNN_CONVERT).
+
+package:
+  Runs realplksr, bsrgan and nafnet, then writes <out>/reexport-manifest.json: every source manifest
+  entry whose package passed, in the flat layout of M804's re-export manifest (package, files in the
+  source entry's order, url a file:// path to <out>/packages/<package>.dtmodel, sha256, size, and the
+  licence and card fields copied), plus "ncnnConvert" ({"freeSpatial", "tileSizes"}) for the entries
+  in NCNN_CONVERT, which convert-ncnn-models.py applies to that entry's files. <out>/package-report.json
+  sums up the three runs. Exits non-zero if any of them failed; the manifest then holds the others.
+
+Every command writes the rewritten files to <out>/<command>/ and the package, with the source's
+member names in the source's order, fixed timestamps and permissions, to
+<out>/packages/<package>.dtmodel, and writes it a second time to check the bytes are identical.
+--cache-dir keeps the downloaded source packages, keyed by sha256, between runs.
 
 --self-test builds small models with the same Unsqueeze, Tile, shape-chain Reshape, Add and
 DepthToSpace pattern for several channel counts and block sizes, rewrites them, and checks with a
@@ -54,7 +69,8 @@ DepthToSpace output is the nearest-neighbour upsampled input plus the feature te
 LayerNorm2d graphs as NAFNet exports them (axes as an input at opset 20, as an attribute at
 opset 17) with a channel-attention pool and a spatial mean, rewrites them, and checks the outputs
 against the originals at max rel DATA_MOVEMENT_REL on numpy (and ORT with --ort); tiny graphs stay
-well inside it.
+well inside it. Last, it builds the re-export manifest entries of the five models from
+Engine/Ai/data/ai_models.json and checks their layout and copied fields.
 """
 
 import argparse
@@ -85,6 +101,12 @@ NAFNET_REWRITE_NOTE = "channel means as 1x1 convolutions, spatial means as Globa
 REDUCE_OPS = ("ReduceMean", "ReduceSum", "ReduceSumSquare", "ReduceMax", "ReduceMin", "ReduceProd",
               "ReduceL1", "ReduceL2", "ReduceLogSum", "ReduceLogSumExp")
 GLOBAL_POOLS = ("GlobalAveragePool", "GlobalMaxPool")
+BSRGAN_PACKAGE = "upscale-bsrgan"
+PACKAGE_COMMANDS = (("realplksr", REALPLKSR_PACKAGE), ("bsrgan", BSRGAN_PACKAGE), ("nafnet", NAFNET_PACKAGE))
+FLAT_PACKAGE_KEYS = ("package", "files", "url", "sha256", "size")
+# pnnx needs about 50 GB to trace BSRGAN x2 at its exported 512x512; the graph is convolutions plus a
+# Resize by scales, so the converter clears its spatial axes and traces it at 64 and 128 (22.5 GB).
+NCNN_CONVERT = {"upscale-bsrgan-x2": {"freeSpatial": True, "tileSizes": [64, 128]}}
 
 
 def load_file_module(name, path):
@@ -653,7 +675,7 @@ def run_rewrite(args, command, package, rewrite, show, gate):
     work = Path(args.work).resolve()
     pkg, onnx_names = package_files(args.manifest, package)
     dl = convert.fresh_dir(work / "download", package + "-")
-    archive = convert.download(pkg["url"], pkg["sha256"], pkg["size"], dl, None)
+    archive = convert.download(pkg["url"], pkg["sha256"], pkg["size"], dl, getattr(args, "cache_dir", None))
     unpacked = convert.fresh_dir(work / "unpacked", package + "-")
     members = convert.unpack(archive, unpacked)
     files = {f.name: f for f in members}
@@ -680,6 +702,7 @@ def run_rewrite(args, command, package, rewrite, show, gate):
         kind, target_rel = gate(sites)
         m = {"sourceSha256": sha256_bytes(data), "sha256": sha256_bytes(new), "size": len(new),
              "deterministic": again == new, "sites": sites, "gate": {"kind": kind, "maxRel": target_rel}, **info}
+        m["unchanged"] = new == data
         del data, again
         with tempfile.TemporaryDirectory(dir=work) as tmp:
             src_copy = Path(tmp) / f.name
@@ -690,7 +713,9 @@ def run_rewrite(args, command, package, rewrite, show, gate):
             rep["failures"].append("%s: two rewrites differ" % f.name)
         if not m["ranksAfter"]["ok"]:
             rep["failures"].append("%s: ranks after rewrite %s" % (f.name, m["ranksAfter"]))
-        if args.ort:
+        if args.ort and m["unchanged"]:
+            m["ort"] = {"ok": True, "skipped": "the file is byte-identical to the original"}
+        elif args.ort:
             m["ort"] = ort_compare(f, target, SEED, target_rel)
             if not m["ort"]["ok"]:
                 rep["failures"].append("%s: ORT rewritten vs original above max rel %g (%s gate)" % (
@@ -699,13 +724,21 @@ def run_rewrite(args, command, package, rewrite, show, gate):
         print("%s: %s -> %s, removed %d nodes, ranks after %s, deterministic %s%s" % (
             f.name, m["sourceSha256"][:12], m["sha256"][:12], len(info["removedNodes"]),
             m["ranksAfter"], m["deterministic"],
-            "" if not args.ort else ", ORT seeded maxRel %g crop maxRel %g (%s gate %g)" % (
+            "" if not args.ort else ", unchanged, ORT not run" if m["unchanged"] else
+            ", ORT seeded maxRel %g crop maxRel %g (%s gate %g)" % (
                 m["ort"].get("seeded", {}).get("maxRel", float("nan")),
                 m["ort"].get("crop", {}).get("maxRel", float("nan")), kind, target_rel)))
     zip_path = out_dir / "packages" / (package + ".dtmodel")
-    rep["packageMembers"] = write_source_package(archive, {p.name: p for p in dest.iterdir()}, zip_path)
+    files = {p.name: p for p in dest.iterdir()}
+    rep["packageMembers"] = write_source_package(archive, files, zip_path)
     rep["packageSha256"] = convert.sha256_file(zip_path)
     rep["packageSize"] = zip_path.stat().st_size
+    again_path = zip_path.with_suffix(".repeat.tmp")
+    write_source_package(archive, files, again_path)
+    rep["packageDeterministic"] = convert.sha256_file(again_path) == rep["packageSha256"]
+    again_path.unlink()
+    if not rep["packageDeterministic"]:
+        rep["failures"].append("%s: a second packaging gave different bytes" % zip_path.name)
     rep["ok"] = not rep["failures"]
     (out_dir / ("%s-report.json" % command)).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
     for line in rep["failures"]:
@@ -730,6 +763,80 @@ def reduction_gate(sites):
 
 def cmd_nafnet(args):
     return run_rewrite(args, "nafnet", NAFNET_PACKAGE, rewrite_reductions, print_reductions, reduction_gate)
+
+
+def unchanged(data):
+    return data, [], {"removedNodes": []}
+
+
+def cmd_bsrgan(args):
+    return run_rewrite(args, "bsrgan", BSRGAN_PACKAGE, unchanged, lambda name, sites: None,
+                       lambda sites: ("data-movement", DATA_MOVEMENT_REL))
+
+
+COMMANDS = {"realplksr": cmd_realplksr, "nafnet": cmd_nafnet, "bsrgan": cmd_bsrgan}
+
+
+def reexport_entry(entry, package_path, digest, size):
+    """The source manifest entry in the flat layout of a re-export manifest, its package at package_path."""
+    onnx_pkg = entry.get("packages", {}).get("onnx", entry)
+    flat = {"id": entry["id"], "task": entry["task"], "name": entry["name"], "package": onnx_pkg["package"],
+            "files": list(onnx_pkg["files"]), "url": package_path.as_uri(), "sha256": digest, "size": size}
+    for key, value in entry.items():
+        if key not in flat and key not in FLAT_PACKAGE_KEYS and key != "packages":
+            flat[key] = value
+    if entry["id"] in NCNN_CONVERT:
+        flat["ncnnConvert"] = dict(NCNN_CONVERT[entry["id"]])
+    return flat
+
+
+def cmd_package(args):
+    out_dir = Path(args.out).resolve()
+    source = json.loads(Path(args.manifest).read_text())
+    summary = {"sourceManifest": str(args.manifest), "packages": {}, "failures": []}
+    for command, package in PACKAGE_COMMANDS:
+        print("== %s (%s)" % (package, command), flush=True)
+        rep_path = out_dir / ("%s-report.json" % command)
+        rep_path.unlink(missing_ok=True)
+        error = None
+        try:
+            COMMANDS[command](args)
+        except (Exception, SystemExit) as exc:
+            error = "%s: %s" % (type(exc).__name__, str(exc)[:600])
+            print("FAIL %s: %s" % (command, error), flush=True)
+        rep = json.loads(rep_path.read_text()) if rep_path.is_file() else {"ok": False, "failures": [error or "no report"]}
+        summary["packages"][package] = {
+            "command": command, "ok": bool(rep.get("ok")) and error is None,
+            "deterministic": rep.get("packageDeterministic"), "sha256": rep.get("packageSha256"),
+            "size": rep.get("packageSize"), "members": rep.get("packageMembers", []),
+            "unchangedFiles": sorted(n for n, m in rep.get("models", {}).items() if m.get("unchanged")),
+            "failures": rep.get("failures", []) + ([error] if error else [])}
+        summary["failures"] += ["%s: %s" % (package, f) for f in summary["packages"][package]["failures"]]
+
+    entries = []
+    for entry in source["models"]:
+        package = entry.get("packages", {}).get("onnx", entry).get("package")
+        result = summary["packages"].get(package)
+        if result is None or not result["ok"]:
+            continue
+        flat = reexport_entry(entry, out_dir / "packages" / (package + ".dtmodel"), result["sha256"], result["size"])
+        members = [m.replace("\\", "/").split("/")[-1] for m in result["members"]]
+        missing = [f for f in flat["files"] if f not in members]
+        if missing:
+            summary["failures"].append("%s: %s not in %s.dtmodel" % (entry["id"], ", ".join(missing), package))
+            continue
+        entries.append(flat)
+    # The source manifest is schema 3 (per-format packages); the converter and the bench read these flat
+    # entries as they read M804's re-export manifest.
+    manifest = {"schema": 2, "source": source.get("source"), "models": entries}
+    (out_dir / "reexport-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    summary["models"] = [e["id"] for e in entries]
+    summary["ok"] = not summary["failures"]
+    (out_dir / "package-report.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
+    print("reexport-manifest.json: %s" % ", ".join(summary["models"]))
+    for line in summary["failures"]:
+        print("FAIL " + line)
+    return 0 if summary["ok"] else 1
 
 
 def tiny_tile_model(c, r, bs, h, w):
@@ -879,6 +986,25 @@ def reduction_self_test(args, tmp):
     assert reduction_gate([{"action": "kept"}]) == ("data-movement", DATA_MOVEMENT_REL)
 
 
+def manifest_entry_self_test():
+    entries = {e["id"]: e for e in json.loads(MANIFEST.read_text())["models"]}
+    path = Path("/nonexistent/packages/upscale-bsrgan.dtmodel")
+    for model_id in ("upscale-bsrgan-x2", "upscale-bsrgan-x4", "upscale-realplksr-x2", "upscale-realplksr-x4",
+                     "denoise-nafnet"):
+        source = entries[model_id]
+        flat = reexport_entry(source, path, "0" * 64, 7)
+        onnx_pkg = source["packages"]["onnx"]
+        assert list(flat)[:8] == ["id", "task", "name"] + list(FLAT_PACKAGE_KEYS), list(flat)
+        assert flat["files"] == onnx_pkg["files"] and flat["package"] == onnx_pkg["package"]
+        assert flat["url"] == path.as_uri() and (flat["sha256"], flat["size"]) == ("0" * 64, 7)
+        assert "packages" not in flat
+        for key in ("weightsLicence", "trainingDataLicence", "osaid", "cardUrl", "default"):
+            assert flat[key] == source[key], key
+        assert flat.get("ncnnConvert") == NCNN_CONVERT.get(model_id)
+        assert reexport_entry(flat, path, "0" * 64, 7) == flat
+    print("self-test re-export manifest entries: flat layout, licences copied, BSRGAN x2 conversion options")
+
+
 def cmd_self_test(args):
     with tempfile.TemporaryDirectory() as tmp:
         reduction_self_test(args, tmp)
@@ -917,6 +1043,7 @@ def cmd_self_test(args):
                 assert np.array_equal(outs[0], ref)
                 line += ", ORT identical to numpy"
             print(line)
+    manifest_entry_self_test()
     print("self-test passed")
     return 0
 
@@ -926,22 +1053,22 @@ def main():
     ap.add_argument("--self-test", action="store_true", help="check the rewrite on small synthetic models")
     ap.add_argument("--ort", action="store_true", help="also compare on ONNX Runtime CPU")
     sub = ap.add_subparsers(dest="command")
-    p = sub.add_parser("realplksr", help="rewrite RealPLKSR x2/x4's 5D channel tile at rank 4")
-    p.add_argument("--out", required=True)
-    p.add_argument("--work", required=True)
-    p.add_argument("--manifest", default=str(MANIFEST))
-    p.add_argument("--ort", action="store_true", default=argparse.SUPPRESS)
-    p = sub.add_parser("nafnet", help="rewrite NAFNet's reductions into forms pnnx converts")
-    p.add_argument("--out", required=True)
-    p.add_argument("--work", required=True)
-    p.add_argument("--manifest", default=str(MANIFEST))
-    p.add_argument("--ort", action="store_true", default=argparse.SUPPRESS)
+    for name, text in (("realplksr", "rewrite RealPLKSR x2/x4's 5D channel tile at rank 4"),
+                       ("nafnet", "rewrite NAFNet's reductions into forms pnnx converts"),
+                       ("bsrgan", "repackage BSRGAN x2/x4 unchanged"),
+                       ("package", "all three, then reexport-manifest.json")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--out", required=True)
+        p.add_argument("--work", required=True)
+        p.add_argument("--manifest", default=str(MANIFEST))
+        p.add_argument("--cache-dir", type=Path, help="keeps verified downloads, keyed by sha256, between runs")
+        p.add_argument("--ort", action="store_true", default=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.self_test == bool(args.command):
         ap.error("give either --self-test or a command")
     if args.self_test:
         return cmd_self_test(args)
-    return {"realplksr": cmd_realplksr, "nafnet": cmd_nafnet}[args.command](args)
+    return {**COMMANDS, "package": cmd_package}[args.command](args)
 
 
 if __name__ == "__main__":

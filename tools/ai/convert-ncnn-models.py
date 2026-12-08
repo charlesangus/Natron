@@ -36,6 +36,12 @@ inputshape and inputshape2 are printed and recorded.
 --files converts only the named .onnx files of the selected packages (e.g. one model of a package that
 holds two). The manifest may be flat (package, files, url, sha256, size on each entry, as a re-export
 manifest) or per-format (those fields under packages.onnx, as Engine/Ai/data/ai_models.json).
+
+A manifest entry may carry "ncnnConvert": {"freeSpatial": bool, "tileSizes": [trace, inputshape2]};
+those settings apply to that entry's .onnx files in place of --free-spatial and --tile-sizes (any
+entry of the package counts, selected or not), so one package can hold a model traced at its own size
+beside one traced with free spatial axes. The report records each file's settings under "freeSpatial"
+and "tileSizes".
 """
 
 import argparse
@@ -325,6 +331,22 @@ def flat_entry(entry):
     return {**entry, **onnx_pkg, "package": onnx_pkg.get("package", entry["id"])}
 
 
+def file_settings(entries, free_spatial, tiles):
+    """{onnx file name: {"freeSpatial", "tileSizes"}} for the files of entries that carry ncnnConvert."""
+    out = {}
+    for e in entries:
+        opts = e.get("ncnnConvert")
+        if not opts:
+            continue
+        sizes = [int(t) for t in opts.get("tileSizes", tiles)]
+        if len(sizes) != 2:
+            raise ValueError("%s: ncnnConvert.tileSizes takes two sizes, not %s" % (e["id"], sizes))
+        for f in e["files"]:
+            if f.endswith(".onnx"):
+                out[Path(f).name] = {"freeSpatial": bool(opts.get("freeSpatial", free_spatial)), "tileSizes": sizes}
+    return out
+
+
 def write_zip(path, package, files):
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -464,14 +486,24 @@ def main():
         for p in onnx_files + [k for k in keep if k.name == "config.json" or k.name in extra_names]:
             shutil.copyfile(p, src_dir / p.name)
 
+        try:
+            settings = file_settings([e for e in models if e["package"] == package], args.free_spatial, tiles)
+        except ValueError as exc:
+            prep["status"] = "failed"
+            prep["error"] = str(exc)
+            print("   %s" % exc, flush=True)
+            shutil.rmtree(ex_dir, ignore_errors=True)
+            continue
         zip_members = []
         for onnx_path in onnx_files:
             print("   %s" % onnx_path.name, flush=True)
-            entry = {}
+            setting = settings.get(onnx_path.name, {"freeSpatial": args.free_spatial, "tileSizes": tiles})
+            file_tiles = setting["tileSizes"]
+            entry = dict(setting)
             prep["models"][onnx_path.name] = entry
             traced = onnx_path
             try:
-                if args.free_spatial:
+                if setting["freeSpatial"]:
                     traced = fresh_dir(work_root, "free-") / onnx_path.name
                     entry["freedSpatial"] = free_spatial(onnx_path, traced)
                 inputs = graph_inputs(traced)
@@ -481,10 +513,10 @@ def main():
             work = fresh_dir(work_root, "pnnx-")
             try:
                 print("      inputshape %s inputshape2 %s" % (
-                    shape_arg(inputs, shapes_for(inputs, tiles[0])),
-                    shape_arg(inputs, shapes_for(inputs, tiles[1], 3)) if has_dynamic_axes(inputs) else "-"),
+                    shape_arg(inputs, shapes_for(inputs, file_tiles[0])),
+                    shape_arg(inputs, shapes_for(inputs, file_tiles[1], 3)) if has_dynamic_axes(inputs) else "-"),
                     flush=True)
-                ok, info, files = run_pnnx(pnnx, traced, inputs, tiles, args.weights_fp16, args.timeout, work)
+                ok, info, files = run_pnnx(pnnx, traced, inputs, file_tiles, args.weights_fp16, args.timeout, work)
                 entry.update(info)
                 for f in files:
                     shutil.copyfile(f, ncnn_dir / f.name)

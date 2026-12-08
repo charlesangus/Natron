@@ -63,7 +63,7 @@ DRAG_STEPS = 30
 DRAG_STEP_MS = 16
 PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureBytes", "natronLiveTextureVersions",
               "natronLiveTextureMaxVersionsPerKey", "natronPaintPagesBytes", "natronPaintPagesLimitBytes",
-              "natronLivePrepareCount",
+              "natronLivePrepareCount", "natronLivePaintRung", "natronLivePatchReadbacks",
               "natronStrokeFrames", "natronStrokeMoves",
               "natronStrokeFrameIntervalP50Ms", "natronStrokeFrameIntervalP95Ms", "natronStrokeFrameIntervalMaxMs",
               "natronStrokeMoveToFrameP50Ms", "natronStrokeMoveToFrameP95Ms", "natronStrokeMoveToFrameMaxMs",

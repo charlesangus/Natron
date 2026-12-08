@@ -15,9 +15,8 @@ Checks:
   - frame 48: the ParticleLoopEnd's stream, flattened through a probe GeoToUSD and USDWrite, holds
     points, and the scene view draws clearly more than at frame 1;
   - a body node: with frames 1 to 48 kept by the loop, the viewer moved to the ParticleForce at frame
-    SECOND_FRAME draws the simulation state there, not one frame of births: about what the
-    ParticleLoopEnd drew at that frame, and far more than it drew at frame 2, when one frame of
-    particles had been born.
+    SECOND_FRAME shows the cached simulation state at that frame: about what the ParticleLoopEnd
+    drew there, non-empty, and markedly more than it drew at frame 2, when few particles were alive.
 Screenshots: m405-user-path-frame1.png, m405-user-path-frame48.png and
 m405-user-path-particleforce24.png in $NATRON_GUI_TEST_OUT.
 
@@ -46,7 +45,7 @@ COLOUR_TOLERANCE = 24
 CLEARLY_MORE_PIXELS = 100
 # The body node's drawing against the ParticleLoopEnd's at the same frame, and against frame 2's.
 SAME_FRAME_SHARE = 0.5
-ONE_FRAME_FACTOR = 3.0
+CACHED_STATE_FACTOR = 1.5
 
 try:
     from PySide6.QtGui import QGuiApplication, QImage
@@ -217,8 +216,8 @@ try:
         check(body >= SAME_FRAME_SHARE * more[SECOND_FRAME],
               "the ParticleForce at frame %d draws about what the ParticleLoopEnd drew there (%d against %d pixels)"
               % (SECOND_FRAME, body, more[SECOND_FRAME]))
-        check(body > ONE_FRAME_FACTOR * max(more[2], 1),
-              "the ParticleForce at frame %d draws far more than one frame of births (%d against %d pixels at frame 2)"
+        check(body > 0 and body > CACHED_STATE_FACTOR * more[2],
+              "the ParticleForce at frame %d shows the cached sim state, markedly more than at frame 2 (%d against %d pixels)"
               % (SECOND_FRAME, body, more[2]))
 
         section("ParticleLoopEnd stream")

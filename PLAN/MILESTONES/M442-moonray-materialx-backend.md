@@ -27,37 +27,37 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
 
 ## Phase 442.1: Backend
 
-- [ ] M442.P1.T1 — Register the MoonRay backend
+- [x] M442.P1.T1 — Register the MoonRay backend
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.{h,cpp}`, `Engine/AppManager.cpp`, the hdMoonray fork's `lib/hydramoonray/RenderDelegate.cc` if the note calls for it, `Tests/Scene/USDRenderMoonRayMtlx_Test.cpp`
   - approach: build the atomic set from the `ND_*` classes in MoonRay's `rdl2dso/` at startup, so it tracks the installed shaders. Pass atomic nodes through unchanged. Apply M439 - MaterialX Translation Spike's context handling; a fork change follows M354 - MoonRay Native Shaders' rule (push the submodule fork, bump its gitlink in openmoonray, then the pin). Build the flat magenta fallback as a `DwaBaseMaterial`.
   - verify: gtest — an `mtlx` material of noise3d into multiply into a direct-mapped surface renders in MoonRay matching a reference crop; an untranslatable one renders magenta with the warning.
   - size: L
 
-- [ ] M442.P1.T2 — Map surface shaders onto DwaBaseMaterial
+- [x] M442.P1.T2 — Map surface shaders onto DwaBaseMaterial
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.cpp`, `Tests/Scene/USDRenderMoonRayMtlx_Test.cpp`, reference crops (≤256 px, half-float, zip)
   - approach: one committed table per surface shader, listing for each of its inputs the `DwaBaseMaterial` attribute, any conversion (weights times colours, IOR to reflectivity, radius scale), and whether it is approximate. Read MoonRay's class JSON for attribute names and ranges. Cover every bxdf surface listed in Scope **In**; a lama surface `DwaBaseMaterial` can't express goes to the known-unsupported list with its reason.
   - verify: gtest — a sphere per surface shader at its defaults and at one non-default setting per lobe matches its reference crop; every input of each mapped surface appears in its table.
   - size: L
 
-- [ ] M442.P1.T3 — Route displacement and volume
+- [x] M442.P1.T3 — Route displacement and volume
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.cpp`, `Tests/Scene/USDRenderMoonRayMtlx_Test.cpp`, reference crops (≤256 px, half-float, zip)
   - approach: `displacement_float` onto `NormalDisplacement` and `displacement_vector3` onto `VectorDisplacement`, with scale. Volume closures (`absorption_vdf`, `anisotropic_vdf`, emission) onto `BaseVolume`'s attenuation, scattering, anisotropy and emission.
   - verify: gtest — a displaced plane and a VDB with an `mtlx` volume each match their reference crop, and removing the terminal removes the effect.
   - size: M
 
-- [ ] M442.P1.T4 — Expand nodes MoonRay lacks
+- [x] M442.P1.T4 — Expand nodes MoonRay lacks
   - files: `Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.cpp`, `Tests/Scene/MtlxMoonRayBackend_Test.cpp`
   - approach: `separate2/3/4` become one `ND_extract_*` per connected output; `dot` nodes are removed and their links joined; `normalmap` feeds the material's normal input; `geompropvalue`/`texcoord` use the primvar names the core kept. Convolution and uniform string bindings are reported unsupported.
   - verify: gtest on the translated network — a separate3 with two used outputs becomes two extract nodes wired to the right channels; a dot chain disappears; a blur reports unsupported.
   - size: M
 
-- [ ] M442.P1.T5 — Live textures for ND image nodes
+- [x] M442.P1.T5 — Live textures for ND image nodes
   - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp`, `Tests/Scene/USDRenderMoonRayMtlxShaders_Test.cpp`
   - approach: extend the `natron://` rewrite (today UsdUVTexture and Cycles image nodes, via main's file-parameter table) to the `file` input of `ND_image_*` and `ND_tiledimage_*` shader nodes, which M441 authors as `string` because hdMoonray won't convert an asset path to the shader's String attribute; the rewritten value must keep that type. Updates to the live texture must reach the render as they do for UsdUVTexture.
   - verify: gtest — an `ND_image_color3` reading a `natron://` texture renders the texture's content in MoonRay, and changing the source texture changes the next render.
   - size: M
 
-- [ ] M442.P1.T6 — Full-precision tiles and volume-only shading in the hdMoonray fork
+- [x] M442.P1.T6 — Full-precision tiles and volume-only shading in the hdMoonray fork
   - files: hdMoonray fork `sessions/hd_single.sessiondef.in`, `sessions/hd_multi.sessiondef.in`, `lib/hydramoonray/Material.cc`; openmoonray super-repo gitlink; `NATRON_MOONRAY_COMMIT` pin; every MoonRay golden under `Tests/fixtures/native-golden/` whose render shifts
   - approach: set `"packTilePrecision": "full32"` in both session defs so the final pass is never quantised to 8-bit/half; in `Material::get`, give a volume prim no surface shader. Push the hdMoonray fork, bump its gitlink in openmoonray on a `natron/m442-*` branch built on M441's `natron/m441-materialx-shaders-v2` (b0167d0), then the pin (M354's rule; no force-push). Rebuild the MoonRay image at the gate and re-record every MoonRay golden that shifts (ulp-level re-records, never architecture changes).
   - verify: `MtlxParityMoonRayTest.AConstantCardMatchesItsReference` passes at 1e-3; a material with surface + volume on a VDB renders no box; every MoonRay golden suite passes after re-recording.
@@ -65,19 +65,19 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
 
 ## Phase 442.2: Proof
 
-- [ ] M442.P2.T1 — Coverage list and pattern parity
+- [x] M442.P2.T1 — Coverage list and pattern parity
   - files: `Tests/fixtures/mtlx/coverage-moonray.json`, `Tests/fixtures/mtlx/parity-exceptions-moonray.json`, `Tests/Scene/MtlxParityMoonRay_Test.cpp`, `Tests/Scene/MtlxCoverage_Test.cpp`
   - approach: register the backend in `MtlxCoverage_Test`, and list every unsupported nodedef with its reason. For every atomic nodedef the backend translates, run M440 - MaterialX Translation Core's parity harness: reference evaluation against a MoonRay render, each type variant at defaults and at one non-default input set, with a per-node tolerance.
   - verify: `MtlxCoverage_Test` passes with the MoonRay list; `MtlxParityMoonRay_Test` passes for every translated atomic node, or the node is on the list with its reason, accepted by the user.
   - size: L
 
-- [ ] M442.P2.T2 — Viewer check and docs
+- [x] M442.P2.T2 — Viewer check and docs
   - files: `Tests/gui/scene_mtlx_moonray.py`, `Engine/Nodes/Scene/docs/MaterialX.md`
   - approach: a GUI script that opens a `.mtlx` through USDRead, renders it in the progressive viewer with MoonRay, edits a parameter through a stage edit and sees the render update. Fill the MoonRay section of the doc: coverage, unsupported nodes and why, approximated parameters per surface.
   - verify: the script passes under Xvfb at 1920x1080; one screenshot of the viewer is sent to the user; the doc's unsupported list matches `coverage-moonray.json`.
   - size: M
 
-- [ ] M442.P2.T3 — Measure hdMtlx's per-material standard-library copy
+- [x] M442.P2.T3 — Measure hdMtlx's per-material standard-library copy
   - files: `Tests/Scene/` (a benchmark-style test or `tools/bench/` script beside the MaterialX tests), `Engine/Nodes/Scene/` MaterialX translation code (where `HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface` is called)
   - approach: From M440 - MaterialX Translation Core's review (PR #516, finding 5): hdMtlx may deep-copy the whole MaterialX standard library into a new document for every material terminal it converts. With this backend registered, time translation on a generated scene with thousands of materials, cold sync and a single-parameter edit. If the copy dominates, build each per-material document against one shared library with `setDataLibrary` instead. Record the numbers in `## Decisions` either way.
   - verify: the measurement is recorded; if the shared library was adopted, the same scene's cold sync is measurably faster and `MtlxMoonRayBackend_Test` / `MtlxParityMoonRay_Test` still pass.

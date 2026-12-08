@@ -62,8 +62,11 @@ try:
                                   for g in guis[0].findChildren(QGraphicsView))
 
     def action_named(gui, text):
-        for a in gui.findChildren(QAction):
-            if a.text().replace("&", "").split("\t")[0] == text:
+        # Library actions live in the Library panel's menu; the rest are in the main window's menus.
+        library = gui.findChild(QWidget, "photoLibraryMenu")
+        candidates = (list(library.actions()) if library is not None else []) + list(gui.findChildren(QAction))
+        for a in candidates:
+            if a.text().replace("&", "").split("	")[0] == text:
                 return a
         return None
 
@@ -133,7 +136,7 @@ try:
         import_photos = action_named(gui, "Import Photos...")
         rescan = action_named(gui, "Rescan")
         undo = hold(gui.findChild(QAction, "photoLibraryUndoPasteDevelopAction"))
-        require(None not in (new_catalog, import_photos, rescan, undo), "the File menu has the catalog and develop actions")
+        require(None not in (new_catalog, import_photos, rescan, undo), "the Library menu has the catalog and develop actions")
         hold(rescan)
 
         def prop(name):

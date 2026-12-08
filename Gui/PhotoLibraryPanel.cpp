@@ -72,6 +72,7 @@
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QProgressBar>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStackedWidget>
@@ -166,7 +167,7 @@ fromStd(const std::string& s)
 }
 
 // The tile view handles these keys itself, so the actions carry them as text only: a real
-// shortcut on a main-menu action would fire wherever the focus is.
+// shortcut on a menu action would fire wherever the focus is in the window.
 QString
 withShortcut(const QString& text, QKeyCombination key)
 {
@@ -462,7 +463,7 @@ struct PhotoLibraryPanel::Implementation {
 
     void buildUi();
     QTreeView* addSidebarSection(QSplitter* sidebar, const QString& title, const QString& objectName, QStandardItemModel* items, QToolButton* button);
-    void buildActions(QMenu* fileMenu);
+    void buildActions(QMenu* menu);
     void rebuildFolders();
     void refreshSidebar();
     void finishSidebar(QFutureWatcher<SidebarListsPtr>* finished);
@@ -696,6 +697,17 @@ PhotoLibraryPanel::Implementation::buildUi()
 
     QHBoxLayout* bar = new QHBoxLayout();
     bar->setContentsMargins(4, 0, 4, 2);
+    QToolButton* menuButton = new QToolButton(panel);
+    menuButton->setObjectName(QStringLiteral("photoLibraryMenuButton"));
+    menuButton->setText(tr("Library"));
+    menuButton->setToolTip(tr("Catalog, import, metadata, export, take and develop actions"));
+    menuButton->setPopupMode(QToolButton::InstantPopup);
+    menuButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    QMenu* libraryMenu = new QMenu(menuButton);
+    libraryMenu->setObjectName(QStringLiteral("photoLibraryMenu"));
+    libraryMenu->setToolTipsVisible(true);
+    menuButton->setMenu(libraryMenu);
+    bar->addWidget(menuButton);
     status = new QLabel(panel);
     status->setObjectName(QStringLiteral("photoLibraryStatus"));
     progress = new QProgressBar(panel);
@@ -728,6 +740,7 @@ PhotoLibraryPanel::Implementation::buildUi()
     outer->addWidget(exportQueue);
     outer->addLayout(bar);
     QObject::connect(exportButton, &QPushButton::clicked, panel, [this]() { exportSelection(); });
+    buildActions(libraryMenu);
 
     QSettings settings;
     const int size = std::clamp(settings.value(QString::fromUtf8(kTileSizeKey), 160).toInt(), tileSize->minimum(), tileSize->maximum());
@@ -812,48 +825,48 @@ PhotoLibraryPanel::Implementation::buildUi()
 }
 
 void
-PhotoLibraryPanel::Implementation::buildActions(QMenu* fileMenu)
+PhotoLibraryPanel::Implementation::buildActions(QMenu* menu)
 {
-    actionNew = fileMenu->addAction(tr("New Catalog..."), panel, &PhotoLibraryPanel::newCatalog);
-    actionOpen = fileMenu->addAction(tr("Open Catalog..."), panel, &PhotoLibraryPanel::openCatalog);
-    menuRecent = fileMenu->addMenu(tr("Open Recent Catalog"));
+    actionNew = menu->addAction(tr("New Catalog..."), panel, &PhotoLibraryPanel::newCatalog);
+    actionOpen = menu->addAction(tr("Open Catalog..."), panel, &PhotoLibraryPanel::openCatalog);
+    menuRecent = menu->addMenu(tr("Open Recent Catalog"));
     QObject::connect(menuRecent, &QMenu::aboutToShow, panel, [this]() { rebuildRecentMenu(); });
     rebuildRecentMenu();
-    fileMenu->addSeparator();
-    actionImport = fileMenu->addAction(tr("Import Photos..."), panel, &PhotoLibraryPanel::importPhotos);
-    actionRescan = fileMenu->addAction(tr("Rescan"), panel, &PhotoLibraryPanel::rescan);
+    menu->addSeparator();
+    actionImport = menu->addAction(tr("Import Photos..."), panel, &PhotoLibraryPanel::importPhotos);
+    actionRescan = menu->addAction(tr("Rescan"), panel, &PhotoLibraryPanel::rescan);
     actionRescan->setToolTip(tr("Brings the catalog in line with the disk: new files are added, files that are gone are marked missing. Rescans the selected folder, or every folder."));
-    actionRelocate = fileMenu->addAction(tr("Find Missing Folder..."), panel, &PhotoLibraryPanel::findMissingFolder);
+    actionRelocate = menu->addAction(tr("Find Missing Folder..."), panel, &PhotoLibraryPanel::findMissingFolder);
     actionRelocate->setToolTip(tr("Points the folder selected in the sidebar, and its subfolders, at where it was moved to."));
-    actionSave = fileMenu->addAction(tr("Save Metadata to File"), panel, &PhotoLibraryPanel::saveMetadataToFile);
+    actionSave = menu->addAction(tr("Save Metadata to File"), panel, &PhotoLibraryPanel::saveMetadataToFile);
     actionSave->setToolTip(tr("Writes rating, pick, label and, for images, title, caption and keywords of the selected tiles to their XMP sidecars."));
-    actionRead = fileMenu->addAction(tr("Read Metadata from File"), panel, &PhotoLibraryPanel::readMetadataFromFile);
+    actionRead = menu->addAction(tr("Read Metadata from File"), panel, &PhotoLibraryPanel::readMetadataFromFile);
     actionRead->setToolTip(tr("Replaces the catalog's values for the selected tiles with those in their XMP sidecars."));
-    fileMenu->addSeparator();
-    actionCopyMetadata = fileMenu->addAction(tr("Copy Metadata"), panel, &PhotoLibraryPanel::copyMetadata);
+    menu->addSeparator();
+    actionCopyMetadata = menu->addAction(tr("Copy Metadata"), panel, &PhotoLibraryPanel::copyMetadata);
     actionCopyMetadata->setToolTip(tr("Keeps the rating, pick, label, title, caption and keywords of the current tile for Paste Metadata."));
-    actionPasteMetadata = fileMenu->addAction(tr("Paste Metadata..."), panel, &PhotoLibraryPanel::pasteMetadata);
+    actionPasteMetadata = menu->addAction(tr("Paste Metadata..."), panel, &PhotoLibraryPanel::pasteMetadata);
     actionPasteMetadata->setToolTip(tr("Applies the fields you pick from the copied metadata to the selected tiles."));
-    actionSyncMetadata = fileMenu->addAction(tr("Sync Metadata..."), panel, &PhotoLibraryPanel::syncMetadata);
+    actionSyncMetadata = menu->addAction(tr("Sync Metadata..."), panel, &PhotoLibraryPanel::syncMetadata);
     actionSyncMetadata->setToolTip(tr("Applies the fields you pick from the current tile to the other selected tiles."));
-    fileMenu->addSeparator();
-    actionExport = fileMenu->addAction(tr("Export..."), panel, [this]() { exportSelection(); });
+    menu->addSeparator();
+    actionExport = menu->addAction(tr("Export..."), panel, [this]() { exportSelection(); });
     actionExport->setObjectName(QStringLiteral("photoLibraryExportAction"));
     actionExport->setToolTip(tr("Renders the selected tiles' takes to files through an export preset."));
-    fileMenu->addSeparator();
-    actionOpenTake = fileMenu->addAction(tr("Open Take"), panel, [this]() { openTileTake(); });
+    menu->addSeparator();
+    actionOpenTake = menu->addAction(tr("Open Take"), panel, [this]() { openTileTake(); });
     actionOpenTake->setObjectName(QStringLiteral("photoLibraryOpenTakeAction"));
-    actionOpenTake->setToolTip(tr("Opens the latest version of the current tile's take, or of an image's default take, as the project. Double-clicking a tile does the same."));
-    actionNewTake = fileMenu->addAction(tr("New Take..."), panel, [this]() { newTileTake(); });
+    actionOpenTake->setToolTip(tr("Opens the latest version of the current tile's take, or of an image's default take, as the project; an image without a take gets its main take first. Double-clicking a tile does the same."));
+    actionNewTake = menu->addAction(tr("New Take..."), panel, [this]() { newTileTake(); });
     actionNewTake->setObjectName(QStringLiteral("photoLibraryNewTakeAction"));
     actionNewTake->setToolTip(tr("Starts a take of the current tile's image from the Photo Default Template and opens it as the project."));
-    actionCopyDevelop = fileMenu->addAction(withShortcut(tr("Copy Develop"), kCopyDevelopKey), panel, &PhotoLibraryPanel::copyDevelop);
+    actionCopyDevelop = menu->addAction(withShortcut(tr("Copy Develop"), kCopyDevelopKey), panel, &PhotoLibraryPanel::copyDevelop);
     actionCopyDevelop->setObjectName(QStringLiteral("photoLibraryCopyDevelopAction"));
     actionCopyDevelop->setToolTip(tr("Keeps the latest version of the current tile's take for Paste Develop."));
-    actionPasteDevelop = fileMenu->addAction(withShortcut(tr("Paste Develop"), kPasteDevelopKey), panel, &PhotoLibraryPanel::pasteDevelop);
+    actionPasteDevelop = menu->addAction(withShortcut(tr("Paste Develop"), kPasteDevelopKey), panel, &PhotoLibraryPanel::pasteDevelop);
     actionPasteDevelop->setObjectName(QStringLiteral("photoLibraryPasteDevelopAction"));
     actionPasteDevelop->setToolTip(tr("Saves the copied develop as the next version of each selected tile's take, its Reads of the copied image pointing at the tile's own image. A tile without a take gets its first."));
-    actionUndoPasteDevelop = fileMenu->addAction(tr("Undo Paste Develop"), panel, &PhotoLibraryPanel::undoPasteDevelop);
+    actionUndoPasteDevelop = menu->addAction(tr("Undo Paste Develop"), panel, &PhotoLibraryPanel::undoPasteDevelop);
     actionUndoPasteDevelop->setObjectName(QStringLiteral("photoLibraryUndoPasteDevelopAction"));
     actionUndoPasteDevelop->setToolTip(tr("Deletes the versions the last Paste Develop wrote, unless they were changed since, and puts their takes back as they were."));
     updateState();
@@ -1875,10 +1888,26 @@ PhotoLibraryPanel::Implementation::toggleStack(const QModelIndex& index)
     }
     const std::int64_t imageId = index.data(PhotoLibraryModel::ImageIdRole).toLongLong();
     const bool expand = !model->isStackExpanded(imageId);
+    const int before = model->rowOfImage(imageId);
+    const int topBefore = before >= 0 ? view->visualRect(model->index(before)).top() : 0;
     model->setStackExpanded(imageId, expand);
+    // A batched layout restarts from the first row and shrinks the scroll range until it is done,
+    // which clamps the scroll position, and making the tile current scrolls to it: both move the
+    // tile under the pointer, so the layout runs in one pass and the tile is put back where it was.
+    view->setLayoutMode(QListView::SinglePass);
+    view->doItemsLayout();
+    view->setLayoutMode(QListView::Batched);
     const int row = model->rowOfImage(imageId);
-    if (row >= 0) {
-        view->selectionModel()->setCurrentIndex(model->index(row), expand ? QItemSelectionModel::NoUpdate : QItemSelectionModel::ClearAndSelect);
+    if (row < 0) {
+        return;
+    }
+    const bool autoScroll = view->hasAutoScroll();
+    view->setAutoScroll(false);
+    view->selectionModel()->setCurrentIndex(model->index(row), expand ? QItemSelectionModel::NoUpdate : QItemSelectionModel::ClearAndSelect);
+    view->setAutoScroll(autoScroll);
+    if (before >= 0) {
+        QScrollBar* bar = view->verticalScrollBar();
+        bar->setValue(bar->value() + view->visualRect(model->index(row)).top() - topBefore);
     }
 }
 
@@ -2206,11 +2235,13 @@ PhotoLibraryPanel::Implementation::openWrittenTileTake(PhotoCatalog::ItemKind ki
     if (!takeOfTile(kind, id, &take, &found)) {
         return;
     }
-    if (!found) {
-        showMessage(tr("%1 has no take yet; New Take starts one.").arg(name));
-        return;
+    if (found) {
+        openTakeFile(take);
+    } else if (kind == PhotoCatalog::ItemKind::eImage) {
+        createWrittenTake(id, std::string());
+    } else {
+        showMessage(tr("The take file of %1 cannot be found.").arg(name));
     }
-    openTakeFile(take);
 }
 
 void
@@ -2658,12 +2689,6 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     _imp->updateState();
 
     return std::string();
-}
-
-void
-PhotoLibraryPanel::populateFileMenu(QMenu* menu)
-{
-    _imp->buildActions(menu);
 }
 
 void

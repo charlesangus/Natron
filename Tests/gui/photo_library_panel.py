@@ -1,16 +1,19 @@
-"""Checks the Library panel and its catalog File menu actions.
+"""Checks the Library panel and its menu of catalog actions.
 
 Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/photo_library_panel.py
 
 Asserts:
-  - the File menu has the catalog actions, with Import Photos, Rescan, Find Missing Folder and the
-    metadata actions disabled while no catalog is open;
+  - the File menu holds no Library action; the panel's Library menu button holds them all, with
+    Import Photos, Rescan, Find Missing Folder and the metadata actions disabled while no catalog is
+    open;
   - New Catalog, answered through its file dialog, creates the catalog, shows the Library panel and
     enables Import Photos and Rescan;
   - Import Photos, answered through its dialog with a folder of 20 synthetic images, fills the grid
     with 20 tiles and the folder tree lists the folder under All Photos;
   - Rescan after a 21st image is added to the folder shows 21 tiles;
-  - the catalog is in Open Recent Catalog.
+  - the catalog is in Open Recent Catalog;
+  - expanding and collapsing the take stack of a tile cut off at the viewport's top leaves the tile,
+    and the scroll position, where they were.
 
 Shot: photo-library-panel.png (the Library panel docked with 20 tiles).
 """
@@ -24,13 +27,22 @@ STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 WATCHDOG_S = 150
 IMAGE_COUNT = 20
+STACK_IMAGE = "img_010.jpg"
+CUT_OFF_PX = 40
+
+ROLE_BASE = 0x0100 + 1
+(IMAGE_ID, TAKE_ID, FILE_NAME, _PATH, _THUMB, RATING, PICK, LABEL, _MISSING, _SIDECAR, TAKE_COUNT) = range(ROLE_BASE, ROLE_BASE + 11)
+LIBRARY_ACTIONS = ("New Catalog...", "Open Catalog...", "Open Recent Catalog", "Import Photos...", "Rescan",
+                   "Find Missing Folder...", "Save Metadata to File", "Read Metadata from File", "Copy Metadata",
+                   "Paste Metadata...", "Sync Metadata...", "Export...", "Open Take", "New Take...",
+                   "Copy Develop", "Paste Develop", "Undo Paste Develop")
 
 try:
     import NatronGui
-    from PySide6.QtCore import QTimer
-    from PySide6.QtGui import QAction, QColor, QImage
+    from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, QTimer
+    from PySide6.QtGui import QColor, QImage, QKeyEvent
     from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGraphicsView, QListView,
-                                   QListWidget, QMenu, QTreeView, QWidget)
+                                   QListWidget, QMenu, QSlider, QToolButton, QTreeView, QWidget)
 
     import guitest as gt
     from guitest import check, report, require
@@ -46,12 +58,6 @@ try:
         guis = gui_widgets()
         return bool(guis) and any(gt.class_name(g) == "NodeGraph" and g.isVisible()
                                   for g in guis[0].findChildren(QGraphicsView))
-
-    def action_named(gui, text):
-        for a in gui.findChildren(QAction):
-            if a.text().replace("&", "") == text:
-                return a
-        return None
 
     def write_images(folder, count):
         os.makedirs(folder, exist_ok=True)
@@ -77,13 +83,31 @@ try:
         if os.path.exists(catalog_path):
             os.remove(catalog_path)
 
-        actions = dict((t, action_named(gui, t)) for t in (
-            "New Catalog...", "Open Catalog...", "Import Photos...", "Rescan",
-            "Find Missing Folder...", "Save Metadata to File", "Read Metadata from File"))
-        require(all(a is not None for a in actions.values()), "the File menu has the catalog actions",
-                str([t for t, a in actions.items() if a is None]))
         panel = gui.findChild(QWidget, "photoLibraryPanel")
         require(panel is not None, "the Library panel exists")
+
+        gt.section("menus")
+        def menu_texts(menu):
+            return [a.text().replace("&", "").split("\t")[0] for a in menu.actions()]
+        file_menus = [m for m in gui.findChildren(QMenu) if m.title().replace("&", "") == "File"]
+        require(len(file_menus) > 0, "the main window has a File menu")
+        in_file = [t for t in menu_texts(file_menus[0]) if t in LIBRARY_ACTIONS]
+        check(not in_file, "the File menu holds no Library action (%r)" % in_file)
+        button = panel.findChild(QToolButton, "photoLibraryMenuButton")
+        library_menu = panel.findChild(QMenu, "photoLibraryMenu")
+        require(button is not None and library_menu is not None, "the panel has a Library menu button")
+        check(button.menu() is not None and button.menu().objectName() == "photoLibraryMenu",
+              "the button opens the Library menu")
+        missing = [t for t in LIBRARY_ACTIONS if t not in menu_texts(library_menu)]
+        check(not missing, "the Library menu holds every Library action (missing %r)" % missing)
+
+        actions = {}
+        for a in library_menu.actions():
+            actions[a.text().replace("&", "").split("\t")[0]] = a
+        require(all(t in actions for t in (
+            "New Catalog...", "Open Catalog...", "Import Photos...", "Rescan",
+            "Find Missing Folder...", "Save Metadata to File", "Read Metadata from File")),
+            "the Library menu has the catalog actions")
 
         gt.section("no catalog")
         check(actions["New Catalog..."].isEnabled() and actions["Open Catalog..."].isEnabled(),
@@ -101,6 +125,7 @@ try:
         check(os.path.exists(catalog_path), "the catalog file was created")
         check(panel.property("natronPhotoLibraryCatalog") == catalog_path, "the panel reports the catalog")
         check(panel.isVisible(), "the Library panel is shown")
+        check(button.isVisible(), "the Library menu button is shown")
         check(actions["Import Photos..."].isEnabled() and actions["Rescan"].isEnabled(),
               "Import Photos and Rescan are enabled")
 
@@ -144,12 +169,59 @@ try:
 
         gt.section("recent catalogs")
         recent = None
-        for m in gui.findChildren(QMenu):
+        for m in library_menu.findChildren(QMenu):
             if m.title().replace("&", "") == "Open Recent Catalog":
                 recent = m
-        require(recent is not None, "the File menu has Open Recent Catalog")
+        require(recent is not None, "the Library menu has Open Recent Catalog")
         recent.aboutToShow.emit()
         check(catalog_path in [a.text() for a in recent.actions()], "the catalog is in Open Recent Catalog")
+
+        gt.section("take stack keeps its place")
+        for take_file in (STACK_IMAGE + ".v001.ntpz", STACK_IMAGE + ".bw.v001.ntpz"):
+            open(os.path.join(photos, take_file), "w").close()
+        model = view.model()
+
+        def stack_row():
+            for r in range(model.rowCount()):
+                i = model.index(r, 0)
+                if model.data(i, FILE_NAME) == STACK_IMAGE and model.data(i, TAKE_ID) == -1:
+                    return r
+            return -1
+
+        actions["Rescan"].trigger()
+        ok = yield ("until", lambda: stack_row() >= 0 and model.data(model.index(stack_row(), 0), TAKE_COUNT) == 2
+                    and not panel.property("natronPhotoLibraryBusy")
+                    and not panel.property("natronPhotoLibraryLoading"), 60.0)
+        require(ok, "%s has two takes after a rescan" % STACK_IMAGE)
+        rows = model.rowCount()
+        size = panel.findChild(QSlider, "photoLibraryTileSize")
+        old_size = size.value()
+        size.setValue(size.maximum())
+        yield ("sleep", SETTLE_MS)
+        bar = view.verticalScrollBar()
+        view.selectionModel().setCurrentIndex(model.index(stack_row(), 0), QItemSelectionModel.ClearAndSelect)
+        yield ("sleep", SETTLE_MS)
+
+        def cut_off_and_toggle(label, expected_rows):
+            bar.setValue(bar.value() + view.visualRect(model.index(stack_row(), 0)).top() + CUT_OFF_PX)
+            yield ("sleep", SETTLE_MS)
+            top = view.visualRect(model.index(stack_row(), 0)).top()
+            value = bar.value()
+            check(top < 0, "%s: the tile starts cut off at the viewport's top (top %d)" % (label, top))
+            view.setFocus()
+            QApplication.sendEvent(view, QKeyEvent(QEvent.KeyPress, Qt.Key_Space, Qt.NoModifier))
+            QApplication.sendEvent(view, QKeyEvent(QEvent.KeyRelease, Qt.Key_Space, Qt.NoModifier))
+            ok = yield ("until", lambda: model.rowCount() == expected_rows, 10.0)
+            check(ok, "%s: the grid shows %d rows (%d)" % (label, expected_rows, model.rowCount()))
+            yield ("sleep", SETTLE_MS)
+            after_top = view.visualRect(model.index(stack_row(), 0)).top()
+            check(abs(after_top - top) <= 1, "%s: the tile stays where it was (top %d, was %d)" % (label, after_top, top))
+            check(bar.value() == value, "%s: the scroll position is unchanged (%d, was %d)" % (label, bar.value(), value))
+
+        require(bar.maximum() > 0, "the grid scrolls at the largest tile size (max %d)" % bar.maximum())
+        yield from cut_off_and_toggle("expand", rows + 2)
+        yield from cut_off_and_toggle("collapse", rows)
+        size.setValue(old_size)
 
         faulthandler.cancel_dump_traceback_later()
 

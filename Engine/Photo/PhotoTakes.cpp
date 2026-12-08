@@ -588,8 +588,9 @@ openTake(const AppInstancePtr& app, const TakeName& take, AppInstancePtr* opened
         return "The take's project is missing: " + name.format();
     }
     // Closing first keeps the take in this window: the GUI loadProject opens another window for a non-empty project,
-    // and resetProject is where a modified project asks to be saved and can be cancelled.
-    if (!app->resetProject()) {
+    // and the reset is where a modified project asks to be saved and can be cancelled. The layout stays, as the
+    // take is opened from the Library pane, which a return to the default layout would close.
+    if (!app->resetProjectKeepingLayout()) {
         return openTakeCancelled();
     }
     const AppInstancePtr result = app->loadProject(name.format());

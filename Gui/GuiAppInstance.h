@@ -203,6 +203,8 @@ public Q_SLOTS:
     ///Close the current project but keep the window
     virtual bool resetProject()  OVERRIDE FINAL;
 
+    virtual bool resetProjectKeepingLayout() OVERRIDE FINAL;
+
     ///Reset + close window, quit if last window
     virtual bool closeProject()  OVERRIDE FINAL;
 

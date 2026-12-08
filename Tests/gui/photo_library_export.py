@@ -63,8 +63,11 @@ try:
                                   for g in guis[0].findChildren(QGraphicsView))
 
     def action_named(gui, text):
-        for a in gui.findChildren(QAction):
-            if a.text().replace("&", "") == text:
+        # Library actions live in the Library panel's menu; the rest are in the main window's menus.
+        library = gui.findChild(QWidget, "photoLibraryMenu")
+        candidates = (list(library.actions()) if library is not None else []) + list(gui.findChildren(QAction))
+        for a in candidates:
+            if a.text().replace("&", "").split("	")[0] == text:
                 return a
         return None
 
@@ -108,7 +111,7 @@ try:
         new_catalog = action_named(gui, "New Catalog...")
         import_photos = action_named(gui, "Import Photos...")
         export = hold(panel.window().findChild(QAction, "photoLibraryExportAction") or action_named(gui, "Export..."))
-        require(None not in (new_catalog, import_photos, export), "the File menu has the catalog and export actions")
+        require(None not in (new_catalog, import_photos, export), "the Library menu has the catalog and export actions")
 
         yield from gt.run_modal(new_catalog, "PhotoCatalogDialog", gt.fill_file_dialog(catalog_path))
         yield ("sleep", SETTLE_MS)

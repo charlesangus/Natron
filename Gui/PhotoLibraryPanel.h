@@ -38,8 +38,6 @@
 #include "Gui/GuiFwd.h"
 #include "Gui/PanelWidget.h"
 
-class QMenu;
-
 NATRON_NAMESPACE_ENTER
 
 class PhotoCatalog;
@@ -93,9 +91,6 @@ public:
     /// Creates (create) or opens the catalog file and shows it, replacing the open one. Returns
     /// the error, empty on success, and leaves the open catalog as it was on failure.
     std::string openCatalogFile(const QString& path, bool create);
-
-    /// Adds the catalog actions at the end of menu.
-    void populateFileMenu(QMenu* menu);
 
     /// A job (import, rescan, paste or sync) is running or waiting to start.
     bool isBusy() const;

@@ -555,8 +555,9 @@ public:
     /**
      * @brief Close project right away, without any user interaction.
      * @param quitApp If true, the application will exit, otherwise the main window will stay active.
+     * @param keepLayout If true, the panes stay as they are instead of going back to the default layout.
      **/
-    bool abortProject(bool quitApp, bool warnUserIfSaveNeeded, bool blocking);
+    bool abortProject(bool quitApp, bool warnUserIfSaveNeeded, bool blocking, bool keepLayout = false);
 
     void setGuiAboutToClose(bool about);
 

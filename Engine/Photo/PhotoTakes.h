@@ -111,8 +111,9 @@ bool parseTakeProjectFile(const std::string& path, TakeName* take);
 bool catalogTakeName(const std::string& imagePath, const std::string& takeName, int latestVersion, TakeName* out);
 
 /// Opens take (with its version) as the current project of app: it closes the open project through
-/// AppInstance::resetProject, so the usual prompt for a modified project applies and Cancel leaves
-/// everything as it was, then loads the take into the same window and marks it as that take; the
+/// AppInstance::resetProjectKeepingLayout, so the usual prompt for a modified project applies, Cancel
+/// leaves everything as it was and the window's panes stay put, then loads the take into the same
+/// window and marks it as that take; the
 /// catalog app holds goes with it. *opened receives the instance, null on failure. Call from the
 /// main thread. Returns openTakeCancelled() when the user cancels closing the open project.
 std::string openTake(const AppInstancePtr& app, const TakeName& take, AppInstancePtr* opened = nullptr);

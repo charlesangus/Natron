@@ -1698,6 +1698,12 @@ GuiAppInstance::resetProject()
     return _imp->_gui->abortProject(false, true, true);
 }
 
+bool
+GuiAppInstance::resetProjectKeepingLayout()
+{
+    return _imp->_gui->abortProject(false, true, true, true);
+}
+
 ///Reset + close window, quit if last window
 bool
 GuiAppInstance::closeProject()

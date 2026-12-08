@@ -218,7 +218,8 @@ Gui::notifyGuiClosing()
 bool
 Gui::abortProject(bool quitApp,
                   bool warnUserIfSaveNeeded,
-                  bool blocking)
+                  bool blocking,
+                  bool keepLayout)
 {
     GuiAppInstancePtr app = getApp();
 
@@ -271,7 +272,9 @@ Gui::abortProject(bool quitApp,
             }
         }
         centerAllNodeGraphsWithTimer();
-        restoreDefaultLayoutUnlessKept();
+        if (!keepLayout) {
+            restoreDefaultLayoutUnlessKept();
+        }
         setGuiAboutToClose(false);
     }
 
@@ -744,8 +747,6 @@ Gui::createMenuActions()
     }
 
     _imp->menuFile->addAction(_imp->actionReload_project);
-    _imp->menuFile->addSeparator();
-    _imp->_photoLibraryPanel->populateFileMenu(_imp->menuFile);
     _imp->menuFile->addSeparator();
     _imp->menuFile->addAction(_imp->actionClose_project);
     _imp->menuFile->addAction(_imp->actionSave_project);

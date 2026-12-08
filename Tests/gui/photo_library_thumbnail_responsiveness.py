@@ -60,8 +60,11 @@ try:
                                   for g in guis[0].findChildren(QGraphicsView))
 
     def action_named(gui, text):
-        for a in gui.findChildren(QAction):
-            if a.text().replace("&", "") == text:
+        # Library actions live in the Library panel's menu; the rest are in the main window's menus.
+        library = gui.findChild(QWidget, "photoLibraryMenu")
+        candidates = (list(library.actions()) if library is not None else []) + list(gui.findChildren(QAction))
+        for a in candidates:
+            if a.text().replace("&", "").split("	")[0] == text:
                 return a
         return None
 
@@ -115,7 +118,7 @@ try:
         require(panel is not None, "the Library panel exists")
         new_catalog = action_named(gui, "New Catalog...")
         import_photos = action_named(gui, "Import Photos...")
-        require(new_catalog is not None and import_photos is not None, "the File menu has the catalog actions")
+        require(new_catalog is not None and import_photos is not None, "the Library menu has the catalog actions")
 
         yield from gt.run_modal(new_catalog, "PhotoCatalogDialog", gt.fill_file_dialog(catalog_path))
         yield ("sleep", SETTLE_MS)
@@ -136,7 +139,7 @@ try:
         # Import records the images only; the take files beside them are found by a rescan.
         gt.section("rescan finds the takes")
         rescan = action_named(gui, "Rescan")
-        require(rescan is not None, "the File menu has Rescan")
+        require(rescan is not None, "the Library menu has Rescan")
 
         def takes_found():
             return sum(1 for r in range(model.rowCount()) if (model.data(model.index(r, 0), TAKE_COUNT_ROLE) or 0) > 0)

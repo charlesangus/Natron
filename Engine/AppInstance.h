@@ -655,6 +655,10 @@ public:
     ///Close the current project but keep the window
     virtual bool resetProject();
 
+    /// Like resetProject(), but the window's panes stay where they are rather than going back to
+    /// the default layout, for a project replaced from one of those panes.
+    virtual bool resetProjectKeepingLayout() { return resetProject(); }
+
     ///Reset + close window, quit if last window
     virtual bool closeProject();
 

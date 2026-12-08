@@ -68,8 +68,8 @@ struct ParticleNoiseFieldParams {
  *   coordFromFloats((float)x[0], (float)x[1], (float)x[2], w)).
  * - The field is 0 when any p[i], q[i] or (float)q[i] is not finite.
  * - Vector: (sample(0, q), sample(1, q), sample(2, q)), the last 0 when planar.
- * - The derivatives use h = kGeoAttribNoiseCurlStep and m = max(|frequency[0]|, |frequency[1]|,
- *   |frequency[2]|); the field is 0 when m is not greater than 0. For channel c and axis a, with
+ * - The derivatives use h = kGeoAttribNoiseCurlStep and m = particleNoiseFieldNormaliser(); the
+ *   field is 0 when m is not greater than 0. For channel c and axis a, with
  *   hi = q, lo = q, hi[a] += h, lo[a] -= h:
  *   d[c][a] = ((double)sample(c, hi) - (double)sample(c, lo)) / (2 * h) * frequency[a].
  *   The samples are taken channel by channel, axis by axis, hi before lo.
@@ -82,6 +82,12 @@ struct ParticleNoiseFieldParams {
  **/
 std::array<float, 3> particleNoiseField(const ParticleNoiseFieldParams& params,
                                         const std::array<double, 3>& p);
+
+/**
+ * @brief What Curl and Gradient divide by: max(|frequency[0]|, |frequency[1]|), and
+ * |frequency[2]| too unless planar, where the z frequency moves nothing in the plane.
+ **/
+double particleNoiseFieldNormaliser(const ParticleNoiseFieldParams& params) WARN_UNUSED_RETURN;
 
 /**
  * @brief Whether the GPU noise core offers every option @p noise uses. False with @p reason

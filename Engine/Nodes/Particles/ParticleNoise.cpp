@@ -28,14 +28,25 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <iterator>
+#include <span>
 #include <vector>
 
 #include <QtCore/QString>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/Geo/GeoParticles.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribNoise.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBuffer.h"
+#include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -141,6 +152,267 @@ ParticleNoise::apply(GeoDetailBuilder& builder,
         } }, result, error);
 } // ParticleNoise::apply
 
+bool
+ParticleNoise::gpuSupports(const ParticleNoiseParams& params,
+                           std::string* reason)
+{
+    return particleNoiseGpuSupported(fieldParams(params).noise, reason);
+}
+
+namespace {
+
+void
+setGpuError(std::string* error,
+            const std::string& what)
+{
+    if (error) {
+        *error = what;
+    }
+}
+
+#ifdef NATRON_HAVE_GPU
+
+// particlenoise.slang's NoiseFieldBlock.
+struct NoiseFieldGpuBlock {
+    NoiseCore::NoiseParams noise;
+    std::uint32_t bound = 0;
+    std::uint32_t stride = 0;
+    std::uint32_t options = 0;
+    std::uint32_t colP = 0;
+    std::uint32_t colV = 0;
+    std::uint32_t colForce = 0;
+    std::uint32_t colMass = 0;
+    std::uint32_t colScale = 0;
+    std::uint32_t colOrigin = 0;
+    std::uint32_t tokens = 0;
+    std::uint32_t samples = 0;
+    std::uint32_t axes = 3;
+    std::uint32_t field = 0;
+    float w = 0.f;
+};
+static_assert(sizeof(NoiseFieldGpuBlock) == 112);
+static_assert(sizeof(NoiseFieldGpuBlock) % sizeof(std::uint32_t) == 0);
+
+// particlenoise.slang's kStreamStride and kField* values.
+static_assert(kGeoAttribNoiseStreamStride == 1013u);
+static_assert(eParticleNoiseFieldCurl == 0 && eParticleNoiseFieldVector == 1);
+
+constexpr std::uint32_t kHasMass = 1u;
+constexpr std::uint32_t kVelocity = 16u;
+
+// particlenoise.slang's kConst* word indices.
+enum {
+    eConstFrequency = 0,
+    eConstOffset = 6,
+    eConstStep = 12,
+    eConstTwoSteps = 14,
+    eConstNormaliser = 16,
+    eConstAmplitude = 18,
+    eConstBlend = 20,
+    eConstWords = 22,
+};
+
+constexpr std::size_t kUpdateBytes = 65536u;
+// The most threads one dispatch of a 64-wide kernel reaches with 65535 workgroups.
+constexpr std::size_t kBand = 65535u * 64u;
+// The charge per particle and basis evaluation of the 3D curl's eighteen samples.
+constexpr std::uint64_t kCurlWork = 64u;
+constexpr std::uint64_t kCurlSamples = 18u;
+// The warp adds four basis evaluations to every sample.
+constexpr std::uint64_t kWarpBases = 4u;
+
+void
+putDouble(std::vector<std::uint32_t>& words,
+          std::size_t at,
+          double value)
+{
+    std::uint64_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    words[at] = (std::uint32_t)bits;
+    words[at + 1] = (std::uint32_t)(bits >> 32);
+}
+
+gpu::GpuStatus
+uploadWords(gpu::GpuRecordContext& context,
+            std::span<const std::uint32_t> words,
+            gpu::GpuBuffer*& out)
+{
+    const std::size_t bytes = std::max<std::size_t>(words.size_bytes(), 16u);
+    gpu::GpuStatus st = context.scratch(VkDeviceSize(bytes), out);
+    if (!st || !out) {
+        return st;
+    }
+    const std::span<const std::byte> all = std::as_bytes(words);
+    for (std::size_t at = 0; st && at < all.size(); at += kUpdateBytes) {
+        st = context.updateBuffer(*out, VkDeviceSize(at), all.subspan(at, std::min(kUpdateBytes, all.size() - at)));
+    }
+
+    return st;
+}
+
+// The noise samples particleNoiseField() takes per point; 0 when the field is 0 everywhere.
+std::uint32_t
+sampleCount(const ParticleNoiseFieldParams& field)
+{
+    if (field.field == eParticleNoiseFieldVector) {
+        return field.planar ? 2u : 3u;
+    }
+    if (!(particleNoiseFieldNormaliser(field) > 0.)) {
+        return 0u;
+    }
+    if (field.planar) {
+        return 4u;
+    }
+
+    return field.field == eParticleNoiseFieldGradient ? 6u : 18u;
+}
+
+#endif // NATRON_HAVE_GPU
+
+} // anonymous namespace
+
+#ifndef NATRON_HAVE_GPU
+
+ParticleGpuStatusEnum
+ParticleNoise::recordGpu(ParticleGpuState&,
+                         gpu::GpuRecordContext&,
+                         const ParticleForceCommonParams&,
+                         const ParticleNoiseParams&,
+                         std::string* error)
+{
+    setGpuError(error, "built without the GPU backend");
+
+    return eParticleGpuFailed;
+}
+
+#else // NATRON_HAVE_GPU
+
+ParticleGpuStatusEnum
+ParticleNoise::recordGpu(ParticleGpuState& state,
+                         gpu::GpuRecordContext& context,
+                         const ParticleForceCommonParams& common,
+                         const ParticleNoiseParams& params,
+                         std::string* error)
+{
+    if (!common.enable) {
+        return eParticleGpuDone;
+    }
+    std::string unsupported;
+    if (!gpuSupports(params, &unsupported)) {
+        setGpuError(error, unsupported);
+
+        return eParticleGpuFailed;
+    }
+    const int colP = state.column(GeoDetail::kPositionName);
+    const int colV = state.column(kGeoParticleAttrVelocity);
+    const int colForce = state.column(kGeoParticleAttrForce);
+    const int colMass = state.column(kGeoParticleAttrMass);
+    if (colP < 0 || colV < 0 || colForce < 0 || state.originColumn() < 0) {
+        setGpuError(error, "the particles on the GPU lack P, v or force");
+
+        return eParticleGpuFailed;
+    }
+
+    ParticleGpuSelection selection;
+    selection.group = common.group;
+    ParticleGpuSelectionBuffers selected;
+    const ParticleGpuStatusEnum selectedStatus = ParticleGpu::recordSelection(state, context, selection, common.scaleAttribute, &selected, error);
+    if (selectedStatus != eParticleGpuDone) {
+        return selectedStatus;
+    }
+
+    const ParticleNoiseFieldParams field = fieldParams(params);
+    std::vector<std::uint32_t> constants(eConstWords, 0u);
+    for (std::size_t c = 0; c < 3; ++c) {
+        putDouble(constants, eConstFrequency + 2 * c, field.frequency[c]);
+        putDouble(constants, eConstOffset + 2 * c, field.offset[c]);
+    }
+    putDouble(constants, eConstStep, kGeoAttribNoiseCurlStep);
+    putDouble(constants, eConstTwoSteps, 2. * kGeoAttribNoiseCurlStep);
+    putDouble(constants, eConstNormaliser, particleNoiseFieldNormaliser(field));
+    putDouble(constants, eConstAmplitude, params.planar ? params.pixelAmplitude : params.amplitude);
+    putDouble(constants, eConstBlend, params.blend);
+
+    NoiseFieldGpuBlock block;
+    block.noise = field.noise;
+    block.options = (colMass >= 0 ? kHasMass : 0u) | selected.scaleOptions | (params.mode == eParticleNoiseModeVelocity ? kVelocity : 0u);
+    block.colP = (std::uint32_t)colP;
+    block.colV = (std::uint32_t)colV;
+    block.colForce = (std::uint32_t)colForce;
+    block.colMass = (std::uint32_t)std::max(colMass, 0);
+    block.colScale = selected.colScale;
+    block.colOrigin = (std::uint32_t)state.originColumn();
+    block.tokens = selected.tokens;
+    block.samples = sampleCount(field);
+    block.axes = field.planar ? 2u : 3u;
+    block.field = (std::uint32_t)field.field;
+    block.w = field.w;
+
+    gpu::GpuBuffer* constantBuffer = nullptr;
+    gpu::GpuStatus st = uploadWords(context, constants, constantBuffer);
+    if (st && !constantBuffer) {
+        setGpuError(error, "the GPU has no room for the noise's parameters");
+
+        return eParticleGpuFailed;
+    }
+    for (std::size_t i = 0; st && i < state.chunkCount(); ++i) {
+        const ParticleGpuChunk chunk = state.chunk(i);
+        NoiseFieldGpuBlock chunkBlock = block;
+        chunkBlock.bound = chunk.bound;
+        chunkBlock.stride = chunk.capacity;
+        std::uint32_t words[sizeof(NoiseFieldGpuBlock) / sizeof(std::uint32_t)];
+        std::memcpy(words, &chunkBlock, sizeof(chunkBlock));
+        gpu::GpuBuffer* blockBuffer = nullptr;
+        st = uploadWords(context, std::span<const std::uint32_t>(words, std::size(words)), blockBuffer);
+        if (st && !blockBuffer) {
+            setGpuError(error, "the GPU has no room for the noise's parameters");
+
+            return eParticleGpuFailed;
+        }
+        const gpu::GpuBuffer* const buffers[] = { chunk.data, chunk.meta, selected.program, selected.staticDoubles, constantBuffer, blockBuffer };
+        for (std::size_t first = 0; st && first < chunk.bound; first += kBand) {
+            const std::uint32_t pushed = (std::uint32_t)first;
+            const std::uint32_t threads = (std::uint32_t)std::min<std::size_t>(kBand, chunk.bound - first);
+            st = context.dispatch(gpu::GpuKernelId::particlenoise_field, std::span<const gpu::GpuBuffer* const>(buffers), std::as_bytes(std::span(&pushed, 1)), { threads, 1u, 1u });
+        }
+    }
+    if (st) {
+        context.computeBarrier();
+        const std::uint64_t octaves = field.noise.fractal == NoiseCore::kNoiseFractalNone ? 1u : (std::uint64_t)field.noise.octaves;
+        const std::uint64_t bases = octaves + (field.noise.warpType == NoiseCore::kNoiseWarpNone ? 0u : kWarpBases);
+        const std::uint64_t perParticle = (kCurlWork * block.samples + kCurlSamples - 1u) / kCurlSamples * bases;
+        st = context.chargeWork(std::uint64_t(state.liveBound()) * (perParticle + selected.tokens));
+    }
+    if (!st) {
+        setGpuError(error, std::string("the GPU noise could not be recorded") + (st.message.empty() ? std::string() : ": " + st.message));
+
+        return st.aborted ? eParticleGpuAborted : eParticleGpuFailed;
+    }
+
+    return eParticleGpuDone;
+} // ParticleNoise::recordGpu
+
+#endif // NATRON_HAVE_GPU
+
+bool
+ParticleNoise::gpuFormRuns(double time,
+                           ViewSpec view,
+                           std::string* reason) const
+{
+    return commonGpuFormRuns(time, view, reason) && gpuSupports(readParams(time, view), reason);
+}
+
+ParticleGpuStatusEnum
+ParticleNoise::recordGpuForm(ParticleGpuState& state,
+                             gpu::GpuRecordContext& context,
+                             double time,
+                             ViewSpec view,
+                             bool /*byPassCache*/,
+                             std::string* error) const
+{
+    return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);
+}
+
 ParticleNoise::ParticleNoise(NodePtr node)
     : ParticleForceNode(node)
 {
@@ -232,7 +504,8 @@ ParticleNoise::initializeKnobs()
                                  1, defaults.blend, 0., 1.);
     _field = geoOpsAddChoiceKnob(this, page, tr("Field"), kParticleNoiseParamField,
                                  tr("How the noise is read as a direction. Curl and Gradient are divided by the largest "
-                                    "Frequency, so Amplitude means the same for every Field."),
+                                    "Frequency, of x and y only in a 2D solver, so Amplitude means the same for every "
+                                    "Field."),
                                  choiceOptions(kFields), (int)defaults.field);
     _amplitude = geoOpsAddDoubleKnob(this, page, tr("Amplitude"), kParticleNoiseParamAmplitude,
                                      tr("Multiplies the field in a solver whose Space is 3D: a force in Force mode, a "

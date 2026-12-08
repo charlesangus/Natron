@@ -38,6 +38,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <set>
@@ -95,6 +96,7 @@
 #include "Engine/Nodes/Particles/ParticleKill.h"
 #include "Engine/Nodes/Particles/ParticleLoopBegin.h"
 #include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleNoise.h"
 #include "Engine/Nodes/Particles/ParticleSpeedLimit.h"
 #include "Engine/Nodes/Particles/ParticleWind.h"
 #include "Engine/Nodes/Particles/ParticleWrangle.h"
@@ -1437,6 +1439,275 @@ TEST_F(ParticleLoopGpuTest, CurlNoiseMatchesTheCpu)
 #endif
 }
 
+namespace {
+
+#ifdef NATRON_HAVE_GPU
+
+// Rows of a detail's live points by particle id.
+std::map<std::int32_t, std::size_t>
+rowsById(const GeoDetail& detail)
+{
+    const std::size_t n = (std::size_t)detail.pointCount();
+    std::vector<std::int32_t> ids(n);
+    detail.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId)->copyDense<std::int32_t>(0, n, std::span<std::int32_t>(ids));
+    std::map<std::int32_t, std::size_t> rows;
+    for (std::size_t i = 0; i < n; ++i) {
+        rows[ids[i]] = i;
+    }
+
+    return rows;
+}
+
+// One body on each side with no step after it, so force and v are compared bit for bit with no
+// integration between the node's writes and the readback.
+void
+expectNodeBitExact(gpu::GpuRuntime& runtime,
+                   const GeoDetail& source,
+                   const CpuNode& cpuNode,
+                   const GpuNode& gpuNode,
+                   const ParticleForceCommonParams& common,
+                   const std::string& what)
+{
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime, source, &error);
+    ASSERT_TRUE(state != nullptr) << what << ": " << error;
+    GeoDetailBuilder builder { GeoDetail(source) };
+    GeoParticles::prepare(builder);
+    ASSERT_TRUE(cpuNode(builder, common, &error)) << what << ": " << error;
+    const GeoDetail expected = builder.finish();
+
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime.newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << what << ": " << st.message;
+    ASSERT_EQ(eParticleGpuDone, gpuNode(*state, *context, common, &error)) << what << ": " << error;
+    st = context->submitAndWait();
+    ASSERT_TRUE(bool(st)) << what << ": " << st.message;
+    GeoDetail got;
+    ASSERT_TRUE(state->readback(&got, &error)) << what << ": " << error;
+
+    const std::size_t n = (std::size_t)got.pointCount();
+    ASSERT_GT(n, 0u) << what;
+    ASSERT_EQ(n, got.elementOffsetSize(eGeoAttribClassPoint)) << what;
+    ASSERT_EQ((std::size_t)expected.pointCount(), expected.elementOffsetSize(eGeoAttribClassPoint)) << what;
+    const std::map<std::int32_t, std::size_t> expectedRows = rowsById(expected);
+    const std::map<std::int32_t, std::size_t> gotRows = rowsById(got);
+    for (const char* name : { kGeoParticleAttrForce, kGeoParticleAttrVelocity }) {
+        const GeoAttribute* fromCpu = expected.findAttribute(eGeoAttribClassPoint, name);
+        const GeoAttribute* fromGpu = got.findAttribute(eGeoAttribClassPoint, name);
+        ASSERT_TRUE(fromCpu != nullptr && fromGpu != nullptr) << what << ": " << name;
+        std::vector<float> e((std::size_t)expected.pointCount() * 3);
+        std::vector<float> g(n * 3);
+        fromCpu->copyDense<float>(0, (std::size_t)expected.pointCount(), std::span<float>(e));
+        fromGpu->copyDense<float>(0, n, std::span<float>(g));
+        std::size_t mismatches = 0;
+        std::string first;
+        for (const auto& [id, row] : gotRows) {
+            const auto found = expectedRows.find(id);
+            ASSERT_TRUE(found != expectedRows.end()) << what << ": id " << id;
+            for (std::size_t c = 0; c < 3; ++c) {
+                const float a = e[found->second * 3 + c];
+                const float b = g[row * 3 + c];
+                if (std::memcmp(&a, &b, sizeof(float)) != 0) {
+                    if (mismatches++ == 0) {
+                        first = "id " + std::to_string(id) + "[" + std::to_string(c) + "] cpu " + std::to_string(a) + " gpu " + std::to_string(b);
+                    }
+                }
+            }
+        }
+        EXPECT_EQ(0u, mismatches) << what << ": " << name << " first at " << first;
+    }
+}
+
+struct NoiseCase {
+    const char* name;
+    ParticleNoiseParams params;
+};
+
+std::vector<NoiseCase>
+noiseCases()
+{
+    ParticleNoiseParams base;
+    base.amplitude = 2.5;
+    base.pixelAmplitude = 40.;
+    base.frequency = { 0.35, 0.5, 0.8 };
+    base.pixelFrequency = { 0.3, 0.2, 0.7 };
+    base.offset = { 0.25, -1.5, 3. };
+    base.time = 1.75;
+    base.animationSpeed = 0.6;
+    std::vector<NoiseCase> cases;
+    cases.push_back({ "Curl", base });
+    NoiseCase c { "Vector", base };
+    c.params.field = eParticleNoiseFieldVector;
+    cases.push_back(c);
+    c = { "Gradient", base };
+    c.params.field = eParticleNoiseFieldGradient;
+    cases.push_back(c);
+    c = { "Simplex six octaves", base };
+    c.params.type = NoiseCore::kNoiseTypeSimplex;
+    c.params.octaves = 6;
+    c.params.lacunarity = 2.3;
+    c.params.gain = 0.65;
+    c.params.seed = 41;
+    cases.push_back(c);
+    c = { "Value Ridged Gradient", base };
+    c.params.type = NoiseCore::kNoiseTypeValue;
+    c.params.fractal = NoiseCore::kNoiseFractalRidged;
+    c.params.field = eParticleNoiseFieldGradient;
+    cases.push_back(c);
+    c = { "Cellular Manhattan F2-F1", base };
+    c.params.type = NoiseCore::kNoiseTypeCellular;
+    c.params.metric = NoiseCore::kNoiseMetricManhattan;
+    c.params.output = NoiseCore::kNoiseCellularF2MinusF1;
+    cases.push_back(c);
+    c = { "Cellular Smooth F1", base };
+    c.params.type = NoiseCore::kNoiseTypeCellular;
+    c.params.output = NoiseCore::kNoiseCellularSmoothF1;
+    c.params.seed = -3;
+    cases.push_back(c);
+    c = { "White Vector", base };
+    c.params.type = NoiseCore::kNoiseTypeWhite;
+    c.params.field = eParticleNoiseFieldVector;
+    cases.push_back(c);
+    c = { "Perlin warp", base };
+    c.params.warpType = NoiseCore::kNoiseWarpPerlin;
+    c.params.warpAmount = 0.8;
+    c.params.warpFrequency = 1.3;
+    cases.push_back(c);
+    c = { "Velocity", base };
+    c.params.mode = eParticleNoiseModeVelocity;
+    c.params.blend = 0.4;
+    cases.push_back(c);
+    c = { "Velocity clamped", base };
+    c.params.mode = eParticleNoiseModeVelocity;
+    c.params.blend = 3.;
+    cases.push_back(c);
+
+    return cases;
+}
+
+CpuNode
+noiseCpu(const ParticleNoiseParams& params)
+{
+    return [params](GeoDetailBuilder& b, const ParticleForceCommonParams& c, std::string* e) {
+        ParticleForceResult r;
+        return ParticleNoise::apply(b, c, params, &r, e);
+    };
+}
+
+GpuNode
+noiseGpu(const ParticleNoiseParams& params)
+{
+    return [params](ParticleGpuState& st, gpu::GpuRecordContext& x, const ParticleForceCommonParams& c, std::string* e) {
+        return ParticleNoise::recordGpu(st, x, c, params, e);
+    };
+}
+
+#endif // NATRON_HAVE_GPU
+
+} // namespace
+
+TEST_F(ParticleLoopGpuTest, NoiseMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = withScaleAndGroup(makeParticles());
+    ParticleForceCommonParams grouped;
+    grouped.group = "chosen";
+    grouped.scaleAttribute = "temperature";
+    for (NoiseCase c : noiseCases()) {
+        for (bool planar : { false, true }) {
+            c.params.planar = planar;
+            const std::string what = std::string("ParticleNoise ") + c.name + (planar ? " 2D" : " 3D");
+            // A driver crash in the submit ends the process before gtest names the failing case.
+            std::fprintf(stderr, "%s\n", what.c_str());
+            expectNodeBitExact(runtime->runtime(), source, noiseCpu(c.params), noiseGpu(c.params), ParticleForceCommonParams(), what);
+            expectNodeBitExact(runtime->runtime(), source, noiseCpu(c.params), noiseGpu(c.params), grouped, what + " grouped and scaled");
+            if (::testing::Test::HasFatalFailure()) {
+                return;
+            }
+        }
+    }
+    // Disabled, every group and scale, and the scales both forms refuse, through a step.
+    for (const NoiseCase& c : noiseCases()) {
+        if ((std::string(c.name) == "Curl") || (std::string(c.name) == "Velocity")) {
+            expectNodeMatches(runtime->runtime(), source, noiseCpu(c.params), noiseGpu(c.params), std::string("ParticleNoise ") + c.name);
+        }
+    }
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, CpuOnlyNoiseDeclinesTheGpuForm)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_PARTICLENOISE));
+    ASSERT_TRUE(node != NULL);
+    const ParticleGpuForm* form = dynamic_cast<const ParticleGpuForm*>(node->getEffectInstance().get());
+    ASSERT_TRUE(form != NULL);
+    std::string reason;
+    EXPECT_TRUE(form->gpuFormRuns(0., ViewIdx(0), &reason)) << reason;
+
+    KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kParticleNoiseParamType));
+    KnobChoicePtr metric = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kParticleNoiseParamMetric));
+    KnobChoicePtr output = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kParticleNoiseParamOutput));
+    ASSERT_TRUE(type != NULL && metric != NULL && output != NULL);
+    struct Option {
+        int type;
+        int metric;
+        int output;
+        const char* named;
+    };
+    const Option options[] = {
+        { NoiseCore::kNoiseTypeCubic, NoiseCore::kNoiseMetricEuclidean, NoiseCore::kNoiseCellularF1, "Type Cubic" },
+        { NoiseCore::kNoiseTypeCellular, NoiseCore::kNoiseMetricNatural, NoiseCore::kNoiseCellularF1, "Metric Natural" },
+        { NoiseCore::kNoiseTypeCellular, NoiseCore::kNoiseMetricEuclidean, NoiseCore::kNoiseCellularRanked, "Output F[Rank 1]" },
+        { NoiseCore::kNoiseTypeCellular, NoiseCore::kNoiseMetricEuclidean, NoiseCore::kNoiseCellularRankedDiv, "Output F[Rank 0] / F[Rank 1]" },
+    };
+    for (const Option& o : options) {
+        type->setValue(o.type);
+        metric->setValue(o.metric);
+        output->setValue(o.output);
+        reason.clear();
+        EXPECT_FALSE(form->gpuFormRuns(0., ViewIdx(0), &reason)) << o.named;
+        EXPECT_NE(std::string::npos, reason.find(o.named)) << reason;
+
+        ParticleNoiseParams params;
+        params.type = o.type;
+        params.metric = o.metric;
+        params.output = o.output;
+        std::string direct;
+        EXPECT_FALSE(ParticleNoise::gpuSupports(params, &direct)) << o.named;
+        EXPECT_EQ(reason, direct) << o.named;
+    }
+    // Cellular with a GPU metric and output runs on the GPU again.
+    type->setValue(NoiseCore::kNoiseTypeCellular);
+    metric->setValue(NoiseCore::kNoiseMetricChebyshev);
+    output->setValue(NoiseCore::kNoiseCellularDistanceToEdge);
+    reason.clear();
+    EXPECT_TRUE(form->gpuFormRuns(0., ViewIdx(0), &reason)) << reason;
+
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = withScaleAndGroup(makeParticles());
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), source, &error);
+    ASSERT_TRUE(state != nullptr) << error;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime->runtime().newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << st.message;
+    ParticleNoiseParams cubic;
+    cubic.type = NoiseCore::kNoiseTypeCubic;
+    EXPECT_EQ(eParticleGpuFailed, ParticleNoise::recordGpu(*state, *context, ParticleForceCommonParams(), cubic, &error));
+    EXPECT_NE(std::string::npos, error.find("Type Cubic")) << error;
+#endif
+}
+
 TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
 {
 #ifndef NATRON_HAVE_GPU
@@ -1466,6 +1737,13 @@ TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
     ParticleCurlNoiseParams curlVelocity = curl;
     curlVelocity.mode = eParticleCurlNoiseModeVelocity;
     curlVelocity.blend = 0.5;
+    ParticleNoiseParams noise;
+    noise.pixelAmplitude = 40.;
+    noise.pixelFrequency = { 0.3, 0.2, 0.1 };
+    noise.time = 0.5;
+    ParticleNoiseParams noiseVelocity = noise;
+    noiseVelocity.mode = eParticleNoiseModeVelocity;
+    noiseVelocity.blend = 0.5;
     ParticleAxisForceParams axis;
     axis.axis = { 0., 1., 0. };
     axis.pixelAxis = { 0., 0., 1. };
@@ -1493,7 +1771,7 @@ TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
 
     for (bool planar : { false, true }) {
         const std::string space = planar ? " 2D" : " 3D";
-        force.planar = wind.planar = limit.planar = curl.planar = curlVelocity.planar = axis.planar = box.planar = sphere.planar = planar;
+        force.planar = wind.planar = limit.planar = curl.planar = curlVelocity.planar = noise.planar = noiseVelocity.planar = axis.planar = box.planar = sphere.planar = planar;
         expectBodyMatches(
             runtime->runtime(), source,
             [&force, &common](GeoDetailBuilder& b, std::string* e) { return ParticleForce::apply(b, common, force, NULL, e); },
@@ -1515,6 +1793,13 @@ TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
                 [p, &common](GeoDetailBuilder& b, std::string* e) { return ParticleCurlNoise::apply(b, common, *p, NULL, e); },
                 [p, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleCurlNoise::recordGpu(st, x, common, *p, e); },
                 {}, std::string("ParticleCurlNoise ") + (p == &curl ? "force" : "velocity") + space);
+        }
+        for (const ParticleNoiseParams* p : { &noise, &noiseVelocity }) {
+            expectBodyMatches(
+                runtime->runtime(), source,
+                [p, &common](GeoDetailBuilder& b, std::string* e) { return ParticleNoise::apply(b, common, *p, NULL, e); },
+                [p, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleNoise::recordGpu(st, x, common, *p, e); },
+                {}, std::string("ParticleNoise ") + (p == &noise ? "force" : "velocity") + space);
         }
         expectBodyMatches(
             runtime->runtime(), source,
@@ -2127,6 +2412,61 @@ TEST_F(ParticleLoopGpuGraphTest, CurlNoiseMatchesTheCpu)
     ASSERT_TRUE(noise != NULL);
     setDouble(noise, kParticleCurlNoiseParamAmplitude, 4.);
     expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, noise);
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, NoiseMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    for (GeoParticleSpaceEnum space : { eGeoParticleSpace3D, eGeoParticleSpace2D }) {
+        NodePtr noise = add(PLUGINID_NATRON_PARTICLENOISE);
+        ASSERT_TRUE(noise != NULL);
+        setDouble(noise, kParticleNoiseParamAmplitude, 4.);
+        setDouble(noise, kParticleNoiseParamPixelAmplitude, 40.);
+        expectGpuSolveMatchesTheCpu(space, noise);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+    }
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, CpuOnlyNoiseRunsTheLoopOnTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr noise = add(PLUGINID_NATRON_PARTICLENOISE);
+    ASSERT_TRUE(noise != NULL);
+    setChoice(noise, kParticleNoiseParamType, NoiseCore::kNoiseTypeCubic);
+    NodePtr sim = sourceAndGravity(noise);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    EXPECT_GT(result->pointCount(), (GeoIndex)0);
+    EXPECT_EQ(0u, end->getGpuSolvedFrameCount());
+
+    QString message;
+    int type = -1;
+    sim->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8(noise->getFullyQualifiedName().c_str()))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Type Cubic"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Ran on the CPU"))) << message.toStdString();
 #endif
 }
 

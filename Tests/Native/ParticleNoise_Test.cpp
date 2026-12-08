@@ -243,7 +243,9 @@ worldDerivative(const ParticleNoiseFieldParams& params,
 double
 maxFrequency(const ParticleNoiseFieldParams& params)
 {
-    return std::max(std::fabs(params.frequency[0]), std::max(std::fabs(params.frequency[1]), std::fabs(params.frequency[2])));
+    const double inPlane = std::max(std::fabs(params.frequency[0]), std::fabs(params.frequency[1]));
+
+    return params.planar ? inPlane : std::max(inPlane, std::fabs(params.frequency[2]));
 }
 
 // A single smooth octave, so a finer world-space difference agrees with the field's own.
@@ -473,6 +475,10 @@ TEST_F(ParticleNoiseTest, CurlMatchesTheWorldCurlOverMaxFrequency)
     for (bool planar : { false, true }) {
         ParticleNoiseFieldParams params = smoothParams(eParticleNoiseFieldCurl);
         params.planar = planar;
+        if (planar) {
+            // The largest frequency, so normalising by it rather than by the in-plane ones fails.
+            params.frequency[2] = 8.;
+        }
         const double m = maxFrequency(params);
         for (const Vec3& p : scattered(16, 2.)) {
             Vec3 expected;
@@ -499,6 +505,10 @@ TEST_F(ParticleNoiseTest, GradientMatchesFiniteDifferences)
     for (bool planar : { false, true }) {
         ParticleNoiseFieldParams params = smoothParams(eParticleNoiseFieldGradient);
         params.planar = planar;
+        if (planar) {
+            // The largest frequency, so normalising by it rather than by the in-plane ones fails.
+            params.frequency[2] = 8.;
+        }
         const double m = maxFrequency(params);
         double size = 0.;
         for (const Vec3& p : scattered(16, 2.)) {
@@ -557,7 +567,7 @@ TEST_F(ParticleNoiseTest, ZeroFrequencyGivesNoNaN)
                 for (const Vec3& p : scattered(8, 2.)) {
                     const std::array<float, 3> v = particleNoiseField(params, p);
                     EXPECT_TRUE(finite(v)) << "field " << (int)which;
-                    const bool allZero = !(frequency[0] != 0.) && !(frequency[1] != 0.) && !(frequency[2] != 0.);
+                    const bool allZero = !(frequency[0] != 0.) && !(frequency[1] != 0.) && (planar || !(frequency[2] != 0.));
                     if (allZero && (which != eParticleNoiseFieldVector)) {
                         expectVec({ 0., 0., 0. }, toVec(v), 0., "zero frequency");
                     }
@@ -703,7 +713,7 @@ TEST_F(ParticleNoiseTest, KnobDefaultsLabelsAndVisibility)
         { kParticleNoiseParamJitter, "Jitter", 0, (double)NoiseCore::defaultNoiseParams().jitter, false },
         { kParticleNoiseParamSmoothness, "Smoothness", 0, (double)NoiseCore::defaultNoiseParams().smoothness, false },
         { kParticleNoiseParamWarpType, "Warp Type", 0, (double)NoiseCore::kNoiseWarpNone, true },
-        { kParticleNoiseParamWarpAmount, "Warp Amount", 0, (double)NoiseCore::defaultNoiseParams().warpAmount, false },
+        { kParticleNoiseParamWarpAmount, "Warp Amount", 0, 0.5, false },
         { kParticleNoiseParamWarpFrequency, "Warp Frequency", 0, (double)NoiseCore::defaultNoiseParams().warpFrequency, false },
         { kParticleNoiseParamSeed, "Seed", 0, 0., true },
     };

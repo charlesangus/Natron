@@ -81,7 +81,7 @@ unchecked(const ParticleNoiseFieldParams& params,
         return { x, y, z };
     }
 
-    const double m = std::max(std::fabs(params.frequency[0]), std::max(std::fabs(params.frequency[1]), std::fabs(params.frequency[2])));
+    const double m = particleNoiseFieldNormaliser(params);
     if (!(m > 0.)) {
         return { 0.f, 0.f, 0.f };
     }
@@ -131,6 +131,14 @@ rankedOutputLabel(int output)
     }
 }
 } // anonymous namespace
+
+double
+particleNoiseFieldNormaliser(const ParticleNoiseFieldParams& params)
+{
+    const double inPlane = std::max(std::fabs(params.frequency[0]), std::fabs(params.frequency[1]));
+
+    return params.planar ? inPlane : std::max(inPlane, std::fabs(params.frequency[2]));
+}
 
 std::array<float, 3>
 particleNoiseField(const ParticleNoiseFieldParams& params,

@@ -106,7 +106,7 @@ struct ParticleNoiseParams {
     double jitter = NoiseCore::defaultNoiseParams().jitter;
     double smoothness = NoiseCore::defaultNoiseParams().smoothness;
     int warpType = NoiseCore::defaultNoiseParams().warpType;
-    double warpAmount = NoiseCore::defaultNoiseParams().warpAmount;
+    double warpAmount = 0.5;
     double warpFrequency = NoiseCore::defaultNoiseParams().warpFrequency;
     int seed = 0;
     // Seconds; the solver's substep time, so the animation does not step at frames.
@@ -121,7 +121,8 @@ struct ParticleNoiseParams {
  * planar the pixel amplitude and frequency stand in for amplitude and frequency.
  **/
 class ParticleNoise
-    : public ParticleForceNode {
+    : public ParticleForceNode,
+      public ParticleGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Particles", .kind = eDataKindGeometry, .optional = false },
@@ -164,6 +165,30 @@ public:
                       const ParticleNoiseParams& params,
                       ParticleForceResult* result,
                       std::string* error);
+
+    /** @brief apply() on the particles resident on the device, as ParticleGpuForm::recordGpuForm() records it. */
+    static ParticleGpuStatusEnum recordGpu(ParticleGpuState& state,
+                                           gpu::GpuRecordContext& context,
+                                           const ParticleForceCommonParams& common,
+                                           const ParticleNoiseParams& params,
+                                           std::string* error);
+
+    /**
+     * @brief Whether recordGpu() can run @p params: false with @p reason naming the option for
+     * the options the GPU noise core lacks.
+     **/
+    static bool gpuSupports(const ParticleNoiseParams& params,
+                            std::string* reason) WARN_UNUSED_RETURN;
+
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                bool byPassCache,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     ParticleNoiseParams readParams(double time,

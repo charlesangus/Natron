@@ -960,22 +960,24 @@ GpuTexelPaint::readPages(std::span<const PageKey> keys,
                          std::vector<float>& data,
                          std::vector<uint8_t>& laid)
 {
+    // Indices into keys of the pages uploaded, and their slots.
+    std::vector<std::size_t> held;
     std::vector<uint32_t> slots;
-    for (const PageKey& key : keys) {
-        const std::map<PageKey, uint32_t>::const_iterator it = paintSlots_.find(key);
-        if (it == paintSlots_.end()) {
-            return failure(VK_ERROR_INITIALIZATION_FAILED, "a page read back was never uploaded");
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const std::map<PageKey, uint32_t>::const_iterator it = paintSlots_.find(keys[i]);
+        if (it != paintSlots_.end()) {
+            held.push_back(i);
+            slots.push_back(it->second);
         }
-        slots.push_back(it->second);
     }
     data.assign(keys.size() * std::size_t(kPageFloats), 0.f);
     laid.assign(keys.size(), 0);
-    if (keys.empty()) {
+    if (slots.empty()) {
         return {};
     }
     const VkDeviceSize perPage = 2 * kPageBytes + 2 * kTexelWordBytes;
     GpuBuffer staging;
-    GpuStatus s = GpuBuffer::createStaging(device_, keys.size() * perPage, kGpuBufferDefaultUsage, staging);
+    GpuStatus s = GpuBuffer::createStaging(device_, slots.size() * perPage, kGpuBufferDefaultUsage, staging);
     if (s.ok()) {
         s = run(false, [&](GpuRecordContext& ctx) {
             GpuStatus r;
@@ -1000,11 +1002,12 @@ GpuTexelPaint::readPages(std::span<const PageKey> keys,
         return s;
     }
     const std::byte* base = static_cast<const std::byte*>(staging.mapped());
-    for (std::size_t i = 0; i < keys.size(); ++i) {
-        const float* outValues = reinterpret_cast<const float*>(base + i * perPage);
-        const float* fillValues = reinterpret_cast<const float*>(base + i * perPage + kPageBytes);
-        const uint32_t* laidWords = reinterpret_cast<const uint32_t*>(base + i * perPage + 2 * kPageBytes);
-        const uint32_t* filledWords = reinterpret_cast<const uint32_t*>(base + i * perPage + 2 * kPageBytes + kTexelWordBytes);
+    for (std::size_t h = 0; h < held.size(); ++h) {
+        const std::size_t i = held[h];
+        const float* outValues = reinterpret_cast<const float*>(base + h * perPage);
+        const float* fillValues = reinterpret_cast<const float*>(base + h * perPage + kPageBytes);
+        const uint32_t* laidWords = reinterpret_cast<const uint32_t*>(base + h * perPage + 2 * kPageBytes);
+        const uint32_t* filledWords = reinterpret_cast<const uint32_t*>(base + h * perPage + 2 * kPageBytes + kTexelWordBytes);
         float* page = data.data() + i * std::size_t(kPageFloats);
         for (int t = 0; t < kPageTexels; ++t) {
             const float* from = filledWords[t] ? fillValues : outValues;

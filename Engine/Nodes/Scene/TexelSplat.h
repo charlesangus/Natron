@@ -103,6 +103,40 @@ private:
 TexelPages::BaseFill meshColourBase(const std::shared_ptr<const Coverage>& coverage,
                                     const std::vector<PXR_NS::GfVec3f>& colours);
 
+/**
+ * @brief The paint space strokes are laid in for a camera, USDTexturePaintView::paintSpaceBounds() of
+ * its aspect, and the frustum that sees it.
+ **/
+struct PaintView {
+    PXR_NS::GfFrustum frustum;
+    PXR_NS::GfMatrix4d worldToCamera;
+    PXR_NS::GfMatrix4d viewProjection;
+    bool perspective = true;
+    double viewHeight = 1.;
+    double width = 1.;
+    double height = 1.;
+
+    bool init(const SceneRaster::ExplicitCamera& camera, std::string* error) WARN_UNUSED_RETURN;
+
+    // The world size of one paint-space unit at p; 0 behind a perspective camera.
+    double worldPerUnit(const PXR_NS::GfVec3d& p) const;
+
+    bool project(const PXR_NS::GfVec3d& p, double* x, double* y) const;
+
+    PXR_NS::GfRay ray(double x, double y) const;
+};
+
+/**
+ * @brief Where the Surface footprint centres a dab at paint-space (x, y): the nearest surface under
+ * it, and the world size of one paint-space unit there. False when the dab lays nothing.
+ **/
+bool surfaceCentre(const PaintMeshIndex& index,
+                   const PaintView& view,
+                   double x,
+                   double y,
+                   PXR_NS::GfVec3d* centre,
+                   double* worldPerUnit) WARN_UNUSED_RETURN;
+
 struct Context {
     const PaintMeshIndex* index = nullptr;
     // For the seam gutter: texels no target covers take the paint laid beside them.
@@ -124,6 +158,12 @@ struct Context {
      * paint, slower, kept to check the shared tests against.
      **/
     bool reuseVisibility = true;
+    /**
+     * Whether a Solid stroke may be laid on the application's GPU, when it has one that can. The
+     * GPU tests visibility against a depth map, so texels beside an occlusion edge may differ from
+     * the CPU's; reuseVisibility and the visibility counters are the CPU's alone.
+     **/
+    bool gpu = true;
     /**
      * Called with pages before the first write to any of them, so that they can be journalled; may
      * be called more than once per stroke, with pages not passed before.
@@ -182,6 +222,20 @@ struct Stroke {
  **/
 bool paint(const Context& context, const Stroke& stroke, std::string* error) WARN_UNUSED_RETURN;
 
+enum BackendEnum {
+    // Not laid yet.
+    eBackendNone = 0,
+    eBackendCpu,
+    eBackendGpu
+};
+
+// Why a stroke the GPU could have laid is laid on the CPU.
+extern const char* const kFallbackNoGpu;
+extern const char* const kFallbackUnsupportedDevice;
+extern const char* const kFallbackBrush;
+extern const char* const kFallbackDeviceError;
+extern const char* const kFallbackOutOfMemory;
+
 /**
  * @brief One stroke laid into context.pages as it grows. Each paint() lays only the dabs added since
  * the one before, and leaves the pages exactly as paint() of the whole stroke would. When an earlier
@@ -222,6 +276,18 @@ public:
 
     // The pages the visibility tests kept for the sub-stroke being laid.
     std::size_t visibilityPages() const;
+
+    /**
+     * Where the stroke is laid, chosen at its first paint() and kept through its restarts; a GPU
+     * failure moves it to the CPU for good, laying it again there whole.
+     **/
+    BackendEnum backend() const;
+
+    // One of the kFallback reasons when the stroke is on the CPU though it asked for the GPU; empty otherwise.
+    const std::string& fallbackReason() const;
+
+    // How long the stroke's paint()s spent laying it on the GPU, reading the pages back included.
+    std::uint64_t deviceNs() const;
 
 private:
     struct Implementation;

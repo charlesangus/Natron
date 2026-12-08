@@ -157,6 +157,7 @@ public:
 
     // What each page holds as the stroke leaves it, kPageFloats floats per page rounded to half as
     // TexelPages stores them, and per page whether the stroke laid on it or grew its gutter into it.
+    // A page never uploaded reads as zeros the stroke did not lay on.
     GpuStatus readPages(std::span<const PageKey> keys, std::vector<float>& data, std::vector<uint8_t>& laid);
 
     // Ends the stroke: every page is forgotten.

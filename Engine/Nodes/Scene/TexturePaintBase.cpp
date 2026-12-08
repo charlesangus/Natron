@@ -459,6 +459,10 @@ struct PaintPhaseCounters {
     std::atomic<quint64> paintDirectNs { 0 };
     std::atomic<quint64> patchFrozenNs { 0 };
     std::atomic<quint64> commitStrokeNs { 0 };
+    std::atomic<quint64> gpuDabStrokes { 0 };
+    std::atomic<quint64> gpuDabNs { 0 };
+    std::mutex fallbacksMutex;
+    std::map<std::string, quint64> gpuDabFallbacks;
 };
 
 PaintPhaseCounters&
@@ -492,11 +496,17 @@ private:
 TexturePaintBase::PaintPhaseStats
 TexturePaintBase::getPaintPhaseStats()
 {
-    const PaintPhaseCounters& counters = paintPhaseCounters();
+    PaintPhaseCounters& counters = paintPhaseCounters();
     PaintPhaseStats stats;
     stats.paintDirectNs = counters.paintDirectNs.load();
     stats.patchFrozenNs = counters.patchFrozenNs.load();
     stats.commitStrokeNs = counters.commitStrokeNs.load();
+    stats.gpuDabStrokes = counters.gpuDabStrokes.load();
+    stats.gpuDabNs = counters.gpuDabNs.load();
+    {
+        std::lock_guard<std::mutex> lock(counters.fallbacksMutex);
+        stats.gpuDabFallbacks = counters.gpuDabFallbacks;
+    }
 
     return stats;
 }
@@ -3986,6 +3996,32 @@ struct USDTexturePaintDirect {
         std::unique_ptr<TexelSplat::LiveStroke> live;
         // Whether only the settled part of the live stroke is laid, its last segment waiting for the pen.
         bool partial = false;
+
+        // live's backend, fallback reason and GPU time when last counted.
+        struct Counted {
+            TexelSplat::BackendEnum backend = TexelSplat::eBackendNone;
+            std::string fallback;
+            std::uint64_t deviceNs = 0;
+        };
+        Counted counted;
+
+        // Adds what live chose and spent on the GPU since the last count to the paint phase counters.
+        void countDevice()
+        {
+            PaintPhaseCounters& counters = paintPhaseCounters();
+            if ((counted.backend == TexelSplat::eBackendNone) && (live->backend() == TexelSplat::eBackendGpu)) {
+                ++counters.gpuDabStrokes;
+            }
+            counted.backend = live->backend();
+            const std::string& fallback = live->fallbackReason();
+            if (!fallback.empty() && (fallback != counted.fallback)) {
+                std::lock_guard<std::mutex> lock(counters.fallbacksMutex);
+                ++counters.gpuDabFallbacks[fallback];
+            }
+            counted.fallback = fallback;
+            counters.gpuDabNs += (quint64)(live->deviceNs() - counted.deviceNs);
+            counted.deviceNs = live->deviceNs();
+        }
     };
 
     // The painted pages as they were for the strokes whose hash is strokes; what renders read.
@@ -4918,7 +4954,9 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             for (std::size_t attempt = 0;; ++attempt) {
                 std::string paintError;
                 // A stroke that fails keeps its hash stale, so that the next reconcile carries on with it.
-                if (entry.live->paint(context, stroke, &paintError)) {
+                const bool painted = entry.live->paint(context, stroke, &paintError);
+                entry.countDevice();
+                if (painted) {
                     break;
                 }
                 if (cancelled && cancelled()) {
@@ -4961,6 +4999,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 return false;
             }
             entry.live.reset(new TexelSplat::LiveStroke);
+            entry.counted = USDTexturePaintDirect::Laid::Counted();
             entry.throughWarning.clear();
         }
         entry.hash = hashes[i];

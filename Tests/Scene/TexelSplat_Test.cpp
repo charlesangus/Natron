@@ -1118,6 +1118,7 @@ TEST(TexelSplat, ACarriedStrokeDropsVisibilityAtANewSubStroke)
 
     TexelPages reference(kQuadTile, constantBase(0.1f, 0.2f, 0.3f, 1.f));
     TexelSplat::Context context = contextFor(index, camera, &reference);
+    context.gpu = false;
     paintStroke(context, strokeOf({ 0.8, -0.8 }));
 
     TexelPages shared(kQuadTile, constantBase(0.1f, 0.2f, 0.3f, 1.f));
@@ -1183,6 +1184,7 @@ TEST(TexelSplat, SharedVisibilityTestsPaintAsTestingEveryDab)
         TexelSplat::Context context = contextFor(index, camera, &reference);
         context.footprint = footprint;
         context.reuseVisibility = false;
+        context.gpu = false;
         paintStroke(context, strokeOf(points));
         EXPECT_GT(touchedIn(exportOf(reference, 1001), RectI(0, 0, kQuadTile, kQuadTile)), 100) << what;
         EXPECT_GT(touchedIn(exportOf(reference, 1002), RectI(0, 0, kQuadTile, kQuadTile)), 100) << what;

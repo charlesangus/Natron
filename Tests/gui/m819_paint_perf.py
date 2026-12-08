@@ -83,7 +83,8 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronLiveAdoptRefusedVaryingAtFreeze", "natronLiveAdoptRefusedVaryingNow",
               "natronLiveAdoptRefusedNonPaintChanged", "natronLiveAdoptRefusedIncompletePatch",
               "natronLiveAdoptGuardBrokenNonPaint", "natronLiveAdoptGuardBrokenStrokes", "natronLiveAdoptLastChange",
-              "natronLargeBufferMappedBytes", "natronLargeBufferMaps", "natronPaintBandBytes")
+              "natronLargeBufferMappedBytes", "natronLargeBufferMaps", "natronPaintBandBytes",
+              "natronGpuDabStrokes", "natronGpuDabFallbacks", "natronGpuDabMs")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
@@ -229,6 +230,8 @@ try:
             return value
         if isinstance(value, (list, tuple)):
             return [jsonable(item) for item in value]
+        if isinstance(value, dict):
+            return {str(key): jsonable(item) for key, item in value.items()}
         try:
             return int(value)
         except (TypeError, ValueError):

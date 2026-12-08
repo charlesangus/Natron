@@ -442,11 +442,17 @@ public:
      * @brief Over the process, nanoseconds summed since start: inside paintDirect() (including any
      * wait for its texel set), inside patchFrozenTextures(), and inside the commitStroke() that
      * ends a frozen stroke. Any thread.
+     *
+     * Of the direct strokes: those laid on the GPU, those laid on the CPU by TexelSplat's kFallback
+     * reason (a GPU stroke that fails counts in both), and nanoseconds their paint()s spent on the GPU.
      **/
     struct PaintPhaseStats {
         quint64 paintDirectNs = 0;
         quint64 patchFrozenNs = 0;
         quint64 commitStrokeNs = 0;
+        quint64 gpuDabStrokes = 0;
+        std::map<std::string, quint64> gpuDabFallbacks;
+        quint64 gpuDabNs = 0;
     };
 
     static PaintPhaseStats getPaintPhaseStats() WARN_UNUSED_RETURN;

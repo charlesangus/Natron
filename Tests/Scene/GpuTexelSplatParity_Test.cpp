@@ -27,11 +27,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <ostream>
 #include <span>
@@ -56,13 +58,17 @@
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/TexelSplat.h"
+#include "Engine/Nodes/Scene/TexelSplatDevice.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/RotoStrokeDabs.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Engine/AppManager.h"
 #include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/Gpu/GpuTexelPaint.h"
+#include "Engine/GpuContext.h"
 #include "Gpu/GpuTestDevice.h"
 #endif
 
@@ -190,67 +196,14 @@ lookAtCamera(const GfVec3d& eye,
     return camera;
 }
 
-// The paint space and frustum TexelSplat works in for a camera, and the device camera made from
-// them.
-struct PaintView {
-    GfFrustum frustum;
-    GfMatrix4d worldToCamera;
-    double viewHeight = 1.;
-    double width = 1.;
-    double height = 1.;
-    bool perspective = true;
-    Paint::Camera camera;
-
-    void project(const GfVec3d& p,
-                 double* x,
-                 double* y) const
-    {
-        const GfVec4d clip = GfVec4d(p[0], p[1], p[2], 1.) * worldToCamera * frustum.ComputeProjectionMatrix();
-        *x = (clip[0] / clip[3] + 1.) * 0.5 * width;
-        *y = (clip[1] / clip[3] + 1.) * 0.5 * height;
-    }
-
-    double worldPerUnit(const GfVec3d& p) const
-    {
-        if (!perspective) {
-            return viewHeight / height;
-        }
-        const double depth = -(GfVec4d(p[0], p[1], p[2], 1.) * worldToCamera)[2];
-
-        return (depth > 0.) ? viewHeight * depth / height : 0.;
-    }
-};
+using TexelSplat::PaintView;
 
 PaintView
 paintView(const SceneRaster::ExplicitCamera& explicitCamera)
 {
     PaintView view;
-    const RectD bounds = USDTexturePaintView::paintSpaceBounds(explicitCamera.aspect);
-
-    view.width = bounds.width();
-    view.height = bounds.height();
-    view.viewHeight = explicitCamera.viewHeight;
-    SceneRaster::CameraArgs args;
-    args.explicitCamera = explicitCamera;
-    args.width = (int)view.width;
-    args.height = (int)view.height;
     std::string error;
-    EXPECT_TRUE(SceneRaster::cameraFrustum(UsdStageRefPtr(), args, &view.frustum, &error)) << error;
-    view.worldToCamera = view.frustum.ComputeViewMatrix();
-    view.perspective = view.frustum.GetProjectionType() == GfFrustum::Perspective;
-
-    const GfMatrix4d viewProjection = view.worldToCamera * view.frustum.ComputeProjectionMatrix();
-    std::copy(view.worldToCamera.data(), view.worldToCamera.data() + 16, view.camera.worldToCamera.begin());
-    std::copy(viewProjection.data(), viewProjection.data() + 16, view.camera.viewProjection.begin());
-    view.camera.perspective = view.perspective;
-    const GfVec3d eye = view.frustum.GetPosition();
-    const GfVec3d toward = -view.frustum.ComputeViewDirection();
-    view.camera.eye = { eye[0], eye[1], eye[2] };
-    view.camera.towardCamera = { toward[0], toward[1], toward[2] };
-    view.camera.viewWidth = view.width;
-    view.camera.viewHeight = view.height;
-    view.camera.mapWidth = kDepthMapSize;
-    view.camera.mapHeight = kDepthMapSize;
+    EXPECT_TRUE(view.init(explicitCamera, &error)) << error;
 
     return view;
 }
@@ -431,7 +384,7 @@ makeStroke(const Scene& scene,
     RotoStrokeDabs::StrokePoints line;
     for (const GfVec3d& p : scene.path) {
         Point point;
-        view.project(p, &point.x, &point.y);
+        EXPECT_TRUE(view.project(p, &point.x, &point.y));
         line.push_back(std::make_pair(point, 1.));
     }
     stroke.points = RotoStrokeDabs::Strokes(1, line);
@@ -447,78 +400,21 @@ makeStroke(const Scene& scene,
     return stroke;
 }
 
-// The stroke's dabs as TexelSplat walks them, each with the surface point under its centre that
-// TexelSplat's Surface footprint finds.
+// The stroke's dabs as TexelSplat walks them, on the Surface footprint each with the surface point
+// under its centre.
 std::vector<Paint::Dab>
 deviceDabs(const TexelSplat::Stroke& stroke,
            const PaintMeshIndex& index,
-           const PaintView& view)
+           const PaintView& view,
+           bool surface)
 {
-    std::vector<Paint::Dab> dabs;
+    std::vector<RotoStrokeDabs::Dab> walked;
 
-    RotoStrokeDabs::walk(stroke.points, 0., stroke.brush, stroke.buildUp, stroke.opacity, [&](const RotoStrokeDabs::Dab& walked) {
-        Paint::Dab dab;
-        dab.centerX = walked.center.x;
-        dab.centerY = walked.center.y;
-        dab.internalRadius = walked.internalRadius;
-        dab.externalRadius = walked.externalRadius;
-        dab.opacity = walked.opacity;
-        dab.opacityStops = walked.opacityStops;
-        PaintMeshIndex::Hit hit;
-        dab.valid = index.raycast(view.frustum, walked.center.x / view.width, walked.center.y / view.height, &hit);
-        if (dab.valid) {
-            const GfVec3d centre(hit.position);
-            dab.centre = { centre[0], centre[1], centre[2] };
-            dab.worldPerUnit = view.worldPerUnit(centre);
-        }
-        dabs.push_back(dab);
+    RotoStrokeDabs::walk(stroke.points, 0., stroke.brush, stroke.buildUp, stroke.opacity, [&walked](const RotoStrokeDabs::Dab& dab) {
+        walked.push_back(dab);
     });
 
-    return dabs;
-}
-
-struct MeshData {
-    std::vector<float> points;
-    std::vector<int32_t> triangles;
-    std::vector<float> normals;
-    std::vector<float> st;
-    std::vector<uint8_t> hasSt;
-
-    Paint::Mesh view() const { return Paint::Mesh { points, triangles, normals, st, hasSt }; }
-};
-
-MeshData
-deviceMesh(const Mesh& source)
-{
-    MeshData mesh;
-
-    for (const GfVec3f& p : source.worldPoints) {
-        mesh.points.insert(mesh.points.end(), { p[0], p[1], p[2] });
-    }
-    for (const GfVec3i& t : source.triangles) {
-        mesh.triangles.insert(mesh.triangles.end(), { t[0], t[1], t[2] });
-    }
-    for (const GfVec3f& n : source.normals) {
-        mesh.normals.insert(mesh.normals.end(), { n[0], n[1], n[2] });
-    }
-    for (const GfVec2f& st : source.st) {
-        mesh.st.insert(mesh.st.end(), { st[0], st[1] });
-    }
-    mesh.hasSt = source.hasSt;
-
-    return mesh;
-}
-
-TexelPages::PageKey
-pagesKey(const Paint::PageKey& key)
-{
-    TexelPages::PageKey out;
-    out.tile = key.tile;
-    out.plane = key.plane;
-    out.px = key.px;
-    out.py = key.py;
-
-    return out;
+    return TexelSplatDevice::dabs(walked, index, view, surface);
 }
 
 std::vector<Paint::PageKey>
@@ -564,7 +460,7 @@ layPrior(TexelPages* pages,
                 std::copy(rgba, rgba + 4, page.rgba.begin() + 4 * local);
                 page.touched[(std::size_t)local] = 0.15f + 0.3f * v;
             }
-            if (!pages->write(pagesKey(key), page, error)) {
+            if (!pages->write(TexelSplatDevice::pageKey(key), page, error)) {
                 return false;
             }
         }
@@ -584,7 +480,7 @@ readTile(TexelPages& pages,
     texels->assign((std::size_t)kTileSize * kTileSize, Texel());
     for (const Paint::PageKey& key : tilePages(tile)) {
         TexelPages::PageData page;
-        if (!pages.read(pagesKey(key), &page, error)) {
+        if (!pages.read(TexelSplatDevice::pageKey(key), &page, error)) {
             return false;
         }
         for (int local = 0; local < Paint::kPageTexels; ++local) {
@@ -758,6 +654,7 @@ protected:
         context.pages = &cpuPages;
         context.depthBias = kDepthBias;
         context.threads = 4;
+        context.gpu = false;
         ASSERT_TRUE(TexelSplat::paint(context, stroke, &error)) << error;
 
         ASSERT_NO_FATAL_FAILURE(layOnDevice(index, view, stroke, c, scene.tiles, &gpuPages));
@@ -789,25 +686,25 @@ protected:
                      const std::vector<int>& tiles,
                      TexelPages* pages)
     {
-        std::vector<MeshData> targets;
-        std::vector<MeshData> occluders;
+        std::vector<TexelSplatDevice::Mesh> targets;
+        std::vector<TexelSplatDevice::Mesh> occluders;
         for (const Mesh& mesh : index.targets()) {
-            targets.push_back(deviceMesh(mesh));
+            targets.emplace_back(mesh);
         }
         for (const Mesh& mesh : index.occluders()) {
-            occluders.push_back(deviceMesh(mesh));
+            occluders.emplace_back(mesh);
         }
         std::vector<Paint::Mesh> targetViews;
         std::vector<Paint::Mesh> occluderViews;
-        for (const MeshData& mesh : targets) {
+        for (const TexelSplatDevice::Mesh& mesh : targets) {
             targetViews.push_back(mesh.view());
         }
-        for (const MeshData& mesh : occluders) {
+        for (const TexelSplatDevice::Mesh& mesh : occluders) {
             occluderViews.push_back(mesh.view());
         }
         gpu::GpuStatus s = _paint->setMeshes(targetViews, occluderViews);
         ASSERT_TRUE(s.ok()) << s.message;
-        s = _paint->setCamera(view.camera);
+        s = _paint->setCamera(TexelSplatDevice::camera(view, kDepthMapSize));
         ASSERT_TRUE(s.ok()) << s.message;
         _paint->setTileSize(kTileSize);
 
@@ -826,16 +723,15 @@ protected:
         }
         const Paint::ReadPage readPage = [pages](const Paint::PageKey& key, float* data, std::string* error) {
             TexelPages::PageData page;
-            if (!pages->read(pagesKey(key), &page, error)) {
+            if (!pages->read(TexelSplatDevice::pageKey(key), &page, error)) {
                 return false;
             }
-            std::copy(page.rgba.begin(), page.rgba.end(), data);
-            std::copy(page.touched.begin(), page.touched.end(), data + 4 * Paint::kPageTexels);
+            TexelSplatDevice::toFloats(page, data);
 
             return true;
         };
 
-        const std::vector<Paint::Dab> dabs = deviceDabs(stroke, index, view);
+        const std::vector<Paint::Dab> dabs = deviceDabs(stroke, index, view, c.surface);
         ASSERT_GT(dabs.size(), 2u);
         const std::size_t half = dabs.size() / 2;
         s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data(), half), keys, readPage);
@@ -857,12 +753,10 @@ protected:
             if (!laid[i]) {
                 continue;
             }
-            const float* values = data.data() + i * (std::size_t)Paint::kPageFloats;
             TexelPages::PageData page;
-            std::copy(values, values + 4 * Paint::kPageTexels, page.rgba.begin());
-            std::copy(values + 4 * Paint::kPageTexels, values + Paint::kPageFloats, page.touched.begin());
+            TexelSplatDevice::fromFloats(data.data() + i * (std::size_t)Paint::kPageFloats, &page);
             std::string error;
-            ASSERT_TRUE(pages->write(pagesKey(uploaded[i]), page, &error)) << error;
+            ASSERT_TRUE(pages->write(TexelSplatDevice::pageKey(uploaded[i]), page, &error)) << error;
         }
         _paint->dropPages();
     }
@@ -1055,6 +949,249 @@ TEST_P(GpuTexelSplatParity, TwoUdimTiles)
 }
 
 INSTANTIATE_TEST_CASE_P(Strokes, GpuTexelSplatParity, ::testing::ValuesIn(allCases()));
+
+// The scene's path in paint space, four points to a segment, then its mirror across y = 0 as a
+// second sub-stroke.
+std::vector<RotoStrokeDabs::StrokePoints>
+denseLines(const Scene& scene,
+           const PaintView& view)
+{
+    std::vector<RotoStrokeDabs::StrokePoints> lines;
+
+    for (int mirror = 0; mirror < 2; ++mirror) {
+        std::vector<Point> projected;
+        for (const GfVec3d& p : scene.path) {
+            Point point;
+            EXPECT_TRUE(view.project(mirror ? GfVec3d(p[0], -p[1], p[2]) : p, &point.x, &point.y));
+            projected.push_back(point);
+        }
+        RotoStrokeDabs::StrokePoints line;
+        for (std::size_t i = 0; i + 1 < projected.size(); ++i) {
+            for (int k = 0; k < 4; ++k) {
+                const double t = k / 4.;
+                Point point;
+                point.x = projected[i].x + t * (projected[i + 1].x - projected[i].x);
+                point.y = projected[i].y + t * (projected[i + 1].y - projected[i].y);
+                line.push_back(std::make_pair(point, 1.));
+            }
+        }
+        line.push_back(std::make_pair(projected.back(), 1.));
+        lines.push_back(line);
+    }
+
+    return lines;
+}
+
+// The stroke as it grows: each line a few points at a time, the second once the first is whole.
+std::vector<RotoStrokeDabs::Strokes>
+growth(const std::vector<RotoStrokeDabs::StrokePoints>& lines)
+{
+    std::vector<RotoStrokeDabs::Strokes> stages;
+    RotoStrokeDabs::Strokes done;
+
+    for (const RotoStrokeDabs::StrokePoints& line : lines) {
+        for (std::size_t n = 2;; n = std::min(n + 3, line.size())) {
+            RotoStrokeDabs::Strokes stage = done;
+            stage.push_back(RotoStrokeDabs::StrokePoints(line.begin(), std::next(line.begin(), (std::ptrdiff_t)n)));
+            stages.push_back(stage);
+            if (n == line.size()) {
+                break;
+            }
+        }
+        done.push_back(line);
+    }
+
+    return stages;
+}
+
+// TexelSplat::LiveStroke on the application's GPU context, forced onto the CPU device when the
+// context refuses it.
+class GpuLiveStrokeParity : public gputest::SkippableTest {
+protected:
+    void SetUp() override
+    {
+        GpuContext* app = appPTR->getGpuContext();
+        if (app) {
+            app->waitForInit(std::chrono::seconds(60));
+        }
+        if (!app || !app->isAvailable()) {
+            GpuContextOptions options;
+            options.mode = GpuResolvedMode::Force;
+            options.device = gputest::cpuFallbackSelector();
+            std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
+            options.infoLog = [unavailable](const std::string& line) {
+                *unavailable = line;
+            };
+            std::unique_ptr<GpuContext> forced(new GpuContext(options));
+            const bool ready = forced->waitForInit(std::chrono::seconds(60)) && forced->isAvailable();
+            const std::string message = unavailable->empty() ? std::string("no Vulkan device") : *unavailable;
+            GPUTEST_DEVICE_OR_SKIP_TEST(ready, message);
+            _swappedContext = appPTR->swapGpuContextForTests(std::move(forced));
+            _swapped = true;
+        }
+        _runtime = appPTR->getGpuContext()->runtime();
+        if (!Paint::supported(_runtime->device())) {
+            GPUTEST_SKIP_TEST() << "the device cannot draw float or visibility attachments";
+        }
+    }
+
+    void TearDown() override
+    {
+        if (_runtime) {
+            _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
+        }
+        if (_swapped) {
+            std::unique_ptr<GpuContext> forced = appPTR->swapGpuContextForTests(std::move(_swappedContext));
+            forced.reset();
+            _swapped = false;
+        }
+        _check.expectClean("the test");
+    }
+
+    // Lays the case's stroke over the quad stage by stage with one LiveStroke, on the GPU when onGpu
+    // is set; before stage failAt, when it is not -1, the device fails at its next operation.
+    void layLive(const Case& c,
+                 bool onGpu,
+                 int failAt,
+                 TexelPages* pages,
+                 TexelSplat::LiveStroke* live)
+    {
+        const Scene scene = quadScene();
+        PaintMeshIndex index;
+        std::string error;
+        ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+        const PaintView view = paintView(scene.camera);
+        TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        const std::vector<RotoStrokeDabs::Strokes> stages = growth(denseLines(scene, view));
+        ASSERT_GT(stages.size(), 4u);
+        ASSERT_TRUE(layPrior(pages, scene.tiles, &error)) << error;
+
+        TexelSplat::Coverage coverage(index, kTileSize);
+        TexelSplat::Context context;
+        context.index = &index;
+        context.coverage = &coverage;
+        context.camera = scene.camera;
+        context.footprint = c.surface ? TexelSplat::eFootprintSurface : TexelSplat::eFootprintView;
+        context.pages = pages;
+        context.depthBias = kDepthBias;
+        context.threads = 4;
+        context.gpu = onGpu;
+        for (std::size_t i = 0; i < stages.size(); ++i) {
+            if ((int)i == failAt) {
+                _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::OutOfMemory, 1);
+            }
+            stroke.points = stages[i];
+            ASSERT_TRUE(live->paint(context, stroke, &error)) << "stage " << i << ": " << error;
+        }
+        _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
+    }
+
+    void readQuad(TexelPages& pages,
+                  std::vector<Texel>* texels)
+    {
+        std::string error;
+        ASSERT_TRUE(readTile(pages, quadScene().tiles.front(), texels, &error)) << error;
+    }
+
+    gpu::GpuRuntime* _runtime = nullptr;
+    gputest::ValidationCheck _check;
+
+private:
+    std::unique_ptr<GpuContext> _swappedContext;
+    bool _swapped = false;
+};
+
+std::vector<Case>
+liveCases()
+{
+    std::vector<Case> cases;
+    for (const Case& c : allCases()) {
+        if ((c.opacity < 1.) && !c.allChannels) {
+            cases.push_back(c);
+        }
+    }
+
+    return cases;
+}
+
+// Every sub-stroke a LiveStroke lays on the GPU as the stroke grows, over the quad where nothing
+// hides a texel, ends within a half step of the CPU's LiveStroke.
+GPU_TEST_F(GpuLiveStrokeParity, AGrowingStrokeMatchesTheCpu)
+{
+    for (const Case& c : liveCases()) {
+        SCOPED_TRACE(caseName(c));
+        TexelPages cpuPages(kTileSize, greyBase());
+        TexelPages gpuPages(kTileSize, greyBase());
+        TexelSplat::LiveStroke cpuLive;
+        TexelSplat::LiveStroke gpuLive;
+        ASSERT_NO_FATAL_FAILURE(layLive(c, false, -1, &cpuPages, &cpuLive));
+        ASSERT_NO_FATAL_FAILURE(layLive(c, true, -1, &gpuPages, &gpuLive));
+        EXPECT_EQ(TexelSplat::eBackendCpu, cpuLive.backend());
+        EXPECT_EQ(TexelSplat::eBackendGpu, gpuLive.backend());
+        EXPECT_EQ(std::string(), gpuLive.fallbackReason());
+        EXPECT_GT(gpuLive.deviceNs(), 0u);
+
+        std::vector<Texel> prior;
+        std::vector<Texel> cpu;
+        std::vector<Texel> gpu;
+        {
+            TexelPages priorPages(kTileSize, greyBase());
+            std::string error;
+            ASSERT_TRUE(layPrior(&priorPages, quadScene().tiles, &error)) << error;
+            ASSERT_NO_FATAL_FAILURE(readQuad(priorPages, &prior));
+        }
+        ASSERT_NO_FATAL_FAILURE(readQuad(cpuPages, &cpu));
+        ASSERT_NO_FATAL_FAILURE(readQuad(gpuPages, &gpu));
+        int painted = 0;
+        int differing = 0;
+        for (std::size_t i = 0; i < cpu.size(); ++i) {
+            if (cpu[i] != prior[i]) {
+                ++painted;
+            }
+            int steps = 0;
+            for (int k = 0; k < 5; ++k) {
+                steps = std::max(steps, halfSteps(cpu[i][k], gpu[i][k]));
+            }
+            if ((steps > 1) && (differing++ < 8)) {
+                ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " differs by " << steps << " half steps";
+            }
+        }
+        EXPECT_GT(painted, 500) << "the stroke should paint a fair part of the quad";
+        EXPECT_EQ(0, differing);
+    }
+}
+
+// A device failure before the stroke's first write, or after the GPU laid part of it, leaves the
+// pages exactly as a stroke laid on the CPU alone does.
+GPU_TEST_F(GpuLiveStrokeParity, ADeviceFailureEndsAsTheCpuAlone)
+{
+    for (const Case& c : liveCases()) {
+        SCOPED_TRACE(caseName(c));
+        TexelPages cpuPages(kTileSize, greyBase());
+        TexelSplat::LiveStroke cpuLive;
+        ASSERT_NO_FATAL_FAILURE(layLive(c, false, -1, &cpuPages, &cpuLive));
+        std::vector<Texel> cpu;
+        ASSERT_NO_FATAL_FAILURE(readQuad(cpuPages, &cpu));
+
+        for (int failAt : { 0, 3 }) {
+            SCOPED_TRACE(failAt ? "failing mid-stroke" : "failing at the first paint");
+            TexelPages pages(kTileSize, greyBase());
+            TexelSplat::LiveStroke live;
+            ASSERT_NO_FATAL_FAILURE(layLive(c, true, failAt, &pages, &live));
+            EXPECT_EQ(TexelSplat::eBackendCpu, live.backend());
+            EXPECT_EQ(std::string(TexelSplat::kFallbackOutOfMemory), live.fallbackReason());
+            std::vector<Texel> after;
+            ASSERT_NO_FATAL_FAILURE(readQuad(pages, &after));
+            int differing = 0;
+            for (std::size_t i = 0; i < cpu.size(); ++i) {
+                if ((cpu[i] != after[i]) && (differing++ < 8)) {
+                    ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " differs from the CPU's";
+                }
+            }
+            EXPECT_EQ(0, differing);
+        }
+    }
+}
 } // namespace
 
 #endif // NATRON_HAVE_GPU

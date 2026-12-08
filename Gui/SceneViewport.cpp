@@ -14647,6 +14647,15 @@ SceneViewport::publishPaintAttribution()
     publish("natronPaintPagesLimitBytes", TexelPages::sharedLimitBytes());
     publish("natronPaintBandBytes", TexelPages::bandCacheBytes());
 
+    const TexturePaintBase::PaintPhaseStats phase = TexturePaintBase::getPaintPhaseStats();
+    publish("natronGpuDabStrokes", phase.gpuDabStrokes);
+    QVariantMap fallbacks;
+    for (const std::pair<const std::string, quint64>& reason : phase.gpuDabFallbacks) {
+        fallbacks.insert(QString::fromStdString(reason.first), QVariant::fromValue<qulonglong>(reason.second));
+    }
+    setProperty("natronGpuDabFallbacks", fallbacks);
+    setProperty("natronGpuDabMs", (double)phase.gpuDabNs / 1e6);
+
     const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
     publish("natronTileReadCount", tiles.reads);
     publish("natronTileReadBytes", tiles.readBytes);

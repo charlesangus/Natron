@@ -27,23 +27,104 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <utility>
 
 #include "Engine/AppManager.h"
+#include "Engine/GpuContext.h"
 #include "Engine/Nodes/Merge/MergeOps.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/PoolParallelFor.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/Nodes/Scene/TexelSplatDevice.h"
+#endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
 
 namespace TexelSplat {
+bool
+PaintView::init(const SceneRaster::ExplicitCamera& camera,
+                std::string* error)
+{
+    const RectD bounds = USDTexturePaintView::paintSpaceBounds(camera.aspect);
+    width = bounds.width();
+    height = bounds.height();
+    SceneRaster::CameraArgs args;
+    args.explicitCamera = camera;
+    args.width = (int)width;
+    args.height = (int)height;
+    if (!SceneRaster::cameraFrustum(UsdStageRefPtr(), args, &frustum, error)) {
+        return false;
+    }
+    worldToCamera = frustum.ComputeViewMatrix();
+    viewProjection = worldToCamera * frustum.ComputeProjectionMatrix();
+    perspective = frustum.GetProjectionType() == GfFrustum::Perspective;
+    viewHeight = camera.viewHeight;
+
+    return true;
+}
+
+double
+PaintView::worldPerUnit(const GfVec3d& p) const
+{
+    if (!perspective) {
+        return viewHeight / height;
+    }
+    const double depth = -(GfVec4d(p[0], p[1], p[2], 1.) * worldToCamera)[2];
+
+    return (depth > 0.) ? viewHeight * depth / height : 0.;
+}
+
+bool
+PaintView::project(const GfVec3d& p,
+                   double* x,
+                   double* y) const
+{
+    const GfVec4d clip = GfVec4d(p[0], p[1], p[2], 1.) * viewProjection;
+    if (!(clip[3] > 0.)) {
+        return false;
+    }
+    *x = (clip[0] / clip[3] + 1.) * 0.5 * width;
+    *y = (clip[1] / clip[3] + 1.) * 0.5 * height;
+
+    return std::isfinite(*x) && std::isfinite(*y);
+}
+
+GfRay
+PaintView::ray(double x,
+               double y) const
+{
+    return frustum.ComputeRay(GfVec2d(2. * x / width - 1., 2. * y / height - 1.));
+}
+
+bool
+surfaceCentre(const PaintMeshIndex& index,
+              const PaintView& view,
+              double x,
+              double y,
+              GfVec3d* centre,
+              double* worldPerUnit)
+{
+    PaintMeshIndex::Hit hit;
+    if (!index.raycast(view.frustum, x / view.width, y / view.height, &hit)) {
+        return false;
+    }
+    *centre = GfVec3d(hit.position);
+    *worldPerUnit = view.worldPerUnit(*centre);
+
+    return *worldPerUnit > 0.;
+}
+
 namespace {
 
     typedef TexelPages::PageKey PageKey;
@@ -231,74 +312,12 @@ namespace {
         }
     };
 
-    struct View {
-        GfFrustum frustum;
-        GfMatrix4d worldToCamera;
-        GfMatrix4d viewProjection;
-        bool perspective = true;
-        double viewHeight = 1.;
-        double width = 1.;
-        double height = 1.;
-
-        bool init(const SceneRaster::ExplicitCamera& camera,
-                  std::string* error)
-        {
-            const RectD bounds = USDTexturePaintView::paintSpaceBounds(camera.aspect);
-            width = bounds.width();
-            height = bounds.height();
-            SceneRaster::CameraArgs args;
-            args.explicitCamera = camera;
-            args.width = (int)width;
-            args.height = (int)height;
-            if (!SceneRaster::cameraFrustum(UsdStageRefPtr(), args, &frustum, error)) {
-                return false;
-            }
-            worldToCamera = frustum.ComputeViewMatrix();
-            viewProjection = worldToCamera * frustum.ComputeProjectionMatrix();
-            perspective = frustum.GetProjectionType() == GfFrustum::Perspective;
-            viewHeight = camera.viewHeight;
-
-            return true;
-        }
-
-        // The world size of one paint-space unit at p.
-        double worldPerUnit(const GfVec3d& p) const
-        {
-            if (!perspective) {
-                return viewHeight / height;
-            }
-            const double depth = -(GfVec4d(p[0], p[1], p[2], 1.) * worldToCamera)[2];
-
-            return (depth > 0.) ? viewHeight * depth / height : 0.;
-        }
-
-        bool project(const GfVec3d& p,
-                     double* x,
-                     double* y) const
-        {
-            const GfVec4d clip = GfVec4d(p[0], p[1], p[2], 1.) * viewProjection;
-            if (!(clip[3] > 0.)) {
-                return false;
-            }
-            *x = (clip[0] / clip[3] + 1.) * 0.5 * width;
-            *y = (clip[1] / clip[3] + 1.) * 0.5 * height;
-
-            return std::isfinite(*x) && std::isfinite(*y);
-        }
-
-        GfRay ray(double x,
-                  double y) const
-        {
-            return frustum.ComputeRay(GfVec2d(2. * x / width - 1., 2. * y / height - 1.));
-        }
-    };
-
     class VisibilityCache;
 
     struct Setup {
         const Context* context = nullptr;
         const PaintMeshIndex* index = nullptr;
-        View view;
+        PaintView view;
         int size = 0;
         int threads = 1;
         // Null for footprints() to test every texel it finds.
@@ -517,6 +536,40 @@ namespace {
         return box.intersect(triBox);
     }
 
+    // The st bounds of what the dab may lay on tri; false when it lays nothing there.
+    bool
+    dabClip(const Setup& s,
+            const Dab& dab,
+            const DabPlan& plan,
+            const Triangle& tri,
+            UvBox* clip)
+    {
+        const UvBox triBox = tri.stBox();
+        if (s.context->footprint != eFootprintSurface) {
+            *clip = viewClip(s, dab, tri, triBox);
+
+            return true;
+        }
+        const double radius = dab.externalRadius * plan.worldPerUnit;
+        const double distance = GfDot(plan.centre - tri.corner[0], tri.normal);
+        const double rho2 = radius * radius - distance * distance;
+        if (rho2 < 0.) {
+            return false;
+        }
+        const double rho = std::sqrt(rho2);
+        double a, b;
+        tri.coordinates(plan.centre - distance * tri.normal, &a, &b);
+        const GfVec2d st = tri.stAt(a, b);
+        const double halfU = rho * tri.stGradient(0);
+        const double halfV = rho * tri.stGradient(1);
+        UvBox box;
+        box.add(st[0] - halfU, st[1] - halfV);
+        box.add(st[0] + halfU, st[1] + halfV);
+        *clip = box.intersect(triBox);
+
+        return true;
+    }
+
     void
     splatTriangle(const Setup& s,
                   const Dab& dab,
@@ -530,25 +583,9 @@ namespace {
         }
         const bool surface = s.context->footprint == eFootprintSurface;
         const double radius = dab.externalRadius * plan.worldPerUnit;
-        const UvBox triBox = tri.stBox();
         UvBox clip;
-        if (surface) {
-            const double distance = GfDot(plan.centre - tri.corner[0], tri.normal);
-            const double rho2 = radius * radius - distance * distance;
-            if (rho2 < 0.) {
-                return;
-            }
-            const double rho = std::sqrt(rho2);
-            double a, b;
-            tri.coordinates(plan.centre - distance * tri.normal, &a, &b);
-            const GfVec2d st = tri.stAt(a, b);
-            const double halfU = rho * tri.stGradient(0);
-            const double halfV = rho * tri.stGradient(1);
-            clip.add(st[0] - halfU, st[1] - halfV);
-            clip.add(st[0] + halfU, st[1] + halfV);
-            clip = clip.intersect(triBox);
-        } else {
-            clip = viewClip(s, dab, tri, triBox);
+        if (!dabClip(s, dab, plan, tri, &clip)) {
+            return;
         }
         const GfVec3f normal(tri.normal);
         forEachTile(clip, s.size, [&](int tile, int x1, int y1, int x2, int y2) {
@@ -703,6 +740,25 @@ namespace {
         }
     }
 
+    // The target triangles the dab may lay on; bins is needed by the View footprint only.
+    void
+    planDab(const Setup& s,
+            const Dab& dab,
+            const ScreenBins* bins,
+            DabPlan* plan)
+    {
+        if (s.context->footprint == eFootprintSurface) {
+            if (!surfaceCentre(*s.index, s.view, dab.center.x, dab.center.y, &plan->centre, &plan->worldPerUnit)) {
+                return;
+            }
+            plan->triangles = s.index->trianglesInSphere(GfVec3f(plan->centre), (float)(dab.externalRadius * plan->worldPerUnit));
+        } else {
+            const double r = dab.externalRadius;
+            bins->query(dab.center.x - r, dab.center.y - r, dab.center.x + r, dab.center.y + r, &plan->triangles);
+        }
+        plan->valid = !plan->triangles.empty();
+    }
+
     /**
      * The texels each dab covers, visible from the camera: per dab ordered by tile, row and column,
      * each texel once, with the greatest opacity any of its triangles gives it.
@@ -715,24 +771,7 @@ namespace {
         const int count = (int)dabs.size();
         std::vector<DabPlan> plans(count);
         parallelForOnGlobalPool(count, s.threads, [&](int i) {
-            const Dab& dab = dabs[i];
-            DabPlan& plan = plans[i];
-            if (s.context->footprint == eFootprintSurface) {
-                PaintMeshIndex::Hit hit;
-                if (!s.index->raycast(s.view.frustum, dab.center.x / s.view.width, dab.center.y / s.view.height, &hit)) {
-                    return;
-                }
-                plan.centre = GfVec3d(hit.position);
-                plan.worldPerUnit = s.view.worldPerUnit(plan.centre);
-                if (!(plan.worldPerUnit > 0.)) {
-                    return;
-                }
-                plan.triangles = s.index->trianglesInSphere(hit.position, (float)(dab.externalRadius * plan.worldPerUnit));
-            } else {
-                const double r = dab.externalRadius;
-                bins->query(dab.center.x - r, dab.center.y - r, dab.center.x + r, dab.center.y + r, &plan.triangles);
-            }
-            plan.valid = !plan.triangles.empty();
+            planDab(s, dabs[i], bins, &plans[i]);
         });
 
         std::vector<std::pair<int, int>> pairs;
@@ -1995,12 +2034,123 @@ namespace {
 
         return false;
     }
+
+    // A page an update may change, as the stroke now leaves it; one laid nowhere is put back.
+    struct Out {
+        PageKey key;
+        bool laid = false;
+        // Null when the page is what the brush laid on it, which is written from the stroke's works.
+        std::unique_ptr<PageData> data;
+    };
+
+#ifdef NATRON_HAVE_GPU
+    typedef gpu::GpuTexelPaint DevicePaint;
+
+    const std::uint32_t kDepthMapSize = 2048;
+    // Dabs laid per device call: a cancel is seen between calls, never inside one, so the device
+    // always holds every dab it was given.
+    const std::size_t kDeviceBatch = 256;
+
+    /**
+     * A stroke's painter on the application's device. A stroke stays alive between updates, so the
+     * runtime's loss and teardown let go of its painter rather than wait for the stroke to settle.
+     **/
+    struct DevicePainter {
+        std::timed_mutex mutex;
+        const gpu::GpuRuntime* runtime = nullptr;
+        std::shared_ptr<void> hold;
+        std::unique_ptr<DevicePaint> paint;
+
+        // Under mutex.
+        void release()
+        {
+            paint.reset();
+            hold.reset();
+            runtime = nullptr;
+        }
+    };
+
+    std::mutex gPaintersMutex;
+    std::vector<std::weak_ptr<DevicePainter>> gPainters;
+
+    std::vector<std::shared_ptr<DevicePainter>>
+    livePainters()
+    {
+        std::lock_guard<std::mutex> lock(gPaintersMutex);
+        std::vector<std::shared_ptr<DevicePainter>> live;
+        std::vector<std::weak_ptr<DevicePainter>> kept;
+
+        for (const std::weak_ptr<DevicePainter>& weak : gPainters) {
+            if (std::shared_ptr<DevicePainter> painter = weak.lock()) {
+                live.push_back(painter);
+                kept.push_back(weak);
+            }
+        }
+        gPainters.swap(kept);
+
+        return live;
+    }
+
+    void
+    addPainter(const std::shared_ptr<DevicePainter>& painter)
+    {
+        static std::once_flag hooks;
+
+        std::call_once(hooks, [] {
+            // It must not wait: a painter busy laying lets go when its next device call fails.
+            GpuContext::addLossReleaser([] {
+                for (const std::shared_ptr<DevicePainter>& live : livePainters()) {
+                    std::unique_lock<std::timed_mutex> lock(live->mutex, std::try_to_lock);
+                    if (lock.owns_lock() && live->runtime && live->runtime->isLost()) {
+                        live->release();
+                    }
+                }
+            });
+            GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& runtime) {
+                const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                bool released = true;
+                for (const std::shared_ptr<DevicePainter>& live : livePainters()) {
+                    std::unique_lock<std::timed_mutex> lock(live->mutex, std::defer_lock);
+                    if (!lock.try_lock_until(deadline)) {
+                        released = false;
+                        continue;
+                    }
+                    if (live->runtime == &runtime) {
+                        live->release();
+                    }
+                }
+
+                return released;
+            });
+        });
+        std::lock_guard<std::mutex> lock(gPaintersMutex);
+        gPainters.push_back(painter);
+    }
+
+    enum DeviceOutcomeEnum {
+        eDeviceLaid,
+        // Cancelled, or a page could not be read or written: as on the CPU.
+        eDeviceStopped,
+        eDeviceFailed
+    };
+#endif // NATRON_HAVE_GPU
 } // namespace
+
+const char* const kFallbackNoGpu = "no GPU";
+const char* const kFallbackUnsupportedDevice = "GPU unsupported";
+const char* const kFallbackBrush = "brush not on the GPU";
+const char* const kFallbackDeviceError = "GPU error";
+const char* const kFallbackOutOfMemory = "out of device memory";
 
 struct LiveStroke::Implementation {
     explicit Implementation(bool journal)
         : keepsJournal(journal)
     {
+    }
+
+    ~Implementation()
+    {
+        releaseDevice();
     }
 
     // Puts back the pages the stroke wrote.
@@ -2031,7 +2181,395 @@ struct LiveStroke::Implementation {
         written.clear();
         visibility.clear();
         subStrokes = 0;
+#ifdef NATRON_HAVE_GPU
+        if (device) {
+            std::lock_guard<std::timed_mutex> lock(device->mutex);
+            if (device->paint) {
+                device->paint->dropPages();
+            }
+        }
+        deviceReady = false;
+        deviceDabs.clear();
+        pending.clear();
+#endif
     }
+
+    void start(const Context& now,
+               const Stroke& stroke)
+    {
+        context = now;
+        context.beforeWrite = nullptr;
+        context.cancelled = nullptr;
+        settings = stroke;
+        settings.points.clear();
+    }
+
+    void chooseBackend(const Context& now,
+                       const Stroke& stroke)
+    {
+        backend = eBackendCpu;
+        fallback.clear();
+        if (!now.gpu) {
+            return;
+        }
+        if (stroke.type != eRotoStrokeTypeSolid) {
+            fallback = kFallbackBrush;
+
+            return;
+        }
+#ifdef NATRON_HAVE_GPU
+        GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
+        std::shared_ptr<void> hold = (gpu && gpu->isAvailable()) ? gpu->holdRuntime() : std::shared_ptr<void>();
+        gpu::GpuRuntime* runtime = hold ? gpu->runtime() : nullptr;
+        if (!runtime || runtime->isLost()) {
+            fallback = kFallbackNoGpu;
+
+            return;
+        }
+        if (!DevicePaint::supported(runtime->device())) {
+            fallback = kFallbackUnsupportedDevice;
+
+            return;
+        }
+        std::shared_ptr<DevicePainter> painter = std::make_shared<DevicePainter>();
+        painter->runtime = runtime;
+        painter->hold = hold;
+        painter->paint.reset(new DevicePaint(runtime->registry()));
+        addPainter(painter);
+        device = painter;
+        backend = eBackendGpu;
+#else
+        fallback = kFallbackNoGpu;
+#endif
+    }
+
+    void releaseDevice()
+    {
+#ifdef NATRON_HAVE_GPU
+        if (device) {
+            std::lock_guard<std::timed_mutex> lock(device->mutex);
+            device->release();
+        }
+        device.reset();
+        deviceReady = false;
+        deviceDabs.clear();
+        pending.clear();
+#endif
+    }
+
+    // Journals the pages outs write for the first time and passes them to beforeWrite.
+    bool journalFirst(const Context& now,
+                      const PageSource& before,
+                      const std::vector<Out>& outs,
+                      std::map<PageKey, Written>* added,
+                      std::string* error)
+    {
+        std::vector<PageKey> first;
+        for (const Out& out : outs) {
+            if (out.laid && !written.count(out.key)) {
+                first.push_back(out.key);
+            }
+        }
+        if (keepsJournal && !first.empty()) {
+            std::vector<TexelPages::Snapshot> snapshots;
+            if (!now.pages->snapshot(first, &snapshots, error)) {
+                return false;
+            }
+            for (std::size_t i = 0; i < first.size(); ++i) {
+                Written& entry = (*added)[first[i]];
+                entry.journal = std::move(snapshots[i]);
+                if (!entry.journal.page) {
+                    PageData pre;
+                    if (!before.read(first[i], &pre, error)) {
+                        return false;
+                    }
+                    TexelPages::pack(pre, &entry.base);
+                }
+            }
+        }
+
+        return !now.beforeWrite || first.empty() || now.beforeWrite(first, error);
+    }
+
+    // From here the pages change, and a failure leaves the stroke to be laid again from its start.
+    bool writeOuts(const Context& now,
+                   int threads,
+                   std::map<PageKey, Written>& added,
+                   const std::vector<Out>& outs,
+                   std::string* error)
+    {
+        broken = true;
+        for (std::pair<const PageKey, Written>& entry : added) {
+            written[entry.first] = std::move(entry.second);
+        }
+        std::vector<const Out*> toWrite;
+        for (const Out& out : outs) {
+            if (out.laid) {
+                toWrite.push_back(&out);
+            }
+        }
+        // Each write packs its page to halves, which is most of its cost.
+        std::vector<std::string> writeErrors(toWrite.size());
+        std::vector<std::uint8_t> writeFailed(toWrite.size(), 0);
+        parallelForOnGlobalPool((int)toWrite.size(), threads, [&](int w) {
+            const Out& out = *toWrite[w];
+            const PageData& data = out.data ? *out.data : works.find(out.key)->second.data;
+            if (!now.pages->write(out.key, data, &writeErrors[w])) {
+                writeFailed[w] = 1;
+            }
+        });
+        for (std::size_t w = 0; w < toWrite.size(); ++w) {
+            if (writeFailed[w]) {
+                *error = writeErrors[w];
+
+                return false;
+            }
+        }
+        std::vector<TexelPages::Snapshot> putBack;
+        for (const Out& out : outs) {
+            if (out.laid) {
+                continue;
+            }
+            const std::map<PageKey, Written>::iterator it = written.find(out.key);
+            putBack.push_back(std::move(it->second.journal));
+            written.erase(it);
+        }
+
+        return putBack.empty() || now.pages->restore(putBack, error);
+    }
+
+    void finish(std::vector<Dab>& laidDabs,
+                std::vector<SmearDab>& laidSmears,
+                const Stroke& stroke,
+                const std::vector<Out>& outs)
+    {
+        dabs.swap(laidDabs);
+        smears.swap(laidSmears);
+        started = true;
+        subStrokes = stroke.points.size();
+        broken = false;
+        if (!keepsJournal && !outs.empty()) {
+            settled = true;
+        }
+    }
+
+#ifdef NATRON_HAVE_GPU
+    void deviceFailed(const gpu::GpuStatus& status)
+    {
+        const bool memory = (status.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) || (status.result == VK_ERROR_OUT_OF_HOST_MEMORY) || status.budgetContention;
+        fallback = memory ? kFallbackOutOfMemory : kFallbackDeviceError;
+        backend = eBackendCpu;
+        releaseDevice();
+    }
+
+    // Lays the dabs the device does not hold yet and reads back the pages they changed, as outs.
+    DeviceOutcomeEnum layDevice(const Setup& s,
+                                const Context& now,
+                                const Stroke& stroke,
+                                const std::vector<Dab>& walked,
+                                std::vector<Out>* outs,
+                                gpu::GpuStatus* status,
+                                std::string* error)
+    {
+        std::lock_guard<std::timed_mutex> lock(device->mutex);
+        DevicePaint* paint = device->paint.get();
+        if (!paint) {
+            status->result = VK_ERROR_DEVICE_LOST;
+            status->message = "the device was lost";
+
+            return eDeviceFailed;
+        }
+        if (!deviceReady) {
+            std::vector<TexelSplatDevice::Mesh> targets;
+            std::vector<TexelSplatDevice::Mesh> occluders;
+            for (const SceneRaster::TriangulatedMesh& mesh : s.index->targets()) {
+                targets.emplace_back(mesh);
+            }
+            for (const SceneRaster::TriangulatedMesh& mesh : s.index->occluders()) {
+                occluders.emplace_back(mesh);
+            }
+            std::vector<DevicePaint::Mesh> targetViews;
+            std::vector<DevicePaint::Mesh> occluderViews;
+            for (const TexelSplatDevice::Mesh& mesh : targets) {
+                targetViews.push_back(mesh.view());
+            }
+            for (const TexelSplatDevice::Mesh& mesh : occluders) {
+                occluderViews.push_back(mesh.view());
+            }
+            *status = paint->setMeshes(targetViews, occluderViews);
+            if (status->ok()) {
+                *status = paint->setCamera(TexelSplatDevice::camera(s.view, kDepthMapSize));
+            }
+            if (!status->ok()) {
+                return eDeviceFailed;
+            }
+            paint->setTileSize(s.size);
+            deviceReady = true;
+        }
+        if (!startsWith(walked, deviceDabs, sameDab)) {
+            paint->dropPages();
+            deviceDabs.clear();
+            for (const std::pair<const PageKey, Written>& entry : written) {
+                pending.insert(entry.first);
+            }
+        }
+
+        const bool surface = now.footprint == eFootprintSurface;
+        DevicePaint::Brush brush;
+        brush.surfaceFootprint = surface;
+        brush.buildUp = stroke.buildUp;
+        brush.color = { (float)stroke.color[0], (float)stroke.color[1], (float)stroke.color[2] };
+        brush.channels = { stroke.channels[0], stroke.channels[1], stroke.channels[2], stroke.channels[3] };
+        brush.depthBias = now.depthBias;
+        brush.gutter = now.coverage != nullptr;
+
+        const PageSource before(now.pages, &written);
+        std::string readError;
+        const DevicePaint::ReadPage readPage = [&before, &readError](const DevicePaint::PageKey& key,
+                                                                     float* data,
+                                                                     std::string* message) {
+            PageData page;
+            if (!before.read(TexelSplatDevice::pageKey(key), &page, &readError)) {
+                *message = readError;
+
+                return false;
+            }
+            TexelSplatDevice::toFloats(page, data);
+
+            return true;
+        };
+
+        std::size_t next = deviceDabs.size();
+        ScreenBins bins;
+        if (!surface && (next < walked.size())) {
+            bins.build(s, dabArea(std::vector<Dab>(walked.begin() + (std::ptrdiff_t)next, walked.end())));
+        }
+        const int pageSize = TexelPages::kPageSize;
+        while (next < walked.size()) {
+            if (s.cancelled()) {
+                return eDeviceStopped;
+            }
+            const std::size_t end = std::min(walked.size(), next + kDeviceBatch);
+            const int count = (int)(end - next);
+            std::vector<DabPlan> plans(count);
+            std::vector<std::vector<PageKey>> reached(count);
+            parallelForOnGlobalPool(count, s.threads, [&](int i) {
+                const Dab& dab = walked[next + i];
+                planDab(s, dab, &bins, &plans[i]);
+                for (const TriangleRef& ref : plans[i].triangles) {
+                    Triangle tri;
+                    UvBox clip;
+                    if (!tri.init(s.index->targets()[ref.mesh], ref.triangle) || !dabClip(s, dab, plans[i], tri, &clip)) {
+                        continue;
+                    }
+                    forEachTile(clip, s.size, [&](int tile, int x1, int y1, int x2, int y2) {
+                        for (int py = y1 / pageSize; py <= (y2 - 1) / pageSize; ++py) {
+                            for (int px = x1 / pageSize; px <= (x2 - 1) / pageSize; ++px) {
+                                PageKey key;
+                                key.tile = tile;
+                                key.plane = now.plane;
+                                key.px = px;
+                                key.py = py;
+                                reached[i].push_back(key);
+                            }
+                        }
+                    });
+                }
+            });
+            std::set<PageKey> pages;
+            for (const std::vector<PageKey>& keys : reached) {
+                pages.insert(keys.begin(), keys.end());
+            }
+            std::vector<DevicePaint::Dab> batch;
+            batch.reserve(count);
+            for (int i = 0; i < count; ++i) {
+                const DabPlan& plan = plans[i];
+                batch.push_back(TexelSplatDevice::dab(walked[next + i], surface, (plan.worldPerUnit > 0.) ? &plan.centre : nullptr, plan.worldPerUnit));
+            }
+            std::vector<DevicePaint::PageKey> keys;
+            keys.reserve(pages.size());
+            for (const PageKey& key : pages) {
+                keys.push_back(TexelSplatDevice::pageKey(key));
+            }
+            *status = paint->layDabs(brush, batch, keys, readPage);
+            if (!readError.empty()) {
+                *error = readError;
+
+                return eDeviceStopped;
+            }
+            if (!status->ok()) {
+                return eDeviceFailed;
+            }
+            pending.insert(pages.begin(), pages.end());
+            if (brush.gutter) {
+                for (const DevicePaint::PageKey& key : paint->gutterTargets(keys)) {
+                    pending.insert(TexelSplatDevice::pageKey(key));
+                }
+            }
+            deviceDabs.insert(deviceDabs.end(), walked.begin() + (std::ptrdiff_t)next, walked.begin() + (std::ptrdiff_t)end);
+            next = end;
+        }
+        if (s.cancelled()) {
+            return eDeviceStopped;
+        }
+
+        const std::vector<PageKey> keys(pending.begin(), pending.end());
+        std::vector<DevicePaint::PageKey> deviceKeys;
+        deviceKeys.reserve(keys.size());
+        for (const PageKey& key : keys) {
+            deviceKeys.push_back(TexelSplatDevice::pageKey(key));
+        }
+        std::vector<float> data;
+        std::vector<std::uint8_t> laid;
+        *status = paint->readPages(deviceKeys, data, laid);
+        if (!status->ok()) {
+            return eDeviceFailed;
+        }
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            Out out;
+            out.key = keys[i];
+            if (laid[i]) {
+                out.laid = true;
+                out.data.reset(new PageData);
+                TexelSplatDevice::fromFloats(data.data() + i * (std::size_t)DevicePaint::kPageFloats, out.data.get());
+            } else if (!written.count(keys[i])) {
+                continue;
+            }
+            outs->push_back(std::move(out));
+        }
+
+        return eDeviceLaid;
+    } // layDevice
+
+    DeviceOutcomeEnum layOnDevice(const Setup& s,
+                                  const Context& now,
+                                  const Stroke& stroke,
+                                  std::vector<Dab>& walked,
+                                  gpu::GpuStatus* status,
+                                  std::string* error)
+    {
+        const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        std::vector<Out> outs;
+        const DeviceOutcomeEnum outcome = layDevice(s, now, stroke, walked, &outs, status, error);
+        deviceNs += (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count();
+        if (outcome != eDeviceLaid) {
+            return outcome;
+        }
+        const PageSource before(now.pages, &written);
+        std::map<PageKey, Written> added;
+        if (!journalFirst(now, before, outs, &added, error) || !writeOuts(now, s.threads, added, outs, error)) {
+            return eDeviceStopped;
+        }
+        pending.clear();
+        std::vector<SmearDab> noSmears;
+        finish(walked, noSmears, stroke, outs);
+        if (settled) {
+            releaseDevice();
+        }
+
+        return eDeviceLaid;
+    }
+#endif // NATRON_HAVE_GPU
 
     bool keepsJournal;
     // Whether context and settings hold what the stroke was laid with.
@@ -2052,6 +2590,18 @@ struct LiveStroke::Implementation {
     std::map<PageKey, Grown> grown;
     std::map<PageKey, Written> written;
     VisibilityCache visibility;
+    BackendEnum backend = eBackendNone;
+    std::string fallback;
+    std::uint64_t deviceNs = 0;
+#ifdef NATRON_HAVE_GPU
+    std::shared_ptr<DevicePainter> device;
+    // Whether the device holds the meshes and camera of the stroke as started.
+    bool deviceReady = false;
+    // The dabs the device laid since its pages were last dropped, ahead of dabs after a cancel.
+    std::vector<Dab> deviceDabs;
+    // The pages the device changed that the pages have not taken yet.
+    std::set<PageKey> pending;
+#endif
 };
 
 LiveStroke::LiveStroke(bool keepsJournal)
@@ -2111,18 +2661,40 @@ LiveStroke::paint(const Context& context,
         st.clear();
         ++st.restarts;
     }
+    if (st.backend == eBackendNone) {
+        st.chooseBackend(context, stroke);
+    } else if ((st.backend == eBackendGpu) && (stroke.type != eRotoStrokeTypeSolid)) {
+        st.releaseDevice();
+        st.backend = eBackendCpu;
+        st.fallback = kFallbackBrush;
+    }
     // A carried stroke keeps no visibility from its earlier sub-strokes: the cache would otherwise
     // grow by every page ever touched, and a later sub-stroke seldom revisits those texels.
     if (!st.started || (stroke.points.size() != st.subStrokes)) {
         st.visibility.clear();
     }
     if (!st.started) {
-        st.context = context;
-        st.context.beforeWrite = nullptr;
-        st.context.cancelled = nullptr;
-        st.settings = stroke;
-        st.settings.points.clear();
+        st.start(context, stroke);
     }
+
+#ifdef NATRON_HAVE_GPU
+    if (st.backend == eBackendGpu) {
+        gpu::GpuStatus status;
+        const DeviceOutcomeEnum outcome = st.layOnDevice(s, context, stroke, dabs, &status, error);
+        if (outcome != eDeviceFailed) {
+            return outcome == eDeviceLaid;
+        }
+        // The CPU lays the whole stroke again over the pages as they were before it.
+        st.deviceFailed(status);
+        if (!st.putBack(error)) {
+            st.broken = true;
+
+            return false;
+        }
+        st.clear();
+        st.start(context, stroke);
+    }
+#endif
 
     s.visibility = &st.visibility;
     const PageSource before(context.pages, &st.written);
@@ -2163,13 +2735,6 @@ LiveStroke::paint(const Context& context,
         return false;
     }
 
-    // Every page the update may change, as the stroke now leaves it; one laid nowhere is put back.
-    struct Out {
-        PageKey key;
-        bool laid = false;
-        // Null when the page is what the brush laid on it, which is written from the stroke's works.
-        std::unique_ptr<PageData> data;
-    };
     std::vector<Out> outs;
     for (const PageKey& key : keys) {
         const PageWork* work = laidOn(key);
@@ -2209,36 +2774,11 @@ LiveStroke::paint(const Context& context,
         outs.push_back(std::move(out));
     }
 
-    // The pages written for the first time: journalled, and kept as they were for what reads under the stroke.
-    std::vector<PageKey> first;
-    for (const Out& out : outs) {
-        if (out.laid && !st.written.count(out.key)) {
-            first.push_back(out.key);
-        }
-    }
+    // The pages written for the first time are journalled, and kept as they were for what reads under the stroke.
     std::map<PageKey, Written> added;
-    if (st.keepsJournal && !first.empty()) {
-        std::vector<TexelPages::Snapshot> snapshots;
-        if (!context.pages->snapshot(first, &snapshots, error)) {
-            return false;
-        }
-        for (std::size_t i = 0; i < first.size(); ++i) {
-            Written& entry = added[first[i]];
-            entry.journal = std::move(snapshots[i]);
-            if (!entry.journal.page) {
-                PageData pre;
-                if (!before.read(first[i], &pre, error)) {
-                    return false;
-                }
-                TexelPages::pack(pre, &entry.base);
-            }
-        }
-    }
-    if (context.beforeWrite && !first.empty() && !context.beforeWrite(first, error)) {
+    if (!st.journalFirst(context, before, outs, &added, error)) {
         return false;
     }
-
-    // From here the pages change, and a failure leaves the stroke to be laid again from its start.
     st.broken = true;
     for (std::pair<const PageKey, PageWork>& entry : changed) {
         st.works[entry.first] = std::move(entry.second);
@@ -2250,52 +2790,10 @@ LiveStroke::paint(const Context& context,
             st.grown[entry.first] = std::move(entry.second);
         }
     }
-    for (std::pair<const PageKey, Written>& entry : added) {
-        st.written[entry.first] = std::move(entry.second);
-    }
-    std::vector<const Out*> toWrite;
-    for (const Out& out : outs) {
-        if (out.laid) {
-            toWrite.push_back(&out);
-        }
-    }
-    // Each write packs its page to halves, which is most of its cost.
-    std::vector<std::string> writeErrors(toWrite.size());
-    std::vector<std::uint8_t> writeFailed(toWrite.size(), 0);
-    parallelForOnGlobalPool((int)toWrite.size(), s.threads, [&](int w) {
-        const Out& out = *toWrite[w];
-        const PageData& data = out.data ? *out.data : st.works.find(out.key)->second.data;
-        if (!context.pages->write(out.key, data, &writeErrors[w])) {
-            writeFailed[w] = 1;
-        }
-    });
-    for (std::size_t w = 0; w < toWrite.size(); ++w) {
-        if (writeFailed[w]) {
-            *error = writeErrors[w];
-
-            return false;
-        }
-    }
-    std::vector<TexelPages::Snapshot> putBack;
-    for (const Out& out : outs) {
-        if (out.laid) {
-            continue;
-        }
-        const std::map<PageKey, Written>::iterator it = st.written.find(out.key);
-        putBack.push_back(std::move(it->second.journal));
-        st.written.erase(it);
-    }
-    if (!putBack.empty() && !context.pages->restore(putBack, error)) {
+    if (!st.writeOuts(context, s.threads, added, outs, error)) {
         return false;
     }
-    st.dabs.swap(dabs);
-    st.smears.swap(smears);
-    st.started = true;
-    st.subStrokes = stroke.points.size();
-    st.broken = false;
-    if (!st.keepsJournal && !outs.empty()) {
-        st.settled = true;
-    }
+    st.finish(dabs, smears, stroke, outs);
 
     return true;
 } // LiveStroke::paint
@@ -2310,6 +2808,7 @@ LiveStroke::takeJournal()
         journal.push_back(std::move(entry.second.journal));
     }
     st.clear();
+    st.releaseDevice();
     st.settled = true;
 
     return journal;
@@ -2343,6 +2842,24 @@ std::size_t
 LiveStroke::visibilityPages() const
 {
     return _imp->visibility.pageCount();
+}
+
+BackendEnum
+LiveStroke::backend() const
+{
+    return _imp->backend;
+}
+
+const std::string&
+LiveStroke::fallbackReason() const
+{
+    return _imp->fallback;
+}
+
+std::uint64_t
+LiveStroke::deviceNs() const
+{
+    return _imp->deviceNs;
 }
 
 bool

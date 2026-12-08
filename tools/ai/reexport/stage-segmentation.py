@@ -69,7 +69,7 @@ def read_json(path):
 
 def reference(args):
     convert = load("convert_ncnn_models", HERE.parent / "convert-ncnn-models.py")
-    entries = {e["id"]: e for e in json.loads(args.manifest.read_text())["models"]}
+    entries = {e["id"]: convert.flat_entry(e) for e in json.loads(args.manifest.read_text())["models"]}
     failed = []
     for model_id in [m for m in args.models.split(",") if m]:
         entry = entries.get(model_id)

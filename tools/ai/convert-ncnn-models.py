@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Convert the packages of Engine/Ai/data/ai_models.json from ONNX to ncnn with pnnx.
 
-usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...]
+usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...] [--files <name.onnx>,...]
                                          [--tile-sizes 256,512] [--cache-dir <dir>]
-                                         [--weights-fp16] [--timeout <seconds>]
+                                         [--weights-fp16] [--timeout <seconds>] [--free-spatial]
                                          [--fragment-out ncnn-manifest-fragment.json
                                           --release-base-url <url>]
+       python3 -I convert-ncnn-models.py --self-test
 
 Needs a venv holding the pinned pnnx wheel plus onnx and numpy:
     pip install pnnx==20261020 onnx==1.23.2 numpy
@@ -19,12 +20,29 @@ unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .on
   <out>/ncnn/<package>/                   the same param/bin files, loose
   <out>/src/<package>/                    the original .onnx, config.json and the listed non-ONNX files
                                           (bench-inference.py reads these)
-  <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx log tail on failure
+  <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx peak RSS,
+                                          pnnx log tail on failure
   <fragment-out>                          manifest entries for the converted models, for the ncnn backend
 
 Models with a dynamic axis are traced at the first tile size (and two prompt points) and given the
 second tile size (and three points) as pnnx's inputshape2, so the converted network keeps a dynamic shape. Fixed-size models are
-converted at their own size.
+converted at their own size, unless --free-spatial is given: then the height and width of every 4D
+graph input and output are cleared and the graph's recorded intermediate shapes dropped before pnnx
+runs, so the model is traced at the tile sizes like a dynamic one. That is only right for a fully
+convolutional graph exported at one size, whose ops take their sizes from scales or Shape rather than
+from constants (BSRGAN: Conv, LeakyRelu, Concat and a Resize by scales); pnnx folds the trace size
+into everything else. The report records the original dims under "freedSpatial", and each model's
+inputshape and inputshape2 are printed and recorded.
+
+--files converts only the named .onnx files of the selected packages (e.g. one model of a package that
+holds two). The manifest may be flat (package, files, url, sha256, size on each entry, as a re-export
+manifest) or per-format (those fields under packages.onnx, as Engine/Ai/data/ai_models.json).
+
+A manifest entry may carry "ncnnConvert": {"freeSpatial": bool, "tileSizes": [trace, inputshape2]};
+those settings apply to that entry's .onnx files in place of --free-spatial and --tile-sizes (any
+entry of the package counts, selected or not), so one package can hold a model traced at its own size
+beside one traced with free spatial axes. The report records each file's settings under "freeSpatial"
+and "tileSizes".
 """
 
 import argparse
@@ -174,6 +192,95 @@ def graph_inputs(onnx_path):
     return result
 
 
+ALWAYS_SIZE_BAKING = ("Reshape", "Expand", "ConstantOfShape", "Flatten", "Shape")
+
+
+def constant_values(graph):
+    """name -> numpy array for the initializers and Constant nodes of a graph."""
+    from onnx import numpy_helper
+
+    values = {i.name: numpy_helper.to_array(i) for i in graph.initializer}
+    for node in graph.node:
+        if node.op_type == "Constant":
+            for a in node.attribute:
+                if a.name == "value":
+                    values[node.output[0]] = numpy_helper.to_array(a.t)
+    return values
+
+
+def check_fully_convolutional(model):
+    """Raises RuntimeError naming the first op that would bake a spatial size into the traced graph.
+
+    Refused: Reshape, Expand, ConstantOfShape, Flatten and Shape; Resize or Upsample given `sizes`
+    (`scales` is fine); Slice, Pad, Tile and Gather whose operands are not constants or touch the
+    height and width axes (2 and 3, or a negative axis)."""
+    consts = constant_values(model.graph)
+    attrs_of = lambda node: {a.name: a for a in node.attribute}
+
+    def refuse(node, why):
+        raise RuntimeError("--free-spatial needs a fully convolutional graph: %s node %s %s" % (
+            node.op_type, node.name or node.output[0], why))
+
+    def const_list(node, index):
+        name = node.input[index] if len(node.input) > index else ""
+        if not name:
+            return None
+        if name not in consts:
+            refuse(node, "has a computed operand %d" % index)
+        return [int(v) for v in consts[name].ravel()]
+
+    for node in model.graph.node:
+        op = node.op_type
+        if op in ALWAYS_SIZE_BAKING:
+            refuse(node, "fixes the shape")
+        elif op == "Resize":
+            if len(node.input) > 3 and node.input[3]:
+                refuse(node, "is given sizes, not scales")
+        elif op == "Upsample":
+            pass
+        elif op == "Slice":
+            axes = const_list(node, 3)
+            if axes is None or any(a in (2, 3) or a < 0 for a in axes):
+                refuse(node, "cuts the height or width, or its axes are not given")
+        elif op == "Pad":
+            pads = const_list(node, 1) if len(node.input) > 1 else None
+            if pads is None and "pads" in attrs_of(node):
+                pads = list(attrs_of(node)["pads"].ints)
+            if pads is None or len(pads) != 8 or any(pads[i] for i in (2, 3, 6, 7)):
+                refuse(node, "pads the height or width by a constant")
+        elif op == "Tile":
+            repeats = const_list(node, 1)
+            if repeats is None or len(repeats) != 4 or repeats[2] != 1 or repeats[3] != 1:
+                refuse(node, "repeats the height or width")
+        elif op == "Gather":
+            axis = attrs_of(node)["axis"].i if "axis" in attrs_of(node) else 0
+            if axis not in (0, 1):
+                refuse(node, "indexes the height or width")
+
+
+def free_spatial(src, dest):
+    """Writes src to dest with the height and width of its 4D inputs and outputs cleared and no
+    intermediate shapes; returns {name: original dims} of the tensors it changed. Raises RuntimeError
+    when the graph is not fully convolutional (see check_fully_convolutional)."""
+    import onnx
+
+    model = onnx.load(str(src))
+    check_fully_convolutional(model)
+    g = model.graph
+    inits = {i.name for i in g.initializer}
+    fixed = {}
+    for value in list(g.input) + list(g.output):
+        dims = value.type.tensor_type.shape.dim
+        if value.name in inits or len(dims) != 4:
+            continue
+        fixed[value.name] = [d.dim_value if d.HasField("dim_value") else d.dim_param or None for d in dims]
+        for d in dims[2:]:
+            d.Clear()
+    del g.value_info[:]
+    onnx.save(model, str(dest))
+    return fixed
+
+
 def shapes_for(inputs, tile, other=2):
     """One shape per input. Dynamic axes: batch 1, channels 3, height and width the tile, others `other`."""
     shapes = []
@@ -241,12 +348,13 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
         log = (e.stdout or b"").decode("utf-8", "replace")
         code = "timeout"
     info["pnnxExit"] = code
+    info.update(peak_rss(rss_before))
     stem = onnx_path.stem
     param = work / (stem + ".ncnn.param")
     binf = work / (stem + ".ncnn.bin")
     if code != 0 or not param.is_file() or not binf.is_file():
         info["logTail"] = log.splitlines()[-LOG_TAIL_LINES:]
-        info.update(failure_context(code, rss_before))
+        info.update(failure_context(code))
         return False, info, []
     bad = unsupported_ops(param)
     if bad:
@@ -258,21 +366,23 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
     return True, info, [param, binf]
 
 
-def failure_context(code, rss_before):
-    """Why a pnnx run died: signal name, its peak RSS and the kernel log tail (an OOM kill shows there)."""
+def peak_rss(rss_before):
+    # RUSAGE_CHILDREN holds the largest peak of any child waited for so far, so it only names this
+    # child's peak when it grew; otherwise this child's peak is at most the earlier maximum.
+    rss_after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    if rss_after > rss_before:
+        return {"pnnxPeakRssMiB": round(rss_after / 1024.0, 1)}
+    return {"pnnxPeakRssAtMostMiB": round(rss_before / 1024.0, 1)}
+
+
+def failure_context(code):
+    """Why a pnnx run died: signal name and the kernel log tail (an OOM kill shows there)."""
     ctx = {}
     if isinstance(code, int) and code < 0:
         try:
             ctx["pnnxSignal"] = signal.Signals(-code).name
         except ValueError:
             ctx["pnnxSignal"] = "signal %d" % -code
-    # RUSAGE_CHILDREN holds the largest peak of any child waited for so far, so it only names this
-    # child's peak when it grew; otherwise this child's peak is at most the earlier maximum.
-    rss_after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    if rss_after > rss_before:
-        ctx["pnnxPeakRssMiB"] = round(rss_after / 1024.0, 1)
-    else:
-        ctx["pnnxPeakRssAtMostMiB"] = round(rss_before / 1024.0, 1)
     try:
         dm = subprocess.run(["dmesg"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
         if dm.returncode == 0:
@@ -280,6 +390,30 @@ def failure_context(code, rss_before):
     except Exception:
         pass
     return ctx
+
+
+def flat_entry(entry):
+    """The entry with its ONNX package's fields (package, files, url, sha256, size) at the top level."""
+    if "package" in entry:
+        return entry
+    onnx_pkg = entry["packages"]["onnx"]
+    return {**entry, **onnx_pkg, "package": onnx_pkg.get("package", entry["id"])}
+
+
+def file_settings(entries, free_spatial, tiles):
+    """{onnx file name: {"freeSpatial", "tileSizes"}} for the files of entries that carry ncnnConvert."""
+    out = {}
+    for e in entries:
+        opts = e.get("ncnnConvert")
+        if not opts:
+            continue
+        sizes = [int(t) for t in opts.get("tileSizes", tiles)]
+        if len(sizes) != 2:
+            raise ValueError("%s: ncnnConvert.tileSizes takes two sizes, not %s" % (e["id"], sizes))
+        for f in e["files"]:
+            if f.endswith(".onnx"):
+                out[Path(f).name] = {"freeSpatial": bool(opts.get("freeSpatial", free_spatial)), "tileSizes": sizes}
+    return out
 
 
 def write_zip(path, package, files):
@@ -327,19 +461,64 @@ def find_pnnx(arg):
     return path
 
 
+def self_test():
+    import numpy as np
+    from onnx import TensorProto, helper, numpy_helper
+
+    def model(nodes, inits=()):
+        x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, 8, 8])
+        y = helper.make_tensor_value_info("y", TensorProto.FLOAT, None)
+        return helper.make_model(helper.make_graph(nodes, "g", [x], [y], list(inits)))
+
+    def i64(name, values):
+        return numpy_helper.from_array(np.array(values, dtype=np.int64), name)
+
+    scales = numpy_helper.from_array(np.array([1, 1, 2, 2], dtype=np.float32), "scales")
+    ok = model([helper.make_node("Relu", ["x"], ["r"]),
+                helper.make_node("Resize", ["r", "", "scales"], ["y"], mode="nearest")], [scales])
+    check_fully_convolutional(ok)
+    bad = {
+        "Reshape": model([helper.make_node("Reshape", ["x", "shape"], ["y"])], [i64("shape", [1, -1])]),
+        "Flatten": model([helper.make_node("Flatten", ["x"], ["y"])]),
+        "Resize": model([helper.make_node("Resize", ["x", "", "", "sizes"], ["y"])], [i64("sizes", [1, 3, 16, 16])]),
+        "Slice": model([helper.make_node("Slice", ["x", "st", "en", "ax"], ["y"])],
+                       [i64("st", [0]), i64("en", [4]), i64("ax", [2])]),
+        "Tile": model([helper.make_node("Tile", ["x", "rep"], ["y"])], [i64("rep", [1, 1, 2, 1])]),
+        "Gather": model([helper.make_node("Gather", ["x", "idx"], ["y"], axis=3)], [i64("idx", [0])]),
+        "Pad": model([helper.make_node("Pad", ["x", "pads"], ["y"])], [i64("pads", [0, 0, 1, 1, 0, 0, 1, 1])]),
+    }
+    for op, m in bad.items():
+        try:
+            check_fully_convolutional(m)
+        except RuntimeError as exc:
+            assert op in str(exc), str(exc)
+        else:
+            raise AssertionError("%s was not refused" % op)
+    print("self-test: fully convolutional graphs accepted, size-baking %s refused" % ", ".join(bad))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--self-test", action="store_true", help="check the --free-spatial graph check and exit")
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
+    ap.add_argument("--files", default="", help="comma list of .onnx file names to convert; default all in each package")
     ap.add_argument("--tile-sizes", default="256,512", help="trace size and inputshape2 size for dynamic-shape models")
     ap.add_argument("--cache-dir", type=Path, help="keeps verified downloads, keyed by sha256, between runs")
     ap.add_argument("--pnnx", help="pnnx ELF binary; default is the one in the installed pnnx package")
     ap.add_argument("--weights-fp16", action="store_true", help="store weights as fp16 (pnnx's own default); halves the size, costs parity")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds allowed per pnnx run")
+    ap.add_argument("--free-spatial", action="store_true",
+                    help="trace fixed-size 4D models at --tile-sizes too (fully convolutional graphs only)")
     ap.add_argument("--fragment-out", type=Path, help="write the manifest fragment here (needs --release-base-url)")
     ap.add_argument("--release-base-url", help="where the .ncnn.dtmodel assets will be published, no trailing slash")
     args = ap.parse_args()
+    if args.self_test:
+        sys.exit(self_test())
+    if args.out is None:
+        ap.error("--out is required")
 
     tiles = [int(t) for t in args.tile_sizes.split(",")]
     if len(tiles) != 2:
@@ -349,10 +528,11 @@ def main():
     check_versions()
     pnnx = find_pnnx(args.pnnx)
 
-    manifest = json.loads(args.manifest.read_text())
+    models = [flat_entry(e) for e in json.loads(args.manifest.read_text())["models"]]
     wanted = {m for m in args.models.split(",") if m}
-    entries = [e for e in manifest["models"] if not wanted or e["id"] in wanted or e["package"] in wanted]
-    known = {e["id"] for e in manifest["models"]} | {e["package"] for e in manifest["models"]}
+    wanted_files = {f for f in args.files.split(",") if f}
+    entries = [e for e in models if not wanted or e["id"] in wanted or e["package"] in wanted]
+    known = {e["id"] for e in models} | {e["package"] for e in models}
     if wanted - known:
         sys.exit("unknown model(s): " + ", ".join(sorted(wanted - known)))
 
@@ -363,7 +543,8 @@ def main():
         packages.setdefault(e["package"], []).append(e)
 
     report = {"pnnx": PNNX_VERSION, "pnnxBinSha256": PNNX_BIN_SHA256, "onnx": ONNX_VERSION,
-              "weightsFp16": args.weights_fp16, "tileSizes": tiles, "packages": {}}
+              "weightsFp16": args.weights_fp16, "tileSizes": tiles, "freeSpatial": args.free_spatial,
+              "files": sorted(wanted_files), "packages": {}}
     fragment = []
 
     for package, members in packages.items():
@@ -394,7 +575,14 @@ def main():
 
         for d in (src_dir, ncnn_dir):
             d.mkdir(parents=True)
-        onnx_files = sorted(p for p in extracted if p.suffix == ".onnx")
+        onnx_files = sorted(p for p in extracted if p.suffix == ".onnx"
+                            and (not wanted_files or p.name in wanted_files))
+        if not onnx_files:
+            prep["status"] = "failed"
+            prep["error"] = "none of %s in the package" % sorted(wanted_files)
+            print("   %s" % prep["error"], flush=True)
+            shutil.rmtree(ex_dir, ignore_errors=True)
+            continue
         extra_names = {Path(f).name for e in members for f in e["files"] if not f.endswith(".onnx")}
         config_path = next((p for p in extracted if p.name == "config.json"), None)
         if config_path is not None:
@@ -409,19 +597,37 @@ def main():
         for p in onnx_files + [k for k in keep if k.name == "config.json" or k.name in extra_names]:
             shutil.copyfile(p, src_dir / p.name)
 
+        try:
+            settings = file_settings([e for e in models if e["package"] == package], args.free_spatial, tiles)
+        except ValueError as exc:
+            prep["status"] = "failed"
+            prep["error"] = str(exc)
+            print("   %s" % exc, flush=True)
+            shutil.rmtree(ex_dir, ignore_errors=True)
+            continue
         zip_members = []
         for onnx_path in onnx_files:
             print("   %s" % onnx_path.name, flush=True)
-            entry = {}
+            setting = settings.get(onnx_path.name, {"freeSpatial": args.free_spatial, "tileSizes": tiles})
+            file_tiles = setting["tileSizes"]
+            entry = dict(setting)
             prep["models"][onnx_path.name] = entry
+            traced = onnx_path
             try:
-                inputs = graph_inputs(onnx_path)
+                if setting["freeSpatial"]:
+                    traced = fresh_dir(work_root, "free-") / onnx_path.name
+                    entry["freedSpatial"] = free_spatial(onnx_path, traced)
+                inputs = graph_inputs(traced)
             except Exception as exc:
                 entry.update(status="failed", error="reading the ONNX graph: %s" % exc)
                 continue
             work = fresh_dir(work_root, "pnnx-")
             try:
-                ok, info, files = run_pnnx(pnnx, onnx_path, inputs, tiles, args.weights_fp16, args.timeout, work)
+                print("      inputshape %s inputshape2 %s" % (
+                    shape_arg(inputs, shapes_for(inputs, file_tiles[0])),
+                    shape_arg(inputs, shapes_for(inputs, file_tiles[1], 3)) if has_dynamic_axes(inputs) else "-"),
+                    flush=True)
+                ok, info, files = run_pnnx(pnnx, traced, inputs, file_tiles, args.weights_fp16, args.timeout, work)
                 entry.update(info)
                 for f in files:
                     shutil.copyfile(f, ncnn_dir / f.name)
@@ -431,6 +637,8 @@ def main():
                 entry.update(status="failed", error="%s: %s" % (type(exc).__name__, exc))
             finally:
                 shutil.rmtree(work, ignore_errors=True)
+                if traced != onnx_path:
+                    shutil.rmtree(traced.parent, ignore_errors=True)
             print("      %s" % entry["status"], flush=True)
 
         if not zip_members:
@@ -480,7 +688,8 @@ def main():
     shutil.rmtree(work_root, ignore_errors=True)
 
     failed = [(p, n) for p, r in report["packages"].items() for n, m in r["models"].items() if m["status"] != "ok"]
-    failed += [(p, "") for p, r in report["packages"].items() if r.get("status") == "download-failed"]
+    failed += [(p, "") for p, r in report["packages"].items()
+               if r.get("status") == "download-failed" or (r.get("status") == "failed" and not r["models"])]
     print("%d package(s); %d failure(s)%s" % (len(packages), len(failed), "".join("\n  %s/%s" % f for f in failed)))
     print("report: %s" % (out / "convert-report.json"))
 

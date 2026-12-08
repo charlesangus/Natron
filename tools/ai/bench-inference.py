@@ -38,7 +38,11 @@ holds them (`refNaN(n)`).
 A model whose ONNX input has a fixed height and width that is image-to-image also gets one seeded
 case at another tile size (`resized` in its label) on ncnn-cpu and ncnn-vk32 only, one run each,
 checked against OpenVINO f32 with the model reshaped to that size, since ORT refuses a size the
-graph does not declare. A converted net that cannot take the size shows `error` there.
+graph does not declare. A converted net that cannot take the size shows `error` there. The sizes
+come from the .onnx under src/, never from the ncnn param: a model converted with free spatial axes
+(convert-ncnn-models.py's ncnnConvert or --free-spatial, e.g. BSRGAN x2) is run on ncnn at the ONNX's
+fixed size, which is also the tile the upscale and denoise nodes cut for it (config.json's
+input_sizes), and at the resized case's size.
 
 With --fragment (the manifest fragment convert-ncnn-models.py wrote) the bench also writes
 ncnn-manifest-fragment.parity-ok.json to --out. ncnn is the GPU engine, so a model is kept only when

@@ -23,8 +23,8 @@ class GpuPipelineCache;
 class GpuRecordContext;
 
 // Lays the per-texel paint brushes on texture pages on the device, as TexelSplat lays them on the CPU: a
-// depth map of the paint camera for visibility, a view map of which triangle it sees at each pixel
-// for the brushes that sample the view, a texture-space map of which target triangle covers each
+// depth map of the paint camera for visibility, a ray hierarchy of the drawn triangles for the
+// brushes that sample the view or cast rays, a texture-space map of which target triangle covers each
 // texel and where, and a page atlas that the dabs are laid into in stroke order, with the seam
 // gutter grown around the laid paint.
 //
@@ -275,7 +275,8 @@ public:
     GpuStatus readDepthMap(std::vector<float>& depth);
 
     // Draws the view map, and the depth map with it, if the meshes or camera changed since either was
-    // last drawn. The view map is the depth map's size and fails past the memory budget.
+    // last drawn. The view map is the depth map's size and fails past the memory budget. The brushes
+    // cast their view rays through the hierarchy; the map serves these lookups only.
     GpuStatus buildViewMap();
     // The view map's pixels, rows bottom-up.
     GpuStatus readViewMap(std::vector<ViewPixel>& pixels);
@@ -377,17 +378,12 @@ private:
     GpuStatus recordDepthMap(GpuRecordContext& ctx);
     GpuStatus recordViewMap(GpuRecordContext& ctx);
     uint64_t viewMapBytes() const;
-    // Points the view map at the region of the view, in depth map pixels, that the source transform
-    // takes the dabs' view footprints to, padded and keeping the one it covers already if it holds
-    // them; the camera's floats for it go into upload. Fails with kTooLarge where the region is
-    // unbounded or past the device's image limits.
-    GpuStatus planViewRegion(const Brush& brush, std::span<const Dab> dabs, Upload& upload);
     // Points the view map at region, its camera floats going into upload.
     GpuStatus useRegion(const std::array<int, 4>& region, Upload& upload);
     // Uploads the brush's image unless it is the one on the device.
     GpuStatus planImage(const Image& image, Upload& upload);
-    // Builds the bounding volume hierarchy of the drawn triangles the blur modes cast rays through,
-    // into upload, unless the device holds it already.
+    // Builds the bounding volume hierarchy of the drawn triangles the blur modes and the modes that
+    // read the view cast rays through, into upload, unless the device holds it already.
     GpuStatus planHierarchy(Upload& upload);
     // The pages paintDabSources marks after the probe pass, for the plane of `plane`.
     std::vector<PageKey> markedSources(int plane) const;
@@ -438,7 +434,7 @@ private:
     std::vector<int32_t> drawnTargets_;
     bool meshesSet_ = false;
     // The drawn triangles' points and corners as uploaded, kept for planHierarchy(), and its
-    // hierarchy: per node eight words, as paint_blur reads them, and the triangles by leaf.
+    // hierarchy: per node eight words, as paintview reads them, and the triangles by leaf.
     std::vector<float> drawnPoints_;
     std::vector<uint32_t> drawnCorners_;
     GpuBuffer hierarchyNodes_;
@@ -458,7 +454,7 @@ private:
     // The view map's own depth attachment when its region differs from the depth map in size.
     std::unique_ptr<GpuTexture> viewDepth_;
     GpuBuffer viewMap_;
-    // x, y, width and height in depth map pixels; the whole depth map unless planViewRegion() moved it.
+    // x, y, width and height in depth map pixels; the whole depth map unless useRegion() moved it.
     std::array<int, 4> viewRegion_ {};
 
     // Per UDIM tile from 1001, its index among the tiles the targets' st reaches, -1 for none.

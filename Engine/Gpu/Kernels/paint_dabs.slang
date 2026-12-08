@@ -32,8 +32,9 @@ import paintview;
 [[vk::binding(12, 0)]] StructuredBuffer<uint> paintDabBins;
 // Per paint slot: the rgba of its page's base, read by the Eraser, Reveal and clone-base modes only.
 [[vk::binding(13, 0)]] StructuredBuffer<float> paintDabBase;
-// What paintview reads, for the modes that look the view up.
-[[vk::binding(14, 0)]] StructuredBuffer<uint> paintDabViewMap;
+// What paintview reads, for the modes that look the view up: the hierarchy's nodes here, its
+// triangles by leaf at binding 23.
+[[vk::binding(14, 0)]] StructuredBuffer<uint> paintDabViewNodes;
 [[vk::binding(15, 0)]] StructuredBuffer<float> paintDabViewPoints;
 [[vk::binding(16, 0)]] StructuredBuffer<uint> paintDabViewDrawn;
 [[vk::binding(17, 0)]] StructuredBuffer<uint> paintDabViewOwners;
@@ -50,6 +51,7 @@ import paintview;
 // from 12 the projector's clip x, y and w columns and from 24 the projector view's z column, each
 // four floats a world point (x, y, z, 1) is dotted with.
 [[vk::binding(22, 0)]] StructuredBuffer<float> paintDabImageParams;
+[[vk::binding(23, 0)]] StructuredBuffer<uint> paintDabViewOrder;
 
 // GpuTexelPaint::Mode.
 static const uint kPaintDabSolid = 0u;
@@ -69,7 +71,8 @@ static const uint kPaintDabProbe = 128u;
 
 // flags: bit 0 Build Up, bit 1 the Surface footprint, bit 2 the perspective camera, bits 3 to 6 the
 // painted channels, then kPaintDabProbe. mode: one of the kPaintDab modes. size: the texels on a
-// tile's side, and side its pages'. transform: the rows of the stroke's source transform.
+// tile's side, and side its pages'. transform: the rows of the stroke's source transform. nodeCount:
+// the nodes of the hierarchy paintview casts the view's rays through.
 struct PaintDabParams
 {
     uint dabCount;
@@ -87,6 +90,10 @@ struct PaintDabParams
     float4 transform0;
     float4 transform1;
     float4 transform2;
+    uint nodeCount;
+    uint pad0;
+    uint pad1;
+    uint pad2;
 };
 [[vk::push_constant]] ConstantBuffer<PaintDabParams> paintDab;
 
@@ -177,8 +184,8 @@ PaintDabSource paintDabTransform(float x, float y)
 // The view's surface at paint-space (x, y).
 PaintViewHit paintDabLookUp(float x, float y)
 {
-    return paintViewResolve(paintDabViewMap, paintDabCamera, paintDabViewPoints, paintDabViewDrawn, paintDabViewOwners, paintDabSt,
-                            paintDabCamera[26], paintDabCamera[27], x, y);
+    return paintViewCast(paintDabViewNodes, paintDabViewOrder, paintDab.nodeCount, paintDabCamera, paintDabViewPoints, paintDabViewDrawn,
+                         paintDabViewOwners, paintDabSt, paintDabCamera[26], paintDabCamera[27], x, y);
 }
 
 // The paintDabSources entry of the page holding texel (x, y) of tile, or of none: -1.

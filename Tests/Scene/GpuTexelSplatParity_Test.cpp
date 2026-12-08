@@ -820,20 +820,17 @@ anyWithin(const std::vector<uint8_t>& flags,
     return false;
 }
 
-// Per texel of a tile, whether a target covers it and, where one does, the point of the last
-// triangle covering it and whether the camera sees that point, by PaintMeshIndex::visible() as
-// TexelSplat tests it.
+// Per texel of a tile, whether a target covers it and, where one does, whether the camera sees the
+// point of the last triangle covering it, by PaintMeshIndex::visible() as TexelSplat tests it.
 void
 cpuVisibility(const PaintMeshIndex& index,
               const PaintView& view,
               int tile,
               std::vector<uint8_t>* covered,
-              std::vector<uint8_t>* visible,
-              std::vector<GfVec3f>* pointsOut)
+              std::vector<uint8_t>* visible)
 {
     const std::size_t count = (std::size_t)kTileSize * kTileSize;
-    std::vector<GfVec3f>& points = *pointsOut;
-    points.assign(count, GfVec3f(0.f));
+    std::vector<GfVec3f> points(count, GfVec3f(0.f));
     std::vector<GfVec3f> normals(count, GfVec3f(0.f));
     covered->assign(count, 0);
     const std::vector<Mesh>& targets = index.targets();
@@ -858,44 +855,6 @@ cpuVisibility(const PaintMeshIndex& index,
     }
 }
 
-// Whether the view point a texel at p copies from through transform has another surface, or none,
-// within reach of it, so that the device's view map, kDepthMapSize pixels across the view, may
-// resolve it to either: the ties GpuTexelPaintTest allows its view map lookups.
-bool
-sourceNearViewEdge(const PaintMeshIndex& index,
-                   const PaintView& view,
-                   const double* transform,
-                   const GfVec3f& p)
-{
-    double x = 0.;
-    double y = 0.;
-    if (!view.project(GfVec3d(p), &x, &y)) {
-        return false;
-    }
-    const double w = transform[6] * x + transform[7] * y + transform[8];
-    if (!(std::abs(w) > 0.)) {
-        return false;
-    }
-    const double u = (transform[0] * x + transform[1] * y + transform[2]) / w / view.width;
-    const double v = (transform[3] * x + transform[4] * y + transform[5]) / w / view.height;
-    const double reach = 1.5 / kDepthMapSize;
-    const auto sample = [&index, &view](double su, double sv, PaintMeshIndex::Hit* hit) {
-        return index.raycast(view.frustum, su, sv, hit) && hit->hasSt && (hit->udimTile >= 1001);
-    };
-    PaintMeshIndex::Hit centre;
-    const bool found = sample(u, v, &centre);
-    bool near = false;
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            PaintMeshIndex::Hit other;
-            const bool otherFound = sample(u + dx * reach, v + dy * reach, &other);
-            near = near || (otherFound != found) || (found && ((other.mesh != centre.mesh) || (other.triangle != centre.triangle)));
-        }
-    }
-
-    return near;
-}
-
 struct Tally {
     int covered = 0;
     int painted = 0;
@@ -909,7 +868,6 @@ struct Tally {
     int visibilityDiffs = 0;
     int visibilityOnEdge = 0;
     int visibilityBesideEdge = 0;
-    int sourceTies = 0;
     int gutterFollowers = 0;
     int failures = 0;
 };
@@ -995,10 +953,9 @@ protected:
 
         ASSERT_NO_FATAL_FAILURE(layOnDevice(index, view, stroke, c, scene.tiles, &gpuPages, &basePages));
 
-        const bool readsView = (c.type == eRotoStrokeTypeClone) && (c.through == eThroughNone);
         Tally tally;
         for (int tile : scene.tiles) {
-            ASSERT_NO_FATAL_FAILURE(compareTile(index, view, c.type, readsView ? stroke.sourceTransform : nullptr, tile, cpuPages, gpuPages, &tally));
+            ASSERT_NO_FATAL_FAILURE(compareTile(index, view, c.type, tile, cpuPages, gpuPages, &tally));
         }
         // A clone leaves the texels whose source the view misses as they were, though the camera
         // sees them all the same: its visibility differences scale with the texels its mask
@@ -1024,8 +981,8 @@ protected:
                   << " covered; max " << tally.maxSteps << " half steps, max |delta| " << tally.maxAbs << " over " << tally.compared
                   << " texels, " << tally.floatResolution << " more within float resolution of the blend (max "
                   << tally.floatResolutionSteps << " half steps); visibility differs on " << tally.visibilityDiffs << " (" << tally.visibilityOnEdge << " on an occlusion edge, "
-                  << tally.visibilityBesideEdge << " beside one, of " << reached << " the mask reaches); sources on a view edge "
-                  << tally.sourceTies << "; gutter texels following them " << tally.gutterFollowers
+                  << tally.visibilityBesideEdge << " beside one, of " << reached << " the mask reaches); gutter texels following them "
+                  << tally.gutterFollowers
                   << "; coverage differs on " << tally.coverageDiffs << ", texels following it " << tally.coverageFollowers << std::endl;
 
         // A source off the view may land past the scene's edge, where the stroke paints nothing.
@@ -1035,7 +992,6 @@ protected:
         EXPECT_LE(tally.maxSteps, 1);
         EXPECT_EQ(0, tally.failures);
         EXPECT_LE(tally.visibilityDiffs, (int)(0.005 * reached)) << "of " << reached << " texels the mask reaches";
-        EXPECT_LE(tally.sourceTies, (int)(0.005 * tally.painted)) << "of " << tally.painted << " painted texels";
         EXPECT_LE(tally.coverageDiffs, (int)(0.005 * tally.covered)) << "of " << tally.covered << " covered texels";
     }
 
@@ -1139,13 +1095,11 @@ protected:
     }
 
     // Every texel of the tile: equal within a half step or within maskTolerance(), or explained by a
-    // visibility difference beside an occlusion edge, a coverage difference on an island's edge, a
-    // source, for a brush that copies the view through sourceTransform, on an edge of the view, or
-    // the gutter grown from any of them.
+    // visibility difference beside an occlusion edge, a coverage difference on an island's edge, or
+    // the gutter grown from either.
     void compareTile(const PaintMeshIndex& index,
                      const PaintView& view,
                      RotoStrokeType type,
-                     const double* sourceTransform,
                      int tile,
                      TexelPages& cpuPages,
                      TexelPages& gpuPages,
@@ -1183,8 +1137,7 @@ protected:
 
         std::vector<uint8_t> covered;
         std::vector<uint8_t> visible;
-        std::vector<GfVec3f> points;
-        cpuVisibility(index, view, tile, &covered, &visible, &points);
+        cpuVisibility(index, view, tile, &covered, &visible);
         std::vector<uint8_t> edge(count, 0);
         std::vector<uint8_t> coverageDiff(count, 0);
         for (int y = 0; y < kTileSize; ++y) {
@@ -1219,7 +1172,6 @@ protected:
         }
 
         std::vector<uint8_t> visibilityDiff(count, 0);
-        std::vector<uint8_t> sourceTie(count, 0);
         std::vector<std::size_t> gutter;
         int reported = 0;
         const auto report = [&](std::size_t i, const char* why) {
@@ -1271,12 +1223,6 @@ protected:
                     gutter.push_back(i);
                     continue;
                 }
-                const bool explained = (cpuPainted != gpuPainted) && anyWithin(edge, x, y, 1);
-                if (!explained && sourceTransform && covered[i] && sourceNearViewEdge(index, view, sourceTransform, points[i])) {
-                    sourceTie[i] = 1;
-                    ++tally->sourceTies;
-                    continue;
-                }
                 if (cpuPainted == gpuPainted) {
                     ++tally->compared;
                     tally->maxSteps = std::max(tally->maxSteps, steps);
@@ -1296,8 +1242,7 @@ protected:
             }
         }
         for (std::size_t i : gutter) {
-            if (anyWithin(visibilityDiff, (int)(i % kTileSize), (int)(i / kTileSize), Paint::kSeamGutter)
-                || anyWithin(sourceTie, (int)(i % kTileSize), (int)(i / kTileSize), Paint::kSeamGutter)) {
+            if (anyWithin(visibilityDiff, (int)(i % kTileSize), (int)(i / kTileSize), Paint::kSeamGutter)) {
                 ++tally->gutterFollowers;
             } else {
                 report(i, "the gutter differs away from any visibility difference");

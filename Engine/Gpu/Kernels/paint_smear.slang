@@ -17,7 +17,8 @@ import paintview;
 [[vk::binding(3, 0)]] StructuredBuffer<uint> paintSmearTriangleFlags;
 // As paint_dabs reads it, then what paintview reads.
 [[vk::binding(4, 0)]] StructuredBuffer<float> paintSmearCamera;
-[[vk::binding(5, 0)]] StructuredBuffer<float> paintSmearDepth;
+// The hierarchy paintview casts rays through: its triangles by leaf here, its nodes at binding 10.
+[[vk::binding(5, 0)]] StructuredBuffer<uint> paintSmearViewOrder;
 // Per dab, 16 floats as paint_dabs reads them, its shift at 12 and 13.
 [[vk::binding(6, 0)]] StructuredBuffer<float> paintSmearDabs;
 // (position, opacity) per stop.
@@ -25,7 +26,7 @@ import paintview;
 // Per slot: rgba of its 4096 texels, then their touched, as the stroke has laid them so far.
 [[vk::binding(8, 0)]] RWStructuredBuffer<float> paintSmearOut;
 [[vk::binding(9, 0)]] RWStructuredBuffer<uint> paintSmearLaid;
-[[vk::binding(10, 0)]] StructuredBuffer<uint> paintSmearViewMap;
+[[vk::binding(10, 0)]] StructuredBuffer<uint> paintSmearViewNodes;
 [[vk::binding(11, 0)]] StructuredBuffer<float> paintSmearViewPoints;
 [[vk::binding(12, 0)]] StructuredBuffer<uint> paintSmearViewDrawn;
 [[vk::binding(13, 0)]] StructuredBuffer<uint> paintSmearViewOwners;
@@ -44,21 +45,21 @@ static const uint kPaintSmearStore = 2u;
 static const uint kPaintSmearScratchFloats = 6u;
 
 // flags: bit 1 the Surface footprint, bit 2 the perspective camera, bits 3 to 6 the painted channels.
-// size: the texels on a tile's side, and side its pages'.
+// size: the texels on a tile's side, and side its pages'. nodeCount: the hierarchy's nodes.
 struct PaintSmearParams
 {
     uint firstEntry;
     uint entryCount;
     uint pass;
     uint flags;
-    int mapWidth;
-    int mapHeight;
+    uint nodeCount;
+    uint pad0;
     float bias;
     int size;
     int side;
-    uint pad0;
     uint pad1;
     uint pad2;
+    uint pad3;
 };
 [[vk::push_constant]] ConstantBuffer<PaintSmearParams> paintSmear;
 
@@ -257,9 +258,8 @@ void paint_smear(uint3 tid : SV_DispatchThreadID)
     if (!visible) {
         return;
     }
-    const int zx = clamp(int(floor((ndcX * 0.5 + 0.5) * float(paintSmear.mapWidth))), 0, paintSmear.mapWidth - 1);
-    const int zy = clamp(int(floor((ndcY * 0.5 + 0.5) * float(paintSmear.mapHeight))), 0, paintSmear.mapHeight - 1);
-    if (paintSmearDepth[zx + zy * paintSmear.mapWidth] < depth * (1.0 - paintSmear.bias)) {
+    if (!paintViewSeen(paintSmearViewNodes, paintSmearViewOrder, paintSmear.nodeCount, paintSmearCamera, paintSmearViewPoints, paintSmearViewDrawn, p,
+                       depth, paintSmear.bias)) {
         return;
     }
 
@@ -280,9 +280,9 @@ void paint_smear(uint3 tid : SV_DispatchThreadID)
     if (!(alpha > 0.0)) {
         return;
     }
-    const PaintViewHit hit = paintViewResolve(paintSmearViewMap, paintSmearCamera, paintSmearViewPoints, paintSmearViewDrawn, paintSmearViewOwners,
-                                              paintSmearSt, paintSmearCamera[26], paintSmearCamera[27], viewX + paintSmearDabs[base + 12u],
-                                              viewY + paintSmearDabs[base + 13u]);
+    const PaintViewHit hit = paintViewCast(paintSmearViewNodes, paintSmearViewOrder, paintSmear.nodeCount, paintSmearCamera, paintSmearViewPoints,
+                                           paintSmearViewDrawn, paintSmearViewOwners, paintSmearSt, paintSmearCamera[26], paintSmearCamera[27],
+                                           viewX + paintSmearDabs[base + 12u], viewY + paintSmearDabs[base + 13u]);
     if (!hit.found) {
         return;
     }

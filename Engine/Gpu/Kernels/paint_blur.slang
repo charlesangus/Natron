@@ -66,12 +66,6 @@ float3 paintBlurCorner(uint triangle, uint k)
     return float3(paintBlurTriangles[i], paintBlurTriangles[i + 1u], paintBlurTriangles[i + 2u]);
 }
 
-float3 paintBlurNodeVector(uint node, uint at)
-{
-    const uint i = 8u * node + at;
-    return float3(asfloat(paintBlurNodes[i]), asfloat(paintBlurNodes[i + 1u]), asfloat(paintBlurNodes[i + 2u]));
-}
-
 // Where a ray meets the surface: its st and tile; found only for a target's triangle with st in a
 // UDIM tile, as TexelSplat's sampleRay() takes a hit.
 struct PaintBlurSpot
@@ -88,55 +82,11 @@ PaintBlurSpot paintBlurCast(float3 origin, float3 toward)
     const float3 offset = toward - origin;
     const float reach = length(offset);
     const float3 direction = (reach > 0.0) ? offset / reach : float3(0.0, 0.0, 1.0);
-    // Axis-parallel rays would multiply a zero by an infinity in the slab test.
-    const float3 safe = float3(abs(direction.x) > 1e-20 ? direction.x : 1e-20, abs(direction.y) > 1e-20 ? direction.y : 1e-20,
-                               abs(direction.z) > 1e-20 ? direction.z : 1e-20);
-    const float3 inverse = 1.0 / safe;
-    bool any = false;
-    float best = reach;
-    uint bestTriangle = 0u;
-    float3 bestWeights = float3(0.0);
-    uint node = 0u;
-    while ((reach > 0.0) && (node < paintBlur.nodeCount)) {
-        const float3 t0 = (paintBlurNodeVector(node, 0u) - origin) * inverse;
-        const float3 t1 = (paintBlurNodeVector(node, 3u) - origin) * inverse;
-        const float3 near = min(t0, t1);
-        const float3 far = max(t0, t1);
-        const float enter = max(max(near.x, near.y), max(near.z, 0.0));
-        // A little past the far plane, so that rounding never loses a box the ray grazes.
-        const float leave = min(min(far.x, far.y), min(far.z, best)) * 1.0000005;
-        const bool inside = enter <= leave;
-        const uint packed = paintBlurNodes[8u * node + 7u];
-        const uint count = packed & 7u;
-        if (inside && (count > 0u)) {
-            const uint first = packed >> 3;
-            for (uint k = 0u; k < count; ++k) {
-                const uint triangle = paintBlurOrder[first + k];
-                const float3 p0 = paintViewPoint(paintBlurPoints, paintBlurDrawn, triangle, 0u);
-                const float3 e1 = paintViewPoint(paintBlurPoints, paintBlurDrawn, triangle, 1u) - p0;
-                const float3 e2 = paintViewPoint(paintBlurPoints, paintBlurDrawn, triangle, 2u) - p0;
-                const float3 across = cross(direction, e2);
-                const float det = dot(e1, across);
-                const float3 fromCorner = origin - p0;
-                const float3 up = cross(fromCorner, e1);
-                const float scale = (det != 0.0) ? 1.0 / det : 0.0;
-                const float w1 = dot(fromCorner, across) * scale;
-                const float w2 = dot(direction, up) * scale;
-                const float w0 = 1.0 - w1 - w2;
-                const float t = dot(e2, up) * scale;
-                if ((det != 0.0) && (w0 >= 0.0) && (w1 >= 0.0) && (w2 >= 0.0) && (t >= 0.0) && (t <= best)) {
-                    any = true;
-                    best = t;
-                    bestTriangle = triangle;
-                    bestWeights = float3(w0, w1, w2);
-                }
-            }
-        }
-        node = (inside && (count == 0u)) ? node + 1u : paintBlurNodes[8u * node + 6u];
-    }
-    const uint owner = any ? (paintBlurOwners[bestTriangle] & ~kPaintViewTarget) : 0u;
+    const PaintViewCandidate best = paintViewTrace(paintBlurNodes, paintBlurOrder, paintBlur.nodeCount, paintBlurPoints, paintBlurDrawn, origin,
+                                                   direction, 0.0, (reach > 0.0) ? reach : -1.0, false, 0.0);
+    const uint owner = (best.drawn != 0u) ? (paintBlurOwners[best.drawn - 1u] & ~kPaintViewTarget) : 0u;
     const uint s = 6u * ((owner != 0u) ? owner - 1u : 0u);
-    const float3 w = bestWeights;
+    const float3 w = best.weights;
     PaintBlurSpot spot;
     spot.st = w.x * float2(paintBlurSt[s], paintBlurSt[s + 1u]) + w.y * float2(paintBlurSt[s + 2u], paintBlurSt[s + 3u])
               + w.z * float2(paintBlurSt[s + 4u], paintBlurSt[s + 5u]);

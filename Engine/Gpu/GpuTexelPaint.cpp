@@ -28,12 +28,10 @@ namespace {
     constexpr int kDabFloats = 16;
     constexpr int kDabEntryInts = 6;
     constexpr int kGutterEntryInts = 20;
-    // paint_dabs reads the first 28; paintview the ray, the map's size and its region after them.
-    constexpr int kCameraFloats = 47;
+    // paint_dabs reads the first 28; paintview the ray, the map's size and its region, then the near
+    // and far planes' view depths after them.
+    constexpr int kCameraFloats = 49;
     constexpr int kRegionFloat = 41;
-    // How far past the points the source transform takes the dabs to the view map reaches, in its
-    // pixels, so that paintview's nearest pixels around a point are all drawn.
-    constexpr int kRegionMargin = 2;
     constexpr int kTileCount = 10000;
     // The bits of a DabPush's flags past the channels.
     constexpr uint32_t kProbeFlag = 128u;
@@ -99,8 +97,12 @@ namespace {
         int32_t size;
         int32_t side;
         float transform[3][4];
+        uint32_t nodeCount;
+        uint32_t pad0;
+        uint32_t pad1;
+        uint32_t pad2;
     };
-    static_assert(sizeof(DabPush) == 96);
+    static_assert(sizeof(DabPush) == 112);
 
     struct GutterPush {
         uint32_t pageCount;
@@ -115,14 +117,14 @@ namespace {
         uint32_t entryCount;
         uint32_t pass;
         uint32_t flags;
-        int32_t mapWidth;
-        int32_t mapHeight;
+        uint32_t nodeCount;
+        uint32_t pad0;
         float bias;
         int32_t size;
         int32_t side;
-        uint32_t pad0;
         uint32_t pad1;
         uint32_t pad2;
+        uint32_t pad3;
     };
     static_assert(sizeof(SmearPush) == 48);
 
@@ -364,14 +366,15 @@ namespace {
         return true;
     }
 
-    // The world point on the near plane at (u, v) of the view, (0, 0) at its bottom-left, for row
-    // vectors against the inverse of viewProjection.
+    // The world point at (u, v) of the view, (0, 0) at its bottom-left, on the near plane at z = -1
+    // and the far one at z = 1, for row vectors against the inverse of viewProjection.
     std::array<double, 3>
-    nearPoint(const std::array<double, 16>& inverse,
-              double u,
-              double v)
+    planePoint(const std::array<double, 16>& inverse,
+               double u,
+               double v,
+               double z)
     {
-        const double ndc[4] = { 2. * u - 1., 2. * v - 1., -1., 1. };
+        const double ndc[4] = { 2. * u - 1., 2. * v - 1., z, 1. };
         double p[4] = {};
         for (int c = 0; c < 4; ++c) {
             for (int r = 0; r < 4; ++r) {
@@ -896,9 +899,10 @@ GpuTexelPaint::setCamera(const Camera& camera)
     }
     // The ray's parts are taken apart in double, so that the device adds small vectors rather than
     // subtracting near points far from the origin.
-    const std::array<double, 3> corner = nearPoint(inverse, 0., 0.);
-    const std::array<double, 3> right = nearPoint(inverse, 1., 0.);
-    const std::array<double, 3> top = nearPoint(inverse, 0., 1.);
+    const std::array<double, 3> corner = planePoint(inverse, 0., 0., -1.);
+    const std::array<double, 3> right = planePoint(inverse, 1., 0., -1.);
+    const std::array<double, 3> top = planePoint(inverse, 0., 1., -1.);
+    const std::array<double, 3> beyond = planePoint(inverse, 0., 0., 1.);
     for (int i = 0; i < 3; ++i) {
         values.push_back(float(camera.perspective ? camera.eye[std::size_t(i)] : corner[std::size_t(i)]));
     }
@@ -915,6 +919,13 @@ GpuTexelPaint::setCamera(const Camera& camera)
     const std::array<int, 4> whole { 0, 0, int(camera.mapWidth), int(camera.mapHeight) };
     for (float v : { float(camera.mapWidth), float(camera.mapHeight), 0.f, 0.f, 1.f, 1.f }) {
         values.push_back(v);
+    }
+    for (const std::array<double, 3>& p : { corner, beyond }) {
+        double depth = camera.worldToCamera[14];
+        for (int i = 0; i < 3; ++i) {
+            depth += p[std::size_t(i)] * camera.worldToCamera[std::size_t(4 * i + 2)];
+        }
+        values.push_back(float(-depth));
     }
     if (!cameraSet_ || (camera.mapWidth != camera_.mapWidth) || (camera.mapHeight != camera_.mapHeight) || (viewRegion_ != whole)) {
         depthColour_.reset();
@@ -1102,7 +1113,7 @@ GpuTexelPaint::useRegion(const std::array<int, 4>& region,
     }
     const uint32_t limit = device_.info().maxImageDimension2D;
     if ((region[2] <= 0) || (region[3] <= 0) || (uint32_t(region[2]) > limit) || (uint32_t(region[3]) > limit)) {
-        return failure(kTooLarge, "the view the brush samples is past the device's image size");
+        return failure(kTooLarge, "the view map's region is past the device's image size");
     }
     const std::vector<float> values { float(region[2]),
                                       float(region[3]),
@@ -1115,72 +1126,6 @@ GpuTexelPaint::useRegion(const std::array<int, 4>& region,
     viewCurrent_ = false;
 
     return {};
-}
-
-GpuStatus
-GpuTexelPaint::planViewRegion(const Brush& brush,
-                              std::span<const Dab> dabs,
-                              Upload& upload)
-{
-    const double viewWidth = camera_.viewWidth;
-    const double viewHeight = camera_.viewHeight;
-    // The view points a dab paints: a surface footprint's texels may lie anywhere on the view. A
-    // smear dab reads them moved by its shift, and no source transform.
-    const bool smear = brush.mode == Mode::smear;
-    std::vector<std::array<double, 4>> boxes;
-    for (const Dab& dab : dabs) {
-        const double r = std::max(dab.externalRadius, 0.);
-        std::array<double, 4> box { 0., 0., viewWidth, viewHeight };
-        if (!brush.surfaceFootprint) {
-            box = { std::max(dab.centerX - r, 0.), std::max(dab.centerY - r, 0.), std::min(dab.centerX + r, viewWidth), std::min(dab.centerY + r, viewHeight) };
-        }
-        if (smear) {
-            box = { box[0] + dab.shift[0], box[1] + dab.shift[1], box[2] + dab.shift[0], box[3] + dab.shift[1] };
-        }
-        if ((box[0] <= box[2]) && (box[1] <= box[3]) && (smear || !brush.surfaceFootprint || boxes.empty())) {
-            boxes.push_back(box);
-        }
-    }
-    if (boxes.empty()) {
-        return {};
-    }
-    const std::array<double, 9> identity { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
-    const std::array<double, 9>& t = smear ? identity : brush.sourceTransform;
-    double lo[2] = { std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
-    double hi[2] = { -lo[0], -lo[1] };
-    int sign = 0;
-    bool bounded = true;
-    // A projective map takes a box on one side of its vanishing line to the hull of its corners.
-    for (const std::array<double, 4>& box : boxes) {
-        for (int k = 0; k < 4; ++k) {
-            const double x = (k & 1) ? box[2] : box[0];
-            const double y = (k & 2) ? box[3] : box[1];
-            const double w = t[6] * x + t[7] * y + t[8];
-            const int side = (w > 0.) ? 1 : ((w < 0.) ? -1 : 0);
-            bounded = bounded && (side != 0) && ((sign == 0) || (side == sign));
-            sign = side;
-            const double sx = (t[0] * x + t[1] * y + t[2]) / w / viewWidth * camera_.mapWidth;
-            const double sy = (t[3] * x + t[4] * y + t[5]) / w / viewHeight * camera_.mapHeight;
-            bounded = bounded && std::isfinite(sx) && std::isfinite(sy);
-            lo[0] = std::min(lo[0], sx);
-            lo[1] = std::min(lo[1], sy);
-            hi[0] = std::max(hi[0], sx);
-            hi[1] = std::max(hi[1], sy);
-        }
-    }
-    const double limit = device_.info().maxImageDimension2D;
-    if (!bounded || (hi[0] - lo[0] > limit) || (hi[1] - lo[1] > limit)) {
-        return failure(kTooLarge, "the view the brush samples is unbounded or past the device's image size");
-    }
-    const int x0 = int(std::floor(lo[0])) - kRegionMargin;
-    const int y0 = int(std::floor(lo[1])) - kRegionMargin;
-    const std::array<int, 4> wanted { x0, y0, int(std::ceil(hi[0])) + kRegionMargin - x0, int(std::ceil(hi[1])) + kRegionMargin - y0 };
-    const std::array<int, 4>& held = viewRegion_;
-    if ((held[0] <= wanted[0]) && (held[1] <= wanted[1]) && (held[0] + held[2] >= wanted[0] + wanted[2]) && (held[1] + held[3] >= wanted[1] + wanted[3])) {
-        return {};
-    }
-
-    return useRegion(wanted, upload);
 }
 
 GpuStatus
@@ -1243,7 +1188,7 @@ GpuTexelPaint::planHierarchy(Upload& upload)
     }
     // A leaf holds its first triangle's place in 29 bits.
     if (drawnCorners_.size() / 3 >= (std::size_t(1) << 29)) {
-        return failure(kTooLarge, "the scene has too many triangles to cast blur rays through");
+        return failure(kTooLarge, "the scene has too many triangles to cast rays through");
     }
     const Hierarchy hierarchy(drawnPoints_, drawnCorners_);
     const VkDeviceSize nodeBytes = hierarchy.nodes.size() * sizeof(uint32_t);
@@ -1839,20 +1784,15 @@ GpuTexelPaint::layDabs(const Brush& brush,
     // The modes that read pages no dab reaches, found by a probe pass.
     const bool probing = cloning || blurring || smearing;
 
-    // The region and image are planned with this call's upload; where it never reaches the device
-    // they are taken as not there, so that the next call uploads them again.
+    // The image and the hierarchy are planned with this call's upload; where it never reaches the
+    // device they are taken as not there, so that the next call uploads them again.
     const auto forgetPlanned = [this]() {
-        viewRegion_ = {};
-        viewCurrent_ = false;
         imageOwner_.reset();
         hierarchyCurrent_ = false;
     };
     Upload upload;
-    GpuStatus s = readsView ? planViewRegion(brush, dabs, upload) : GpuStatus();
-    if (s.ok() && through) {
-        s = planImage(brush.image, upload);
-    }
-    if (s.ok() && blurring) {
+    GpuStatus s = through ? planImage(brush.image, upload) : GpuStatus();
+    if (s.ok() && (blurring || readsView)) {
         s = planHierarchy(upload);
     }
     if (!s.ok()) {
@@ -2083,7 +2023,11 @@ GpuTexelPaint::layDabs(const Brush& brush,
                             int32_t(side),
                             { { float(brush.sourceTransform[0]), float(brush.sourceTransform[1]), float(brush.sourceTransform[2]), 0.f },
                               { float(brush.sourceTransform[3]), float(brush.sourceTransform[4]), float(brush.sourceTransform[5]), 0.f },
-                              { float(brush.sourceTransform[6]), float(brush.sourceTransform[7]), float(brush.sourceTransform[8]), 0.f } } };
+                              { float(brush.sourceTransform[6]), float(brush.sourceTransform[7]), float(brush.sourceTransform[8]), 0.f } },
+                            hierarchyNodeCount_,
+                            0u,
+                            0u,
+                            0u };
     DabPush probePush = dabPush;
     probePush.flags |= kProbeFlag;
     const GutterPush gutterPush { uint32_t(targets.size()), int32_t(size_), 0u, 0u };
@@ -2098,7 +2042,6 @@ GpuTexelPaint::layDabs(const Brush& brush,
     BlurPush blurProbePush = blurPush;
     blurProbePush.flags |= kBlurProbe;
     const bool drawDepth = !depthCurrent_;
-    const bool drawView = readsView && !viewCurrent_;
     const auto bound = [this](GpuBuffer& buffer) -> GpuBuffer* { return (buffer.size() > 0) ? &buffer : &placeholder_; };
     const auto layDispatch = [&](GpuRecordContext& ctx, const DabPush& push) {
         const bool fromBase = readsBase || (brush.mode == Mode::cloneBase);
@@ -2117,7 +2060,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
                               &laid_,
                               &dabBins_,
                               fromBase ? bound(base_) : &pre_,
-                              readsView ? bound(viewMap_) : &placeholder_,
+                              readsView ? bound(hierarchyNodes_) : &placeholder_,
                               &depthPoints_,
                               &depthTriangles_,
                               &viewOwners_,
@@ -2125,7 +2068,8 @@ GpuTexelPaint::layDabs(const Brush& brush,
                               &tileIndex_,
                               cloning ? &sources_ : &placeholder_,
                               through ? bound(image_) : &placeholder_,
-                              through ? &imageParams_ : &placeholder_ },
+                              through ? &imageParams_ : &placeholder_,
+                              readsView ? bound(hierarchyOrder_) : &placeholder_ },
                             push, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
     };
     const auto blurDispatch = [&](GpuRecordContext& ctx, const BlurPush& push) {
@@ -2153,8 +2097,8 @@ GpuTexelPaint::layDabs(const Brush& brush,
                                count,
                                pass,
                                flags,
-                               int32_t(camera_.mapWidth),
-                               int32_t(camera_.mapHeight),
+                               hierarchyNodeCount_,
+                               0u,
                                float(std::max(brush.depthBias, kMinimumBias)),
                                int32_t(size_),
                                int32_t(side),
@@ -2167,12 +2111,12 @@ GpuTexelPaint::layDabs(const Brush& brush,
                               &targetTriangles_,
                               &targetFlags_,
                               &cameraBuffer_,
-                              &depthMap_,
+                              bound(hierarchyOrder_),
                               &dabs_,
                               &stops_,
                               &out_,
                               &laid_,
-                              bound(viewMap_),
+                              bound(hierarchyNodes_),
                               &depthPoints_,
                               &depthTriangles_,
                               &viewOwners_,
@@ -2218,10 +2162,6 @@ GpuTexelPaint::layDabs(const Brush& brush,
             depthCurrent_ = true;
             ++counters_.depthMaps;
         }
-        if (drawView) {
-            viewCurrent_ = true;
-            ++counters_.viewMaps;
-        }
     };
     const auto failedRun = [&](const GpuStatus& status) {
         depthCurrent_ = false;
@@ -2243,9 +2183,6 @@ GpuTexelPaint::layDabs(const Brush& brush,
             GpuStatus r = recordUpload(ctx, upload);
             if (r.ok() && drawDepth) {
                 r = recordDepthMap(ctx);
-            }
-            if (r.ok() && drawView) {
-                r = recordViewMap(ctx);
             }
             if (r.ok()) {
                 r = recordSurface(ctx, chunks);
@@ -2307,9 +2244,6 @@ GpuTexelPaint::layDabs(const Brush& brush,
         GpuStatus r = recordUpload(ctx, upload);
         if (r.ok() && drawDepth && !mapsInFirstPass) {
             r = recordDepthMap(ctx);
-        }
-        if (r.ok() && drawView && !mapsInFirstPass) {
-            r = recordViewMap(ctx);
         }
         if (r.ok() && !mapsInFirstPass) {
             r = recordSurface(ctx, chunks);

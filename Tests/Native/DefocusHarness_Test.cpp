@@ -33,6 +33,7 @@
 #include <ostream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -112,6 +113,32 @@ zdefocusConfigs(const std::vector<int>& layerCounts)
     return configs;
 }
 
+/**
+ * ZDefocus at 16 layers with each Edge Split and Fill Behind but both off, which is
+ * zdefocusConfig(16).
+ **/
+std::vector<CandidateConfig>
+edgeSplitConfigs()
+{
+    std::vector<CandidateConfig> configs;
+    const std::pair<const char*, const char*> modes[] = { { kZDefocusParamEdgeSplitOff, "Off" }, { kZDefocusParamEdgeSplitSnap, "Snap" }, { kZDefocusParamEdgeSplitUnmix, "Unmix" } };
+
+    for (const std::pair<const char*, const char*>& mode : modes) {
+        for (bool fill : { false, true }) {
+            if ((std::string(mode.first) == kZDefocusParamEdgeSplitOff) && !fill) {
+                continue;
+            }
+            CandidateConfig c = zdefocusConfig(16);
+            c.name = zdefocusConfigName(16) + "-split" + mode.second + (fill ? "-fillOn" : "-fillOff");
+            c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamEdgeSplit, std::string(mode.first)));
+            c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamFillBehind, std::vector<double>(1, fill ? 1. : 0.)));
+            configs.push_back(c);
+        }
+    }
+
+    return configs;
+}
+
 // The scenes whose edge error grew with the layer count before slices grouped, or that test real
 // occlusion.
 const std::vector<std::string>&
@@ -125,7 +152,7 @@ groupedSceneNames()
 std::vector<CandidateConfig>
 candidateConfigs()
 {
-    std::vector<CandidateConfig> configs = zdefocusConfigs(kLayerCounts);
+    std::vector<CandidateConfig> configs = joined(zdefocusConfigs(kLayerCounts), edgeSplitConfigs());
 
     for (NiiklEdgeMode edge : { NiiklEdgeMode::Unmix, NiiklEdgeMode::Snap, NiiklEdgeMode::Off }) {
         for (bool fill : { true, false }) {
@@ -531,4 +558,31 @@ TEST_F(DefocusHarnessDiagnosisTest, GroupedOcclusion)
               << csv.str() << "----- END defocus-grouped results.csv -----\n";
     std::cout << "----- BEGIN defocus-grouped results.md -----\n"
               << md.str() << "----- END defocus-grouped results.md -----" << std::endl;
+}
+
+/**
+ * ZDefocus at 16 layers with each Edge Split, with and without Fill Behind, on the grouped scenes
+ * and sharpFgBlurBg at full size. It always runs, since the remote gate cannot set the environment.
+ * The CSV and the tables go to standard output, as LayerCounts' do.
+ **/
+TEST_F(DefocusHarnessDiagnosisTest, EdgeSplitAndFill)
+{
+    const int width = 512;
+    const int height = 288;
+    const int samples = 64;
+    std::vector<std::string> scenes = groupedSceneNames();
+    scenes.push_back("sharpFgBlurBg");
+    const std::vector<CandidateConfig> configs = joined({ zdefocusConfig(16) }, edgeSplitConfigs());
+    const std::vector<HarnessRow> rows = run(width, height, samples, configs, std::string(), scenes);
+
+    EXPECT_EQ(scenes.size() * configs.size(), rows.size());
+    expectFinite(rows);
+    std::ostringstream csv;
+    std::ostringstream md;
+    writeCsv(csv, rows);
+    writeMarkdown(md, rows, width, height, samples);
+    std::cout << "----- BEGIN defocus-edge-split results.csv -----\n"
+              << csv.str() << "----- END defocus-edge-split results.csv -----\n";
+    std::cout << "----- BEGIN defocus-edge-split results.md -----\n"
+              << md.str() << "----- END defocus-edge-split results.md -----" << std::endl;
 }

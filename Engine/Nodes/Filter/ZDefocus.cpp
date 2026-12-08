@@ -60,6 +60,7 @@
 #include "Engine/Nodes/Filter/Defocus.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/TracedStagesGpu.h"
+#include "Engine/Nodes/Filter/ZDefocusFill.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/KnobReader.h"
@@ -251,6 +252,165 @@ struct ZDefocusState {
         return (std::size_t)(scratch.rect.y1 + y - cocRect.y1) * (std::size_t)cocRect.width() + (std::size_t)(scratch.rect.x1 - cocRect.x1);
     }
 
+    // With Edge Split on Unmix: over cocRect, each pixel's index in splitPixels, -1 when it is not
+    // a candidate; per candidate, where its front and back samples sit. Per plane job, the split
+    // of each candidate and, after nPlanes front colours, nPlanes back ones, boosted and per unit
+    // of the sample's weight.
+    struct SplitPixel {
+        ZDefocusEdgeCandidate edge;
+        uint16_t frontSlice = 0;
+        uint16_t backSlice = 0;
+        float frontFrac = 0.f;
+        float backFrac = 0.f;
+        int x = 0;
+    };
+    std::vector<int32_t> candidateOf;
+    std::vector<SplitPixel> splitPixels;
+    std::vector<ZDefocusEdgeUnmix> splits;
+    std::vector<float> splitColours;
+    int splitPlanes = 0;
+
+    // With Fill Behind: per used slice, the farthest slice of its occlusion group; per opening
+    // slice, its group's nearest slice and largest blur radius; each slice's radius in pixels; and
+    // the jump flood's steps. Per plane job, over the scratch, the hole, the group's weight and the
+    // nearer blur's radius, the flood's two buffers, and each pixel's fill: the seed it copies,
+    // scaled. The fill applies to the slices of the group fillOpener opens.
+    bool fillBehind = false;
+    std::vector<int> groupOpener;
+    std::vector<int> groupNearest;
+    std::vector<float> groupReach;
+    std::vector<float> sliceRadius;
+    std::vector<int> floodSteps;
+    std::vector<float> fillHole;
+    std::vector<float> fillWeight;
+    std::vector<float> fillReach;
+    std::vector<int32_t> flood[2];
+    std::vector<int32_t> fillSeed;
+    std::vector<float> fillScale;
+    int fillOpener = -1;
+
+    void reserveSplits(int nPlanes)
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        splitPlanes = nPlanes;
+        if (splits.size() < splitPixels.size()) {
+            splits.resize(splitPixels.size());
+        }
+        const std::size_t size = splitPixels.size() * 2 * (std::size_t)nPlanes;
+        if (splitColours.size() < size) {
+            splitColours.resize(size);
+        }
+    }
+
+    void resetFill()
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        fillOpener = -1;
+    }
+
+    void reserveFill(const PassScratch& scratch)
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        const std::size_t pixels = (std::size_t)scratch.width * (std::size_t)scratch.height;
+        if (fillSeed.size() < pixels) {
+            fillHole.resize(pixels);
+            fillWeight.resize(pixels);
+            fillReach.resize(pixels);
+            flood[0].resize(pixels);
+            flood[1].resize(pixels);
+            fillSeed.resize(pixels);
+            fillScale.resize(pixels);
+        }
+    }
+
+    /// One slice and weight of a pixel's samples, and its colour: slot 1's, or splitColours from colour on.
+    struct Part {
+        int k;
+        float w;
+        int64_t colour;
+    };
+
+    /**
+     * @brief The parts of the pixel at index at of cocRect, at most four: its tent between two
+     * slices, or a split candidate's front and back samples' tents.
+     **/
+    int parts(std::size_t at,
+              Part* out) const
+    {
+        const int32_t c = candidateOf.empty() ? -1 : candidateOf[at];
+        if ((c < 0) || splits[c].whole) {
+            out[0] = Part { slice[at], 1.f - frac[at], -1 };
+            out[1] = Part { slice[at] + 1, frac[at], -1 };
+
+            return 2;
+        }
+        const SplitPixel& pixel = splitPixels[c];
+        const ZDefocusEdgeUnmix& split = splits[c];
+        const int64_t colours = (int64_t)c * 2 * splitPlanes;
+        int n = 0;
+        if (split.frontWeight > 0.f) {
+            out[n++] = Part { pixel.frontSlice, split.frontWeight * (1.f - pixel.frontFrac), colours };
+            out[n++] = Part { pixel.frontSlice + 1, split.frontWeight * pixel.frontFrac, colours };
+        }
+        if (split.backWeight > 0.f) {
+            out[n++] = Part { pixel.backSlice, split.backWeight * (1.f - pixel.backFrac), colours + splitPlanes };
+            out[n++] = Part { pixel.backSlice + 1, split.backWeight * pixel.backFrac, colours + splitPlanes };
+        }
+
+        return n;
+    }
+
+    float weightAt(std::size_t at,
+                   int k) const
+    {
+        Part part[4];
+        const int n = parts(at, part);
+        float w = 0.f;
+        for (int i = 0; i < n; ++i) {
+            if (part[i].k == k) {
+                w += part[i].w;
+            }
+        }
+
+        return w;
+    }
+
+    /// Slice k's weight times colour at index at of cocRect, of plane p, whose slot 1 value is own.
+    float layerAt(std::size_t at,
+                  int k,
+                  int p,
+                  float own) const
+    {
+        Part part[4];
+        const int n = parts(at, part);
+        float v = 0.f;
+        for (int i = 0; i < n; ++i) {
+            if ((part[i].k == k) && (part[i].w > 0.f)) {
+                v += part[i].w * ((part[i].colour < 0) ? own : splitColours[(std::size_t)(part[i].colour + p)]);
+            }
+        }
+
+        return v;
+    }
+
+    /// The index in cocRect of the pixel at index i of scratch.
+    std::size_t cocAt(const PassScratch& scratch,
+                      int32_t i) const
+    {
+        return cocIndex(scratch, i / scratch.width) + (std::size_t)(i % scratch.width);
+    }
+
+    bool fills(int k) const
+    {
+        return (fillOpener >= 0) && (groupOpener[k] == fillOpener);
+    }
+
+    /// Whether slice k's weights and colours are each pixel's own tent alone.
+    bool plain(int k) const
+    {
+        return candidateOf.empty() && !fills(k);
+    }
+
     /// Slice k's weight over row y of scratch.
     void weightRow(const PassScratch& scratch,
                    int k,
@@ -258,10 +418,84 @@ struct ZDefocusState {
                    float* w) const
     {
         const std::size_t base = cocIndex(scratch, y);
-        for (int x = 0; x < scratch.width; ++x) {
-            const int s = slice[base + x];
-            w[x] = (s == k) ? 1.f - frac[base + x] : ((s + 1 == k) ? frac[base + x] : 0.f);
+        if (candidateOf.empty()) {
+            for (int x = 0; x < scratch.width; ++x) {
+                const int s = slice[base + x];
+                w[x] = (s == k) ? 1.f - frac[base + x] : ((s + 1 == k) ? frac[base + x] : 0.f);
+            }
+        } else {
+            for (int x = 0; x < scratch.width; ++x) {
+                w[x] = weightAt(base + x, k);
+            }
         }
+        if (!fills(k)) {
+            return;
+        }
+        const std::size_t row = (std::size_t)y * (std::size_t)scratch.width;
+        for (int x = 0; x < scratch.width; ++x) {
+            const int32_t seed = fillSeed[row + x];
+            if (seed >= 0) {
+                w[x] += fillScale[row + x] * weightAt(cocAt(scratch, seed), k);
+            }
+        }
+    }
+
+    /**
+     * @brief Slice k's weight times colour over columns x1 .. x2 - 1 of row y of plane p of
+     * scratch, into out[0 .. x2 - x1), 0 where it is not finite.
+     **/
+    void layerRow(const PassScratch& scratch,
+                  int k,
+                  int y,
+                  int p,
+                  int x1,
+                  int x2,
+                  float* out) const
+    {
+        const std::size_t base = cocIndex(scratch, y);
+        const std::size_t row = (std::size_t)y * (std::size_t)scratch.width;
+        const float* const src = scratch.plane(1, p);
+        const bool filled = fills(k);
+        for (int x = x1; x < x2; ++x) {
+            float v = layerAt(base + x, k, p, src[row + x]);
+            if (filled && (fillSeed[row + x] >= 0)) {
+                const int32_t seed = fillSeed[row + x];
+                v += fillScale[row + x] * layerAt(cocAt(scratch, seed), k, p, src[seed]);
+            }
+            out[x - x1] = std::isfinite(v) ? v : 0.f;
+        }
+    }
+
+    /**
+     * @brief At index at of cocRect, for the occlusion group of slices nearest .. farthest: the
+     * coverage of nearer slices, up to 1, and the largest of their blur radii; and the group's own.
+     **/
+    void groupCoverage(std::size_t at,
+                       int nearest,
+                       int farthest,
+                       float* hole,
+                       float* weight,
+                       float* reach) const
+    {
+        Part part[4];
+        const int n = parts(at, part);
+        float h = 0.f;
+        float w = 0.f;
+        float r = 0.f;
+        for (int i = 0; i < n; ++i) {
+            if (!(part[i].w > 0.f) || (part[i].k > farthest)) {
+                continue;
+            }
+            if (part[i].k < nearest) {
+                h += part[i].w;
+                r = std::max(r, sliceRadius[part[i].k]);
+            } else {
+                w += part[i].w;
+            }
+        }
+        *hole = std::min(1.f, h);
+        *weight = w;
+        *reach = r;
     }
 };
 
@@ -304,6 +538,7 @@ clearWorker(const ZDefocusStatePtr& state)
 {
     return [state](const PassScratch& scratch) -> PassRowFn {
         state->reserve(scratch);
+        state->resetFill();
         float* const coverage = state->coverage.get();
         const int groups = state->coverageGroups;
         const PassScratch* buffers = &scratch;
@@ -344,10 +579,15 @@ prefixWorker(const ZDefocusStatePtr& state,
             const std::size_t tableRow = (std::size_t)y * (width + 1);
             s->weightRow(*buffers, k, y, w);
             bokehPrefixRow(w, width, tables + (std::size_t)nPlanes * planeSize + tableRow);
+            const bool plain = s->plain(k);
             for (int p = 0; p < nPlanes; ++p) {
-                const float* const src = buffers->plane(1, p) + (std::size_t)y * width;
-                for (int x = 0; x < width; ++x) {
-                    layer[x] = w[x] * src[x];
+                if (plain) {
+                    const float* const src = buffers->plane(1, p) + (std::size_t)y * width;
+                    for (int x = 0; x < width; ++x) {
+                        layer[x] = w[x] * src[x];
+                    }
+                } else {
+                    s->layerRow(*buffers, k, y, p, 0, width, layer);
                 }
                 bokehPrefixRow(layer, width, tables + (std::size_t)p * planeSize + tableRow);
             }
@@ -483,7 +723,9 @@ compositeWorker(const ZDefocusStatePtr& state,
             const int m = x2 - x1;
             const float* const groupAlpha = addToGroup(a, group + (std::size_t)nPlanes * stride + row + x1, opens, closes, m);
             for (int p = 0; p < nPlanes; ++p) {
-                if (layer.sharp) {
+                if (layer.sharp && !s->plain(k)) {
+                    s->layerRow(*buffers, k, y, p, x1, x2, c);
+                } else if (layer.sharp) {
                     const float* const src = buffers->plane(1, p) + row + x1;
                     for (int i = 0; i < x2 - x1; ++i) {
                         c[i] = (a[i] > 0.f && std::isfinite(src[i])) ? a[i] * src[i] : 0.f;
@@ -659,7 +901,9 @@ lensCompositeWorker(const ZDefocusStatePtr& state,
                 for (int p = 0; p < nPlanes; ++p) {
                     const int g = lens.groupOf(buffers->channelBits[p]);
                     const float* const a = rows->data() + (std::size_t)g * n;
-                    if (sharp[g]) {
+                    if (sharp[g] && !s->plain(k)) {
+                        s->layerRow(*buffers, k, y, p, x1, x2, c);
+                    } else if (sharp[g]) {
                         const float* const src = buffers->plane(1, p) + row + x1;
                         for (int x = 0; x < x2 - x1; ++x) {
                             c[x] = (a[x] > 0.f && std::isfinite(src[x])) ? a[x] * src[x] : 0.f;
@@ -798,6 +1042,165 @@ appendLensComposite(const ZDefocusStatePtr& state,
 }
 
 /**
+ * @brief Every split candidate's split from slot 0, unboosted, and its front and back samples'
+ * colours, boosted per unit of their weights so that the layers composite them as any other pixel.
+ **/
+Worker
+unmixWorker(const ZDefocusStatePtr& state)
+{
+    return [state](const PassScratch& scratch) -> PassRowFn {
+        state->reserveSplits(scratch.nPlanes);
+        ZDefocusState* s = state.get();
+        const PassScratch* buffers = &scratch;
+        std::shared_ptr<std::vector<const float*>> planes = std::make_shared<std::vector<const float*>>();
+        for (int p = 0; p < scratch.nPlanes; ++p) {
+            planes->push_back(scratch.plane(0, p));
+        }
+        std::shared_ptr<std::vector<float>> front = std::make_shared<std::vector<float>>((std::size_t)std::max(1, scratch.nPlanes));
+
+        return [s, buffers, planes, front](int y) {
+            const int width = buffers->width;
+            const int height = buffers->height;
+            const int nPlanes = buffers->nPlanes;
+            const std::size_t base = s->cocIndex(*buffers, y);
+            const BokehHighlight& highlight = s->highlight;
+            for (int x = 0; x < width; ++x) {
+                const int32_t c = s->candidateOf[base + x];
+                if (c < 0) {
+                    continue;
+                }
+                const ZDefocusEdgeCandidate& edge = s->splitPixels[c].edge;
+                const ZDefocusEdgeUnmix split = ZDefocusEdgeSplit::unmix(edge, planes->data(), nPlanes, width, height, x, y);
+                s->splits[c] = split;
+                if (split.whole) {
+                    continue;
+                }
+                ZDefocusEdgeSplit::frontColour(edge, split, planes->data(), nPlanes, width, height, x, y, front->data());
+                float* const colours = &s->splitColours[(std::size_t)c * 2 * (std::size_t)nPlanes];
+                for (int p = 0; p < nPlanes; ++p) {
+                    const float own = (*planes)[p][(std::size_t)y * width + x];
+                    const float f = (split.frontWeight > 0.f) ? (*front)[p] / split.frontWeight : 0.f;
+                    const float b = (split.backWeight > 0.f) ? (own - (*front)[p]) / split.backWeight : 0.f;
+                    colours[p] = highlight.isActive() ? highlight.boost(f) : f;
+                    colours[nPlanes + p] = highlight.isActive() ? highlight.boost(b) : b;
+                }
+            }
+        };
+    };
+}
+
+/// The hole, group weight and nearer blur radius of the occlusion group slice opener opens, every pixel.
+Worker
+fillHoleWorker(const ZDefocusStatePtr& state,
+               int opener)
+{
+    return [state, opener](const PassScratch& scratch) -> PassRowFn {
+        state->reserveFill(scratch);
+        const ZDefocusState* s = state.get();
+        float* const hole = state->fillHole.data();
+        float* const weight = state->fillWeight.data();
+        float* const reach = state->fillReach.data();
+        const int nearest = s->groupNearest[opener];
+        const PassScratch* buffers = &scratch;
+
+        return [s, opener, hole, weight, reach, nearest, buffers](int y) {
+            const std::size_t base = s->cocIndex(*buffers, y);
+            const std::size_t row = (std::size_t)y * (std::size_t)buffers->width;
+            for (int x = 0; x < buffers->width; ++x) {
+                s->groupCoverage(base + x, nearest, opener, hole + row + x, weight + row + x, reach + row + x);
+            }
+        };
+    };
+}
+
+/// The fill's seeds, every pixel, into the first flood buffer.
+Worker
+fillSeedWorker(const ZDefocusStatePtr& state)
+{
+    return [state](const PassScratch& scratch) -> PassRowFn {
+        state->reserveFill(scratch);
+        const float* const hole = state->fillHole.data();
+        const float* const weight = state->fillWeight.data();
+        int32_t* const seeds = state->flood[0].data();
+        const PassScratch* buffers = &scratch;
+
+        return [hole, weight, seeds, buffers](int y) {
+            ZDefocusFill::seedRow(hole, weight, buffers->width, buffers->height, y, seeds);
+        };
+    };
+}
+
+/// Jump-flood step i, from flood buffer i % 2 into the other.
+Worker
+fillFloodWorker(const ZDefocusStatePtr& state,
+                int i)
+{
+    return [state, i](const PassScratch& scratch) -> PassRowFn {
+        state->reserveFill(scratch);
+        const int32_t* const from = state->flood[i % 2].data();
+        int32_t* const to = state->flood[(i + 1) % 2].data();
+        const int step = state->floodSteps[i];
+        const PassScratch* buffers = &scratch;
+
+        return [from, to, step, buffers](int y) {
+            ZDefocusFill::floodRow(from, buffers->width, buffers->height, y, step, to);
+        };
+    };
+}
+
+/// Each pixel's fill for the occlusion group slice opener opens, which its slices then add.
+Worker
+fillWorker(const ZDefocusStatePtr& state,
+           int opener)
+{
+    return [state, opener](const PassScratch& scratch) -> PassRowFn {
+        state->reserveFill(scratch);
+        {
+            const std::lock_guard<std::mutex> lock(state->mutex);
+            state->fillOpener = opener;
+        }
+        const float* const hole = state->fillHole.data();
+        const float* const weight = state->fillWeight.data();
+        const float* const reach = state->fillReach.data();
+        const int32_t* const nearest = state->flood[state->floodSteps.size() % 2].data();
+        int32_t* const seed = state->fillSeed.data();
+        float* const scale = state->fillScale.data();
+        const double groupReach = state->groupReach[opener];
+        const PassScratch* buffers = &scratch;
+
+        return [hole, weight, reach, nearest, seed, scale, groupReach, buffers](int y) {
+            ZDefocusFill::fillRow(hole, weight, reach, nearest, buffers->width, y, groupReach, seed, scale);
+        };
+    };
+}
+
+/// The fill passes of the occlusion group slice opener opens, run before its first slice's.
+void
+appendFill(const ZDefocusStatePtr& state,
+           int opener,
+           PassList* list)
+{
+    Pass holes = Pass::point(false, fillHoleWorker(state, opener));
+    holes.slot = 2;
+    list->passes.push_back(holes);
+
+    Pass seeds = Pass::point(false, fillSeedWorker(state));
+    seeds.slot = 2;
+    list->passes.push_back(seeds);
+
+    for (int i = 0; i < (int)state->floodSteps.size(); ++i) {
+        Pass flood = Pass::point(false, fillFloodWorker(state, i));
+        flood.slot = 2;
+        flood.tapsPerSample = 9;
+        list->passes.push_back(flood);
+    }
+
+    Pass fill = Pass::point(false, fillWorker(state, opener));
+    fill.slot = 2;
+    list->passes.push_back(fill);
+}
+
+/**
  * @brief The passes of a Result render, with no work when state is null. The first carries the
  * whole halo, so that the region actions see it once whatever the slices.
  **/
@@ -825,14 +1228,25 @@ resultPasses(int haloX,
     boost.slot = 1;
     list.passes.push_back(boost);
 
+    if (!state->splitPixels.empty()) {
+        Pass unmix = Pass::point(false, unmixWorker(state));
+        unmix.slot = 1;
+        unmix.tapsPerSample = 50;
+        list.passes.push_back(unmix);
+    }
+
     Pass clear = Pass::point(false, clearWorker(state));
     clear.slot = 2;
     list.passes.push_back(clear);
 
+    const int nearestUsed = (int)(std::find_if(used.begin(), used.end(), [](unsigned char u) { return u != 0; }) - used.begin());
     // Back to front, each slice laid over the farther ones.
     for (int k = (int)state->layers.size() - 1; k >= 0; --k) {
         if (!used[k]) {
             continue;
+        }
+        if (state->fillBehind && state->opensGroup[k] && (state->groupNearest[k] > nearestUsed)) {
+            appendFill(state, k, &list);
         }
         const ZDefocusLayer& layer = state->layers[k];
         if (!layer.sharp) {
@@ -856,6 +1270,176 @@ resultPasses(int haloX,
     list.passes.push_back(finish);
 
     return list;
+}
+
+using SlicePlacer = std::function<void(double, uint16_t*, float*, std::vector<unsigned char>*)>;
+
+/**
+ * @brief The edge split of cocs, width x height circles of confusion over state's cocRect: each
+ * pixel placed by place at its own, or under Snap at the nearer end of its depth edge, marking
+ * the slices it falls in used; under Unmix, the candidates' front and back placements too. False
+ * when the render was cancelled.
+ **/
+bool
+splitEdges(ZDefocusEdgeSplitMode mode,
+           const std::vector<float>& cocs,
+           int width,
+           int height,
+           int nThreads,
+           RenderCancellation& cancel,
+           const SlicePlacer& place,
+           ZDefocusState* state,
+           std::vector<unsigned char>* used)
+{
+    const std::size_t nPixels = (std::size_t)width * (std::size_t)height;
+    std::vector<unsigned char> edge(nPixels, 0);
+    std::mutex usedMutex;
+    const auto merge = [&usedMutex, used](const std::vector<unsigned char>& chunkUsed) {
+        const std::lock_guard<std::mutex> lock(usedMutex);
+        for (std::size_t k = 0; k < used->size(); ++k) {
+            (*used)[k] = (*used)[k] || chunkUsed[k];
+        }
+    };
+    const int checkRows = 16;
+
+    PassExec::forEachLineChunk(height, (std::size_t)width * 9, nThreads, cancel, [&](int first, int end) {
+        std::vector<unsigned char> chunkUsed(used->size(), 0);
+        for (int y = first; y < end; ++y) {
+            if ((((y - first) % checkRows) == 0) && cancel.check()) {
+                return;
+            }
+            for (int x = 0; x < width; ++x) {
+                const std::size_t i = (std::size_t)y * (std::size_t)width + (std::size_t)x;
+                float lo = 0.f;
+                float hi = 0.f;
+                ZDefocusEdgeSplit::range(cocs.data(), width, height, x, y, &lo, &hi);
+                edge[i] = ZDefocusEdgeSplit::isEdge(lo, hi) ? 1 : 0;
+                const float coc = (mode == ZDefocusEdgeSplitMode::Snap) ? ZDefocusEdgeSplit::snapped(cocs[i], lo, hi) : cocs[i];
+                place(coc, &state->slice[i], &state->frac[i], &chunkUsed);
+            }
+        }
+        merge(chunkUsed);
+    });
+    if (cancel.check()) {
+        return false;
+    }
+    if (mode != ZDefocusEdgeSplitMode::Unmix) {
+        return true;
+    }
+
+    std::vector<std::vector<ZDefocusState::SplitPixel>> rows((std::size_t)height);
+    PassExec::forEachLineChunk(height, (std::size_t)width * 25, nThreads, cancel, [&](int first, int end) {
+        std::vector<unsigned char> chunkUsed(used->size(), 0);
+        for (int y = first; y < end; ++y) {
+            if ((((y - first) % checkRows) == 0) && cancel.check()) {
+                return;
+            }
+            for (int x = 0; x < width; ++x) {
+                if (!edge[(std::size_t)y * (std::size_t)width + (std::size_t)x]) {
+                    continue;
+                }
+                float lo = 0.f;
+                float hi = 0.f;
+                ZDefocusEdgeSplit::range(cocs.data(), width, height, x, y, &lo, &hi);
+                ZDefocusState::SplitPixel pixel;
+                if (!ZDefocusEdgeSplit::candidate(cocs.data(), edge.data(), width, height, x, y, lo, hi, &pixel.edge)) {
+                    continue;
+                }
+                place(lo, &pixel.frontSlice, &pixel.frontFrac, &chunkUsed);
+                place(hi, &pixel.backSlice, &pixel.backFrac, &chunkUsed);
+                pixel.x = x;
+                rows[y].push_back(pixel);
+            }
+        }
+        merge(chunkUsed);
+    });
+    if (cancel.check()) {
+        return false;
+    }
+    std::size_t count = 0;
+    for (const std::vector<ZDefocusState::SplitPixel>& row : rows) {
+        count += row.size();
+    }
+    if (count == 0) {
+        return true;
+    }
+    state->candidateOf.assign(nPixels, -1);
+    state->splitPixels.reserve(count);
+    for (int y = 0; y < height; ++y) {
+        for (const ZDefocusState::SplitPixel& pixel : rows[y]) {
+            state->candidateOf[(std::size_t)y * (std::size_t)width + (std::size_t)pixel.x] = (int32_t)state->splitPixels.size();
+            state->splitPixels.push_back(pixel);
+        }
+    }
+
+    return true;
+}
+
+/// How far, in pixels, the fill looks for a seed: past both the nearer content's blur and the group's own.
+double
+fillReach(const std::vector<ZDefocusSlice>& sliceList)
+{
+    double largest = 0.;
+
+    for (const ZDefocusSlice& slice : sliceList) {
+        largest = std::max(largest, std::max(slice.radiusX, slice.radiusY));
+    }
+
+    return 2. * largest + ZDefocusFill::kSlackPixels;
+}
+
+/**
+ * @brief How far past the defocus's halo the passes read so that the edge split and the fill of
+ * every pixel they composite are those of a render of the whole image.
+ **/
+int
+edgeMargin(const ZDefocusParams& params,
+           const std::vector<ZDefocusSlice>& sliceList)
+{
+    int margin = 0;
+
+    if (params.edgeSplit == ZDefocusEdgeSplitMode::Unmix) {
+        margin = ZDefocusEdgeSplit::kMargin;
+    } else if (params.edgeSplit == ZDefocusEdgeSplitMode::Snap) {
+        margin = ZDefocusEdgeSplit::kSnapMargin;
+    }
+    if (params.fillBehind) {
+        // The seeds read the holes of the 3x3 around them.
+        margin += ZDefocusFill::floodReach(ZDefocusFill::floodSteps(fillReach(sliceList))) + 1;
+    }
+
+    return margin;
+}
+
+/// Each used slice's occlusion group, the groups' nearest slices and reach, and the fill's flood.
+void
+setUpFill(const std::vector<ZDefocusSlice>& sliceList,
+          const std::vector<unsigned char>& used,
+          ZDefocusState* state)
+{
+    const int n = (int)sliceList.size();
+
+    state->fillBehind = true;
+    state->sliceRadius.assign((std::size_t)n, 0.f);
+    for (int k = 0; k < n; ++k) {
+        state->sliceRadius[k] = (float)std::max(sliceList[k].radiusX, sliceList[k].radiusY);
+    }
+    state->groupOpener.assign((std::size_t)n, -1);
+    state->groupNearest.assign((std::size_t)n, -1);
+    state->groupReach.assign((std::size_t)n, 0.f);
+    int opener = -1;
+    for (int k = n - 1; k >= 0; --k) {
+        if (!used[k]) {
+            continue;
+        }
+        if (state->opensGroup[k]) {
+            opener = k;
+        }
+        state->groupOpener[k] = opener;
+        state->groupNearest[opener] = k;
+        state->groupReach[opener] = std::max(state->groupReach[opener], state->sliceRadius[k]);
+    }
+    state->floodSteps = ZDefocusFill::floodSteps(fillReach(sliceList));
 }
 
 double
@@ -1021,6 +1605,8 @@ ZDefocus::ZDefocus(NodePtr node)
     , _sceneUnit()
     , _focalPoint()
     , _layers()
+    , _edgeSplit()
+    , _fillBehind()
     , _aspectRatio()
     , _kernelType()
     , _blades()
@@ -1339,6 +1925,37 @@ ZDefocus::initializeKnobs()
     page->addKnob(layersKnob);
     _layers = layersKnob;
 
+    KnobChoicePtr edgeSplitKnob = AppManager::createKnob<KnobChoice>(this, tr("Edge Split"));
+    edgeSplitKnob->setName(kZDefocusParamEdgeSplit);
+    edgeSplitKnob->setHintToolTip(tr("How a pixel on the edge of a nearer object, whose depth is one object's but whose colour mixes both, is "
+                                     "defocused. Without it such a pixel carries the background's colour into the object's bokeh, or the "
+                                     "object's into the background's."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kZDefocusParamEdgeSplitOff, tr("Off").toStdString(), tr("Each pixel is defocused at its own depth.").toStdString()));
+        options.push_back(ChoiceOption(kZDefocusParamEdgeSplitSnap, tr("Snap").toStdString(),
+                                       tr("A pixel on a depth edge takes the nearer or the farther depth around it, whichever its own is closer to.").toStdString()));
+        options.push_back(ChoiceOption(kZDefocusParamEdgeSplitUnmix, tr("Unmix").toStdString(),
+                                       tr("A pixel on a depth edge is split into the part of the nearer object that covers it, at the nearer depth, "
+                                          "and the rest, at the farther depth, by comparing its colour with its neighbours' on either side.")
+                                           .toStdString()));
+        edgeSplitKnob->populateChoices(options);
+    }
+    edgeSplitKnob->setDefaultValue(0);
+    edgeSplitKnob->setAnimationEnabled(false);
+    page->addKnob(edgeSplitKnob);
+    _edgeSplit = edgeSplitKnob;
+
+    KnobBoolPtr fillBehindKnob = AppManager::createKnob<KnobBool>(this, tr("Fill Behind"));
+    fillBehindKnob->setName(kZDefocusParamFillBehind);
+    fillBehindKnob->setHintToolTip(tr("Fills what nearer objects hide of each depth, where their blur would let it show through, by extending the "
+                                      "nearest colour seen at that depth. Without it the blurred edge of a nearer object shows a thin dark "
+                                      "or transparent ring over what lies behind it."));
+    fillBehindKnob->setDefaultValue(false);
+    fillBehindKnob->setAnimationEnabled(false);
+    page->addKnob(fillBehindKnob);
+    _fillBehind = fillBehindKnob;
+
     KnobDoublePtr aspectKnob = AppManager::createKnob<KnobDouble>(this, tr("Aspect Ratio"));
     aspectKnob->setName(kZDefocusParamAspectRatio);
     aspectKnob->setHintToolTip(tr("Width of the bokeh over its height."));
@@ -1565,6 +2182,18 @@ ZDefocus::getParams(double time,
     }
 
     params.layers = std::clamp((int)reader.value(_layers), 2, kMaxLayers);
+    switch ((int)reader.value(_edgeSplit)) {
+    case 1:
+        params.edgeSplit = ZDefocusEdgeSplitMode::Snap;
+        break;
+    case 2:
+        params.edgeSplit = ZDefocusEdgeSplitMode::Unmix;
+        break;
+    default:
+        params.edgeSplit = ZDefocusEdgeSplitMode::Off;
+        break;
+    }
+    params.fillBehind = (bool)reader.value(_fillBehind);
     params.aspectRatio = clampedKnob(reader.value(_aspectRatio), 0.1, 10., 1.);
     params.shape.shape = shapeOf(reader.value(_kernelType));
     params.shape.blades = std::max(3, (int)reader.value(_blades));
@@ -2017,7 +2646,7 @@ ZDefocus::fitsGpu(const ZDefocusParams& params,
     if (!params.gathers()) {
         return true;
     }
-    if (!kGpuGroupsSlices) {
+    if (!kGpuGroupsSlices || (params.edgeSplit != ZDefocusEdgeSplitMode::Off) || params.fillBehind) {
         return false;
     }
     if (params.traced.enabled && !table) {
@@ -2576,6 +3205,9 @@ ZDefocus::opPasses(double time,
     halo(params, context, sliceList, table.get(), &haloX, &haloY);
     // Every slice gathers its layer and its coverage, at most two reads per kernel row each.
     const std::size_t taps = (std::size_t)(2 * (2 * haloY + 1)) * sliceList.size();
+    const int margin = edgeMargin(params, sliceList);
+    haloX += margin;
+    haloY += margin;
     PassList list = resultPasses(haloX, haloY, taps, ZDefocusStatePtr(), std::vector<unsigned char>());
     list.edgeMode = context.edgeMode;
     // The depth is a layer of the source, so one gather of both reads past the scratch by
@@ -3250,6 +3882,27 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     if (depth) {
         access.reset(new Image::ReadAccess(depth.get()));
     }
+    // The slice at or below coc and the weight of the next one, a tent between the two.
+    const auto place = [&centres](double coc, uint16_t* slice, float* frac, std::vector<unsigned char>* chunkUsed) {
+        std::size_t k = (std::size_t)(std::upper_bound(centres.begin(), centres.end(), coc) - centres.begin());
+        float t = 0.f;
+        if (k == 0) {
+            k = 0;
+        } else if (k >= centres.size()) {
+            k = centres.size() - 1;
+        } else {
+            --k;
+            t = (float)((coc - centres[k]) / (centres[k + 1] - centres[k]));
+        }
+        *slice = (uint16_t)k;
+        *frac = t;
+        (*chunkUsed)[k] = (*chunkUsed)[k] || (t < 1.f);
+        if ((t > 0.f) && (k + 1 < chunkUsed->size())) {
+            (*chunkUsed)[k + 1] = 1;
+        }
+    };
+    const bool splitting = params.gathers() && (params.edgeSplit != ZDefocusEdgeSplitMode::Off);
+    std::vector<float> cocs(splitting ? nPixels : 0, 0.f);
     std::mutex usedMutex;
     RenderCancellation cancel(this);
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
@@ -3287,23 +3940,11 @@ ZDefocus::renderOp(const RenderActionArgs& args,
                     continue;
                 }
                 const double coc = pixelCoc(params, context, dof, row[x]);
-                // The slice at or below coc and the weight of the next one, a tent between the two.
-                std::size_t k = (std::size_t)(std::upper_bound(centres.begin(), centres.end(), coc) - centres.begin());
-                float t = 0.f;
-                if (k == 0) {
-                    k = 0;
-                } else if (k >= centres.size()) {
-                    k = centres.size() - 1;
-                } else {
-                    --k;
-                    t = (float)((coc - centres[k]) / (centres[k + 1] - centres[k]));
+                if (splitting) {
+                    cocs[base + x] = (float)coc;
+                    continue;
                 }
-                s->slice[base + x] = (uint16_t)k;
-                s->frac[base + x] = t;
-                chunkUsed[k] = chunkUsed[k] || (t < 1.f);
-                if ((t > 0.f) && (k + 1 < chunkUsed.size())) {
-                    chunkUsed[k + 1] = 1;
-                }
+                place(coc, &s->slice[base + x], &s->frac[base + x], &chunkUsed);
             }
         }
         const std::lock_guard<std::mutex> lock(usedMutex);
@@ -3319,7 +3960,13 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     if (!params.gathers()) {
         return runPassesCpu(*this, plan, args, perPixelPasses(params, state));
     }
+    if (splitting && !splitEdges(params.edgeSplit, cocs, cocWidth, cocHeight, nThreads, cancel, place, state.get(), &used)) {
+        return eStatusOK;
+    }
     groupBounds(sliceList, used, context.scale.toOfxPointD().y, &state->opensGroup, &state->closesGroup);
+    if (params.fillBehind) {
+        setUpFill(sliceList, used, state.get());
+    }
     const PassExtent extent = passListExtent(full);
     const Pass& first = full.passes.front();
 

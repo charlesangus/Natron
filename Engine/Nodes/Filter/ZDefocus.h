@@ -46,6 +46,7 @@
 #include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
+#include "Engine/Nodes/Filter/ZDefocusEdgeSplit.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Optics/ApertureKnobs.h"
@@ -86,6 +87,11 @@
 #define kZDefocusParamSceneUnitFeet "feet"
 #define kZDefocusParamFocalPoint "focalPoint"
 #define kZDefocusParamLayers "layers"
+#define kZDefocusParamEdgeSplit "edgeSplit"
+#define kZDefocusParamEdgeSplitOff "off"
+#define kZDefocusParamEdgeSplitSnap "snap"
+#define kZDefocusParamEdgeSplitUnmix "unmix"
+#define kZDefocusParamFillBehind "fillBehind"
 #define kZDefocusParamAspectRatio "aspectRatio"
 #define kZDefocusParamKernelType "kernelType"
 #define kZDefocusParamKernelTypeDisc "disc"
@@ -137,6 +143,8 @@ struct ZDefocusParams {
     double depthGain = 1.;
     double depthBias = 0.;
     int layers = 16;
+    ZDefocusEdgeSplitMode edgeSplit = ZDefocusEdgeSplitMode::Off;
+    bool fillBehind = false;
     double aspectRatio = 1.;
     BokehShapeParams shape;
     LensAberrationParams lens;
@@ -557,6 +565,8 @@ private:
     KnobChoiceWPtr _sceneUnit;
     KnobDoubleWPtr _focalPoint;
     KnobIntWPtr _layers;
+    KnobChoiceWPtr _edgeSplit;
+    KnobBoolWPtr _fillBehind;
     KnobDoubleWPtr _aspectRatio;
     KnobChoiceWPtr _kernelType;
     KnobIntWPtr _blades;

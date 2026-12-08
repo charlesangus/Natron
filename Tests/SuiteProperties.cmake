@@ -67,6 +67,9 @@ set(_natron_long_suite_timeouts
     LensTraceReachWideOpen 1200
     # release takes up to ~170 s under load and the debug PR CI build runs about 4× slower.
     LensTableGpu 1200
+    # Five scenes by five 16-layer configurations at 512x288 and 64 samples; the debug PR CI build
+    # runs several times slower than release.
+    DefocusHarnessDiagnosisTest 1200
     # Debug under load: every case renders the chain several times, and one pass of the suite
     # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
     # attaches, which also trips the cases' wall-clock guards.

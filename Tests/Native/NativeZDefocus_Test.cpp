@@ -73,6 +73,8 @@
 #include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
+#include "Engine/Nodes/Filter/ZDefocusEdgeSplit.h"
+#include "Engine/Nodes/Filter/ZDefocusFill.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Noise.h"
 #include "Engine/Nodes/Generator/Ramp.h"
@@ -3726,4 +3728,219 @@ TEST_F(NativeZDefocusTest, SideInputReadStopsWithinARowOfACancel)
 
     EXPECT_TRUE(readImageChannel(image, 3, RectI(0, 0, 16, 8), &values, std::function<bool()>()));
     EXPECT_EQ((std::size_t)16 * 8, values.size());
+}
+
+// A two-depth edge whose depth is aliased: column 4 holds 30% of the front colour over the back
+// one, yet carries the front's circle of confusion, as a renderer that writes the nearest depth
+// leaves it.
+TEST(NativeZDefocusEdgeSplitTest, UnmixRecoversFrontCoverageOfAnAliasedEdge)
+{
+    const int width = 9;
+    const int height = 9;
+    const int edgeX = 4;
+    const float coverage = 0.3f;
+    const float front[3] = { 1.f, 0.2f, 0.1f };
+    const float back[3] = { 0.1f, 0.3f, 0.9f };
+    std::vector<float> coc((std::size_t)width * height);
+    std::vector<std::vector<float>> planes(3, std::vector<float>((std::size_t)width * height));
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            coc[i] = (x <= edgeX) ? -20.f : 10.f;
+            for (int p = 0; p < 3; ++p) {
+                planes[p][i] = (x < edgeX) ? front[p] : ((x == edgeX) ? coverage * front[p] + (1.f - coverage) * back[p] : back[p]);
+            }
+        }
+    }
+    std::vector<unsigned char> edge((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            float lo = 0.f;
+            float hi = 0.f;
+            ZDefocusEdgeSplit::range(coc.data(), width, height, x, y, &lo, &hi);
+            edge[(std::size_t)y * width + x] = ZDefocusEdgeSplit::isEdge(lo, hi) ? 1 : 0;
+        }
+    }
+    const float* const data[3] = { planes[0].data(), planes[1].data(), planes[2].data() };
+
+    float lo = 0.f;
+    float hi = 0.f;
+    ZDefocusEdgeSplit::range(coc.data(), width, height, edgeX, 4, &lo, &hi);
+    ZDefocusEdgeCandidate candidate;
+    ASSERT_TRUE(ZDefocusEdgeSplit::candidate(coc.data(), edge.data(), width, height, edgeX, 4, lo, hi, &candidate));
+    EXPECT_EQ(-20.f, candidate.frontCoc);
+    EXPECT_EQ(10.f, candidate.backCoc);
+    const ZDefocusEdgeUnmix split = ZDefocusEdgeSplit::unmix(candidate, data, 3, width, height, edgeX, 4);
+    EXPECT_FALSE(split.whole);
+    EXPECT_FALSE(split.proportional);
+    EXPECT_NEAR(coverage, split.frontWeight, 0.02);
+    EXPECT_NEAR(1.f - coverage, split.backWeight, 0.02);
+    float frontColour[3] = {};
+    ZDefocusEdgeSplit::frontColour(candidate, split, data, 3, width, height, edgeX, 4, frontColour);
+    for (int p = 0; p < 3; ++p) {
+        EXPECT_NEAR(coverage * front[p], frontColour[p], 1e-4) << p;
+    }
+
+    // The first column behind is pure background: it goes whole to the back.
+    ZDefocusEdgeSplit::range(coc.data(), width, height, edgeX + 1, 4, &lo, &hi);
+    ASSERT_TRUE(ZDefocusEdgeSplit::candidate(coc.data(), edge.data(), width, height, edgeX + 1, 4, lo, hi, &candidate));
+    const ZDefocusEdgeUnmix behind = ZDefocusEdgeSplit::unmix(candidate, data, 3, width, height, edgeX + 1, 4);
+    EXPECT_FALSE(behind.whole);
+    EXPECT_EQ(0.f, behind.frontWeight);
+    EXPECT_EQ(1.f, behind.backWeight);
+
+    // Away from the edge nothing is split.
+    ZDefocusEdgeSplit::range(coc.data(), width, height, 1, 4, &lo, &hi);
+    EXPECT_FALSE(ZDefocusEdgeSplit::isEdge(lo, hi));
+    EXPECT_EQ(-20.f, ZDefocusEdgeSplit::snapped(-20.f, lo, hi));
+}
+
+TEST(NativeZDefocusEdgeSplitTest, SnapMovesToTheNearerEnd)
+{
+    EXPECT_EQ(-20.f, ZDefocusEdgeSplit::snapped(-12.f, -20.f, 10.f));
+    EXPECT_EQ(10.f, ZDefocusEdgeSplit::snapped(0.f, -20.f, 10.f));
+    // Within the threshold, no edge: the pixel keeps its own.
+    EXPECT_EQ(0.5f, ZDefocusEdgeSplit::snapped(0.5f, 0.f, 1.5f));
+}
+
+TEST(NativeZDefocusFillTest, FloodFindsTheNearestSeedWithinReach)
+{
+    const int width = 40;
+    const int height = 30;
+    // The group covers columns 0 .. 9, nearer content columns 10 .. 24.
+    std::vector<float> hole((std::size_t)width * height, 0.f);
+    std::vector<float> weight((std::size_t)width * height, 0.f);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            weight[(std::size_t)y * width + x] = (x < 10) ? 1.f : 0.f;
+            hole[(std::size_t)y * width + x] = ((x >= 10) && (x < 25)) ? 1.f : 0.f;
+        }
+    }
+    std::vector<int32_t> a((std::size_t)width * height);
+    std::vector<int32_t> b((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, a.data());
+    }
+    const std::vector<int> steps = ZDefocusFill::floodSteps(20.);
+    EXPECT_GE(ZDefocusFill::floodReach(steps), 20);
+    int32_t* from = a.data();
+    int32_t* to = b.data();
+    for (int step : steps) {
+        for (int y = 0; y < height; ++y) {
+            ZDefocusFill::floodRow(from, width, height, y, step, to);
+        }
+        std::swap(from, to);
+    }
+    // Column 9 touches the hole, so the last seed is column 8.
+    for (int x = 9; x < 30; ++x) {
+        ASSERT_TRUE(from[(std::size_t)15 * width + x] >= 0) << x;
+        EXPECT_EQ(15 * width + 8, from[(std::size_t)15 * width + x]) << x;
+    }
+
+    std::vector<float> reach((std::size_t)width * height, 5.f);
+    std::vector<int32_t> seed((std::size_t)width * height);
+    std::vector<float> scale((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), from, width, y, 3., seed.data(), scale.data());
+    }
+    // Filled out to 5 + 3 + the slack from the seed, inside the hole only.
+    for (int x = 0; x < width; ++x) {
+        const bool filled = (x >= 10) && (x <= 8 + 5 + 3 + (int)ZDefocusFill::kSlackPixels);
+        EXPECT_EQ(filled, seed[(std::size_t)15 * width + x] >= 0) << x;
+        if (filled) {
+            EXPECT_EQ(1.f, scale[(std::size_t)15 * width + x]) << x;
+        }
+    }
+}
+
+TEST(NativeZDefocusFillTest, NothingNearerFillsNothing)
+{
+    const int width = 16;
+    const int height = 8;
+    std::vector<float> hole((std::size_t)width * height, 0.f);
+    std::vector<float> weight((std::size_t)width * height, 0.f);
+    for (int x = 0; x < 6; ++x) {
+        weight[(std::size_t)3 * width + x] = 1.f;
+    }
+    std::vector<float> reach((std::size_t)width * height, 0.f);
+    std::vector<int32_t> nearest((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::seedRow(hole.data(), weight.data(), width, height, y, nearest.data());
+    }
+    std::vector<int32_t> seed((std::size_t)width * height);
+    std::vector<float> scale((std::size_t)width * height);
+    for (int y = 0; y < height; ++y) {
+        ZDefocusFill::fillRow(hole.data(), weight.data(), reach.data(), nearest.data(), width, y, 4., seed.data(), scale.data());
+    }
+    for (std::size_t i = 0; i < seed.size(); ++i) {
+        EXPECT_EQ(-1, seed[i]) << i;
+        EXPECT_EQ(0.f, scale[i]) << i;
+    }
+}
+
+// One depth behind the focus: every pixel is in the one occlusion group, so nothing is hidden.
+TEST_F(NativeZDefocusTest, FillBehindIsANoOpWithNothingNearer)
+{
+    NodePtr background = makeConstant(kWindow, { 0.2, 0.4, 0.1, 0.1 });
+    NodePtr source = makeBoxOver(background, RectI(20, 14, 44, 34), { 1., 0.5, 0.25, 0.1 });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 1., 20.);
+    ASSERT_TRUE(bool(zdefocus));
+
+    RenderedPlane off;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &off));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    RenderedPlane on;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &on));
+    std::size_t differing = 0;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                if (pixelAt(on, x, y, c) != pixelAt(off, x, y, c)) {
+                    ++differing;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0u, differing);
+}
+
+// The edge split and the fill read past each pixel, so a part of the image renders as the whole does.
+TEST_F(NativeZDefocusTest, EdgeSplitAndFillAreRegionIndependent)
+{
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    ASSERT_TRUE(bool(source));
+    setParitySourceOrigin(source, 0, 0);
+    setParitySourceExtraLayer(source, true);
+    NodePtr zdefocus = makeZDefocus(source, std::string(kParitySourceExtraLayerID) + ".R", 0.5, 12.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 20. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 8. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightGain, { 3. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightThreshold, { 0.4 }));
+
+    const char* const modes[] = { kZDefocusParamEdgeSplitSnap, kZDefocusParamEdgeSplitUnmix, kZDefocusParamEdgeSplitOff, kZDefocusParamEdgeSplitUnmix };
+    const double fills[] = { 0., 0., 1., 1. };
+    const RectI windows[] = { RectI(10, 7, 37, 29), RectI(0, 0, 9, 48), RectI(50, 40, 64, 48), RectI(31, 23, 32, 24) };
+    for (int config = 0; config < 4; ++config) {
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(modes[config])));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { fills[config] }));
+        RenderedPlane full;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &full));
+        for (const RectI& window : windows) {
+            RenderedPlane part;
+            ASSERT_TRUE(renderRGBA(zdefocus, window, &part));
+            std::size_t differing = 0;
+            for (int y = window.y1; y < window.y2; ++y) {
+                for (int x = window.x1; x < window.x2; ++x) {
+                    for (int c = 0; c < 4; ++c) {
+                        if (pixelAt(part, x, y, c) != pixelAt(full, x, y, c)) {
+                            ++differing;
+                        }
+                    }
+                }
+            }
+            EXPECT_EQ(0u, differing) << modes[config] << " fill " << fills[config] << " " << window.x1 << "," << window.y1 << " " << window.x2 << "," << window.y2;
+        }
+    }
 }

@@ -2,7 +2,8 @@
 """Rewrite the upscale models' ONNX graphs so that pnnx can convert them for ncnn.
 
 usage: python -I reexport-upscale.py --self-test [--ort]
-       python -I reexport-upscale.py realplksr --out <dir> --work <dir> [--manifest <ai_models.json>] [--ort]
+       python -I reexport-upscale.py (realplksr | nafnet) --out <dir> --work <dir> [--manifest <ai_models.json>]
+                                     [--ort]
 
 realplksr:
   1. Fetch the upscale-realplksr package named by the manifest (sha256-checked) into a new directory
@@ -21,10 +22,30 @@ realplksr:
      the Tests/fixtures/moonray-texture.png crop, and fail above max rel TARGET_REL.
   Writes <out>/realplksr-report.json and exits non-zero if any check fails.
 
+nafnet:
+  Fetches denoise-nafnet the same way and rewrites every reduction whose axes pnnx 20261020 loses.
+  pnnx writes a ReduceMean whose axes come as an input (opset 18 and later) as an ncnn Reduction
+  with an empty axis list, so ncnn reduces over nothing; NAFNet's LayerNorm2d takes both of its
+  channel means that way. Every Reduce* and Global*Pool node is listed in the report:
+    ReduceMean / ReduceSum over axis 1 of a rank-4 tensor with keepdims=1 -> a 1x1 Conv to one
+      channel with weights 1/C (or 1), no bias. A Convolution has no axis to lose. C is a power of
+      two in NAFNet, so x/C is exact and only the summation order differs.
+    ReduceMean over axes 2 and 3 of a rank-4 tensor with keepdims=1 -> GlobalAveragePool.
+    GlobalAveragePool and GlobalMaxPool -> kept (pnnx writes them as global ncnn Pooling).
+    Any other reduction -> not rewritten and the command fails, naming it.
+  The graph's input and output names and shapes are unchanged. Checks ranks and determinism as
+  realplksr does; with --ort, compares on ORT CPU against the original at max rel TARGET_REL.
+
+Both commands write the rewritten files to <out>/<command>/ and the package, with the source's
+member names in the source's order, to <out>/packages/<package>.dtmodel.
+
 --self-test builds small models with the same Unsqueeze, Tile, shape-chain Reshape, Add and
 DepthToSpace pattern for several channel counts and block sizes, rewrites them, and checks with a
 numpy evaluator (and ORT with --ort) that the rewritten graph gives identical outputs and that the
-DepthToSpace output is the nearest-neighbour upsampled input plus the feature term.
+DepthToSpace output is the nearest-neighbour upsampled input plus the feature term. It also builds
+LayerNorm2d graphs as NAFNet exports them (axes as an input at opset 20, as an attribute at
+opset 17) with a channel-attention pool and a spatial mean, rewrites them, and checks the outputs
+against the originals at max rel TARGET_REL on numpy (and ORT with --ort).
 """
 
 import argparse
@@ -32,8 +53,10 @@ import hashlib
 import importlib.util
 import json
 import shutil
+import stat
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +70,11 @@ SEED = 805
 TARGET_REL = 1e-6
 REALPLKSR_PACKAGE = "upscale-realplksr"
 REWRITE_NOTE = "channel tile as a Concat of per-channel Slices, rank 4"
+NAFNET_PACKAGE = "denoise-nafnet"
+NAFNET_REWRITE_NOTE = "channel means as 1x1 convolutions, spatial means as GlobalAveragePool"
+REDUCE_OPS = ("ReduceMean", "ReduceSum", "ReduceSumSquare", "ReduceMax", "ReduceMin", "ReduceProd",
+              "ReduceL1", "ReduceL2", "ReduceLogSum", "ReduceLogSumExp")
+GLOBAL_POOLS = ("GlobalAveragePool", "GlobalMaxPool")
 
 
 def load_file_module(name, path):
@@ -139,6 +167,33 @@ def op_depth_to_space(node, inputs):
     return [y.reshape(n, oc, h * bs, w * bs)]
 
 
+def reduce_axes(node, inputs, rank):
+    """Normalized axes of a Reduce* node, or None for all axes."""
+    if len(inputs) > 1 and inputs[1] is not None:
+        axes = [int(a) for a in np.ravel(inputs[1])]
+    else:
+        axes = attrs(node).get("axes")
+    if not axes:
+        return None
+    return sorted(int(a) % rank for a in axes)
+
+
+def op_reduce_mean(node, inputs):
+    x = inputs[0]
+    axes = reduce_axes(node, inputs, x.ndim)
+    return [np.mean(x, axis=None if axes is None else tuple(axes), keepdims=bool(attrs(node).get("keepdims", 1)))]
+
+
+def op_conv_1x1(node, inputs):
+    w = inputs[1]
+    if w.shape[2:] != (1, 1) or attrs(node).get("group", 1) != 1:
+        raise ValueError("the numpy evaluator only has ungrouped 1x1 Conv, not %s" % node.name)
+    y = np.einsum("oc,nchw->nohw", w[:, :, 0, 0], inputs[0])
+    if len(inputs) > 2 and inputs[2] is not None:
+        y = y + inputs[2][None, :, None, None]
+    return [y.astype(inputs[0].dtype)]
+
+
 OPS = {
     "Constant": op_constant,
     "Unsqueeze": op_unsqueeze,
@@ -148,6 +203,14 @@ OPS = {
     "Concat": lambda node, i: [np.concatenate(i, axis=attrs(node)["axis"])],
     "Reshape": op_reshape,
     "Add": lambda node, i: [i[0] + i[1]],
+    "Sub": lambda node, i: [i[0] - i[1]],
+    "Mul": lambda node, i: [i[0] * i[1]],
+    "Div": lambda node, i: [i[0] / i[1]],
+    "Pow": lambda node, i: [np.power(i[0], i[1]).astype(i[0].dtype)],
+    "Sqrt": lambda node, i: [np.sqrt(i[0])],
+    "ReduceMean": op_reduce_mean,
+    "GlobalAveragePool": lambda node, i: [np.mean(i[0], axis=(2, 3), keepdims=True)],
+    "Conv": op_conv_1x1,
     "DepthToSpace": op_depth_to_space,
 }
 
@@ -178,9 +241,10 @@ class Graph:
                 self.consumers.setdefault(i, []).append(n)
         self.inits = {t.name: t for t in model.graph.initializer}
         inferred = onnx.shape_inference.infer_shapes(model)
-        self.shapes = {}
+        self.shapes, self.types = {}, {}
         for vi in (list(inferred.graph.input) + list(inferred.graph.value_info) + list(inferred.graph.output)):
             tt = vi.type.tensor_type
+            self.types[vi.name] = tt.elem_type
             if tt.HasField("shape"):
                 self.shapes[vi.name] = [d.dim_value if d.HasField("dim_value") else None for d in tt.shape.dim]
         self.graph_outputs = {o.name for o in model.graph.output}
@@ -392,6 +456,120 @@ def rewrite_channel_tiles(data):
     return model.SerializeToString(), sites, report
 
 
+def classify_reduction(g, node):
+    """(action, description) of one Reduce* or Global*Pool node; action is kept, conv,
+    globalAveragePool or unhandled."""
+    x = node.input[0]
+    shape = g.shapes.get(x)
+    d = {"op": node.op_type, "name": node.name, "input": x, "output": node.output[0], "inputShape": shape}
+    if node.op_type in GLOBAL_POOLS:
+        return "kept", d
+    a = attrs(node)
+    if len(node.input) > 1 and node.input[1]:
+        d["axesFrom"] = "input"
+        try:
+            axes = [int(v) for v in np.ravel(g.value(node.input[1]))]
+        except ValueError as exc:
+            d["reason"] = "axes are not constant: %s" % exc
+            return "unhandled", d
+    else:
+        d["axesFrom"] = "attribute"
+        axes = [int(v) for v in a.get("axes", [])]
+    keepdims = int(a.get("keepdims", 1))
+    d.update(axes=axes, keepdims=keepdims)
+    if shape is None or len(shape) != 4:
+        d["reason"] = "input is not rank 4"
+        return "unhandled", d
+    if not axes or not keepdims:
+        d["reason"] = "reduces over every axis" if not axes else "keepdims=0"
+        return "unhandled", d
+    norm = sorted(v % 4 for v in axes)
+    if norm == [1] and node.op_type in ("ReduceMean", "ReduceSum"):
+        if not isinstance(shape[1], int) or shape[1] <= 0:
+            d["reason"] = "channel count is not static"
+            return "unhandled", d
+        if g.types.get(x) != TensorProto.FLOAT:
+            d["reason"] = "input is not float32"
+            return "unhandled", d
+        d["channels"] = shape[1]
+        return "conv", d
+    if norm == [2, 3] and node.op_type == "ReduceMean":
+        return "globalAveragePool", d
+    d["reason"] = "no pnnx-safe form for %s over axes %s" % (node.op_type, norm)
+    return "unhandled", d
+
+
+def reduction_nodes(node, action, d, taken):
+    """The replacement for one reduction, writing the same output tensor."""
+    base = node.name or node.output[0]
+    if action == "globalAveragePool":
+        return [helper.make_node("GlobalAveragePool", [d["input"]], [d["output"]],
+                                 name=unique_name(taken, base + "_global_pool"))], []
+    c = d["channels"]
+    scale = 1.0 / c if node.op_type == "ReduceMean" else 1.0
+    weight = unique_name(taken, base + "_channel_weight")
+    init = numpy_helper.from_array(np.full((1, c, 1, 1), scale, np.float32), weight)
+    conv = helper.make_node("Conv", [d["input"], weight], [d["output"]], name=unique_name(taken, base + "_conv1x1"),
+                            kernel_shape=[1, 1])
+    return [conv], [init]
+
+
+def rewrite_reductions(data):
+    """The serialized model with every reduction pnnx mishandles rewritten; returns (bytes, sites, report)."""
+    model = onnx.load_from_string(data)
+    signature = [p.SerializeToString() for p in list(model.graph.input) + list(model.graph.output)]
+    g = Graph(model)
+    taken = {o for n in model.graph.node for o in list(n.output) + [n.name]}
+    taken |= {t.name for t in model.graph.initializer} | {i.name for i in model.graph.input}
+    sites, replace, unhandled = [], {}, []
+    for node in g.nodes:
+        if node.op_type not in REDUCE_OPS + GLOBAL_POOLS:
+            continue
+        action, d = classify_reduction(g, node)
+        d["action"] = action
+        sites.append(d)
+        if action == "unhandled":
+            unhandled.append("%s %s: %s" % (node.op_type, node.name, d["reason"]))
+        elif action != "kept":
+            replace[id(node)] = reduction_nodes(node, action, d, taken)
+    if unhandled:
+        raise ValueError("reductions with no rewrite: %s" % "; ".join(unhandled))
+    if not replace:
+        raise ValueError("no reduction to rewrite")
+    before = op_counts(model)
+    new_nodes = []
+    for node in model.graph.node:
+        if id(node) in replace:
+            nodes, inits = replace[id(node)]
+            new_nodes.extend(nodes)
+            model.graph.initializer.extend(inits)
+        else:
+            new_nodes.append(node)
+    del model.graph.node[:]
+    model.graph.node.extend(new_nodes)
+    removed, dropped_inits = remove_dead(model)
+    if [p.SerializeToString() for p in list(model.graph.input) + list(model.graph.output)] != signature:
+        raise ValueError("the rewrite changed the graph's inputs or outputs")
+    model.metadata_props.add(key="rewrite", value=NAFNET_REWRITE_NOTE)
+    onnx.checker.check_model(model)
+    actions = {}
+    for d in sites:
+        actions[d["action"]] = actions.get(d["action"], 0) + 1
+    report = {"opsBefore": before, "opsAfter": op_counts(model), "removedNodes": removed,
+              "removedInitializers": dropped_inits, "reductions": dict(sorted(actions.items())),
+              "channelCounts": sorted({d["channels"] for d in sites if "channels" in d})}
+    return model.SerializeToString(), sites, report
+
+
+def print_reductions(label, sites):
+    groups = {}
+    for d in sites:
+        key = (d["action"], d["op"], d.get("axesFrom"), str(d.get("axes")), d.get("keepdims"), d.get("channels"))
+        groups[key] = groups.get(key, 0) + 1
+    for (action, op, src, axes, keep, c), n in sorted(groups.items(), key=lambda kv: [str(v) for v in kv[0]]):
+        print("%s: %3d x %-17s axes %s (%s) keepdims %s C=%s -> %s" % (label, n, op, axes, src, keep, c, action))
+
+
 def ranks(path):
     out = rank4.rank_check(path, strict=True)
     out["ok"] = not out["aboveRank4"] and not out["unknownRank"]
@@ -443,41 +621,58 @@ def package_files(manifest, package):
     return pkgs[0], names
 
 
-def cmd_realplksr(args):
+def write_source_package(archive, files, path):
+    """Zips files (by basename) under the archive's member names, in the archive's member order."""
+    with zipfile.ZipFile(archive) as z:
+        names = [i.filename for i in z.infolist() if not i.is_dir()]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as raw, zipfile.ZipFile(raw, "w") as out:
+        for name in names:
+            info = zipfile.ZipInfo(name, date_time=convert.ZIP_DATE)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            with open(files[name.replace("\\", "/").split("/")[-1]], "rb") as src, \
+                    out.open(info, "w", force_zip64=True) as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+    return names
+
+
+def run_rewrite(args, command, package, rewrite, show):
     out_dir = Path(args.out).resolve()
     work = Path(args.work).resolve()
-    pkg, onnx_names = package_files(args.manifest, REALPLKSR_PACKAGE)
-    dl = convert.fresh_dir(work / "download", REALPLKSR_PACKAGE + "-")
+    pkg, onnx_names = package_files(args.manifest, package)
+    dl = convert.fresh_dir(work / "download", package + "-")
     archive = convert.download(pkg["url"], pkg["sha256"], pkg["size"], dl, None)
-    unpacked = convert.fresh_dir(work / "unpacked", REALPLKSR_PACKAGE + "-")
+    unpacked = convert.fresh_dir(work / "unpacked", package + "-")
     members = convert.unpack(archive, unpacked)
     files = {f.name: f for f in members}
     missing = [n for n in onnx_names if n not in files]
     if missing:
         raise SystemExit("no %s in %s" % (", ".join(missing), pkg["url"]))
 
-    dest = out_dir / "realplksr"
+    dest = out_dir / command
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
-    rep = {"package": REALPLKSR_PACKAGE, "source": pkg, "sourceFiles": [f.name for f in members],
+    rep = {"package": package, "source": pkg, "sourceFiles": [f.name for f in members],
            "unpacked": str(unpacked), "targetMaxRel": TARGET_REL, "models": {}, "failures": []}
     for f in members:
         if f.name not in onnx_names:
             shutil.copyfile(f, dest / f.name)
             continue
         data = f.read_bytes()
-        new, sites, info = rewrite_channel_tiles(data)
-        for k, site in enumerate(sites):
-            print_site("%s site %d" % (f.name, k), site)
-        again = rewrite_channel_tiles(data)[0]
+        new, sites, info = rewrite(data)
+        show(f.name, sites)
+        again = rewrite(data)[0]
         target = dest / f.name
         target.write_bytes(new)
         m = {"sourceSha256": sha256_bytes(data), "sha256": sha256_bytes(new), "size": len(new),
              "deterministic": again == new, "sites": sites, **info}
+        del data, again
         with tempfile.TemporaryDirectory(dir=work) as tmp:
             src_copy = Path(tmp) / f.name
-            src_copy.write_bytes(data)
+            shutil.copyfile(f, src_copy)
             m["ranksBefore"] = rank4.rank_check(src_copy, strict=False)
         m["ranksAfter"] = ranks(target)
         if not m["deterministic"]:
@@ -495,11 +690,27 @@ def cmd_realplksr(args):
             "" if not args.ort else ", ORT seeded maxRel %g crop maxRel %g" % (
                 m["ort"].get("seeded", {}).get("maxRel", float("nan")),
                 m["ort"].get("crop", {}).get("maxRel", float("nan")))))
+    zip_path = out_dir / "packages" / (package + ".dtmodel")
+    rep["packageMembers"] = write_source_package(archive, {p.name: p for p in dest.iterdir()}, zip_path)
+    rep["packageSha256"] = convert.sha256_file(zip_path)
+    rep["packageSize"] = zip_path.stat().st_size
     rep["ok"] = not rep["failures"]
-    (out_dir / "realplksr-report.json").write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
+    (out_dir / ("%s-report.json" % command)).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
     for line in rep["failures"]:
         print("FAIL " + line)
     return 0 if rep["ok"] else 1
+
+
+def cmd_realplksr(args):
+    def show(name, sites):
+        for k, site in enumerate(sites):
+            print_site("%s site %d" % (name, k), site)
+
+    return run_rewrite(args, "realplksr", REALPLKSR_PACKAGE, rewrite_channel_tiles, show)
+
+
+def cmd_nafnet(args):
+    return run_rewrite(args, "nafnet", NAFNET_PACKAGE, rewrite_reductions, print_reductions)
 
 
 def tiny_tile_model(c, r, bs, h, w):
@@ -549,8 +760,107 @@ def ordering_proof(c, r, h, w):
         assert not np.array_equal(tiled, np.concatenate([x] * r, axis=1))
 
 
+def tiny_layernorm_model(c, h, w, opset):
+    """LayerNorm2d as NAFNet exports it (two channel ReduceMeans), a channel-attention pool and 1x1
+    Conv, and a mean over the spatial axes; axes are an input at opset 18 and later, else attributes."""
+    rng = np.random.default_rng(SEED + c + opset)
+    inits = [numpy_helper.from_array(rng.standard_normal((1, c, 1, 1)).astype(np.float32), "gamma"),
+             numpy_helper.from_array(rng.standard_normal((1, c, 1, 1)).astype(np.float32), "beta"),
+             numpy_helper.from_array(rng.standard_normal((c, c, 1, 1)).astype(np.float32) / c, "sca_w"),
+             numpy_helper.from_array(rng.standard_normal((c,)).astype(np.float32), "sca_b"),
+             numpy_helper.from_array(np.array(2.0, np.float32), "two"),
+             numpy_helper.from_array(np.array(1e-6, np.float32), "eps")]
+    nodes = []
+
+    def mean(x, out, axes, name):
+        if opset >= 18:
+            nodes.append(helper.make_node("Constant", [], [name + "_axes"], name=name + "/Constant",
+                                          value=numpy_helper.from_array(np.array(axes, np.int64), name + "_axes")))
+            nodes.append(helper.make_node("ReduceMean", [x, name + "_axes"], [out], name=name, keepdims=1))
+        else:
+            nodes.append(helper.make_node("ReduceMean", [x], [out], name=name, axes=axes, keepdims=1))
+
+    channel_axis = [1] if opset >= 18 else [-3]
+    mean("input", "mu", channel_axis, "/norm1/ReduceMean")
+    nodes += [helper.make_node("Sub", ["input", "mu"], ["d"], name="/norm1/Sub"),
+              helper.make_node("Sub", ["input", "mu"], ["d2"], name="/norm1/Sub_1"),
+              helper.make_node("Pow", ["d", "two"], ["sq"], name="/norm1/Pow")]
+    mean("sq", "var", channel_axis, "/norm1/ReduceMean_1")
+    nodes += [helper.make_node("Add", ["var", "eps"], ["ve"], name="/norm1/Add"),
+              helper.make_node("Sqrt", ["ve"], ["sd"], name="/norm1/Sqrt"),
+              helper.make_node("Div", ["d2", "sd"], ["nrm"], name="/norm1/Div"),
+              helper.make_node("Mul", ["nrm", "gamma"], ["scaled"], name="/norm1/Mul"),
+              helper.make_node("Add", ["scaled", "beta"], ["y"], name="/norm1/Add_1"),
+              helper.make_node("GlobalAveragePool", ["y"], ["pooled"], name="/sca/GlobalAveragePool"),
+              helper.make_node("Conv", ["pooled", "sca_w", "sca_b"], ["att"], name="/sca/Conv", kernel_shape=[1, 1]),
+              helper.make_node("Mul", ["y", "att"], ["z"], name="/Mul")]
+    mean("z", "smean", [2, 3] if opset >= 18 else [-1, -2], "/spatial/ReduceMean")
+    nodes.append(helper.make_node("Add", ["z", "smean"], ["output"], name="/Add"))
+    graph = helper.make_graph(nodes, "layernorm2d",
+                              [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, c, h, w])],
+                              [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, c, h, w])], inits)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    model.ir_version = 9
+    onnx.checker.check_model(model)
+    return model
+
+
+def max_rel(ref, got):
+    return float(np.max(np.abs(ref.astype(np.float64) - got)) / max(float(np.max(np.abs(ref))), 1e-12))
+
+
+def reduction_self_test(args, tmp):
+    for c, h, w, opset in ((32, 6, 5, 20), (64, 4, 4, 20), (3, 5, 7, 20), (16, 3, 4, 17)):
+        model = tiny_layernorm_model(c, h, w, opset)
+        data = model.SerializeToString()
+        new, sites, rep = rewrite_reductions(data)
+        assert new == rewrite_reductions(data)[0]
+        assert rep["reductions"] == {"conv": 2, "globalAveragePool": 1, "kept": 1}, rep["reductions"]
+        rewritten = onnx.load_from_string(new)
+        ops = op_counts(rewritten)
+        assert "ReduceMean" not in ops and "Constant" not in ops, ops
+        assert ops["Conv"] == 3 and ops["GlobalAveragePool"] == 2, ops
+        assert [i.name for i in rewritten.graph.input] == ["input"]
+        assert [o.name for o in rewritten.graph.output] == ["output"]
+        path = Path(tmp) / ("layernorm-%d-%d.onnx" % (c, opset))
+        path.write_bytes(new)
+        rk = ranks(path)
+        assert rk["ok"], rk
+        rng = np.random.default_rng(SEED + 7 * c)
+        feeds = {"input": (5.0 + 3.0 * rng.standard_normal((1, c, h, w))).astype(np.float32)}
+        ref = run_numpy(model, feeds)[0]
+        got = run_numpy(rewritten, feeds)[0]
+        rel = max_rel(ref, got)
+        assert rel <= TARGET_REL, rel
+        line = "self-test LayerNorm2d C=%d opset %d %dx%d: numpy max rel %.3g, ranks ok" % (c, opset, h, w, rel)
+        if args.ort:
+            import onnxruntime
+
+            orig_path = Path(tmp) / ("layernorm-orig-%d-%d.onnx" % (c, opset))
+            orig_path.write_bytes(data)
+            outs = [onnxruntime.InferenceSession(str(p), providers=["CPUExecutionProvider"]).run(None, feeds)[0]
+                    for p in (orig_path, path)]
+            ort_rel = max_rel(outs[0], outs[1])
+            assert ort_rel <= TARGET_REL, ort_rel
+            assert max_rel(ref, outs[0]) <= 1e-5
+            line += ", ORT max rel %.3g" % ort_rel
+        print(line)
+    bad =tiny_layernorm_model(8, 2, 2, 20)
+    for node in bad.graph.node:
+        if node.op_type == "ReduceMean":
+            node.op_type = "ReduceMax"
+    try:
+        rewrite_reductions(bad.SerializeToString())
+    except ValueError as exc:
+        assert "ReduceMax" in str(exc), exc
+    else:
+        raise AssertionError("a channel ReduceMax was not refused")
+    print("self-test: an unhandled reduction is refused")
+
+
 def cmd_self_test(args):
     with tempfile.TemporaryDirectory() as tmp:
+        reduction_self_test(args, tmp)
         for c, r, bs, h, w in ((3, 4, 2, 5, 7), (3, 16, 4, 3, 4), (1, 4, 2, 4, 4), (2, 9, 3, 2, 3)):
             ordering_proof(c, r, h, w)
             model = tiny_tile_model(c, r, bs, h, w)
@@ -600,12 +910,17 @@ def main():
     p.add_argument("--work", required=True)
     p.add_argument("--manifest", default=str(MANIFEST))
     p.add_argument("--ort", action="store_true", default=argparse.SUPPRESS)
+    p = sub.add_parser("nafnet", help="rewrite NAFNet's reductions into forms pnnx converts")
+    p.add_argument("--out", required=True)
+    p.add_argument("--work", required=True)
+    p.add_argument("--manifest", default=str(MANIFEST))
+    p.add_argument("--ort", action="store_true", default=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.self_test == bool(args.command):
         ap.error("give either --self-test or a command")
     if args.self_test:
         return cmd_self_test(args)
-    return {"realplksr": cmd_realplksr}[args.command](args)
+    return {"realplksr": cmd_realplksr, "nafnet": cmd_nafnet}[args.command](args)
 
 
 if __name__ == "__main__":

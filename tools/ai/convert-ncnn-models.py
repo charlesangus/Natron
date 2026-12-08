@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert the packages of Engine/Ai/data/ai_models.json from ONNX to ncnn with pnnx.
 
-usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...]
+usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...] [--files <name.onnx>,...]
                                          [--tile-sizes 256,512] [--cache-dir <dir>]
                                          [--weights-fp16] [--timeout <seconds>]
                                          [--fragment-out ncnn-manifest-fragment.json
@@ -19,12 +19,17 @@ unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .on
   <out>/ncnn/<package>/                   the same param/bin files, loose
   <out>/src/<package>/                    the original .onnx, config.json and the listed non-ONNX files
                                           (bench-inference.py reads these)
-  <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx log tail on failure
+  <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx peak RSS,
+                                          pnnx log tail on failure
   <fragment-out>                          manifest entries for the converted models, for the ncnn backend
 
 Models with a dynamic axis are traced at the first tile size (and two prompt points) and given the
 second tile size (and three points) as pnnx's inputshape2, so the converted network keeps a dynamic shape. Fixed-size models are
 converted at their own size.
+
+--files converts only the named .onnx files of the selected packages (e.g. one model of a package that
+holds two). The manifest may be flat (package, files, url, sha256, size on each entry, as a re-export
+manifest) or per-format (those fields under packages.onnx, as Engine/Ai/data/ai_models.json).
 """
 
 import argparse
@@ -241,12 +246,13 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
         log = (e.stdout or b"").decode("utf-8", "replace")
         code = "timeout"
     info["pnnxExit"] = code
+    info.update(peak_rss(rss_before))
     stem = onnx_path.stem
     param = work / (stem + ".ncnn.param")
     binf = work / (stem + ".ncnn.bin")
     if code != 0 or not param.is_file() or not binf.is_file():
         info["logTail"] = log.splitlines()[-LOG_TAIL_LINES:]
-        info.update(failure_context(code, rss_before))
+        info.update(failure_context(code))
         return False, info, []
     bad = unsupported_ops(param)
     if bad:
@@ -258,21 +264,23 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
     return True, info, [param, binf]
 
 
-def failure_context(code, rss_before):
-    """Why a pnnx run died: signal name, its peak RSS and the kernel log tail (an OOM kill shows there)."""
+def peak_rss(rss_before):
+    # RUSAGE_CHILDREN holds the largest peak of any child waited for so far, so it only names this
+    # child's peak when it grew; otherwise this child's peak is at most the earlier maximum.
+    rss_after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    if rss_after > rss_before:
+        return {"pnnxPeakRssMiB": round(rss_after / 1024.0, 1)}
+    return {"pnnxPeakRssAtMostMiB": round(rss_before / 1024.0, 1)}
+
+
+def failure_context(code):
+    """Why a pnnx run died: signal name and the kernel log tail (an OOM kill shows there)."""
     ctx = {}
     if isinstance(code, int) and code < 0:
         try:
             ctx["pnnxSignal"] = signal.Signals(-code).name
         except ValueError:
             ctx["pnnxSignal"] = "signal %d" % -code
-    # RUSAGE_CHILDREN holds the largest peak of any child waited for so far, so it only names this
-    # child's peak when it grew; otherwise this child's peak is at most the earlier maximum.
-    rss_after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    if rss_after > rss_before:
-        ctx["pnnxPeakRssMiB"] = round(rss_after / 1024.0, 1)
-    else:
-        ctx["pnnxPeakRssAtMostMiB"] = round(rss_before / 1024.0, 1)
     try:
         dm = subprocess.run(["dmesg"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
         if dm.returncode == 0:
@@ -280,6 +288,14 @@ def failure_context(code, rss_before):
     except Exception:
         pass
     return ctx
+
+
+def flat_entry(entry):
+    """The entry with its ONNX package's fields (package, files, url, sha256, size) at the top level."""
+    if "package" in entry:
+        return entry
+    onnx_pkg = entry["packages"]["onnx"]
+    return {**entry, **onnx_pkg, "package": onnx_pkg.get("package", entry["id"])}
 
 
 def write_zip(path, package, files):
@@ -332,6 +348,7 @@ def main():
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
+    ap.add_argument("--files", default="", help="comma list of .onnx file names to convert; default all in each package")
     ap.add_argument("--tile-sizes", default="256,512", help="trace size and inputshape2 size for dynamic-shape models")
     ap.add_argument("--cache-dir", type=Path, help="keeps verified downloads, keyed by sha256, between runs")
     ap.add_argument("--pnnx", help="pnnx ELF binary; default is the one in the installed pnnx package")
@@ -349,10 +366,11 @@ def main():
     check_versions()
     pnnx = find_pnnx(args.pnnx)
 
-    manifest = json.loads(args.manifest.read_text())
+    models = [flat_entry(e) for e in json.loads(args.manifest.read_text())["models"]]
     wanted = {m for m in args.models.split(",") if m}
-    entries = [e for e in manifest["models"] if not wanted or e["id"] in wanted or e["package"] in wanted]
-    known = {e["id"] for e in manifest["models"]} | {e["package"] for e in manifest["models"]}
+    wanted_files = {f for f in args.files.split(",") if f}
+    entries = [e for e in models if not wanted or e["id"] in wanted or e["package"] in wanted]
+    known = {e["id"] for e in models} | {e["package"] for e in models}
     if wanted - known:
         sys.exit("unknown model(s): " + ", ".join(sorted(wanted - known)))
 
@@ -363,7 +381,7 @@ def main():
         packages.setdefault(e["package"], []).append(e)
 
     report = {"pnnx": PNNX_VERSION, "pnnxBinSha256": PNNX_BIN_SHA256, "onnx": ONNX_VERSION,
-              "weightsFp16": args.weights_fp16, "tileSizes": tiles, "packages": {}}
+              "weightsFp16": args.weights_fp16, "tileSizes": tiles, "files": sorted(wanted_files), "packages": {}}
     fragment = []
 
     for package, members in packages.items():
@@ -394,7 +412,14 @@ def main():
 
         for d in (src_dir, ncnn_dir):
             d.mkdir(parents=True)
-        onnx_files = sorted(p for p in extracted if p.suffix == ".onnx")
+        onnx_files = sorted(p for p in extracted if p.suffix == ".onnx"
+                            and (not wanted_files or p.name in wanted_files))
+        if not onnx_files:
+            prep["status"] = "failed"
+            prep["error"] = "none of %s in the package" % sorted(wanted_files)
+            print("   %s" % prep["error"], flush=True)
+            shutil.rmtree(ex_dir, ignore_errors=True)
+            continue
         extra_names = {Path(f).name for e in members for f in e["files"] if not f.endswith(".onnx")}
         config_path = next((p for p in extracted if p.name == "config.json"), None)
         if config_path is not None:
@@ -480,7 +505,8 @@ def main():
     shutil.rmtree(work_root, ignore_errors=True)
 
     failed = [(p, n) for p, r in report["packages"].items() for n, m in r["models"].items() if m["status"] != "ok"]
-    failed += [(p, "") for p, r in report["packages"].items() if r.get("status") == "download-failed"]
+    failed += [(p, "") for p, r in report["packages"].items()
+               if r.get("status") == "download-failed" or (r.get("status") == "failed" and not r["models"])]
     print("%d package(s); %d failure(s)%s" % (len(packages), len(failed), "".join("\n  %s/%s" % f for f in failed)))
     print("report: %s" % (out / "convert-report.json"))
 

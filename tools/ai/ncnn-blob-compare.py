@@ -1,0 +1,810 @@
+#!/usr/bin/env python3
+"""Compare a pnnx-converted ncnn model with ONNX Runtime blob by blob and name the first diverging op.
+
+usage: python3 -I ncnn-blob-compare.py (--onnx <model.onnx> | --model <id|package> [--file <name.onnx>])
+                                       [--manifest ai_models.json] [--cache-dir <dir>]
+                                       [--param <x.ncnn.param> [--bin <x.ncnn.bin>]] [--tile-sizes 256,512]
+                                       [--size 256] [--shape [name=]1,3,256,256 ...] [--image <png> [--linear]]
+                                       [--seed 770] [--modes cpu,vk32] [--threshold 1e-3] [--threshold-vk <t>]
+                                       [--abs-floor 1e-4] [--chunk N] [--threads N] [--timeout 1800]
+                                       [--work <dir>]
+       python3 -I ncnn-blob-compare.py --self-test
+
+The model is either an .onnx file or a manifest entry (downloaded by sha256 into a fresh directory and
+unpacked as convert-ncnn-models.py does). Without --param it is converted with the pinned pnnx exactly
+as convert-ncnn-models.py converts it (same inputshape/inputshape2 from --tile-sizes, fp16 weights off).
+
+Inputs: every graph input gets seeded uniform [0, 1) noise of its shape (--shape, or the ONNX dims with
+batch 1, a dynamic channel axis 3 and dynamic spatial axes --size). --image replaces the first 3-channel
+4D input with that picture as float [0, 1], cropped from the top left and reflect-padded to the size.
+
+Reference: a copy of the graph with every float node output added as a graph output runs on ORT CPU
+with graph optimisation off. If ORT refuses that many outputs (or runs out of memory) the outputs are
+split into chunks, halving until a chunk runs; --chunk fixes the chunk size.
+
+ncnn: each mode (cpu, vk32 = Vulkan with every fp16/bf16 option off) runs in a forked process, with
+light mode off, and every layer output blob of the .ncnn.param is extracted by name. ncnn has no batch
+axis, so a batch-1 ONNX tensor and its ncnn blob agree once both are flattened (NCHW with N=1 and ncnn's
+CHW, or (1,N,D) and ncnn's h=N, w=D, have the same element order); shapes are compared with unit axes
+dropped only to flag a layout change.
+
+Mapping ONNX tensor names to ncnn blobs. pnnx keeps ONNX names only for the graph inputs and outputs (by
+position: the k-th ONNX input is in<k>, the k-th output out<k>) and for constants (a .pnnx.param
+pnnx.Attribute and the .ncnn.param MemoryData keep the initializer's or Constant's name). Every other
+operand is renumbered, and the .pnnx.param and .ncnn.param numberings differ (ncnn inserts Split layers
+and rewrites ops), so the rest is paired by value, in layer order:
+  1. in<k>/out<k> pair with the k-th ONNX input/output, and a MemoryData blob with the ONNX tensor of
+     its layer's name (a trailing ".data" dropped), when one exists;
+  2. a Split output pairs with whatever its input paired with;
+  3. otherwise the candidates are the ONNX tensors with the blob's element count. Those reachable in the
+     ONNX graph from the tensors the layer's inputs paired with are tried first; the best of them by
+     error is taken if it is within the threshold, else the best of all candidates if that one is, else
+     the best reachable one (so a diverged blob is reported beside its structural counterpart). Equal
+     errors go to the earliest tensor in graph order, so a value-preserving copy (Reshape, Identity)
+     pairs with the tensor its ONNX consumers read. Candidates are shortlisted on a fixed sample of
+     elements before the full comparison.
+Blobs with no ONNX tensor of their size are "unpaired": not counted as divergence unless non-finite.
+
+Error metric, per blob on its own scale: maxRel = max|ort - ncnn| / max(max|ort|, --abs-floor). The
+floor keeps near-zero tensors (gates, small residuals) from turning fp32 noise into huge ratios; a
+global scale would instead hide divergence in small tensors. meanRel = mean|ort - ncnn| / max(99th
+percentile of |ort|, floor) is reported beside it. A non-finite ncnn value where ORT is finite is an
+infinite error. A blob diverges when maxRel exceeds the mode's threshold (--threshold, or
+--threshold-vk for vk32).
+
+Output: per mode, the output errors, then the first blob in layer (topological) order whose error
+exceeds the threshold, with its ncnn layer, the inputs' pairings and errors, the consuming layers, the
+paired ONNX tensor's producer and consumers, and the ONNX nodes that read the inputs' counterparts.
+Also the first layer where harmful divergence starts (a blob is harmful when it mismatches and reaches
+an output through mismatching blobs), which skips mismatches nothing downstream depends on, and the
+param lint of decoder-ncnn-diag.py. Writes <work>/blob-compare-report.json with every blob's error.
+
+Exits 0 when every requested mode ran (whatever it found), 1 when a mode failed to run, 2 on a setup
+error. Needs the convcheck venv (pnnx, onnx, onnxruntime, ncnn, numpy, pillow); --self-test needs only
+onnx and numpy.
+"""
+
+import argparse
+import importlib.util
+import json
+import multiprocessing
+import shutil
+import sys
+import traceback
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_THRESHOLD = 1e-3
+DEFAULT_ABS_FLOOR = 1e-4
+SAMPLE = 2048
+SHORTLIST = 4
+REPORT_FIRST = 8
+
+
+def load_file_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+diag = load_file_module("decoder_ncnn_diag", HERE / "reexport" / "decoder-ncnn-diag.py")
+bench = diag.bench
+convert = diag.convert
+# bench.vulkan_state probes in a spawned process, which unpickles its function by this module name.
+sys.modules["bench_inference"] = bench
+
+
+def blob_error(ref, got, floor):
+    ref = np.asarray(ref, np.float64).reshape(-1)
+    got = np.asarray(got, np.float64).reshape(-1)
+    inf = float("inf")
+    if ref.size != got.size:
+        return {"maxRel": inf, "meanRel": inf, "maxAbs": inf, "sizeMismatch": [int(ref.size), int(got.size)]}
+    fin = np.isfinite(ref)
+    if not fin.all() and not np.array_equal(ref[~fin], got[~fin], equal_nan=True):
+        return {"maxRel": inf, "meanRel": inf, "maxAbs": inf, "nonFinite": int(np.count_nonzero(~np.isfinite(got)))}
+    r, g = ref[fin], got[fin]
+    bad = int(np.count_nonzero(~np.isfinite(g)))
+    if bad:
+        return {"maxRel": inf, "meanRel": inf, "maxAbs": inf, "nonFinite": bad}
+    if r.size == 0:
+        return {"maxRel": 0.0, "meanRel": 0.0, "maxAbs": 0.0}
+    d = np.abs(r - g)
+    mag = np.abs(r)
+    max_abs = float(d.max())
+    return {"maxRel": max_abs / max(float(mag.max()), floor),
+            "meanRel": float(d.mean()) / max(float(np.percentile(mag, 99)), floor), "maxAbs": max_abs}
+
+
+class OnnxGraph:
+    """Names, producers, consumers and reachability of an ONNX graph; tensor ids follow graph order."""
+
+    FLOAT_TYPES = (1, 10, 11)
+
+    def __init__(self, model):
+        import onnx
+
+        self.model = model
+        g = model.graph
+        self.nodes = list(g.node)
+        self.inputs = [v.name for v in g.input if v.name not in {i.name for i in g.initializer}]
+        self.outputs = [v.name for v in g.output]
+        self.ids = {}
+        for name in self.inputs + [i.name for i in g.initializer]:
+            self.ids.setdefault(name, len(self.ids))
+        self.producer, self.consumers = {}, {}
+        for k, node in enumerate(self.nodes):
+            for name in node.input:
+                if name:
+                    self.consumers.setdefault(name, []).append(k)
+            for name in node.output:
+                if name:
+                    self.producer[name] = k
+                    self.ids.setdefault(name, len(self.ids))
+        self.desc = {name: 0 for name in self.ids}
+        for node in reversed(self.nodes):
+            reach = 0
+            for name in node.output:
+                if name:
+                    reach |= (1 << self.ids[name]) | self.desc[name]
+            for name in node.input:
+                if name:
+                    self.desc[name] = self.desc.get(name, 0) | reach
+        inferred = onnx.shape_inference.infer_shapes(model)
+        types = {}
+        for v in list(inferred.graph.value_info) + list(inferred.graph.output) + list(inferred.graph.input):
+            types[v.name] = v.type.tensor_type.elem_type
+        self.exposable, self.untyped = [], []
+        have = set(self.outputs)
+        for node in self.nodes:
+            for name in node.output:
+                if not name or name in have:
+                    continue
+                have.add(name)
+                t = types.get(name, 0)
+                if t in self.FLOAT_TYPES:
+                    self.exposable.append((name, t))
+                elif t == 0:
+                    self.untyped.append(name)
+
+    def initializers(self):
+        from onnx import numpy_helper
+
+        out = {}
+        for init in self.model.graph.initializer:
+            if init.data_type in self.FLOAT_TYPES:
+                out[init.name] = numpy_helper.to_array(init).astype(np.float32)
+        return out
+
+    def with_outputs(self, extra):
+        import onnx
+
+        m = onnx.ModelProto()
+        m.CopyFrom(self.model)
+        for name, t in extra:
+            m.graph.output.append(onnx.helper.make_tensor_value_info(name, t, None))
+        return m.SerializeToString()
+
+    def node_text(self, k):
+        n = self.nodes[k]
+        return "%s %s (in %s, out %s)" % (n.op_type, n.name or "#%d" % k, ", ".join(n.input), ", ".join(n.output))
+
+    def neighbours(self, name):
+        p = self.producer.get(name)
+        return {"producer": None if p is None else self.node_text(p),
+                "producerOp": None if p is None else self.nodes[p].op_type,
+                "consumers": ["%s %s" % (self.nodes[k].op_type, self.nodes[k].name or "#%d" % k)
+                              for k in self.consumers.get(name, [])]}
+
+
+def ort_session_factory(threads):
+    import onnxruntime as ort
+
+    def make(model_bytes):
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = threads
+        so.log_severity_level = 3
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        return ort.InferenceSession(model_bytes, so, providers=["CPUExecutionProvider"])
+
+    return make
+
+
+def run_reference(graph, feeds, make_session, chunk=None, min_chunk=8):
+    """Every exposable tensor and the graph outputs from ORT, in chunks of outputs; returns (tensors, chunk)."""
+    extra = graph.exposable
+    size = chunk or max(len(extra), 1)
+    while True:
+        tensors = {}
+        try:
+            for start in range(0, max(len(extra), 1), size):
+                part = extra[start:start + size]
+                sess = make_session(graph.with_outputs(part))
+                names = [o.name for o in sess.get_outputs()]
+                for name, arr in zip(names, sess.run(None, feeds)):
+                    tensors[name] = np.asarray(arr, np.float32) if np.asarray(arr).dtype.kind == "f" else np.asarray(arr)
+                del sess
+            return tensors, size
+        except Exception as exc:
+            if chunk is not None or size <= min_chunk:
+                raise
+            size = max(size // 2, min_chunk)
+            print("ORT refused %d extra outputs at once (%s: %s); chunks of %d" % (
+                len(extra), type(exc).__name__, str(exc).splitlines()[0][:200] if str(exc) else "", size), flush=True)
+
+
+class Matcher:
+    """ONNX tensors grouped by element count, with a fixed element sample of each for shortlisting."""
+
+    def __init__(self, tensors, ids, floor):
+        self.floor = floor
+        self.groups = {}
+        by_size = {}
+        for name, arr in tensors.items():
+            if arr.dtype.kind != "f" or name not in ids:
+                continue
+            by_size.setdefault(arr.size, []).append(name)
+        for size, names in by_size.items():
+            names.sort(key=lambda n: ids[n])
+            if size <= SAMPLE:
+                idx = np.arange(size)
+            else:
+                idx = np.sort(np.random.default_rng(size).choice(size, SAMPLE, replace=False))
+            flat = [tensors[n].reshape(-1) for n in names]
+            samples = np.stack([np.nan_to_num(f[idx].astype(np.float64)) for f in flat])
+            scales = np.array([max(float(np.nanmax(np.abs(f))) if f.size and np.isfinite(f).any() else 0.0, floor)
+                               for f in flat])
+            self.groups[size] = {"names": names, "ids": np.array([ids[n] for n in names]), "idx": idx,
+                                 "samples": samples, "scales": scales}
+        self.tensors = tensors
+
+    def candidates(self, size):
+        return self.groups.get(size)
+
+    def pick(self, group, got, mask):
+        g = np.nan_to_num(got.reshape(-1).astype(np.float64))
+        sample_err = np.abs(group["samples"] - g[group["idx"]][None, :]).max(axis=1) / group["scales"]
+        sel = np.nonzero(mask)[0]
+        if sel.size == 0:
+            return None
+        order = sel[np.lexsort((group["ids"][sel], sample_err[sel]))][:SHORTLIST]
+        best = None
+        for k in order:
+            name = group["names"][k]
+            err = blob_error(self.tensors[name], got, self.floor)
+            key = (err["maxRel"], int(group["ids"][k]))
+            if best is None or key < best[0]:
+                best = (key, name, err)
+        return best[1], best[2]
+
+    def match(self, got, allowed, threshold):
+        """(name, error, structural) for the blob, or None when no ONNX tensor has its size."""
+        group = self.candidates(got.size)
+        if group is None:
+            return None
+        everything = np.ones(len(group["names"]), bool)
+        struct = None
+        if allowed is not None:
+            mask = np.array([(allowed >> int(i)) & 1 == 1 for i in group["ids"]])
+            struct = self.pick(group, got, mask)
+            if struct is not None and struct[1]["maxRel"] <= threshold:
+                return struct[0], struct[1], True
+        glob = self.pick(group, got, everything)
+        if glob[1]["maxRel"] <= threshold or struct is None:
+            return glob[0], glob[1], False
+        return struct[0], struct[1], True
+
+
+def squeezed(shape):
+    return tuple(d for d in shape if d != 1)
+
+
+def compare_mode(graph, tensors, matcher, layers, blobs, errors, threshold, floor):
+    """Pairs every blob in layer order and finds the first divergence; returns the mode's result dict."""
+    status = {}
+    in_names = ["in%d" % k for k in range(len(graph.inputs))]
+    out_names = ["out%d" % k for k in range(len(graph.outputs))]
+    anchors = dict(zip(in_names, graph.inputs))
+    anchors.update(zip(out_names, graph.outputs))
+    producer = {}
+    consumers = {}
+    for layer in layers:
+        for b in layer["outputs"]:
+            producer[b] = layer
+        for b in layer["inputs"]:
+            consumers.setdefault(b, []).append(layer)
+
+    def pair(blob, name, how, got):
+        ref = tensors[name]
+        err = blob_error(ref, got, floor)
+        status[blob] = {"onnx": name, "how": how, **err, "shape": list(got.shape),
+                        "sameShape": squeezed(ref.shape) == squeezed(got.shape)}
+
+    for layer in layers:
+        for blob in layer["outputs"]:
+            if blob in errors:
+                status[blob] = {"how": "error", "error": errors[blob], "maxRel": float("inf")}
+                continue
+            got = blobs.get(blob)
+            if got is None:
+                continue
+            name = anchors.get(blob)
+            if name is None and layer["type"] == "MemoryData":
+                for cand in (layer["name"], layer["name"].removesuffix(".data")):
+                    if cand in tensors and tensors[cand].size == got.size:
+                        name = cand
+                        break
+            if name is not None and name in tensors:
+                pair(blob, name, "name", got)
+                continue
+            if layer["type"] == "Split" and status.get(layer["inputs"][0], {}).get("onnx"):
+                pair(blob, status[layer["inputs"][0]]["onnx"], "split", got)
+                continue
+            allowed = None
+            for b in layer["inputs"]:
+                src = status.get(b, {}).get("onnx")
+                if src is not None and src in graph.desc:
+                    allowed = (allowed or 0) | graph.desc[src]
+            found = matcher.match(got, allowed, threshold)
+            if found is None:
+                fin = bool(np.isfinite(got).all())
+                status[blob] = {"how": "unpaired", "shape": list(got.shape),
+                                "maxRel": 0.0 if fin else float("inf"), "nonFinite": 0 if fin else
+                                int(np.count_nonzero(~np.isfinite(got)))}
+                continue
+            onnx_name, err, structural = found
+            status[blob] = {"onnx": onnx_name, "how": "value" if structural else "value-global", **err,
+                            "shape": list(got.shape),
+                            "sameShape": squeezed(tensors[onnx_name].shape) == squeezed(got.shape)}
+
+    for s in status.values():
+        s["match"] = s["maxRel"] <= threshold
+
+    first = None
+    rows = []
+    for layer in layers:
+        for blob in layer["outputs"]:
+            s = status.get(blob)
+            if s is None:
+                continue
+            name = s.get("onnx")
+            rows.append({"layer": layer["name"], "type": layer["type"], "blob": blob, "shape": s.get("shape"),
+                         "onnx": name, "onnxOp": graph.neighbours(name)["producerOp"] if name else None,
+                         "how": s["how"], "maxRel": s["maxRel"], "meanRel": s.get("meanRel"),
+                         "match": s["match"], "sameShape": s.get("sameShape"), "error": s.get("error")})
+            if first is None and not s["match"]:
+                first = (layer, blob)
+
+    harmful, starts = diag.diverge(layers, {b: {"match": s["match"]} for b, s in status.items()}, set(out_names))
+    for row in rows:
+        row["harmful"] = harmful.get(row["blob"], False)
+
+    def detail(layer, blob):
+        s = status[blob]
+        d = {"layer": layer["line"], "blob": blob, "shape": s.get("shape"), "onnx": s.get("onnx"), "how": s["how"],
+             "maxRel": s["maxRel"], "meanRel": s.get("meanRel"), "sameShape": s.get("sameShape"),
+             "inputs": [], "consumers": ["%s %s" % (c["type"], c["name"]) for c in consumers.get(blob, [])]}
+        if s.get("onnx"):
+            d["onnxNeighbours"] = graph.neighbours(s["onnx"])
+        expected = []
+        for b in layer["inputs"]:
+            si = status.get(b, {})
+            d["inputs"].append({"blob": b, "shape": si.get("shape"), "onnx": si.get("onnx"), "how": si.get("how"),
+                                "maxRel": si.get("maxRel"),
+                                "producer": "%s %s" % (producer[b]["type"], producer[b]["name"]) if b in producer else None})
+            for k in graph.consumers.get(si.get("onnx"), []):
+                text = graph.node_text(k)
+                if text not in expected:
+                    expected.append(text)
+        d["onnxReadersOfInputs"] = expected
+        return d
+
+    counts = {"blobs": len(status), "exceeding": sum(1 for s in status.values() if not s["match"]),
+              "unpaired": sum(1 for s in status.values() if s["how"] == "unpaired"),
+              "extractErrors": len(errors)}
+    return {"threshold": threshold,
+            "outputs": {b: {k: status[b].get(k) for k in ("onnx", "maxRel", "meanRel", "maxAbs")}
+                        for b in out_names if b in status},
+            "counts": counts,
+            "worst": sorted(({"blob": r["blob"], "type": r["type"], "maxRel": r["maxRel"]} for r in rows
+                             if r["how"] != "unpaired"), key=lambda r: -r["maxRel"])[:REPORT_FIRST],
+            "firstExceeding": detail(*first) if first else None,
+            "firstHarmful": [detail(layer, next(b for b in layer["outputs"] if harmful.get(b)))
+                             for layer in starts[:REPORT_FIRST]],
+            "blobs": rows}
+
+
+def fmt(v):
+    return "-" if v is None else "%.2e" % v
+
+
+def print_detail(label, d):
+    print("    %s %s" % (label, d["layer"]), flush=True)
+    print("        blob %s shape %s: ONNX %s (%s) maxRel %s meanRel %s%s" % (
+        d["blob"], d["shape"], d["onnx"], d["how"], fmt(d["maxRel"]), fmt(d.get("meanRel")),
+        "" if d.get("sameShape", True) else ", different shape"), flush=True)
+    nb = d.get("onnxNeighbours")
+    if nb:
+        print("        ONNX producer: %s" % nb["producer"], flush=True)
+        print("        ONNX consumers: %s" % (", ".join(nb["consumers"]) or "-"), flush=True)
+    for i in d["inputs"]:
+        print("        in  %s shape %s from %s = ONNX %s (%s) maxRel %s" % (
+            i["blob"], i["shape"], i["producer"], i["onnx"], i["how"], fmt(i["maxRel"])), flush=True)
+    print("        ncnn consumers: %s" % (", ".join(d["consumers"]) or "-"), flush=True)
+    for text in d["onnxReadersOfInputs"][:REPORT_FIRST]:
+        print("        ONNX reads the inputs: %s" % text, flush=True)
+
+
+def print_mode(mode, r):
+    if "error" in r:
+        print("  %s: FAILED %s" % (mode, r["error"]), flush=True)
+        return
+    c = r["counts"]
+    print("  %s (threshold %.0e): outputs %s; %d blobs, %d exceeding, %d unpaired, %d not extracted" % (
+        mode, r["threshold"], ", ".join("%s %s" % (b, fmt(s["maxRel"])) for b, s in r["outputs"].items()),
+        c["blobs"], c["exceeding"], c["unpaired"], c["extractErrors"]), flush=True)
+    if r["firstExceeding"] is None:
+        print("    no blob exceeds the threshold", flush=True)
+    else:
+        print_detail("FIRST EXCEEDING", r["firstExceeding"])
+    if r["firstHarmful"] and r["firstHarmful"][0]["blob"] != (r["firstExceeding"] or {}).get("blob"):
+        print_detail("FIRST HARMFUL  ", r["firstHarmful"][0])
+    elif not r["firstHarmful"]:
+        print("    no harmful divergence", flush=True)
+
+
+def ncnn_mode_child(conn, mode, param, binf, threads, inputs, feeds, compare_args):
+    try:
+        net = diag.ncnn_net(param, binf, mode, threads)
+        blobs, errors, _ = diag.ncnn_blobs(net, diag.parse_param(param), inputs, feeds)
+        net.clear()
+        if mode != "cpu":
+            import ncnn
+
+            ncnn.destroy_gpu_instance()
+        conn.send(compare_mode(*compare_args(blobs, errors)))
+    except BaseException as exc:
+        conn.send({"error": "%s: %s" % (type(exc).__name__, exc), "traceback": traceback.format_exc()})
+    finally:
+        conn.close()
+
+
+def run_mode_forked(timeout, *args):
+    # fork, not spawn: the child inherits the ORT tensors (often GBs) instead of receiving them, and a
+    # Vulkan driver crash takes down only that mode. The parent never touches ncnn, so no GPU instance
+    # or OpenMP pool is copied into the child.
+    ctx = multiprocessing.get_context("fork")
+    recv, send = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=ncnn_mode_child, args=(send,) + args)
+    proc.start()
+    send.close()
+    result = None
+    if recv.poll(timeout):
+        try:
+            result = recv.recv()
+        except EOFError:
+            result = None
+    proc.join(10)
+    if proc.is_alive():
+        proc.kill()
+        proc.join()
+    if result is None:
+        result = {"error": "the ncnn process died (exit %s) or timed out after %d s" % (proc.exitcode, timeout)}
+    return result
+
+
+def parse_shapes(items):
+    shapes = {}
+    for item in items or []:
+        name, _, dims = item.rpartition("=")
+        shapes[name or None] = [int(d) for d in dims.split(",")]
+    return shapes
+
+
+def image_input(path, height, width, linear):
+    from PIL import Image
+
+    img = np.asarray(Image.open(path).convert("RGB"), np.float32) / 255.0
+    if linear:
+        img = np.where(img <= 0.04045, img / 12.92, ((img + 0.055) / 1.055) ** 2.4).astype(np.float32)
+    img = img[:height, :width]
+    img = np.pad(img, ((0, height - img.shape[0]), (0, width - img.shape[1]), (0, 0)), mode="reflect")
+    return np.ascontiguousarray(img.transpose(2, 0, 1))[None]
+
+
+def make_feeds(inputs, shapes, size, seed, image, linear):
+    rng = np.random.default_rng(seed)
+    feeds, described = {}, {}
+    image_used = image is None
+    for k, inp in enumerate(inputs):
+        shape = shapes.get(inp["name"]) or (shapes.get(None) if k == 0 else None) \
+            or bench.feed_dims(inp["dims"], (size, size))
+        if not image_used and len(shape) == 4 and shape[1] == 3:
+            feeds[inp["name"]] = image_input(image, shape[2], shape[3], linear).astype(inp["dtype"])
+            described[inp["name"]] = {"shape": shape, "source": str(image)}
+            image_used = True
+            continue
+        feeds[inp["name"]] = rng.uniform(0.0, 1.0, shape).astype(inp["dtype"])
+        described[inp["name"]] = {"shape": shape, "source": "seeded uniform [0,1) seed %d" % seed}
+    if not image_used:
+        raise RuntimeError("--image given but no input is a 3-channel 4D tensor")
+    return feeds, described
+
+
+def fetch_model(args, work):
+    manifest = json.loads(args.manifest.read_text())
+    entry = next((e for e in manifest["models"]
+                  if bench.entry_id(e) == args.model or bench.entry_package(e) == args.model), None)
+    if entry is None:
+        raise RuntimeError("%s is not an id or package in %s" % (args.model, args.manifest))
+    pkg = entry["packages"]["onnx"] if "packages" in entry else entry
+    dl = convert.fresh_dir(work / "download", "dl-")
+    ex = convert.fresh_dir(work / "download", "unpack-")
+    archive = convert.download(pkg["url"], pkg["sha256"], pkg["size"], dl, args.cache_dir)
+    files = {p.name: p for p in convert.unpack(archive, ex)}
+    want = args.file or next(f for f in bench.entry_files(entry) if bench.is_model_file(f))
+    if want not in files:
+        raise RuntimeError("%s is not in the package (has %s)" % (want, ", ".join(sorted(files))))
+    return files[want]
+
+
+def convert_model(onnx_path, tiles, timeout, work):
+    """pnnx on a copy whose name has '-' turned to '_', since pnnx writes its outputs under that name."""
+    src = work / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    local = src / onnx_path.name.replace("-", "_")
+    shutil.copyfile(onnx_path, local)
+    pnnx_dir = work / "pnnx"
+    if pnnx_dir.exists():
+        shutil.rmtree(pnnx_dir)
+    pnnx_dir.mkdir(parents=True)
+    pnnx = convert.find_pnnx(None)
+    inputs = convert.graph_inputs(local)
+    ok, info, files = convert.run_pnnx(pnnx, local, inputs, tiles, False, timeout, pnnx_dir)
+    (work / "pnnx-info.json").write_text(json.dumps(info, indent=1, default=str))
+    if not ok:
+        raise RuntimeError("pnnx conversion failed: %s" % json.dumps(
+            {k: info.get(k) for k in ("pnnxExit", "unsupportedOps", "logTail")}, default=str)[:4000])
+    print("pnnx " + " ".join(info["command"]), flush=True)
+    return files[0], files[1]
+
+
+def pnnx_attributes(param):
+    path = Path(str(param).replace(".ncnn.param", ".pnnx.param"))
+    if not path.is_file():
+        return None
+    return [layer["name"] for layer in diag.parse_param(path) if layer["type"] == "pnnx.Attribute"]
+
+
+def run(args):
+    import onnx
+
+    args.work.mkdir(parents=True, exist_ok=True)
+    onnx_path = args.onnx.resolve() if args.onnx else fetch_model(args, args.work)
+    tiles = [int(t) for t in args.tile_sizes.split(",")]
+    if args.param:
+        param, binf = args.param, args.bin or args.param.with_suffix(".bin")
+    else:
+        param, binf = convert_model(onnx_path, tiles, args.timeout, args.work)
+    layers = diag.parse_param(param)
+    findings = diag.lint(layers)
+    attributes = pnnx_attributes(param)
+    memory_named = [layer["name"] for layer in layers if layer["type"] == "MemoryData"]
+
+    inputs, _ = bench.graph_io(onnx_path)
+    feeds, described = make_feeds(inputs, parse_shapes(args.shape), args.size, args.seed, args.image, args.linear)
+    graph = OnnxGraph(onnx.load(str(onnx_path)))
+    print("ONNX %s: %d nodes, %d float tensors exposed, %d untyped skipped; ncnn %s: %d layers" % (
+        onnx_path.name, len(graph.nodes), len(graph.exposable), len(graph.untyped), param.name, len(layers)),
+        flush=True)
+    tensors, chunk = run_reference(graph, feeds, ort_session_factory(args.threads), args.chunk)
+    tensors.update(graph.initializers())
+    tensors.update({k: np.asarray(v, np.float32) for k, v in feeds.items()})
+    matcher = Matcher(tensors, graph.ids, args.abs_floor)
+
+    report = {"onnx": str(onnx_path), "param": str(param), "inputs": described, "seed": args.seed,
+              "absFloor": args.abs_floor, "ortChunk": chunk, "exposed": len(graph.exposable),
+              "untyped": graph.untyped, "lint": findings,
+              "constantAnchors": {"memoryData": len(memory_named),
+                                  "namedInOnnx": sum(1 for n in memory_named
+                                                     if n in tensors or n.removesuffix(".data") in tensors),
+                                  "pnnxAttributes": attributes},
+              "modes": {}}
+    print("lint: %d finding(s)" % len(findings), flush=True)
+    for f in findings:
+        print("  %s: %s" % (f["layer"], f["line"]), flush=True)
+
+    modes = [m for m in args.modes.split(",") if m]
+    if any(m != "cpu" for m in modes):
+        vk = bench.vulkan_state()
+        report["vulkan"] = vk
+        print("vulkan: %s" % json.dumps(vk), flush=True)
+    status = 0
+    for mode in modes:
+        threshold = args.threshold_vk if (mode != "cpu" and args.threshold_vk is not None) else args.threshold
+        if mode != "cpu" and not report["vulkan"].get("available"):
+            result = {"error": "no Vulkan device: %s" % report["vulkan"].get("why")}
+        else:
+            def compare_args(blobs, errors, threshold=threshold):
+                return graph, tensors, matcher, layers, blobs, errors, threshold, args.abs_floor
+
+            result = run_mode_forked(args.timeout, mode, param, binf, args.threads, inputs, feeds, compare_args)
+        report["modes"][mode] = result
+        if "error" in result:
+            status = 1
+        print_mode(mode, result)
+    out = args.work / "blob-compare-report.json"
+    out.write_text(json.dumps(report, indent=1, default=str))
+    print("wrote %s" % out, flush=True)
+    return status
+
+
+def self_test():
+    """A tiny graph with a LayerNorm-style channel mean, run through the pairing with numpy-made blobs."""
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    rng = np.random.default_rng(1)
+    w = rng.standard_normal((4, 3, 3, 3)).astype(np.float32)
+    s = np.full((1, 4, 1, 1), 0.5, np.float32)
+    nodes = [helper.make_node("Conv", ["x", "w"], ["a"], pads=[1, 1, 1, 1]),
+             helper.make_node("ReduceMean", ["a", "axes"], ["m"], keepdims=1),
+             helper.make_node("Sub", ["a", "m"], ["c"]),
+             helper.make_node("Mul", ["c", "s"], ["d"]),
+             helper.make_node("Mul", ["c", "tiny"], ["e"]),
+             helper.make_node("Add", ["d", "e"], ["y"]),
+             helper.make_node("Reshape", ["y", "flat"], ["z"])]
+    inits = [numpy_helper.from_array(w, "w"), numpy_helper.from_array(np.array([1], np.int64), "axes"),
+             numpy_helper.from_array(s, "s"), numpy_helper.from_array(np.full((1, 1, 1, 1), 1e-9, np.float32), "tiny"),
+             numpy_helper.from_array(np.array([1, 4, 64], np.int64), "flat")]
+    g = helper.make_graph(nodes, "t", [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, 8, 8])],
+                          [helper.make_tensor_value_info("z", TensorProto.FLOAT, [1, 4, 64])], inits)
+    model = helper.make_model(g, opset_imports=[helper.make_opsetid("", 18)])
+    onnx.checker.check_model(model)
+    graph = OnnxGraph(model)
+    assert graph.inputs == ["x"] and graph.outputs == ["z"], (graph.inputs, graph.outputs)
+    assert [n for n, _ in graph.exposable] == ["a", "m", "c", "d", "e", "y"], graph.exposable
+
+    x = rng.uniform(0, 1, (1, 3, 8, 8)).astype(np.float32)
+    xp = np.pad(x, ((0, 0), (0, 0), (1, 1), (1, 1)))
+    a = np.zeros((1, 4, 8, 8), np.float32)
+    for o in range(4):
+        for i in range(8):
+            for j in range(8):
+                a[0, o, i, j] = (xp[0, :, i:i + 3, j:j + 3] * w[o]).sum()
+    m = a.mean(axis=1, keepdims=True)
+    c = a - m
+    d = c * s
+    e = c * np.float32(1e-9)
+    y = d + e
+    ref = {"x": x, "a": a, "m": m, "c": c, "d": d, "e": e, "y": y, "z": y.reshape(1, 4, 64)}
+
+    class FakeSession:
+        def __init__(self, names, limit):
+            if len(names) > limit:
+                raise RuntimeError("too many outputs")
+            self.names = names
+
+        def get_outputs(self):
+            return [type("O", (), {"name": n})() for n in self.names]
+
+        def run(self, _, feeds):
+            return [ref[n] for n in self.names]
+
+    def factory(limit):
+        def make(model_bytes):
+            mm = onnx.ModelProto()
+            mm.ParseFromString(model_bytes)
+            return FakeSession([o.name for o in mm.graph.output], limit)
+        return make
+
+    tensors, chunk = run_reference(graph, {"x": x}, factory(4), min_chunk=1)
+    assert chunk == 3 and set(tensors) == {"z", "a", "m", "c", "d", "e", "y"}, (chunk, sorted(tensors))
+    tensors.update(graph.initializers())
+    tensors["x"] = x
+
+    param = """7767517
+9 10
+Input in0 0 1 in0
+Convolution conv_0 1 1 in0 1 0=4 1=3
+Split splitncnn_0 1 3 1 2 3 4
+Reduction mean_0 1 1 2 5 0=3 1=0
+BinaryOp sub_0 2 1 3 5 6 0=1
+Split splitncnn_1 1 2 6 7 8
+MemoryData s 0 1 9 0=1 1=1 2=4
+BinaryOp mul_0 2 1 7 9 10 0=2
+BinaryOp add_0 2 1 10 8 out0 0=0
+"""
+    tmp = Path(__import__("tempfile").mkdtemp(prefix="blob-compare-self-test-"))
+    (tmp / "t.ncnn.param").write_text(param)
+    layers = diag.parse_param(tmp / "t.ncnn.param")
+
+    def blobs_from(mv, out_noise, out_nan=False):
+        cc = a - mv
+        out = (cc * s + cc * np.float32(1e-9))[0] + out_noise
+        if out_nan:
+            out[0, 0, 0] = np.nan
+        return {"in0": x[0], "1": a[0], "2": a[0], "3": a[0], "4": a[0], "5": mv[0], "6": cc[0], "7": cc[0],
+                "8": cc[0], "9": s[0], "10": (cc * s)[0], "out0": out.reshape(4, 64)}
+
+    noise = (rng.standard_normal(y.shape[1:]) * 1e-7).astype(np.float32)
+    good = blobs_from(m, noise)
+    ids = graph.ids
+    for floor, expect_first in ((DEFAULT_ABS_FLOOR, None), (1e-12, None)):
+        r = compare_mode(graph, tensors, Matcher(tensors, ids, floor), layers, good, {}, DEFAULT_THRESHOLD, floor)
+        assert r["firstExceeding"] is None, r["firstExceeding"]
+        pairs = {row["blob"]: row["onnx"] for row in r["blobs"]}
+        assert pairs["1"] == "a" and pairs["5"] == "m" and pairs["6"] == "c" and pairs["10"] == "d", pairs
+        assert pairs["9"] == "s" and pairs["out0"] == "z" and pairs["8"] == "c", pairs
+        assert r["outputs"]["out0"]["maxRel"] < 1e-5, r["outputs"]
+
+    rel_tiny = blob_error(e, e + 1e-11, DEFAULT_ABS_FLOOR)["maxRel"]
+    rel_tiny_unfloored = blob_error(e, e + 1e-11, 1e-12)["maxRel"]
+    assert rel_tiny < 1e-6 and rel_tiny_unfloored > DEFAULT_THRESHOLD, (rel_tiny, rel_tiny_unfloored)
+
+    wrong = blobs_from(a[:, :1], 0.0)
+    r = compare_mode(graph, tensors, Matcher(tensors, ids, DEFAULT_ABS_FLOOR), layers, wrong, {}, DEFAULT_THRESHOLD,
+                     DEFAULT_ABS_FLOOR)
+    fe = r["firstExceeding"]
+    assert fe is not None and fe["blob"] == "5" and fe["layer"].startswith("Reduction"), fe
+    assert fe["onnx"] == "m" and fe["onnxNeighbours"]["producerOp"] == "ReduceMean", fe
+    assert any(t.startswith("ReduceMean") for t in fe["onnxReadersOfInputs"]), fe["onnxReadersOfInputs"]
+    assert r["firstHarmful"] and r["firstHarmful"][0]["blob"] == "5", r["firstHarmful"]
+
+    nan = blobs_from(m, 0.0, out_nan=True)
+    r = compare_mode(graph, tensors, Matcher(tensors, ids, DEFAULT_ABS_FLOOR), layers, nan, {}, DEFAULT_THRESHOLD,
+                     DEFAULT_ABS_FLOOR)
+    assert r["firstExceeding"]["blob"] == "out0" and r["firstExceeding"]["maxRel"] == float("inf"), r["firstExceeding"]
+
+    shutil.rmtree(tmp)
+    print("self-test passed")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--onnx", type=Path)
+    ap.add_argument("--model", help="manifest id or package name, downloaded and checked by sha256")
+    ap.add_argument("--file", help="the .onnx in the package; default the first one the manifest lists")
+    ap.add_argument("--manifest", type=Path, default=convert.DEFAULT_MANIFEST)
+    ap.add_argument("--cache-dir", type=Path)
+    ap.add_argument("--param", type=Path, help="an existing conversion of the model, instead of running pnnx")
+    ap.add_argument("--bin", type=Path)
+    ap.add_argument("--tile-sizes", default="256,512", help="pnnx trace sizes, as convert-ncnn-models.py")
+    ap.add_argument("--size", type=int, default=256, help="dynamic spatial axes of the compared input")
+    ap.add_argument("--shape", action="append", help="[input=]d,d,... ; without a name, the first input")
+    ap.add_argument("--image", type=Path)
+    ap.add_argument("--linear", action="store_true", help="convert --image from sRGB to linear")
+    ap.add_argument("--seed", type=int, default=bench.SEED)
+    ap.add_argument("--modes", default="cpu,vk32")
+    ap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    ap.add_argument("--threshold-vk", type=float, help="threshold for Vulkan modes; default --threshold")
+    ap.add_argument("--abs-floor", type=float, default=DEFAULT_ABS_FLOOR)
+    ap.add_argument("--chunk", type=int, help="extra ORT outputs per session; default all, halved on failure")
+    ap.add_argument("--threads", type=int)
+    ap.add_argument("--timeout", type=int, default=1800, help="seconds, for pnnx and for each ncnn mode")
+    ap.add_argument("--work", type=Path, default=Path("ncnn-blob-compare"))
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args()
+    if args.self_test:
+        return self_test()
+    if bool(args.onnx) == bool(args.model):
+        ap.error("give exactly one of --onnx and --model")
+    unknown = [m for m in args.modes.split(",") if m and m not in ("cpu", "vk32")]
+    if unknown:
+        ap.error("unknown modes %s (cpu, vk32)" % ",".join(unknown))
+    if args.threads is None:
+        args.threads = bench.physical_cores()
+    try:
+        return run(args)
+    except Exception as exc:
+        traceback.print_exc()
+        print("setup failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -109,18 +109,26 @@ takes it with a three-way merge that keeps the artist's edits.
 ### The Template node
 
 Every template in a script is shown by a **Template** node. It has no inputs or output and never
-renders. Its knobs show the template's name, its template ID (which stays the same across all
-its versions), the version the shot was last merged with or published as, the publish folder
-and, when one exists, the path of a newer published version.
+renders. Its knobs are in four groups:
+
+- **Template**: the template's name, its template ID (which stays the same across all its
+  versions), the version the shot was last merged with or published as and, when one exists,
+  the path of a newer published version.
+- **Publish**: the publish folder and Publish.
+- **Update**: Target Version with Refresh beside it, then Update To Target, Update To Latest,
+  Update From File and Compare With Base.
+- **Members**: Add Selected, Remove Selected and Detach.
 
 **Target Version** lists the versions of the template published in the publish folder, newest
 first, each with its publish date and the name of whoever published it; it starts on the newest.
-The folder is read in the background when the script opens and after each publish or update, so
-a slow network share never holds up the interface. The buttons are:
+The folder is read in the background when the script opens and after a publish or update made in
+this session, so a slow network share never holds up the interface. It is not read again when the
+settings panel opens or when the name or publish folder is edited: press **Refresh** to list
+what the folder holds now. The buttons are:
 
 | Button              | What it does                                                          |
 |---------------------|-----------------------------------------------------------------------|
-| Compare With Target | Shows how the template's nodes differ from the Target Version.        |
+| Refresh             | Reads the publish folder again and lists its versions.                |
 | Update To Target    | Shows the update to the Target Version, ready to apply.               |
 | Update To Latest    | Shows the update to the newest published version, ready to apply.     |
 | Update From File    | Picks any file and shows the update to it, ready to apply.            |
@@ -180,8 +188,9 @@ is one undo step.
 5. **The artist reviews the update.** Press Update To Latest on the Template node, or choose
    Update to Latest from the right-click menu with any member selected. Nothing changes yet: the
    node graph shows what the update would do as a comparison. Nodes the update adds are drawn as
-   ghosts, nodes it would change or remove are tinted, and the merge bar says which version is
-   previewed and counts what the update adds, changes, removes and moves. The picks of the
+   blue ghosts, nodes it would change are tinted amber and nodes it would remove red, and the
+   merge bar says which version is previewed and counts what the update adds, changes, removes
+   and moves. The picks of the
    comparison (Restore, Revert, Take, Remove) work as usual, so the artist can take parts of the
    update ahead of the rest.
 6. **The artist applies it.** **Apply Update** on the merge bar merges the version into the shot:
@@ -201,13 +210,15 @@ After an update is applied, a window lists what it changed: the nodes added, rem
 or renamed; each knob changed, with its value before and after; each connection changed, with
 the node it came from before and after; and the number of conflicts raised. The same report is
 appended to `<script name>_template_updates.txt` next to the script, once the script has been
-saved, so the history of updates stays with the shot.
+saved, so the history of updates stays with the shot. **OK** closes the window. **Undo Update**
+undoes the whole update in one step and takes its entry out of the file again; it is available
+only while the update is the last thing done, before any other edit.
 
 To go to a version other than the newest, for example back to an older one, pick it as the
 Target Version and press Update To Target, or use the right-click menu's **Update to Version**
-submenu. Update From File picks any file instead. Compare With Target, and the right-click
-menu's **Compare with Version** submenu, show how the template differs from a version without
-offering to update. Compare With Base shows what the shot changed since the version it was last
+submenu. Update From File picks any file instead. Each shows the update as a comparison first,
+so it also serves to see how the template differs from a version: Clear Comparison leaves the
+shot as it was. Compare With Base shows what the shot changed since the version it was last
 merged with or published as. Errors from all of them go to the status bar.
 
 Publishing from a shot is allowed too. If the folder already holds that version or a newer one
@@ -264,8 +275,6 @@ In the GUI, the review step is scripted with:
   applies it as Apply Update does, and returns `False` when none waits.
 - `app.getTemplateUpdateReport()` and `app.getTemplateUpdateReportPath()` return the report of the
   last update applied and the file it was appended to (empty for a script never saved).
-- `app.compareWithTemplateVersion(key, path)` compares the template with a published file as
-  Compare With Target does.
 
 ### From the command line
 
@@ -290,7 +299,9 @@ node graph itself.
 **File > Compare with File...** and **Compare with Template Base** (on a template node's
 context menu) show how the project differs from another version: added nodes are tinted
 green, changed nodes amber, moved nodes are outlined, and nodes the other version has but the
-project does not are drawn as ghosts where they would sit. Ghosts can be selected like nodes:
+project does not are drawn as ghosts where they would sit, tinted red. In the preview of a
+template update the colours follow the update instead: ghosts are the nodes it adds, in blue,
+and the nodes it removes are tinted red. Ghosts can be selected like nodes:
 click one, Shift- or Ctrl-click to add or remove one, or drag a rubber band over them. Selected
 ghosts get the selection outline. Delete, copy and drag leave ghosts alone.
 

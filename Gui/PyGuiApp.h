@@ -230,13 +230,6 @@ public:
     QString getTemplateUpdateReport() const;
     QString getTemplateUpdateReportPath() const;
 
-    /**
-     * @brief Shows over the node graphs how the nodes of the template import templateKey differ
-     * from the version of the template in the file at filePath. False when it could not be read,
-     * with the reason in the script editor.
-     **/
-    bool compareWithTemplateVersion(const QString& templateKey, const QString& filePath);
-
     // Whether effect's node shows the badge of a node with unresolved merge conflicts.
     bool isMergeConflictBadgeShown(Effect* effect) const;
 
@@ -250,7 +243,8 @@ public:
 
     void clearGraphComparison();
 
-    // "added", "changed", "moved", or an empty string when the comparison does not mark effect's node.
+    // "added", "changed", "moved", "removed" for a node an update preview would remove, or an
+    // empty string when the comparison does not mark effect's node.
     QString getDiffTint(Effect* effect) const;
 
     // The removed nodes the comparison draws in group's node graph, the top level's by default.

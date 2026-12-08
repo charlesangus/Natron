@@ -1063,22 +1063,6 @@ GuiApp::getTemplateUpdateReportPath() const
 }
 
 bool
-GuiApp::compareWithTemplateVersion(const QString& templateKey,
-                                   const QString& filePath)
-{
-    ProjectMerge::ChangeSummary summary;
-    QString error;
-    if (!ProjectMerge::compareWithTemplateFile(getInternalGuiApp()->getProject(), templateKey.toStdString(), filePath, &summary, &error)) {
-        getInternalGuiApp()->appendToScriptEditor(error.toStdString());
-
-        return false;
-    }
-    getInternalGuiApp()->getGui()->compareWithTemplateVersion(templateKey.toStdString(), filePath);
-
-    return true;
-}
-
-bool
 GuiApp::isMergeConflictBadgeShown(Effect* effect) const
 {
     if (!effect) {
@@ -1141,6 +1125,8 @@ GuiApp::getDiffTint(Effect* effect) const
         return QString::fromUtf8("changed");
     case NodeGraphDiffOverlay::eTintMoved:
         return QString::fromUtf8("moved");
+    case NodeGraphDiffOverlay::eTintRemoved:
+        return QString::fromUtf8("removed");
     case NodeGraphDiffOverlay::eTintNone:
         break;
     }

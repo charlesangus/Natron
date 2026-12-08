@@ -9,12 +9,15 @@ context menu's Add to Template, and Publish writes grade_v002.ntpz. Another temp
 defined and published from Python in its own folder.
 
 Reopening the artist's project, the Template node shows version 2 as newer and offers both published
-versions, newest first, as its Target Version. Update to Latest first shows the update as the node
-graph's comparison and changes nothing; Apply Update on the merge bar takes Blur1's size and Blur3
-from version 2, keeps the artist's Blur2 size, raises no conflict, and shows a report of what it
-changed that is also written next to the project. Running it again says the template is up to date.
-Comparing with the version 1 target shows a comparison without an update to apply, and an update
-preview to version 1 that is cleared changes nothing. Update from File... with other's file warns that it is
+versions, newest first, as its Target Version; its knobs are in Template, Publish, Update and Members
+groups. Update to Latest first shows the update as the node graph's comparison and changes nothing;
+Apply Update on the merge bar takes Blur1's size and Blur3 from version 2, keeps the artist's Blur2
+size, raises no conflict, and shows a report of what it changed that is also written next to the
+project. The report's Undo Update undoes the update in one step and takes its entry out of the
+report file; applying the update again and pressing OK closes the report. Running it again says the
+template is up to date. Update To Target on version 1 previews an update that would remove Blur3,
+tinted red, and clearing it changes nothing. Pointing the publish folder elsewhere does not rescan the
+versions until Refresh is pressed. Update from File... with other's file warns that it is
 another template, and Cancel leaves the graph as it was. Remove from Template takes Blur3 out of the
 hull, and Add to Template puts it back. Mid, put between Blur1 and Blur2, is in the hull without an
 origin, and Remove from Template on it alone takes it out. A node made the node graph's way with a
@@ -45,7 +48,7 @@ TEMPLATE_ACTIONS = ("actionGraphUpdateToLatest", "actionGraphUpdateFromFile", "a
                     "actionGraphAddToTemplate", "actionGraphRemoveFromTemplate")
 
 try:
-    from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
+    from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                    QPlainTextEdit, QPushButton)
@@ -303,6 +306,28 @@ try:
         text = dialog.findChild(QPlainTextEdit, "templateUpdateReportText")
         return text.toPlainText() if text is not None else ""
 
+    def report_button(name):
+        """The update report's button name when the report is shown, else None."""
+        win = main_window()
+        dialog = win.findChild(QDialog, "templateUpdateReportDialog") if win is not None else None
+        if dialog is None or not dialog.isVisible():
+            return None
+        return dialog.findChild(QPushButton, name)
+
+    def target_options():
+        target = template_node().getParam("targetVersion")
+        return [target.getOption(i) for i in range(target.getNumOptions())]
+
+    def open_template_panel():
+        """Opens the Template node's settings panel on its own."""
+        gt.close_all_panels()
+        app.selectNode(template_node(), True)
+        QApplication.processEvents()
+        view = graph_view()
+        if view is not None:
+            QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
+        yield ("sleep", SETTLE_MS)
+
     def close_report():
         win = main_window()
         dialog = win.findChild(QDialog, "templateUpdateReportDialog") if win is not None else None
@@ -423,8 +448,14 @@ try:
         options = [target.getOption(i) for i in range(target.getNumOptions())]
         check(options == ["2", "1"], "Target Version offers both published versions, newest first (%r)" % options)
         check(target.getValue() == 0, "Target Version starts on the latest version (%r)" % target.getValue())
-        for name in ("compareWithTarget", "updateToTarget", "addSelected", "removeSelected"):
+        target = None
+        for name in ("refresh", "updateToTarget", "addSelected", "removeSelected",
+                     "templateGroup", "publishGroup", "updateGroup", "membersGroup"):
             check(template_node().getParam(name) is not None, "the Template node has " + name)
+        check(template_node().getParam("compareWithTarget") is None, "Compare With Target is gone")
+        yield from open_template_panel()
+        gt.shot("m646_template_knobs.png")
+        gt.close_all_panels()
         before = snapshot()
         press("updateToLatest", "Update to Latest")
         ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
@@ -436,6 +467,7 @@ try:
         check(snapshot() == before, "the preview changes nothing")
         check(app.getDiffGhostCount() == 1, "the preview draws Blur3, which the update adds, as a ghost (%d)" % app.getDiffGhostCount())
         check(app.getDiffTint(app.getNode("Blur1")) == "changed", "the preview marks Blur1 as changed (%r)" % app.getDiffTint(app.getNode("Blur1")))
+        gt.shot("m646_update_preview_adds.png")
         app.getNode("Blur2").getParam(SIZE).set(PREVIEW_PICK_SIZE, PREVIEW_PICK_SIZE)
         yield ("sleep", SETTLE_MS)
         check(app.hasPendingTemplateUpdate(), "editing the graph keeps the update pending")
@@ -465,7 +497,40 @@ try:
               "the report is written next to the project (%r)" % app.getTemplateUpdateReportPath())
         written = open(report_path).read() if os.path.exists(report_path) else ""
         check("Blur3" in written and "Conflicts raised: 0" in written, "the report file holds the report (%r)" % written)
-        close_report()
+        check(report_button("templateUpdateReportOk") is not None, "the report has an OK button")
+        button = report_button("templateUpdateReportUndo")
+        require(button is not None and button.isEnabled(), "the report's Undo Update is enabled right after the update")
+        button.click()
+        button = None
+        ok = yield ("until", lambda: app.getNode("Blur3") is None, POLL_TIMEOUT_S)
+        check(ok, "Undo Update takes Blur3 out again (%r)" % status_message())
+        yield ("sleep", SETTLE_MS)
+        check(report_text() is None, "Undo Update closes the report")
+        check(template_node().getParam("version").getValue() == 1, "Undo Update puts the import back at version 1 (%r)"
+              % template_node().getParam("version").getValue())
+        check(size_of(app.getNode("Blur1")) != (V2_SIZE, V2_SIZE), "Undo Update gives Blur1 its own size back")
+        check(not os.path.exists(report_path), "Undo Update takes the update's entry out of the report file, its only one")
+        check(template_node().getParam("newerVersion").getValue() == v2, "after Undo Update, version 2 is newer again (%r)"
+              % template_node().getParam("newerVersion").getValue())
+
+        gt.section("update to latest again")
+        press("updateToLatest", "Update to Latest after Undo Update")
+        ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
+        require(ok, "Update to Latest previews the update again", "status %r" % status_message())
+        button = apply_update_button()
+        require(button is not None, "the merge bar shows Apply Update again")
+        button.click()
+        button = None
+        ok = yield ("until", lambda: app.getNode("Blur3") is not None and report_text() is not None, POLL_TIMEOUT_S)
+        require(ok, "applying the update again adds Blur3 and shows the report", "status %r" % status_message())
+        written = open(report_path).read() if os.path.exists(report_path) else ""
+        check(written.count("Conflicts raised:") == 1, "the report file holds only the update applied again (%r)" % written)
+        button = report_button("templateUpdateReportOk")
+        require(button is not None, "the report has an OK button")
+        button.click()
+        button = None
+        QApplication.processEvents()
+        check(report_text() is None, "OK closes the report")
         check(size_of(app.getNode("Blur1")) == (V2_SIZE, V2_SIZE), "the update takes version 2's Blur1 size (%r)" % (size_of(app.getNode("Blur1")),))
         check(size_of(app.getNode("Blur2")) == (PREVIEW_PICK_SIZE, PREVIEW_PICK_SIZE), "the update keeps the Blur2 size picked during the preview (%r)" % (size_of(app.getNode("Blur2")),))
         check(source_of(app.getNode("Blur3")) == "Blur2", "Blur3 is fed by Blur2 (%r)" % source_of(app.getNode("Blur3")))
@@ -477,24 +542,34 @@ try:
         gt.section("target version")
         before = snapshot()
         template_node().getParam("targetVersion").set(1)
-        press("compareWithTarget", "Compare With Target on version 1")
-        ok = yield ("until", lambda: app.mergeBarMode() == "comparison", POLL_TIMEOUT_S)
-        check(ok, "Compare With Target shows the comparison with version 1 (%r)" % status_message())
-        check(not app.hasPendingTemplateUpdate(), "a comparison with a version leaves no update to apply")
-        check(apply_update_button() is None, "Apply Update is hidden for a plain comparison")
-        check(app.getDiffTint(app.getNode("Blur3")) == "added", "against version 1, Blur3 is added (%r)" % app.getDiffTint(app.getNode("Blur3")))
-        app.clearGraphComparison()
-        yield ("sleep", SETTLE_MS)
         press("updateToTarget", "Update To Target on version 1")
         ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
         check(ok, "Update To Target previews the update to version 1 (%r)" % status_message())
+        yield ("sleep", SETTLE_MS)
+        check(app.mergeBarMode() == "comparison", "the preview is the node graph's comparison (%r)" % app.mergeBarMode())
         check(apply_update_button() is not None, "the merge bar shows Apply Update for the target")
+        check(app.getDiffTint(app.getNode("Blur3")) == "removed",
+              "the preview to version 1 tints Blur3, which it would remove, as removed (%r)" % app.getDiffTint(app.getNode("Blur3")))
+        check(app.getDiffGhostCount() == 0, "the preview to version 1 adds no node (%d)" % app.getDiffGhostCount())
+        gt.shot("m646_update_preview_removes.png")
         app.clearGraphComparison()
         yield ("sleep", SETTLE_MS)
         check(not app.hasPendingTemplateUpdate(), "clearing the comparison drops the pending update")
-        check(snapshot() == before, "comparing and previewing version 1 change nothing")
+        check(snapshot() == before, "previewing version 1 changes nothing")
         check(template_node().getParam("version").getValue() == 2, "the import stays at version 2")
         template_node().getParam("targetVersion").set(0)
+
+        gt.section("refresh")
+        template_node().getParam("publishDir").setValue(other_dir)
+        yield ("sleep", 3 * SETTLE_MS)
+        check(target_options() == ["2", "1"], "changing the publish folder does not rescan the versions (%r)" % target_options())
+        press("refresh", "Refresh on the other folder")
+        ok = yield ("until", lambda: target_options() != ["2", "1"], POLL_TIMEOUT_S)
+        check(ok, "Refresh lists what the other folder holds, no version of this template (%r)" % target_options())
+        template_node().getParam("publishDir").setValue(publish_dir)
+        press("refresh", "Refresh on the publish folder")
+        ok = yield ("until", lambda: target_options() == ["2", "1"], POLL_TIMEOUT_S)
+        check(ok, "Refresh on the publish folder lists both versions again (%r)" % target_options())
 
         gt.section("up to date")
         before = snapshot()

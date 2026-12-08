@@ -39,13 +39,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QStringList>
-#include <QTextStream>
 #include <QThreadPool>
 #include <QVBoxLayout>
 
@@ -62,6 +62,7 @@
 #include "Gui/MergeConflictResolve.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
+#include "Gui/UndoHistory.h"
 
 #include "Serialization/ProjectSerialization.h"
 
@@ -405,7 +406,8 @@ Gui::applyTemplateUpdate()
     }
     clearGraphComparison();
 
-    const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, pending.templateKey, pending.path, pending.allowMismatch, pending.keepOurs);
+    const QUndoCommand* pushed = 0;
+    const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, pending.templateKey, pending.path, pending.allowMismatch, pending.keepOurs, &pushed);
     switch (result.status) {
     case ProjectMerge::UpdateStatus::eUpdated:
         if (result.conflicts.empty()) {
@@ -448,15 +450,20 @@ Gui::applyTemplateUpdate()
     report << tr("Conflicts raised: %1").arg(result.conflicts.size());
     _imp->templateUpdateReport = report.join(QString::fromUtf8("\n"));
 
+    _imp->templateUpdateCommand = pushed;
     _imp->templateUpdateReportPath.clear();
+    _imp->templateUpdateReportAppend.reset();
     const QString projectDir = project->getProjectPath();
     const QString projectFile = project->getProjectFilename();
     if (project->hasProjectBeenSavedByUser() && !projectDir.isEmpty() && !projectFile.isEmpty()) {
         const QString reportPath = QDir(projectDir).absoluteFilePath(QFileInfo(projectFile).completeBaseName() + QString::fromUtf8("_template_updates.txt"));
         QFile file(reportPath);
-        if (file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-            QTextStream stream(&file);
-            stream << _imp->templateUpdateReport << "\n\n";
+        const QByteArray text = (_imp->templateUpdateReport + QString::fromUtf8("\n\n")).toUtf8();
+        if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+            const qint64 offset = file.size();
+            if (file.write(text) == text.size()) {
+                _imp->templateUpdateReportAppend = GuiPrivate::TemplateReportAppend { reportPath, offset, text };
+            }
             _imp->templateUpdateReportPath = reportPath;
         } else {
             getApp()->showStatusMessage(tr("Updated to %1, but the report could not be written to %2").arg(name).arg(reportPath));
@@ -469,6 +476,7 @@ Gui::applyTemplateUpdate()
 
     QDialog* dialog = _imp->templateUpdateReportDialog.data();
     QPlainTextEdit* text = 0;
+    QPushButton* undo = 0;
     if (!dialog) {
         dialog = new QDialog(this);
         dialog->setObjectName(QString::fromUtf8("templateUpdateReportDialog"));
@@ -480,16 +488,87 @@ Gui::applyTemplateUpdate()
         text->setReadOnly(true);
         text->setLineWrapMode(QPlainTextEdit::NoWrap);
         layout->addWidget(text);
+        QHBoxLayout* buttons = new QHBoxLayout;
+        buttons->addStretch();
+        undo = new QPushButton(tr("Undo Update"), dialog);
+        undo->setObjectName(QString::fromUtf8("templateUpdateReportUndo"));
+        undo->setToolTip(tr("Undoes the update as one step and takes its entry out of the report file. Only while "
+                            "nothing else was done after it."));
+        undo->setAutoDefault(false);
+        buttons->addWidget(undo);
+        QPushButton* ok = new QPushButton(tr("OK"), dialog);
+        ok->setObjectName(QString::fromUtf8("templateUpdateReportOk"));
+        ok->setDefault(true);
+        buttons->addWidget(ok);
+        layout->addLayout(buttons);
+        QObject::connect(ok, &QPushButton::clicked, dialog, &QDialog::close);
+        QObject::connect(undo, &QPushButton::clicked, this, [this]() {
+            undoTemplateUpdate();
+        });
+        QPointer<QPushButton> undoButton(undo);
+        QObject::connect(getUndoHistory(), &UndoHistory::changed, dialog, [this, undoButton]() {
+            if (_imp->templateUpdateCommand && (getUndoHistory()->getLastCommand() != _imp->templateUpdateCommand)) {
+                _imp->templateUpdateCommand = nullptr;
+            }
+            if (undoButton) {
+                undoButton->setEnabled(canUndoTemplateUpdate());
+            }
+        });
         _imp->templateUpdateReportDialog = dialog;
     } else {
         text = dialog->findChild<QPlainTextEdit*>(QString::fromUtf8("templateUpdateReportText"));
+        undo = dialog->findChild<QPushButton*>(QString::fromUtf8("templateUpdateReportUndo"));
     }
     dialog->setWindowTitle(tr("Template Update Report"));
     if (text) {
         text->setPlainText(_imp->templateUpdateReport);
     }
+    if (undo) {
+        undo->setEnabled(canUndoTemplateUpdate());
+    }
     dialog->show();
     dialog->raise();
+
+    return true;
+}
+
+bool
+Gui::canUndoTemplateUpdate() const
+{
+    return _imp->templateUpdateCommand && (getUndoHistory()->getLastCommand() == _imp->templateUpdateCommand);
+}
+
+bool
+Gui::undoTemplateUpdate()
+{
+    if (!canUndoTemplateUpdate()) {
+        return false;
+    }
+    getUndoHistory()->undo();
+    _imp->templateUpdateCommand = nullptr;
+    QString message = tr("Template update undone");
+    if (std::optional<GuiPrivate::TemplateReportAppend> append = _imp->templateUpdateReportAppend) {
+        _imp->templateUpdateReportAppend.reset();
+        QFile file(append->path);
+        bool removed = false;
+        // Only the update's own entry comes out: not when the file was edited or appended to since.
+        if (file.open(QIODevice::ReadWrite) && (file.size() == append->offset + append->text.size()) && file.seek(append->offset)
+            && (file.read(append->text.size()) == append->text)) {
+            if (append->offset == 0) {
+                file.close();
+                removed = file.remove();
+            } else {
+                removed = file.resize(append->offset);
+            }
+        }
+        if (!removed) {
+            message = tr("Template update undone, but its entry stays in %1, which changed since").arg(QDir::toNativeSeparators(append->path));
+        }
+    }
+    if (QDialog* dialog = _imp->templateUpdateReportDialog.data()) {
+        dialog->close();
+    }
+    getApp()->showStatusMessage(message);
 
     return true;
 }
@@ -671,38 +750,6 @@ Gui::compareWithTemplateBase(const std::string& templateKey)
         return;
     }
     setGraphComparison(summary, templateBaseDescription(getApp()->getProject(), templateKey));
-}
-
-void
-Gui::compareWithTemplateVersion(const std::string& templateKey,
-                                const QString& path)
-{
-    const ProjectPtr project = getApp()->getProject();
-    ProjectMerge::ChangeSummary summary;
-    QString error;
-    if (!ProjectMerge::compareWithTemplateFile(project, templateKey, path, &summary, &error)) {
-        getApp()->showStatusMessage(tr("Compare with Version: %1").arg(error));
-
-        return;
-    }
-    const std::optional<Serialization::TemplateImportSerialization> entry = findImport(project, templateKey);
-    const QString templateName = (entry && !entry->name.empty()) ? QString::fromStdString(entry->name) : QString::fromStdString(templateKey);
-    setGraphComparison(summary, tr("%1 of template %2").arg(updateTargetName(project, templateKey, path)).arg(templateName));
-}
-
-void
-Gui::compareWithTemplateTarget(const std::string& templateKey)
-{
-    TemplateNode* templateNode = templateNodeFor(getApp()->getProject(), templateKey);
-    const std::optional<ProjectMerge::TemplateVersion> target = templateNode ? templateNode->getTargetVersion() : std::nullopt;
-    if (!target) {
-        getApp()->showStatusMessage(templateNode && templateNode->hasScannedVersions()
-                                        ? tr("Compare With Target: no version of the template is published")
-                                        : tr("Compare With Target: still looking for the published versions"));
-
-        return;
-    }
-    compareWithTemplateVersion(templateKey, target->path);
 }
 
 const ProjectMerge::ChangeSummary*

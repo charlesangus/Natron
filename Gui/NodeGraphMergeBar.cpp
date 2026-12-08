@@ -274,10 +274,11 @@ NodeGraphMergeBar::refresh()
         }
         _compared->setToolTip(_compared->text());
         // An update preview compares the graph with what the update would make of it, so its
-        // ghosts are what the update adds and its added nodes what the update removes.
+        // ghosts are what the update adds and its added nodes what the update removes. The colours
+        // named are the overlay's.
         const bool update = gui->hasPendingTemplateUpdate();
         if (update) {
-            _counts->setText(tr("the update adds %1, changes %2, removes %3, moves %4").arg(removed).arg(changed).arg(added).arg(moved));
+            _counts->setText(tr("the update adds %1 (blue), changes %2, removes %3 (red), moves %4").arg(removed).arg(changed).arg(added).arg(moved));
         } else {
             _counts->setText(tr("%1 added, %2 changed, %3 removed, %4 moved").arg(added).arg(changed).arg(removed).arg(moved));
         }

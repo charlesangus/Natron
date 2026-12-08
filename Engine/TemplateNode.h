@@ -96,13 +96,14 @@ public:
      * @brief Lists the versions in the publish folder, off the main thread, and sets the
      * newer-version indicator and the Target Version entries from what it finds. Calls made in
      * quick succession make one scan, and only the result of the last scan started is shown. Does
-     * nothing without a GUI.
+     * nothing without a GUI. Runs when the node first gets its template, from Refresh, and after
+     * a publish or update of the template; editing the publish folder or name does not rescan.
      **/
     void checkForNewerVersion();
 
     /**
      * @brief The published versions the last scan found, the newest first, and whether a scan has
-     * finished since the publish folder or template last changed.
+     * finished.
      **/
     std::vector<ProjectMerge::TemplateVersion> getPublishedVersions() const;
     bool hasScannedVersions() const;
@@ -164,7 +165,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
-    virtual void onSettingsPanelOpened() OVERRIDE FINAL;
+    void updateNewerVersion();
     void writeThrough();
     void setPublishedVersions(const std::vector<ProjectMerge::TemplateVersion>& versions);
     std::unique_ptr<TemplateNodePrivate> _imp;

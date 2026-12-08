@@ -165,7 +165,8 @@ namespace {
         return graph ? graph : gui->getNodeGraph();
     }
 
-    void
+    // The command pushed, or null when it changed nothing and was deleted.
+    const QUndoCommand*
     push(Gui* gui,
          MergeStateCommand* command)
     {
@@ -173,9 +174,11 @@ namespace {
         if (!command->hasEffect()) {
             delete command;
 
-            return;
+            return 0;
         }
         graphOf(gui)->pushUndoCommand(command, UndoScope());
+
+        return command;
     }
 
     void
@@ -268,7 +271,8 @@ updateFromTemplate(Gui* gui,
                    const std::string& templateKey,
                    const QString& path,
                    bool allowMismatch,
-                   const ProjectMerge::KnobPins& keepMine)
+                   const ProjectMerge::KnobPins& keepMine,
+                   const QUndoCommand** pushed)
 {
     const ProjectPtr project = gui->getApp()->getProject();
     QString file = path;
@@ -286,7 +290,10 @@ updateFromTemplate(Gui* gui,
         return ApplyGraphOpsCommand::applyAndRecord(graph, project, ops, text, command);
     };
     ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project, templateKey, file, applier, allowMismatch, keepMine);
-    push(gui, command);
+    const QUndoCommand* entry = push(gui, command);
+    if (pushed) {
+        *pushed = entry;
+    }
     if (!result.conflicts.empty()) {
         frameRaisedConflicts(gui);
     }

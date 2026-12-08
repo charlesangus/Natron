@@ -890,7 +890,6 @@ NodeGraph::showMenu(const QPoint & pos)
     QAction* compareWithTemplateBaseAction = 0;
     QAction* addToTemplateAction = 0;
     QAction* removeFromTemplateAction = 0;
-    QMenu* compareWithVersionMenu = 0;
     QMenu* updateToVersionMenu = 0;
     QMenu* addToTemplateMenu = 0;
     if (!templateKey.empty()) {
@@ -903,8 +902,6 @@ NodeGraph::showMenu(const QPoint & pos)
         updateFromFileAction->setObjectName(QString::fromUtf8("actionGraphUpdateFromFile"));
         compareWithTemplateBaseAction = _imp->_menu->addAction(tr("Compare with Base"));
         compareWithTemplateBaseAction->setObjectName(QString::fromUtf8("actionGraphCompareWithTemplateBase"));
-        compareWithVersionMenu = _imp->_menu->addMenu(tr("Compare with Version"));
-        compareWithVersionMenu->setObjectName(QString::fromUtf8("menuGraphCompareWithVersion"));
 
         TemplateNode* templateEffect = 0;
         if (NodePtr templateNode = project->findTemplateNode(templateKey)) {
@@ -912,21 +909,15 @@ NodeGraph::showMenu(const QPoint & pos)
         }
         const bool scanned = templateEffect && templateEffect->hasScannedVersions();
         const std::vector<ProjectMerge::TemplateVersion> versions = scanned ? templateEffect->getPublishedVersions() : std::vector<ProjectMerge::TemplateVersion>();
-        for (QMenu* menu : { updateToVersionMenu, compareWithVersionMenu }) {
-            const bool update = (menu == updateToVersionMenu);
-            for (const ProjectMerge::TemplateVersion& version : versions) {
-                QAction* action = menu->addAction(TemplateNode::versionLabel(version));
-                action->setObjectName(QString::fromUtf8(update ? "actionGraphUpdateToVersion%1" : "actionGraphCompareWithVersion%1").arg(version.version));
-                action->setData(version.path);
-                action->setToolTip(version.path);
-            }
-            if (versions.empty()) {
-                QAction* none = menu->addAction(scanned ? tr("No published version") : tr("Looking for versions..."));
-                none->setEnabled(false);
-            }
+        for (const ProjectMerge::TemplateVersion& version : versions) {
+            QAction* action = updateToVersionMenu->addAction(TemplateNode::versionLabel(version));
+            action->setObjectName(QString::fromUtf8("actionGraphUpdateToVersion%1").arg(version.version));
+            action->setData(version.path);
+            action->setToolTip(version.path);
         }
-        if (templateEffect && !scanned) {
-            templateEffect->checkForNewerVersion();
+        if (versions.empty()) {
+            QAction* none = updateToVersionMenu->addAction(scanned ? tr("No published version") : tr("Versions not listed yet: press Refresh on the Template node"));
+            none->setEnabled(false);
         }
     }
     if (!imports.empty() && !toAdd.empty()) {
@@ -984,8 +975,6 @@ NodeGraph::showMenu(const QPoint & pos)
         getGui()->compareWithTemplateBase(templateKey);
     } else if (updateToVersionMenu && (ret->parent() == updateToVersionMenu)) {
         getGui()->updateTemplateFromPath(templateKey, ret->data().toString());
-    } else if (compareWithVersionMenu && (ret->parent() == compareWithVersionMenu)) {
-        getGui()->compareWithTemplateVersion(templateKey, ret->data().toString());
     } else if (ret == addToTemplateAction) {
         getGui()->addToTemplate(addKey, toAdd);
     } else if (addToTemplateMenu && (ret->parent() == addToTemplateMenu)) {

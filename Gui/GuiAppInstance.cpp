@@ -1563,9 +1563,6 @@ GuiAppInstance::runTemplateNodeAction(const NodePtr& templateNode,
         case eTemplateNodeActionDetach:
             gui->detachTemplate(templateKey);
             break;
-        case eTemplateNodeActionCompareWithTarget:
-            gui->compareWithTemplateTarget(templateKey);
-            break;
         case eTemplateNodeActionUpdateToTarget:
             gui->updateTemplateToTarget(templateKey);
             break;

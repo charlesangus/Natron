@@ -128,8 +128,9 @@ private:
 /**
  * @brief Shows the Gui's graph comparison over one node graph: added nodes tinted green, changed
  * ones amber with a change marker, nodes only moved within their group outlined in amber, and
- * nodes only the compared version has drawn as ghosts the user can select. None of it is saved
- * with the project.
+ * nodes only the compared version has drawn as red ghosts the user can select. An update preview
+ * reads the other way round: the nodes the update adds are blue ghosts and the live nodes it
+ * removes are tinted red. None of it is saved with the project.
  **/
 class NodeGraphDiffOverlay
     : public QObject {
@@ -142,7 +143,9 @@ public:
         eTintNone,
         eTintAdded,
         eTintChanged,
-        eTintMoved
+        eTintMoved,
+        // A live node an update preview would remove.
+        eTintRemoved
     };
 
     NodeGraphDiffOverlay(NodeGraph* graph,
@@ -201,6 +204,9 @@ public:
     static QColor tintColor(TintEnum tint);
 
     static QColor removedColor();
+
+    // The ghosts of the nodes an update preview would add.
+    static QColor incomingColor();
 
     // Where the segment between the centres of source and reader leaves each of them.
     static QLineF wireBetween(const QRectF& source, const QRectF& reader);

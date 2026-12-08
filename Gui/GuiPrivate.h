@@ -38,6 +38,7 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QMessageBox>
@@ -45,6 +46,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPointer>
 #include <QSize>
 #include <QToolBar>
+#include <QUndoCommand>
 #include <QWaitCondition>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -212,6 +214,17 @@ public:
     QPointer<QDialog> templateUpdateReportDialog;
     QString templateUpdateReport;
     QString templateUpdateReportPath;
+    // The undo entry of the last update applied, until another entry becomes the newest done one.
+    // Never compared again once cleared, so a later command at the same address is not taken for it.
+    const QUndoCommand* templateUpdateCommand = nullptr;
+
+    // What the last update appended to its report file, which Undo Update takes back out.
+    struct TemplateReportAppend {
+        QString path;
+        qint64 offset = 0;
+        QByteArray text;
+    };
+    std::optional<TemplateReportAppend> templateUpdateReportAppend;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
 

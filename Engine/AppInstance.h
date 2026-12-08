@@ -508,7 +508,6 @@ public:
         eTemplateNodeActionCompareWithBase,
         eTemplateNodeActionDetach,
         // With the version the template node's Target Version picks.
-        eTemplateNodeActionCompareWithTarget,
         eTemplateNodeActionUpdateToTarget,
         // On the node graph's selection.
         eTemplateNodeActionAddSelected,

@@ -46,6 +46,7 @@
 #include "Engine/Node.h"
 #include "Engine/ProjectMerge.h"
 #include "Engine/ProjectTemplate.h"
+#include "Engine/TemplateNode.h"
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Merge/ThreeWayMerge.h"
@@ -282,6 +283,9 @@ Project::publishTemplate(const std::string& key,
     entry.importedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
     setTemplateImport(entry);
     out.templateNode = findTemplateNode(key);
+    if (TemplateNode* templateEffect = out.templateNode ? dynamic_cast<TemplateNode*>(out.templateNode->getEffectInstance().get()) : 0) {
+        templateEffect->checkForNewerVersion();
+    }
 
     return true;
 }

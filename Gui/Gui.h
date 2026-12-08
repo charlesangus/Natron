@@ -869,6 +869,15 @@ public:
     QString getTemplateUpdateReportPath() const;
 
     /**
+     * @brief Whether the last update applied is still the newest step of the undo history, and
+     * undoing it then: the update is undone as one step and the entry it appended to the report
+     * file is taken out again when the file has not changed since. False when it is not the
+     * newest step.
+     **/
+    bool canUndoTemplateUpdate() const;
+    bool undoTemplateUpdate();
+
+    /**
      * @brief Tags nodes as members of the template import templateKey, or takes them out of it,
      * as one undo step.
      **/
@@ -898,14 +907,6 @@ public:
      * @brief Compares the nodes of the template import templateKey with its stored base.
      **/
     void compareWithTemplateBase(const std::string& templateKey);
-
-    /**
-     * @brief Compares the nodes of the template import templateKey with the version of the
-     * template in the file at path, or with the version the template node's Target Version picks.
-     **/
-    void compareWithTemplateVersion(const std::string& templateKey,
-                                    const QString& path);
-    void compareWithTemplateTarget(const std::string& templateKey);
 
     /**
      * @brief The comparison the node graph shows, or null for none. Main thread only.

@@ -53,6 +53,7 @@
 #include "Engine/Project.h"
 #include "Engine/ProjectTemplate.h"
 #include "Engine/RotoCurveContext.h"
+#include "Engine/TemplateNode.h"
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Merge/ConflictResolution.h"
@@ -1278,6 +1279,10 @@ updateFromTemplate(const ProjectPtr& project,
     result.nameClashes = std::move(prepared.nameClashes);
     result.ok = true;
     result.status = upToDate ? UpdateStatus::eUpToDate : UpdateStatus::eUpdated;
+    const NodePtr templateNode = project->findTemplateNode(templateKey);
+    if (TemplateNode* templateEffect = templateNode ? dynamic_cast<TemplateNode*>(templateNode->getEffectInstance().get()) : 0) {
+        templateEffect->checkForNewerVersion();
+    }
 
     return result;
 }

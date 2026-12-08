@@ -219,13 +219,30 @@ NodeGraphDiffOverlay::~NodeGraphDiffOverlay()
 QColor
 NodeGraphDiffOverlay::tintColor(TintEnum tint)
 {
-    return (tint == eTintAdded) ? QColor(70, 200, 90) : QColor(255, 176, 30);
+    switch (tint) {
+    case eTintAdded:
+        return QColor(70, 200, 90);
+    case eTintRemoved:
+        return removedColor();
+    case eTintNone:
+    case eTintChanged:
+    case eTintMoved:
+        break;
+    }
+
+    return QColor(255, 176, 30);
 }
 
 QColor
 NodeGraphDiffOverlay::removedColor()
 {
     return QColor(230, 70, 60);
+}
+
+QColor
+NodeGraphDiffOverlay::incomingColor()
+{
+    return QColor(70, 150, 255);
 }
 
 bool
@@ -442,6 +459,11 @@ NodeGraphDiffOverlay::refresh()
         }
     }
 
+    // An update preview compares the graph with what the update would make of it, so its added
+    // nodes are the ones the update removes and its ghosts the ones it adds.
+    const bool update = gui && gui->hasPendingTemplateUpdate();
+    const QColor ghostColor = update ? incomingColor() : removedColor();
+
     std::map<std::string, NodeGuiPtr> live;
     std::unordered_map<const NodeGui*, TintEnum> tints;
     bool repainted = false;
@@ -456,7 +478,7 @@ NodeGraphDiffOverlay::refresh()
         std::map<std::string, const ProjectMerge::NodeChange*>::const_iterator found = changes.find(id);
         if (found != changes.end()) {
             if (found->second->kind == ProjectMerge::NodeChange::eAdded) {
-                tint = eTintAdded;
+                tint = update ? eTintRemoved : eTintAdded;
             } else if (found->second->kind == ProjectMerge::NodeChange::eChanged) {
                 tint = isOnlyMoved(*found->second) ? eTintMoved : eTintChanged;
             }
@@ -512,7 +534,7 @@ NodeGraphDiffOverlay::refresh()
             }
             const QRectF rect(QPointF(change.placedX, change.placedY), size);
             ghostRects[change.nodeId] = rect;
-            NodeDiffGhostItem* ghost = new NodeDiffGhostItem(_nodeRoot, change.nodeId, rect, QString::fromStdString(change.label.empty() ? change.scriptName : change.label), removedColor());
+            NodeDiffGhostItem* ghost = new NodeDiffGhostItem(_nodeRoot, change.nodeId, rect, QString::fromStdString(change.label.empty() ? change.scriptName : change.label), ghostColor);
             ghost->setObjectName(QString::fromUtf8("NodeDiffGhostItem"));
             _ghosts.push_back(ghost);
         }
@@ -544,13 +566,13 @@ NodeGraphDiffOverlay::refresh()
             QRectF other;
             for (const ProjectMerge::NodeChange::Link& source : change.sources) {
                 if (rectOf(source.nodeId, &other)) {
-                    wires.push_back(NodeDiffWireItem::Wire { wireBetween(other, self->second), removedColor() });
+                    wires.push_back(NodeDiffWireItem::Wire { wireBetween(other, self->second), ghostColor });
                 }
             }
             // A wire between two ghosts is drawn once, from the reader's sources.
             for (const ProjectMerge::NodeChange::Link& reader : change.readers) {
                 if (!ghostRects.count(reader.nodeId) && rectOf(reader.nodeId, &other)) {
-                    wires.push_back(NodeDiffWireItem::Wire { wireBetween(self->second, other), removedColor() });
+                    wires.push_back(NodeDiffWireItem::Wire { wireBetween(self->second, other), ghostColor });
                 }
             }
         }

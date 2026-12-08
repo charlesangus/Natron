@@ -150,7 +150,7 @@ A viewer's `sceneView` holds what the viewer set and never what the graph's node
 their knobs carry. It has three keys, each left out when empty:
 
 - `drawStates`: a map from prim path to the draw state set on that row, by script name: `bbox`,
-  `passThrough`, `geometry`, `loadAndDraw` or `hide`. A path the scene no longer has is kept.
+  `passThrough`, `geometry`, `geometryLoad`, `geometryForced`, `geometryLoadForced` or `hide`. A path the scene no longer has is kept.
 - `impliedPassThrough`: the `drawStates` paths whose `passThrough` the viewer set itself, to show a
   row below it, rather than the user setting it.
 - `loadRules`: the viewer stage's payload load rules, a map from prim path to `all` (the prim

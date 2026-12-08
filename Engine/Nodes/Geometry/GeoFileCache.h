@@ -89,9 +89,10 @@ public:
         .description = "Cache geometry in native geometry files (.ngeo), one per frame. Save To Disk passes the "
                        "input through and writes the frame range when the node is rendered; Load From Disk reads "
                        "the files back exactly instead of evaluating the input; Pass Through does neither.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_IO,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoFileCache.png",
         .isWriter = true,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

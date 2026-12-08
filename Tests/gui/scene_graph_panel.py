@@ -34,6 +34,7 @@ import traceback
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 20.0
+PANEL_WIDTH_BUDGET = 520
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 400
 GRID_COLUMNS = 24
@@ -46,9 +47,9 @@ OWN_ATTRIBUTE = {BOX: "size", BALL: "radius", CAM: "focalLength"}
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QMetaObject, QModelIndex, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QToolButton, QTreeView
+    from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QSplitter, QTabWidget, QToolButton, QTreeView
 
     from guitest import FIXTURES, check, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
 
@@ -189,6 +190,41 @@ try:
             yield ("sleep", 0)
         return False
 
+    def frame_scene():
+        """Frames the whole stage, so that a pick does not depend on how wide the docked view is."""
+        v = view()
+        v.setProperty("natronSceneFramedBounds", None)
+        QMetaObject.invokeMethod(v, "frameScene")
+        ok = yield ("until", lambda: view().property("natronSceneFramedBounds") is not None, POLL_TIMEOUT_S)
+        require(ok, "the scene view frames the stage")
+        yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        yield ("sleep", SETTLE_MS)
+
+    def name_of(w):
+        return w.objectName() or w.metaObject().className()
+
+    def row_widths(p):
+        """The minimumSizeHint width of each row of the panel's layout and of each splitter pane."""
+        parts = []
+        layout = hold(p.layout())
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            w = item.widget()
+            if w is not None:
+                parts.append("%s %d%s" % (name_of(w), w.minimumSizeHint().width(), " (hidden)" if w.isHidden() else ""))
+                if isinstance(w, QSplitter):
+                    for j in range(w.count()):
+                        pane = w.widget(j)
+                        parts.append("pane %s %d" % (name_of(pane), pane.minimumSizeHint().width()))
+            elif item.layout() is not None:
+                sub = item.layout()
+                names = [name_of(sub.itemAt(j).widget()) for j in range(sub.count()) if sub.itemAt(j).widget() is not None]
+                parts.append("row %s %d" % ("+".join(names), sub.minimumSize().width()))
+        tabs = child(QTabWidget, "sceneGraphInspectorTabs")
+        if tabs is not None:
+            parts.append("inspector tab bar %d (scroll buttons %s)" % (tabs.tabBar().minimumSizeHint().width(), tabs.usesScrollButtons()))
+        return parts
+
     def world_unread():
         """Whether /World's row is closed and its children unread; never reads them itself."""
         world = find(WORLD)
@@ -279,6 +315,12 @@ try:
         require(ok, "the docked panel lists /World (got %r)" % (top_paths(),))
         p = panel()
         report("NOTE panel %dx%d, scene view %dx%d" % (p.width(), p.height(), view().width(), view().height()))
+        report("NOTE panel minimumSizeHint width %d" % p.minimumSizeHint().width())
+        check(p.minimumSizeHint().width() <= PANEL_WIDTH_BUDGET,
+              "the panel's minimumSizeHint is at most %d px wide (got %d)" % (PANEL_WIDTH_BUDGET, p.minimumSizeHint().width()))
+        inspector_tabs = child(QTabWidget, "sceneGraphInspectorTabs")
+        check(inspector_tabs is not None and inspector_tabs.usesScrollButtons(), "the inspector tab bar scrolls instead of widening the panel")
+        report("NOTE panel rows' minimumSizeHint widths: %s" % "; ".join(row_widths(p)))
         check(bool(p.property("natronSceneGraphHasScene")), "natronSceneGraphHasScene is set")
         check(str(p.property("natronSceneGraphNode")) == usd.getScriptName(),
               "natronSceneGraphNode names the viewed USDRead (got %r)" % (p.property("natronSceneGraphNode"),))
@@ -431,6 +473,7 @@ try:
         check(clipboard_text() == BOX, "the row menu's Copy Path copies the row's path (got %r)" % (clipboard_text(),))
 
         # Viewer to tree: click a grid until the ball is picked.
+        yield from frame_scene()
         picked = yield from pick_where(lambda selection: selection == [BALL])
         require(picked, "a click in the viewer picks the ball")
         ok = yield ("until", lambda: selected_rows() == [BALL], POLL_TIMEOUT_S)

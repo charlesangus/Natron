@@ -98,7 +98,7 @@ scenario). heavy_scene_watchdog.sh writes those last three from outside Natron, 
 a record. Every record has started_at and ended_at (epoch seconds), and the log a "SCENARIO start" and
 "SCENARIO end" line for each, so that stack samples can be lined up with them.
 
-Load + Draw keeps loading payloads after the first frame, and queues the payloads a landed payload
+Geometry (Load Payloads) keeps loading payloads after the first frame, and queues the payloads a landed payload
 reveals only once it lands. Loads count as over when nothing is pending or composing, every posted draw
 change is presented, no reveal runs, and the loaded layers, load edits, prims added and posted changes
 have not moved for BENCH_SETTLE_S; *_settle fields hold the counts before and after and the wait. After
@@ -165,7 +165,7 @@ viewer that publishes natronSceneFillProgress, and skips without one.
 
 Budgets: main-thread stall under 100 ms; time from a draw state change to the image that shows it under
 100 ms (time_to_picture_ms, worst untraced change of prune_restore, sibling_state and draw_budget, with
-draw_budget's rows also judged apart); a paced reveal of the root with Load + Draw (reveal_load_all,
+draw_budget's rows also judged apart); a paced reveal of the root with Geometry (Load Payloads) (reveal_load_all,
 which also waits for the loads to land) and of the wide row (reveal_wide) completes with no gap over
 100 ms between presented frames (natronScenePresentedFrames; not_valid when fewer than 2 were presented,
 as is the workflow's full_load_block_worst_frame_ms); a fill of the wide row boxed again as soon as its first batch is
@@ -205,7 +205,7 @@ HEARTBEAT_MS = 10
 POLL_MS = 5
 REVEAL_MIN_S = 120.0
 REVEAL_S_PER_PRIM = 500e-6
-# Load + Draw queues the payloads a landed payload reveals only after it lands, so an empty queue for
+# Geometry (Load Payloads) queues the payloads a landed payload reveals only after it lands, so an empty queue for
 # one poll is not the end of the loads: the counts have to hold still for a window.
 SETTLE_S = float(os.environ.get("BENCH_SETTLE_S", "2"))
 SETTLE_POLL_MS = 250
@@ -236,7 +236,7 @@ LONG_SCENARIOS = OPEN_SCENARIOS + ("draw_budget", "reveal_load_all", "reveal_wid
                                    "budget_orbit", "pass_through_component", "pass_through_load_component")
 FILL_ORBIT_DELAY_S = float(os.environ.get("BENCH_FILL_ORBIT_DELAY_S", "1"))
 PICTURE_SCENARIOS = ("prune_restore", "sibling_state", "draw_budget")
-# Payloads still landing from a Load + Draw open would be measured along with these.
+# Payloads still landing from a Geometry (Load Payloads) open would be measured along with these.
 SETTLED_SCENARIOS = ("reveal", "reveal_cancel", "reveal_wide", "reveal_cancel_paced", "orbit", "orbit10k", "orbit_full", "draw_budget",
                      "budget_orbit", "pass_through_component", "pass_through_load_component")
 DRAW_TIMING = os.environ.get("NATRON_DRAW_STATE_TIMING") == "1"
@@ -654,7 +654,7 @@ try:
         t0 = time.time()
         t0_ms = int(t0 * 1000.0)
         marks = [time.perf_counter()]
-        # Geometry or Load + Draw; the default boxes the top-level prims, which would leave later box edits nothing to change.
+        # Geometry or Geometry (Load Payloads); the default boxes the top-level prims, which would leave later box edits nothing to change.
         usd.getParam("initialDraw").setValue(4 if load_state == "all" else 3)
         if load_state == "all":
             m.all_payloads_requested = True
@@ -1044,12 +1044,12 @@ try:
         require(view() is not None and shown(), "load_all: a scene view is visible and showing the scene")
         v = view()
         if project_state["loaded_at_open"]:
-            # Load + Draw keeps loading payloads after the first frame; what is left is what this waits for.
+            # Geometry (Load Payloads) keeps loading payloads after the first frame; what is left is what this waits for.
             edits_before = int(v.property("natronSceneLoadEdits") or 0)
             at_open = project_state["open_load_edits"]
             m.all_payloads_requested = True
             m.values["loaded_at_open"] = True
-            # The stage opened is new and counts its load edits from zero, so the open's own Load + Draw
+            # The stage opened is new and counts its load edits from zero, so the open's own Geometry (Load Payloads)
             # has landed once the count is past zero and differs from the stage it replaced; before
             # that the queues read idle only because the load has not been queued yet.
             settle = yield from wait_loads_settled("load_all", lambda edits: edits > 0 and edits != at_open)
@@ -1401,7 +1401,7 @@ try:
         edits_before = int(v.property("natronSceneLoadEdits") or 0)
         m.all_payloads_requested = True
         committed = commit_watch(v)
-        yield from paced_reveal(m, "reveal_load_all", rows["root"], "bbox", "loadAndDraw", committed)
+        yield from paced_reveal(m, "reveal_load_all", rows["root"], "bbox", "geometryLoad", committed)
         # The reveal is judged up to the first commit; the payloads that commit reveals keep landing after it.
         settle = yield from wait_loads_settled("reveal_load_all")
         m.values["reveal_load_all_settle"] = settle_fields(settle)
@@ -2340,7 +2340,7 @@ try:
         return drawn
 
     def action_workflow(m):
-        """Open, twirl into a payload, Geometry on one asset, Load + Draw on a block, add a pattern node, switch
+        """Open, twirl into a payload, Geometry on one asset, Geometry (Load Payloads) on a block, add a pattern node, switch
         to it, select a prim in the inspector, save, reopen. A step's stall is its own: the setup before it
         (docking the panel, reading a row's index) is not the work the budget is about."""
 
@@ -2390,7 +2390,7 @@ try:
             v = view()
             edits_before = int(v.property("natronSceneLoadEdits") or 0)
             add_request(m, [block], True)
-            yield from paced_reveal(m, "workflow_block", block, "bbox", "loadAndDraw", commit_watch(v), keep_states=True)
+            yield from paced_reveal(m, "workflow_block", block, "bbox", "geometryLoad", commit_watch(v), keep_states=True)
             # The block's later payloads land after its first commit; the next step must not measure them.
             settle = yield from wait_loads_settled("workflow: full_load_block", lambda edits: edits > edits_before)
             load_results(m, v, "workflow_block", edits_before)
@@ -2660,7 +2660,7 @@ try:
                                                 applicable=first_frame_judged, reason=first_frame_unjudged_reason)
         if project_state["loaded_at_open"]:
             budgets["unrequested_payloads"] = {"value": None, "limit": 0, "status": "not_applicable",
-                                               "reason": "the scene was opened with Load + Draw, which requests every payload"}
+                                               "reason": "the scene was opened with Geometry (Load Payloads), which requests every payload"}
         elif m.all_payloads_requested:
             budgets["unrequested_payloads"] = {"value": None, "limit": 0, "status": "not_applicable"}
         elif new_layers is None:

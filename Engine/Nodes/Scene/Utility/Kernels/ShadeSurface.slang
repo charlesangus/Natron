@@ -5,6 +5,7 @@ import Project3D;
 import Lights;
 import Surface;
 import AovData;
+import ShadeHit;
 
 // KernelShadeParams in UtilityKernels.h mirrors this. projection holds the row-vector projection terms
 // that decide clip z and w from view z: clip z = A * z + B, clip w = C * z + D. pixelFootprint holds a
@@ -15,7 +16,8 @@ import AovData;
 // a path takes by reflection and by refraction. aovs: the bits, at the kAov indices of AovData.slang,
 // of the AOVs in aovOut, the same at every bounce. aovLayout: the camera rays aovOut holds, which every
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
-// surfaces that show themselves go to, or kNoLightGroup.
+// surfaces that show themselves go to, or kNoLightGroup; aovLayout.w, when not 0, shades Project3D plates as
+// a constant colour.
 struct ShadeParams
 {
     float4 projection;
@@ -83,12 +85,11 @@ property Float4Table normals { get { return Float4Table(tableAddresses[kTableNor
 property FloatTable lightData { get { return FloatTable(tableAddresses[kTableLightData]); } }
 // Per instance, the light-link mask then the shadow-link mask, lighting.z words each; bit l is light l.
 property UintTable linkMasks { get { return UintTable(tableAddresses[kTableLinkMasks]); } }
-property Float4Table texels { get { return Float4Table(tableAddresses[kTableTexels]); } }
+property TexelTable texels { get { return TexelTable(tableAddresses[kTableTexels]); } }
 property UintTable instanceMotion { get { return UintTable(tableAddresses[kTableInstanceMotion]); } }
 property Float4Table motionRows { get { return Float4Table(tableAddresses[kTableMotionRows]); } }
 property Float4Table primvars { get { return Float4Table(tableAddresses[kTablePrimvars]); } }
 
-static const float4 kUnsupportedColor = float4(1.0, 0.0, 1.0, 1.0);
 // lightRandom()'s light numbers for what is not a light: choosing a hit's continuation and drawing its
 // direction.
 static const uint kRandomLobeChoice = 0xfffffff0u;
@@ -97,36 +98,6 @@ static const uint kRandomLobeSample = 0xfffffff1u;
 static const uint kBounceReflection = 0;
 static const uint kBounceRefraction = 1;
 static const uint kBounceStraight = 2;
-
-// Window depth, the convention the host reads every delegate's depth AOV in: 0 at the near plane, 1 at
-// the far plane, through the camera's projection. View z is linear along a ray, projected depth is not.
-float windowDepth(float alongRay)
-{
-    const float viewZ = params.viewZAtNear + alongRay * (params.viewZAtFar - params.viewZAtNear);
-    const float clipZ = params.projection.x * viewZ + params.projection.y;
-    const float clipW = params.projection.z * viewZ + params.projection.w;
-
-    return 0.5 * clipZ / clipW + 0.5;
-}
-
-float3 colorInput(MaterialRecord material, uint slot, float3 constant, bool hasSt, float2 st, float footprint)
-{
-    const int binding = textureOf(material, slot);
-    return binding == kNoTexture ? constant : readTexture(textureBindings, images, texels, binding, hasSt, st, footprint).xyz;
-}
-
-float floatInput(MaterialRecord material, uint slot, float constant, bool hasSt, float2 st, float footprint)
-{
-    const int binding = textureOf(material, slot);
-    return binding == kNoTexture ? constant : readTexture(textureBindings, images, texels, binding, hasSt, st, footprint).x;
-}
-
-// The pixel's width where the ray meets the surface, at alongRay of the way from the near plane to the
-// far plane.
-float pixelWidth(float alongRay)
-{
-    return lerp(params.pixelFootprint.x, params.pixelFootprint.y, alongRay);
-}
 
 PathState pathOf(uint index)
 {
@@ -716,109 +687,40 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
     const MaterialRecord material = materials[geometry.materialIndex];
     const uint primitive = hitIds[kHitPrimitive * count + id.x];
     const uint instance = hitIds[kHitInstance * count + id.x];
-    const float t = hitSurface[kHitT * count + id.x];
     const float u = hitSurface[kHitU * count + id.x];
     const float v = hitSurface[kHitV * count + id.x];
     const float3 origin = float3(rays[kRayOriginX * count + id.x], rays[kRayOriginY * count + id.x], rays[kRayOriginZ * count + id.x]);
     const float3 direction = float3(rays[kRayDirectionX * count + id.x], rays[kRayDirectionY * count + id.x], rays[kRayDirectionZ * count + id.x]);
-    const float3 worldPosition = origin + t * direction;
-
     const float time = rayTime(id.x);
-    const InstanceFrame frame = instanceFrame(instanceTransforms, instanceMotion, motionRows, instance, time);
-    float3 p0;
-    float3 p1;
-    float3 p2;
-
-    triangleCorners(points, triangles, geometry, primitive, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
-
-    const float3 outward = normalize(cross(p1 - p0, p2 - p0));
-    const float alongRay = t / rays[kRayTMax * count + id.x];
     // Past the first bounce a ray has no pixel footprint, and reads textures at their finest.
-    const float width = params.bounce.x == 0 ? pixelWidth(alongRay) : 0.0;
-    const float cosine = abs(dot(outward, direction));
-    const float3 geometric = dot(outward, direction) > 0.0 ? -outward : outward;
-
-    float4 shaded = kUnsupportedColor;
-    float3 albedo = kUnsupportedColor.xyz;
-    bool hasShading = false;
-    float3 shading = geometric;
+    const float2 footprint = params.bounce.x == 0 ? params.pixelFootprint.xy : float2(0.0);
+    const ShadedHit hit = shadeHit<true>(shadingTables(tableAddresses), textureBindings, images, projections, geometry, material, instance, primitive,
+                                   hitSurface[kHitT * count + id.x], u, v, origin, direction, rays[kRayTMax * count + id.x], time, footprint,
+                                   params.aovLayout.w != 0);
 
     if (material.kind.x == kMaterialProject3D) {
-
         writeNoShadows(id.x, path);
-        if (!evaluateProject3D(projections[material.kind.y], textureBindings, images, texels, worldPosition, outward, direction, width, frame.o0, frame.o1, frame.o2, frame.o3, frame.w0, frame.w1, frame.w2, frame.w3, shaded)) {
+        if (!hit.shows) {
             endPath(id.x, path);
             if (writesAovs)
                 writeBackground(id.x, path);
             return;
         }
-        albedo = shaded.xyz;
         if (writesContinuations() && (material.kind.z & kMaterialPlateTranslucent) != 0)
-            continueThroughPlate(id.x, path, shaded.w, worldPosition, direction, outward);
+            continueThroughPlate(id.x, path, hit.color.w, hit.position, direction, hit.outward);
         else
             endPath(id.x, path);
     } else if (material.kind.x == kMaterialPreviewSurface) {
-        const bool hasSt = geometry.stBinding != kStBindingNone;
-        float2 st = float2(0.0, 0.0);
-        float2 st0 = st;
-        float2 st1 = st;
-        float2 st2 = st;
-
-        if (hasSt) {
-            cornerSts(sts, triangles, geometry, primitive, st0, st1, st2);
-            st = (1.0 - u - v) * st0 + u * st1 + v * st2;
+        if (!hit.shows) {
+            writeNoShadows(id.x, path);
+            if (writesAovs)
+                writeBackground(id.x, path);
+            endPath(id.x, path);
+            return;
         }
-
-        const float footprint = stFootprint(width, p1 - p0, p2 - p0, st1 - st0, st2 - st0, cosine);
-
-        const float4 display = surfaceColor(colors, triangles, geometry, primitive, u, v);
-        const uint flags = material.kind.z;
-        // An input reading displayColor keeps its reader's fallback in its constant, for geometry without the primvar.
-        const bool displayColor = hasDisplayColor(geometry);
-        const float3 diffuseConstant = (flags & kMaterialDiffuseFromDisplayColor) != 0 && displayColor ? display.xyz : material.diffuseColor.xyz;
-        float opacity = surfaceOpacity(textureBindings, images, texels, material, geometry, display, hasSt, st, footprint);
-        const float threshold = material.coverage.y;
-
-        if (threshold > 0.0) {
-            if (opacity < threshold) {
-                writeNoShadows(id.x, path);
-                if (writesAovs)
-                    writeBackground(id.x, path);
-                endPath(id.x, path);
-                return;
-            }
-            opacity = 1.0;
-        }
-
-        const float3 smooth = shadingNormal(surfaceNormal(normals, triangles, geometry, primitive, u, v, time), frame.w0, frame.w1, frame.w2, geometric);
-        const float3 normalConstant = float3(material.diffuseColor.w, material.emissiveColor.w, material.coverage.w);
-        const float3 tangentNormal = colorInput(material, kSlotNormal, normalConstant, hasSt, st, footprint);
-        const float3 normal = applyNormalMap(smooth, tangentNormal, p1 - p0, p2 - p0, st1 - st0, st2 - st0);
-
-        PreviewSurfaceSample surface;
-        surface.diffuseColor = colorInput(material, kSlotDiffuseColor, diffuseConstant, hasSt, st, footprint);
-        surface.specularColor = colorInput(material, kSlotSpecularColor, material.specularColor.xyz, hasSt, st, footprint);
-        const float3 emissiveConstant = (flags & kMaterialEmissiveFromDisplayColor) != 0 && displayColor ? display.xyz : material.emissiveColor.xyz;
-        surface.emissiveColor = colorInput(material, kSlotEmissiveColor, emissiveConstant, hasSt, st, footprint);
-        surface.normal = normal;
-        surface.metallic = floatInput(material, kSlotMetallic, material.surface.x, hasSt, st, footprint);
-        surface.roughness = floatInput(material, kSlotRoughness, material.surface.y, hasSt, st, footprint);
-        surface.clearcoat = floatInput(material, kSlotClearcoat, material.surface.z, hasSt, st, footprint);
-        surface.clearcoatRoughness = floatInput(material, kSlotClearcoatRoughness, material.surface.w, hasSt, st, footprint);
-        surface.opacity = opacity;
-        surface.ior = floatInput(material, kSlotIor, material.coverage.z, hasSt, st, footprint);
-        surface.useSpecularWorkflow = material.specularColor.w != 0.0;
-        surface.opacityPresence = (flags & kMaterialOpacityPresence) != 0;
-
-        albedo = surface.diffuseColor;
-        hasShading = true;
-        shading = normal;
-
-        const float3 radiance = surface.emissiveColor;
-        shaded = float4(radiance * opacity, opacity);
-        sampleLights(id.x, path, instance, surface, worldPosition, geometric, -direction);
+        sampleLights(id.x, path, instance, hit.surface, hit.position, hit.geometric, -direction);
         if (writesContinuations())
-            continuePath(id.x, path, surface, worldPosition, direction, geometric, dot(outward, direction) < 0.0);
+            continuePath(id.x, path, hit.surface, hit.position, direction, hit.geometric, dot(hit.outward, direction) < 0.0);
     } else {
         writeNoShadows(id.x, path);
         endPath(id.x, path);
@@ -826,13 +728,13 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
 
     if (!writesAovs)
         return;
-    addColor(id.x, path, shaded);
-    addEmitted(path, shaded.xyz, params.aovLayout.z);
+    addColor(id.x, path, hit.color);
+    addEmitted(path, hit.color.xyz, params.aovLayout.z);
     if (params.bounce.x > 0)
         return;
-    depthOut[id.x] = windowDepth(alongRay);
+    depthOut[id.x] = windowDepth(params.projection, params.viewZAtNear, params.viewZAtFar, hit.alongRay);
     primIdOut[id.x] = geometry.primId;
     instanceIdOut[id.x] = instanceIds[instance];
     if (params.aovs != 0)
-        writeDataAovs(id.x, geometry, instance, primitive, u, v, time, frame, worldPosition, geometric, hasShading, shading, albedo);
+        writeDataAovs(id.x, geometry, instance, primitive, u, v, time, hit.frame, hit.position, hit.geometric, hit.hasShading, hit.shading, hit.albedo);
 }

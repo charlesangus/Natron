@@ -46,4 +46,11 @@ if(NATRON_GPU)
     # Rebuilds a raster pass's hits from its visibility buffer; device addresses keep it off the CPU.
     slang_add_kernel(utility_raster_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterHits.slang ENTRY utilityRasterHits)
     target_link_libraries(NatronEngine PRIVATE utility_raster_hits)
+    # Shades an unlit raster pass's visibility buffer straight into the film, with no hits or colours in between.
+    slang_add_kernel(utility_raster_shade_accumulate ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterShadeAccumulate.slang
+                     ENTRY utilityRasterShadeAccumulate)
+    target_link_libraries(NatronEngine PRIVATE utility_raster_shade_accumulate)
+    # Builds the texel table's mips on the device from the full-size levels uploaded, sparing the host the work.
+    slang_add_kernel(utility_texture_mip ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/TextureMip.slang ENTRY utilityTextureMip)
+    target_link_libraries(NatronEngine PRIVATE utility_texture_mip)
 endif()

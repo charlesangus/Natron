@@ -48,6 +48,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
 #include "Engine/UndoCommand.h"
@@ -314,6 +315,12 @@ declareToPython(KnobHolder* holder)
     NodePtr node = nodeOfHolder(holder);
     if (node) {
         node->declarePythonFields();
+    }
+    if (dynamic_cast<Project*>(holder)) {
+        AppInstancePtr app = holder->getApp();
+        if (app) {
+            app->refreshProjectParamsInPython();
+        }
     }
 }
 
@@ -1339,6 +1346,12 @@ validateSpec(KnobHolder* holder,
     KnobIPtr other = holder->getKnobByName(spec.name);
     if (other && (other != knob)) {
         return "A parameter named " + spec.name + " already exists.";
+    }
+    if (dynamic_cast<Project*>(holder) && (!knob || (spec.name != knob->getName()))) {
+        const std::string clash = RFV::getProjectParamNameError(holder->getApp(), spec.name);
+        if (!clash.empty()) {
+            return clash;
+        }
     }
     NodeCollection* isCollection = dynamic_cast<NodeCollection*>(holder);
     if (isCollection && (!knob || (spec.name != knob->getName())) && isCollection->getNodeByName(spec.name)) {

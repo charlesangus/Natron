@@ -196,11 +196,11 @@ TEST_F(RFVPythonTest, RefusesAParameterThatCannotBeAVariable)
     ProjectPtr project = getApp()->getProject();
     EXPECT_EQ(std::vector<std::string>(1, "gain"), projectVariableNames(project));
     EXPECT_TRUE(bool(std::dynamic_pointer_cast<KnobDouble>(project->getKnobByName("gain"))));
-    // A refused parameter stays where its creator put it, and is not declared on the app.
+    // A refused parameter stays where its creator put it, and is declared on the app like any project user parameter.
     KnobIPtr press = project->getKnobByName("press");
     ASSERT_TRUE(bool(press));
     EXPECT_EQ(project->getUserPageKnob(), press->getParentKnob());
-    EXPECT_TRUE(run("assert not hasattr(" + a + ", 'press')\n", &error)) << error;
+    EXPECT_TRUE(run("assert " + a + ".press.getScriptName() == 'press'\n", &error)) << error;
     EXPECT_FALSE(bool(project->getKnobByName("nodeGain")));
 }
 

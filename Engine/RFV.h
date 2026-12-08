@@ -92,10 +92,16 @@ bool isAppAttributeName(const AppInstancePtr& app, const std::string& name);
 
 /**
  * @brief Whether a knob of the project is declared on the app's Python object as app.<name>: a
- * knob the project itself declares, or a project variable. A parameter a script made on the
- * project with the ordinary creators is not, until it is added as a variable.
+ * knob the project itself declares, or any user parameter of the project.
  **/
 bool isDeclaredOnApp(const KnobI& knob);
+
+/**
+ * @brief Why a new project user parameter cannot be named name, or an empty string when it can:
+ * every user parameter of the project is declared as app.<name>, so the name must not be a Python
+ * keyword, a built-in project parameter or any other attribute of the app object.
+ **/
+std::string getProjectParamNameError(const AppInstancePtr& app, const std::string& name);
 
 /**
  * @brief The variables the holder declares, in the order of its RFV groups and of their children.

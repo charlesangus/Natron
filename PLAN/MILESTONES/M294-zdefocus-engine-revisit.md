@@ -1,7 +1,5 @@
 # M294 - ZDefocus Engine Revisit
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
-
 Revisit ZDefocus's layered gather using whatever M291 - Defocus Reference Harness shows beats it. The candidates are Niik-l's quality ideas (`niikl/RB-2.6:Engine/Dev/PostFX/DefocusCore.cpp`):
 - splitting edge pixels into front and back samples ("Unmix", estimated from clean neighbours);
 - forced slice boundaries at depth edges;
@@ -14,7 +12,7 @@ Edge Split, Surface Edges and the `defocusError` plane join ZDefocus's `output` 
 
 Deps: M291 - Defocus Reference Harness (results), M292 - Traced Lens Bokeh, M293 - ZDefocus Debug Outputs, M473 - Lens Camera And Focus Controls, M474 - Traced Lens Creative Aberrations, M475 - Aperture Maps And Front Filter and M476 - Traced Anamorphic Bokeh (the revisited engine must keep every traced-lens feature, image stage and debug mode working).
 
-Blocked on: nothing; M291 - Defocus Reference Harness settled the direction on 2026-11-22 (user): keep layers, port fill + edge split, prototype on the CPU and re-run the harness first; reframed eclipsedBokeh; acceptance better in four scenes, no worse on grazingFloor and sharpFgBlurBg.
+Direction: M291 - Defocus Reference Harness settled the direction on 2026-11-22 (user): keep layers, port fill + edge split, prototype on the CPU and re-run the harness first; reframed eclipsedBokeh; acceptance better in four scenes, no worse on grazingFloor and sharpFgBlurBg.
 
 Inputs found during M475 - Aperture Maps And Front Filter (natron-executor-6, 2026-12-04), to measure and decide while elaborating:
 - **Kernel quantisation drops asymmetric tails.** `BokehKernel::quantised` (kTextureLevels = 32) rounds traced and textured kernel weights to multiples of peak/32 and drops tails below about peak/64 (for 3–17× fewer runs). On asymmetric kernels (Pupil Phase, coma, cat-eye) only part of the true centroid shift survives, against the rule that traced bokeh keeps its accurate character. Candidates: error-diffused quantisation, more levels for traced kernels, or a separate low-weight tail pass.
@@ -35,6 +33,126 @@ Acceptance sketch:
 - A separate LensDefocus node: not wanted (user, 2026-11-01).
 - Tilt focus, World Point, camera focus link, extra depth conventions and CleanBg: not requested (user, 2026-11-01); revisit only if the harness shows CleanBg is needed for fill quality.
 
+
+## Phase 294.1: Baseline and diagnosis
+
+- [ ] M294.P1.T1 — Refresh the harness baseline and let it score ZDefocus variants
+  - files: `Tests/Native/DefocusReference/ZDefocusCandidate.{h,cpp}`, `Tests/Native/DefocusHarness_Test.cpp`, `Tests/Native/DefocusReference/{Scenes,DefocusMetric}.{h,cpp}`, `docs/defocus/harness-results.md`
+  - approach: `ZDefocusCandidate::render` takes a list of knob overrides (script name → value), so later tasks add configurations without touching the harness. Add an `eclipsedDisc` metric: halo and edge RMSE inside a mask of the pinhole-visible discs within one foreground blur radius of the foreground edge (mask from the analytic scene). Re-run the full mode on the reframed eclipsedBokeh and refresh the report's baseline rows.
+  - verify: `ctest -R DefocusHarness` passes; the full run rewrites `results.csv`; no eclipsedBokeh row says "re-run pending".
+  - size: M
+- [ ] M294.P1.T2 — Find why ZDefocus's edge error grows with layer count
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp` (a test-only internal switch, not a knob), `docs/defocus/harness-results.md`
+  - approach: test three suspects through the harness: (a) adjacent slices of one surface occluding each other under the tent split and over-composite (`weightRow`, `compositeWorker`); (b) aliased intermediate-depth pixels isolated in their own slice at higher counts; (c) slices spread over the camera's full CoC range instead of the image's populated range (`ZDefocus::slices`). Prototype one variant per suspect (hard assignment, additive compositing of adjacent slices, populated-range spacing) and score each at 8, 16 and 32 layers.
+  - verify: the report gains a section naming the cause with numbers, and one variant under which grazingFloor and aliasedEdge edge RMSE do not rise from 8 to 16 to 32 layers.
+  - size: L
+- [ ] M294.P1.T3 — Find where the gather loses light
+  - files: `Tests/Native/NativeZDefocus_Test.cpp`, `docs/defocus/harness-results.md`
+  - approach: render a lone highlight on black and on constant alpha with a plain, Pupil Phase ramp, coma and cat-eye traced kernel, and total the image after each stage: kernel sum, cell gather, centroid split and bilinear blend, band crop to the halo, finish divide. Reproduce M475's −1.3% / −5.5% / +2.5% and attribute each to a stage.
+  - verify: the per-stage losses in the report add up to the measured totals within 0.1%; the test records today's totals as expected values.
+  - size: M
+
+## Phase 294.2: CPU prototype (user, 2026-11-22: prototype on the CPU and re-run the harness before GPU work)
+
+- [ ] M294.P2.T1 — Edge split on the CPU path
+  - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/ZDefocusEdgeSplit.{h,cpp}` (new), `Tests/Native/NativeZDefocus_Test.cpp`
+  - approach: an `edgeSplit` choice (Off / Snap / Unmix), label "Edge Split". A per-pixel pass finds depth-edge pixels and estimates front/back colour and front coverage from clean neighbours (as Niik-l's Unmix). `ZDefocusState` grows a second sample per pixel (slice, weight, colour); `weightRow` and the prefix rows read it. While on, the GPU recorder returns eStatusFailed until P5.T1.
+  - verify: a unit test on a synthetic aliased two-depth edge recovers front coverage within 0.02; harness aliasedEdge edge RMSE ≤ 0.027 (baseline 0.03526) with no regression on grazingFloor or sharpFgBlurBg.
+  - size: L
+- [ ] M294.P2.T2 — Fill behind nearer slices on the CPU path
+  - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/ZDefocusFill.{h,cpp}` (new), `Tests/Native/NativeZDefocus_Test.cpp`
+  - approach: a `fillBehind` bool, label "Fill Behind". Per slice, fill holes only within the band where nearer slices' blur can reveal them, with an alpha-weighted distance-transform extension of the slice's own colour, using the same jump-flood algorithm P5.T2 will run on the GPU.
+  - verify: harness blurFgSharpBg edge RMSE ≤ 0.035 (baseline 0.060859) and hole energy below 0.011349, with no regression on grazingFloor or sharpFgBlurBg; a unit test checks fill is a no-op with nothing nearer.
+  - size: L
+- [ ] M294.P2.T3 — Apply the layer-count fix from P1.T2
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp`
+  - approach: make the variant P1.T2 recommends the engine's only behaviour. The PM re-briefs this task from P1.T2's finding before dispatch.
+  - verify: harness edge RMSE does not rise from 8 to 16 to 32 layers in any scene; `NativeZDefocus` changes are explained.
+  - size: L
+- [ ] M294.P2.T4 — Re-run the harness and check it with the user
+  - files: `docs/defocus/harness-results.md`, at most 10 crops under `docs/defocus/harness/` (half-float, ≤256 px)
+  - approach: score the prototype (Off / Snap / Unmix × fill on/off) against the baseline, state the acceptance check per scene, and recommend defaults for Edge Split and Fill Behind.
+  - verify: edge RMSE better on blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh, and no worse on grazingFloor and sharpFgBlurBg; the `eclipsedDisc` halo falls; report and crops sent to the user and their go-ahead for GPU work recorded in ## Decisions.
+  - size: M
+
+## Phase 294.3: Auto layers
+
+- [ ] M294.P3.T1 — Auto layer count (`layers` 0) with empty-slice skipping
+  - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}` (layers knob, `slices()`), `Tests/Native/NativeZDefocus_Test.cpp`
+  - approach: at 0, derive the slice count from the user-chosen step rule (see Decisions) over the CoC range, from parameters alone so the GPU needs no readback. Skip slices with no members in the render window via a per-slice occupancy mask written by the CoC pass. Knob minimum 0, default 0 (no backward compatibility).
+  - verify: on a depth ramp of highlights, Auto matches a 128-layer render within 1% L1 per row with no step in an R-channel derivative plot; every harness scene at Auto is within 2% of the best fixed count.
+  - size: L
+
+## Phase 294.4: Kernel fidelity and light conservation (CPU)
+
+- [ ] M294.P4.T1 — Light-conserving gather for spatially varying kernels
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/BokehKernel.{h,cpp}`
+  - approach: fix the stage(s) P1.T3 blames; the expected fix is scatter-equivalent normalisation (gather a constant 1 with the transposed cell kernels and divide the source by it before the slice's gather), only for traced, aperture and aberration kernels.
+  - verify: P1.T3's lone-highlight totals within ±0.2% for plain, Pupil Phase, coma and cat-eye kernels, and on constant alpha.
+  - size: L
+- [ ] M294.P4.T2 — Keep asymmetric tails through quantisation
+  - files: `Engine/Nodes/Filter/BokehKernel.{h,cpp}` (`quantised`, kTextureLevels), `Tests/Native/BokehKernel_Test.cpp`
+  - approach: measure a residual tail pass (weights below peak/64 quantised against the tail's own peak into extra runs) against more levels for traced kernels, and ship the cheaper one that meets the bound; error diffusion is the fallback.
+  - verify: the quantised centroid keeps ≥95% of the exact kernel's centroid shift and its second moment is within 2% for Pupil Phase, coma and cat-eye fixtures; the run-count increase is recorded.
+  - size: M
+
+## Phase 294.5: GPU residency
+
+- [ ] M294.P5.T1 — Edge split on the GPU
+  - files: `Engine/Gpu/Kernels/zdefocus.slang`, `Engine/Nodes/Filter/ZDefocus.cpp` (`recordPassesGpu`), `Tests/Native/NativeZDefocusGpu_Test.cpp`
+  - approach: one classification compute pass writing the second sample, mirroring `ZDefocusEdgeSplit`.
+  - verify: GPU/CPU parity on aliasedEdge and blurFgSharpBg at the existing ZDefocus GPU tolerance, with no CPU fallback logged.
+  - size: L
+- [ ] M294.P5.T2 — Fill on the GPU by jump flooding
+  - files: as P5.T1
+  - approach: log2(size) jump-flood passes per slice with holes, limited to the holes' bounding box, then the alpha-weighted local gather; no readback.
+  - verify: parity with P2.T2 on blurFgSharpBg and eclipsedBokeh.
+  - size: L
+- [ ] M294.P5.T3 — Layer fix, occupancy skip and light normalisation on the GPU
+  - files: as P5.T1
+  - approach: mirror P2.T3, P3.T1's occupancy mask (empty slices exit early) and P4.T1's normalisation pass.
+  - verify: parity on every harness scene and on the traced Pupil Phase fixture.
+  - size: L
+- [ ] M294.P5.T4 — VRAM budget instead of fixed GPU size limits; cancel between slices
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp` (`kGpuMaxHalo`, `kGpuMaxLensBytes`, `fitsGpu`), `Engine/Gpu/Kernels/zdefocus.slang`
+  - approach: find what bounds the 256 px halo (block prefix, run tables) and raise it or tile the gather so the only limit is a VRAM budget; check abort between slice dispatches.
+  - verify: a 4K wide22 traced render at Max Size 256 runs fully on the GPU and matches the CPU; an abort mid-render returns before the next slice.
+  - size: L
+
+## Phase 294.6: Debug outputs and docs
+
+- [ ] M294.P6.T1 — Edge Split output and `defocusError` plane
+  - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}` (output choice), `Engine/Gpu/Kernels/zdefocus.slang`, `Tests/gui/m293_zdefocus_debug_outputs.py`, `Tests/Native/NativeZDefocus{,Gpu}_Test.cpp`
+  - approach: Edge Split shows front coverage; `defocusError` holds R = filled fraction, G = clamped by Max Size; both ignore Mask and Mix like M293's outputs. Surface Edges is dropped (it only shows P/N decisions, which are not ported).
+  - verify: CPU/GPU parity tests; a remote `--gui` run of the script; screenshots approved by the user.
+  - size: M
+- [ ] M294.P6.T2 — Update the node docs
+  - files: `Engine/Nodes/Filter/docs/ZDefocus.md`, knob tooltips
+  - approach: document Edge Split, Fill Behind, Auto layers and the new outputs; labels match script names; no other applications named.
+  - verify: a reviewer checks the docs against the knobs.
+  - size: M
+
+## Phase 294.7: Regression bound and performance
+
+- [ ] M294.P7.T1 — Harness numbers as a ctest bound
+  - files: `Tests/Native/DefocusHarness_Test.cpp`
+  - approach: a CI mode at 256×144 with 64 samples asserts per-scene edge RMSE ≤ recorded × 1.05 for the shipped defaults, and strictly below the P1.T1 baseline in the four scenes; debug-CI runtime under 120 s.
+  - verify: `ctest -R DefocusHarness` passes in PR CI's debug leg.
+  - size: M
+- [ ] M294.P7.T2 — Re-record goldens with explanations
+  - files: `Tests/fixtures/native-golden/ZDefocus/*`
+  - approach: re-record only changed goldens and explain in the PR why each moved (fill, split, layer fix, normalisation, tails).
+  - verify: `NativeZDefocus`, `NativeZDefocusGpu`, `BokehKernel`, `LensTable*` pass.
+  - size: M
+- [ ] M294.P7.T3 — Benchmark before and after
+  - files: `tools/bench/zdefocus_focus_rack.py` (a 4K, 256 px, zero-alpha-background preset)
+  - approach: main and the branch in one sitting on the N100 and the GPU host, CPU and GPU, within the 30 min bench budget; look into M475's 8× slowdown on a zero-alpha background.
+  - verify: numbers recorded in ## Decisions; no timing gate.
+  - size: M
+
+**Verification gate:** build and ctest green, including the DefocusHarness bound, DefocusReference, NativeZDefocus{,Gpu}, BokehKernel and LensTable*; the full harness report shows better edge RMSE in blurFgSharpBg, aliasedEdge, highlightsBehindEdge and eclipsedBokeh and no worse in grazingFloor and sharpFgBlurBg, and the user has it; a remote `--gui` gate runs `m293_zdefocus_debug_outputs.py` with screenshots approved; bench numbers recorded; every traced-lens, aperture, front-filter, anamorphic and debug-output test green on CPU and GPU.
+
 ## Decisions
 
 - 2026-11-01 — **GPU residency (user, /cat-plan):** asked whether the GPU should do only the scatter, as Niik-l's does, the user chose fully GPU-resident.
+- 2026-12-08 — Elaborated (PM, opus consultant). Code lives on feature/f13-zdefocus-rework. Open for the user before the named tasks: the Auto step rule (P3.T1), the performance budget (P7.T3) and whether light normalisation's cost is acceptable (P4.T1). P2.T3 is re-briefed from P1.T2's finding. M478 may touch BokehKernel/LensTable (P4.T2 rebase risk).

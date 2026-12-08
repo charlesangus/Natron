@@ -1072,7 +1072,11 @@ protected:
                 }
             }
         }
-        EXPECT_GT(compared, 3 * 3 * Paint::kPageTexels * 4);
+        if (premultiplied) {
+            EXPECT_EQ(compared, 3 * 3 * Paint::kPageTexels * 4) << "a premultiplied texture composes the painted pages only";
+        } else {
+            EXPECT_GT(compared, 3 * 3 * Paint::kPageTexels * 4) << "the fill band grows the rectangles past the painted pages";
+        }
         if (premultiplied) {
             EXPECT_EQ(0, filled) << "a premultiplied texture is not filled";
         } else {

@@ -256,7 +256,7 @@ TEST(NodeCategoryDomain, GeometryGroupingIsNative3D)
     NodeCategoryEnum category = eNodeCategoryOther;
     std::list<std::string> grouping;
 
-    grouping.push_back(PLUGIN_GROUP_GEOMETRY);
+    grouping.push_back(PLUGIN_GROUP_GEOMETRY_ROOT);
     ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
     EXPECT_EQ(eNodeCategoryNative3D, category);
 }

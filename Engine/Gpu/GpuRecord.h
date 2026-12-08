@@ -119,10 +119,10 @@ public:
     // Ends rendering. Storage writes of the draws are visible to later dispatches and copies.
     GpuStatus endRaster();
 
-    // Copies the attachment of the last endRaster() into the start of `dst`, texels tightly packed as
-    // GpuTexture::packedBytes() counts them, visible to later dispatches, draws and copies and to the host
-    // once the work is done.
-    GpuStatus copyToImage(const GpuBuffer& dst);
+    // Copies the attachment of the last endRaster() into `dst` from byte `offset` on, a multiple of the texel's
+    // size, texels tightly packed as GpuTexture::packedBytes() counts them, visible to later dispatches, draws and
+    // copies and to the host once the work is done.
+    GpuStatus copyToImage(const GpuBuffer& dst, VkDeviceSize offset = 0);
 
     // The halves of a queue-family ownership transfer of a buffer range between a compute context and a raster
     // context: the context that used the range last releases it, and the one that uses it next, submitted to
@@ -183,6 +183,12 @@ public:
     // Orders earlier dispatches' storage writes before later dispatches' storage reads and writes, and before the
     // predicate reads of later conditional blocks.
     void computeBarrier();
+
+    // Orders every dispatch, copy, fill and draw recorded before it, and the predicate reads of conditional blocks,
+    // before every one recorded after it, their writes visible to later reads and writes: a scratch buffer handed
+    // to later work in the same command buffer may then be overwritten by a fill or copy too. Nothing inside a
+    // raster pass.
+    void workBarrier();
 
     // Opens a block whose dispatches the device discards unless the 32-bit word at `offset` in `predicate` is
     // non-zero when it reaches the block; copies, fills and barriers in it still run. Blocks do not nest and must

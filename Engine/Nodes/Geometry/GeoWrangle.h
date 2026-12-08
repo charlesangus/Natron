@@ -106,9 +106,10 @@ public:
                        "and write its attributes and groups and edit its topology. Second reads "
                        "a second geometry. The ch functions read the node's user parameters; "
                        "Create Parameters adds the ones the snippet names.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_SCRIPT,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoWrangle.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kGeoWrangleInputs,

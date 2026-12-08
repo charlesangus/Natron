@@ -192,6 +192,7 @@ set(Tests_SOURCES
     KnobQueuedValueChange_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
+    NodeAutoConnect_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
     NodeConvert_Test.cpp
@@ -517,6 +518,7 @@ set(GuiTests_SOURCES
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp
+    SceneViewportCamera_Test.cpp
     ShuffleMatrix_Test.cpp
     SpinBox_Test.cpp
     StallMonitor_Test.cpp
@@ -539,7 +541,7 @@ set(GuiTests_SOURCES
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp SceneViewportCamera_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui
@@ -632,6 +634,9 @@ if(Python3_Interpreter_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/bench/gui/compare.py --self-test)
     add_test(NAME TabTabTabPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/run_tabtabtab_tests.py)
+    add_test(NAME NodeIconCentring
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/icons/recentre_icons.py
+                     --check ${CMAKE_SOURCE_DIR}/Gui/Resources/Images/NativeNodes)
     add_test(NAME ShaderManifestPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/test_shader_manifest.py)
     add_test(NAME ShaderDocsPython

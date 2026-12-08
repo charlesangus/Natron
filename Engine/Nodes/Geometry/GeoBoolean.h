@@ -200,9 +200,10 @@ public:
         .description = "Combine, intersect, subtract or split polygon solids and surfaces: the union, intersection or "
                        "difference of the polygons of A and B, the pieces they cut each other into, or the regions "
                        "picked by how deeply A and B nest.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoBoolean.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

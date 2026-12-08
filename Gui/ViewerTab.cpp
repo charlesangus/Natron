@@ -1935,12 +1935,15 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     if (!ok) {
         _imp->sceneViewport->setError(QString::fromStdString(error));
+        _imp->sceneCookErrorShown = true;
 
         return;
     }
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
-        if (!changed && onlyNewGeometry) {
+        // A failed cook took the scene off the view, and the good cook after it may serve the
+        // very detail shown before the failure, from the cache: it is new to the view all the same.
+        if (!changed && onlyNewGeometry && !_imp->sceneCookErrorShown) {
             return;
         }
     }
@@ -1954,6 +1957,7 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     _imp->sceneViewport->setSceneEvaluatedFor(loadSet, reach);
     _imp->sceneViewport->setScene(scene, frame, fps);
+    _imp->sceneCookErrorShown = false;
 }
 
 void

@@ -1265,12 +1265,15 @@ TEST_F(SceneViewportStorm, LooksThroughAStageCamera)
     EXPECT_TRUE(isBackground(pixel(through, 200, 40))) << pixel(through, 200, 40);
     EXPECT_EQ(std::string("/World/Box"), _renderer.pick(69, 187, kSize, kSize));
 
-    // Moving the camera goes back to the free one.
+    // Moving the camera hands its pose to the free one, which draws what the camera drew.
     _renderer.tumble(0., 0.);
     EXPECT_EQ(std::string(), _renderer.getLookThroughCamera());
+    const QImage handedOff = render();
+    EXPECT_TRUE(isReddish(pixel(handedOff, 69, 187))) << "box through the free camera: " << pixel(handedOff, 69, 187);
+    EXPECT_TRUE(isBackground(pixel(handedOff, 200, 40))) << pixel(handedOff, 200, 40);
     _renderer.setLookThroughCamera("/World/NoSuchCamera");
     const QImage fallback = render();
-    EXPECT_TRUE(isReddish(pixel(fallback, 128, 128))) << "an unknown camera looks through the free one";
+    EXPECT_TRUE(isReddish(pixel(fallback, 69, 187))) << "an unknown camera looks through the free one";
 }
 
 // A locked camera's move is drawn from a transform the renderer is handed, with the stage

@@ -132,9 +132,10 @@ public:
         .description = "Create or edit a named group of points, primitives, vertices or edges: "
                        "by element numbers, existing groups and attribute comparisons, by a "
                        "bounding box or sphere, or both.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoGroup.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

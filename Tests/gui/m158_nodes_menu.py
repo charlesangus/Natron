@@ -205,7 +205,8 @@ try:
         buttons = []
         for a in bar.actions():
             w = bar.widgetForAction(a)
-            if w is not None and hasattr(w, "menu") and gt.menu_of(w) is not None:
+            if w is not None and hasattr(w, "menu") and gt.menu_of(w) is not None \
+                    and w.objectName() != "toolbarModeButton":
                 buttons.append(w)
         return buttons
 

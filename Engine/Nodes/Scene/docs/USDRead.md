@@ -67,7 +67,7 @@ primitive merged with the read, which keep their own draw.
   Groups and Components are Models), and boxes that prim.
 - **Geometry** draws the top-level prims' geometry, as far as their payloads
   are loaded.
-- **Load + Draw** draws their geometry and has each viewer load every payload
+- **Geometry (Load Payloads)** draws their geometry and has each viewer load every payload
   below them.
 
 Both walks stop at an unloaded payload, which is boxed where it is. These are

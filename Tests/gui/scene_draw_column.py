@@ -8,7 +8,7 @@ The column is found by its header, "Draw State". The script checks:
   - with nothing set in the viewer, /World reads Geometry set by the USDRead's Initial Draw, and every
     row below it reads Geometry, inherited: italic and dimmed;
   - each of the five states, picked in the cell's editor on /World/B, reads back in the cell as
-    set, reaches the viewer, and a BBox row is boxed there; Load + Draw, picked after Geometry, draws
+    set, reaches the viewer, and a BBox row is boxed there; Geometry (Load Payloads), picked after Geometry, draws
     the same and posts nothing;
   - a row that inherits BBox looks unlike a row set to BBox;
   - with /World boxed, Geometry on /World/A/Deep/Leaf from the row menu switches /World, /World/A and
@@ -20,7 +20,7 @@ The column is found by its header, "Draw State". The script checks:
   - showing Other, by following the node selection, the column still edits Viewer1.
 
 Screenshots for sign-off: scene-column-default, scene-column-bbox, scene-column-expand,
-scene-column-geometry, scene-column-loadAndDraw, scene-column-hide, scene-column-inherited,
+scene-column-geometry, scene-column-geometryLoad, scene-column-hide, scene-column-inherited,
 scene-column-deep-geometry, scene-column-clear-below, scene-column-reset, scene-column-other-node.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
@@ -45,7 +45,7 @@ B = "/World/B"
 C = "/World/C"
 ROWS = [WORLD, A, DEEP, LEAF, B, C]
 # Script name and the label the column shows, in the editor's order.
-STATES = [("bbox", "BBox"), ("passThrough", "Pass Through"), ("geometry", "Geometry"), ("loadAndDraw", "Load + Draw"), ("hide", "Hide")]
+STATES = [("bbox", "BBox"), ("passThrough", "Pass Through"), ("geometry", "Geometry"), ("geometryLoad", "Geometry (Load Payloads)"), ("hide", "Hide")]
 
 SCENE = """#usda 1.0
 (
@@ -377,11 +377,11 @@ try:
         for name, label in STATES:
             before = posted()
             check(pick_in_editor(B, label), "the editor of /World/B offers %s" % label)
-            if name == "loadAndDraw":
+            if name == "geometryLoad":
                 # It follows Geometry, and with no payload to load both draw alike, so the viewer has
                 # nothing to post; the column below reads the state back from the viewer itself.
                 yield ("sleep", SETTLE_MS)
-                check(posted() == before, "Load + Draw after Geometry on /World/B posts nothing (%d, was %d)" % (posted(), before))
+                check(posted() == before, "Geometry (Load Payloads) after Geometry on /World/B posts nothing (%d, was %d)" % (posted(), before))
             else:
                 ok = yield from reached(before)
                 check(ok, "%s on /World/B reaches the viewer" % label)
@@ -449,7 +449,7 @@ try:
             check(shown(path)[0] == "BBox" and shown(path)[1], "%s is cleared and inherits BBox (%r)" % (path, shown(path)))
         save("scene-column-clear-below")
         before = posted()
-        check(pick_in_editor(A, "Load + Draw"), "Load + Draw on /World/A")
+        check(pick_in_editor(A, "Geometry (Load Payloads)"), "Geometry (Load Payloads) on /World/A")
         yield from reached(before)
         before = posted()
         check(pick_in_editor(WORLD, "Reset to Graph"), "Reset to Graph on /World")

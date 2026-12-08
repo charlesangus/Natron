@@ -835,7 +835,7 @@ pieceMatching(const GeoDetail& source,
     matching->target = target.findAttribute(eGeoAttribClassPoint, name);
     const PieceKindEnum targetKind = pieceKind(matching->target);
     if (targetKind == ePieceKindNone) {
-        return fail("The Target points have no integer or string attribute \"" + name + "\" to use as the Piece Attribute.");
+        return fail("The Points have no integer or string attribute \"" + name + "\" to use as the Piece Attribute.");
     }
     matching->source = source.findAttribute(eGeoAttribClassPrimitive, name);
     matching->sourceClass = eGeoAttribClassPrimitive;
@@ -850,7 +850,7 @@ pieceMatching(const GeoDetail& source,
             return true;
         }
 
-        return fail("The Source has no primitive or point attribute \"" + name + "\" to match the Target's.");
+        return fail("The Prototype has no primitive or point attribute \"" + name + "\" to match the Points'.");
     }
     if (pieceKind(matching->source) != targetKind) {
         return fail("The Piece Attribute \"" + name + "\" must be an integer on both inputs or a string on both.");
@@ -1479,7 +1479,7 @@ GeoCopyToPoints::initializeKnobs()
     };
 
     _sourceGroup = createString(tr("Source Group"), kGeoCopyToPointsParamSourceGroup,
-                                tr("The part of the Source to copy: a group pattern (group names, globs, element numbers, "
+                                tr("The part of the Prototype to copy: a group pattern (group names, globs, element numbers, "
                                    "@attr comparisons, ! and ^). Selected primitives bring the points they use; selected "
                                    "points bring the primitives all of whose points are selected. Empty copies all of it."),
                                 std::string());
@@ -1490,24 +1490,24 @@ GeoCopyToPoints::initializeKnobs()
                        tr("Points or primitives, from the groups and attributes the pattern names; primitives when it "
                           "names neither.")
                            .toStdString()),
-          ChoiceOption("points", tr("Points").toStdString(), tr("The pattern selects Source points.").toStdString()),
-          ChoiceOption("primitives", tr("Primitives").toStdString(), tr("The pattern selects Source primitives.").toStdString()) },
+          ChoiceOption("points", tr("Points").toStdString(), tr("The pattern selects Prototype points.").toStdString()),
+          ChoiceOption("primitives", tr("Primitives").toStdString(), tr("The pattern selects Prototype primitives.").toStdString()) },
         (int)eGeoCopySourceGroupTypeGuess);
     _targetGroup = createString(tr("Target Group"), kGeoCopyToPointsParamTargetGroup,
-                                tr("The Target points to copy onto: a group pattern (group names, globs, element numbers, @attr comparisons, "
+                                tr("The Points to copy onto: a group pattern (group names, globs, element numbers, @attr comparisons, "
                                    "! and ^). Empty copies onto every point."),
                                 std::string());
 
     GeoAttribOps::geoOpsAddSeparator(this, page, "pieceSeparator");
     _usePieceAttribute = createToggle(tr("Use Piece Attribute"), kGeoCopyToPointsParamUsePieceAttribute,
-                                      tr("Copies onto each Target point only the piece of the Source whose Piece Attribute "
-                                         "matches the point's, instead of the whole Source."),
+                                      tr("Copies onto each point only the piece of the Prototype whose Piece Attribute "
+                                         "matches the point's, instead of the whole Prototype."),
                                       false);
     _pieceAttribute = createString(tr("Piece Attribute"), kGeoCopyToPointsParamPieceAttribute,
-                                   tr("An integer or string attribute of the Target points naming the piece each one takes. "
-                                      "The Source's pieces are its primitives with that primitive attribute, else its points "
+                                   tr("An integer or string attribute of the Points naming the piece each one takes. "
+                                      "The Prototype's pieces are its primitives with that primitive attribute, else its points "
                                       "with that point attribute and the primitives all of whose points share a value. With "
-                                      "an integer and no such Source attribute, the value numbers the Source primitive to copy. "
+                                      "an integer and no such Prototype attribute, the value numbers the Prototype primitive to copy. "
                                       "A point whose value matches no piece gets no copy."),
                                    "variant");
 
@@ -1519,8 +1519,8 @@ GeoCopyToPoints::initializeKnobs()
                                              "points."),
                                           true);
     _useImplicitNormal = createToggle(tr("Use Implicit Normal"), kGeoCopyToPointsParamUseImplicitNormal,
-                                      tr("When the Target points have no N, orient or transform, aims each copy's +Z along "
-                                         "the Target's vertex normals at its point, else the normal of its surface there."),
+                                      tr("When the Points have no N, orient or transform, aims each copy's +Z along "
+                                         "the Points' vertex normals at its point, else the normal of its surface there."),
                                       true);
 
     const KnobGroupPtr packingGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Packing"), "packing", false);
@@ -1556,7 +1556,7 @@ GeoCopyToPoints::initializeKnobs()
     KnobAttributeRulesPtr rules = createKnob<KnobAttributeRules>(tr("Target Attributes").toStdString());
     rules->setName(kGeoCopyToPointsParamTargetAttributes);
     rules->setHintToolTip(
-        tr("How the Target point attributes and point groups reach the copies. Each enabled rule names attributes and "
+        tr("How the Points' attributes and point groups reach the copies. Each enabled rule names attributes and "
            "groups (names separated by spaces or commas, * and ? wildcards, ^ leaves a name out), the elements of each copy "
            "they go to, and how they combine with what the copy already has: copy replaces it, multiply, add and subtract "
            "combine numbers component by component and intersect, unite or subtract groups, and nothing leaves it. The last "
@@ -1679,7 +1679,7 @@ GeoCopyToPoints::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetailConstPtr target = args.getInputDetail(1);
     if (!source || !target) {
         if (errorMessage) {
-            *errorMessage = tr("GeoCopyToPoints needs geometry on both its Source and Target inputs.").toStdString();
+            *errorMessage = tr("GeoCopyToPoints needs geometry on both its Prototype and Points inputs.").toStdString();
         }
 
         return eStatusFailed;

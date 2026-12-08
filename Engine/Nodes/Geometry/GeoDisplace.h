@@ -132,9 +132,10 @@ public:
         .description = "Push points along their normals (N) by a noise evaluated at their position, or by the Image "
                        "input sampled at their texture coordinates (uv). Normals are computed first when the input "
                        "has none, and can be recomputed from the displaced surface afterwards.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoDisplace.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

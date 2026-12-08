@@ -28,7 +28,7 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
 
 ## Phase 845.1: Per-texel brushes
 
-- [ ] M845.P1.T1 — Eraser, Dodge, Burn and Reveal from the base
+- [x] M845.P1.T1 — Eraser, Dodge, Burn and Reveal from the base
   - files: `Engine/Gpu/Kernels/paint_dabs.slang`, `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Nodes/Scene/TexelSplat.cpp` (backend brush filter)
   - approach: extend the dab kernel's blend with the Eraser (target = base), Dodge and Burn (`MergeOps::eColorDodge`/`eColorBurn` as `mergeRow` computes them), and Reveal from the base (`over(base, below)`) cases. The base pages come from `Context::base`, uploaded per page on first touch beside the paint pages. Eraser's touched update follows `touched * (1 - m)` as at ~1478. Enable these types in the backend filter.
   - verify: `Tests/Scene/GpuTexelSplatParity_Test.cpp` gains these four types in its `INSTANTIATE_TEST_CASE_P` list and passes within the Solid tolerance on lavapipe.
@@ -36,25 +36,25 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
 
 ## Phase 845.2: Brushes that read the surface or the view
 
-- [ ] M845.P2.T1 — View-space surface map
+- [x] M845.P2.T1 — View-space surface map
   - files: `Engine/Gpu/Kernels/paint_depth.slang` (or a new `paint_view.slang`), `Engine/Gpu/GpuTexelPaint.{h,cpp}`
   - approach: alongside the paint-camera depth map, write mesh, triangle and barycentrics per view pixel into a uint attachment (`beginRasterUint` with depth). A view sample at paint-space (x, y) then resolves to a surface point and its st on the device, as `Setup::raycast` does on the CPU. Bilinear or nearest choice follows `sampleView`.
   - verify: `Tests/Scene/GpuTexelPaint_Test.cpp` compares the map's hits with `PaintMeshIndex::raycast` over a grid of view points on the self-occluding cube. Triangles match except on edges, and positions match within 1e-4 world units.
   - size: M
 
-- [ ] M845.P2.T2 — Clone and Reveal through samplers
+- [x] M845.P2.T2 — Clone and Reveal through samplers
   - files: `Engine/Gpu/Kernels/paint_dabs.slang`, `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Nodes/Scene/PaintThrough.{h,cpp}`, `Engine/Nodes/Scene/PaintThroughProjection.{h,cpp}` (`ThroughSampler` implementations)
   - approach: Clone projects each texel's position into the view, applies `sourceTransform` and samples one of three sources. From paint, it reads the paint through the P2.T1 map and the atlas, after the earlier dabs of the stroke. From the base (`cloneFromBase`), it reads the base pages the same way. Through a sampler, it reads the sampler's image. Reveal through a sampler uses `samplePaint` (screen) or `sampleWorld` (projection). Each `ThroughSampler` gains a way to hand its image and mapping to the device as a texture, uploaded once per stroke. Clone from paint reads the paint as earlier dabs left it, so its dabs run in dependency-ordered batches: a batch never reads texels it writes.
   - verify: parity cases for Clone (paint, base, through) and Reveal (screen, world) pass within the Solid tolerance. A Clone stroke whose source overlaps its own path matches the CPU.
   - size: L
 
-- [ ] M845.P2.T3 — Blur and Sharpen
+- [x] M845.P2.T3 — Blur and Sharpen
   - files: `Engine/Gpu/Kernels/paint_blur.slang` (new), `Engine/Gpu/GpuTexelPaint.{h,cpp}`
   - approach: port `blurAt`'s surface Gaussian (`effectStrength` in paint-space pixels scaled by `worldPerUnit`, sampled over the texel's triangle neighbourhood as the CPU walks it) to a kernel reading the paint as earlier dabs left it. Sharpen is `below + (below - blurred)`. Dabs whose footprints overlap run in successive dispatches with a barrier between them.
   - verify: parity cases for Blur and Sharpen pass within the Solid tolerance, including a stroke across a UV seam.
   - size: L
 
-- [ ] M845.P2.T4 — Smear
+- [x] M845.P2.T4 — Smear
   - files: `Engine/Gpu/Kernels/paint_smear.slang` (new), `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Nodes/Scene/TexelSplat.cpp` (`smearDabs` ~1500)
   - approach: keep `smearDabs` on the host. Run one dispatch per smear dab over its footprint, with a barrier between dispatches. Each texel samples the view at its projection shifted by the dab's from − to through the P2.T1 map, reading the paint as left by every earlier dab, and blends as the CPU does. Batch the dispatches into one submit per `paint()`, so the per-dab cost is a dispatch, not a submit.
   - verify: parity cases for Smear (Build Up on and off, over an occlusion edge) pass within the Solid tolerance. A 100-dab smear's GPU time per dab is recorded in Decisions.
@@ -75,3 +75,4 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
 - 2026-12-07 — The 33/16/50 ms p95 targets apply to every brush, not only Solid (user, 2026-12-07).
 - 2026-12-08 — Spec correction from the CPU code: Clone (P2.T2) and Blur/Sharpen (P2.T3) read the paint as it was before the stroke, not as earlier dabs left it — `layMasked` builds its `Sampler` on `before` with no overlay, gathers the mask over all dabs, then lays each texel once. The GPU follows the CPU, so no dependency-ordered or per-dab dispatches are needed for them; each `layDabs` runs a probe pass that marks the source pages, the host uploads them, then one blend pass. The Assumptions line about exact dab order applies only to Smear. Blur/Sharpen's off-triangle Gaussian samples use Embree rays on the CPU; the GPU uses a stackless device BVH over the drawn triangles, built on the first blur/sharpen stroke after a mesh change.
 - 2026-12-08 — P1.T1 (913306e110): Eraser, Dodge, Burn, Reveal from the base. Gate 48031571240 failed parity only on Burn (up to 27 half steps on near-zero outputs, |Δ| ~1e-6) and one Eraser touched value: the dab mask is computed in float on the GPU and in double on the CPU (a few to ~20 float epsilons), amplified where Burn cancels to near 0. The parity test now accepts per channel max(1 half step, 64 float eps × max(1, |below|, |target|)) and counts those texels apart. P2.T1 view map (487b1b9a75), P2.T2 Clone/Reveal through (03373c2d2d; view map drawn over the region the source transform reaches so off-screen sources match the CPU, larger than device limits → "too large for the GPU" fallback), P2.T3 Blur/Sharpen (42970fa091).
+- 2026-12-08 — P1.T1-P2.T4 done; gate 48068344633 on e33e9807e6 green: ctest 1367/1367 on lavapipe (GpuTexelSplatParity covers Solid, Eraser, Dodge, Burn, Reveal, Clone paint/base/through/overlapping/beside/along-path/off-view, Reveal through screen and camera, Blur, Sharpen, Smear on four scenes), nine paint GUI scripts pass. Getting there: Smear parity first ran on 3-point paths that produced a single smear dab, so the test now uses dense paths; the GPU's view lookup (four view-map pixels) missed thin corner triangles the CPU's Embree ray hits, which Smear compounded across dabs (up to 0.37), so view samples and Smear visibility now ray-cast a device BVH with a watertight Plücker test ported from Embree's robust intersector (the earlier 1e-5 outward edge margin made a silhouette occluder block a source the CPU sees). Review round 1 (no blocking defects): sources/BVH/host geometry now released with the meshes; a missed Clone source restores the pre-stroke texel exactly as the CPU does. Smear takes two submits per batch of dabs (probe, then lay). P3.T1 per-brush GPU-VM bench next.

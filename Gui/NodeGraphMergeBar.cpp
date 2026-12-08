@@ -278,7 +278,12 @@ NodeGraphMergeBar::refresh()
         // named are the overlay's.
         const bool update = gui->hasPendingTemplateUpdate();
         if (update) {
-            _counts->setText(tr("the update adds %1 (blue), changes %2, removes %3 (red), moves %4").arg(removed).arg(changed).arg(added).arg(moved));
+            _counts->setText(tr("the update adds %1 (blue), changes %2, removes %3 (red), moves %4, keeps %5 local edits (green)")
+                                 .arg(removed)
+                                 .arg(changed)
+                                 .arg(added)
+                                 .arg(moved)
+                                 .arg(summary->kept.size()));
         } else {
             _counts->setText(tr("%1 added, %2 changed, %3 removed, %4 moved").arg(added).arg(changed).arg(removed).arg(moved));
         }

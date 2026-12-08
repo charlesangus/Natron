@@ -9,9 +9,10 @@ context menu's Add to Template, and Publish writes grade_v002.ntpz. Another temp
 defined and published from Python in its own folder.
 
 Reopening the artist's project, the Template node shows version 2 as newer and offers both published
-versions, newest first, as its Target Version; its knobs are in Template, Publish, Update and Members
-groups. Update to Latest first shows the update as the node graph's comparison and changes nothing;
-the preview marks Local as moved out of Blur3's way. Apply Update on the merge bar takes Blur1's size
+versions, newest first, as its Target Version; its knobs are in Template Info, Publishing, Template
+Update and Members groups. Update to Latest first shows the update as the node graph's comparison and changes nothing;
+the preview marks Local as moved out of Blur3's way and Blur2, whose size edit the update keeps, in
+the local green, which the merge bar counts. Apply Update on the merge bar takes Blur1's size
 and Blur3 from version 2, puts Blur3 where its ghost was, pushes Local down so that no two nodes
 overlap, keeps the artist's Blur2 size, raises no conflict, and shows a report of what it changed that is also written next to the
 project. The report's Undo Update undoes the update, and the push, in one step and takes its entry out of the
@@ -52,8 +53,8 @@ TEMPLATE_ACTIONS = ("actionGraphUpdateToLatest", "actionGraphUpdateFromFile", "a
 try:
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                                   QPlainTextEdit, QPushButton)
+    from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QLabel, QLineEdit, QMainWindow, QMenu,
+                                   QMessageBox, QPlainTextEdit, QPushButton)
 
     import guitest as gt
     from guitest import check, require
@@ -299,6 +300,14 @@ try:
         shown = [b for b in win.findChildren(QPushButton, "mergeBarApplyUpdate") if b.isVisible()]
         return shown[0] if len(shown) == 1 else None
 
+    def merge_bar_counts():
+        """The text of the merge bar's counts that are shown, or None."""
+        win = main_window()
+        if win is None:
+            return None
+        shown = [label.text() for label in win.findChildren(QLabel, "mergeBarCounts") if label.isVisible()]
+        return shown[0] if len(shown) == 1 else None
+
     def report_text():
         """The text of the update report window when it is shown, else None."""
         win = main_window()
@@ -467,7 +476,7 @@ try:
         check(target.getValue() == 0, "Target Version starts on the latest version (%r)" % target.getValue())
         target = None
         for name in ("refresh", "updateToTarget", "addSelected", "removeSelected",
-                     "templateGroup", "publishGroup", "updateGroup", "membersGroup"):
+                     "templateInfo", "publishing", "templateUpdate", "members"):
             check(template_node().getParam(name) is not None, "the Template node has " + name)
         check(template_node().getParam("compareWithTarget") is None, "Compare With Target is gone")
         yield from open_template_panel()
@@ -484,6 +493,11 @@ try:
         check(snapshot() == before, "the preview changes nothing")
         check(app.getDiffGhostCount() == 1, "the preview draws Blur3, which the update adds, as a ghost (%d)" % app.getDiffGhostCount())
         check(app.getDiffTint(app.getNode("Blur1")) == "changed", "the preview marks Blur1 as changed (%r)" % app.getDiffTint(app.getNode("Blur1")))
+        check(app.getDiffTint(app.getNode("Blur2")) == "local",
+              "the preview marks Blur2, whose size edit the update keeps, as local (%r)" % app.getDiffTint(app.getNode("Blur2")))
+        counts = merge_bar_counts()
+        check(counts is not None and "keeps 1 local edits (green)" in counts,
+              "the merge bar counts the one local edit the update keeps (%r)" % counts)
         local_before = app.getNode(LOCAL).getPosition()
         check(app.getDiffTint(app.getNode(LOCAL)) == "moved",
               "the preview marks Local, where Blur3 lands, as moved out of its way (%r)" % app.getDiffTint(app.getNode(LOCAL)))

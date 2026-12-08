@@ -184,14 +184,14 @@ TemplateNode::initializeKnobs()
 {
     KnobPagePtr page = AppManager::createKnob<KnobPage>(this, tr("Controls"));
 
-    KnobGroupPtr templateGroup = section(this, page, tr("Template"), "templateGroup");
+    KnobGroupPtr templateInfo = section(this, page, tr("Template Info"), "templateInfo");
 
     KnobStringPtr key = AppManager::createKnob<KnobString>(this, tr("Template Key"));
     key->setName(Serialization::kTemplateParamKey);
     key->setAnimationEnabled(false);
     key->setEvaluateOnChange(false);
     key->setSecretByDefault(true);
-    templateGroup->addKnob(key);
+    templateInfo->addKnob(key);
     _imp->key = key;
 
     KnobStringPtr name = AppManager::createKnob<KnobString>(this, tr("Template Name"));
@@ -199,21 +199,21 @@ TemplateNode::initializeKnobs()
     name->setAnimationEnabled(false);
     name->setEvaluateOnChange(false);
     name->setHintToolTip(tr("The name of the template, which its published files are named after."));
-    templateGroup->addKnob(name);
+    templateInfo->addKnob(name);
     _imp->name = name;
 
-    _imp->templateId = readOnlyString(this, templateGroup, tr("Template ID"), Serialization::kTemplateParamId,
+    _imp->templateId = readOnlyString(this, templateInfo, tr("Template ID"), Serialization::kTemplateParamId,
                                       tr("The identity every version of the template shares. Update To Latest only takes files with this ID."));
-    _imp->version = readOnlyInt(this, templateGroup, tr("Version"), Serialization::kTemplateParamVersion,
+    _imp->version = readOnlyInt(this, templateInfo, tr("Version"), Serialization::kTemplateParamVersion,
                                 tr("The version of the template the graph was last merged with or published as, 0 for a template that was never published. Its snapshot is the base of the next update."));
 
-    KnobStringPtr newer = readOnlyString(this, templateGroup, tr("Newer Version"), Serialization::kTemplateParamNewerVersion,
+    KnobStringPtr newer = readOnlyString(this, templateInfo, tr("Newer Version"), Serialization::kTemplateParamNewerVersion,
                                          tr("A newer published version of the template, empty when the graph has the latest. "
                                             "Found by the last look at the publish folder: press Refresh to look again."));
     newer->setIsPersistent(false);
     _imp->newerVersion = newer;
 
-    KnobGroupPtr publishGroup = section(this, page, tr("Publish"), "publishGroup");
+    KnobGroupPtr publishing = section(this, page, tr("Publishing"), "publishing");
 
     KnobPathPtr publishDir = AppManager::createKnob<KnobPath>(this, tr("Publish Dir"));
     publishDir->setName(Serialization::kTemplateParamPublishDir);
@@ -221,13 +221,13 @@ TemplateNode::initializeKnobs()
     publishDir->setEvaluateOnChange(false);
     publishDir->setHintToolTip(tr("The folder the template's versions are published to and looked for in. "
                                   "Press Refresh after changing it to list the versions it holds."));
-    publishGroup->addKnob(publishDir);
+    publishing->addKnob(publishDir);
     _imp->publishDir = publishDir;
 
-    _imp->publish = button(this, publishGroup, tr("Publish"), "publish",
+    _imp->publish = button(this, publishing, tr("Publish"), "publish",
                            tr("Writes the template's members as the next version in the publish folder."));
 
-    KnobGroupPtr updateGroup = section(this, page, tr("Update"), "updateGroup");
+    KnobGroupPtr templateUpdate = section(this, page, tr("Template Update"), "templateUpdate");
 
     KnobChoicePtr target = AppManager::createKnob<KnobChoice>(this, tr("Target Version"));
     target->setName("targetVersion");
@@ -238,43 +238,43 @@ TemplateNode::initializeKnobs()
     target->setHintToolTip(tr("The published version Update To Target uses, with the date it was published and who "
                               "published it when the file records them. The newest version unless another is picked. "
                               "The list is what the last look at the publish folder found: press Refresh to look again."));
-    updateGroup->addKnob(target);
+    templateUpdate->addKnob(target);
     _imp->targetVersion = target;
     setPublishedVersions(std::vector<ProjectMerge::TemplateVersion>());
     _imp->versionsScanned = false;
 
-    _imp->refresh = button(this, updateGroup, tr("Refresh"), "refresh",
+    _imp->refresh = button(this, templateUpdate, tr("Refresh"), "refresh",
                            tr("Looks in the publish folder again for the published versions of the template, for "
                               "Target Version and Newer Version."));
 
-    KnobButtonPtr updateToTarget = button(this, updateGroup, tr("Update To Target"), "updateToTarget",
+    KnobButtonPtr updateToTarget = button(this, templateUpdate, tr("Update To Target"), "updateToTarget",
                                           tr("Shows over the node graph what merging the Target Version into the graph would "
                                              "change, keeping the edits made here. Apply Update on the merge bar makes the "
                                              "change and reports it; Clear Comparison leaves the graph as it is."));
     updateToTarget->setAddNewLine(false);
     _imp->updateToTarget = updateToTarget;
-    KnobButtonPtr updateToLatest = button(this, updateGroup, tr("Update To Latest"), "updateToLatest",
+    KnobButtonPtr updateToLatest = button(this, templateUpdate, tr("Update To Latest"), "updateToLatest",
                                           tr("Update To Target with the newest version in the publish folder, looked for "
                                              "afresh."));
     updateToLatest->setAddNewLine(false);
     _imp->updateToLatest = updateToLatest;
-    _imp->updateFromFile = button(this, updateGroup, tr("Update From File"), "updateFromFile",
+    _imp->updateFromFile = button(this, templateUpdate, tr("Update From File"), "updateFromFile",
                                   tr("Update To Target with a file of the template you choose."));
-    _imp->compareWithBase = button(this, updateGroup, tr("Compare With Base"), "compareWithBase",
+    _imp->compareWithBase = button(this, templateUpdate, tr("Compare With Base"), "compareWithBase",
                                    tr("Shows how the template's members differ from the version they were last "
                                       "imported, updated to or published as: the edits made here."));
 
-    KnobGroupPtr membersGroup = section(this, page, tr("Members"), "membersGroup");
+    KnobGroupPtr members = section(this, page, tr("Members"), "members");
 
-    KnobButtonPtr addSelected = button(this, membersGroup, tr("Add Selected"), "addSelected",
+    KnobButtonPtr addSelected = button(this, members, tr("Add Selected"), "addSelected",
                                        tr("Makes the nodes selected in the node graph members of the template."));
     addSelected->setAddNewLine(false);
     _imp->addSelected = addSelected;
-    KnobButtonPtr removeSelected = button(this, membersGroup, tr("Remove Selected"), "removeSelected",
+    KnobButtonPtr removeSelected = button(this, members, tr("Remove Selected"), "removeSelected",
                                           tr("Makes the selected members of the template ordinary nodes; they stay in the graph."));
     removeSelected->setAddNewLine(false);
     _imp->removeSelected = removeSelected;
-    _imp->detach = button(this, membersGroup, tr("Detach"), "detach",
+    _imp->detach = button(this, members, tr("Detach"), "detach",
                           tr("Makes the members ordinary nodes and removes the template; the members stay."));
 
     if (AppInstancePtr app = getApp()) {

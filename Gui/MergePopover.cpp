@@ -317,7 +317,8 @@ MergePopover::rebuild()
     if (change && (change->kind == ProjectMerge::NodeChange::eRemoved)) {
         change = 0;
     }
-    if (indices.empty() && !change) {
+    const ProjectMerge::NodeChange* kept = (summary && !_forProject && gui->hasPendingTemplateUpdate()) ? summary->findKept(_nodeId) : 0;
+    if (indices.empty() && !change && !kept) {
         dismiss();
 
         return;
@@ -478,6 +479,11 @@ MergePopover::rebuild()
                 QString error;
                 showError(MergePicks::revert(_graph, std::vector<std::string>(1, nodeId), &error) ? QString() : error);
             });
+        }
+    }
+    if (kept) {
+        for (const NodeChangeRows::Row& line : NodeChangeRows::describeKept(*kept)) {
+            addRow(box, line.text, false);
         }
     }
 

@@ -54,6 +54,10 @@ struct Row {
 
 std::vector<Row> describe(const ProjectMerge::NodeChange& change);
 
+// The rows of a local edit an update keeps, from ChangeSummary::kept: each names the edit as kept,
+// and none names a knob, since there is nothing to pick for one.
+std::vector<Row> describeKept(const ProjectMerge::NodeChange& change);
+
 QStringList texts(const ProjectMerge::NodeChange& change);
 
 } // namespace NodeChangeRows

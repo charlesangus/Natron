@@ -145,7 +145,9 @@ public:
         eTintChanged,
         eTintMoved,
         // A live node an update preview would remove.
-        eTintRemoved
+        eTintRemoved,
+        // A live node whose own edits an update preview shows the update keeping.
+        eTintLocal
     };
 
     NodeGraphDiffOverlay(NodeGraph* graph,

@@ -253,8 +253,15 @@ struct ChangeSummary {
     // Other is what the live project is about to become, as in an update preview: removed nodes are
     // placed where other has them, and a node moved means moved, with no group offset taken off.
     bool exactPlacement = false;
+    // In an update preview, the live nodes the template covers that keep edits of their own through
+    // the update: how the graph the update would make differs there from the version it updates
+    // to, as compare() lists changes, with that version as before. A node the artist added between
+    // members is listed as added. Empty outside an update preview.
+    std::vector<NodeChange> kept;
 
     const NodeChange* find(const std::string& nodeId) const;
+
+    const NodeChange* findKept(const std::string& nodeId) const;
 
     /**
      * @brief The node of the other snapshot with that ID, with its children for a group, or null.
@@ -298,18 +305,6 @@ bool compareWithFile(const ProjectPtr& project,
  **/
 bool compareWithTemplateBase(const ProjectPtr& project,
                              const std::string& templateKey,
-                             ChangeSummary* summary,
-                             QString* error);
-
-/**
- * @brief How the nodes of the template import templateKey differ from the version of the template
- * in the file at path, compared as compareWithTemplateBase() compares them with the stored base.
- * The file's template nodes are left out. Returns false with error set when the project has no
- * such import or the file cannot be read.
- **/
-bool compareWithTemplateFile(const ProjectPtr& project,
-                             const std::string& templateKey,
-                             const QString& path,
                              ChangeSummary* summary,
                              QString* error);
 

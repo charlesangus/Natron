@@ -106,6 +106,9 @@ struct TemplateImportSerialization {
     // ID in base. base keeps the template's own positions, so the next merge keeps the pushed
     // ones; a comparison with a version adds these offsets so a push is not listed as a move.
     std::map<std::string, std::pair<double, double>> pushed;
+    // How much updates grew member backdrops to keep holding their members, width then height, by
+    // the backdrop's ID in base; a comparison with a version adds these as it adds pushed.
+    std::map<std::string, std::pair<double, double>> grown;
     std::shared_ptr<ProjectSerialization> base;
 };
 

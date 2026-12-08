@@ -1899,43 +1899,6 @@ TEST_F(ProjectMergeTest, AChangeReportListsNodesKnobsAndConnections)
     EXPECT_TRUE(connectionLine.endsWith(QString::fromUtf8("Blur1 \xe2\x86\x92 unconnected"))) << report.toStdString();
 }
 
-TEST_F(ProjectMergeTest, ATemplateComparesWithAnotherPublishedFile)
-{
-    QTemporaryDir dir;
-    ASSERT_TRUE(dir.isValid());
-    QString v1;
-    QString v2;
-    saveTemplateVersions(dir, &v1, &v2);
-    importShot(v1);
-    const std::string key = project()->getTemplateImports().front().key;
-    NodePtr blur1 = nodeNamed("Blur1");
-    const Serialization::ProjectSerialization before = state();
-
-    ProjectMerge::ChangeSummary summary;
-    QString error;
-    ASSERT_TRUE(ProjectMerge::compareWithTemplateFile(project(), key, v2, &summary, &error)) << error.toStdString();
-    EXPECT_TRUE(Serialization::diffSnapshots(state(), before).empty());
-    EXPECT_EQ(summary.templateKey, key);
-    EXPECT_NE(summary.source, nullptr);
-    const ProjectMerge::NodeChange* changed = summary.find(blur1->getNodeId());
-    ASSERT_NE(changed, nullptr);
-    EXPECT_EQ(changed->kind, ProjectMerge::NodeChange::eChanged);
-    EXPECT_EQ(changed->knobs, std::vector<std::string>(1, kBlurParamSize));
-    EXPECT_EQ(summary.find(nodeNamed("Artist")->getNodeId()), nullptr);
-
-    ProjectMerge::ChangeSummary same;
-    ASSERT_TRUE(ProjectMerge::compareWithTemplateFile(project(), key, v1, &same, &error)) << error.toStdString();
-    EXPECT_EQ(same.find(blur1->getNodeId()), nullptr);
-
-    ProjectMerge::ChangeSummary unused;
-    error.clear();
-    EXPECT_FALSE(ProjectMerge::compareWithTemplateFile(project(), "no_such_key", v2, &unused, &error));
-    EXPECT_FALSE(error.isEmpty());
-    error.clear();
-    EXPECT_FALSE(ProjectMerge::compareWithTemplateFile(project(), key, dir.path() + QString::fromUtf8("/missing.ntpz"), &unused, &error));
-    EXPECT_FALSE(error.isEmpty());
-}
-
 TEST_F(ProjectMergeTest, ALiveRotoShapeMatchesTheFileItWasSavedTo)
 {
     NodePtr roto = createIn(PLUGINID_NATRON_ROTO, project(), "Roto1");
@@ -2324,4 +2287,287 @@ TEST_F(ProjectMergeTest, MembersAnUpdatePushedAsideAreNotMovedAgainstTheTemplate
     ASSERT_TRUE(again.ok) << again.error.toStdString();
     EXPECT_TRUE(again.ops.empty());
     EXPECT_EQ(project()->getTemplateImports().front().pushed.size(), 2u);
+}
+
+TEST_F(ProjectMergeTest, APreviewListsTheLocalEditsTheUpdateKeeps)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveInsertTemplate(dir, 1, &v1, &v2);
+    importChain(v1);
+    const double original = blurSize(nodeNamed("Blur2"))->getValue(0);
+    setSize(nodeNamed("Blur2"), original + 3.);
+    const std::string key = project()->getTemplateImports().front().key;
+
+    const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), key, v2);
+    ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
+    const ProjectMerge::NodeChange* kept = preview.summary.findKept(nodeNamed("Blur2")->getNodeId());
+    ASSERT_NE(kept, nullptr);
+    EXPECT_EQ(kept->kind, ProjectMerge::NodeChange::eChanged);
+    EXPECT_EQ(kept->knobs, std::vector<std::string>(1, kBlurParamSize));
+    EXPECT_FALSE(kept->moved);
+    EXPECT_EQ(preview.summary.kept.size(), 1u);
+    EXPECT_EQ(preview.summary.findKept(nodeNamed("Blur1")->getNodeId()), nullptr);
+    EXPECT_EQ(preview.summary.findKept(nodeNamed("Blur3")->getNodeId()), nullptr);
+
+    const ProjectMerge::ChangeSummary again = ProjectMerge::recompare(project(), preview.summary);
+    EXPECT_NE(again.findKept(nodeNamed("Blur2")->getNodeId()), nullptr);
+
+    setSize(nodeNamed("Blur2"), original);
+    const ProjectMerge::UpdatePreview plain = ProjectMerge::previewUpdate(project(), key, v2);
+    ASSERT_EQ(plain.status, ProjectMerge::UpdateStatus::eUpdated) << plain.error.toStdString();
+    EXPECT_TRUE(plain.summary.kept.empty());
+}
+
+namespace {
+// Whether node's box shares any area with backdrop's.
+bool
+overlapsBackdrop(const NodePtr& backdrop,
+                 const NodePtr& node)
+{
+    double bx = 0., by = 0., bw = 0., bh = 0.;
+    double x = 0., y = 0., w = 0., h = 0.;
+    backdrop->getPosition(&bx, &by);
+    backdrop->getSize(&bw, &bh);
+    node->getPosition(&x, &y);
+    node->getSize(&w, &h);
+    if ((w <= 0.) || (h <= 0.)) {
+        w = 80.;
+        h = 30.;
+    }
+
+    return (x < bx + bw) && (bx < x + w) && (y < by + bh) && (by < y + h);
+}
+} // anon namespace
+
+TEST_F(ProjectMergeTest, MakingRoomPushesANodeOutsideTheTemplateOutOfItsHull)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    const std::function<void()> insertAndBranch = [this] {
+        NodePtr inserted = createBlur("Insert1");
+        ASSERT_NE(inserted, nullptr);
+        inserted->setPosition(0., 100.);
+        ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Blur1"), inserted, false));
+        ASSERT_TRUE(nodeNamed("Blur2")->replaceInput(inserted, 0));
+        moveBy(nodeNamed("Blur2"), 0., 100.);
+        moveBy(nodeNamed("Blur3"), 0., 100.);
+        NodePtr branch = createBlur("Branch");
+        ASSERT_NE(branch, nullptr);
+        branch->setPosition(200., 400.);
+        ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Blur3"), branch, false));
+    };
+    saveChainTemplate(dir, insertAndBranch, &v1, &v2);
+    importChain(v1);
+    NodePtr tail = createBlur("Tail");
+    ASSERT_NE(tail, nullptr);
+    tail->setPosition(0., 300.);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Blur3"), tail, false));
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), project()->getTemplateImports().front().key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    NodePtr branch = nodeNamed("Branch");
+    ASSERT_NE(branch, nullptr);
+    double bx, by, bw, bh;
+    boxOf(branch, &bx, &by, &bw, &bh);
+    // The hull pads each member by 18 units, so nothing below Branch's padded box is in it.
+    EXPECT_GE(yOf(tail), by + bh + 18.);
+    EXPECT_EQ(tail->getInput(0), nodeNamed("Blur3"));
+    expectNoOverlaps();
+}
+
+TEST_F(ProjectMergeTest, MakingRoomPushesANodeOutOfABackdropThatDoesNotHoldIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveInsertTemplate(dir, 1, &v1, &v2);
+    importChain(v1);
+    NodePtr tail = createBlur("Tail");
+    ASSERT_NE(tail, nullptr);
+    tail->setPosition(0., 300.);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Blur3"), tail, false));
+    NodePtr backdrop = createIn(PLUGINID_NATRON_BACKDROP, project(), "Backdrop1");
+    ASSERT_NE(backdrop, nullptr);
+    backdrop->setPosition(-20., 340.);
+    backdrop->setSize(120., 60.);
+    ASSERT_FALSE(overlapsBackdrop(backdrop, tail));
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), project()->getTemplateImports().front().key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    expectAt(backdrop, -20., 340.);
+    EXPECT_GT(yOf(tail), 300.);
+    EXPECT_FALSE(overlapsBackdrop(backdrop, tail)) << yOf(tail);
+    EXPECT_FALSE(holds(backdrop, tail));
+    expectNoOverlaps();
+}
+
+TEST_F(ProjectMergeTest, ABackdropMakingRoomGrowsPushesTheNodesBesideItAlong)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveInsertTemplate(dir, 1, &v1, &v2);
+    importChain(v1);
+    NodePtr tail = createBlur("Tail");
+    NodePtr beside = createBlur("Beside");
+    ASSERT_NE(tail, nullptr);
+    ASSERT_NE(beside, nullptr);
+    tail->setPosition(0., 300.);
+    beside->setPosition(90., 395.);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Blur3"), tail, false));
+    NodePtr backdrop = createIn(PLUGINID_NATRON_BACKDROP, project(), "Backdrop1");
+    ASSERT_NE(backdrop, nullptr);
+    backdrop->setPosition(-20., 280.);
+    backdrop->setSize(120., 90.);
+    ASSERT_TRUE(holds(backdrop, tail));
+    ASSERT_FALSE(overlapsBackdrop(backdrop, beside));
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), project()->getTemplateImports().front().key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    EXPECT_GT(yOf(tail), 300.);
+    EXPECT_TRUE(holds(backdrop, tail));
+    EXPECT_FALSE(overlapsBackdrop(backdrop, beside)) << yOf(beside);
+    EXPECT_FALSE(holds(backdrop, beside));
+    EXPECT_GT(yOf(beside), 395.);
+    expectNoOverlaps();
+}
+
+TEST_F(ProjectMergeTest, AMemberBackdropMakingRoomGrewIsNotResizedAgainstTheTemplate)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodesList members;
+    for (int i = 1; i <= 3; ++i) {
+        NodePtr blur = createBlur("Blur" + std::to_string(i));
+        ASSERT_NE(blur, nullptr);
+        blur->setPosition(0., 100. * (i - 1));
+        if (!members.empty()) {
+            ASSERT_TRUE(NodeCollection::connectNodes(0, members.back(), blur, false));
+        }
+        members.push_back(blur);
+    }
+    NodePtr frame = createIn(PLUGINID_NATRON_BACKDROP, project(), "Frame");
+    ASSERT_NE(frame, nullptr);
+    frame->setPosition(-20., 80.);
+    frame->setSize(120., 170.);
+    members.push_back(frame);
+    defineTemplate(members);
+    members.clear();
+    frame.reset();
+    QString v1;
+    QString v2;
+    ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("tpl.ntpz"), &v1));
+    NodePtr inserted = createBlur("Insert1");
+    ASSERT_NE(inserted, nullptr);
+    inserted->setPosition(0., 150.);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Blur2"), inserted, false));
+    ASSERT_TRUE(nodeNamed("Blur3")->replaceInput(inserted, 0));
+    inserted.reset();
+    ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("tpl_v2.ntpz"), &v2));
+    project()->reset(false, true);
+
+    QString error;
+    ASSERT_EQ(project()->importTemplate(v1, NodeCollectionPtr(), &error).size(), 4u) << error.toStdString();
+    const std::string key = project()->getTemplateImports().front().key;
+    NodePtr local = createBlur("Local");
+    ASSERT_NE(local, nullptr);
+    local->setPosition(0., 150.);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Blur2"), local, false));
+    frame = nodeNamed("Frame");
+    ASSERT_NE(frame, nullptr);
+    double width = 0.;
+    double height = 0.;
+    frame->getSize(&width, &height);
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    double grownWidth = 0.;
+    double grownHeight = 0.;
+    frame->getSize(&grownWidth, &grownHeight);
+    EXPECT_GT(grownHeight, height);
+    EXPECT_TRUE(holds(frame, local));
+    EXPECT_TRUE(holds(frame, nodeNamed("Insert1")));
+    expectNoOverlaps();
+    const std::map<std::string, std::pair<double, double>> grown = project()->getTemplateImports().front().grown;
+    ASSERT_EQ(grown.size(), 1u);
+    EXPECT_EQ(grown.begin()->first, frame->getOriginNode());
+    EXPECT_DOUBLE_EQ(grown.begin()->second.first, grownWidth - width);
+    EXPECT_DOUBLE_EQ(grown.begin()->second.second, grownHeight - height);
+
+    const ProjectMerge::ChangeSummary summary = compareWithBase();
+    const ProjectMerge::NodeChange* change = summary.find(frame->getNodeId());
+    EXPECT_TRUE(!change || (!change->appearance && !change->moved));
+
+    const ProjectMerge::UpdateResult again = ProjectMerge::updateFromTemplate(project(), key, v2);
+    ASSERT_TRUE(again.ok) << again.error.toStdString();
+    EXPECT_TRUE(again.ops.empty());
+    EXPECT_EQ(project()->getTemplateImports().front().grown, grown);
+}
+
+TEST_F(ProjectMergeTest, MakingRoomInsideAGroupPushesANodeOutOfABackdropThere)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr group = createIn(PLUGINID_NATRON_GROUP, project(), "Look");
+    ASSERT_NE(group, nullptr);
+    NodeGroupPtr collection = std::dynamic_pointer_cast<NodeGroup>(group->getEffectInstance());
+    ASSERT_NE(collection, nullptr);
+    group->setPosition(0., 0.);
+    NodePtr previous;
+    for (int i = 1; i <= 3; ++i) {
+        NodePtr inner = createIn(PLUGINID_NATRON_BLUR, collection, "Inner" + std::to_string(i));
+        ASSERT_NE(inner, nullptr);
+        inner->setPosition(0., 100. * (i - 1));
+        if (previous) {
+            ASSERT_TRUE(NodeCollection::connectNodes(0, previous, inner, false));
+        }
+        previous = inner;
+    }
+    previous.reset();
+    defineTemplate({ group });
+    QString v1;
+    QString v2;
+    ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("tpl.ntpz"), &v1));
+    NodePtr inserted = createIn(PLUGINID_NATRON_BLUR, collection, "Inner4");
+    ASSERT_NE(inserted, nullptr);
+    inserted->setPosition(0., 100.);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Look.Inner1"), inserted, false));
+    ASSERT_TRUE(nodeNamed("Look.Inner2")->replaceInput(inserted, 0));
+    moveBy(nodeNamed("Look.Inner2"), 0., 100.);
+    moveBy(nodeNamed("Look.Inner3"), 0., 100.);
+    inserted.reset();
+    collection.reset();
+    group.reset();
+    ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("tpl_v2.ntpz"), &v2));
+    project()->reset(false, true);
+
+    QString error;
+    ASSERT_FALSE(project()->importTemplate(v1, NodeCollectionPtr(), &error).empty()) << error.toStdString();
+    collection = std::dynamic_pointer_cast<NodeGroup>(nodeNamed("Look")->getEffectInstance());
+    ASSERT_NE(collection, nullptr);
+    NodePtr tail = createIn(PLUGINID_NATRON_BLUR, collection, "Tail");
+    ASSERT_NE(tail, nullptr);
+    tail->setPosition(0., 300.);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, nodeNamed("Look.Inner3"), tail, false));
+    NodePtr backdrop = createIn(PLUGINID_NATRON_BACKDROP, collection, "Backdrop1");
+    ASSERT_NE(backdrop, nullptr);
+    backdrop->setPosition(-20., 340.);
+    backdrop->setSize(120., 60.);
+    ASSERT_FALSE(overlapsBackdrop(backdrop, tail));
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), project()->getTemplateImports().front().key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    ASSERT_NE(nodeNamed("Look.Inner4"), nullptr);
+    EXPECT_GT(yOf(nodeNamed("Look.Inner3")), 200.);
+    EXPECT_GT(yOf(tail), 300.);
+    expectAt(backdrop, -20., 340.);
+    EXPECT_FALSE(overlapsBackdrop(backdrop, tail)) << yOf(tail);
+    EXPECT_GT(yOf(tail), yOf(nodeNamed("Look.Inner3")) + 30.);
 }

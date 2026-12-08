@@ -1127,6 +1127,8 @@ GuiApp::getDiffTint(Effect* effect) const
         return QString::fromUtf8("moved");
     case NodeGraphDiffOverlay::eTintRemoved:
         return QString::fromUtf8("removed");
+    case NodeGraphDiffOverlay::eTintLocal:
+        return QString::fromUtf8("local");
     case NodeGraphDiffOverlay::eTintNone:
         break;
     }

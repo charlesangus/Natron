@@ -243,8 +243,9 @@ public:
 
     void clearGraphComparison();
 
-    // "added", "changed", "moved", "removed" for a node an update preview would remove, or an
-    // empty string when the comparison does not mark effect's node.
+    // "added", "changed", "moved", "removed" for a node an update preview would remove, "local"
+    // for one whose own edits it keeps, or an empty string when the comparison does not mark
+    // effect's node.
     QString getDiffTint(Effect* effect) const;
 
     // The removed nodes the comparison draws in group's node graph, the top level's by default.

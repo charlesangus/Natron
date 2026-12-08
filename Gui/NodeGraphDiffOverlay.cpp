@@ -221,6 +221,7 @@ NodeGraphDiffOverlay::tintColor(TintEnum tint)
 {
     switch (tint) {
     case eTintAdded:
+    case eTintLocal:
         return QColor(70, 200, 90);
     case eTintRemoved:
         return removedColor();
@@ -482,6 +483,9 @@ NodeGraphDiffOverlay::refresh()
             } else if (found->second->kind == ProjectMerge::NodeChange::eChanged) {
                 tint = isOnlyMoved(*found->second) ? eTintMoved : eTintChanged;
             }
+        }
+        if (update && summary && ((tint == eTintNone) || (tint == eTintMoved)) && summary->findKept(id)) {
+            tint = eTintLocal;
         }
         node->setChangeMarkerShown(tint == eTintChanged);
         node->refreshMergeConflictBadge();

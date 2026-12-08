@@ -111,11 +111,11 @@ takes it with a three-way merge that keeps the artist's edits.
 Every template in a script is shown by a **Template** node. It has no inputs or output and never
 renders. Its knobs are in four groups:
 
-- **Template**: the template's name, its template ID (which stays the same across all its
+- **Template Info**: the template's name, its template ID (which stays the same across all its
   versions), the version the shot was last merged with or published as and, when one exists,
   the path of a newer published version.
-- **Publish**: the publish folder and Publish.
-- **Update**: Target Version with Refresh beside it, then Update To Target, Update To Latest,
+- **Publishing**: the publish folder and Publish.
+- **Template Update**: Target Version with Refresh beside it, then Update To Target, Update To Latest,
   Update From File and Compare With Base.
 - **Members**: Add Selected, Remove Selected and Detach.
 
@@ -190,7 +190,9 @@ is one undo step.
    node graph shows what the update would do as a comparison. Nodes the update adds are drawn as
    blue ghosts, nodes it would change are tinted amber and nodes it would remove red, and the
    merge bar says which version is previewed and counts what the update adds, changes, removes
-   and moves. The picks of the
+   and moves. Members the artist edited and the update leaves that way are tinted green, the
+   merge bar counts them as local edits kept, and each one's popover lists the knobs, inputs and
+   placement it keeps under "Local edit kept". The picks of the
    comparison (Restore, Revert, Take, Remove) work as usual, so the artist can take parts of the
    update ahead of the rest.
 6. **The artist applies it.** **Apply Update** on the merge bar merges the version into the shot:
@@ -198,6 +200,11 @@ is one undo step.
    - knobs only one side changed take that side's value;
    - knobs both changed keep the artist's value and become merge conflicts, which the node's
      popover can switch to the template's value;
+   - nodes are moved aside so that none overlaps another, a template's hull or a backdrop that
+     does not hold it: what sits upstream of the clash moves up, what sits downstream moves
+     down, and a backdrop grows to keep holding the nodes it held. Members moved this way and
+     backdrops grown this way are recorded with the import, so a later comparison with a
+     version does not list them as moved or resized;
    - the whole update is one undo step.
 
    Clear Comparison instead drops the update and leaves the shot as it was.

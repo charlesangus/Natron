@@ -129,6 +129,14 @@ namespace {
                 }
                 em << YAML::EndMap;
             }
+            if (!entry.grown.empty()) {
+                emitKey(em, "grown");
+                em << YAML::Value << YAML::BeginMap;
+                for (const std::pair<const std::string, std::pair<double, double>>& growth : entry.grown) {
+                    emitDoublePair(em, growth.first, growth.second.first, growth.second.second);
+                }
+                em << YAML::EndMap;
+            }
             em << YAML::EndMap;
             if (entry.base) {
                 PrefixedBlobSink baseSink(sink, templateFolder(entry.key));
@@ -183,6 +191,16 @@ namespace {
                     const std::string nodeId = readKey(offset.first, context + ".pushed");
                     const std::vector<double> value = readDoubleVector(offset.second, context + ".pushed." + nodeId, 2);
                     entry.pushed[nodeId] = std::make_pair(value[0], value[1]);
+                }
+            }
+            if (const YAML::Node grown = entryReader.get("grown")) {
+                if (!grown.IsMap()) {
+                    fail(grown, context + ".grown", "expected a map");
+                }
+                for (const auto& growth : grown) {
+                    const std::string nodeId = readKey(growth.first, context + ".grown");
+                    const std::vector<double> value = readDoubleVector(growth.second, context + ".grown." + nodeId, 2);
+                    entry.grown[nodeId] = std::make_pair(value[0], value[1]);
                 }
             }
             entryReader.finish();

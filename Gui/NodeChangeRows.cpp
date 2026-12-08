@@ -350,6 +350,22 @@ describe(const ProjectMerge::NodeChange& change)
     return rows;
 } // describe
 
+std::vector<Row>
+describeKept(const ProjectMerge::NodeChange& change)
+{
+    std::vector<Row> rows;
+    if (change.kind == ProjectMerge::NodeChange::eAdded) {
+        rows.push_back(Row { tr("Local node kept"), std::string() });
+
+        return rows;
+    }
+    for (const Row& row : describe(change)) {
+        rows.push_back(Row { tr("Local edit kept: %1").arg(row.text), std::string() });
+    }
+
+    return rows;
+}
+
 QStringList
 texts(const ProjectMerge::NodeChange& change)
 {

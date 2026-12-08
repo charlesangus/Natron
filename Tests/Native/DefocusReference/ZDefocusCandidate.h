@@ -117,6 +117,20 @@ private:
 ImageLayerDesc defocusHarnessDepthLayer();
 
 /**
+ * @brief A ZDefocus knob a harness render sets: `values` per dimension, or `text` for a choice
+ * or string knob when `isText`.
+ **/
+struct ZDefocusKnobOverride {
+    std::string name;
+    std::vector<double> values;
+    std::string text;
+    bool isText = false;
+};
+
+ZDefocusKnobOverride zdefocusKnobOverride(const std::string& name, const std::vector<double>& values);
+ZDefocusKnobOverride zdefocusKnobOverride(const std::string& name, const std::string& text);
+
+/**
  * @brief Today's ZDefocus as a harness candidate: a harness source into a ZDefocus in Lens mode
  * at the scene camera's lens, depth in metres, Stretch edges and a Max Size that covers the
  * image's largest circle of confusion. Its nodes are made in `app`'s project on prepare() or the

@@ -133,6 +133,11 @@ bool cameraFrustum(const PXR_NS::UsdStageRefPtr& stage,
 // Every UsdGeomCamera prim on stage, in traversal order.
 std::vector<PXR_NS::SdfPath> cameraPaths(const PXR_NS::UsdStageRefPtr& stage) WARN_UNUSED_RETURN;
 
+// The fit that does what a UsdRenderSettings aspectRatioConformPolicy asks; false, with
+// eFitModeExpand, when none does.
+bool fitModeForPolicy(const PXR_NS::TfToken& policy,
+                      FitModeEnum* fit) WARN_UNUSED_RETURN;
+
 /**
  * @brief Whether a delegate can render through the prim at cameraPath on stage: a UsdGeomCamera
  * that is active, loaded and defined, and not an instance proxy. False, with *error naming the

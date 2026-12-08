@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Generator/LensFlareUsdLights.h"
 #include "Engine/Nodes/Image/NativeGenerator.h"
 #include "Engine/Optics/ApertureKnobs.h"
 #include "Engine/Optics/Coating.h"
@@ -47,6 +48,8 @@
 
 #define kLensFlareInputGhostAperture 0
 #define kLensFlareInputStarburstAperture 1
+#define kLensFlareInputScene 2
+#define kLensFlareInputDepth 3
 
 #define kLensFlareParamAddLight "addLight"
 #define kLensFlareParamLights "lights"
@@ -146,6 +149,8 @@ enum LensFlareOutputEnum {
 inline constexpr InputSpec kLensFlareInputs[] = {
     InputSpec { .label = "Ghost Aperture", .role = InputRole::Aux, .optional = true },
     InputSpec { .label = "Starburst Aperture", .role = InputRole::Aux, .optional = true },
+    InputSpec { .label = "Scene", .kind = eDataKindScene, .role = InputRole::Aux, .optional = true },
+    InputSpec { .label = "Depth", .role = InputRole::Aux, .optional = true },
 };
 
 /**
@@ -226,7 +231,8 @@ struct LensFlareOp {
 
     GpuOpRef gpu(const Params& params) const;
 
-    bool knobChanged(KnobI* k);
+    bool knobChanged(KnobI* k,
+                     ValueChangedReasonEnum reason);
 
     /**
      * @brief Creates the light groups serialization's lights knob lists and deletes the others,
@@ -322,6 +328,8 @@ struct LensFlareOp {
     KnobDoubleWPtr coatingIorRange;
     KnobCoatingsWPtr coatingTable;
     KnobStringWPtr coatingSource;
+    // The node's, which sees knob changes first; null outside a node.
+    LensFlareUsdLights* usdLights = nullptr;
 
 private:
     friend class LensFlareLightsCommand;
@@ -404,7 +412,18 @@ public:
 
     virtual void purgeCaches() OVERRIDE;
 
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE;
+
+    virtual void onInputChanged(int inputNo) OVERRIDE;
+
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE;
+
 protected:
+    virtual void initializeKnobs() OVERRIDE;
+
+    virtual FramesNeededMap getFramesNeeded(double time,
+                                            ViewIdx view) OVERRIDE WARN_UNUSED_RETURN;
+
     virtual void getRegionsOfInterest(double time,
                                       const RenderScale& scale,
                                       const RectD& outputRoD,
@@ -467,7 +486,39 @@ private:
 
     void setRenderError(const std::string& message);
 
+    // The format the lights are placed over, in canonical coordinates.
+    RectD filmFormat(double time,
+                     ViewIdx view);
+
+    /**
+     * @brief The Scene input's lights, when they are used. eOutcomeFailed, with *errorMessage set,
+     * on an error the node shows; eOutcomeOk with no lights when they are not used.
+     **/
+    LensFlareUsdLights::OutcomeEnum usdLightsAt(double time,
+                                                ViewIdx view,
+                                                LensFlareUsdLights::Result* result,
+                                                std::string* errorMessage);
+
+    double depthPixelAspectRatio(double time,
+                                 ViewIdx view);
+
+    /**
+     * @brief usdLightsAt() for a render, each light's intensity scaled by the share of it the
+     * Depth input leaves visible and the lights it hides wholly left out.
+     **/
+    LensFlareUsdLights::OutcomeEnum occludedUsdLights(const RenderActionArgs& args,
+                                                      LensFlareUsdLights::Result* result,
+                                                      std::string* errorMessage);
+
+    // Whether a render reads the Depth input: the Scene input's lights are used and Depth Layer
+    // names a channel of it.
+    bool depthUsed(double time,
+                   ViewIdx view,
+                   ImageLayerDesc* layer,
+                   int* channel);
+
     std::unique_ptr<LensFlareTraceCache> _traceCache;
+    std::unique_ptr<LensFlareUsdLights> _usdLights;
     std::mutex _renderErrorMutex;
     std::string _renderError;
 };

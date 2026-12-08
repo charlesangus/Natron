@@ -1,8 +1,8 @@
 # LensFlare
 
-LensFlare traces the ghosts of lights through a lens prescription and renders them as emitted light with alpha 0. It is a generator with the usual extent knobs and optional Ghost Aperture and Starburst Aperture inputs that feed those apertures' image layers. There is no Source input: the flare is meant to be composited over a plate downstream.
+LensFlare traces the ghosts of lights through a lens prescription and renders them as emitted light with alpha 0. It is a generator with the usual extent knobs, optional Ghost Aperture and Starburst Aperture inputs that feed those apertures' image layers, and optional Scene and Depth inputs that flare the lights of a USD scene. There is no Source input: the flare is meant to be composited over a plate downstream.
 
-Its knobs are on five pages: Controls (the output, the extent and the lights), Lens (the lens, sensor size, f-stop and coatings), Raytracing (the trace settings, the debug controls and the diagram), Ghost (the ghost aperture, distance, vignette and resolution) and Starburst (the starburst aperture and its sampling).
+Its knobs are on six pages: Controls (the output, the extent and the lights), Lens (the lens, sensor size, f-stop and coatings), Raytracing (the trace settings, the debug controls and the diagram), Ghost (the ghost aperture, distance, vignette and resolution), Starburst (the starburst aperture and its sampling) and USD (the lights of the Scene input and their occlusion).
 
 ## Lights
 
@@ -10,11 +10,23 @@ Each light is a numbered group of ordinary knobs: Enabled, Position, Intensity, 
 
 Add Light adds a light numbered one past the highest. Remove Light deletes that light and does not renumber the others, so removing light 2 of three leaves lights 1 and 3, and the next added light is 4. Adding and removing lights are undoable. The hidden Lights knob holds the list of light numbers: the project loads the lights it names, and a preset or a script that sets the list creates and deletes groups to match it. Each light is traced separately: moving or changing one light traces only that light, and changing an intensity or tint only draws again.
 
+## USD lights
+
+With a scene connected to the Scene input and USD Lights on (the default), every UsdLux light Light Pattern selects is flared too, beside the lights of the Controls page. Light Pattern is a prim pattern; its default, `//{hasAPI:LightAPI}`, selects every light. The lights are seen through Camera: its menu lists the scene's cameras and picking one sets Camera Path, and an empty Camera Path uses the camera of the scene's active render settings prim, else its first camera, as USDRender does. A scene with no camera is a node error while USD Lights is on.
+
+Each light is read at the frame being rendered, so animated lights and cameras move their flares. A light is placed where the camera images its centre, on the format the camera's aperture is conformed to as USDRender conforms it (by the active render settings prim's aspect ratio conform policy, else by expanding it), so the flare lands on the light in USDRender's image of the same camera and format. Its ghosts are traced along the light's true direction from the camera's axis, so they sit where the lens of the Lens page images a light at that angle: when the camera's focal length differs from the lens's, the ghosts spread as that lens spreads them, while the starburst stays on the light in the camera's image. While a camera drives the lights, Sensor Size is disabled and the sensor's width is the camera's aperture once conformed to the format.
+
+A light's brightness is its UsdLux intensity times two to its exposure times its colour (times its colour temperature's colour when Enable Color Temperature is on), times USD Intensity Scale. Its colour is the flare's tint over a white illuminant. The light's size and its normalize attribute are not read: a large rect light flares as brightly as a small one of the same intensity and exposure. Sphere, disk, rect and cylinder lights flare, as does any other light with a position, taken as a point; distant and dome lights have no position and are skipped, as are portals and lights that are invisible, by their own visibility or an ancestor's. Lights inside instances flare. A light behind the camera gives no flare; a light outside the frame still flares.
+
+### Occlusion
+
+Connect a depth pass holding the distance along the camera's view axis, such as USDRender's `depth.Z`, to the Depth input, and Depth Layer names its channel (`depth.Z` by default). Each light is then dimmed by the share of it the depth hides: Occlusion Samples points (8 by default) spread over a sphere's silhouette, a disk, a rect or a cylinder, and one point for a sphere treated as a point or a light of no other shape, are looked up in the depth, and a point is visible where the depth is at least its own distance times (1 - Occlusion Tolerance). The tolerance, 0.01 by default, is relative, so that the light's own surface in the depth does not hide it. Points outside the depth image, and where it holds no hit, are visible. With nothing connected to Depth, or Depth Layer at None, nothing is hidden. Only the pixels under the lights' points are read from the depth.
+
 ## Lens
 
 Lens Model chooses where the prescription comes from: the Database, or a lens file. With the Database, Lens names the lens as vendor and model (the default is a 28-85 mm zoom); with a file, Lens File names it. Glass Vendor picks the glass catalogue the lens's glasses are looked up in. Abbe Offset shifts the dispersion of every glass, which strengthens or weakens the colour separation of the ghosts.
 
-Sensor Size (millimetres) and F Stop set the camera. Only the sensor's width is used: the film's height follows the format's aspect ratio, so the flare is never stretched. Sizes of the ghosts are derived from the sensor width, the lens and the format, so changing the sensor size changes how large the flare looks against the image.
+Sensor Size (millimetres) and F Stop set the camera; with USD lights, the camera's aperture sets the sensor instead. Only the sensor's width is used: the film's height follows the format's aspect ratio, so the flare is never stretched. Sizes of the ghosts are derived from the sensor width, the lens and the format, so changing the sensor size changes how large the flare looks against the image.
 
 If the prescription cannot be traced, the node shows the reason as a message and renders black.
 
@@ -93,4 +105,4 @@ The ghost tracer follows realflare by Beat Reichenbach (GPL-3.0-or-later), whose
 
 ## Tests
 
-Golden cases (`Tests/Native/NativeGolden_Test.cpp`, node LensFlare) cover the default lens and light, an off-axis light, Coating Seed 1, an isolated ghost and the diagram of ghost 3 at the golden window's size, each with every layer, and the starburst (6 blades, 7 blades, a dusty and scratched aperture with an off-axis light, and Scale With F Stop at f/11), rendered at a small size with few wavelengths and divisions. `Tests/gui/m466_lensflare.py` checks the lights and the panel under Xvfb at 1920x1080, and `Tests/gui/m468_starburst.py` checks the Starburst page's knobs and the viewer at 6 and 7 blades, and `Tests/gui/m469_lensflare_outputs.py` shows every Output choice in the viewer.
+Golden cases (`Tests/Native/NativeGolden_Test.cpp`, node LensFlare) cover the default lens and light, an off-axis light, Coating Seed 1, an isolated ghost and the diagram of ghost 3 at the golden window's size, each with every layer, and the starburst (6 blades, 7 blades, a dusty and scratched aperture with an off-axis light, and Scale With F Stop at f/11), rendered at a small size with few wavelengths and divisions. `Tests/gui/m466_lensflare.py` checks the lights and the panel under Xvfb at 1920x1080, and `Tests/gui/m468_starburst.py` checks the Starburst page's knobs and the viewer at 6 and 7 blades, and `Tests/gui/m469_lensflare_outputs.py` shows every Output choice in the viewer. `Tests/Scene/LensFlareUsdLights_Test.cpp` covers the USD lights: placement through the camera, animation, exposure, colour, skipped lights, the camera's sensor width and occlusion by a USDRender depth pass, and `Tests/gui/m470_lensflare_usd_lights.py` renders a light passing behind a card at three frames.

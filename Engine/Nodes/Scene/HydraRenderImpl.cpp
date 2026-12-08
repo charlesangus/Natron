@@ -4456,6 +4456,35 @@ cameraPaths(const UsdStageRefPtr& stage)
 }
 
 bool
+fitModeForPolicy(const TfToken& policy,
+                 FitModeEnum* fit)
+{
+    *fit = eFitModeExpand;
+    if (policy.IsEmpty() || (policy == UsdRenderTokens->expandAperture)) {
+        return true;
+    }
+    if (policy == UsdRenderTokens->cropAperture) {
+        *fit = eFitModeFill;
+
+        return true;
+    }
+    // The aperture's width moves to the image's aspect, its height kept.
+    if (policy == UsdRenderTokens->adjustApertureWidth) {
+        *fit = eFitModeVertical;
+
+        return true;
+    }
+    if (policy == UsdRenderTokens->adjustApertureHeight) {
+        *fit = eFitModeHorizontal;
+
+        return true;
+    }
+
+    // adjustPixelAspectRatio, or an unknown token.
+    return false;
+}
+
+bool
 renderableCamera(const UsdStageRefPtr& stage,
                  const SdfPath& cameraPath,
                  std::string* error)

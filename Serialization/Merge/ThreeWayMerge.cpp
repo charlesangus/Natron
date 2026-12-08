@@ -270,12 +270,9 @@ namespace MergeDetail {
     }
 
     std::string
-    MergeContext::uniqueName(const std::string& group,
-                             const std::string& wanted) const
+    freeName(const std::set<std::string>& taken,
+             const std::string& wanted)
     {
-        static const std::set<std::string> none;
-        std::map<std::string, std::set<std::string>>::const_iterator found = names.find(group);
-        const std::set<std::string>& taken = (found == names.end()) ? none : found->second;
         if (!taken.count(wanted)) {
             return wanted;
         }
@@ -290,6 +287,16 @@ namespace MergeDetail {
         }
 
         return stem + std::to_string(number);
+    }
+
+    std::string
+    MergeContext::uniqueName(const std::string& group,
+                             const std::string& wanted) const
+    {
+        static const std::set<std::string> none;
+        std::map<std::string, std::set<std::string>>::const_iterator found = names.find(group);
+
+        return freeName((found == names.end()) ? none : found->second, wanted);
     }
 
     std::string
@@ -322,6 +329,9 @@ namespace MergeDetail {
         node.fromMine = false;
         node.theirsId = theirsId;
         const std::string id = node.node->id;
+        if (node.node->scriptName != source->node->scriptName) {
+            nameClashes.push_back(NameClash { id, source->node->scriptName, node.node->scriptName });
+        }
         names[node.parent].insert(node.node->scriptName);
         theirsToOut[theirsId] = id;
         out.emplace(id, std::move(node));
@@ -455,6 +465,11 @@ namespace MergeDetail {
                 if (node.node->label == was) {
                     node.node->label = name;
                 }
+                for (NameClash& clash : context->nameClashes) {
+                    if (clash.nodeId == id) {
+                        clash.given = name;
+                    }
+                }
             }
             context->names[node.parent].insert(name);
         }
@@ -472,14 +487,27 @@ namespace MergeDetail {
             const NodeSerialization& theirs = *context->theirs.find(node.theirsId)->node;
             NodeSerialization& mine = *node.node;
 
-            std::set<std::string>& siblings = context->names[node.parent];
-            if ((mine.scriptName == base.scriptName) && (theirs.scriptName != base.scriptName) && !siblings.count(theirs.scriptName)) {
+            const std::string mineName = mine.scriptName;
+            if ((mine.scriptName == base.scriptName) && (theirs.scriptName != base.scriptName)) {
+                std::set<std::string>& siblings = context->names[node.parent];
                 siblings.erase(mine.scriptName);
-                siblings.insert(theirs.scriptName);
-                context->mineRenames[groupPath(context->mine, *context->mine.find(entry.first))][mine.scriptName] = theirs.scriptName;
-                mine.scriptName = theirs.scriptName;
+                const std::string name = context->uniqueName(node.parent, theirs.scriptName);
+                siblings.insert(name);
+                if (name != theirs.scriptName) {
+                    context->nameClashes.push_back(NameClash { entry.first, theirs.scriptName, name });
+                }
+                if (name != mine.scriptName) {
+                    context->mineRenames[groupPath(context->mine, *context->mine.find(entry.first))][mine.scriptName] = name;
+                    mine.scriptName = name;
+                }
             }
-            takeChanged(base.label, &mine.label, theirs.label);
+            // A label that shows the node's name follows the name, which may not be the one theirs
+            // chose; any other label merges as text.
+            if ((base.label == base.scriptName) && (theirs.label == theirs.scriptName) && (mine.label == mineName)) {
+                mine.label = mine.scriptName;
+            } else {
+                takeChanged(base.label, &mine.label, theirs.label);
+            }
 
             NodeLayoutSerialization& layout = mine.layout;
             const NodeLayoutSerialization& was = base.layout;
@@ -496,6 +524,46 @@ namespace MergeDetail {
             std::tuple<bool, float, float, float> overlay(layout.hasOverlayColor, layout.overlayR, layout.overlayG, layout.overlayB);
             takeChanged(std::make_tuple(was.hasOverlayColor, was.overlayR, was.overlayG, was.overlayB), &overlay, std::make_tuple(now.hasOverlayColor, now.overlayR, now.overlayG, now.overlayB));
             std::tie(layout.hasOverlayColor, layout.overlayR, layout.overlayG, layout.overlayB) = overlay;
+        }
+    }
+
+    // The label is what the node graph shows as a node's name, so no two siblings may show the same
+    // one. Labels mine already had stay, and a node the merge gave a taken label shows its own
+    // script name instead, or the next label free when another node shows that too.
+    void
+    settleLabels(MergeContext* context)
+    {
+        std::map<std::string, std::set<std::string>> shown;
+        std::vector<std::string> relabel;
+        for (const std::pair<const std::string, OutNode>& entry : context->out) {
+            const OutNode& node = entry.second;
+            const MergeGraph::Node* mineNode = node.fromMine ? context->mine.find(entry.first) : nullptr;
+            if (mineNode && (mineNode->node->label == node.node->label)) {
+                shown[node.parent].insert(node.node->label);
+            } else {
+                relabel.push_back(entry.first);
+            }
+        }
+        std::sort(relabel.begin(), relabel.end(), [context](const std::string& a, const std::string& b) {
+            return context->out[a].order < context->out[b].order;
+        });
+        for (const std::string& id : relabel) {
+            OutNode& node = context->out[id];
+            std::set<std::string>& taken = shown[node.parent];
+            const std::string wanted = node.node->label;
+            if (!wanted.empty() && taken.count(wanted)) {
+                const std::string label = freeName(taken, node.node->scriptName);
+                node.node->label = label;
+                std::vector<NameClash>::iterator clash = std::find_if(context->nameClashes.begin(), context->nameClashes.end(), [&id](const NameClash& c) {
+                    return c.nodeId == id;
+                });
+                if (clash == context->nameClashes.end()) {
+                    context->nameClashes.push_back(NameClash { id, wanted, label });
+                } else {
+                    clash->given = label;
+                }
+            }
+            taken.insert(node.node->label);
         }
     }
 
@@ -652,11 +720,13 @@ threeWayMerge(const ProjectSerialization& base,
     MergeDetail::mergeParents(&context);
     MergeDetail::settleNames(&context);
     MergeDetail::mergeAppearance(&context);
+    MergeDetail::settleLabels(&context);
     MergeDetail::mergeKnobs(&context);
     MergeDetail::mergeConnections(&context);
 
     MergeResult result;
     result.merged = MergeDetail::assemble(&context);
+    result.nameClashes = std::move(context.nameClashes);
     MergeDetail::recordConflictSides(&context);
     if (plan.templateKey.empty()) {
         std::vector<MergeConflict> projectConflicts;

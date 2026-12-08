@@ -89,6 +89,7 @@ struct MergeOptions {
 struct MergeResult {
     ProjectSerialization merged;
     std::vector<MergeConflict> conflicts;
+    std::vector<NameClash> nameClashes;
     // Set, with merged and conflicts left empty, when the plan sharesTooFewNodes().
     std::string error;
 };
@@ -98,8 +99,9 @@ struct MergeResult {
  * shot imported (base). Nodes outside the plan's scope keep mine's state. Knobs merge per
  * dimension through the handler registry, inputs per label, and a node's position as one (x, y)
  * pair; names, labels, positions, sizes and colours take the side that changed them and never
- * conflict. A script name only has to be free among its siblings, so a node from theirs keeps its
- * name unless a node in the same group already holds it. Every conflict is resolved, mostly by
+ * conflict. A name only has to be free among its siblings: a node from theirs, or a rename from
+ * theirs, whose name or label a node of the same group already holds takes the next free one, and
+ * is listed in nameClashes. Every conflict is resolved, mostly by
  * keeping mine, and listed.
  *
  * Expressions and links that name nodes are compared and written in the merged snapshot's names,

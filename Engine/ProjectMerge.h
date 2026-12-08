@@ -79,6 +79,9 @@ struct UpdateResult {
     QString error;
     // The conflicts this merge raised. Each is already resolved in the graph, mostly by keeping mine.
     std::vector<Serialization::MergeConflict> conflicts;
+    // The template's nodes that took the next free name, another node of their group already
+    // showing the one the template gives them.
+    std::vector<Serialization::NameClash> nameClashes;
     // What was applied to the graph, and how each operation went.
     std::vector<Serialization::GraphOp> ops;
     std::vector<Serialization::OpResult> results;

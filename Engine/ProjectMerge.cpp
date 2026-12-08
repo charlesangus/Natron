@@ -52,6 +52,7 @@
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectTemplate.h"
+#include "Engine/RotoCurveContext.h"
 
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/Merge/ConflictResolution.h"
@@ -259,6 +260,184 @@ namespace {
         toSavedKnobs(project->nodes.nodes);
     }
 
+    // Selecting a shape makes a Roto node's item knobs show that shape's knobs and enables them,
+    // records the selection in its roto context, and picking a viewer tool shows or hides its
+    // tool knobs. None of it changes what the node renders, so a comparison leaves it out.
+    void
+    dropSelectionState(const ProjectPtr& project,
+                       const std::list<Serialization::NodeSerializationPtr>& nodes)
+    {
+        for (const Serialization::NodeSerializationPtr& node : nodes) {
+            if (!node) {
+                continue;
+            }
+            node->rotoContext.selectedItems.clear();
+            const NodePtr live = node->id.empty() ? NodePtr() : project->findNodeById(node->id);
+            const RotoCurveContextPtr curves = live ? live->getCurveContext() : RotoCurveContextPtr();
+            if (curves) {
+                node->knobs.remove_if([&live, &curves](const Serialization::KnobSerialization& knob) {
+                    const KnobIPtr liveKnob = live->getKnobByName(knob.name);
+
+                    return curves->isItemProxyKnob(liveKnob);
+                });
+            }
+            for (Serialization::KnobSerialization& knob : node->knobs) {
+                if (!knob.isUserKnob) {
+                    knob.secret = false;
+                }
+            }
+            dropSelectionState(project, node->children);
+        }
+    }
+
+    // Unlike isDefaultKnob(), a choice counts by its index alone: a live choice always names its
+    // option, so the option ID tells nothing about the default.
+    bool
+    holdsDefault(const Serialization::KnobSerialization& knob)
+    {
+        if (knob.isUserKnob || knob.parametricCurves || knob.stringAnimation) {
+            return false;
+        }
+
+        return std::all_of(knob.dimensions.begin(), knob.dimensions.end(), [](const Serialization::KnobDimensionSerialization& dimension) {
+            return Serialization::isDefaultDimension(dimension);
+        });
+    }
+
+    bool
+    hasKnobNamed(const std::list<Serialization::KnobSerialization>& knobs,
+                 const std::string& name)
+    {
+        return std::any_of(knobs.begin(), knobs.end(), [&name](const Serialization::KnobSerialization& knob) {
+            return knob.name == name;
+        });
+    }
+
+    // Only live knobs carry their defaults, so only a live knob the other side leaves out can be
+    // known to hold its default.
+    void
+    dropLiveDefaultKnobs(const std::list<Serialization::KnobSerialization>& other,
+                         std::list<Serialization::KnobSerialization>* live)
+    {
+        live->remove_if([&other](const Serialization::KnobSerialization& knob) {
+            return !hasKnobNamed(other, knob.name) && holdsDefault(knob);
+        });
+    }
+
+    typedef std::map<std::string, std::list<Serialization::KnobSerialization>*> ItemKnobs;
+
+    void
+    collectItemKnobs(Serialization::RotoLayerSerialization* layer,
+                     ItemKnobs* out)
+    {
+        (*out)[layer->name] = &layer->knobs;
+        for (Serialization::RotoLayerChildSerialization& child : layer->children) {
+            switch (child.type) {
+            case Serialization::eRotoLayerChildTypeBezier:
+                (*out)[child.bezier.name] = &child.bezier.knobs;
+                break;
+            case Serialization::eRotoLayerChildTypeStroke:
+                (*out)[child.stroke.name] = &child.stroke.knobs;
+                break;
+            case Serialization::eRotoLayerChildTypeLayer:
+                collectItemKnobs(&child.layer, out);
+                break;
+            }
+        }
+    }
+
+    void
+    collectItemKnobs(Serialization::NodeSerialization* node,
+                     ItemKnobs* out)
+    {
+        if (node->hasRotoContext) {
+            collectItemKnobs(&node->rotoContext.baseLayer, out);
+        }
+        if (node->hasTrackerContext) {
+            for (Serialization::TrackSerialization& track : node->trackerContext.tracks) {
+                (*out)["track:" + track.scriptName] = &track.knobs;
+            }
+        }
+        for (ItemKnobs::value_type& entry : *out) {
+            for (Serialization::KnobSerialization& knob : *entry.second) {
+                knob.secret = false;
+            }
+        }
+    }
+
+    typedef std::map<std::string, Serialization::NodeSerialization*> EditableNodes;
+
+    void
+    collectNodes(const std::list<Serialization::NodeSerializationPtr>& nodes,
+                 EditableNodes* out)
+    {
+        for (const Serialization::NodeSerializationPtr& node : nodes) {
+            if (node) {
+                if (!node->id.empty()) {
+                    (*out)[node->id] = node.get();
+                }
+                collectNodes(node->children, out);
+            }
+        }
+    }
+
+    // A file holds a knob only when it differs from its default, a live roto item or track every
+    // knob, and the selection state left out above can be what made a knob differ when saved.
+    // A knob at its default that one side holds and the other leaves out is the same on both.
+    void
+    dropDefaultOnlyKnobs(const ProjectPtr& project,
+                         Serialization::ProjectSerialization* other,
+                         Serialization::ProjectSerialization* live)
+    {
+        EditableNodes otherNodes;
+        EditableNodes liveNodes;
+        collectNodes(other->nodes.nodes, &otherNodes);
+        collectNodes(live->nodes.nodes, &liveNodes);
+        for (const EditableNodes::value_type& entry : liveNodes) {
+            EditableNodes::const_iterator found = otherNodes.find(entry.first);
+            if (found == otherNodes.end()) {
+                continue;
+            }
+            Serialization::NodeSerialization* was = found->second;
+            Serialization::NodeSerialization* is = entry.second;
+            dropLiveDefaultKnobs(was->knobs, &is->knobs);
+
+            const NodePtr liveNode = project->findNodeById(entry.first);
+            was->knobs.remove_if([&liveNode, is](const Serialization::KnobSerialization& knob) {
+                if (hasKnobNamed(is->knobs, knob.name) || !liveNode) {
+                    return false;
+                }
+                const KnobIPtr liveKnob = liveNode->getKnobByName(knob.name);
+                Serialization::KnobSerialization current;
+                if (!liveKnob || liveKnob->isUserKnob() || !liveKnob->getIsPersistent()) {
+                    return false;
+                }
+                liveKnob->toSerialization(&current);
+                if (!holdsDefault(current)) {
+                    return false;
+                }
+                current.secret = false;
+                std::list<Serialization::KnobSerialization> a(1, current);
+                std::list<Serialization::KnobSerialization> b(1, knob);
+                toSavedKnobs(&a);
+                toSavedKnobs(&b);
+
+                return a == b;
+            });
+
+            ItemKnobs otherItems;
+            ItemKnobs liveItems;
+            collectItemKnobs(was, &otherItems);
+            collectItemKnobs(is, &liveItems);
+            for (ItemKnobs::value_type& item : liveItems) {
+                ItemKnobs::const_iterator same = otherItems.find(item.first);
+                if (same != otherItems.end()) {
+                    dropLiveDefaultKnobs(*same->second, item.second);
+                }
+            }
+        }
+    }
+
     // The ID of the node an input of node names, or the name itself when it names none.
     std::string
     inputSourceOf(const FlatNodes& nodes,
@@ -272,6 +451,49 @@ namespace {
         const std::string id = idOfScriptName(nodes, node.parentId, name);
 
         return id.empty() ? name : id;
+    }
+
+    typedef std::map<std::pair<std::string, std::string>, std::string> NodeIdsByName;
+
+    NodeIdsByName
+    nodeIdsByName(const FlatNodes& nodes)
+    {
+        NodeIdsByName ids;
+        for (const std::pair<const std::string, FlatNode>& entry : nodes) {
+            ids.emplace(std::make_pair(entry.second.parentId, entry.second.node->scriptName), entry.first);
+        }
+
+        return ids;
+    }
+
+    // Whether wanted is source itself or feeds it through a chain of inputs of any length.
+    bool
+    reachesUpstream(const FlatNodes& nodes,
+                    const NodeIdsByName& ids,
+                    const std::string& source,
+                    const std::string& wanted)
+    {
+        std::set<std::string> seen;
+        std::vector<std::string> pending(1, source);
+        while (!pending.empty()) {
+            const std::string id = pending.back();
+            pending.pop_back();
+            if (id == wanted) {
+                return true;
+            }
+            FlatNodes::const_iterator node = nodes.find(id);
+            if ((node == nodes.end()) || !seen.insert(id).second) {
+                continue;
+            }
+            for (const std::pair<const std::string, std::string>& input : node->second.node->inputs) {
+                NodeIdsByName::const_iterator upstream = ids.find(std::make_pair(node->second.parentId, input.second));
+                if (upstream != ids.end()) {
+                    pending.push_back(upstream->second);
+                }
+            }
+        }
+
+        return false;
     }
 
     void
@@ -846,6 +1068,7 @@ namespace {
         bool sameTemplate = false;
         std::optional<Serialization::TemplateImportSerialization> updated;
         std::vector<Serialization::MergeConflict> conflicts;
+        std::vector<Serialization::NameClash> nameClashes;
         std::vector<Serialization::MergeConflict> toSave;
         // The live project and the merged one, in their editable state.
         Serialization::ProjectSerialization before;
@@ -964,6 +1187,7 @@ namespace {
         placeAddedNodes(theirs, plan, mineNodes, &prepared.after);
         prepared.ops = Serialization::diffSnapshots(prepared.before, prepared.after);
         prepared.conflicts = std::move(merged.conflicts);
+        prepared.nameClashes = std::move(merged.nameClashes);
         prepared.status = UpdateStatus::eUpdated;
 
         return prepared;
@@ -1021,6 +1245,7 @@ updateFromTemplate(const ProjectPtr& project,
     }
     project->setMergeConflicts(prepared.toSave);
     result.conflicts = std::move(prepared.conflicts);
+    result.nameClashes = std::move(prepared.nameClashes);
     result.ok = true;
     result.status = upToDate ? UpdateStatus::eUpToDate : UpdateStatus::eUpdated;
 
@@ -1138,6 +1363,9 @@ compare(const ProjectPtr& project,
     project->toSerialization(&live);
     Serialization::ProjectSerialization before = Serialization::editableState(other);
     Serialization::ProjectSerialization after = Serialization::editableState(live);
+    dropSelectionState(project, before.nodes.nodes);
+    dropSelectionState(project, after.nodes.nodes);
+    dropDefaultOnlyKnobs(project, &before, &after);
     toSavedKnobs(&before);
     toSavedKnobs(&after);
 
@@ -1162,6 +1390,26 @@ compare(const ProjectPtr& project,
 
         return &it->second;
     };
+    // Nodes inserted between an input and its source leave the input fed by the same source, so
+    // an input changed only when its old source no longer feeds it at all.
+    const NodeIdsByName afterIds = nodeIdsByName(afterNodes);
+    auto inputChanged = [&](const std::string& id, const std::string& label) {
+        FlatNodes::const_iterator was = beforeNodes.find(id);
+        FlatNodes::const_iterator is = afterNodes.find(id);
+        if ((was == beforeNodes.end()) || (is == afterNodes.end())) {
+            return true;
+        }
+        const std::string oldSource = inputSourceOf(beforeNodes, was->second, label);
+        const std::string newSource = inputSourceOf(afterNodes, is->second, label);
+        if (oldSource == newSource) {
+            return false;
+        }
+        if (oldSource.empty() || newSource.empty() || (afterNodes.find(oldSource) == afterNodes.end())) {
+            return true;
+        }
+
+        return !reachesUpstream(afterNodes, afterIds, newSource, oldSource);
+    };
 
     for (const Serialization::GraphOp& op : Serialization::diffSnapshots(before, after)) {
         if (const Serialization::SetKnobOp* knob = std::get_if<Serialization::SetKnobOp>(&op)) {
@@ -1171,8 +1419,10 @@ compare(const ProjectPtr& project,
                 addUnique(&change->knobs, knob->knobName);
             }
         } else if (const Serialization::SetInputOp* input = std::get_if<Serialization::SetInputOp>(&op)) {
-            if (NodeChange* change = changeFor(input->nodeId)) {
-                addUnique(&change->inputs, input->inputLabel);
+            if (inputChanged(input->nodeId, input->inputLabel)) {
+                if (NodeChange* change = changeFor(input->nodeId)) {
+                    addUnique(&change->inputs, input->inputLabel);
+                }
             }
         } else if (const Serialization::RenameOp* rename = std::get_if<Serialization::RenameOp>(&op)) {
             if (NodeChange* change = changeFor(rename->nodeId)) {
@@ -1237,7 +1487,7 @@ compare(const ProjectPtr& project,
             }
         }
         for (const std::string& label : labels) {
-            if (inputSourceOf(beforeNodes, old->second, label) != inputSourceOf(afterNodes, entry.second, label)) {
+            if (inputChanged(entry.first, label)) {
                 if (NodeChange* change = changeFor(entry.first)) {
                     addUnique(&change->inputs, label);
                 }

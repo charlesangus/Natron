@@ -43,6 +43,7 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/GraphOpApply.h"
 #include "Engine/Knob.h"
@@ -54,6 +55,11 @@
 #include "Engine/Project.h"
 #include "Engine/ProjectMerge.h"
 #include "Engine/ProjectTemplate.h"
+#include "Engine/RotoContext.h"
+#include "Engine/RotoItem.h"
+#include "Engine/RotoLayer.h"
+#include "Engine/RotoPoint.h"
+#include "Engine/RotoStrokeItem.h"
 
 #include "Serialization/Merge/MergeConflict.h"
 #include "Serialization/Ops/GraphOp.h"
@@ -237,6 +243,17 @@ protected:
         project()->toSerialization(&saved);
 
         return saved;
+    }
+
+    // How node differs from the project file at path, or null when it does not.
+    const ProjectMerge::NodeChange* changeAgainstFile(const QString& path,
+                                                      const NodePtr& node,
+                                                      ProjectMerge::ChangeSummary* summary)
+    {
+        QString error;
+        EXPECT_TRUE(ProjectMerge::compareWithFile(project(), path, summary, &error)) << error.toStdString();
+
+        return summary->find(node->getNodeId());
     }
 
     const Serialization::MergeConflict* conflictOf(const ProjectMerge::UpdateResult& result,
@@ -1825,4 +1842,192 @@ TEST_F(ProjectMergeTest, ATemplateComparesWithAnotherPublishedFile)
     error.clear();
     EXPECT_FALSE(ProjectMerge::compareWithTemplateFile(project(), key, dir.path() + QString::fromUtf8("/missing.ntpz"), &unused, &error));
     EXPECT_FALSE(error.isEmpty());
+}
+
+TEST_F(ProjectMergeTest, ALiveRotoShapeMatchesTheFileItWasSavedTo)
+{
+    NodePtr roto = createIn(PLUGINID_NATRON_ROTO, project(), "Roto1");
+    ASSERT_NE(roto, nullptr);
+    RotoContextPtr context = roto->getRotoContext();
+    ASSERT_NE(context, nullptr);
+    BezierPtr shape = context->makeBezier(10., 10., "Bezier", 1., false);
+    ASSERT_NE(shape, nullptr);
+    shape->addControlPoint(90., 10., 1.);
+    shape->addControlPoint(90., 90., 1.);
+    shape->setCurveFinished(true);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString path;
+    ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("roto.ntpz"), &path));
+
+    ProjectMerge::ChangeSummary saved;
+    EXPECT_EQ(changeAgainstFile(path, roto, &saved), nullptr);
+    context->select(shape, RotoItem::eSelectionReasonOverlayInteract);
+    ProjectMerge::ChangeSummary selected;
+    EXPECT_EQ(changeAgainstFile(path, roto, &selected), nullptr);
+    context->clearSelection(RotoItem::eSelectionReasonOverlayInteract);
+    ProjectMerge::ChangeSummary deselected;
+    EXPECT_EQ(changeAgainstFile(path, roto, &deselected), nullptr);
+
+    shape->movePointByIndex(0, 1., 15., 0.);
+    ProjectMerge::ChangeSummary moved;
+    const ProjectMerge::NodeChange* change = changeAgainstFile(path, roto, &moved);
+    ASSERT_NE(change, nullptr);
+    EXPECT_TRUE(change->roto);
+}
+
+TEST_F(ProjectMergeTest, ALiveRotoPaintStrokeMatchesTheFileItWasSavedTo)
+{
+    NodePtr rotoPaint = createIn(PLUGINID_NATRON_ROTOPAINT, project(), "RotoPaint1");
+    ASSERT_NE(rotoPaint, nullptr);
+    RotoContextPtr context = rotoPaint->getRotoContext();
+    ASSERT_NE(context, nullptr);
+    RotoLayerPtr layer = context->getOrCreateBaseLayer();
+    ASSERT_NE(layer, nullptr);
+    RotoStrokeItemPtr stroke(new RotoStrokeItem(eRotoStrokeTypeSolid, context, "stroke", RotoLayerPtr()));
+    stroke->createNodes();
+    context->addItem(layer, 0, stroke, RotoItem::eSelectionReasonOther);
+    for (int i = 0; i < 20; ++i) {
+        stroke->appendPoint(i == 0, RotoPoint(10. + i, 10. + 2 * i, 1., i));
+    }
+    stroke->setStrokeFinished();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString path;
+    ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("paint.ntpz"), &path));
+
+    ProjectMerge::ChangeSummary saved;
+    EXPECT_EQ(changeAgainstFile(path, rotoPaint, &saved), nullptr);
+    context->select(stroke, RotoItem::eSelectionReasonOverlayInteract);
+    ProjectMerge::ChangeSummary selected;
+    EXPECT_EQ(changeAgainstFile(path, rotoPaint, &selected), nullptr);
+    context->clearSelection(RotoItem::eSelectionReasonOverlayInteract);
+    ProjectMerge::ChangeSummary deselected;
+    EXPECT_EQ(changeAgainstFile(path, rotoPaint, &deselected), nullptr);
+
+    KnobDoublePtr opacity = stroke->getOpacityKnob();
+    ASSERT_NE(opacity, nullptr);
+    opacity->setValue(0.25, ViewSpec::all(), 0);
+    ProjectMerge::ChangeSummary edited;
+    const ProjectMerge::NodeChange* change = changeAgainstFile(path, rotoPaint, &edited);
+    ASSERT_NE(change, nullptr);
+    EXPECT_TRUE(change->roto);
+}
+
+TEST_F(ProjectMergeTest, ATemplateRenameOntoALocalNodesNameTakesTheNextFreeName)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    const auto rename = [this]() {
+        NodePtr first = nodeNamed("Blur1");
+        ASSERT_NE(first, nullptr);
+        first->setScriptName("Grade2");
+        first->setLabel("Grade2");
+    };
+    saveChainTemplate(dir, rename, &v1, &v2);
+    importChain(v1);
+    const std::string key = project()->getTemplateImports().front().key;
+    NodePtr imported = nodeNamed("Blur1");
+    ASSERT_NE(imported, nullptr);
+    const std::string importedId = imported->getNodeId();
+    NodePtr local = createBlur("Grade2");
+    ASSERT_NE(local, nullptr);
+    ASSERT_EQ(local->getScriptName(), "Grade2");
+    local->setLabel("Grade2");
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    NodePtr renamed = project()->findNodeById(importedId);
+    ASSERT_NE(renamed, nullptr);
+    EXPECT_EQ(local->getScriptName(), "Grade2");
+    EXPECT_EQ(local->getLabel(), "Grade2");
+    EXPECT_EQ(renamed->getScriptName(), "Grade3");
+    EXPECT_EQ(renamed->getLabel(), "Grade3");
+    ASSERT_EQ(result.nameClashes.size(), 1u);
+    EXPECT_EQ(result.nameClashes.front().nodeId, importedId);
+    EXPECT_EQ(result.nameClashes.front().wanted, "Grade2");
+    EXPECT_EQ(result.nameClashes.front().given, "Grade3");
+
+    std::set<std::string> labels;
+    std::set<std::string> scriptNames;
+    for (const NodePtr& node : project()->getNodes()) {
+        EXPECT_TRUE(labels.insert(node->getLabel()).second) << node->getLabel();
+        EXPECT_TRUE(scriptNames.insert(node->getScriptName()).second) << node->getScriptName();
+    }
+
+    EXPECT_TRUE(ProjectMerge::compare(project(), snapshot()).nodes.empty());
+    const ProjectMerge::UpdateResult again = ProjectMerge::updateFromTemplate(project(), key, v2);
+    ASSERT_TRUE(again.ok) << again.error.toStdString();
+    EXPECT_TRUE(again.ops.empty());
+    EXPECT_TRUE(again.nameClashes.empty());
+    EXPECT_EQ(project()->findNodeById(importedId), renamed);
+    EXPECT_EQ(renamed->getLabel(), "Grade3");
+}
+
+TEST_F(ProjectMergeTest, ANodeInsertedIntoAnInputLeavesTheInputUnchanged)
+{
+    NodePtr read = createBlur("Read");
+    NodePtr grade = createBlur("Grade");
+    NodePtr blur = createBlur("Blur");
+    ASSERT_NE(read, nullptr);
+    ASSERT_NE(grade, nullptr);
+    ASSERT_NE(blur, nullptr);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, read, grade, false));
+    ASSERT_TRUE(NodeCollection::connectNodes(0, grade, blur, false));
+    const Serialization::ProjectSerialization before = snapshot();
+
+    NodePtr grade2 = createBlur("Grade2");
+    ASSERT_NE(grade2, nullptr);
+    ASSERT_TRUE(NodeCollection::connectNodes(0, grade, grade2, false));
+    ASSERT_TRUE(blur->replaceInput(grade2, 0));
+
+    const ProjectMerge::ChangeSummary summary = ProjectMerge::compare(project(), before);
+    EXPECT_EQ(summary.find(blur->getNodeId()), nullptr);
+    const ProjectMerge::NodeChange* added = summary.find(grade2->getNodeId());
+    ASSERT_NE(added, nullptr);
+    EXPECT_EQ(added->kind, ProjectMerge::NodeChange::eAdded);
+    EXPECT_TRUE(ProjectMerge::changeReport(summary).contains(QString::fromUtf8("Connections changed:\n  none")));
+}
+
+TEST_F(ProjectMergeTest, ALongerChainInsertedIntoAnInputLeavesTheInputUnchanged)
+{
+    std::vector<NodePtr> chain = createChain(2);
+    ASSERT_EQ(chain.size(), 2u);
+    const Serialization::ProjectSerialization before = snapshot();
+
+    NodePtr upstream = chain[0];
+    for (int i = 1; i <= 4; ++i) {
+        NodePtr inserted = createBlur("Inserted" + std::to_string(i));
+        ASSERT_NE(inserted, nullptr);
+        ASSERT_TRUE(NodeCollection::connectNodes(0, upstream, inserted, false));
+        upstream = inserted;
+    }
+    ASSERT_TRUE(chain[1]->replaceInput(upstream, 0));
+
+    const ProjectMerge::ChangeSummary summary = ProjectMerge::compare(project(), before);
+    EXPECT_EQ(summary.find(chain[1]->getNodeId()), nullptr);
+    EXPECT_EQ(summary.find(chain[0]->getNodeId()), nullptr);
+}
+
+TEST_F(ProjectMergeTest, AnInputRewiredAwayFromItsSourceIsChanged)
+{
+    std::vector<NodePtr> chain = createChain(3);
+    ASSERT_EQ(chain.size(), 3u);
+    NodePtr other = createBlur("Other");
+    ASSERT_NE(other, nullptr);
+    const Serialization::ProjectSerialization before = snapshot();
+
+    ASSERT_TRUE(chain[2]->replaceInput(other, 0));
+    const ProjectMerge::ChangeSummary elsewhere = ProjectMerge::compare(project(), before);
+    const ProjectMerge::NodeChange* rewired = elsewhere.find(chain[2]->getNodeId());
+    ASSERT_NE(rewired, nullptr);
+    EXPECT_EQ(rewired->inputs.size(), 1u);
+
+    ASSERT_TRUE(chain[2]->replaceInput(chain[0], 0));
+    const ProjectMerge::ChangeSummary bypassed = ProjectMerge::compare(project(), before);
+    const ProjectMerge::NodeChange* skipped = bypassed.find(chain[2]->getNodeId());
+    ASSERT_NE(skipped, nullptr);
+    EXPECT_EQ(skipped->inputs.size(), 1u);
 }

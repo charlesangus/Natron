@@ -413,6 +413,13 @@ Gui::applyTemplateUpdate()
     report << tr("From: %1").arg(QDir::toNativeSeparators(pending.path));
     report << QString();
     report << ProjectMerge::changeReport(changes);
+    report << tr("Names already taken:");
+    if (result.nameClashes.empty()) {
+        report << QString::fromUtf8("  ") + tr("none");
+    }
+    for (const Serialization::NameClash& clash : result.nameClashes) {
+        report << QString::fromUtf8("  ") + tr("%1: the template names it %2, which another node already has").arg(QString::fromStdString(clash.given)).arg(QString::fromStdString(clash.wanted));
+    }
     report << tr("Conflicts raised: %1").arg(result.conflicts.size());
     _imp->templateUpdateReport = report.join(QString::fromUtf8("\n"));
 

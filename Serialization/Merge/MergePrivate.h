@@ -53,6 +53,10 @@ namespace MergeDetail {
         std::string theirsId;
     };
 
+    // wanted, or when taken holds it, wanted's stem with the next number taken does not hold.
+    std::string freeName(const std::set<std::string>& taken,
+                         const std::string& wanted);
+
     struct MergeContext {
         MergeContext(const ProjectSerialization& baseProject,
                      const ProjectSerialization& mineProject,
@@ -83,6 +87,7 @@ namespace MergeDetail {
         // Mine's names the merge changed, old to new, by mine's group.
         ScopedNodeRenames mineRenames;
         std::vector<MergeConflict> conflicts;
+        std::vector<NameClash> nameClashes;
         // A merged node's reparent conflict, as an index into conflicts.
         std::map<std::string, std::size_t> reparentConflicts;
         // The parent each removed mine node had, so its orphans move up to a node that remains.
@@ -136,6 +141,8 @@ namespace MergeDetail {
     void settleNames(MergeContext* context);
     // Script names, labels and layout of the nodes both sides kept.
     void mergeAppearance(MergeContext* context);
+    // Labels free among siblings, since a node's label is the name the node graph shows.
+    void settleLabels(MergeContext* context);
     // Knobs of the nodes both sides kept, and the adopted-node conflicts.
     void mergeKnobs(MergeContext* context);
     // Inputs of the nodes both sides kept.

@@ -37,6 +37,14 @@
 NATRON_NAMESPACE_ENTER
 namespace Serialization {
 
+// A node of theirs whose name another node of the same group already shows, so the merge gave it
+// the next free name instead. nodeId is the node's ID in the merged snapshot.
+struct NameClash {
+    std::string nodeId;
+    std::string wanted;
+    std::string given;
+};
+
 enum class MergeConflictKind {
     // Both sides changed one knob dimension differently, an animation curve counting as one
     // state however many of its keys differ; the merge kept mine.

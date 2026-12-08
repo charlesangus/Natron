@@ -2348,3 +2348,45 @@ TEST_F(UserKnobEdit, AFreshUserKnobWritesNoFormlessProperties)
         EXPECT_TRUE(properties.dimensionRanges.empty()) << knob->getName();
     }
 }
+
+TEST_F(UserKnobEdit, UndoingAProjectUserKnobLeavesTheVariablesAlone)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    std::string error;
+    KnobStringPtr shots = std::dynamic_pointer_cast<KnobString>(project->addPathVariable("shots", "/jobs/shots", &error));
+    ASSERT_TRUE(bool(shots)) << error;
+    KnobIPtr variablesPage = project->getKnobByName(kProjectParamRFVPage);
+    KnobGroupPtr variables = project->getRFVGroup();
+    ASSERT_TRUE(bool(variablesPage));
+    ASSERT_TRUE(bool(variables));
+    recorder->commands.clear();
+    const std::string a = getApp()->getAppIDString();
+
+    UserKnobSpec spec = makeSpec(KnobInt::typeNameStatic(), "shotNumber");
+    spec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<int>, 7) };
+    ASSERT_TRUE(bool(createUserKnob(project.get(), spec, &error))) << error;
+    ASSERT_EQ(1, recorder->userKnobCommands());
+    ASSERT_TRUE(run("assert " + a + ".shotNumber.get() == 7\n"));
+
+    const auto expectVariablesUntouched = [&]() {
+        EXPECT_EQ(variablesPage, project->getKnobByName(kProjectParamRFVPage));
+        EXPECT_EQ(variables, project->getRFVGroup());
+        EXPECT_EQ(KnobIPtr(shots), project->getKnobByName("shots"));
+        EXPECT_EQ(variables, shots->getParentKnob());
+        EXPECT_EQ(std::string("/jobs/shots"), shots->getValue());
+    };
+
+    undoAll();
+    EXPECT_FALSE(bool(project->getKnobByName("shotNumber")));
+    EXPECT_TRUE(run("assert not hasattr(" + a + ", 'shotNumber')\n"));
+    expectVariablesUntouched();
+
+    redoAll();
+    KnobIntPtr restored = std::dynamic_pointer_cast<KnobInt>(project->getKnobByName("shotNumber"));
+    ASSERT_TRUE(bool(restored));
+    EXPECT_TRUE(restored->isUserKnob());
+    EXPECT_EQ(7, restored->getValue());
+    EXPECT_TRUE(run("assert " + a + ".shotNumber.get() == 7\n"));
+    expectVariablesUntouched();
+}

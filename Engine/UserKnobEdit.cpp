@@ -1096,8 +1096,8 @@ class UserKnobCommandBase
 public:
     UserKnobCommandBase(KnobHolder* holder,
                         const KnobIPtr& knob)
-        : UndoCommand("Edit parameters of " + (nodeOfHolder(holder) ? nodeOfHolder(holder)->getLabel_mt_safe() : std::string()))
-        , _node(nodeOfHolder(holder))
+        : UndoCommand(UndoUserKnobHolderRef(holder).getEditText())
+        , _holder(holder)
         , _knob(knob)
     {
     }
@@ -1105,9 +1105,7 @@ public:
 protected:
     KnobHolder* holder() const
     {
-        NodePtr node = _node.lock();
-
-        return node ? node->getEffectInstance().get() : nullptr;
+        return _holder.lock().get();
     }
 
     KnobIPtr knobNamed(const std::string& name)
@@ -1126,7 +1124,7 @@ protected:
     }
 
 private:
-    NodeWPtr _node;
+    UndoUserKnobHolderRef _holder;
     KnobIWPtr _knob;
 };
 
@@ -1321,11 +1319,11 @@ validateSpec(KnobHolder* holder,
              const UserKnobSpec& spec)
 {
     if (!holder) {
-        return "There is no node to hold the parameter.";
+        return "There is nothing to hold the parameter.";
     }
     if (knob) {
         if (!knob->isUserKnob() || (knob->getHolder() != holder)) {
-            return "Only user parameters of this node can be edited.";
+            return "Only user parameters of the holder being edited can be edited.";
         }
         if ((spec.typeName != knob->typeName()) || (spec.dimension != knob->getDimension())) {
             return "The type of a parameter is changed with changeUserKnobType().";
@@ -1355,7 +1353,7 @@ validateSpec(KnobHolder* holder,
     }
     NodeCollection* isCollection = dynamic_cast<NodeCollection*>(holder);
     if (isCollection && (!knob || (spec.name != knob->getName())) && isCollection->getNodeByName(spec.name)) {
-        return "A node inside this group is named " + spec.name + ".";
+        return "A node at this level is named " + spec.name + ".";
     }
 
     if (spec.typeName == KnobPage::typeNameStatic()) {
@@ -1573,7 +1571,7 @@ changeUserKnobType(KnobHolder* holder,
         return eUserKnobTypeChangeFailed;
     };
     if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
-        return fail("Only user parameters of this node can change type.");
+        return fail("Only user parameters of the holder being edited can change type.");
     }
     if (isPageOrGroupType(knob->typeName()) || isPageOrGroupType(typeName) || !isCreatableUserKnobType(typeName, dimension)) {
         return fail("A user parameter cannot be changed to type " + typeName + " with " + std::to_string(dimension) + " dimension(s).");
@@ -1862,7 +1860,7 @@ pasteUserKnobs(KnobHolder* holder,
     }
     if (parent && (!parent->isUserKnob() || (parent->getHolder() != holder) || (!dynamic_cast<KnobPage*>(parent.get()) && !dynamic_cast<KnobGroup*>(parent.get())))) {
         if (error) {
-            *error = "Parameters can only be pasted into a user page or group of this node.";
+            *error = "Parameters can only be pasted into a user page or group of the holder being edited.";
         }
 
         return created;
@@ -1927,10 +1925,10 @@ copyKnobToHolder(KnobHolder* holder,
         return KnobIPtr();
     };
     if (!holder || !source || (source->getHolder() == holder)) {
-        return fail("Only a parameter of another node can be copied.");
+        return fail("Only a parameter held elsewhere can be copied.");
     }
     if (parent && (!parent->isUserKnob() || (parent->getHolder() != holder) || (!dynamic_cast<KnobPage*>(parent.get()) && !dynamic_cast<KnobGroup*>(parent.get())))) {
-        return fail("A parameter can only be copied into a user page or group of this node.");
+        return fail("A parameter can only be copied into a user page or group of the holder being edited.");
     }
 
     Serialization::KnobSerialization serialization;

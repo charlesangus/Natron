@@ -900,7 +900,7 @@ future core work has solid ground to build on.
 | M840 | Lens Focus Groups And Breathing | todo | M478 |  | E24 |  |  | [M840-lens-focus-groups-and-breathing.md](PLAN/MILESTONES/M840-lens-focus-groups-and-breathing.md) |
 | M841 | Pyro Timeline Cache Display | todo | M542 |  | E22 | F35 |  | [M841-pyro-timeline-cache-display.md](PLAN/MILESTONES/M841-pyro-timeline-cache-display.md) |
 | M842 | GPU Dab Rasteriser | done | M819 | natron-executor-3 | E9 | F11 |  | [M842-gpu-dab-rasteriser.md](PLAN/MILESTONES/M842-gpu-dab-rasteriser.md) |
-| M843 | Paint Into Storm UDIM Texture | doing | M842 | natron-executor-3 | E9 | F11 |  | [M843-paint-into-storm-udim-texture.md](PLAN/MILESTONES/M843-paint-into-storm-udim-texture.md) |
+| M843 | Paint Into Storm UDIM Texture | done | M842 | natron-executor-3 | E9 | F11 |  | [M843-paint-into-storm-udim-texture.md](PLAN/MILESTONES/M843-paint-into-storm-udim-texture.md) |
 | M844 | Async Paint Undo And Sync | todo | M843 |  | E9 | F11 |  | [M844-async-paint-undo-and-sync.md](PLAN/MILESTONES/M844-async-paint-undo-and-sync.md) |
 | M845 | GPU Clone And Smear Brushes | doing | M842 | natron-executor-3 | E9 | F11 |  | [M845-gpu-clone-and-smear-brushes.md](PLAN/MILESTONES/M845-gpu-clone-and-smear-brushes.md) |
 | M846 | USDRender Refine Stale Owner Fix | todo | - |  | E14 |  |  | [M846-usdrender-refine-stale-owner-fix.md](PLAN/MILESTONES/M846-usdrender-refine-stale-owner-fix.md) |

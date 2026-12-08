@@ -23,10 +23,12 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Serialization/BasicSerialization.h"
@@ -100,6 +102,10 @@ struct TemplateImportSerialization {
     // The IDs of the project nodes Remove from Template took out, which the merge leaves alone
     // even when they lie between members.
     std::set<std::string> excluded;
+    // How far updates pushed members aside to make room for the nodes they added, by the member's
+    // ID in base. base keeps the template's own positions, so the next merge keeps the pushed
+    // ones; a comparison with a version adds these offsets so a push is not listed as a move.
+    std::map<std::string, std::pair<double, double>> pushed;
     std::shared_ptr<ProjectSerialization> base;
 };
 

@@ -250,6 +250,9 @@ struct ChangeSummary {
     std::shared_ptr<const std::set<std::string>> scope;
     // The template import other is a version of, empty when it is not one.
     std::string templateKey;
+    // Other is what the live project is about to become, as in an update preview: removed nodes are
+    // placed where other has them, and a node moved means moved, with no group offset taken off.
+    bool exactPlacement = false;
 
     const NodeChange* find(const std::string& nodeId) const;
 

@@ -37,6 +37,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <variant>
 
 #include <QtCore/QCoreApplication>
@@ -1043,14 +1044,10 @@ namespace {
         }
     }
 
-    // The merge gives a node theirs adds theirs' position, which is left behind wherever the
-    // artist moved the template; it follows its nearest matched neighbour from theirs to where the
-    // merge puts that neighbour instead.
-    void
-    placeAddedNodes(const Serialization::ProjectSerialization& theirs,
-                    const Serialization::MergePlan& plan,
-                    const FlatNodes& mineNodes,
-                    Serialization::ProjectSerialization* merged)
+    // theirs under the IDs of the mine nodes the plan matches its nodes with.
+    Serialization::ProjectSerialization
+    theirsAsMine(const Serialization::ProjectSerialization& theirs,
+                 const Serialization::MergePlan& plan)
     {
         Serialization::NodeCorrespondence theirsToMine;
         for (const std::pair<const std::string, std::string>& entry : plan.baseToTheirs.baseToOther) {
@@ -1061,6 +1058,19 @@ namespace {
         }
         Serialization::ProjectSerialization mapped = Serialization::editableState(theirs);
         remapNodeIds(mapped.nodes.nodes, theirsToMine);
+
+        return mapped;
+    }
+
+    // The merge gives a node theirs adds theirs' position, which is left behind wherever the
+    // artist moved the template; it follows its nearest matched neighbour from theirs to where the
+    // merge puts that neighbour instead.
+    void
+    placeAddedNodes(const Serialization::ProjectSerialization& mapped,
+                    const Serialization::MergePlan& plan,
+                    const FlatNodes& mineNodes,
+                    Serialization::ProjectSerialization* merged)
+    {
         FlatNodes theirsNodes;
         std::vector<std::string> theirsOrder;
         flatten(mapped.nodes.nodes, std::string(), &theirsNodes, &theirsOrder);
@@ -1087,6 +1097,455 @@ namespace {
             node->layout.y = source->second.node->layout.y + offset.second;
         });
     }
+
+    // Nodes nearer than kRoomClearance on both axes are on top of each other; the node pushed off
+    // another ends kRoomMargin past it.
+    const double kRoomClearance = 10.;
+    const double kRoomMargin = 30.;
+    const double kDefaultNodeWidth = 80.;
+    const double kDefaultNodeHeight = 30.;
+
+    struct RoomRect {
+        double x = 0.;
+        double y = 0.;
+        double w = 0.;
+        double h = 0.;
+    };
+
+    bool
+    tooClose(const RoomRect& a,
+             const RoomRect& b)
+    {
+        return (a.x < b.x + b.w + kRoomClearance) && (b.x < a.x + a.w + kRoomClearance) && (a.y < b.y + b.h + kRoomClearance) && (b.y < a.y + a.h + kRoomClearance);
+    }
+
+    bool
+    contains(const RoomRect& outer,
+             const RoomRect& inner)
+    {
+        return (inner.x >= outer.x) && (inner.y >= outer.y) && (inner.x + inner.w <= outer.x + outer.w) && (inner.y + inner.h <= outer.y + outer.h);
+    }
+
+    // A snapshot's size when it has one, else the live node's, else that of a live node of the same
+    // plug-in: a headless project has no sizes, and a node the update adds no live node.
+    class NodeSizes {
+    public:
+        NodeSizes(const ProjectPtr& project,
+                  const FlatNodes& mineNodes)
+            : _project(project)
+            , _mineNodes(mineNodes)
+        {
+        }
+
+        Offset of(const Serialization::NodeSerialization& node)
+        {
+            if (node.layout.hasSize && (node.layout.width > 0.) && (node.layout.height > 0.)) {
+                return Offset(node.layout.width, node.layout.height);
+            }
+            Offset size;
+            if (liveSize(node.id, &size)) {
+                return size;
+            }
+            std::map<std::string, Offset>::const_iterator known = _byPlugin.find(node.pluginID);
+            if (known != _byPlugin.end()) {
+                return known->second;
+            }
+            size = Offset(kDefaultNodeWidth, kDefaultNodeHeight);
+            for (const std::pair<const std::string, FlatNode>& mine : _mineNodes) {
+                Offset found;
+                if ((mine.second.node->pluginID == node.pluginID) && liveSize(mine.first, &found)) {
+                    size = found;
+                    break;
+                }
+            }
+            _byPlugin[node.pluginID] = size;
+
+            return size;
+        }
+
+    private:
+        bool liveSize(const std::string& id,
+                      Offset* size) const
+        {
+            const NodePtr live = (_project && !id.empty()) ? _project->findNodeById(id) : NodePtr();
+            if (!live) {
+                return false;
+            }
+            live->getSize(&size->first, &size->second);
+
+            return (size->first > 0.) && (size->second > 0.);
+        }
+
+        ProjectPtr _project;
+        const FlatNodes& _mineNodes;
+        std::map<std::string, Offset> _byPlugin;
+    };
+
+    // Where a group's wires run on the whole: along y or x, towards larger or smaller values.
+    struct Flow {
+        bool alongY = true;
+        double sign = 1.;
+
+        double start(const RoomRect& rect) const
+        {
+            if (alongY) {
+                return (sign > 0.) ? rect.y : -(rect.y + rect.h);
+            }
+
+            return (sign > 0.) ? rect.x : -(rect.x + rect.w);
+        }
+
+        double end(const RoomRect& rect) const
+        {
+            return start(rect) + (alongY ? rect.h : rect.w);
+        }
+
+        Offset along(double distance) const
+        {
+            return alongY ? Offset(0., sign * distance) : Offset(sign * distance, 0.);
+        }
+    };
+
+    // Pushes nodes along the flow of their group until no two are on top of each other that neither
+    // mine nor theirs had on top of each other: the update makes room for what it adds without
+    // tidying the artist's layout. The pushed node takes the nodes after it by wiring along, so the
+    // layout downstream keeps its shape, and a backdrop grows to keep holding what it held, or moves
+    // with its members when they all moved together. Returns how far each moved node moved, by ID.
+    std::map<std::string, Offset>
+    makeRoom(const ProjectPtr& project,
+             const Serialization::ProjectSerialization& mapped,
+             const Serialization::MergePlan& plan,
+             const FlatNodes& mineNodes,
+             Serialization::ProjectSerialization* merged)
+    {
+        FlatNodes mergedNodes;
+        std::vector<std::string> mergedOrder;
+        flatten(merged->nodes.nodes, std::string(), &mergedNodes, &mergedOrder);
+        FlatNodes theirsNodes;
+        std::vector<std::string> theirsOrder;
+        flatten(mapped.nodes.nodes, std::string(), &theirsNodes, &theirsOrder);
+        std::map<std::string, Serialization::NodeSerialization*> editable;
+        placeNodesIn(merged->nodes.nodes, [&](Serialization::NodeSerialization* node) {
+            if (!node->id.empty()) {
+                editable.emplace(node->id, node);
+            }
+        });
+        NodeSizes sizes(project, mineNodes);
+
+        struct Item {
+            Serialization::NodeSerialization* node = nullptr;
+            RoomRect rect;
+            bool added = false;
+            std::optional<RoomRect> mine;
+            std::optional<RoomRect> theirs;
+        };
+        const auto at = [](const Serialization::NodeSerialization& node, const Offset& size) {
+            RoomRect rect;
+            rect.x = node.layout.x;
+            rect.y = node.layout.y;
+            rect.w = size.first;
+            rect.h = size.second;
+
+            return rect;
+        };
+
+        std::map<std::string, std::vector<std::string>> groups;
+        for (const std::string& id : mergedOrder) {
+            groups[mergedNodes.at(id).parentId].push_back(id);
+        }
+
+        std::map<std::string, Offset> pushes;
+        for (const std::pair<const std::string, std::vector<std::string>>& group : groups) {
+            std::map<std::string, Item> items;
+            std::vector<std::string> order;
+            std::vector<std::string> backdrops;
+            std::map<std::string, std::string> byName;
+            for (const std::string& id : group.second) {
+                Serialization::NodeSerialization* node = editable.at(id);
+                byName.emplace(node->scriptName, id);
+                if (!node->layout.hasPosition) {
+                    continue;
+                }
+                if (node->pluginID == PLUGINID_NATRON_BACKDROP) {
+                    backdrops.push_back(id);
+                    continue;
+                }
+                Item item;
+                item.node = node;
+                const Offset size = sizes.of(*node);
+                item.rect = at(*node, size);
+                FlatNodes::const_iterator mine = mineNodes.find(id);
+                item.added = (mine == mineNodes.end());
+                if (!item.added && mine->second.node->layout.hasPosition) {
+                    item.mine = at(*mine->second.node, size);
+                }
+                FlatNodes::const_iterator theirs = theirsNodes.find(id);
+                if ((theirs == theirsNodes.end()) && node->origin.isSet() && (node->origin.templateKey == plan.templateKey)) {
+                    theirs = theirsNodes.find(node->origin.nodeId);
+                }
+                if ((theirs != theirsNodes.end()) && theirs->second.node->layout.hasPosition) {
+                    item.theirs = at(*theirs->second.node, size);
+                }
+                items.emplace(id, item);
+                order.push_back(id);
+            }
+            if (items.size() < 2) {
+                continue;
+            }
+
+            std::map<std::string, std::vector<std::string>> readers;
+            Flow flow;
+            Offset drift(0., 0.);
+            for (const std::string& id : group.second) {
+                for (const std::pair<const std::string, std::string>& input : editable.at(id)->inputs) {
+                    std::map<std::string, std::string>::const_iterator source = byName.find(input.second);
+                    if ((source == byName.end()) || (source->second == id)) {
+                        continue;
+                    }
+                    readers[source->second].push_back(id);
+                    std::map<std::string, Item>::const_iterator from = items.find(source->second);
+                    std::map<std::string, Item>::const_iterator to = items.find(id);
+                    if ((from != items.end()) && (to != items.end())) {
+                        drift.first += (to->second.rect.x + 0.5 * to->second.rect.w) - (from->second.rect.x + 0.5 * from->second.rect.w);
+                        drift.second += (to->second.rect.y + 0.5 * to->second.rect.h) - (from->second.rect.y + 0.5 * from->second.rect.h);
+                    }
+                }
+            }
+            if (std::abs(drift.first) > std::abs(drift.second)) {
+                flow.alongY = false;
+                flow.sign = (drift.first < 0.) ? -1. : 1.;
+            } else {
+                flow.sign = (drift.second < 0.) ? -1. : 1.;
+            }
+
+            std::map<std::string, std::set<std::string>> downstream;
+            const std::function<const std::set<std::string>&(const std::string&)> after = [&](const std::string& id) -> const std::set<std::string>& {
+                std::map<std::string, std::set<std::string>>::iterator known = downstream.find(id);
+                if (known != downstream.end()) {
+                    return known->second;
+                }
+                std::set<std::string> reached;
+                std::vector<std::string> pending(1, id);
+                while (!pending.empty()) {
+                    const std::string current = pending.back();
+                    pending.pop_back();
+                    std::map<std::string, std::vector<std::string>>::const_iterator next = readers.find(current);
+                    if (next == readers.end()) {
+                        continue;
+                    }
+                    for (const std::string& reader : next->second) {
+                        if ((reader != id) && reached.insert(reader).second) {
+                            pending.push_back(reader);
+                        }
+                    }
+                }
+
+                return downstream.emplace(id, std::move(reached)).first->second;
+            };
+
+            std::map<std::string, std::vector<std::string>> members;
+            for (const std::string& id : backdrops) {
+                Serialization::NodeSerialization* backdrop = editable.at(id);
+                const RoomRect area = at(*backdrop, sizes.of(*backdrop));
+                for (const std::string& member : order) {
+                    if (contains(area, items.at(member).rect)) {
+                        members[id].push_back(member);
+                    }
+                }
+            }
+            std::map<std::string, RoomRect> was;
+            for (const std::pair<const std::string, Item>& item : items) {
+                was[item.first] = item.second.rect;
+            }
+
+            std::set<std::string> active;
+            for (const std::pair<const std::string, Item>& item : items) {
+                const Item& value = item.second;
+                if (value.added || !value.mine || (value.mine->x != value.rect.x) || (value.mine->y != value.rect.y)) {
+                    active.insert(item.first);
+                }
+            }
+            const auto exempt = [](const Item& a, const Item& b) {
+                return (a.mine && b.mine && tooClose(*a.mine, *b.mine)) || (a.theirs && b.theirs && tooClose(*a.theirs, *b.theirs));
+            };
+            // Each push moves a node at least kRoomMargin - kRoomClearance further along the flow
+            // and never back, so the loop ends; the cap only bounds a pathological layout.
+            const std::size_t limit = 4 * items.size() + 16;
+            for (std::size_t pass = 0; pass < limit; ++pass) {
+                bool found = false;
+                std::tuple<double, double, std::string, std::string> best;
+                for (const std::string& a : active) {
+                    const Item& first = items.at(a);
+                    for (const std::string& b : order) {
+                        if (a == b) {
+                            continue;
+                        }
+                        const Item& second = items.at(b);
+                        if (!tooClose(first.rect, second.rect) || exempt(first, second)) {
+                            continue;
+                        }
+                        const double startA = flow.start(first.rect);
+                        const double startB = flow.start(second.rect);
+                        bool aFirst;
+                        if (after(a).count(b)) {
+                            aFirst = true;
+                        } else if (after(b).count(a)) {
+                            aFirst = false;
+                        } else if (std::abs(startA - startB) > 1e-6) {
+                            aFirst = (startA < startB);
+                        } else if (first.added != second.added) {
+                            aFirst = first.added;
+                        } else {
+                            aFirst = (a < b);
+                        }
+                        const std::string& up = aFirst ? a : b;
+                        const std::string& down = aFirst ? b : a;
+                        std::tuple<double, double, std::string, std::string> key(flow.start(items.at(up).rect), flow.start(items.at(down).rect), up, down);
+                        if (!found || (key < best)) {
+                            best = key;
+                            found = true;
+                        }
+                    }
+                }
+                if (!found) {
+                    break;
+                }
+                const std::string& up = std::get<2>(best);
+                const std::string& down = std::get<3>(best);
+                const Offset delta = flow.along(flow.end(items.at(up).rect) + kRoomMargin - flow.start(items.at(down).rect));
+                std::set<std::string> moving = after(down);
+                moving.insert(down);
+                for (const std::string& id : moving) {
+                    std::map<std::string, Item>::iterator item = items.find(id);
+                    if (item == items.end()) {
+                        continue;
+                    }
+                    item->second.rect.x += delta.first;
+                    item->second.rect.y += delta.second;
+                    item->second.node->layout.x = item->second.rect.x;
+                    item->second.node->layout.y = item->second.rect.y;
+                    Offset& total = pushes[id];
+                    total.first += delta.first;
+                    total.second += delta.second;
+                    active.insert(id);
+                }
+            }
+
+            for (const std::pair<const std::string, std::vector<std::string>>& held : members) {
+                Serialization::NodeSerialization* backdrop = editable.at(held.first);
+                RoomRect area = at(*backdrop, sizes.of(*backdrop));
+                std::optional<Offset> common;
+                bool together = true;
+                bool moved = false;
+                RoomRect before = was.at(held.second.front());
+                RoomRect now = items.at(held.second.front()).rect;
+                for (const std::string& member : held.second) {
+                    const RoomRect& from = was.at(member);
+                    const RoomRect& to = items.at(member).rect;
+                    const Offset delta(to.x - from.x, to.y - from.y);
+                    moved = moved || (delta.first != 0.) || (delta.second != 0.);
+                    if (!common) {
+                        common = delta;
+                    } else if ((std::abs(common->first - delta.first) > 1e-6) || (std::abs(common->second - delta.second) > 1e-6)) {
+                        together = false;
+                    }
+                    const auto unite = [](RoomRect* box, const RoomRect& rect) {
+                        const double right = std::max(box->x + box->w, rect.x + rect.w);
+                        const double bottom = std::max(box->y + box->h, rect.y + rect.h);
+                        box->x = std::min(box->x, rect.x);
+                        box->y = std::min(box->y, rect.y);
+                        box->w = right - box->x;
+                        box->h = bottom - box->y;
+                    };
+                    unite(&before, from);
+                    unite(&now, to);
+                }
+                if (!moved) {
+                    continue;
+                }
+                if (together) {
+                    backdrop->layout.x += common->first;
+                    backdrop->layout.y += common->second;
+                    Offset& total = pushes[held.first];
+                    total.first += common->first;
+                    total.second += common->second;
+                    continue;
+                }
+                // The margins the backdrop left around its members.
+                const double left = std::min(area.x, now.x - (before.x - area.x));
+                const double top = std::min(area.y, now.y - (before.y - area.y));
+                const double right = std::max(area.x + area.w, now.x + now.w + ((area.x + area.w) - (before.x + before.w)));
+                const double bottom = std::max(area.y + area.h, now.y + now.h + ((area.y + area.h) - (before.y + before.h)));
+                if ((left != area.x) || (top != area.y)) {
+                    Offset& total = pushes[held.first];
+                    total.first += left - area.x;
+                    total.second += top - area.y;
+                }
+                backdrop->layout.x = left;
+                backdrop->layout.y = top;
+                backdrop->layout.hasSize = true;
+                backdrop->layout.width = right - left;
+                backdrop->layout.height = bottom - top;
+            }
+        }
+
+        return pushes;
+    }
+
+    // The import's pushes after an update: those of members theirs left where base had them, as
+    // the merge keeps those members where the artist's project has them, plus the update's own.
+    std::map<std::string, std::pair<double, double>>
+    pushedAfterUpdate(const Serialization::TemplateImportSerialization& entry,
+                      const Serialization::ProjectSerialization& theirs,
+                      const std::map<std::string, Offset>& pushes,
+                      const Serialization::ProjectSerialization& merged)
+    {
+        FlatNodes baseNodes;
+        FlatNodes theirsNodes;
+        FlatNodes mergedNodes;
+        std::vector<std::string> order;
+        if (entry.base) {
+            flatten(entry.base->nodes.nodes, std::string(), &baseNodes, &order);
+        }
+        flatten(theirs.nodes.nodes, std::string(), &theirsNodes, &order);
+        flatten(merged.nodes.nodes, std::string(), &mergedNodes, &order);
+        std::map<std::string, std::pair<double, double>> result;
+        for (const std::pair<const std::string, std::pair<double, double>>& kept : entry.pushed) {
+            FlatNodes::const_iterator was = baseNodes.find(kept.first);
+            FlatNodes::const_iterator now = theirsNodes.find(kept.first);
+            if ((was == baseNodes.end()) || (now == theirsNodes.end())) {
+                continue;
+            }
+            const Serialization::NodeLayoutSerialization& before = was->second.node->layout;
+            const Serialization::NodeLayoutSerialization& after = now->second.node->layout;
+            if ((before.hasPosition == after.hasPosition) && (before.x == after.x) && (before.y == after.y)) {
+                result.insert(kept);
+            }
+        }
+        for (const std::pair<const std::string, Offset>& push : pushes) {
+            FlatNodes::const_iterator node = mergedNodes.find(push.first);
+            if ((node == mergedNodes.end()) || !node->second.node->origin.isSet() || (node->second.node->origin.templateKey != entry.key)) {
+                continue;
+            }
+            const std::string& baseId = node->second.node->origin.nodeId;
+            if (theirsNodes.find(baseId) == theirsNodes.end()) {
+                continue;
+            }
+            std::pair<double, double>& total = result[baseId];
+            total.first += push.second.first;
+            total.second += push.second.second;
+        }
+        for (std::map<std::string, std::pair<double, double>>::iterator it = result.begin(); it != result.end();) {
+            if ((it->second.first == 0.) && (it->second.second == 0.)) {
+                it = result.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        return result;
+    }
+
     // The merge of a template version with the live project, worked out but not applied.
     struct PreparedUpdate {
         UpdateStatus status = UpdateStatus::eError;
@@ -1214,7 +1673,10 @@ namespace {
         keepMineDefaultKnobs(mineNodes, prepared.after.nodes.nodes);
         keepMineDefaultKnobs(prepared.before.projectKnobs, &prepared.after.projectKnobs);
         keepPinnedKnobs(mineNodes, keepMine, prepared.after.nodes.nodes);
-        placeAddedNodes(theirs, plan, mineNodes, &prepared.after);
+        const Serialization::ProjectSerialization mapped = theirsAsMine(theirs, plan);
+        placeAddedNodes(mapped, plan, mineNodes, &prepared.after);
+        const std::map<std::string, Offset> pushes = makeRoom(project, mapped, plan, mineNodes, &prepared.after);
+        prepared.updated->pushed = pushedAfterUpdate(entry, theirs, pushes, prepared.after);
         prepared.ops = Serialization::diffSnapshots(prepared.before, prepared.after);
         prepared.conflicts = std::move(merged.conflicts);
         prepared.nameClashes = std::move(merged.nameClashes);
@@ -1222,6 +1684,8 @@ namespace {
 
         return prepared;
     }
+
+    ChangeSummary compareSnapshots(const ProjectPtr& project, const Serialization::ProjectSerialization& other, bool exactPlacement);
 } // anon namespace
 
 UpdateResult
@@ -1309,7 +1773,7 @@ previewUpdate(const ProjectPtr& project,
 
         return preview;
     }
-    preview.summary = compare(project, prepared.after);
+    preview.summary = compareSnapshots(project, prepared.after, true);
     preview.conflicts = std::move(prepared.conflicts);
 
     return preview;
@@ -1389,181 +1853,199 @@ folderScanPool()
     return pool;
 }
 
+namespace {
+    ChangeSummary
+    compareSnapshots(const ProjectPtr& project,
+                     const Serialization::ProjectSerialization& other,
+                     bool exactPlacement)
+    {
+        Serialization::ProjectSerialization live;
+        project->toSerialization(&live);
+        Serialization::ProjectSerialization before = Serialization::editableState(other);
+        Serialization::ProjectSerialization after = Serialization::editableState(live);
+        dropSelectionState(project, before.nodes.nodes);
+        dropSelectionState(project, after.nodes.nodes);
+        dropDefaultOnlyKnobs(project, &before, &after);
+        toSavedKnobs(&before);
+        toSavedKnobs(&after);
+
+        FlatNodes beforeNodes;
+        FlatNodes afterNodes;
+        std::vector<std::string> beforeOrder;
+        std::vector<std::string> afterOrder;
+        flatten(before.nodes.nodes, std::string(), &beforeNodes, &beforeOrder);
+        flatten(after.nodes.nodes, std::string(), &afterNodes, &afterOrder);
+        LayoutShift shift = layoutShift(beforeNodes, afterNodes);
+        if (exactPlacement) {
+            // Each node that is about to move is shown moving, however many move with it.
+            shift.groups.clear();
+        }
+
+        std::map<std::string, NodeChange> changed;
+        ChangeSummary summary;
+        auto changeFor = [&](const std::string& id) -> NodeChange* {
+            if ((beforeNodes.find(id) == beforeNodes.end()) || (afterNodes.find(id) == afterNodes.end())) {
+                return nullptr;
+            }
+            auto it = changed.find(id);
+            if (it == changed.end()) {
+                it = changed.emplace(id, describe(afterNodes.at(id), NodeChange::eChanged)).first;
+            }
+
+            return &it->second;
+        };
+        // Nodes inserted between an input and its source leave the input fed by the same source, so
+        // an input changed only when its old source no longer feeds it at all.
+        const NodeIdsByName afterIds = nodeIdsByName(afterNodes);
+        auto inputChanged = [&](const std::string& id, const std::string& label) {
+            FlatNodes::const_iterator was = beforeNodes.find(id);
+            FlatNodes::const_iterator is = afterNodes.find(id);
+            if ((was == beforeNodes.end()) || (is == afterNodes.end())) {
+                return true;
+            }
+            const std::string oldSource = inputSourceOf(beforeNodes, was->second, label);
+            const std::string newSource = inputSourceOf(afterNodes, is->second, label);
+            if (oldSource == newSource) {
+                return false;
+            }
+            if (oldSource.empty() || newSource.empty() || (afterNodes.find(oldSource) == afterNodes.end())) {
+                return true;
+            }
+
+            return !reachesUpstream(afterNodes, afterIds, newSource, oldSource);
+        };
+
+        for (const Serialization::GraphOp& op : Serialization::diffSnapshots(before, after)) {
+            if (const Serialization::SetKnobOp* knob = std::get_if<Serialization::SetKnobOp>(&op)) {
+                if (!knob->nodeId) {
+                    addUnique(&summary.projectKnobs, knob->knobName);
+                } else if (NodeChange* change = changeFor(*knob->nodeId)) {
+                    addUnique(&change->knobs, knob->knobName);
+                }
+            } else if (const Serialization::SetInputOp* input = std::get_if<Serialization::SetInputOp>(&op)) {
+                if (inputChanged(input->nodeId, input->inputLabel)) {
+                    if (NodeChange* change = changeFor(input->nodeId)) {
+                        addUnique(&change->inputs, input->inputLabel);
+                    }
+                }
+            } else if (const Serialization::RenameOp* rename = std::get_if<Serialization::RenameOp>(&op)) {
+                if (NodeChange* change = changeFor(rename->nodeId)) {
+                    change->renamed = true;
+                }
+            } else if (const Serialization::SetNodeUiOp* ui = std::get_if<Serialization::SetNodeUiOp>(&op)) {
+                const bool appearance = ui->size || ui->color || ui->overlayColor;
+                const bool moved = ui->position && movedWithinGroup(shift, afterNodes, ui->nodeId);
+                if (appearance || moved) {
+                    if (NodeChange* change = changeFor(ui->nodeId)) {
+                        change->appearance = change->appearance || appearance;
+                        change->moved = change->moved || moved;
+                    }
+                }
+            } else if (const Serialization::SetUserKnobsOp* userKnobs = std::get_if<Serialization::SetUserKnobsOp>(&op)) {
+                if (NodeChange* change = changeFor(userKnobs->nodeId)) {
+                    change->userKnobs = true;
+                }
+            } else if (const Serialization::SetRotoDataOp* roto = std::get_if<Serialization::SetRotoDataOp>(&op)) {
+                if (NodeChange* change = changeFor(roto->nodeId)) {
+                    change->roto = true;
+                }
+            } else if (const Serialization::SetTrackerDataOp* tracker = std::get_if<Serialization::SetTrackerDataOp>(&op)) {
+                if (NodeChange* change = changeFor(tracker->nodeId)) {
+                    change->tracker = true;
+                }
+            } else if (const Serialization::DeleteNodeOp* deleted = std::get_if<Serialization::DeleteNodeOp>(&op)) {
+                if (NodeChange* change = changeFor(deleted->nodeId)) {
+                    change->recreated = true;
+                }
+            } else if (const Serialization::CreateNodeOp* created = std::get_if<Serialization::CreateNodeOp>(&op)) {
+                std::vector<const Serialization::NodeSerialization*> pending(1, created->node.get());
+                while (!pending.empty()) {
+                    const Serialization::NodeSerialization* node = pending.back();
+                    pending.pop_back();
+                    if (!node) {
+                        continue;
+                    }
+                    if (NodeChange* change = changeFor(node->id)) {
+                        change->recreated = true;
+                    }
+                    for (const Serialization::NodeSerializationPtr& child : node->children) {
+                        pending.push_back(child.get());
+                    }
+                }
+            } else if (std::holds_alternative<Serialization::SetProjectDataOp>(op)) {
+                summary.projectData = true;
+            }
+        }
+
+        // The diff leaves out an input whose source is deleted, since deleting the source
+        // disconnects it; the node still lost that input.
+        for (const std::pair<const std::string, FlatNode>& entry : afterNodes) {
+            FlatNodes::const_iterator old = beforeNodes.find(entry.first);
+            if (old == beforeNodes.end()) {
+                continue;
+            }
+            std::set<std::string> labels;
+            for (const FlatNode* flat : { &old->second, &entry.second }) {
+                for (const std::pair<const std::string, std::string>& input : flat->node->inputs) {
+                    labels.insert(input.first);
+                }
+            }
+            for (const std::string& label : labels) {
+                if (inputChanged(entry.first, label)) {
+                    if (NodeChange* change = changeFor(entry.first)) {
+                        addUnique(&change->inputs, label);
+                    }
+                }
+            }
+        }
+
+        for (const std::string& id : afterOrder) {
+            if (beforeNodes.find(id) == beforeNodes.end()) {
+                summary.nodes.push_back(describe(afterNodes.at(id), NodeChange::eAdded));
+            } else if (auto it = changed.find(id); it != changed.end()) {
+                describeChange(beforeNodes.at(id), afterNodes.at(id), &it->second);
+                summary.nodes.push_back(it->second);
+            }
+        }
+        const Wiring beforeWiring = wiringOf(beforeNodes);
+        for (const std::string& id : beforeOrder) {
+            if (afterNodes.find(id) == afterNodes.end()) {
+                NodeChange removed = describe(beforeNodes.at(id), NodeChange::eRemoved);
+                describeLinks(beforeNodes, beforeNodes.at(id), &removed);
+                if (!exactPlacement) {
+                    const Offset offset = placementOffset(beforeNodes, beforeWiring, shift, id);
+                    removed.placedX = removed.x + offset.first;
+                    removed.placedY = removed.y + offset.second;
+                }
+                summary.nodes.push_back(std::move(removed));
+            }
+        }
+        for (NodeChange& change : summary.nodes) {
+            const NodePtr node = change.knobChanges.empty() ? NodePtr() : project->findNodeById(change.nodeId);
+            for (NodeChange::KnobChange& knob : change.knobChanges) {
+                const KnobIPtr live = node ? node->getKnobByName(knob.name) : KnobIPtr();
+                const std::string label = live ? live->getLabel() : std::string();
+                if (!label.empty()) {
+                    knob.label = label;
+                }
+            }
+        }
+        summary.other = std::make_shared<const Serialization::ProjectSerialization>(std::move(before));
+        summary.source = summary.other;
+        summary.live = std::make_shared<const Serialization::ProjectSerialization>(std::move(after));
+        summary.exactPlacement = exactPlacement;
+
+        return summary;
+    }
+} // anon namespace
+
 ChangeSummary
 compare(const ProjectPtr& project,
         const Serialization::ProjectSerialization& other)
 {
     assert(QThread::currentThread() == qApp->thread());
-    Serialization::ProjectSerialization live;
-    project->toSerialization(&live);
-    Serialization::ProjectSerialization before = Serialization::editableState(other);
-    Serialization::ProjectSerialization after = Serialization::editableState(live);
-    dropSelectionState(project, before.nodes.nodes);
-    dropSelectionState(project, after.nodes.nodes);
-    dropDefaultOnlyKnobs(project, &before, &after);
-    toSavedKnobs(&before);
-    toSavedKnobs(&after);
 
-    FlatNodes beforeNodes;
-    FlatNodes afterNodes;
-    std::vector<std::string> beforeOrder;
-    std::vector<std::string> afterOrder;
-    flatten(before.nodes.nodes, std::string(), &beforeNodes, &beforeOrder);
-    flatten(after.nodes.nodes, std::string(), &afterNodes, &afterOrder);
-    const LayoutShift shift = layoutShift(beforeNodes, afterNodes);
-
-    std::map<std::string, NodeChange> changed;
-    ChangeSummary summary;
-    auto changeFor = [&](const std::string& id) -> NodeChange* {
-        if ((beforeNodes.find(id) == beforeNodes.end()) || (afterNodes.find(id) == afterNodes.end())) {
-            return nullptr;
-        }
-        auto it = changed.find(id);
-        if (it == changed.end()) {
-            it = changed.emplace(id, describe(afterNodes.at(id), NodeChange::eChanged)).first;
-        }
-
-        return &it->second;
-    };
-    // Nodes inserted between an input and its source leave the input fed by the same source, so
-    // an input changed only when its old source no longer feeds it at all.
-    const NodeIdsByName afterIds = nodeIdsByName(afterNodes);
-    auto inputChanged = [&](const std::string& id, const std::string& label) {
-        FlatNodes::const_iterator was = beforeNodes.find(id);
-        FlatNodes::const_iterator is = afterNodes.find(id);
-        if ((was == beforeNodes.end()) || (is == afterNodes.end())) {
-            return true;
-        }
-        const std::string oldSource = inputSourceOf(beforeNodes, was->second, label);
-        const std::string newSource = inputSourceOf(afterNodes, is->second, label);
-        if (oldSource == newSource) {
-            return false;
-        }
-        if (oldSource.empty() || newSource.empty() || (afterNodes.find(oldSource) == afterNodes.end())) {
-            return true;
-        }
-
-        return !reachesUpstream(afterNodes, afterIds, newSource, oldSource);
-    };
-
-    for (const Serialization::GraphOp& op : Serialization::diffSnapshots(before, after)) {
-        if (const Serialization::SetKnobOp* knob = std::get_if<Serialization::SetKnobOp>(&op)) {
-            if (!knob->nodeId) {
-                addUnique(&summary.projectKnobs, knob->knobName);
-            } else if (NodeChange* change = changeFor(*knob->nodeId)) {
-                addUnique(&change->knobs, knob->knobName);
-            }
-        } else if (const Serialization::SetInputOp* input = std::get_if<Serialization::SetInputOp>(&op)) {
-            if (inputChanged(input->nodeId, input->inputLabel)) {
-                if (NodeChange* change = changeFor(input->nodeId)) {
-                    addUnique(&change->inputs, input->inputLabel);
-                }
-            }
-        } else if (const Serialization::RenameOp* rename = std::get_if<Serialization::RenameOp>(&op)) {
-            if (NodeChange* change = changeFor(rename->nodeId)) {
-                change->renamed = true;
-            }
-        } else if (const Serialization::SetNodeUiOp* ui = std::get_if<Serialization::SetNodeUiOp>(&op)) {
-            const bool appearance = ui->size || ui->color || ui->overlayColor;
-            const bool moved = ui->position && movedWithinGroup(shift, afterNodes, ui->nodeId);
-            if (appearance || moved) {
-                if (NodeChange* change = changeFor(ui->nodeId)) {
-                    change->appearance = change->appearance || appearance;
-                    change->moved = change->moved || moved;
-                }
-            }
-        } else if (const Serialization::SetUserKnobsOp* userKnobs = std::get_if<Serialization::SetUserKnobsOp>(&op)) {
-            if (NodeChange* change = changeFor(userKnobs->nodeId)) {
-                change->userKnobs = true;
-            }
-        } else if (const Serialization::SetRotoDataOp* roto = std::get_if<Serialization::SetRotoDataOp>(&op)) {
-            if (NodeChange* change = changeFor(roto->nodeId)) {
-                change->roto = true;
-            }
-        } else if (const Serialization::SetTrackerDataOp* tracker = std::get_if<Serialization::SetTrackerDataOp>(&op)) {
-            if (NodeChange* change = changeFor(tracker->nodeId)) {
-                change->tracker = true;
-            }
-        } else if (const Serialization::DeleteNodeOp* deleted = std::get_if<Serialization::DeleteNodeOp>(&op)) {
-            if (NodeChange* change = changeFor(deleted->nodeId)) {
-                change->recreated = true;
-            }
-        } else if (const Serialization::CreateNodeOp* created = std::get_if<Serialization::CreateNodeOp>(&op)) {
-            std::vector<const Serialization::NodeSerialization*> pending(1, created->node.get());
-            while (!pending.empty()) {
-                const Serialization::NodeSerialization* node = pending.back();
-                pending.pop_back();
-                if (!node) {
-                    continue;
-                }
-                if (NodeChange* change = changeFor(node->id)) {
-                    change->recreated = true;
-                }
-                for (const Serialization::NodeSerializationPtr& child : node->children) {
-                    pending.push_back(child.get());
-                }
-            }
-        } else if (std::holds_alternative<Serialization::SetProjectDataOp>(op)) {
-            summary.projectData = true;
-        }
-    }
-
-    // The diff leaves out an input whose source is deleted, since deleting the source
-    // disconnects it; the node still lost that input.
-    for (const std::pair<const std::string, FlatNode>& entry : afterNodes) {
-        FlatNodes::const_iterator old = beforeNodes.find(entry.first);
-        if (old == beforeNodes.end()) {
-            continue;
-        }
-        std::set<std::string> labels;
-        for (const FlatNode* flat : { &old->second, &entry.second }) {
-            for (const std::pair<const std::string, std::string>& input : flat->node->inputs) {
-                labels.insert(input.first);
-            }
-        }
-        for (const std::string& label : labels) {
-            if (inputChanged(entry.first, label)) {
-                if (NodeChange* change = changeFor(entry.first)) {
-                    addUnique(&change->inputs, label);
-                }
-            }
-        }
-    }
-
-    for (const std::string& id : afterOrder) {
-        if (beforeNodes.find(id) == beforeNodes.end()) {
-            summary.nodes.push_back(describe(afterNodes.at(id), NodeChange::eAdded));
-        } else if (auto it = changed.find(id); it != changed.end()) {
-            describeChange(beforeNodes.at(id), afterNodes.at(id), &it->second);
-            summary.nodes.push_back(it->second);
-        }
-    }
-    const Wiring beforeWiring = wiringOf(beforeNodes);
-    for (const std::string& id : beforeOrder) {
-        if (afterNodes.find(id) == afterNodes.end()) {
-            NodeChange removed = describe(beforeNodes.at(id), NodeChange::eRemoved);
-            describeLinks(beforeNodes, beforeNodes.at(id), &removed);
-            const Offset offset = placementOffset(beforeNodes, beforeWiring, shift, id);
-            removed.placedX = removed.x + offset.first;
-            removed.placedY = removed.y + offset.second;
-            summary.nodes.push_back(std::move(removed));
-        }
-    }
-    for (NodeChange& change : summary.nodes) {
-        const NodePtr node = change.knobChanges.empty() ? NodePtr() : project->findNodeById(change.nodeId);
-        for (NodeChange::KnobChange& knob : change.knobChanges) {
-            const KnobIPtr live = node ? node->getKnobByName(knob.name) : KnobIPtr();
-            const std::string label = live ? live->getLabel() : std::string();
-            if (!label.empty()) {
-                knob.label = label;
-            }
-        }
-    }
-    summary.other = std::make_shared<const Serialization::ProjectSerialization>(std::move(before));
-    summary.source = summary.other;
-    summary.live = std::make_shared<const Serialization::ProjectSerialization>(std::move(after));
-
-    return summary;
+    return compareSnapshots(project, other, false);
 }
 
 namespace {
@@ -1638,17 +2120,27 @@ namespace {
         // A published file's template node never matches the live one, which has an ID of its
         // own, so it would be listed and drawn as a ghost of a node the artist deleted.
         Serialization::eraseTemplateNodes(&other.nodes.nodes);
-        remapNodeIds(other.nodes.nodes, plan.baseToMine);
 
         // Members the version lacks, such as nodes a later version added, are in scope through the import's own base.
         std::set<std::string> scope = plan.scope;
         for (const Serialization::TemplateImportSerialization& entry : project->getTemplateImports()) {
-            if ((entry.key == templateKey) && entry.base) {
+            if (entry.key != templateKey) {
+                continue;
+            }
+            if (entry.base) {
                 const Serialization::MergePlan own = Serialization::planMerge(*entry.base, mine, *entry.base, templateKey);
                 scope.insert(own.scope.begin(), own.scope.end());
-                break;
             }
+            placeNodesIn(other.nodes.nodes, [&](Serialization::NodeSerialization* node) {
+                std::map<std::string, std::pair<double, double>>::const_iterator pushed = entry.pushed.find(node->id);
+                if ((pushed != entry.pushed.end()) && node->layout.hasPosition) {
+                    node->layout.x += pushed->second.first;
+                    node->layout.y += pushed->second.second;
+                }
+            });
+            break;
         }
+        remapNodeIds(other.nodes.nodes, plan.baseToMine);
 
         ChangeSummary all = compare(project, other);
         ChangeSummary summary;
@@ -1680,7 +2172,7 @@ recompare(const ProjectPtr& project,
 
         return compareWithTemplateVersion(project, mine, previous.source, previous.templateKey);
     }
-    ChangeSummary summary = compare(project, *previous.source);
+    ChangeSummary summary = compareSnapshots(project, *previous.source, previous.exactPlacement);
     summary.other = previous.other;
     summary.source = previous.source;
 

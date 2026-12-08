@@ -121,6 +121,14 @@ namespace {
                 em << YAML::Value;
                 emitStringList(em, std::vector<std::string>(entry.excluded.begin(), entry.excluded.end()));
             }
+            if (!entry.pushed.empty()) {
+                emitKey(em, "pushed");
+                em << YAML::Value << YAML::BeginMap;
+                for (const std::pair<const std::string, std::pair<double, double>>& offset : entry.pushed) {
+                    emitDoublePair(em, offset.first, offset.second.first, offset.second.second);
+                }
+                em << YAML::EndMap;
+            }
             em << YAML::EndMap;
             if (entry.base) {
                 PrefixedBlobSink baseSink(sink, templateFolder(entry.key));
@@ -165,6 +173,16 @@ namespace {
             if (const YAML::Node excluded = entryReader.get("excluded")) {
                 for (const std::string& nodeId : readStringVector(excluded, context + ".excluded")) {
                     entry.excluded.insert(nodeId);
+                }
+            }
+            if (const YAML::Node pushed = entryReader.get("pushed")) {
+                if (!pushed.IsMap()) {
+                    fail(pushed, context + ".pushed", "expected a map");
+                }
+                for (const auto& offset : pushed) {
+                    const std::string nodeId = readKey(offset.first, context + ".pushed");
+                    const std::vector<double> value = readDoubleVector(offset.second, context + ".pushed." + nodeId, 2);
+                    entry.pushed[nodeId] = std::make_pair(value[0], value[1]);
                 }
             }
             entryReader.finish();

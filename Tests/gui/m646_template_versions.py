@@ -3,7 +3,7 @@
 The supervisor selects Blur1 -> Blur2, chooses File > Define Template, names it grade, sets its
 publish folder and presses Publish: grade_v001.ntpz is written. The artist imports version 1 into a
 second project: the Template node is there at version 1, and clicking inside its hull selects the
-members and the Template node, while a click deep inside the hull does not. The artist sets Blur2's size to 2. In a third project, version 1 is
+members and the Template node, while a click deep inside the hull does not. The artist sets Blur2's size to 2 and puts Local, unconnected, where version 2's Blur3 lands. In a third project, version 1 is
 imported again, Blur1's size set to 4, Blur3 added below Blur2 and put in the template with the
 context menu's Add to Template, and Publish writes grade_v002.ntpz. Another template, other, is
 defined and published from Python in its own folder.
@@ -11,9 +11,10 @@ defined and published from Python in its own folder.
 Reopening the artist's project, the Template node shows version 2 as newer and offers both published
 versions, newest first, as its Target Version; its knobs are in Template, Publish, Update and Members
 groups. Update to Latest first shows the update as the node graph's comparison and changes nothing;
-Apply Update on the merge bar takes Blur1's size and Blur3 from version 2, keeps the artist's Blur2
-size, raises no conflict, and shows a report of what it changed that is also written next to the
-project. The report's Undo Update undoes the update in one step and takes its entry out of the
+the preview marks Local as moved out of Blur3's way. Apply Update on the merge bar takes Blur1's size
+and Blur3 from version 2, puts Blur3 where its ghost was, pushes Local down so that no two nodes
+overlap, keeps the artist's Blur2 size, raises no conflict, and shows a report of what it changed that is also written next to the
+project. The report's Undo Update undoes the update, and the push, in one step and takes its entry out of the
 report file; applying the update again and pressing OK closes the report. Running it again says the
 template is up to date. Update To Target on version 1 previews an update that would remove Blur3,
 tinted red, and clearing it changes nothing. Pointing the publish folder elsewhere does not rescan the
@@ -44,6 +45,7 @@ SIZE = "size"
 V2_SIZE = 4.0
 ARTIST_SIZE = 2.0
 PREVIEW_PICK_SIZE = 3.0
+LOCAL = "Local"
 TEMPLATE_ACTIONS = ("actionGraphUpdateToLatest", "actionGraphUpdateFromFile", "actionGraphCompareWithTemplateBase",
                     "actionGraphAddToTemplate", "actionGraphRemoveFromTemplate")
 
@@ -344,6 +346,20 @@ try:
         yield from wait_returned(flag, label)
         return ("actionGraphAddToTemplate" in names, "actionGraphRemoveFromTemplate" in names)
 
+    def rect_of(node):
+        x, y = node.getPosition()
+        w, h = node.getSize()
+        return (x, y, w, h)
+
+    def overlapping_pairs():
+        rects = [(n.getScriptName(), rect_of(n)) for n in app.getChildren() if n.getPluginID() != "Backdrop"]
+        found = []
+        for i, (a_name, (ax, ay, aw, ah)) in enumerate(rects):
+            for b_name, (bx, by, bw, bh) in rects[i + 1:]:
+                if ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah:
+                    found.append((a_name, b_name))
+        return found
+
     def save_and_reset(path, label):
         require(app.saveProjectAs(path), "save " + label)
         require(app.resetProject(), "reset the project after " + label)
@@ -412,6 +428,7 @@ try:
         got = yield from deep_click_selection("deep inside the artist's hull")
         check(tpl_name not in got and got != members, "a click deep inside the hull does not select the template (%r)" % got)
         app.getNode("Blur2").getParam(SIZE).set(ARTIST_SIZE, ARTIST_SIZE)
+        blur(LOCAL, 0, 400)
         save_and_reset(artist, "the artist's project")
         yield ("sleep", SETTLE_MS)
 
@@ -467,6 +484,11 @@ try:
         check(snapshot() == before, "the preview changes nothing")
         check(app.getDiffGhostCount() == 1, "the preview draws Blur3, which the update adds, as a ghost (%d)" % app.getDiffGhostCount())
         check(app.getDiffTint(app.getNode("Blur1")) == "changed", "the preview marks Blur1 as changed (%r)" % app.getDiffTint(app.getNode("Blur1")))
+        local_before = app.getNode(LOCAL).getPosition()
+        check(app.getDiffTint(app.getNode(LOCAL)) == "moved",
+              "the preview marks Local, where Blur3 lands, as moved out of its way (%r)" % app.getDiffTint(app.getNode(LOCAL)))
+        ghost = app.getDiffGhostRect(0)
+        ghost_at = (ghost.x1, ghost.y1)
         gt.shot("m646_update_preview_adds.png")
         app.getNode("Blur2").getParam(SIZE).set(PREVIEW_PICK_SIZE, PREVIEW_PICK_SIZE)
         yield ("sleep", SETTLE_MS)
@@ -480,6 +502,14 @@ try:
         yield ("sleep", SETTLE_MS)
         check(modal_class() is None, "Apply Update opens no modal dialog (%r)" % modal_class())
         check(not app.hasPendingTemplateUpdate(), "no update is pending once applied")
+        blur3_at = app.getNode("Blur3").getPosition()
+        check(abs(blur3_at[0] - ghost_at[0]) < 0.5 and abs(blur3_at[1] - ghost_at[1]) < 0.5,
+              "Blur3 lands where the preview drew its ghost (%r, ghost %r)" % (blur3_at, ghost_at))
+        local_after = app.getNode(LOCAL).getPosition()
+        check(local_after[1] > local_before[1], "the update pushes Local down out of Blur3's way (%r, was %r)" % (local_after, local_before))
+        pairs = overlapping_pairs()
+        check(not pairs, "no two nodes overlap after the update (%r)" % pairs)
+        gt.shot("m646_update_no_overlap.png")
         check(app.mergeBarMode() != "comparison", "the comparison is gone once the update is applied")
         check(apply_update_button() is None, "Apply Update is hidden once the update is applied")
         report = report_text()
@@ -509,6 +539,7 @@ try:
         check(template_node().getParam("version").getValue() == 1, "Undo Update puts the import back at version 1 (%r)"
               % template_node().getParam("version").getValue())
         check(size_of(app.getNode("Blur1")) != (V2_SIZE, V2_SIZE), "Undo Update gives Blur1 its own size back")
+        check(app.getNode(LOCAL).getPosition() == local_before, "Undo Update puts Local back where it was (%r)" % (app.getNode(LOCAL).getPosition(),))
         check(not os.path.exists(report_path), "Undo Update takes the update's entry out of the report file, its only one")
         check(template_node().getParam("newerVersion").getValue() == v2, "after Undo Update, version 2 is newer again (%r)"
               % template_node().getParam("newerVersion").getValue())

@@ -277,6 +277,7 @@ Project::publishTemplate(const std::string& key,
     Serialization::eraseTemplateNodes(&written.nodes.nodes);
     Serialization::eraseProjectSettings(&written);
     entry.base = std::make_shared<Serialization::ProjectSerialization>(written);
+    entry.pushed.clear();
     entry.version = next;
     entry.path = filePath.toStdString();
     entry.contentHash = Serialization::sha256Hex(writtenYaml);

@@ -188,7 +188,7 @@ namespace {
             return !a && !b;
         }
 
-        return (a->templateId == b->templateId) && (a->name == b->name) && (a->version == b->version) && (a->publishDir == b->publishDir) && (a->path == b->path) && (a->contentHash == b->contentHash) && (a->importedAt == b->importedAt) && (a->excluded == b->excluded) && (templateBaseText(*a) == templateBaseText(*b));
+        return (a->templateId == b->templateId) && (a->name == b->name) && (a->version == b->version) && (a->publishDir == b->publishDir) && (a->path == b->path) && (a->contentHash == b->contentHash) && (a->importedAt == b->importedAt) && (a->excluded == b->excluded) && (a->pushed == b->pushed) && (templateBaseText(*a) == templateBaseText(*b));
     }
 
     // Each import as a whole: theirs' when mine left it as base had it, else mine's. The result

@@ -540,11 +540,41 @@ NodeGraphDiffOverlay::refresh()
         }
     }
     std::vector<NodeDiffWireItem::Wire> wires;
+    // The live nodes an update preview pushes aside to make room are outlined where the update puts
+    // them, and the ghosts' wires run to that outline.
+    std::map<std::string, QRectF> destinations;
+    if (update && summary) {
+        const QColor movedColor = tintColor(eTintMoved);
+        for (const ProjectMerge::NodeChange& change : summary->nodes) {
+            if ((change.kind != ProjectMerge::NodeChange::eChanged) || !change.moved || (change.parentId != groupId)) {
+                continue;
+            }
+            const Serialization::NodeSerialization* target = summary->otherNode(change.nodeId);
+            std::map<std::string, NodeGuiPtr>::const_iterator node = live.find(change.nodeId);
+            if (!target || !target->layout.hasPosition || (node == live.end()) || !node->second->isVisible()) {
+                continue;
+            }
+            const QRectF from = node->second->mapToItem(_nodeRoot, node->second->boundingRect()).boundingRect();
+            const QRectF to = from.translated(target->layout.x - change.x, target->layout.y - change.y);
+            destinations[change.nodeId] = to;
+            wires.push_back(NodeDiffWireItem::Wire { QLineF(to.topLeft(), to.topRight()), movedColor });
+            wires.push_back(NodeDiffWireItem::Wire { QLineF(to.topRight(), to.bottomRight()), movedColor });
+            wires.push_back(NodeDiffWireItem::Wire { QLineF(to.bottomRight(), to.bottomLeft()), movedColor });
+            wires.push_back(NodeDiffWireItem::Wire { QLineF(to.bottomLeft(), to.topLeft()), movedColor });
+            wires.push_back(NodeDiffWireItem::Wire { wireBetween(from, to), movedColor });
+        }
+    }
     std::unordered_set<const NodeGui*> neighbours;
     const auto rectOf = [&](const std::string& id, QRectF* rect) {
         std::map<std::string, QRectF>::const_iterator ghost = ghostRects.find(id);
         if (ghost != ghostRects.end()) {
             *rect = ghost->second;
+
+            return true;
+        }
+        std::map<std::string, QRectF>::const_iterator destination = destinations.find(id);
+        if (destination != destinations.end()) {
+            *rect = destination->second;
 
             return true;
         }

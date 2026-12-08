@@ -334,6 +334,9 @@ public:
     virtual void redo() OVERRIDE FINAL;
 
 private:
+    // The curves and the layers they are taken out of.
+    std::list<RotoItemPtr> removedItems() const;
+
     RotoCurveInteractWPtr _roto;
     bool _firstRedoCalled;
     std::list<RemovedCurve> _curves;

@@ -9,9 +9,11 @@ edge onto the top face paints a Solid pure red stroke straight into the texels: 
 any orbit, once the node's hidden bakeGeneration knob counts the paint landing, and the open-stroke overlay
 goes once its texels are in the texture. Tiles 1001 and 1002 are rendered through a Write with Output Tile
 set to each and read back: both islands hold red (pure red survives any colour transform). A Ctrl+left drag
-then orbits, with no bake progress drawn, and the Edit menu's Undo takes the stroke off both tiles. Last,
-the reverse drag brings the default view back, and one Buffer stroke over the front face is baked by an
-orbit and lands only in the front face's island in tile 1001, tile 1002 staying clean. Then the viewer
+then orbits, with no bake progress drawn, and the Edit menu's Undo takes the stroke off both tiles, Redo puts
+it back and Undo takes it off again, each rewriting the textures in place: the view's natronSceneSyncCount
+stays where it was. Last, the reverse drag brings the default view back, and one Buffer stroke over the
+front face is baked by an orbit and lands only in the front face's island in tile 1001, tile 1002 staying
+clean. Then the viewer
 toolbar's Smear brush drags that red down the front face, once in Buffer (baked by an orbit) and once in
 Direct, from the default view each time: each changes tile 1001, and Natron keeps running.
 
@@ -160,11 +162,18 @@ try:
                     return menu.actions()
         return []
 
-    def undo_action():
+    def edit_action(name):
         for a in edit_menu_actions():
-            if a.text().replace("&", "").startswith("Undo"):
+            if a.text().replace("&", "").startswith(name):
                 return a
         return None
+
+    def undo_action():
+        return edit_action("Undo")
+
+    def sync_count():
+        v = view()
+        return int(v.property("natronSceneSyncCount") or 0) if v is not None else -1
 
     def read_tile(udim, name):
         """Tile udim of the output rendered through the Write, as (red texels, red texels in ISLAND), or (-1, -1)."""
@@ -314,20 +323,30 @@ try:
         check(overlay_count() == 0, "no overlay is drawn after the orbit (%d)" % overlay_count())
         shot("m315-direct-orbited.png")
 
-        section("Undo")
-        action = undo_action()
-        report("NOTE undo action: %r" % (action.text() if action is not None else None,))
-        require(action is not None and action.isEnabled(), "the Edit menu offers an enabled Undo")
-        action.trigger()
-        QApplication.processEvents()
-        ok = yield ("until", paint_idle, BAKE_TIMEOUT_S)
-        check(ok, "the undo's Direct catch-up finished")
-        yield ("sleep", SETTLE_MS)
-        undone = dict((udim, read_tile(udim, "tile-%d-undone.png" % udim)) for udim in (1001, 1002))
-        report("NOTE red texels after the undo: %r" % (undone,))
-        check(undone[1001][0] == 0 and undone[1002][0] == 0, "the undo takes the stroke off both tiles")
-        yield ("sleep", SETTLE_MS)
-        shot("m315-direct-undone.png")
+        section("Undo and redo")
+        syncs = sync_count()
+        report("NOTE scene syncs before the undo: %d" % syncs)
+        for name, step in (("Undo", "undone"), ("Redo", "redone"), ("Undo", "undone-again")):
+            action = edit_action(name)
+            report("NOTE %s action: %r" % (name.lower(), action.text() if action is not None else None))
+            require(action is not None and action.isEnabled(), "the Edit menu offers an enabled " + name)
+            action.trigger()
+            QApplication.processEvents()
+            ok = yield ("until", paint_idle, BAKE_TIMEOUT_S)
+            check(ok, "the %s's Direct catch-up finished" % name.lower())
+            yield ("sleep", SETTLE_MS)
+            check(sync_count() == syncs, "the %s rewrites the textures where they are, with no scene sync (%d, was %d)"
+                  % (name.lower(), sync_count(), syncs))
+            tiles = dict((udim, read_tile(udim, "tile-%d-%s.png" % (udim, step))) for udim in (1001, 1002))
+            report("NOTE red texels after the %s: %r" % (name.lower(), tiles))
+            if name == "Undo":
+                check(tiles[1001][0] == 0 and tiles[1002][0] == 0, "the undo takes the stroke off both tiles")
+            else:
+                check(tiles[1001][1] >= MIN_RED_TEXELS and tiles[1002][1] >= MIN_RED_TEXELS,
+                      "the redo puts the stroke back on both tiles (%d, %d, need %d)"
+                      % (tiles[1001][1], tiles[1002][1], MIN_RED_TEXELS))
+            yield ("sleep", SETTLE_MS)
+            shot("m315-direct-%s.png" % step)
 
         section("Buffer stroke")
         back_to_default_view(v, ORBIT)

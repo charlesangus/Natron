@@ -7340,7 +7340,7 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     EXPECT_EQ(adoptBefore.guardBrokenNonPaint, adoptAfter.guardBrokenNonPaint) << TexturePaintBase::getLiveAdoptLastChange();
     EXPECT_EQ(adoptBefore.guardBrokenStrokes, adoptAfter.guardBrokenStrokes);
 
-    // Undoing the stroke gives the texture a new address.
+    // Undoing the stroke rewrites the texture where it was.
     RotoStrokeItemPtr stroke;
     for (const RotoStrokeItemPtr& candidate : allStrokes(paint)) {
         if (std::find(strokesBefore.begin(), strokesBefore.end(), candidate) == strokesBefore.end()) {
@@ -7353,11 +7353,12 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     AddStrokeUndoCommand command(interact, stroke);
     command.redo();
     command.undo();
-    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
     LiveTextureSource undone;
     ASSERT_TRUE(readSource(&undone));
-    EXPECT_NE(before.contentHash, undone.contentHash) << "an undo moves the texture to a new address";
-    EXPECT_NE(uri, undone.getUri(time));
+    EXPECT_EQ(before.contentHash, undone.contentHash) << "an undo keeps the texture's address";
+    EXPECT_EQ(uri, undone.getUri(time));
+    EXPECT_EQ(adoptAfter.adopted + 1, TexturePaintBase::getLiveAdoptStats().adopted);
 }
 
 // The pen-up sync leaves each stored texture of the painted tiles, which the stroke rewrote in
@@ -7472,6 +7473,183 @@ TEST_F(USDTexturePaintTest, AfterPenUpTheStoredTextureIsTheNodesRender)
         EXPECT_EQ(0u, differences);
     }
     EXPECT_GT(changed, 0u) << "the stroke reached the stored texture";
+}
+
+// Undoing and redoing Direct pen strokes one by one rewrites each stored texture where it is, as the
+// node then renders it: no texture moves to a new address, and no new version of one is stored. The
+// GPU, where a device exists, hands what an undo takes off to the textures' viewports.
+TEST_F(USDTexturePaintTest, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesInPlace)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
+    ASSERT_TRUE(bool(material));
+    ASSERT_TRUE(material->connectInput(paint, kUSDLayerTexturePaintInputPaint));
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const auto readSource = [&](LiveTextureSource* source) {
+        std::string error;
+
+        return SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", source, &error);
+    };
+    LiveTextureSource source;
+    ASSERT_TRUE(readSource(&source));
+    ASSERT_FALSE(source.premultiplied) << "the texture compared is filled as a straight one";
+    const std::string uri = source.getUri(time);
+
+    std::atomic<bool> prepared(false);
+    std::atomic<int> failed(-1);
+    std::thread preparer([&]() {
+        failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, source), time);
+        prepared = true;
+    });
+    EXPECT_TRUE(pumpUntil([&]() { return prepared.load(); }, 60000));
+    preparer.join();
+    ASSERT_EQ(0, failed.load());
+
+    // Each tile with the texture showing it, 0 for a single texture.
+    std::vector<std::pair<int, std::string>> held;
+    if (source.isUdim()) {
+        for (int tile : source.getTiles(time)) {
+            held.push_back(std::make_pair(tile, source.getTileUri(time, tile)));
+        }
+    } else {
+        held.push_back(std::make_pair(0, uri));
+    }
+    ASSERT_FALSE(held.empty());
+    typedef std::vector<std::vector<float>> Stored;
+    const auto readStored = [&](Stored* stored) {
+        stored->clear();
+        for (const std::pair<int, std::string>& one : held) {
+            const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(one.second);
+            if (!buffer || (buffer->getWidth() != kSmallTile) || (buffer->getHeight() != kSmallTile)) {
+                return false;
+            }
+            std::vector<float> texels;
+            for (int y = 0; y < kSmallTile; ++y) {
+                texels.insert(texels.end(), buffer->getRow(y), buffer->getRow(y) + std::size_t(kSmallTile) * 4);
+            }
+            stored->push_back(texels);
+        }
+
+        return true;
+    };
+    const auto differences = [](const std::vector<float>& a, const std::vector<float>& b) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+            count += (std::fabs(a[i] - b[i]) > 1e-4f) ? 1 : 0;
+        }
+
+        return count + std::max(a.size(), b.size()) - std::min(a.size(), b.size());
+    };
+    // The stored textures as the node renders their tiles from the session's pages, read as the baker
+    // published them rather than painted again.
+    const auto expectStoredIsRender = [&](const Stored& stored, const std::string& step) {
+        SCOPED_TRACE(step);
+        ASSERT_EQ(held.size(), stored.size());
+        appPTR->clearAllCaches();
+        const quint64 privateReplays = effect->getDirectPrivateReplayCount();
+        for (std::size_t i = 0; i < held.size(); ++i) {
+            const ImagePtr image = source.isUdim() ? renderUdimTile(paint, held[i].first) : renderTile(paint);
+            ASSERT_TRUE(bool(image));
+            ASSERT_TRUE(image->getBounds().contains(RectI(0, 0, kSmallTile, kSmallTile)));
+            ASSERT_EQ(4u, (unsigned)image->getComponentsCount());
+            std::vector<float> rendered;
+            {
+                Image::ReadAccess access(image.get());
+                for (int y = 0; y < kSmallTile; ++y) {
+                    const float* row = reinterpret_cast<const float*>(access.pixelAt(0, y));
+                    ASSERT_TRUE(row != nullptr);
+                    rendered.insert(rendered.end(), row, row + std::size_t(kSmallTile) * 4);
+                }
+            }
+            LiveTextureStore::unpremultiplyAndFill(kSmallTile, kSmallTile, &rendered);
+            EXPECT_EQ(0u, differences(stored[i], rendered)) << held[i].second;
+        }
+        EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount()) << "the pages are the strokes'";
+    };
+
+    // Ten overlapping strokes, each its own item, and the stored textures after none and each.
+    const int kStrokes = 10;
+    std::vector<Stored> after(kStrokes + 1);
+    ASSERT_TRUE(readStored(&after[0]));
+    RotoCurveInteractPtr interact = RotoCurveInteract::create(effect);
+    ASSERT_TRUE(bool(interact));
+    // Each made as its stroke ends, so that its redo puts the stroke back where it was among the others.
+    std::vector<std::unique_ptr<AddStrokeUndoCommand>> commands;
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    for (int i = 0; i < kStrokes; ++i) {
+        const std::vector<RotoStrokeItemPtr> strokesBefore = allStrokes(paint);
+        double u = kRedU + 0.01 * i;
+        const double v = 0.45 + 0.01 * i;
+        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, u, v, 1., 1., time)) << "stroke " << i;
+        for (int motion = 0; motion < 3; ++motion) {
+            u += 0.02;
+            EXPECT_TRUE(view->penMotion(u, v, 1., 2. + motion)) << "stroke " << i;
+        }
+        EXPECT_TRUE(view->penUp()) << "stroke " << i;
+        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000)) << "stroke " << i;
+        RotoStrokeItemPtr added;
+        for (const RotoStrokeItemPtr& candidate : allStrokes(paint)) {
+            if (std::find(strokesBefore.begin(), strokesBefore.end(), candidate) == strokesBefore.end()) {
+                added = candidate;
+            }
+        }
+        ASSERT_TRUE(bool(added)) << "stroke " << i << " is an item of its own";
+        commands.emplace_back(new AddStrokeUndoCommand(interact, added));
+        commands.back()->redo();
+        ASSERT_TRUE(readStored(&after[i + 1])) << "stroke " << i;
+        std::size_t changed = 0;
+        for (std::size_t t = 0; t < held.size(); ++t) {
+            changed += differences(after[i][t], after[i + 1][t]);
+        }
+        EXPECT_GT(changed, 0u) << "stroke " << i << " reached the stored texture";
+    }
+
+    const LiveTextureStore::Stats statsBefore = LiveTextureStore::instance().getStats();
+    const TexturePaintBase::LiveAdoptStats adoptBefore = TexturePaintBase::getLiveAdoptStats();
+    const quint64 replays = effect->getDirectReplayCount();
+    const quint64 deviceUndos = effect->getDirectDeviceUndoCount();
+    const auto settle = [&](const std::string& step, int state) {
+        SCOPED_TRACE(step);
+        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
+        LiveTextureSource now;
+        ASSERT_TRUE(readSource(&now));
+        EXPECT_EQ(source.contentHash, now.contentHash) << "the texture keeps its address";
+        EXPECT_EQ(uri, now.getUri(time));
+        EXPECT_EQ(statsBefore.versions, LiveTextureStore::instance().getStats().versions) << "no new version is stored";
+        Stored stored;
+        ASSERT_TRUE(readStored(&stored)) << "the texture stays stored";
+        for (std::size_t t = 0; t < held.size(); ++t) {
+            EXPECT_EQ(0u, differences(after[state][t], stored[t])) << held[t].second;
+        }
+        expectStoredIsRender(stored, step);
+    };
+    for (int i = kStrokes - 1; i >= 0; --i) {
+        commands[i]->undo();
+        settle("undo " + std::to_string(i), i);
+    }
+    for (int i = 0; i < kStrokes; ++i) {
+        commands[i]->redo();
+        settle("redo " + std::to_string(i), i + 1);
+    }
+    EXPECT_EQ(adoptBefore.adopted + 2 * kStrokes, TexturePaintBase::getLiveAdoptStats().adopted);
+    EXPECT_EQ(adoptBefore.refusedNoFinalPaint, TexturePaintBase::getLiveAdoptStats().refusedNoFinalPaint);
+    EXPECT_EQ(replays, effect->getDirectReplayCount()) << "every undo is taken from its journal";
+    if (gpuActive()) {
+        EXPECT_EQ(deviceUndos + kStrokes, effect->getDirectDeviceUndoCount()) << "every undo is handed on from the GPU";
+    } else {
+        EXPECT_EQ(deviceUndos, effect->getDirectDeviceUndoCount());
+    }
 }
 
 namespace {

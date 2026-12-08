@@ -1081,7 +1081,9 @@ GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
     if (s.ok()) {
         s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload); });
     }
-    if (!s.ok()) {
+    if (s.ok()) {
+        dirty_.insert(keys.begin(), keys.end());
+    } else {
         dropPages();
     }
 

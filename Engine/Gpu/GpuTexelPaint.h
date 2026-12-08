@@ -249,7 +249,8 @@ public:
     // kPageTexels texels of a page prepareSurface() drew.
     GpuStatus readSurface(const PageKey& page, std::vector<SurfaceTexel>& texels);
 
-    // Starts each page's stroke from data, kPageFloats floats per page.
+    // Starts each page's stroke from data, kPageFloats floats per page. The pages count as changed, for
+    // the next compose().
     GpuStatus uploadPages(std::span<const PageKey> keys, std::span<const float> data);
     bool hasPage(const PageKey& key) const { return paintSlots_.count(key) != 0; }
 
@@ -270,7 +271,7 @@ public:
     // A page never uploaded reads as zeros the stroke did not lay on.
     GpuStatus readPages(std::span<const PageKey> keys, std::vector<float>& data, std::vector<uint8_t>& laid);
 
-    // The pages layDabs() changed since the last compose(), sorted.
+    // The pages layDabs() or uploadPages() changed since the last compose(), sorted.
     std::vector<PageKey> dirtyPages() const;
 
     // Composes the texels LiveTextureStore::rewriteFrozen() writes for each run of changed pages of a

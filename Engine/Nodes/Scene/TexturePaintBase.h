@@ -207,6 +207,13 @@ public:
 
     virtual void onCurveLayerCreated(const RotoLayerPtr& layer) OVERRIDE FINAL;
 
+    /**
+     * @brief Freezes the node as a pen stroke does before an undo step changes the strokes of a
+     * Direct session, so that the paint that follows is written into the live textures and they
+     * keep their address.
+     **/
+    virtual void onCurveItemsAboutToChange(const std::list<RotoItemPtr>& items) OVERRIDE FINAL;
+
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
 
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
@@ -330,7 +337,8 @@ public:
     /**
      * @brief The address, a hash the node had, that its live textures keep after strokes
      * committed in place; false when they take the node's hash. It holds until anything else
-     * changes: a stroke undone or redone, a knob, an input, the project. MT-safe.
+     * changes: a knob, an input, the project, or strokes changed other than by a pen or an undo
+     * step. MT-safe.
      **/
     bool getLiveTextureAddress(U64* contentHash) const WARN_UNUSED_RETURN;
 
@@ -360,6 +368,9 @@ public:
 
     // How many times a Direct session's texels were painted again from its strokes, journal lost.
     quint64 getDirectReplayCount() const WARN_UNUSED_RETURN;
+
+    // How many times strokes taken off a Direct session were handed to its frozen textures from the GPU.
+    quint64 getDirectDeviceUndoCount() const WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether the texels the baker last published for the Direct session at time and view
@@ -1555,6 +1566,7 @@ private:
     // The Direct sessions' painted texels, most recently used first.
     std::list<std::shared_ptr<USDTexturePaintDirect>> _directPaints;
     std::atomic<quint64> _directReplays { 0 };
+    std::atomic<quint64> _directDeviceUndos { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };
     std::atomic<quint64> _directLiveRestarts { 0 };
     std::atomic<quint64> _directDabsLaid { 0 };
@@ -1608,6 +1620,8 @@ private:
     // A frozen stroke painted what the viewports' textures were not rewritten with: a plane other
     // than colour.
     std::atomic<bool> _strokeUnpatched { false };
+    // The freeze is onCurveItemsAboutToChange()'s, not a pen's. Main thread.
+    bool _strokeFrozenByEdit = false;
     // getNonPaintDigest() when the stroke was frozen; main thread.
     bool _frozenNonPaintValid = false;
     U64 _frozenNonPaint = 0;

@@ -796,6 +796,18 @@ RemoveCurveUndoCommand::~RemoveCurveUndoCommand()
 {
 }
 
+std::list<RotoItemPtr>
+RemoveCurveUndoCommand::removedItems() const
+{
+    std::list<RotoItemPtr> items;
+    for (std::list<RemovedCurve>::const_iterator it = _curves.begin(); it != _curves.end(); ++it) {
+        items.push_back(it->curve);
+        items.push_back(it->layer);
+    }
+
+    return items;
+}
+
 void
 RemoveCurveUndoCommand::undo()
 {
@@ -806,6 +818,7 @@ RemoveCurveUndoCommand::undo()
     }
     std::list<RotoDrawableItemPtr> selection;
 
+    roto->getCurveContext()->notifyItemsAboutToChange(removedItems());
     for (std::list<RemovedCurve>::iterator it = _curves.begin(); it != _curves.end(); ++it) {
         roto->getCurveContext()->addItem(it->layer, it->indexInLayer, it->curve, RotoItem::eSelectionReasonOverlayInteract);
         BezierPtr isBezier = std::dynamic_pointer_cast<Bezier>(it->curve);
@@ -833,6 +846,7 @@ RemoveCurveUndoCommand::redo()
         return;
     }
 
+    roto->getCurveContext()->notifyItemsAboutToChange(removedItems());
     _hostState = roto->getCurveContext()->saveHostState();
     for (std::list<RemovedCurve>::iterator it = _curves.begin(); it != _curves.end(); ++it) {
         roto->removeCurve(it->curve);
@@ -870,6 +884,7 @@ AddStrokeUndoCommand::undo()
         return;
     }
 
+    roto->getCurveContext()->notifyItemsAboutToChange(std::list<RotoItemPtr> { _item, _layer });
     roto->removeCurve(_item);
     roto->evaluate(true);
 }
@@ -884,6 +899,7 @@ AddStrokeUndoCommand::redo()
     }
 
     if (_firstRedoCalled) {
+        roto->getCurveContext()->notifyItemsAboutToChange(std::list<RotoItemPtr> { _item, _layer });
         roto->getCurveContext()->addItem(_layer, _indexInLayer, _item, RotoItem::eSelectionReasonOverlayInteract);
     }
     if (_firstRedoCalled) {
@@ -919,6 +935,7 @@ AddMultiStrokeUndoCommand::undo()
         return;
     }
 
+    roto->getCurveContext()->notifyItemsAboutToChange(std::list<RotoItemPtr> { _item, _layer });
     if ( _item->removeLastStroke(&_xCurve, &_yCurve, &_pCurve) ) {
         roto->removeCurve(_item);
         isRemoved = true;
@@ -937,6 +954,7 @@ AddMultiStrokeUndoCommand::redo()
     }
 
     if (_firstRedoCalled) {
+        roto->getCurveContext()->notifyItemsAboutToChange(std::list<RotoItemPtr> { _item, _layer });
         if (_xCurve) {
             _item->addStroke(_xCurve, _yCurve, _pCurve);
         }

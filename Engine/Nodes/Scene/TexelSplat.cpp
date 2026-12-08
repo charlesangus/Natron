@@ -2264,6 +2264,110 @@ DeviceCache::~DeviceCache()
 {
 }
 
+#ifdef NATRON_HAVE_GPU
+namespace {
+    std::shared_ptr<DevicePainter>
+    sharedPainter(const Context& context)
+    {
+        if (!context.device) {
+            return std::shared_ptr<DevicePainter>();
+        }
+        DeviceCache::Implementation& cache = context.device->implementation();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+
+        return cache.painter;
+    }
+} // namespace
+#endif
+
+bool
+restoreOnDevice(const Context& context,
+                const std::vector<TexelPages::PageKey>& keys,
+                std::string* error)
+{
+#ifdef NATRON_HAVE_GPU
+    const std::shared_ptr<DevicePainter> painter = sharedPainter(context);
+    if (!painter || !context.pages || keys.empty()) {
+        return false;
+    }
+    std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    DevicePainter& device = *painter;
+    if (device.newerPages == context.pages) {
+        for (const PageKey& key : keys) {
+            device.newer.erase(key);
+        }
+    }
+    if (!device.paint || (device.pagesOwner != 0)) {
+        return false;
+    }
+    /*
+     * The device's pages may hold what was undone: the next stroke must start from the pages, not
+     * take them up. What was not undone of them is still newer there than in the pages it goes to.
+     */
+    device.syncNewer();
+    device.paint->dropPages();
+    if (!context.laidOnDevice || !device.runtime || device.runtime->isLost()) {
+        return false;
+    }
+    const std::set<PageKey> sorted(keys.begin(), keys.end());
+    std::vector<DevicePaint::PageKey> deviceKeys;
+    deviceKeys.reserve(sorted.size());
+    for (const PageKey& key : sorted) {
+        deviceKeys.push_back(TexelSplatDevice::pageKey(key));
+    }
+    std::vector<float> data(deviceKeys.size() * (std::size_t)DevicePaint::kPageFloats);
+    const int threads = (context.threads > 0) ? context.threads : (appPTR ? std::max(1, appPTR->getNCPUsAvailableForEffect()) : 1);
+    TexelPages* const pages = context.pages;
+    const TexelSplatDevice::ReadPage read = [pages](const PageKey& key, PageData* page, std::string* why) {
+        return pages->read(key, page, why);
+    };
+    if (!TexelSplatDevice::readRows(deviceKeys, data.data(), threads, context.cancelled, read, error)) {
+        return false;
+    }
+    device.paint->setTileSize(pages->tileSize());
+    device.paint->setStop([painter]() { return painter->yielding.load(); });
+    const gpu::GpuStatus status = device.paint->uploadPages(deviceKeys, data);
+    if (status.ok()) {
+        device.releasing = context.releasingDevice;
+        context.laidOnDevice(*device.paint);
+    } else {
+        *error = status.message;
+    }
+    device.paint->setStop(nullptr);
+    device.paint->dropPages();
+
+    return status.ok();
+#else
+    (void)context;
+    (void)keys;
+    (void)error;
+
+    return false;
+#endif
+} // restoreOnDevice
+
+void
+forgetDevicePages(const Context& context)
+{
+#ifdef NATRON_HAVE_GPU
+    const std::shared_ptr<DevicePainter> painter = sharedPainter(context);
+    if (!painter || !context.pages) {
+        return;
+    }
+    std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    if (painter->newerPages != context.pages) {
+        return;
+    }
+    painter->newer.clear();
+    painter->newerPages = nullptr;
+    if (painter->paint && (painter->pagesOwner == 0)) {
+        painter->paint->dropPages();
+    }
+#else
+    (void)context;
+#endif
+}
+
 const char* const kFallbackNoGpu = "no GPU";
 const char* const kFallbackUnsupportedDevice = "GPU unsupported";
 const char* const kFallbackBrush = "brush not on the GPU";

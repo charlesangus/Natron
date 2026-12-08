@@ -5049,6 +5049,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     // The stroke being painted carries on from what it laid, whatever changed in it.
     const bool carry = (prefix + 1 == direct.laid.size()) && (prefix < items.size()) && direct.laid[prefix].live && (direct.laid[prefix].item == items[prefix].get()) && !direct.laid[prefix].weak.expired();
     bool replay = false;
+    std::vector<TexelPages::PageKey> restored;
     // A stroke taken off and laid again in this pass, edited or replayed, keeps the count of its pen strokes.
     std::map<const RotoDrawableItem*, USDTexturePaintDirect::Laid::Counted> recounted;
     const auto keepCount = [&recounted](const USDTexturePaintDirect::Laid& entry) {
@@ -5065,6 +5066,9 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         if (!last.journal || !last.journal->take(&journal) || !direct.pages->restore(journal, &restoreError)) {
             replay = true;
             break;
+        }
+        for (const TexelPages::Snapshot& snapshot : journal) {
+            restored.push_back(snapshot.key);
         }
         direct.laid.pop_back();
     }
@@ -5117,6 +5121,29 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         };
     }
 #endif
+    if (replay) {
+        TexelSplat::forgetDevicePages(context);
+    } else if (!restored.empty()) {
+        // What was taken off reaches the frozen textures from the GPU, as a stroke's paint does.
+        TexelSplat::Context undone = context;
+#ifdef NATRON_HAVE_GPU
+        if (frozenNode && _strokeFrozen.load() && direct.plane.isColorLayer()) {
+            const KnobIntPtr outputTile = _outputTile.lock();
+            const int untiledTile = outputTile ? outputTile->getValue() : 1001;
+            USDTexturePaintDirect* const owner = &direct;
+            undone.laidOnDevice = [owner, frozenNode, untiledTile](gpu::GpuTexelPaint& paint) {
+                handOffDevicePaint(*owner, frozenNode, untiledTile, paint);
+            };
+            undone.releasingDevice = [frozenNode]() {
+                LivePaintFeed::instance().dropNode(frozenNode);
+            };
+        }
+#endif
+        std::string deviceError;
+        if (TexelSplat::restoreOnDevice(undone, restored, &deviceError)) {
+            ++_directDeviceUndos;
+        }
+    }
     const std::size_t attempts = direct.coverage->tiles().size() + 1;
     for (std::size_t i = (carry && !replay) ? prefix : direct.laid.size(); i < items.size(); ++i) {
         if (cancelled && cancelled()) {
@@ -5202,6 +5229,14 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             if (!direct.pages->restore(journal, error)) {
                 return false;
             }
+            std::vector<TexelPages::PageKey> keys;
+            for (const TexelPages::Snapshot& snapshot : journal) {
+                keys.push_back(snapshot.key);
+            }
+            TexelSplat::Context undone = context;
+            undone.laidOnDevice = nullptr;
+            std::string deviceError;
+            (void)TexelSplat::restoreOnDevice(undone, keys, &deviceError);
             entry.live.reset(new TexelSplat::LiveStroke);
             // Its pen strokes stay counted, so that drawing again does not count them twice.
             entry.counted.deviceNs = 0;
@@ -5555,7 +5590,10 @@ TexturePaintBase::landDirectPaint(bool final)
 {
     // A frozen stroke lands once, as it ends: until then its paint is written into the textures.
     if (_strokeFrozen.load()) {
-        if (final && !_directPenDown.load()) {
+        // A paint queued before the next undo step wrote strokes that are no longer the node's; the
+        // paint its catch-up asks lands the freeze.
+        const bool stale = _strokeFrozenByEdit && (_directEdits.load() != _directEditsAtQueue);
+        if (final && !_directPenDown.load() && !stale) {
             commitStroke(true, true);
         }
 
@@ -5722,7 +5760,13 @@ TexturePaintBase::freezeStroke()
 {
     const NodePtr node = getNode();
 
-    if (!node || _strokeFrozen.load()) {
+    if (!node) {
+        return false;
+    }
+    if (_strokeFrozen.load()) {
+        // A pen that begins under an undo step's freeze takes it over, and its pen-up lands it.
+        _strokeFrozenByEdit = false;
+
         return false;
     }
     U64 address = getHash();
@@ -5766,6 +5810,31 @@ TexturePaintBase::freezeStroke()
     notePaintBusy();
 
     return true;
+}
+
+void
+TexturePaintBase::onCurveItemsAboutToChange(const std::list<RotoItemPtr>& items)
+{
+    // Without the catch-up no final paint follows to write the textures, and the freeze would only
+    // lapse into a new address.
+    if (!_directCatchUpEnabled.load() || _strokeFrozen.load()) {
+        return;
+    }
+    bool direct = false;
+    for (const RotoItemPtr& item : items) {
+        if (!item) {
+            continue;
+        }
+        const RotoLayerPtr layer = std::dynamic_pointer_cast<RotoLayer>(item);
+        const RotoLayerPtr session = (layer && isPaintTreeRoot(*layer)) ? layer : getSessionOf(*item);
+        if (session && (getSessionPaintModel(session) == ePaintModelDirect)) {
+            direct = true;
+            break;
+        }
+    }
+    if (direct && freezeStroke()) {
+        _strokeFrozenByEdit = true;
+    }
 }
 
 namespace {
@@ -5859,6 +5928,7 @@ TexturePaintBase::commitStroke(bool land,
     if (!_strokeFrozen.exchange(false)) {
         return;
     }
+    _strokeFrozenByEdit = false;
     PhaseTimer phase(paintPhaseCounters().commitStrokeNs);
     const Node* const frozen = _frozenNode.exchange(nullptr);
     U64 address = 0;
@@ -5929,6 +5999,7 @@ TexturePaintBase::abandonStroke()
     if (!_strokeFrozen.exchange(false)) {
         return;
     }
+    _strokeFrozenByEdit = false;
     // Whatever was written meanwhile is in the textures of the address held.
     forgetLiveTextureAddress();
     const Node* const frozen = _frozenNode.exchange(nullptr);
@@ -6164,6 +6235,12 @@ quint64
 TexturePaintBase::getDirectReplayCount() const
 {
     return _directReplays.load();
+}
+
+quint64
+TexturePaintBase::getDirectDeviceUndoCount() const
+{
+    return _directDeviceUndos.load();
 }
 
 bool
@@ -6848,6 +6925,7 @@ void
 TexturePaintBase::quitBackgroundWork(bool /*blocking*/)
 {
     if (_strokeFrozen.exchange(false)) {
+        _strokeFrozenByEdit = false;
         forgetLiveTextureAddress();
         const Node* const frozen = _frozenNode.exchange(nullptr);
         LivePaintFeed::instance().setDrain(frozen, nullptr);

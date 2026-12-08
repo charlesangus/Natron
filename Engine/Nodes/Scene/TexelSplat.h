@@ -376,6 +376,18 @@ private:
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
 };
+
+/**
+ * @brief After keys of context.pages were restored from a journal: the copies of them a settled stroke
+ * left on context.device's device are dropped, and its other pages read back, so that no stroke takes
+ * them up again. With context.laidOnDevice, keys are then uploaded and handed to it as a stroke's pages
+ * are; true when they were. Nothing happens while a stroke holds the device.
+ **/
+bool restoreOnDevice(const Context& context, const std::vector<TexelPages::PageKey>& keys, std::string* error);
+
+// After context.pages were cleared: what a settled stroke left of them on context.device's device is
+// dropped unread.
+void forgetDevicePages(const Context& context);
 } // namespace TexelSplat
 
 NATRON_NAMESPACE_EXIT

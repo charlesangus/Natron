@@ -106,6 +106,8 @@ public:
         bool valid = true;
         std::array<double, 3> centre {};
         double worldPerUnit = 0.;
+        // The smear mode: the paint-space offset from where the dab lays to where it copies from.
+        std::array<double, 2> shift {};
     };
 
     // What a brush lays under its mask, as TexelSplat's brushTexel() makes it from the texel's paint
@@ -132,6 +134,9 @@ public:
         // texel pushed away from that.
         blur,
         sharpen,
+        // What the view shows at the texel's view point moved by the dab's shift, as the stroke's
+        // earlier dabs left it. Each dab is laid in turn, after the one before it.
+        smear,
     };
 
     // A through sampler's image as the throughPaint and throughWorld modes read it.
@@ -290,8 +295,9 @@ public:
     // Lays dabs, in order, on the texels of `pages` they reach, then grows the gutter around them.
     // `pages` must hold every page the dabs reach; the pages the gutter may reach are added. Pages not
     // yet uploaded are read through readPages first. `reached`, when not empty, holds per dab the pages
-    // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. With
-    // readBack, its pages are read back in the same submit.
+    // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. The
+    // smear mode lays each dab after the one before it, reading what that left. With readBack, its
+    // pages are read back in the same submit.
     GpuStatus layDabs(const Brush& brush, std::span<const Dab> dabs, std::span<const PageKey> pages,
                       const ReadPages& readPages, std::span<const std::vector<PageKey>> reached = {},
                       const ReadBack* readBack = nullptr);
@@ -495,6 +501,8 @@ private:
     GpuBuffer dabEntries_;
     GpuBuffer dabBins_;
     GpuBuffer gutterEntries_;
+    // The smear mode: what a dab lays on its pages, held until it is copied into out_.
+    GpuBuffer smearScratch_;
 };
 
 } // namespace gpu

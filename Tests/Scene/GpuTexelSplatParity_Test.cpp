@@ -391,6 +391,9 @@ PrintTo(const Case& c,
     case eRotoStrokeTypeSharpen:
         *os << "Sharpen";
         break;
+    case eRotoStrokeTypeSmear:
+        *os << "Smear";
+        break;
     default:
         break;
     }
@@ -437,7 +440,7 @@ std::vector<Case>
 parityCases()
 {
     std::vector<Case> cases = allCases();
-    const RotoStrokeType types[] = { eRotoStrokeTypeEraser, eRotoStrokeTypeDodge, eRotoStrokeTypeBurn, eRotoStrokeTypeReveal, eRotoStrokeTypeBlur, eRotoStrokeTypeSharpen };
+    const RotoStrokeType types[] = { eRotoStrokeTypeEraser, eRotoStrokeTypeDodge, eRotoStrokeTypeBurn, eRotoStrokeTypeReveal, eRotoStrokeTypeBlur, eRotoStrokeTypeSharpen, eRotoStrokeTypeSmear };
     for (RotoStrokeType type : types) {
         for (int k = 0; k < 4; ++k) {
             Case c;
@@ -547,6 +550,8 @@ deviceMode(const Case& c)
         return Paint::Mode::blur;
     case eRotoStrokeTypeSharpen:
         return Paint::Mode::sharpen;
+    case eRotoStrokeTypeSmear:
+        return Paint::Mode::smear;
     default:
         return Paint::Mode::solid;
     }
@@ -600,6 +605,22 @@ deviceDabs(const TexelSplat::Stroke& stroke,
     });
 
     return TexelSplatDevice::dabs(walked, index, view, surface);
+}
+
+// The stroke's smears as TexelSplat lays them: a dab at each smear's to, shifted to read at its from.
+std::vector<Paint::Dab>
+smearDeviceDabs(const TexelSplat::Stroke& stroke,
+                const PaintMeshIndex& index,
+                const PaintView& view,
+                bool surface)
+{
+    const std::vector<RotoStrokeDabs::Smear> smears = RotoStrokeDabs::smears(stroke.points, stroke.brush);
+    std::vector<Paint::Dab> dabs = TexelSplatDevice::dabs(RotoStrokeDabs::smearDabs(smears, stroke.brush, stroke.opacity), index, view, surface);
+    for (std::size_t i = 0; i < dabs.size(); ++i) {
+        dabs[i].shift = { smears[i].from.x - smears[i].to.x, smears[i].from.y - smears[i].to.y };
+    }
+
+    return dabs;
 }
 
 std::vector<Paint::PageKey>
@@ -986,7 +1007,7 @@ protected:
         const Paint::ReadPages readPages = reader(pages);
         brush.readBase = reader(base);
 
-        const std::vector<Paint::Dab> dabs = deviceDabs(stroke, index, view, c.surface);
+        const std::vector<Paint::Dab> dabs = (c.type == eRotoStrokeTypeSmear) ? smearDeviceDabs(stroke, index, view, c.surface) : deviceDabs(stroke, index, view, c.surface);
         ASSERT_GT(dabs.size(), 2u);
         const std::size_t half = dabs.size() / 2;
         s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data(), half), keys, readPages);
@@ -1652,6 +1673,67 @@ GPU_TEST_F(GpuLiveStrokeParity, TwoStrokesOnOneDeviceCacheMatchTheCpu)
             }
         }
     }
+}
+
+// A smear of at least 100 dabs laid on the GPU in one paint(), after a first dab that uploaded the
+// mesh and pages: the device time each further dab costs.
+GPU_TEST_F(GpuLiveStrokeParity, ASmearsDeviceTimePerDabIsReported)
+{
+    Case c;
+    c.type = eRotoStrokeTypeSmear;
+    const Scene scene = quadScene();
+    PaintMeshIndex index;
+    std::string error;
+    ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+    const PaintView view = paintView(scene.camera);
+    TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+    stroke.brush.brushSizePixel *= 0.5;
+    stroke.brush.brushSpacing = 0.05;
+
+    const std::size_t wanted = 101;
+    RotoStrokeDabs::StrokePoints line;
+    for (std::size_t i = 0; (i + 1 < scene.path.size()) && (RotoStrokeDabs::smears(RotoStrokeDabs::Strokes(1, line), stroke.brush).size() < wanted); ++i) {
+        Point a;
+        Point b;
+        ASSERT_TRUE(view.project(scene.path[i], &a.x, &a.y));
+        ASSERT_TRUE(view.project(scene.path[i + 1], &b.x, &b.y));
+        for (int k = 0; (k < 64) && (RotoStrokeDabs::smears(RotoStrokeDabs::Strokes(1, line), stroke.brush).size() < wanted); ++k) {
+            Point point;
+            point.x = a.x + (k / 64.) * (b.x - a.x);
+            point.y = a.y + (k / 64.) * (b.y - a.y);
+            line.push_back(std::make_pair(point, 1.));
+        }
+    }
+    ASSERT_GE(RotoStrokeDabs::smears(RotoStrokeDabs::Strokes(1, line), stroke.brush).size(), wanted);
+
+    TexelPages pages(kTileSize, greyBase());
+    ASSERT_TRUE(layPrior(&pages, scene.tiles, &error)) << error;
+    TexelSplat::Coverage coverage(index, kTileSize);
+    TexelSplat::Context context;
+    context.index = &index;
+    context.coverage = &coverage;
+    context.camera = scene.camera;
+    context.footprint = TexelSplat::eFootprintView;
+    context.pages = &pages;
+    context.depthBias = kDepthBias;
+    context.threads = 4;
+    context.gpu = true;
+    TexelSplat::LiveStroke live;
+    stroke.points = RotoStrokeDabs::Strokes(1, RotoStrokeDabs::StrokePoints(line.begin(), std::next(line.begin(), 2)));
+    ASSERT_TRUE(live.paint(context, stroke, &error)) << error;
+    const TexelSplat::DeviceStats first = live.deviceStats();
+    const std::size_t firstDabs = live.dabCount();
+    stroke.points = RotoStrokeDabs::Strokes(1, line);
+    ASSERT_TRUE(live.paint(context, stroke, &error)) << error;
+    EXPECT_EQ(TexelSplat::eBackendGpu, live.backend());
+    EXPECT_EQ(std::string(), live.fallbackReason());
+
+    const TexelSplat::DeviceStats& whole = live.deviceStats();
+    const std::size_t dabs = live.dabCount() - firstDabs;
+    ASSERT_GE(dabs, wanted - 1);
+    std::cout << "[ smear    ] " << dabs << " dabs in one paint(): " << (double)(whole.submitWaitNs - first.submitWaitNs) / (double)dabs / 1000.
+              << " us of device time and " << (double)(whole.hostNs - first.hostNs) / (double)dabs / 1000. << " us of host time per dab, over "
+              << (whole.submits - first.submits) << " submits" << std::endl;
 }
 } // namespace
 

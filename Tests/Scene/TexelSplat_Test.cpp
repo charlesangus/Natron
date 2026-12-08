@@ -1259,7 +1259,10 @@ TEST_F(TexelSplatTest, ASolidStrokeIsLaidOnTheGpuWhenOneIsAvailable)
 
     TexelSplat::LiveStroke smear;
     ASSERT_TRUE(smear.paint(context, dabAt(eRotoStrokeTypeSmear, camera, GfVec3d(0.), 1., 1., 0.5), &error)) << error;
-    EXPECT_EQ(TexelSplat::eBackendCpu, smear.backend()) << "Smear is not laid on the GPU";
+    EXPECT_EQ(gpuActive() ? TexelSplat::eBackendGpu : TexelSplat::eBackendCpu, smear.backend());
+    if (gpuActive()) {
+        EXPECT_EQ(std::string(), smear.fallbackReason());
+    }
 
     context.gpu = false;
     TexelSplat::LiveStroke off;

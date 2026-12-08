@@ -109,6 +109,24 @@ bool readBrushParams(const RotoDrawableItem* item, double time, unsigned int mip
 double walk(const Strokes& strokes, double distToNext, const BrushParams& params, bool buildUp, double opacity, const Sink& sink);
 
 /**
+ * @brief One dab of RotoPaint's Smear: it copies what lies at from to to.
+ **/
+struct Smear {
+    Point from;
+    Point to;
+};
+
+/**
+ * @brief The smears RotoPaint's Smear lays along strokes, in drawing order, with points as walk takes them.
+ **/
+std::vector<Smear> smears(const Strokes& strokes, const BrushParams& params);
+
+/**
+ * @brief The dab each smear lays at its to: full pressure, Build Up on, at opacity.
+ **/
+std::vector<Dab> smearDabs(const std::vector<Smear>& smears, const BrushParams& params, double opacity);
+
+/**
  * @brief readBrushParams then walk. Returns distToNext unchanged when strokes is empty or the item draws nothing.
  **/
 double walk(const Strokes& strokes,

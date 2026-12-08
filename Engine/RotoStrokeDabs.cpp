@@ -253,6 +253,95 @@ walk(const Strokes& strokes,
     return walk(strokes, distToNext, params, buildUp, opacity, sink);
 }
 
+std::vector<Smear>
+smears(const Strokes& strokes,
+       const BrushParams& params)
+{
+    std::vector<Smear> dabs;
+    const double spacing = std::max(params.brushSpacing, 0.05);
+    const double maxDistPerSegment = params.brushSizePixel * spacing;
+    const double halfSize = maxDistPerSegment / 2.;
+    if ((params.writeOnEnd - params.writeOnStart) <= 0.) {
+        return dabs;
+    }
+    for (const StrokePoints& points : strokes) {
+        if (points.size() <= 1) {
+            continue;
+        }
+        const int firstPoint = (int)std::floor(points.size() * params.writeOnStart);
+        const int endPoint = (int)std::ceil(points.size() * params.writeOnEnd);
+        if ((firstPoint < 0) || (endPoint <= firstPoint) || (endPoint > (int)points.size())) {
+            continue;
+        }
+        std::vector<std::pair<Point, double>> visible;
+        StrokePoints::const_iterator it = points.begin();
+        std::advance(it, firstPoint);
+        for (int i = firstPoint; i < endPoint; ++i, ++it) {
+            visible.push_back(*it);
+        }
+        if (visible.size() <= 1) {
+            continue;
+        }
+        std::pair<Point, double> prev = visible[0];
+        std::pair<Point, double> renderPoint = visible[1];
+        dabs.push_back(Smear { prev.first, renderPoint.first });
+        prev = renderPoint;
+        std::pair<Point, double> cur = (visible.size() > 2) ? visible[2] : prev;
+        double distToNext = 0.;
+        for (std::size_t i = 2; i < visible.size();) {
+            const double dx = visible[i].first.x - cur.first.x;
+            const double dy = visible[i].first.y - cur.first.y;
+            const double dist = std::sqrt(dx * dx + dy * dy);
+            distToNext += dist;
+            if ((distToNext < maxDistPerSegment) || (dist == 0)) {
+                cur = visible[i];
+                ++i;
+                continue;
+            }
+            double a;
+            if (maxDistPerSegment >= dist) {
+                a = ((distToNext - dist) == 0) ? (maxDistPerSegment - dist) / dist : (maxDistPerSegment - dist) / (distToNext - dist);
+            } else {
+                a = maxDistPerSegment / dist;
+            }
+            renderPoint.first.x = dx * a + cur.first.x;
+            renderPoint.first.y = dy * a + cur.first.y;
+            renderPoint.second = (visible[i].second - cur.second) * a + cur.second;
+            const double vx = renderPoint.first.x - prev.first.x;
+            const double vy = renderPoint.first.y - prev.first.y;
+            Point from;
+            from.x = prev.first.x + std::max(0., std::min(.7, std::abs(vx / halfSize))) * vx;
+            from.y = prev.first.y + std::max(0., std::min(.7, std::abs(vy / halfSize))) * vy;
+            dabs.push_back(Smear { from, renderPoint.first });
+            prev = renderPoint;
+            cur = renderPoint;
+            distToNext = 0;
+        }
+    }
+
+    return dabs;
+}
+
+std::vector<Dab>
+smearDabs(const std::vector<Smear>& smears,
+          const BrushParams& params,
+          double opacity)
+{
+    std::vector<Dab> dabs(smears.size());
+    for (std::size_t i = 0; i < smears.size(); ++i) {
+        Dab& dab = dabs[i];
+        double spacing;
+        getRenderDotParams(opacity, params.brushSizePixel, params.brushHardness, 0., 1., false, false, false,
+                           &dab.internalRadius, &dab.externalRadius, &spacing, &dab.opacityStops);
+        dab.center = smears[i].to;
+        dab.pressure = 1.;
+        dab.buildUp = true;
+        dab.opacity = opacity;
+    }
+
+    return dabs;
+}
+
 } // namespace RotoStrokeDabs
 
 NATRON_NAMESPACE_EXIT

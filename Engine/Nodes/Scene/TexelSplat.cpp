@@ -131,6 +131,7 @@ namespace {
     typedef TexelPages::PageKey PageKey;
     typedef TexelPages::PageData PageData;
     typedef RotoStrokeDabs::Dab Dab;
+    typedef RotoStrokeDabs::Smear SmearDab;
     typedef PaintMeshIndex::TriangleRef TriangleRef;
 
     constexpr int kPage = TexelPages::kPageSize;
@@ -1405,7 +1406,8 @@ namespace {
     }
 
     // The brushes the GPU lays: those that read the texel, its base, the paint around it on the
-    // surface, the paint or base the view shows elsewhere, or a through image the device can sample.
+    // surface, the paint or base the view shows elsewhere, the paint as the stroke's earlier dabs
+    // left it, or a through image the device can sample.
     bool
     layableOnDevice(const Stroke& stroke)
     {
@@ -1417,6 +1419,7 @@ namespace {
         case eRotoStrokeTypeBurn:
         case eRotoStrokeTypeBlur:
         case eRotoStrokeTypeSharpen:
+        case eRotoStrokeTypeSmear:
             return true;
         case eRotoStrokeTypeReveal:
         case eRotoStrokeTypeClone:
@@ -1552,81 +1555,6 @@ namespace {
         return !s.cancelled();
     }
 
-    // The dabs RotoPaint's Smear lays along strokes: each copies what lies at from to to.
-    struct SmearDab {
-        Point from;
-        Point to;
-    };
-
-    std::vector<SmearDab>
-    smearDabs(const RotoStrokeDabs::Strokes& strokes,
-              const RotoStrokeDabs::BrushParams& brush)
-    {
-        std::vector<SmearDab> dabs;
-        const double spacing = std::max(brush.brushSpacing, 0.05);
-        const double maxDistPerSegment = brush.brushSizePixel * spacing;
-        const double halfSize = maxDistPerSegment / 2.;
-        if ((brush.writeOnEnd - brush.writeOnStart) <= 0.) {
-            return dabs;
-        }
-        for (const RotoStrokeDabs::StrokePoints& points : strokes) {
-            if (points.size() <= 1) {
-                continue;
-            }
-            const int firstPoint = (int)std::floor(points.size() * brush.writeOnStart);
-            const int endPoint = (int)std::ceil(points.size() * brush.writeOnEnd);
-            if ((firstPoint < 0) || (endPoint <= firstPoint) || (endPoint > (int)points.size())) {
-                continue;
-            }
-            std::vector<std::pair<Point, double>> visible;
-            RotoStrokeDabs::StrokePoints::const_iterator it = points.begin();
-            std::advance(it, firstPoint);
-            for (int i = firstPoint; i < endPoint; ++i, ++it) {
-                visible.push_back(*it);
-            }
-            if (visible.size() <= 1) {
-                continue;
-            }
-            std::pair<Point, double> prev = visible[0];
-            std::pair<Point, double> renderPoint = visible[1];
-            dabs.push_back(SmearDab { prev.first, renderPoint.first });
-            prev = renderPoint;
-            std::pair<Point, double> cur = (visible.size() > 2) ? visible[2] : prev;
-            double distToNext = 0.;
-            for (std::size_t i = 2; i < visible.size();) {
-                const double dx = visible[i].first.x - cur.first.x;
-                const double dy = visible[i].first.y - cur.first.y;
-                const double dist = std::sqrt(dx * dx + dy * dy);
-                distToNext += dist;
-                if ((distToNext < maxDistPerSegment) || (dist == 0)) {
-                    cur = visible[i];
-                    ++i;
-                    continue;
-                }
-                double a;
-                if (maxDistPerSegment >= dist) {
-                    a = ((distToNext - dist) == 0) ? (maxDistPerSegment - dist) / dist : (maxDistPerSegment - dist) / (distToNext - dist);
-                } else {
-                    a = maxDistPerSegment / dist;
-                }
-                renderPoint.first.x = dx * a + cur.first.x;
-                renderPoint.first.y = dy * a + cur.first.y;
-                renderPoint.second = (visible[i].second - cur.second) * a + cur.second;
-                const double vx = renderPoint.first.x - prev.first.x;
-                const double vy = renderPoint.first.y - prev.first.y;
-                Point from;
-                from.x = prev.first.x + std::max(0., std::min(.7, std::abs(vx / halfSize))) * vx;
-                from.y = prev.first.y + std::max(0., std::min(.7, std::abs(vy / halfSize))) * vy;
-                dabs.push_back(SmearDab { from, renderPoint.first });
-                prev = renderPoint;
-                cur = renderPoint;
-                distToNext = 0;
-            }
-        }
-
-        return dabs;
-    }
-
     /**
      * Smear's dabs one after the other, each reading what the ones before it laid: the pages they
      * change are copied into changed from works when there, else read from before.
@@ -1641,17 +1569,7 @@ namespace {
              std::string* error)
     {
         const int plane = s.context->plane;
-        std::vector<Dab> dabs(smears.size());
-        for (std::size_t i = 0; i < smears.size(); ++i) {
-            Dab& dab = dabs[i];
-            double spacing;
-            getRenderDotParams(stroke.opacity, stroke.brush.brushSizePixel, stroke.brush.brushHardness, 0., 1., false, false, false,
-                               &dab.internalRadius, &dab.externalRadius, &spacing, &dab.opacityStops);
-            dab.center = smears[i].to;
-            dab.pressure = 1.;
-            dab.buildUp = true;
-            dab.opacity = stroke.opacity;
-        }
+        const std::vector<Dab> dabs = RotoStrokeDabs::smearDabs(smears, stroke.brush, stroke.opacity);
         std::unique_ptr<ScreenBins> bins;
         if ((s.context->footprint == eFootprintView) && !dabs.empty()) {
             bins.reset(new ScreenBins);
@@ -2289,6 +2207,7 @@ struct LiveStroke::Implementation {
             dropOwnPages();
         }
         deviceDabs.clear();
+        deviceSmears.clear();
         pending.clear();
 #endif
     }
@@ -2387,6 +2306,7 @@ struct LiveStroke::Implementation {
         device.reset();
         sharedDevice = false;
         deviceDabs.clear();
+        deviceSmears.clear();
         pending.clear();
 #endif
     }
@@ -2508,11 +2428,15 @@ struct LiveStroke::Implementation {
         releaseDevice();
     }
 
-    // Lays the dabs the device does not hold yet and reads back the pages they changed, as outs.
+    /**
+     * Lays the dabs the device does not hold yet and reads back the pages they changed, as outs. A
+     * smear lays a dab per smear, strokeDabs being empty.
+     **/
     DeviceOutcomeEnum layDevice(const Setup& s,
                                 const Context& now,
                                 const Stroke& stroke,
-                                const std::vector<Dab>& walked,
+                                const std::vector<Dab>& strokeDabs,
+                                const std::vector<SmearDab>& smears,
                                 std::vector<Out>* outs,
                                 gpu::GpuStatus* status,
                                 std::string* error)
@@ -2576,9 +2500,12 @@ struct LiveStroke::Implementation {
         if (!status->ok()) {
             return failed();
         }
+        const bool smear = stroke.type == eRotoStrokeTypeSmear;
+        const std::vector<Dab> smearWalk = smear ? RotoStrokeDabs::smearDabs(smears, stroke.brush, stroke.opacity) : std::vector<Dab>();
+        const std::vector<Dab>& walked = smear ? smearWalk : strokeDabs;
         const bool resized = paint->tileSize() != s.size;
         paint->setTileSize(s.size);
-        if (resized || (device->pagesOwner != id) || !startsWith(walked, deviceDabs, sameDab)) {
+        if (resized || (device->pagesOwner != id) || !startsWith(walked, deviceDabs, sameDab) || !startsWith(smears, deviceSmears, sameSmear)) {
             paint->dropPages();
             if (device->pagesOwner != id) {
                 // Another stroke's surface map may hold far more pages than this one reaches.
@@ -2588,6 +2515,7 @@ struct LiveStroke::Implementation {
             }
             device->pagesOwner = id;
             deviceDabs.clear();
+            deviceSmears.clear();
             for (const std::pair<const PageKey, Written>& entry : written) {
                 pending.insert(entry.first);
             }
@@ -2616,6 +2544,9 @@ struct LiveStroke::Implementation {
             break;
         case eRotoStrokeTypeSharpen:
             brush.mode = DevicePaint::Mode::sharpen;
+            break;
+        case eRotoStrokeTypeSmear:
+            brush.mode = DevicePaint::Mode::smear;
             break;
         default:
             brush.mode = DevicePaint::Mode::solid;
@@ -2764,6 +2695,10 @@ struct LiveStroke::Implementation {
             for (int i = 0; i < count; ++i) {
                 const DabPlan& plan = plans[i];
                 batch.push_back(TexelSplatDevice::dab(walked[next + i], surface, (plan.worldPerUnit > 0.) ? &plan.centre : nullptr, plan.worldPerUnit));
+                if (smear) {
+                    const SmearDab& smeared = smears[next + i];
+                    batch.back().shift = { smeared.from.x - smeared.to.x, smeared.from.y - smeared.to.y };
+                }
             }
             std::vector<DevicePaint::PageKey> keys;
             keys.reserve(pages.size());
@@ -2810,6 +2745,9 @@ struct LiveStroke::Implementation {
             }
             pending.swap(changed);
             deviceDabs.insert(deviceDabs.end(), walked.begin() + (std::ptrdiff_t)next, walked.begin() + (std::ptrdiff_t)end);
+            if (smear) {
+                deviceSmears.insert(deviceSmears.end(), smears.begin() + (std::ptrdiff_t)next, smears.begin() + (std::ptrdiff_t)end);
+            }
             next = end;
             readDone = last;
         }
@@ -2849,6 +2787,7 @@ struct LiveStroke::Implementation {
                                   const Context& now,
                                   const Stroke& stroke,
                                   std::vector<Dab>& walked,
+                                  std::vector<SmearDab>& smears,
                                   gpu::GpuStatus* status,
                                   std::string* error)
     {
@@ -2856,7 +2795,7 @@ struct LiveStroke::Implementation {
         const std::uint64_t waitedBefore = deviceStats.submitWaitNs;
         const std::uint64_t decodesBefore = TexelPages::bandDecodeCount();
         std::vector<Out> outs;
-        const DeviceOutcomeEnum outcome = layDevice(s, now, stroke, walked, &outs, status, error);
+        const DeviceOutcomeEnum outcome = layDevice(s, now, stroke, walked, smears, &outs, status, error);
         const std::uint64_t elapsed = (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count();
         const std::uint64_t waited = deviceStats.submitWaitNs - waitedBefore;
         deviceNs += elapsed;
@@ -2871,8 +2810,7 @@ struct LiveStroke::Implementation {
             return eDeviceStopped;
         }
         pending.clear();
-        std::vector<SmearDab> noSmears;
-        finish(walked, noSmears, stroke, outs);
+        finish(walked, smears, stroke, outs);
         if (settled) {
             releaseDevice();
         }
@@ -2910,8 +2848,10 @@ struct LiveStroke::Implementation {
     std::shared_ptr<DevicePainter> device;
     // Whether device is a DeviceCache's, which outlives the stroke.
     bool sharedDevice = false;
-    // The dabs the device laid since its pages were last dropped, ahead of dabs after a cancel.
+    // The dabs the device laid since its pages were last dropped, ahead of dabs after a cancel; for a
+    // smear, also the smears they were laid for.
     std::vector<Dab> deviceDabs;
+    std::vector<SmearDab> deviceSmears;
     // The pages the device changed that the pages have not taken yet.
     std::set<PageKey> pending;
 #endif
@@ -2955,7 +2895,7 @@ LiveStroke::paint(const Context& context,
     std::vector<Dab> dabs;
     std::vector<SmearDab> smears;
     if (smear) {
-        smears = smearDabs(stroke.points, stroke.brush);
+        smears = RotoStrokeDabs::smears(stroke.points, stroke.brush);
     } else {
         RotoStrokeDabs::walk(stroke.points, 0., stroke.brush, stroke.buildUp, stroke.opacity, [&dabs](const Dab& dab) {
             dabs.push_back(dab);
@@ -2993,7 +2933,7 @@ LiveStroke::paint(const Context& context,
 #ifdef NATRON_HAVE_GPU
     if (st.backend == eBackendGpu) {
         gpu::GpuStatus status;
-        const DeviceOutcomeEnum outcome = st.layOnDevice(s, context, stroke, dabs, &status, error);
+        const DeviceOutcomeEnum outcome = st.layOnDevice(s, context, stroke, dabs, smears, &status, error);
         if (outcome != eDeviceFailed) {
             return outcome == eDeviceLaid;
         }

@@ -110,6 +110,29 @@ namespace {
     };
     static_assert(sizeof(GutterPush) == 16);
 
+    struct SmearPush {
+        uint32_t firstEntry;
+        uint32_t entryCount;
+        uint32_t pass;
+        uint32_t flags;
+        int32_t mapWidth;
+        int32_t mapHeight;
+        float bias;
+        int32_t size;
+        int32_t side;
+        uint32_t pad0;
+        uint32_t pad1;
+        uint32_t pad2;
+    };
+    static_assert(sizeof(SmearPush) == 48);
+
+    // paint_smear's passes, and the floats it holds per texel of a dab's page between them.
+    constexpr uint32_t kSmearProbe = 0u;
+    constexpr uint32_t kSmearLay = 1u;
+    constexpr uint32_t kSmearStore = 2u;
+    constexpr uint32_t kSmearProbeEntries = 65535u;
+    constexpr VkDeviceSize kSmearScratchPageBytes = VkDeviceSize(6) * VkDeviceSize(GpuTexelPaint::kPageTexels) * sizeof(float);
+
     struct BlurPush {
         uint32_t pageCount;
         uint32_t flags;
@@ -486,7 +509,7 @@ uint64_t
 GpuTexelPaint::atlasBytes() const
 {
     return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(baseCapacity_) * kBaseSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes
-        + viewMapBytes();
+        + viewMapBytes() + uint64_t(smearScratch_.size());
 }
 
 uint64_t
@@ -1101,24 +1124,28 @@ GpuTexelPaint::planViewRegion(const Brush& brush,
 {
     const double viewWidth = camera_.viewWidth;
     const double viewHeight = camera_.viewHeight;
-    // The view points a dab paints: a surface footprint's texels may lie anywhere on the view.
+    // The view points a dab paints: a surface footprint's texels may lie anywhere on the view. A
+    // smear dab reads them moved by its shift, and no source transform.
+    const bool smear = brush.mode == Mode::smear;
     std::vector<std::array<double, 4>> boxes;
-    if (brush.surfaceFootprint) {
-        boxes.push_back({ 0., 0., viewWidth, viewHeight });
-    } else {
-        for (const Dab& dab : dabs) {
-            const double r = std::max(dab.externalRadius, 0.);
-            const std::array<double, 4> box { std::max(dab.centerX - r, 0.), std::max(dab.centerY - r, 0.), std::min(dab.centerX + r, viewWidth),
-                                              std::min(dab.centerY + r, viewHeight) };
-            if ((box[0] <= box[2]) && (box[1] <= box[3])) {
-                boxes.push_back(box);
-            }
+    for (const Dab& dab : dabs) {
+        const double r = std::max(dab.externalRadius, 0.);
+        std::array<double, 4> box { 0., 0., viewWidth, viewHeight };
+        if (!brush.surfaceFootprint) {
+            box = { std::max(dab.centerX - r, 0.), std::max(dab.centerY - r, 0.), std::min(dab.centerX + r, viewWidth), std::min(dab.centerY + r, viewHeight) };
+        }
+        if (smear) {
+            box = { box[0] + dab.shift[0], box[1] + dab.shift[1], box[2] + dab.shift[0], box[3] + dab.shift[1] };
+        }
+        if ((box[0] <= box[2]) && (box[1] <= box[3]) && (smear || !brush.surfaceFootprint || boxes.empty())) {
+            boxes.push_back(box);
         }
     }
     if (boxes.empty()) {
         return {};
     }
-    const std::array<double, 9>& t = brush.sourceTransform;
+    const std::array<double, 9> identity { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
+    const std::array<double, 9>& t = smear ? identity : brush.sourceTransform;
     double lo[2] = { std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
     double hi[2] = { -lo[0], -lo[1] };
     int sign = 0;
@@ -1806,10 +1833,11 @@ GpuTexelPaint::layDabs(const Brush& brush,
     const bool readsBase = (brush.mode == Mode::eraser) || (brush.mode == Mode::reveal);
     const bool cloning = (brush.mode == Mode::clone) || (brush.mode == Mode::cloneBase);
     const bool through = (brush.mode == Mode::throughPaint) || (brush.mode == Mode::throughWorld);
-    const bool readsView = cloning || ((brush.mode == Mode::throughPaint) && (brush.image.kind == Image::Kind::projected));
+    const bool smearing = brush.mode == Mode::smear;
+    const bool readsView = cloning || smearing || ((brush.mode == Mode::throughPaint) && (brush.image.kind == Image::Kind::projected));
     const bool blurring = (brush.mode == Mode::blur) || (brush.mode == Mode::sharpen);
     // The modes that read pages no dab reaches, found by a probe pass.
-    const bool probing = cloning || blurring;
+    const bool probing = cloning || blurring || smearing;
 
     // The region and image are planned with this call's upload; where it never reaches the device
     // they are taken as not there, so that the next call uploads them again.
@@ -1875,8 +1903,8 @@ GpuTexelPaint::layDabs(const Brush& brush,
                                            float(dab.centre[1]),
                                            float(dab.centre[2]),
                                            float(dab.worldPerUnit),
-                                           0.f,
-                                           0.f,
+                                           float(dab.shift[0]),
+                                           float(dab.shift[1]),
                                            0.f,
                                            0.f };
         dabValues.insert(dabValues.end(), values, values + kDabFloats);
@@ -1887,15 +1915,15 @@ GpuTexelPaint::layDabs(const Brush& brush,
     }
     // Per candidate page the dabs that reach it, in stroke order, so that a texel blends exactly the
     // dabs it would blend walking them all.
-    std::vector<std::vector<uint32_t>> bins(candidates.size());
-    if (reached.empty()) {
+    std::vector<std::vector<uint32_t>> bins(smearing ? 0 : candidates.size());
+    if (!smearing && reached.empty()) {
         for (std::vector<uint32_t>& bin : bins) {
             bin.resize(dabs.size());
             for (std::size_t d = 0; d < dabs.size(); ++d) {
                 bin[d] = uint32_t(d);
             }
         }
-    } else {
+    } else if (!smearing) {
         for (std::size_t d = 0; d < dabs.size(); ++d) {
             for (const PageKey& key : reached[d]) {
                 const std::vector<PageKey>::const_iterator it = std::lower_bound(candidates.begin(), candidates.end(), key);
@@ -1920,7 +1948,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
     std::vector<int32_t> dabEntries;
     std::vector<uint32_t> binValues;
     dabEntries.reserve(candidates.size() * kDabEntryInts);
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
+    for (std::size_t i = 0; i < bins.size(); ++i) {
         const PageKey& key = candidates[i];
         dabEntries.push_back(paintSlot(key));
         dabEntries.push_back(surfaceSlot(key));
@@ -1929,6 +1957,32 @@ GpuTexelPaint::layDabs(const Brush& brush,
         dabEntries.push_back(int32_t(binValues.size()));
         dabEntries.push_back(int32_t(bins[i].size()));
         binValues.insert(binValues.end(), bins[i].begin(), bins[i].end());
+    }
+    // A smear lays its dabs one at a time: per dab, an entry for each candidate page it reaches.
+    std::vector<uint32_t> smearFirst;
+    uint32_t smearWidest = 0;
+    if (smearing) {
+        smearFirst.reserve(dabs.size() + 1);
+        for (std::size_t d = 0; d < dabs.size(); ++d) {
+            smearFirst.push_back(uint32_t(dabEntries.size() / kDabEntryInts));
+            std::vector<PageKey> keys;
+            if (reached.empty()) {
+                keys = candidates;
+            } else {
+                for (const PageKey& key : reached[d]) {
+                    if (std::binary_search(candidates.begin(), candidates.end(), key)) {
+                        keys.push_back(key);
+                    }
+                }
+                std::sort(keys.begin(), keys.end());
+                keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+            }
+            for (const PageKey& key : keys) {
+                dabEntries.insert(dabEntries.end(), { paintSlot(key), surfaceSlot(key), key.px * kPageSize, key.py * kPageSize, int32_t(d), 0 });
+            }
+            smearWidest = std::max(smearWidest, uint32_t(keys.size()));
+        }
+        smearFirst.push_back(uint32_t(dabEntries.size() / kDabEntryInts));
     }
     std::vector<int32_t> gutterEntries;
     gutterEntries.reserve(targets.size() * kGutterEntryInts);
@@ -1967,6 +2021,16 @@ GpuTexelPaint::layDabs(const Brush& brush,
     // The probing modes' table of the pages they read: per page of the tiles the targets reach.
     const std::size_t sourceEntries = probing ? std::size_t(compactTileCount_) * std::size_t(side) * std::size_t(side) : 0;
     const VkDeviceSize sourceBytes = VkDeviceSize(std::max<std::size_t>(sourceEntries, 1)) * sizeof(uint32_t);
+    const VkDeviceSize scratchBytes = VkDeviceSize(smearWidest) * kSmearScratchPageBytes;
+    if (s.ok() && smearing) {
+        s = withinBudget(scratchBytes <= smearScratch_.size() ? 0 : scratchBytes);
+        if (s.ok() && (scratchBytes > device_.info().maxStorageBufferRange) && (device_.info().maxStorageBufferRange > 0)) {
+            s = failure(kTooLarge, "the pages a smear dab reaches are past the device's storage buffer range");
+        }
+        if (s.ok()) {
+            s = ensureBuffer(smearScratch_, scratchBytes);
+        }
+    }
     if (s.ok() && probing) {
         s = withinBudget(sourceBytes <= sources_.size() ? 0 : 2 * sourceBytes);
         if (s.ok() && (sourceBytes > device_.info().maxStorageBufferRange) && (device_.info().maxStorageBufferRange > 0)) {
@@ -2084,6 +2148,71 @@ GpuTexelPaint::layDabs(const Brush& brush,
                               bound(hierarchyOrder_) },
                             push, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
     };
+    const auto smearDispatch = [&](GpuRecordContext& ctx, uint32_t pass, uint32_t first, uint32_t count) {
+        const SmearPush push { first,
+                               count,
+                               pass,
+                               flags,
+                               int32_t(camera_.mapWidth),
+                               int32_t(camera_.mapHeight),
+                               float(std::max(brush.depthBias, kMinimumBias)),
+                               int32_t(size_),
+                               int32_t(side),
+                               0u,
+                               0u,
+                               0u };
+        return ctx.dispatch(GpuKernelId::paint_smear,
+                            { &dabEntries_,
+                              &surfaceAtlas_,
+                              &targetTriangles_,
+                              &targetFlags_,
+                              &cameraBuffer_,
+                              &depthMap_,
+                              &dabs_,
+                              &stops_,
+                              &out_,
+                              &laid_,
+                              bound(viewMap_),
+                              &depthPoints_,
+                              &depthTriangles_,
+                              &viewOwners_,
+                              &targetSt_,
+                              &tileIndex_,
+                              &sources_,
+                              &smearScratch_ },
+                            push, { uint32_t(kPageTexels), count, 1u });
+    };
+    // Every dab's reads are marked at once, as where a dab reads does not hang on what the ones
+    // before it laid; a dispatch holds no more entries than a workgroup count may.
+    const auto smearProbe = [&](GpuRecordContext& ctx) {
+        const uint32_t total = smearFirst.back();
+        GpuStatus r;
+        for (uint32_t first = 0; r.ok() && (first < total); first += kSmearProbeEntries) {
+            r = smearDispatch(ctx, kSmearProbe, first, std::min(kSmearProbeEntries, total - first));
+        }
+        return r;
+    };
+    // Each dab lays into the scratch buffer from the paint as the dabs before it left it, then the
+    // scratch is stored into the paint; a stop is taken between dabs.
+    const auto smearLay = [&](GpuRecordContext& ctx) {
+        GpuStatus r;
+        for (std::size_t d = 0; r.ok() && (d < dabs.size()); ++d) {
+            const uint32_t count = smearFirst[d + 1] - smearFirst[d];
+            if (count == 0) {
+                continue;
+            }
+            r = smearDispatch(ctx, kSmearLay, smearFirst[d], count);
+            if (r.ok()) {
+                ctx.computeBarrier();
+                r = smearDispatch(ctx, kSmearStore, smearFirst[d], count);
+            }
+            if (r.ok()) {
+                ctx.computeBarrier();
+                r = ctx.chargeWork(uint64_t(count) * uint64_t(kPageTexels) * 4u);
+            }
+        }
+        return r;
+    };
     const auto mapsDrawn = [&]() {
         if (drawDepth) {
             depthCurrent_ = true;
@@ -2103,10 +2232,11 @@ GpuTexelPaint::layDabs(const Brush& brush,
         return status;
     };
 
-    // A clone or blur reads pages no dab reaches: a first pass marks them, so that they are read and
-    // uploaded before the dabs are laid. A stroke's clone and blur read the paint as it was before
-    // the stroke, never its own dabs, so one pass of each serves every dab in the call. The blur's
-    // dabs lay their masks in the first pass, which its probe reads.
+    // A clone, blur or smear reads pages no dab reaches: a first pass marks them, so that they are
+    // read and uploaded before the dabs are laid. A stroke's clone and blur read the paint as it was
+    // before the stroke, never its own dabs, and a smear dab reads where it does whatever the dabs
+    // before it laid, so one pass of each serves every dab in the call. The blur's dabs lay their
+    // masks in the first pass, which its probe reads.
     bool mapsInFirstPass = false;
     if (probing) {
         s = run([&](GpuRecordContext& ctx) {
@@ -2125,7 +2255,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
             }
             if (r.ok()) {
                 ctx.computeBarrier();
-                r = layDispatch(ctx, blurring ? dabPush : probePush);
+                r = smearing ? smearProbe(ctx) : layDispatch(ctx, blurring ? dabPush : probePush);
             }
             if (r.ok() && blurring) {
                 ctx.computeBarrier();
@@ -2186,7 +2316,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
         }
         if (r.ok()) {
             ctx.computeBarrier();
-            r = blurring ? blurDispatch(ctx, blurPush) : layDispatch(ctx, dabPush);
+            r = smearing ? smearLay(ctx) : (blurring ? blurDispatch(ctx, blurPush) : layDispatch(ctx, dabPush));
         }
         if (r.ok() && !targets.empty()) {
             ctx.computeBarrier();
@@ -2365,6 +2495,9 @@ GpuTexelPaint::dropPages()
     if (VkDeviceSize(baseCapacity_) * kBaseSlotBytes > kKeptAtlasBytes) {
         base_.reset();
         baseCapacity_ = 0;
+    }
+    if (smearScratch_.size() > kKeptAtlasBytes) {
+        smearScratch_.reset();
     }
 }
 

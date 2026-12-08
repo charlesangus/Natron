@@ -29,8 +29,10 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -63,12 +65,15 @@ class ScenePayload;
  * @brief The lights LensFlare takes from the UsdLux lights of a scene, seen through one of its
  * cameras, and the knobs and camera menu that choose them.
  *
- * Each light is placed where the camera images its centre, on the format the camera's aperture is
- * conformed to by expanding it, as USDRender does without render settings, so that it lands on the
- * light in USDRender's image. Its brightness is the UsdLux emission, intensity times two to the
+ * The camera is the one named, else the active render settings prim's, else the scene's first, and
+ * its aperture is conformed to the format by the render settings prim's aspect ratio conform policy
+ * (expanding it without one), as USDRender does, so that each light, placed where the camera
+ * images its centre, lands on the light in USDRender's image. Its direction is its true angle from
+ * the camera's view axis. Its brightness is the UsdLux emission, intensity times two to the
  * exposure times its colour (times its colour temperature's colour when that is enabled), times
- * usdIntensityScale. Distant and dome lights have no position and are skipped, as are portals and
- * lights behind the camera; a light outside the frame is kept.
+ * usdIntensityScale; the light's size and normalize are not read. Distant and dome lights have no
+ * position and are skipped, as are portals, invisible lights and lights behind the camera; a light
+ * outside the frame is kept. Lights inside instances are found.
  *
  * Occlusion compares a fixed pattern of points over the light's shape with a depth pass holding
  * the distance along the camera's view axis, USDRender's depth.Z: a point is visible where the
@@ -102,7 +107,7 @@ public:
     };
 
     struct Settings {
-        // Empty for the scene's first camera.
+        // Empty for the active render settings prim's camera, else the scene's first.
         std::string cameraPath;
         std::string pattern = kLensFlareDefaultLightPattern;
         double frame = 0.;
@@ -145,6 +150,67 @@ public:
     static bool sampleBounds(const std::vector<Light>& lights,
                              RectD* bounds);
 
+    /**
+     * @brief The canonical region of a depth image of pixel aspect ratio par to fetch at
+     * mipmapLevel for the samples of lights: their bounds grown by a pixel on every side. A sample
+     * on a pixel edge, such as a light on the axis of an even format, bounds an empty pixel
+     * rectangle, which a fetch returns nothing for. False when there is no sample.
+     **/
+    static bool depthRegion(const std::vector<Light>& lights,
+                            double par,
+                            unsigned int mipmapLevel,
+                            RectD* region);
+
+    enum OutcomeEnum {
+        eOutcomeOk = 0,
+        // An error the node shows.
+        eOutcomeFailed,
+        // The render was aborted before the lights were known: there is no answer.
+        eOutcomeAborted
+    };
+
+    /**
+     * @brief The last few answers of lightsAt(), by render hash, time, view and format, so that
+     * concurrent renders of different frames do not evict each other. An aborted answer is never
+     * kept, so the next render evaluates the scene again.
+     **/
+    class Cache {
+    public:
+        struct Key {
+            U64 hash = 0;
+            double time = 0.;
+            int view = 0;
+            RectD format;
+
+            bool operator==(const Key& other) const;
+        };
+
+        explicit Cache(std::size_t capacity = 8);
+
+        bool find(const Key& key,
+                  OutcomeEnum* status,
+                  Result* result,
+                  std::string* errorMessage) const;
+
+        void store(const Key& key,
+                   OutcomeEnum status,
+                   const Result& result,
+                   const std::string& errorMessage);
+
+    private:
+        struct Entry {
+            Key key;
+            OutcomeEnum status = eOutcomeOk;
+            Result result;
+            std::string errorMessage;
+        };
+
+        std::size_t _capacity;
+        mutable std::mutex _mutex;
+        // The most recently stored first.
+        std::deque<Entry> _entries;
+    };
+
     LensFlareUsdLights(EffectInstance* effect,
                        int sceneInput,
                        int depthInput);
@@ -171,16 +237,16 @@ public:
     bool isActive() const;
 
     /**
-     * @brief collect() over the Scene input at time and view with the knobs' values. The last
-     * answer is kept for renderHash, time and view. False, with *errorMessage set, on an error the
-     * node must show.
+     * @brief collect() over the Scene input at time and view with the knobs' values, kept in a
+     * Cache. eOutcomeFailed with *errorMessage set on an error the node must show; eOutcomeAborted
+     * when the render was aborted first.
      **/
-    bool lightsAt(U64 renderHash,
-                  double time,
-                  ViewIdx view,
-                  const RectD& format,
-                  Result* result,
-                  std::string* errorMessage);
+    OutcomeEnum lightsAt(U64 renderHash,
+                         double time,
+                         ViewIdx view,
+                         const RectD& format,
+                         Result* result,
+                         std::string* errorMessage);
 
     // The channel of the Depth input that holds the depth, when it is connected and has it.
     bool depthChannel(double time,

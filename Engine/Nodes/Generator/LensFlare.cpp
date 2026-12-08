@@ -1710,7 +1710,7 @@ LensFlare::filmFormat(double time,
     return RectD(format.x1 * par, format.y1, format.x2 * par, format.y2);
 }
 
-bool
+LensFlareUsdLights::OutcomeEnum
 LensFlare::usdLightsAt(double time,
                        ViewIdx view,
                        LensFlareUsdLights::Result* result,
@@ -1719,11 +1719,71 @@ LensFlare::usdLightsAt(double time,
     *result = LensFlareUsdLights::Result();
     errorMessage->clear();
     if (!_usdLights->isActive()) {
-        return true;
+        return LensFlareUsdLights::eOutcomeOk;
     }
 
     return _usdLights->lightsAt(getRenderHash(), time, view, filmFormat(time, view), result, errorMessage);
 }
+
+double
+LensFlare::depthPixelAspectRatio(double time,
+                                 ViewIdx view)
+{
+    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+    const double par = metadata ? metadata->getPixelAspectRatio(kLensFlareInputDepth) : 1.;
+
+    return (par > 0.) ? par : 1.;
+}
+
+LensFlareUsdLights::OutcomeEnum
+LensFlare::occludedUsdLights(const RenderActionArgs& args,
+                             LensFlareUsdLights::Result* result,
+                             std::string* errorMessage)
+{
+    const LensFlareUsdLights::OutcomeEnum status = usdLightsAt(args.time, args.view, result, errorMessage);
+    if (status != LensFlareUsdLights::eOutcomeOk) {
+        return status;
+    }
+    ImageLayerDesc depthLayer;
+    int depthChannel = -1;
+    RectD region;
+    if (result->lights.empty() || !depthUsed(args.time, args.view, &depthLayer, &depthChannel) || !LensFlareUsdLights::depthRegion(result->lights, depthPixelAspectRatio(args.time, args.view), args.mappedScale.toMipmapLevel(), &region)) {
+        return status;
+    }
+    RectI depthRoi;
+    // The layer is read as it is stored, not in the clip's colour layout.
+    const ImagePtr depth = getImage(kLensFlareInputDepth, args.time, args.mappedScale, args.view, &region, &depthLayer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &depthRoi);
+    if (aborted()) {
+        return LensFlareUsdLights::eOutcomeAborted;
+    }
+    const int depthComps = depth ? (int)depth->getComponentsCount() : 0;
+    if (!depth || !PassExec::isFloatImage(depth) || (depthChannel >= depthComps)) {
+        return status;
+    }
+    const RectI bounds = depth->getBounds();
+    const double pixelHeight = (double)(1u << depth->getMipmapLevel());
+    const double pixelWidth = pixelHeight * ((depth->getPixelAspectRatio() > 0.) ? depth->getPixelAspectRatio() : 1.);
+    Image::ReadAccess access(depth.get());
+    // Outside the depth image nothing hides the light.
+    const LensFlareUsdLights::DepthSampler depthAt = [&](double x,
+                                                         double y) -> float {
+        float value = std::numeric_limits<float>::infinity();
+        PassExec::readChannelRow(depth.get(), &access, bounds, depthComps, depthChannel, (int)std::floor(x / pixelWidth), (int)std::floor(y / pixelHeight), 1, value, &value);
+
+        return value;
+    };
+    const double tolerance = _usdLights->occlusionTolerance(args.time, args.view);
+    std::vector<LensFlareUsdLights::Light> visible;
+    for (LensFlareUsdLights::Light& light : result->lights) {
+        light.intensity *= LensFlareUsdLights::visibleFraction(light, depthAt, tolerance);
+        if (light.intensity > 0.) {
+            visible.push_back(std::move(light));
+        }
+    }
+    result->lights.swap(visible);
+
+    return status;
+} // LensFlare::occludedUsdLights
 
 bool
 LensFlare::depthUsed(double time,
@@ -1779,16 +1839,9 @@ LensFlare::getRegionsOfInterest(double time,
     LensFlareUsdLights::Result usd;
     std::string error;
     RectD bounds;
-    if (!usdLightsAt(time, view, &usd, &error) || !LensFlareUsdLights::sampleBounds(usd.lights, &bounds)) {
+    if ((usdLightsAt(time, view, &usd, &error) != LensFlareUsdLights::eOutcomeOk) || !LensFlareUsdLights::depthRegion(usd.lights, depthPixelAspectRatio(time, view), scale.toMipmapLevel(), &bounds)) {
         return;
     }
-    // A pixel either side, so the pixels the samples fall in are inside at any scale.
-    const double par = generator().getPixelAspectRatio(time, view);
-    const double pixel = (double)(1u << scale.toMipmapLevel());
-    bounds.x1 -= pixel * std::max(par, 1.);
-    bounds.x2 += pixel * std::max(par, 1.);
-    bounds.y1 -= pixel;
-    bounds.y2 += pixel;
     RoIMap::iterator found = ret->find(depth);
     if (found != ret->end()) {
         found->second.merge(bounds);
@@ -2072,64 +2125,23 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         return true;
     }
 
-    const NodeMetadataConstPtr metadata = getRenderMetadata(args.time, args.view);
-    const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
-    LensFlareGhosts::FilmFormat film;
-    {
-        const RectD format = filmFormat(args.time, args.view);
-        film.x1 = format.x1;
-        film.y1 = format.y1;
-        film.x2 = format.x2;
-        film.y2 = format.y2;
-    }
-
     LensFlareUsdLights::Result usd;
-    if (!usdLightsAt(args.time, args.view, &usd, &error)) {
+    switch (occludedUsdLights(args, &usd, &error)) {
+    case LensFlareUsdLights::eOutcomeOk:
+        break;
+    case LensFlareUsdLights::eOutcomeFailed:
         setRenderError(error);
 
         return true;
+    case LensFlareUsdLights::eOutcomeAborted:
+        return false;
     }
     if (_usdLights->isActive()) {
         params.sensorWidth = usd.sensorWidthMm;
     }
-    std::vector<double> visible(usd.lights.size(), 1.);
-    ImageLayerDesc depthLayer;
-    int depthChannel = -1;
-    RectD depthBounds;
-    if (!usd.lights.empty() && depthUsed(args.time, args.view, &depthLayer, &depthChannel) && LensFlareUsdLights::sampleBounds(usd.lights, &depthBounds)) {
-        RectI depthRoi;
-        // The layer is read as it is stored, not in the clip's colour layout.
-        const ImagePtr depth = getImage(kLensFlareInputDepth, args.time, args.mappedScale, args.view, &depthBounds, &depthLayer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &depthRoi);
-        if (aborted()) {
-            return false;
-        }
-        const int depthComps = depth ? (int)depth->getComponentsCount() : 0;
-        if (depth && PassExec::isFloatImage(depth) && (depthChannel < depthComps)) {
-            const RectI bounds = depth->getBounds();
-            const double scale = args.mappedScale.toOfxPointD().x;
-            const double pixelAspect = (par > 0.) ? par : 1.;
-            Image::ReadAccess access(depth.get());
-            // Outside the depth image nothing hides the light.
-            const LensFlareUsdLights::DepthSampler depthAt = [&](double x,
-                                                                 double y) -> float {
-                float value = std::numeric_limits<float>::infinity();
-                PassExec::readChannelRow(depth.get(), &access, bounds, depthComps, depthChannel, (int)std::floor(x * scale / pixelAspect), (int)std::floor(y * scale), 1, value, &value);
-
-                return value;
-            };
-            const double tolerance = _usdLights->occlusionTolerance(args.time, args.view);
-            for (std::size_t i = 0; i < usd.lights.size(); ++i) {
-                visible[i] = LensFlareUsdLights::visibleFraction(usd.lights[i], depthAt, tolerance);
-            }
-        }
-    }
-    for (std::size_t i = 0; i < usd.lights.size(); ++i) {
-        const LensFlareUsdLights::Light& source = usd.lights[i];
+    for (const LensFlareUsdLights::Light& source : usd.lights) {
         LightValues light;
-        light.intensity = source.intensity * visible[i];
-        if (!(light.intensity > 0.)) {
-            continue;
-        }
+        light.intensity = source.intensity;
         light.x = source.x;
         light.y = source.y;
         // A USD light's colour is its tint, over an illuminant that renders white.
@@ -2168,6 +2180,17 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     appendKey(&baseKey, params.minSliver);
     appendKey(&baseKey, params.cullPercentage);
     baseKey.push_back((std::uint64_t)(std::int64_t)isolateGhost);
+
+    const NodeMetadataConstPtr metadata = getRenderMetadata(args.time, args.view);
+    const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    LensFlareGhosts::FilmFormat film;
+    {
+        const RectI format = metadata ? metadata->getOutputFormat() : RectI();
+        film.x1 = format.x1 * par;
+        film.y1 = format.y1;
+        film.x2 = format.x2 * par;
+        film.y2 = format.y2;
+    }
 
     LensFlareGhostImage::Settings ghostSettings;
     ghostSettings.aperture = aperture;

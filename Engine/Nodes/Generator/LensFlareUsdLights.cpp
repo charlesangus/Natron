@@ -52,6 +52,7 @@
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -242,6 +243,16 @@ LensFlareUsdLights::collect(const ScenePayload& scene,
     }
 
     std::string cameraPath = settings.cameraPath;
+    HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
+    const PXR_NS::UsdRenderSettings settingsPrim = RenderSettingsPrim::activePrim(stage, scene.getMetadata().renderSettingsPrimPath, nullptr);
+    if (settingsPrim) {
+        const RenderSettingsPrim::StandardAttributes standard = RenderSettingsPrim::standardAttributes(settingsPrim);
+        // A policy no fit does falls back to expanding, as USDRender's render does.
+        (void)HydraRender::fitModeForPolicy(standard.aspectRatioConformPolicy, &fit);
+        if (cameraPath.empty() && !standard.camera.IsEmpty()) {
+            cameraPath = standard.camera.GetString();
+        }
+    }
     if (cameraPath.empty()) {
         const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
         if (cameras.empty()) {
@@ -266,7 +277,7 @@ LensFlareUsdLights::collect(const ScenePayload& scene,
     const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(scene, settings.frame, settings.framesPerSecond));
     const double aspect = width / height;
     PXR_NS::GfFrustum frustum;
-    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath(cameraPath), time, aspect, HydraRender::eFitModeExpand, &frustum, errorMessage)) {
+    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath(cameraPath), time, aspect, fit, &frustum, errorMessage)) {
         return false;
     }
     CameraView view;
@@ -277,14 +288,26 @@ LensFlareUsdLights::collect(const ScenePayload& scene,
     view.orthographic = frustum.GetProjectionType() == PXR_NS::GfFrustum::Orthographic;
     view.format = settings.format;
 
-    // Expanding grows whichever side of the aperture is short of the format's aspect.
     const double horizontalAperture = attributeValue<float>(camera.GetHorizontalApertureAttr(), time, 20.955f);
     const double verticalAperture = attributeValue<float>(camera.GetVerticalApertureAttr(), time, 15.2908f);
     result->cameraPath = cameraPath;
-    result->sensorWidthMm = std::max(horizontalAperture, verticalAperture * aspect);
+    switch (fit) {
+    case HydraRender::eFitModeFill:
+        result->sensorWidthMm = std::min(horizontalAperture, verticalAperture * aspect);
+        break;
+    case HydraRender::eFitModeHorizontal:
+        result->sensorWidthMm = horizontalAperture;
+        break;
+    case HydraRender::eFitModeVertical:
+        result->sensorWidthMm = verticalAperture * aspect;
+        break;
+    case HydraRender::eFitModeExpand:
+        result->sensorWidthMm = std::max(horizontalAperture, verticalAperture * aspect);
+        break;
+    }
 
     std::vector<PXR_NS::SdfPath> paths;
-    if (!SceneOps::selectPrims(stage, settings.pattern, &paths, errorMessage)) {
+    if (!SceneOps::selectPrims(stage, settings.pattern, &paths, errorMessage, true /*traverseInstanceProxies*/)) {
         if (errorMessage->empty()) {
             *errorMessage = "Light Pattern selects nothing it can parse.";
         } else {
@@ -299,6 +322,10 @@ LensFlareUsdLights::collect(const ScenePayload& scene,
     for (const PXR_NS::SdfPath& path : paths) {
         const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
         if (!prim || !prim.HasAPI<PXR_NS::UsdLuxLightAPI>() || prim.IsA<PXR_NS::UsdLuxNonboundableLightBase>() || prim.IsA<PXR_NS::UsdLuxPortalLight>()) {
+            continue;
+        }
+        const PXR_NS::UsdGeomImageable imageable(prim);
+        if (imageable && (imageable.ComputeVisibility(time) == PXR_NS::UsdGeomTokens->invisible)) {
             continue;
         }
         const PXR_NS::UsdLuxLightAPI lightApi(prim);
@@ -390,6 +417,83 @@ LensFlareUsdLights::sampleBounds(const std::vector<Light>& lights,
     return any;
 }
 
+bool
+LensFlareUsdLights::depthRegion(const std::vector<Light>& lights,
+                                double par,
+                                unsigned int mipmapLevel,
+                                RectD* region)
+{
+    if (!sampleBounds(lights, region)) {
+        return false;
+    }
+    const double pixel = (double)(1u << mipmapLevel);
+    const double pixelWidth = pixel * ((par > 0.) ? par : 1.);
+    region->x1 -= pixelWidth;
+    region->x2 += pixelWidth;
+    region->y1 -= pixel;
+    region->y2 += pixel;
+
+    return true;
+}
+
+bool
+LensFlareUsdLights::Cache::Key::operator==(const Key& other) const
+{
+    return (hash == other.hash) && (time == other.time) && (view == other.view) && (format == other.format);
+}
+
+LensFlareUsdLights::Cache::Cache(std::size_t capacity)
+    : _capacity(std::max<std::size_t>(1, capacity))
+{
+}
+
+bool
+LensFlareUsdLights::Cache::find(const Key& key,
+                                OutcomeEnum* status,
+                                Result* result,
+                                std::string* errorMessage) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    for (const Entry& entry : _entries) {
+        if (entry.key == key) {
+            *status = entry.status;
+            *result = entry.result;
+            *errorMessage = entry.errorMessage;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+LensFlareUsdLights::Cache::store(const Key& key,
+                                 OutcomeEnum status,
+                                 const Result& result,
+                                 const std::string& errorMessage)
+{
+    if (status == eOutcomeAborted) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    for (std::deque<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
+        if (it->key == key) {
+            _entries.erase(it);
+            break;
+        }
+    }
+    Entry entry;
+    entry.key = key;
+    entry.status = status;
+    entry.result = result;
+    entry.errorMessage = errorMessage;
+    _entries.push_front(std::move(entry));
+    while (_entries.size() > _capacity) {
+        _entries.pop_back();
+    }
+}
+
 struct LensFlareUsdLights::Implementation {
     EffectInstance* effect = nullptr;
     int sceneInput = -1;
@@ -407,15 +511,7 @@ struct LensFlareUsdLights::Implementation {
     SceneMenuRefresh menuRefresh;
     std::atomic<bool> menuRefreshPending { false };
 
-    std::mutex cacheMutex;
-    bool cacheValid = false;
-    U64 cacheHash = 0;
-    double cacheTime = 0.;
-    int cacheView = 0;
-    RectD cacheFormat;
-    bool cacheOk = false;
-    Result cacheResult;
-    std::string cacheError;
+    Cache cache;
 
     void updateSensorSize(bool active)
     {
@@ -505,7 +601,7 @@ LensFlareUsdLights::createKnobs(const KnobDoublePtr& sensorSize)
         knob->setName(kLensFlareParamUsdLights);
         knob->setHintToolTip(EffectInstance::tr("Flares the UsdLux lights of the Scene input's scene, seen through Camera, besides the lights "
                                                 "of the Controls page. Sensor Size then comes from the camera's aperture. Distant and dome "
-                                                "lights, and lights behind the camera, give no flare. Has no effect with nothing connected "
+                                                "lights, invisible lights and lights behind the camera give no flare. Has no effect with nothing connected "
                                                 "to Scene."));
         knob->setAnimationEnabled(false);
         knob->setDefaultValue(true);
@@ -514,10 +610,11 @@ LensFlareUsdLights::createKnobs(const KnobDoublePtr& sensorSize)
     }
     _imp->camera.create(effect, page, kLensFlareParamCamera, kLensFlareParamCameraPath,
                         EffectInstance::tr("The cameras of the Scene input's scene: picking one sets Camera Path to it."),
-                        EffectInstance::tr("The path of the camera the lights are seen through. Empty, the first camera of the Scene "
-                                           "input's scene is used, as USDRender does. The camera's aperture is conformed to the "
-                                           "format by expanding it, as USDRender does, so the flares land on the lights of its "
-                                           "image."));
+                        EffectInstance::tr("The path of the camera the lights are seen through. Empty, the camera of the scene's "
+                                           "active render settings prim is used, else its first camera, as USDRender does. The "
+                                           "camera's aperture is conformed to the format as USDRender conforms it, by the render "
+                                           "settings prim's aspect ratio conform policy or else by expanding it, so the flares land "
+                                           "on the lights of its image."));
     _imp->pattern.create(effect, page, kLensFlareParamLightPattern, EffectInstance::tr("Light Pattern"),
                          EffectInstance::tr("The lights to flare. Only prims with the UsdLux light API among those it selects "
                                             "flare; the default selects every light."));
@@ -632,7 +729,7 @@ LensFlareUsdLights::isActive() const
     return knob && knob->getValue() && _imp->effect->getInput(_imp->sceneInput);
 }
 
-bool
+LensFlareUsdLights::OutcomeEnum
 LensFlareUsdLights::lightsAt(U64 renderHash,
                              double time,
                              ViewIdx view,
@@ -640,14 +737,14 @@ LensFlareUsdLights::lightsAt(U64 renderHash,
                              Result* result,
                              std::string* errorMessage)
 {
-    {
-        std::lock_guard<std::mutex> lock(_imp->cacheMutex);
-        if (_imp->cacheValid && (_imp->cacheHash == renderHash) && (_imp->cacheTime == time) && (_imp->cacheView == (int)view) && (_imp->cacheFormat == format)) {
-            *result = _imp->cacheResult;
-            *errorMessage = _imp->cacheError;
-
-            return _imp->cacheOk;
-        }
+    Cache::Key key;
+    key.hash = renderHash;
+    key.time = time;
+    key.view = (int)view;
+    key.format = format;
+    OutcomeEnum status = eOutcomeOk;
+    if (_imp->cache.find(key, &status, result, errorMessage)) {
+        return status;
     }
 
     const KnobReader reader(time, view);
@@ -661,32 +758,33 @@ LensFlareUsdLights::lightsAt(U64 renderHash,
     settings.intensityScale = reader.valueOr(_imp->intensityScale, 1.);
     settings.occlusionSamples = reader.valueOr(_imp->occlusionSamples, kLensFlareDefaultOcclusionSamples);
 
-    bool ok = false;
+    *result = Result();
+    errorMessage->clear();
     const EffectInstancePtr input = _imp->effect->getInput(_imp->sceneInput);
     ScenePayload scene;
     if (!input) {
-        *result = Result();
+        status = eOutcomeFailed;
         *errorMessage = "Nothing is connected to the Scene input.";
-    } else if (input->evaluateScene(EffectInstance::EvaluateSceneArgs(time, view), &scene, errorMessage) != EffectInstance::eRenderRoIRetCodeOk) {
-        *result = Result();
-        if (errorMessage->empty()) {
-            *errorMessage = "The Scene input could not be evaluated.";
-        }
     } else {
-        ok = collect(scene, settings, result, errorMessage);
+        const EffectInstance::RenderRoIRetCode code = input->evaluateScene(EffectInstance::EvaluateSceneArgs(time, view), &scene, errorMessage);
+        if ((code == EffectInstance::eRenderRoIRetCodeAborted) || _imp->effect->aborted()) {
+            status = eOutcomeAborted;
+            errorMessage->clear();
+        } else if (code != EffectInstance::eRenderRoIRetCodeOk) {
+            status = eOutcomeFailed;
+            if (errorMessage->empty()) {
+                *errorMessage = "The Scene input could not be evaluated.";
+            }
+        } else if (!collect(scene, settings, result, errorMessage)) {
+            status = eOutcomeFailed;
+        }
     }
+    if (status != eOutcomeOk) {
+        *result = Result();
+    }
+    _imp->cache.store(key, status, *result, *errorMessage);
 
-    std::lock_guard<std::mutex> lock(_imp->cacheMutex);
-    _imp->cacheValid = true;
-    _imp->cacheHash = renderHash;
-    _imp->cacheTime = time;
-    _imp->cacheView = (int)view;
-    _imp->cacheFormat = format;
-    _imp->cacheOk = ok;
-    _imp->cacheResult = *result;
-    _imp->cacheError = *errorMessage;
-
-    return ok;
+    return status;
 } // LensFlareUsdLights::lightsAt
 
 bool

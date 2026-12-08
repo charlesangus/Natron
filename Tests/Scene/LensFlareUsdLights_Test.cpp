@@ -460,3 +460,117 @@ TEST(LensFlareUsdLights, AWallInFrontOfHalfARectLightHalvesIt)
         }
     }
 }
+
+TEST(LensFlareUsdLights, ALightOnAPixelEdgeBehindAWallIsHidden)
+{
+    // On the axis of an even format a point light lands exactly between four pixels.
+    LensFlareUsdLights::Light light;
+    light.x = kWidth / 2.;
+    light.y = kHeight / 2.;
+    light.depth = 10.;
+    LensFlareUsdLights::Sample sample;
+    sample.x = light.x;
+    sample.y = light.y;
+    sample.depth = light.depth;
+    light.samples.push_back(sample);
+    const std::vector<LensFlareUsdLights::Light> lights(1, light);
+
+    RectD bounds;
+    ASSERT_TRUE(LensFlareUsdLights::sampleBounds(lights, &bounds));
+    EXPECT_TRUE(bounds.toPixelEnclosing(0, 1.).isNull()) << "the samples alone bound no pixel";
+
+    for (const unsigned int level : { 0u, 1u }) {
+        for (const double par : { 1., 2. }) {
+            RectD region;
+            ASSERT_TRUE(LensFlareUsdLights::depthRegion(lights, par, level, &region));
+            const RectI pixels = region.toPixelEnclosing(level, par);
+            const double pixelHeight = (double)(1u << level);
+            const double pixelWidth = pixelHeight * par;
+            const int px = (int)std::floor(light.x / pixelWidth);
+            const int py = (int)std::floor(light.y / pixelHeight);
+            ASSERT_FALSE(pixels.isNull()) << "level " << level << ", par " << par;
+            EXPECT_TRUE(pixels.contains(px, py)) << "level " << level << ", par " << par;
+
+            // A wall 5 in front of the camera fills the fetched pixels; there is no depth outside them.
+            const LensFlareUsdLights::DepthSampler fetched = [&](double x,
+                                                                 double y) -> float {
+                return pixels.contains((int)std::floor(x / pixelWidth), (int)std::floor(y / pixelHeight)) ? 5.f : std::numeric_limits<float>::infinity();
+            };
+            EXPECT_EQ(0., LensFlareUsdLights::visibleFraction(light, fetched, kLensFlareDefaultOcclusionTolerance)) << "level " << level << ", par " << par;
+        }
+    }
+}
+
+TEST(LensFlareUsdLights, TheCacheKeepsNoAbortedAnswerAndAnAnswerPerFrame)
+{
+    LensFlareUsdLights::Cache cache(2);
+    const auto keyAt = [](double time) {
+        LensFlareUsdLights::Cache::Key key;
+        key.hash = 0x1a7000dULL;
+        key.time = time;
+        key.format = RectD(0., 0., kWidth, kHeight);
+
+        return key;
+    };
+    LensFlareUsdLights::OutcomeEnum outcome = LensFlareUsdLights::eOutcomeOk;
+    LensFlareUsdLights::Result result;
+    std::string error;
+
+    cache.store(keyAt(1.), LensFlareUsdLights::eOutcomeAborted, LensFlareUsdLights::Result(), std::string());
+    EXPECT_FALSE(cache.find(keyAt(1.), &outcome, &result, &error)) << "an aborted evaluation is retried";
+
+    cache.store(keyAt(1.), LensFlareUsdLights::eOutcomeFailed, LensFlareUsdLights::Result(), "failed");
+    ASSERT_TRUE(cache.find(keyAt(1.), &outcome, &result, &error));
+    EXPECT_EQ(LensFlareUsdLights::eOutcomeFailed, outcome);
+    EXPECT_EQ(std::string("failed"), error);
+
+    LensFlareUsdLights::Result lit;
+    lit.sensorWidthMm = 36.;
+    cache.store(keyAt(2.), LensFlareUsdLights::eOutcomeOk, lit, std::string());
+    EXPECT_TRUE(cache.find(keyAt(1.), &outcome, &result, &error)) << "another frame keeps its answer";
+    ASSERT_TRUE(cache.find(keyAt(2.), &outcome, &result, &error));
+    EXPECT_EQ(LensFlareUsdLights::eOutcomeOk, outcome);
+    EXPECT_EQ(36., result.sensorWidthMm);
+
+    cache.store(keyAt(3.), LensFlareUsdLights::eOutcomeOk, lit, std::string());
+    EXPECT_FALSE(cache.find(keyAt(1.), &outcome, &result, &error)) << "the oldest answer goes past the capacity";
+    EXPECT_TRUE(cache.find(keyAt(2.), &outcome, &result, &error));
+    EXPECT_TRUE(cache.find(keyAt(3.), &outcome, &result, &error));
+}
+
+TEST(LensFlareUsdLights, AnInvisibleLightGivesNoFlare)
+{
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = cameraStage("LensFlareUsdLightsInvisible", &layer);
+    sphereAt(stage, "/Shown", PXR_NS::GfVec3d(-1., 0., -10.));
+    sphereAt(stage, "/Hidden/Light", PXR_NS::GfVec3d(1., 0., -10.));
+    PXR_NS::UsdGeomXform::Define(stage, PXR_NS::SdfPath("/Hidden")).MakeInvisible();
+
+    LensFlareUsdLights::Result result;
+    std::string error;
+    ASSERT_TRUE(LensFlareUsdLights::collect(payload(layer, 0x1a7000eULL), settingsAt(1.), &result, &error)) << error;
+    EXPECT_TRUE(findLight(result, "/Shown") != nullptr);
+    EXPECT_TRUE(findLight(result, "/Hidden/Light") == nullptr);
+}
+
+TEST(LensFlareUsdLights, TheRenderSettingsPrimChoosesTheDefaultCameraAndItsConform)
+{
+    PXR_NS::SdfLayerRefPtr layer;
+    const PXR_NS::UsdStageRefPtr stage = cameraStage("LensFlareUsdLightsRenderSettings", &layer);
+    PXR_NS::UsdGeomCamera shot = PXR_NS::UsdGeomCamera::Define(stage, PXR_NS::SdfPath("/Shot"));
+    shot.CreateFocalLengthAttr().Set(50.f);
+    shot.CreateHorizontalApertureAttr().Set(36.f);
+    shot.CreateVerticalApertureAttr().Set(30.f);
+    PXR_NS::UsdRenderSettings settings = PXR_NS::UsdRenderSettings::Define(stage, PXR_NS::SdfPath("/Render/Settings"));
+    ASSERT_TRUE(settings.CreateCameraRel().SetTargets(PXR_NS::SdfPathVector { shot.GetPath() }));
+    ASSERT_TRUE(settings.CreateAspectRatioConformPolicyAttr().Set(PXR_NS::UsdRenderTokens->adjustApertureHeight));
+    ASSERT_TRUE(stage->SetMetadata(PXR_NS::UsdRenderTokens->renderSettingsPrimPath, std::string("/Render/Settings")));
+    sphereAt(stage, "/Light", PXR_NS::GfVec3d(0., 0., -10.));
+
+    LensFlareUsdLights::Result result;
+    std::string error;
+    ASSERT_TRUE(LensFlareUsdLights::collect(payload(layer, 0x1a7000fULL), settingsAt(1.), &result, &error)) << error;
+    EXPECT_EQ(std::string("/Shot"), result.cameraPath);
+    // Its width kept, where expanding the 36 x 30 aperture to the format would widen it to 45.
+    EXPECT_NEAR(36., result.sensorWidthMm, 1e-6);
+}

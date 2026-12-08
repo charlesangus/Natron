@@ -491,13 +491,24 @@ private:
                      ViewIdx view);
 
     /**
-     * @brief The Scene input's lights, when they are used. False, with *errorMessage set, on an
-     * error the node shows; true with no lights when they are not used.
+     * @brief The Scene input's lights, when they are used. eOutcomeFailed, with *errorMessage set,
+     * on an error the node shows; eOutcomeOk with no lights when they are not used.
      **/
-    bool usdLightsAt(double time,
-                     ViewIdx view,
-                     LensFlareUsdLights::Result* result,
-                     std::string* errorMessage);
+    LensFlareUsdLights::OutcomeEnum usdLightsAt(double time,
+                                                ViewIdx view,
+                                                LensFlareUsdLights::Result* result,
+                                                std::string* errorMessage);
+
+    double depthPixelAspectRatio(double time,
+                                 ViewIdx view);
+
+    /**
+     * @brief usdLightsAt() for a render, each light's intensity scaled by the share of it the
+     * Depth input leaves visible and the lights it hides wholly left out.
+     **/
+    LensFlareUsdLights::OutcomeEnum occludedUsdLights(const RenderActionArgs& args,
+                                                      LensFlareUsdLights::Result* result,
+                                                      std::string* errorMessage);
 
     // Whether a render reads the Depth input: the Scene input's lights are used and Depth Layer
     // names a channel of it.

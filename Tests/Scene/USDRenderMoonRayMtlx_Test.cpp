@@ -352,7 +352,8 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     // keeps the shader and adapts around it: whole categories, single classes, and every class with a
     // matrix44 input. inside and outside each run the other's shader.
     const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "place2d", "cloverleaf", "ramptb", "splittb", "ramp4" };
-    const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2" };
+    const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2", "ND_adobergb_to_lin_rec709_color3",
+                                                   "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3" };
     for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
         EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
         const MtlxNodeMapping* mapping = backend->mapping(shaderClass);
@@ -407,7 +408,7 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
 
 TEST_F(USDRenderMoonRayMtlxTest, FallbackIsAFlatMagentaDwaBaseMaterial)
 {
-    const MtlxNetwork fallback = mtlxMoonRayBackend(std::set<std::string>())->fallback();
+    const MtlxNetwork fallback = mtlxMoonRayBackend(std::set<std::string>())->fallbackFor(std::set<MtlxTerminal>());
     const MtlxNode* node = onlyNode(fallback);
     ASSERT_TRUE(node != nullptr);
     EXPECT_EQ(std::string(kMtlxMoonRayMaterial), node->nodeDef);
@@ -423,6 +424,26 @@ TEST_F(USDRenderMoonRayMtlxTest, FallbackIsAFlatMagentaDwaBaseMaterial)
         ASSERT_TRUE(shown != node->parameters.end()) << lobe;
         EXPECT_EQ(PXR_NS::VtValue(false), shown->second.value) << lobe;
     }
+}
+
+// hdMoonray hands mcrt a volume prim's volume shader, so a volume material that fails must keep one.
+TEST_F(USDRenderMoonRayMtlxTest, FallbackForAVolumeMaterialKeepsAVolumeShader)
+{
+    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(std::set<std::string>());
+    const MtlxNetwork fallback = backend->fallbackFor(std::set<MtlxTerminal> { MtlxTerminal::Volume });
+    ASSERT_EQ(2u, fallback.nodes.size());
+    ASSERT_EQ(1u, fallback.terminals.count("surface"));
+    ASSERT_EQ(1u, fallback.terminals.count("volume"));
+    const auto volume = fallback.nodes.find(fallback.terminals.at("volume").node);
+    ASSERT_TRUE(volume != fallback.nodes.end());
+    EXPECT_EQ(std::string("BaseVolume"), volume->second.nodeDef);
+    const auto emission = volume->second.parameters.find("emission_color");
+    ASSERT_TRUE(emission != volume->second.parameters.end());
+    EXPECT_EQ(PXR_NS::VtValue(MtlxBackend::fallbackColour()), emission->second.value);
+
+    const MtlxNetwork displaced = backend->fallbackFor(std::set<MtlxTerminal> { MtlxTerminal::Surface, MtlxTerminal::Displacement });
+    EXPECT_EQ(0u, displaced.terminals.count("volume"));
+    EXPECT_EQ(1u, displaced.nodes.size());
 }
 
 // A noise is neither black, which an unbound multiply gives, nor flat, which a default base colour
@@ -648,13 +669,14 @@ surfaceNetwork(const char* nodeDef)
     return network;
 }
 
-// The geometric properties a surface's normal and tangent default to read through these.
+// The geometric properties a surface's normal and tangent default to read through these, and the
+// texcoord's flip needs the multiply.
 MtlxTranslation
 translate(PXR_NS::HdMaterialNetwork2& network,
           const std::set<std::string>& shaderClasses)
 {
     std::set<std::string> classes = shaderClasses;
-    classes.insert({ "ND_normal_vector3", "ND_tangent_vector3", "ND_texcoord_vector2" });
+    classes.insert({ "ND_normal_vector3", "ND_tangent_vector3", "ND_texcoord_vector2", "ND_multiply_vector2" });
     const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(classes);
     PXR_NS::HdMaterialNetwork2Interface networkInterface(PXR_NS::SdfPath("/Mat"), &network);
     return MtlxTranslator(*backend).translate(&networkInterface);

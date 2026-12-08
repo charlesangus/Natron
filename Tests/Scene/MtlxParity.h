@@ -116,18 +116,22 @@ struct Comparison {
     float candidatePixel[4] = { 0.f, 0.f, 0.f, 0.f };
     int referenceChannels = 0;
     int candidateChannels = 0;
+    // Pixels with a compared channel beyond the tolerance.
+    int pixelsOver = 0;
     std::string error;
 };
 
 std::string describe(const Comparison& comparison);
 
 /**
- * @brief Compares the first `channels` channels of each pixel; either image may carry more.
+ * @brief Compares the first `channels` channels of each pixel; either image may carry more. `ok`
+ * allows up to strayPixels pixels beyond the tolerance.
  **/
 Comparison compareImages(const Image& reference,
                          const Image& candidate,
                          int channels,
-                         double tolerance);
+                         double tolerance,
+                         int strayPixels = 0);
 
 /**
  * @brief The absolute tolerance a backend is held to per nodedef, `fallback` for the others.
@@ -138,8 +142,12 @@ struct Tolerances {
     // For a renderer whose card emits nothing for a negative value: the reference is floored at 0, so
     // a node that goes negative is held to its result only where that result is not.
     bool negativeShownAsZero = false;
+    // How many pixels of a nodedef may exceed its tolerance, for a shader that differs only along an
+    // edge one or two pixels wide; the rest of the card is still held to the tolerance.
+    std::map<std::string, int> strayPixels;
 
     double of(const std::string& nodeDef) const;
+    int strayPixelsOf(const std::string& nodeDef) const;
 };
 
 /**

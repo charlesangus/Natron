@@ -332,6 +332,26 @@ TEST(MtlxMoonRayBackend, ScaledNormalMapIsNotedAsApproximate)
     EXPECT_EQ(0.5f, material->parameters.at("input_normal_dial").value.Get<float>());
 }
 
+TEST(MtlxMoonRayBackend, UnevenVector2NormalMapScaleIsNotedAndAveraged)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Bumps", "ND_normalmap_vector2").parameters[TfToken("scale")] = VtValue(GfVec2f(1.f, 0.5f));
+    connect(network, "Bumps", "out", "Surface", "normal");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    bool noted = false;
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        noted = noted || approximation.input == "normal";
+    }
+    EXPECT_TRUE(noted);
+    const MtlxNode* material = materialOf(translation);
+    ASSERT_NE(nullptr, material);
+    ASSERT_EQ(1u, material->parameters.count("input_normal_dial"));
+    EXPECT_EQ(0.75f, material->parameters.at("input_normal_dial").value.Get<float>());
+}
+
 TEST(MtlxMoonRayBackend, PrimvarNamesSurvive)
 {
     HdMaterialNetwork2 network = surfaceNetwork();
@@ -639,4 +659,144 @@ TEST(MtlxMoonRayBackend, CloverleafCenterIsDoubled)
     const MtlxNode* found = nativeNodeOf(translation, "ND_cloverleaf_float");
     ASSERT_NE(nullptr, found);
     EXPECT_EQ(GfVec2f(1.f, 0.5f), found->parameters.at("center").value.Get<GfVec2f>());
+}
+
+// A volume prim needs its volume shader whether or not the material translated: hdMoonray hands
+// mcrt the one the volume terminal gives.
+TEST(MtlxMoonRayBackend, AnUntranslatableVolumeFallsBackToAVolumeShader)
+{
+    HdMaterialNetwork2 network;
+    addNode(network, "Noise", "ND_noise3d_vector3");
+    addNode(network, "Scatter", "ND_anisotropic_vdf");
+    addNode(network, "Volume", "ND_volume");
+    connect(network, "Noise", "out", "Scatter", "absorption");
+    connect(network, "Scatter", "out", "Volume", "vdf");
+    network.terminals[TfToken("volume")] = HdMaterialConnection2 { SdfPath("/Mat/Volume"), TfToken("out") };
+
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+    const MtlxTranslation translation = MtlxTranslator(*mtlxMoonRayBackend(shaderClasses()), MtlxLibrary::standard()).translateInPlace(&networkInterface);
+
+    ASSERT_FALSE(translation.translated());
+    const auto volume = network.terminals.find(TfToken("volume"));
+    ASSERT_TRUE(volume != network.terminals.end());
+    const auto shader = network.nodes.find(volume->second.upstreamNode);
+    ASSERT_TRUE(shader != network.nodes.end());
+    EXPECT_EQ(TfToken("BaseVolume"), shader->second.nodeTypeId);
+    EXPECT_EQ(1u, network.terminals.count(TfToken("surface")));
+}
+
+TEST(MtlxMoonRayBackend, AnUntranslatableSurfaceFallsBackWithoutAVolumeShader)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Soften", "ND_blur_float");
+    connect(network, "Soften", "out", "Surface", "specular_roughness");
+
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+    const MtlxTranslation translation = MtlxTranslator(*mtlxMoonRayBackend(shaderClasses()), MtlxLibrary::standard()).translateInPlace(&networkInterface);
+
+    ASSERT_FALSE(translation.translated());
+    EXPECT_EQ(0u, network.terminals.count(TfToken("volume")));
+    EXPECT_EQ(1u, network.terminals.count(TfToken("surface")));
+    EXPECT_EQ(1u, network.nodes.size());
+}
+
+namespace {
+MtlxTranslation
+translateWith(HdMaterialNetwork2& network,
+              const std::set<std::string>& classes)
+{
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+    return MtlxTranslator(*mtlxMoonRayBackend(classes), MtlxLibrary::standard()).translate(&networkInterface);
+}
+
+std::set<std::string>
+withClasses(std::set<std::string> extra)
+{
+    extra.insert(shaderClasses().begin(), shaderClasses().end());
+    return extra;
+}
+} // anon namespace
+
+TEST(MtlxMoonRayBackend, TexcoordWithoutAMultiplyToFlipVIsUnsupported)
+{
+    std::set<std::string> classes = shaderClasses();
+    classes.erase("ND_multiply_vector2");
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "UV", "ND_texcoord_vector2");
+    addNode(network, "Pick", "ND_extract_vector2").parameters[TfToken("index")] = VtValue(1);
+    connect(network, "UV", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "coat_roughness");
+
+    const MtlxTranslation translation = translateWith(network, classes);
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasDetail(translation, "MoonRay computes this node with ND_multiply_vector2, which is not installed")) << describe(translation);
+}
+
+TEST(MtlxMoonRayBackend, FractIsItsInputLessItsFloor)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Wrap", "ND_fract_float").parameters[TfToken("in")] = VtValue(1.75f);
+    connect(network, "Wrap", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translateWith(network, withClasses({ "ND_floor_float", "ND_subtract_float" }));
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* subtract = nativeNodeOf(translation, "ND_subtract_float");
+    const MtlxNode* rounded = nativeNodeOf(translation, "ND_floor_float");
+    ASSERT_NE(nullptr, subtract);
+    ASSERT_NE(nullptr, rounded);
+    ASSERT_EQ(1u, subtract->parameters.count("in1"));
+    EXPECT_EQ(1.75f, subtract->parameters.at("in1").value.Get<float>());
+    ASSERT_EQ(1u, rounded->parameters.count("in"));
+    EXPECT_EQ(1.75f, rounded->parameters.at("in").value.Get<float>());
+    EXPECT_EQ(rounded, upstreamOf(translation, *subtract, "in2"));
+
+    HdMaterialNetwork2 without = surfaceNetwork();
+    addNode(without, "Wrap", "ND_fract_float");
+    connect(without, "Wrap", "out", "Surface", "specular_roughness");
+    const MtlxTranslation missing = translateWith(without, withClasses({ "ND_subtract_float" }));
+    EXPECT_FALSE(missing.translated());
+    EXPECT_TRUE(hasDetail(missing, "MoonRay computes this node with ND_floor_float, which is not installed")) << describe(missing);
+}
+
+// MaterialX multiplies the colour as a row vector, so red comes from the matrix's first column.
+TEST(MtlxMoonRayBackend, DisplayP3TakesMaterialXsMatrixOneChannelAtATime)
+{
+    const std::set<std::string> classes = withClasses({ "ND_convert_color3_vector3", "ND_dotproduct_vector3", "ND_combine3_color3", "ND_srgb_texture_to_lin_rec709_color3" });
+    for (const char* nodeDef : { "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3" }) {
+        HdMaterialNetwork2 network = surfaceNetwork();
+        addNode(network, "Space", nodeDef).parameters[TfToken("in")] = VtValue(GfVec3f(0.5f, 0.25f, 1.f));
+        connect(network, "Space", "out", "Surface", "base_color");
+
+        const MtlxTranslation translation = translateWith(network, classes);
+
+        ASSERT_TRUE(translation.translated()) << nodeDef << ": " << describe(translation);
+        const MtlxNode* material = materialOf(translation);
+        ASSERT_NE(nullptr, material);
+        const MtlxNode* combine = upstreamOf(translation, *material, "base_color");
+        ASSERT_NE(nullptr, combine);
+        EXPECT_EQ("ND_combine3_color3", combine->nodeDef);
+        const MtlxNode* red = upstreamOf(translation, *combine, "in1");
+        ASSERT_NE(nullptr, red);
+        EXPECT_EQ("ND_dotproduct_vector3", red->nodeDef);
+        ASSERT_EQ(1u, red->parameters.count("in2"));
+        const GfVec3f column = red->parameters.at("in2").value.Get<GfVec3f>();
+        EXPECT_NEAR(1.22493029, column[0], 1e-6);
+        EXPECT_NEAR(-0.22492968, column[1], 1e-6);
+        EXPECT_NEAR(0., column[2], 1e-6);
+        EXPECT_EQ(3, countNodes(translation, "ND_dotproduct_vector3"));
+        const MtlxNode* vector = upstreamOf(translation, *red, "in1");
+        ASSERT_NE(nullptr, vector);
+        EXPECT_EQ("ND_convert_color3_vector3", vector->nodeDef);
+        const bool decoded = std::string(nodeDef) == "ND_srgb_displayp3_to_lin_rec709_color3";
+        const MtlxNode* decode = upstreamOf(translation, *vector, "in");
+        EXPECT_EQ(decoded, decode != nullptr) << nodeDef;
+        const MtlxNode* source = decoded && decode ? decode : vector;
+        ASSERT_EQ(1u, source->parameters.count("in")) << nodeDef;
+        EXPECT_EQ(GfVec3f(0.5f, 0.25f, 1.f), source->parameters.at("in").value.Get<GfVec3f>());
+        if (decode) {
+            EXPECT_EQ("ND_srgb_texture_to_lin_rec709_color3", decode->nodeDef);
+        }
+    }
 }

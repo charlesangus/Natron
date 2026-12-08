@@ -230,6 +230,12 @@ enum class MtlxTerminal {
 };
 
 /**
+ * @brief The terminal a Hydra material terminal name (surface, displacement, volume) stands for, false
+ * for any other name.
+ **/
+bool mtlxTerminalKind(const std::string& name, MtlxTerminal* kind);
+
+/**
  * @brief What a renderer can take from a MaterialX network, as a table of nodedef mappings.
  *
  * Nodedef names are qualified (namespace:name) when the nodedef sits in a namespace. A rejected
@@ -306,6 +312,14 @@ public:
     virtual std::string terminal(MtlxTerminal terminal) const;
 
     virtual MtlxNetwork fallback() const;
+
+    /**
+     * @brief fallback() cut down to the shape of a material whose terminals are authored: its surface
+     * terminal, plus each other terminal of an authored kind, with the nodes those reach. A renderer
+     * may need a terminal the material relies on (a volume prim's volume shader), while one the
+     * material never had would change how the fallback renders on its geometry.
+     **/
+    MtlxNetwork fallbackFor(const std::set<MtlxTerminal>& authored) const;
 
 private:
     std::string _context;

@@ -276,7 +276,7 @@ struct MtlxSceneIndexState {
     {
         try {
             HdDataSourceMaterialNetworkInterface fallback(path, mtlx, prim);
-            MtlxTranslator::write(backend->fallback(), &fallback);
+            MtlxTranslator::write(backend->fallbackFor(MtlxTranslator::authoredTerminals(&fallback)), &fallback);
 
             return withoutDeletedEntries(fallback.Finish());
         } catch (...) {

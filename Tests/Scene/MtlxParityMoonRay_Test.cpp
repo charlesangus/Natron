@@ -69,6 +69,7 @@
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxTranslator.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Project.h"
 #include "MtlxParity.h"
@@ -79,9 +80,9 @@ namespace {
 typedef std::map<std::string, std::string> Exceptions;
 
 const double kTolerance = 1e-3;
-// Set to 1 to run every type variant instead of one per node family.
+// Set to 1 to run every type variant instead of the curated ones.
 const char* const kFullEnvironment = "NATRON_MTLX_PARITY_FULL";
-// Every type variant of every translated node is rendered twice, so the card is kept small.
+// Each case is a whole render, two per variant, so the card is kept small.
 const int kGridSize = 16;
 
 MtlxParity::ReferenceEvaluator&
@@ -226,16 +227,20 @@ struct ParityVariant {
     std::vector<std::string> outputs;
 };
 
-// Atomic nodes the backend maps itself, whose every input and output a card can carry. A node
-// with several outputs is run once per output.
+// Atomic nodes the backend maps itself, and the nodes whose MoonRay shader is set aside for their
+// nodegraph, whose every input and output a card can carry. A node with several outputs is run
+// once per output.
 std::vector<ParityVariant>
 translatedAtomics(const MtlxBackend& backend)
 {
+    const std::set<std::string> inlined = mtlxMoonRayUnusableClasses();
+    const MtlxTranslator translator(backend);
     std::vector<ParityVariant> variants;
     for (const MaterialX::NodeDefPtr& nodeDef : MtlxLibrary::standard().document()->getNodeDefs()) {
         const std::string name = nodeDef->getQualifiedName(nodeDef->getName());
         const std::string category = nodeDef->getNodeString();
-        if (isContextNode(category) || !(backend.isAtomic(name) || backend.mapsDirectly(name))) {
+        const bool inlinedInstead = inlined.count(name) != 0 && translator.supports(nodeDef).supported;
+        if (isContextNode(category) || !(backend.isAtomic(name) || backend.mapsDirectly(name) || inlinedInstead)) {
             continue;
         }
         ParityVariant variant;
@@ -270,9 +275,21 @@ fullSweep()
 
 // One variant per node family: every case is a whole MoonRay render of close to a second, and the
 // type variants of a family run the same shader code. color3 goes first because it carries three
-// independent channels; a family without it falls back to vector3, then float, then its first.
+// independent channels; a family without it falls back to vector3, then float, then its first. A
+// variant the backend expands while the family's pick maps straight to its shader, such as
+// texcoord_vector2 beside texcoord_vector3, runs too, as its translation is code of its own.
+bool
+expanded(const MtlxBackend& backend,
+         const std::string& nodeDef)
+{
+    const MtlxNodeMapping* mapping = backend.mapping(nodeDef);
+
+    return mapping && bool(mapping->expand);
+}
+
 std::vector<ParityVariant>
-curated(const std::vector<ParityVariant>& all)
+curated(const std::vector<ParityVariant>& all,
+        const MtlxBackend& backend)
 {
     std::map<std::string, std::map<std::string, const ParityVariant*>> byFamily;
     for (const ParityVariant& variant : all) {
@@ -288,6 +305,14 @@ curated(const std::vector<ParityVariant>& all)
             }
         }
         chosen.push_back(*pick);
+        if (expanded(backend, pick->nodeDef)) {
+            continue;
+        }
+        for (const ParityVariant& variant : all) {
+            if (variant.category == family.first && variant.nodeDef != pick->nodeDef && expanded(backend, variant.nodeDef)) {
+                chosen.push_back(variant);
+            }
+        }
     }
 
     return chosen;
@@ -359,7 +384,8 @@ parityListPath()
 }
 
 // "exceptions" names the nodedefs accepted to differ and why; "tolerances" widens the tolerance of
-// a nodedef whose MoonRay shader computes in a different but equivalent way.
+// a nodedef whose MoonRay shader computes in a different but equivalent way; "strayPixels" lets a
+// nodedef differ on that many pixels, with the reason, where only an edge is computed otherwise.
 bool
 loadParityList(Exceptions* exceptions,
                MtlxParity::Tolerances* tolerances)
@@ -377,6 +403,10 @@ loadParityList(Exceptions* exceptions,
     const QJsonObject widened = document.object().value(QStringLiteral("tolerances")).toObject();
     for (auto it = widened.begin(); it != widened.end(); ++it) {
         tolerances->perNode[it.key().toStdString()] = it.value().toDouble(kTolerance);
+    }
+    const QJsonObject stray = document.object().value(QStringLiteral("strayPixels")).toObject();
+    for (auto it = stray.begin(); it != stray.end(); ++it) {
+        tolerances->strayPixels[it.key().toStdString()] = it.value().toObject().value(QStringLiteral("pixels")).toInt();
     }
 
     return document.isObject();
@@ -461,7 +491,8 @@ TEST_F(MtlxParityMoonRayTest, AConstantCardMatchesItsReference)
     EXPECT_TRUE(difference.empty()) << "the card's unlit surface and a translated constant do not reach MoonRay unchanged, so no other case can pass: " << difference;
 }
 
-// Every type variant, at its defaults and at one set of non-default inputs.
+// The curated variants, or every type variant with NATRON_MTLX_PARITY_FULL=1, each at its defaults
+// and at one set of non-default inputs.
 TEST_F(MtlxParityMoonRayTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAnAcceptedException)
 {
     if (!ready()) {
@@ -474,7 +505,7 @@ TEST_F(MtlxParityMoonRayTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAn
 
     const std::vector<ParityVariant> all = translatedAtomics(*backend);
     ASSERT_FALSE(all.empty());
-    const std::vector<ParityVariant> variants = fullSweep() ? all : curated(all);
+    const std::vector<ParityVariant> variants = fullSweep() ? all : curated(all, *backend);
 
     std::map<std::string, std::string> failures;
     std::set<std::string> ran;

@@ -61,6 +61,12 @@ extern const char kMtlxMoonRayMaterial[];
 std::set<std::string> mtlxMoonRayShaderClasses(const std::string& searchPath);
 
 /**
+ * @brief The shipped classes mtlxMoonRayShaderClasses() leaves out because they cannot run as their
+ * nodedef; one with a MaterialX nodegraph translates through that nodegraph instead.
+ **/
+std::set<std::string> mtlxMoonRayUnusableClasses();
+
+/**
  * @brief mtlxMoonRayShaderClasses() of the process's RDL2_DSO_PATH, read on the first call, which
  * must come after MoonRayRuntime::setUp() has put the bundled install on it.
  **/

@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -100,6 +101,8 @@ struct MtlxTranslation {
     MtlxNetwork network;
     std::vector<MtlxUntranslatable> untranslatable;
     std::vector<MtlxApproximation> approximations;
+    // The material's own terminals, which shape the fallback it renders with when untranslatable.
+    std::set<MtlxTerminal> authored;
 
     bool translated() const
     {
@@ -143,9 +146,15 @@ public:
     MtlxTranslation translateInPlace(PXR_NS::HdMaterialNetworkInterface* network) const;
 
     /**
-     * @brief The network translation renders with: its own, or the backend's fallback.
+     * @brief The network translation renders with: its own, or the backend's fallback in the shape of
+     * the authored terminals (MtlxBackend::fallbackFor).
      **/
     MtlxNetwork renderedNetwork(const MtlxTranslation& translation) const;
+
+    /**
+     * @brief The kinds of network's terminals, ignoring names that are no MaterialX terminal.
+     **/
+    static std::set<MtlxTerminal> authoredTerminals(const PXR_NS::HdMaterialNetworkInterface* network);
 
     /**
      * @brief Replaces every node and terminal of target with network. Node names are written as

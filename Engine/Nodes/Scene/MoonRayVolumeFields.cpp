@@ -154,9 +154,10 @@ namespace {
         return SdfPath();
     }
 
-    // hdMoonray gives a volume bound to a material without a volume terminal no volume shader at
-    // all, not its default one, and MoonRay's render process crashes on such a volume. The
-    // MaterialX context counts since MtlxSceneIndex may come after this filter and translate it.
+    // A volume bound to a material without a volume terminal is treated as unbound, so it takes the
+    // emission material when it has an emission field. A MaterialX volume terminal counts even
+    // before translation: MtlxSceneIndex may come after this filter, and a volume material that
+    // fails to translate still falls back with a volume terminal.
     bool
     lacksVolumeShader(const HdSceneIndexPrim& material)
     {

@@ -86,12 +86,13 @@ materialCount()
 }
 
 // What the installed MoonRay shaders would contribute, without needing MoonRay: the geometric
-// nodes the surface's default inputs connect to.
+// nodes the surface's default inputs connect to, and the multiply that turns MoonRay's texcoord
+// right way up.
 const std::set<std::string>&
 shaderClasses()
 {
     static const std::set<std::string> classes = {
-        "ND_position_vector3", "ND_normal_vector3", "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2"
+        "ND_position_vector3", "ND_normal_vector3", "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_multiply_vector2"
     };
     return classes;
 }

@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -58,6 +59,8 @@
 
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/MoonRayVolumeFields.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 
 NATRON_NAMESPACE_USING
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -421,8 +424,7 @@ TEST(MoonRayVolumeFields, PlanFieldsFollowsTheLimits)
     EXPECT_EQ(TfToken("unknown"), DelegateSupport::planFields(vectorsOnly, moonRay).density);
 }
 
-// hdMoonray gives a volume bound to a material without a volume terminal no volume shader, which
-// crashes MoonRay, so the volume renders as an unbound one instead.
+// A material without a volume terminal has nothing for a volume, which renders as an unbound one.
 TEST(MoonRayVolumeFields, AMaterialWithoutAVolumeTerminalIsUnbound)
 {
     QTemporaryDir dir;
@@ -483,4 +485,31 @@ TEST(MoonRayVolumeFields, AMaterialThatGainsAVolumeTerminalIsBoundAgain)
     EXPECT_TRUE(contains(recorder.refielded, kVolume));
     EXPECT_EQ(kMine, boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose));
     filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+}
+
+// The volume terminal the filter keeps the binding for must survive a translation that fails, in
+// whichever order the two scene indices run, or the volume reaches MoonRay without a volume shader.
+TEST(MoonRayVolumeFields, AnUntranslatableMaterialXVolumeKeepsItsBindingAndAVolumeTerminal)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    static const TfTokenVector moonRay = { TfToken("moonray") };
+    for (bool filterFirst : { false, true }) {
+        const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" } }, true);
+        scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("mtlx", HdMaterialSchemaTokens->volume) } });
+        const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(std::set<std::string>());
+        const HdSceneIndexBaseRefPtr filter = filterFirst
+            ? HdSceneIndexBaseRefPtr(MtlxSceneIndex::New(MoonRayVolumeFields::New(scene), backend, nullptr))
+            : HdSceneIndexBaseRefPtr(MoonRayVolumeFields::New(MtlxSceneIndex::New(scene, backend, nullptr)));
+
+        EXPECT_EQ(kMine, boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose)) << filterFirst;
+        const HdMaterialNetworkSchema network = HdMaterialSchema::GetFromParent(filter->GetPrim(kMine).dataSource).GetMaterialNetwork(moonRay);
+        const HdMaterialConnectionSchema volume = network.GetTerminals().Get(HdMaterialSchemaTokens->volume);
+        ASSERT_TRUE(volume.IsDefined()) << filterFirst;
+        const HdTokenDataSourceHandle shader = volume.GetUpstreamNodePath();
+        ASSERT_TRUE(shader != nullptr) << filterFirst;
+        const HdMaterialNodeSchema node = network.GetNodes().Get(shader->GetTypedValue(0.f));
+        EXPECT_EQ(TfToken("BaseVolume"), tokenOf(node.GetNodeIdentifier())) << filterFirst;
+    }
 }

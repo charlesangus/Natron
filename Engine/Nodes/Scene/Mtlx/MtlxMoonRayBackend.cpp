@@ -26,6 +26,7 @@
 #include "MtlxMoonRayBackend.h"
 
 #include <cstdlib>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -64,12 +65,41 @@ namespace {
 // wrong look, and MoonRay maps cannot sample their neighbours to run them as they are.
 const char* const kRejectedCategories[] = { "blur", "heighttonormal" };
 
-// Shipped shaders that cannot stand for their nodedef. exp_vector4, range_color4 and remap_color4
-// reference attribute keys they do not define, so they fail to load. constant samples no boolean, and
-// mcrt crashes on it. The mix variants with a per-channel mix all build as color3_color3, because
-// MoonRay's variant ids have no entry for them, so the four-wide ones lose their fourth channel.
+// Shipped shaders that cannot stand for their nodedef, so the nodedef's own nodegraph is inlined
+// where it has one. exp_vector4, range_color4 and remap_color4 reference attribute keys they do not
+// define, so they fail to load. constant samples no boolean, and mcrt crashes on it. The mix variants
+// with a per-channel mix all build as color3_color3, because MoonRay's variant ids have no entry for
+// them, so the four-wide ones lose their fourth channel. The color4 colour-space transforms skip or
+// transpose the matrix as their color3 forms do, which are expanded instead. range clamps after its
+// gamma and never between outlow and outhigh, colorcorrect applies its steps in another order and
+// with another lift, trianglewave has half MaterialX's period, and tiledcircles and tiledhexagons
+// stagger alternate rows along their own lattice.
 const char* const kUnusableClasses[] = {
-    "ND_constant_boolean", "ND_exp_vector4", "ND_mix_color4_color4", "ND_mix_vector4_vector4", "ND_range_color4", "ND_remap_color4"
+    "ND_adobergb_to_lin_rec709_color4",
+    "ND_colorcorrect_color3",
+    "ND_colorcorrect_color4",
+    "ND_constant_boolean",
+    "ND_exp_vector4",
+    "ND_lin_adobergb_to_lin_rec709_color4",
+    "ND_lin_displayp3_to_lin_rec709_color4",
+    "ND_mix_color4_color4",
+    "ND_mix_vector4_vector4",
+    "ND_range_color3",
+    "ND_range_color3FA",
+    "ND_range_color4",
+    "ND_range_color4FA",
+    "ND_range_float",
+    "ND_range_vector2",
+    "ND_range_vector2FA",
+    "ND_range_vector3",
+    "ND_range_vector3FA",
+    "ND_range_vector4",
+    "ND_range_vector4FA",
+    "ND_remap_color4",
+    "ND_srgb_displayp3_to_lin_rec709_color4",
+    "ND_tiledcircles_color3",
+    "ND_tiledhexagons_color3",
+    "ND_trianglewave_float",
 };
 
 MtlxParameter
@@ -105,12 +135,28 @@ fallbackNetwork()
     node.parameters["show_emission"] = parameter(VtValue(true), "boolean");
     node.parameters["albedo"] = parameter(VtValue(GfVec3f(0.f)), "color3");
     node.parameters["emission"] = parameter(VtValue(colour), "color3");
+    // A glowing volume that neither scatters nor attenuates, so a VDB shows the flat colour too.
+    MtlxNode volume;
+    volume.nodeDef = "BaseVolume";
+    volume.category = "BaseVolume";
+    volume.type = "volumeshader";
+    volume.parameters["attenuation_intensity"] = parameter(VtValue(0.f), "float");
+    volume.parameters["diffuse_color"] = parameter(VtValue(GfVec3f(0.f)), "color3");
+    volume.parameters["emission_color"] = parameter(VtValue(colour), "color3");
     MtlxNetwork network;
     network.nodes["Fallback"] = std::move(node);
+    network.nodes["FallbackVolume"] = std::move(volume);
     network.terminals["surface"] = MtlxConnection { "Fallback", "out" };
+    network.terminals["volume"] = MtlxConnection { "FallbackVolume", "out" };
     return network;
 }
 } // anon namespace
+
+std::set<std::string>
+mtlxMoonRayUnusableClasses()
+{
+    return std::set<std::string>(std::begin(kUnusableClasses), std::end(kUnusableClasses));
+}
 
 std::set<std::string>
 mtlxMoonRayShaderClasses(const std::string& searchPath)

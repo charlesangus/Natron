@@ -563,11 +563,11 @@ public:
     }
 
     // A geometric input dropped without an approximation flag sits on its default geometric
-    // property, which is connected; only a connection authored on it is worth a note.
-    void noteAuthoredGeometry(const Table& table)
+    // property, which is connected; only a connection authored on it is worth a note. normalMapped
+    // says bindNormalMap() took the normal input.
+    void noteAuthoredGeometry(const Table& table, bool normalMapped)
     {
         const MtlxNode& source = e.source();
-        const bool normalMapped = bindNormalMap();
         for (const MtlxMoonRaySurfaceInput& row : table) {
             if ((row.conversion != Conversion::Dropped) || row.approximate) {
                 continue;
@@ -608,7 +608,10 @@ public:
                 converter.parameters["input"] = MtlxParameter { value->second.value, "color3", value->second.colorSpace };
             }
         }
+        // The dial is one strength for both tangent axes, so a vector2 scale with unequal
+        // components takes their mean.
         float scale = 1.f;
+        bool uneven = false;
         const auto amount = map->parameters.find("scale");
         if (map->connections.count("scale")) {
             e.approximate("normal");
@@ -617,8 +620,13 @@ public:
             if (v.IsHolding<float>()) {
                 scale = v.UncheckedGet<float>();
             } else if (v.IsHolding<GfVec2f>()) {
-                scale = v.UncheckedGet<GfVec2f>()[0];
+                const GfVec2f& axes = v.UncheckedGet<GfVec2f>();
+                scale = 0.5f * (axes[0] + axes[1]);
+                uneven = axes[0] != axes[1];
             }
+        }
+        if (uneven) {
+            e.approximate("normal");
         }
         if (scale != 1.f) {
             e.approximate("normal");
@@ -924,7 +932,7 @@ expandStandardSurface(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = standardSurfaceTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
 
     const Value base = b.scaleColour("base_weighted", b.get("base_color"), b.get("base"));
     const Value subsurface = b.get("subsurface");
@@ -961,7 +969,7 @@ expandOpenPbrSurface(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = openPbrTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
 
     const Value base = b.scaleColour("base_weighted", b.get("base_color"), b.get("base_weight"));
     const Value subsurface = b.get("subsurface_weight");
@@ -994,7 +1002,7 @@ expandUsdPreviewSurface(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = usdPreviewSurfaceTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
 
     const Value diffuse = b.get("diffuseColor");
     b.set("albedo", diffuse);
@@ -1038,7 +1046,7 @@ expandGltfPbr(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = gltfPbrTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
 
     const Value base = b.get("base_color");
     b.set("albedo", base);
@@ -1119,7 +1127,7 @@ expandLamaDiffuse(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = lamaDiffuseTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
     b.set("show_specular", flag(false));
     return b.finish();
 }
@@ -1130,7 +1138,7 @@ expandLamaConductor(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = lamaConductorTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
     b.set("metallic", number(1.f));
 
     const Value tint = b.get("tint");
@@ -1168,7 +1176,7 @@ expandLamaDielectric(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = lamaDielectricTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
     b.set("show_diffuse", flag(false));
     b.set("transmission", number(1.f));
 
@@ -1194,7 +1202,7 @@ expandLamaSss(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = lamaSssTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
     b.set("show_specular", flag(false));
 
     const Value length = b.mulFloat("scattering_length", b.get("sssScale"), b.get("sssUnitLength"));
@@ -1225,7 +1233,7 @@ expandLamaTranslucent(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = lamaTranslucentTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
     b.set("albedo", colour(GfVec3f(0.f)));
     b.set("show_specular", flag(false));
     return b.finish();
@@ -1237,7 +1245,7 @@ expandLamaSheen(MtlxExpansion& e, const std::set<std::string>& classes)
     Builder b(e, classes);
     const Table& table = lamaSheenTable();
     b.applyDirect(table);
-    b.noteAuthoredGeometry(table);
+    b.noteAuthoredGeometry(table, b.bindNormalMap());
     b.set("show_diffuse", flag(false));
     b.set("show_specular", flag(false));
     b.set("show_fuzz", flag(true));

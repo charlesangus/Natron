@@ -904,13 +904,7 @@ private:
     void mapTerminal(const std::string& name, const MtlxConnection& connection)
     {
         MtlxTerminal kind;
-        if (name == "surface") {
-            kind = MtlxTerminal::Surface;
-        } else if (name == "displacement") {
-            kind = MtlxTerminal::Displacement;
-        } else if (name == "volume") {
-            kind = MtlxTerminal::Volume;
-        } else {
+        if (!mtlxTerminalKind(name, &kind)) {
             reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node, "unknown terminal '" + name + "'");
             return;
         }
@@ -1217,7 +1211,25 @@ MtlxTranslator::translate(HdMaterialNetworkInterface* network) const
     for (const TfToken& terminal : network->GetTerminalNames()) {
         session.translateTerminal(terminal, _library.document());
     }
-    return session.finish();
+    MtlxTranslation translation = session.finish();
+    translation.authored = authoredTerminals(network);
+    return translation;
+}
+
+std::set<MtlxTerminal>
+MtlxTranslator::authoredTerminals(const HdMaterialNetworkInterface* network)
+{
+    std::set<MtlxTerminal> kinds;
+    if (!network) {
+        return kinds;
+    }
+    for (const TfToken& terminal : network->GetTerminalNames()) {
+        MtlxTerminal kind;
+        if (mtlxTerminalKind(terminal.GetString(), &kind)) {
+            kinds.insert(kind);
+        }
+    }
+    return kinds;
 }
 
 MtlxTranslation
@@ -1233,7 +1245,7 @@ MtlxTranslator::translateInPlace(HdMaterialNetworkInterface* network) const
 MtlxNetwork
 MtlxTranslator::renderedNetwork(const MtlxTranslation& translation) const
 {
-    return translation.translated() ? translation.network : _backend.fallback();
+    return translation.translated() ? translation.network : _backend.fallbackFor(translation.authored);
 }
 
 void

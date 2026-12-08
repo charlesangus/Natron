@@ -1,11 +1,7 @@
 {
   "exceptions": {
-    "ND_adobergb_to_lin_rec709_color3": "MoonRay's shader only undoes the 563/256 gamma, clamping negatives to 0, and takes the Adobe RGB primaries as Rec.709's with no matrix",
-    "ND_adobergb_to_lin_rec709_color4": "MoonRay's shader only undoes the 563/256 gamma, clamping negatives to 0, and takes the Adobe RGB primaries as Rec.709's with no matrix",
     "ND_cellnoise2d_float": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
     "ND_cellnoise3d_float": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
-    "ND_colorcorrect_color3": "MoonRay applies exposure first, lift as lift + x * gain, then a gamma clamped at 0, contrast and hue and saturation last; MaterialX applies hue, saturation, a signed gamma, lift as x * (1 - lift) + lift, gain, contrast and exposure in that order",
-    "ND_colorcorrect_color4": "MoonRay applies exposure first, lift as lift + x * gain, then a gamma clamped at 0, contrast and hue and saturation last; MaterialX applies hue, saturation, a signed gamma, lift as x * (1 - lift) + lift, gain, contrast and exposure in that order",
     "ND_fractal3d_color3": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
     "ND_fractal3d_color3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
     "ND_fractal3d_color4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
@@ -17,10 +13,6 @@
     "ND_fractal3d_vector3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
     "ND_fractal3d_vector4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
     "ND_fractal3d_vector4FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
-    "ND_lin_adobergb_to_lin_rec709_color3": "MoonRay's shader returns its input unchanged; it applies no Adobe RGB to Rec.709 matrix",
-    "ND_lin_adobergb_to_lin_rec709_color4": "MoonRay's shader returns its input unchanged; it applies no Adobe RGB to Rec.709 matrix",
-    "ND_lin_displayp3_to_lin_rec709_color3": "MoonRay applies the transpose of the Display P3 to Rec.709 matrix: its red row is (1.2249, -0.0421, -0.0196) where MaterialX's is (1.2249, -0.2249, 0)",
-    "ND_lin_displayp3_to_lin_rec709_color4": "MoonRay applies the transpose of the Display P3 to Rec.709 matrix: its red row is (1.2249, -0.0421, -0.0196) where MaterialX's is (1.2249, -0.2249, 0)",
     "ND_noise2d_color3": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
     "ND_noise2d_color3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
     "ND_noise2d_color4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
@@ -47,27 +39,9 @@
     "ND_randomcolor_integer": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
     "ND_randomfloat_float": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
     "ND_randomfloat_integer": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
-    "ND_range_color3": "MoonRay clamps the normalized value to [0, 1] after its gamma and skips the gamma below 0, where MaterialX applies a signed gamma and clamps the result between outlow and outhigh in that order, so an outlow above outhigh gives outhigh",
     "ND_reflect_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
     "ND_refract_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
     "ND_smoothstep_color3": "with low above high, MoonRay swaps them and returns 1 minus the curve; MaterialX returns 1 for an input at or above high and 0 at or below low before any curve",
-    "ND_splitlr_color3": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splitlr_color4": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splitlr_float": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splitlr_vector2": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splitlr_vector3": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splitlr_vector4": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splittb_color3": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splittb_color4": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splittb_float": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splittb_vector2": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splittb_vector3": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_splittb_vector4": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); MoonRay's split is a hard step, so only the pixel on the edge differs",
-    "ND_srgb_displayp3_to_lin_rec709_color3": "MoonRay applies the transpose of the Display P3 to Rec.709 matrix: its red row is (1.2249, -0.0421, -0.0196) where MaterialX's is (1.2249, -0.2249, 0)",
-    "ND_srgb_displayp3_to_lin_rec709_color4": "MoonRay applies the transpose of the Display P3 to Rec.709 matrix: its red row is (1.2249, -0.0421, -0.0196) where MaterialX's is (1.2249, -0.2249, 0)",
-    "ND_tiledcircles_color3": "with staggered on, MoonRay shifts the cells along its own hexagonal lattice, which places alternate rows other than MaterialX's staggered nodegraph does",
-    "ND_tiledhexagons_color3": "with staggered on, MoonRay shifts the cells along its own hexagonal lattice, which places alternate rows other than MaterialX's staggered nodegraph does",
-    "ND_trianglewave_float": "MoonRay's shader folds 2 * fract(x) into a wave of period 1 that peaks at x = 0.5; MaterialX's wave has period 2 and rises as x over [0, 1]",
     "ND_unifiednoise2d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_unifiednoise3d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_worleynoise2d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
@@ -76,5 +50,55 @@
     "ND_worleynoise3d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_worleynoise3d_vector2": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_worleynoise3d_vector3": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's"
+  },
+  "strayPixels": {
+    "ND_splitlr_color3": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_color4": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_float": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_vector2": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_vector3": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_vector4": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_color3": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_color4": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_float": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_vector2": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_vector3": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_vector4": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    }
   }
 }

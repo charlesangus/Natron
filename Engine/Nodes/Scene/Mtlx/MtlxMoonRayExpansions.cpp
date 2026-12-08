@@ -25,6 +25,7 @@
 
 #include "MtlxMoonRayExpansions.h"
 
+#include <array>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -94,6 +95,107 @@ expandTexcoord(MtlxExpansion& e)
     flip.connections["in1"] = MtlxConnection { read, "out" };
     flip.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(PXR_NS::GfVec2f(1.f, -1.f)), "vector2", std::string() };
     e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(flip)), "out" });
+    return true;
+}
+
+bool
+requireClasses(MtlxExpansion& e, const Classes& classes, const std::vector<std::string>& needed)
+{
+    for (const std::string& shaderClass : needed) {
+        if (classes->count(shaderClass) == 0) {
+            return e.fail("MoonRay computes this node with " + shaderClass + ", which is not installed");
+        }
+    }
+    return true;
+}
+
+// The source's input as a value or a connection on another node, under another name.
+void
+copyInput(const MtlxNode& from, const std::string& input, MtlxNode* to, const std::string& as)
+{
+    const auto connection = from.connections.find(input);
+    if (connection != from.connections.end()) {
+        to->connections[as] = connection->second;
+    }
+    const auto parameter = from.parameters.find(input);
+    if (parameter != from.parameters.end()) {
+        to->parameters[as] = parameter->second;
+    }
+}
+
+MtlxNode
+helperNode(const std::string& nodeDef, const std::string& category, const std::string& type)
+{
+    MtlxNode node;
+    node.nodeDef = nodeDef;
+    node.category = category;
+    node.type = type;
+    return node;
+}
+
+// MoonRay has no fract shader; MaterialX defines it as in - floor(in).
+bool
+expandFract(MtlxExpansion& e, const std::string& type, const Classes& classes)
+{
+    const std::string floorClass = "ND_floor_" + type;
+    const std::string subtractClass = "ND_subtract_" + type;
+    if (!e.source().trailing.empty()) {
+        return e.fail("input 'in' is connected to a value of several native connections");
+    }
+    if (!requireClasses(e, classes, { floorClass, subtractClass })) {
+        return false;
+    }
+    MtlxNode rounded = helperNode(floorClass, "floor", type);
+    copyInput(e.source(), "in", &rounded, "in");
+    MtlxNode subtract = helperNode(subtractClass, "subtract", type);
+    copyInput(e.source(), "in", &subtract, "in1");
+    subtract.connections["in2"] = MtlxConnection { e.addNode("floor", std::move(rounded)), "out" };
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(subtract)), "out" });
+    return true;
+}
+
+// Row-major, as MaterialX writes a matrix33: it multiplies a colour as a row vector, so output
+// channel i is the dot product of the colour with column i.
+using ColourMatrix = std::array<float, 9>;
+
+const ColourMatrix kLinAdobeRgbToLinRec709 = { 1.39835574f, -2.50233861e-16f, 2.77555756e-17f, -0.398355744f, 1.f, -0.0429289893f, 0.f, 0.f, 1.04292899f };
+const ColourMatrix kLinDisplayP3ToLinRec709 = { 1.22493029f, -0.04205868f, -0.01964128f, -0.22492968f, 1.04205894f, -0.07864794f, 0.00000006f, -0.00000001f, 1.09828925f };
+
+// MoonRay's lin_adobergb shader returns its input and its displayp3 shaders apply the transposed
+// matrix, while a matrix has no native socket to run MaterialX's own transformmatrix nodegraph. So
+// the colour is decoded by an installed shader whose transfer function matches MaterialX's (none
+// for the linear spaces) and then multiplied by the matrix one output channel at a time.
+bool
+expandColourMatrix(MtlxExpansion& e, const Classes& classes, const std::string& decodeClass, const ColourMatrix& matrix)
+{
+    if (!e.source().trailing.empty()) {
+        return e.fail("input 'in' is connected to a value of several native connections");
+    }
+    std::vector<std::string> needed = { "ND_convert_color3_vector3", "ND_dotproduct_vector3", "ND_combine3_color3" };
+    if (!decodeClass.empty()) {
+        needed.push_back(decodeClass);
+    }
+    if (!requireClasses(e, classes, needed)) {
+        return false;
+    }
+    MtlxNode convert = helperNode("ND_convert_color3_vector3", "convert", "vector3");
+    if (decodeClass.empty()) {
+        copyInput(e.source(), "in", &convert, "in");
+    } else {
+        MtlxNode decode = helperNode(decodeClass, decodeClass.substr(3, decodeClass.size() - 3 - std::string("_color3").size()), "color3");
+        copyInput(e.source(), "in", &decode, "in");
+        convert.connections["in"] = MtlxConnection { e.addNode("decode", std::move(decode)), "out" };
+    }
+    const std::string vector = e.addNode("vector", std::move(convert));
+    MtlxNode combine = helperNode("ND_combine3_color3", "combine3", "color3");
+    for (int channel = 0; channel < 3; ++channel) {
+        MtlxNode dot = helperNode("ND_dotproduct_vector3", "dotproduct", "float");
+        dot.connections["in1"] = MtlxConnection { vector, "out" };
+        const PXR_NS::GfVec3f column(matrix[channel], matrix[3 + channel], matrix[6 + channel]);
+        dot.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(column), "vector3", std::string() };
+        combine.connections["in" + std::to_string(channel + 1)] = MtlxConnection { e.addNode("channel" + std::to_string(channel), std::move(dot)), "out" };
+    }
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(combine)), "out" });
     return true;
 }
 
@@ -441,14 +543,36 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
             mapping.expand = [](MtlxExpansion& e) { return e.fail(kMtlxMoonRayNoStringBinding); };
         } else if (category == "dot") {
             mapping.expand = [type, classes](MtlxExpansion& e) { return expandDot(e, type, classes); };
+        } else if (category == "fract" && !installed) {
+            mapping.expand = [type, classes](MtlxExpansion& e) { return expandFract(e, type, classes); };
+        } else if (name == "ND_lin_adobergb_to_lin_rec709_color3") {
+            mapping.target = name;
+            mapping.expand = [classes](MtlxExpansion& e) { return expandColourMatrix(e, classes, std::string(), kLinAdobeRgbToLinRec709); };
+        } else if (name == "ND_adobergb_to_lin_rec709_color3") {
+            // MoonRay's own shader does MaterialX's clamp and 563/256 gamma, only its matrix is missing.
+            mapping.target = name;
+            mapping.expand = [classes, name](MtlxExpansion& e) { return expandColourMatrix(e, classes, name, kLinAdobeRgbToLinRec709); };
+        } else if (name == "ND_lin_displayp3_to_lin_rec709_color3") {
+            mapping.target = name;
+            mapping.expand = [classes](MtlxExpansion& e) { return expandColourMatrix(e, classes, std::string(), kLinDisplayP3ToLinRec709); };
+        } else if (name == "ND_srgb_displayp3_to_lin_rec709_color3") {
+            mapping.target = name;
+            mapping.expand = [classes](MtlxExpansion& e) {
+                return expandColourMatrix(e, classes, "ND_srgb_texture_to_lin_rec709_color3", kLinDisplayP3ToLinRec709);
+            };
         } else if (!installed) {
             continue;
         } else if (category == "atan2") {
             mapping.target = name;
             mapping.expand = expandAtan2;
-        } else if (name == "ND_texcoord_vector2" && classes->count("ND_multiply_vector2") != 0) {
+        } else if (name == "ND_texcoord_vector2") {
             mapping.target = name;
-            mapping.expand = expandTexcoord;
+            mapping.expand = [classes](MtlxExpansion& e) {
+                if (!requireClasses(e, classes, { "ND_multiply_vector2" })) {
+                    return false;
+                }
+                return expandTexcoord(e);
+            };
         } else if (category == "switch") {
             mapping.target = name;
             mapping.expand = expandSwitch;

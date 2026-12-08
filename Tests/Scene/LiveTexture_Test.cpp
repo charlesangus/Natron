@@ -48,6 +48,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -1522,6 +1523,58 @@ TEST_F(LiveTextureTest, TheFilterFeedsAMissingTexturesMagentaDownstreamWhateverI
     const PXR_NS::VtValue alpha = surfaceParameter(opacity, "opacity");
     ASSERT_TRUE(alpha.IsHolding<float>());
     EXPECT_EQ(kLiveTextureMissingColour[3], alpha.UncheckedGet<float>());
+}
+
+// A MaterialX image node's output has the node's value type, which the missing colour must match.
+TEST_F(LiveTextureTest, AMissingMaterialXImageFeedsMagentaOfItsOutputType)
+{
+    const std::string uri = uriOf("GoneImage");
+    const PXR_NS::GfVec4f missing(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
+    const std::pair<const char*, PXR_NS::VtValue> cases[] = {
+        { "ND_image_float", PXR_NS::VtValue(missing[0]) },
+        { "ND_image_vector2", PXR_NS::VtValue(PXR_NS::GfVec2f(missing[0], missing[1])) },
+        { "ND_image_color3", PXR_NS::VtValue(PXR_NS::GfVec3f(missing[0], missing[1], missing[2])) },
+        { "ND_tiledimage_vector3", PXR_NS::VtValue(PXR_NS::GfVec3f(missing[0], missing[1], missing[2])) },
+        { "ND_image_color4", PXR_NS::VtValue(missing) },
+        { "ND_tiledimage_vector4", PXR_NS::VtValue(missing) },
+    };
+    for (const std::pair<const char*, PXR_NS::VtValue>& entry : cases) {
+        PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(uri, "diffuseColor", "out");
+        PXR_NS::HdMaterialNode2& texture = network.nodes[PXR_NS::SdfPath(kTextureNode)];
+        texture.nodeTypeId = PXR_NS::TfToken(entry.first);
+        texture.parameters[PXR_NS::TfToken("file")] = PXR_NS::VtValue(uri);
+        applyFilter(LiveTextureSceneIndex::makeMaterialFilter(), &network);
+
+        EXPECT_FALSE(hasTextureNode(network)) << entry.first;
+        EXPECT_EQ(0u, surfaceConnections(network, "diffuseColor")) << entry.first;
+        EXPECT_EQ(entry.second, surfaceParameter(network, "diffuseColor")) << entry.first;
+    }
+}
+
+// The live buffer holds working-space values, so a colour space authored on the image's file would
+// convert them again.
+TEST_F(LiveTextureTest, ALiveMaterialXImageDropsItsFilesColourSpace)
+{
+    const std::string uri = LiveTextureSource::makeUri("LiveImage", "rgba", 0x4000ULL);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.insert(uri, makeGradient(8, 8));
+    const PXR_NS::TfToken file("file");
+
+    PXR_NS::HdMaterialNetwork2 network = makeTexturedNetwork(uri, "diffuseColor", "out");
+    PXR_NS::HdMaterialNetwork2Interface interface(PXR_NS::SdfPath("/Material"), &network);
+    interface.SetNodeType(PXR_NS::TfToken(kTextureNode), PXR_NS::TfToken("ND_image_color3"));
+    PXR_NS::HdMaterialNetworkInterface::NodeParamData authored;
+    authored.value = PXR_NS::VtValue(uri);
+    authored.colorSpace = PXR_NS::TfToken("srgb_texture");
+    interface.SetNodeParameterData(PXR_NS::TfToken(kTextureNode), file, authored);
+    LiveTextureSceneIndex::makeMaterialFilter()(&interface);
+
+    ASSERT_TRUE(hasTextureNode(network));
+    const PXR_NS::HdMaterialNetworkInterface::NodeParamData filtered = interface.GetNodeParameterData(PXR_NS::TfToken(kTextureNode), file);
+    ASSERT_TRUE(filtered.value.IsHolding<std::string>());
+    EXPECT_EQ(store.find(uri)->getFilePath(), filtered.value.UncheckedGet<std::string>());
+    EXPECT_TRUE(filtered.colorSpace.IsEmpty()) << filtered.colorSpace.GetString();
+    store.clear();
 }
 
 TEST_F(LiveTextureTest, AMissingNormalMapLeavesTheGeometrysNormal)

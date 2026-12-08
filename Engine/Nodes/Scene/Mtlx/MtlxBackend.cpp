@@ -27,6 +27,7 @@
 
 #include <cctype>
 #include <cstddef>
+#include <iterator>
 #include <utility>
 
 NATRON_NAMESPACE_ENTER
@@ -54,6 +55,21 @@ mtlxUniqueName(const std::string& hint, std::set<std::string>& used)
         name = base + '_' + std::to_string(i);
     }
     return name;
+}
+
+bool
+mtlxTerminalKind(const std::string& name, MtlxTerminal* kind)
+{
+    if (name == "surface") {
+        *kind = MtlxTerminal::Surface;
+    } else if (name == "displacement") {
+        *kind = MtlxTerminal::Displacement;
+    } else if (name == "volume") {
+        *kind = MtlxTerminal::Volume;
+    } else {
+        return false;
+    }
+    return true;
 }
 
 namespace {
@@ -222,6 +238,51 @@ MtlxNetwork
 MtlxBackend::fallback() const
 {
     return _fallback;
+}
+
+MtlxNetwork
+MtlxBackend::fallbackFor(const std::set<MtlxTerminal>& authored) const
+{
+    MtlxNetwork network = fallback();
+    std::set<std::string> wanted { terminal(MtlxTerminal::Surface) };
+    for (MtlxTerminal kind : authored) {
+        wanted.insert(terminal(kind));
+    }
+    std::map<std::string, MtlxConnection> kept;
+    for (const auto& entry : network.terminals) {
+        if (wanted.count(entry.first)) {
+            kept.insert(entry);
+        }
+    }
+    if (kept.empty()) {
+        return network;
+    }
+    network.terminals = std::move(kept);
+    std::set<std::string> reached;
+    std::vector<std::string> pending;
+    for (const auto& entry : network.terminals) {
+        pending.push_back(entry.second.node);
+    }
+    while (!pending.empty()) {
+        const std::string name = pending.back();
+        pending.pop_back();
+        const auto node = network.nodes.find(name);
+        if ((node == network.nodes.end()) || !reached.insert(name).second) {
+            continue;
+        }
+        for (const auto& connection : node->second.connections) {
+            pending.push_back(connection.second.node);
+        }
+        for (const auto& trailing : node->second.trailing) {
+            for (const MtlxConnection& connection : trailing.second) {
+                pending.push_back(connection.node);
+            }
+        }
+    }
+    for (auto it = network.nodes.begin(); it != network.nodes.end();) {
+        it = reached.count(it->first) ? std::next(it) : network.nodes.erase(it);
+    }
+    return network;
 }
 
 NATRON_NAMESPACE_EXIT

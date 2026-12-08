@@ -426,7 +426,7 @@ private:
     static void install(const std::string& fixture,
                         const std::filesystem::path& to)
     {
-        std::filesystem::copy_file(AiTest::modelPath(fixture), to, std::filesystem::copy_options::overwrite_existing);
+        std::filesystem::copy_file(AiTest::modelPath(fixture.c_str()), to, std::filesystem::copy_options::overwrite_existing);
     }
 };
 

@@ -2158,6 +2158,10 @@ Q_SIGNALS:
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
 
+    // A sync landed, so the view has taken in newer scene content, possibly while still out of
+    // date for later requests (main thread).
+    void sceneProgressed();
+
     // What a kind-scoped draw state edit's walk has done, after each slice and when it ends or
     // stops (main thread).
     void scopedDrawProgress(const QString& text, bool running);
@@ -2293,6 +2297,10 @@ private:
 
     // Remembers the handle and the knobs it binds as they are when its drag starts.
     void beginGeoDrag();
+
+    // Writes the component or geometry handle drag's latest move as a live preview once the
+    // scene has synced the last such write, else arms the write timer for when it may.
+    void writeLiveDrag();
 
     /**
      * @brief Writes the geometry handle drag under way, moved by change, to the knobs it binds,

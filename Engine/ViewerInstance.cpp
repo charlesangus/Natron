@@ -368,6 +368,9 @@ ViewerInstance::ViewerInstance(NodePtr node)
     _imp->staleNotifier = [this](bool stale) {
         QMetaObject::invokeMethod(this, [this, stale]() { Q_EMIT staleChanged(stale); }, Qt::QueuedConnection);
     };
+    _imp->progressNotifier = [this]() {
+        QMetaObject::invokeMethod(this, [this]() { Q_EMIT staleProgressed(); }, Qt::QueuedConnection);
+    };
     _imp->gpuPlacementPlanner = std::make_shared<GpuPlacementPlanner>(this);
 
     QObject::connect( this, SIGNAL(disconnectTextureRequest(int,bool)), this, SLOT(executeDisconnectTextureRequestOnMainThread(int,bool)) );

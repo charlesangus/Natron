@@ -199,6 +199,7 @@
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeViewerContext.h"
+#include "Gui/SceneDragWritePacer.h"
 #include "Gui/SceneDrawBoxes.h"
 #include "Gui/SceneDrawStateQueue.h"
 #include "Gui/SceneDrawTiming.h"
@@ -1752,6 +1753,8 @@ struct SceneViewportRenderer::Implementation {
     bool overlayHandlesShown = false;
     SceneGizmo::Frame overlayHandleFrame;
     bool overlayHandleSelection = false;
+    // overlayHandleFrame is the geometry or component handles', which need no stage to place.
+    bool overlayHandlesStageless = false;
     // Indices into guides, unselected cameras, unselected lights and selected ones, without the
     // look-through camera's or unselected volumes'.
     std::vector<int> guideBatches[3];
@@ -4789,7 +4792,7 @@ struct SceneViewportRenderer::Implementation {
 
     bool drawsOverlays() const
     {
-        return showGrid || showGuides || hasHandles || hasBoxes() || hasDisplayHighlight || hasHover;
+        return showGrid || showGuides || hasHandles || componentHandlesShown() || geoHandlesShown() || hasBoxes() || hasDisplayHighlight || hasHover;
     }
 
     // Resolves hoverPrim's world bounds at the shown time, unless it, the stage and the time are
@@ -6284,7 +6287,7 @@ struct SceneViewportRenderer::Implementation {
         const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
         const std::shared_ptr<const SceneOverlayLines> overlay = editor ? editor->overlayLines() : std::shared_ptr<const SceneOverlayLines>();
         const bool overlayShown = overlay && !overlay->points.empty();
-        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes() && !displayHighlight && !overlayShown && !hover) {
+        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !handleFrame && !hasBoxes() && !displayHighlight && !overlayShown && !hover) {
             return;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -9452,6 +9455,7 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
             imp.overlayFrustum = imp.computeFrustum(width, height);
             imp.overlayFrustumSet = true;
             imp.overlayHandlesShown = imp.computeHandleFrame(&imp.overlayHandleFrame, &imp.overlayHandleSelection);
+            imp.overlayHandlesStageless = imp.overlayHandlesShown && (imp.componentHandlesShown() || imp.geoHandlesShown());
             if (imp.showGuides) {
                 imp.currentGuides();
             }
@@ -9473,8 +9477,17 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
             imp.overlayFrustum = imp.computeFrustum(width, height);
             imp.overlayFrustumSet = true;
         }
-        if (!imp.hasHandles) {
+        // A sync holds the lock for most of a heavy geometry drag, so the handles being dragged
+        // are placed without it; only the selection's and ops' keep their last frame.
+        SceneGizmo::Frame stagelessFrame;
+        if (imp.computeComponentFrame(&stagelessFrame) || imp.computeGeoFrame(&stagelessFrame)) {
+            imp.overlayHandleFrame = stagelessFrame;
+            imp.overlayHandleSelection = false;
+            imp.overlayHandlesShown = true;
+            imp.overlayHandlesStageless = true;
+        } else if (!imp.hasHandles || imp.overlayHandlesStageless) {
             imp.overlayHandlesShown = false;
+            imp.overlayHandlesStageless = false;
         }
     }
     // What labels and component picks project with: the view the overlays are drawn at, which on
@@ -11524,6 +11537,15 @@ const int kComponentPickRadius = 6;
 // A component drag writes its edits at most this often: each write encodes every edit of the
 // node and evaluates the graph again, which on heavy geometry is slower than the mouse moves.
 const int kComponentDragWriteMs = 16;
+// How long a live drag write waits for the scene to sync the one before it: a write whose cook
+// brings no sync, or a sync stuck behind other work, must not freeze the drag.
+const int kDragWriteSyncTimeoutMs = 250;
+
+static std::int64_t
+dragWriteClockMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 const char*
 drawModeName(SceneViewportRenderer::DrawModeEnum mode)
@@ -12402,6 +12424,10 @@ struct SceneViewport::Implementation {
     std::vector<std::vector<std::array<double, 3>>> componentPeakNormals;
     SceneGizmo::Frame componentHandleFrame;
     QTimer* componentWriteTimer = nullptr;
+    // Writing while the last write's sync is still out only queues cooks the next one supersedes.
+    SceneDragWritePacer dragWritePacer { kComponentDragWriteMs, kDragWriteSyncTimeoutMs };
+    // The drag has moved since its last live write.
+    bool dragWriteOwed = false;
     // The pieces last found for the picked components, worked out again only when what they
     // come from changes, as each paint asks for them.
     GeoDetailConstPtr islandsDetail;
@@ -13840,13 +13866,7 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->componentWriteTimer = new QTimer(this);
     _imp->componentWriteTimer->setSingleShot(true);
     _imp->componentWriteTimer->setInterval(kComponentDragWriteMs);
-    QObject::connect(_imp->componentWriteTimer, &QTimer::timeout, this, [this]() {
-        if ((_imp->handle != SceneGizmo::kNoHandle) && _imp->handleChanged && _imp->renderer.isComponentTransformDrag()) {
-            writeComponentDrag(_imp->handleChange, false);
-        } else if ((_imp->handle != SceneGizmo::kNoHandle) && _imp->handleChanged && _imp->renderer.isGeoTransformDrag()) {
-            writeGeoDrag(_imp->handleChange, false);
-        }
-    });
+    QObject::connect(_imp->componentWriteTimer, &QTimer::timeout, this, [this]() { writeLiveDrag(); });
     _imp->wheelMoveTimer = new QTimer(this);
     _imp->wheelMoveTimer->setSingleShot(true);
     _imp->wheelMoveTimer->setInterval(300);
@@ -14289,6 +14309,13 @@ SceneViewport::onSynced(U64 serial,
 {
     _imp->syncedSerial = std::max(_imp->syncedSerial, serial);
     _imp->editedPivotDirty = true;
+    if (ok) {
+        Q_EMIT sceneProgressed();
+    }
+    if (_imp->dragWriteOwed) {
+        // From the event loop, as a write can evaluate the graph before returning.
+        _imp->componentWriteTimer->start(0);
+    }
     const bool firstOfNode = (_imp->newNodeSerial != 0) && (serial >= _imp->newNodeSerial);
     if (firstOfNode) {
         _imp->newNodeSerial = 0;
@@ -19721,6 +19748,8 @@ SceneViewport::beginHandleDrag(const QPoint& pos,
     _imp->handleNode = node;
     _imp->handleChange = SceneTransform::Change();
     _imp->handleChanged = false;
+    _imp->dragWritePacer.reset();
+    _imp->dragWriteOwed = false;
     if (_imp->renderer.isComponentTransformDrag()) {
         showComponentFalloff();
     }
@@ -19766,8 +19795,9 @@ SceneViewport::dragHandle(const QPoint& pos)
         // Written as it goes, the latest move at each write: the geometry shown is the node's
         // output, with no stage-side preview.
         _imp->renderer.previewTransformDrag(change, &busy);
+        _imp->dragWriteOwed = true;
         if (!_imp->componentWriteTimer->isActive()) {
-            _imp->componentWriteTimer->start();
+            _imp->componentWriteTimer->start(kComponentDragWriteMs);
         }
         update();
 
@@ -19854,6 +19884,8 @@ SceneViewport::endHandleDrag()
     _imp->handleNode.reset();
     _imp->handleChange = SceneTransform::Change();
     _imp->handleChanged = false;
+    _imp->dragWritePacer.reset();
+    _imp->dragWriteOwed = false;
     if (editedPivot) {
         // Refused while a handle is dragged, so only once the drag is over.
         setTransformPivot(SceneTransform::ePivotEdited);
@@ -19989,6 +20021,33 @@ SceneViewport::writeComponentDrag(const SceneTransform::Change& change,
 
     return true;
 } // SceneViewport::writeComponentDrag
+
+void
+SceneViewport::writeLiveDrag()
+{
+    if ((_imp->handle == SceneGizmo::kNoHandle) || !_imp->handleChanged || !_imp->dragWriteOwed) {
+        return;
+    }
+    const bool components = _imp->renderer.isComponentTransformDrag();
+    if (!components && !_imp->renderer.isGeoTransformDrag()) {
+        return;
+    }
+    const std::int64_t now = dragWriteClockMs();
+    if (!_imp->dragWritePacer.mayWrite(_imp->syncedSerial, now)) {
+        const std::int64_t wait = _imp->dragWritePacer.nextWriteMs(_imp->syncedSerial) - now;
+        _imp->componentWriteTimer->start(int(std::clamp<std::int64_t>(wait, 0, kDragWriteSyncTimeoutMs)));
+
+        return;
+    }
+    _imp->componentWriteTimer->stop();
+    _imp->dragWriteOwed = false;
+    _imp->dragWritePacer.noteWrite(_imp->requestedSerial, now);
+    if (components) {
+        writeComponentDrag(_imp->handleChange, false);
+    } else {
+        writeGeoDrag(_imp->handleChange, false);
+    }
+}
 
 void
 SceneViewport::beginGeoDrag()

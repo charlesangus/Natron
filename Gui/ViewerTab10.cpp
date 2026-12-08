@@ -502,6 +502,26 @@ ViewerTab::onSceneOutOfDateChanged(bool outOfDate)
 }
 
 void
+ViewerTab::onViewerStaleProgressed()
+{
+    if (isShowingScene()) {
+        return;
+    }
+    _imp->staleCueTiming.noteProgress(_imp->staleCueClock.elapsed());
+    refreshStaleCue();
+}
+
+void
+ViewerTab::onSceneProgressed()
+{
+    if (!isShowingScene()) {
+        return;
+    }
+    _imp->staleCueTiming.noteProgress(_imp->staleCueClock.elapsed());
+    refreshStaleCue();
+}
+
+void
 ViewerTab::applyStaleCueInput()
 {
     const bool stale = _imp->viewerNodeStale || (_imp->sceneOutOfDate && isShowingScene());

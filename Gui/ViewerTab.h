@@ -513,6 +513,9 @@ public Q_SLOTS:
 
     void onViewerStaleChanged(bool stale);
     void onSceneOutOfDateChanged(bool outOfDate);
+    // A newer image reached the shown view while it stays stale: the cue's delay starts again.
+    void onViewerStaleProgressed();
+    void onSceneProgressed();
     // Feeds the timing the viewer's staleness, or'ed with the 3D view's while it is shown.
     void applyStaleCueInput();
     void onStaleCueTimeout();

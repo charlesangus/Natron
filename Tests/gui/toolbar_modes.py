@@ -5,6 +5,8 @@ follow the mode, and its menu holds one checkable action per mode with only the 
 checked. In Universal mode the toolbar has one button per plug-in grouping of the nodes menu, in
 its order; in USD or Geometry mode it has one button per submenu of that grouping, popping up that
 submenu and titled with it, then an "Other" button for the nodes directly in the grouping, if any.
+Geometry mode then also has the VDB and Particles groupings' buttons, in that order; USD mode has
+neither.
 
 The modes are switched through the mode button's menu and through GuiApp.setToolbarMode(), which
 raises ValueError on an unknown name and leaves the mode alone. A switch is saved in the settings
@@ -28,6 +30,7 @@ PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
 MODE_BUTTON = "toolbarModeButton"
 ICON_SIZE = 24
+EXTRA_GROUPINGS = {"Geometry": ["VDB", "Particles"]}
 
 MODES = [("universal", "Universal", None), ("usd", "USD", "USD"), ("geometry", "Geometry", "Geometry")]
 
@@ -133,6 +136,23 @@ try:
                   "%s: one button per plug-in grouping, in the nodes menu's order (%d buttons, %d groupings)"
                   % (area, len(buttons), len(menus)))
             return
+        extras = EXTRA_GROUPINGS.get(grouping, [])
+        extra_menus = [top_level(g) for g in extras]
+        for g, m in zip(extras, extra_menus):
+            check(m is not None, "%s: the nodes menu has a %s grouping" % (area, g))
+        extra_menus = [m for m in extra_menus if m is not None]
+        if extra_menus:
+            tail = buttons[-len(extra_menus):]
+            check([ptr(gt.menu_of(b)) for b in tail] == [ptr(m) for m in extra_menus],
+                  "%s: the last buttons pop up the %s groupings, in that order" % (area, ", ".join(extras)))
+            for b, g in zip(tail, extras):
+                check(g in (b.toolTip() or ""), "%s: the %s button's tooltip names it (got %r)" % (area, g, b.toolTip()))
+                check(not b.icon().isNull(), "%s: the %s button draws an icon" % (area, g))
+            buttons = buttons[:-len(extra_menus)]
+        else:
+            all_extra = [ptr(top_level(g)) for g in ("VDB", "Particles") if top_level(g) is not None]
+            check(not set(ptr(gt.menu_of(b)) for b in buttons) & set(all_extra),
+                  "%s: no VDB or Particles button" % area)
         category = top_level(grouping)
         if not check(category is not None, "%s: the nodes menu has a %s grouping" % (area, grouping)):
             return

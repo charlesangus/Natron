@@ -53,6 +53,7 @@
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/materialNetwork2Interface.h>
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/path.h>
 #ifdef NATRON_MTLXMOONRAYBACKEND_TEST_RESTORE_EMIT
 #undef NATRON_MTLXMOONRAYBACKEND_TEST_RESTORE_EMIT
@@ -74,7 +75,7 @@ shaderClasses()
         "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_geompropvalue_float",
         "ND_multiply_vector2", "ND_atan2_float", "ND_switch_float", "ND_inside_float", "ND_outside_float",
         "ND_worleynoise2d_float", "ND_rotate2d_vector2", "ND_multiply_float", "ND_ramptb_float", "ND_cloverleaf_float",
-        "ND_place2d_vector2", "ND_divide_vector2"
+        "ND_place2d_vector2", "ND_divide_vector2", "ND_image_color3", "ND_tiledimage_color3"
     };
     return classes;
 }
@@ -174,6 +175,34 @@ indexOf(const MtlxNode& extract)
         return -1;
     }
     return index->second.value.UncheckedGet<int>();
+}
+
+// The value the translated node of nodeDef holds on its file input, empty when there is no such node
+// or input.
+VtValue
+fileOf(const MtlxTranslation& translation,
+       const std::string& nodeDef)
+{
+    for (const auto& node : translation.network.nodes) {
+        if (node.second.nodeDef != nodeDef) {
+            continue;
+        }
+        const auto file = node.second.parameters.find("file");
+        return file == node.second.parameters.end() ? VtValue() : file->second.value;
+    }
+    return VtValue();
+}
+
+VtValue
+translatedFile(const std::string& nodeDef,
+               const VtValue& authored)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Tex", nodeDef).parameters[TfToken("file")] = authored;
+    connect(network, "Tex", "out", "Surface", "base_color");
+    const MtlxTranslation translation = translate(network);
+    EXPECT_TRUE(translation.translated()) << describe(translation);
+    return fileOf(translation, nodeDef);
 }
 
 bool
@@ -289,6 +318,43 @@ TEST(MtlxMoonRayBackend, UniformStringBindingIsUnsupported)
 
     EXPECT_FALSE(translation.translated());
     EXPECT_TRUE(hasDetail(translation, kMtlxMoonRayNoStringBinding)) << describe(translation);
+}
+
+TEST(MtlxMoonRayBackend, AnImageFileAssetBecomesItsResolvedPath)
+{
+    for (const char* nodeDef : { "ND_image_color3", "ND_tiledimage_color3" }) {
+        const VtValue file = translatedFile(nodeDef, VtValue(SdfAssetPath("tex/grid.exr", "/show/tex/grid.exr")));
+        ASSERT_TRUE(file.IsHolding<std::string>()) << nodeDef << " holds " << file.GetTypeName();
+        EXPECT_EQ(std::string("/show/tex/grid.exr"), file.UncheckedGet<std::string>()) << nodeDef;
+    }
+}
+
+TEST(MtlxMoonRayBackend, AnUnresolvedImageFileAssetKeepsItsAuthoredPath)
+{
+    const std::string uri = "natron://Read1/rgba/0";
+    const VtValue file = translatedFile("ND_image_color3", VtValue(SdfAssetPath(uri)));
+    ASSERT_TRUE(file.IsHolding<std::string>()) << file.GetTypeName();
+    EXPECT_EQ(uri, file.UncheckedGet<std::string>());
+}
+
+TEST(MtlxMoonRayBackend, AStringImageFileIsUnchanged)
+{
+    const VtValue file = translatedFile("ND_image_color3", VtValue(std::string("/show/tex/grid.exr")));
+    ASSERT_TRUE(file.IsHolding<std::string>()) << file.GetTypeName();
+    EXPECT_EQ(std::string("/show/tex/grid.exr"), file.UncheckedGet<std::string>());
+}
+
+TEST(MtlxMoonRayBackend, OnlyFilenameInputsAreMarked)
+{
+    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(shaderClasses());
+    const MtlxNodeMapping* image = backend->mapping("ND_image_color3");
+    ASSERT_TRUE(image != nullptr);
+    ASSERT_EQ(1u, image->inputs.size());
+    EXPECT_EQ(std::string("file"), image->inputs.begin()->first);
+    EXPECT_TRUE(image->inputs.begin()->second.assetAsString);
+    const MtlxNodeMapping* multiply = backend->mapping("ND_multiply_float");
+    ASSERT_TRUE(multiply != nullptr);
+    EXPECT_TRUE(multiply->inputs.empty());
 }
 
 TEST(MtlxMoonRayBackend, NormalMapFeedsTheMaterialsNormalMap)

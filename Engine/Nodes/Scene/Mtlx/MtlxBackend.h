@@ -192,6 +192,10 @@ using MtlxExpandFn = std::function<bool(MtlxExpansion&)>;
  *
  * approximate marks an input the native node only approximates. Set away from its nodedef default,
  * or connected, it gives the material an approximation note.
+ *
+ * assetAsString turns an asset path value into a string holding its resolved path, or its authored
+ * path when it has none, for a native attribute that takes a file name as a plain string. A string
+ * value is left as it is, and the input keeps its type, so a file's colour space still resolves.
  **/
 struct MtlxInputMapping {
     std::string name;
@@ -200,6 +204,7 @@ struct MtlxInputMapping {
     std::string swizzle;
     std::string type;
     bool approximate = false;
+    bool assetAsString = false;
 };
 
 /**

@@ -369,7 +369,10 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
             target = "ND_" + std::string(category == "inside" ? "outside" : "inside") + shaderClass.substr(3 + category.size());
         }
         EXPECT_EQ(target, mapping->target);
-        EXPECT_TRUE(mapping->inputs.empty()) << shaderClass;
+        for (const auto& input : mapping->inputs) {
+            const MaterialX::InputPtr declared = nodeDef ? nodeDef->getActiveInput(input.first) : MaterialX::InputPtr();
+            EXPECT_TRUE(declared != nullptr && declared->getType() == "filename" && input.second.assetAsString) << shaderClass << " input " << input.first;
+        }
         EXPECT_EQ(adapted, bool(mapping->expand)) << shaderClass;
     }
     if (!moonRayOrSkip()) {

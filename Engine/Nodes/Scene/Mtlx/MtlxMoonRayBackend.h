@@ -75,7 +75,9 @@ const std::set<std::string>& mtlxMoonRayInstalledShaderClasses();
 /**
  * @brief A new backend that translates MaterialX into MoonRay scene objects. Every nodedef in
  * shaderClasses is atomic and passes through with its id and input names unchanged, since hdMoonray
- * creates each rdl2 object straight from the node id. Surface shaders and the lama lobes map
+ * creates each rdl2 object straight from the node id. A filename input authored as an asset path
+ * reaches MoonRay as a string holding the resolved path (see MtlxInputMapping::assetAsString), since
+ * hdMoonray sets a String attribute only from a string. Surface shaders and the lama lobes map
  * directly onto kMtlxMoonRayMaterial (see mapMtlxMoonRaySurfaces()); displacement and volume go to MoonRay's displacement and
  * volume shaders (see mapMtlxMoonRayTerminals()). MoonRay has no closure
  * shaders, so a pbrlib closure network is untranslatable and the warning names its first closure.

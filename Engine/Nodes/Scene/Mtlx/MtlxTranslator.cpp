@@ -320,6 +320,11 @@ convertValue(const MtlxInputMapping& mapping, MtlxParameter* parameter, std::str
         }
         parameter->value = fromComponents(c, count);
     }
+    if (mapping.assetAsString && parameter->value.IsHolding<SdfAssetPath>()) {
+        const SdfAssetPath& asset = parameter->value.UncheckedGet<SdfAssetPath>();
+        const std::string& resolved = asset.GetResolvedPath();
+        parameter->value = VtValue(resolved.empty() ? asset.GetAssetPath() : resolved);
+    }
     if (!mapping.type.empty()) {
         parameter->type = mapping.type;
     }

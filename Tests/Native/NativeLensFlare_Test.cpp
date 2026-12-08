@@ -1254,11 +1254,11 @@ TEST_F(NativeLensFlareTest, DiagramRegionIsTheDiagramSizeAtTheOrigin)
 namespace {
 
 std::list<ImageLayerDesc>
-allPlanes()
+allPlanes(const ImageLayerDesc& target)
 {
     std::list<ImageLayerDesc> planes;
 
-    planes.push_back(ImageLayerDesc::getRGBAComponents());
+    planes.push_back(target);
     for (const LensFlareOutputEnum output : kLayerOutputs) {
         planes.push_back(LensFlare::outputLayer(output));
     }
@@ -1269,9 +1269,10 @@ allPlanes()
 void
 expectEachPlaneAloneEqualsAllPlanesTogether(const NodePtr& node,
                                             const RectI& window,
-                                            const std::string& what)
+                                            const std::string& what,
+                                            const ImageLayerDesc& target = ImageLayerDesc::getRGBAComponents())
 {
-    const std::list<ImageLayerDesc> layers = allPlanes();
+    const std::list<ImageLayerDesc> layers = allPlanes(target);
     const std::vector<RenderedPlane> together = renderLayers(node, window, layers);
 
     ASSERT_EQ(layers.size(), together.size()) << what;
@@ -1319,7 +1320,8 @@ TEST_F(NativeLensFlareTest, EachPlaneAloneEqualsAllPlanesOnTheDepthTarget)
     ASSERT_TRUE(layerSelect != nullptr);
     layerSelect->setLayer("depth");
 
-    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, "depth target");
+    // The comp goes to the target layer in place of RGBA, which a generator with no source then does not produce.
+    expectEachPlaneAloneEqualsAllPlanesTogether(node, kFrame, "depth target", ImageLayerDesc("depth", std::vector<std::string>(1, "Z")));
 }
 
 TEST_F(NativeLensFlareTest, EachPlaneAloneEqualsAllPlanesWithAnApertureOutput)
@@ -1483,7 +1485,7 @@ TEST_F(NativeLensFlareTiming, CachedPlanesAreNotDrawnAgain)
     ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
     node->getEffectInstance()->purgeCaches();
 
-    const std::list<ImageLayerDesc> everything = allPlanes();
+    const std::list<ImageLayerDesc> everything = allPlanes(ImageLayerDesc::getRGBAComponents());
     std::list<ImageLayerDesc> some;
     some.push_back(LensFlare::outputLayer(eLensFlareOutputFlare));
     some.push_back(LensFlare::outputLayer(eLensFlareOutputStarburst));
@@ -1530,7 +1532,7 @@ TEST_F(NativeLensFlareTiming, AllPlanesRenderInOneDraw)
     node->getEffectInstance()->purgeCaches();
 
     typedef std::chrono::steady_clock Clock;
-    const std::list<ImageLayerDesc> layers = allPlanes();
+    const std::list<ImageLayerDesc> layers = allPlanes(ImageLayerDesc::getRGBAComponents());
     const std::uint64_t draws = LensFlare::drawCount();
     const std::uint64_t rasters = LensFlare::ghostRasterCount();
     const std::uint64_t traces = LensFlare::traceCount();

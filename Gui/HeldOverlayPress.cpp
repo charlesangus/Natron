@@ -57,6 +57,7 @@ HeldOverlayPress::hold(const PenEvent& press,
     _press.kind = PenEvent::Kind::Press;
     _queued.clear();
     _releaseQueued = false;
+    _passingOn = false;
     _startMs = nowMs;
 }
 
@@ -70,8 +71,11 @@ HeldOverlayPress::queue(const PenEvent& event)
 
         return true;
     }
-    if ((_phase != Phase::Waiting) || _releaseQueued || (event.kind == PenEvent::Kind::Press)) {
+    if ((_phase != Phase::Waiting) || (event.kind == PenEvent::Kind::Press)) {
         return false;
+    }
+    if (_releaseQueued) {
+        return true;
     }
     if (event.kind == PenEvent::Kind::Release) {
         _releaseQueued = true;
@@ -90,8 +94,22 @@ HeldOverlayPress::drop()
     _phase = _releaseQueued ? Phase::Idle : Phase::Swallowing;
     _queued.clear();
     _releaseQueued = false;
+    _passingOn = false;
     Action action;
     action.kind = Action::Kind::Drop;
+
+    return action;
+}
+
+HeldOverlayPress::Action
+HeldOverlayPress::replay(Action::Kind kind)
+{
+    _phase = Phase::Replaying;
+    _passingOn = (kind == Action::Kind::PassOn);
+    Action action;
+    action.kind = kind;
+    action.press = _press;
+    action.events.assign(_queued.begin(), _queued.end());
 
     return action;
 }
@@ -108,17 +126,12 @@ HeldOverlayPress::advance(std::int64_t nowMs,
     case MapState::Invalid:
         return drop();
     case MapState::Ready:
-        _phase = Phase::Replaying;
-        action.kind = Action::Kind::Replay;
-        action.press = _press;
-        action.events.assign(_queued.begin(), _queued.end());
-
-        return action;
+        return replay(Action::Kind::Replay);
     case MapState::Pending:
         break;
     }
     if (nowMs >= deadlineMs()) {
-        return drop();
+        return replay(Action::Kind::PassOn);
     }
     action.kind = Action::Kind::KeepWaiting;
 
@@ -142,6 +155,7 @@ HeldOverlayPress::secondPress()
     _phase = Phase::Idle;
     _queued.clear();
     _releaseQueued = false;
+    _passingOn = false;
     Action action;
     if (wasHolding) {
         action.kind = Action::Kind::Drop;
@@ -162,6 +176,7 @@ HeldOverlayPress::finishReplay(ReplayOutcome outcome,
         _phase = Phase::Idle;
         _queued.clear();
         _releaseQueued = false;
+        _passingOn = false;
 
         return Action();
     case ReplayOutcome::Declined:
@@ -169,8 +184,11 @@ HeldOverlayPress::finishReplay(ReplayOutcome outcome,
     case ReplayOutcome::PendingAgain:
         break;
     }
-    if (nowMs >= deadlineMs()) {
+    if (_passingOn) {
         return drop();
+    }
+    if (nowMs >= deadlineMs()) {
+        return replay(Action::Kind::PassOn);
     }
     _phase = Phase::Waiting;
     Action action;

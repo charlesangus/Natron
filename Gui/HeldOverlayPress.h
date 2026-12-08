@@ -51,7 +51,8 @@ const char* overlayPressPathName(OverlayPressPath path);
  * Holds a viewer press whose overlay cannot yet map the pen back through its warps, with the
  * motions and the release that follow it, until the map is ready, then hands the whole gesture
  * back in order. A held press never falls through to the viewer's own press handling: when the
- * map does not arrive by the deadline, or a key or another press cancels it, the gesture is
+ * map does not arrive by the deadline, the gesture is handed to the overlays after the held one,
+ * and when none of them takes it, or a key or another press cancels the hold, the gesture is
  * dropped and the input up to its release is swallowed. Times are in milliseconds on any
  * monotonic clock; the caller re-checks the map and calls advance() at nextCheckMs().
  */
@@ -93,6 +94,9 @@ public:
             KeepWaiting,
             // Send press, then events, to the overlays, and report the press with finishReplay().
             Replay,
+            // The deadline passed with the map still pending: send press, then events, to the
+            // overlays after the held one only, and report the press with finishReplay().
+            PassOn,
             Drop,
             // Nothing was held.
             None
@@ -122,9 +126,10 @@ public:
     void hold(const PenEvent& press,
               std::int64_t nowMs);
 
-    // Queues a motion or release after the held press. False when nothing is waiting or a release
-    // already ended the queue. While swallowing, a release ends the swallowing and returns true,
-    // as does a motion, which is dropped.
+    // Queues a motion or release after the held press. False when nothing is waiting. Once a
+    // release ended the queue, later events are dropped and return true until the hold ends, so
+    // that none reaches the overlays ahead of the replayed gesture. While swallowing, a release
+    // ends the swallowing and returns true, as does a motion, which is dropped.
     bool queue(const PenEvent& event);
 
     // Re-checks at nowMs with the held overlay's map in state.
@@ -138,8 +143,9 @@ public:
     // so nothing is swallowed.
     Action secondPress();
 
-    // After a Replay, how its press went. Taken or Declined end the hold; a press pending again
-    // before the original deadline waits again with the events it had.
+    // After a Replay or PassOn, how its press went. Taken ends the hold and Declined drops it. A
+    // replayed press pending again waits again with the events it had before the original
+    // deadline and is passed on after it; a press passed on that is pending again is dropped.
     Action finishReplay(ReplayOutcome outcome,
                         std::int64_t nowMs);
 
@@ -156,11 +162,13 @@ public:
 
 private:
     Action drop();
+    Action replay(Action::Kind kind);
 
     Phase _phase = Phase::Idle;
     PenEvent _press;
     std::deque<PenEvent> _queued;
     bool _releaseQueued = false;
+    bool _passingOn = false;
     std::int64_t _startMs = 0;
 };
 

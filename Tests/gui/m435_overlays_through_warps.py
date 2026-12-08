@@ -14,6 +14,8 @@ For each Roto case the test waits for the "Overlay mapping pending" cue to clear
   - drags the square's top-right corner by a viewer offset and requires the corner of the re-rendered
     matte to have moved by that offset to within 3 px (the point stays under the cursor) and the
     Roto point to have moved.
+After the SplineWarp drag, a press made at once after a state change, and one made at once on a frame no
+pen map was prepared for, must each drag the point; the fresh-frame press must be held and replayed.
 For the CornerPin case it compares the drawn handle with the corner of the rendered quad within 2 px, and
 requires the handle to have left its matrix-only position towards the rendered corner. The offset
 measured is recorded either way.
@@ -61,6 +63,8 @@ EDGE_TOL_PX = 1.0
 DRAG_TOL_PX = 3.0
 HANDLE_TOL_PX = 2.0
 HANDLE_MOVE_MIN_PX = 1.0
+FRESH_FRAME_STEP = 7
+FRESH_FRAME_ATTEMPTS = 3
 HANDLE_SEARCH_PX = 40
 HANDLE_WINDOW = 3
 HANDLE_MIN_PIXELS = 15
@@ -459,6 +463,7 @@ try:
 
         if label == "roto-splinewarp":
             yield from quick_press_case(label, shape, t, stop)
+            yield from fresh_frame_press_case(label, shape, t, start, v)
 
     def quick_press_case(label, shape, t, press_at):
         """A state change, then a press-drag-release at once, without waiting for the pen map. The press must
@@ -504,6 +509,82 @@ try:
         check(home <= 2 * DRAG_TOL_PX,
               "%s: the quick-press drag moved the point back by the expected amount (%.2f px off its start; within %g)"
               % (label, home, 2 * DRAG_TOL_PX))
+
+    def fresh_frame_press_case(label, shape, t, near, v):
+        """A press at once on a frame no pen map was prepared for, so no earlier map can stand in: the press
+        must be held, then replayed when the map is ready, dragging the point by the pen's offset. The pool may
+        in principle prepare the map between the seek and the press, so up to FRESH_FRAME_ATTEMPTS fresh
+        frames are tried; at least one press must be held, and every press must drag the point."""
+        gt.section("%s-fresh-frame-press" % label)
+        viewer = held["pyviewer"]
+        sx, sy = mapping()[2], mapping()[3]
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        matte = grab()
+        toggle_overlays()
+        yield ("sleep", SETTLE_MS)
+        press_at = render_corner(matte, near, v)
+        gt.require(press_at is not None, "%s: found the rendered corner before the fresh-frame presses" % label)
+        drag = DRAG_PX
+        holds = 0
+        for attempt in range(1, FRESH_FRAME_ATTEMPTS + 1):
+            frame = t + FRESH_FRAME_STEP * attempt
+            before = shape.getControlPointPosition(T_CORNER, frame)
+            end = (press_at[0] + drag[0], press_at[1] + drag[1])
+            activate()
+            viewer.seek(frame)
+            # The press is sent without processing events after it, so that the hold cannot end before
+            # it is read.
+            QApplication.sendEvent(held["gl"], QMouseEvent(QEvent.MouseButtonPress, QPointF(press_at[0], press_at[1]),
+                                                           Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+            held_after_press = viewer.hasHeldOverlayPress()
+            path = viewer.getLastOverlayPressPath()
+            QApplication.processEvents()
+            for i in range(1, DRAG_STEPS + 1):
+                mouse(QEvent.MouseMove, press_at[0] + drag[0] * i / DRAG_STEPS,
+                      press_at[1] + drag[1] * i / DRAG_STEPS, Qt.NoButton, Qt.LeftButton)
+            mouse(QEvent.MouseButtonRelease, end[0], end[1], Qt.LeftButton, Qt.NoButton)
+            report("NOTE %s: attempt %d at frame %d: press path %s, held right after it: %r"
+                   % (label, attempt, frame, path, held_after_press))
+            check(path in ("held", "current", "earlier"),
+                  "%s: a press on fresh frame %d is held or taken through a prepared map (path %s)"
+                  % (label, frame, path))
+            check(held_after_press == (path == "held"),
+                  "%s: the press on frame %d is held exactly when its path says so (held %r, path %s)"
+                  % (label, frame, held_after_press, path))
+            if path == "held":
+                holds += 1
+            ok = yield ("until", lambda: not viewer.hasHeldOverlayPress(), CUE_CLEAR_TIMEOUT_S)
+            check(ok, "%s: the press on frame %d is replayed or dropped" % (label, frame))
+            check(viewer.getLastOverlayPressPath() == path,
+                  "%s: the press path on frame %d stays %s after the replay" % (label, frame, path))
+            yield from wait_cue_clear("%s frame %d" % (label, frame))
+            after = shape.getControlPointPosition(T_CORNER, frame)
+            moved = math.hypot(after[0] - before[0], after[1] - before[1])
+            report("NOTE %s: the drag on frame %d moved the Roto point from (%.2f, %.2f) to (%.2f, %.2f), by %.2f units"
+                   % (label, frame, before[0], before[1], after[0], after[1], moved))
+            check(moved > 0.5 / min(abs(sx), abs(sy)),
+                  "%s: the drag on frame %d moved the Roto point (the selection was kept)" % (label, frame))
+            toggle_overlays()
+            yield ("sleep", SETTLE_MS)
+            matte_after = grab()
+            toggle_overlays()
+            yield ("sleep", SETTLE_MS)
+            stop = render_corner(matte_after, end, v)
+            gt.require(stop is not None, "%s: found the rendered corner after the drag on frame %d" % (label, frame))
+            actual = (stop[0] - press_at[0], stop[1] - press_at[1])
+            error = math.hypot(actual[0] - drag[0], actual[1] - drag[1])
+            check(error <= DRAG_TOL_PX,
+                  "%s: on frame %d the rendered corner moved by (%.1f, %.1f) px for a pen drag of (%.1f, %.1f), off by %.2f px (within %g)"
+                  % (label, frame, actual[0], actual[1], drag[0], drag[1], error, DRAG_TOL_PX))
+            if holds:
+                break
+            # The next frame holds the point where this drag left it; the next drag goes back.
+            press_at = stop
+            drag = (-drag[0], -drag[1])
+        check(holds > 0, "%s: at least one of %d presses on a fresh frame was held" % (label, FRESH_FRAME_ATTEMPTS))
+        viewer.seek(t)
+        yield ("sleep", RENDER_MS)
 
     # ---- the CornerPin case -------------------------------------------------------------------
 

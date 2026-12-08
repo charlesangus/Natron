@@ -85,8 +85,8 @@ TEST(HeldOverlayPress, PendingThenReadyReplaysTheGestureInOrder)
     EXPECT_TRUE(held.queue(event(Kind::Motion, 2.)));
     EXPECT_TRUE(held.queue(event(Kind::Motion, 3.)));
     EXPECT_TRUE(held.queue(event(Kind::Release, 4.)));
-    // The release ends the queue.
-    EXPECT_FALSE(held.queue(event(Kind::Motion, 5.)));
+    // The release ends the queue: a hover motion after it is swallowed, not replayed.
+    EXPECT_TRUE(held.queue(event(Kind::Motion, 5.)));
 
     EXPECT_EQ(ActionKind::KeepWaiting, held.advance(kStart + 20, MapState::Pending).kind);
     EXPECT_TRUE(held.waiting());
@@ -123,7 +123,7 @@ TEST(HeldOverlayPress, ReplayWithoutReleaseLeavesTheGestureLive)
     EXPECT_FALSE(held.queue(event(Kind::Release, 4.)));
 }
 
-TEST(HeldOverlayPress, NeverReadyDropsAtTheDeadlineWithoutReplay)
+TEST(HeldOverlayPress, NeverReadyPassesOnAtTheDeadlineThenDropsWhenDeclined)
 {
     HeldOverlayPress held;
     held.hold(event(Kind::Press, 1.), kStart);
@@ -132,9 +132,13 @@ TEST(HeldOverlayPress, NeverReadyDropsAtTheDeadlineWithoutReplay)
     EXPECT_TRUE(held.waiting());
 
     const HeldOverlayPress::Action action = held.advance(kStart + 3000, MapState::Pending);
-    EXPECT_EQ(ActionKind::Drop, action.kind);
-    EXPECT_TRUE(action.events.empty());
+    ASSERT_EQ(ActionKind::PassOn, action.kind);
+    EXPECT_EQ(1., action.press.x);
+    ASSERT_EQ(1u, action.events.size());
+    EXPECT_EQ(2., action.events[0].x);
     EXPECT_FALSE(held.waiting());
+
+    EXPECT_EQ(ActionKind::Drop, held.finishReplay(HeldOverlayPress::ReplayOutcome::Declined, kStart + 3000).kind);
 
     // Input is swallowed until the release, which ends the swallowing.
     EXPECT_TRUE(held.swallowing());
@@ -151,7 +155,8 @@ TEST(HeldOverlayPress, DeadlineAfterTheReleaseSwallowsNothing)
     HeldOverlayPress held;
     held.hold(event(Kind::Press, 1.), kStart);
     EXPECT_TRUE(held.queue(event(Kind::Release, 2.)));
-    EXPECT_EQ(ActionKind::Drop, held.advance(kStart + 3000, MapState::Pending).kind);
+    ASSERT_EQ(ActionKind::PassOn, held.advance(kStart + 3000, MapState::Pending).kind);
+    EXPECT_EQ(ActionKind::Drop, held.finishReplay(HeldOverlayPress::ReplayOutcome::Declined, kStart + 3000).kind);
     EXPECT_EQ(HeldOverlayPress::Phase::Idle, held.phase());
     EXPECT_FALSE(held.queue(event(Kind::Motion, 3.)));
 }
@@ -217,7 +222,7 @@ TEST(HeldOverlayPress, StateChangeKeepsWaitingUntilTheOriginalDeadline)
     EXPECT_EQ(ActionKind::KeepWaiting, held.advance(kStart + 1500, MapState::Pending).kind);
     EXPECT_EQ(ActionKind::KeepWaiting, held.advance(kStart + 2999, MapState::Pending).kind);
     EXPECT_EQ(kStart + 3000, held.deadlineMs());
-    EXPECT_EQ(ActionKind::Drop, held.advance(kStart + 3000, MapState::Pending).kind);
+    EXPECT_EQ(ActionKind::PassOn, held.advance(kStart + 3000, MapState::Pending).kind);
 }
 
 TEST(HeldOverlayPress, ReplayPendingAgainWaitsUntilTheOriginalDeadline)
@@ -231,8 +236,74 @@ TEST(HeldOverlayPress, ReplayPendingAgainWaitsUntilTheOriginalDeadline)
     EXPECT_EQ(1u, held.queued().size());
 
     ASSERT_EQ(ActionKind::Replay, held.advance(kStart + 3100, MapState::Ready).kind);
-    EXPECT_EQ(ActionKind::Drop, held.finishReplay(HeldOverlayPress::ReplayOutcome::PendingAgain, kStart + 3100).kind);
+    // Past the deadline, the press pending again goes to the overlays after the pending one.
+    const HeldOverlayPress::Action passOn = held.finishReplay(HeldOverlayPress::ReplayOutcome::PendingAgain, kStart + 3100);
+    ASSERT_EQ(ActionKind::PassOn, passOn.kind);
+    EXPECT_EQ(1u, passOn.events.size());
     EXPECT_FALSE(held.waiting());
+    EXPECT_EQ(ActionKind::Drop, held.finishReplay(HeldOverlayPress::ReplayOutcome::PendingAgain, kStart + 3100).kind);
+    EXPECT_TRUE(held.swallowing());
+}
+
+TEST(HeldOverlayPress, PassOnTakenEndsTheHold)
+{
+    HeldOverlayPress held;
+    held.hold(event(Kind::Press, 1.), kStart);
+    EXPECT_TRUE(held.queue(event(Kind::Motion, 2.)));
+    EXPECT_TRUE(held.queue(event(Kind::Release, 3.)));
+    const HeldOverlayPress::Action action = held.advance(kStart + 3000, MapState::Pending);
+    ASSERT_EQ(ActionKind::PassOn, action.kind);
+    ASSERT_EQ(2u, action.events.size());
+    EXPECT_EQ(Kind::Release, action.events[1].kind);
+    EXPECT_EQ(ActionKind::None, held.finishReplay(HeldOverlayPress::ReplayOutcome::Taken, kStart + 3000).kind);
+    EXPECT_EQ(HeldOverlayPress::Phase::Idle, held.phase());
+    EXPECT_FALSE(held.queue(event(Kind::Motion, 4.)));
+}
+
+TEST(HeldOverlayPress, InvalidAtTheDeadlineDropsWithoutPassingOn)
+{
+    HeldOverlayPress held;
+    held.hold(event(Kind::Press, 1.), kStart);
+    EXPECT_EQ(ActionKind::Drop, held.advance(kStart + 3000, MapState::Invalid).kind);
+}
+
+TEST(HeldOverlayPress, EventsAfterTheQueuedReleaseAreSwallowedUntilTheHoldEnds)
+{
+    HeldOverlayPress held;
+    held.hold(event(Kind::Press, 1.), kStart);
+    EXPECT_TRUE(held.queue(event(Kind::Release, 2.)));
+    EXPECT_TRUE(held.queue(event(Kind::Motion, 3.)));
+    EXPECT_TRUE(held.queue(event(Kind::Motion, 4.)));
+    EXPECT_EQ(1u, held.queued().size());
+    EXPECT_TRUE(held.waiting());
+
+    const HeldOverlayPress::Action action = held.advance(kStart + 20, MapState::Ready);
+    ASSERT_EQ(ActionKind::Replay, action.kind);
+    ASSERT_EQ(1u, action.events.size());
+    EXPECT_EQ(Kind::Release, action.events[0].kind);
+    held.finishReplay(HeldOverlayPress::ReplayOutcome::Taken, kStart + 20);
+    // Once replayed, hover motions go to the overlays as usual.
+    EXPECT_FALSE(held.queue(event(Kind::Motion, 5.)));
+}
+
+TEST(HeldOverlayPress, KeyPressAfterTheQueuedReleaseSwallowsNothing)
+{
+    HeldOverlayPress held;
+    held.hold(event(Kind::Press, 1.), kStart);
+    EXPECT_TRUE(held.queue(event(Kind::Release, 2.)));
+    EXPECT_EQ(ActionKind::Drop, held.keyPress().kind);
+    EXPECT_EQ(HeldOverlayPress::Phase::Idle, held.phase());
+    EXPECT_FALSE(held.queue(event(Kind::Motion, 3.)));
+}
+
+TEST(HeldOverlayPress, SecondPressAfterTheQueuedReleaseDropsTheHold)
+{
+    HeldOverlayPress held;
+    held.hold(event(Kind::Press, 1.), kStart);
+    EXPECT_TRUE(held.queue(event(Kind::Release, 2.)));
+    EXPECT_EQ(ActionKind::Drop, held.secondPress().kind);
+    EXPECT_EQ(HeldOverlayPress::Phase::Idle, held.phase());
+    EXPECT_EQ(ActionKind::None, held.advance(kStart + 20, MapState::Ready).kind);
 }
 
 TEST(HeldOverlayPress, DeclinedReplayDropsTheRest)

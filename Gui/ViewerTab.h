@@ -133,10 +133,15 @@ public:
      **/
     bool queueHeldPenEvent(bool release, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp);
 
-    // Drops a held press because another press begins; the new press is handled as usual.
+    // Every press or double click on the viewer begins here: it drops a held press, and the new
+    // one is handled as usual, and it clears the last press path.
     void cancelHeldPenForPress();
 
-    // Drops a held press because a key was pressed; the key is handled as usual.
+    // Drops a held press because a key other than a modifier alone was pressed, or is about to be
+    // matched as a shortcut; the key is handled as usual.
+    void cancelHeldPenForKeyEvent(const QKeyEvent* e);
+
+    // Drops a held press because a key was pressed or the viewer lost focus.
     void cancelHeldPenForKey();
 
     // Whether a press waits for its overlay's pen map.
@@ -201,12 +206,16 @@ private:
 
     bool notifyOverlaysPenDown_internal(const NodePtr& node, const RenderScale& renderScale, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, bool* pending);
 
-    // Runs the press dispatch; with replaying, a press still pending is reported in held rather
-    // than starting a hold.
-    bool dispatchOverlaysPenDown(const RenderScale& renderScale, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, Qt::KeyboardModifiers modifiers, bool replaying, bool* held);
+    // Runs the press dispatch; with replaying, a press still pending is reported in held and
+    // pendingNode rather than starting a hold. With passOnAfter, only the overlays after it are
+    // offered the press, and one whose map is pending declines it.
+    bool dispatchOverlaysPenDown(const RenderScale& renderScale, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, Qt::KeyboardModifiers modifiers, bool replaying, const NodePtr& passOnAfter, bool* held, NodePtr* pendingNode);
 
     // Starts holding a press for node's pen map.
     void holdOverlayPress(const NodePtr& node, PenType pen, const QPointF& viewportPos, const QPointF& pos, double pressure, double timestamp, Qt::KeyboardModifiers modifiers);
+
+    // Makes node the overlay the held press waits for, re-checked when its legs' maps change.
+    void watchHeldPressNode(const NodePtr& node);
 
     // Re-checks the held press's map and replays or drops the gesture as the hold decides.
     void recheckHeldPenPress();

@@ -2661,18 +2661,22 @@ ViewerGL::mouseReleaseEvent(QMouseEvent* e)
     _imp->pointerTypeOnPress = ePenTypeLMB;
 
     if (_imp->ms == eMouseStateHeldForOverlayMap) {
-        _imp->ms = eMouseStateUndefined;
         QPointF zoomPos;
         {
             QMutexLocker l(&_imp->zoomCtxMutex);
             zoomPos = _imp->zoomCtx.toZoomCoordinates(e->position().x(), e->position().y());
         }
         if (_imp->viewerTab->queueHeldPenEvent(true, e->position(), zoomPos, _imp->pressureOnRelease, currentTimeForEvent(e))) {
-            // The release ends the held gesture, which is replayed with it or was dropped.
+            // The release ends the held gesture, which is replayed with it or was dropped. Until
+            // the replay, hover motions are swallowed so that none reaches the overlays first.
             _imp->hasMovedSincePress = false;
+            if (!_imp->viewerTab->hasHeldOverlayPress()) {
+                _imp->ms = eMouseStateUndefined;
+            }
 
             return;
         }
+        _imp->ms = eMouseStateUndefined;
     }
 
     if (_imp->ms == eMouseStateBuildingPickerRectangle) {
@@ -2877,8 +2881,9 @@ ViewerGL::penMotionInternal(int x,
     }
 
     if (_imp->ms == eMouseStateHeldForOverlayMap) {
-        // While a press waits for its overlay's pen map, its motions are queued behind it. Once
-        // the gesture was replayed, they go to the overlays as usual.
+        // While a press waits for its overlay's pen map, its motions are queued behind it, and
+        // after its release hover motions are swallowed. Once the gesture was replayed or
+        // dropped, they go to the overlays as usual.
         if (_imp->viewerTab->queueHeldPenEvent(false, QPointF(x, y), zoomPos, pressure, timestamp)) {
             _imp->lastMousePosition = QPoint(x, y);
 
@@ -3222,6 +3227,11 @@ ViewerGL::penMotionInternal(int x,
 void
 ViewerGL::mouseDoubleClickEvent(QMouseEvent* e)
 {
+    // Qt sends the second press of a double click here: it ends a held press like any press.
+    _imp->viewerTab->cancelHeldPenForPress();
+    if (_imp->ms == eMouseStateHeldForOverlayMap) {
+        _imp->ms = eMouseStateUndefined;
+    }
     if (isOverColorSpaceInset(e->position())) {
         e->accept();
 
@@ -3880,6 +3890,7 @@ ViewerGL::focusOutEvent(QFocusEvent* e)
         return;
     }
 
+    _imp->viewerTab->cancelHeldPenForKey();
     if ( _imp->viewerTab->notifyOverlaysFocusLost(RenderScale::fromMipmapLevel(getCurrentMipmapLevel())) ) {
         update();
     }
@@ -3908,6 +3919,10 @@ ViewerGL::event(QEvent* e)
     const bool colorSpaceViewEvent = (type == QEvent::KeyRelease) || (type == QEvent::FocusOut) || (colorSpaceKeyDown && _imp && isColorSpaceInsetUnderPointer());
     if (colorSpaceViewEvent && _imp && _imp->colorSpaceView && _imp->colorSpaceView->event(e)) {
         return true;
+    }
+    if ((type == QEvent::ShortcutOverride) && _imp && _imp->viewerTab) {
+        // A key taken as a shortcut never reaches keyPressEvent, yet must drop a held press too.
+        _imp->viewerTab->cancelHeldPenForKeyEvent(static_cast<QKeyEvent*>(e));
     }
     if ((e->type() == QEvent::ShortcutOverride) && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;

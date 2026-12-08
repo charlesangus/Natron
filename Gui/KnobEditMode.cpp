@@ -376,7 +376,7 @@ private:
     {
         KnobPagePtr page = _page.lock();
 
-        return page && page->isUserKnob();
+        return page && page->isUserKnob() && !isPinnedKnob(page);
     }
 
     // A built-in page takes drops only while the holder has no user page to put them on.
@@ -389,8 +389,13 @@ private:
         }
         std::list<KnobPage*> userPages;
         holder->getUserPages(userPages);
+        for (std::list<KnobPage*>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
+            if (!isPinnedKnob((*it)->shared_from_this())) {
+                return false;
+            }
+        }
 
-        return userPages.empty();
+        return true;
     }
 
     virtual bool eventFilter(QObject* watched, QEvent* event) OVERRIDE FINAL
@@ -409,7 +414,7 @@ private:
         if (!page) {
             return;
         }
-        if (!page->isUserKnob()) {
+        if (!isUserPage()) {
             p.fillRect(rect(), QColor(30, 30, 30, 140));
             paintDrop(p);
 
@@ -686,7 +691,7 @@ private:
         if (!page) {
             return ret;
         }
-        if (!page->isUserKnob()) {
+        if (!isUserPage()) {
             if (!moving && createsUserPageOnDrop()) {
                 ret.valid = true;
                 ret.createsUserPage = true;
@@ -1297,8 +1302,13 @@ KnobEditMode::getInsertionPoint(KnobIPtr* parent,
     }
     std::list<KnobPage*> userPages;
     holder->getUserPages(userPages);
-    if (!userPages.empty()) {
-        *parent = userPages.front()->shared_from_this();
+    for (std::list<KnobPage*>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
+        KnobIPtr page = (*it)->shared_from_this();
+        if (!isPinnedKnob(page)) {
+            *parent = page;
+
+            return;
+        }
     }
 }
 
@@ -1412,10 +1422,10 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
     }
     KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(parent);
     KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(parent);
-    if (page && !page->isUserKnob()) {
+    if (page && !_imp->isEditable(page)) {
         page.reset();
     }
-    if (group && !group->isUserKnob()) {
+    if (group && !_imp->isEditable(group)) {
         group.reset();
     }
     KnobIPtr knob;
@@ -1723,7 +1733,7 @@ void
 KnobEditMode::onTabBarClicked(int index)
 {
     KnobPagePtr page = _imp->pageAtTab(index);
-    if (page && page->isUserKnob()) {
+    if (page && _imp->isEditable(page)) {
         setSelectedKnob(page);
     }
 }

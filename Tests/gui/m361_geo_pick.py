@@ -14,12 +14,18 @@ Checks:
     on it keeps one point; Ctrl+click on it toggles it off; a marquee over the view selects points;
   - switching to Edges converts the picked points to the edges whose two ends are both picked;
   - Edges: a click on the middle of the square's right side selects one edge, a point pair
-    ("p<a>-<b>"); a marquee over the view selects edges;
+    ("p<a>-<b>"), and the view draws it as the SelectedEdges guide; a marquee over the view
+    selects edges, each drawn; a click inside a face, away from its edges, selects
+    its nearest edge;
   - Primitives: a click at the centre selects one primitive; a marquee over the view selects
     primitives;
+  - hover: with no button down, the pointer resting on the corner, the right side, the centre
+    in Points, Edges, Primitives and Objects mode publishes what a click there would pick
+    (natronSceneHover) and draws it, a click there then picks exactly that, and a press, a drag
+    and leaving the view clear it;
   - packed USD from USDToGeo picks as one whole primitive, and not in Edges mode;
   - downstream of GeoToUSD the view is a scene: no component picking (natronGeoComponents false),
-    the pick row is hidden and a click selects a prim (natronSceneSelection).
+    the pick mode buttons are disabled and a click selects a prim (natronSceneSelection).
 
 Mouse and key events are sent to the SceneViewport (synthesized window-system events do not reach
 Natron's widgets under Xvfb). Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go
@@ -46,7 +52,7 @@ try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QWidget
 
     from guitest import check, finish, plugin_problem, report, require, run, shot, viewer_up, widgets_of
 
@@ -61,6 +67,8 @@ try:
     primitive.getParam("cubeSubdivisions").set(1, 1, 1)
     to_usd = app.createNode("GeoToUSD")
     require(to_usd is not None, "create GeoToUSD", plugin_problem("GeoToUSD"))
+    # The Path Prefix default follows the node name; pin it so CUBE_MESH is stable.
+    to_usd.getParam("pathPrefix").setValue("/geo")
     require(to_usd.connectInput(0, primitive), "connect the GeoToUSD to the GeoPrimitive")
     to_geo = app.createNode("USDToGeo")
     require(to_geo is not None, "create USDToGeo", plugin_problem("USDToGeo"))
@@ -98,14 +106,14 @@ try:
                 and not v.property("natronSceneError"))
 
     def row():
-        rows = [w for w in QApplication.allWidgets() if w.objectName() == "geoDisplayRow"]
+        rows = [w for w in QApplication.allWidgets() if w.objectName() == "sceneToolBar"]
         return rows[0] if rows else None
 
     def control(name):
         r = row()
         if r is None:
             return None
-        found = [w for w in r.children() if hasattr(w, "objectName") and w.objectName() == name]
+        found = [w for w in r.findChildren(QWidget) if w.objectName() == name]
         return found[0] if found else None
 
     def framebuffer():
@@ -116,11 +124,16 @@ try:
             image = QGuiApplication.primaryScreen().grabWindow(0, origin.x(), origin.y(), v.width(), v.height()).toImage()
         return image
 
-    def differs(a, b, step=2):
+    def differs(a, b, step=2, around=None, radius=12):
+        """Whether the frames differ, sampling every step pixels, or every pixel within radius of around."""
         if a.size() != b.size():
             return True
-        for y in range(0, a.height(), step):
-            for x in range(0, a.width(), step):
+        xs, ys = range(0, a.width(), step), range(0, a.height(), step)
+        if around is not None:
+            xs = range(max(0, around.x() - radius), min(a.width(), around.x() + radius + 1))
+            ys = range(max(0, around.y() - radius), min(a.height(), around.y() + radius + 1))
+        for y in ys:
+            for x in xs:
                 if a.pixel(x, y) != b.pixel(x, y):
                     return True
         return False
@@ -182,6 +195,10 @@ try:
                 return pos
         return None
 
+    def guide_count(name):
+        entry = (prop("natronGeoGuides", {}) or {}).get(name)
+        return int(entry[0]) if entry else 0
+
     def around(pos, radius=6, step=3):
         yield pos
         for r in range(step, radius + 1, step):
@@ -214,6 +231,38 @@ try:
             edges.extend(zip(path, path[1:]))
         return edges
 
+    def hovered():
+        return str(prop("natronSceneHover", "") or "")
+
+    def hover_at(pos):
+        v = view()
+        mouse(v, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton)
+        QApplication.processEvents()
+
+    def hover_until(positions, want):
+        """Rests the pointer on each position in turn until want() holds."""
+        for pos in positions:
+            hover_at(pos)
+            ok = yield ("until", want, PICK_TIMEOUT_S)
+            if ok:
+                return pos
+        return None
+
+    def hover_mode(index, positions, what, want):
+        ok = yield set_mode(index)
+        require(ok, "%s mode is on" % MODES[index][0])
+        hover_at(QPoint(3, 3))
+        yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
+        yield settle()
+        before = framebuffer()
+        hit = yield from hover_until(positions, lambda: want(hovered()))
+        if not check(hit is not None, "in %s mode, resting on %s shows what a click would pick (%r)" % (MODES[index][0], what, hovered())):
+            return None
+        yield settle()
+        check(differs(before, framebuffer(), around=hit), "the %s under the pointer is drawn highlighted" % what)
+        shot("m361-hover-%s.png" % MODES[index][0])
+        return hit
+
     def whole_view():
         v = view()
         return QPoint(3, 3), QPoint(v.width() - 4, v.height() - 4)
@@ -230,7 +279,7 @@ try:
         yield settle()
 
         r = row()
-        check(r is not None and r.isVisible(), "the geometry display row shows")
+        check(r is not None and r.isVisible(), "the 3D view's tool bar shows")
         check(bool(prop("natronGeoComponents")) is False, "in Objects mode no components are picked")
         for index in (1, 2, 3, 0):
             ok = yield set_mode(index)
@@ -258,7 +307,7 @@ try:
         if check(hit is not None, "a click on the cube's corner selects one point (%r)" % pattern()):
             check(pattern() != "" and not pattern().startswith("p"), "the selection is a point number (%r)" % pattern())
             yield settle()
-            check(differs(before, framebuffer()), "the selected point is drawn highlighted")
+            check(differs(before, framebuffer(), around=hit), "the selected point is drawn highlighted")
             shot("m361-point.png")
             picked = pattern()
             click(hit, Qt.ShiftModifier)
@@ -288,12 +337,20 @@ try:
         if check(hit is not None, "a click on the cube's right side selects one edge (%r)" % pattern()):
             check(pattern().startswith("p") and pattern().count("-") == 1,
                   "the edge is a point pair (%r)" % pattern())
+            ok = yield ("until", lambda: guide_count("SelectedEdges") == 1, PICK_TIMEOUT_S)
+            check(ok, "the view draws the picked edge (SelectedEdges %d)" % guide_count("SelectedEdges"))
             yield settle()
             shot("m361-edge.png")
         marquee(start, end)
         ok = yield ("until", lambda: count() >= 1, PICK_TIMEOUT_S)
         report("NOTE edges marquee %r" % pattern())
         check(ok and count() <= 12, "a marquee over the view selects the cube's edges (%d)" % count())
+        ok = yield ("until", lambda: guide_count("SelectedEdges") == count(), PICK_TIMEOUT_S)
+        check(ok, "the view draws every marqueed edge (SelectedEdges %d of %d)" % (guide_count("SelectedEdges"), count()))
+        if count() > 1:
+            hit = yield from pick_until([centre], lambda: count() == 1)
+            check(hit is not None and pattern().count("-") == 1,
+                  "a click inside the front face selects one of its edges (%r)" % pattern())
 
         ok = yield set_mode(3)
         require(ok, "Primitives mode is on")
@@ -305,6 +362,48 @@ try:
         ok = yield ("until", lambda: count() >= 1, PICK_TIMEOUT_S)
         report("NOTE primitives marquee %r" % pattern())
         check(ok and count() <= 6, "a marquee over the view selects the cube's primitives (%d)" % count())
+
+        corner = centre + QPoint(half_w, -half_h)
+        hit = yield from hover_mode(1, around(corner), "a corner", lambda t: t != "" and not t.startswith("p"))
+        if hit is not None:
+            shown = hovered()
+            click(hit)
+            ok = yield ("until", lambda: pattern() == shown, PICK_TIMEOUT_S)
+            check(ok, "a click where the hover shows %r picks it (%r)" % (shown, pattern()))
+            v = view()
+            mouse(v, QEvent.MouseButtonPress, hit, Qt.LeftButton, Qt.LeftButton)
+            for i in range(1, 6):
+                mouse(v, QEvent.MouseMove, hit + QPoint(-8 * i, 8 * i), Qt.NoButton, Qt.LeftButton)
+            ok = yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
+            check(ok, "a drag clears the hover highlight (%r)" % hovered())
+            yield ("sleep", SETTLE_MS)
+            check(hovered() == "", "and none is picked while the button is down (%r)" % hovered())
+            mouse(v, QEvent.MouseButtonRelease, hit + QPoint(-40, 40), Qt.LeftButton, Qt.NoButton)
+            QApplication.processEvents()
+            hit = yield from hover_until(around(corner), lambda: hovered() != "")
+            check(hit is not None, "after the release the hover highlight comes back (%r)" % hovered())
+            QApplication.sendEvent(v, QEvent(QEvent.Leave))
+            ok = yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
+            check(ok, "leaving the view clears the hover highlight (%r)" % hovered())
+        hit = yield from hover_mode(2, around(side, radius=4, step=2), "the right side",
+                                    lambda t: t.startswith("p") and t.count("-") == 1)
+        if hit is not None:
+            shown = hovered()
+            click(hit)
+            ok = yield ("until", lambda: pattern() == shown, PICK_TIMEOUT_S)
+            check(ok, "a click where the hover shows edge %r picks it (%r)" % (shown, pattern()))
+        hit = yield from hover_mode(3, around(centre), "the front face", lambda t: t != "")
+        if hit is not None:
+            shown = hovered()
+            click(hit)
+            ok = yield ("until", lambda: pattern() == shown, PICK_TIMEOUT_S)
+            check(ok, "a click where the hover shows primitive %r picks it (%r)" % (shown, pattern()))
+        yield from hover_mode(0, around(centre), "the cube", lambda t: t.startswith("/"))
+        report("NOTE Objects hover %r" % hovered())
+        QApplication.sendEvent(view(), QEvent(QEvent.Leave))
+        yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
+        ok = yield set_mode(3)
+        require(ok, "Primitives mode is on again")
 
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, to_geo), "connect the Viewer to the USDToGeo")
@@ -327,8 +426,8 @@ try:
         require(viewer.connectInput(0, to_usd), "connect the Viewer to the GeoToUSD")
         ok = yield ("until", lambda: scene_drawn() and not prop("natronGeoComponents"), POLL_TIMEOUT_S)
         check(ok, "downstream of GeoToUSD no components are pickable")
-        r = row()
-        check(r is None or not r.isVisible(), "the pick row is hidden for a scene")
+        button = control("geoPickPoints")
+        check(button is not None and not button.isEnabled(), "the pick mode buttons are disabled for a scene")
         yield settle()
         click(centre)
         ok = yield ("until", lambda: bool(prop("natronSceneSelection")), PICK_TIMEOUT_S)

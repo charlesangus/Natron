@@ -110,7 +110,11 @@ public:
      **/
     std::size_t getCommonBaseLength(const ScenePayload& payload) const;
 
-    // How many sync() calls edited the stage, plus the noteLayerEdit() calls.
+    /**
+     * @brief How many sync() calls edited the stage, plus the noteLayerEdit() calls, plus the
+     * SceneWriteBarrier writes that changed what it composes: a layer of the payload refreshed in
+     * place keeps the stack as it is, so a sync to the same payload edits nothing.
+     **/
     U64 getEditCount() const;
 
     /**
@@ -160,6 +164,9 @@ public:
      * payload's kinds are known only once it composes; the request ends after a walk that finds
      * nothing it has not already asked for, so a payload that fails to load is not asked for twice.
      * A later kind request at a root replaces an earlier one, and cancelPendingLoads() ends it.
+     * With a load chunk a walk asks for at most that many payloads, the rest waiting for the next
+     * walk, and every walk after the first that loaded something is a follow-up the admission may
+     * hold, as a chunked load's are.
      **/
     void requestLoadToKind(const PXR_NS::SdfPathVector& roots, const PXR_NS::TfToken& kind);
 
@@ -195,8 +202,42 @@ public:
      **/
     void setLoadsWake(const std::function<void()>& wake);
 
-    // Whether a request is still waiting or in a serviceLoads() that has not returned.
+    // Whether a request is still waiting or in a serviceLoads() that has not returned. Held loads
+    // do not count.
     bool hasOutstandingLoads() const;
+
+    /**
+     * @brief Makes loads with descendants come in a chunk at a time: a serviceLoads() loads at most
+     * payloads of the unloaded payloads its requests find, each on its own, and asks for the
+     * descendants of each, and for the payloads past the chunk, as follow-up loads that later calls
+     * take. Between chunks the stage is drawn and the loads can be cancelled or held. A follow-up
+     * load belongs to the request it came from: cancelling that path cancels it. 0, the default,
+     * loads every payload a batch finds with its descendants at once.
+     **/
+    void setLoadChunk(std::size_t payloads);
+
+    /**
+     * @brief Asked, with no lock held, before a serviceLoads() takes follow-up loads: while it returns
+     * false they are held instead, and only loads asked for with requestLoad() are serviced. A
+     * requestLoad() or releaseHeldLoads() makes the held loads pending again, and a cancel drops
+     * them as it drops pending ones. The argument is true for the follow-ups of a request made
+     * again while some of its loads were held, which asks to go past what held them.
+     **/
+    void setLoadAdmission(const std::function<bool(bool overridden)>& admit);
+
+    void releaseHeldLoads();
+
+    bool hasHeldLoads() const;
+
+    /**
+     * @brief The paths whose loads and unloads serviceLoads() committed since the last call, which
+     * forgets them. A path loaded on its own holds no payload below it that is loaded yet.
+     **/
+    void takeCommittedLoads(PXR_NS::SdfPathVector* loaded,
+                            PXR_NS::SdfPathVector* unloaded);
+
+    // The paths takeCommittedLoads() would take, loads and unloads together, left for it to take.
+    void getCommittedLoads(PXR_NS::SdfPathVector* paths) const;
 
     // Runs its argument with the owner's lock held, shared with other readers or exclusively.
     using LockedSection = std::function<void(const std::function<void()>&)>;
@@ -268,6 +309,10 @@ public:
     // How many LoadAndUnload calls edited the stage. getEditCount() does not count them.
     U64 getLoadEditCount() const;
 
+    // How many of the load edits applyLoadSet() made, which, unlike those of serviceLoads(), leave
+    // no paths for takeCommittedLoads().
+    U64 getLoadSetApplyCount() const;
+
     // How long the last serviced batch held writeLocked.
     double getLastLoadHoldMs() const;
 
@@ -282,11 +327,15 @@ public:
     bool syncTo(const SceneStageSnapshot& snapshot);
 
 private:
+    class OutsideEdits;
+
     void syncProjections();
 
     // Under _loadMutex: moves the loads put off for a stale layer back to the pending ones once
     // SceneTeardown has gone idle. A newer request for a path wins.
     void takeReadyDeferredLoads();
+    // Under _loadMutex.
+    void releaseHeldLoadsLocked();
 
     enum PendingLoadEnum {
         ePendingLoadOwn,
@@ -299,6 +348,10 @@ private:
         bool unload = false;
         // The payloads the request has asked for already.
         PXR_NS::SdfPathSet asked;
+        // Whether a walk of it has loaded something, which makes the next walk a follow-up.
+        bool followUp = false;
+        // Made again while held: its follow-ups ask to go past what held them.
+        bool overridden = false;
     };
 
     struct PreviewPrim {
@@ -315,11 +368,26 @@ private:
     // Of what resolve() last authored into _projections, 0 for nothing.
     U64 _projectionsDigest = 0;
     std::vector<SceneProjectionCameras::Unresolved> _unresolvedProjections;
+    // The layer a lineage (SceneLayerEntry::lineage) is composed through, and the payload's
+    // layer whose content it holds.
+    struct LineageLayer {
+        U64 lineage = 0;
+        PXR_NS::SdfLayerRefPtr layer;
+        PXR_NS::SdfLayerRefPtr source;
+    };
+
     PXR_NS::UsdStageRefPtr _stage;
     ScenePayload _payload;
+    // The payload's layers' identifiers, strongest first.
     std::vector<std::string> _subLayerPaths;
+    // What _root sublayers after _projections: _subLayerPaths with each lineage's layer swapped for
+    // its LineageLayer.
+    std::vector<std::string> _composedSubLayerPaths;
+    std::vector<LineageLayer> _lineageLayers;
     SceneMetadata _metadata;
     U64 _editCount = 0;
+    // After _stage, so that it stops listening before the stage goes.
+    std::unique_ptr<OutsideEdits> _outsideEdits;
     std::vector<PreviewPrim> _preview;
     std::vector<std::string> _previewRequested;
     U64 _previewGeneration = 0;
@@ -334,20 +402,43 @@ private:
     PXR_NS::SdfPathSet _cancelledWhileServicing;
     bool _allCancelledWhileServicing = false;
     std::map<PXR_NS::SdfPath, KindRequest> _kindRequests;
+    // The load kind requests the admission refused a follow-up walk, by root.
+    std::map<PXR_NS::SdfPath, KindRequest> _heldKindRequests;
     std::map<PXR_NS::SdfPath, std::string> _loadFailures;
     bool _servicingLoads = false;
     // The loads put off for a stale layer, until SceneTeardown is idle.
     std::map<PXR_NS::SdfPath, PendingLoadEnum> _deferredLoads;
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet> _deferredExclusions;
+    // The request each follow-up load came from, by the follow-up's path, pending or held.
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> _loadOrigins;
+    std::map<PXR_NS::SdfPath, PendingLoadEnum> _heldLoads;
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet> _heldExclusions;
+    std::function<bool(bool overridden)> _loadAdmission;
+    // The requests made again while some of their follow-up loads were held.
+    PXR_NS::SdfPathSet _overriddenLoads;
+    std::size_t _loadChunk = 0;
+    PXR_NS::SdfPathVector _committedLoads;
+    PXR_NS::SdfPathVector _committedUnloads;
     struct DeferredLoadsWake;
     // Shared with the callback SceneTeardown runs once idle, which may outlive the stage.
     std::shared_ptr<DeferredLoadsWake> _deferredWake;
     std::atomic<U64> _loadEditCount { 0 };
+    std::atomic<U64> _loadSetApplyCount { 0 };
     std::atomic<double> _lastLoadHoldMs { 0. };
     SceneLoadSetPtr _appliedLoadSet;
     std::vector<std::pair<std::string, PXR_NS::GfMatrix4d>> _previewDeltas;
     double _previewTimeCode = 0.;
 };
+
+/**
+ * @brief The faces of the meshes at and below root as the stage composes them, loaded and active:
+ * a native instance counts its prototype's and a point instancer each of its prototypes' once per
+ * instance. Prototypes counts each prototype's faces by path, across calls on the same composition.
+ * Stops early, with what it counted so far, once cancelled() turns true.
+ **/
+U64 sceneFacesUnder(const PXR_NS::UsdPrim& root,
+                    std::map<PXR_NS::SdfPath, U64>* prototypes,
+                    const std::function<bool()>& cancelled = std::function<bool()>());
 
 NATRON_NAMESPACE_EXIT
 

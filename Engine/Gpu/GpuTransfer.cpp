@@ -1333,7 +1333,10 @@ struct GpuTransfer::Impl {
             }
             queryCapacity = count;
         }
-        // hostQueryReset is not enabled on the device, so the reset goes through a command buffer.
+        if (dev.info().hostQueryReset) {
+            vkResetQueryPool(vk, queries, 0, count);
+            return {};
+        }
         if (GpuStatus s = beginOneTime(miscCb); !s)
             return s;
         vkCmdResetQueryPool(miscCb, queries, 0, count);

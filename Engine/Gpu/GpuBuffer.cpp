@@ -1,6 +1,7 @@
 #include "GpuBuffer.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -34,6 +35,40 @@ namespace {
         bci.usage = usage;
         bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         return bci;
+    }
+
+    // The distinct families a buffer may be used on, when the graphics family is not the compute family.
+    struct SharedFamilies {
+        uint32_t indices[3] = {};
+        uint32_t count = 0;
+    };
+
+    SharedFamilies sharedFamilies(const GpuDevice& dev)
+    {
+        SharedFamilies out;
+        const GpuDeviceInfo& info = dev.info();
+        if (!info.graphicsQueue || info.graphicsFamily == info.computeFamily) {
+            return out;
+        }
+        for (const uint32_t family : { info.computeFamily, info.transferFamily, info.graphicsFamily }) {
+            if (std::find(out.indices, out.indices + out.count, family) == out.indices + out.count) {
+                out.indices[out.count++] = family;
+            }
+        }
+        return out;
+    }
+
+    // Raster passes read scene and material tables that compute work reads at the same time, and write hits that
+    // compute work then reads, so an exclusive buffer could not belong to both families at once. Concurrent
+    // sharing costs buffers nothing on the devices that give graphics a family of its own, and leaves the
+    // timeline waits between submissions as the only ordering cross-family work needs.
+    void shareAcrossFamilies(VkBufferCreateInfo& bci, const SharedFamilies& families)
+    {
+        if (families.count > 1) {
+            bci.sharingMode = VK_SHARING_MODE_CONCURRENT;
+            bci.queueFamilyIndexCount = families.count;
+            bci.pQueueFamilyIndices = families.indices;
+        }
     }
 
 } // namespace
@@ -108,7 +143,9 @@ GpuBuffer::createDeviceLocal(GpuDevice& dev, VkDeviceSize size, VkBufferUsageFla
     if (dev.isLost()) {
         return reject(VK_ERROR_DEVICE_LOST, "device is lost");
     }
-    const VkBufferCreateInfo bci = bufferInfo(size, usage);
+    const SharedFamilies families = sharedFamilies(dev);
+    VkBufferCreateInfo bci = bufferInfo(size, usage);
+    shareAcrossFamilies(bci, families);
     VmaAllocationCreateInfo aci {};
     aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     GpuBuffer b;
@@ -137,7 +174,9 @@ GpuBuffer::createStaging(GpuDevice& dev, VkDeviceSize size, VkBufferUsageFlags u
     if (dev.isLost()) {
         return reject(VK_ERROR_DEVICE_LOST, "device is lost");
     }
-    const VkBufferCreateInfo bci = bufferInfo(size, usage);
+    const SharedFamilies families = sharedFamilies(dev);
+    VkBufferCreateInfo bci = bufferInfo(size, usage);
+    shareAcrossFamilies(bci, families);
     VmaAllocationCreateInfo aci {};
     aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;

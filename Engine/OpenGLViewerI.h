@@ -131,6 +131,31 @@ public:
         (void)mode;
     }
 
+    /**
+     * @brief The sample counts to write over the viewer for the frame of textureIndex about to be shown, samples
+     * being negative once no refinement is under way. Text only: the image and its placement are untouched.
+     **/
+    virtual void setRefinementOverlay(int textureIndex,
+                                      int samples,
+                                      int targetSamples,
+                                      bool paused)
+    {
+        (void)textureIndex;
+        (void)samples;
+        (void)targetSamples;
+        (void)paused;
+    }
+
+    /**
+     * @brief Marks the counter of textureIndex as paused or not without touching its counts or the image.
+     **/
+    virtual void setRefinementPaused(int textureIndex,
+                                     bool paused)
+    {
+        (void)textureIndex;
+        (void)paused;
+    }
+
     virtual void endTransferBufferFromRAMToGPU(int textureIndex,
                                                const TexturePtr& texture,
                                                const ImagePtr& image,
@@ -146,13 +171,6 @@ public:
                                                const Point& viewportCenter,
                                                bool isPartialRect)
         = 0;
-
-    /**
-     * @brief Hands over the deep image the frame just transferred was flattened from, for the
-     * per-sample probe. Called after every endTransferBufferFromRAMToGPU() with NULL when the
-     * frame did not come from deep data, so samples of an earlier frame never outlive it.
-     **/
-    virtual void setLastRenderedDeepImage(int textureIndex, unsigned int mipmapLevel, const DeepImagePtr& deepImage) = 0;
 
     /**
      * @brief Called when the input of a viewer should render black.
@@ -263,16 +281,18 @@ public:
     }
 
     /**
-     * @brief Compiles the GPU viewer process of processor for format, so that drawing a device root on the main
-     * thread does not have to. Safe from any thread. A refusal means the frame must take the CPU path.
+     * @brief What compiles the GPU viewer process of a processor for a format, so that drawing a device root on the
+     * main thread does not have to. Safe from any thread, and the function returned stays safe to call after this
+     * viewer is destroyed. A refusal means the frame must take the CPU path.
      **/
-    virtual ViewerHandoffResult prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& /*processor*/,
-                                               ViewerHandoffFormat /*format*/)
+    virtual ViewerHandoffPrepareFn handoffPreparer()
     {
-        ViewerHandoffResult refused;
-        refused.reason = "rung cpu";
+        return [](const ProjectColorManagement::DisplayProcessorPtr&, ViewerHandoffFormat) {
+            ViewerHandoffResult refused;
+            refused.reason = "rung cpu";
 
-        return refused;
+            return refused;
+        };
     }
 
     /**

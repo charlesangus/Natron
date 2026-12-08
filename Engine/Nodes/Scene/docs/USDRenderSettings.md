@@ -99,6 +99,13 @@ with no settings says only that.
 ### Natron Utility
 
 - Device: Auto, GPU or CPU (see USDRender).
+- Render Mode: Ray (the default) or Raster, how the camera finds what each
+  pixel sees (see USDRender). Raster Samples (32), shown only in Raster, is
+  how many passes Raster draws a frame in. Each pass is one sample of every
+  pixel at one sub-pixel offset and one moment of the shutter, so a low value
+  steps visibly: a moving object shows as that many separate copies rather
+  than a smooth smear, and edges show few levels. Pixel Samples does not
+  apply in Raster.
 - Sampling: Pixel Samples (3, a 3 by 3 grid a pixel), Pixel Filter, Filter
   Width and Seed.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives
@@ -163,6 +170,9 @@ with no settings says only that.
 - Denoise: denoising and its guides. In this build MoonRay asks for a denoiser
   it lacks, so expect the image to stay noisy.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
+  MoonRay renders every mesh from both sides. Cull Backfaces, off by default,
+  shows meshes not authored double-sided from the front only, for every ray,
+  so closed glass loses its exit surface and no longer refracts.
   - Prune: removing kinds of geometry from the render.
 - Subdivision: Subdivision Surfaces, and how finely the meshes are tessellated.
 - Performance: Execution Mode and Max FPS.

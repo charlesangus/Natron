@@ -9,6 +9,13 @@
         BENCH_FILE       overrides the fixture path (the fixture kind still selects the budgets)
         BENCH_SCENARIOS  comma-separated actions run in order (default open,orbit)
         BENCH_ORBIT_S    seconds the orbit, orbit10k and orbit_full actions run (default 5)
+        BENCH_BUDGET_STOPS      camera stops the budget_orbit action makes (default 10)
+        BENCH_BUDGET_ORBIT_S    seconds of orbit before each stop of budget_orbit (default 2)
+        BENCH_BUDGET_APPLY_S    seconds budget_orbit waits for a stop's budget to reach the screen (default 60)
+        BENCH_PASS_THROUGH_NUDGE_S  seconds pass_through_component and pass_through_load_component drag
+                         the camera after each step's call (default 3)
+        BENCH_ROUND7_TOGGLE_ROW  the row pass_through_load_component hides and shows again (default the
+                         widest row)
         BENCH_LOAD_PATHS comma-separated prims the load action asks to load (default the fixture's
                          load_building row, or load_block with BENCH_LOAD_DESCENDANTS=1); on the city,
                          /World/BlockN with BENCH_LOAD_DESCENDANTS=1 is a larger load
@@ -223,13 +230,15 @@ HOLD_S = float(os.environ.get("BENCH_HOLD_S", "120"))
 OPEN_SCENARIOS = ("open", "populate_full", "populate_pruned", "load_all")
 DRAW_SCENARIOS = ("populate_full", "populate_pruned", "prune_restore", "reveal", "reveal_cancel", "orbit10k", "boxes_shot",
                   "sibling_state", "sibling_shot", "noedit", "draw_budget", "reveal_load_all", "reveal_wide", "reveal_cancel_paced",
-                  "orbit_fill")
+                  "orbit_fill", "budget_orbit", "pass_through_component", "pass_through_load_component")
 # A wide row's restore puts the whole scene back into Hydra, several times over.
-LONG_SCENARIOS = OPEN_SCENARIOS + ("draw_budget", "reveal_load_all", "reveal_wide", "workflow", "orbit_fill")
+LONG_SCENARIOS = OPEN_SCENARIOS + ("draw_budget", "reveal_load_all", "reveal_wide", "workflow", "orbit_fill",
+                                   "budget_orbit", "pass_through_component", "pass_through_load_component")
 FILL_ORBIT_DELAY_S = float(os.environ.get("BENCH_FILL_ORBIT_DELAY_S", "1"))
 PICTURE_SCENARIOS = ("prune_restore", "sibling_state", "draw_budget")
 # Payloads still landing from a Load + Draw open would be measured along with these.
-SETTLED_SCENARIOS = ("reveal", "reveal_cancel", "reveal_wide", "reveal_cancel_paced", "orbit", "orbit10k", "orbit_full", "draw_budget")
+SETTLED_SCENARIOS = ("reveal", "reveal_cancel", "reveal_wide", "reveal_cancel_paced", "orbit", "orbit10k", "orbit_full", "draw_budget",
+                     "budget_orbit", "pass_through_component", "pass_through_load_component")
 DRAW_TIMING = os.environ.get("NATRON_DRAW_STATE_TIMING") == "1"
 SOFTWARE_RENDERERS = ("llvmpipe", "softpipe", "swrast")
 ROW_RECORD_KEYS = ("root", "branch", "branch_gprims", "widest_row", "widest_children", "sibling_row", "sibling_kind",
@@ -1547,10 +1556,10 @@ try:
         parents = list(rows.get("box_parents") or [])
         require(bool(parents), "orbit10k: the scene has prims to box at depth %r" % (depth,))
         sent_ms = time.time() * 1000.0
-        # Expand on every prim above the box depth draws each prim at that depth as one box; BBox on the
-        # root would draw a single box.
-        timings = yield from presented_after_call(v, "orbit10k: Expand above depth %r" % (depth,), "setDrawStateOnRows",
-                                                  Q_ARG("QStringList", parents), Q_ARG("QString", "expand"), judged=False)
+        # Pass Through on every prim above the box depth draws each prim at that depth as one box; BBox
+        # on the root would draw a single box.
+        timings = yield from presented_after_call(v, "orbit10k: Pass Through above depth %r" % (depth,), "setDrawStateOnRows",
+                                                  Q_ARG("QStringList", parents), Q_ARG("QString", "passThrough"), judged=False)
         require(bool(timings), "orbit10k: the draw state changed something")
         # A large change can post more than once; the orbit is only meaningful on the picture it asked for.
         while True:
@@ -1812,6 +1821,347 @@ try:
             m.values["%s_picture_ms_max" % tag] = max(untraced) if untraced else None
             m.values["%s_picture_ms_min" % tag] = min(untraced) if untraced else None
         m.values["picture_source"] = "viewer" if all(c.get("picture_source") == "viewer" for c in changes) else "polled"
+
+    PASS_THROUGH_NUDGE_S = float(os.environ.get("BENCH_PASS_THROUGH_NUDGE_S", "3"))
+
+    def budget_spans():
+        return {str(name): dict(value) for name, value in dict(budget_state().get("spans") or {}).items()}
+
+    def span_deltas(before, after):
+        """The render and load threads' spans between two budget_spans(), by name."""
+        deltas = {}
+        for name, value in after.items():
+            was = before.get(name, {})
+            count = int(value.get("count", 0)) - int(was.get("count", 0))
+            if count <= 0:
+                continue
+            deltas[name] = {"count": count, "total_ms": round(float(value.get("totalMs", 0.0)) - float(was.get("totalMs", 0.0)), 2),
+                            "last_ms": round(float(value.get("lastMs", 0.0)), 2), "max_ever_ms": round(float(value.get("maxMs", 0.0)), 2)}
+        return deltas
+
+    def budget_settled():
+        state = budget_state()
+        return not state.get("on") or (int(state.get("solved", 0)) == int(state.get("serial", 0)) and not state.get("idlePending"))
+
+    def settled_phase(v, label, invoke, nudge_s, nudge_while=None, amplitude=2, posts_changes=True, **fields):
+        """invoke() and everything it sets off, to the frame that has the budget solved for it with no
+        load pending. For nudge_s from the call, and as long as nudge_while() holds when given, the
+        camera is dragged amplitude pixels every poll, so that the view has to render; viewer_stall_ms
+        is the longest wait for a presented frame then, from the call on. main_stall_ms is the longest
+        main thread gap from the call to the settled frame, main_wait_max_ms the longest of the
+        viewer's blocking stage lock waits in that time when it beat every earlier one."""
+        posted_before = int(draw_stats().get("posted", 0))
+        spans_before = budget_spans()
+        budget_before = budget_state()
+        waits_before = main_waits()
+        records_before = len(list(v.property("natronSceneDrawTimings") or []))
+        navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
+        original = navigation.getValue() if navigation is not None else None
+        nudging = navigation is not None and (nudge_s > 0 or nudge_while is not None)
+        centre = v.rect().center()
+
+        def mouse(kind, pos, button, buttons):
+            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, Qt.AltModifier))
+
+        if nudging:
+            navigation.setValue(1)
+            v.activateWindow()
+            v.setFocus()
+            QApplication.processEvents()
+        heartbeat.start()
+        started = time.perf_counter()
+        result = invoke()
+        call_ms = (time.perf_counter() - started) * 1000.0
+        marks = {"walk_done_ms": None, "posted_ms": None, "picture_ms": None, "loads_done_ms": None, "nudge_end_ms": None,
+                 "settled_ms": None}
+        frames = {"count": int(v.property("natronScenePresentedFrames") or 0), "last": started, "longest": 0.0, "seen": 0}
+        if nudging:
+            mouse(QEvent.MouseButtonPress, centre, Qt.LeftButton, Qt.LeftButton)
+        step = 0
+        deadline = started + TIMEOUT_S
+        while time.perf_counter() < deadline:
+            now = time.perf_counter()
+            elapsed_ms = (now - started) * 1000.0
+            nudge = nudging and ((now - started) < nudge_s or (nudge_while is not None and nudge_while()))
+            count = int(v.property("natronScenePresentedFrames") or 0)
+            if count != frames["count"]:
+                if nudge or frames["seen"] == 0:
+                    frames["longest"] = max(frames["longest"], now - frames["last"])
+                frames["count"] = count
+                frames["last"] = now
+                frames["seen"] += 1
+            running = bool(draw_call(v, "isScopedDrawRunning"))
+            if marks["walk_done_ms"] is None and not running:
+                marks["walk_done_ms"] = round(elapsed_ms, 1)
+            posted = int(draw_stats().get("posted", 0))
+            if marks["posted_ms"] is None and posted > posted_before:
+                marks["posted_ms"] = round(elapsed_ms, 1)
+            if (marks["picture_ms"] is None and posted > posted_before
+                    and int(v.property("natronSceneDrawPresented") or 0) >= posted):
+                marks["picture_ms"] = round(elapsed_ms, 1)
+            loads_pending = bool(v.property("natronSceneLoadsPending"))
+            if marks["loads_done_ms"] is None and not loads_pending:
+                marks["loads_done_ms"] = round(elapsed_ms, 1)
+            elif loads_pending:
+                marks["loads_done_ms"] = None
+            if not nudge and nudging:
+                mouse(QEvent.MouseButtonRelease, centre, Qt.LeftButton, Qt.NoButton)
+                navigation.setValue(original)
+                nudging = False
+                marks["nudge_end_ms"] = round(elapsed_ms, 1)
+            pictured = marks["picture_ms"] is not None or not posts_changes
+            if not nudge and pictured and not running and draw_settled(v)() and budget_settled() and not loads_pending:
+                marks["settled_ms"] = round(elapsed_ms, 1)
+                break
+            if nudge:
+                step += 1
+                mouse(QEvent.MouseMove, centre + QPoint(int((step % 8) * amplitude - 4 * amplitude), int((step % 4) * amplitude // 2)),
+                      Qt.NoButton, Qt.LeftButton)
+            yield ("sleep", POLL_MS)
+        if nudging:
+            mouse(QEvent.MouseButtonRelease, centre, Qt.LeftButton, Qt.NoButton)
+            navigation.setValue(original)
+        main_stall_ms = heartbeat.stop()
+        main_gaps_over_budget = list(heartbeat.gaps)
+        waits_after = main_waits()
+        posted = int(draw_stats().get("posted", 0))
+        budget_after = budget_state()
+        wait_max = None
+        if waits_after[1] is not None and (waits_before[1] is None or waits_after[1] > waits_before[1]):
+            wait_max = round(waits_after[1], 2)
+        phase = dict(marks, label=label, result=str(result or ""), call_ms=round(call_ms, 1),
+                     main_stall_ms=round(main_stall_ms, 1), main_stall_at=heartbeat.longest_at,
+                     main_gaps_over_budget=main_gaps_over_budget,
+                     main_wait_ms=wait_delta(waits_before, waits_after, 0), main_wait_max_ms=wait_max,
+                     viewer_stall_ms=round(frames["longest"] * 1000.0, 1) if frames["seen"] else None,
+                     frames_presented=frames["seen"], changes_posted=posted - posted_before,
+                     spans=span_deltas(spans_before, budget_spans()),
+                     budget={key: budget_after.get(key) for key in ("on", "counted", "drawn", "demoted", "culled", "masked", "hidden", "held",
+                                                                   "budgetBoxCount", "budgetBoxInstances", "countMs", "countReadMs",
+                                                                   "solveMs", "boxesMs")},
+                     units_computed=int(budget_after.get("unitsComputed", 0)) - int(budget_before.get("unitsComputed", 0)),
+                     budget_applies=int(budget_after.get("applies", 0)) - int(budget_before.get("applies", 0)))
+        phase.update(fields)
+        if DRAW_TIMING:
+            records = [dict(r) for r in list(v.property("natronSceneDrawTimings") or [])[records_before:]]
+            phase["records"] = [dict(critical_path(r), firstPosted=r.get("firstPosted"), lastPosted=r.get("lastPosted"),
+                                     hiddenSent=r.get("hiddenSent"), shownSent=r.get("shownSent"),
+                                     spansMs={str(k): round(float(x), 2) for k, x in dict(r.get("spansMs") or {}).items()})
+                                for r in records]
+        check(marks["settled_ms"] is not None, "%s: settled within %.0f s" % (label, TIMEOUT_S))
+        return phase
+
+    def pass_through_phase(v, label, state):
+        """One kind-scoped edit of the root's components and everything it sets off (see settled_phase)."""
+        root = rows["root"]
+
+        def invoke():
+            return draw_call(v, "setDrawStateOnRowsScoped", Q_ARG("QStringList", [root]), Q_ARG("QString", state),
+                             Q_ARG("QString", "component"))
+
+        return (yield from settled_phase(v, label, invoke, PASS_THROUGH_NUDGE_S, state=state, root=root))
+
+    def action_pass_through_component(m):
+        """Pass Through to Component on the root, then its inverse, Clear Below to Component, each to
+        the frame that has the budget solved for it: the kind walk, the filter's apply, the box
+        worker's recount and solve, the budget's apply and the held boxes, with the main thread's and
+        the viewer's longest stalls."""
+        v = view()
+        require(v is not None and shown(), "pass_through_component: a scene view is visible and showing the scene")
+        m.values["draw_timing"] = DRAW_TIMING
+        m.values["nudge_s"] = PASS_THROUGH_NUDGE_S
+        yield from clear_draw_states()
+        ok = yield ("until", draw_settled(v), TIMEOUT_S)
+        check(ok, "pass_through_component: the scene's draw changes are on screen")
+        ok = yield ("until", budget_settled, TIMEOUT_S)
+        check(ok, "pass_through_component: the budget is solved for the scene")
+        phases = []
+        phases.append((yield from pass_through_phase(v, "pass through to component", "passThrough")))
+        phases.append((yield from pass_through_phase(v, "clear below to component", "clearBelow")))
+        m.values["phases"] = phases
+        m.stall_floor_ms = max(p["main_stall_ms"] for p in phases)
+
+    ROUND7_TOGGLE_ROW = os.environ.get("BENCH_ROUND7_TOGGLE_ROW", "")
+
+    def action_pass_through_load_component(m):
+        """The round-7 complaint, step by step on the root: Pass Through, then Load To Component, then a
+        draw state toggle (Hidden on the widest row, or BENCH_ROUND7_TOGGLE_ROW, and back), then an orbit
+        of BENCH_ORBIT_S and its camera stop. Each step runs to the frame that has the budget solved for
+        it with no load pending; during the load the camera is dragged until the loads are done, and
+        during the others for BENCH_PASS_THROUGH_NUDGE_S. Each phase has the step's main_stall_ms,
+        main_wait_max_ms and viewer_stall_ms (see settled_phase); main_stall_by_step lists the first by
+        step."""
+        v = view()
+        require(v is not None and shown(), "pass_through_load_component: a scene view is visible and showing the scene")
+        root = rows["root"]
+        toggle_row = ROUND7_TOGGLE_ROW or rows.get("widest_row") or rows.get("sibling_row") or root
+        m.values.update(draw_timing=DRAW_TIMING, nudge_s=PASS_THROUGH_NUDGE_S, orbit_s=orbit_s, root=root, toggle_row=toggle_row)
+        yield from clear_draw_states()
+        ok = yield ("until", draw_settled(v), TIMEOUT_S)
+        check(ok, "pass_through_load_component: the scene's draw changes are on screen")
+        ok = yield ("until", budget_settled, TIMEOUT_S)
+        check(ok, "pass_through_load_component: the budget is solved for the scene")
+        loads_before = loaded_layers()
+        steps = [
+            ("pass through", lambda: draw_call(v, "setDrawStateOnRows", Q_ARG("QStringList", [root]), Q_ARG("QString", "passThrough")),
+             dict(nudge_s=PASS_THROUGH_NUDGE_S)),
+            ("load to component", lambda: draw_call(v, "loadRows", Q_ARG("QStringList", [root]), Q_ARG("QString", "component")),
+             dict(nudge_s=PASS_THROUGH_NUDGE_S, nudge_while=lambda: bool(v.property("natronSceneLoadsPending")), posts_changes=False)),
+            ("toggle hidden", lambda: draw_call(v, "setDrawStateOnRows", Q_ARG("QStringList", [toggle_row]), Q_ARG("QString", "hidden")),
+             dict(nudge_s=PASS_THROUGH_NUDGE_S)),
+            ("toggle back", (lambda: draw_call(v, "setDrawStateOnRows", Q_ARG("QStringList", [root]), Q_ARG("QString", "passThrough")))
+             if toggle_row == root else (lambda: draw_call(v, "clearDrawState", Q_ARG("QString", toggle_row))),
+             dict(nudge_s=PASS_THROUGH_NUDGE_S)),
+            ("orbit", lambda: None, dict(nudge_s=orbit_s, amplitude=10, posts_changes=False)),
+        ]
+        phases = []
+        for label, invoke, options in steps:
+            phases.append((yield from settled_phase(v, label, invoke, **options)))
+            if label == "load to component":
+                loads_after = loaded_layers()
+                phases[-1]["layers_loaded"] = None if loads_before is None or loads_after is None else loads_after - loads_before
+                check(bool(phases[-1]["layers_loaded"]), "pass_through_load_component: Load To Component loaded payloads below %s" % root)
+        m.values["phases"] = phases
+        m.values["main_stall_by_step"] = {p["label"]: p["main_stall_ms"] for p in phases}
+        m.values["main_wait_max_by_step"] = {p["label"]: p["main_wait_max_ms"] for p in phases}
+        m.values["viewer_stall_by_step"] = {p["label"]: p["viewer_stall_ms"] for p in phases}
+        m.stall_floor_ms = max(p["main_stall_ms"] for p in phases)
+        worst = max(phases, key=lambda p: p["main_stall_ms"])
+        m.stall_floor_at = worst["main_stall_at"]
+        for p in phases:
+            tag = "set" if p["state"] == "passThrough" else "clear"
+            m.values["%s_viewer_stall_ms" % tag] = p["viewer_stall_ms"]
+            m.values["%s_picture_ms" % tag] = p["picture_ms"]
+            m.values["%s_settled_ms" % tag] = p["settled_ms"]
+        heartbeat.start()
+
+    def action_budget_orbit(m):
+        """The polygon budget at its defaults under use: orbit, let go, wait for the budget the camera stop
+        asks for to reach the screen, BENCH_BUDGET_STOPS times. Per stop it records the main thread's longest
+        gap and the longest gap between presented frames from the moment the camera went idle; over the run,
+        the frame rate of the orbit segments. The interaction stand-in is Off while it runs, as in orbit10k,
+        so that moving frames are counted; the previous mode is restored on every exit."""
+        mode = NatronEngine.natron.getSettings().getParam("sceneStandInMode")
+        previous = mode.getValue() if mode is not None else None
+        if mode is not None:
+            mode.setValue(0)
+        try:
+            yield from budget_orbit_body(m)
+        finally:
+            if mode is not None and previous is not None:
+                mode.setValue(previous)
+
+    def budget_state():
+        value = prop("natronSceneBudget")
+        return dict(value) if value else {}
+
+    def budget_orbit_body(m):
+        navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
+        require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
+        v = view()
+        require(v is not None and shown(), "budget_orbit: a scene view is visible and showing the scene")
+        yield from clear_draw_states()
+        ok = yield ("until", draw_settled(v), TIMEOUT_S)
+        check(ok, "budget_orbit: the scene's draw changes are on screen")
+        first = budget_state()
+        if not first:
+            m.not_applicable = "the viewer publishes no natronSceneBudget"
+            return
+        if not first.get("on"):
+            m.not_applicable = "the Viewer's polygon budget is off"
+            return
+        stops_wanted = max(1, int(os.environ.get("BENCH_BUDGET_STOPS", "10")))
+        segment_s = float(os.environ.get("BENCH_BUDGET_ORBIT_S", "2"))
+        apply_limit_s = float(os.environ.get("BENCH_BUDGET_APPLY_S", "60"))
+        original = navigation.getValue()
+        navigation.setValue(1)
+        v.activateWindow()
+        v.setFocus()
+        QApplication.processEvents()
+        centre = v.rect().center()
+
+        def mouse(kind, pos, button, buttons):
+            event = QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons, Qt.AltModifier)
+            QApplication.sendEvent(v, event)
+
+        stops = []
+        orbit_frames = 0
+        orbit_time = 0.0
+        step = 0
+        try:
+            for stop in range(stops_wanted):
+                requested_before = int(budget_state().get("requested", 0))
+                presented = int(prop("natronScenePresentedFrames", 0) or 0)
+                started = time.time()
+                mouse(QEvent.MouseButtonPress, centre, Qt.LeftButton, Qt.LeftButton)
+                while time.time() < started + segment_s:
+                    step += 1
+                    offset = QPoint(int((step % 40) * 4 - 80), int((step % 20) * 2 - 20))
+                    mouse(QEvent.MouseMove, centre + offset, Qt.NoButton, Qt.LeftButton)
+                    yield ("sleep", POLL_MS)
+                mouse(QEvent.MouseButtonRelease, centre, Qt.LeftButton, Qt.NoButton)
+                released = time.time()
+                orbit_time += released - started
+                now_presented = int(prop("natronScenePresentedFrames", 0) or 0)
+                orbit_frames += now_presented - presented
+                presented = now_presented
+
+                heartbeat.start()
+                last = time.perf_counter()
+                idle_seen = False
+                applied = False
+                applied_ms = None
+                worst = 0.0
+                frames = 0
+                applied_frames = None
+                deadline = released + apply_limit_s
+                while time.time() < deadline:
+                    yield ("sleep", POLL_MS)
+                    state = budget_state()
+                    if not idle_seen and not state.get("idlePending", False) and int(state.get("requested", 0)) > requested_before:
+                        idle_seen = True
+                        last = time.perf_counter()
+                    now_presented = int(prop("natronScenePresentedFrames", 0) or 0)
+                    if now_presented > presented:
+                        now = time.perf_counter()
+                        frames += now_presented - presented
+                        presented = now_presented
+                        if idle_seen:
+                            worst = max(worst, (now - last) * 1000.0)
+                        last = now
+                    if not applied and idle_seen and int(state.get("serial", 0)) >= int(state.get("requested", 0)) > requested_before:
+                        applied = True
+                        applied_ms = round((time.time() - released) * 1000.0, 1)
+                        applied_frames = frames
+                    if applied and frames > applied_frames:
+                        break
+                    if applied and time.time() > released + applied_ms / 1000.0 + 3.0:
+                        break
+                stall = heartbeat.stop()
+                if stall >= m.stall_floor_ms:
+                    m.stall_floor_at = heartbeat.longest_at
+                m.stall_floor_ms = max(m.stall_floor_ms, stall)
+                check(applied, "budget_orbit: stop %d: the budget reached the screen" % stop)
+                state = budget_state()
+                stops.append({"stop": stop, "applied": applied, "applied_ms": applied_ms, "stall_ms": round(stall, 1),
+                              "worst_frame_ms": round(worst, 1), "frames": frames,
+                              "counted": int(state.get("counted", 0)), "drawn": int(state.get("drawn", 0)),
+                              "demoted": int(state.get("demoted", 0)), "culled": int(state.get("culled", 0)),
+                              "masked": int(state.get("masked", 0)), "faced_meshes": int(state.get("facedMeshes", 0)),
+                              "ended_at": round(time.time(), 3)})
+        finally:
+            navigation.setValue(original)
+        last_state = budget_state()
+        m.values["budget_limit"] = int(last_state.get("limit", 0))
+        m.values["budget_stops"] = stops
+        m.values["budget_stop_count"] = len(stops)
+        m.values["budget_stops_applied"] = sum(1 for s in stops if s["applied"])
+        m.values["budget_stop_stall_ms"] = max(s["stall_ms"] for s in stops) if stops else None
+        m.values["budget_stop_worst_frame_ms"] = max(s["worst_frame_ms"] for s in stops) if stops else None
+        m.values["budget_orbit_s"] = round(orbit_time, 2)
+        m.values["budget_orbit_frames"] = orbit_frames
+        m.values["budget_orbit_fps"] = round(orbit_frames / orbit_time, 1) if orbit_time > 0 else None
+        heartbeat.start()
 
     def viewport_image(file_name, area):
         return QImage(file_name).copy(area).convertToFormat(QImage.Format_RGBX8888)
@@ -2205,7 +2555,9 @@ try:
                "sibling_shot": action_sibling_shot, "noedit": action_noedit, "draw_budget": action_draw_budget,
                "reveal_load_all": action_reveal_load_all, "reveal_wide": action_reveal_wide,
                "reveal_cancel_paced": action_reveal_cancel_paced, "node_switch": action_node_switch,
-               "workflow": action_workflow}
+               "workflow": action_workflow,
+               "budget_orbit": action_budget_orbit, "pass_through_component": action_pass_through_component,
+               "pass_through_load_component": action_pass_through_load_component}
 
     def verdict(value, limit, below_is_good, valid=True, applicable=True, reason=None):
         if not applicable:
@@ -2252,7 +2604,7 @@ try:
         if name == "twirl" and not rows.get("twirl_row"):
             return "the scene has no payload row to twirl"
         has_payloads = scene_has_payloads()
-        if name in ("load_all", "reveal_load_all") and not has_payloads:
+        if name in ("load_all", "reveal_load_all", "pass_through_load_component") and not has_payloads:
             return "the scene has no payloads to load"
         needs_row = {"populate_pruned": "root", "prune_restore": "branch", "noedit": "branch", "reveal_cancel": "branch",
                      "reveal": "reveal_branch", "sibling_state": "sibling_row", "sibling_shot": "sibling_row", "draw_budget": "sibling_row",
@@ -2359,6 +2711,11 @@ try:
             budgets["sibling_resynced_paths"] = verdict(m.values["sibling_resynced_paths"], 0, True)
         if "filter_bound" in m.values:
             budgets["filter_bound"] = verdict(1 if m.values["filter_bound"] else 0, 1, False)
+        if "budget_orbit_fps" in m.values:
+            budgets["budget_orbit_fps"] = verdict(m.values["budget_orbit_fps"], ORBIT_BUDGET_FPS, False, valid=gpu)
+            budgets["budget_stop_stall_ms"] = verdict(m.values["budget_stop_stall_ms"], STALL_BUDGET_MS, True)
+            budgets["budget_stop_worst_frame_ms"] = verdict(m.values["budget_stop_worst_frame_ms"], STALL_BUDGET_MS, True, valid=gpu)
+            budgets["budget_stops_applied"] = verdict(m.values["budget_stops_applied"], m.values["budget_stop_count"], False)
         if "control_changed_pixels" in m.values:
             budgets["control_changed_pixels"] = verdict(m.values["control_changed_pixels"], 1, False)
         return budgets

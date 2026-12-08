@@ -147,6 +147,7 @@ namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-moonray.usda";
 // The fixture with a PortalLight, which hdMoonray has no Hydra prim type for.
 const char* const kPortalFixture = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-portal.usda";
+const char* const kLooksPlane = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-looks-plane.usda";
 // A quad with the same image as a plain JPEG, as a plain PNG, and through maketx.
 const char* const kTexturedJpg = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-textured.usda";
 const char* const kTexturedPng = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-textured-png.usda";
@@ -317,6 +318,7 @@ protected:
         TestWatchdog::setPhase("teardown: renderer settings");
         HydraRender::setRendererSettings(kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>());
         HydraRender::setRenderStatsForTests(kMoonRayRendererId, PXR_NS::VtDictionary());
+        HydraRender::setMoonRayEngineNeverReadyForTests(false);
         TestWatchdog::setPhase("teardown: release cpu engines");
         HydraRender::releaseAllCpuEngines();
         TestWatchdog::setPhase("teardown: release scene queries");
@@ -644,6 +646,177 @@ TEST_F(USDRenderMoonRayTest, ARenderProcessThatStopsAnsweringFailsTheRender)
     HydraRender::release(&owner);
 }
 
+// A MoonRay session whose engine never comes ready fails the render after NATRON_DELEGATE_ENGINE_STALL_S,
+// once its engine was made again, and says so: a render process stuck before it could start sends
+// nothing, so the render must not wait out the startup bound meant for heavy scenes.
+TEST_F(USDRenderMoonRayTest, AnEngineThatNeverComesReadyFailsTheRenderFast)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int kEngineStallSeconds = 2;
+    // Two sessions' start on a loaded runner, and the engine's remaking.
+    const std::chrono::seconds kSlack(60);
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", std::to_string(kEngineStallSeconds).c_str());
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", "600");
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", "600");
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+
+    HydraRender::setMoonRayEngineNeverReadyForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render until the engine stall bound");
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    const bool rendered = HydraRender::render(request, &result, &error);
+    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+    HydraRender::setMoonRayEngineNeverReadyForTests(false);
+
+    EXPECT_FALSE(rendered) << "the render finished although its engine never came ready";
+    EXPECT_NE(std::string::npos, error.find("never came ready")) << error;
+    EXPECT_GE(seconds, 2. * kEngineStallSeconds);
+    EXPECT_LT(seconds, 2. * kEngineStallSeconds + std::chrono::duration<double>(kSlack).count());
+    HydraRender::release(&owner);
+}
+
+// A render waiting for an engine that never comes ready still ends at once when it is aborted.
+TEST_F(USDRenderMoonRayTest, AnAbortEndsARenderWaitingForItsEngine)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", "600");
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    Clock::time_point abortedAt;
+    bool abortSeen = false;
+    request.aborted = [&]() {
+        if (!abortSeen && (Clock::now() - start > std::chrono::milliseconds(500))) {
+            abortSeen = true;
+            abortedAt = Clock::now();
+        }
+
+        return abortSeen;
+    };
+    HydraRender::setMoonRayEngineNeverReadyForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render waiting for its engine until abort");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    const Clock::time_point returned = Clock::now();
+    HydraRender::setMoonRayEngineNeverReadyForTests(false);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_LT(std::chrono::duration<double>(returned - abortedAt).count(), 2.5);
+    HydraRender::release(&owner);
+}
+
+// A session whose engine came ready and whose render process is still loading the scene it was sent
+// sends nothing until its render prep reports, for as long as the scene is heavy: neither the engine
+// bound nor the startup bound ends that wait, and the render waits until it is aborted.
+TEST_F(USDRenderMoonRayTest, ASessionLoadingItsSceneIsNotFailedByTheEngineBound)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int kBoundSeconds = 1;
+    // Past the engine and startup bounds, each met twice, with the remaking between.
+    const std::chrono::milliseconds kWait(6 * kBoundSeconds * 1000);
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", std::to_string(kBoundSeconds).c_str());
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", std::to_string(kBoundSeconds).c_str());
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", std::to_string(kBoundSeconds).c_str());
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    bool abortSeen = false;
+    request.aborted = [&]() {
+        abortSeen = abortSeen || (Clock::now() - start > kWait);
+
+        return abortSeen;
+    };
+    HydraRender::setMoonRaySceneLoadingForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render loading its scene until abort");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::setMoonRaySceneLoadingForTests(false);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_EQ(std::string::npos, error.find("never came ready")) << error;
+    EXPECT_EQ(std::string::npos, error.find("stopped answering")) << error;
+    HydraRender::release(&owner);
+}
+
+// An error MoonRay's render process logs while it prepares the render, in another process, reaches
+// the render's warning, which names the shader and MoonRay's reason. An ImageMap shader authored
+// without a texture file is not a texture Natron can name, so only the forwarded line is the source.
+TEST_F(USDRenderMoonRayTest, ARenderProcessErrorReachesTheRendersWarning)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString scenePath = tmp.path() + QString::fromUtf8("/empty-image-map.usda");
+    std::string text = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n";
+    text += std::string("    subLayers = [@") + kLooksPlane + "@]\n)\n";
+    text += "over \"World\"\n{\n"
+            "    over \"Plane\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+            "        rel material:binding = </World/Looks/EmptyMap>\n    }\n"
+            "    def Scope \"Looks\"\n    {\n"
+            "        def Material \"EmptyMap\"\n        {\n"
+            "            token outputs:moonray:surface.connect = </World/Looks/EmptyMap/Dwa.outputs:out>\n"
+            "            def Shader \"Dwa\"\n            {\n"
+            "                uniform token info:id = \"DwaBaseMaterial\"\n"
+            "                color3f inputs:albedo.connect = </World/Looks/EmptyMap/Image.outputs:out>\n"
+            "                token outputs:out\n            }\n"
+            "            def Shader \"Image\"\n            {\n"
+            "                uniform token info:id = \"ImageMap\"\n"
+            "                token outputs:out\n            }\n"
+            "        }\n    }\n}\n";
+    {
+        QFile file(scenePath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(file.write(text.c_str()), 0);
+    }
+    const std::string scene = scenePath.toStdString();
+    NodePtr node = createGraph(scene.c_str());
+    ASSERT_TRUE(bool(node));
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderAll(node, &planes));
+
+    ASSERT_TRUE(node->hasPersistentMessage()) << "no warning of the shader the render process could not prepare";
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("could not render these materials as authored"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/Looks/EmptyMap/Image"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("failed to open texture file \"\""))) << message.toStdString();
+}
+
 // With the per-effect thread count at 2, USDRender's MoonRay session renders on 2 threads. Arras
 // starts the render on hardware_concurrency() minus the reserved cores, so its render process has
 // fewer threads than an unbudgeted render's, by about the cores the budget leaves out; the
@@ -928,7 +1101,7 @@ moonRayScriptNames()
         { "denoiseNormalGuiding", "moonrayDenoiseNormalGuiding" },
         { "enableMotionBlur", "moonrayEnableMotionBlur" },
         { "disableLighting", "moonrayDisableLighting" },
-        { "doubleSided", "moonrayDoubleSided" },
+        { "cullBackfaces", "moonrayCullBackfaces" },
         { "decodeNormals", "moonrayDecodeNormals" },
         { "pruneWillow", "moonrayPruneWillow" },
         { "pruneFurDeform", "moonrayPruneFurDeform" },
@@ -967,7 +1140,7 @@ moonRayLayout()
         { "moonrayDepth", "moonray", true, { "moonrayMaxDepth", "moonrayMaxDiffuseDepth", "moonrayMaxGlossyDepth", "moonrayMaxMirrorDepth", "moonrayMaxVolumeDepth" } },
         { "moonrayFiltering", "moonray", true, { "moonrayPixelFilter", "moonrayPixelFilterWidth" } },
         { "moonrayDenoise", "moonray", true, { "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding", "moonrayDenoiseNormalGuiding" } },
-        { "moonraySceneToggles", "moonray", false, { "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayDoubleSided", "moonrayDecodeNormals", "moonrayPrune" } },
+        { "moonraySceneToggles", "moonray", false, { "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayCullBackfaces", "moonrayDecodeNormals", "moonrayPrune" } },
         { "moonrayPrune", "moonraySceneToggles", false, { "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume", "moonrayPruneWrapDeform", "moonrayPruneCurveDeform" } },
         { "moonraySubdivision", "moonray", false, { "moonraySubdivisionSurfaces", "moonrayMeshResolution", "moonrayAdaptiveError", "moonrayDicingCamera" } },
         { "moonrayPerformance", "moonray", false, { "moonrayExecutionMode", "moonrayMaxFps" } },

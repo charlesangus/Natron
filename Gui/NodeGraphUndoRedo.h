@@ -29,8 +29,10 @@
 #include "Global/Macros.h"
 
 #include <list>
-#include <vector>
 #include <map>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QPointF>
@@ -41,6 +43,7 @@
 
 #include "Engine/EngineFwd.h"
 
+#include "Gui/ConnectorLayout.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/UndoGesture.h"
 
@@ -189,6 +192,113 @@ protected:
     NodeGuiWPtr _dst;
     NodeGraph* _graph;
     int _inputNb;
+};
+
+/*
+ * @brief Connects input inputNb of a network node to output newOutput of newSrc, or disconnects
+ * it for a null newSrc, through NetworkNode::connectPort(), so that the input reads the chosen
+ * output. Undo restores the source and output it had.
+ */
+class PortConnectCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(PortConnectCommand)
+
+public:
+    PortConnectCommand(NodeGraph* graph,
+                       const NodeGuiPtr& dst,
+                       int inputNb,
+                       const NodeGuiPtr& newSrc,
+                       const std::string& newOutput,
+                       QUndoCommand* parent = 0);
+
+    virtual void undo() OVERRIDE;
+    virtual void redo() OVERRIDE;
+
+private:
+    void apply(const NodeGuiWPtr& src,
+               const std::string& output);
+
+    NodeGraph* _graph;
+    NodeGuiWPtr _dst;
+    int _inputNb;
+    NodeGuiWPtr _oldSrc, _newSrc;
+    std::string _oldOutput, _newOutput;
+};
+
+/*
+ * @brief Connects attribute of a network node to output newOutput of newSrc, first showing the
+ * attribute as a port when it is not one. Undo disconnects it, and hides it again when it was
+ * hidden.
+ */
+class PortPromoteConnectCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(PortPromoteConnectCommand)
+
+public:
+    PortPromoteConnectCommand(NodeGraph* graph,
+                              const NodeGuiPtr& dst,
+                              const std::string& attribute,
+                              const NodeGuiPtr& newSrc,
+                              const std::string& newOutput,
+                              QUndoCommand* parent = 0);
+
+    virtual ~PortPromoteConnectCommand() OVERRIDE;
+
+    virtual void undo() OVERRIDE;
+    virtual void redo() OVERRIDE;
+
+private:
+    NodeGraph* _graph;
+    NodeGuiWPtr _dst;
+    std::string _attribute;
+    NodeGuiWPtr _newSrc;
+    std::string _newOutput;
+    // Null when the attribute already is a port.
+    UndoCommandPtr _show;
+    std::unique_ptr<PortConnectCommand> _connect;
+};
+
+/*
+ * @brief Connects a fixed end, an output or an input of one node, to a port of another node, the
+ * other side of the connection, through PortConnectCommand. setPort() moves the connection to
+ * another port of that node in place, so that the command still undoes to the state from before
+ * it first connected.
+ */
+class PortWireCommand
+    : public QUndoCommand {
+    Q_DECLARE_TR_FUNCTIONS(PortWireCommand)
+
+public:
+    PortWireCommand(NodeGraph* graph,
+                    const NodeGuiPtr& fixed,
+                    const ConnectorHit& fixedEnd,
+                    const NodeGuiPtr& other,
+                    const ConnectorHit& port,
+                    QUndoCommand* parent = 0);
+
+    virtual ~PortWireCommand() OVERRIDE;
+
+    virtual void undo() OVERRIDE;
+    virtual void redo() OVERRIDE;
+
+    void setPort(const ConnectorHit& port);
+
+    const ConnectorHit& getPort() const
+    {
+        return _port;
+    }
+
+private:
+    // Null once either node is gone.
+    PortConnectCommand* makeConnect() const;
+
+    NodeGraph* _graph;
+    NodeGuiWPtr _fixed;
+    ConnectorHit _fixedEnd;
+    NodeGuiWPtr _other;
+    ConnectorHit _port;
+    std::unique_ptr<PortConnectCommand> _connect;
+    bool _done;
 };
 
 /*

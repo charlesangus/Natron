@@ -101,14 +101,16 @@ StatusEnum flattenLayersToImages(const DeepImage& src,
 /**
  * @brief Copies out the samples src holds at pixel (x, y), in the order they are stored, together
  * with the names of the channels each sample's values correspond to -- a DeepSample's channels are
- * unnamed, and a probe of a file carrying AOVs is useless without them. "Z" and "ZBack" are not
+ * unnamed, and a reading of a file carrying AOVs is useless without them. "Z" and "ZBack" are not
  * among them: they are the sample's own depths.
  *
  * The samples are returned exactly as src stores them, deliberately *not* tidied: tidying splits
- * and merges samples, so a probe that tidied would show the user values, and a sample count, that
+ * and merges samples, so a reader that tidied would show the user values, and a sample count, that
  * the source does not contain.
  *
- * Returns false if (x, y) is outside src's bounds or src carries no depths at all.
+ * An in-bounds pixel with no samples returns true with both channelNames and samples empty,
+ * whatever channel storage src holds. Returns false if (x, y) is outside src's bounds, or if the
+ * pixel has samples but src carries no depths.
  **/
 bool getSamplesAtPixel(const DeepImage& src,
                        int x,

@@ -219,6 +219,12 @@ try:
             report("NOTE %s is missing or a Git LFS pointer: nothing to check" % CR2)
             return
 
+        zoomed_out = NatronEngine.natron.getSettings().getParam("zoomedOutDemosaic")
+        require(zoomed_out is not None, "Preferences have zoomedOutDemosaic")
+        options = [zoomed_out.getOption(i) for i in range(zoomed_out.getNumOptions())]
+        require("full" in options, "zoomedOutDemosaic offers full (%r)" % options)
+        saved_zoomed_out = zoomed_out.getValue()
+
         read = app.createReader(CR2)
         require(read is not None, "create a Read for the CR2")
         read.setPosition(0, 0)
@@ -229,53 +235,59 @@ try:
         viewer.setPosition(400, 300)
         state.update(read=read, prepare=prepare)
 
-        for node_id, upstream, setup, hold_s, views in CHAINS:
-            gt.section("%s %s" % (node_id, views[0][2]))
-            gt.close_all_panels()
-            node = build(node_id, upstream, setup)
-            fit_viewer()
-            before = yield from settle(hold_s)
-            require(before is not None, "%s: the Viewer settles with the views off" % node_id)
-            messages = gt.viewer_messages()
-            check(not messages, "%s: the Viewer shows no error (%r)" % (node_id, messages))
-            hash_before = node.getContentHash()
+        try:
+            for node_id, upstream, setup, hold_s, views in CHAINS:
+                gt.section("%s %s" % (node_id, views[0][2]))
+                gt.close_all_panels()
+                # The fitted viewer is below 100%, where the Fast preference skips the dual blend and
+                # capture sharpening that RawDemosaic's views show.
+                zoomed_out.setValue(options.index("full") if node_id == "RawDemosaic" else saved_zoomed_out)
+                node = build(node_id, upstream, setup)
+                fit_viewer()
+                before = yield from settle(hold_s)
+                require(before is not None, "%s: the Viewer settles with the views off" % node_id)
+                messages = gt.viewer_messages()
+                check(not messages, "%s: the Viewer shows no error (%r)" % (node_id, messages))
+                hash_before = node.getContentHash()
 
-            settled_views = {}
-            for knob, value, shot_name, max_share in views:
-                set_knob(node, knob, value)
-                ok = yield ("until", lambda: changed_pixels(viewer_crop(), before) >= MIN_CHANGED_PX, RENDER_TIMEOUT_S)
-                yield ("sleep", 500)
-                gt.shot("m165-raw-aids-%s.png" % shot_name)
-                settled_views[value] = viewer_crop()
-                changed = changed_pixels(viewer_crop(), before)
-                check(ok, "%s: turning the view on changes the picture (%d pixels)" % (shot_name, changed))
-                if max_share is not None:
-                    limit = int(max_share * picture_pixels(before))
-                    check(changed <= limit, "%s: the view covers at most %d pixels (%d)" % (shot_name, limit, changed))
-                check(node.getContentHash() == hash_before, "%s: the view leaves the node's render hash alone" % shot_name)
+                settled_views = {}
+                for knob, value, shot_name, max_share in views:
+                    set_knob(node, knob, value)
+                    ok = yield ("until", lambda: changed_pixels(viewer_crop(), before) >= MIN_CHANGED_PX, RENDER_TIMEOUT_S)
+                    yield ("sleep", 500)
+                    gt.shot("m165-raw-aids-%s.png" % shot_name)
+                    settled_views[value] = viewer_crop()
+                    changed = changed_pixels(viewer_crop(), before)
+                    check(ok, "%s: turning the view on changes the picture (%d pixels)" % (shot_name, changed))
+                    if max_share is not None:
+                        limit = int(max_share * picture_pixels(before))
+                        check(changed <= limit, "%s: the view covers at most %d pixels (%d)" % (shot_name, limit, changed))
+                    check(node.getContentHash() == hash_before, "%s: the view leaves the node's render hash alone" % shot_name)
 
-                set_knob(node, knob, "off" if isinstance(value, str) else False)
-                ok = yield ("until", lambda: 0 <= changed_pixels(viewer_crop(), before) <= MAX_RESIDUAL_PX, RENDER_TIMEOUT_S)
-                check(ok, "%s: turning the view off restores the picture (%d pixels differ)" % (shot_name, changed_pixels(viewer_crop(), before)))
-                report("NOTE %s residual: %s" % (shot_name, where_changed(viewer_crop(), before)))
-                check(node.getContentHash() == hash_before, "%s: the hash is unchanged after the view is off" % shot_name)
+                    set_knob(node, knob, "off" if isinstance(value, str) else False)
+                    ok = yield ("until", lambda: 0 <= changed_pixels(viewer_crop(), before) <= MAX_RESIDUAL_PX, RENDER_TIMEOUT_S)
+                    check(ok, "%s: turning the view off restores the picture (%d pixels differ)" % (shot_name, changed_pixels(viewer_crop(), before)))
+                    report("NOTE %s residual: %s" % (shot_name, where_changed(viewer_crop(), before)))
+                    check(node.getContentHash() == hash_before, "%s: the hash is unchanged after the view is off" % shot_name)
 
-            if node_id == "RawHighlights":
-                clipped = settled_views["clipped"]
-                candidating = settled_views["candidating"]
-                check(changed_pixels(candidating, clipped) >= MIN_SWITCH_PX, "the two views draw different masks (%d pixels)" % changed_pixels(candidating, clipped))
-                set_knob(node, "maskView", "clipped")
-                # Short of the first pass finishing: the second switch has to land during it.
-                yield ("sleep", 100)
-                set_knob(node, "maskView", "candidating")
-                ok = yield ("until", lambda: 0 <= changed_pixels(viewer_crop(), candidating) <= MAX_RESIDUAL_PX, RENDER_TIMEOUT_S)
-                check(ok, "switching without waiting ends on the second view (%d pixels differ)" % changed_pixels(viewer_crop(), candidating))
-                # A late first pass would publish over the second only after the picture first matched.
-                settled = yield from settle(hold_s)
-                check(settled is not None and 0 <= changed_pixels(settled, candidating) <= MAX_RESIDUAL_PX,
-                      "the second view stays once everything has finished (%d pixels differ)" % changed_pixels(viewer_crop(), candidating))
-                set_knob(node, "maskView", "off")
-                yield ("until", lambda: 0 <= changed_pixels(viewer_crop(), before) <= MAX_RESIDUAL_PX, RENDER_TIMEOUT_S)
+                if node_id == "RawHighlights":
+                    clipped = settled_views["clipped"]
+                    candidating = settled_views["candidating"]
+                    check(changed_pixels(candidating, clipped) >= MIN_SWITCH_PX, "the two views draw different masks (%d pixels)" % changed_pixels(candidating, clipped))
+                    set_knob(node, "maskView", "clipped")
+                    # Short of the first pass finishing: the second switch has to land during it.
+                    yield ("sleep", 100)
+                    set_knob(node, "maskView", "candidating")
+                    ok = yield ("until", lambda: 0 <= changed_pixels(viewer_crop(), candidating) <= MAX_RESIDUAL_PX, RENDER_TIMEOUT_S)
+                    check(ok, "switching without waiting ends on the second view (%d pixels differ)" % changed_pixels(viewer_crop(), candidating))
+                    # A late first pass would publish over the second only after the picture first matched.
+                    settled = yield from settle(hold_s)
+                    check(settled is not None and 0 <= changed_pixels(settled, candidating) <= MAX_RESIDUAL_PX,
+                          "the second view stays once everything has finished (%d pixels differ)" % changed_pixels(viewer_crop(), candidating))
+                    set_knob(node, "maskView", "off")
+                    yield ("until", lambda: 0 <= changed_pixels(viewer_crop(), before) <= MAX_RESIDUAL_PX, RENDER_TIMEOUT_S)
+        finally:
+            zoomed_out.setValue(saved_zoomed_out)
 
         faulthandler.cancel_dump_traceback_later()
 

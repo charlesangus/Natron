@@ -88,6 +88,11 @@ public:
                  unsigned long long shownSent,
                  bool revealStep);
 
+    // Render thread, after applied(): ms more of the open record's work went to the named span. No
+    // record open, nothing is kept.
+    void addSpan(const std::string& name,
+                 double ms);
+
     // Render thread, before a frame's render calls: whether a record is waiting for this frame.
     bool frameStarting(Clock::time_point renderStart);
 

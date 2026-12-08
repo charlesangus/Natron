@@ -28,8 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -50,13 +52,16 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
+#include "Gui/SceneHover.h"
 #include "Gui/StaleCueLook.h"
 
 // Free of USD: the viewer tab includes it, and USD's headers need the full Python API. Everything
 // that touches pxr lives in SceneViewport.cpp.
 
+class QAction;
 class QContextMenuEvent;
 class QKeyEvent;
+class QMenu;
 class QMouseEvent;
 class QOpenGLContextGroup;
 class QPainter;
@@ -65,16 +70,25 @@ class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
 
+namespace EngineLifecycle {
+class TryWaiter;
+}
+
 class SceneStage;
+struct GeoNodeHandle;
 struct SceneDrawDelta;
 struct SceneDrawChange;
 class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
 struct GeoDisplayOptions;
+struct GeoLabelPaint;
 class UndoHistory;
 class SceneTransformTarget;
 struct SceneTransformDrag;
+namespace SceneTransform {
+struct Change;
+}
 
 /**
  * @brief Draws a scene with Storm (UsdImagingGLEngine on HgiGL) into a framebuffer of the GL
@@ -200,6 +214,8 @@ public:
         // with one: a delegate that cannot renders the stage's lights instead.
         bool headlightAsked = false;
         bool headlight = false;
+        // What the delegate could not take of the scene as of its last pass, empty if nothing.
+        QString warning;
     };
 
     /**
@@ -273,8 +289,41 @@ public:
     // How many engines every renderer of the process has made.
     static U64 getEngineConstructionCount();
 
+    // Adds the selection pass's scene index to those EngineLifecycle::registerAllSceneIndices()
+    // registers.
+    static void addSceneIndexRegistration();
+
     // Whether the renderer holds an engine, which the next render() makes when it does not.
     bool hasEngine() const;
+
+    /**
+     * @brief Whether the last render or pick that needed the engine went without one because
+     * another thread was building or destroying an engine of its own: those return at once rather
+     * than wait for it, leaving the target with the last frame. renderIfIdle() then returns
+     * eRenderStatusBusy, render() and renderBackgroundFrame() false, and a pick no hit, busy set.
+     * Try again later.
+     **/
+    bool isEngineDeferred() const;
+
+    // How many builds of the engine in a row were deferred so; 0 once one is built or none is owed.
+    U64 getEngineDeferrals() const;
+
+    /**
+     * @brief Whether the last paint or pick went without the process's StormGLSection, another
+     * thread holding it: renderIfIdle() returned eRenderStatusBusy, a pick no hit with busy set,
+     * renderRefinementIfIdle() left the draw changes for the next paint. Try again later.
+     **/
+    bool isStormSectionBusy() const;
+
+    // Whether an engine let go of waits to be destroyed: see tryDestroyRetiredEngines().
+    bool hasRetiredEngines() const;
+
+    /**
+     * @brief Destroys the engines let go of while another thread was building or destroying one,
+     * unless the viewer lock, the StormGLSection or the engine lifecycle section is held: true
+     * if none is left. Needs the context of render() current.
+     **/
+    bool tryDestroyRetiredEngines();
 
     /**
      * @brief Whether the shown stage, or a setting that decides Storm's shaders (draw mode, lighting,
@@ -289,6 +338,8 @@ public:
      * against is the same either way. Main thread.
      **/
     bool needsStageFrame() const;
+    // Whether drawOverlays() is still copying a budget's boxes over several frames, each owing the next.
+    bool isUploadingBudgetBoxes() const;
 
     /**
      * @brief Queues a draw state change for this renderer's engine; needsBackgroundFrame() holds
@@ -376,6 +427,7 @@ public:
         long long lastInputAddedEpochMs = 0;
         unsigned long long stageEdits = 0;
         unsigned long long stageLoadEdits = 0;
+        unsigned long long absorbedLoadEdits = 0;
         unsigned long long stageNotices = 0;
         unsigned long long resyncedPaths = 0;
         unsigned long long infoOnlyPaths = 0;
@@ -512,6 +564,34 @@ public:
 
     bool hasPendingStageLoads() const;
 
+    enum LoadHoldEnum {
+        eLoadHoldNone,
+        eLoadHoldBudget,
+        eLoadHoldMemory
+    };
+
+    /**
+     * @brief The faces loaded past which the stage holds the chunks a load with descendants still
+     * asks for, 0 for no limit. A new limit makes the held chunks pending again. Returns whether
+     * the limit is new. Any thread.
+     **/
+    bool setLoadFaceLimit(U64 faces);
+
+    // Ends a load chunk's wait for the budget, for good, as the view closes. Any thread.
+    void stopLoadPacing();
+
+    // Why chunks are held, eLoadHoldNone while none is. Any thread.
+    LoadHoldEnum getStageLoadHold() const;
+
+    // The faces the committed loads brought in, as countCommittedStageLoads() last counted them.
+    U64 getLoadedFaces() const;
+
+    /**
+     * @brief Counts the faces the loads committed since the last call brought in, one load at a
+     * time under the lock shared, and forgets those of the unloaded. The load thread.
+     **/
+    void countCommittedStageLoads(const std::function<bool()>& cancelled);
+
     // Whether a load request waits, before the stage exists too, or a batch is being serviced.
     bool hasOutstandingStageLoads() const;
 
@@ -634,7 +714,7 @@ public:
 
     double getGuideSize() const;
 
-    // Whether prims of the proxy, render and guide purposes are drawn: proxy only by default.
+    // Whether prims of the proxy, render and guide purposes are drawn: all of them by default.
     void setShowProxy(bool show);
 
     bool getShowProxy() const;
@@ -807,12 +887,13 @@ public:
     void clearTransformHandles();
 
     /**
-     * @brief Draws translate handles along the world axes at @p origin (world space), for dragging
-     * picked geometry components, until clearComponentHandles(). They take the place of the
+     * @brief Draws the current tool's handles on the frame at @p origin with @p axes (three world
+     * axes, X first), for dragging picked geometry components, until clearComponentHandles(); with
+     * @p peak, also the handle that moves points along their normals. They take the place of the
      * selection's and the op's handles, and a drag of them previews nothing on the stage: the
      * caller edits the geometry instead.
      **/
-    void setComponentHandles(const double origin[3]);
+    void setComponentHandles(const double origin[3], const double axes[9], bool peak);
 
     void clearComponentHandles();
 
@@ -821,6 +902,22 @@ public:
 
     // Whether the drag under way is of the component handles.
     bool isComponentTransformDrag() const;
+
+    /**
+     * @brief Draws a geometry node's handle until clearGeoHandles(): the parts it offers at its
+     * frame, filtered by the tool and pivot-move mode, and its outline. Parts in @p readOnly
+     * (indexed by handle) are drawn grey and can't be picked. They take the place of the
+     * selection's and the op's handles, and a drag of them previews nothing on the stage: the
+     * caller writes the node's knobs instead.
+     **/
+    void setGeoHandles(const GeoNodeHandle& handle, const std::array<bool, 13>& readOnly);
+
+    void clearGeoHandles();
+
+    bool hasGeoHandles() const;
+
+    // Whether the drag under way is of a geometry node's handle.
+    bool isGeoTransformDrag() const;
 
     /**
      * @brief The transform widget's tool, frame and origin (SceneTransform::ToolEnum, SpaceEnum
@@ -837,6 +934,54 @@ public:
     void setTransformPivot(int pivot);
 
     int getTransformPivot() const;
+
+    /**
+     * @brief Pivot-move mode: the selection's handles show only their translate parts, and a drag
+     * moves where the handles sit, not the prims; getPivotDrag() reads it at the release.
+     **/
+    void setTransformPivotMode(bool pivotMode);
+
+    bool isTransformPivotMode() const;
+
+    // How many times kHandleLengthPixels the handles are on screen.
+    void setTransformHandleScale(double scale);
+
+    double getTransformHandleScale() const;
+
+    /**
+     * @brief Persistent: the selection's handles stay on the prims selected now, whatever is
+     * selected later, and clear when none of them is left.
+     **/
+    void setTransformPersistent(bool persistent);
+
+    bool isTransformPersistent() const;
+
+    /**
+     * @brief Detached: the selection's handles stay where they are as the selection changes or
+     * moves by other means, and a drag of them moves the selection by the same delta and the
+     * handles with it.
+     **/
+    void setTransformDetached(bool detached);
+
+    bool isTransformDetached() const;
+
+    /**
+     * @brief The Edited pivot of the prim at path, a point in the prim's own space, so that it
+     * follows the prim. Any other current prim's Edited pivot sits on its origin.
+     **/
+    void setEditedPivot(const std::string& path, const double local[3]);
+
+    // No prim has an Edited pivot, so the Edited pivot sits on the current prim's origin.
+    void clearEditedPivot();
+
+    // Whether the drag under way moves the selection's pivot rather than its prims.
+    bool isPivotTransformDrag() const;
+
+    /**
+     * @brief The pivot drag under way, for a change: drag->pivot is where it leaves the handles,
+     * set as the current prim's edited pivot. False if no pivot drag is under way.
+     **/
+    bool getPivotDrag(const SceneTransform::Change& change, double frame, SceneTransformDrag* drag);
 
     // Whether handles are drawn: the transform widget's on the selection or the op's.
     bool hasTransformHandles() const;
@@ -877,24 +1022,63 @@ public:
     bool isSelectionTransformDrag() const;
 
     /**
-     * @brief The change a drag to the pixel (x, y) makes since beginTransformDrag(): the amount
-     * added to the translate or rotate value of the handle's axis, or the factor its scale value
-     * is multiplied by. False if the drag says nothing, as for a ring seen edge-on.
+     * @brief How a drag snaps: mode is a SceneGizmo::SnapModeEnum, the steps are as in
+     * SceneGizmo::SnapSettings. Grid snapping uses getDragGridSpacing().
      **/
-    bool getTransformDragChange(double x, double y, int width, int height, double* change, bool* busy = nullptr) const;
+    struct TransformSnap {
+        // A constructor rather than member initializers, so TransformSnap() can be a default
+        // argument inside this class.
+        TransformSnap()
+            : mode(0)
+            , translateStep(0.)
+            , rotateStep(0.)
+            , scaleStep(0.)
+        {
+        }
+
+        int mode;
+        double translateStep;
+        double rotateStep;
+        double scaleStep;
+    };
+
+    // The spacing of the grid as drawn when the drag under way began, in scene units; 0 with none.
+    double getDragGridSpacing() const;
+
+    /**
+     * @brief The change a drag to the pixel (x, y) makes since beginTransformDrag(), as
+     * SceneGizmo::computeDragChange() measures it: the amount added to the translate or rotate
+     * value of the handle's axis, the factor its scale value is multiplied by, or a plane's two
+     * amounts, rounded as snap says. False if the drag says nothing, as for a ring seen edge-on.
+     **/
+    bool getTransformDragChange(double x, double y, int width, int height, SceneTransform::Change* change, bool* busy = nullptr, const TransformSnap& snap = TransformSnap()) const;
 
     /**
      * @brief Draws the prims the drag under way moves as a change of change would leave them,
      * without editing any node: a transient transform on the renderer's own layer. Returns
      * whether any prim is drawn moved.
      **/
-    bool previewTransformDrag(double change, bool* busy = nullptr);
+    bool previewTransformDrag(const SceneTransform::Change& change, bool* busy = nullptr);
 
     /**
-     * @brief The selection drag under way, for a change, as a target writes it. False if the drag
-     * under way does not move the selection.
+     * @brief The selection drag under way, for a change, as a target writes it; detached handles
+     * stay where it leaves them. False if the drag under way does not move the selection.
      **/
-    bool getTransformDrag(double change, double frame, SceneTransformDrag* drag) const;
+    bool getTransformDrag(const SceneTransform::Change& change, double frame, SceneTransformDrag* drag) const;
+
+    /**
+     * @brief For a drag of an op's handles that moves the op's result by a world change, in any
+     * space or about any pivot but the op's own, that change for change (a Gf matrix stored row
+     * by row), the space placing the op's result, and the part of it a centre-box drag scales by.
+     * False for any other drag, and for the op's own handles, which write one value each.
+     **/
+    bool getOpHandleDrag(const SceneTransform::Change& change, double space[16], double delta[16], double* uniformScale) const;
+
+    /**
+     * @brief The prims the selection's handles move now, as a drag of them would start with, in
+     * drag->prims, at frame and with an identity delta. False if no selection handles are drawn.
+     **/
+    bool getSelectionTransformPrims(double frame, SceneTransformDrag* drag, bool* busy = nullptr) const;
 
     void endTransformDrag();
 
@@ -979,6 +1163,16 @@ public:
     void setDisplayHighlight(std::vector<std::pair<std::string, std::vector<GeoIndex>>> points,
                              std::vector<std::pair<std::string, std::vector<GeoIndex>>> faces);
 
+    /**
+     * @brief Draws over the frame, at half strength, what a click would pick under the pointer:
+     * @p shape for components, else the bounds of the prim @p primPath. Drawn only, never picked.
+     * An empty shape and path clear it.
+     **/
+    void setHoverHighlight(const SceneHoverShape& shape,
+                           const std::string& primPath);
+
+    bool hasHoverHighlight() const;
+
     // Destroys the engine. Needs the context of render() current.
     void releaseGL();
 
@@ -992,12 +1186,18 @@ public:
      **/
     void releaseDeviceUpload();
 
-    // releaseGL() but for the overlays' GL objects, which releaseOverlayGL() frees in the context
-    // they are drawn in. Needs the context of render() current.
-    void releaseEngineGL();
+    /**
+     * @brief releaseGL() but for the overlays' GL objects, which releaseOverlayGL() frees in the
+     * context they are drawn in. Needs the context of render() current. Unless contextGoes, an
+     * engine whose destruction would wait for another thread's engine build or destruction is kept
+     * until a later render, release or tryDestroyRetiredEngines() can destroy it without waiting.
+     * With contextGoes it waits for that, and must not be called inside a StormGLSection.
+     **/
+    void releaseEngineGL(bool contextGoes);
 
-    // releaseGL(), unless the viewer lock is held: false then, doing nothing. Whoever holds it
-    // lets the viewport know when it lets go, as for followSceneRenderer().
+    // releaseGL(), unless the viewer lock or the StormGLSection is held: false then, doing nothing.
+    // Whoever holds the viewer lock lets the viewport know when it lets go, as for
+    // followSceneRenderer(). The engine goes as for releaseEngineGL(false).
     bool tryReleaseGL();
 
     /**
@@ -1008,11 +1208,53 @@ public:
      **/
     std::shared_ptr<void> releaseGLKeepingEngine();
 
-    // Destroys the Storm engine alone, leaving what draws another delegate's frames. Needs the
-    // context of render() current.
+    /**
+     * @brief Engines let go of with the context they were built in, destroyed later in another
+     * context of its share group. The renderer they came from must outlive them: its viewer lock
+     * keeps the edits of the stage they listen to out while they go. Whatever is left when this
+     * is destroyed is leaked, the context it needs being gone by then.
+     **/
+    class RetiredEngines {
+    public:
+        RetiredEngines();
+
+        ~RetiredEngines();
+
+        /**
+         * @brief Destroys them unless another thread holds the viewer lock, the StormGLSection or
+         * an engine lifecycle section: true if none is left. waiter is set waiting while the
+         * section turns this away. Needs a context of their share group current.
+         **/
+        bool tryDestroy(EngineLifecycle::TryWaiter* waiter);
+
+        // tryDestroy(), waiting for all three. Outside any StormGLSection.
+        void destroy();
+
+        std::size_t count() const;
+
+    private:
+        RetiredEngines(const RetiredEngines&) = delete;
+        RetiredEngines& operator=(const RetiredEngines&) = delete;
+
+        friend class SceneViewportRenderer;
+
+        struct Implementation;
+        std::unique_ptr<Implementation> _imp;
+    };
+
+    /**
+     * @brief releaseGL() for a context about to go, never waiting for another thread's Storm work
+     * or engine build or destruction: an engine whose destruction would is handed back instead,
+     * for its caller to destroy later in a context sharing with this one. Null if none was.
+     * Needs the context of render() current.
+     **/
+    std::unique_ptr<RetiredEngines> releaseGLRetiringEngines();
+
+    // Destroys the Storm engine alone, leaving what draws another delegate's frames, as
+    // releaseEngineGL(false) does. Needs the context of render() current.
     void releaseStormEngine();
 
-    // releaseStormEngine(), unless the viewer lock is held, as tryReleaseGL().
+    // releaseStormEngine(), unless the viewer lock or the StormGLSection is held, as tryReleaseGL().
     bool tryReleaseStormEngine();
 
     /**
@@ -1038,6 +1280,9 @@ public:
     // Why the chosen delegate could not render, empty if it can or has not been tried yet.
     std::string getRendererError() const;
 
+    // Why the camera looked through is not the one drawn from, empty if it is or none is looked through.
+    std::string getCameraWarning() const;
+
     // The error of a render that threw, which discarded the engine; cleared by reading it.
     std::string takeRenderError();
 
@@ -1062,6 +1307,124 @@ public:
      * load every payload. Off restores the draw states and unloads nothing.
      **/
     void setRenderEverything(bool on);
+
+    // As SceneViewBudget::Settings has them.
+    struct BudgetSettings {
+        unsigned long long limit = 20000000;
+        bool countWholeScene = false;
+        double cullDistance = 0.;
+        double fractionDistance = 0.;
+        double fractionPercent = 25.;
+    };
+
+    // Of ViewerInstance::BudgetBoxesEnum.
+    enum BudgetBoxesEnum {
+        eBudgetBoxesBoxWire,
+        eBudgetBoxesBoxShaded,
+        eBudgetBoxesMarker,
+        eBudgetBoxesOff
+    };
+
+    /**
+     * @brief Asks the box worker for a polygon budget against the camera of the last frame rendered,
+     * which Storm's filter then applies. False when no frame has rendered yet. The budget holds
+     * while a frame's camera differs from the last one, until the next request.
+     **/
+    bool requestBudget(const BudgetSettings& settings);
+    // Storm's filter has a request with no budget applied for it yet, or holds back prims a load
+    // brought in until one is. Any thread.
+    bool isBudgetOutstanding() const;
+    // Everything the budget took out draws again.
+    void stopBudget();
+    // Changes whenever a frame renders from another camera than the frame before it.
+    unsigned long long getFrameCameraSerial() const;
+    void setBudgetBoxes(BudgetBoxesEnum budgetBoxes);
+
+    struct BudgetStats {
+        // Whether the engine's filter applies a budget: Storm's alone does.
+        bool bound = false;
+        // Of the request the applied budget answers, 0 for none.
+        unsigned long long serial = 0;
+        unsigned long long requested = 0;
+        // Of the latest budget the worker solved, applied or not, 0 for none.
+        unsigned long long solved = 0;
+        // The unit counts the worker dropped as stale before they published.
+        unsigned long long countsDiscarded = 0;
+        unsigned long long counted = 0;
+        unsigned long long drawn = 0;
+        unsigned long long limit = 0;
+        unsigned long long demoted = 0;
+        unsigned long long culled = 0;
+        // The unit too heavy to draw within the limit on its own, empty for none.
+        std::string aloneOverLimit;
+        long long aloneOverLimitInstance = -1;
+        // Of the filter.
+        unsigned long long hidden = 0;
+        unsigned long long masked = 0;
+        // Gprims a load brought in, held until a budget knows them.
+        unsigned long long held = 0;
+        unsigned long long facedMeshes = 0;
+        // What the last frame drew in place of what the budget took out.
+        unsigned long long budgetBoxCount = 0;
+        unsigned long long budgetBoxInstances = 0;
+        unsigned long long budgetBoxMarkers = 0;
+        // What the last frame drew for prims a load brought in while they are held.
+        unsigned long long heldBoxCount = 0;
+        // The budgets applied, the frames that drew budget boxes, and those that drew none right
+        // after one that drew some.
+        unsigned long long applies = 0;
+        unsigned long long budgetBoxFrames = 0;
+        unsigned long long budgetBoxDrops = 0;
+        // The frames drawn while a load's prims were held: those that drew their boxes, and those
+        // that drew none of them.
+        unsigned long long heldBoxFrames = 0;
+        unsigned long long heldBareFrames = 0;
+        // The camera the budget was solved for, and the distance demotion starts from (infinite
+        // for none).
+        double eye[3] = { 0., 0., 0. };
+        double demoteDistance = 0.;
+        // Only while setRecordBudget() is on: the demoted, culled and fractioned units, an
+        // instance as "instancer[index]".
+        std::vector<std::string> demotedPaths;
+        std::vector<std::string> culledPaths;
+        std::vector<std::string> fractionedPaths;
+        // Of the box worker's latest units: the time from the start of their pass to their
+        // publication, and of that the time it read the stage; and the units it read rather than
+        // kept from an earlier pass, since it started.
+        double countMs = 0.;
+        double countReadMs = 0.;
+        unsigned long long unitsComputed = 0;
+        // Of the latest budget the worker solved: its solve, and the building of its boxes.
+        double solveMs = 0.;
+        double boxesMs = 0.;
+        // The solves the worker dropped once started, as the camera moved again, and the budgets it
+        // published that the render thread would not apply, their units counted before a later draw
+        // state, time or edit.
+        unsigned long long solvesDiscarded = 0;
+        unsigned long long solvesRefused = 0;
+        // Of the latest budget applied, in ms, -1 for unknown: from the camera's last move to the
+        // start of the solve, and from the request to it; from the start of the solve to the end of
+        // the apply, and the apply alone; from the apply, and from the camera's last move, to the end
+        // of the first frame rendered with it, and the frames rendered from the move to that one.
+        double stopToSolveMs = -1.;
+        double requestToSolveMs = -1.;
+        double solveToApplyMs = -1.;
+        double applyMs = -1.;
+        double firstFrameMs = -1.;
+        double stopToFrameMs = -1.;
+        unsigned long long stopToFrameFrames = 0;
+        // Only while NATRON_DRAW_STATE_TIMING is 1: by name, the render thread's work on draw
+        // states and the budget, as SceneDrawTiming records it.
+        struct Span {
+            double lastMs = 0.;
+            double maxMs = 0.;
+            double totalMs = 0.;
+            unsigned long long count = 0;
+        };
+        std::map<std::string, Span> spans;
+    };
+    BudgetStats getBudgetStats() const;
+    void setRecordBudget(bool record);
 
     // Pausing keeps a progressive render's samples; unpausing continues from them.
     void setRefinementPaused(bool paused);
@@ -1114,9 +1477,10 @@ public:
     std::string getHandoffError() const;
 
 private:
-    RenderStatusEnum renderLocked(unsigned int fbo, int width, int height, bool followScene);
+    // Unless waitForSections, a StormGLSection another thread holds makes it return eRenderStatusBusy.
+    RenderStatusEnum renderLocked(unsigned int fbo, int width, int height, bool followScene, bool waitForSections);
 
-    RenderStatusEnum renderProgressive(unsigned int fbo, int width, int height);
+    RenderStatusEnum renderProgressive(unsigned int fbo, int width, int height, bool waitForSections);
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
@@ -1183,13 +1547,16 @@ public:
     // Shows message instead of a scene.
     void setError(const QString& message);
 
-    // The 2D viewer's stale cue, drawn over the view the same way.
+    // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
+    // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
+    // work's name, empty once current) and natronSceneStaleCueText (the line shown).
     void setStaleCue(StaleCueStyleEnum style, bool visible);
 
     bool isStaleCueVisible() const;
 
-    // Whether what is drawn is behind the latest scene asked for: a sync, its take-in or the frame
-    // after an edit is still to come. Navigation alone never makes the view out of date.
+    // Whether what is drawn is behind the latest scene asked for: payload loads, a polygon budget
+    // after the camera's rest, a draw state change, a sync, its take-in or the frame after an edit
+    // is still to come. Navigation alone never makes the view out of date.
     bool isOutOfDate() const;
 
     void clearScene();
@@ -1226,8 +1593,6 @@ public:
     void setGeoDisplayOptions(const GeoDisplayOptions& options);
 
     void setLookThroughCamera(const QString& path);
-
-    void frameScene();
 
     void frameSelection();
 
@@ -1360,8 +1725,36 @@ public:
     // Ends reselecting, putting back the pick mode and selection beginReselect() replaced.
     void endReselect();
 
+    /**
+     * @brief Sets whether the geometry reselecting selects in is still being evaluated. While it is,
+     * selectByPattern() keeps the pattern for applyQueuedPattern() instead of selecting.
+     **/
+    void setReselectLoading(bool loading);
+
+    /**
+     * @brief Ends the loading setReselectLoading() started and selects the pattern kept meanwhile, if any,
+     * in @p detail in place of the selection just loaded. False with @p error set when the pattern doesn't match.
+     **/
+    bool applyQueuedPattern(const GeoDetail& detail, std::string* error);
+
     // Combines @p picked with the component selection as select() combines prims.
     void selectComponents(const GeoComponentSelection& picked, SelectionModeEnum mode);
+
+    /**
+     * @brief Shows the pattern field over the view. Enter selects the components the pattern
+     * typed there matches, as selectByPattern() does, and closes it; Escape closes it.
+     **/
+    void openPatternSelect();
+
+    /**
+     * @brief Replaces the component selection with what the group @p pattern selects in the
+     * geometry shown, in the pick mode's type, or points while prims are picked. False with
+     * @p error set for a malformed pattern or when no geometry is shown.
+     **/
+    bool selectByPattern(const std::string& pattern, std::string* error);
+
+    // Selects what pattern matches in detail, as selectByPattern() does.
+    bool applyPattern(const GeoDetail& detail, const std::string& pattern, std::string* error);
 
     // The component of the pick mode nearest pos (widget coordinates); busy as for pickPrimAt().
     GeoComponentSelection pickComponentsAt(const QPoint& pos, bool* busy = nullptr);
@@ -1370,12 +1763,26 @@ public:
     GeoComponentSelection pickComponentsIn(const QRect& rect, bool* busy = nullptr);
 
     /**
-     * @brief Sets the function that names the node whose transform handles are drawn while the
-     * transform widget shows none on the selection: a USDEditTransform with its settings panel
-     * open, or null for none. Dragging a handle sets the node's Translate, Rotate or Scale once,
-     * at the release, as one undoable edit.
+     * @brief Sets the function that names the node being edited: the node, with its settings
+     * panel open, whose plug-in offers a handle tool (NodeViewerContext::registerHandleTool()),
+     * or null for none. Only the node handle tool (SceneTransform::eToolNodeHandle) draws that
+     * node's handle; it cannot be chosen while there is none, and gives way to Select when the
+     * node's panel closes. Dragging a USDEditTransform's handle sets the node's Translate, Rotate
+     * or Scale once, at the release, as one undoable edit.
      **/
     void setTransformNodeProvider(const std::function<NodePtr()>& provider);
+
+    // The node the provider names now, null for none.
+    NodePtr getHandleNode() const;
+
+    /**
+     * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
+     * naming it: a registered handle tool the view cannot draw would enable the node handle tool
+     * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
+     * only on a stage, a geometry node's only on geometry and only while it has one to offer (a
+     * camera projection GeoUVProject has none).
+     **/
+    bool drawsHandleOf(const NodePtr& node) const;
 
     /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
@@ -1396,8 +1803,81 @@ public:
 
     void setTransformPivot(int pivot);
 
+    /**
+     * @brief The selection handles' options, as SceneViewportRenderer has them. The handle scale
+     * is also saved as the Viewer 3D Handle Size preference. Refused while a handle is dragged.
+     **/
+    void setTransformPivotMode(bool pivotMode);
+
+    void setTransformHandleScale(double scale);
+
+    void setTransformPersistent(bool persistent);
+
+    void setTransformDetached(bool detached);
+
+    /**
+     * @brief Keys every transform knob the selection's handles drive at the current frame, as one
+     * undo step; with none to key, shows a message over the view instead. Returns whether any
+     * knob was keyed.
+     **/
+    bool keyTransforms();
+
+    /**
+     * @brief The actions the view's bars and its context menu share, so both always show one state:
+     * one per transform tool and per draw mode (named after their script names), the proxy, render
+     * and guide purposes, one per lighting mode, and Show Grid. Their shortcuts only show in menus;
+     * the keys themselves go through the view's own key handling.
+     **/
+    const QList<QAction*>& getTransformToolActions() const;
+    // One per transform space and per pivot, named after their script names.
+    const QList<QAction*>& getTransformSpaceActions() const;
+    const QList<QAction*>& getTransformPivotActions() const;
+    // Pivot Mode, Persistent Handle and Detached Handle.
+    const QList<QAction*>& getTransformOptionActions() const;
+    const QList<QAction*>& getDrawModeActions() const;
+    const QList<QAction*>& getPurposeActions() const;
+    const QList<QAction*>& getLightingActions() const;
+    QAction* getShowGridAction() const;
+    // Snapping, then its Grid and Increments modes, named snap, snapGrid and snapIncrements.
+    const QList<QAction*>& getSnapActions() const;
+
+    /**
+     * @brief Snapping, and its mode, as the Viewer 3D Snap preferences, shared by every scene
+     * viewer. A drag snaps to increments while Ctrl is down, and the other way from the preference
+     * while the snap hold key is down; isSnapping() says how a drag without Ctrl would snap now.
+     **/
+    void setSnap(bool snap);
+    void setSnapMode(int mode);
+    bool isSnapping() const;
+    void setSnapHeld(bool held);
+
+    // Gives the shared actions the keys bound to them now, for a menu about to show them.
+    void refreshActionShortcuts();
+
+    /**
+     * @brief Empties menu and fills it with the context menu's Renderer, Look Through, View or
+     * Clipping entries as the view stands now, for a bar to rebuild each time its menu opens.
+     **/
+    void populateRendererMenu(QMenu* menu);
+    void populateLookThroughMenu(QMenu* menu);
+    void populateViewMenu(QMenu* menu);
+    void populateClippingMenu(QMenu* menu);
+
+    // Called with the context menu before it opens, to add entries the view does not own.
+    void setContextMenuExtender(const std::function<void(QMenu*)>& extend);
+
     // The node whose scene is shown: new cameras are placed near it, in its group.
     void setViewedNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief The Viewer node whose polygon budget knobs the view reads, and what runs an edit of
+     * them from the view's menu as one undoable entry. Without a node there is no budget.
+     **/
+    void setPolygonBudgetKnobs(const std::function<NodePtr()>& viewerNode,
+                               const std::function<void(const QString& text, const std::function<void()>& apply)>& edit);
+
+    // Reads the polygon budget knobs again after one changed.
+    void refreshPolygonBudget();
 
     /**
      * @brief What the selection is used for. setOnNodeBlocker says why setOnNode can't take the
@@ -1530,6 +2010,10 @@ public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
+    // A slot, so that scripts reach it through the meta object; natronSceneFramedBounds then
+    // holds the bounds it framed.
+    void frameScene();
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -1623,6 +2107,13 @@ Q_SIGNALS:
     // Whenever the natronSceneSamples family of properties is published.
     void refineStateChanged();
 
+    /**
+     * @brief The draw mode, grid, purposes, lighting, transform tool, space or pivot, renderer,
+     * camera looked through, view mode, view lock or automatic clipping changed, by key, menu or
+     * bar, or the node being edited (getHandleNode()) changed.
+     **/
+    void displayStateChanged();
+
     // The exposure of the camera looked through changed (getRenderer().getCameraExposure()), or
     // the camera did. Queued after the paint that read it.
     void cameraExposureChanged();
@@ -1661,6 +2152,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
+    void leaveEvent(QEvent* e) override;
     bool event(QEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
@@ -1689,6 +2181,26 @@ private:
 
     void publishRefineState();
 
+    void createDisplayActions();
+
+    /**
+     * @brief Checks the shared actions from the view's state, and emits displayStateChanged() if
+     * that state differs from the last one announced.
+     **/
+    void syncDisplayActions();
+
+    /**
+     * @brief Greys out the Space and Pivot entries meaningless for the handle shown: a geometry
+     * node's has no parent space and no current prim, and without a pivot no pivot to choose.
+     **/
+    void syncTransformChoices();
+
+    // False for the node handle tool while no node offers a handle, so that its key passes on.
+    bool offersTransformTool(int tool) const;
+
+    // Gives the node handle tool way to Select once no node offers a handle and no drag holds it.
+    void leaveNodeHandleToolWithoutNode();
+
     /**
      * @brief Hands the pick mode and component selection to the view's guides and highlight, and
      * mirrors them into natronGeoPickMode ("objects", "points", "edges" or "primitives"),
@@ -1700,8 +2212,10 @@ private:
     // Maps the component selection onto the geometry last synced, for the engine to highlight.
     void refreshComponentHighlight();
 
-    // Starts dragging the transform handle at pos (widget coordinates). False if none is there, or
-    // with busy set if an edit holds the stage and it can't tell.
+    /**
+     * @brief Starts dragging the transform handle at pos (widget coordinates). False if none is there, or with busy set if
+     * an edit holds the stage and it can't tell.
+     **/
     bool beginHandleDrag(const QPoint& pos, bool* busy = nullptr);
 
     void dragHandle(const QPoint& pos);
@@ -1710,21 +2224,63 @@ private:
 
     void highlightHandleAt(const QPoint& pos);
 
+    // The pointer moved to pos with no button down: the hover highlight is picked again when due.
+    void hoverMoved(const QPoint& pos);
+
+    // Picks what a click at the pointer would, for the hover highlight, if a pick is due.
+    void pickHover();
+
+    // Clears the hover highlight; with suspend, none is picked until the next release.
+    void clearHover(bool suspend);
+
+    // Schedules the next hover pick in delayMs, none for a negative delay.
+    void scheduleHover(int delayMs);
+
     // Writes the change of the op handle drag under way to its node, as one undo step.
-    bool commitOpHandleDrag(double change);
+    bool commitOpHandleDrag(const SceneTransform::Change& drag);
 
     /**
-     * @brief Draws translate handles at the centre of the picked components while the view shows
-     * a GeoEdit node whose edits apply to the geometry shown, and none otherwise.
+     * @brief Draws handles on the frame of the picked components' first piece, as the GeoEdit's
+     * transform space sets it, while the view shows a GeoEdit node whose edits apply to the
+     * geometry shown, and none otherwise.
      **/
     void refreshComponentHandles();
 
+    // Colours the points the component drag under way reaches by their weight, when it has a soft radius.
+    void showComponentFalloff();
+
     /**
-     * @brief Writes the component drag under way, moved by change, to its GeoEdit's edits: with
+     * @brief Writes the component drag under way, by change, to its GeoEdit's edits: each piece
+     * follows the handles in its own frame, or moves along its normals for the peak handle. With
      * @p commit, as one undo step (restoring the edits from before the drag when change moves
      * nothing), else without one, as a live preview. True if a commit wrote an edit.
      **/
-    bool writeComponentDrag(double change, bool commit);
+    bool writeComponentDrag(const SceneTransform::Change& change, bool commit);
+
+    /**
+     * @brief The geometry node handle the tool and the Preferences' transform target pick: the
+     * open panel's node for the node handle tool; otherwise the Owner policy's GeoTransform, the
+     * open GeoTransform, or for Always Edit the viewed GeoTransform whose group is exactly the
+     * selection, else a handle at the selection's centre with @p creates set, for a GeoTransform
+     * made on release. False with @p problem set when the policy finds nothing to move.
+     **/
+    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates, QString* problem) const;
+
+    // Draws the handle resolveGeoHandle() finds, and none otherwise; a status message says why none.
+    // Picked GeoEdit components' own handles take precedence, with no message. The resolution is
+    // kept until the view, the selection, the tool, the policy, the frame or the nodes it read change.
+    void refreshGeoHandles();
+
+    // Remembers the handle and the knobs it binds as they are when its drag starts.
+    void beginGeoDrag();
+
+    /**
+     * @brief Writes the geometry handle drag under way, moved by change, to the knobs it binds,
+     * auto-keying animated ones: with @p commit as one undo step, creating the GeoTransform first
+     * when the drag makes one, else without one, as a live preview. A change that moves nothing
+     * restores what the drag wrote. True if a commit wrote an edit.
+     **/
+    bool writeGeoDrag(const SceneTransform::Change& change, bool commit);
 
     /**
      * @brief Mirrors the handles drawn into natronSceneTransformHandles (handle, x, y in widget
@@ -1733,6 +2289,9 @@ private:
      * natronSceneTransformPivot.
      **/
     void publishTransformState();
+
+    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode.
+    void publishSnapState();
 
     // Forgets the mouse gesture under way.
     void clearGesture();
@@ -1754,6 +2313,12 @@ private:
     void endCameraLock();
 
     void showContextMenu(const QPoint& globalPos);
+
+    // The menu of the transform handle's options, for a right click on the handle.
+    void showHandleMenu(const QPoint& globalPos);
+
+    // Shows message over the view for a few seconds.
+    void showTransformMessage(const QString& message);
 
     // A menu of the cameras at paths, under the pointer: the one picked is looked through, locked.
     void showLockCameraMenu(const std::vector<std::string>& paths);
@@ -1795,6 +2360,10 @@ private:
     // A restore's load set stops standing in for loads the stage has yet to take.
     void forgetRestoredLoads();
     void publishDrawStats();
+    void publishBudget();
+    void onCameraIdle();
+    void editPolygonBudgetKnob(const char* name, const QString& text, double value);
+    void addPolygonBudgetMenu(QMenu* menu);
 
     void onBackgroundFrameDone();
 
@@ -1846,16 +2415,44 @@ private:
 
     // Main thread: something that held the stage has let go; carries out the input that found it held.
     void serviceDeferredInput();
+    // Main thread: a queued pick waits for the stage to be drawn; asks for the frame or retry that
+    // brings it.
+    void awaitFill();
 
     // Runs fn with the engine's context current, on whichever thread that context lives.
     void runWithEngineContext(const std::function<void()>& fn);
 
     // Draws the composing status over what the framebuffer has, or the background if it has no scene.
     void paintComposingStatus();
+    void noteBlankPaint();
 
-    void paintStaleCue(QPainter& painter);
+    // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
+    enum StaleWorkEnum {
+        eStaleWorkNone,
+        eStaleWorkLoading,
+        eStaleWorkBudget,
+        eStaleWorkDrawStates,
+        eStaleWorkScene,
+        eStaleWorkRendering
+    };
+
+    StaleWorkEnum staleWork() const;
+
+    // The stale cue's line for work, empty for eStaleWorkNone.
+    QString staleWorkText(StaleWorkEnum work) const;
+
+    // Puts the stale cue's widgets over the view, and hands them the cue to draw.
+    void placeStaleCue();
 
     void publishGeoBounds();
+
+    /**
+     * @brief For scripts: the guide prims of the geometry display as natronGeoGuides (name to
+     * count, width and points version), the labels painted of each kind as natronGeoLabelKinds,
+     * their line height as natronGeoLabelHeight and, while natronGeoPublishLabels is set, each
+     * label's kind, text and position as natronGeoLabelList.
+     **/
+    void publishGeoMarkers(const GeoLabelPaint& paint);
 
     // Publishes natronGeoPick for the selected prims and the geometry synced last.
     void publishGeoPick();

@@ -146,9 +146,27 @@ struct GpuDeviceInfo {
     // R32G32B32A32_SFLOAT and R32_SFLOAT. The stores are required because a raster's storage buffers are bound
     // to both stages and may be written from either. Raster users take their CPU path when it is false.
     bool rasterFloatBlend = false;
+    // The geometryShader feature, enabled whenever the device offers it. A fragment shader reads the id of its
+    // triangle through the Geometry capability, which needs it.
+    bool geometryShader = false;
+    // graphicsQueue, dynamicRendering, vertexPipelineStores, fragmentStores and geometryShader, plus D32_SFLOAT as
+    // a depth attachment and R32G32_UINT and R32G32B32A32_UINT as colour attachments that can be cleared and
+    // copied from: what a visibility buffer of instance and triangle ids behind a depth test needs. The uint
+    // formats are never blended, so it does not imply rasterFloatBlend. Raster users take their CPU path when it
+    // is false.
+    bool rasterVisibility = false;
+    // Vulkan 1.2 hostQueryReset, enabled whenever the device offers it: query pools reset with vkResetQueryPool
+    // from the host instead of through a submission waited for.
+    bool hostQueryReset = false;
+    // VK_EXT_conditional_rendering with its conditionalRendering feature, enabled whenever the device offers it,
+    // which also gives every pooled buffer the conditional-rendering usage. NATRON_GPU_NO_CONDITIONAL_RENDERING=1
+    // forces false.
+    bool conditionalRendering = false;
     // Without it an indirect draw of several commands is recorded as one draw per command.
     bool multiDrawIndirect = false;
     uint32_t maxDrawIndirectCount = 1;
+    // The widest and tallest 2D image, attachments included; the Vulkan minimum until the device reports its own.
+    uint32_t maxImageDimension2D = 4096;
 
     // Effective values: the device limit, or the GpuDeviceOptions override when that is smaller.
     uint64_t maxStorageBufferRange = 0;
@@ -244,6 +262,9 @@ public:
     // VK_KHR_deferred_host_operations with bufferDeviceAddress, and they were enabled, which also makes VMA allocate
     // with device addresses. NATRON_GPU_NO_RAY_QUERY=1 forces false.
     bool supportsRayQuery() const { return info_.rayQuery; }
+    bool supportsConditionalRendering() const { return info_.conditionalRendering; }
+    PFN_vkCmdBeginConditionalRenderingEXT beginConditionalRenderingFn() const { return beginConditionalRendering_; }
+    PFN_vkCmdEndConditionalRenderingEXT endConditionalRenderingFn() const { return endConditionalRendering_; }
 
     bool isLost() const { return lost_.load(std::memory_order_acquire); }
 
@@ -301,6 +322,8 @@ public:
     void finishRetiring();
 
     bool hasRetiringWork() const { return retiringCount_.load(std::memory_order_acquire) != 0; }
+    // Fences every device of the process is retiring now, for profiles.
+    static size_t retiringFencesInProcess();
 
     // Runs `destroy` once every fence retiring now has been reaped, as what it destroys may be used by their work, or
     // at once when none is retiring.
@@ -348,6 +371,8 @@ private:
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
+    PFN_vkCmdBeginConditionalRenderingEXT beginConditionalRendering_ = nullptr;
+    PFN_vkCmdEndConditionalRenderingEXT endConditionalRendering_ = nullptr;
     VmaAllocator allocator_ = nullptr;
     uint32_t memoryHeapCount_ = 0;
 
@@ -370,6 +395,7 @@ private:
     std::vector<Retiring> retiring_;
     uint64_t nextRetiringSerial_ = 0;
     std::atomic<size_t> retiringCount_ { 0 };
+    void setRetiringCount(size_t count);
     // What reaped entries held, released by the next releaseReaped().
     std::vector<std::shared_ptr<void>> reaped_;
     std::atomic<size_t> reapedCount_ { 0 };

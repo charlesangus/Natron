@@ -8,7 +8,9 @@
 #                 or the per-node chains ccchain | blurchain | xfchain | mergechain | mergesrcchain,
 #                 or the fixed GPU-region graphs gtg (Grade -> Transform with motion blur -> Grade) and
 #                 gebg (Grade -> Erode -> Blur -> Grade), and node (BENCH_NODE alone) and gxg (Grade -> BENCH_NODE
-#                 -> Grade); BENCH_N is ignored by these four
+#                 -> Grade); BENCH_N is ignored by these four,
+#                 or the expression graphs exprchain | exprfan | exprmixed (N Grades whose Gain is an expression;
+#                 see README "Expression evaluation"), which also time every expression knob cold and warm
 #   BENCH_NODE    the node of the node and gxg topologies: transform (animated, motion blur per BENCH_MOTION_BLUR)
 #                 | blur (BENCH_BLUR_SIZE, BENCH_BLUR_FILTER) | erode (BENCH_ERODE_SIZE) | chromakeyer | edgedetect
 #   BENCH_N       approximate number of processing nodes
@@ -45,6 +47,9 @@
 #   BENCH_COMP    path of an .ntpz to load instead of building a topology (BENCH_TOPO=ntp); its Write node is
 #                 pointed at BENCH_RENDER_DIR, and BENCH_SIZE other than uhd adds a project format of that size
 #   BENCH_HOLD    seconds to sleep before rendering, so a sampler can attach (default 0)
+#   BENCH_SHADER_NETWORK  knob-first | every-attribute-a-port: before the topology, also builds the
+#                 50-node port network of tools/bench/shader_node_bench.py in an unconnected Group, so the
+#                 comp edits run with a network in the project. Needs NATRON_GUI_TEST_NODES=1
 #   BENCH_DRY_RUN 1 builds the graph against stand-in objects and prints the planned nodes without
 #                 Natron (python3 tools/bench/graph_bench.py on the host); nothing is rendered
 
@@ -76,6 +81,10 @@ if DRY_RUN:
 
         def setValueAtTime(self, *args):
             pass
+
+        def setExpression(self, expr, has_ret, dimension):
+            self.value = expr
+            return True
 
     class _Shapes(object):
         def createEllipse(self, *args):
@@ -155,8 +164,13 @@ HOLD = float(os.environ.get("BENCH_HOLD", "0"))
 SETTINGS = os.environ.get("BENCH_SETTINGS", "")
 WORK = os.environ.get("BENCH_WORK", os.path.join(os.getcwd(), "build", "bench", "work"))
 PLATES = os.environ.get("BENCH_PLATES_DIR") or os.path.join(os.getcwd(), "build", "bench", "fixtures")
-# Explicit names bypass the default unique-name search; BENCH_NAMED=0 measures that path.
-NAMED = os.environ.get("BENCH_NAMED", "1") != "0"
+SHADER_NETWORK = os.environ.get("BENCH_SHADER_NETWORK", "")
+if SHADER_NETWORK not in ("", "knob-first", "every-attribute-a-port"):
+    raise SystemExit("BENCH_SHADER_NETWORK must be knob-first or every-attribute-a-port, got %r" % SHADER_NETWORK)
+EXPR_TOPOS = ("exprchain", "exprfan", "exprmixed")
+# Explicit names bypass the default unique-name search; BENCH_NAMED=0 measures that path. The
+# expression graphs always name their nodes, so naming cost stays out of their figures.
+NAMED = os.environ.get("BENCH_NAMED", "1") != "0" or TOPO in EXPR_TOPOS
 LAST_FRAME = 1 + FRAMES + max(RANGE, 0) + 1
 if SESSION:
     LAST_FRAME = max(LAST_FRAME, JUMP_FRAME, SESSION_FRAME + PLAYBACK_FRAMES) + 1
@@ -579,6 +593,91 @@ def build_comp():
     return out
 
 
+# (param, kind) of every expression the expression graphs set, in creation order: an expression only
+# references nodes made before it, so evaluating in this order finds each reference already computed.
+expr_knobs = []
+EXPR_KNOB = "white"
+
+
+def expr_grade(inp, kind, expr):
+    n = make("Grade")
+    n.connectInput(0, inp)
+    p = param(n, EXPR_KNOB)
+    if not p.setExpression(expr, False, 0):
+        raise RuntimeError("could not set %s.%s = %r" % (n.getScriptName(), EXPR_KNOB, expr))
+    expr_knobs.append((p, kind))
+    return n
+
+
+def ref(node):
+    return "%s.%s.getValue(0)" % (node.getScriptName(), EXPR_KNOB)
+
+
+def build_exprchain():
+    out = expr_grade(source(0), "frame", "1 + 0.1 * sin(frame)")
+    for _ in range(1, N):
+        out = expr_grade(out, "sibling", "%s * 1.001" % ref(out))
+    return out
+
+
+def build_exprfan():
+    master = expr_grade(source(0), "frame", "sin(frame / 10)")
+    out = master
+    for _ in range(1, N):
+        out = expr_grade(out, "sibling", ref(master))
+    return out
+
+
+def build_exprmixed():
+    out = source(0)
+    for i in range(N):
+        kind = ("constant", "frame", "sibling", "clamp")[i % 4]
+        if kind == "constant":
+            expr = "2.0 * 0.5"
+        elif kind == "frame":
+            expr = "1 + 0.1 * sin(frame)"
+        elif kind == "sibling":
+            expr = ref(out)
+        else:
+            expr = "min(max(%s * 1.01, 0.5), 2.0)" % ref(out)
+        out = expr_grade(out, kind, expr)
+    return out
+
+
+def time_expressions():
+    """Times getValueAtTime on every expression knob, cold then warm, at FRAMES frames."""
+    # The result cache is keyed on time, so frames past the rendered range start cold without
+    # touching the expressions (re-setting one would also recompile it).
+    times = [LAST_FRAME + 1 + k for k in range(max(FRAMES, 1))]
+    cold_ns = warm_ns = 0
+    kind_ns = {}
+    kind_evals = {}
+    clock = time.perf_counter_ns
+    for t in times:
+        for p, kind in expr_knobs:
+            t0 = clock()
+            p.getValueAtTime(t, 0)
+            dt = clock() - t0
+            cold_ns += dt
+            kind_ns[kind] = kind_ns.get(kind, 0) + dt
+            kind_evals[kind] = kind_evals.get(kind, 0) + 1
+        for p, _ in expr_knobs:
+            t0 = clock()
+            p.getValueAtTime(t, 0)
+            warm_ns += clock() - t0
+    evals = len(times) * len(expr_knobs)
+    if not evals:
+        return {}
+    return {
+        "expr_evals": evals,
+        "expr_cold_us_per_eval": round(cold_ns / 1000.0 / evals, 3),
+        "expr_warm_us_per_eval": round(warm_ns / 1000.0 / evals, 3),
+        "expr_cold_ms_per_frame": round(cold_ns / 1e6 / len(times), 3),
+        "expr_by_kind": dict((k, round(kind_ns[k] / 1000.0 / kind_evals[k], 3)) for k in sorted(kind_ns)),
+        "expr_frames": times,
+    }
+
+
 # Knob changed between re-renders: node kind -> (param, value for the k-th change). Every value is new, so
 # a content-hash cache can never serve a re-render from an earlier one.
 NODE_TWEAKS = {
@@ -593,6 +692,87 @@ COMP_TWEAKS = {
     "cg_multipass": ("glow_thresh", "offset", (-0.4, -0.4, -0.4, 0.0)),
     "defocus_retime": ("plate_grade", "multiply", (1.1, 1.0, 0.9, 1.0)),
 }
+
+
+PORT_NODE_PREFIX = "test.natron.built-in.PortNode."
+# The targets each port-node kind declares in Engine/Nodes/Test/PortTestNode.cpp, which Python can't read.
+PORT_NODE_TARGETS = {
+    "DwaBaseMaterial": {"moonray"},
+    "Map": {"moonray"},
+    "PrincipledBsdf": {"cycles"},
+    "ImageTexture": {"cycles"},
+}
+# Port names whose attribute a texture or map output can feed; the rest are flags, menus and strings.
+VALUE_PORT_STEMS = ("float", "color", "vector", "pair")
+
+
+def is_value_port(port):
+    stem = port.rstrip("0123456789")
+    return stem in VALUE_PORT_STEMS
+
+
+def build_shader_network():
+    """The network of ShaderNodeCost_Test's Network::build: 5 materials, 10 BSDFs, 5 two-output textures and
+    30 maps, 40 edges. Maps feed the materials round-robin and each texture feeds two BSDFs, so no edge crosses
+    targets; one that did would be refused by the node's connection check."""
+    if DRY_RUN:
+        log("dry run: shader network %s, 50 port nodes in a Group" % SHADER_NETWORK)
+        return None
+    suffix = ".AllPorts" if SHADER_NETWORK == "every-attribute-a-port" else ""
+    group = app.createNode("Group")
+    if group is None:
+        raise RuntimeError("could not create a Group")
+
+    targets = {}
+
+    def kind(name, count):
+        nodes = []
+        for _ in range(count):
+            node = app.createNode(PORT_NODE_PREFIX + name + suffix, -1, group)
+            if node is None:
+                raise RuntimeError("could not create %s%s%s: run with NATRON_GUI_TEST_NODES=1" % (PORT_NODE_PREFIX, name, suffix))
+            targets[node.getScriptName()] = PORT_NODE_TARGETS[name]
+            nodes.append(node)
+        return nodes
+
+    materials = kind("DwaBaseMaterial", 5)
+    bsdfs = kind("PrincipledBsdf", 10)
+    textures = kind("ImageTexture", 5)
+    maps = kind("Map", 30)
+    next_slot = {}
+    outputs = {}
+
+    edges = [0]
+
+    def wire(upstream, output, downstream):
+        name = downstream.getScriptName()
+        if not targets[upstream.getScriptName()] & targets[name]:
+            raise RuntimeError("shader network edge %s -> %s crosses targets (%s vs %s)" % (
+                upstream.getScriptName(), name, sorted(targets[upstream.getScriptName()]), sorted(targets[name])))
+        ports = [p for p in (downstream.getParam("ports").get() or "").split() if is_value_port(p)]
+        slot = next_slot.get(name, 0)
+        next_slot[name] = slot + 1
+        port = ports[slot]
+        index = [downstream.getInputLabel(i) for i in range(downstream.getMaxInputCount())].index(port)
+        if not downstream.connectInput(index, upstream):
+            raise RuntimeError("could not connect %s to %s.%s" % (upstream.getScriptName(), name, port))
+        edges[0] += 1
+        if output:
+            outputs.setdefault(name, []).append("%s=%s" % (port, output))
+
+    for i, node in enumerate(maps):
+        wire(node, "", materials[i % len(materials)])
+    for i, node in enumerate(textures):
+        wire(node, "Alpha", bsdfs[i])
+        wire(node, "Color", bsdfs[i + 5])
+    for node in bsdfs:
+        entries = outputs.get(node.getScriptName())
+        if entries:
+            node.getParam("inputOutputs").set(" ".join(sorted(entries)))
+    if edges[0] != 40:
+        raise RuntimeError("shader network has %d edges, expected 40" % edges[0])
+    log("shader network %s: %d nodes" % (SHADER_NETWORK, len(materials) + len(bsdfs) + len(textures) + len(maps)))
+    return group
 
 
 def make_tweak(session_app):
@@ -830,6 +1010,8 @@ def main_session():
         elif fmt == "uhd":
             app.getProjectParam("outputFormat").set("UHD_4K")
         app.getProjectParam("frameRange").set(1, LAST_FRAME)
+        if SHADER_NETWORK:
+            build_shader_network()
         root = {"node": build_node, "gxg": build_gxg}[TOPO]()
         if DRY_RUN:
             log("dry run: session %s %s nodes=%d %s" % (SESSION, TOPO, sum(counts.values()), json.dumps(counts, sort_keys=True)))
@@ -850,7 +1032,7 @@ def main_session():
     result = {
         "topo": TOPO, "comp": os.path.basename(COMP) if COMP else None, "bench_node": NODE if TOPO in ("node", "gxg") else None,
         "res": RES, "size": CUSTOM_SIZE, "session": SESSION, "label": LABEL, "setup_s": round(setup_s, 4),
-        "renders": marks, "settings": SETTINGS, "rss_peak_mb": vm("VmHWM"), "cpus": os.cpu_count(),
+        "renders": marks, "settings": SETTINGS, "shader_network": SHADER_NETWORK or None, "rss_peak_mb": vm("VmHWM"), "cpus": os.cpu_count(),
         "mem_total_mb": mem_total_mb(), "output_bytes": output_bytes, "output_frames": output_files,
         "load1_start": pressure_start["load1"],
     }
@@ -884,7 +1066,10 @@ def main():
                 "rambound": build_rambound, "deepcomp": build_deepcomp, "ccchain": build_ccchain,
                 "blurchain": build_blurchain, "xfchain": build_xfchain, "mergechain": build_mergechain,
                 "mergesrcchain": build_mergesrcchain, "gtg": build_gtg, "gebg": build_gebg,
-                "node": build_node, "gxg": build_gxg}
+                "node": build_node, "gxg": build_gxg, "exprchain": build_exprchain, "exprfan": build_exprfan,
+                "exprmixed": build_exprmixed}
+    if SHADER_NETWORK:
+        build_shader_network()
     t0 = time.time()
     root = builders[TOPO]()
     build_s = time.time() - t0
@@ -940,11 +1125,13 @@ def main():
         first = first_timed + FRAMES
         range_wall, range_cpu, range_io = render(writer, first, first + RANGE - 1)
     pressure_end = load_pressure()
+    expr_fields = time_expressions() if TOPO in EXPR_TOPOS else {}
 
     stats_fields = render_stats(writer) if os.environ.get("BENCH_RENDER_STATS") == "1" else {}
     med = statistics.median(walls) if walls else None
     result = {
         "topo": TOPO,
+        "shader_network": SHADER_NETWORK or None,
         "n": N,
         "nodes": n_nodes,
         "res": RES,
@@ -986,6 +1173,10 @@ def main():
     # The top-level IO fields cover the timed frames, like frame_wall_s.
     result.update(io_sum(ios))
     result.update(stats_fields)
+    if expr_fields:
+        result.update(expr_fields)
+        # Unlike the host's cpus, this is the affinity-limited count the process may run on.
+        result["cpu_count"] = len(os.sched_getaffinity(0))
     line = json.dumps(result)
     log("RESULT " + line)
     if OUT:

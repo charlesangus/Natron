@@ -27,8 +27,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "Engine/Nodes/Scene/SceneTeardown.h"
@@ -38,14 +41,26 @@
 #undef emit
 #endif
 #include <pxr/base/gf/bbox3d.h>
+#include <pxr/base/gf/matrix3d.h>
 #include <pxr/base/gf/range3d.h>
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/boundable.h>
+#include <pxr/usd/usdGeom/capsule.h>
+#include <pxr/usd/usdGeom/cone.h>
+#include <pxr/usd/usdGeom/cube.h>
+#include <pxr/usd/usdGeom/curves.h>
+#include <pxr/usd/usdGeom/cylinder.h>
+#include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdGeom/imageable.h>
+#include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/modelAPI.h>
+#include <pxr/usd/usdGeom/plane.h>
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
+#include <pxr/usd/usdGeom/points.h>
+#include <pxr/usd/usdGeom/sphere.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdGeom/xformable.h>
@@ -62,6 +77,9 @@ namespace {
 // A write waits for every reader, so a pass under the lock stays short.
 const std::chrono::milliseconds kPassBudget(4);
 const std::chrono::milliseconds kPassGap(1);
+// Instances settled between checks for a dropped pass, off the lock.
+const std::size_t kInstanceChunk = 1 << 16;
+const std::size_t kBudgetBoxRowFloats = 12;
 
 // The scene graph's rows, so every row it lists can be boxed.
 Usd_PrimFlagsPredicate
@@ -163,6 +181,168 @@ boundMightVary(const UsdPrim& prim)
 
     return false;
 }
+
+// The topology of a mesh or curve may change with time, and with it the faces it counts.
+bool
+countsMightVary(const UsdPrim& prim)
+{
+    UsdPrimRange range(prim, rowPredicate());
+    for (const UsdPrim& at : range) {
+        const UsdGeomMesh mesh(at);
+        if (mesh && mesh.GetFaceVertexCountsAttr().ValueMightBeTimeVarying()) {
+            return true;
+        }
+        const UsdGeomCurves curves(at);
+        if (curves && curves.GetCurveVertexCountsAttr().ValueMightBeTimeVarying()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Whether the viewer leaves the prim and everything below it out: invisible, or of a purpose it
+// does not draw.
+bool
+notDrawn(const UsdPrim& prim,
+         double time)
+{
+    const UsdGeomImageable imageable(prim);
+
+    if (!imageable) {
+        return false;
+    }
+    TfToken visibility;
+    if (imageable.GetVisibilityAttr().Get(&visibility, UsdTimeCode(time)) && (visibility == UsdGeomTokens->invisible)) {
+        return true;
+    }
+    TfToken purpose;
+    if (imageable.GetPurposeAttr().Get(&purpose) && ((purpose == UsdGeomTokens->guide) || (purpose == UsdGeomTokens->render))) {
+        return true;
+    }
+
+    return false;
+}
+
+// Instancers inside prototypes count this deep, and draw nothing deeper.
+const int kMaxInstancerNesting = 8;
+
+U64 subtreeFaces(const UsdPrim& root, double time, int depth);
+
+std::vector<U64>
+prototypeFaces(const UsdGeomPointInstancer& instancer,
+               double time,
+               int depth,
+               SdfPathVector* paths)
+{
+    SdfPathVector targets;
+    instancer.GetPrototypesRel().GetForwardedTargets(&targets);
+    std::vector<U64> faces;
+    faces.reserve(targets.size());
+    const UsdStageWeakPtr stage = instancer.GetPrim().GetStage();
+    for (const SdfPath& target : targets) {
+        const UsdPrim prototype = stage->GetPrimAtPath(target);
+        faces.push_back(prototype ? subtreeFaces(prototype, time, depth) : 0);
+    }
+    if (paths) {
+        *paths = targets;
+    }
+
+    return faces;
+}
+
+U64
+instancedFaces(const VtIntArray& protoIndices,
+               const std::vector<bool>& mask,
+               const std::vector<U64>& faces)
+{
+    U64 total = 0;
+
+    for (std::size_t index = 0; index < protoIndices.size(); ++index) {
+        const int prototype = protoIndices[index];
+        if ((prototype < 0) || (std::size_t(prototype) >= faces.size())) {
+            continue;
+        }
+        if (!mask.empty() && ((index >= mask.size()) || !mask[index])) {
+            continue;
+        }
+        total += faces[prototype];
+    }
+
+    return total;
+}
+
+U64
+subtreeFaces(const UsdPrim& root,
+             double time,
+             int depth)
+{
+    U64 total = 0;
+    UsdPrimRange range(root, rowPredicate());
+
+    for (UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+        const UsdPrim& prim = *it;
+        if (notDrawn(prim, time) || !prim.IsLoaded()) {
+            it.PruneChildren();
+            continue;
+        }
+        const UsdGeomPointInstancer instancer(prim);
+        if (instancer) {
+            it.PruneChildren();
+            if (depth < kMaxInstancerNesting) {
+                VtIntArray protoIndices;
+                instancer.GetProtoIndicesAttr().Get(&protoIndices, UsdTimeCode(time));
+                total += instancedFaces(protoIndices, instancer.ComputeMaskAtTime(UsdTimeCode(time)), prototypeFaces(instancer, time, depth + 1, nullptr));
+            }
+            continue;
+        }
+        if (prim.IsA<UsdGeomGprim>()) {
+            total += SceneDrawBoxes::gprimFaces(prim, time);
+        }
+    }
+
+    return total;
+}
+
+enum UnitStepEnum {
+    eUnitStepWalk,
+    eUnitStepPrune,
+    eUnitStepUnit,
+    eUnitStepUnitPrune
+};
+
+// What the units pass does at a prim whose ancestors the rules draw. A rule of the prim's own
+// decides it; without one, a Children parent makes it a box.
+UnitStepEnum
+unitStep(const SceneDrawFilter::Rules& rules,
+         const UsdPrim& prim,
+         double time)
+{
+    const SdfPath& path = prim.GetPath();
+    const SceneDrawFilter::Rules::const_iterator found = rules.find(path);
+
+    if (found != rules.end()) {
+        if ((found->second == SceneDrawFilter::eRuleHide) || (found->second == SceneDrawFilter::eRuleHidden)) {
+            return eUnitStepPrune;
+        }
+    } else {
+        const SceneDrawFilter::Rules::const_iterator parent = rules.find(path.GetParentPath());
+        if ((parent != rules.end()) && (parent->second == SceneDrawFilter::eRulePassThrough)) {
+            return eUnitStepPrune;
+        }
+    }
+    if (notDrawn(prim, time)) {
+        return eUnitStepPrune;
+    }
+    if (!prim.IsLoaded() || prim.IsA<UsdGeomPointInstancer>()) {
+        return eUnitStepUnitPrune;
+    }
+    if (prim.IsA<UsdGeomGprim>()) {
+        return eUnitStepUnit;
+    }
+
+    return eUnitStepWalk;
+}
 } // anon namespace
 
 SceneDrawBoxes::SceneDrawBoxes(const StageReader& reader,
@@ -198,7 +378,9 @@ SceneDrawBoxes::setRules(const SceneDrawFilter::Rules& rules)
         }
         _rules = rules;
         ++_generation;
+        ++_drawnGeneration;
         ++_contentGeneration;
+        ++_editGeneration;
     }
     _changed.notify_all();
 }
@@ -213,24 +395,206 @@ SceneDrawBoxes::setTime(double time)
         }
         _time = time;
         ++_generation;
+        ++_drawnGeneration;
     }
     _changed.notify_all();
 }
 
 void
-SceneDrawBoxes::setStageVersion(U64 version)
+SceneDrawBoxes::setStageVersion(U64 version,
+                                U64 loadVersion)
 {
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        if (version == _stageVersion) {
+        if ((version == _stageVersion) && (loadVersion == _loadVersion)) {
             return;
         }
+        // Hydra holds back what a load brings while a budget is in place, so a budget solved
+        // before the load still stands for what is drawn.
+        if (version != _stageVersion) {
+            ++_drawnGeneration;
+            ++_editGeneration;
+        }
         _stageVersion = version;
+        _loadVersion = loadVersion;
         ++_generation;
         ++_contentGeneration;
     }
     _changed.notify_all();
 }
+
+void
+SceneDrawBoxes::setCounting(bool counting)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (counting == _counting) {
+            return;
+        }
+        _counting = counting;
+        ++_generation;
+        ++_drawnGeneration;
+        if (!counting) {
+            ++_contentGeneration;
+            ++_editGeneration;
+            _units.reset();
+        }
+    }
+    _changed.notify_all();
+}
+
+void
+SceneDrawBoxes::setCamera(const Camera& camera)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    _camera = camera;
+}
+
+SceneDrawBoxes::Camera
+SceneDrawBoxes::getCamera() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _camera;
+}
+
+U64
+SceneDrawBoxes::requestBudget(const Camera& camera,
+                              const SceneViewBudget::Settings& settings)
+{
+    U64 serial = 0;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        serial = ++_budgetSerial;
+        _budgetPending = true;
+        _budgetLive = true;
+        _budgetCamera = camera;
+        _budgetSettings = settings;
+        _budgetRequestedAt = std::chrono::steady_clock::now();
+        _camera = camera;
+        if (!_counting) {
+            _counting = true;
+            ++_generation;
+            ++_drawnGeneration;
+        }
+    }
+    _changed.notify_all();
+
+    return serial;
+}
+
+void
+SceneDrawBoxes::cancelBudget()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    ++_budgetSerial;
+    _budgetPending = false;
+    _budgetLive = false;
+}
+
+void
+SceneDrawBoxes::stopBudget()
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        ++_budgetSerial;
+        _budgetPending = false;
+        _budgetLive = false;
+        _budget.reset();
+    }
+    if (_published) {
+        _published();
+    }
+}
+
+SceneDrawBoxes::BudgetPtr
+SceneDrawBoxes::getBudget() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _budget;
+}
+
+bool
+SceneDrawBoxes::waitForBudget(U64 serial,
+                              std::chrono::milliseconds timeout) const
+{
+    std::unique_lock<std::mutex> lock(_mutex);
+
+    return _changed.wait_for(lock, timeout, [&]() { return _budget && (_budget->serial >= serial); });
+}
+
+bool
+SceneDrawBoxes::budgetDue() const
+{
+    return _budgetPending && _units && (_units->drawnGeneration == _drawnGeneration);
+}
+
+void
+SceneDrawBoxes::solveBudget()
+{
+    std::shared_ptr<Budget> budget = std::make_shared<Budget>();
+    BudgetPtr previous;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (!budgetDue()) {
+            return;
+        }
+        _budgetPending = false;
+        budget->serial = _budgetSerial;
+        budget->camera = _budgetCamera;
+        budget->settings = _budgetSettings;
+        budget->units = _units;
+        budget->requestedAt = _budgetRequestedAt;
+        previous = _budget;
+    }
+    // Hysteresis holds only against a result for the same settings and draw states: a unit a draw
+    // state or load brings back has no decision of its own in the previous result to hold.
+    const bool comparable = previous && previous->units && (previous->units->contentGeneration == budget->units->contentGeneration)
+        && (previous->settings.limit == budget->settings.limit)
+        && (previous->settings.countWholeScene == budget->settings.countWholeScene)
+        && (previous->settings.cullDistance == budget->settings.cullDistance)
+        && (previous->settings.fractionDistance == budget->settings.fractionDistance)
+        && (previous->settings.fractionPercent == budget->settings.fractionPercent);
+    const std::chrono::steady_clock::time_point solveStart = std::chrono::steady_clock::now();
+    budget->solveStartedAt = solveStart;
+    budget->result = SceneViewBudget::solve(budget->units->units, budget->camera, budget->settings,
+                                            comparable ? previous->result : SceneViewBudget::Result());
+    budget->filter = SceneDrawFilter::budgetFrom(budget->result, budget->units->units);
+    const std::chrono::steady_clock::time_point boxesStart = std::chrono::steady_clock::now();
+    budget->solveMs = std::chrono::duration<double, std::milli>(boxesStart - solveStart).count();
+    const U64 serial = budget->serial;
+    const auto stale = [this, serial]() {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return (serial != _budgetSerial) || _quit;
+    };
+    if (!buildBudgetBoxes(budget->result, budget->units->units, budget->camera, stale, &budget->budgetBoxSet)) {
+        if (!_quit) {
+            ++_solvesDiscarded;
+        }
+
+        return;
+    }
+    budget->boxesMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - boxesStart).count();
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if ((budget->serial != _budgetSerial) || _quit) {
+            if (!_quit) {
+                ++_solvesDiscarded;
+            }
+
+            return;
+        }
+        _budget = budget;
+    }
+    _changed.notify_all();
+    if (_published) {
+        _published();
+    }
+} // SceneDrawBoxes::solveBudget
 
 void
 SceneDrawBoxes::relist()
@@ -238,7 +602,9 @@ SceneDrawBoxes::relist()
     {
         std::lock_guard<std::mutex> lock(_mutex);
         ++_generation;
+        ++_drawnGeneration;
         ++_contentGeneration;
+        ++_editGeneration;
     }
     _changed.notify_all();
 }
@@ -251,12 +617,46 @@ SceneDrawBoxes::getList() const
     return _list;
 }
 
+SceneDrawBoxes::UnitsPtr
+SceneDrawBoxes::getUnits() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _units;
+}
+
+U64
+SceneDrawBoxes::getCountsDiscarded() const
+{
+    return _countsDiscarded;
+}
+
+U64
+SceneDrawBoxes::getUnitsComputed() const
+{
+    return _unitsComputed;
+}
+
+U64
+SceneDrawBoxes::getSolvesDiscarded() const
+{
+    return _solvesDiscarded;
+}
+
 U64
 SceneDrawBoxes::getGeneration() const
 {
     std::lock_guard<std::mutex> lock(_mutex);
 
     return _generation;
+}
+
+U64
+SceneDrawBoxes::getDrawnGeneration() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _drawnGeneration;
 }
 
 bool
@@ -267,6 +667,77 @@ SceneDrawBoxes::waitForList(U64 generation,
 
     return _changed.wait_for(lock, timeout, [&]() { return _list && _list->complete && (_list->generation >= generation); });
 }
+
+bool
+SceneDrawBoxes::waitForUnits(U64 generation,
+                             std::chrono::milliseconds timeout) const
+{
+    std::unique_lock<std::mutex> lock(_mutex);
+
+    return _changed.wait_for(lock, timeout, [&]() { return _units && (_units->generation >= generation); });
+}
+
+U64
+SceneDrawBoxes::gprimFaces(const UsdPrim& prim,
+                           double time)
+{
+    const UsdTimeCode at(time);
+
+    if (prim.IsA<UsdGeomMesh>()) {
+        VtIntArray counts;
+        UsdGeomMesh(prim).GetFaceVertexCountsAttr().Get(&counts, at);
+
+        return counts.size();
+    }
+    if (prim.IsA<UsdGeomBasisCurves>()) {
+        U64 total = 0;
+        const VtIntArray counts = UsdGeomBasisCurves(prim).ComputeSegmentCounts(at);
+        for (const int segments : counts) {
+            total += U64((std::max)(segments, 0));
+        }
+
+        return total;
+    }
+    if (prim.IsA<UsdGeomCurves>()) {
+        VtIntArray counts;
+        UsdGeomCurves(prim).GetCurveVertexCountsAttr().Get(&counts, at);
+        U64 total = 0;
+        for (const int vertices : std::as_const(counts)) {
+            total += U64((std::max)(vertices - 1, 0));
+        }
+
+        return total;
+    }
+    if (prim.IsA<UsdGeomPoints>()) {
+        VtVec3fArray points;
+        UsdGeomPoints(prim).GetPointsAttr().Get(&points, at);
+
+        return points.size();
+    }
+    // Storm draws implicit surfaces as the meshes usdImaging's adapters generate: 10 radial
+    // segments, 10 axial ones on a sphere and 4 per capsule cap.
+    const U64 radial = 10;
+    if (prim.IsA<UsdGeomCube>()) {
+        return 6;
+    }
+    if (prim.IsA<UsdGeomPlane>()) {
+        return 1;
+    }
+    if (prim.IsA<UsdGeomSphere>()) {
+        return radial * 10;
+    }
+    if (prim.IsA<UsdGeomCylinder>()) {
+        return radial * 3;
+    }
+    if (prim.IsA<UsdGeomCone>()) {
+        return radial * 2;
+    }
+    if (prim.IsA<UsdGeomCapsule>()) {
+        return radial * (2 * 4 + 1);
+    }
+
+    return 0;
+} // SceneDrawBoxes::gprimFaces
 
 void
 SceneDrawBoxes::setOrderView(const GfMatrix4d& viewProjection,
@@ -484,6 +955,529 @@ SceneDrawBoxes::pick(const List& list,
     return best;
 } // SceneDrawBoxes::pick
 
+namespace {
+bool
+bitOr(const std::vector<bool>& bits,
+      std::size_t index,
+      bool fallback)
+{
+    return (index < bits.size()) ? bits[index] : fallback;
+}
+
+// Where along the ray from origin, at t = 0, to origin + direction, at t = 1, it enters the box;
+// false if it misses it or enters outside [0, 1].
+bool
+enterBox(const GfVec3d& origin,
+         const GfVec3d& direction,
+         const GfVec3f& min,
+         const GfVec3f& max,
+         double* t)
+{
+    double enter = -std::numeric_limits<double>::infinity();
+    double leave = std::numeric_limits<double>::infinity();
+    for (int axis = 0; axis < 3; ++axis) {
+        if (direction[axis] == 0.) {
+            if ((origin[axis] < min[axis]) || (origin[axis] > max[axis])) {
+                return false;
+            }
+            continue;
+        }
+        double t0 = (min[axis] - origin[axis]) / direction[axis];
+        double t1 = (max[axis] - origin[axis]) / direction[axis];
+        if (t0 > t1) {
+            std::swap(t0, t1);
+        }
+        enter = std::max(enter, t0);
+        leave = std::min(leave, t1);
+        if (enter > leave) {
+            return false;
+        }
+    }
+    if ((enter < 0.) || (enter > 1.)) {
+        return false;
+    }
+    *t = enter;
+
+    return true;
+}
+
+// The marker at centre's normalized device depth if it is within markerPixels of pixel on screen.
+bool
+hitMarker(const GfVec3d& centre,
+          const GfMatrix4d& viewProjection,
+          int width,
+          int height,
+          const GfVec2d& pixel,
+          double markerPixels,
+          double* depth)
+{
+    const GfVec4d clip = GfVec4d(centre[0], centre[1], centre[2], 1.) * viewProjection;
+    if (clip[3] <= 0.) {
+        return false;
+    }
+    const GfVec3d ndc(clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]);
+    if ((ndc[2] < -1.) || (ndc[2] > 1.)) {
+        return false;
+    }
+    const double sx = (ndc[0] + 1.) * 0.5 * width;
+    const double sy = (1. - ndc[1]) * 0.5 * height;
+    if ((std::abs(sx - pixel[0]) > markerPixels) || (std::abs(sy - pixel[1]) > markerPixels)) {
+        return false;
+    }
+    *depth = ndc[2];
+
+    return true;
+}
+} // anon namespace
+
+namespace {
+struct ClusterCell {
+    int level = 0;
+    std::int64_t x = 0;
+    std::int64_t y = 0;
+    std::int64_t z = 0;
+
+    bool operator==(const ClusterCell& other) const
+    {
+        return (level == other.level) && (x == other.x) && (y == other.y) && (z == other.z);
+    }
+};
+
+struct ClusterCellHash {
+    std::size_t operator()(const ClusterCell& cell) const
+    {
+        U64 h = U64(std::uint32_t(cell.level)) * 0x9E3779B97F4A7C15ull;
+        for (const std::int64_t v : { cell.x, cell.y, cell.z }) {
+            h ^= U64(v) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+        }
+
+        return std::size_t(h);
+    }
+};
+
+void
+pushBoxRows(std::vector<float>* rows,
+            const GfVec3f& min,
+            const GfVec3f& size)
+{
+    rows->insert(rows->end(), { size[0], 0.f, 0.f, 0.f, size[1], 0.f, 0.f, 0.f, size[2], min[0], min[1], min[2] });
+}
+
+// The rows of the boxes, then of the markers, each a range when there are any.
+void
+pushGprimRanges(const std::vector<SceneDrawBoxes::Box>& boxes,
+                std::vector<float>* rows,
+                std::vector<SceneDrawBoxes::BudgetBoxRange>* ranges)
+{
+    for (int pass = 0; pass < 2; ++pass) {
+        SceneDrawBoxes::BudgetBoxRange range;
+        range.kind = SceneDrawBoxes::eBudgetBoxRangeGprims;
+        range.bounded = (pass == 0);
+        range.min = GfVec3f(0.f);
+        range.max = range.bounded ? GfVec3f(1.f) : GfVec3f(0.f);
+        range.first = rows->size() / kBudgetBoxRowFloats;
+        for (const SceneDrawBoxes::Box& box : boxes) {
+            if ((box.kind != SceneDrawBoxes::eKindMarker) != range.bounded) {
+                continue;
+            }
+            pushBoxRows(rows, box.min, range.bounded ? GfVec3f(box.max - box.min) : GfVec3f(0.f));
+        }
+        range.count = rows->size() / kBudgetBoxRowFloats - range.first;
+        if (range.count > 0) {
+            ranges->push_back(range);
+        }
+    }
+}
+} // anon namespace
+
+// About five pixels of a 1080-pixel-tall view.
+const double SceneDrawBoxes::kBudgetClusterNdc = 0.01;
+
+bool
+SceneDrawBoxes::buildBudgetBoxes(const SceneViewBudget::Result& result,
+                                 const std::vector<Unit>& units,
+                                 const Camera& camera,
+                                 const std::function<bool()>& stale,
+                                 BudgetBoxSet* budgetBoxSet)
+{
+    *budgetBoxSet = BudgetBoxSet();
+    if (!result.valid) {
+        return true;
+    }
+    std::unordered_set<SdfPath, SdfPath::Hash> hiddenInstances;
+    for (const Unit& unit : units) {
+        if (!unit.nativeInstance.IsEmpty() && (result.isDemoted(unit.path) || result.isCulled(unit.path))) {
+            hiddenInstances.insert(unit.nativeInstance);
+        }
+    }
+    // An instance spans about 2 r focal / d of clip space at distance d, focal being the larger of
+    // the projection's x and y scales.
+    double focal = 0.;
+    if (camera.valid) {
+        for (int column = 0; column < 2; ++column) {
+            const GfMatrix4d& m = camera.viewProjection;
+            focal = (std::max)(focal, GfVec3d(m[0][column], m[1][column], m[2][column]).GetLength());
+        }
+    }
+    std::unordered_map<ClusterCell, std::size_t, ClusterCellHash> cellOf;
+    ClusterCell lastCell;
+    std::size_t lastCellAt = 0;
+    bool lastCellValid = false;
+    std::vector<GfVec3d> clusterMin;
+    std::vector<GfVec3d> clusterMax;
+    std::vector<std::vector<float>> groupRows;
+    std::size_t sinceCheck = 0;
+    for (const Unit& unit : units) {
+        if (++sinceCheck >= kInstanceChunk) {
+            sinceCheck = 0;
+            if (stale()) {
+                return false;
+            }
+        }
+        if (unit.state != SceneViewBudget::eStateDrawn) {
+            continue;
+        }
+        if (!unit.instances) {
+            if (result.isCulled(unit.path)) {
+                continue;
+            }
+            if (result.isDemoted(unit.path) || (!unit.nativeInstance.IsEmpty() && hiddenInstances.count(unit.nativeInstance))) {
+                Box box;
+                box.path = unit.path;
+                box.min = unit.min;
+                box.max = unit.bounded ? unit.max : unit.min;
+                box.kind = unit.bounded ? eKindBox : eKindMarker;
+                budgetBoxSet->boxes.push_back(box);
+            }
+            continue;
+        }
+        const auto found = result.instancers.find(unit.path);
+        if (found == result.instancers.end()) {
+            continue;
+        }
+        const SceneViewBudget::InstancerResult& record = found->second;
+        const Instances& instances = *unit.instances;
+        const Instances::Spheres spheres = instances.prototypeSpheres();
+        // Per prototype, its group's index in budgetBoxSet->groups.
+        std::vector<std::size_t> groupOf(instances.prototypes.size(), std::size_t(-1));
+        for (std::size_t index = 0; index < instances.size(); ++index) {
+            if (++sinceCheck >= kInstanceChunk) {
+                sinceCheck = 0;
+                if (stale()) {
+                    return false;
+                }
+            }
+            if (!instances.draws(index) || bitOr(record.culled, index, false)) {
+                continue;
+            }
+            if (!bitOr(record.demoted, index, false) && bitOr(record.kept, index, true)) {
+                continue;
+            }
+            ++budgetBoxSet->instanceCount;
+            const std::size_t prototype = std::size_t(instances.protoIndices[index]);
+            if (focal > 0.) {
+                GfVec3d centre;
+                double radius = 0.;
+                instances.instanceSphere(spheres, index, &centre, &radius);
+                const double distance = (centre - camera.eye).GetLength();
+                const double cell = kBudgetClusterNdc * distance / focal;
+                if ((2. * radius < cell) && (cell > 0.) && std::isfinite(cell)) {
+                    ClusterCell key;
+                    key.level = int(std::ceil(std::log2(cell)));
+                    const double size = std::ldexp(1., key.level);
+                    key.x = std::int64_t(std::floor(centre[0] / size));
+                    key.y = std::int64_t(std::floor(centre[1] / size));
+                    key.z = std::int64_t(std::floor(centre[2] / size));
+                    const GfVec3d low = centre - GfVec3d(radius);
+                    const GfVec3d high = centre + GfVec3d(radius);
+                    // Instancers mostly list neighbours in a row, and tens of millions of lookups
+                    // would dominate the build.
+                    if (!lastCellValid || !(key == lastCell)) {
+                        const auto made = cellOf.emplace(key, budgetBoxSet->clusters.size());
+                        if (made.second) {
+                            BudgetBoxCluster cluster;
+                            cluster.instancer = unit.path;
+                            cluster.prototype = instances.prototypes[prototype].path;
+                            cluster.instance = index;
+                            budgetBoxSet->clusters.push_back(cluster);
+                            clusterMin.push_back(low);
+                            clusterMax.push_back(high);
+                        }
+                        lastCell = key;
+                        lastCellAt = made.first->second;
+                        lastCellValid = true;
+                    }
+                    for (int axis = 0; axis < 3; ++axis) {
+                        clusterMin[lastCellAt][axis] = (std::min)(clusterMin[lastCellAt][axis], low[axis]);
+                        clusterMax[lastCellAt][axis] = (std::max)(clusterMax[lastCellAt][axis], high[axis]);
+                    }
+                    ++budgetBoxSet->clusters[lastCellAt].count;
+                    continue;
+                }
+            }
+            if (groupOf[prototype] == std::size_t(-1)) {
+                groupOf[prototype] = budgetBoxSet->groups.size();
+                BudgetBoxGroup group;
+                group.instancer = unit.path;
+                group.prototype = instances.prototypes[prototype].path;
+                budgetBoxSet->groups.push_back(std::move(group));
+                BudgetBoxRange range;
+                range.kind = eBudgetBoxRangeGroup;
+                range.min = instances.prototypes[prototype].min;
+                range.max = instances.prototypes[prototype].bounded ? instances.prototypes[prototype].max : range.min;
+                range.bounded = instances.prototypes[prototype].bounded;
+                range.at = groupOf[prototype];
+                budgetBoxSet->ranges.push_back(range);
+                groupRows.emplace_back();
+            }
+            BudgetBoxGroup& group = budgetBoxSet->groups[groupOf[prototype]];
+            std::vector<float>& rows = groupRows[groupOf[prototype]];
+            const GfMatrix4d transform = instances.instanceTransform(index);
+            for (int row = 0; row < 4; ++row) {
+                for (int column = 0; column < 3; ++column) {
+                    rows.push_back(float(transform[row][column]));
+                }
+            }
+            group.indices.push_back(index);
+        }
+    }
+
+    // Gprim boxes, gprim markers, cluster boxes and cluster markers, then the groups.
+    std::vector<BudgetBoxRange> ranges;
+    std::vector<float>& rows = budgetBoxSet->rows;
+    std::size_t total = budgetBoxSet->boxes.size() + budgetBoxSet->clusters.size();
+    for (const BudgetBoxGroup& group : budgetBoxSet->groups) {
+        total += group.indices.size();
+    }
+    rows.reserve(total * kBudgetBoxRowFloats);
+    pushGprimRanges(budgetBoxSet->boxes, &rows, &ranges);
+    for (int pass = 0; pass < 2; ++pass) {
+        BudgetBoxRange range;
+        range.kind = eBudgetBoxRangeClusters;
+        range.bounded = (pass == 0);
+        range.min = GfVec3f(0.f);
+        range.max = range.bounded ? GfVec3f(1.f) : GfVec3f(0.f);
+        range.first = rows.size() / kBudgetBoxRowFloats;
+        for (std::size_t at = 0; at < budgetBoxSet->clusters.size(); ++at) {
+            const GfVec3f low(clusterMin[at]);
+            const GfVec3f size(clusterMax[at] - clusterMin[at]);
+            if ((size != GfVec3f(0.f)) != range.bounded) {
+                continue;
+            }
+            budgetBoxSet->clusters[at].row = rows.size() / kBudgetBoxRowFloats;
+            pushBoxRows(&rows, low, size);
+        }
+        range.count = rows.size() / kBudgetBoxRowFloats - range.first;
+        if (range.count > 0) {
+            ranges.push_back(range);
+        }
+    }
+    for (BudgetBoxRange range : budgetBoxSet->ranges) {
+        const std::vector<float>& from = groupRows[range.at];
+        range.first = rows.size() / kBudgetBoxRowFloats;
+        range.count = from.size() / kBudgetBoxRowFloats;
+        rows.insert(rows.end(), from.begin(), from.end());
+        ranges.push_back(range);
+    }
+    budgetBoxSet->ranges = std::move(ranges);
+
+    return true;
+} // SceneDrawBoxes::buildBudgetBoxes
+
+SceneDrawBoxes::BudgetBoxSet
+SceneDrawBoxes::gprimBudgetBoxes(std::vector<Box>&& boxes)
+{
+    BudgetBoxSet budgetBoxSet;
+
+    budgetBoxSet.boxes = std::move(boxes);
+    budgetBoxSet.rows.reserve(budgetBoxSet.boxes.size() * kBudgetBoxRowFloats);
+    pushGprimRanges(budgetBoxSet.boxes, &budgetBoxSet.rows, &budgetBoxSet.ranges);
+
+    return budgetBoxSet;
+}
+
+std::vector<SceneDrawBoxes::Box>
+SceneDrawBoxes::loadedBoxes(const UsdPrim& root,
+                            const SceneDrawFilter::Rules& rules,
+                            double time,
+                            const std::function<bool()>& cancelled)
+{
+    std::vector<Box> boxes;
+
+    if (!root || !root.IsLoaded()) {
+        return boxes;
+    }
+    // The units pass reaches root only through the prims it walks into.
+    const Usd_PrimFlagsPredicate predicate = rowPredicate();
+    for (UsdPrim at = root; at && !at.IsPseudoRoot(); at = at.GetParent()) {
+        if (!predicate(at) || ((at != root) && (unitStep(rules, at, time) != eUnitStepWalk))) {
+            return boxes;
+        }
+    }
+    const UsdTimeCode at(time);
+    UsdGeomBBoxCache bounds(at, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
+    UsdGeomXformCache xforms(at);
+    UsdPrimRange range(root, predicate);
+    for (UsdPrimRange::iterator next = range.begin(); next != range.end(); ++next) {
+        if (cancelled && cancelled()) {
+            boxes.clear();
+
+            return boxes;
+        }
+        const UsdPrim prim = *next;
+        const UnitStepEnum step = unitStep(rules, prim, time);
+        if ((step == eUnitStepPrune) || (step == eUnitStepUnitPrune)) {
+            next.PruneChildren();
+        }
+        if ((step != eUnitStepUnit) && (step != eUnitStepUnitPrune)) {
+            continue;
+        }
+        Box box;
+        box.path = prim.GetPath();
+        GfRange3d world;
+        if (prim.IsA<UsdGeomPointInstancer>()) {
+            // Its world bound visits every instance, too long a read under the lock; an authored
+            // extent bounds them all.
+            VtVec3fArray extent;
+            if (UsdGeomBoundable(prim).GetExtentAttr().Get(&extent, at) && (extent.size() == 2)) {
+                world = GfBBox3d(GfRange3d(GfVec3d(extent[0]), GfVec3d(extent[1])), xforms.GetLocalToWorldTransform(prim)).ComputeAlignedRange();
+            }
+        } else {
+            world = bounds.ComputeWorldBound(prim).ComputeAlignedRange();
+        }
+        if (world.IsEmpty()) {
+            box.min = box.max = GfVec3f(xforms.GetLocalToWorldTransform(prim).ExtractTranslation());
+            box.kind = eKindMarker;
+        } else {
+            box.min = GfVec3f(world.GetMin());
+            box.max = GfVec3f(world.GetMax());
+            box.kind = prim.IsLoaded() ? eKindBox : eKindUnloaded;
+        }
+        boxes.push_back(box);
+    }
+
+    return boxes;
+} // SceneDrawBoxes::loadedBoxes
+
+bool
+SceneDrawBoxes::pickBudgetBox(const BudgetBoxSet& budgetBoxSet,
+                              const GfMatrix4d& viewProjection,
+                              int width,
+                              int height,
+                              const GfVec2d& pixel,
+                              double markerPixels,
+                              bool markers,
+                              BudgetBoxHit* hit)
+{
+    if ((width <= 0) || (height <= 0) || budgetBoxSet.empty()) {
+        return false;
+    }
+    const GfMatrix4d inverse = viewProjection.GetInverse();
+    const double nx = 2. * pixel[0] / width - 1.;
+    const double ny = 1. - 2. * pixel[1] / height;
+    const GfVec3d origin = inverse.Transform(GfVec3d(nx, ny, -1.));
+    const GfVec3d direction = inverse.Transform(GfVec3d(nx, ny, 1.)) - origin;
+    const double length = direction.GetLength();
+    if (length <= 0.) {
+        return false;
+    }
+    const GfVec3d unit = direction / length;
+    double bestDepth = std::numeric_limits<double>::infinity();
+    bool found = false;
+    const auto offer = [&](double depth, const GfVec3d& point, const SdfPath& path, const SdfPath& instancer, bool isInstance, std::size_t instance) {
+        if (depth >= bestDepth) {
+            return;
+        }
+        bestDepth = depth;
+        found = true;
+        hit->path = path;
+        hit->instancer = instancer;
+        hit->isInstance = isInstance;
+        hit->instance = instance;
+        hit->point = point;
+    };
+
+    for (const Box& box : budgetBoxSet.boxes) {
+        double depth = 0.;
+        if (markers || (box.kind == eKindMarker)) {
+            const GfVec3d centre = (GfVec3d(box.min) + GfVec3d(box.max)) * 0.5;
+            if (hitMarker(centre, viewProjection, width, height, pixel, markerPixels, &depth)) {
+                offer(depth, centre, box.path, SdfPath(), false, 0);
+            }
+            continue;
+        }
+        double t = 0.;
+        if (enterBox(origin, direction, box.min, box.max, &t)) {
+            const GfVec3d point = origin + direction * t;
+            offer(viewProjection.Transform(point)[2], point, box.path, SdfPath(), false, 0);
+        }
+    }
+    for (const BudgetBoxCluster& cluster : budgetBoxSet.clusters) {
+        const float* r = &budgetBoxSet.rows[cluster.row * kBudgetBoxRowFloats];
+        const GfVec3f low(r[9], r[10], r[11]);
+        const GfVec3f high = low + GfVec3f(r[0], r[4], r[8]);
+        double depth = 0.;
+        if (markers || (high == low)) {
+            const GfVec3d centre = (GfVec3d(low) + GfVec3d(high)) * 0.5;
+            if (hitMarker(centre, viewProjection, width, height, pixel, markerPixels, &depth)) {
+                offer(depth, centre, cluster.prototype, cluster.instancer, true, cluster.instance);
+            }
+            continue;
+        }
+        double t = 0.;
+        if (enterBox(origin, direction, low, high, &t)) {
+            const GfVec3d point = origin + direction * t;
+            offer(viewProjection.Transform(point)[2], point, cluster.prototype, cluster.instancer, true, cluster.instance);
+        }
+    }
+    for (const BudgetBoxRange& range : budgetBoxSet.ranges) {
+        if (range.kind != eBudgetBoxRangeGroup) {
+            continue;
+        }
+        const BudgetBoxGroup& group = budgetBoxSet.groups[range.at];
+        const GfVec3d localCentre = (GfVec3d(range.min) + GfVec3d(range.max)) * 0.5;
+        const double localRadius = (GfVec3d(range.max) - GfVec3d(range.min)).GetLength() * 0.5;
+        const bool asMarker = markers || !range.bounded;
+        for (std::size_t at = 0; at < range.count; ++at) {
+            const float* r = &budgetBoxSet.rows[(range.first + at) * kBudgetBoxRowFloats];
+            const GfVec3d r0(r[0], r[1], r[2]);
+            const GfVec3d r1(r[3], r[4], r[5]);
+            const GfVec3d r2(r[6], r[7], r[8]);
+            const GfVec3d r3(r[9], r[10], r[11]);
+            const GfVec3d centre = r0 * localCentre[0] + r1 * localCentre[1] + r2 * localCentre[2] + r3;
+            double depth = 0.;
+            if (asMarker) {
+                if (hitMarker(centre, viewProjection, width, height, pixel, markerPixels, &depth)) {
+                    offer(depth, centre, group.prototype, group.instancer, true, group.indices[at]);
+                }
+                continue;
+            }
+            // A bounding sphere first: most instances are far from the ray.
+            const double scale = std::max({ r0.GetLength(), r1.GetLength(), r2.GetLength() });
+            const GfVec3d toCentre = centre - origin;
+            const GfVec3d across = toCentre - unit * GfDot(toCentre, unit);
+            if (across.GetLength() > localRadius * scale) {
+                continue;
+            }
+            const GfMatrix3d linear(r0[0], r0[1], r0[2], r1[0], r1[1], r1[2], r2[0], r2[1], r2[2]);
+            double determinant = 0.;
+            const GfMatrix3d toLocal = linear.GetInverse(&determinant);
+            if (determinant == 0.) {
+                continue;
+            }
+            const GfVec3d localOrigin = (origin - r3) * toLocal;
+            const GfVec3d localDirection = direction * toLocal;
+            double t = 0.;
+            if (enterBox(localOrigin, localDirection, range.min, range.max, &t)) {
+                const GfVec3d point = origin + direction * t;
+                offer(viewProjection.Transform(point)[2], point, group.prototype, group.instancer, true, group.indices[at]);
+            }
+        }
+    }
+
+    return found;
+} // SceneDrawBoxes::pickBudgetBox
+
 std::vector<SdfPath>
 SceneDrawBoxes::boxedRows(const UsdStageRefPtr& stage,
                           const SceneDrawFilter::Rules& rules)
@@ -584,20 +1578,39 @@ SceneDrawBoxes::run()
 {
     for (;;) {
         Request request;
+        bool due = false;
         {
             std::unique_lock<std::mutex> lock(_mutex);
-            _changed.wait(lock, [this]() { return _quit || (_taken != _generation) || (_orderMade != _orderWanted); });
+            _changed.wait(lock, [this]() { return _quit || (_taken != _generation) || (_orderMade != _orderWanted) || budgetDue(); });
             if (_quit) {
                 lock.unlock();
                 // The destructor joins this thread on the main thread, and freeing what a large
                 // stage filled these with takes seconds.
-                SceneTeardown::release(std::make_tuple(std::move(_entries), std::move(_bboxCache)));
+                SceneTeardown::release(std::make_tuple(std::move(_entries), std::move(_unitEntries), std::move(_bboxCache)));
                 _entries.clear();
+                _unitEntries.clear();
                 _bboxCache.reset();
 
                 return;
             }
-            if (_taken == _generation) {
+            if (budgetDue()) {
+                // Before a pass: the units it would bring differ by loads alone, which stay held back
+                // until the budget solved again with them in is applied.
+                lock.unlock();
+                solveBudget();
+                continue;
+            }
+            if (_taken != _generation) {
+                request.rules = _rules;
+                request.time = _time;
+                request.generation = _generation;
+                request.contentGeneration = _contentGeneration;
+                request.drawnGeneration = _drawnGeneration;
+                request.editGeneration = _editGeneration;
+                request.counting = _counting;
+                _taken = _generation;
+                due = true;
+            } else if (_orderMade != _orderWanted) {
                 const ListPtr list = _list;
                 const GfMatrix4d viewProjection = _orderViewProjection;
                 const int width = _orderWidth;
@@ -615,25 +1628,110 @@ SceneDrawBoxes::run()
                 _changed.notify_all();
                 continue;
             }
-            request.rules = _rules;
-            request.time = _time;
-            request.generation = _generation;
-            request.contentGeneration = _contentGeneration;
-            _taken = _generation;
         }
-        compute(request);
+        if (due) {
+            compute(request);
+        }
+        solveBudget();
     }
 }
 
 void
 SceneDrawBoxes::compute(const Request& request)
 {
+    if (computeBoxes(request) && request.counting) {
+        countUnits(request);
+    }
+}
+
+void
+SceneDrawBoxes::syncStage(const UsdStageRefPtr& stage,
+                          U64 version,
+                          U64 loadVersion,
+                          double time)
+{
+    if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion)) {
+        _entries.clear();
+        _unitEntries.clear();
+        _bboxCache.reset();
+        _entriesStage = get_pointer(stage);
+        _entriesVersion = version;
+    } else if (loadVersion != _entriesLoadVersion) {
+        _entries.clear();
+        _bboxCache.reset();
+    }
+    _entriesLoadVersion = loadVersion;
+    const UsdTimeCode at(time);
+    if (!_bboxCache) {
+        _bboxCache.reset(new UsdGeomBBoxCache(at, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true));
+    } else if (_bboxCache->GetTime() != at) {
+        _bboxCache->SetTime(at);
+    }
+}
+
+namespace {
+bool
+unitLoaded(const UsdPrim& prim,
+           const SceneDrawBoxes::Unit& unit)
+{
+    if (!prim.IsLoaded()) {
+        return false;
+    }
+    if (unit.instances) {
+        const UsdStageWeakPtr stage = prim.GetStage();
+        for (const SceneDrawBoxes::Prototype& prototype : unit.instances->prototypes) {
+            const UsdPrim at = stage->GetPrimAtPath(prototype.path);
+            if (at && !at.IsLoaded()) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+} // anon namespace
+
+bool
+SceneDrawBoxes::unitEntryLoadStale(const UsdPrim& prim,
+                                   UnitEntry* entry) const
+{
+    if (entry->loadVersion == _entriesLoadVersion) {
+        return false;
+    }
+    if (unitLoaded(prim, entry->unit) != entry->loaded) {
+        return true;
+    }
+    entry->loadVersion = _entriesLoadVersion;
+
+    return false;
+}
+
+bool
+SceneDrawBoxes::followLoads(Request* request)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    if (_quit || (_editGeneration != request->editGeneration)) {
+        return false;
+    }
+    if (_drawnGeneration == request->drawnGeneration) {
+        request->generation = _generation;
+        request->contentGeneration = _contentGeneration;
+    }
+
+    return true;
+}
+
+bool
+SceneDrawBoxes::computeBoxes(const Request& taken)
+{
+    Request request = taken;
     std::vector<Box> boxes;
 
     if (!_lister && !boxesAnything(request.rules)) {
         publish(request, std::move(boxes), true);
 
-        return;
+        return true;
     }
     std::vector<SdfPath> rows;
     // Where each row without a box yet is, and which rows those are.
@@ -649,7 +1747,7 @@ SceneDrawBoxes::compute(const Request& request)
     while (!done && !dropped && !_quit) {
         bool yielded = false;
         bool pendingDue = false;
-        _reader([&](const UsdStageRefPtr& stage, U64 version) {
+        _reader([&](const UsdStageRefPtr& stage, U64 version, U64 loadVersion) {
             if (!stage) {
                 rows.clear();
                 boxes.clear();
@@ -657,20 +1755,16 @@ SceneDrawBoxes::compute(const Request& request)
 
                 return;
             }
-            if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion)) {
-                // What was read before belongs to another stage, or to this one before an edit.
-                _entries.clear();
-                _bboxCache.reset();
-                _entriesStage = get_pointer(stage);
-                _entriesVersion = version;
+            if ((get_pointer(stage) != _entriesStage) || (version != _entriesVersion) || (loadVersion != _entriesLoadVersion)) {
                 listed = false;
             }
-            const UsdTimeCode time(request.time);
-            if (!_bboxCache) {
-                _bboxCache.reset(new UsdGeomBBoxCache(time, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true));
-            } else if (_bboxCache->GetTime() != time) {
-                _bboxCache->SetTime(time);
+            syncStage(stage, version, loadVersion, request.time);
+            if (!followLoads(&request)) {
+                dropped = true;
+
+                return;
             }
+            const UsdTimeCode time(request.time);
             if (!listed) {
                 rows = _lister ? _lister(stage, request.rules) : boxedRows(stage, request.rules);
                 boxes.clear();
@@ -693,7 +1787,7 @@ SceneDrawBoxes::compute(const Request& request)
             };
             // Transforms cost far less than bounds, so every row has a marker before any bound.
             while (originNext < unseen.size()) {
-                if ((_contentGeneration != request.contentGeneration) || _quit) {
+                if ((_editGeneration != request.editGeneration) || _quit) {
                     dropped = true;
 
                     return;
@@ -708,7 +1802,7 @@ SceneDrawBoxes::compute(const Request& request)
                 }
             }
             while (next < rows.size()) {
-                if ((_contentGeneration != request.contentGeneration) || _quit) {
+                if ((_editGeneration != request.editGeneration) || _quit) {
                     dropped = true;
 
                     return;
@@ -752,8 +1846,9 @@ SceneDrawBoxes::compute(const Request& request)
         if (yielded) {
             // A shared_mutex taken again at once can keep a waiting writer out.
             do {
+                solveBudget();
                 std::this_thread::sleep_for(kPassGap);
-            } while (_shouldYield && _shouldYield() && !_quit && (_contentGeneration == request.contentGeneration));
+            } while (_shouldYield && _shouldYield() && !_quit && (_editGeneration == request.editGeneration));
         }
     }
     if (!done || dropped) {
@@ -761,7 +1856,7 @@ SceneDrawBoxes::compute(const Request& request)
             SceneTeardown::release(std::make_tuple(std::move(rows), std::move(boxes), std::move(origins), std::move(unseen), std::move(xforms)));
         }
 
-        return;
+        return false;
     }
     std::unordered_map<SdfPath, Entry, SdfPath::Hash> kept;
     kept.reserve(rows.size());
@@ -773,7 +1868,258 @@ SceneDrawBoxes::compute(const Request& request)
     }
     _entries.swap(kept);
     publish(request, std::move(boxes), true);
-} // SceneDrawBoxes::compute
+
+    return true;
+} // SceneDrawBoxes::computeBoxes
+
+bool
+SceneDrawBoxes::countUnits(const Request& taken)
+{
+    Request request = taken;
+    std::vector<Unit> units;
+    std::unique_ptr<UsdPrimRange> range;
+    UsdPrimRange::iterator next;
+    const void* passStage = nullptr;
+    U64 passVersion = 0;
+    U64 passLoadVersion = 0;
+    bool started = false;
+    bool done = false;
+    bool dropped = false;
+    const std::chrono::steady_clock::time_point passStart = std::chrono::steady_clock::now();
+    double readMs = 0.;
+
+    while (!done && !dropped && !_quit) {
+        bool yielded = false;
+        const std::chrono::steady_clock::time_point readStart = std::chrono::steady_clock::now();
+        _reader([&](const UsdStageRefPtr& stage, U64 version, U64 loadVersion) {
+            if (!stage) {
+                units.clear();
+                done = true;
+
+                return;
+            }
+            syncStage(stage, version, loadVersion, request.time);
+            if (!started || (get_pointer(stage) != passStage) || (version != passVersion) || (loadVersion != passLoadVersion)) {
+                // The walk so far was of another stage, or of this one before an edit or load.
+                range.reset(new UsdPrimRange(UsdPrimRange::Stage(stage, rowPredicate())));
+                next = range->begin();
+                units.clear();
+                passStage = get_pointer(stage);
+                passVersion = version;
+                passLoadVersion = loadVersion;
+                started = true;
+            }
+            if (!followLoads(&request)) {
+                dropped = true;
+
+                return;
+            }
+            const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+            while (next != range->end()) {
+                if ((_editGeneration != request.editGeneration) || _quit) {
+                    dropped = true;
+
+                    return;
+                }
+                const UsdPrim prim = *next;
+                const UnitStepEnum step = unitStep(request.rules, prim, request.time);
+                if ((step == eUnitStepUnit) || (step == eUnitStepUnitPrune)) {
+                    std::unordered_map<SdfPath, UnitEntry, SdfPath::Hash>::iterator found = _unitEntries.find(prim.GetPath());
+                    if ((found == _unitEntries.end()) || (found->second.varying && (found->second.time != request.time))
+                        || unitEntryLoadStale(prim, &found->second)) {
+                        found = _unitEntries.insert_or_assign(prim.GetPath(), computeUnit(prim, request.time)).first;
+                        found->second.loaded = unitLoaded(prim, found->second.unit);
+                        found->second.loadVersion = _entriesLoadVersion;
+                        ++_unitsComputed;
+                    }
+                    units.push_back(found->second.unit);
+                }
+                if ((step == eUnitStepPrune) || (step == eUnitStepUnitPrune)) {
+                    next.PruneChildren();
+                }
+                ++next;
+                if ((_shouldYield && _shouldYield()) || (std::chrono::steady_clock::now() - start > kPassBudget)) {
+                    yielded = true;
+
+                    return;
+                }
+            }
+            done = true;
+        });
+        readMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count();
+        if (yielded) {
+            do {
+                solveBudget();
+                std::this_thread::sleep_for(kPassGap);
+            } while (_shouldYield && _shouldYield() && !_quit && (_editGeneration == request.editGeneration));
+        }
+    }
+    if (!done || dropped) {
+        if (!_quit) {
+            ++_countsDiscarded;
+        }
+
+        return false;
+    }
+    for (Unit& unit : units) {
+        if (!unit.instances) {
+            continue;
+        }
+        const std::unordered_map<SdfPath, UnitEntry, SdfPath::Hash>::iterator found = _unitEntries.find(unit.path);
+        if ((found == _unitEntries.end()) || !found->second.settle) {
+            continue;
+        }
+        if (!settleInstances(request, &found->second.unit)) {
+            if (!_quit) {
+                ++_countsDiscarded;
+            }
+
+            return false;
+        }
+        found->second.settle = false;
+        unit = found->second.unit;
+    }
+    publishUnits(request, std::move(units), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count(), readMs);
+
+    return true;
+} // SceneDrawBoxes::countUnits
+
+SceneDrawBoxes::UnitEntry
+SceneDrawBoxes::computeUnit(const UsdPrim& prim,
+                            double time)
+{
+    UnitEntry entry;
+    const UsdGeomPointInstancer instancer(prim);
+
+    // A PointInstancer's world bound visits every instance, too long a read to hold the lock for
+    // with millions of them: settleInstances() takes it from the arrays read here, off the lock.
+    if (instancer && prim.IsLoaded()) {
+        entry.time = time;
+        entry.unit.path = prim.GetPath();
+        entry.varying = boundMightVary(prim) || countsMightVary(prim);
+        entry.settle = true;
+        readInstances(instancer, time, &entry);
+
+        return entry;
+    }
+    const Entry bound = computeEntry(prim, time);
+
+    entry.time = time;
+    entry.unit.path = bound.box.path;
+    entry.unit.min = bound.box.min;
+    entry.unit.max = bound.box.max;
+    entry.unit.bounded = (bound.box.kind != eKindMarker);
+    if (!prim.IsLoaded()) {
+        // An unloaded payload draws nothing, so it counts no faces.
+        entry.unit.state = SceneViewBudget::eStateUnloaded;
+        entry.varying = bound.varying;
+
+        return entry;
+    }
+    entry.varying = bound.varying || countsMightVary(prim);
+    entry.unit.faces = gprimFaces(prim, time);
+    entry.unit.mesh = prim.IsA<UsdGeomMesh>();
+    if (prim.IsInstanceProxy()) {
+        for (UsdPrim at = prim.GetParent(); at; at = at.GetParent()) {
+            if (at.IsInstance()) {
+                entry.unit.nativeInstance = at.GetPath();
+                break;
+            }
+        }
+    }
+
+    return entry;
+} // SceneDrawBoxes::computeUnit
+
+void
+SceneDrawBoxes::readInstances(const UsdGeomPointInstancer& instancer,
+                              double time,
+                              UnitEntry* entry)
+{
+    const UsdPrim prim = instancer.GetPrim();
+    const UsdTimeCode at(time);
+    std::shared_ptr<Instances> instances = std::make_shared<Instances>();
+    UsdGeomXformCache xforms(at);
+    instances->toWorld = xforms.GetLocalToWorldTransform(prim);
+    instancer.GetProtoIndicesAttr().Get(&instances->protoIndices, at);
+    instancer.GetPositionsAttr().Get(&instances->positions, at);
+    instancer.GetOrientationsAttr().Get(&instances->orientations, at);
+    instancer.GetOrientationsfAttr().Get(&instances->orientationsf, at);
+    instancer.GetScalesAttr().Get(&instances->scales, at);
+    instances->mask = instancer.ComputeMaskAtTime(at);
+    SdfPathVector paths;
+    const std::vector<U64> faces = prototypeFaces(instancer, time, 1, &paths);
+    const UsdStageWeakPtr stage = prim.GetStage();
+    instances->prototypes.reserve(paths.size());
+    for (std::size_t index = 0; index < paths.size(); ++index) {
+        Prototype prototype;
+        prototype.path = paths[index];
+        prototype.faces = faces[index];
+        const UsdPrim prototypePrim = stage->GetPrimAtPath(paths[index]);
+        if (prototypePrim) {
+            entry->varying = entry->varying || boundMightVary(prototypePrim) || countsMightVary(prototypePrim);
+            GfBBox3d box = _bboxCache->ComputeUntransformedBound(prototypePrim);
+            GfMatrix4d local(1.);
+            bool resets = false;
+            const UsdGeomXformable xformable(prototypePrim);
+            if (xformable && xformable.GetLocalTransformation(&local, &resets, at)) {
+                box.Transform(local);
+            }
+            const GfRange3d range = box.ComputeAlignedRange();
+            if (!range.IsEmpty()) {
+                prototype.min = GfVec3f(range.GetMin());
+                prototype.max = GfVec3f(range.GetMax());
+                prototype.bounded = true;
+            }
+        }
+        instances->prototypes.push_back(prototype);
+    }
+    entry->unit.instances = instances;
+} // SceneDrawBoxes::readInstances
+
+bool
+SceneDrawBoxes::settleInstances(const Request& request,
+                                Unit* unit)
+{
+    const Instances& instances = *unit->instances;
+    const std::size_t size = instances.size();
+    GfRange3d range;
+    U64 faces = 0;
+
+    for (std::size_t begin = 0; begin < size; begin += kInstanceChunk) {
+        if ((_editGeneration != request.editGeneration) || _quit) {
+            return false;
+        }
+        solveBudget();
+        const std::size_t end = (std::min)(begin + kInstanceChunk, size);
+        for (std::size_t index = begin; index < end; ++index) {
+            if (!instances.draws(index)) {
+                continue;
+            }
+            const Prototype& prototype = instances.prototypes[std::size_t(instances.protoIndices[index])];
+            faces += prototype.faces;
+            const GfMatrix4d toWorld = instances.instanceTransform(index);
+            if (prototype.bounded) {
+                range.UnionWith(GfBBox3d(GfRange3d(GfVec3d(prototype.min), GfVec3d(prototype.max)), toWorld).ComputeAlignedRange());
+            } else {
+                range.UnionWith(toWorld.Transform(GfVec3d(0.)));
+            }
+        }
+    }
+    unit->faces = faces;
+    if (range.IsEmpty()) {
+        const GfVec3f origin(instances.toWorld.ExtractTranslation());
+        unit->min = origin;
+        unit->max = origin;
+        unit->bounded = false;
+    } else {
+        unit->min = GfVec3f(range.GetMin());
+        unit->max = GfVec3f(range.GetMax());
+        unit->bounded = true;
+    }
+
+    return true;
+} // SceneDrawBoxes::settleInstances
 
 SceneDrawBoxes::Entry
 SceneDrawBoxes::computeEntry(const UsdPrim& prim,
@@ -807,7 +2153,7 @@ SceneDrawBoxes::publish(const Request& request,
 {
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        if (request.contentGeneration != _contentGeneration) {
+        if (request.editGeneration != _editGeneration) {
             return;
         }
         std::shared_ptr<List> list = std::make_shared<List>();
@@ -818,6 +2164,39 @@ SceneDrawBoxes::publish(const Request& request,
         _list = list;
         if (_hasOrderView) {
             ++_orderWanted;
+        }
+    }
+    _changed.notify_all();
+    if (_published) {
+        _published();
+    }
+}
+
+void
+SceneDrawBoxes::publishUnits(const Request& request,
+                             std::vector<Unit>&& units,
+                             double countMs,
+                             double countReadMs)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if ((request.editGeneration != _editGeneration) || !_counting) {
+            ++_countsDiscarded;
+
+            return;
+        }
+        std::shared_ptr<Units> published = std::make_shared<Units>();
+        published->generation = request.generation;
+        published->contentGeneration = request.contentGeneration;
+        published->drawnGeneration = request.drawnGeneration;
+        published->time = request.time;
+        published->units = std::move(units);
+        published->countMs = countMs;
+        published->countReadMs = countReadMs;
+        _units = published;
+        if (_budgetLive) {
+            ++_budgetSerial;
+            _budgetPending = true;
         }
     }
     _changed.notify_all();

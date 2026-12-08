@@ -36,6 +36,7 @@
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
 
 #include "Global/Macros.h"
@@ -188,6 +189,9 @@ public:
 
 private:
     std::string _stPrimvar = "st";
+    // The network the scene holds the record of; a sync that pulls the same one leaves the scene alone.
+    PXR_NS::VtValue _resource;
+    bool _synced = false;
 };
 
 NATRON_NAMESPACE_EXIT

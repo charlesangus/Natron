@@ -63,6 +63,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OpenMPThreads.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderStats.h"
@@ -456,10 +457,20 @@ public:
     EffectInstance::RenderRoIRetCode run(std::map<ImageLayerDesc, ImagePtr>* rootPlanes)
     {
         const EffectInstance::RenderRoIRetCode code = runPlanned(rootPlanes);
-        reportIntervals();
-        reportTimesByTask();
-        if (code == EffectInstance::eRenderRoIRetCodeOk) {
-            publishToDeviceTier();
+        const utilityProfile::Span publishTimed("gpu_region_publish");
+        {
+            const utilityProfile::Span reportTimed("gpu_region_report");
+            reportIntervals();
+            reportTimesByTask();
+        }
+        // An unfinished frame is shown once and asked for again, never cached as the output of its key.
+        const AbortableRenderInfoPtr& abortInfo = _context->getAbortInfo();
+        if ((code == EffectInstance::eRenderRoIRetCodeOk) && !(abortInfo && abortInfo->isRefining())) {
+            {
+                const utilityProfile::Span deviceTierTimed("gpu_region_device_tier");
+                publishToDeviceTier();
+            }
+            const utilityProfile::Span hostTierTimed("gpu_region_host_tier");
             admitToHostTier();
         }
         if (_report) {
@@ -484,8 +495,11 @@ private:
         const gpu::HostImportStats importStatsBefore = _runtime.transfer().hostImportStats();
         const gpu::StagedReasonCounts stagedBefore = _runtime.transfer().stagedReasons();
         std::vector<GpuStrip> strips;
-        if (!plan() || !resolveInputs() || !planStrips(&strips) || !allocateDownloadImages(strips)) {
-            return failed();
+        {
+            const utilityProfile::Span planTimed("gpu_region_plan");
+            if (!plan() || !resolveInputs() || !planStrips(&strips) || !allocateDownloadImages(strips)) {
+                return failed();
+            }
         }
         const Clock::time_point begin = Clock::now();
         if (_report) {
@@ -494,25 +508,52 @@ private:
             _report->stripsInFlight = strips.empty() ? 0 : _inFlight;
             _report->overlapStrips = _overlapped;
         }
-        importSources();
+        {
+            const utilityProfile::Span importTimed("gpu_region_import");
+            importSources();
+        }
         if (strips.empty()) {
-            if (!timeTransfersForProfile(1) || !acquireUploadBuffers()) {
+            bool timed;
+            {
+                const utilityProfile::Span queriesTimed("gpu_region_queries");
+                timed = timeTransfersForProfile(1);
+            }
+            bool acquired = false;
+            if (timed) {
+                const utilityProfile::Span acquireTimed("gpu_region_acquire");
+                acquired = acquireUploadBuffers();
+            }
+            if (!acquired) {
                 return failed();
             }
-            const EffectInstance::RenderRoIRetCode recorded = record();
+            EffectInstance::RenderRoIRetCode recorded;
+            {
+                const utilityProfile::Span recordTimed("gpu_region_record");
+                recorded = record();
+            }
             if (recorded != EffectInstance::eRenderRoIRetCodeOk) {
                 return (recorded == EffectInstance::eRenderRoIRetCodeFailed) ? failed() : recorded;
             }
             if (isAborted()) {
                 return EffectInstance::eRenderRoIRetCodeAborted;
             }
-            if (!submitChain()) {
+            bool submitted;
+            {
+                const utilityProfile::Span submitTimed("gpu_region_submit");
+                submitted = submitChain();
+            }
+            if (!submitted) {
                 return failed();
             }
             if (isAborted()) {
                 return EffectInstance::eRenderRoIRetCodeAborted;
             }
-            if (!finishChain()) {
+            bool chainFinished;
+            {
+                const utilityProfile::Span finishTimed("gpu_region_finish");
+                chainFinished = finishChain();
+            }
+            if (!chainFinished) {
                 return failed();
             }
         } else {
@@ -542,7 +583,12 @@ private:
         if (isAborted()) {
             return EffectInstance::eRenderRoIRetCodeAborted;
         }
-        if (!storeOutputs(rootPlanes)) {
+        bool stored;
+        {
+            const utilityProfile::Span storeTimed("gpu_region_store");
+            stored = storeOutputs(rootPlanes);
+        }
+        if (!stored) {
             return failed();
         }
         noteSuccess();
@@ -2342,6 +2388,7 @@ private:
                 args.recordScope = this;
                 args.query = member.query;
                 args.outputRect = renderRectOf(member);
+                args.refinement = refinementOf(member);
                 if (!setInputs(member, &args)) {
                     fail(member.task, "an input is not on the device");
 
@@ -3184,6 +3231,7 @@ private:
             GpuRenderArgs args(recorder);
             args.query = member.query;
             args.outputRect = rect;
+            args.refinement = refinementOf(member);
             if (!setInputs(member, &args)) {
                 fail(member.task, "a strip of its input is not on the device");
 
@@ -3412,6 +3460,9 @@ private:
                 _downloadQuery[s] = pairs++;
             }
         }
+        if ((pairs == 1) && !timeMembers) {
+            return true;
+        }
         std::uint32_t recorded = 0;
         for (const Member& member : _members) {
             recorded += (member.identity || !timeMembers) ? 0 : 1;
@@ -3427,13 +3478,18 @@ private:
 
             return true;
         }
-        // The device does not enable host query resets, and the queries are written from both queues, so they are
-        // reset on the device before any strip starts.
-        std::unique_ptr<gpu::GpuRecordContext> reset;
-        gpu::GpuStatus resetStatus = _runtime.newRecordContext(reset);
-        if (resetStatus) {
-            reset->resetQueries(_queries, 0, info.queryCount);
-            resetStatus = _runtime.note(reset->submitAndWait(30'000'000'000ull, stopWhenAborted()));
+        gpu::GpuStatus resetStatus;
+        if (device.info().hostQueryReset) {
+            vkResetQueryPool(device.device(), _queries, 0, info.queryCount);
+        } else {
+            // The queries are written from both queues, so without host resets they are reset on the device, and
+            // waited for, before any strip starts.
+            std::unique_ptr<gpu::GpuRecordContext> reset;
+            resetStatus = _runtime.newRecordContext(reset);
+            if (resetStatus) {
+                reset->resetQueries(_queries, 0, info.queryCount);
+                resetStatus = _runtime.note(reset->submitAndWait(30'000'000'000ull, stopWhenAborted()));
+            }
         }
         if (noteStopped(resetStatus)) {
             return false;
@@ -3746,6 +3802,16 @@ private:
         *image = images.front();
 
         return true;
+    }
+
+    AbortableRenderInfoPtr refinementOf(const Member& member) const
+    {
+        const AbortableRenderInfoPtr& abortInfo = _context->getAbortInfo();
+        if (!abortInfo || !abortInfo->acceptsRefinement() || (member.outSlot < 0)) {
+            return AbortableRenderInfoPtr();
+        }
+
+        return abortInfo;
     }
 
     // Each output task goes to the store as one entry holding all its planes.
@@ -4314,8 +4380,13 @@ runGpuRegion(const FrameRenderContextPtr& context,
             int inFlight = 1;
             {
                 const gpu::GpuRegionFaultScope faultScope;
+                // Before run, so that it times the run's teardown as well.
+                std::optional<utilityProfile::Span> teardownTimed;
+                std::optional<utilityProfile::Span> setupTimed(std::in_place, "gpu_region_setup");
                 RegionRun run(context, graph, region, *runtime, forcedRows, !serial, report);
+                setupTimed.reset();
                 const EffectInstance::RenderRoIRetCode code = run.run(rootPlanes);
+                teardownTimed.emplace("gpu_region_teardown");
                 if (code != EffectInstance::eRenderRoIRetCodeFailed) {
                     report->retries = retries;
                     if (serial || (forcedRows > 0)) {

@@ -29,14 +29,19 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
@@ -54,6 +59,11 @@
 #define kUSDRenderParamRenderPurpose "renderPurpose"
 #define kUSDRenderParamProxyPurpose "proxyPurpose"
 #define kUSDRenderParamGuidePurpose "guidePurpose"
+#define kUSDRenderParamProgressive "progressive"
+#define kUSDRenderParamPauseRefinement "pauseRefinement"
+#define kUSDRenderParamPlaybackSamples "playbackSamples"
+#define kUSDRenderPlaybackFirstPassId "firstPass"
+#define kUSDRenderPlaybackFinalSamplesId "finalSamples"
 
 // The id of the Settings Prim entry that renders with the stage's active render settings prim
 // (its renderSettingsPrimPath metadata).
@@ -68,6 +78,8 @@
 #define kUSDRenderMetadataAovPrefix "aov/"
 
 NATRON_NAMESPACE_ENTER
+
+class SceneLoadSet;
 
 namespace HydraRender {
 struct Result;
@@ -96,7 +108,7 @@ public:
                        "adds one at the camera. Render Purpose, Proxy Purpose and Guide Purpose choose which prims of "
                        "those purposes are drawn. Without a render settings prim, the scene's first camera renders the "
                        "project's format.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_RENDER,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDRender.png",
@@ -112,6 +124,8 @@ public:
     explicit USDRender(NodePtr node);
 
     virtual ~USDRender();
+
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
 
     virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
@@ -152,6 +166,10 @@ public:
     // rung HydraHandoff picks; when that rung is readback the node renders on the CPU.
     virtual std::optional<OpKind> opKind() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool canRenderOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // Resident for Natron Utility, whose CPU render downloads the frame it renders on the device.
+    virtual GpuWeight gpuWeight(double time,
+                                ViewIdx view,
+                                unsigned int mipmapLevel) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool readsGpuInput(int inputNb,
                                const ImageLayerDesc& plane,
                                double time,
@@ -184,6 +202,60 @@ public:
      * a renderer no plug-in has, or the Settings Prim names no RenderSettings prim.
      **/
     bool activeRenderer(double time, ViewIdx view, std::string* rendererId, std::string* error) const;
+
+    // Of every render's setup, how many were read from the input's stage and how many reused one read
+    // before for the same time, view, level, renderer, knobs and project format, and the same input
+    // scene or one that differs only in the opinions on the setup's camera.
+    static std::uint64_t renderSetupReadCount();
+    static std::uint64_t renderSetupReuseCount();
+    // Of those reuses, how many read the camera again because only its opinions moved.
+    static std::uint64_t renderSetupCameraReadCount();
+    // How many times a setup's camera structure digest walked the scene's layers.
+    static std::uint64_t renderSetupStructureDigestCount();
+    // How many times any USDRender read its active settings prim from a stage.
+    static std::uint64_t settingsPrimReadCount();
+
+    // Of every settings summary not already held under the node's hash, how many composed the
+    // settings prim and how many reused one read before, from the same render settings scope
+    // (HashNamespaces::settingsScope) or the same opinions on the prim.
+    static std::uint64_t settingsSummaryReadCount();
+    static std::uint64_t settingsSummaryReuseCount();
+    // How many settings summaries evaluated the input scene: none is evaluated for a summary the
+    // render settings scope finds.
+    static std::uint64_t settingsSummaryEvaluationCount();
+    // How many summaries were taken from a read of the same one running on another thread.
+    static std::uint64_t settingsSummaryJoinCount();
+    // How many AOV specs were made, not found under their key, and how many of those read the
+    // input scene for the active prim rather than taking a render's.
+    static std::uint64_t specAovsComputeCount();
+    static std::uint64_t specAovsReadCount();
+    // How many times any USDRender refreshed its readers' layers on the main thread because a spec
+    // stored after a provisional answer declares other layers than that answer did.
+    static std::uint64_t specLayersRefreshCount();
+    // Waits up to timeoutMs for the settings worker's summary and spec reads to end. False on timeout.
+    bool waitForSettingsReads(int timeoutMs) const;
+    // For tests: called with the time on the thread of every summary read for a render settings
+    // scope, once the scene is evaluated and before the summary is kept for the scope. An empty
+    // hook removes it.
+    static void setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook);
+
+    // The sample counts of the node's last render for a request that accepts refinement, -1 where
+    // the renderer reported none.
+    struct RefinementProgress {
+        int samples = -1;
+        int targetSamples = -1;
+        bool partial = false;
+    };
+    RefinementProgress refinementProgress() const;
+
+    // Whether Pause Refinement is on as last set, also on a render thread while the node renders.
+    bool refinementPaused() const;
+
+    /**
+     * @brief Whether a viewer asking again may get a further pass of the current frame: Progressive is on, Pause
+     * Refinement is off, and the renderer that resolves for the current frame is not Storm. Main thread only.
+     **/
+    bool mayRefine() const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -277,18 +349,39 @@ private:
 
     /**
      * The AOVs the active prim's RenderVars ask the active renderer for, of the frame, cached under
-     * the render hash for the kRecentFrames last frames. Read from active when it is not null and the frame is not cached; null
+     * specKey() for the kRecentFrames last frames. Read from active when it is not null and the frame is not cached; null
      * when the scene cannot be read. The main thread outside a render never evaluates the input
      * for it: without active it is given, with *provisional set, the last one stored for any hash
      * and frame, or null, while the settings worker reads the frame's (readWantedSpecAovs()).
      **/
     std::shared_ptr<const SpecAovs> specAovs(double time, ViewIdx view, const ActiveSettings* active, bool* provisional = nullptr) const;
 
+    // The frame keyed on the input's render settings scope, which holds every RenderVar and
+    // product the active prim reads, so a camera edit finds the spec; on the render hash when the
+    // scope is uncertain or the node moved since the render started.
+    HashedFrameKey specKey(double time, ViewIdx view) const;
+
+    // Takes no lock: it is reached from the node's hash refresh, which may run under _specMutex
+    // on this thread. The specs are dropped by the next holder of _specMutex.
     void clearSpecAovs();
 
-    // On the settings worker: reads every spec the main thread was given a provisional one for
-    // under the node's hash, and refreshes the layer menus when its layers differ from those.
+    // Under _specMutex: drops the specs stored before the last clearSpecAovs().
+    void dropClearedSpecAovs() const;
+
+    // On the settings worker: reads the spec of every frame the main thread was given a
+    // provisional one for, under whatever hash the node has now.
     void readWantedSpecAovs() const;
+
+    // What getComponentsNeededAndProduced() takes from a spec: its renderer and declared layers.
+    static std::vector<std::string> specLayerIds(const std::shared_ptr<const SpecAovs>& spec);
+
+    // Outside _specMutex: once the spec stored under key differs in its layers from the provisional
+    // answer the main thread was given for frame, refreshes the readers of the node's layers, once.
+    void settleGivenSpecLayers(const FrameKey& frame, const HashedFrameKey& key) const;
+
+    // Queues the main-thread refresh of the node's metadata and of the layer menus downstream,
+    // unless the node is stopping, its render is aborted or the application is quitting.
+    void scheduleLayersRefresh() const;
 
     // Posts the settings worker's read of the summaries and specs the main thread was given
     // provisional ones for under hash, unless one is posted and not yet started.
@@ -312,7 +405,20 @@ private:
 
     // False with *error set to the message the node shows if the scene or its prim cannot be read.
     // The input is evaluated, and its stage composed, with load's payloads open.
-    bool readActiveSettings(double time, ViewIdx view, SettingsLoadEnum load, ActiveSettings* active, std::string* error) const;
+    // sceneEvaluated: active->scene already holds the input evaluated with every payload, for load
+    // eSettingsLoadEverything.
+    bool readActiveSettings(double time, ViewIdx view, SettingsLoadEnum load, ActiveSettings* active, std::string* error, bool sceneEvaluated = false) const;
+
+    // Sets active->scene to the input at time and view evaluated on loadSet under contextId,
+    // everything without one.
+    bool evaluateInput(double time, ViewIdx view, U64 contextId, const std::shared_ptr<const SceneLoadSet>& loadSet, ActiveSettings* active, std::string* error) const;
+
+    // Sets active->scene to the input evaluated as eSettingsLoadSettingsPrim composes it, and
+    // active->loadSet to the load set to compose it on.
+    bool evaluateSettingsPrimScene(double time, ViewIdx view, ActiveSettings* active, std::string* error) const;
+
+    // A digest of everything a summary of active's settings prim reads, 0 when it cannot tell.
+    U64 settingsPrimDigest(const ActiveSettings& active) const;
 
     // What the output format and the renderer take from the active render settings prim.
     struct SettingsSummary {
@@ -334,6 +440,10 @@ private:
     };
 
     SettingsSummary summarizeSettings(double time, ViewIdx view, SettingsLoadEnum load) const;
+    // The key of the summary at time and view in the input's render settings scope. False when the
+    // scope is uncertain or upstream reads context variables: the summary must evaluate the scene.
+    bool settingsScopeKey(double time, ViewIdx view, U64* key) const;
+    bool findScopedSettingsSummary(U64 key, SettingsSummary* summary) const;
 
     /**
      * @brief The summary at time and view under the node's hash, read with the settings prim's
@@ -347,19 +457,97 @@ private:
     // Stores summary under hash, and tells the readers given another one for it to ask again.
     void storeSettingsSummary(U64 hash, double time, ViewIdx view, const SettingsSummary& summary) const;
 
-    // On the worker: reads every summary the main thread was given a provisional one for under the node's hash.
+    // On the worker: reads every summary the main thread was given a provisional one for under
+    // the node's hash, and every one rereadSettingsSummary() asked for before the job started.
     void readGivenSettingsSummaries() const;
 
+    // Has the worker read the summary at time and view again under the node's hash, for one read
+    // for the scope that was not kept as the hash moved while it was read.
+    void rereadSettingsSummary(double time, ViewIdx view) const;
+
+    /**
+     * @brief Reads and stores the summary at time and view under hash, off the main thread. A read
+     * of the same summary already running on another thread is waited for and its summary taken,
+     * rather than evaluating the input a second time.
+     **/
+    SettingsSummary readSettingsSummary(U64 hash, double time, ViewIdx view) const;
+
     // The render of time, view and level as the node's settings and input scene make it. False with
-    // *error set to the message the node shows if it cannot render.
+    // *error set to the message the node shows if it cannot render. primIdPlane: the render draws
+    // the primId plane, whose table it then stores for the main thread.
     bool prepareRender(double time,
                        ViewIdx view,
                        unsigned int level,
+                       bool primIdPlane,
                        RenderSetup* setup,
                        std::string* error);
 
+    // What a render setup depends on besides what the stage says.
+    struct RenderSetupKey {
+        U64 sceneHash = 0;
+        double time = 0.;
+        int view = 0;
+        unsigned int level = 0;
+        std::string renderer;
+        U64 knobs = 0;
+        U64 project = 0;
+        // sceneHash with the opinions on the setup's camera left out of the layers that author
+        // nothing else; 0 when the setup has no camera.
+        U64 structure = 0;
+
+        bool operator==(const RenderSetupKey& other) const;
+        // Equal but for the scene.
+        bool sameSettings(const RenderSetupKey& other) const;
+    };
+
+    // False when the setup cannot be kept, because a knob has an expression.
+    bool renderSetupKey(double time, ViewIdx view, unsigned int level, const ActiveSettings& active, RenderSetupKey* key) const;
+
+    // setup's camera read again from active's stage, for a setup kept from a scene whose only
+    // change is to the camera's own opinions.
+    bool readSetupCamera(ActiveSettings* active, RenderSetup* setup, std::string* error) const;
+
+    // A stage of active's evaluated scene with everything loaded, and the frame's time code on it:
+    // what readSetupCamera() reads, without the settings prim a kept setup already holds.
+    bool borrowRenderStage(double time, ActiveSettings* active, std::string* error) const;
+
+    // prepareRender() past the evaluation of the input, which active holds.
+    bool readRenderSetup(double time, ViewIdx view, unsigned int level, bool primIdPlane, ActiveSettings* active, RenderSetup* setup, std::string* error);
+
+    // Renders the live textures of active's scene at time into their store, and lists them in setup.
+    void prepareLiveTextures(const ActiveSettings& active, double time, RenderSetup* setup);
+
+    // Whether the render under way is one a viewer waits for, rather than one for a file.
+    bool rendersForViewer() const;
+
     // Shows warning, or clears the node's message when it is empty.
     void showWarning(const std::string& warning);
+
+    bool progressive() const;
+
+    /**
+     * @brief Whether the render for refinement, the request's getRefinementInfo(), may return a partial pass:
+     * Progressive is on, and for a playback frame, Playback Samples is First Pass.
+     **/
+    bool refines(const AbortableRenderInfoPtr& refinement) const;
+
+    // Greys out the three refinement knobs while the renderer that resolves for the current frame
+    // is Storm. Main thread only.
+    void updateRefinementKnobs();
+
+    // Whether the renderer that resolves for the current frame is Storm; false while it is not yet known.
+    bool currentRendererIsStorm() const;
+
+    void noteRefinement(const HydraRender::Result& result);
+
+    // How many times in a row the engine refining the frame of refineKey was lost, this one counted
+    // when lost is set.
+    int engineLosses(std::uint64_t refineKey,
+                     bool lost);
+
+    // The warning a frame rendered to final after two engine losses left, until the render hash moves
+    // from hash.
+    std::string engineLossWarning(U64 hash);
 
     /**
      * @brief Shows what a render that stands left to say: the delegate's errors, else the setup's and
@@ -375,8 +563,9 @@ private:
 
     // The output format in pixels and its pixel aspect ratio: the active prim's resolution and
     // pixel aspect ratio, the project's format without one. *overscan, when given, is the pixels a
-    // Natron Utility render adds on every side of it.
-    void outputFormat(double time, ViewIdx view, RectI* format, double* par, int* overscan = nullptr) const;
+    // Natron Utility render adds on every side of it. False when the render settings could not be
+    // read, the project's format then standing in for theirs.
+    bool outputFormat(double time, ViewIdx view, RectI* format, double* par, int* overscan = nullptr) const;
 
     // The primId table of the output at time and view (every key under kUSDRenderMetadataPrimIdPrefix)
     // under primIdTableHash(), when a render or a reader off the main thread has stored it. Without
@@ -393,19 +582,26 @@ private:
     KnobBoolWPtr _proxyPurpose;
     KnobBoolWPtr _guidePurpose;
     KnobChoiceWPtr _renderer;
+    KnobBoolWPtr _progressive;
+    KnobBoolWPtr _pauseRefinement;
+    KnobChoiceWPtr _playbackSamples;
+    // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
+    std::atomic<int> _pauseRefinementEdit { -1 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
-    // Under _specMutex: the specs by render hash and frame, the last one stored, the frames the main
-    // thread was given a provisional one for, and a count that clearSpecAovs() moves, so that a
-    // read begun before it is not stored after it.
+    // Under _specMutex: the specs by specKey(), the last one stored, the frames the main
+    // thread was given a provisional one for, and the value of _specGeneration the specs were
+    // last dropped at. Every call that can refresh the node's hash (specKey() included) is made
+    // outside it.
     mutable RecentFrames<HashedFrameKey, std::shared_ptr<const SpecAovs>> _specAovs;
     mutable std::shared_ptr<const SpecAovs> _lastSpecAovs;
-    struct WantedSpecAovs {
-        U64 hash = 0;
-        std::shared_ptr<const SpecAovs> given;
-    };
-    mutable std::map<FrameKey, WantedSpecAovs> _specAovsWanted;
-    mutable U64 _specGeneration = 0;
+    mutable std::set<FrameKey> _specAovsWanted;
+    // Under _specMutex: the layers (specLayerIds()) of the provisional answer each frame's main-thread
+    // readers hold. Kept when a posted read is dropped, so that a later store still corrects them.
+    mutable std::map<FrameKey, std::vector<std::string>> _specLayersGiven;
+    mutable U64 _specAovsDroppedAt = 0;
+    // Incremented by clearSpecAovs(); a read begun before an increment is not stored.
+    std::atomic<U64> _specGeneration { 0 };
     // The AOVs each renderer gave no buffer for in its last render, whose layers are left out.
     std::set<std::pair<std::string, std::string>> _refusedAovs;
     // The layer metadata of the last render of each frame under each hash, from the delegate's render stats.
@@ -426,9 +622,19 @@ private:
     mutable U64 _settingsSummariesHash;
     mutable std::map<std::pair<double, int>, SettingsSummary> _settingsSummaries;
     mutable std::map<std::pair<double, int>, GivenSettingsSummary> _settingsSummariesGiven;
+    // The times and views rereadSettingsSummary() asked for, until the worker reads them.
+    mutable std::set<std::pair<double, int>> _settingsSummariesRereads;
+    // The summaries read, by time, view and settingsPrimDigest(), whatever the node's hash.
+    mutable std::map<std::tuple<double, int, U64>, SettingsSummary> _settingsSummariesByContent;
+    // The summaries read, by settingsScopeKey(), whatever the node's hash.
+    mutable std::map<U64, SettingsSummary> _settingsSummariesByScope;
     mutable bool _hasLastSettingsSummary;
     mutable SettingsSummary _lastSettingsSummary;
     mutable bool _settingsSummariesPosted;
+    // Under _settingsSummariesMutex: the summaries readSettingsSummary() is reading, by hash, time
+    // and view, signalled by _settingsSummaryReadDone as each ends.
+    mutable std::set<std::tuple<U64, double, int>> _settingsSummariesReading;
+    mutable std::condition_variable _settingsSummaryReadDone;
     std::mutex _primIdTablesMutex;
     // Under _primIdTablesMutex: the tables of the node's hash _primIdTablesHash, and the frames
     // whose readers were given none.
@@ -436,6 +642,18 @@ private:
     std::map<std::pair<double, int>, ImageMetadata> _primIdTables;
     std::set<std::pair<double, int>> _primIdTablesMissed;
     mutable SceneWorker _settingsWorker;
+    typedef std::pair<RenderSetupKey, std::shared_ptr<const RenderSetup>> KeptRenderSetup;
+    std::mutex _renderSetupsMutex;
+    // Under _renderSetupsMutex: the setups read last, most recently used first.
+    std::list<KeptRenderSetup> _renderSetups;
+    mutable std::mutex _refinementMutex;
+    // Under _refinementMutex: the counts refinementProgress() gives, the refine key whose engine
+    // losses are counted, and the engine-loss warning with the render hash it stands for.
+    RefinementProgress _refinementProgress;
+    std::uint64_t _lostRefineKey = 0;
+    int _engineLosses = 0;
+    U64 _engineLossHash = 0;
+    std::string _engineLossWarning;
 };
 
 NATRON_NAMESPACE_EXIT

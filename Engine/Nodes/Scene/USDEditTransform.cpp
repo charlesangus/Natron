@@ -209,6 +209,18 @@ USDEditTransform::~USDEditTransform()
     _imp->pivotWorker.stop();
 }
 
+void
+USDEditTransform::quitBackgroundWork(bool blocking)
+{
+    {
+        std::lock_guard<std::mutex> l(_imp->lock);
+        if (_imp->pivotJob) {
+            _imp->pivotJob->cancel();
+        }
+    }
+    _imp->pivotWorker.drain(blocking);
+}
+
 const NodeSpec*
 USDEditTransform::nodeSpec() const
 {
@@ -242,6 +254,9 @@ USDEditTransform::initializeKnobs()
     mode->setAnimationEnabled(false);
     page->addKnob(mode);
     _mode = mode;
+    // The 3D view's top bar shows it as a tool option while the node's panel is open.
+    mode->setInViewerContextLabel(tr("Mode"));
+    addKnobToViewerUI(mode);
 
     _transform.create(this, page);
 
@@ -800,6 +815,9 @@ USDEditTransform::renderScene(const SceneRenderActionArgs& args,
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
+    // A viewer drag re-authors this layer per frame; as a lineage it reaches a synced stage as
+    // value edits on the transformed prims instead of a swapped sublayer.
+    reads.lineage = true;
 
     SceneLayerMemo::AuthorFunc author = [this, matches, opNames, baseOrders, mode](const SceneLayerEdit& edit,
                                                                                    std::string* error) {

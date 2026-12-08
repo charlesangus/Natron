@@ -63,6 +63,7 @@
 #include "Engine/MemoryInfo.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/NonKeyParams.h"
 #include "Engine/OSGLContext.h"
 #include "Engine/OpenMPThreads.h"
@@ -682,6 +683,7 @@ FrameGraph
 RenderScheduler::buildGraph(const FrameRenderContextPtr& context,
                             const std::vector<FrameStore::TaskKey>& roots)
 {
+    const utilityProfile::Span timed("task_graph_build");
     FrameGraph graph;
 
     if (!context || roots.empty() || !context->getRequest()) {
@@ -1859,6 +1861,7 @@ RenderScheduler::executeTask(const FramePtr& frame,
     }
 
     const FrameGraph::Task& task = frame->graph.tasks[taskIndex];
+    const utilityProfile::Span timed("scheduler_task", [&task]() { return task.key.node ? task.key.node->getScriptName_mt_safe() : std::string(); });
     EffectInstance::RenderRoIRetCode retCode = EffectInstance::eRenderRoIRetCodeFailed;
     std::map<ImageLayerDesc, ImagePtr> planes;
     std::map<ImageLayerDesc, DeviceImagePtr> deviceLayers;
@@ -2412,6 +2415,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
                                int budget,
                                std::vector<FramePtr>* finished)
 {
+    const utilityProfile::Span timed("scheduler_region");
     const FrameGraph::Task& unit = frame->graph.tasks[taskIndex];
     const int region = taskIndex - frame->regionTasksBegin;
     EffectInstance::RenderRoIRetCode retCode = EffectInstance::eRenderRoIRetCodeFailed;
@@ -2479,6 +2483,8 @@ RenderScheduler::executeRegion(const FramePtr& frame,
     }
 
     if (runsBody) {
+        // The host time either side of the region, when the device idles and may lower its clocks.
+        std::optional<utilityProfile::Span> enterTimed(std::in_place, "gpu_region_enter");
         // As executeTask(): should the member fall back to the CPU, its renderRoI neither probes again nor misses
         // the extension's outputs.
         const FrameRenderContextPtr& renderContext = continuation ? continuation->context : frame->context;
@@ -2499,6 +2505,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
         if (continuation) {
             report.continuationInputs = continuation->inputs;
         }
+        enterTimed.reset();
         try {
             retCode = body(frame->context, frame->graph, region, [this](int* cpuBudget) { return leaseCpuFallback(cpuBudget); }, &planes, &report);
         } catch (const std::exception&) {
@@ -2507,6 +2514,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
             retCode = EffectInstance::eRenderRoIRetCodeFailed;
         }
         --_tasksRendering;
+        const utilityProfile::Span exitTimed("gpu_region_exit");
         ProfileSink& sink = profileSink();
         if (sink.isEnabled()) {
             const std::vector<int>& members = frame->graph.regions[region].members;

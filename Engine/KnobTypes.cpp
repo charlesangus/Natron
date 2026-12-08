@@ -249,6 +249,7 @@ KnobDouble::KnobDouble(KnobHolder* holder,
     , _valueIsNormalized(dimension, eValueIsNormalizedNone)
     , _defaultValuesAreNormalized(false)
     , _hasHostOverlayHandle(false)
+    , _positionPicker(false)
 {
 }
 
@@ -277,6 +278,7 @@ KnobDouble::KnobDouble(KnobHolder* holder,
     , _valueIsNormalized(dimension, eValueIsNormalizedNone)
     , _defaultValuesAreNormalized(false)
     , _hasHostOverlayHandle(false)
+    , _positionPicker(false)
 {
     if (dimension >= 4) {
         disableSlider();
@@ -510,11 +512,10 @@ KnobDouble::denormalize(const int dimension,
                         const double time,
                         const double value) const
 {
-    EffectInstance* effect = dynamic_cast<EffectInstance*>( getHolder() );
+    KnobHolderPtr pin;
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(pinHolder(&pin));
 
-    assert(effect);
     if (!effect) {
-        // coverity[dead_error_line]
         return value;
     }
     RectD rod;
@@ -535,11 +536,10 @@ KnobDouble::normalize(const int dimension,
                       const double time,
                       const double value) const
 {
-    EffectInstance* effect = dynamic_cast<EffectInstance*>( getHolder() );
+    KnobHolderPtr pin;
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(pinHolder(&pin));
 
-    assert(effect);
     if (!effect) {
-        // coverity[dead_error_line]
         return value;
     }
     RectD rod;
@@ -1339,18 +1339,18 @@ KnobChoice::setValueFromID(const std::string & value,
         }
         entryChanged = !sameChoiceOption(previous, _currentEntry);
     }
-    if (entryChanged) {
+    // The hash is marked only once the index is stored: a render starting at the mark reads the
+    // index, so a mark ahead of it would hash the new entry while rendering the old one. A changed
+    // index is marked by setValue() after its store, and a queued one when it is dequeued.
+    KnobHelper::ValueChangedReturnCodeEnum ret = eValueChangedReturnCodeNothingChanged;
+    if (i >= 0) {
+        ret = setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
+    }
+    if (entryChanged && (ret == eValueChangedReturnCodeNothingChanged)) {
         invalidateContentHash();
     }
-    if (i >= 0) {
-        return setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
-    }
-    /*{
-        QMutexLocker k(&_entriesMutex);
-        _currentEntryLabel = value;
-       }
-       return setValue(-1, ViewIdx(0), dimension, turnOffAutoKeying);*/
-    return eValueChangedReturnCodeNothingChanged;
+
+    return ret;
 }
 
 void
@@ -3237,6 +3237,82 @@ KnobRenderVars::getColumnTag(int col) const
 
         return std::string();
     }
+}
+
+const std::string KnobAttributeRules::_typeNameStr("AttributeRules");
+const std::string&
+KnobAttributeRules::typeNameStatic()
+{
+    return _typeNameStr;
+}
+
+std::string
+KnobAttributeRules::getColumnLabel(int col) const
+{
+    switch (col) {
+    case eColumnEnabled:
+
+        return tr("Enabled").toStdString();
+    case eColumnAttributes:
+
+        return tr("Attributes").toStdString();
+    case eColumnApplyTo:
+
+        return tr("Apply To").toStdString();
+    case eColumnApplyMethod:
+
+        return tr("Apply Method").toStdString();
+    default:
+
+        return std::string();
+    }
+}
+
+std::string
+KnobAttributeRules::getColumnTag(int col) const
+{
+    switch (col) {
+    case eColumnEnabled:
+
+        return "Enabled";
+    case eColumnAttributes:
+
+        return "Attributes";
+    case eColumnApplyTo:
+
+        return "ApplyTo";
+    case eColumnApplyMethod:
+
+        return "ApplyMethod";
+    default:
+
+        return std::string();
+    }
+}
+
+std::vector<std::string>
+KnobAttributeRules::getColumnChoices(int col) const
+{
+    switch (col) {
+    case eColumnEnabled:
+
+        return { "on", "off" };
+    case eColumnApplyTo:
+
+        return { "points", "vertices", "primitives" };
+    case eColumnApplyMethod:
+
+        return { "copy", "multiply", "add", "subtract", "nothing" };
+    default:
+
+        return std::vector<std::string>();
+    }
+}
+
+std::vector<std::string>
+KnobAttributeRules::defaultRow()
+{
+    return { "on", "", "points", "copy" };
 }
 
 const std::string KnobLayers::_typeNameStr("Layers");

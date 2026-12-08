@@ -39,14 +39,18 @@ NATRON_NAMESPACE_ENTER
 
 class GenericThreadStartArgs
 {
+    friend class GenericSchedulerThread;
+
     // Used to wake-up the thread when calling abortThreadedTask
     bool _isNull;
+    // Set by an abort that met this task queued and not taken, cleared as the thread takes it. Protected by the
+    // scheduler's queue lock.
+    bool _abortedBeforeTaken;
 
 public:
-
-
     GenericThreadStartArgs(bool isNullTask = false)
         : _isNull(isNullTask)
+        , _abortedBeforeTaken(false)
     {
     }
 
@@ -204,6 +208,39 @@ public:
      **/
     static void setIdleTransitionDelayForTesting(int milliseconds);
 
+    // Where a stop and the thread taking a task meet.
+    enum StopWindowPointEnum {
+        // On the thread, before it looks for a task.
+        eStopWindowBeforeTakingTask = 0,
+        // On the thread, once it has taken a task, before the task runs.
+        eStopWindowTaskTaken,
+        // On a stopping thread, in quitThread() or dropPendingTasks(), before it drops the queued tasks.
+        eStopWindowBeforeDroppingTasks,
+        // On a stopping thread, once it has dropped them and before it aborts the task found running.
+        eStopWindowTasksDropped,
+        // On a stopping thread, in abortThreadedTaskIfWorking(), before it reads whether a task runs.
+        eStopWindowBeforeReadingWork,
+        // On a stopping thread, once it has read that and flagged the abort or marked the queued task, before
+        // onAbortRequested().
+        eStopWindowWorkRead,
+        // On the thread, once its task has returned and it has decided the state it leaves eThreadStateActive for,
+        // before it writes that state.
+        eStopWindowStateDecided
+    };
+
+    /**
+     * @brief Test-only: hook is called at every StopWindowPointEnum point, with no lock of this class
+     * held, and with the thread it concerns. nullptr disables it.
+     **/
+    static void setStopWindowHookForTesting(void (*hook)(GenericSchedulerThread*, StopWindowPointEnum));
+
+    /**
+     * @brief Test-only: hook is called on the main thread once it has claimed a request made through
+     * requestExecutionOnMainThread() and before executeOnMainThread() runs it, with no lock of this class
+     * held, with the thread that made the request and the request's arguments. nullptr disables it.
+     **/
+    static void setMainThreadRequestHookForTesting(void (*hook)(GenericSchedulerThread*, const GenericThreadExecOnMainThreadArgsPtr&));
+
     /**
      * @brief Requests the thread to execute the given task. Inherit GenericThreadStartArgs to customize the action.
      * The task is what will be passed to threadLoopOnce().
@@ -232,6 +269,15 @@ public:
      **/
     bool isBeingAborted() const;
 
+    /**
+     * @brief Drops every task enqueued that the thread has not started, including the ones held
+     * back until a pending abort is processed. A task the thread already took is not touched.
+     * Returns true if any task was dropped.
+     * If working is given, it receives whether the thread is running a task, read with the drop: a
+     * caller that aborts on it then reaches every task, whether the thread took it before or after.
+     **/
+    bool dropPendingTasks(bool* working = nullptr);
+
 Q_SIGNALS:
 
     /**
@@ -253,6 +299,27 @@ public Q_SLOTS:
      * @returns true if the thread was running and actively working and we did not post any abort request before, false otherwise
      **/
     bool abortThreadedTask(bool keepOldestRender = true);
+
+    /**
+     * @brief Same as abortThreadedTask(), but requests nothing and returns false unless the thread is
+     * active, which it is from taking a task until it settles after that task returns. The state is
+     * read in the section in which the thread takes its tasks, so a task taken during this call is
+     * either seen active and aborted, or still queued.
+     * With abortQueuedTask, a thread that is not active and has no abort in progress has the task it
+     * takes next marked instead, and true is returned: that task runs as aborted from its start, so
+     * it goes through threadLoopOnce() and its stop, and the tasks queued behind it are kept.
+     * onAbortRequested() is not called for it. With abortQueuedTask and without keepOldestRender, an
+     * abort already in progress also has the task the thread takes once it is processed marked the
+     * same way, as that task would otherwise run unaborted; with keepOldestRender that task is left
+     * to run. Without abortQueuedTask, a queued task is left to run.
+     * This call drops no queued task. Once the thread has processed the abort, with
+     * eTaskQueueBehaviorSkipToMostRecent the queued tasks stay queued, which an output's next render
+     * relies on as it is queued by the aborted one's stop; with eTaskQueueBehaviorProcessInOrder
+     * the tasks queued before the abort was flagged on a running task are discarded, without
+     * onQueuedTasksDropped().
+     **/
+    bool abortThreadedTaskIfWorking(bool keepOldestRender = true,
+                                    bool abortQueuedTask = false);
 
     void onWatcherTaskFinishedEmitted();
 

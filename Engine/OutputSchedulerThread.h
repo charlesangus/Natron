@@ -399,7 +399,8 @@ private:
     void serviceAdmittedFrames();
     void waitUntilNextFrameIsDue();
     void reseedAdmission(int fromTime, RenderDirectionEnum direction);
-    void abortPendingFrameSteps();
+    // With onlyWhileAborting, aborts nothing unless an abort is still being processed.
+    void abortPendingFrameSteps(bool onlyWhileAborting);
     void stopAdmittedFrames();
     // The last the ending step does with this scheduler, which stopRender() may let go of as soon as it returns.
     void postFinishedFrameStep(FrameStepDone done);
@@ -545,6 +546,12 @@ public:
     void notifyFrameProduced(const BufferableObjectPtrList& frames, const RenderStatsPtr& stats, const ViewerCurrentFrameRequestSchedulerStartArgsPtr& request);
 
     bool isBackupThreadRunning() const;
+
+    /**
+     * @brief Test-only: how many tiles holding pixels executeOnMainThread() would show for args; 0 for a request
+     * that is not one of this class's.
+     **/
+    static int countTilesToShowForTesting(const GenericThreadExecOnMainThreadArgsPtr& args);
 
 private:
 

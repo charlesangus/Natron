@@ -107,20 +107,21 @@ public:
         return rung;
     }
 
-    ViewerHandoffResult prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& /*processor*/,
-                                       ViewerHandoffFormat /*format*/) OVERRIDE
+    ViewerHandoffPrepareFn handoffPreparer() OVERRIDE
     {
-        ++prepares;
-        if (QCoreApplication::instance() && (QThread::currentThread() == QCoreApplication::instance()->thread())) {
-            preparedOnMainThread = true;
-        }
-        ViewerHandoffResult result;
-        result.ok = !refusePrepare;
-        if (refusePrepare) {
-            result.reason = "refused by the test";
-        }
+        return [this](const ProjectColorManagement::DisplayProcessorPtr&, ViewerHandoffFormat) {
+            ++prepares;
+            if (QCoreApplication::instance() && (QThread::currentThread() == QCoreApplication::instance()->thread())) {
+                preparedOnMainThread = true;
+            }
+            ViewerHandoffResult result;
+            result.ok = !refusePrepare;
+            if (refusePrepare) {
+                result.reason = "refused by the test";
+            }
 
-        return result;
+            return result;
+        };
     }
 
     bool isViewerUIVisible() const OVERRIDE { return false; }
@@ -220,7 +221,6 @@ public:
     {
     }
 
-    void setLastRenderedDeepImage(int /*textureIndex*/, unsigned int /*mipmapLevel*/, const DeepImagePtr& /*deepImage*/) OVERRIDE { }
     void disconnectInputTexture(int /*textureIndex*/, bool /*clearRoD*/) OVERRIDE { }
     void updateColorPicker(int /*textureIndex*/, int /*x*/, int /*y*/) OVERRIDE { }
 
@@ -494,6 +494,8 @@ protected:
     {
         ViewerInstance::setSchedulerResultHookForTests(ViewerInstance::SchedulerResultHook());
         if (_viewer) {
+            // The context is cleared with no render of the viewer's left to read it, rather than while one may.
+            _viewerNode->quitAnyProcessing_blocking(false);
             _viewer->invalidateUiContext();
         }
         _viewer = 0;

@@ -66,6 +66,24 @@ bool worldToFrame(const ScenePayload& scene,
                   const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet);
 
 /**
+ * @brief The camera worldToFrame() resolves, as the matrices taking points given in its own
+ * space, as row vectors [x y z 1] with the camera looking down -Z: @p cameraToWorld to world
+ * space and @p cameraToFrame to the frame, as worldToFrame()'s matrix takes world points there.
+ * Fails as worldToFrame() does.
+ **/
+bool cameraMatrices(const ScenePayload& scene,
+                    const std::string& cameraPath,
+                    double frame,
+                    double framesPerSecond,
+                    double aspect,
+                    int fitMode,
+                    std::array<double, 16>* cameraToWorld,
+                    std::array<double, 16>* cameraToFrame,
+                    std::string* usedPath,
+                    std::string* errorMessage,
+                    const SceneLoadSetPtr& loadSet = SceneEvaluationContext::current().loadSet);
+
+/**
  * @brief The path of every camera @p loadSet's payloads hold, in traversal order, so that a menu
  * listing them loads nothing more than the evaluation it serves. Empty when the scene cannot be
  * composed.

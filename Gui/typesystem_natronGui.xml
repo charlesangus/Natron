@@ -49,6 +49,9 @@
             </modify-argument>
             <inject-code class="target" position="beginning">
                 %RETURN_TYPE %0 = %CPPSELF.%FUNCTION_NAME(%1,%2,%3, %4);
+                if (PyErr_Occurred()) {
+                return nullptr;
+                }
                 %PYARG_0 = %CONVERTTOPYTHON[%RETURN_TYPE](%0);
             </inject-code>
         </modify-function>
@@ -70,6 +73,9 @@
         <modify-function signature="getSelectedNodes(Group*)const">
             <inject-code class="target" position="beginning">
                 std::list&lt;Effect*&gt; effects = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+                if (PyErr_Occurred()) {
+                return nullptr;
+                }
                 PyObject* ret = PyList_New((int) effects.size());
                 int idx = 0;
                 for (std::list&lt;Effect*&gt;::iterator it = effects.begin(); it!=effects.end(); ++it,++idx) {

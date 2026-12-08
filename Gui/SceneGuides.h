@@ -28,16 +28,24 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Gui/SceneGizmo.h"
 
-// The scene viewer's camera and light guides, free of GL: which prims get one, their shapes as
-// world-space line segments at a time, and which guide a pixel is on. Storm draws neither, so the
-// viewer draws these over its image. Includes USD, so only SceneViewport.cpp and tests include it.
+#include <pxr/base/gf/bbox3d.h>
+#include <pxr/base/gf/ray.h>
+
+// The scene viewer's camera, light and volume guides, free of GL: which prims get one, their shapes
+// as world-space line segments at a time, and which guide a pixel is on. Storm draws neither cameras
+// nor lights, so the viewer draws these over its image; a volume's guide is its bounding box, which
+// the viewer draws only while the volume is selected. Includes USD, so only SceneViewport.cpp and
+// tests include it.
 
 NATRON_NAMESPACE_ENTER
 
@@ -50,7 +58,9 @@ enum GuideKindEnum {
     eGuideKindDiskLight,
     eGuideKindCylinderLight,
     eGuideKindDomeLight,
-    eGuideKindOtherLight
+    eGuideKindOtherLight,
+    // The bounding box of a volume's extent.
+    eGuideKindVolume
 };
 
 // How far from a guide's drawn line a pixel may be and still be on it.
@@ -66,19 +76,98 @@ struct Guide {
     GuideKindEnum kind = eGuideKindCamera;
     // Pairs of points, one line segment per pair, in world space.
     std::vector<PXR_NS::GfVec3d> segments;
+    // A volume's box in world space; empty for the other kinds.
+    PXR_NS::GfBBox3d bounds;
 };
 
-// The kind's script name, as "camera" or "rectLight".
+// The kind's script name, as "camera", "rectLight" or "volume".
 const char* getGuideKindName(GuideKindEnum kind);
 
-// The kind of guide prim gets. False if it gets none: it is neither a camera nor a light, or it is
-// a gprim that carries the light API, which Storm draws itself.
+// The kind of guide prim gets. False if it gets none: it is neither a camera, a light nor a volume,
+// or it is a gprim that carries the light API, which Storm draws itself.
 bool getGuideKind(const PXR_NS::UsdPrim& prim, GuideKindEnum* kind);
 
 // The prims of stage that get a guide, in traversal order, and in *hasLights whether stage has
 // any UsdLux light, a gprim with the light API included. Depends only on the stage's composition,
 // so a viewer keeps it until the stage changes.
 std::vector<GuidePrim> findGuidePrims(const PXR_NS::UsdStageRefPtr& stage, bool* hasLights = nullptr);
+
+// The box volume's fields' OpenVDB files record around their grids, in the volume's own space,
+// with the files the field prims name at time; each field counts by its fieldName grid, or every
+// grid of its file when it names none. Empty when no file can be read. Reads the files' grid
+// metadata only, never voxels, through VolumeFields' cache, on the calling thread: never call it
+// on the main thread, which goes through a VolumeFileBounds instead.
+PXR_NS::GfRange3d computeVolumeFileBounds(const PXR_NS::UsdPrim& volume, PXR_NS::UsdTimeCode time);
+
+// computeVolumeFileBounds() without waiting on a file: resolves the field files and reads their
+// metadata on a thread of its own, keeping each read file's grids and each volume's box per
+// time. Thread-safe.
+class VolumeFileBounds {
+public:
+    // Calls its argument with the stage, under whatever lock reading it needs; a null stage when
+    // there is none to read.
+    using StageRead = std::function<void(const PXR_NS::UsdStageRefPtr& stage)>;
+    using StageReader = std::function<void(const StageRead& read)>;
+
+    // onRead is called on the reading thread each time a box lands.
+    VolumeFileBounds(const StageReader& reader,
+                     const std::function<void()>& onRead);
+    // Waits for the read under way, if any.
+    ~VolumeFileBounds();
+
+    VolumeFileBounds(const VolumeFileBounds&) = delete;
+    VolumeFileBounds& operator=(const VolumeFileBounds&) = delete;
+
+    // volume's box at time as last read. When time has no box yet, or invalidate() has been
+    // called since its read, a read is queued and the box last read for volume stands in
+    // meanwhile: at time when there is one, else at any time, else empty.
+    PXR_NS::GfRange3d bounds(const PXR_NS::UsdPrim& volume, PXR_NS::UsdTimeCode time);
+
+    // Every box read so far goes stale and is read again when next asked for, the files' grids
+    // too if a file changed on disk. For a change of the stage.
+    void invalidate();
+
+    // Grows each time a box lands, for a caller to tell when what it built from bounds() is out
+    // of date.
+    std::uint64_t generation() const;
+
+    // Blocks until no read is queued or under way.
+    void waitIdle();
+
+private:
+    struct Implementation;
+    std::unique_ptr<Implementation> _imp;
+};
+
+// The volume's box in its own space at time: its authored extent, else the box its fields' files
+// record, through files when not null and computeVolumeFileBounds() otherwise.
+PXR_NS::GfRange3d computeVolumeLocalBounds(const PXR_NS::UsdPrim& volume,
+                                           PXR_NS::UsdTimeCode time,
+                                           VolumeFileBounds* files);
+
+// The twelve edges of box, in world space through localToWorld.
+void buildBoxLines(const PXR_NS::GfRange3d& box,
+                   const PXR_NS::GfMatrix4d& localToWorld,
+                   std::vector<PXR_NS::GfVec3d>* segments);
+
+// What findGuidePrims() finds, kept by path so that a load or an unload changes only the part of it
+// at or below the paths it loaded or unloaded: the prims that get a guide, and every prim with the
+// light API, each sorted by path.
+struct GuideScan {
+    std::vector<GuidePrim> guidePrims;
+    std::vector<PXR_NS::SdfPath> lights;
+};
+
+// What a traversal of the stage, instance proxies included, meets at root and below it; nothing
+// when the traversal does not reach root. The pseudo-root scans the whole stage.
+GuideScan scanGuidesUnder(const PXR_NS::UsdPrim& root);
+
+// Takes what scan holds at or below path away and puts found, a scanGuidesUnder() of path, in its
+// place.
+void replaceGuidesUnder(const PXR_NS::SdfPath& path, const GuideScan& found, GuideScan* scan);
+
+// paths, in the order a traversal of stage meets them; those it does not reach go last, by path.
+std::vector<PXR_NS::SdfPath> sortInTraversalOrder(const PXR_NS::UsdStageRefPtr& stage, std::vector<PXR_NS::SdfPath> paths);
 
 // A camera's frustum from its apex out to length (a box from its plane out to length when it is
 // orthographic), with the film-back rectangle at the far end and a triangle above it marking up.
@@ -93,16 +182,18 @@ void buildLightLines(const PXR_NS::UsdPrim& prim,
                      double length,
                      std::vector<PXR_NS::GfVec3d>* segments);
 
-// The guides of prims at time. Invisible prims get none.
+// The guides of prims at time. Invisible prims get none, nor does a volume with no box. A volume
+// with no authored extent gets its box through volumeFiles as computeVolumeLocalBounds() does.
 std::vector<Guide> buildGuides(const PXR_NS::UsdStageRefPtr& stage,
                                const std::vector<GuidePrim>& prims,
                                PXR_NS::UsdTimeCode time,
-                               double length);
+                               double length,
+                               VolumeFileBounds* volumeFiles = nullptr);
 
 // The index of the guide nearest pixel within kHitTolerancePixels, or -1; *world is the point hit.
-// Guides at skipPath are ignored. A segment whose point nearest pixel lies beyond maxDepth, in
-// normalized device depth, is hidden there by what the view drew and is skipped, so where segments
-// meet, the one drawn on top is hit.
+// Guides at skipPath are ignored, as are volume guides: hitVolume() picks a volume by its inside. A
+// segment whose point nearest pixel lies beyond maxDepth, in normalized device depth, is hidden
+// there by what the view drew and is skipped, so where segments meet, the one drawn on top is hit.
 int hitTest(const SceneGizmo::View& view,
             const std::vector<Guide>& guides,
             const PXR_NS::GfVec2d& pixel,
@@ -116,6 +207,13 @@ std::vector<int> guidesInRect(const SceneGizmo::View& view,
                               const PXR_NS::GfVec2d& lo,
                               const PXR_NS::GfVec2d& hi,
                               const std::string& skipPath);
+
+// The index of the volume guide ray enters first, or -1, with in *enter and *exit the world points
+// where ray enters and leaves its box. A ray starting inside a box enters it at its origin.
+int hitVolume(const PXR_NS::GfRay& ray,
+              const std::vector<Guide>& guides,
+              PXR_NS::GfVec3d* enter,
+              PXR_NS::GfVec3d* exit);
 } // namespace SceneGuides
 
 NATRON_NAMESPACE_EXIT

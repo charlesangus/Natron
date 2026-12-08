@@ -44,6 +44,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
@@ -57,6 +58,7 @@
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/GenericSchedulerThread.h"
 #include "Engine/Node.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/OutputEffectInstance.h"
@@ -173,15 +175,28 @@ private:
 class AbortFakeViewerUi
     : public OpenGLViewerI {
 public:
-    bool isViewerUIVisible() const OVERRIDE { return true; }
-    double getZoomFactor() const OVERRIDE { return 1.; }
-    void fitImageToFormat() OVERRIDE { }
-    bool isClippingImageToFormat() const OVERRIDE { return true; }
+    bool isViewerUIVisible() const OVERRIDE
+    {
+        noteCall();
+        return true;
+    }
+    double getZoomFactor() const OVERRIDE
+    {
+        noteCall();
+        return 1.;
+    }
+    void fitImageToFormat() OVERRIDE { noteCall(); }
+    bool isClippingImageToFormat() const OVERRIDE
+    {
+        noteCall();
+        return true;
+    }
 
     RectI getImageRectangleDisplayed(const RectI& pixelRod,
                                      const double /*par*/,
                                      unsigned int /*mipmapLevel*/) OVERRIDE
     {
+        noteCall();
         return pixelRod;
     }
 
@@ -194,6 +209,7 @@ public:
                                                       int* tileSize,
                                                       RectI* roiNotRounded) OVERRIDE
     {
+        noteCall();
         const RectI frame(0, 0, kSize >> mipmapLevel, kSize >> mipmapLevel);
         RectI roi = rod.toPixelEnclosing(mipmapLevel, par);
         roi.clip(frame);
@@ -230,16 +246,29 @@ public:
                                           const double par,
                                           unsigned int mipmapLevel) OVERRIDE
     {
+        noteCall();
         RectI roi = rod.toPixelEnclosing(mipmapLevel, par);
         roi.clip(RectI(0, 0, kSize >> mipmapLevel, kSize >> mipmapLevel));
 
         return roi;
     }
 
-    ImageBitDepthEnum getBitDepth() const OVERRIDE { return appPTR->getCurrentSettings()->getViewersBitDepth(); }
-    bool isUserRegionOfInterestEnabled() const OVERRIDE { return false; }
-    RectD getUserRegionOfInterest() const OVERRIDE { return RectD(); }
-    void clearPartialUpdateTextures() OVERRIDE { }
+    ImageBitDepthEnum getBitDepth() const OVERRIDE
+    {
+        noteCall();
+        return appPTR->getCurrentSettings()->getViewersBitDepth();
+    }
+    bool isUserRegionOfInterestEnabled() const OVERRIDE
+    {
+        noteCall();
+        return false;
+    }
+    RectD getUserRegionOfInterest() const OVERRIDE
+    {
+        noteCall();
+        return RectD();
+    }
+    void clearPartialUpdateTextures() OVERRIDE { noteCall(); }
 
     void transferBufferFromRAMtoGPU(const unsigned char* /*ramBuffer*/,
                                     size_t /*bytesCount*/,
@@ -251,6 +280,7 @@ public:
                                     bool /*isFirstTile*/,
                                     TexturePtr* /*texture*/) OVERRIDE
     {
+        noteCall();
     }
 
     void endTransferBufferFromRAMToGPU(int /*textureIndex*/,
@@ -268,6 +298,7 @@ public:
                                        const Point& /*viewportCenter*/,
                                        bool /*isPartialRect*/) OVERRIDE
     {
+        noteCall();
         std::lock_guard<std::mutex> k(shownMutex);
         shownTimes.push_back(time);
     }
@@ -281,74 +312,132 @@ public:
         return ret;
     }
 
-    void setLastRenderedDeepImage(int /*textureIndex*/, unsigned int /*mipmapLevel*/, const DeepImagePtr& /*deepImage*/) OVERRIDE { }
-    void disconnectInputTexture(int /*textureIndex*/, bool /*clearRoD*/) OVERRIDE { }
-    void updateColorPicker(int /*textureIndex*/, int /*x*/, int /*y*/) OVERRIDE { }
+    void disconnectInputTexture(int /*textureIndex*/, bool /*clearRoD*/) OVERRIDE { noteCall(); }
+    void updateColorPicker(int /*textureIndex*/, int /*x*/, int /*y*/) OVERRIDE { noteCall(); }
 
     void getTextureColorAt(int /*x*/, int /*y*/, double* r, double* g, double* b, double* a) OVERRIDE
     {
+        noteCall();
         *r = *g = *b = *a = 0.;
     }
 
-    void makeOpenGLcontextCurrent() OVERRIDE { }
-    void removeGUI() OVERRIDE { }
-    ViewIdx getCurrentView() const OVERRIDE { return ViewIdx(0); }
+    void makeOpenGLcontextCurrent() OVERRIDE { noteCall(); }
+    void removeGUI() OVERRIDE { noteCall(); }
+    ViewIdx getCurrentView() const OVERRIDE
+    {
+        noteCall();
+        return ViewIdx(0);
+    }
 
     int getCurrentlyDisplayedTime() const OVERRIDE
     {
+        noteCall();
         return (int)getTimeline()->currentFrame();
     }
 
     void getViewerFrameRange(int* first, int* last) const OVERRIDE
     {
+        noteCall();
+        std::function<void()> hook;
+        if (QThread::currentThread() == QCoreApplication::instance()->thread()) {
+            std::lock_guard<std::mutex> k(frameRangeHookMutex);
+            hook.swap(frameRangeHook);
+        }
+        if (hook) {
+            hook();
+        }
         *first = rangeFirst.load();
         *last = rangeLast.load();
     }
 
-    ViewerCompositingOperatorEnum getCompositingOperator() const OVERRIDE { return eViewerCompositingOperatorNone; }
-    void setCompositingOperator(ViewerCompositingOperatorEnum /*op*/) OVERRIDE { }
+    // Runs once, the next time the main thread reads the frame range: a playback restart reads it before it queues its
+    // task.
+    void setFrameRangeHook(const std::function<void()>& hook)
+    {
+        std::lock_guard<std::mutex> k(frameRangeHookMutex);
+        frameRangeHook = hook;
+    }
+
+    ViewerCompositingOperatorEnum getCompositingOperator() const OVERRIDE
+    {
+        noteCall();
+        return eViewerCompositingOperatorNone;
+    }
+    void setCompositingOperator(ViewerCompositingOperatorEnum /*op*/) OVERRIDE { noteCall(); }
 
     TimeLinePtr getTimeline() const OVERRIDE
     {
+        noteCall();
         return timeline;
     }
 
-    void saveOpenGLContext() OVERRIDE { }
-    void restoreOpenGLContext() OVERRIDE { }
-    void clearLastRenderedImage() OVERRIDE { }
-    void redrawNow() OVERRIDE { }
-    void toWidgetCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE { }
-    void toCanonicalCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE { }
-    int getWidgetFontHeight() const OVERRIDE { return 10; }
-    int getStringWidthForCurrentFont(const std::string& string) const OVERRIDE { return (int)string.size() * 6; }
-    void swapOpenGLBuffers() OVERRIDE { }
-    void redraw() OVERRIDE { }
+    void saveOpenGLContext() OVERRIDE { noteCall(); }
+    void restoreOpenGLContext() OVERRIDE { noteCall(); }
+    void clearLastRenderedImage() OVERRIDE { noteCall(); }
+    void redrawNow() OVERRIDE { noteCall(); }
+    void toWidgetCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE { noteCall(); }
+    void toCanonicalCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE { noteCall(); }
+    int getWidgetFontHeight() const OVERRIDE
+    {
+        noteCall();
+        return 10;
+    }
+    int getStringWidthForCurrentFont(const std::string& string) const OVERRIDE
+    {
+        noteCall();
+        return (int)string.size() * 6;
+    }
+    void swapOpenGLBuffers() OVERRIDE { noteCall(); }
+    void redraw() OVERRIDE { noteCall(); }
 
     void getViewportSize(double& width, double& height) const OVERRIDE
     {
+        noteCall();
         width = kSize;
         height = kSize;
     }
 
     void getPixelScale(double& xScale, double& yScale) const OVERRIDE
     {
+        noteCall();
         xScale = 1.;
         yScale = 1.;
     }
 
-    double getScreenPixelRatio() const OVERRIDE { return 1.; }
+    double getScreenPixelRatio() const OVERRIDE
+    {
+        noteCall();
+        return 1.;
+    }
 
     void getBackgroundColour(double& r, double& g, double& b) const OVERRIDE
     {
+        noteCall();
         r = g = b = 0.;
     }
 
-    RectD getViewportRect() const OVERRIDE { return RectD(0, 0, kSize, kSize); }
+    RectD getViewportRect() const OVERRIDE
+    {
+        noteCall();
+        return RectD(0, 0, kSize, kSize);
+    }
 
     void getCursorPosition(double& x, double& y) const OVERRIDE
     {
+        noteCall();
         x = 0.;
         y = 0.;
+    }
+
+    // Set while the viewer holds no context, so that a call through a pointer kept past its clear is counted.
+    void setDetached(bool isDetached)
+    {
+        detached = isDetached;
+    }
+
+    int takeCallsWhileDetached()
+    {
+        return callsWhileDetached.exchange(0);
     }
 
     TimeLinePtr timeline;
@@ -357,6 +446,19 @@ public:
     std::mutex shownMutex;
     // The time of every image the viewer was handed for display.
     std::vector<int> shownTimes;
+
+private:
+    void noteCall() const
+    {
+        if (detached.load()) {
+            ++callsWhileDetached;
+        }
+    }
+
+    std::atomic<bool> detached { false };
+    mutable std::atomic<int> callsWhileDetached { 0 };
+    mutable std::mutex frameRangeHookMutex;
+    mutable std::function<void()> frameRangeHook;
 };
 
 // The frames the display scheduler displayed, in order, each with when it did.
@@ -458,6 +560,9 @@ protected:
     {
         CountingTestRegistry::reset();
         if (_viewer) {
+            // A test that failed with a playback still running would otherwise leave its render threads reading the UI
+            // context after it is gone.
+            _viewerNode->quitAnyProcessing_blocking(false);
             _viewer->invalidateUiContext();
         }
         _viewer = 0;
@@ -859,4 +964,1511 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackAfterAnAbortInPrepareRendersFrames)
         rendersPastStart += (renderTimes[i] > kSecondStart) ? 1 : 0;
     }
     EXPECT_GE(rendersPastStart, 3);
+}
+
+namespace {
+
+// Counts the frames the playback scheduler thread prepares, through the region of definition it computes for each, and
+// can hold that thread inside the next one until released.
+struct PlaybackPrepareGate {
+    std::atomic<int> prepares { 0 };
+    std::atomic<bool> holdNext { false };
+    std::atomic<bool> held { false };
+    std::atomic<bool> release { false };
+
+    static CountingTestRegistry::RenderHook hookFor(const std::shared_ptr<PlaybackPrepareGate>& gate)
+    {
+        return [gate](const Node* /*node*/) {
+            if (!dynamic_cast<OutputSchedulerThread*>(QThread::currentThread())) {
+                return;
+            }
+            ++gate->prepares;
+            if (!gate->holdNext.exchange(false)) {
+                return;
+            }
+            gate->held = true;
+            // Deaf to the abort, so the playback still reads as working while the main thread takes its events.
+            QElapsedTimer clock;
+            clock.start();
+            while (!gate->release.load() && (clock.elapsed() < kSlowRenderMs)) {
+                QThread::msleep(2);
+            }
+        };
+    }
+};
+
+} // namespace
+
+// A current-frame request the event loop takes while a stopped playback is still winding down renders the current
+// frame. Restarting the playback instead would queue a task its thread takes once the stop reads as complete.
+TEST_F(SchedulerAbortLatency, ViewerPlaybackPreparesNoFrameOnceStopped)
+{
+    ASSERT_TRUE(createViewer());
+    setSlowKnobs(5);
+    RenderEnginePtr engine = _viewer->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+    engine->setPlaybackMode(ePlaybackModeLoop);
+
+    std::shared_ptr<PlaybackPrepareGate> gate = std::make_shared<PlaybackPrepareGate>();
+    CountingTestRegistry::setRegionOfDefinitionHook(PlaybackPrepareGate::hookFor(gate));
+
+    engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
+    const bool played = pumpUntil([gate]() { return gate->prepares.load() >= 3; }, kStartGuardMs);
+    gate->holdNext = true;
+    const bool held = played && pumpUntil([gate]() { return gate->held.load(); }, kStartGuardMs);
+    if (!held) {
+        gate->holdNext = false;
+        gate->release = true;
+    }
+
+    engine->abortRenderingNoRestart();
+    _viewer->renderCurrentFrame(true);
+    // The request reaches the engine through a queued signal.
+    pumpUntil([]() { return false; }, 50);
+    const bool workingWhenRequested = engine->isDoingSequentialRender();
+    gate->release = true;
+    const bool stopped = pumpUntil([&engine]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs);
+    const int preparesAtStop = gate->prepares.load();
+    pumpUntil([]() { return false; }, 500);
+    const int preparesAfterStop = gate->prepares.load() - preparesAtStop;
+    stopPlayback(engine);
+    CountingTestRegistry::setRegionOfDefinitionHook(CountingTestRegistry::RenderHook());
+
+    EXPECT_TRUE(played) << "the playback prepared " << preparesAtStop << " frame(s)";
+    EXPECT_TRUE(held) << "the scheduler thread was never held in a prepare";
+    EXPECT_TRUE(workingWhenRequested) << "the playback had stopped before the request was taken";
+    EXPECT_TRUE(stopped) << "the playback did not stop";
+    EXPECT_EQ(0, preparesAfterStop);
+    EXPECT_FALSE(engine->isDoingSequentialRender());
+}
+
+namespace {
+
+// A stop made off the main thread, as a render failure makes it, run from inside a current-frame request's restart of
+// the playback, between its read of auto-restart and the task it queues.
+struct OffMainThreadStop {
+    std::thread thread;
+    std::atomic<bool> started { false };
+    std::atomic<bool> finished { false };
+    std::atomic<bool> autoRestartWhenStarted { false };
+    // Read before the hook returns, while the restart still holds whatever keeps the stop out. Read after the restart
+    // returns, it races the stop the restart's unlock wakes, and a loaded machine loses that race.
+    std::atomic<bool> finishedBeforeHookReturned { false };
+
+    void startAndWait(const RenderEnginePtr& engine,
+                      qint64 waitMs)
+    {
+        autoRestartWhenStarted = engine->isPlaybackAutoRestartEnabled();
+        started = true;
+        thread = std::thread([this, engine]() {
+            engine->abortRenderingNoRestart();
+            finished = true;
+        });
+        QElapsedTimer clock;
+        clock.start();
+        while (!finished.load() && (clock.elapsed() < waitMs)) {
+            QThread::msleep(2);
+        }
+        finishedBeforeHookReturned = finished.load();
+    }
+
+    ~OffMainThreadStop()
+    {
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+};
+
+} // namespace
+
+// A stop made off the main thread while a current-frame request restarts the playback either lands before the request
+// reads auto-restart, or waits until its restart is queued and drops it. Either way no frame is prepared once the
+// playback has stopped.
+TEST_F(SchedulerAbortLatency, ViewerPlaybackStopOffTheMainThreadDropsARacingRestart)
+{
+    const qint64 kStopWaitMs = 300;
+
+    ASSERT_TRUE(createViewer());
+    setSlowKnobs(5);
+    RenderEnginePtr engine = _viewer->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+    engine->setPlaybackMode(ePlaybackModeLoop);
+
+    std::shared_ptr<PlaybackPrepareGate> gate = std::make_shared<PlaybackPrepareGate>();
+    CountingTestRegistry::setRegionOfDefinitionHook(PlaybackPrepareGate::hookFor(gate));
+
+    engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
+    const bool played = pumpUntil([gate]() { return gate->prepares.load() >= 3; }, kStartGuardMs);
+
+    // Held in a prepare, the playback thread cannot act on the request's abort, so the restart is queued behind it
+    // whichever way the race goes.
+    gate->holdNext = true;
+    const bool held = played && pumpUntil([gate]() { return gate->held.load(); }, kStartGuardMs);
+    if (!held) {
+        gate->holdNext = false;
+        gate->release = true;
+    }
+
+    bool finishedInsideRestart = false;
+    bool stopped = false;
+    int preparesAtStop = 0;
+    int preparesAfterStop = 0;
+    std::shared_ptr<OffMainThreadStop> stop = std::make_shared<OffMainThreadStop>();
+    if (held) {
+        _ui.setFrameRangeHook([stop, engine]() { stop->startAndWait(engine, kStopWaitMs); });
+        engine->renderCurrentFrame(false, true);
+        // Called here rather than from the event loop, so that no other event reads the frame range first.
+        engine->onCurrentFrameRenderRequestPosted();
+        _ui.setFrameRangeHook(std::function<void()>());
+        finishedInsideRestart = stop->finishedBeforeHookReturned.load();
+        if (stop->thread.joinable()) {
+            stop->thread.join();
+        }
+        gate->release = true;
+        stopped = pumpUntil([&engine]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs);
+        preparesAtStop = gate->prepares.load();
+        pumpUntil([]() { return false; }, 500);
+        preparesAfterStop = gate->prepares.load() - preparesAtStop;
+    }
+    if (stop->thread.joinable()) {
+        stop->thread.join();
+    }
+    stopPlayback(engine);
+    CountingTestRegistry::setRegionOfDefinitionHook(CountingTestRegistry::RenderHook());
+
+    ASSERT_TRUE(played) << "the playback prepared " << gate->prepares.load() << " frame(s)";
+    ASSERT_TRUE(held) << "the scheduler thread was never held in a prepare";
+    ASSERT_TRUE(stop->started.load()) << "the request did not restart the playback";
+    EXPECT_TRUE(stop->autoRestartWhenStarted.load()) << "the request restarted a playback with auto-restart off";
+    EXPECT_FALSE(finishedInsideRestart) << "the stop ran between the restart's read of auto-restart and its queued task";
+    EXPECT_TRUE(stopped) << "the playback played on after the stop";
+    EXPECT_EQ(0, preparesAfterStop);
+    EXPECT_FALSE(engine->isPlaybackAutoRestartEnabled());
+}
+
+// The viewer's widget goes away again and again while its playback prepares and renders frames, at a spread of points
+// in the playback. Nothing is handed to the widget once its context is cleared, and the viewer plays again once it has
+// one back.
+TEST_F(SchedulerAbortLatency, ViewerPlaybackSurvivesItsUiContextClearedInALoop)
+{
+    const int kRounds = 20;
+
+    ASSERT_TRUE(createViewer());
+    setSlowKnobs(5);
+    PlaybackConcurrencyScope concurrency;
+    RenderEnginePtr engine = _viewer->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+    engine->setPlaybackMode(ePlaybackModeLoop);
+
+    std::shared_ptr<PlaybackPrepareGate> gate = std::make_shared<PlaybackPrepareGate>();
+    CountingTestRegistry::setRegionOfDefinitionHook(PlaybackPrepareGate::hookFor(gate));
+
+    int roundsPrepared = 0;
+    int roundsLeftToTheClear = 0;
+    int roundsEndedByTheClear = 0;
+    std::size_t shownAfterClear = 0;
+    int callsAfterClear = 0;
+    for (int i = 0; i < kRounds; ++i) {
+        // Every round prepares its frames afresh rather than taking them from the cache.
+        appPTR->clearAllCaches();
+        _ui.setDetached(false);
+        _viewer->setUiContext(&_ui);
+        const int preparesBefore = gate->prepares.load();
+        const int preparesWanted = 1 + (i % 4);
+        engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
+        if (pumpUntil([gate, preparesBefore, preparesWanted]() { return gate->prepares.load() - preparesBefore >= preparesWanted; }, kStartGuardMs)) {
+            ++roundsPrepared;
+        }
+        _viewer->invalidateUiContext();
+        _ui.setDetached(true);
+        _ui.takeShownTimes();
+        // Every other round leaves the stop to the clear alone, as closing a viewer in the GUI does.
+        if (i % 2) {
+            ++roundsLeftToTheClear;
+            if (pumpUntil([&engine]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs)) {
+                ++roundsEndedByTheClear;
+            } else {
+                stopPlayback(engine);
+            }
+        } else {
+            stopPlayback(engine);
+        }
+        // Frames handed to the main thread before the stop are presented, or dropped, from its event loop.
+        pumpUntil([]() { return false; }, 20);
+        shownAfterClear += _ui.takeShownTimes().size();
+        callsAfterClear += _ui.takeCallsWhileDetached();
+    }
+
+    _ui.setDetached(false);
+    _viewer->setUiContext(&_ui);
+    std::vector<int> shownTimes;
+    engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
+    const bool played = pumpUntil([this, &shownTimes]() {
+        const std::vector<int> more = _ui.takeShownTimes();
+        shownTimes.insert(shownTimes.end(), more.begin(), more.end());
+
+        return shownTimes.size() >= 3;
+    },
+                                  kWatchdogMs);
+    stopPlayback(engine);
+    CountingTestRegistry::setRegionOfDefinitionHook(CountingTestRegistry::RenderHook());
+
+    EXPECT_EQ(kRounds, roundsPrepared);
+    EXPECT_EQ(roundsLeftToTheClear, roundsEndedByTheClear) << "the clear alone did not end the playback";
+    EXPECT_EQ(0u, shownAfterClear);
+    EXPECT_EQ(0, callsAfterClear) << "the viewer called into its widget once its context was cleared";
+    EXPECT_TRUE(played) << "the viewer displayed " << shownTimes.size() << " image(s) once its context was back";
+}
+
+namespace {
+
+// A scheduler that a stop meets just as its thread takes a task: the thread is held before it looks for the task
+// until the stopper is about to drop the queued tasks, and the stopper then waits for the task to be taken before
+// it drops them, while the thread waits for the drop before it runs the task. The task notes how it saw the stop.
+class StopWindowScheduler
+    : public GenericSchedulerThread {
+public:
+    enum StopEnum {
+        eStopAbort,
+        eStopQuit
+    };
+
+    explicit StopWindowScheduler(StopEnum stop)
+        : GenericSchedulerThread()
+        , _stop(stop)
+    {
+        setThreadName("SchedulerAbortLatencyStopWindow");
+    }
+
+    virtual ~StopWindowScheduler()
+    {
+        setStopWindowHookForTesting(nullptr);
+        armed().store(nullptr);
+        quitThread(false);
+        waitForThreadToQuit_enforce_blocking();
+    }
+
+    // The next task the thread takes is met by the stop, and runs once releaseTask() is called.
+    void arm()
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _window = eWindowArmed;
+            _taskHeld = true;
+        }
+        armed().store(this);
+        setStopWindowHookForTesting(&StopWindowScheduler::onStopWindowPoint);
+    }
+
+    void waitForThreadHeld()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this]() { return _window == eWindowThreadHeld; });
+    }
+
+    // Stops the way the engine does: a quit, or an abort of what is running once the queue is dropped.
+    void stop()
+    {
+        if (_stop == eStopQuit) {
+            quitThread(false);
+        } else {
+            bool working = false;
+            dropPendingTasks(&working);
+            if (working) {
+                abortThreadedTask(false);
+            }
+        }
+    }
+
+    void releaseTask()
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _taskHeld = false;
+        }
+        _cond.notify_all();
+    }
+
+    // Waits for the count of tasks run to reach n, and returns how the last one saw the stop.
+    void waitForTasks(int n,
+                      ThreadStateEnum* state,
+                      bool* aborting)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this, n]() { return _tasksRun >= n; });
+        *state = _stateSeen;
+        *aborting = _abortingSeen;
+    }
+
+    int abortsRequested() const
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        return _abortsRequested;
+    }
+
+    bool stopWindowPassed() const
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        return _window == eWindowTasksDropped;
+    }
+
+private:
+    enum WindowEnum {
+        eWindowOff,
+        eWindowArmed,
+        eWindowThreadHeld,
+        eWindowStopping,
+        eWindowTaskTaken,
+        eWindowTasksDropped
+    };
+
+    static std::atomic<StopWindowScheduler*>& armed()
+    {
+        static std::atomic<StopWindowScheduler*> scheduler(nullptr);
+
+        return scheduler;
+    }
+
+    // Other schedulers of the binary reach the points too.
+    static void onStopWindowPoint(GenericSchedulerThread* thread,
+                                  StopWindowPointEnum point)
+    {
+        StopWindowScheduler* self = armed().load();
+
+        if ((self != nullptr) && (thread == self)) {
+            self->reachPoint(point);
+        }
+    }
+
+    // Moves the window on from `from` to `to`, then waits while it stays at `to`, or until it reaches `until`.
+    void advance(std::unique_lock<std::mutex>& l,
+                 WindowEnum from,
+                 WindowEnum to,
+                 WindowEnum until)
+    {
+        if (_window != from) {
+            return;
+        }
+        _window = to;
+        _cond.notify_all();
+        _cond.wait(l, [this, until]() { return _window == until; });
+    }
+
+    void reachPoint(StopWindowPointEnum point)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+
+        switch (point) {
+        case eStopWindowBeforeTakingTask:
+            advance(l, eWindowArmed, eWindowThreadHeld, eWindowStopping);
+            break;
+        case eStopWindowBeforeDroppingTasks:
+            advance(l, eWindowThreadHeld, eWindowStopping, eWindowTaskTaken);
+            break;
+        case eStopWindowTaskTaken:
+            advance(l, eWindowStopping, eWindowTaskTaken, eWindowTasksDropped);
+            break;
+        case eStopWindowTasksDropped:
+            if (_window == eWindowTaskTaken) {
+                _window = eWindowTasksDropped;
+                _cond.notify_all();
+            }
+            break;
+        case eStopWindowBeforeReadingWork:
+        case eStopWindowWorkRead:
+        case eStopWindowStateDecided:
+            break;
+        }
+    }
+
+    virtual TaskQueueBehaviorEnum tasksQueueBehaviour() const OVERRIDE FINAL
+    {
+        return eTaskQueueBehaviorProcessInOrder;
+    }
+
+    virtual void onAbortRequested(bool /*keepOldestRender*/) OVERRIDE FINAL
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        ++_abortsRequested;
+    }
+
+    virtual ThreadStateEnum threadLoopOnce(const GenericThreadStartArgsPtr& /*inArgs*/) OVERRIDE FINAL
+    {
+        {
+            std::unique_lock<std::mutex> l(_mutex);
+            _cond.wait(l, [this]() { return !_taskHeld; });
+        }
+
+        const ThreadStateEnum state = resolveState();
+        const bool aborting = isBeingAborted();
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _stateSeen = state;
+            _abortingSeen = aborting;
+            ++_tasksRun;
+        }
+        _cond.notify_all();
+
+        return state;
+    }
+
+    const StopEnum _stop;
+    mutable std::mutex _mutex;
+    std::condition_variable _cond;
+    WindowEnum _window = eWindowOff;
+    // The task waits until the stop has returned, so that it sees whatever the stop requested.
+    bool _taskHeld = false;
+    int _tasksRun = 0;
+    int _abortsRequested = 0;
+    ThreadStateEnum _stateSeen = eThreadStateActive;
+    bool _abortingSeen = false;
+};
+
+// Runs a first task so that the thread is idle, with nothing queued, when the stop meets the second.
+void
+stopAsTheThreadTakesATask(StopWindowScheduler& scheduler,
+                          GenericSchedulerThread::ThreadStateEnum* state,
+                          bool* aborting)
+{
+    Watchdog watchdog("a stop met as the thread takes a task");
+
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<GenericThreadStartArgs>()));
+    scheduler.waitForTasks(1, state, aborting);
+    scheduler.waitUntilNotActive([]() { return false; });
+    ASSERT_NE(scheduler.getThreadState(), GenericSchedulerThread::eThreadStateActive);
+
+    scheduler.arm();
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<GenericThreadStartArgs>()));
+    scheduler.waitForThreadHeld();
+    EXPECT_NE(scheduler.getThreadState(), GenericSchedulerThread::eThreadStateActive);
+
+    scheduler.stop();
+    EXPECT_TRUE(scheduler.stopWindowPassed());
+    scheduler.releaseTask();
+    scheduler.waitForTasks(2, state, aborting);
+}
+
+} // namespace
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortAsTheThreadTakesATaskAbortsIt)
+{
+    StopWindowScheduler scheduler(StopWindowScheduler::eStopAbort);
+    GenericSchedulerThread::ThreadStateEnum state = GenericSchedulerThread::eThreadStateActive;
+    bool aborting = false;
+
+    stopAsTheThreadTakesATask(scheduler, &state, &aborting);
+    EXPECT_EQ(state, GenericSchedulerThread::eThreadStateAborted);
+    EXPECT_TRUE(aborting);
+    EXPECT_EQ(scheduler.abortsRequested(), 1);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AQuitAsTheThreadTakesATaskAbortsIt)
+{
+    StopWindowScheduler scheduler(StopWindowScheduler::eStopQuit);
+    GenericSchedulerThread::ThreadStateEnum state = GenericSchedulerThread::eThreadStateActive;
+    bool aborting = false;
+
+    stopAsTheThreadTakesATask(scheduler, &state, &aborting);
+    EXPECT_EQ(state, GenericSchedulerThread::eThreadStateStopped);
+    EXPECT_TRUE(aborting);
+    EXPECT_EQ(scheduler.abortsRequested(), 1);
+}
+
+namespace {
+
+// Meets a writer's abort with its scheduler thread taking the render: the thread is held before it looks for the task
+// until the abort is about to read whether a task runs, and the abort then waits for the task to be taken before it
+// reads that, while the thread waits for the read before it runs the task. The abort is then held before it acts on
+// the scheduler until the render queued behind starts a frame, whose render is held until the window is disarmed: the
+// abort's late work meets that render's frame in flight. Static, as the hooks may still be returning on other threads
+// when a test ends.
+class WriterAbortWindow {
+public:
+    static WriterAbortWindow& instance()
+    {
+        static WriterAbortWindow window;
+
+        return window;
+    }
+
+    // The next task a writer's scheduler takes is met by the next abort of that scheduler.
+    void arm()
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _window = eWindowArmed;
+            _target = nullptr;
+        }
+        GenericSchedulerThread::setStopWindowHookForTesting(&WriterAbortWindow::onStopWindowPoint);
+    }
+
+    // Lets a thread still held go on, whether or not the abort came through the window.
+    void disarm()
+    {
+        GenericSchedulerThread::setStopWindowHookForTesting(nullptr);
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _window = eWindowReleased;
+        }
+        _cond.notify_all();
+    }
+
+    void waitForThreadHeld()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this]() { return _window == eWindowThreadHeld; });
+    }
+
+    bool windowPassed() const
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        return _window == eWindowNextRenderStarted;
+    }
+
+    // From the render of the slow effect, which only the render queued behind the aborted one reaches in the window.
+    void holdNextRender()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        if (_window == eWindowWorkRead) {
+            _window = eWindowNextRenderStarted;
+            _cond.notify_all();
+        }
+        if (_window == eWindowNextRenderStarted) {
+            _cond.wait(l, [this]() { return _window == eWindowReleased; });
+        }
+    }
+
+private:
+    enum WindowEnum {
+        eWindowOff,
+        eWindowArmed,
+        eWindowThreadHeld,
+        eWindowAborting,
+        eWindowTaskTaken,
+        eWindowWorkRead,
+        eWindowNextRenderStarted,
+        eWindowReleased
+    };
+
+    WriterAbortWindow() = default;
+
+    static void onStopWindowPoint(GenericSchedulerThread* thread,
+                                  GenericSchedulerThread::StopWindowPointEnum point)
+    {
+        instance().reachPoint(thread, point);
+    }
+
+    void moveOn(std::unique_lock<std::mutex>& l,
+                WindowEnum to,
+                WindowEnum until)
+    {
+        _window = to;
+        _cond.notify_all();
+        _cond.wait(l, [this, until]() { return (_window == until) || (_window == eWindowReleased); });
+    }
+
+    void reachPoint(GenericSchedulerThread* thread,
+                    GenericSchedulerThread::StopWindowPointEnum point)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+
+        switch (point) {
+        case GenericSchedulerThread::eStopWindowBeforeTakingTask:
+            // Other schedulers of the binary reach the points too; only a writer's has a DefaultScheduler.
+            if ((_window == eWindowArmed) && dynamic_cast<DefaultScheduler*>(thread)) {
+                _target = thread;
+                moveOn(l, eWindowThreadHeld, eWindowAborting);
+            }
+            break;
+        case GenericSchedulerThread::eStopWindowBeforeReadingWork:
+            if ((_window == eWindowThreadHeld) && (thread == _target)) {
+                moveOn(l, eWindowAborting, eWindowTaskTaken);
+            }
+            break;
+        case GenericSchedulerThread::eStopWindowTaskTaken:
+            if ((_window == eWindowAborting) && (thread == _target)) {
+                moveOn(l, eWindowTaskTaken, eWindowWorkRead);
+            }
+            break;
+        case GenericSchedulerThread::eStopWindowWorkRead:
+            if ((_window == eWindowTaskTaken) && (thread == _target)) {
+                moveOn(l, eWindowWorkRead, eWindowNextRenderStarted);
+            }
+            break;
+        case GenericSchedulerThread::eStopWindowBeforeDroppingTasks:
+        case GenericSchedulerThread::eStopWindowTasksDropped:
+        case GenericSchedulerThread::eStopWindowStateDecided:
+            break;
+        }
+    }
+
+    mutable std::mutex _mutex;
+    std::condition_variable _cond;
+    WindowEnum _window = eWindowOff;
+    GenericSchedulerThread* _target = nullptr;
+};
+
+// Shared with the connection, which a test that fails early leaves behind on the engine.
+struct FinishedRenders {
+    std::mutex mutex;
+    std::vector<int> retCodes;
+
+    std::size_t count()
+    {
+        std::lock_guard<std::mutex> l(mutex);
+
+        return retCodes.size();
+    }
+};
+
+} // namespace
+
+// An abort of a writer as its scheduler thread takes the render aborts that render, and the render queued on the
+// writer behind it still runs in full once it has stopped, even with the abort's work on the scheduler still to come
+// while that render has a frame in flight.
+TEST_F(SchedulerAbortLatency, AWriterAbortAsTheThreadTakesTheRenderAbortsItAndKeepsTheNextRender)
+{
+    // The render queued behind must render the slow effect itself, not reuse the first render's image.
+    setSlowKnobs(0);
+    NodePtr writer = createNativeWriter();
+    ASSERT_TRUE(bool(writer));
+    connectNodes(_slow, writer, 0, true);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    writer->setOutputFilesForWriter((tmp.path() + QString::fromUtf8("/window.####.exr")).toStdString());
+    OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(writer->getEffectInstance().get());
+    ASSERT_TRUE(writerEffect != NULL);
+    RenderEnginePtr engine = writerEffect->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+
+    std::shared_ptr<FinishedRenders> finished = std::make_shared<FinishedRenders>();
+    QMetaObject::Connection connection = QObject::connect(engine.get(), &RenderEngine::renderFinished, engine.get(), [finished](int retCode) {
+        std::lock_guard<std::mutex> l(finished->mutex);
+        finished->retCodes.push_back(retCode); }, Qt::DirectConnection);
+
+    // A first render leaves the scheduler thread idle: one started for the first time counts as working before it
+    // takes its task.
+    writerEffect->renderFullSequence(false, false, NULL, 1, 1, 1);
+    ASSERT_TRUE(pumpUntil([&]() { return (finished->count() >= 1) && !engine->isDoingSequentialRender(); }, kWatchdogMs));
+
+    WriterAbortWindow& window = WriterAbortWindow::instance();
+    CountingTestRegistry::setRenderHook([](const Node* /*node*/) { WriterAbortWindow::instance().holdNextRender(); });
+    window.arm();
+    writerEffect->renderFullSequence(false, false, NULL, 1, 10, 1);
+    writerEffect->renderFullSequence(false, false, NULL, 11, 12, 1);
+    bool abortRequested = false;
+    bool windowPassed = false;
+    {
+        Watchdog watchdog("a writer abort met as the thread takes the render");
+        window.waitForThreadHeld();
+        EXPECT_FALSE(engine->isDoingSequentialRender());
+        abortRequested = engine->abortRenderingNoRestart();
+        windowPassed = window.windowPassed();
+        window.disarm();
+    }
+    EXPECT_TRUE(windowPassed) << "the abort did not read whether the thread works as it took the render, or the next render started no frame before the abort acted on the scheduler";
+    EXPECT_TRUE(abortRequested);
+
+    const bool bothEnded = pumpUntil([&]() { return finished->count() >= 3; }, kWatchdogMs);
+    QObject::disconnect(connection);
+    ASSERT_TRUE(bothEnded) << "the aborted render or the one queued behind it never ended";
+    std::vector<int> retCodes;
+    {
+        std::lock_guard<std::mutex> l(finished->mutex);
+        retCodes = finished->retCodes;
+    }
+    ASSERT_EQ(3u, retCodes.size());
+    EXPECT_EQ(1, retCodes[1]) << "the render taken as the abort came was not aborted";
+    EXPECT_EQ(0, retCodes[2]) << "the render queued behind the aborted one did not run in full";
+    EXPECT_TRUE(QFile::exists(tmp.path() + QString::fromUtf8("/window.0011.exr")));
+    EXPECT_TRUE(QFile::exists(tmp.path() + QString::fromUtf8("/window.0012.exr")));
+
+    ASSERT_TRUE(pumpUntil([&]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs));
+    EXPECT_FALSE(engine->abortRenderingNoRestart()) << "an abort of an idle writer with nothing queued requested one";
+}
+
+namespace {
+
+class NumberedTask
+    : public GenericThreadStartArgs {
+public:
+    explicit NumberedTask(int n)
+        : GenericThreadStartArgs()
+        , number(n)
+    {
+    }
+
+    const int number;
+};
+
+// Holds its thread at one stop-window point, before it looks for a task unless told otherwise, once armed, until
+// released, and holds one chosen task in its run until that is released; every task notes whether it ran aborted once it
+// is let through.
+class QueuedAbortScheduler
+    : public GenericSchedulerThread {
+public:
+    struct Run {
+        int number;
+        ThreadStateEnum state;
+        bool aborting;
+    };
+
+    explicit QueuedAbortScheduler(TaskQueueBehaviorEnum behavior = eTaskQueueBehaviorProcessInOrder)
+        : GenericSchedulerThread()
+        , _behavior(behavior)
+    {
+        setThreadName("SchedulerAbortLatencyQueuedAbort");
+    }
+
+    virtual ~QueuedAbortScheduler()
+    {
+        setStopWindowHookForTesting(nullptr);
+        armed().store(nullptr);
+        release();
+        releaseHeldTask();
+        quitThread(false);
+        waitForThreadToQuit_enforce_blocking();
+    }
+
+    void arm(StopWindowPointEnum point = eStopWindowBeforeTakingTask)
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _holdPoint = point;
+            _holding = true;
+            _held = false;
+        }
+        armed().store(this);
+        setStopWindowHookForTesting(&QueuedAbortScheduler::onStopWindowPoint);
+    }
+
+    void waitForThreadHeld()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this]() { return _held; });
+    }
+
+    void release()
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _holding = false;
+        }
+        _cond.notify_all();
+    }
+
+    void holdTask(int number)
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        _heldTaskNumber = number;
+        _taskHeld = false;
+        _taskReleased = false;
+    }
+
+    void waitForTaskHeld()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this]() { return _taskHeld; });
+    }
+
+    void releaseHeldTask()
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _taskReleased = true;
+        }
+        _cond.notify_all();
+    }
+
+    std::vector<Run> waitForRuns(std::size_t n)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this, n]() { return _runs.size() >= n; });
+
+        return _runs;
+    }
+
+    // Returns the runs so far once there are n of them or the time is up, so that a task that never runs fails the test
+    // rather than hanging it.
+    std::vector<Run> waitForRunsFor(std::size_t n,
+                                    int milliseconds)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait_for(l, std::chrono::milliseconds(milliseconds), [this, n]() { return _runs.size() >= n; });
+
+        return _runs;
+    }
+
+    int abortsRequested() const
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        return _abortsRequested;
+    }
+
+    std::vector<int> droppedTasks() const
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        return _dropped;
+    }
+
+private:
+    static std::atomic<QueuedAbortScheduler*>& armed()
+    {
+        static std::atomic<QueuedAbortScheduler*> scheduler(nullptr);
+
+        return scheduler;
+    }
+
+    static void onStopWindowPoint(GenericSchedulerThread* thread,
+                                  StopWindowPointEnum point)
+    {
+        QueuedAbortScheduler* self = armed().load();
+
+        if ((self != nullptr) && (thread == self)) {
+            self->holdIfArmed(point);
+        }
+    }
+
+    void holdIfArmed(StopWindowPointEnum point)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        if (!_holding || (point != _holdPoint)) {
+            return;
+        }
+        _held = true;
+        _cond.notify_all();
+        _cond.wait(l, [this]() { return !_holding; });
+    }
+
+    virtual TaskQueueBehaviorEnum tasksQueueBehaviour() const OVERRIDE FINAL
+    {
+        return _behavior;
+    }
+
+    virtual void onAbortRequested(bool /*keepOldestRender*/) OVERRIDE FINAL
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        ++_abortsRequested;
+    }
+
+    virtual void onQueuedTasksDropped(const std::list<GenericThreadStartArgsPtr>& tasks) OVERRIDE FINAL
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        for (const GenericThreadStartArgsPtr& task : tasks) {
+            if (const NumberedTask* numbered = dynamic_cast<const NumberedTask*>(task.get())) {
+                _dropped.push_back(numbered->number);
+            }
+        }
+    }
+
+    virtual ThreadStateEnum threadLoopOnce(const GenericThreadStartArgsPtr& inArgs) OVERRIDE FINAL
+    {
+        const NumberedTask* task = dynamic_cast<const NumberedTask*>(inArgs.get());
+        Run run;
+        run.number = task ? task->number : -1;
+        {
+            std::unique_lock<std::mutex> l(_mutex);
+            if (run.number == _heldTaskNumber) {
+                _taskHeld = true;
+                _cond.notify_all();
+                _cond.wait(l, [this]() { return _taskReleased; });
+            }
+        }
+        run.state = resolveState();
+        run.aborting = isBeingAborted();
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _runs.push_back(run);
+        }
+        _cond.notify_all();
+
+        return run.state;
+    }
+
+    mutable std::mutex _mutex;
+    std::condition_variable _cond;
+    StopWindowPointEnum _holdPoint = eStopWindowBeforeTakingTask;
+    bool _holding = false;
+    bool _held = false;
+    int _heldTaskNumber = -1;
+    bool _taskHeld = false;
+    bool _taskReleased = true;
+    std::vector<Run> _runs;
+    std::vector<int> _dropped;
+    int _abortsRequested = 0;
+    const TaskQueueBehaviorEnum _behavior;
+};
+
+} // namespace
+
+// An abort that finds the thread idle with a task queued and not taken runs that task as aborted, while the task queued
+// behind it and a task queued later run unaborted.
+TEST(SchedulerAbortLatencyStopWindow, AnAbortBeforeTheThreadTakesAQueuedTaskAbortsOnlyThatTask)
+{
+    QueuedAbortScheduler scheduler;
+    Watchdog watchdog("an abort met before the thread takes a queued task");
+
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(0)));
+    scheduler.waitForRuns(1);
+    scheduler.waitUntilNotActive([]() { return false; });
+
+    scheduler.arm();
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+    scheduler.waitForThreadHeld();
+    EXPECT_NE(scheduler.getThreadState(), GenericSchedulerThread::eThreadStateActive);
+    EXPECT_FALSE(scheduler.abortThreadedTaskIfWorking(true, false)) << "an abort that leaves queued tasks alone reported one";
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    scheduler.release();
+
+    std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRuns(3);
+    scheduler.waitUntilNotActive([]() { return false; });
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(3)));
+    runs = scheduler.waitForRuns(4);
+
+    ASSERT_EQ(4u, runs.size());
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[1].state) << "the task queued as the abort came ran unaborted";
+    EXPECT_TRUE(runs[1].aborting);
+    EXPECT_EQ(2, runs[2].number) << "the task queued behind the aborted one did not run next";
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state);
+    EXPECT_FALSE(runs[2].aborting) << "the abort reached the task queued behind";
+    EXPECT_EQ(3, runs[3].number);
+    EXPECT_FALSE(runs[3].aborting) << "the abort reached a task queued after it";
+    EXPECT_EQ(0, scheduler.abortsRequested());
+}
+
+namespace {
+
+// Holds the thread once it has run its first task and decided to go idle, while it still reads active, until released.
+void
+holdAsTheThreadGoesIdle(QueuedAbortScheduler& scheduler)
+{
+    scheduler.arm(GenericSchedulerThread::eStopWindowStateDecided);
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(0)));
+    scheduler.waitForThreadHeld();
+    ASSERT_EQ(1u, scheduler.waitForRuns(1).size());
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, scheduler.getThreadState());
+}
+
+// An abort that lands once the thread has decided to go idle, and before it reads idle, still counts: a task queued in
+// that window waits for the abort to be through and must then run, unaborted, with no later abort to hand it on.
+void
+expectTheTaskQueuedAfterAnAbortAsTheThreadGoesIdleToRun(GenericSchedulerThread::TaskQueueBehaviorEnum behavior)
+{
+    QueuedAbortScheduler scheduler(behavior);
+    Watchdog watchdog("an abort met as the thread goes idle");
+
+    holdAsTheThreadGoesIdle(scheduler);
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    EXPECT_TRUE(scheduler.isBeingAborted());
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    scheduler.release();
+
+    const std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRunsFor(2, 10000);
+
+    ASSERT_EQ(2u, runs.size()) << "the task queued as the thread went idle never ran";
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "the abort reached a task queued after it";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(1, scheduler.abortsRequested());
+}
+
+// A quit that lands in that window drops and reports the task queued after the abort, which neither runs before the
+// thread stops nor once it restarts.
+void
+expectAQuitAsTheThreadGoesIdleToDropTheTaskQueuedAfterAnAbort(GenericSchedulerThread::TaskQueueBehaviorEnum behavior)
+{
+    QueuedAbortScheduler scheduler(behavior);
+    Watchdog watchdog("a quit met as the thread goes idle");
+
+    holdAsTheThreadGoesIdle(scheduler);
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    EXPECT_TRUE(scheduler.quitThread(true));
+    EXPECT_EQ(std::vector<int>(1, 1), scheduler.droppedTasks()) << "the quit did not report the task queued after the abort";
+    scheduler.release();
+    scheduler.waitForThreadToQuit_enforce_blocking();
+
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+    const std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRuns(2);
+
+    ASSERT_EQ(2u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(2, runs[1].number) << "the task dropped by the quit ran";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(std::vector<int>(1, 1), scheduler.droppedTasks());
+}
+
+// An abort of everything that lands in that window runs the task queued before it aborted, and one queued after it
+// unaborted. A thread that skips to the most recent task takes only the later one when there is one.
+void
+expectAnAbortOfEverythingAsTheThreadGoesIdleToAbortTheTaskQueuedBefore(GenericSchedulerThread::TaskQueueBehaviorEnum behavior,
+                                                                       bool queueTaskAfterTheAbort)
+{
+    QueuedAbortScheduler scheduler(behavior);
+    Watchdog watchdog("an abort of everything met as the thread goes idle");
+
+    holdAsTheThreadGoesIdle(scheduler);
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(false, true));
+    EXPECT_TRUE(scheduler.isBeingAborted());
+    if (queueTaskAfterTheAbort) {
+        ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+    }
+    scheduler.release();
+
+    const bool inOrder = behavior == GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder;
+    std::vector<int> expected;
+    expected.push_back(0);
+    if (inOrder) {
+        expected.push_back(1);
+        if (queueTaskAfterTheAbort) {
+            expected.push_back(2);
+        }
+    } else {
+        expected.push_back(queueTaskAfterTheAbort ? 2 : 1);
+    }
+    scheduler.waitForRuns(expected.size());
+    scheduler.waitUntilNotActive([]() { return false; });
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(3)));
+    expected.push_back(3);
+    const std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRuns(expected.size());
+
+    std::vector<int> numbers;
+    for (const QueuedAbortScheduler::Run& run : runs) {
+        numbers.push_back(run.number);
+        if (run.number == 1) {
+            EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, run.state) << "the task queued before the abort ran unaborted";
+            EXPECT_TRUE(run.aborting);
+        } else if (run.number != 0) {
+            EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, run.state) << "the abort reached task " << run.number;
+            EXPECT_FALSE(run.aborting);
+        }
+    }
+    EXPECT_EQ(expected, numbers);
+    EXPECT_EQ(1, scheduler.abortsRequested());
+}
+
+// A cancel that keeps the oldest render, landing in that window, leaves the task queued before it to run unaborted.
+void
+expectACancelAsTheThreadGoesIdleToLeaveTheTaskQueuedBefore(GenericSchedulerThread::TaskQueueBehaviorEnum behavior)
+{
+    QueuedAbortScheduler scheduler(behavior);
+    Watchdog watchdog("a cancel met as the thread goes idle");
+
+    holdAsTheThreadGoesIdle(scheduler);
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    scheduler.release();
+
+    const std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRuns(2);
+
+    ASSERT_EQ(2u, runs.size());
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "a cancel reached the render queued after the cancelled one";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(1, scheduler.abortsRequested());
+}
+
+} // namespace
+
+TEST(SchedulerAbortLatencyStopWindow, ACancelAsTheThreadGoesIdleLeavesTheTaskQueuedBeforeItToRun)
+{
+    expectACancelAsTheThreadGoesIdleToLeaveTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, ACancelAsASkippingThreadGoesIdleLeavesTheTaskQueuedBeforeItToRun)
+{
+    expectACancelAsTheThreadGoesIdleToLeaveTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortAsTheThreadGoesIdleLeavesTheTaskQueuedMeanwhileToRun)
+{
+    expectTheTaskQueuedAfterAnAbortAsTheThreadGoesIdleToRun(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortAsASkippingThreadGoesIdleLeavesTheTaskQueuedMeanwhileToRun)
+{
+    expectTheTaskQueuedAfterAnAbortAsTheThreadGoesIdleToRun(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AQuitAsTheThreadGoesIdleDropsTheTaskQueuedAfterAnAbort)
+{
+    expectAQuitAsTheThreadGoesIdleToDropTheTaskQueuedAfterAnAbort(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AQuitAsASkippingThreadGoesIdleDropsTheTaskQueuedAfterAnAbort)
+{
+    expectAQuitAsTheThreadGoesIdleToDropTheTaskQueuedAfterAnAbort(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsTheThreadGoesIdleAbortsTheTaskQueuedBeforeIt)
+{
+    expectAnAbortOfEverythingAsTheThreadGoesIdleToAbortTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder, true);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadGoesIdleAbortsTheTaskQueuedBeforeIt)
+{
+    expectAnAbortOfEverythingAsTheThreadGoesIdleToAbortTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent, false);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadGoesIdleRunsOnlyTheTaskQueuedAfterIt)
+{
+    expectAnAbortOfEverythingAsTheThreadGoesIdleToAbortTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent, true);
+}
+
+namespace {
+
+// The first numbered task runs held while a second is queued behind it, then a cancel is sent, optionally followed by
+// a third, and the held one is let go. Returns the runs once the thread is idle and a later task has run.
+std::vector<QueuedAbortScheduler::Run>
+runsAfterACancelOfTheRunningTaskWithOneQueued(QueuedAbortScheduler& scheduler,
+                                              bool keepOldestRender,
+                                              bool abortQueuedTask,
+                                              bool queueTaskAfterTheCancel,
+                                              std::size_t runsBeforeTheLastTask,
+                                              bool queueTaskBeforeTheCancel = true,
+                                              bool cancelTwice = false)
+{
+    scheduler.holdTask(0);
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(0)));
+    scheduler.waitForTaskHeld();
+    if (queueTaskBeforeTheCancel) {
+        EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    }
+    scheduler.abortThreadedTaskIfWorking(keepOldestRender, abortQueuedTask);
+    if (cancelTwice) {
+        scheduler.abortThreadedTaskIfWorking(keepOldestRender, abortQueuedTask);
+    }
+    if (queueTaskAfterTheCancel) {
+        EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+    }
+    scheduler.releaseHeldTask();
+
+    EXPECT_EQ(runsBeforeTheLastTask, scheduler.waitForRunsFor(runsBeforeTheLastTask, 10000).size());
+    scheduler.waitUntilNotActive([]() { return false; });
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(3)));
+
+    return scheduler.waitForRunsFor(runsBeforeTheLastTask + 1, 10000);
+}
+
+} // namespace
+
+// An abort of everything while a task runs reaches the task queued before it on a skipping thread, which has nothing
+// newer to run, so that the work the caller cancelled does not run whole.
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadRunsAbortsTheTaskQueuedBeforeIt)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("an abort of everything while a skipping thread runs");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, false, 2);
+
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[1].state) << "the task queued before the abort ran unaborted";
+    EXPECT_TRUE(runs[1].aborting);
+    EXPECT_EQ(3, runs[2].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state) << "the abort reached a task queued after it";
+    EXPECT_FALSE(runs[2].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadRunsLeavesTheTaskQueuedAfterItToRun)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("an abort of everything with a task queued after it");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, true, 2);
+
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(2, runs[1].number) << "the task queued before the abort ran, or the later one did not";
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "the abort reached the task queued after it";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(3, runs[2].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state);
+    EXPECT_FALSE(runs[2].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingTwiceAsASkippingThreadRunsAbortsTheTaskQueuedBeforeItOnce)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("two aborts of everything while a skipping thread runs");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, false, 2, true, true);
+
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[1].state) << "the task queued before the aborts ran unaborted";
+    EXPECT_TRUE(runs[1].aborting);
+    EXPECT_EQ(3, runs[2].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state) << "the mark carried to the next task";
+    EXPECT_FALSE(runs[2].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadRunsWithNothingQueuedLeavesTheNextTaskToRun)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("an abort of everything with nothing queued");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, false, 1, false);
+
+    ASSERT_EQ(2u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(3, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "the abort reached a task queued after it";
+    EXPECT_FALSE(runs[1].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, ACancelAsASkippingThreadRunsLeavesTheTaskQueuedBeforeItToRun)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("a cancel while a skipping thread runs");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, true, false, false, 2);
+
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "a cancel that leaves queued tasks alone aborted one";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(3, runs[2].number);
+    EXPECT_FALSE(runs[2].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsAnInOrderThreadRunsDropsTheTaskQueuedBeforeIt)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder);
+    Watchdog watchdog("an abort of everything while an in-order thread runs");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, false, 1);
+
+    ASSERT_EQ(2u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(3, runs[1].number) << "the task queued before the abort ran";
+    EXPECT_FALSE(runs[1].aborting);
+}
+
+namespace {
+
+// A task queued while the abort of the running task is being processed goes to the thread once that abort is through.
+// A second abort of everything in that window runs it aborted; a second abort that keeps the oldest render leaves it to
+// run, as a repeated cancel must not reach the render queued after the cancelled one.
+std::vector<QueuedAbortScheduler::Run>
+runsAfterASecondAbortWhileTheFirstIsProcessed(QueuedAbortScheduler& scheduler,
+                                              bool keepOldestRender,
+                                              bool* secondAbortReported)
+{
+    scheduler.holdTask(0);
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(0)));
+    scheduler.waitForTaskHeld();
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    EXPECT_TRUE(scheduler.isBeingAborted());
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    *secondAbortReported = scheduler.abortThreadedTaskIfWorking(keepOldestRender, true);
+    scheduler.releaseHeldTask();
+
+    scheduler.waitForRuns(2);
+    scheduler.waitUntilNotActive([]() { return false; });
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+
+    return scheduler.waitForRuns(3);
+}
+
+} // namespace
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingDuringAnAbortRunsTheTaskQueuedMeanwhileAborted)
+{
+    QueuedAbortScheduler scheduler;
+    Watchdog watchdog("an abort of everything while an abort is processed");
+
+    bool secondAbortReported = false;
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterASecondAbortWhileTheFirstIsProcessed(scheduler, false, &secondAbortReported);
+
+    EXPECT_TRUE(secondAbortReported);
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[1].state) << "the task queued during the abort ran unaborted";
+    EXPECT_TRUE(runs[1].aborting);
+    EXPECT_EQ(2, runs[2].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state) << "the abort reached a task queued after it";
+    EXPECT_FALSE(runs[2].aborting);
+    EXPECT_EQ(2, scheduler.abortsRequested());
+}
+
+TEST(SchedulerAbortLatencyStopWindow, ARepeatedAbortKeepingTheOldestRenderDuringAnAbortLeavesTheTaskQueuedMeanwhile)
+{
+    QueuedAbortScheduler scheduler;
+    Watchdog watchdog("a repeated abort while an abort is processed");
+
+    bool secondAbortReported = true;
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterASecondAbortWhileTheFirstIsProcessed(scheduler, true, &secondAbortReported);
+
+    EXPECT_FALSE(secondAbortReported);
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "a repeated cancel aborted the task queued after the cancelled one";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(2, runs[2].number);
+    EXPECT_FALSE(runs[2].aborting);
+    EXPECT_EQ(1, scheduler.abortsRequested());
+}
+
+namespace {
+
+// Holds a writer's scheduler thread before it takes its next task, until released.
+class WriterCancelBeforeStartWindow {
+public:
+    static WriterCancelBeforeStartWindow& instance()
+    {
+        static WriterCancelBeforeStartWindow window;
+
+        return window;
+    }
+
+    void arm()
+    {
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _window = eWindowArmed;
+        }
+        GenericSchedulerThread::setStopWindowHookForTesting(&WriterCancelBeforeStartWindow::onStopWindowPoint);
+    }
+
+    void disarm()
+    {
+        GenericSchedulerThread::setStopWindowHookForTesting(nullptr);
+        {
+            std::lock_guard<std::mutex> l(_mutex);
+            _window = eWindowReleased;
+        }
+        _cond.notify_all();
+    }
+
+    void waitForThreadHeld()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait(l, [this]() { return _window == eWindowThreadHeld; });
+    }
+
+private:
+    enum WindowEnum {
+        eWindowOff,
+        eWindowArmed,
+        eWindowThreadHeld,
+        eWindowReleased
+    };
+
+    WriterCancelBeforeStartWindow() = default;
+
+    static void onStopWindowPoint(GenericSchedulerThread* thread,
+                                  GenericSchedulerThread::StopWindowPointEnum point)
+    {
+        if ((point == GenericSchedulerThread::eStopWindowBeforeTakingTask) && dynamic_cast<DefaultScheduler*>(thread)) {
+            instance().hold();
+        }
+    }
+
+    void hold()
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        if (_window != eWindowArmed) {
+            return;
+        }
+        _window = eWindowThreadHeld;
+        _cond.notify_all();
+        _cond.wait(l, [this]() { return _window == eWindowReleased; });
+    }
+
+    mutable std::mutex _mutex;
+    std::condition_variable _cond;
+    WindowEnum _window = eWindowOff;
+};
+
+} // namespace
+
+// A writer cancel that lands once its render is queued on the scheduler but before the scheduler thread takes it: the
+// render renders no frame and still stops, aborted, which starts the render queued on the writer behind it in full.
+TEST_F(SchedulerAbortLatency, AWriterAbortBeforeTheThreadTakesTheRenderStopsItAndKeepsTheNextRender)
+{
+    setSlowKnobs(0);
+    NodePtr writer = createNativeWriter();
+    ASSERT_TRUE(bool(writer));
+    connectNodes(_slow, writer, 0, true);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    writer->setOutputFilesForWriter((tmp.path() + QString::fromUtf8("/queued.####.exr")).toStdString());
+    OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(writer->getEffectInstance().get());
+    ASSERT_TRUE(writerEffect != NULL);
+    RenderEnginePtr engine = writerEffect->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+
+    std::shared_ptr<FinishedRenders> finished = std::make_shared<FinishedRenders>();
+    QMetaObject::Connection connection = QObject::connect(engine.get(), &RenderEngine::renderFinished, engine.get(), [finished](int retCode) {
+        std::lock_guard<std::mutex> l(finished->mutex);
+        finished->retCodes.push_back(retCode); }, Qt::DirectConnection);
+
+    // A first render leaves the scheduler thread idle: one started for the first time counts as working before it
+    // takes its task.
+    writerEffect->renderFullSequence(false, false, NULL, 1, 1, 1);
+    ASSERT_TRUE(pumpUntil([&]() { return (finished->count() >= 1) && !engine->isDoingSequentialRender(); }, kWatchdogMs));
+    const std::size_t rendersBefore = CountingTestRegistry::renderTimes(_slow).size();
+
+    WriterCancelBeforeStartWindow& window = WriterCancelBeforeStartWindow::instance();
+    window.arm();
+    writerEffect->renderFullSequence(false, false, NULL, 2, 10, 1);
+    writerEffect->renderFullSequence(false, false, NULL, 11, 12, 1);
+    bool abortRequested = false;
+    {
+        Watchdog watchdog("a writer abort met before the thread takes the render");
+        window.waitForThreadHeld();
+        EXPECT_FALSE(engine->isDoingSequentialRender());
+        abortRequested = engine->abortRenderingNoRestart();
+        window.disarm();
+    }
+    EXPECT_TRUE(abortRequested) << "the abort did not act on the render queued on the idle scheduler";
+
+    const bool bothEnded = pumpUntil([&]() { return finished->count() >= 3; }, kWatchdogMs);
+    QObject::disconnect(connection);
+    ASSERT_TRUE(bothEnded) << "the aborted render or the one queued behind it never ended";
+    std::vector<int> retCodes;
+    {
+        std::lock_guard<std::mutex> l(finished->mutex);
+        retCodes = finished->retCodes;
+    }
+    ASSERT_EQ(3u, retCodes.size());
+    EXPECT_EQ(1, retCodes[1]) << "the render queued as the abort came did not stop aborted";
+    EXPECT_EQ(0, retCodes[2]) << "the render queued behind the aborted one did not run in full";
+
+    const std::vector<double> renderTimes = CountingTestRegistry::renderTimes(_slow);
+    for (std::size_t i = rendersBefore; i < renderTimes.size(); ++i) {
+        EXPECT_GE(renderTimes[i], 11.) << "the aborted render rendered frame " << renderTimes[i];
+    }
+    for (int frame = 2; frame <= 10; ++frame) {
+        EXPECT_FALSE(QFile::exists(tmp.path() + QString::fromUtf8("/queued.%1.exr").arg(frame, 4, 10, QLatin1Char('0'))));
+    }
+    EXPECT_TRUE(QFile::exists(tmp.path() + QString::fromUtf8("/queued.0011.exr")));
+    EXPECT_TRUE(QFile::exists(tmp.path() + QString::fromUtf8("/queued.0012.exr")));
+
+    ASSERT_TRUE(pumpUntil([&]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs));
+    EXPECT_FALSE(engine->abortRenderingNoRestart()) << "an abort of an idle writer with nothing queued requested one";
 }

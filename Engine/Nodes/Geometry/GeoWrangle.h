@@ -64,6 +64,32 @@ struct GeoWrangleParameterCall {
 /** @brief The parameters source reads through ch functions with a literal name. */
 std::vector<GeoWrangleParameterCall> geoWrangleParameterCalls(const std::string& source);
 
+/** @brief Why name cannot be a user parameter of holder, empty when it can. */
+std::string geoWrangleParameterNameProblem(const KnobHolder& holder,
+                                           const std::string& name);
+
+/**
+ * @brief False, with error at the name, when snippet reads a parameter that parameters lacks and
+ * that cannot be a user parameter of holder.
+ **/
+bool geoWrangleCheckParameterNames(const KnobHolder& holder,
+                                   const std::string& snippet,
+                                   const GeoKernelParameters& parameters,
+                                   KernelCompileError* error);
+
+/** @brief The user parameters of holder at time, as the ch functions read them. */
+GeoKernelParameters geoWrangleReadParameters(const KnobHolder& holder,
+                                             double time,
+                                             ViewIdx view);
+
+/**
+ * @brief Adds a user parameter to effect for each name snippet reads with a ch function that the
+ * effect lacks, as one undo step. Returns the names added. A name that is not already a valid
+ * parameter name, or that a built-in control holds, is skipped. Main thread only.
+ **/
+std::vector<std::string> geoWrangleCreateParameters(EffectInstance& effect,
+                                                    const std::string& snippet);
+
 inline constexpr InputSpec kGeoWrangleInputs[] = {
     InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = true },
     InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
@@ -132,10 +158,6 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     GeoAttribClassEnum runOver() const;
-    // Why name cannot be a user parameter of this node, empty when it can.
-    std::string parameterNameProblem(const std::string& name) const;
-    GeoKernelParameters readParameters(double time,
-                                       ViewIdx view) const;
     std::shared_ptr<const Compiled> compile(const std::string& snippet,
                                             GeoAttribClassEnum runOver,
                                             const GeoKernelParameters& parameters) const;

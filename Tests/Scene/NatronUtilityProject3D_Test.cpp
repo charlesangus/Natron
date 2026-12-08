@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -84,6 +85,7 @@
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
@@ -352,8 +354,8 @@ public:
                 if (tile.hitGeometry[index] == Tracer::kNoHit) {
                     continue;
                 }
-                colors[pixel] = GfVec4f(tile.color + 4 * index);
-                primIds[pixel] = tile.primId[index];
+                colors[pixel] = GfVec4f(tile.color() + 4 * index);
+                primIds[pixel] = tile.primId()[index];
             }
         }
     }
@@ -652,6 +654,7 @@ TEST_F(NatronUtilityProject3DTest, NatronUtilityMatchesStormOnInteriorPixels)
 
     ASSERT_TRUE(HydraRender::render(request, &storm, &error)) << error;
     request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingDevice] = VtValue(TfToken(kUtilityDeviceCpu));
     ASSERT_TRUE(HydraRender::render(request, &utility, &error)) << error;
     EXPECT_EQ(std::string(), utility.warning);
 
@@ -710,13 +713,16 @@ namespace {
 enum class Backend {
     Cpu,
     Gpu,
+    // The GPU's executor in Raster mode, one pass through the pixel centres.
+    GpuRaster,
 };
 
 void
 PrintTo(Backend backend,
         std::ostream* os)
 {
-    *os << (backend == Backend::Cpu ? "Cpu" : "Gpu");
+    *os << (backend == Backend::Cpu ? "Cpu" : backend == Backend::Gpu ? "Gpu"
+                                                                      : "GpuRaster");
 }
 
 // The frame of a camera, one sample through each pixel's centre.
@@ -765,6 +771,9 @@ protected:
         if (!missing.empty()) {
             GPUTEST_SKIP() << missing;
         }
+        if (GetParam() == Backend::GpuRaster && !_device->info().rasterVisibility) {
+            GPUTEST_SKIP() << "the device cannot draw a visibility buffer";
+        }
         _registry.reset(new gpu::GpuKernelRegistry(*_device));
         _pool.reset(new gpu::GpuBufferPool(*_device));
         _gpu.reset(new WavefrontGpu(*_registry, *_pool, std::make_shared<int>(0)));
@@ -800,8 +809,10 @@ protected:
               PixelFilm& film)
     {
         const std::atomic<bool> stop(false);
+        WavefrontFrame drawn = frame;
 
-        ASSERT_TRUE(_executor->render(scene.snapshot(), frame, film, stop, 2));
+        drawn.raster = GetParam() == Backend::GpuRaster;
+        ASSERT_TRUE(_executor->render(scene.snapshot(), drawn, film, stop, 2));
     }
 
 private:
@@ -956,3 +967,195 @@ TEST_P(NatronUtilityProject3DBackend, AMirrorShowsTheProjectedCardItReflects)
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityProject3DBackend, ::testing::Values(Backend::Cpu, Backend::Gpu));
+
+namespace {
+const int kDiscSize = 16;
+const GfVec3f kDiscColor(1.f, 0.6f, 0.2f);
+
+// A disc of straight colour kDiscColor whose alpha falls off from 1 at two texels from the centre to 0 at
+// seven, its colour kept where the alpha is 0 too, so that filtering leaves the straight colour alone.
+bool
+writeSoftDisc(const std::string& path)
+{
+    std::vector<unsigned char> bytes;
+
+    for (int y = 0; y < kDiscSize; ++y) {
+        for (int x = 0; x < kDiscSize; ++x) {
+            const double r = std::hypot(x + 0.5 - 0.5 * kDiscSize, y + 0.5 - 0.5 * kDiscSize);
+            const double alpha = std::min(1., std::max(0., (7. - r) / 5.));
+
+            for (int c = 0; c < 3; ++c) {
+                bytes.push_back((unsigned char)std::lround(255. * kDiscColor[c]));
+            }
+            bytes.push_back((unsigned char)std::lround(255. * alpha));
+        }
+    }
+
+    HioImage::StorageSpec spec;
+
+    spec.width = kDiscSize;
+    spec.height = kDiscSize;
+    spec.depth = 1;
+    spec.format = HioFormatUNorm8Vec4;
+    spec.flipped = false;
+    spec.data = bytes.data();
+
+    const HioImageSharedPtr image = HioImage::OpenForWriting(path);
+
+    return image && image->Write(spec);
+}
+
+// The disc on a card filling the render camera's view at z = 0, projected from that camera, or for the
+// reference read through the card's st as an emissive PreviewSurface with the disc's alpha as its presence
+// opacity, which shows the same image where the camera's frame and st agree. With background, an opaque
+// blue card at z = -1 that reflects nothing lies behind the left half of the view.
+void
+softDiscScene(UtilityScene& scene,
+              const std::string& disc,
+              bool projected,
+              bool background)
+{
+    const GfFrustum camera = renderCamera();
+    VtVec3fArray corners;
+
+    for (const GfVec2d& ndc : { GfVec2d(-1., -1.), GfVec2d(1., -1.), GfVec2d(1., 1.), GfVec2d(-1., 1.) }) {
+        const GfRay ray = camera.ComputeRay(ndc);
+        const GfVec3d direction = ray.GetDirection();
+        const GfVec3d onCard = ray.GetStartPoint() - direction * (ray.GetStartPoint()[2] / direction[2]);
+
+        corners.push_back(GfVec3f(onCard));
+    }
+
+    UtilityTextureRef texture;
+
+    texture.asset = disc;
+    texture.colorSpace = UtilityTextureRef::eColorSpaceRaw;
+
+    UtilityMaterialDesc material;
+
+    if (projected) {
+        material.kind = UtilityMaterialDesc::eKindProject3D;
+        material.projection.worldToProjector = worldToFrame(camera);
+        material.projection.projectorOrigin = GfVec4f(0.3f, -0.2f, 6.f, 1.f);
+        material.projection.plate = 0;
+        material.textureRefs.push_back(texture);
+    } else {
+        UtilityTextureRef alpha = texture;
+
+        alpha.firstChannel = 3;
+        material.diffuseColor = GfVec3f(0.f);
+        material.useSpecularWorkflow = true;
+        material.opacityPresence = true;
+        material.textureRefs = { texture, alpha };
+        material.textures[UtilityMaterialDesc::eSlotEmissiveColor] = 0;
+        material.textures[UtilityMaterialDesc::eSlotOpacity] = 1;
+    }
+
+    const UtilityScene::GeometryId card = scene.addGeometry(SdfPath("/Card"), 7);
+
+    scene.setTopology(card, corners, VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
+    scene.setSt(card, true, UtilityScene::eColorBindingVertex, VtVec2fArray { GfVec2f(0.f, 0.f), GfVec2f(1.f, 0.f), GfVec2f(1.f, 1.f), GfVec2f(0.f, 1.f) });
+    scene.setInstances(card, { GfMatrix4d(1.) });
+    scene.setMaterial(SdfPath("/Disc"), std::make_shared<const UtilityMaterialDesc>(material));
+    scene.setMaterialId(card, SdfPath("/Disc"));
+    if (!background) {
+        return;
+    }
+
+    UtilityMaterialDesc blue;
+
+    blue.diffuseColor = GfVec3f(0.f);
+    blue.useSpecularWorkflow = true;
+    blue.emissiveColor = GfVec3f(0.f, 0.f, 1.f);
+
+    const UtilityScene::GeometryId back = scene.addGeometry(SdfPath("/Back"), 9);
+
+    scene.setTopology(back,
+                      VtVec3fArray { GfVec3f(-20.f, -20.f, -1.f), GfVec3f(0.3f, -20.f, -1.f), GfVec3f(0.3f, 20.f, -1.f), GfVec3f(-20.f, 20.f, -1.f) },
+                      VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
+    scene.setInstances(back, { GfMatrix4d(1.) });
+    scene.setMaterial(SdfPath("/Blue"), std::make_shared<const UtilityMaterialDesc>(blue));
+    scene.setMaterialId(back, SdfPath("/Blue"));
+}
+
+class NatronUtilityProjectedAlpha : public NatronUtilityProject3DBackend {
+};
+} // anon namespace
+
+// A soft-edged premultiplied image projected on a card is the image over what is behind the card: over
+// nothing its colour divided by its alpha stays the image's straight colour all through the falloff, and
+// over the blue card each pixel is that same pixel over blue, opaque, as the emissive card with the image's
+// alpha as its opacity shows it.
+TEST_P(NatronUtilityProjectedAlpha, ASoftEdgedProjectionIsTheImageOverWhatIsBehindIt)
+{
+    if (!ready()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("disc.png")).toStdString();
+    ASSERT_TRUE(writeSoftDisc(path));
+
+    // Four pixels a texel, so every lookup reads the full-size level.
+    const int size = 4 * kDiscSize;
+    WavefrontFrame frame = cameraFrame(renderCamera(), size);
+
+    // Through the card and no further; nothing reflects.
+    frame.maxRayDepth = 2;
+    frame.reflectionDepth = 0;
+
+    std::vector<std::vector<GfVec4f>> overNothing;
+    std::vector<std::vector<GfVec4f>> overBlue;
+
+    for (bool projected : { true, false }) {
+        for (bool background : { false, true }) {
+            UtilityScene scene;
+            PixelFilm film(size, size);
+
+            softDiscScene(scene, path, projected, background);
+            draw(scene, frame, film);
+            EXPECT_TRUE(scene.warnings().empty());
+            (background ? overBlue : overNothing).push_back(film.colors);
+        }
+    }
+    ASSERT_EQ(2u, overNothing.size());
+    ASSERT_EQ(2u, overBlue.size());
+
+    const std::vector<GfVec4f>& projectedOverNothing = overNothing[0];
+    const std::vector<GfVec4f>& projectedOverBlue = overBlue[0];
+    int soft = 0;
+    int softOverBlue = 0;
+
+    for (int y = 2; y < size - 2; ++y) {
+        for (int x = 2; x < size - 2; ++x) {
+            const std::size_t pixel = static_cast<std::size_t>(y) * size + x;
+            const std::string where = "pixel " + std::to_string(x) + ", " + std::to_string(y);
+            const GfVec4f over = projectedOverNothing[pixel];
+            const float alpha = over[3];
+
+            expectNear(overNothing[1][pixel], over, 2e-3f, where + " over nothing, against the emissive card");
+            expectNear(overBlue[1][pixel], projectedOverBlue[pixel], 2e-3f, where + " over blue, against the emissive card");
+            EXPECT_GE(alpha, 0.f) << where;
+            EXPECT_LE(alpha, 1.f + 1e-5f) << where;
+            if (alpha > 0.05f) {
+                for (int c = 0; c < 3; ++c) {
+                    EXPECT_NEAR(kDiscColor[c], over[c] / alpha, 5e-3f) << where << " straight colour channel " << c;
+                }
+            }
+
+            const bool soften = alpha > 0.05f && alpha < 0.95f;
+
+            soft += soften ? 1 : 0;
+            if (x < size / 2 - 1) {
+                expectNear(GfVec4f(over[0], over[1], over[2] + (1.f - alpha), 1.f), projectedOverBlue[pixel], 2e-3f, where + " over blue");
+                softOverBlue += soften ? 1 : 0;
+            } else if (x > size / 2) {
+                expectNear(over, projectedOverBlue[pixel], 2e-3f, where + " beside the blue card");
+            }
+        }
+    }
+    EXPECT_GE(soft, 100) << "too few pixels in the falloff";
+    EXPECT_GE(softOverBlue, 40) << "too few pixels of the falloff over the blue card";
+}
+
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityProjectedAlpha, ::testing::Values(Backend::Cpu, Backend::Gpu, Backend::GpuRaster));

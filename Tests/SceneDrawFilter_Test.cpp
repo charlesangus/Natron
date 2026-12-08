@@ -38,6 +38,7 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/StormAddedPrimDedupe.h"
@@ -49,9 +50,12 @@
 #include <pxr/base/tf/errorMark.h>
 #include <pxr/imaging/hd/changeTracker.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
+#include <pxr/imaging/hd/geomSubsetSchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
+#include <pxr/imaging/hd/meshSchema.h>
+#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/imaging/hd/renderIndex.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
@@ -64,6 +68,10 @@
 #include <pxr/imaging/hd/unitTestNullRenderDelegate.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hdsi/unboundMaterialPruningSceneIndex.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usdImaging/usdImaging/sceneIndices.h>
+#include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #ifdef NATRON_SCENEDRAWFILTER_TEST_RESTORE_EMIT
 #undef NATRON_SCENEDRAWFILTER_TEST_RESTORE_EMIT
@@ -1359,15 +1367,19 @@ TEST_F(SceneDrawFilterTest, RegisteringTwiceIsHarmless)
 }
 
 namespace {
-std::unique_ptr<UsdImagingGLEngine>
+std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>>
 makeCyclesEngine()
 {
     UsdImagingGLEngine::Parameters parameters;
     parameters.rendererPluginId = TfToken(kRenderDelegateCyclesId);
     parameters.gpuEnabled = false;
     CyclesAovs::registerSceneIndices();
-    std::unique_ptr<UsdImagingGLEngine> engine;
-    CyclesAovs::withThreadBudget(2, [&]() { engine.reset(new UsdImagingGLEngine(parameters)); });
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> engine;
+    CyclesAovs::withThreadBudget(2, [&]() {
+        const EngineLifecycle::Section section;
+
+        engine.reset(new UsdImagingGLEngine(parameters));
+    });
 
     return engine;
 }
@@ -1380,7 +1392,7 @@ TEST_F(SceneDrawFilterTest, ACyclesEngineBuiltUnderAScopeHasAFilterFindCanLocate
     }
     SceneDrawFilter::registerForAllRenderers();
     std::string id;
-    std::unique_ptr<UsdImagingGLEngine> engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> engine;
     {
         const SceneDrawFilter::EngineScope scope;
         engine = makeCyclesEngine();
@@ -1432,8 +1444,8 @@ TEST_F(SceneDrawFilterTest, ACyclesEngineBuiltOnAnotherThreadWhileAScopeLivesHas
     }
     SceneDrawFilter::registerForAllRenderers();
     const std::set<std::string> before = liveFilterIds();
-    std::unique_ptr<UsdImagingGLEngine> unscoped;
-    std::unique_ptr<UsdImagingGLEngine> scoped;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> unscoped;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> scoped;
     std::string id;
     {
         const SceneDrawFilter::EngineScope scope;
@@ -1587,6 +1599,490 @@ TEST_F(SceneDrawFilterTest, ANewInstanceListIsReadWhenTheInputAddsItAgain)
     scene->RemovePrims({ SdfPath("/UsdNiPropagatedPrototypes") });
 
     EXPECT_EQ(0u, filter->getMaskedInstanceCount());
+}
+
+namespace {
+// A PointInstancer as usdImaging gives it: an instancer at its own path naming no instance location.
+void
+addPointInstancer(const HdRetainedSceneIndexRefPtr& scene,
+                  const std::vector<bool>& mask = std::vector<bool>())
+{
+    HdInstancerTopologySchema::Builder builder;
+    if (!mask.empty()) {
+        builder.SetMask(HdRetainedTypedSampledDataSource<VtArray<bool>>::New(VtArray<bool>(mask.begin(), mask.end())));
+    }
+    scene->AddPrims({ { SdfPath("/World/pi"), HdPrimTypeTokens->instancer, HdRetainedContainerDataSource::New(HdInstancerTopologySchema::GetSchemaToken(), builder.Build()) } });
+}
+
+SceneViewBudget::Unit
+meshUnit(const char* path,
+         U64 faces)
+{
+    SceneViewBudget::Unit unit;
+    unit.path = SdfPath(path);
+    unit.faces = faces;
+    unit.mesh = true;
+
+    return unit;
+}
+} // anon namespace
+
+TEST_F(SceneDrawFilterTest, TheBudgetHoldsADemotedFullPrimInvisibleAndClearingItRestoresTheRules)
+{
+    filter->applyDelta(states.setState("/World/c", eSceneDrawStateFull));
+    filter->setBudgetBound(true);
+    recorder.reset();
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/c"));
+
+    filter->applyBudget(budget);
+
+    EXPECT_FALSE(drawn("/World/c"));
+    EXPECT_EQ(HdPrimTypeTokens->mesh, filter->GetPrim(SdfPath("/World/c")).primType);
+    EXPECT_EQ(PathSet { "/World/c" }, recorder.invisible);
+    EXPECT_TRUE(recorder.leftHydra.empty());
+    EXPECT_EQ(1u, filter->getBudgetHiddenCount());
+    recorder.reset();
+
+    filter->clearBudget();
+
+    EXPECT_EQ(kAllGeometry, drawnGeometry());
+    EXPECT_EQ(PathSet { "/World/c" }, recorder.shows);
+    EXPECT_EQ(0u, filter->getBudgetHiddenCount());
+}
+
+TEST_F(SceneDrawFilterTest, TheBudgetOnlyTakesAwayAndOutlastsARuleChange)
+{
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/c"));
+    budget.hidden.insert(SdfPath("/World/a/m1"));
+    filter->applyDelta(states.setState("/World/a", eSceneDrawStateHidden));
+
+    filter->applyBudget(budget);
+
+    EXPECT_FALSE(drawn("/World/c"));
+    EXPECT_TRUE(filter->GetPrim(SdfPath("/World/a/m1")).primType.IsEmpty());
+    EXPECT_EQ(1u, filter->getBudgetHiddenCount());
+
+    filter->applyDelta(states.setState("/World", eSceneDrawStateBBox));
+    filter->applyDelta(states.clearAllStates());
+
+    EXPECT_FALSE(drawn("/World/c"));
+    EXPECT_FALSE(drawn("/World/a/m1"));
+
+    filter->clearBudget();
+
+    EXPECT_EQ(kAllGeometry, drawnGeometry());
+}
+
+TEST_F(SceneDrawFilterTest, AnInstanceTheBudgetAndARuleBothMaskReadsHiddenOnceAndClearingTheBudgetLeavesTheRule)
+{
+    addInstances(scene);
+    filter->setBudgetBound(true);
+    filter->applyDelta(states.setState("/World/b", eSceneDrawStateBBox));
+    recorder.reset();
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/b/i3/m"));
+    budget.hidden.insert(SdfPath("/World/a/i1/m"));
+
+    filter->applyBudget(budget);
+
+    EXPECT_EQ((std::vector<bool> { false, true, false }), maskOf(*filter, kNativeInstancer));
+    EXPECT_EQ(1u, filter->getMaskedInstanceCount());
+    EXPECT_EQ(2u, filter->getBudgetMaskedInstanceCount());
+    EXPECT_EQ(1u, recorder.dirtied.count(kNativeInstancer));
+    EXPECT_TRUE(filter->isInstanceMasked(SdfPath(kNativeInstancer), 2));
+    recorder.reset();
+
+    filter->clearBudget();
+
+    EXPECT_EQ((std::vector<bool> { true, true, false }), maskOf(*filter, kNativeInstancer));
+    EXPECT_EQ(1u, filter->getMaskedInstanceCount());
+    EXPECT_EQ(0u, filter->getBudgetMaskedInstanceCount());
+    EXPECT_EQ(1u, recorder.dirtied.count(kNativeInstancer));
+}
+
+TEST_F(SceneDrawFilterTest, TheBudgetMasksPointInstancerInstancesByIndexOverWhatTheInputMasks)
+{
+    addPointInstancer(scene, { true, true, false, true });
+    filter->setBudgetBound(true);
+    recorder.reset();
+    SceneDrawFilter::Budget budget;
+    budget.instances[SdfPath("/World/pi")] = { false, true, false, true };
+
+    filter->applyBudget(budget);
+
+    EXPECT_EQ((std::vector<bool> { true, false, false, false }), maskOf(*filter, "/World/pi"));
+    EXPECT_EQ(2u, filter->getBudgetMaskedInstanceCount());
+    EXPECT_EQ(1u, recorder.dirtied.count("/World/pi"));
+    recorder.reset();
+
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.empty());
+
+    filter->clearBudget();
+
+    EXPECT_EQ((std::vector<bool> { true, true, false, true }), maskOf(*filter, "/World/pi"));
+    EXPECT_EQ(1u, recorder.dirtied.count("/World/pi"));
+}
+
+TEST_F(SceneDrawFilterTest, AResultTurnsDemotedCulledAndFractionedOutInstancesOff)
+{
+    SceneViewBudget::Result result;
+    result.valid = true;
+    result.demoted.insert(SdfPath("/World/c"));
+    result.culled.insert(SdfPath("/World/b/m3"));
+    SceneViewBudget::InstancerResult& record = result.instancers[SdfPath("/World/pi")];
+    record.demoted = { false, true, false, false, false };
+    record.culled = { false, false, true, false, false };
+    record.kept = { true, true, true, false, true };
+
+    const SceneDrawFilter::Budget budget = SceneDrawFilter::budgetFrom(result, std::vector<SceneViewBudget::Unit>());
+
+    EXPECT_EQ(2u, budget.hidden.size());
+    EXPECT_EQ(1u, budget.hidden.count(SdfPath("/World/c")));
+    EXPECT_EQ(1u, budget.hidden.count(SdfPath("/World/b/m3")));
+    ASSERT_EQ(1u, budget.instances.count(SdfPath("/World/pi")));
+    EXPECT_EQ((std::vector<bool> { false, true, true, true, false }), budget.instances.at(SdfPath("/World/pi")));
+    EXPECT_TRUE(SceneDrawFilter::budgetFrom(SceneViewBudget::Result(), std::vector<SceneViewBudget::Unit>()).empty());
+}
+
+TEST_F(SceneDrawFilterTest, AFractionedMeshOmitsItsHashedFacesThroughAnInvisibleSubset)
+{
+    filter->setBudgetBound(true);
+    SceneViewBudget::Result result;
+    result.valid = true;
+    result.keptFaceFraction[SdfPath("/World/c")] = 0.25;
+    const SceneDrawFilter::Budget budget = SceneDrawFilter::budgetFrom(result, { meshUnit("/World/c", 200), meshUnit("/World/b/m3", 50) });
+    VtIntArray expected;
+    for (int face = 0; face < 200; ++face) {
+        if (!SceneViewBudget::keepsFace(SdfPath("/World/c"), std::size_t(face), 0.25)) {
+            expected.push_back(face);
+        }
+    }
+    ASSERT_FALSE(expected.empty());
+    ASSERT_LT(expected.size(), 200u);
+    ASSERT_EQ(1u, budget.invisibleFaces.count(SdfPath("/World/c")));
+    EXPECT_EQ(expected, budget.invisibleFaces.at(SdfPath("/World/c")));
+    recorder.reset();
+
+    filter->applyBudget(budget);
+
+    const SdfPath child = SdfPath("/World/c").AppendChild(SceneDrawFilter::budgetFacesChildName());
+    EXPECT_EQ(expected, filter->getBudgetInvisibleFaces(SdfPath("/World/c")));
+    EXPECT_EQ(1u, filter->getBudgetFacedMeshCount());
+    const SdfPathVector children = filter->GetChildPrimPaths(SdfPath("/World/c"));
+    EXPECT_NE(children.end(), std::find(children.begin(), children.end(), child));
+    const HdSceneIndexPrim subset = filter->GetPrim(child);
+    EXPECT_EQ(HdPrimTypeTokens->geomSubset, subset.primType);
+    EXPECT_FALSE(visible(subset));
+    const HdIntArrayDataSourceHandle indices = HdGeomSubsetSchema::GetFromParent(subset.dataSource).GetIndices();
+    ASSERT_TRUE(indices != nullptr);
+    EXPECT_EQ(expected, indices->GetTypedValue(0.f));
+    EXPECT_EQ(1u, recorder.enteredInvisible.count(child.GetString()));
+    EXPECT_EQ(1u, recorder.dirtied.count("/World/c"));
+    EXPECT_TRUE(drawn("/World/c"));
+    recorder.reset();
+
+    filter->clearBudget();
+
+    EXPECT_EQ(1u, recorder.removed.count(child.GetString()));
+    EXPECT_EQ(1u, recorder.dirtied.count("/World/c"));
+    EXPECT_TRUE(filter->getBudgetInvisibleFaces(SdfPath("/World/c")).empty());
+    const SdfPathVector after = filter->GetChildPrimPaths(SdfPath("/World/c"));
+    EXPECT_EQ(after.end(), std::find(after.begin(), after.end(), child));
+}
+
+TEST_F(SceneDrawFilterTest, HidingAFractionedMeshTakesItsFaceSubsetOutOfHydraWithItAndShowingItBringsItBack)
+{
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.invisibleFaces[SdfPath("/World/c")] = VtIntArray { 0, 2 };
+    filter->applyBudget(budget);
+    const SdfPath child = SdfPath("/World/c").AppendChild(SceneDrawFilter::budgetFacesChildName());
+    ASSERT_EQ(HdPrimTypeTokens->geomSubset, filter->GetPrim(child).primType);
+    recorder.reset();
+
+    filter->applyDelta(states.setState("/World/c", eSceneDrawStateHidden));
+
+    EXPECT_EQ(1u, recorder.leftHydra.count("/World/c"));
+    EXPECT_EQ(1u, recorder.leftHydra.count(child.GetString()));
+    EXPECT_TRUE(filter->GetPrim(child).primType.IsEmpty());
+    EXPECT_EQ(1u, filter->getBudgetFacedMeshCount());
+    recorder.reset();
+
+    filter->applyDelta(states.clearAllStates());
+
+    EXPECT_EQ(1u, recorder.shows.count("/World/c"));
+    EXPECT_EQ(1u, recorder.enteredInvisible.count(child.GetString()));
+    EXPECT_EQ(HdPrimTypeTokens->geomSubset, filter->GetPrim(child).primType);
+}
+
+TEST_F(SceneDrawFilterTest, ABudgetAppliedUnderAMeshARuleHidesSendsNoTypedSubsetNorDirtiesTheMesh)
+{
+    filter->setBudgetBound(true);
+    filter->applyDelta(states.setState("/World/c", eSceneDrawStateHidden));
+    recorder.reset();
+    SceneDrawFilter::Budget budget;
+    budget.invisibleFaces[SdfPath("/World/c")] = VtIntArray { 0, 2 };
+    const SdfPath child = SdfPath("/World/c").AppendChild(SceneDrawFilter::budgetFacesChildName());
+
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.enteredInvisible.empty());
+    EXPECT_TRUE(recorder.shows.empty());
+    EXPECT_TRUE(recorder.dirtied.empty());
+    EXPECT_EQ(1u, recorder.leftHydra.count(child.GetString()));
+    EXPECT_TRUE(filter->GetPrim(child).primType.IsEmpty());
+    recorder.reset();
+
+    budget.invisibleFaces[SdfPath("/World/c")] = VtIntArray { 1 };
+    filter->applyBudget(budget);
+
+    EXPECT_TRUE(recorder.empty());
+
+    filter->applyDelta(states.clearAllStates());
+
+    EXPECT_EQ(1u, recorder.enteredInvisible.count(child.GetString()));
+    EXPECT_EQ(VtIntArray { 1 }, filter->getBudgetInvisibleFaces(SdfPath("/World/c")));
+    filter->applyDelta(states.setState("/World/c", eSceneDrawStateHidden));
+    recorder.reset();
+
+    filter->clearBudget();
+
+    EXPECT_EQ(1u, recorder.removed.count(child.GetString()));
+    EXPECT_TRUE(recorder.dirtied.empty());
+    EXPECT_EQ(0u, filter->getBudgetFacedMeshCount());
+}
+
+TEST_F(SceneDrawFilterTest, AFilterTheBudgetIsNotBoundToIgnoresIt)
+{
+    addPointInstancer(scene);
+    recorder.reset();
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/c"));
+    budget.instances[SdfPath("/World/pi")] = { true };
+    budget.invisibleFaces[SdfPath("/World/a/m1")] = VtIntArray { 0, 2 };
+
+    filter->applyBudget(budget);
+
+    EXPECT_FALSE(filter->isBudgetBound());
+    EXPECT_TRUE(recorder.empty());
+    EXPECT_EQ(kAllGeometry, drawnGeometry());
+    EXPECT_TRUE(maskOf(*filter, "/World/pi").empty());
+    EXPECT_EQ(0u, filter->getBudgetFacedMeshCount());
+
+    filter->setBudgetBound(true);
+    filter->applyBudget(budget);
+    filter->setBudgetBound(false);
+
+    EXPECT_EQ(kAllGeometry, drawnGeometry());
+    EXPECT_TRUE(maskOf(*filter, "/World/pi").empty());
+    EXPECT_EQ(0u, filter->getBudgetFacedMeshCount());
+}
+
+// A chunk of loads lands while a budget solved before it is in place: what it brings in never
+// draws whole, but waits for a budget that knows it, which then demotes it or shows it.
+TEST_F(SceneDrawFilterTest, ALoadArrivingUnderABudgetIsHeldUntilABudgetThatKnowsIt)
+{
+    filter->setBudgetBound(true);
+    filter->setBudgetHolding(true);
+    recorder.reset();
+
+    scene->AddPrims({ { SdfPath("/World/a/loaded"), HdPrimTypeTokens->mesh, someData() },
+                      { SdfPath("/World/b/loaded"), HdPrimTypeTokens->mesh, someData() },
+                      { SdfPath("/World/a/loadedMat"), HdPrimTypeTokens->material, someData() } });
+
+    EXPECT_FALSE(drawn("/World/a/loaded"));
+    EXPECT_FALSE(drawn("/World/b/loaded"));
+    EXPECT_EQ((PathSet { "/World/a/loaded", "/World/b/loaded" }), recorder.enteredInvisible);
+    EXPECT_EQ(2u, filter->getBudgetHeldCount());
+    EXPECT_EQ(kAllGeometry, drawnGeometry());
+
+    filter->stampBudgetHolds(5);
+    // A budget for an earlier epoch was solved without them.
+    filter->releaseBudgetHolds(4);
+    EXPECT_EQ(2u, filter->getBudgetHeldCount());
+    EXPECT_FALSE(drawn("/World/a/loaded"));
+    recorder.reset();
+
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/a/loaded"));
+    filter->applyBudget(budget);
+    filter->releaseBudgetHolds(5);
+
+    EXPECT_EQ(0u, filter->getBudgetHeldCount());
+    EXPECT_FALSE(drawn("/World/a/loaded"));
+    EXPECT_TRUE(drawn("/World/b/loaded"));
+    EXPECT_EQ(PathSet { "/World/b/loaded" }, recorder.shows);
+    EXPECT_EQ(1u, filter->getBudgetHiddenCount());
+}
+
+TEST_F(SceneDrawFilterTest, AHoldIsStampedOnlyOnceAndALaterArrivalWaitsForItsOwnEpoch)
+{
+    filter->setBudgetBound(true);
+    filter->setBudgetHolding(true);
+    scene->AddPrims({ { SdfPath("/World/a/loaded"), HdPrimTypeTokens->mesh, someData() } });
+    filter->stampBudgetHolds(3);
+    scene->AddPrims({ { SdfPath("/World/b/loaded"), HdPrimTypeTokens->mesh, someData() } });
+    filter->stampBudgetHolds(7);
+
+    filter->releaseBudgetHolds(3);
+
+    EXPECT_TRUE(drawn("/World/a/loaded"));
+    EXPECT_FALSE(drawn("/World/b/loaded"));
+    EXPECT_EQ(1u, filter->getBudgetHeldCount());
+
+    // Unstamped, a hold is released by no epoch short of everything.
+    scene->AddPrims({ { SdfPath("/World/a/later"), HdPrimTypeTokens->mesh, someData() } });
+    filter->releaseBudgetHolds(7);
+    EXPECT_TRUE(drawn("/World/b/loaded"));
+    EXPECT_FALSE(drawn("/World/a/later"));
+}
+
+TEST_F(SceneDrawFilterTest, APrimTheInputResyncsWithinARenderComesBackAsTheBudgetHadIt)
+{
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/c"));
+    filter->applyBudget(budget);
+    filter->setBudgetHolding(true);
+    recorder.reset();
+
+    scene->RemovePrims({ { SdfPath("/World/c") }, { SdfPath("/World/b/m3") } });
+    scene->AddPrims({ { SdfPath("/World/c"), HdPrimTypeTokens->mesh, someData() },
+                      { SdfPath("/World/b/m3"), HdPrimTypeTokens->mesh, someData() } });
+    filter->endRender();
+
+    EXPECT_FALSE(drawn("/World/c"));
+    EXPECT_TRUE(drawn("/World/b/m3"));
+    EXPECT_EQ(0u, filter->getBudgetHeldCount());
+    EXPECT_EQ(1u, filter->getBudgetHiddenCount());
+    EXPECT_EQ(0u, recorder.shows.count("/World/c"));
+
+    // Not holding, a demoted prim still comes back demoted.
+    filter->setBudgetHolding(false);
+    scene->RemovePrims({ { SdfPath("/World/c") } });
+    scene->AddPrims({ { SdfPath("/World/c"), HdPrimTypeTokens->mesh, someData() } });
+    filter->endRender();
+    EXPECT_FALSE(drawn("/World/c"));
+
+    // Gone past the end of a render, it is forgotten: what comes later is new.
+    scene->RemovePrims({ { SdfPath("/World/c") } });
+    filter->endRender();
+    EXPECT_EQ(0u, filter->getBudgetHiddenCount());
+    scene->AddPrims({ { SdfPath("/World/c"), HdPrimTypeTokens->mesh, someData() } });
+    EXPECT_TRUE(drawn("/World/c"));
+}
+
+TEST_F(SceneDrawFilterTest, HoldingOffKeepsWhatIsHeldAndUnbindingShowsIt)
+{
+    filter->setBudgetBound(true);
+    filter->setBudgetHolding(true);
+    scene->AddPrims({ { SdfPath("/World/a/loaded"), HdPrimTypeTokens->mesh, someData() } });
+
+    filter->setBudgetHolding(false);
+    scene->AddPrims({ { SdfPath("/World/b/loaded"), HdPrimTypeTokens->mesh, someData() } });
+
+    EXPECT_FALSE(drawn("/World/a/loaded"));
+    EXPECT_TRUE(drawn("/World/b/loaded"));
+    recorder.reset();
+
+    filter->setBudgetBound(false);
+
+    EXPECT_TRUE(drawn("/World/a/loaded"));
+    EXPECT_EQ(PathSet { "/World/a/loaded" }, recorder.shows);
+    EXPECT_EQ(0u, filter->getBudgetHeldCount());
+    // An unbound filter holds nothing.
+    filter->setBudgetHolding(true);
+    EXPECT_FALSE(filter->isBudgetHolding());
+}
+
+// The viewer services the holds every frame. Frames while the budget catches up with a load, or
+// with a draw-state change during it, must change nothing in Hydra; the budget that knows the load
+// shows what it keeps once, and every frame after sends nothing more.
+TEST_F(SceneDrawFilterTest, LoadChunksAndADrawStateChangeUnderABudgetSettleInOnePass)
+{
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget first;
+    first.hidden.insert(SdfPath("/World/c"));
+    filter->applyBudget(first);
+    filter->setBudgetHolding(true);
+    const unsigned long long firstEpoch = 1;
+    unsigned long long epoch = firstEpoch;
+    const auto frame = [&](unsigned long long applied) {
+        filter->stampBudgetHolds(epoch);
+        filter->releaseBudgetHolds(applied);
+        filter->endRender();
+    };
+
+    std::vector<std::string> loaded;
+    for (int chunk = 0; chunk < 4; ++chunk) {
+        loaded.push_back("/World/b/load" + std::to_string(chunk));
+        scene->AddPrims({ { SdfPath(loaded.back()), HdPrimTypeTokens->mesh, someData() } });
+        ++epoch;
+        recorder.reset();
+        for (int i = 0; i < 3; ++i) {
+            frame(firstEpoch);
+        }
+        EXPECT_TRUE(recorder.empty());
+        EXPECT_EQ(std::size_t(chunk + 1), filter->getBudgetHeldCount());
+        for (const std::string& path : loaded) {
+            EXPECT_FALSE(drawn(path.c_str()));
+        }
+    }
+    PathSet keptDrawn = kAllGeometry;
+    keptDrawn.erase("/World/c");
+    EXPECT_EQ(keptDrawn, drawnGeometry());
+
+    filter->applyDelta(states.setState("/World/b", eSceneDrawStateHidden));
+    frame(firstEpoch);
+    filter->applyDelta(states.clearState("/World/b"));
+    recorder.reset();
+    for (int i = 0; i < 3; ++i) {
+        frame(firstEpoch);
+    }
+    EXPECT_TRUE(recorder.empty());
+    EXPECT_EQ(loaded.size(), filter->getBudgetHeldCount());
+    EXPECT_TRUE(drawn("/World/b/m3"));
+    for (const std::string& path : loaded) {
+        EXPECT_FALSE(drawn(path.c_str()));
+    }
+
+    SceneDrawFilter::Budget known = first;
+    known.hidden.insert(SdfPath(loaded[1]));
+    filter->applyBudget(known);
+    recorder.reset();
+    frame(epoch);
+
+    EXPECT_EQ(0u, filter->getBudgetHeldCount());
+    EXPECT_EQ((PathSet { loaded[0], loaded[2], loaded[3] }), recorder.shows);
+    EXPECT_FALSE(drawn(loaded[1].c_str()));
+    EXPECT_FALSE(drawn("/World/c"));
+
+    recorder.reset();
+    for (int i = 0; i < 5; ++i) {
+        frame(epoch);
+    }
+    EXPECT_TRUE(recorder.empty());
+    EXPECT_EQ(0u, recorder.addedEntries);
+
+    // A resync of what the load brought, as a later chunk's commit makes, comes back as the budget
+    // has it and is not held again.
+    scene->RemovePrims({ { SdfPath(loaded[0]) }, { SdfPath(loaded[1]) } });
+    scene->AddPrims({ { SdfPath(loaded[0]), HdPrimTypeTokens->mesh, someData() },
+                      { SdfPath(loaded[1]), HdPrimTypeTokens->mesh, someData() } });
+    frame(epoch);
+    EXPECT_EQ(0u, filter->getBudgetHeldCount());
+    EXPECT_TRUE(drawn(loaded[0].c_str()));
+    EXPECT_FALSE(drawn(loaded[1].c_str()));
+    recorder.reset();
+    for (int i = 0; i < 5; ++i) {
+        frame(epoch);
+    }
+    EXPECT_TRUE(recorder.empty());
 }
 
 namespace {
@@ -2436,6 +2932,43 @@ TEST_F(SceneDrawFilterTest, AManyInstancesInstancerUnmasksABatchOfInstancesACall
     EXPECT_FALSE(filter->isFilling());
 }
 
+TEST_F(SceneDrawFilterTest, AnInstancerResyncedWhileAdmittingKeepsEveryInstanceAdmitted)
+{
+    filter->setAdmitting(true);
+    filter->seedRules(SceneDrawFilter::Rules());
+    filter->admit(SceneDrawFilter::Order(), 100);
+    const std::size_t count = 1000;
+    std::vector<std::string> locations;
+    for (std::size_t i = 0; i < count; ++i) {
+        locations.push_back("/World/many/i" + std::to_string(i));
+    }
+    scene->AddPrims({ { SdfPath("/World/many"), TfToken("xform"), someData() } });
+    scene->AddPrims({ { SdfPath(kNativeInstancer), HdPrimTypeTokens->instancer, instancerData(locations) } });
+    for (std::size_t pass = 0; filter->isFilling() && (pass < count); ++pass) {
+        filter->admit(SceneDrawFilter::Order(), 1);
+    }
+    ASSERT_FALSE(filter->isFilling());
+    ASSERT_TRUE(maskOf(*filter, kNativeInstancer).empty());
+    filter->endRender();
+    recorder.reset();
+
+    scene->RemovePrims({ SdfPath(kNativeInstancer) });
+    scene->AddPrims({ { SdfPath(kNativeInstancer), HdPrimTypeTokens->instancer, instancerData(locations) } });
+
+    EXPECT_EQ(HdPrimTypeTokens->instancer, filter->GetPrim(SdfPath(kNativeInstancer)).primType);
+    EXPECT_TRUE(maskOf(*filter, kNativeInstancer).empty());
+    EXPECT_EQ(0u, filter->pendingCount());
+    EXPECT_FALSE(filter->isFilling());
+    filter->endRender();
+
+    // Taken away in one render and added in the next, its instances wait to be admitted again.
+    scene->RemovePrims({ SdfPath(kNativeInstancer) });
+    filter->endRender();
+    scene->AddPrims({ { SdfPath(kNativeInstancer), HdPrimTypeTokens->instancer, instancerData(locations) } });
+
+    EXPECT_TRUE(filter->isFilling());
+}
+
 TEST_F(SceneDrawFilterTest, AnInstanceTheRulesHideWaitsForNothingAndTurningAdmittingOffLetsEverythingIn)
 {
     filter->setAdmitting(true);
@@ -2671,4 +3204,451 @@ TEST(StormAddedPrimDedupeTest, AMaterialAPrimBatchBindsAddsOnceThroughStormsPrun
     scene->AddPrims({ { SdfPath("/World/g/late"), HdPrimTypeTokens->mesh, boundTo(material) } });
     filter->admit(SceneDrawFilter::Order(), 1);
     EXPECT_EQ(1u, fromDedupe.addsOf(material));
+}
+
+namespace {
+const char* const kOwnInstancer = "/UsdNiPropagatedPrototypes/Bindings/__Prototype_2/UsdNiInstancer";
+const char* const kOwnMain = "/UsdNiPropagatedPrototypes/Bindings/__Prototype_2/UsdNiInstancer/UsdNiPrototype/geometry/main";
+const char* const kOwnXg = "/UsdNiPropagatedPrototypes/Bindings/__Prototype_2/UsdNiInstancer/UsdNiPrototype/geometry/xg";
+const char* const kOwnLeaf = "/UsdNiPropagatedPrototypes/Bindings/__Prototype_2/UsdNiInstancer/UsdNiPrototype/geometry/xg/proto/leaf";
+const char* const kSharedInstancer = "/UsdNiPropagatedPrototypes/Bindings/__Prototype_3/UsdNiInstancer";
+const char* const kSharedMesh = "/UsdNiPropagatedPrototypes/Bindings/__Prototype_3/UsdNiInstancer/UsdNiPrototype/m";
+
+HdContainerDataSourceHandle
+prototypedInstancerData(const std::vector<std::string>& locations,
+                        const std::string& prototype)
+{
+    VtArray<SdfPath> paths;
+    for (const std::string& location : locations) {
+        paths.push_back(SdfPath(location));
+    }
+    HdInstancerTopologySchema::Builder builder;
+    builder.SetInstanceLocations(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(paths));
+    builder.SetPrototypes(HdRetainedTypedSampledDataSource<VtArray<SdfPath>>::New(VtArray<SdfPath> { SdfPath(prototype) }));
+
+    return HdRetainedContainerDataSource::New(HdInstancerTopologySchema::GetSchemaToken(), builder.Build());
+}
+
+// Native instances as usdImaging propagates them, each instancer naming its one prototype root:
+// /World/a/i1 alone draws kOwnInstancer's prototype, whose geometry holds a mesh and a point
+// instancer, and /World/b/s1 and /World/b/s2 share kSharedInstancer's. In one notice, with the
+// prototypes' prims ahead of their instancers, as a payload's load may bring them.
+void
+addPrototypedInstances(const HdRetainedSceneIndexRefPtr& scene)
+{
+    const TfToken xform("xform");
+    const std::string own = std::string(kOwnInstancer) + "/UsdNiPrototype";
+    const std::string shared = std::string(kSharedInstancer) + "/UsdNiPrototype";
+    HdRetainedSceneIndex::AddedPrimEntries entries;
+    const auto add = [&entries](const std::string& path, const TfToken& type, const HdContainerDataSourceHandle& data) {
+        entries.push_back({ SdfPath(path), type, data });
+    };
+    add("/World/a/i1", TfToken(), someData());
+    add("/World/b/s1", TfToken(), someData());
+    add("/World/b/s2", TfToken(), someData());
+    add("/UsdNiPropagatedPrototypes", TfToken(), someData());
+    add("/UsdNiPropagatedPrototypes/Bindings", TfToken(), someData());
+    add(own, xform, someData());
+    add(own + "/geometry", xform, someData());
+    add(kOwnMain, HdPrimTypeTokens->mesh, someData());
+    add(kOwnXg, HdPrimTypeTokens->instancer, someData());
+    add(std::string(kOwnXg) + "/proto", xform, someData());
+    add(kOwnLeaf, HdPrimTypeTokens->mesh, someData());
+    add(shared, xform, someData());
+    add(kSharedMesh, HdPrimTypeTokens->mesh, someData());
+    add(kOwnInstancer, HdPrimTypeTokens->instancer, prototypedInstancerData({ "/World/a/i1" }, own));
+    add(kSharedInstancer, HdPrimTypeTokens->instancer, prototypedInstancerData({ "/World/b/s1", "/World/b/s2" }, shared));
+    scene->AddPrims(entries);
+}
+
+bool
+drawnIn(const HdSceneIndexBase& index,
+        const SdfPath& path)
+{
+    const HdSceneIndexPrim prim = index.GetPrim(path);
+
+    return !prim.primType.IsEmpty() && visible(prim);
+}
+} // anon namespace
+
+TEST_F(SceneDrawFilterTest, AHiddenRowInsideANativeInstanceHidesWhatItsPrototypeDrawsThere)
+{
+    addPrototypedInstances(scene);
+    ASSERT_TRUE(drawn(kOwnLeaf));
+    recorder.reset();
+
+    filter->applyDelta(states.setState("/World/a/i1/geometry/xg", eSceneDrawStateHidden));
+
+    EXPECT_TRUE(filter->GetPrim(SdfPath(kOwnXg)).primType.IsEmpty());
+    EXPECT_TRUE(filter->GetPrim(SdfPath(kOwnLeaf)).primType.IsEmpty());
+    EXPECT_EQ(1u, recorder.leftHydra.count(kOwnLeaf));
+    EXPECT_TRUE(drawn(kOwnMain));
+    EXPECT_TRUE(drawn(kSharedMesh));
+    EXPECT_TRUE(maskOf(*filter, kOwnInstancer).empty());
+    EXPECT_EQ(1u, filter->getRules().count(SdfPath("/World/a/i1/geometry/xg")));
+
+    filter->applyDelta(states.setState("/World/a/i1/geometry/xg", eSceneDrawStateFull));
+
+    EXPECT_TRUE(drawn(kOwnLeaf));
+    EXPECT_EQ(HdPrimTypeTokens->instancer, filter->GetPrim(SdfPath(kOwnXg)).primType);
+    EXPECT_TRUE(drawn(kOwnMain));
+}
+
+TEST_F(SceneDrawFilterTest, ARowInsideANativeInstanceSetBeforeItLoadsGovernsItsPrototypeOnArrival)
+{
+    filter->applyDelta(states.setState("/World/a/i1/geometry/xg", eSceneDrawStateHidden));
+    filter->applyDelta(states.setState("/World/a/i1/geometry/main", eSceneDrawStateBBox));
+    recorder.reset();
+
+    addPrototypedInstances(scene);
+
+    EXPECT_TRUE(filter->GetPrim(SdfPath(kOwnLeaf)).primType.IsEmpty());
+    EXPECT_EQ(0u, recorder.shows.count(kOwnLeaf));
+    EXPECT_FALSE(drawn(kOwnMain));
+    EXPECT_EQ(0u, recorder.shows.count(kOwnMain));
+    EXPECT_TRUE(drawn(kSharedMesh));
+
+    filter->applyDelta(states.clearAllStates());
+
+    EXPECT_TRUE(drawn(kOwnLeaf));
+    EXPECT_TRUE(drawn(kOwnMain));
+}
+
+TEST_F(SceneDrawFilterTest, AFullRowBelowABoxedNativeInstanceDrawsOnlyThatPartOfIt)
+{
+    addPrototypedInstances(scene);
+
+    filter->applyDelta(states.setState("/World/a/i1", eSceneDrawStateBBox));
+
+    EXPECT_EQ((std::vector<bool> { false }), maskOf(*filter, kOwnInstancer));
+
+    filter->applyDelta(states.setState("/World/a/i1/geometry/main", eSceneDrawStateFull));
+
+    EXPECT_TRUE(maskOf(*filter, kOwnInstancer).empty());
+    EXPECT_TRUE(drawn(kOwnMain));
+    EXPECT_FALSE(drawn(kOwnLeaf));
+    EXPECT_FALSE(drawn(kOwnXg));
+}
+
+TEST_F(SceneDrawFilterTest, RowsOnInstancesOfASharedPrototypeThatDisagreeDrawTheLeast)
+{
+    addPrototypedInstances(scene);
+
+    filter->applyDelta(states.setState("/World/b/s1/m", eSceneDrawStateHidden));
+
+    EXPECT_TRUE(filter->GetPrim(SdfPath(kSharedMesh)).primType.IsEmpty());
+    EXPECT_TRUE(maskOf(*filter, kSharedInstancer).empty());
+    EXPECT_TRUE(drawn(kOwnMain));
+
+    filter->applyDelta(states.setState("/World/b/s2/m", eSceneDrawStateFull));
+
+    EXPECT_TRUE(filter->GetPrim(SdfPath(kSharedMesh)).primType.IsEmpty());
+
+    filter->applyDelta(states.clearState("/World/b/s1/m"));
+
+    EXPECT_TRUE(drawn(kSharedMesh));
+
+    filter->applyDelta(states.setState("/World/b/s1", eSceneDrawStateHidden));
+    filter->applyDelta(states.setState("/World/b/s2/m", eSceneDrawStateBBox));
+
+    // The instance turned off draws nothing, so the other's row alone decides.
+    EXPECT_EQ((std::vector<bool> { false, true }), maskOf(*filter, kSharedInstancer));
+    EXPECT_FALSE(drawn(kSharedMesh));
+    EXPECT_EQ(HdPrimTypeTokens->mesh, filter->GetPrim(SdfPath(kSharedMesh)).primType);
+}
+
+TEST_F(SceneDrawFilterTest, TheBudgetHidesAPrimOfAnUnsharedNativeInstanceAndMasksAnInstanceOfASharedOne)
+{
+    addPrototypedInstances(scene);
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.hidden.insert(SdfPath("/World/a/i1/geometry/main"));
+    budget.hidden.insert(SdfPath("/World/b/s2/m"));
+    budget.instances[SdfPath("/World/a/i1/geometry/xg")] = { false, true };
+
+    filter->applyBudget(budget);
+
+    EXPECT_FALSE(drawn(kOwnMain));
+    EXPECT_EQ(HdPrimTypeTokens->mesh, filter->GetPrim(SdfPath(kOwnMain)).primType);
+    EXPECT_TRUE(drawn(kOwnLeaf));
+    EXPECT_TRUE(maskOf(*filter, kOwnInstancer).empty());
+    EXPECT_EQ((std::vector<bool> { true, false }), maskOf(*filter, kOwnXg));
+    EXPECT_EQ((std::vector<bool> { true, false }), maskOf(*filter, kSharedInstancer));
+    EXPECT_TRUE(drawn(kSharedMesh));
+    EXPECT_EQ(1u, filter->getBudgetHiddenCount());
+
+    filter->clearBudget();
+
+    EXPECT_TRUE(drawn(kOwnMain));
+    EXPECT_TRUE(maskOf(*filter, kOwnXg).empty());
+    EXPECT_TRUE(maskOf(*filter, kSharedInstancer).empty());
+}
+
+namespace {
+HdContainerDataSourceHandle
+quadsData(int faces)
+{
+    VtIntArray counts(std::size_t(faces), 4);
+    VtIntArray indices(std::size_t(faces) * 4, 0);
+    HdMeshSchema::Builder mesh;
+    mesh.SetTopology(HdMeshTopologySchema::Builder()
+                         .SetFaceVertexCounts(HdRetainedTypedSampledDataSource<VtIntArray>::New(counts))
+                         .SetFaceVertexIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(indices))
+                         .Build());
+
+    return HdOverlayContainerDataSource::OverlayedContainerDataSources(
+        someData(), HdRetainedContainerDataSource::New(HdMeshSchema::GetSchemaToken(), mesh.Build()));
+}
+
+void
+resyncOwnPrototype(const HdRetainedSceneIndexRefPtr& scene,
+                   int mainFaces)
+{
+    const TfToken xform("xform");
+    const std::string own = std::string(kOwnInstancer) + "/UsdNiPrototype";
+    scene->RemovePrims({ { SdfPath(own) }, { SdfPath(kSharedMesh) } });
+    scene->AddPrims({ { SdfPath(own), xform, someData() },
+                      { SdfPath(own + "/geometry"), xform, someData() },
+                      { SdfPath(kOwnMain), HdPrimTypeTokens->mesh, quadsData(mainFaces) },
+                      { SdfPath(kOwnXg), HdPrimTypeTokens->instancer, someData() },
+                      { SdfPath(std::string(kOwnXg) + "/proto"), xform, someData() },
+                      { SdfPath(kOwnLeaf), HdPrimTypeTokens->mesh, someData() },
+                      { SdfPath(kSharedMesh), HdPrimTypeTokens->mesh, someData() } });
+}
+} // anon namespace
+
+// A prototype the input resyncs, as a draw-state change upstream or a load elsewhere on the stage
+// makes it, is not a load of its own: holding, it comes back as the budget had it, never held.
+TEST_F(SceneDrawFilterTest, APrototypeResyncedWhileHoldingComesBackAsTheBudgetHadIt)
+{
+    addPrototypedInstances(scene);
+    scene->AddPrims({ { SdfPath(kOwnMain), HdPrimTypeTokens->mesh, quadsData(4) } });
+    filter->setBudgetBound(true);
+    SceneDrawFilter::Budget budget;
+    budget.invisibleFaces[SdfPath(kOwnMain)] = VtIntArray { 1, 3 };
+    budget.hidden.insert(SdfPath(kSharedMesh));
+    filter->applyBudget(budget);
+    filter->setBudgetHolding(true);
+    recorder.reset();
+
+    resyncOwnPrototype(scene, 4);
+    filter->endRender();
+
+    const SdfPath child = SdfPath(kOwnMain).AppendChild(SceneDrawFilter::budgetFacesChildName());
+    EXPECT_EQ(0u, filter->getBudgetHeldCount());
+    EXPECT_TRUE(drawn(kOwnMain));
+    EXPECT_TRUE(drawn(kOwnLeaf));
+    EXPECT_FALSE(drawn(kSharedMesh));
+    EXPECT_EQ(1u, filter->getBudgetHiddenCount());
+    EXPECT_EQ((VtIntArray { 1, 3 }), filter->getBudgetInvisibleFaces(SdfPath(kOwnMain)));
+    EXPECT_EQ(1u, recorder.enteredInvisible.count(child.GetString()));
+    const SdfPathVector children = filter->GetChildPrimPaths(SdfPath(kOwnMain));
+    EXPECT_NE(children.end(), std::find(children.begin(), children.end(), child));
+    EXPECT_EQ(HdPrimTypeTokens->geomSubset, filter->GetPrim(child).primType);
+
+    // Back with fewer faces than the budget hid, it comes back whole.
+    resyncOwnPrototype(scene, 2);
+    filter->endRender();
+
+    EXPECT_EQ(0u, filter->getBudgetHeldCount());
+    EXPECT_TRUE(drawn(kOwnMain));
+    EXPECT_EQ(0u, filter->getBudgetFacedMeshCount());
+    const SdfPathVector whole = filter->GetChildPrimPaths(SdfPath(kOwnMain));
+    EXPECT_EQ(whole.end(), std::find(whole.begin(), whole.end(), child));
+
+    filter->clearBudget();
+    EXPECT_TRUE(drawn(kSharedMesh));
+
+    filter->setBudgetHolding(false);
+    filter->setBudgetBound(false);
+    resyncOwnPrototype(scene, 4);
+    filter->endRender();
+
+    EXPECT_EQ(0u, filter->getBudgetHeldCount());
+    EXPECT_TRUE(drawn(kOwnMain));
+    EXPECT_TRUE(drawn(kOwnLeaf));
+    EXPECT_TRUE(drawn(kSharedMesh));
+}
+
+namespace {
+// /World/root/a alone instances </Own>; /World/root/b and /World/root/c share </Shared>.
+const char* const kInstancedLayer = R"(#usda 1.0
+class Xform "Own"
+{
+    def Xform "geometry"
+    {
+        def Mesh "main"
+        {
+            int[] faceVertexCounts = [4]
+            int[] faceVertexIndices = [0, 1, 2, 3]
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        }
+
+        def PointInstancer "xg"
+        {
+            point3f[] positions = [(0, 0, 0), (2, 0, 0)]
+            int[] protoIndices = [0, 0]
+            rel prototypes = </Own/geometry/xg/leaf>
+
+            def Mesh "leaf"
+            {
+                int[] faceVertexCounts = [3]
+                int[] faceVertexIndices = [0, 1, 2]
+                point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            }
+        }
+    }
+}
+
+class Xform "Shared"
+{
+    def Mesh "m"
+    {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+    }
+}
+
+def Xform "World"
+{
+    def Xform "root"
+    {
+        def Xform "a" (
+            instanceable = true
+            prepend references = </Own>
+        )
+        {
+        }
+
+        def Xform "b" (
+            instanceable = true
+            prepend references = </Shared>
+        )
+        {
+        }
+
+        def Xform "c" (
+            instanceable = true
+            prepend references = </Shared>
+        )
+        {
+            double3 xformOp:translate = (5, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+        }
+    }
+}
+)";
+
+// The prototype root of the instancer that names location among its instances.
+SdfPath
+prototypeDrawing(const HdSceneIndexBase& index,
+                 const SdfPath& location)
+{
+    SdfPathVector stack { SdfPath::AbsoluteRootPath() };
+    while (!stack.empty()) {
+        const SdfPath path = stack.back();
+        stack.pop_back();
+        const HdSceneIndexPrim prim = index.GetPrim(path);
+        if (prim.primType == HdPrimTypeTokens->instancer) {
+            const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(prim.dataSource);
+            const HdPathArrayDataSourceHandle locations = topology.GetInstanceLocations();
+            const HdPathArrayDataSourceHandle prototypes = topology.GetPrototypes();
+            if (locations && prototypes) {
+                const VtArray<SdfPath> named = locations->GetTypedValue(0.f);
+                const VtArray<SdfPath> roots = prototypes->GetTypedValue(0.f);
+                if ((roots.size() == 1) && (std::find(named.cbegin(), named.cend(), location) != named.cend())) {
+                    return roots[0];
+                }
+            }
+        }
+        const SdfPathVector children = index.GetChildPrimPaths(path);
+        stack.insert(stack.end(), children.begin(), children.end());
+    }
+
+    return SdfPath();
+}
+} // anon namespace
+
+TEST_F(SceneDrawFilterTest, RowsInsideUsdNativeInstancesGovernWhatTheirPrototypesDraw)
+{
+    const UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    ASSERT_TRUE(stage->GetRootLayer()->ImportFromString(kInstancedLayer));
+    const UsdImagingSceneIndices indices = UsdImagingCreateSceneIndices(UsdImagingCreateSceneIndicesInfo());
+    const TfRefPtr<SceneDrawFilter> usdFilter = SceneDrawFilter::New(indices.finalSceneIndex);
+    indices.stageSceneIndex->SetStage(stage);
+    indices.stageSceneIndex->ApplyPendingUpdates();
+
+    const SdfPath own = prototypeDrawing(*usdFilter, SdfPath("/World/root/a"));
+    const SdfPath shared = prototypeDrawing(*usdFilter, SdfPath("/World/root/b"));
+    ASSERT_FALSE(own.IsEmpty());
+    ASSERT_FALSE(shared.IsEmpty());
+    EXPECT_NE(own, shared);
+    EXPECT_EQ(shared, prototypeDrawing(*usdFilter, SdfPath("/World/root/c")));
+    const SdfPath main = own.AppendPath(SdfPath("geometry/main"));
+    const SdfPath xg = own.AppendPath(SdfPath("geometry/xg"));
+    const SdfPath sharedMesh = shared.AppendChild(TfToken("m"));
+    ASSERT_TRUE(drawnIn(*usdFilter, main));
+    ASSERT_EQ(HdPrimTypeTokens->instancer, usdFilter->GetPrim(xg).primType);
+    ASSERT_TRUE(drawnIn(*usdFilter, sharedMesh));
+
+    SceneDrawStates usdStates;
+    usdFilter->applyDelta(usdStates.setState("/World/root/a/geometry/xg", eSceneDrawStateHidden));
+
+    EXPECT_TRUE(usdFilter->GetPrim(xg).primType.IsEmpty());
+    EXPECT_TRUE(drawnIn(*usdFilter, main));
+    EXPECT_TRUE(drawnIn(*usdFilter, sharedMesh));
+
+    usdFilter->applyDelta(usdStates.setState("/World/root/a/geometry/main", eSceneDrawStateBBox));
+
+    EXPECT_FALSE(drawnIn(*usdFilter, main));
+
+    usdFilter->applyDelta(usdStates.setState("/World/root/c/m", eSceneDrawStateHidden));
+
+    EXPECT_FALSE(drawnIn(*usdFilter, sharedMesh));
+
+    usdFilter->applyDelta(usdStates.clearAllStates());
+
+    EXPECT_EQ(HdPrimTypeTokens->instancer, usdFilter->GetPrim(xg).primType);
+    EXPECT_TRUE(drawnIn(*usdFilter, main));
+    EXPECT_TRUE(drawnIn(*usdFilter, sharedMesh));
+}
+
+TEST(SceneDrawFilterRules, TheChangedRulesAreThoseGainedLostOrChangedInPathOrder)
+{
+    SceneDrawFilter::Rules before;
+    before[SdfPath("/World/a")] = SceneDrawFilter::eRuleHide;
+    before[SdfPath("/World/b")] = SceneDrawFilter::eRulePassThrough;
+    before[SdfPath("/World/c")] = SceneDrawFilter::eRuleShow;
+    SceneDrawFilter::Rules after;
+    after[SdfPath("/World/a")] = SceneDrawFilter::eRuleHide;
+    after[SdfPath("/World/b")] = SceneDrawFilter::eRuleHidden;
+    after[SdfPath("/World/b/x")] = SceneDrawFilter::eRuleShow;
+    after[SdfPath("/World/d")] = SceneDrawFilter::eRuleHide;
+
+    const std::vector<SdfPath> changed = SceneDrawFilter::changedRules(before, after);
+    const std::vector<SdfPath> expected { SdfPath("/World/b"), SdfPath("/World/b/x"), SdfPath("/World/c"), SdfPath("/World/d") };
+    EXPECT_EQ(changed, expected);
+    EXPECT_TRUE(SceneDrawFilter::changedRules(after, after).empty());
+    EXPECT_EQ(SceneDrawFilter::changedRules(SceneDrawFilter::Rules(), after).size(), after.size());
+    EXPECT_EQ(SceneDrawFilter::changedRules(before, SceneDrawFilter::Rules()).size(), before.size());
+}
+
+TEST(SceneDrawFilterRules, AChangeReachesAllOfItsOwnPathAndBelowAndOnlyPartOfWhatLiesAboveIt)
+{
+    const std::vector<SdfPath> changed { SdfPath("/World/a/x"), SdfPath("/World/c") };
+
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a/x")), SceneDrawFilter::eRuleReachAll);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a/x/deep")), SceneDrawFilter::eRuleReachAll);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a")), SceneDrawFilter::eRuleReachBelow);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World")), SceneDrawFilter::eRuleReachBelow);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a/y")), SceneDrawFilter::eRuleReachNone);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/b")), SceneDrawFilter::eRuleReachNone);
+    // A sibling whose name starts with a changed one's lies outside it.
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/c2")), SceneDrawFilter::eRuleReachNone);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(changed, SdfPath("/World/a/x2")), SceneDrawFilter::eRuleReachNone);
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(std::vector<SdfPath>(), SdfPath("/World")), SceneDrawFilter::eRuleReachNone);
+
+    const std::vector<SdfPath> root { SdfPath::AbsoluteRootPath() };
+    EXPECT_EQ(SceneDrawFilter::ruleChangeReach(root, SdfPath("/World/b")), SceneDrawFilter::eRuleReachAll);
 }

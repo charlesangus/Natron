@@ -39,10 +39,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <system_error>
 #include <thread>
@@ -53,13 +55,17 @@
 #include "Engine/Gpu/GpuBufferPool.h"
 #include "Engine/Gpu/GpuKernel.h"
 #include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuPipelineCache.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/Gpu/GpuTexture.h"
 #include "Engine/Nodes/Scene/Utility/GpuTracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityGpuLimits.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 
+#include "utility_raster_hits_spirv.h"
 #include "utility_raygen_spirv.h"
 #include "utility_raygen_uv_spirv.h"
 #include "utility_resolve_hits_spirv.h"
@@ -100,7 +106,11 @@ acquireUtilityGpu(const std::atomic<bool>* cancel)
         (void)context->waitForInit(kGpuInitPoll);
     }
     if (!context->recoverIfLost() || !context->isAvailable()) {
-        result.unavailable = "no usable Vulkan device is available";
+        const std::string reason = context->unavailableReason();
+
+        result.unavailable = !reason.empty() ? reason
+            : context->isInitializing()      ? std::string("the GPU was still starting after ") + std::to_string(kGpuInitWait.count() / 1000) + " s"
+                                             : std::string("no usable Vulkan device is available");
 
         return result;
     }
@@ -144,26 +154,50 @@ static_assert(utility_raygen_uv_storage_buffers == 5);
 static_assert(sizeof(KernelShadeParams) == utility_shade_surface_push_bytes);
 static_assert(sizeof(KernelShadeLightsParams) == utility_shade_lights_push_bytes);
 static_assert(sizeof(KernelResolveParams) == utility_resolve_hits_push_bytes);
-static_assert(utility_raygen_storage_buffers == 3 && utility_shade_surface_storage_buffers == 20 && utility_shade_lights_storage_buffers == 3);
+static_assert(utility_raygen_storage_buffers == 3 && utility_shade_surface_storage_buffers == 24 && utility_shade_lights_storage_buffers == 5);
 static_assert(utility_resolve_hits_storage_buffers == 15);
+static_assert(sizeof(KernelRasterHitsParams) == utility_raster_hits_push_bytes && utility_raster_hits_storage_buffers == 5);
 static_assert(sizeof(KernelPathState) == 32);
 static_assert(sizeof(KernelLightRecord) == 144);
-static_assert(sizeof(KernelGeometryRecord) == 56);
+static_assert(sizeof(KernelGeometryRecord) == 80);
 static_assert(sizeof(KernelMaterialRecord) == 144 && sizeof(KernelTextureBinding) == 112 && sizeof(KernelProjectionRecord) == 256);
 
 const std::size_t kRayArrays = kUtilityRayArrays;
 const std::size_t kHitArrays = kUtilityHitArrays;
 
-// Bounds how long a stop waits for the batch in flight, which on an integrated GPU or lavapipe is the
-// time of this many rays.
-const std::uint64_t kMaxBatchRays = std::min<std::uint64_t>(kUtilityMaxDispatchRays, std::uint64_t(1) << 18);
+// The fewest rays a batch takes while the device's speed is unknown, short enough on an integrated GPU or
+// lavapipe that the device is not kept busy for long by work a stop has made useless.
+const std::uint64_t kMinBatchRays = std::min<std::uint64_t>(kUtilityMaxDispatchRays, std::uint64_t(1) << 18);
 // Lights sampled per shading pass. A full batch of rays then needs a few tens of megabytes of shadow
-// rays, and more lights take more passes over the same hits rather than more memory.
+// rays per light, and more lights take more passes over the same hits rather than more memory.
 const std::uint32_t kLightBatch = 4;
-// Bounds the work, in kernel threads, one submission records beyond its first dispatch, so that neither many
-// lights nor many cutout layers make a submission whose stop waits longer than that, or that runs into
-// submitAndWait()'s time limit. A full batch with one light batch and no holes still takes one submission.
-const std::uint64_t kMaxSubmitWork = 8 * kMaxBatchRays;
+// The work, in kernel threads, one submission records beyond its first dispatch until the executor has timed
+// its device: a stop that lands while the device runs it returns at once, but leaves the device busy with it.
+// A batch of kMinBatchRays with one light batch and no holes takes one submission.
+const std::uint64_t kMaxSubmitWork = 8 * kMinBatchRays;
+// The most a submission's work is allowed to grow to on a fast device, which bounds the submissions that a
+// scene far costlier per thread than the one the device was timed on makes.
+const std::uint64_t kMaxLearnedSubmitWork = std::uint64_t(1) << 32;
+// How long a submission is meant to keep the device busy, as the work it holds is learned. A frame that fits
+// this goes in one submission; one that does not is split, so that the device leaves a stopped frame soon.
+const std::uint64_t kSubmitTargetNs = 50'000'000ull;
+// The same for an interactive frame, whose first pass is waited for and whose stop must take hold within a frame
+// of the display. The device runs at most about this much of a frame's passes ahead of the host as well.
+const std::uint64_t kInteractiveSubmitTargetNs = 16'000'000ull;
+// The passes left running at most, whatever their estimated time: each holds its batch's scratch buffers, and a
+// stop waits for them all.
+const std::size_t kMaxPassesAhead = 3;
+// How long a wait for a pass left running sleeps between looks at the stop flag.
+const std::uint64_t kPassWaitSliceNs = 2'000'000ull;
+// The timestamp pairs an executor cycles through, far more than it has submissions in flight.
+const std::uint32_t kTimestampPairs = 512;
+const std::uint32_t kNoTimestamp = ~0u;
+// The threads one ray of a batch costs at most in its largest dispatches, the camera rays and their hits
+// then a full light batch of shadow rays, so that a batch's first submission stays near the learned work.
+const std::uint64_t kWorkPerBatchRay = 2 + kLightBatch;
+// As long as the compute submissions may take: a visibility pass draws the whole scene once per tile.
+const std::uint64_t kRasterSubmitTimeoutNs = 30'000'000'000ull;
+const std::uint64_t kSubmitTimeoutNs = 30'000'000'000ull;
 
 // Vulkan has no zero-sized buffer, and a scene without colours or triangles still binds all of them.
 const VkDeviceSize kMinTableBytes = 16;
@@ -211,6 +245,45 @@ shadeLightsDesc()
 }
 
 gpu::GpuKernelDesc
+rasterHitsDesc()
+{
+    return gpu::GpuKernelDesc {
+        utility_raster_hits_spirv, utility_raster_hits_spirv_words, utility_raster_hits_entry, utility_raster_hits_storage_buffers, utility_raster_hits_push_bytes, { utility_raster_hits_group_size[0], utility_raster_hits_group_size[1], utility_raster_hits_group_size[2] }
+    };
+}
+
+// The rows of the row-vector matrix that takes OpenGL's clip space, which the frame's projection maps into, to
+// Vulkan's over one tile of the window: depth from 0 to w rather than from -w to w, and x and y stretched so that
+// the tile's pixels fill the attachment. Vulkan puts -1 in y at the attachment's first row, which is then the
+// tile's bottom row, as the batch's arrays are ordered.
+PXR_NS::GfMatrix4d
+tileClip(const WavefrontRect& window,
+         int tileX,
+         int tileY,
+         int tileWidth,
+         int tileHeight)
+{
+    const double scaleX = static_cast<double>(window.width) / tileWidth;
+    const double scaleY = static_cast<double>(window.height) / tileHeight;
+    const double centreX = (2. * tileX + tileWidth) / window.width - 1.;
+    const double centreY = (2. * tileY + tileHeight) / window.height - 1.;
+
+    return PXR_NS::GfMatrix4d(scaleX, 0., 0., 0.,
+                              0., scaleY, 0., 0.,
+                              0., 0., 0.5, 0.,
+                              -centreX * scaleX, -centreY * scaleY, 0.5, 1.);
+}
+
+void
+storeAddress(VkDeviceAddress address,
+             std::uint32_t& low,
+             std::uint32_t& high)
+{
+    low = static_cast<std::uint32_t>(address & 0xffffffffull);
+    high = static_cast<std::uint32_t>(address >> 32);
+}
+
+gpu::GpuKernelDesc
 resolveHitsDesc()
 {
     return gpu::GpuKernelDesc {
@@ -222,14 +295,15 @@ resolveHitsDesc()
 // outgrows them. Only the arrays the film reads exist.
 struct BatchReadback {
     std::size_t capacity = 0;
-    WavefrontAovs aovs { false, false, false, false };
+    WavefrontAovs aovs;
     gpu::GpuBuffer hitGeometry;
     gpu::GpuBuffer weight;
-    gpu::GpuBuffer color;
-    gpu::GpuBuffer depth;
-    gpu::GpuBuffer primId;
-    gpu::GpuBuffer instanceId;
+    // Indexed by utilityAovIndex(), but for the light groups, whose planes lightGroups holds one after another.
+    std::array<gpu::GpuBuffer, kUtilityAovCount> planes;
+    gpu::GpuBuffer lightGroups;
 };
+
+constexpr std::size_t kShadeTableCount = 18;
 
 struct ShadeTableBuffers {
     std::uint64_t version = 0;
@@ -251,19 +325,53 @@ struct ShadeTableBuffers {
     gpu::GpuBufferHandle linkMasks;
     gpu::GpuBufferHandle instanceMotion;
     gpu::GpuBufferHandle motionRows;
+    gpu::GpuBufferHandle primvars;
     // The device addresses of the tables at the KernelTableSlot slots, which ShadeSurface and ResolveHits
     // read through them rather than through bindings the storage buffer range would bound.
     gpu::GpuBufferHandle addresses;
     // Uploaded only when the images change, not with the rest.
     std::uint64_t texelVersion = 0;
     gpu::GpuBufferHandle texels;
+    // What each of the other tables held, in the order uploadTables() puts them, so one that did not change is
+    // kept rather than uploaded again.
+    std::array<std::uint64_t, kShadeTableCount> keys {};
 };
+
+std::uint64_t
+contentKey(const void* data,
+           std::size_t bytes)
+{
+    std::uint64_t key = 0x9E3779B97F4A7C15ULL ^ bytes;
+    const unsigned char* at = static_cast<const unsigned char*>(data);
+    const auto mix = [&key](std::uint64_t word) {
+        key = (key ^ word) * 0xFF51AFD7ED558CCDULL;
+        key ^= key >> 32;
+    };
+
+    for (std::size_t i = 0; i + sizeof(std::uint64_t) <= bytes; i += sizeof(std::uint64_t)) {
+        std::uint64_t word;
+
+        std::memcpy(&word, at + i, sizeof(word));
+        mix(word);
+    }
+
+    const std::size_t tail = bytes % sizeof(std::uint64_t);
+
+    if (tail) {
+        std::uint64_t word = 0;
+
+        std::memcpy(&word, at + (bytes - tail), tail);
+        mix(word);
+    }
+
+    return key;
+}
 
 bool
 sameAovs(const WavefrontAovs& a,
          const WavefrontAovs& b)
 {
-    return a.color == b.color && a.depth == b.depth && a.primId == b.primId && a.instanceId == b.instanceId;
+    return a.mask == b.mask && a.lightGroups == b.lightGroups;
 }
 
 // How often a render waiting for the kernels to compile looks at its stop flag.
@@ -409,13 +517,126 @@ startWarmUp(gpu::GpuKernelRegistry& registry,
 }
 } // anon namespace
 
+namespace {
+/**
+ * @brief A visibility pass submitted to signal its semaphore, which the compute work using its hits waits for on
+ * the device. Held by that compute work's context, so it goes once that work is done, or, when the work is never
+ * submitted, once the pass is: its command buffers and the compute scratch it writes are not freed under it.
+ **/
+struct PendingRaster {
+    explicit PendingRaster(gpu::GpuDevice& device)
+        : device(device)
+    {
+    }
+
+    ~PendingRaster()
+    {
+        if (signalled && !device.waitSemaphore(semaphore, 1, kRasterSubmitTimeoutNs)) {
+            // Freeing work the device may still run is invalid: a lost or hung device keeps it.
+            (void)ctx.release();
+
+            return;
+        }
+        ctx.reset();
+        if (semaphore != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device.device(), semaphore, nullptr);
+        }
+    }
+
+    PendingRaster(const PendingRaster&) = delete;
+    PendingRaster& operator=(const PendingRaster&) = delete;
+
+    gpu::GpuDevice& device;
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    bool signalled = false;
+    std::unique_ptr<gpu::GpuRecordContext> ctx;
+};
+
+// The timeline the passes left running signal, one value each, in submission order.
+struct PassTimeline {
+    explicit PassTimeline(gpu::GpuDevice& device)
+        : device(device)
+    {
+    }
+
+    ~PassTimeline()
+    {
+        if (semaphore != VK_NULL_HANDLE) {
+            vkDestroySemaphore(device.device(), semaphore, nullptr);
+        }
+    }
+
+    PassTimeline(const PassTimeline&) = delete;
+    PassTimeline& operator=(const PassTimeline&) = delete;
+
+    std::uint64_t reached() const
+    {
+        std::uint64_t value = 0;
+
+        if (vkGetSemaphoreCounterValue(device.device(), semaphore, &value) != VK_SUCCESS) {
+            return 0;
+        }
+
+        return value;
+    }
+
+    gpu::GpuDevice& device;
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    std::uint64_t submitted = 0;
+};
+
+/**
+ * @brief A batch's last submission, left running when the film is not to be shown its pass yet, with every
+ * context of the batch: the earlier ones hold scratch buffers it binds. It goes once the device is done with it;
+ * on a device that never finishes it, its contexts and the timeline are left to the device.
+ **/
+struct DeferredPass {
+    DeferredPass() = default;
+
+    ~DeferredPass()
+    {
+        if (!signalled) {
+            return;
+        }
+        if (!timeline->device.waitSemaphore(timeline->semaphore, value, kSubmitTimeoutNs)) {
+            for (std::unique_ptr<gpu::GpuRecordContext>& ctx : contexts) {
+                (void)ctx.release();
+            }
+            (void)new std::shared_ptr<PassTimeline>(timeline);
+        }
+    }
+
+    DeferredPass(const DeferredPass&) = delete;
+    DeferredPass& operator=(const DeferredPass&) = delete;
+
+    std::shared_ptr<PassTimeline> timeline;
+    std::uint64_t value = 0;
+    bool signalled = false;
+    std::vector<std::unique_ptr<gpu::GpuRecordContext>> contexts;
+    // The work it holds and its estimated device time, and whether nothing else was running ahead of it, which
+    // makes the time to its end that of the work alone.
+    std::uint64_t work = 0;
+    std::uint64_t estimatedNs = 0;
+    // The batches recorded into it, each holding its scratch buffers until it is done.
+    std::size_t batches = 1;
+    bool alone = false;
+    bool raster = false;
+    std::chrono::steady_clock::time_point submittedAt;
+    std::uint32_t timestamp = kNoTimestamp;
+    // The pairs the visibility draws it waits for wrote on the graphics queue, read once it is done.
+    std::vector<std::uint32_t> rasterTimestamps;
+};
+} // anon namespace
+
 struct WavefrontGpu::Implementation {
     Implementation(gpu::GpuKernelRegistry& registry,
                    gpu::GpuBufferPool& pool,
-                   const std::shared_ptr<void>& runtimeHold)
+                   const std::shared_ptr<void>& runtimeHold,
+                   gpu::GpuPipelineCache* pipelines)
         : registry(registry)
         , pool(pool)
         , device(registry.device())
+        , pipelines(pipelines)
         , tracer(registry, pool)
         , runtimeHold(runtimeHold)
     {
@@ -425,6 +646,13 @@ struct WavefrontGpu::Implementation {
     // device.
     ~Implementation()
     {
+        deferred.clear();
+        if (timestamps != VK_NULL_HANDLE) {
+            vkDestroyQueryPool(device.device(), timestamps, nullptr);
+        }
+        if (rasterTimestamps != VK_NULL_HANDLE) {
+            vkDestroyQueryPool(device.device(), rasterTimestamps, nullptr);
+        }
         if (warmUpThread.joinable()) {
             warmUp->abandon.store(true, std::memory_order_relaxed);
             warmUpThread.detach();
@@ -495,37 +723,76 @@ struct WavefrontGpu::Implementation {
     }
 
     /**
-     * @brief Records a batch's work into as many submissions as kMaxSubmitWork asks for, each submitted and
-     * waited for before the next is recorded, the stop flag looked at between them. The contexts submitted
-     * are kept until the recorder goes away, as they hold the scratch buffers later submissions bind.
+     * @brief Records a batch's work into as many submissions as its work asks for, each submitted and waited
+     * for before the next is recorded, the stop flag looked at between them and during each wait, but for a last
+     * one that defer() leaves running. The
+     * contexts submitted are kept until the recorder goes away, as they hold the scratch buffers later
+     * submissions bind. A stop during a wait leaves that submission to finish on the device on its own.
+     * A recorder whose last batch is neither finished nor deferred goes on recording the batches after it, of
+     * the same pass or of the frame's next ones, into the same submission.
      **/
     class Recorder {
     public:
         Recorder(Implementation& imp,
-                 const std::atomic<bool>& stop)
+                 const std::atomic<bool>& stop,
+                 std::uint64_t work,
+                 bool raster)
             : _imp(imp)
             , _stop(stop)
+            , _work(work)
+            , _raster(raster)
         {
         }
 
         bool begin();
         gpu::GpuRecordContext& ctx() { return *_current; }
         // Makes room for `work` more kernel threads, submitting what is recorded first when it would take the
-        // submission past kMaxSubmitWork. False when the frame was stopped or a submission failed.
+        // submission past the work the recorder was given. False when the frame was stopped or a submission failed.
         bool reserve(std::uint64_t work);
+        // The work a submission is given, which the film's clears and copies split by as well.
+        std::uint64_t work() const { return _work; }
         // Submits what is recorded and waits for it, so that the host may read what it wrote, then goes on
         // recording. False when the frame was stopped or the submission failed.
         bool sync() { return next(); }
         bool finish(const std::string& what);
+        // Submits what is recorded without waiting for it, handing the batch's contexts to the passes left
+        // running. False when the frame was stopped or the submission failed.
+        bool defer(const std::string& what);
+        const std::atomic<bool>& stop() const { return _stop; }
+        // Whether what it records is left unsubmitted, for the batches after it to join.
+        bool pending() const { return _current && !_ended; }
+        void batchRecorded() { ++_batches; }
+        std::size_t batches() const { return _batches; }
+        std::uint64_t recorded() const { return _recorded; }
+        bool raster() const { return _raster; }
+        // Notes the timestamp pair of a visibility draw what it records waits for.
+        void addRasterTimestamp(std::uint32_t pair) { _rasterTimestamps.push_back(pair); }
+        // Whether the device can skip work whose flag word is zero, so that loops ending on a flag are recorded to
+        // their bound instead of waiting to read the flag.
+        bool gates() const { return _imp.device.supportsConditionalRendering(); }
+        // Until closeGate(), the device skips the dispatches recorded unless word `word` of `flags` is non-zero. A
+        // gate opened inside another stands in for it until closed, so its word must only ever be set by work the
+        // outer gate let run.
+        bool openGate(const gpu::GpuBuffer& flags, std::uint32_t word);
+        bool closeGate();
 
     private:
         bool next();
+        bool submit(const std::string& what);
+        bool beginGate();
 
         Implementation& _imp;
         const std::atomic<bool>& _stop;
+        const std::uint64_t _work;
+        const bool _raster;
+        std::uint32_t _timestamp = kNoTimestamp;
         std::vector<std::unique_ptr<gpu::GpuRecordContext>> _submitted;
         std::unique_ptr<gpu::GpuRecordContext> _current;
         std::uint64_t _recorded = 0;
+        std::size_t _batches = 0;
+        bool _ended = false;
+        std::vector<std::uint32_t> _rasterTimestamps;
+        std::vector<std::pair<const gpu::GpuBuffer*, std::uint32_t>> _gates;
     };
 
     bool warm(const std::atomic<bool>& stop);
@@ -570,13 +837,71 @@ struct WavefrontGpu::Implementation {
                        const gpu::GpuBuffer& blocked,
                        const gpu::GpuBuffer& rayLights,
                        const gpu::GpuBuffer& shadowContributions);
+    bool rasterHits(const WavefrontFrame& frame,
+                    const WavefrontRect& rect,
+                    Recorder& rec,
+                    gpu::GpuBuffer& rays,
+                    gpu::GpuBuffer& weights,
+                    gpu::GpuBuffer& hitValues,
+                    gpu::GpuBuffer& hitIds,
+                    bool cutouts);
     bool renderBatch(const WavefrontFrame& frame,
                      const WavefrontRect& rect,
                      Recorder& rec,
                      WavefrontFilm& film,
                      UtilityRenderBuffer* deviceColor,
+                     UtilityDeviceAovs* deviceAovs,
                      std::uint32_t& deepest);
+    void learnSubmitWork(std::uint64_t work,
+                         std::uint64_t ns);
+    std::uint64_t submitWorkFor(const WavefrontFrame& frame) const;
+    std::uint64_t estimatedNs(std::uint64_t work,
+                              bool raster) const;
+    // Learns a mode's device time per kernel thread from a pass the device timed, ns on the compute queue, and
+    // from the visibility draws it waited for.
+    void learnPassNs(DeferredPass& pass,
+                     std::uint64_t ns);
+    // Drops the passes left running that the device has finished, learning from them.
+    void retirePasses();
+    bool waitPass(DeferredPass& pass,
+                  const std::atomic<bool>* stop);
+    // Submits the batches left recorded, then waits for every pass left running; with no stop flag, as long as the
+    // device takes. A stop drops the batches left recorded unsubmitted.
+    bool finishPasses(const std::atomic<bool>* stop);
+    // Before anything the passes left running, or the batches left recorded, read is replaced.
+    bool settlePasses() { return (deferred.empty() && !open) || finishPasses(nullptr); }
+    // Whether the batch just recorded leaves room in its submission for one more like it.
+    bool keepsOpen(const WavefrontFrame& frame,
+                   const Recorder& rec) const;
+    // The work a recorder of the frame's is given: in Raster mode, once its passes are timed on the device, what
+    // they show fits the submission's time, as the learned submission work overstates a raster pass's by far.
+    std::uint64_t recordWorkFor(const WavefrontFrame& frame) const;
+    // The pair of timestamps a submission writes at its start and end; kNoTimestamp on a device without them.
+    std::uint32_t takeTimestamp();
+    // The device time between a pair's timestamps, once the device has written them, added to the profile too; 0
+    // when there is none.
+    std::uint64_t readTimestamp(std::uint32_t pair);
+    // The pair of timestamps a visibility draw's submission writes on the graphics queue; kNoTimestamp on a device
+    // without them there, or while the draw that last wrote the pair may still be running.
+    std::uint32_t takeRasterTimestamp();
+    // The device time of the visibility draws whose pairs these are, each added to the profile; the pairs are
+    // then cleared, as each is read once.
+    std::uint64_t readRasterTimestamps(std::vector<std::uint32_t>& pairs);
+    std::uint64_t readPair(VkQueryPool pool,
+                           std::uint32_t pair,
+                           std::uint64_t mask) const;
+    // Keeps the device no further ahead of the host than one submission of the frame's.
+    bool throttlePasses(const WavefrontFrame& frame,
+                        const std::atomic<bool>& stop);
+    std::uint64_t batchBytesPerRay(const WavefrontFrame& frame,
+                                   const WavefrontAovs& aovs) const;
+    std::uint64_t batchRaysFor(const WavefrontFrame& frame,
+                               const WavefrontAovs& aovs) const;
+    bool haveFilmKernels();
     UtilityRenderBuffer* deviceColorOf(const WavefrontFilm& film);
+    UtilityDeviceAovs* deviceAovsOf(const WavefrontFilm& film,
+                                    const gpu::GpuRecordContext& ctx,
+                                    const WavefrontRect& window);
 
     using Outcome = Tracer::Outcome;
     using Status = Tracer::Status;
@@ -584,12 +909,22 @@ struct WavefrontGpu::Implementation {
     gpu::GpuKernelRegistry& registry;
     gpu::GpuBufferPool& pool;
     gpu::GpuDevice& device;
+    gpu::GpuPipelineCache* pipelines;
     GpuTracer tracer;
     std::shared_ptr<gpu::GpuKernel> rayGenKernel;
     std::shared_ptr<gpu::GpuKernel> rayGenUvKernel;
     std::shared_ptr<gpu::GpuKernel> shadeKernel;
     std::shared_ptr<gpu::GpuKernel> shadeLightsKernel;
     std::shared_ptr<gpu::GpuKernel> resolveKernel;
+    // Null when the device cannot draw visibility buffers.
+    std::shared_ptr<gpu::GpuKernel> rasterHitsKernel;
+    // The visibility buffer's attachments, kept while the tiles keep their size.
+    std::unique_ptr<gpu::GpuTexture> visibilityColour;
+    std::unique_ptr<gpu::GpuTexture> visibilityDepth;
+    std::uint32_t rasterTileLimit = 0;
+    bool alwaysTraceRaster = false;
+    // Whether the frame render() draws is a Raster one whose pixels its camera hits decide alone.
+    bool untraced = false;
     const std::shared_ptr<void> runtimeHold;
     std::shared_ptr<const UtilityFilmKernels> filmKernels;
     bool filmKernelsTried = false;
@@ -616,6 +951,39 @@ struct WavefrontGpu::Implementation {
     // RayGen's cameraSteps, kept while the frames draw the same camera.
     std::vector<float> cameraSteps;
     gpu::GpuBufferHandle cameraStepsBuffer;
+    // The kernel threads a submission holds, learned from how long the frames' submissions take on this device.
+    std::uint64_t submitWork = kMaxSubmitWork;
+    // The device nanoseconds a kernel thread of a pass left running takes, by mode (Ray, Raster); 0 until timed.
+    // The learned submission work is timed on the host around blocking submissions of Ray mode batches, which
+    // overstates a raster pass by far.
+    double passNsPerWork[2] = { 0., 0. };
+    bool passTimeFixed = false;
+    std::size_t submissions = 0;
+    // Since the executor was made: the shading tables uploaded, and the times a new scene found none changed.
+    std::size_t shadeTablesUploaded = 0;
+    std::size_t shadeTableSetsKept = 0;
+    std::size_t batchesJoined = 0;
+    std::shared_ptr<PassTimeline> passTimeline;
+    VkQueryPool timestamps = VK_NULL_HANDLE;
+    bool timestampsTried = false;
+    std::uint32_t nextTimestamp = 0;
+    double timestampPeriodNs = 1.;
+    std::uint64_t timestampMask = 0;
+    // The graphics queue's timestamps have their own valid bits. A pair is reset from the host when the device
+    // allows it, which is invalid while a draw may still write it, so each pair keeps the draw that last took it.
+    VkQueryPool rasterTimestamps = VK_NULL_HANDLE;
+    bool rasterTimestampsTried = false;
+    std::uint32_t nextRasterTimestamp = 0;
+    std::uint64_t rasterTimestampMask = 0;
+    std::vector<std::weak_ptr<PendingRaster>> rasterTimestampHolders;
+    // The scene version the passes left running draw, whose structures stay until they are done.
+    std::uint64_t deferredVersion = 0;
+    bool deferredTraces = false;
+    // Last but for open, so that the passes left running are waited for before anything they read goes.
+    std::deque<std::unique_ptr<DeferredPass>> deferred;
+    // The batches render() recorded and left unsubmitted, for the frame's next pass to add to. Dropped first: the
+    // visibility passes it waits for are waited for as it goes.
+    std::unique_ptr<Recorder> open;
 };
 
 /**
@@ -632,6 +1000,9 @@ WavefrontGpu::Implementation::warm(const std::atomic<bool>& stop)
         std::vector<std::shared_ptr<gpu::GpuKernel>> kernels = tracer.kernels();
 
         kernels.insert(kernels.end(), { rayGenKernel, rayGenUvKernel, shadeKernel, shadeLightsKernel, resolveKernel });
+        if (rasterHitsKernel) {
+            kernels.push_back(rasterHitsKernel);
+        }
         if (filmKernels) {
             const std::vector<std::shared_ptr<gpu::GpuKernel>> film = utilityFilmKernelList(*filmKernels);
 
@@ -727,6 +1098,44 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         return stopped();
     }
 
+    const KernelShadeBuffers source = shadeTables.buffers();
+    const std::uint64_t texelVersion = shadeTables.texelVersion();
+    const std::uint64_t geometryData = shadeTables.geometryDataVersion();
+    // The per-geometry arrays are large and change only with the version that says so; the rest are hashed.
+    const auto geometryKey = [geometryData](std::size_t bytes) { return contentKey(&geometryData, sizeof(geometryData)) ^ bytes; };
+    const std::array<std::uint64_t, kShadeTableCount> keys = {
+        contentKey(source.geometries, source.geometryCount * sizeof(KernelGeometryRecord)),
+        geometryKey(source.colorCount * 4 * sizeof(float)),
+        geometryKey(source.triangleIndexCount * sizeof(std::int32_t)),
+        contentKey(source.instanceIds, source.instanceCount * sizeof(std::int32_t)),
+        contentKey(source.materials, source.materialCount * sizeof(KernelMaterialRecord)),
+        contentKey(source.textureBindings, source.textureBindingCount * sizeof(KernelTextureBinding)),
+        contentKey(source.images, source.imageCount * 4 * sizeof(std::uint32_t)),
+        contentKey(source.projections, source.projectionCount * sizeof(KernelProjectionRecord)),
+        geometryKey(source.pointCount * 4 * sizeof(float)),
+        contentKey(source.instanceTransforms, source.instanceTransformRowCount * 4 * sizeof(float)),
+        geometryKey(source.stCount * 2 * sizeof(float)),
+        geometryKey(source.normalCount * 4 * sizeof(float)),
+        contentKey(source.lights, source.lightCount * sizeof(KernelLightRecord)),
+        contentKey(source.lightData, source.lightDataCount * sizeof(float)),
+        contentKey(source.linkMasks, source.linkMaskCount * sizeof(std::uint32_t)),
+        contentKey(source.instanceMotion, source.instanceMotionCount * sizeof(std::uint32_t)),
+        contentKey(source.motionRows, source.motionRowCount * 4 * sizeof(float)),
+        geometryKey(source.primvarCount * 4 * sizeof(float)),
+    };
+
+    // Nothing the passes left running read is replaced, so they need not be waited for.
+    if (tables.valid && tables.texels && tables.texelVersion == texelVersion && tables.keys == keys) {
+        tables.version = version;
+        ++shadeTableSetsKept;
+        utilityProfile::count(utilityProfile::Counter::ShadeTableSetsKept);
+
+        return true;
+    }
+    if (!settlePasses()) {
+        return false;
+    }
+
     std::unique_ptr<gpu::GpuRecordContext> ctx;
 
     if (gpu::GpuStatus s = gpu::GpuRecordContext::create(registry, ctx, &pool); !s) {
@@ -734,15 +1143,37 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     }
     // The largest buffer the pool hands out that a binding still takes whole.
     const std::uint64_t bindLimit = ctx->maxScratchBytes() ? ctx->maxScratchBytes() : ctx->maxStorageBufferBytes();
-    const std::uint64_t texelVersion = shadeTables.texelVersion();
     gpu::GpuBufferHandle keptTexels;
 
     if (tables.texels && tables.texelVersion == texelVersion) {
         keptTexels = std::move(tables.texels);
     }
+
+    ShadeTableBuffers previous = tables.valid ? std::move(tables) : ShadeTableBuffers();
+
     tables = ShadeTableBuffers();
 
-    const KernelShadeBuffers source = shadeTables.buffers();
+    gpu::GpuBufferHandle* const previousHandles[kShadeTableCount] = {
+        &previous.geometries,
+        &previous.colors,
+        &previous.triangles,
+        &previous.instanceIds,
+        &previous.materials,
+        &previous.textureBindings,
+        &previous.images,
+        &previous.projections,
+        &previous.points,
+        &previous.instanceTransforms,
+        &previous.sts,
+        &previous.normals,
+        &previous.lights,
+        &previous.lightData,
+        &previous.linkMasks,
+        &previous.instanceMotion,
+        &previous.motionRows,
+        &previous.primvars,
+    };
+
     // The tables the kernels bind rather than read through their addresses. They grow with the materials,
     // textures and lights rather than with the geometry, and one over the range sends the scene to the CPU.
     const std::pair<std::size_t, const char*> bound[] = {
@@ -773,12 +1204,26 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     // A table past one chunk goes up in submissions of its own, the stop flag looked at between them, so that a
     // stop never waits for a whole mesh's worth of copies; the rest share one submission.
     bool stoppedHere = false;
+    std::size_t slot = 0;
     const auto put = [&](const void* data, std::size_t bytes, const char* what, gpu::GpuBufferHandle& out) {
         if (stop.load(std::memory_order_relaxed)) {
             stoppedHere = true;
 
             return false;
         }
+
+        const std::size_t table = slot++;
+        // The buffer the table replaces goes back to the pool before its successor is asked for.
+        gpu::GpuBufferHandle kept = std::move(*previousHandles[table]);
+
+        if (kept && previous.keys[table] == keys[table]) {
+            out = std::move(kept);
+
+            return true;
+        }
+        kept = gpu::GpuBufferHandle();
+        ++shadeTablesUploaded;
+        utilityProfile::count(utilityProfile::Counter::ShadeTablesUploaded);
         if (bytes > kUploadChunkBytes) {
             if (!uploadChunked(data, bytes, what, out, stop)) {
                 stoppedHere = outcome.status == Status::Stopped;
@@ -808,7 +1253,8 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         || !put(source.lightData, source.lightDataCount * sizeof(float), "light tables", next.lightData)
         || !put(source.linkMasks, source.linkMaskCount * sizeof(std::uint32_t), "light-link masks", next.linkMasks)
         || !put(source.instanceMotion, source.instanceMotionCount * sizeof(std::uint32_t), "instance motion", next.instanceMotion)
-        || !put(source.motionRows, source.motionRowCount * 4 * sizeof(float), "motion rows", next.motionRows)) {
+        || !put(source.motionRows, source.motionRowCount * 4 * sizeof(float), "motion rows", next.motionRows)
+        || !put(source.primvars, source.primvarCount * 4 * sizeof(float), "AOV primvars", next.primvars)) {
         if (stoppedHere) {
             tables.texels = std::move(next.texels);
             tables.texelVersion = texelVersion;
@@ -834,6 +1280,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     addresses[eKernelTableTexels] = tableAddress(next.texels);
     addresses[eKernelTableInstanceMotion] = tableAddress(next.instanceMotion);
     addresses[eKernelTableMotionRows] = tableAddress(next.motionRows);
+    addresses[eKernelTablePrimvars] = tableAddress(next.primvars);
     if (!upload(*ctx, addresses.data(), sizeof(addresses), "table addresses", next.addresses)) {
         return false;
     }
@@ -849,6 +1296,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     }
     tables = std::move(next);
     tables.version = version;
+    tables.keys = keys;
     tables.valid = true;
 
     return true;
@@ -859,6 +1307,9 @@ WavefrontGpu::Implementation::uploadUnwrap(const WavefrontUnwrapConstPtr& next)
 {
     if (next == unwrap && unwrapGrid && unwrapTriangles && unwrapAddresses) {
         return true;
+    }
+    if (!settlePasses()) {
+        return false;
     }
     unwrap.reset();
     unwrapGrid = gpu::GpuBufferHandle();
@@ -902,6 +1353,9 @@ WavefrontGpu::Implementation::uploadCameraSteps(const std::vector<float>& steps)
     if (cameraStepsBuffer && steps == cameraSteps) {
         return true;
     }
+    if (!settlePasses()) {
+        return false;
+    }
     cameraStepsBuffer = gpu::GpuBufferHandle();
 
     std::unique_ptr<gpu::GpuRecordContext> ctx;
@@ -938,11 +1392,27 @@ WavefrontGpu::Implementation::reserveReadback(std::size_t rays,
         return true;
     }
     if (!stage(rays * sizeof(std::uint32_t), "hit geometry ids", readback.hitGeometry)
-        || !stage(rays * sizeof(float), "sample weights", readback.weight)
-        || (aovs.color && !stage(rays * 4 * sizeof(float), "shaded colour", readback.color))
-        || (aovs.depth && !stage(rays * sizeof(float), "depth", readback.depth))
-        || (aovs.primId && !stage(rays * sizeof(std::int32_t), "prim ids", readback.primId))
-        || (aovs.instanceId && !stage(rays * sizeof(std::int32_t), "instance ids", readback.instanceId))) {
+        || !stage(rays * sizeof(float), "sample weights", readback.weight)) {
+        readback = BatchReadback();
+
+        return false;
+    }
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+
+        if (aov == UtilityAov::LightGroup) {
+            continue;
+        }
+        if (aovs.has(aov) && !stage(rays * wavefrontTilePlaneBytes(aov), utilityAovInfo(aov).name.c_str(), readback.planes[index])) {
+            readback = BatchReadback();
+
+            return false;
+        }
+    }
+
+    const std::uint32_t groups = wavefrontLightGroupCount(aovs);
+
+    if (groups > 0 && !stage(rays * groups * utilityAovPixelBytes(UtilityAov::LightGroup), "light groups", readback.lightGroups)) {
         readback = BatchReadback();
 
         return false;
@@ -987,14 +1457,9 @@ WavefrontGpu::Implementation::readFlags(Recorder& rec,
     return true;
 }
 
-UtilityRenderBuffer*
-WavefrontGpu::Implementation::deviceColorOf(const WavefrontFilm& film)
+bool
+WavefrontGpu::Implementation::haveFilmKernels()
 {
-    UtilityRenderBuffer* buffer = film.deviceColor();
-
-    if (!buffer || !buffer->canRenderOnDevice()) {
-        return nullptr;
-    }
     if (!filmKernelsTried) {
         filmKernelsTried = true;
 
@@ -1003,8 +1468,35 @@ WavefrontGpu::Implementation::deviceColorOf(const WavefrontFilm& film)
         filmKernels = makeUtilityFilmKernels(device, &status);
     }
 
+    return filmKernels != nullptr;
+}
+
+UtilityRenderBuffer*
+WavefrontGpu::Implementation::deviceColorOf(const WavefrontFilm& film)
+{
+    UtilityRenderBuffer* buffer = film.deviceColor();
+
+    if (!buffer || !buffer->canRenderOnDevice()) {
+        return nullptr;
+    }
+
     // Without the film's kernels the colour comes back in tiles, as every other AOV does.
-    return filmKernels ? buffer : nullptr;
+    return haveFilmKernels() ? buffer : nullptr;
+}
+
+UtilityDeviceAovs*
+WavefrontGpu::Implementation::deviceAovsOf(const WavefrontFilm& film,
+                                           const gpu::GpuRecordContext& ctx,
+                                           const WavefrontRect& window)
+{
+    UtilityDeviceAovs* aovs = film.deviceAovs();
+
+    // A window too large for one binding hands its depth and ids over in tiles, batch by batch.
+    if (!aovs || !haveFilmKernels() || !aovs->fits(ctx, window.width, window.height)) {
+        return nullptr;
+    }
+
+    return aovs;
 }
 
 bool
@@ -1014,6 +1506,44 @@ WavefrontGpu::Implementation::Recorder::begin()
         return _imp.fail("WavefrontGpu could not create a record context", s);
     }
     _recorded = 0;
+    _timestamp = _imp.takeTimestamp();
+    if (_timestamp != kNoTimestamp) {
+        _current->resetQueries(_imp.timestamps, 2 * _timestamp, 2);
+        _current->writeTimestamp(_imp.timestamps, 2 * _timestamp);
+    }
+    // Passes left running are ahead on the queue, and the barrier orders their writes before this one's reads.
+    if (!_imp.deferred.empty()) {
+        _current->computeBarrier();
+    }
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::submit(const std::string& what)
+{
+    gpu::GpuStatus submitted;
+    const auto begin = std::chrono::steady_clock::now();
+
+    if (_timestamp != kNoTimestamp) {
+        _current->writeTimestamp(_imp.timestamps, 2 * _timestamp + 1);
+    }
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::GpuSubmitWait);
+
+        submitted = _current->submitAndWait(kSubmitTimeoutNs, [this]() { return _stop.load(std::memory_order_relaxed); });
+    }
+    ++_imp.submissions;
+    if (!submitted) {
+        if (submitted.result == VK_INCOMPLETE && _stop.load(std::memory_order_relaxed)) {
+            return _imp.stopped();
+        }
+
+        return _imp.fail(what, submitted);
+    }
+    _imp.readTimestamp(_timestamp);
+    _imp.readRasterTimestamps(_rasterTimestamps);
+    _imp.learnSubmitWork(_recorded, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count()));
 
     return true;
 }
@@ -1021,8 +1551,8 @@ WavefrontGpu::Implementation::Recorder::begin()
 bool
 WavefrontGpu::Implementation::Recorder::next()
 {
-    if (gpu::GpuStatus s = _current->submitAndWait(); !s) {
-        return _imp.fail("WavefrontGpu could not render part of a batch", s);
+    if (!submit("WavefrontGpu could not render part of a batch")) {
+        return false;
     }
     _submitted.push_back(std::move(_current));
     if (_stop.load(std::memory_order_relaxed)) {
@@ -1034,7 +1564,35 @@ WavefrontGpu::Implementation::Recorder::next()
     // A barrier orders the earlier submissions' writes on the queue before this one's reads.
     _current->computeBarrier();
 
+    return _gates.empty() || beginGate();
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::beginGate()
+{
+    if (gpu::GpuStatus s = _current->beginConditional(*_gates.back().first, _gates.back().second * sizeof(std::uint32_t)); !s) {
+        return _imp.fail("WavefrontGpu could not make work wait on a flag", s);
+    }
+
     return true;
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::openGate(const gpu::GpuBuffer& flags, std::uint32_t word)
+{
+    _current->endConditional();
+    _gates.emplace_back(&flags, word);
+
+    return beginGate();
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::closeGate()
+{
+    _current->endConditional();
+    _gates.pop_back();
+
+    return _gates.empty() || beginGate();
 }
 
 bool
@@ -1043,7 +1601,12 @@ WavefrontGpu::Implementation::Recorder::reserve(std::uint64_t work)
     if (_stop.load(std::memory_order_relaxed)) {
         return _imp.stopped();
     }
-    if (_recorded > 0 && _recorded + work > kMaxSubmitWork && !next()) {
+    // Gated work is recorded to the loops' bounds but seldom runs that deep; charged, it would split the pass
+    // into submissions waited for, the very waits the gates are there to remove.
+    if (!_gates.empty()) {
+        work = 0;
+    }
+    if (_recorded > 0 && _recorded + work > _work && !next()) {
         return false;
     }
     _recorded += work;
@@ -1054,11 +1617,438 @@ WavefrontGpu::Implementation::Recorder::reserve(std::uint64_t work)
 bool
 WavefrontGpu::Implementation::Recorder::finish(const std::string& what)
 {
-    if (gpu::GpuStatus s = _current->submitAndWait(); !s) {
-        return _imp.fail(what, s);
+    _ended = true;
+
+    return submit(what);
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::defer(const std::string& what)
+{
+    _ended = true;
+
+    if (!_imp.passTimeline) {
+        std::shared_ptr<PassTimeline> timeline = std::make_shared<PassTimeline>(_imp.device);
+
+        if (gpu::GpuStatus s = _imp.device.createTimelineSemaphore(0, timeline->semaphore); !s) {
+            return _imp.fail("WavefrontGpu could not create the semaphore of its passes", s);
+        }
+        _imp.passTimeline = std::move(timeline);
+    }
+    _imp.retirePasses();
+
+    std::unique_ptr<DeferredPass> pass(new DeferredPass);
+
+    pass->timeline = _imp.passTimeline;
+    pass->value = _imp.passTimeline->submitted + 1;
+    pass->work = _recorded;
+    pass->estimatedNs = _imp.estimatedNs(_recorded, _raster);
+    pass->batches = std::max<std::size_t>(1, _batches);
+    pass->raster = _raster;
+    pass->alone = _imp.deferred.empty();
+    pass->submittedAt = std::chrono::steady_clock::now();
+    pass->timestamp = _timestamp;
+    pass->rasterTimestamps.swap(_rasterTimestamps);
+    _rasterTimestamps.clear();
+    if (_timestamp != kNoTimestamp) {
+        _current->writeTimestamp(_imp.timestamps, 2 * _timestamp + 1);
+    }
+
+    gpu::GpuStatus submitted;
+
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::GpuSubmitWait);
+
+        submitted = _current->submit({}, gpu::TimelineValue { pass->timeline->semaphore, pass->value }, [this]() { return _stop.load(std::memory_order_relaxed); });
+    }
+    ++_imp.submissions;
+    // An aborted context still submits the signal; one never submitted signals nothing and frees at once.
+    pass->signalled = submitted || submitted.aborted;
+    if (pass->signalled) {
+        pass->timeline->submitted = pass->value;
+    }
+    pass->contexts = std::move(_submitted);
+    pass->contexts.push_back(std::move(_current));
+    _imp.deferred.push_back(std::move(pass));
+    if (!submitted) {
+        if (submitted.result == VK_INCOMPLETE && _stop.load(std::memory_order_relaxed)) {
+            return _imp.stopped();
+        }
+
+        return _imp.fail(what, submitted);
     }
 
     return true;
+}
+
+void
+WavefrontGpu::Implementation::learnSubmitWork(std::uint64_t work,
+                                              std::uint64_t ns)
+{
+    // A submission far below the budget is mostly the fixed cost of a submit and a wait, which would teach a budget
+    // smaller than the device can take.
+    if (ns == 0 || work == 0 || work < submitWork / 4) {
+        return;
+    }
+
+    const double sample = static_cast<double>(work) * static_cast<double>(kSubmitTargetNs) / static_cast<double>(ns);
+    const std::uint64_t measured = sample >= static_cast<double>(kMaxLearnedSubmitWork) ? kMaxLearnedSubmitWork : std::max(kMaxSubmitWork, static_cast<std::uint64_t>(sample));
+
+    submitWork = (submitWork * 3 + measured) / 4;
+}
+
+// The learned work scaled to the frame's submission time.
+std::uint64_t
+WavefrontGpu::Implementation::submitWorkFor(const WavefrontFrame& frame) const
+{
+    if (!frame.interactive) {
+        return submitWork;
+    }
+
+    return std::max<std::uint64_t>(1, static_cast<std::uint64_t>(static_cast<double>(submitWork) * static_cast<double>(kInteractiveSubmitTargetNs) / static_cast<double>(kSubmitTargetNs)));
+}
+
+std::uint64_t
+WavefrontGpu::Implementation::recordWorkFor(const WavefrontFrame& frame) const
+{
+    const std::uint64_t learned = submitWorkFor(frame);
+
+    if (!frame.raster || passNsPerWork[1] <= 0.) {
+        return learned;
+    }
+
+    const double target = static_cast<double>(frame.interactive ? kInteractiveSubmitTargetNs : kSubmitTargetNs);
+    const double timed = target / passNsPerWork[1];
+
+    return timed >= static_cast<double>(kMaxLearnedSubmitWork) ? kMaxLearnedSubmitWork : std::max(learned, static_cast<std::uint64_t>(timed));
+}
+
+bool
+WavefrontGpu::Implementation::keepsOpen(const WavefrontFrame& frame,
+                                        const Recorder& rec) const
+{
+    const std::size_t batches = std::max<std::size_t>(1, rec.batches());
+    const std::uint64_t perBatch = rec.recorded() / batches;
+    const double perWork = passNsPerWork[frame.raster ? 1 : 0];
+    const std::uint64_t batchNs = perWork > 0. ? std::max<std::uint64_t>(1, static_cast<std::uint64_t>(static_cast<double>(perBatch) * perWork)) : 0;
+    const std::uint64_t target = frame.interactive ? kInteractiveSubmitTargetNs : kSubmitTargetNs;
+
+    // A batch that would not fit would split the submission, and wait for its first part, when it reserved its work.
+    return (batches < wavefrontBatchesPerSubmission(batchNs, target, kMaxPassesAhead)) && (rec.recorded() + perBatch <= rec.work());
+}
+
+std::uint64_t
+WavefrontGpu::Implementation::estimatedNs(std::uint64_t work,
+                                          bool raster) const
+{
+    if (const double perWork = passNsPerWork[raster ? 1 : 0]; perWork > 0.) {
+        return static_cast<std::uint64_t>(static_cast<double>(work) * perWork);
+    }
+
+    return static_cast<std::uint64_t>(static_cast<double>(work) * static_cast<double>(kSubmitTargetNs) / static_cast<double>(std::max<std::uint64_t>(1, submitWork)));
+}
+
+void
+WavefrontGpu::Implementation::retirePasses()
+{
+    if (deferred.empty()) {
+        return;
+    }
+
+    const std::uint64_t reached = passTimeline->reached();
+
+    while (!deferred.empty() && (!deferred.front()->signalled || deferred.front()->value <= reached)) {
+        if (deferred.front()->signalled) {
+            learnPassNs(*deferred.front(), readTimestamp(deferred.front()->timestamp));
+        }
+        deferred.pop_front();
+    }
+}
+
+std::uint32_t
+WavefrontGpu::Implementation::takeTimestamp()
+{
+    if (!timestampsTried) {
+        timestampsTried = true;
+
+        std::uint32_t families = 0;
+
+        vkGetPhysicalDeviceQueueFamilyProperties(device.physicalDevice(), &families, nullptr);
+
+        std::vector<VkQueueFamilyProperties> properties(families);
+
+        vkGetPhysicalDeviceQueueFamilyProperties(device.physicalDevice(), &families, properties.data());
+
+        const std::uint32_t family = device.queueFamily(gpu::QueueKind::Compute);
+        const std::uint32_t bits = family < families ? properties[family].timestampValidBits : 0;
+        VkPhysicalDeviceProperties limits;
+
+        vkGetPhysicalDeviceProperties(device.physicalDevice(), &limits);
+        if (bits != 0) {
+            VkQueryPoolCreateInfo info { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+
+            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            info.queryCount = 2 * kTimestampPairs;
+            if (vkCreateQueryPool(device.device(), &info, nullptr, &timestamps) != VK_SUCCESS) {
+                timestamps = VK_NULL_HANDLE;
+            }
+            timestampMask = bits >= 64 ? ~0ull : ((1ull << bits) - 1);
+            timestampPeriodNs = limits.limits.timestampPeriod;
+        }
+    }
+    if (timestamps == VK_NULL_HANDLE) {
+        return kNoTimestamp;
+    }
+
+    const std::uint32_t pair = nextTimestamp;
+
+    nextTimestamp = (nextTimestamp + 1) % kTimestampPairs;
+
+    return pair;
+}
+
+std::uint64_t
+WavefrontGpu::Implementation::readTimestamp(std::uint32_t pair)
+{
+    const std::uint64_t ns = readPair(timestamps, pair, timestampMask);
+
+    if ((ns > 0) && utilityProfile::enabled()) {
+        utilityProfile::addGpuTime(utilityProfile::Stage::GpuSubmitWait, static_cast<double>(ns) / 1e6);
+    }
+
+    return ns;
+}
+
+std::uint64_t
+WavefrontGpu::Implementation::readPair(VkQueryPool pool,
+                                       std::uint32_t pair,
+                                       std::uint64_t mask) const
+{
+    if (pair == kNoTimestamp || pool == VK_NULL_HANDLE) {
+        return 0;
+    }
+
+    std::uint64_t ticks[2] = { 0, 0 };
+
+    if (vkGetQueryPoolResults(device.device(), pool, 2 * pair, 2, sizeof(ticks), ticks, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+        return 0;
+    }
+
+    return static_cast<std::uint64_t>(static_cast<double>((ticks[1] - ticks[0]) & mask) * timestampPeriodNs);
+}
+
+std::uint32_t
+WavefrontGpu::Implementation::takeRasterTimestamp()
+{
+    if (!rasterTimestampsTried) {
+        rasterTimestampsTried = true;
+
+        std::uint32_t families = 0;
+
+        vkGetPhysicalDeviceQueueFamilyProperties(device.physicalDevice(), &families, nullptr);
+
+        std::vector<VkQueueFamilyProperties> properties(families);
+
+        vkGetPhysicalDeviceQueueFamilyProperties(device.physicalDevice(), &families, properties.data());
+
+        const std::uint32_t family = device.queueFamily(gpu::QueueKind::Graphics);
+        const std::uint32_t bits = family < families ? properties[family].timestampValidBits : 0;
+        VkPhysicalDeviceProperties limits;
+
+        vkGetPhysicalDeviceProperties(device.physicalDevice(), &limits);
+        if (bits != 0) {
+            VkQueryPoolCreateInfo info { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+
+            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            info.queryCount = 2 * kTimestampPairs;
+            if (vkCreateQueryPool(device.device(), &info, nullptr, &rasterTimestamps) != VK_SUCCESS) {
+                rasterTimestamps = VK_NULL_HANDLE;
+            }
+            rasterTimestampMask = bits >= 64 ? ~0ull : ((1ull << bits) - 1);
+            timestampPeriodNs = limits.limits.timestampPeriod;
+            rasterTimestampHolders.resize(kTimestampPairs);
+        }
+    }
+    if (rasterTimestamps == VK_NULL_HANDLE) {
+        return kNoTimestamp;
+    }
+
+    const std::uint32_t pair = nextRasterTimestamp;
+
+    nextRasterTimestamp = (nextRasterTimestamp + 1) % kTimestampPairs;
+
+    return rasterTimestampHolders[pair].expired() ? pair : kNoTimestamp;
+}
+
+std::uint64_t
+WavefrontGpu::Implementation::readRasterTimestamps(std::vector<std::uint32_t>& pairs)
+{
+    std::uint64_t total = 0;
+
+    for (const std::uint32_t pair : pairs) {
+        const std::uint64_t ns = readPair(rasterTimestamps, pair, rasterTimestampMask);
+
+        total += ns;
+        if ((ns > 0) && utilityProfile::enabled()) {
+            utilityProfile::addRasterGpuTime(static_cast<double>(ns) / 1e6);
+        }
+    }
+    pairs.clear();
+
+    return total;
+}
+
+void
+WavefrontGpu::Implementation::learnPassNs(DeferredPass& pass,
+                                          std::uint64_t ns)
+{
+    const std::uint64_t rasterNs = readRasterTimestamps(pass.rasterTimestamps);
+    double& learned = passNsPerWork[pass.raster ? 1 : 0];
+
+    if (passTimeFixed) {
+        return;
+    }
+    learned = wavefrontLearnPassNsPerWork(learned, ns, rasterNs, pass.work);
+}
+
+bool
+WavefrontGpu::Implementation::waitPass(DeferredPass& pass,
+                                       const std::atomic<bool>* stop)
+{
+    if (!pass.signalled) {
+        return true;
+    }
+    if (pass.timeline->reached() >= pass.value) {
+        learnPassNs(pass, readTimestamp(pass.timestamp));
+
+        return true;
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    gpu::GpuStatus waited;
+
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::GpuSubmitWait);
+
+        for (;;) {
+            if (stop && stop->load(std::memory_order_relaxed)) {
+                return stopped();
+            }
+            waited = device.waitSemaphore(pass.timeline->semaphore, pass.value, stop ? kPassWaitSliceNs : kSubmitTimeoutNs);
+            if (waited || (waited.result != VK_TIMEOUT) || !stop) {
+                break;
+            }
+            if (std::chrono::steady_clock::now() - start >= std::chrono::nanoseconds(kSubmitTimeoutNs)) {
+                break;
+            }
+        }
+    }
+    if (!waited) {
+        return fail("WavefrontGpu could not wait for a pass", waited);
+    }
+    learnPassNs(pass, readTimestamp(pass.timestamp));
+    // Waited for, the device was still on it, so the time since it went is what the work alone took.
+    if (pass.alone) {
+        learnSubmitWork(pass.work, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - pass.submittedAt).count()));
+    }
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::throttlePasses(const WavefrontFrame& frame,
+                                             const std::atomic<bool>& stop)
+{
+    const std::uint64_t ahead = frame.interactive ? kInteractiveSubmitTargetNs : kSubmitTargetNs;
+
+    retirePasses();
+    for (;;) {
+        std::uint64_t running = 0;
+        std::size_t batches = 0;
+
+        for (const std::unique_ptr<DeferredPass>& pass : deferred) {
+            running += pass->estimatedNs;
+            batches += pass->batches;
+        }
+        // The last pass alone may be over the bound: a pass is never split by this.
+        if (deferred.size() <= 1 || (running <= ahead && batches <= kMaxPassesAhead)) {
+            return true;
+        }
+        if (!waitPass(*deferred.front(), &stop)) {
+            return false;
+        }
+        deferred.pop_front();
+    }
+}
+
+bool
+WavefrontGpu::Implementation::finishPasses(const std::atomic<bool>* stop)
+{
+    if (open) {
+        std::unique_ptr<Recorder> rec = std::move(open);
+
+        if (stop && stop->load(std::memory_order_relaxed)) {
+            return stopped();
+        }
+        if (!rec->defer("WavefrontGpu could not render the passes it held")) {
+            return false;
+        }
+    }
+    while (!deferred.empty()) {
+        if (!waitPass(*deferred.front(), stop)) {
+            return false;
+        }
+        deferred.pop_front();
+    }
+
+    return true;
+}
+
+// The device bytes renderBatch() asks for per ray of a batch, an upper bound for the frame's settings and for
+// the AOVs its film binds.
+std::uint64_t
+WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame,
+                                               const WavefrontAovs& aovs) const
+{
+    const std::uint64_t f = sizeof(float);
+    const bool holes = shadeTables.hasHoles();
+    const bool transmission = shadeTables.hasTransmission();
+    const bool resolveShadows = holes || transmission;
+    const std::uint32_t limit = wavefrontBounceLimit(frame, transmission);
+    const std::uint64_t lights = std::min<std::uint64_t>(shadeTables.lightCount(), kLightBatch);
+    const std::uint64_t resolve = kRayArrays * f + 2 * kHitArrays * f;
+    // The rays, weights, hits, hit ids, colours, depths, prim and instance ids, the visibility buffer, and the AOVs
+    // with the light group planes, a Cryptomatte level's id among them; its ranks are kept on the host.
+    std::uint64_t bytes = kRayArrays * f + f + 2 * kHitArrays * f + 4 * f + 3 * f + 2 * sizeof(std::uint32_t) + wavefrontAovFloats(aovs) * f;
+    const std::uint64_t lobes = wavefrontSplitsLighting(aovs) ? kKernelShadowLobeWords * sizeof(std::uint32_t) : 0;
+
+    if (holes) {
+        bytes += resolve;
+    }
+    if (limit > 0) {
+        bytes += (limit > 1 ? 2 : 1) * (kRayArrays * f + sizeof(KernelPathState)) + 2 * kHitArrays * f;
+    }
+    bytes += lights * (kRayArrays * f + 4 * f + 2 * sizeof(std::uint32_t) + lobes + (resolveShadows ? 2 * kHitArrays * f + resolve : 0));
+
+    return bytes;
+}
+
+/**
+ * @brief The rays a batch takes: the whole window when the device's free memory and the learned submission work
+ * allow it, so that a pass is one submission, else fewer, each batch a submission of its own at least.
+ **/
+std::uint64_t
+WavefrontGpu::Implementation::batchRaysFor(const WavefrontFrame& frame,
+                                           const WavefrontAovs& aovs) const
+{
+    const std::uint64_t window = static_cast<std::uint64_t>(frame.window.width) * static_cast<std::uint64_t>(frame.window.height);
+    const std::uint64_t budget = pool.budget();
+    const std::uint64_t live = pool.stats().liveBytes;
+    // Half the free memory, as the pool rounds each request up to a size class and other nodes need some too.
+    const std::uint64_t memoryRays = (budget > live ? (budget - live) / 2 : 0) / std::max<std::uint64_t>(batchBytesPerRay(frame, aovs), 1);
+    const std::uint64_t latencyRays = std::max(kMinBatchRays, submitWork / kWorkPerBatchRay);
+
+    return std::min({ window, memoryRays, latencyRays });
 }
 
 bool
@@ -1088,9 +2078,10 @@ WavefrontGpu::Implementation::reserveResolve(gpu::GpuRecordContext& ctx,
 /**
  * @brief Records the passes that take count rays' hits on through holes: every pass resolves the whole
  * batch and traces it again, the rays already on a surface skipped by the tracer. The passes end once
- * one queues no ray, which the host learns only by waiting for the work so far, so it looks after
- * passes 1, 3, 7 and so on: each wait stalls the device, while a pass with no ray left costs little.
- * ResolveHits.slang tells what each pass does.
+ * one queues no ray. Where the recorder gates() the passes are all recorded, each skipped by the device
+ * when the pass before queued nothing; elsewhere the host learns it only by waiting for the work so far,
+ * so it looks after passes 1, 3, 7 and so on: each wait stalls the device, while a pass with no ray left
+ * costs little. ResolveHits.slang tells what each pass does.
  **/
 bool
 WavefrontGpu::Implementation::recordResolve(Recorder& rec,
@@ -1136,6 +2127,30 @@ WavefrontGpu::Implementation::recordResolve(Recorder& rec,
     for (std::uint32_t pass = 0; pass <= maxCutouts; ++pass) {
         params.flags = flags | (pass > 0 ? kKernelResolveMerge : 0u) | (pass == maxCutouts ? kKernelResolveLast : 0u);
         params.passIndex = pass;
+        // Pass p traces and resolves what pass p - 1 queued, nothing when it queued no ray.
+        if (pass > 0 && rec.gates()) {
+            if (!rec.openGate(pending, pass - 1)) {
+                return false;
+            }
+        } else if (pass > 1 && (pass & (pass - 1)) == 0) {
+            const std::uint32_t* queued = nullptr;
+
+            if (!readFlags(rec, pending, pass - 1, 1, queued)) {
+                return false;
+            }
+            if (queued[0] == 0) {
+                break;
+            }
+        }
+        if (pass > 0) {
+            if (!rec.reserve(count)) {
+                return false;
+            }
+            if (gpu::GpuStatus s = tracer.recordIntersect(rec.ctx(), retrace, static_cast<std::uint32_t>(count), nextHitValues, nextHitIds); !s) {
+                return fail("WavefrontGpu could not trace past holes", s);
+            }
+            rec.ctx().computeBarrier();
+        }
         if (!rec.reserve(count)) {
             return false;
         }
@@ -1143,26 +2158,234 @@ WavefrontGpu::Implementation::recordResolve(Recorder& rec,
             return fail("WavefrontGpu could not resolve the hits on holes", s);
         }
         rec.ctx().computeBarrier();
-        if (pass == maxCutouts) {
-            break;
-        }
-        if (pass > 0 && ((pass + 1) & pass) == 0) {
-            const std::uint32_t* queued = nullptr;
-
-            if (!readFlags(rec, pending, pass, 1, queued)) {
-                return false;
-            }
-            if (queued[0] == 0) {
-                break;
-            }
-        }
-        if (!rec.reserve(count)) {
+        if (pass > 0 && rec.gates() && !rec.closeGate()) {
             return false;
         }
-        if (gpu::GpuStatus s = tracer.recordIntersect(rec.ctx(), retrace, static_cast<std::uint32_t>(count), nextHitValues, nextHitIds); !s) {
-            return fail("WavefrontGpu could not trace past holes", s);
+    }
+
+    return true;
+}
+
+/**
+ * @brief Fills the batch's camera rays and their hits as RayGen and recordIntersect() would for one sample of
+ * every pixel, at the pass's jitter and time: each tile of the batch, at most the device's image limit on a side,
+ * is drawn into a visibility buffer and its hits rebuilt from it, every tile in one raster context submitted
+ * before the batch's compute context, which waits for it on the device. The buffers both read and write are shared
+ * by the graphics and compute families, so no ownership changes hands.
+ **/
+bool
+WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
+                                         const WavefrontRect& rect,
+                                         Recorder& rec,
+                                         gpu::GpuBuffer& rays,
+                                         gpu::GpuBuffer& weights,
+                                         gpu::GpuBuffer& hitValues,
+                                         gpu::GpuBuffer& hitIds,
+                                         bool cutouts)
+{
+    std::shared_ptr<const GpuTracer::RasterScene> scene;
+
+    if (gpu::GpuStatus s = tracer.rasterScene(scene); !s) {
+        return fail("WavefrontGpu could not hold the scene for drawing", s);
+    }
+
+    const WavefrontRect& window = frame.window;
+    const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
+    const WavefrontRasterPass& pass = frame.rasterPass;
+    const KernelRayGenParams rayGen = makeRayGenParams(frame, rect);
+    KernelRasterHitsParams params {};
+
+    std::copy(std::begin(rayGen.nearAtCentre), std::end(rayGen.nearAtCentre), params.nearAtCentre);
+    std::copy(std::begin(rayGen.nearPerX), std::end(rayGen.nearPerX), params.nearPerX);
+    std::copy(std::begin(rayGen.nearPerY), std::end(rayGen.nearPerY), params.nearPerY);
+    std::copy(std::begin(rayGen.farAtCentre), std::end(rayGen.farAtCentre), params.farAtCentre);
+    std::copy(std::begin(rayGen.farPerX), std::end(rayGen.farPerX), params.farPerX);
+    std::copy(std::begin(rayGen.farPerY), std::end(rayGen.farPerY), params.farPerY);
+    params.time = pass.time;
+    params.weight = pass.weight;
+    params.jitterX = pass.jitter[0];
+    params.jitterY = pass.jitter[1];
+    params.count = static_cast<std::uint32_t>(count);
+    params.batchRow = rect.y - window.y;
+    params.windowWidth = window.width;
+    params.windowHeight = window.height;
+    storeAddress(scene->hitTables ? scene->hitTables->deviceAddress(device) : 0, params.tablesLow, params.tablesHigh);
+
+    const PXR_NS::GfMatrix4d viewProjection = frame.worldToView * frame.projection;
+    std::uint32_t side = std::max<std::uint32_t>(device.info().maxImageDimension2D, 1);
+
+    if (rasterTileLimit > 0) {
+        side = std::min(side, rasterTileLimit);
+    }
+
+    const int step = static_cast<int>(std::min<std::uint32_t>(side, static_cast<std::uint32_t>(std::numeric_limits<int>::max())));
+    const std::atomic<bool>& stop = rec.stop();
+    // Every call after a context's abort check has fired fails, not only the one that ran it: a stop that lands
+    // between draws and the rebuild must still end the frame as stopped rather than as failed.
+    const auto failUnlessStopped = [this, &stop](const std::string& what, const gpu::GpuStatus& s) {
+        return (s.aborted || stop.load(std::memory_order_relaxed)) ? stopped() : fail(what, s);
+    };
+
+    std::unique_ptr<gpu::GpuRecordContext> ctx;
+
+    if (stop.load(std::memory_order_relaxed)) {
+        return stopped();
+    }
+    if (gpu::GpuStatus s = gpu::GpuRecordContext::createRaster(registry, ctx, &pool, pipelines); !s) {
+        return fail("WavefrontGpu could not create a raster context", s);
+    }
+    ctx->setAbortCheck([&stop]() {
+        return stop.load(std::memory_order_relaxed);
+    });
+
+    const std::uint32_t rasterTimestamp = takeRasterTimestamp();
+
+    if (rasterTimestamp != kNoTimestamp) {
+        if (device.info().hostQueryReset) {
+            vkResetQueryPool(device.device(), rasterTimestamps, 2 * rasterTimestamp, 2);
+        } else {
+            ctx->resetQueries(rasterTimestamps, 2 * rasterTimestamp, 2);
         }
-        rec.ctx().computeBarrier();
+        ctx->writeTimestamp(rasterTimestamps, 2 * rasterTimestamp);
+    }
+
+    std::array<const gpu::GpuBuffer*, 6> cutoutBuffers {};
+
+    if (cutouts) {
+        KernelCutoutFrame cutoutFrame {};
+        const KernelShadeParams shade = makeShadeParams(frame, static_cast<std::uint32_t>(count));
+        gpu::GpuBuffer* frameBuffer = nullptr;
+
+        std::copy(std::begin(params.nearAtCentre), std::end(params.nearAtCentre), cutoutFrame.nearAtCentre);
+        std::copy(std::begin(params.nearPerX), std::end(params.nearPerX), cutoutFrame.nearPerX);
+        std::copy(std::begin(params.nearPerY), std::end(params.nearPerY), cutoutFrame.nearPerY);
+        std::copy(std::begin(params.farAtCentre), std::end(params.farAtCentre), cutoutFrame.farAtCentre);
+        std::copy(std::begin(params.farPerX), std::end(params.farPerX), cutoutFrame.farPerX);
+        std::copy(std::begin(params.farPerY), std::end(params.farPerY), cutoutFrame.farPerY);
+        std::copy(std::begin(shade.pixelFootprint), std::end(shade.pixelFootprint), cutoutFrame.pixelFootprint);
+        cutoutFrame.jitterX = params.jitterX;
+        cutoutFrame.jitterY = params.jitterY;
+        cutoutFrame.windowWidth = params.windowWidth;
+        cutoutFrame.windowHeight = params.windowHeight;
+        if (gpu::GpuStatus s = ctx->scratch(sizeof(cutoutFrame), frameBuffer); !s) {
+            return fail("WavefrontGpu could not hold the camera of a visibility pass", s);
+        }
+        if (gpu::GpuStatus s = ctx->updateBuffer(*frameBuffer, 0, std::as_bytes(std::span(&cutoutFrame, 1))); !s) {
+            return failUnlessStopped("WavefrontGpu could not set the camera of a visibility pass", s);
+        }
+        cutoutBuffers = { &tables.addresses.buffer(), &tables.materials.buffer(), &tables.textureBindings.buffer(),
+                          &tables.images.buffer(), &tables.projections.buffer(), frameBuffer };
+    }
+    for (int tileY = 0; tileY < rect.height; tileY += step) {
+        for (int tileX = 0; tileX < rect.width; tileX += step) {
+            const int tileWidth = std::min(step, rect.width - tileX);
+            const int tileHeight = std::min(step, rect.height - tileY);
+            const std::size_t texels = static_cast<std::size_t>(tileWidth) * tileHeight;
+
+            if (stop.load(std::memory_order_relaxed)) {
+                return stopped();
+            }
+            if (!visibilityColour || visibilityColour->desc().width != static_cast<std::uint32_t>(tileWidth) || visibilityColour->desc().height != static_cast<std::uint32_t>(tileHeight)) {
+                // The tiles before this one drew into the attachments the context has recorded so far.
+                if (visibilityColour) {
+                    ctx->hold(std::shared_ptr<gpu::GpuTexture>(std::move(visibilityColour)));
+                }
+                if (visibilityDepth) {
+                    ctx->hold(std::shared_ptr<gpu::GpuTexture>(std::move(visibilityDepth)));
+                }
+                visibilityColour.reset();
+                visibilityDepth.reset();
+                if (gpu::GpuStatus s = gpu::GpuTexture::createAttachment(device, tileWidth, tileHeight, VK_FORMAT_R32G32_UINT, visibilityColour); !s) {
+                    return fail("WavefrontGpu could not hold a visibility buffer", s);
+                }
+                if (gpu::GpuStatus s = gpu::GpuTexture::createDepthAttachment(device, tileWidth, tileHeight, visibilityDepth); !s) {
+                    visibilityColour.reset();
+
+                    return fail("WavefrontGpu could not hold the depth of a visibility buffer", s);
+                }
+            }
+
+            gpu::GpuBuffer* visibility = nullptr;
+
+            if (gpu::GpuStatus s = ctx->scratch(texels * 2 * sizeof(std::uint32_t), visibility); !s) {
+                return fail("WavefrontGpu could not hold the visibility of " + std::to_string(texels) + " pixels", s);
+            }
+
+            GpuTracer::VisibilityPass visibilityPass;
+            const PXR_NS::GfMatrix4d tileViewProjection = viewProjection * tileClip(window, tileX, rect.y - window.y + tileY, tileWidth, tileHeight);
+
+            for (int r = 0; r < 4; ++r) {
+                for (int c = 0; c < 4; ++c) {
+                    visibilityPass.viewProjection[r][c] = static_cast<float>(tileViewProjection[r][c]);
+                }
+            }
+            visibilityPass.jitter[0] = pass.jitter[0];
+            visibilityPass.jitter[1] = pass.jitter[1];
+            visibilityPass.time = pass.time;
+            if (cutouts) {
+                visibilityPass.cutoutBuffers = cutoutBuffers;
+                visibilityPass.origin[0] = tileX;
+                visibilityPass.origin[1] = params.batchRow + tileY;
+            }
+            if (gpu::GpuStatus s = ctx->beginRasterUint(*visibilityColour, { Tracer::kNoHit, Tracer::kNoHit, 0u, 0u }, visibilityDepth.get(), 1.0f); !s) {
+                return failUnlessStopped("WavefrontGpu could not begin a visibility pass", s);
+            }
+            if (gpu::GpuStatus s = tracer.recordVisibility(*ctx, visibilityPass); !s) {
+                return failUnlessStopped("WavefrontGpu could not draw a visibility pass", s);
+            }
+            if (gpu::GpuStatus s = ctx->endRaster(); !s) {
+                return failUnlessStopped("WavefrontGpu could not end a visibility pass", s);
+            }
+            if (gpu::GpuStatus s = ctx->copyToImage(*visibility); !s) {
+                return failUnlessStopped("WavefrontGpu could not read a visibility buffer", s);
+            }
+
+            params.tileX = tileX;
+            params.tileY = tileY;
+            params.tileWidth = tileWidth;
+            params.tileHeight = tileHeight;
+
+            const std::array<gpu::GpuBinding, 5> bindings = {
+                gpu::GpuBinding::storage(0, rays), gpu::GpuBinding::storage(1, weights), gpu::GpuBinding::storage(2, hitValues),
+                gpu::GpuBinding::storage(3, hitIds), gpu::GpuBinding::storage(4, *visibility)
+            };
+
+            if (gpu::GpuStatus s = ctx->dispatchBindings(rasterHitsKernel, bindings, std::as_bytes(std::span(&params, 1)), { static_cast<std::uint32_t>(texels), 1, 1 }); !s) {
+                return failUnlessStopped("WavefrontGpu could not rebuild the hits of a visibility pass", s);
+            }
+        }
+    }
+
+    std::shared_ptr<PendingRaster> pending = std::make_shared<PendingRaster>(device);
+
+    if (gpu::GpuStatus s = device.createTimelineSemaphore(0, pending->semaphore); !s) {
+        return fail("WavefrontGpu could not create the semaphore of a visibility pass", s);
+    }
+    if (rasterTimestamp != kNoTimestamp) {
+        ctx->writeTimestamp(rasterTimestamps, 2 * rasterTimestamp + 1);
+        rasterTimestampHolders[rasterTimestamp] = pending;
+    }
+
+    const gpu::TimelineValue drawn { pending->semaphore, 1 };
+    gpu::GpuStatus submitted;
+
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::RasterSubmitWait);
+
+        submitted = ctx->submit({}, drawn, [&stop]() { return stop.load(std::memory_order_relaxed); });
+    }
+    ++submissions;
+    // An aborted context still submits the signal, and the semaphore must outlive it.
+    pending->signalled = submitted || submitted.aborted;
+    if (!submitted) {
+        return failUnlessStopped("WavefrontGpu could not draw a visibility pass", submitted);
+    }
+    pending->ctx = std::move(ctx);
+    // The compute work waits on the device rather than the host, and holds the raster context until it is done.
+    rec.ctx().waitTimeline(drawn);
+    rec.ctx().hold(pending);
+    if (rasterTimestamp != kNoTimestamp) {
+        rec.addRasterTimestamp(rasterTimestamp);
     }
 
     return true;
@@ -1174,14 +2397,24 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
                                           Recorder& rec,
                                           WavefrontFilm& film,
                                           UtilityRenderBuffer* deviceColor,
+                                          UtilityDeviceAovs* deviceAovs,
                                           std::uint32_t& deepest)
 {
     const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     const std::array<std::uint32_t, 3> threads = { static_cast<std::uint32_t>(count), 1, 1 };
     WavefrontAovs aovs = film.aovs();
 
+    aovs.mask &= wavefrontProducedAovs().mask;
+
     if (deviceColor) {
-        aovs.color = false;
+        aovs.set(UtilityAov::Color, false);
+    }
+    if (deviceAovs) {
+        for (UtilityAov aov : { UtilityAov::Depth, UtilityAov::PrimId, UtilityAov::InstanceId }) {
+            if (deviceAovs->layout().has(aov)) {
+                aovs.set(aov, false);
+            }
+        }
     }
     if (!reserveReadback(count, aovs)) {
         return false;
@@ -1222,12 +2455,43 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         return fail("WavefrontGpu could not hold the instance ids of " + rayCount, s);
     }
 
+    const std::uint32_t dataAovs = wavefrontDataAovs(aovs);
+    const std::uint32_t lightGroups = wavefrontLightGroupCount(aovs);
+    const bool splits = wavefrontSplitsLighting(aovs);
+    gpu::GpuBuffer* aovOut = nullptr;
+    gpu::GpuBuffer* cameraRows = nullptr;
+    gpu::GpuBuffer* groupPlanes = nullptr;
+    const std::array<float, kKernelCameraRows * 4> cameraRowValues = wavefrontCameraRows(frame);
+    const std::vector<std::uint32_t> groupPlaneValues = lightGroups > 0 ? wavefrontLightGroupPlanes(shadeTables, aovs) : std::vector<std::uint32_t>(1, kKernelNoLightGroup);
+
+    // Vulkan has no zero-sized buffer, and the shading binds these whether or not it writes them.
+    if (gpu::GpuStatus s = rec.ctx().scratch(std::max<std::size_t>(count * wavefrontAovFloats(aovs), 4) * sizeof(float), aovOut); !s) {
+        return fail("WavefrontGpu could not hold the AOVs of " + rayCount, s);
+    }
+    if (gpu::GpuStatus s = rec.ctx().scratch(sizeof(cameraRowValues), cameraRows); !s) {
+        return fail("WavefrontGpu could not hold the camera of " + rayCount, s);
+    }
+    if (dataAovs != 0) {
+        if (gpu::GpuStatus s = rec.ctx().updateBuffer(*cameraRows, 0, std::as_bytes(std::span(cameraRowValues))); !s) {
+            return fail("WavefrontGpu could not set the camera of " + rayCount, s);
+        }
+    }
+    if (gpu::GpuStatus s = rec.ctx().scratch(groupPlaneValues.size() * sizeof(std::uint32_t), groupPlanes); !s) {
+        return fail("WavefrontGpu could not hold the light groups of " + rayCount, s);
+    }
+    if (lightGroups > 0) {
+        if (gpu::GpuStatus s = rec.ctx().updateBuffer(*groupPlanes, 0, std::as_bytes(std::span(groupPlaneValues))); !s) {
+            return fail("WavefrontGpu could not set the light groups of " + rayCount, s);
+        }
+    }
+
     const KernelRayGenParams rayGenParams = makeRayGenParams(frame, rect);
 
     if (!rec.reserve(2 * count)) {
         return false;
     }
     if (frame.mapping == WavefrontMapping::UvUnwrap) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::RayGenIntersect);
         const std::array<gpu::GpuBinding, 5> bindings = {
             gpu::GpuBinding::storage(0, *rays), gpu::GpuBinding::storage(1, *weights), gpu::GpuBinding::storage(2, *hitValues),
             gpu::GpuBinding::storage(3, *hitIds), gpu::GpuBinding::storage(4, unwrapAddresses.buffer())
@@ -1236,7 +2500,14 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         if (gpu::GpuStatus s = rec.ctx().dispatchBindings(rayGenUvKernel, bindings, std::as_bytes(std::span(&rayGenParams, 1)), threads); !s) {
             return fail("WavefrontGpu could not generate rays", s);
         }
+    } else if (frame.raster) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::Raster);
+
+        if (!rasterHits(frame, rect, rec, *rays, *weights, *hitValues, *hitIds, untraced && shadeTables.hasHoles())) {
+            return false;
+        }
     } else {
+        const utilityProfile::Scope timed(utilityProfile::Stage::RayGenIntersect);
         const std::array<gpu::GpuBinding, 3> bindings = { gpu::GpuBinding::storage(0, *rays), gpu::GpuBinding::storage(1, *weights), gpu::GpuBinding::storage(2, cameraStepsBuffer.buffer()) };
 
         if (gpu::GpuStatus s = rec.ctx().dispatchBindings(rayGenKernel, bindings, std::as_bytes(std::span(&rayGenParams, 1)), threads); !s) {
@@ -1250,11 +2521,12 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     rec.ctx().computeBarrier();
 
     KernelShadeParams shadeParams = makeShadeParams(frame, static_cast<std::uint32_t>(count));
-    const bool holes = shadeTables.hasHoles();
+    // An untraced frame's visibility pass left its holes undrawn, and nothing its lights or bounces would add shows.
+    const bool holes = !untraced && shadeTables.hasHoles();
     const bool transmission = shadeTables.hasTransmission();
     // Shadow rays then take closest hits, so that a hole or a transmissive surface lets them go on.
-    const bool resolveShadows = holes || transmission;
-    const std::uint32_t limit = wavefrontBounceLimit(frame, transmission);
+    const bool resolveShadows = !untraced && (holes || transmission);
+    const std::uint32_t limit = untraced ? 0u : wavefrontBounceLimit(frame, transmission);
     KernelResolveParams resolveParams {};
     ResolveScratch scratch;
 
@@ -1264,6 +2536,8 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
 
     resolveParams.linkWords = shadeTables.linkWords();
     if (holes) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::Resolve);
+
         std::copy(std::begin(shadeParams.pixelFootprint), std::end(shadeParams.pixelFootprint), std::begin(resolveParams.pixelFootprint));
         if (!reserveResolve(rec.ctx(), count, frame.maxCutouts, scratch) || !recordResolve(rec, scratch, resolveParams, count, frame.maxCutouts, *rays, *hitValues, *hitIds, *rays, *rays, *rays)) {
             return false;
@@ -1306,11 +2580,12 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
 
     const std::uint32_t lightCount = shadeTables.lightCount();
     const std::uint64_t bindable = std::min(rec.ctx().maxScratchBytes(), rec.ctx().maxStorageBufferBytes()) / (kRayArrays * sizeof(float));
-    const std::uint32_t batch = static_cast<std::uint32_t>(std::min<std::uint64_t>({ lightCount, kLightBatch, std::max<std::uint64_t>(1, bindable / count) }));
+    const std::uint32_t batch = untraced ? 0u : static_cast<std::uint32_t>(std::min<std::uint64_t>({ lightCount, kLightBatch, std::max<std::uint64_t>(1, bindable / count) }));
     const std::size_t shadowCount = count * batch;
     gpu::GpuBuffer* shadowRays = rays;
     gpu::GpuBuffer* contributions = rays;
     gpu::GpuBuffer* shadowLights = rays;
+    gpu::GpuBuffer* shadowLobes = rays;
     gpu::GpuBuffer* blocked = rays;
     gpu::GpuBuffer* shadowHitValues = rays;
     gpu::GpuBuffer* shadowHitIds = rays;
@@ -1327,6 +2602,11 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         }
         if (gpu::GpuStatus s = rec.ctx().scratch(shadowCount * sizeof(std::uint32_t), shadowLights); !s) {
             return fail("WavefrontGpu could not hold the lights of " + shadowRayCount, s);
+        }
+        if (splits) {
+            if (gpu::GpuStatus s = rec.ctx().scratch(shadowCount * kKernelShadowLobeWords * sizeof(std::uint32_t), shadowLobes); !s) {
+                return fail("WavefrontGpu could not hold the lobes of " + shadowRayCount, s);
+            }
         }
         if (gpu::GpuStatus s = rec.ctx().scratch(shadowCount * sizeof(std::uint32_t), blocked); !s) {
             return fail("WavefrontGpu could not hold the occlusion of " + shadowRayCount, s);
@@ -1351,6 +2631,9 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     shadeParams.pixels[1] = static_cast<std::uint32_t>(rect.y);
     shadeParams.pixels[2] = static_cast<std::uint32_t>(rect.width);
     shadeParams.bounce[1] = limit;
+    shadeParams.aovs = dataAovs;
+    shadeParams.aovLayout[1] = lightGroups;
+    shadeParams.aovLayout[2] = lightGroups > 0 ? groupPlaneValues.back() : kKernelNoLightGroup;
 
     const auto shadeBindingsOf = [&](const gpu::GpuBuffer& bounceRays,
                                      const gpu::GpuBuffer& bounceValues,
@@ -1358,7 +2641,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
                                      const gpu::GpuBuffer& paths,
                                      const gpu::GpuBuffer& nextRays,
                                      const gpu::GpuBuffer& nextPaths) {
-        return std::array<gpu::GpuBinding, 20> {
+        return std::array<gpu::GpuBinding, 24> {
             gpu::GpuBinding::storage(0, bounceRays),
             gpu::GpuBinding::storage(1, bounceValues),
             gpu::GpuBinding::storage(2, bounceIds),
@@ -1379,18 +2662,24 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
             gpu::GpuBinding::storage(17, nextRays),
             gpu::GpuBinding::storage(18, nextPaths),
             gpu::GpuBinding::storage(19, *liveBounces),
+            gpu::GpuBinding::storage(20, *aovOut),
+            gpu::GpuBinding::storage(21, *cameraRows),
+            gpu::GpuBinding::storage(22, *shadowLobes),
+            gpu::GpuBinding::storage(23, *groupPlanes),
         };
     };
-    const std::array<gpu::GpuBinding, 3> lightsBindings = {
+    const std::array<gpu::GpuBinding, 5> lightsBindings = {
         gpu::GpuBinding::storage(0, *color),
         gpu::GpuBinding::storage(1, *contributions),
         gpu::GpuBinding::storage(2, *blocked),
+        gpu::GpuBinding::storage(3, *shadowLobes),
+        gpu::GpuBinding::storage(4, *aovOut),
     };
-    const KernelShadeLightsParams lightsParams { static_cast<std::uint32_t>(count), batch, { 0u, 0u } };
+    const KernelShadeLightsParams lightsParams { static_cast<std::uint32_t>(count), batch, dataAovs, lightGroups, static_cast<std::uint32_t>(count), { 0u, 0u, 0u } };
     const bool shadowLinked = shadeTables.occlusionFilter(nullptr).casterMasks != nullptr;
     const std::uint32_t linkWords = shadeTables.linkWords();
     // Shades a bounce's hits into the colour, every light batch, and on the first queues each path's next ray.
-    const auto shade = [&](KernelShadeParams params, const std::array<gpu::GpuBinding, 20>& shadeBindings) -> bool {
+    const auto shade = [&](KernelShadeParams params, const std::array<gpu::GpuBinding, 24>& shadeBindings) -> bool {
         std::uint32_t first = 0;
 
         do {
@@ -1446,8 +2735,12 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         return true;
     };
 
-    if (!shade(shadeParams, shadeBindingsOf(*rays, *hitValues, *hitIds, *rays, *queueRays[0], *queuePaths[0]))) {
-        return false;
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::Shade);
+
+        if (!shade(shadeParams, shadeBindingsOf(*rays, *hitValues, *hitIds, *rays, *queueRays[0], *queuePaths[0]))) {
+            return false;
+        }
     }
 
     KernelResolveParams bounceResolve {};
@@ -1455,13 +2748,21 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     bounceResolve.linkWords = shadeTables.linkWords();
     // Bounce 1 goes ahead unread, so that a scene of one bounce waits only for the read after it.
     std::uint32_t ran = 0;
+    std::optional<utilityProfile::Scope> timedBounces;
 
+    if (limit > 0) {
+        timedBounces.emplace(utilityProfile::Stage::Bounces);
+    }
     for (std::uint32_t bounce = 1; bounce <= limit; ++bounce) {
         const std::size_t from = (bounce - 1) % 2;
         const std::size_t to = bounce % 2;
         KernelShadeParams bounceParams = shadeParams;
 
-        if (bounce > 1) {
+        if (bounce > 1 && rec.gates()) {
+            if (!rec.openGate(*liveBounces, bounce - 1)) {
+                return false;
+            }
+        } else if (bounce > 1) {
             const std::uint32_t* live = nullptr;
 
             if (!readFlags(rec, *liveBounces, bounce - 1, 1, live)) {
@@ -1486,14 +2787,30 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         if (!shade(bounceParams, shadeBindingsOf(*queueRays[from], *bounceHitValues, *bounceHitIds, *queuePaths[from], *queueRays[to], *queuePaths[to]))) {
             return false;
         }
+        if (bounce > 1 && rec.gates() && !rec.closeGate()) {
+            return false;
+        }
         ran = bounce;
     }
+    timedBounces.reset();
     if (deviceColor) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::FilmAccumulate);
+
         if (gpu::GpuStatus s = deviceColor->recordDeviceBatch(rec.ctx(), *hitIds, *color, *weights, rect.x, rect.y, rect.width, rect.height, wavefrontShowsBackground(frame, shadeTables)); !s) {
             return fail("WavefrontGpu could not write a batch's colours to the film", s);
         }
     }
+    if (deviceAovs) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::FilmAccumulate);
 
+        if (gpu::GpuStatus s = deviceAovs->recordBatch(rec.ctx(), *hitIds, *weights, *depth, *primId, *instanceId, rect.y, rect.height); !s) {
+            return fail("WavefrontGpu could not keep a batch's depth and ids on the device", s);
+        }
+    }
+
+    // Nothing of a batch with no AOV to hand over is read on the host but the bounce flags, which only tell
+    // bouncesTraced() how deep the rays went: it is left running, and counts the bounces recorded.
+    const bool defers = frame.passesMayRun && !aovs.any();
     // The geometry array comes first in the hit ids, as Kernels/UtilityTypes.slang lays them out.
     const struct {
         bool wanted;
@@ -1503,21 +2820,58 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     } copies[] = {
         { aovs.any(), hitIds, &readback.hitGeometry, count * sizeof(std::uint32_t) },
         { aovs.any(), weights, &readback.weight, count * sizeof(float) },
-        { aovs.color, color, &readback.color, count * 4 * sizeof(float) },
-        { aovs.depth, depth, &readback.depth, count * sizeof(float) },
-        { aovs.primId, primId, &readback.primId, count * sizeof(std::int32_t) },
-        { aovs.instanceId, instanceId, &readback.instanceId, count * sizeof(std::int32_t) },
+        { aovs.has(UtilityAov::Color), color, &readback.planes[utilityAovIndex(UtilityAov::Color)], count * utilityAovPixelBytes(UtilityAov::Color) },
+        { aovs.has(UtilityAov::Depth), depth, &readback.planes[utilityAovIndex(UtilityAov::Depth)], count * utilityAovPixelBytes(UtilityAov::Depth) },
+        { aovs.has(UtilityAov::PrimId), primId, &readback.planes[utilityAovIndex(UtilityAov::PrimId)], count * utilityAovPixelBytes(UtilityAov::PrimId) },
+        { aovs.has(UtilityAov::InstanceId), instanceId, &readback.planes[utilityAovIndex(UtilityAov::InstanceId)], count * utilityAovPixelBytes(UtilityAov::InstanceId) },
         // Which of the bounces that ran had a path to trace.
-        { ran > 0, liveBounces, &flagReadback, ran * sizeof(std::uint32_t) },
+        { ran > 0 && !defers, liveBounces, &flagReadback, ran * sizeof(std::uint32_t) },
     };
 
-    for (const auto& copy : copies) {
-        if (!copy.wanted) {
-            continue;
+    {
+        // Only the AOVs count as read back; the bounce flags are a few words every batch needs.
+        std::optional<utilityProfile::Scope> timed;
+
+        if (aovs.any()) {
+            timed.emplace(utilityProfile::Stage::Readback);
         }
-        if (gpu::GpuStatus s = rec.ctx().copyBuffer(*copy.source, 0, *copy.target, 0, copy.bytes); !s) {
-            return fail("WavefrontGpu could not read a batch back", s);
+        for (const auto& copy : copies) {
+            if (!copy.wanted) {
+                continue;
+            }
+            if (gpu::GpuStatus s = rec.ctx().copyBuffer(*copy.source, 0, *copy.target, 0, copy.bytes); !s) {
+                return fail("WavefrontGpu could not read a batch back", s);
+            }
         }
+        for (std::size_t index = 0; index < kUtilityAovCount && index < 32; ++index) {
+            if (!((dataAovs >> index) & 1u)) {
+                continue;
+            }
+
+            const UtilityAov aov = static_cast<UtilityAov>(index);
+            const VkDeviceSize offset = wavefrontDataAovOffset(dataAovs, aov, count) * sizeof(float);
+
+            if (gpu::GpuStatus s = rec.ctx().copyBuffer(*aovOut, offset, readback.planes[index], 0, count * wavefrontTilePlaneBytes(aov)); !s) {
+                return fail("WavefrontGpu could not read a batch back", s);
+            }
+        }
+        if (lightGroups > 0) {
+            const VkDeviceSize offset = wavefrontLightGroupOffset(dataAovs, 0, count) * sizeof(float);
+
+            if (gpu::GpuStatus s = rec.ctx().copyBuffer(*aovOut, offset, readback.lightGroups, 0, count * lightGroups * utilityAovPixelBytes(UtilityAov::LightGroup)); !s) {
+                return fail("WavefrontGpu could not read a batch back", s);
+            }
+        }
+    }
+    if (defers) {
+        deepest = ran;
+
+        rec.batchRecorded();
+        if (keepsOpen(frame, rec)) {
+            return true;
+        }
+
+        return rec.defer("WavefrontGpu could not render a batch of " + rayCount) && throttlePasses(frame, rec.stop());
     }
     if (!rec.finish("WavefrontGpu could not render a batch of " + rayCount)) {
         return false;
@@ -1538,11 +2892,20 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     tile.rect = rect;
     tile.hitGeometry = static_cast<const std::uint32_t*>(readback.hitGeometry.mapped());
     tile.weight = static_cast<const float*>(readback.weight.mapped());
-    tile.color = aovs.color ? static_cast<const float*>(readback.color.mapped()) : nullptr;
-    tile.depth = aovs.depth ? static_cast<const float*>(readback.depth.mapped()) : nullptr;
-    tile.primId = aovs.primId ? static_cast<const std::int32_t*>(readback.primId.mapped()) : nullptr;
-    tile.instanceId = aovs.instanceId ? static_cast<const std::int32_t*>(readback.instanceId.mapped()) : nullptr;
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+
+        if (aovs.has(aov) && aov != UtilityAov::LightGroup) {
+            tile.setPlane(aov, readback.planes[index].mapped());
+        }
+    }
+    if (lightGroups > 0) {
+        tile.lightGroups = static_cast<const float*>(readback.lightGroups.mapped());
+    }
     tile.background = wavefrontShowsBackground(frame, shadeTables);
+
+    const utilityProfile::Scope timed(utilityProfile::Stage::WriteTile);
+
     film.writeTile(tile);
 
     return true;
@@ -1550,8 +2913,9 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
 
 WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
                            gpu::GpuBufferPool& pool,
-                           const std::shared_ptr<void>& runtimeHold)
-    : _imp(new Implementation(registry, pool, runtimeHold))
+                           const std::shared_ptr<void>& runtimeHold,
+                           gpu::GpuPipelineCache* pipelines)
+    : _imp(new Implementation(registry, pool, runtimeHold, pipelines))
 {
     Implementation& imp = *_imp;
     const Tracer::Outcome tracerStatus = imp.tracer.status();
@@ -1594,6 +2958,10 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
         return;
     }
     imp.resolveKernel = std::move(kernel);
+    // Without it the executor still renders in Ray mode, and a frame in Raster mode fails.
+    if (missingRasterSupport(imp.device.info()).empty() && gpu::GpuKernel::create(imp.device, rasterHitsDesc(), kernel)) {
+        imp.rasterHitsKernel = std::move(kernel);
+    }
     // Made with the executor rather than with the first film on the device, so that warm() compiles them too.
     imp.filmKernelsTried = true;
 
@@ -1627,6 +2995,63 @@ WavefrontGpu::missingSupport(const gpu::GpuRuntime& runtime)
     return GpuTracer::missingRayQuerySupport(runtime.device());
 }
 
+std::string
+WavefrontGpu::missingRasterSupport(const gpu::GpuDeviceInfo& info)
+{
+    if (!info.rasterVisibility) {
+        return "the GPU cannot draw visibility buffers";
+    }
+    if (!info.rasterFloatBlend) {
+        return "the GPU cannot blend float attachments";
+    }
+
+    return std::string();
+}
+
+std::string
+WavefrontGpu::missingRasterSupport() const
+{
+    const std::string missing = missingRasterSupport(_imp->device.info());
+
+    if (!missing.empty() || _imp->rasterHitsKernel) {
+        return missing;
+    }
+
+    return "the GPU could not make the Raster mode kernel";
+}
+
+void
+WavefrontGpu::limitRasterTile(std::uint32_t texels)
+{
+    _imp->rasterTileLimit = texels;
+}
+
+void
+WavefrontGpu::alwaysTraceRasterFrames(bool on)
+{
+    _imp->alwaysTraceRaster = on;
+}
+
+void
+WavefrontGpu::fixPassTimeForTesting(double nsPerWork)
+{
+    _imp->passNsPerWork[0] = nsPerWork;
+    _imp->passNsPerWork[1] = nsPerWork;
+    _imp->passTimeFixed = nsPerWork > 0.;
+}
+
+double
+WavefrontGpu::passTimeForTesting(bool raster) const
+{
+    return _imp->passNsPerWork[raster ? 1 : 0];
+}
+
+bool
+WavefrontGpu::drewUntraced() const
+{
+    return _imp->untraced;
+}
+
 bool
 WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
                      const WavefrontFrame& frame,
@@ -1639,16 +3064,73 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
     wavefrontRequireUnwrap(frame);
     imp.outcome = Tracer::Outcome();
     imp.sceneFailed = false;
+    imp.submissions = 0;
+    imp.untraced = false;
     resetBouncesTraced();
     if (!imp.usable) {
         imp.outcome = imp.unusable;
 
         return false;
     }
+    // Batches left recorded go on only into the passes of the frame that recorded them, which every render() of
+    // shares its stop flag; a frame that ends before its last pass drops them along with its film.
+    if (imp.open && (&imp.open->stop() != &stop)) {
+        imp.open.reset();
+    }
+    if (imp.open && !frame.passesMayRun && !imp.finishPasses(&stop)) {
+        return false;
+    }
+
+    struct DropOpen {
+        Implementation& imp;
+        bool keep = false;
+
+        ~DropOpen()
+        {
+            if (!keep) {
+                imp.open.reset();
+            }
+        }
+    } dropOpen { imp };
+
     if (!imp.warm(stop)) {
         return false;
     }
-    if (!imp.tracer.update(snapshot, threads, &stop)) {
+    // Another scene rebuilds the structures the passes left running trace.
+    if ((imp.deferredVersion != snapshot.version) && !imp.settlePasses()) {
+        return false;
+    }
+    imp.deferredVersion = snapshot.version;
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::ShadeTables);
+
+        if (!imp.shadeTables.update(snapshot, &stop)) {
+            return imp.stopped();
+        }
+    }
+
+    // A Raster frame takes its camera hits from the visibility buffer, so only cutouts, shadows and bounces
+    // trace; without them the structures, whose builds outweigh the draws, are left for a frame that does. When
+    // no light or bounce changes a pixel, its cutouts are left undrawn by the visibility pass instead.
+    const bool unlit = imp.shadeTables.shadesUnlit()
+        || (imp.shadeTables.lightCount() == 0 && wavefrontBounceLimit(frame, imp.shadeTables.hasTransmission()) == 0);
+
+    imp.untraced = frame.raster && frame.mapping == WavefrontMapping::Camera && unlit && !imp.alwaysTraceRaster;
+
+    const bool traces = !frame.raster || (!imp.untraced && (imp.shadeTables.hasHoles() || imp.shadeTables.lightCount() > 0 || wavefrontBounceLimit(frame, imp.shadeTables.hasTransmission()) > 0));
+    bool updated = false;
+
+    // Switching between a tracing and a raster-only update may rebuild what the passes left running read.
+    if ((imp.deferredTraces != traces) && !imp.settlePasses()) {
+        return false;
+    }
+    imp.deferredTraces = traces;
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::TracerUpdate);
+
+        updated = traces ? imp.tracer.update(snapshot, threads, &stop) : imp.tracer.updateForRaster(snapshot, &stop);
+    }
+    if (!updated) {
         imp.outcome = imp.tracer.status();
         if (imp.outcome.status == Tracer::Status::Ok) {
             return imp.stopped();
@@ -1657,37 +3139,57 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
 
         return false;
     }
-    if (!imp.shadeTables.update(snapshot, &stop)) {
-        return imp.stopped();
-    }
-    if (!imp.uploadTables(snapshot.version, stop)) {
-        return false;
-    }
-    if (frame.mapping == WavefrontMapping::UvUnwrap) {
-        if (stop.load(std::memory_order_relaxed)) {
-            return imp.stopped();
-        }
-        if (!imp.uploadUnwrap(frame.unwrap)) {
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::Uploads);
+
+        if (!imp.uploadTables(snapshot.version, stop)) {
             return false;
         }
-    } else if (!imp.uploadCameraSteps(frame.cameraSteps)) {
+        if (frame.mapping == WavefrontMapping::UvUnwrap) {
+            if (stop.load(std::memory_order_relaxed)) {
+                return imp.stopped();
+            }
+            if (!imp.uploadUnwrap(frame.unwrap)) {
+                return false;
+            }
+        } else if (!imp.uploadCameraSteps(frame.cameraSteps)) {
+            return false;
+        }
+    }
+    if (frame.raster && frame.mapping != WavefrontMapping::Camera) {
+        imp.outcome = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu draws only the Camera projection in Raster mode" };
+
+        return false;
+    }
+    if (frame.raster && !imp.rasterHitsKernel) {
+        imp.outcome = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu cannot draw in Raster mode: " + missingRasterSupport() };
+
         return false;
     }
 
     const WavefrontRect& window = frame.window;
     UtilityRenderBuffer* deviceColor = imp.deviceColorOf(film);
+    UtilityDeviceAovs* deviceAovs = nullptr;
     int row = 0;
+    std::unique_ptr<Implementation::Recorder> recorder = std::move(imp.open);
 
     while (row < window.height) {
         if (stop.load(std::memory_order_relaxed)) {
             return imp.stopped();
         }
-
-        Implementation::Recorder rec(imp, stop);
-
-        if (!rec.begin()) {
-            return false;
+        if (recorder && recorder->pending()) {
+            // The batches already recorded accumulate into the same film as this one.
+            recorder->ctx().computeBarrier();
+            ++imp.batchesJoined;
+        } else {
+            recorder.reset();
+            recorder = std::make_unique<Implementation::Recorder>(imp, stop, imp.recordWorkFor(frame), frame.raster);
+            if (!recorder->begin()) {
+                return false;
+            }
         }
+
+        Implementation::Recorder& rec = *recorder;
         if (deviceColor && (row == 0)) {
             bool halted = false;
             const auto record = [&rec, &halted](std::uint64_t work) -> gpu::GpuRecordContext* {
@@ -1701,8 +3203,9 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
             };
 
             bool superseded = false;
+            const utilityProfile::Scope timed(utilityProfile::Stage::FilmBegin);
 
-            if (gpu::GpuStatus s = deviceColor->beginDeviceFrame(record, kMaxSubmitWork, imp.registry, imp.pool, imp.filmKernels, imp.runtimeHold, &superseded); !s) {
+            if (gpu::GpuStatus s = deviceColor->beginDeviceFrame(record, rec.work(), imp.registry, imp.pool, imp.filmKernels, imp.runtimeHold, &superseded); !s) {
                 // The recorder has already said why: the frame was stopped or a submission failed.
                 if (halted) {
                     return false;
@@ -1713,12 +3216,21 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
 
                 return imp.fail("WavefrontGpu could not hold the film on the device", s);
             }
+            if (UtilityDeviceAovs* aovs = imp.deviceAovsOf(film, rec.ctx(), window)) {
+                if (gpu::GpuStatus s = aovs->beginPass(rec.ctx(), imp.pool, imp.filmKernels, imp.runtimeHold, window.x, window.y, window.width, window.height); !s) {
+                    return imp.fail("WavefrontGpu could not keep the depth and ids on the device", s);
+                }
+                deviceAovs = aovs;
+            }
             rec.ctx().computeBarrier();
         }
 
-        const std::uint64_t bindable = std::min(rec.ctx().maxScratchBytes(), rec.ctx().maxStorageBufferBytes()) / (kRayArrays * sizeof(float));
-        // A row too wide for the latency cap still goes in one batch, so that any width renders.
-        const std::uint64_t wanted = std::max(kMaxBatchRays, static_cast<std::uint64_t>(window.width));
+        const WavefrontAovs filmAovs = film.aovs();
+        // The largest per-ray buffer a batch binds: the rays, or the AOVs when they hold more.
+        const std::uint64_t widest = std::max<std::uint64_t>(kRayArrays, wavefrontAovFloats(filmAovs)) * sizeof(float);
+        const std::uint64_t bindable = std::min(rec.ctx().maxScratchBytes(), rec.ctx().maxStorageBufferBytes()) / widest;
+        // A row too wide for the memory or the latency cap still goes in one batch, so that any width renders.
+        const std::uint64_t wanted = std::max(imp.batchRaysFor(frame, filmAovs), static_cast<std::uint64_t>(window.width));
         const std::uint64_t batchRays = std::min({ bindable, kUtilityMaxDispatchRays, wanted });
         const std::uint64_t rows = std::min<std::uint64_t>(batchRays / static_cast<std::uint64_t>(window.width), window.height - row);
 
@@ -1736,14 +3248,57 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
         rect.height = static_cast<int>(rows);
         std::uint32_t deepest = 0;
 
-        if (!imp.renderBatch(frame, rect, rec, film, deviceColor, deepest)) {
+        if (!imp.renderBatch(frame, rect, rec, film, deviceColor, deviceAovs, deepest)) {
             return false;
         }
         noteBounceTraced(deepest);
         row += rect.height;
     }
+    if (deviceAovs) {
+        deviceAovs->endPass();
+    }
+    if (recorder && recorder->pending()) {
+        imp.open = std::move(recorder);
+    }
+    dropOpen.keep = true;
 
     return true;
+}
+
+bool
+WavefrontGpu::finishPasses(const std::atomic<bool>& stop)
+{
+    return _imp->finishPasses(&stop);
+}
+
+std::size_t
+WavefrontGpu::submissions() const
+{
+    return _imp->submissions;
+}
+
+std::size_t
+WavefrontGpu::batchesJoined() const
+{
+    return _imp->batchesJoined;
+}
+
+std::size_t
+WavefrontGpu::shadeTablesUploaded() const
+{
+    return _imp->shadeTablesUploaded;
+}
+
+std::size_t
+WavefrontGpu::shadeTableSetsKept() const
+{
+    return _imp->shadeTableSetsKept;
+}
+
+Tracer::Stats
+WavefrontGpu::tracerStats() const
+{
+    return _imp->tracer.stats();
 }
 
 Tracer::Outcome

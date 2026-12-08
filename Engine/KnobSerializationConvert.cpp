@@ -27,11 +27,14 @@
 
 #include <algorithm> // min
 #include <cassert>
+#include <cmath>
+#include <limits>
 #include <list>
 #include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -52,8 +55,10 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobChannelSet.h"
+#include "Engine/KnobColorWarpPins.h"
 #include "Engine/KnobDriver.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobLinkGroup.h"
 #include "Engine/KnobShuffleMap.h"
@@ -101,6 +106,8 @@ createDetachedKnob(const std::string& typeName,
         ret = std::make_shared<KnobLayers>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobRenderVars::typeNameStatic()) {
         ret = std::make_shared<KnobRenderVars>((KnobHolder*)NULL, std::string(), dimension, false);
+    } else if (typeName == KnobAttributeRules::typeNameStatic()) {
+        ret = std::make_shared<KnobAttributeRules>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobChannelSet::typeNameStatic()) {
         ret = std::make_shared<KnobChannelSet>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobLayerSelect::typeNameStatic()) {
@@ -109,6 +116,10 @@ createDetachedKnob(const std::string& typeName,
         ret = std::make_shared<KnobChannelSelect>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobShuffleMap::typeNameStatic()) {
         ret = std::make_shared<KnobShuffleMap>((KnobHolder*)NULL, std::string(), dimension, false);
+    } else if (typeName == KnobLayerCustomData::typeNameStatic()) {
+        ret = std::make_shared<KnobLayerCustomData>((KnobHolder*)NULL, std::string(), dimension, false);
+    } else if (typeName == KnobColorWarpPins::typeNameStatic()) {
+        ret = std::make_shared<KnobColorWarpPins>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobFile::typeNameStatic()) {
         ret = std::make_shared<KnobFile>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobOutputFile::typeNameStatic()) {
@@ -437,24 +448,103 @@ createOrReuseUserKnob(KnobHolder* holder,
     return AppManager::createKnob<K>(holder, serialization.label, serialization.dimension, false);
 }
 
+// Out-of-range doubles cast to int are undefined behaviour.
+int
+clampToInt(double value)
+{
+    return (int)std::max((double)std::numeric_limits<int>::min(), std::min((double)std::numeric_limits<int>::max(), value));
+}
+
+template <typename T>
+T
+rangeValue(double value)
+{
+    if constexpr (std::is_same<T, int>::value) {
+        return clampToInt(value);
+    } else {
+        return static_cast<T>(value);
+    }
+}
+
 template <typename T, class K>
 void
 applyUserKnobRange(K* knob,
                    const Serialization::KnobSerialization& serialization)
 {
     const Serialization::KnobValueRangeSerialization* range = std::get_if<Serialization::KnobValueRangeSerialization>(&serialization.extraData);
-    if (!range) {
+    const std::vector<Serialization::KnobValueRangeSerialization>& ranges = serialization.userProperties.dimensionRanges;
+    if (!range && ranges.empty()) {
         return;
     }
     std::vector<T> minimums, maximums, displayMinimums, displayMaximums;
     for (int i = 0; i < knob->getDimension(); ++i) {
-        minimums.push_back(static_cast<T>(range->minimum));
-        maximums.push_back(static_cast<T>(range->maximum));
-        displayMinimums.push_back(static_cast<T>(range->displayMinimum));
-        displayMaximums.push_back(static_cast<T>(range->displayMaximum));
+        const Serialization::KnobValueRangeSerialization* dimensionRange = (i < (int)ranges.size()) ? &ranges[i] : range;
+        if (dimensionRange) {
+            minimums.push_back(rangeValue<T>(dimensionRange->minimum));
+            maximums.push_back(rangeValue<T>(dimensionRange->maximum));
+            displayMinimums.push_back(rangeValue<T>(dimensionRange->displayMinimum));
+            displayMaximums.push_back(rangeValue<T>(dimensionRange->displayMaximum));
+        } else {
+            minimums.push_back(knob->getMinimum(i));
+            maximums.push_back(knob->getMaximum(i));
+            displayMinimums.push_back(knob->getDisplayMinimum(i));
+            displayMaximums.push_back(knob->getDisplayMaximum(i));
+        }
     }
     knob->setMinimumsAndMaximums(minimums, maximums);
     knob->setDisplayMinimumsAndMaximums(displayMinimums, displayMaximums);
+}
+
+template <typename T>
+Serialization::KnobValueRangeSerialization
+userKnobRangeOf(const Knob<T>& knob,
+                int dimension)
+{
+    Serialization::KnobValueRangeSerialization range;
+    range.minimum = knob.getMinimum(dimension);
+    range.maximum = knob.getMaximum(dimension);
+    range.displayMinimum = knob.getDisplayMinimum(dimension);
+    range.displayMaximum = knob.getDisplayMaximum(dimension);
+
+    return range;
+}
+
+template <typename T>
+std::vector<Serialization::KnobValueRangeSerialization>
+userKnobRangesOf(const Knob<T>& knob)
+{
+    std::vector<Serialization::KnobValueRangeSerialization> ranges;
+    for (int i = 0; i < knob.getDimension(); ++i) {
+        ranges.push_back(userKnobRangeOf(knob, i));
+    }
+
+    return ranges;
+}
+
+bool
+rangesDiffer(const std::vector<Serialization::KnobValueRangeSerialization>& ranges,
+             const Serialization::KnobValueRangeSerialization& reference)
+{
+    for (const Serialization::KnobValueRangeSerialization& range : ranges) {
+        if (!(range == reference)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+template <typename T>
+std::vector<double>
+nonDefaultIncrements(const std::vector<T>& increments)
+{
+    for (T increment : increments) {
+        if (increment != T(1)) {
+            return std::vector<double>(increments.begin(), increments.end());
+        }
+    }
+
+    return std::vector<double>();
 }
 
 void
@@ -467,6 +557,9 @@ applyUserProperties(KnobI* knob,
         }
         if (properties.sliderDisabled) {
             isInt->disableSlider();
+        }
+        for (int i = 0; i < isInt->getDimension(); ++i) {
+            isInt->setIncrement((i < (int)properties.increments.size()) ? clampToInt(std::round(properties.increments[i])) : 1, i);
         }
     } else if (KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob)) {
         if (properties.isRectangle) {
@@ -481,8 +574,19 @@ applyUserProperties(KnobI* knob,
             const bool known = (state == (int)eValueIsNormalizedX) || (state == (int)eValueIsNormalizedY);
             isDouble->setValueIsNormalized(i, known ? (ValueIsNormalizedEnum)state : eValueIsNormalizedNone);
         }
+        for (int i = 0; i < isDouble->getDimension(); ++i) {
+            isDouble->setIncrement((i < (int)properties.increments.size()) ? properties.increments[i] : 1., i);
+            isDouble->setDecimals((i < (int)properties.decimals.size()) ? properties.decimals[i] : 2, i);
+        }
+        if (properties.matrixRows > 0) {
+            isDouble->setMatrixDisplay(properties.matrixRows, properties.matrixColumns, properties.matrixRowLabels, properties.matrixColumnLabels);
+        }
     } else if (KnobString* isString = dynamic_cast<KnobString*>(knob)) {
         isString->setPreferredRows(properties.preferredRows);
+        const int hint = properties.primPathHint;
+        const bool knownHint = (hint == (int)KnobString::ePrimPathHintPath) || (hint == (int)KnobString::ePrimPathHintPattern);
+        isString->setPrimPathHint(knownHint ? (KnobString::PrimPathHintEnum)hint : KnobString::ePrimPathHintNone);
+        isString->setAsCustomHTMLText(properties.customHTMLText);
     } else if (KnobLayerSelect* isLayerSelect = dynamic_cast<KnobLayerSelect*>(knob)) {
         isLayerSelect->setAllowNone(properties.allowNone);
         isLayerSelect->setAllowAll(properties.allowAll);
@@ -578,9 +682,32 @@ userKnobExtraToSerialization(KnobI& knob,
 
     Serialization::KnobUserPropertiesSerialization& properties = serialization->userProperties;
     properties = Serialization::KnobUserPropertiesSerialization();
+    std::vector<Serialization::KnobValueRangeSerialization> ranges;
+    if (isIntKnob) {
+        ranges = userKnobRangesOf(*isIntKnob);
+    } else if (isDouble) {
+        ranges = userKnobRangesOf(*isDouble);
+    } else if (isColor) {
+        ranges = userKnobRangesOf(*isColor);
+    }
+    if (!ranges.empty() && rangesDiffer(ranges, ranges.front())) {
+        properties.dimensionRanges = ranges;
+    }
+    if (isParametricKnob) {
+        Serialization::KnobValueRangeSerialization unbounded;
+        unbounded.minimum = std::numeric_limits<double>::lowest();
+        unbounded.maximum = std::numeric_limits<double>::max();
+        unbounded.displayMinimum = std::numeric_limits<double>::lowest();
+        unbounded.displayMaximum = std::numeric_limits<double>::max();
+        const std::vector<Serialization::KnobValueRangeSerialization> curveRanges = userKnobRangesOf(*isParametricKnob);
+        if (rangesDiffer(curveRanges, unbounded)) {
+            properties.dimensionRanges = curveRanges;
+        }
+    }
     if (isIntKnob) {
         properties.isRectangle = isIntKnob->isRectangle();
         properties.sliderDisabled = isIntKnob->isSliderDisabled() && !properties.isRectangle;
+        properties.increments = nonDefaultIncrements(isIntKnob->getIncrements());
     } else if (isDouble) {
         properties.isRectangle = isDouble->isRectangle();
         properties.sliderDisabled = isDouble->isSliderDisabled();
@@ -594,8 +721,27 @@ userKnobExtraToSerialization(KnobI& knob,
                 properties.valueIsNormalized.push_back((int)isDouble->getValueIsNormalized(i));
             }
         }
+        properties.increments = nonDefaultIncrements(isDouble->getIncrements());
+        const std::vector<int>& decimals = isDouble->getDecimals();
+        for (int decimal : decimals) {
+            if (decimal != 2) {
+                // setDecimals() takes any count, and the reader rejects one it cannot show.
+                for (int shown : decimals) {
+                    properties.decimals.push_back(std::max(0, std::min(Serialization::KnobUserPropertiesSerialization::maxDecimals, shown)));
+                }
+                break;
+            }
+        }
+        if (isDouble->isMatrixDisplay()) {
+            properties.matrixRows = isDouble->getMatrixRows();
+            properties.matrixColumns = isDouble->getMatrixColumns();
+            properties.matrixRowLabels = isDouble->getMatrixRowLabels();
+            properties.matrixColumnLabels = isDouble->getMatrixColumnLabels();
+        }
     } else if (isString) {
         properties.preferredRows = isString->getPreferredRows();
+        properties.primPathHint = (int)isString->getPrimPathHint();
+        properties.customHTMLText = isString->isCustomHTMLText();
     } else if (isLayerSelect) {
         properties.allowNone = isLayerSelect->getAllowNone();
         properties.allowAll = isLayerSelect->getAllowAll();
@@ -1086,7 +1232,12 @@ createUserKnobFromSerialization(KnobHolder* holder,
     } else if (typeName == KnobSeparator::typeNameStatic()) {
         knob = createOrReuseUserKnob<KnobSeparator>(holder, serialization, existingKnob);
     } else if (typeName == KnobParametric::typeNameStatic()) {
-        knob = createOrReuseUserKnob<KnobParametric>(holder, serialization, existingKnob);
+        KnobParametricPtr k = createOrReuseUserKnob<KnobParametric>(holder, serialization, existingKnob);
+        if (!k) {
+            return KnobIPtr();
+        }
+        applyUserKnobRange<double>(k.get(), serialization);
+        knob = k;
     } else if (typeName == KnobChannelSet::typeNameStatic()) {
         KnobChannelSetPtr k = createOrReuseUserKnob<KnobChannelSet>(holder, serialization, existingKnob);
         if (!k) {
@@ -1113,6 +1264,10 @@ createUserKnobFromSerialization(KnobHolder* holder,
         knob = createOrReuseUserKnob<KnobChannelSelect>(holder, serialization, existingKnob);
     } else if (typeName == KnobShuffleMap::typeNameStatic()) {
         knob = createOrReuseUserKnob<KnobShuffleMap>(holder, serialization, existingKnob);
+    } else if (typeName == KnobLayerCustomData::typeNameStatic()) {
+        knob = createOrReuseUserKnob<KnobLayerCustomData>(holder, serialization, existingKnob);
+    } else if (typeName == KnobColorWarpPins::typeNameStatic()) {
+        knob = createOrReuseUserKnob<KnobColorWarpPins>(holder, serialization, existingKnob);
     }
 
     if (!knob) {

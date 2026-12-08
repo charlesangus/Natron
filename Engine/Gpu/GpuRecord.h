@@ -33,9 +33,10 @@ class GpuAccelRecorder;
 // The command buffers come from a pool owned by the registry and private to the creating
 // thread, so a context must be used and destroyed on that thread.
 //
-// Buffers are exclusive to one queue family. A buffer that crosses between a compute context and a raster
-// context in another family is released in the context that last used it with releaseToOtherQueue() and
-// acquired in the next with acquireFromOtherQueue(), the second submitted to wait for the first.
+// GpuBuffer::createDeviceLocal() and createStaging() buffers are shared by every family of the device when the
+// graphics family is not the compute family, so a compute context and a raster context only need the second
+// submitted to wait for the first to pass a buffer between them. Other buffers are exclusive to one family and
+// cross with releaseToOtherQueue() in the context that last used them and acquireFromOtherQueue() in the next.
 class GpuRecordContext {
 public:
     // Without a pool the context cannot hand out scratch buffers; without a pipeline cache it cannot
@@ -48,23 +49,40 @@ public:
     // work as a compute context's. When the graphics family is not the compute family, textures stay with the
     // compute family where they are uploaded: such a context refuses texture(), cachedTexture() and texture
     // bindings, as it refuses acquireFromTransfer(). Fails with VK_ERROR_FEATURE_NOT_PRESENT when the device
-    // lacks GpuDeviceInfo::rasterFloatBlend. Without a pipeline cache the context builds its own raster pipelines.
+    // lacks both GpuDeviceInfo::rasterFloatBlend and GpuDeviceInfo::rasterVisibility. Without a pipeline cache
+    // the context builds its own raster pipelines.
     static GpuStatus createRaster(GpuKernelRegistry& registry, std::unique_ptr<GpuRecordContext>& out,
                                   GpuBufferPool* pool = nullptr, GpuPipelineCache* pipelines = nullptr,
                                   GpuTextureCache* textures = nullptr);
 
     bool isRaster() const { return queue_ == QueueKind::Graphics; }
 
+    // The registry the context's kernel and raster ids are looked up in.
+    GpuKernelRegistry& registry() const { return registry_; }
+
+    // The colour and depth attachments of the pass open between beginRaster() and endRaster(); null outside one,
+    // and the depth one also in a pass without depth.
+    const GpuTexture* rasterAttachment() const { return rasterTarget_; }
+    const GpuTexture* rasterDepthAttachment() const { return rasterDepth_; }
+
     // Makes every later dispatch and draw, and every chunk of an indirect draw, first call `aborted`, and fail
     // with GpuStatus::aborted set once it returns true; from then on the context records nothing, and submit()
     // and submitAndWait() run none of its commands and fail with GpuStatus::aborted set. Empty removes the check.
     void setAbortCheck(std::function<bool()> aborted);
 
-    // Starts rendering into `attachment`, a GpuTexture::createAttachment() texture that outlives the
-    // context's work, cleared to `clear` (one value per channel, the first for R32_SFLOAT). Storage and
-    // transfer writes recorded before it are visible to the draws. Until endRaster() the context records only
-    // draws. Raster contexts only.
-    GpuStatus beginRaster(const GpuTexture& attachment, const std::array<float, 4>& clear);
+    // Starts rendering into `attachment`, a float GpuTexture::createAttachment() texture that outlives the
+    // context's work, cleared to `clear` (one value per channel, the first for R32_SFLOAT). With `depth`, a
+    // GpuTexture::createDepthAttachment() texture of the same extent that also outlives the work, cleared to
+    // `depthClear`, the pass's draws test and write depth with GpuRasterDepth::Less; without, they test none.
+    // Storage and transfer writes recorded before it are visible to the draws. Until endRaster() the context
+    // records only draws. Raster contexts only.
+    GpuStatus beginRaster(const GpuTexture& attachment, const std::array<float, 4>& clear,
+                          const GpuTexture* depth = nullptr, float depthClear = 1.0f);
+
+    // The same for a uint attachment (R32G32_UINT or R32G32B32A32_UINT), whose texels are ids rather than
+    // values, cleared to `clear`. A separate name, since a braced clear would otherwise fit either.
+    GpuStatus beginRasterUint(const GpuTexture& attachment, const std::array<uint32_t, 4>& clear,
+                              const GpuTexture* depth = nullptr, float depthClear = 1.0f);
 
     // Draws vertexCount vertices of instanceCount instances of `raster` with `blend`. `buffers` holds one
     // entry per storage binding of the raster and `push` is exactly its push-constant block.
@@ -78,23 +96,24 @@ public:
                     vertexCount, instanceCount);
     }
 
-    // Draws the drawCount VkDrawIndexedIndirectCommand of `indirectBuffer`, tightly packed from its start, with
-    // the 32-bit indices of `indexBuffer`. The commands may come from a dispatch recorded before beginRaster().
+    // Draws the drawCount VkDrawIndexedIndirectCommand of `indirectBuffer`, tightly packed from its command
+    // firstCommand on, with the 32-bit indices of `indexBuffer`. The commands may come from a dispatch recorded before beginRaster().
     // indirectBuffer needs VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT and indexBuffer VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-    // drawCount commands must fit in indirectBuffer, which is checked. Nothing bounds what the commands read:
+    // the commands must fit in indirectBuffer, which is checked. Nothing bounds what the commands read:
     // robust buffer access is not enabled, so the caller keeps every command's index range inside indexBuffer
     // and every index inside the vertex data the raster pulls. Recorded as one indirect draw per
     // maxDrawIndirectCount() commands.
     GpuStatus drawIndexedIndirect(GpuRasterId raster, GpuRasterBlend blend, std::span<const GpuBuffer* const> buffers,
                                   std::span<const std::byte> push, const GpuBuffer& indexBuffer,
-                                  const GpuBuffer& indirectBuffer, uint32_t drawCount);
+                                  const GpuBuffer& indirectBuffer, uint32_t drawCount, uint32_t firstCommand = 0);
 
     GpuStatus drawIndexedIndirect(GpuRasterId raster, GpuRasterBlend blend,
                                   std::initializer_list<const GpuBuffer*> buffers, std::span<const std::byte> push,
-                                  const GpuBuffer& indexBuffer, const GpuBuffer& indirectBuffer, uint32_t drawCount)
+                                  const GpuBuffer& indexBuffer, const GpuBuffer& indirectBuffer, uint32_t drawCount,
+                                  uint32_t firstCommand = 0)
     {
         return drawIndexedIndirect(raster, blend, std::span<const GpuBuffer* const>(buffers.begin(), buffers.size()),
-                                   push, indexBuffer, indirectBuffer, drawCount);
+                                   push, indexBuffer, indirectBuffer, drawCount, firstCommand);
     }
 
     // Ends rendering. Storage writes of the draws are visible to later dispatches and copies.
@@ -107,7 +126,8 @@ public:
 
     // The halves of a queue-family ownership transfer of a buffer range between a compute context and a raster
     // context: the context that used the range last releases it, and the one that uses it next, submitted to
-    // wait for the first, acquires it with the same range. Nothing is recorded when both queues are in one family.
+    // wait for the first, acquires it with the same range. Nothing is recorded when both queues are in one family;
+    // on a buffer shared by both families the pair is only a memory barrier.
     GpuStatus releaseToOtherQueue(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes);
     GpuStatus acquireFromOtherQueue(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes);
     ~GpuRecordContext();
@@ -160,8 +180,15 @@ public:
     GpuStatus cachedTexture(const std::string& key, const GpuTextureDesc& desc, std::span<const float> texels,
                             const GpuTexture*& out);
 
-    // Orders earlier dispatches' storage writes before later dispatches' storage reads and writes.
+    // Orders earlier dispatches' storage writes before later dispatches' storage reads and writes, and before the
+    // predicate reads of later conditional blocks.
     void computeBarrier();
+
+    // Opens a block whose dispatches the device discards unless the 32-bit word at `offset` in `predicate` is
+    // non-zero when it reaches the block; copies, fills and barriers in it still run. Blocks do not nest and must
+    // end before the command buffer is submitted. Needs GpuDevice::supportsConditionalRendering().
+    GpuStatus beginConditional(const GpuBuffer& predicate, VkDeviceSize offset);
+    void endConditional();
 
     // A device buffer of at least `size` bytes from the pool, held until the context is destroyed so
     // it outlives the recorded work that uses it. Its contents are undefined.
@@ -193,8 +220,8 @@ public:
     // without multiDrawIndirect does; 0 removes the cap.
     static void setMaxDrawIndirectCountForTests(uint32_t count);
 
-    // Records a write of `data` into dst at `offset`, visible to later dispatches. Both offset and size
-    // must be multiples of 4, and the size at most 65536 bytes.
+    // Records a write of `data` into dst at `offset`, visible to later dispatches and, on a raster context,
+    // to later draws. Both offset and size must be multiples of 4, and the size at most 65536 bytes.
     GpuStatus updateBuffer(const GpuBuffer& dst, VkDeviceSize offset, std::span<const std::byte> data);
 
     // The compute-side halves of the ownership transfers of uploads and downloads made with
@@ -326,6 +353,8 @@ private:
     GpuStatus bindRaster(const char* where, GpuRasterId raster, GpuRasterBlend blend,
                          std::span<const GpuBuffer* const> buffers, std::span<const std::byte> push);
     GpuStatus rasterPipeline(GpuRasterId raster, GpuRasterBlend blend, std::shared_ptr<GpuRasterPipeline>& out);
+    GpuStatus openRaster(const char* where, const GpuTexture& attachment, const VkClearColorValue& clear,
+                         const GpuTexture* depth, float depthClear);
     GpuStatus rasterDescriptorSet(VkDescriptorSetLayout layout, uint32_t storageBuffers, VkDescriptorSet& out);
     void ownershipBarrier(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes, bool release);
 
@@ -360,6 +389,9 @@ private:
     GpuBuffer* accelScratch_ = nullptr;
     std::vector<FinishedBatch> finished_;
     uint64_t work_ = 0;
+    // Barriers name the conditional-rendering stage only where the device and the queue support it.
+    bool conditionalStages() const;
+
     bool open_ = false;
     bool outOfMemory_ = false;
     // The work was handed to the device to retire, which ends the registry's recording for it.
@@ -368,10 +400,15 @@ private:
     const QueueKind queue_;
     std::function<bool()> abortCheck_;
     bool aborted_ = false;
+    // A conditional block is open on cmd_.
+    bool conditional_ = false;
     const GpuTexture* rasterTarget_ = nullptr;
+    // The open pass's depth attachment, which makes its draws use GpuRasterDepth::Less.
+    const GpuTexture* rasterDepth_ = nullptr;
     const GpuTexture* rendered_ = nullptr;
     std::vector<std::shared_ptr<GpuRasterPipeline>> rasterPipelines_;
-    std::map<std::tuple<uint32_t, VkFormat, GpuRasterBlend>, std::shared_ptr<GpuRasterPipeline>> ownRasters_;
+    std::map<std::tuple<uint32_t, VkFormat, GpuRasterBlend, GpuRasterDepth>, std::shared_ptr<GpuRasterPipeline>>
+        ownRasters_;
     PFN_vkCmdPushDescriptorSetKHR pushDescriptorFn_ = nullptr;
     std::vector<VkDescriptorPool> descriptorPools_;
 };

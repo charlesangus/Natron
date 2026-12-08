@@ -37,6 +37,7 @@
 
 #include <QSize>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <QOpenGLWidget>
 
@@ -185,6 +186,8 @@ public:
                                             bool isFirstTile,
                                             TexturePtr* texture) OVERRIDE FINAL;
     virtual void setDisplayedEdgeMode(int textureIndex, EdgeMode mode) OVERRIDE FINAL;
+    virtual void setRefinementOverlay(int textureIndex, int samples, int targetSamples, bool paused) OVERRIDE FINAL;
+    virtual void setRefinementPaused(int textureIndex, bool paused) OVERRIDE FINAL;
     virtual void endTransferBufferFromRAMToGPU(int textureIndex,
                                                const TexturePtr& texture,
                                                const ImagePtr& image,
@@ -199,11 +202,9 @@ public:
                                                bool recenterViewer,
                                                const Point& viewportCenter,
                                                bool isPartialRect) OVERRIDE FINAL;
-    virtual void setLastRenderedDeepImage(int textureIndex, unsigned int mipmapLevel, const DeepImagePtr& deepImage) OVERRIDE FINAL;
 #ifdef NATRON_HAVE_GPU
     virtual ViewerHandoffRung handoffRung() const OVERRIDE FINAL;
-    virtual ViewerHandoffResult prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& processor,
-                                               ViewerHandoffFormat format) OVERRIDE FINAL;
+    virtual ViewerHandoffPrepareFn handoffPreparer() OVERRIDE FINAL;
     virtual ViewerHandoffResult transferDeviceImageToGPU(const GpuDeviceImagePtr& root,
                                                          const TextureRect& roiRounded,
                                                          const RectI& roi,
@@ -348,6 +349,38 @@ public:
     void getProjection(double *zoomLeft, double *zoomBottom, double *zoomFactor, double *zoomAspectRatio) const;
 
     void setProjection(double zoomLeft, double zoomBottom, double zoomFactor, double zoomAspectRatio);
+
+    /**
+     * @brief Frames the colour space inset's cloud and pins when the pointer is over it; returns
+     * whether it was.
+     **/
+    bool frameColorSpaceViewUnderPointer();
+
+    /**
+     * @brief Whether keys belong to the colour space inset: the pointer is over it or a drag that
+     * started in it is running.
+     **/
+    bool isColorSpaceInsetUnderPointer() const;
+
+    /**
+     * @brief A read-only summary of the colour space inset for scripts (see ColorSpaceView::state()),
+     * empty while no inset is drawn.
+     **/
+    Q_INVOKABLE QVariantMap colorSpaceViewState() const;
+
+    /**
+     * @brief Where working-space colour (r, g, b) sits in the colour space view (see
+     * ColorSpaceView::probe()), empty while no inset is drawn.
+     **/
+    Q_INVOKABLE QVariantMap colorSpaceViewProbe(double r,
+                                                double g,
+                                                double b) const;
+
+    /**
+     * @brief The 2D pan and zoom as getProjection() gives them: left, bottom, factor and aspect
+     * ratio, for scripts.
+     **/
+    Q_INVOKABLE QVariantList viewProjection() const;
 
     // Shows or hides the RoI the viewer node's knobs enable; rendering follows the knobs.
     void setUserRoIEnabled(bool b);
@@ -505,30 +538,15 @@ public:
     bool getColorAtRect(const RectD& rect, // rectangle in canonical coordinates
                         int textureIndex, float* r, float* g, float* b, float* a, unsigned int* mipmapLevel);
 
-    /**
-     * @brief Get the raw deep samples of the currently displayed image at position x,y, in
-     * CANONICAL COORDINATES, exactly as the source stores them (see DeepFlatten::getSamplesAtPixel()).
-     * Unlike getColorAt() this never substitutes another mipmap level: samples taken at the wrong
-     * scale are not an approximation of the right ones, so there is nothing until the level being
-     * displayed has been rendered.
-     * @return true if the displayed image is deep, has been rendered at the current mipmap level
-     * and x,y lies inside it; samples may then still be empty for a pixel holding none.
-     **/
-    bool getDeepSamplesAt(double x, double y, int textureIndex, std::vector<std::string>* channelNames,
-                          std::vector<DeepSample>* samples) const WARN_UNUSED_RETURN;
-
-    /**
-     * @brief True if the last frame transferred to this texture came from deep data, whatever
-     * mipmap level it was rendered at.
-     **/
-    bool isLastRenderedImageDeep(int textureIndex) const WARN_UNUSED_RETURN;
-
     virtual unsigned int getCurrentMipmapLevel() const OVERRIDE FINAL;
 
     ///same as getMipmapLevel but with the zoomFactor taken into account
     unsigned int getMipmapLevelCombinedToZoomFactor() const WARN_UNUSED_RETURN;
 
     virtual int getCurrentlyDisplayedTime() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // The frame texture textureIndex (0 for A, 1 for B) shows; false when it shows no image.
+    bool getDisplayedTextureTime(int textureIndex, int* time) const WARN_UNUSED_RETURN;
 
     QPointF toZoomCoordinates(const QPointF& position) const;
 
@@ -583,6 +601,17 @@ private:
     virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;
     virtual void tabletEvent(QTabletEvent* e) OVERRIDE FINAL;
     virtual bool event(QEvent* e) OVERRIDE FINAL;
+
+    /**
+     * @brief Points the colour space inset at the first ColorWarp, in overlay order, whose Show 3D
+     * View is on, and places it in that node's corner; hides it when there is none.
+     **/
+    void refreshColorSpaceInset();
+
+    /**
+     * @brief Whether the pointer at widgetPos, in logical pixels, is over the colour space inset.
+     **/
+    bool isOverColorSpaceInset(const QPointF& widgetPos) const;
 
     /**
      *@brief initializes OpenGL context related stuff. This is called once after widget creation.
@@ -678,6 +707,9 @@ private:
      **/
     void drawPersistentMessage();
 
+    // The height in widget pixels of the banner drawPersistentMessage() draws for the messages held.
+    double persistentMessageBannerHeight() const;
+
     bool isNearByUserRoITopEdge(const RectD & roi,
                                 const QPointF & zoomPos,
                                 double zoomScreenPixelWidth,
@@ -716,13 +748,6 @@ private:
                                              int texIndex);
     void updateRectangleColorPicker();
     void updateRectangleColorPickerInternal(bool pickOutput);
-
-    /**
-     * @brief Refreshes the info bar's deep sample label for the pixel at x,y in canonical
-     * coordinates. picked is whether getColorAt() succeeded there, so the label can show a dash
-     * rather than probe a point the colour picker itself rejected.
-     **/
-    void updateDeepProbe(int textureIndex, double x, double y, bool picked);
 
     /**
      * @brief X and Y are in widget coords!

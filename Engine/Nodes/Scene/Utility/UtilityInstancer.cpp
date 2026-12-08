@@ -41,6 +41,7 @@
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/imaging/hd/tokens.h>
 
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 
@@ -199,6 +200,7 @@ UtilityInstancer::Sync(HdSceneDelegate* delegate,
                        HdRenderParam* /*renderParam*/,
                        HdDirtyBits* dirtyBits)
 {
+    const utilityProfile::Scope syncTimed(utilityProfile::Stage::InstancerSync);
     if (*dirtyBits & HdChangeTracker::DirtyVisibility) {
         _visible = delegate->GetVisible(GetId());
     }

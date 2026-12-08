@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -42,7 +43,9 @@
 namespace gpu {
 class GpuBufferPool;
 class GpuDevice;
+struct GpuDeviceInfo;
 class GpuKernelRegistry;
+class GpuPipelineCache;
 class GpuRuntime;
 }
 
@@ -89,9 +92,12 @@ class WavefrontGpu : public WavefrontExecutor {
 public:
     // runtimeHold, when given, is kept by the device films the executor leaves in the render buffers. Creates every
     // pipeline, which the driver compiles in the call, so it can take seconds and has no stop of its own.
+    // pipelines, when given, keeps Raster mode's graphics pipelines from frame to frame; without it each pass
+    // builds its own. It must outlive the executor.
     WavefrontGpu(gpu::GpuKernelRegistry& registry,
                  gpu::GpuBufferPool& pool,
-                 const std::shared_ptr<void>& runtimeHold = std::shared_ptr<void>());
+                 const std::shared_ptr<void>& runtimeHold = std::shared_ptr<void>(),
+                 gpu::GpuPipelineCache* pipelines = nullptr);
     virtual ~WavefrontGpu();
 
     // Waits up to timeout for the warm-ups of executors gone before them to end on device; false if some still run.
@@ -108,6 +114,9 @@ public:
                         const std::atomic<bool>& stop,
                         int threads) OVERRIDE;
 
+    // Waits for the passes render() left running; false when stop ended the wait or the device failed.
+    virtual bool finishPasses(const std::atomic<bool>& stop) OVERRIDE;
+
     // Why the last render() returned false, or the reason the executor cannot run at all.
     Tracer::Outcome status() const;
 
@@ -118,6 +127,48 @@ public:
     bool deviceLost() const;
 
     std::string deviceName() const;
+
+    // Empty when the device can draw frames in Raster mode, else what it lacks.
+    static std::string missingRasterSupport(const gpu::GpuDeviceInfo& info);
+
+    // The same for this executor's device, or why its Raster mode kernel could not be made.
+    std::string missingRasterSupport() const;
+
+    // Lowers the widest and tallest tile a raster pass draws in one visibility buffer, so that tests split small
+    // frames. Never raises it past the device's image limit; 0 removes the limit.
+    void limitRasterTile(std::uint32_t texels);
+
+    // Makes a Raster frame whose camera hits alone decide its pixels resolve its cutouts and shade its lights and
+    // bounces anyway, as any other frame does, so that tests compare the two.
+    void alwaysTraceRasterFrames(bool on);
+
+    // Takes every pass left running to have kept the device busy `nsPerWork` nanoseconds per kernel thread instead
+    // of reading its timestamps, so that tests decide how passes batch whatever else loads the device. 0 goes
+    // back to timing them.
+    void fixPassTimeForTesting(double nsPerWork);
+
+    // The device time per kernel thread learned, or fixed, for the passes of Raster frames, or of Ray frames;
+    // 0 before any was timed.
+    double passTimeForTesting(bool raster) const;
+
+    // Whether the last render() drew a Raster frame from its camera hits alone: every surface unlit, or nothing
+    // lighting it and no bounce, so that no structure was built, no ray traced, and its cutouts were left undrawn
+    // by the visibility pass.
+    bool drewUntraced() const;
+
+    // The compute and graphics queue submissions the last render() drew its pass in, the uploads of the scene and
+    // of the frame's settings aside.
+    std::size_t submissions() const;
+
+    // What the executor's tracer has built and refit since it was made.
+    Tracer::Stats tracerStats() const;
+
+    // The shading tables, the texels and their addresses aside, uploaded since the executor was made.
+    std::size_t shadeTablesUploaded() const;
+    // The scenes since the executor was made whose shading tables were all as before, so that none went up.
+    std::size_t shadeTableSetsKept() const;
+    // The batches since the executor was made recorded into the submission of the batches before them.
+    std::size_t batchesJoined() const;
 
 private:
     struct Implementation;

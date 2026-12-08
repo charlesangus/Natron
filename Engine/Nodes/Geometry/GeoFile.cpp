@@ -132,8 +132,27 @@ nearestRecordedFile(const std::vector<SequenceFile>& files,
 }
 
 bool
+readNativeFile(const std::string& path,
+               GeoDetailConstPtr* detail,
+               std::string* error)
+{
+    try {
+        *detail = std::make_shared<const GeoDetail>(geoFileRead(path));
+    } catch (const std::exception& e) {
+        if (error) {
+            *error = e.what();
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+bool
 readPinnedFile(const std::string& path,
                const FileIdentity& pinned,
+               const GeoFile::ReadFunc& readFile,
                GeoDetailConstPtr* detail,
                std::string* error)
 {
@@ -145,13 +164,7 @@ readPinnedFile(const std::string& path,
         return false;
     }
     GeoDetailConstPtr read;
-    try {
-        read = std::make_shared<const GeoDetail>(geoFileRead(path));
-    } catch (const std::exception& e) {
-        if (error) {
-            *error = e.what();
-        }
-
+    if (!readFile(path, &read, error)) {
         return false;
     }
     // A file rewritten in place while it was mapped may have decoded as either version.
@@ -303,16 +316,18 @@ GeoFile::invalidatePatternIfCovered(const std::string& pattern,
     return false;
 }
 
+namespace {
 bool
-GeoFile::readFrame(EffectInstance* effect,
-                   const std::string& pattern,
-                   GeoFileMissingFrameEnum missing,
-                   int frame,
-                   ViewIdx view,
-                   GeoDetailConstPtr* detail,
-                   std::string* error)
+readFrameWith(EffectInstance* effect,
+              const std::string& pattern,
+              GeoFileMissingFrameEnum missing,
+              int frame,
+              ViewIdx view,
+              const GeoFile::ReadFunc& read,
+              GeoDetailConstPtr* detail,
+              std::string* error)
 {
-    std::string path = resolvePath(effect, pattern, frame, view);
+    std::string path = GeoFile::resolvePath(effect, pattern, frame, view);
     if (path.empty()) {
         *detail = std::make_shared<const GeoDetail>(GeoDetailBuilder().finish());
 
@@ -322,7 +337,7 @@ GeoFile::readFrame(EffectInstance* effect,
     FileStampRegistry& registry = FileStampRegistry::instance();
     std::shared_ptr<const std::vector<SequenceFile>> files;
     FileIdentity pinned;
-    if (isFrameSequencePattern(pattern)) {
+    if (GeoFile::isFrameSequencePattern(pattern)) {
         files = registry.sequenceFiles(pattern);
         const SequenceFile* recorded = files ? recordedFile(*files, path) : nullptr;
         if (recorded) {
@@ -368,7 +383,159 @@ GeoFile::readFrame(EffectInstance* effect,
         }
     }
 
-    return readPinnedFile(path, pinned, detail, error);
+    return readPinnedFile(path, pinned, read, detail, error);
+}
+} // anonymous namespace
+
+bool
+GeoFile::readFrame(EffectInstance* effect,
+                   const std::string& pattern,
+                   GeoFileMissingFrameEnum missing,
+                   int frame,
+                   ViewIdx view,
+                   GeoDetailConstPtr* detail,
+                   std::string* error)
+{
+    return readFrameWith(effect, pattern, missing, frame, view, readNativeFile, detail, error);
+}
+
+bool
+GeoFile::readFrameAt(EffectInstance* effect,
+                     const std::string& pattern,
+                     const ReadTimeDomain::Settings& settings,
+                     double time,
+                     ViewIdx view,
+                     const ReadFunc& read,
+                     GeoDetailConstPtr* detail,
+                     std::string* error)
+{
+    const auto fail = [error](const std::string& message) {
+        if (error) {
+            *error = message;
+        }
+
+        return false;
+    };
+    const auto empty = [detail]() {
+        *detail = std::make_shared<const GeoDetail>(GeoDetailBuilder().finish());
+
+        return true;
+    };
+
+    if (pattern.empty()) {
+        return empty();
+    }
+    ReadTimeDomain::Result target;
+    if (isFrameSequencePattern(pattern)) {
+        const ReadTimeDomain::RangeTime mapped = ReadTimeDomain::mapIntoRange(time - ReadTimeDomain::effectiveTimeOffset(settings),
+                                                                              settings.firstFrame, settings.lastFrame, settings.before, settings.after);
+        if (mapped.kind == ReadTimeDomain::RangeTime::eWithin) {
+            const int frame = (int)std::floor(mapped.time + 0.5);
+            const std::shared_ptr<const std::vector<SequenceFile>> files = FileStampRegistry::instance().sequenceFiles(pattern);
+            const std::set<int> frames = files ? existingFrames(*files, view) : std::set<int>();
+            const std::string path = resolvePath(effect, pattern, frame, view);
+            // A frame written since the sequence was stamped is not read in place of the nearest.
+            if (!frames.count(frame) && FileStampRegistry::statNow(path).exists) {
+                return fail(FileStampRegistry::changedOnDiskMessage(path));
+            }
+            target = ReadTimeDomain::resolve(time, settings, frames);
+            if (target.kind == ReadTimeDomain::Result::eError) {
+                return fail(settings.onMissingFrame == ReadTimeDomain::eMissingError
+                                ? "Geometry file '" + path + "' does not exist"
+                                : "Geometry file '" + path + "' does not exist, and no frame of the sequence near it does either");
+            }
+        } else {
+            target = ReadTimeDomain::resolve(time, settings, std::set<int>());
+        }
+    } else {
+        target = ReadTimeDomain::resolveStill(time, settings);
+    }
+
+    switch (target.kind) {
+    case ReadTimeDomain::Result::eBlack:
+        return empty();
+    case ReadTimeDomain::Result::eError:
+        return fail(target.message);
+    case ReadTimeDomain::Result::eFile:
+        break;
+    }
+
+    return readFrameWith(effect, pattern, eGeoFileMissingFrameError, target.frame, view, read, detail, error);
+}
+
+bool
+GeoFile::isFrameVarying(const std::string& pattern,
+                        const ReadTimeDomain::Settings& settings)
+{
+    // The geometry cache keys on time only for frame-varying nodes; without this every frame of a
+    // sequence would be served the first frame's geometry. A single file differs across frames
+    // only where the time domain makes frames outside its range empty or errors.
+    const auto variesOutside = [](ReadTimeDomain::BeforeAfter mode) {
+        return (mode == ReadTimeDomain::eBeforeAfterBlack) || (mode == ReadTimeDomain::eBeforeAfterError);
+    };
+
+    return isFrameSequencePattern(pattern) || variesOutside(settings.before) || variesOutside(settings.after);
+}
+
+void
+GeoFile::frameRange(const std::string& pattern,
+                    const ReadTimeDomain::Settings& settings,
+                    double* first,
+                    double* last)
+{
+    if (pattern.empty()) {
+        *first = std::numeric_limits<int>::min();
+        *last = std::numeric_limits<int>::max();
+
+        return;
+    }
+    const ReadTimeDomain::FrameRange range = ReadTimeDomain::outputRange(settings);
+    *first = range.min;
+    *last = range.max;
+}
+
+void
+GeoFile::refreshOriginalFrameRange(const KnobIntPtr& range,
+                                   const std::string& pattern)
+{
+    if (!range || pattern.empty()) {
+        return;
+    }
+    // Read's rule: a single file, or a sequence with no frame on disk, is frame 1.
+    int first = 1;
+    int last = 1;
+    if (isFrameSequencePattern(pattern)) {
+        const std::shared_ptr<const std::vector<SequenceFile>> files = FileStampRegistry::instance().sequenceFiles(pattern);
+        const std::set<int> frames = files ? existingFrames(*files, ViewIdx(0)) : std::set<int>();
+        if (!frames.empty()) {
+            first = *frames.begin();
+            last = *frames.rbegin();
+        }
+    }
+    if ((range->getValue(0) != first) || (range->getValue(1) != last)) {
+        range->setValues(first, last, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+    }
+}
+
+void
+GeoFile::reloadPattern(EffectInstance* effect,
+                       const KnobFilePtr& file,
+                       const std::string& pattern)
+{
+    // The file knob stamps its value as written, which differs from the pattern for a $F name.
+    if (!pattern.empty()) {
+        FileStampRegistry::instance().invalidate(pattern);
+    }
+    if (file) {
+        file->reloadFile();
+        if (!pattern.empty() && (pattern != file->getResolvedPath())) {
+            KnobFile::reloadNodesReadingFiles(std::vector<std::string>(1, pattern), effect);
+        }
+    }
+    NodePtr node = effect ? effect->getNode() : NodePtr();
+    if (node) {
+        node->markHashDirty();
+    }
 }
 
 GeoFile::GeoFile(NodePtr node)
@@ -424,28 +591,7 @@ GeoFile::currentPattern() const
 void
 GeoFile::refreshOriginalFrameRange()
 {
-    const KnobIntPtr range = _originalFrameRange.lock();
-    if (!range) {
-        return;
-    }
-    const std::string pattern = currentPattern();
-    if (pattern.empty()) {
-        return;
-    }
-    // Read's rule: a single file, or a sequence with no frame on disk, is frame 1.
-    int first = 1;
-    int last = 1;
-    if (isFrameSequencePattern(pattern)) {
-        const std::shared_ptr<const std::vector<SequenceFile>> files = FileStampRegistry::instance().sequenceFiles(pattern);
-        const std::set<int> frames = files ? existingFrames(*files, ViewIdx(0)) : std::set<int>();
-        if (!frames.empty()) {
-            first = *frames.begin();
-            last = *frames.rbegin();
-        }
-    }
-    if ((range->getValue(0) != first) || (range->getValue(1) != last)) {
-        range->setValues(first, last, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
-    }
+    refreshOriginalFrameRange(_originalFrameRange.lock(), currentPattern());
 }
 
 void
@@ -472,15 +618,7 @@ void
 GeoFile::getFrameRange(double* first,
                        double* last)
 {
-    if (currentPattern().empty()) {
-        *first = std::numeric_limits<int>::min();
-        *last = std::numeric_limits<int>::max();
-
-        return;
-    }
-    const ReadTimeDomain::FrameRange range = ReadTimeDomain::outputRange(_timeDomain.settingsAt(0.));
-    *first = range.min;
-    *last = range.max;
+    frameRange(currentPattern(), _timeDomain.settingsAt(0.), first, last);
 }
 
 bool
@@ -505,22 +643,7 @@ GeoFile::knobChanged(KnobI* k,
     if (!reload || (k != reload.get())) {
         return false;
     }
-    // The file knob stamps its value as written, which differs from the pattern for a $F name.
-    const std::string pattern = currentPattern();
-    if (!pattern.empty()) {
-        FileStampRegistry::instance().invalidate(pattern);
-    }
-    const KnobFilePtr file = _file.lock();
-    if (file) {
-        file->reloadFile();
-        if (!pattern.empty() && (pattern != file->getResolvedPath())) {
-            KnobFile::reloadNodesReadingFiles(std::vector<std::string>(1, pattern), this);
-        }
-    }
-    NodePtr node = getNode();
-    if (node) {
-        node->markHashDirty();
-    }
+    reloadPattern(this, _file.lock(), currentPattern());
     refreshOriginalFrameRange();
 
     return true;
@@ -551,14 +674,7 @@ GeoFile::getPreferredMetadataAt(double time,
                                 ViewIdx /*view*/,
                                 NodeMetadata& metadata)
 {
-    // The geometry cache keys on time only for frame-varying nodes; without this every frame of a
-    // sequence would be served the first frame's geometry. A single file differs across frames
-    // only where the time domain makes frames outside its range empty or errors.
-    const ReadTimeDomain::Settings settings = _timeDomain.settingsAt(time);
-    const auto variesOutside = [](ReadTimeDomain::BeforeAfter mode) {
-        return (mode == ReadTimeDomain::eBeforeAfterBlack) || (mode == ReadTimeDomain::eBeforeAfterError);
-    };
-    metadata.setIsFrameVarying(isFrameSequencePattern(currentPattern()) || variesOutside(settings.before) || variesOutside(settings.after));
+    metadata.setIsFrameVarying(isFrameVarying(currentPattern(), _timeDomain.settingsAt(time)));
 
     return eStatusOK;
 }
@@ -568,61 +684,13 @@ GeoFile::renderGeometry(const GeoRenderActionArgs& args,
                         GeoDetailConstPtr* outputDetail,
                         std::string* errorMessage)
 {
-    const std::string pattern = currentPattern();
-    const ReadTimeDomain::Settings settings = _timeDomain.settingsAt(args.time);
-    const auto fail = [errorMessage](const std::string& message) {
+    std::string error;
+    if (!readFrameAt(this, currentPattern(), _timeDomain.settingsAt(args.time), args.time, args.view, readNativeFile, outputDetail, &error)) {
         if (errorMessage) {
-            *errorMessage = message;
+            *errorMessage = error;
         }
 
         return eStatusFailed;
-    };
-    const auto empty = [outputDetail]() {
-        *outputDetail = std::make_shared<const GeoDetail>(GeoDetailBuilder().finish());
-
-        return eStatusOK;
-    };
-
-    if (pattern.empty()) {
-        return empty();
-    }
-    ReadTimeDomain::Result target;
-    if (isFrameSequencePattern(pattern)) {
-        const ReadTimeDomain::RangeTime mapped = ReadTimeDomain::mapIntoRange(args.time - ReadTimeDomain::effectiveTimeOffset(settings),
-                                                                              settings.firstFrame, settings.lastFrame, settings.before, settings.after);
-        if (mapped.kind == ReadTimeDomain::RangeTime::eWithin) {
-            const int frame = (int)std::floor(mapped.time + 0.5);
-            const std::shared_ptr<const std::vector<SequenceFile>> files = FileStampRegistry::instance().sequenceFiles(pattern);
-            const std::set<int> frames = files ? existingFrames(*files, args.view) : std::set<int>();
-            const std::string path = resolvePath(this, pattern, frame, args.view);
-            // A frame written since the sequence was stamped is not read in place of the nearest.
-            if (!frames.count(frame) && FileStampRegistry::statNow(path).exists) {
-                return fail(FileStampRegistry::changedOnDiskMessage(path));
-            }
-            target = ReadTimeDomain::resolve(args.time, settings, frames);
-            if (target.kind == ReadTimeDomain::Result::eError) {
-                return fail(settings.onMissingFrame == ReadTimeDomain::eMissingError
-                                ? "Geometry file '" + path + "' does not exist"
-                                : "Geometry file '" + path + "' does not exist, and no frame of the sequence near it does either");
-            }
-        } else {
-            target = ReadTimeDomain::resolve(args.time, settings, std::set<int>());
-        }
-    } else {
-        target = ReadTimeDomain::resolveStill(args.time, settings);
-    }
-
-    switch (target.kind) {
-    case ReadTimeDomain::Result::eBlack:
-        return empty();
-    case ReadTimeDomain::Result::eError:
-        return fail(target.message);
-    case ReadTimeDomain::Result::eFile:
-        break;
-    }
-    std::string error;
-    if (!readFrame(this, pattern, eGeoFileMissingFrameError, target.frame, args.view, outputDetail, &error)) {
-        return fail(error);
     }
 
     return eStatusOK;

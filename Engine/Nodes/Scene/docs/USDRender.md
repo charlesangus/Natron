@@ -38,11 +38,65 @@ and lights:
 The settings for all of these are on the Natron Utility tab of
 USDRenderSettings. `depth.Z` and `primId.id` match Storm's.
 
+Natron Utility renders any of these AOVs through a RenderVar, each in its own
+layer named after the AOV:
+
+- `Zlinear` and `Zdistance`: the depth along the camera's view axis and the
+  distance from the camera, each in `Z`. Where nothing was hit they are +inf.
+- `P`, `Peye`, `N`, `Ng` and `Neye`: the position and the shading and geometric
+  normals, with the `eye` ones relative to the camera, in `X`, `Y` and `Z`.
+- `uv`, `st` and `primvars:<name>`: the material's texture coordinates and one
+  primvar per render.
+- `motionFwd` and `motionBwd`: the screen-space motion to the next and the
+  previous frame, in `X` and `Y`, measured as Motion Vector Mode says: Pixels
+  Per Frame (the default), Distance (the pixels moved while the shutter is
+  open), Velocity (view-space units per frame) or Normalized (pixels per frame
+  over the width and height). A closed shutter gives zero vectors.
+- `albedo`, `coverage`, `diffuse`, `specular`, `reflection`, `refraction`,
+  `emission`, `shadow` and `lightgroup:<name>`: the surface colour, the share of
+  the pixel the surface covers, the shading lobes and one light group each.
+- `CryptoObject00`, `CryptoMaterial00` and `CryptoAsset00`, with the next two
+  digits for each further pair of ranks: Cryptomatte layers whose `R` and `B`
+  hold the ids of two surfaces seen at the pixel, as floats, and `G` and `A`
+  their coverage. Cryptomatte Depth sets how many ranks a pixel keeps, two per
+  layer; the surfaces with the least coverage are dropped past it.
+
+A Write of the render to EXR carries each Cryptomatte level's name, hash,
+conversion and manifest as the `cryptomatte/<id>/` header attributes
+Cryptomatte readers look for (`<id>` is the first seven hex digits of the MD5
+of the level's name), where the manifest maps every name to the id
+whose bits are read as a float.
+
 Its Device setting picks Auto, GPU or CPU: Auto uses the GPU when it supports
 ray queries and otherwise renders on the CPU, and the node says which device
 rendered and why a render fell back to the CPU. A frame rendered on the GPU
 keeps its `rgba` there, so GPU nodes downstream read it without a copy through
 host memory.
+
+Its Render Mode setting picks Ray or Raster. Ray traces a ray through every
+sample of every pixel. Raster draws the frame Raster Samples times on the GPU,
+each pass at one sub-pixel offset and one moment of the shutter for the whole
+frame, finds the surface each pixel sees from that drawing and traces only
+what follows from it: shading, shadows, reflections, refractions and the
+surfaces seen through cutouts and transparency, as Ray does. It is faster on
+simple scenes, most of all projections with motion blur. The image need not
+match Ray's exactly:
+
+- Motion blur and anti-aliasing come from the passes, so a low Raster Samples
+  steps visibly, a moving object showing as that many copies. With the
+  shutter closed every pass is at the frame's own time.
+- A moving or zooming camera is taken at each pass's time; lights stay at the
+  middle of the shutter.
+- Depth, `primId` and `instanceId` take the pixel's heaviest sample, as in
+  Ray; they are never averaged.
+- Large frames are drawn in tiles the GPU can hold.
+
+Raster needs the GPU and the Camera projection. A frame that cannot use it
+renders as Ray and the node warns "Render Mode is Raster, but the frame was
+rendered in Ray mode" with the reason: Device is CPU, the GPU cannot draw the
+visibility buffer Raster needs, or the projection is Spherical, Cylindrical or
+UV Unwrap. On Auto, a scene that does not fit on the GPU falls back to the CPU
+in Ray mode, with the same warning.
 
 Cancelling a Natron Utility render stops it within a fraction of a second, on
 either device: between tiles and within a tile between batches of lights, while
@@ -65,14 +119,31 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
     an error that names it.
 - Renderer (`renderer`): Scene Default, then every render delegate the build
   has. Scene Default, the default, uses the renderer the prim names in
-  `natron:renderer`. A renderer that is not installed is marked unavailable,
+  `natron:renderer`, Natron Utility when it names none (Storm if Natron Utility
+  cannot load here). A renderer that is not installed is marked unavailable,
   and rendering with it is an error that says why.
+- Progressive (`progressive`): on by default. Natron Utility, Cycles and MoonRay
+  show the viewer their image as it gathers samples, each pass replacing the
+  last, until it reaches the samples the render settings ask for; the last pass
+  is the final image. This holds when nodes sit between the USDRender and the
+  viewer too: they compute again for each pass, and the viewer's counter shows
+  the samples of the nearest refining USDRender upstream. Off, the viewer waits
+  for the final samples. Renders for a file always wait for them.
+- Pause Refinement (`pauseRefinement`): holds the viewer on the pass it shows.
+  Turning it off continues from the samples already gathered.
+- Playback Samples (`playbackSamples`): First Pass, the default, shows one quick
+  pass for each frame while playing and refines the frame playback stops on.
+  Final Samples waits for every frame's final samples.
+
+None of these three changes the rendered image, so editing them does not
+restart a render. They are greyed out when the renderer is Storm, which renders
+in one pass.
 
 The renderer is chosen in this order:
 
 1. The Renderer knob, unless it is on Scene Default.
 2. The prim's `natron:renderer`.
-3. Storm.
+3. Natron Utility, or Storm if Natron Utility cannot load.
 
 The prim's attributes in the chosen renderer's namespaces (`cycles:samples`,
 `moonray:sceneVariable:pixel_samples`, ...) are passed to the renderer as its
@@ -95,8 +166,8 @@ The prim's `resolution` and `pixelAspectRatio` set the output format, and its
 
 If the scene has no active prim and Settings Prim is Stage Default, the scene's
 first camera renders the project's format, and the node shows a warning that
-says so. The renderer is then the Renderer knob's choice, or Storm on Scene
-Default, with that renderer's own default settings.
+says so. The renderer is then the Renderer knob's choice, or Natron Utility on
+Scene Default, with that renderer's own default settings.
 
 The node's hash covers only the settings of the renderer it renders with, from
 the prim it renders with. Editing another renderer's tab on a

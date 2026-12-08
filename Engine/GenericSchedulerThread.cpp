@@ -58,6 +58,17 @@ public:
 };
 
 std::atomic<int> idleTransitionDelayMs(0);
+std::atomic<void (*)(GenericSchedulerThread*, GenericSchedulerThread::StopWindowPointEnum)> stopWindowHook(nullptr);
+std::atomic<void (*)(GenericSchedulerThread*, const GenericThreadExecOnMainThreadArgsPtr&)> mainThreadRequestHook(nullptr);
+
+void
+reachStopWindowPoint(GenericSchedulerThread* thread,
+                     GenericSchedulerThread::StopWindowPointEnum point)
+{
+    if (void (*hook)(GenericSchedulerThread*, GenericSchedulerThread::StopWindowPointEnum) = stopWindowHook.load()) {
+        hook(thread, point);
+    }
+}
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 static GenericSchedulerThreadMetaTypesRegistration registration;
@@ -82,6 +93,8 @@ struct GenericSchedulerThreadPrivate
 
     // positive when the user wants to stop the thread, protected by abortRequestedMutex
     int abortRequested;
+    // Whether a request counted in abortRequested also aborts the queued task, protected by abortRequestedMutex
+    bool abortOfQueuedTaskRequested;
     mutable QMutex abortRequestedMutex;
     mutable QWaitCondition abortRequestedCond;
 
@@ -126,6 +139,7 @@ struct GenericSchedulerThreadPrivate
         , startRequestsCond()
         , startRequestsMutex()
         , abortRequested(0)
+        , abortOfQueuedTaskRequested(false)
         , abortRequestedMutex()
         , abortRequestedCond()
         , threadState(GenericSchedulerThread::eThreadStateStopped)
@@ -215,20 +229,31 @@ GenericSchedulerThread::quitThread(bool allowRestarts)
         _imp->lastQuitThreadAllowedRestart = allowRestarts;
     }
 
-    if (getThreadState() == eThreadStateActive) {
-        abortThreadedTask();
-    }
+    reachStopWindowPoint(this, eStopWindowBeforeDroppingTasks);
 
-
-    // Clear any task enqueued and push a fake request
+    // Clear any task enqueued and push a fake request. The thread takes a task and counts as active in one section
+    // of this lock, so the state read in this one is that of a task it took, or the task is dropped here: read
+    // apart, a task taken in between would run unaborted.
     std::list<GenericThreadStartArgsPtr> dropped;
+    bool working = false;
     {
         QMutexLocker k(&_imp->enqueuedTasksMutex);
         dropped.swap(_imp->enqueuedTasks);
+        {
+            // Left here, they go back to the queue behind the stub once the thread is idle, where no stop drops them.
+            QMutexLocker a(&_imp->abortRequestedMutex);
+            dropped.splice(dropped.end(), _imp->queuedTaskWhileProcessingAbort);
+        }
         GenericThreadStartArgsPtr stubArgs = std::make_shared<GenericThreadStartArgs>(true);
         _imp->enqueuedTasks.push_back(stubArgs);
+        working = getThreadState() == eThreadStateActive;
     }
 
+    reachStopWindowPoint(this, eStopWindowTasksDropped);
+
+    if (working) {
+        abortThreadedTask();
+    }
 
     // Wake-up the thread with a fake request
     {
@@ -381,6 +406,18 @@ GenericSchedulerThread::setIdleTransitionDelayForTesting(int milliseconds)
     idleTransitionDelayMs.store(milliseconds);
 }
 
+void
+GenericSchedulerThread::setStopWindowHookForTesting(void (*hook)(GenericSchedulerThread*, StopWindowPointEnum))
+{
+    stopWindowHook.store(hook);
+}
+
+void
+GenericSchedulerThread::setMainThreadRequestHookForTesting(void (*hook)(GenericSchedulerThread*, const GenericThreadExecOnMainThreadArgsPtr&))
+{
+    mainThreadRequestHook.store(hook);
+}
+
 bool
 GenericSchedulerThread::abortThreadedTask(bool keepOldestRender)
 {
@@ -419,11 +456,98 @@ GenericSchedulerThread::abortThreadedTask(bool keepOldestRender)
 }
 
 bool
+GenericSchedulerThread::abortThreadedTaskIfWorking(bool keepOldestRender,
+                                                   bool abortQueuedTask)
+{
+    // startTask() queues the first task before it starts the thread.
+    if (!abortQueuedTask && !isRunning()) {
+        return false;
+    }
+
+    reachStopWindowPoint(this, eStopWindowBeforeReadingWork);
+
+    bool requested = false;
+    bool markedQueued = false;
+    {
+        QMutexLocker k1(&_imp->enqueuedTasksMutex);
+        QMutexLocker k2(&_imp->abortRequestedMutex);
+        const bool working = getThreadState() == eThreadStateActive;
+        const bool abortInProgress = _imp->abortRequested > 0;
+        const bool alreadyAborting = keepOldestRender && abortInProgress;
+        const bool inOrder = tasksQueueBehaviour() == eTaskQueueBehaviorProcessInOrder;
+        GenericThreadStartArgsPtr next;
+        if (working) {
+            if (!alreadyAborting) {
+                ++_imp->abortRequested;
+                requested = true;
+                if (abortQueuedTask && !keepOldestRender) {
+                    _imp->abortOfQueuedTaskRequested = true;
+                }
+            }
+        } else if (abortQueuedTask && !abortInProgress && !_imp->enqueuedTasks.empty()) {
+            next = inOrder ? _imp->enqueuedTasks.front() : _imp->enqueuedTasks.back();
+        }
+        // An abort being processed already ends the running task, and the tasks queued meanwhile then run: an abort
+        // of everything must reach the one taken next. A repeated abort that keeps the oldest render must not, as
+        // that is the render the first one let through.
+        if (abortQueuedTask && abortInProgress && !keepOldestRender) {
+            const std::list<GenericThreadStartArgsPtr>& queuedDuringAbort = _imp->queuedTaskWhileProcessingAbort;
+            if (!queuedDuringAbort.empty()) {
+                next = inOrder ? queuedDuringAbort.front() : queuedDuringAbort.back();
+            } else if (!inOrder && !_imp->enqueuedTasks.empty()) {
+                next = _imp->enqueuedTasks.back();
+            }
+        }
+        // Marked rather than dropped: the task must still reach its stop, which is what queues an output's next
+        // render and releases whoever waits on this one.
+        if (next && !next->isNull()) {
+            next->_abortedBeforeTaken = true;
+            markedQueued = true;
+        }
+    }
+
+    reachStopWindowPoint(this, eStopWindowWorkRead);
+
+    if (requested) {
+        onAbortRequested(keepOldestRender);
+    }
+
+    return requested || markedQueued;
+}
+
+bool
 GenericSchedulerThread::isBeingAborted() const
 {
     QMutexLocker l(&_imp->abortRequestedMutex);
 
     return _imp->abortRequested > 0;
+}
+
+bool
+GenericSchedulerThread::dropPendingTasks(bool* working)
+{
+    reachStopWindowPoint(this, eStopWindowBeforeDroppingTasks);
+
+    std::list<GenericThreadStartArgsPtr> dropped;
+    {
+        QMutexLocker k1(&_imp->enqueuedTasksMutex);
+        QMutexLocker k2(&_imp->abortRequestedMutex);
+        dropped.swap(_imp->enqueuedTasks);
+        dropped.splice(dropped.end(), _imp->queuedTaskWhileProcessingAbort);
+        if (working) {
+            *working = getThreadState() == eThreadStateActive;
+        }
+    }
+
+    reachStopWindowPoint(this, eStopWindowTasksDropped);
+
+    // The start requests of these tasks stay counted: the thread wakes for them, finds no task and goes idle.
+    if (dropped.empty()) {
+        return false;
+    }
+    onQueuedTasksDropped(dropped);
+
+    return true;
 }
 
 bool
@@ -539,6 +663,8 @@ GenericSchedulerThread::run()
         TaskQueueBehaviorEnum behavior = tasksQueueBehaviour();
         ThreadStateEnum state = eThreadStateActive;
         {
+            reachStopWindowPoint(this, eStopWindowBeforeTakingTask);
+
             GenericThreadStartArgsPtr args;
             {
                 QMutexLocker k(&_imp->enqueuedTasksMutex);
@@ -558,14 +684,27 @@ GenericSchedulerThread::run()
                         break;
                     }
                 }
-            }
-            {
+                if (args && args->_abortedBeforeTaken) {
+                    // Flagged as an abort of the running task, so it is cleared once this task returns and cannot
+                    // reach the next one. The tasks behind it go where tasks queued during an abort go, which the
+                    // aborted state keeps rather than discards.
+                    args->_abortedBeforeTaken = false;
+                    QMutexLocker a(&_imp->abortRequestedMutex);
+                    ++_imp->abortRequested;
+                    _imp->queuedTaskWhileProcessingAbort.splice(_imp->queuedTaskWhileProcessingAbort.begin(), _imp->enqueuedTasks);
+                }
+                // A stop that finds the thread idle takes it to have no task but those queued, which it drops: a
+                // task taken must count as active in the same section, or a stop in between misses it and it runs
+                // whole.
                 _imp->setThreadState(eThreadStateActive);
-                Q_EMIT stateChanged( (int)state );
             }
-            
-            
-            if ( args && !args->isNull() ) {
+            const bool taskTaken = args && !args->isNull();
+            if (taskTaken) {
+                reachStopWindowPoint(this, eStopWindowTaskTaken);
+            }
+            Q_EMIT stateChanged((int)state);
+
+            if (taskTaken) {
                 boost_adaptbx::floating_point::follow_software_renderer();
                 // Do the work!
                 state = threadLoopOnce(args);
@@ -586,13 +725,17 @@ GenericSchedulerThread::run()
             state = eThreadStateIdle;
         }
 
+        reachStopWindowPoint(this, eStopWindowStateDecided);
+
         const int delayMs = idleTransitionDelayMs.load();
         if (delayMs > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
         }
 
-        _imp->setThreadState(state);
-        Q_EMIT stateChanged( (int)state );
+        if (state != eThreadStateIdle) {
+            _imp->setThreadState(state);
+            Q_EMIT stateChanged((int)state);
+        }
 
         if (state == eThreadStateStopped) {
             // The thread is now stopped
@@ -609,6 +752,7 @@ GenericSchedulerThread::run()
                 // No later abort settles this queue once the thread is gone.
                 dropped.swap(_imp->queuedTaskWhileProcessingAbort);
                 _imp->abortRequested = 0;
+                _imp->abortOfQueuedTaskRequested = false;
                 _imp->abortRequestedCond.wakeAll();
             }
             if (!dropped.empty()) {
@@ -636,21 +780,47 @@ GenericSchedulerThread::run()
                 if (behavior == eTaskQueueBehaviorProcessInOrder) {
                     _imp->enqueuedTasks.clear();
                 }
-
-                _imp->enqueuedTasks.insert( _imp->enqueuedTasks.end(), _imp->queuedTaskWhileProcessingAbort.begin(), _imp->queuedTaskWhileProcessingAbort.end() );
-                _imp->queuedTaskWhileProcessingAbort.clear();
             } else {
 #ifdef TRACE_GENERIC_SCHEDULER_THREAD
                 qDebug() << getThreadName().c_str() << ": Thread going idle normally.";
 #endif
             }
 
+            const auto markAsAbortedBeforeTaken = [](const GenericThreadStartArgsPtr& next) {
+                if (!next->isNull()) {
+                    next->_abortedBeforeTaken = true;
+                }
+            };
+
+            // An abort of everything that lands after the thread decided to go idle only counts, as the thread still
+            // reads active, and that count is reset here: the task it meant to stop would run whole.
+            if ((state == eThreadStateIdle) && (_imp->abortRequested > 0) && _imp->abortOfQueuedTaskRequested && !_imp->enqueuedTasks.empty()) {
+                markAsAbortedBeforeTaken((behavior == eTaskQueueBehaviorProcessInOrder) ? _imp->enqueuedTasks.front() : _imp->enqueuedTasks.back());
+            }
+
+            // A skipping thread keeps the task queued before an abort of everything, which would then run whole after
+            // the running task was cancelled. A task queued after the abort is newer work and the one taken next.
+            if ((state == eThreadStateAborted) && (behavior == eTaskQueueBehaviorSkipToMostRecent) && _imp->abortOfQueuedTaskRequested && _imp->queuedTaskWhileProcessingAbort.empty() && !_imp->enqueuedTasks.empty()) {
+                markAsAbortedBeforeTaken(_imp->enqueuedTasks.back());
+            }
+
+            // An abort that lands after the thread decided to go idle still counts, so tasks queued until here wait
+            // in the post-abort queue whatever the state: left there, nothing but a later abort would run them. Once
+            // the thread reads idle under this lock, no abort counts and no task goes there.
+            _imp->enqueuedTasks.splice(_imp->enqueuedTasks.end(), _imp->queuedTaskWhileProcessingAbort);
+            if (state == eThreadStateIdle) {
+                _imp->setThreadState(state);
+            }
+
+            _imp->abortOfQueuedTaskRequested = false;
             if (_imp->abortRequested > 0) {
                 _imp->abortRequested = 0;
                 _imp->abortRequestedCond.wakeAll();
             }
         }
-
+        if (state == eThreadStateIdle) {
+            Q_EMIT stateChanged((int)state);
+        }
 
         {
             QMutexLocker l(&_imp->startRequestsMutex);
@@ -732,6 +902,9 @@ GenericSchedulerThreadPrivate::runPendingMainThreadRequest(std::uint64_t request
         args = mainThreadRequestArgs;
     }
 
+    if (void (*hook)(GenericSchedulerThread*, const GenericThreadExecOnMainThreadArgsPtr&) = mainThreadRequestHook.load()) {
+        hook(_p, args);
+    }
     _p->executeOnMainThread(args);
 
     QMutexLocker processLocker(&executingOnMainThreadMutex);

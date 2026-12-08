@@ -35,6 +35,10 @@ KISS_RGB_F = (0.1, 0.9, 0.2)
 # units from where getPosition()/getSize() put them, so the probe overlaps both nodes' edges.
 # Neither node's fill nor a white selected pipe is near the Selection colour.
 STRIP_PAD = 12.0
+# QGraphicsLineItem::Type, which every pipe is.
+LINE_ITEM_TYPE = 6
+# Edge::kHiddenByPreviewDataKey: set on a pipe a drag preview draws in place of.
+HIDDEN_BY_PREVIEW_DATA_KEY = 1
 
 try:
     import NatronEngine
@@ -89,6 +93,36 @@ try:
 
     def near(p, q, tol=1.0):
         return abs(p[0] - q[0]) < tol and abs(p[1] - q[1]) < tol
+
+    def drawn_pipes(graph):
+        """(p1, p2) in scene coordinates for every pipe drawn in the graph."""
+        out = []
+        for it in list(graph.items()):
+            try:
+                if it.type() != LINE_ITEM_TYPE or not it.isVisible() or it.data(HIDDEN_BY_PREVIEW_DATA_KEY):
+                    continue
+                line = it.line()
+                p1 = it.mapToScene(line.p1())
+                p2 = it.mapToScene(line.p2())
+                out.append(((p1.x(), p1.y()), (p2.x(), p2.y())))
+            except RuntimeError:
+                continue
+        return out
+
+    def same_pipes(a, b):
+        rest = list(b)
+        for p in a:
+            match = next((q for q in rest if near(p[0], q[0]) and near(p[1], q[1])), None)
+            if match is None:
+                return False
+            rest.remove(match)
+        return not rest
+
+    def check_preview_matches(graph, label, preview):
+        after = drawn_pipes(graph)
+        report("NOTE %s: preview pipes %r, connected pipes %r" % (label, preview, after))
+        check(same_pipes(preview, after), "%s: the pipes drawn while Ctrl is held are the pipes the kiss leaves "
+              "(%d previewed, %d after)" % (label, len(preview), len(after)))
 
     def show(graph, nodes):
         xs = [box(n)[0] for n in nodes] + [box(n)[0] + box(n)[2] for n in nodes]
@@ -227,9 +261,11 @@ try:
         hits = count_selection_colour(graph, strip)
         check(hits > 0, "input-kiss: with Ctrl the preview pipe is drawn in the Selection colour (%d px)" % hits)
         check(not inputs_from(mover, src), "input-kiss: the preview alone connects nothing")
+        preview = drawn_pipes(graph)
         ctrl_up(graph)
         yield ("sleep", SETTLE_MS)
         check(inputs_from(mover, src) == [0], "input-kiss: releasing Ctrl connects input 0 to the target")
+        check_preview_matches(graph, "input-kiss", preview)
         hits = count_selection_colour(graph, strip)
         check(hits == 0, "input-kiss: the preview is gone once the kiss is made (%d px)" % hits)
         drop = (dest[0] + 150.0, dest[1] + 100.0)
@@ -255,7 +291,10 @@ try:
         ctrl_down(graph, pos)
         yield ("sleep", SETTLE_MS)
         shot(graph, "kiss-03-output-preview")
+        preview = drawn_pipes(graph)
         ctrl_up(graph)
+        yield ("sleep", SETTLE_MS)
+        check_preview_matches(graph, "output-kiss", preview)
         release(graph, pos)
         yield ("sleep", SETTLE_MS)
         check(inputs_from(target, mover) == [0], "output-kiss: the target's input 0 now takes the dragged node")

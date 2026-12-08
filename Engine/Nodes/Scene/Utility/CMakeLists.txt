@@ -14,7 +14,9 @@ slang_add_kernel(utility_raygen_uv ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RayGenUv.
 slang_add_kernel(utility_shade_surface ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ShadeSurface.slang ENTRY utilityShadeSurface CPP)
 slang_add_kernel(utility_shade_lights ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ShadeLights.slang ENTRY utilityShadeLights CPP)
 slang_add_kernel(utility_resolve_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ResolveHits.slang ENTRY utilityResolveHits CPP)
-target_link_libraries(NatronEngine PRIVATE utility_raygen utility_raygen_uv utility_shade_surface utility_shade_lights utility_resolve_hits)
+slang_add_kernel(utility_cryptomatte ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/Cryptomatte.slang ENTRY utilityCryptomatte CPP)
+target_link_libraries(NatronEngine PRIVATE utility_raygen utility_raygen_uv utility_shade_surface utility_shade_lights utility_resolve_hits
+                      utility_cryptomatte)
 
 # Ray queries have no CPU target, so these kernels are SPIR-V only. Slang would add the capability on its own,
 # with a warning that the profile was upgraded.
@@ -28,5 +30,20 @@ if(NATRON_GPU)
     slang_add_kernel(utility_film_clear ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmClear.slang ENTRY utilityFilmClear)
     slang_add_kernel(utility_film_scatter ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmScatter.slang ENTRY utilityFilmScatter)
     slang_add_kernel(utility_film_pack ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmPack.slang ENTRY utilityFilmPack)
-    target_link_libraries(NatronEngine PRIVATE utility_film_clear utility_film_scatter utility_film_pack)
+    slang_add_kernel(utility_film_pick ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmPick.slang ENTRY utilityFilmPick)
+    slang_add_kernel(utility_film_ids ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmIds.slang ENTRY utilityFilmIds)
+    slang_add_kernel(utility_film_aov_pack ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmAovPack.slang ENTRY utilityFilmAovPack)
+    target_link_libraries(NatronEngine PRIVATE utility_film_clear utility_film_scatter utility_film_pack utility_film_pick
+                          utility_film_ids utility_film_aov_pack)
+    # The visibility buffer of Raster mode: GpuTracer registers it with the registry it is given.
+    slang_add_raster(utility_raster_visibility ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterVisibility.slang
+                     VERTEX visibilityVertex FRAGMENT visibilityFragment)
+    target_link_libraries(NatronEngine PRIVATE utility_raster_visibility)
+    # The same, leaving undrawn the texels where a surface has a hole, for frames that trace nothing.
+    slang_add_raster(utility_raster_cutout ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterCutout.slang
+                     VERTEX cutoutVertex FRAGMENT cutoutFragment)
+    target_link_libraries(NatronEngine PRIVATE utility_raster_cutout)
+    # Rebuilds a raster pass's hits from its visibility buffer; device addresses keep it off the CPU.
+    slang_add_kernel(utility_raster_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterHits.slang ENTRY utilityRasterHits)
+    target_link_libraries(NatronEngine PRIVATE utility_raster_hits)
 endif()

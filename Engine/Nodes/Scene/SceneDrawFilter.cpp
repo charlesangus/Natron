@@ -38,7 +38,9 @@
 #define NATRON_SCENEDRAWFILTER_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/imaging/hd/geomSubsetSchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
+#include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
@@ -244,6 +246,47 @@ visibilityLocators()
 }
 
 const HdDataSourceLocatorSet&
+topologyLocators()
+{
+    static const HdDataSourceLocatorSet locators { HdMeshSchema::GetTopologyLocator() };
+
+    return locators;
+}
+
+const HdDataSourceLocatorSet&
+subsetLocators()
+{
+    static const HdDataSourceLocatorSet locators { HdGeomSubsetSchema::GetDefaultLocator() };
+
+    return locators;
+}
+
+// Invisible, so the scene index adapter lists its faces among the mesh topology's invisible ones,
+// as the legacy delegate does for its own such child.
+HdSceneIndexPrim
+facesSubset(const VtIntArray& faces)
+{
+    HdSceneIndexPrim prim;
+    prim.primType = HdPrimTypeTokens->geomSubset;
+    prim.dataSource = HdOverlayContainerDataSource::OverlayedContainerDataSources(
+        invisibleData(),
+        HdRetainedContainerDataSource::New(
+            HdGeomSubsetSchema::GetSchemaToken(),
+            HdGeomSubsetSchema::Builder()
+                .SetType(HdGeomSubsetSchema::BuildTypeDataSource(HdGeomSubsetSchemaTokens->typeFaceSet))
+                .SetIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(faces))
+                .Build()));
+
+    return prim;
+}
+
+std::size_t
+countSet(const std::vector<bool>& bits)
+{
+    return std::size_t(std::count(bits.begin(), bits.end(), true));
+}
+
+const HdDataSourceLocatorSet&
 maskLocators()
 {
     static const HdDataSourceLocatorSet locators { HdInstancerTopologySchema::GetDefaultLocator().Append(HdInstancerTopologySchemaTokens->mask) };
@@ -257,6 +300,59 @@ instanceHiddenBy(RulePtr rule)
 {
     return geometryHiddenBelow(rule);
 }
+
+// How little a rule draws, for the rows of a shared prototype's instances that disagree.
+int
+ruleStrength(SceneDrawFilter::RuleEnum rule)
+{
+    switch (rule) {
+    case SceneDrawFilter::eRuleShow:
+        return 0;
+    case SceneDrawFilter::eRulePassThrough:
+        return 1;
+    case SceneDrawFilter::eRuleHide:
+        return 2;
+    case SceneDrawFilter::eRuleHidden:
+        return 3;
+    }
+
+    return 0;
+}
+
+const SceneDrawFilter::RuleEnum kRulesByStrength[] = {
+    SceneDrawFilter::eRuleShow, SceneDrawFilter::eRulePassThrough, SceneDrawFilter::eRuleHide, SceneDrawFilter::eRuleHidden
+};
+
+// Paths whose rule differs between a and b, either way.
+void
+addDifferences(const SceneDrawFilter::Rules& a,
+               const SceneDrawFilter::Rules& b,
+               std::set<SdfPath>* roots)
+{
+    auto i = a.begin();
+    auto j = b.begin();
+    while ((i != a.end()) || (j != b.end())) {
+        if ((j == b.end()) || ((i != a.end()) && (i->first < j->first))) {
+            roots->insert(i->first);
+            ++i;
+        } else if ((i == a.end()) || (j->first < i->first)) {
+            roots->insert(j->first);
+            ++j;
+        } else {
+            if (i->second != j->second) {
+                roots->insert(i->first);
+            }
+            ++i;
+            ++j;
+        }
+    }
+}
+
+// Bounds the passes over nested native instances, so a cyclic input cannot loop.
+const int kMaxInstanceNesting = 16;
+
+// The epoch of a budget hold not yet stamped, above every real one.
+const unsigned long long kUnstamped = (std::numeric_limits<unsigned long long>::max)();
 } // anon namespace
 
 void
@@ -356,6 +452,51 @@ SceneDrawFilter::applyToRules(const SceneDrawDelta& delta,
     for (const std::string& path : delta.hidden) {
         (*rules)[SdfPath(path)] = eRuleHidden;
     }
+}
+
+std::vector<SdfPath>
+SceneDrawFilter::changedRules(const Rules& before,
+                              const Rules& after)
+{
+    std::vector<SdfPath> changed;
+    Rules::const_iterator was = before.begin();
+    Rules::const_iterator now = after.begin();
+
+    while ((was != before.end()) || (now != after.end())) {
+        if ((now == after.end()) || ((was != before.end()) && (was->first < now->first))) {
+            changed.push_back(was->first);
+            ++was;
+        } else if ((was == before.end()) || (now->first < was->first)) {
+            changed.push_back(now->first);
+            ++now;
+        } else {
+            if (was->second != now->second) {
+                changed.push_back(now->first);
+            }
+            ++was;
+            ++now;
+        }
+    }
+
+    return changed;
+}
+
+SceneDrawFilter::RuleReachEnum
+SceneDrawFilter::ruleChangeReach(const std::vector<SdfPath>& changed,
+                                 const SdfPath& path)
+{
+    if (changed.empty()) {
+        return eRuleReachNone;
+    }
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        if (std::binary_search(changed.begin(), changed.end(), at)) {
+            return eRuleReachAll;
+        }
+    }
+    // SdfPath orders a prefix before every path below it.
+    const std::vector<SdfPath>::const_iterator below = std::upper_bound(changed.begin(), changed.end(), path);
+
+    return ((below != changed.end()) && below->HasPrefix(path)) ? eRuleReachBelow : eRuleReachNone;
 }
 
 SceneDrawFilter::SceneDrawFilter(const HdSceneIndexBaseRefPtr& input)
@@ -488,6 +629,16 @@ SceneDrawFilter::forget(Node* top)
     }
     for (Node* node : doomed) {
         if (node->type == HdPrimTypeTokens->instancer) {
+            if (_admitting) {
+                const auto record = _instancers.find(*node->path);
+                if ((record != _instancers.end()) && !record->second.locations.empty()) {
+                    InstanceAdmission& admission = _removedInstances[*node->path];
+                    admission.clear();
+                    for (std::size_t i = 0; i < record->second.locations.size(); ++i) {
+                        admission.emplace(record->second.locations[i], record->second.waiting[i]);
+                    }
+                }
+            }
             forgetInstancer(*node->path);
         }
         if (node->light) {
@@ -499,6 +650,19 @@ SceneDrawFilter::forget(Node* top)
         }
         if (node->output == eOutputInvisible) {
             --_invisibleCount;
+        }
+        // What the budget made of it stays until the render ends, for it to come back as it was.
+        // Its face subset went with it, so the faces wait apart to be announced again.
+        if (_budgetHolding || hasBudgetLayer()) {
+            const SdfPath& path = *node->path;
+            const auto faced = _budgetFaces.find(path);
+            if (faced != _budgetFaces.end()) {
+                _budgetForgottenFaces[path] = faced->second;
+                _budgetFaces.erase(faced);
+            }
+            if (HdPrimTypeIsGprim(node->type) || (_budgetMasks.count(path) != 0)) {
+                _budgetForgotten.insert(path);
+            }
         }
         _nodes.erase(_nodes.find(*node->path));
     }
@@ -523,17 +687,46 @@ SceneDrawFilter::readInstancer(const SdfPath& path,
                                const HdSceneIndexPrim& prim)
 {
     // An instance read again keeps whether it was admitted; one the input newly names waits.
-    std::unordered_map<SdfPath, bool, SdfPath::Hash> waited;
+    // So does one of an instancer the input took away earlier in this render, as a resync does.
+    InstanceAdmission waited;
     if (_admitting) {
         const auto old = _instancers.find(path);
         if (old != _instancers.end()) {
             for (std::size_t i = 0; i < old->second.locations.size(); ++i) {
                 waited.emplace(old->second.locations[i], old->second.waiting[i]);
             }
+        } else {
+            const auto removed = _removedInstances.find(path);
+            if (removed != _removedInstances.end()) {
+                waited.swap(removed->second);
+                _removedInstances.erase(removed);
+            }
         }
     }
+    // The budget's mask is by instance index, which a changed instance list makes name other
+    // instances, as a load does for native instances. They draw until the next budget.
+    std::vector<SdfPath> budgetMasked;
+    const auto masked = _budgetMasks.find(path);
+    if (masked != _budgetMasks.end()) {
+        const auto old = _instancers.find(path);
+        if (old != _instancers.end()) {
+            budgetMasked = old->second.locations;
+        }
+    }
+    const auto dropStaleMask = [&]() {
+        if (masked == _budgetMasks.end()) {
+            return;
+        }
+        const auto now = _instancers.find(path);
+        if ((now == _instancers.end()) || (now->second.locations != budgetMasked)) {
+            _budgetMaskedCount -= countSet(masked->second);
+            _budgetMasks.erase(masked);
+        }
+    };
     forgetInstancer(path);
     if (prim.primType != HdPrimTypeTokens->instancer) {
+        dropStaleMask();
+
         return;
     }
     const HdInstancerTopologySchema topology = HdInstancerTopologySchema::GetFromParent(prim.dataSource);
@@ -548,13 +741,18 @@ SceneDrawFilter::readInstancer(const SdfPath& path,
     }
     const HdPathArrayDataSourceHandle source = topology.GetInstanceLocations();
     if (!source) {
+        dropStaleMask();
+
         return;
     }
     const VtArray<SdfPath> locations = source->GetTypedValue(0.f);
     if (locations.empty()) {
+        dropStaleMask();
+
         return;
     }
     record.locations.assign(locations.cbegin(), locations.cend());
+    _instancersChanged = true;
     record.hidden.assign(record.locations.size(), false);
     record.waiting.assign(record.locations.size(), false);
     // The notice this came with carries the mask, so none is queued.
@@ -564,7 +762,7 @@ SceneDrawFilter::readInstancer(const SdfPath& path,
         _locations.emplace(location, std::make_pair(path, i));
         _scannedTo.clear();
         if (!_rules.empty()) {
-            setInstanceHidden(path, record, i, instanceHiddenBy(governing(_rules, location)));
+            setInstanceHidden(path, record, i, instanceOffBy(_rules, record, i));
         }
         if (_admitting && !record.hidden[i]) {
             const auto before = waited.find(location);
@@ -572,6 +770,7 @@ SceneDrawFilter::readInstancer(const SdfPath& path,
         }
     }
     record.pending = false;
+    dropStaleMask();
 }
 
 void
@@ -580,6 +779,9 @@ SceneDrawFilter::forgetInstancer(const SdfPath& path)
     const auto found = _instancers.find(path);
     if (found == _instancers.end()) {
         return;
+    }
+    if (!found->second.locations.empty()) {
+        _instancersChanged = true;
     }
     for (const SdfPath& location : found->second.locations) {
         const auto range = _locations.equal_range(location);
@@ -663,9 +865,145 @@ SceneDrawFilter::updateInstances(const std::vector<SdfPath>& roots)
         for (auto it = _locations.lower_bound(root); (it != _locations.end()) && it->first.HasPrefix(root); ++it) {
             const auto record = _instancers.find(it->second.first);
             if (record != _instancers.end()) {
-                setInstanceHidden(it->second.first, record->second, it->second.second, instanceHiddenBy(governing(_rules, it->first)));
+                setInstanceHidden(it->second.first, record->second, it->second.second, instanceOffBy(_rules, record->second, it->second.second));
             }
         }
+    }
+}
+
+bool
+SceneDrawFilter::instanceOffBy(const Rules& rules,
+                               const Instancer& record,
+                               std::size_t index) const
+{
+    const SdfPath& location = record.locations[index];
+    const RulePtr rule = governing(rules, location);
+    if (rule && (rule->second == eRulePassThrough) && (rule->first == location) && hasOnePrototype(record)) {
+        return false;
+    }
+
+    return instanceHiddenBy(rule);
+}
+
+SceneDrawFilter::Rules
+SceneDrawFilter::effectiveRules(const Rules& stageRules) const
+{
+    if (stageRules.empty() || _locations.empty()) {
+        return stageRules;
+    }
+    Rules effective = stageRules;
+    std::vector<SdfPath> pending;
+    pending.reserve(stageRules.size());
+    for (const Rules::value_type& rule : stageRules) {
+        pending.push_back(rule.first);
+    }
+    const SdfPath& self = SdfPath::ReflexiveRelativePath();
+    // Each pass moves the rows one level of nested instances further in.
+    for (int depth = 0; !pending.empty() && (depth < kMaxInstanceNesting); ++depth) {
+        struct Inside {
+            std::set<SdfPath> relative;
+            std::set<std::size_t> instances;
+        };
+        std::map<SdfPath, Inside> byInstancer;
+        for (const SdfPath& path : pending) {
+            const std::pair<SdfPath, std::size_t>* instance = nativeInstanceOf(path);
+            if (!instance) {
+                continue;
+            }
+            const auto record = _instancers.find(instance->first);
+            if ((record == _instancers.end()) || !hasOnePrototype(record->second)) {
+                continue;
+            }
+            const SdfPath& location = record->second.locations[instance->second];
+            // Any other row on the instance itself turns it off in the mask.
+            if (path == location) {
+                const Rules::const_iterator own = effective.find(path);
+                if ((own == effective.end()) || (own->second != eRulePassThrough)) {
+                    continue;
+                }
+            }
+            Inside& inside = byInstancer[instance->first];
+            inside.relative.insert(path.MakeRelativePath(location));
+            inside.instances.insert(instance->second);
+        }
+        pending.clear();
+        for (const auto& entry : byInstancer) {
+            const Instancer& record = _instancers.find(entry.first)->second;
+            const SdfPath& prototype = record.prototypes.front();
+            for (const SdfPath& relative : entry.second.relative) {
+                int strongest = -1;
+                for (const std::size_t index : entry.second.instances) {
+                    if (instanceOffBy(effective, record, index)) {
+                        continue;
+                    }
+                    const SdfPath& location = record.locations[index];
+                    const SdfPath at = (relative == self) ? location : location.AppendPath(relative);
+                    const RulePtr rule = governing(effective, at);
+                    // A row above the instance reaches it through the mask alone.
+                    if (!rule || !rule->first.HasPrefix(location)) {
+                        continue;
+                    }
+                    RuleEnum value = rule->second;
+                    if ((value == eRulePassThrough) && (rule->first != at)) {
+                        value = eRuleHide;
+                    }
+                    strongest = (std::max)(strongest, ruleStrength(value));
+                }
+                if (strongest < 0) {
+                    continue;
+                }
+                const SdfPath target = (relative == self) ? prototype : prototype.AppendPath(relative);
+                effective[target] = kRulesByStrength[strongest];
+                pending.push_back(target);
+            }
+        }
+    }
+
+    return effective;
+} // SceneDrawFilter::effectiveRules
+
+SdfPath
+SceneDrawFilter::prototypePathOf(const SdfPath& path,
+                                 std::pair<SdfPath, std::size_t>* shared) const
+{
+    *shared = std::pair<SdfPath, std::size_t>();
+    SdfPath at = path;
+    for (int depth = 0; depth < kMaxInstanceNesting; ++depth) {
+        const std::pair<SdfPath, std::size_t>* instance = nativeInstanceOf(at);
+        if (!instance) {
+            break;
+        }
+        const auto record = _instancers.find(instance->first);
+        if (record == _instancers.end()) {
+            break;
+        }
+        const SdfPath& location = record->second.locations[instance->second];
+        if (location == at) {
+            break;
+        }
+        if (!hasOnePrototype(record->second) || (record->second.locations.size() > 1)) {
+            *shared = *instance;
+
+            return SdfPath();
+        }
+        at = at.ReplacePrefix(location, record->second.prototypes.front());
+    }
+
+    return at;
+}
+
+void
+SceneDrawFilter::refreshRules()
+{
+    _instancersChanged = false;
+    if (_stageRules.empty()) {
+        return;
+    }
+    Rules effective = effectiveRules(_stageRules);
+    std::set<SdfPath> roots;
+    addDifferences(_rules, effective, &roots);
+    if (!roots.empty()) {
+        applyRules(std::move(effective), roots, std::vector<const SceneDrawDelta*>(), 0, true);
     }
 }
 
@@ -720,17 +1058,23 @@ SceneDrawFilter::hidesEveryLight(const LightPredicate& counts) const
 HdSceneIndexPrim
 SceneDrawFilter::GetPrim(const SdfPath& primPath) const
 {
-    HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(primPath);
-    if (!isFiltering()) {
-        return prim;
+    if (!_budgetFaces.empty() && (primPath.GetNameToken() == budgetFacesChildName())) {
+        const auto found = _budgetFaces.find(primPath.GetParentPath());
+        if (found != _budgetFaces.end()) {
+            return (isFiltering() && subsetOfAbsent(primPath)) ? HdSceneIndexPrim() : facesSubset(found->second);
+        }
     }
+    HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(primPath);
     if (!isHideable(prim.primType)) {
         // Out of Hydra with its mesh, which it would dirty.
-        if ((prim.primType == HdPrimTypeTokens->geomSubset) && subsetOfAbsent(primPath)) {
+        if (isFiltering() && (prim.primType == HdPrimTypeTokens->geomSubset) && subsetOfAbsent(primPath)) {
             return HdSceneIndexPrim();
         }
 
         return prim;
+    }
+    if (!isFiltering()) {
+        return hasBudgetLayer() ? withBudget(primPath, withMask(primPath, prim)) : prim;
     }
     const auto node = _nodes.find(primPath);
     OutputEnum output = eOutputShown;
@@ -741,7 +1085,7 @@ SceneDrawFilter::GetPrim(const SdfPath& primPath) const
     }
     switch (output) {
     case eOutputShown:
-        return withMask(primPath, prim);
+        return hasBudgetLayer() ? withBudget(primPath, withMask(primPath, prim)) : withMask(primPath, prim);
     case eOutputInvisible:
         prim.dataSource = HdOverlayContainerDataSource::OverlayedContainerDataSources(invisibleData(), prim.dataSource);
 
@@ -753,7 +1097,8 @@ SceneDrawFilter::GetPrim(const SdfPath& primPath) const
     return HdSceneIndexPrim();
 }
 
-// Over the mask the input authors, such as a point instancer's invisibleIds.
+// Over the mask the input authors, such as a point instancer's invisibleIds: what the rules turn off
+// and what the budget does both go.
 HdSceneIndexPrim
 SceneDrawFilter::withMask(const SdfPath& primPath,
                           HdSceneIndexPrim prim) const
@@ -762,21 +1107,34 @@ SceneDrawFilter::withMask(const SdfPath& primPath,
         return prim;
     }
     const auto found = _instancers.find(primPath);
-    if ((found == _instancers.end()) || ((found->second.hiddenCount == 0) && (found->second.waitingCount == 0))) {
+    const std::vector<bool>* hidden = ((found != _instancers.end()) && (found->second.hiddenCount != 0)) ? &found->second.hidden : nullptr;
+    const std::vector<bool>* waiting = ((found != _instancers.end()) && (found->second.waitingCount != 0)) ? &found->second.waiting : nullptr;
+    const std::vector<bool>* budget = nullptr;
+    if (!_budgetMasks.empty()) {
+        const auto masked = _budgetMasks.find(primPath);
+        if (masked != _budgetMasks.end()) {
+            budget = &masked->second;
+        }
+    }
+    if (!hidden && !waiting && !budget) {
         return prim;
     }
-    const std::vector<bool>& hidden = found->second.hidden;
-    const std::vector<bool>& waiting = found->second.waiting;
     VtArray<bool> mask;
     if (const HdBoolArrayDataSourceHandle authored = HdInstancerTopologySchema::GetFromParent(prim.dataSource).GetMask()) {
         mask = authored->GetTypedValue(0.f);
     }
-    if (mask.size() < hidden.size()) {
-        mask.resize(hidden.size(), true);
+    const std::size_t size = (std::max)({ hidden ? hidden->size() : 0, waiting ? waiting->size() : 0, budget ? budget->size() : 0 });
+    if (mask.size() < size) {
+        mask.resize(size, true);
     }
-    for (std::size_t i = 0; i < hidden.size(); ++i) {
-        if (hidden[i] || waiting[i]) {
-            mask[i] = false;
+    for (const std::vector<bool>* off : { hidden, waiting, budget }) {
+        if (!off) {
+            continue;
+        }
+        for (std::size_t i = 0; i < off->size(); ++i) {
+            if ((*off)[i]) {
+                mask[i] = false;
+            }
         }
     }
     const HdContainerDataSourceHandle overlay = HdRetainedContainerDataSource::New(
@@ -787,16 +1145,34 @@ SceneDrawFilter::withMask(const SdfPath& primPath,
     return prim;
 }
 
+HdSceneIndexPrim
+SceneDrawFilter::withBudget(const SdfPath& primPath,
+                            HdSceneIndexPrim prim) const
+{
+    if (HdPrimTypeIsGprim(prim.primType) && ((_budgetHidden.count(primPath) != 0) || (_budgetHeld.count(primPath) != 0))) {
+        prim.dataSource = HdOverlayContainerDataSource::OverlayedContainerDataSources(invisibleData(), prim.dataSource);
+    }
+
+    return prim;
+}
+
 SdfPathVector
 SceneDrawFilter::GetChildPrimPaths(const SdfPath& primPath) const
 {
-    return _GetInputSceneIndex()->GetChildPrimPaths(primPath);
+    SdfPathVector children = _GetInputSceneIndex()->GetChildPrimPaths(primPath);
+    if (!_budgetFaces.empty() && (_budgetFaces.count(primPath) != 0)) {
+        children.push_back(primPath.AppendChild(budgetFacesChildName()));
+    }
+
+    return children;
 }
 
 void
 SceneDrawFilter::seedRules(const Rules& rules)
 {
-    _rules = rules;
+    _stageRules = rules;
+    _rules = effectiveRules(rules);
+    _instancersChanged = false;
     _revealStack.clear();
     _arrivalRoots.clear();
     finishRevealIfDone();
@@ -1014,11 +1390,14 @@ SceneDrawFilter::sendChanges()
     added.reserve(addedCount);
     // Hydra holds a mesh's geomSubsets only while it holds the mesh, as each dirties its mesh: they
     // leave ahead of it and come back after it.
-    const auto addSubsets = [&added](const Node& mesh, bool typed) {
+    const auto addSubsets = [this, &added](const Node& mesh, bool typed) {
         for (const Node* child = mesh.firstChild; child; child = child->next) {
             if (child->type == HdPrimTypeTokens->geomSubset) {
                 added.emplace_back(*child->path, typed ? child->type : TfToken());
             }
+        }
+        if (!_budgetFaces.empty() && (_budgetFaces.count(*mesh.path) != 0)) {
+            added.emplace_back(mesh.path->AppendChild(budgetFacesChildName()), typed ? HdPrimTypeTokens->geomSubset : TfToken());
         }
     };
     for (const Node* node : _changes) {
@@ -1091,18 +1470,18 @@ SceneDrawFilter::applyDelta(const SceneDrawDelta& delta,
 void
 SceneDrawFilter::replaceRules(const Rules& rules)
 {
-    if (rules == _rules) {
+    if (rules == _stageRules) {
         return;
     }
     SceneDrawDelta delta;
-    for (const Rules::value_type& rule : _rules) {
+    for (const Rules::value_type& rule : _stageRules) {
         if (rules.find(rule.first) == rules.end()) {
             delta.cleared.push_back(rule.first.GetString());
         }
     }
     for (const Rules::value_type& rule : rules) {
-        const Rules::const_iterator current = _rules.find(rule.first);
-        if ((current != _rules.end()) && (current->second == rule.second)) {
+        const Rules::const_iterator current = _stageRules.find(rule.first);
+        if ((current != _stageRules.end()) && (current->second == rule.second)) {
             continue;
         }
         std::vector<std::string>* list = nullptr;
@@ -1129,12 +1508,7 @@ void
 SceneDrawFilter::applyDeltas(const std::vector<const SceneDrawDelta*>& deltas,
                              std::size_t revealBatch)
 {
-    if (_admitting) {
-        // What Hydra lacks waits to be admitted instead of being revealed.
-        revealBatch = 0;
-        _orderNext = 0;
-    }
-    Rules target = _rules;
+    Rules target = _stageRules;
     std::set<SdfPath> roots;
     for (const SceneDrawDelta* delta : deltas) {
         applyToRules(*delta, &target);
@@ -1144,8 +1518,32 @@ SceneDrawFilter::applyDeltas(const std::vector<const SceneDrawDelta*>& deltas,
         addPaths(delta->hidden, &roots);
         addPaths(delta->cleared, &roots);
     }
+    Rules effective = effectiveRules(target);
+    addDifferences(_rules, effective, &roots);
+    _stageRules = std::move(target);
+    _instancersChanged = false;
+    applyRules(std::move(effective), roots, deltas, revealBatch, false);
+}
+
+void
+SceneDrawFilter::applyRules(Rules effective,
+                            const std::set<SdfPath>& roots,
+                            const std::vector<const SceneDrawDelta*>& deltas,
+                            std::size_t revealBatch,
+                            bool fromInput)
+{
+    if (_admitting) {
+        // What Hydra lacks waits to be admitted instead of being revealed.
+        revealBatch = 0;
+        if (!fromInput) {
+            _orderNext = 0;
+        }
+    } else if (fromInput && _revealing) {
+        // A reveal under way keeps its pace over what the instancers moved.
+        revealBatch = 1;
+    }
     _revealFrom = std::move(_rules);
-    _rules = std::move(target);
+    _rules = std::move(effective);
     const std::vector<SdfPath> tops = topmost(roots);
 
     // A frontier at or below a changed row goes, the change's own frame there taking its place.
@@ -1200,7 +1598,9 @@ SceneDrawFilter::applyDeltas(const std::vector<const SceneDrawDelta*>& deltas,
         walk(&staging, eWalkStage, all, never);
         _revealStack.insert(_revealStack.end(), changed.begin(), changed.end());
     }
-    updateRevealRoots(deltas, tops, revealBatch);
+    if (!fromInput) {
+        updateRevealRoots(deltas, tops, revealBatch);
+    }
     // Masks change at once, reveal or not: an instance costs Hydra nothing to show.
     updateInstances(tops);
     _revealing = true;
@@ -1216,6 +1616,7 @@ SceneDrawFilter::updateRevealRoots(const std::vector<const SceneDrawDelta*>& del
     if (revealBatch == 0) {
         _arrivalRoots.clear();
         _removedHeld.clear();
+        _removedInstances.clear();
 
         return;
     }
@@ -1268,6 +1669,27 @@ void
 SceneDrawFilter::endRender()
 {
     _removedHeld.clear();
+    _removedInstances.clear();
+    for (const SdfPath& path : _budgetForgotten) {
+        if (_nodes.count(path) != 0) {
+            continue;
+        }
+        _budgetHidden.erase(path);
+        const auto held = _budgetHeld.find(path);
+        if (held != _budgetHeld.end()) {
+            if (held->second == kUnstamped) {
+                --_budgetUnstamped;
+            }
+            _budgetHeld.erase(held);
+        }
+        const auto mask = _budgetMasks.find(path);
+        if (mask != _budgetMasks.end()) {
+            _budgetMaskedCount -= countSet(mask->second);
+            _budgetMasks.erase(mask);
+        }
+    }
+    _budgetForgotten.clear();
+    _budgetForgottenFaces.clear();
 }
 
 void
@@ -1294,7 +1716,23 @@ SceneDrawFilter::_PrimsAdded(const HdSceneIndexBase& /*sender*/,
 {
     _inputAdded += entries.size();
     _lastInputAdded = Clock::now();
+    // Instancers first, so that the prims of a prototype in the same notice meet the rows that
+    // govern them through its instances.
+    for (const HdSceneIndexObserver::AddedPrimEntry& entry : entries) {
+        if (!entry.primPath.IsAbsolutePath()) {
+            continue;
+        }
+        if (entry.primType == HdPrimTypeTokens->instancer) {
+            readInstancer(entry.primPath, _GetInputSceneIndex()->GetPrim(entry.primPath));
+        } else if (!_instancers.empty()) {
+            forgetInstancer(entry.primPath);
+        }
+    }
+    if (_instancersChanged) {
+        refreshRules();
+    }
     HdSceneIndexObserver::AddedPrimEntries rewritten;
+    HdSceneIndexObserver::AddedPrimEntries restoredFaces;
     std::vector<Node*> arrived;
     bool deferred = false;
     for (std::size_t i = 0; i < std::size_t(entries.size()); ++i) {
@@ -1309,6 +1747,16 @@ SceneDrawFilter::_PrimsAdded(const HdSceneIndexBase& /*sender*/,
             known = (found != _nodes.end()) && (arriving || !found->second.type.IsEmpty());
             before = known ? found->second.output : eOutputShown;
         }
+        if (!_budgetForgotten.empty() && (_budgetForgotten.erase(entry.primPath) != 0)) {
+            if (restoreBudgetFaces(entry)) {
+                restoredFaces.emplace_back(entry.primPath.AppendChild(budgetFacesChildName()), HdPrimTypeTokens->geomSubset);
+            }
+        } else if (_budgetHolding && HdPrimTypeIsGprim(entry.primType) && entry.primPath.IsAbsolutePath()) {
+            const auto found = _nodes.find(entry.primPath);
+            if (((found == _nodes.end()) || found->second.type.IsEmpty()) && _budgetHeld.emplace(entry.primPath, kUnstamped).second) {
+                ++_budgetUnstamped;
+            }
+        }
         Node* node = indexPrim(entry.primPath, entry.primType);
         if (!node) {
             continue;
@@ -1316,11 +1764,6 @@ SceneDrawFilter::_PrimsAdded(const HdSceneIndexBase& /*sender*/,
         if (arriving && !node->arriving) {
             node->arriving = true;
             arrived.push_back(node);
-        }
-        if (entry.primType == HdPrimTypeTokens->instancer) {
-            readInstancer(entry.primPath, _GetInputSceneIndex()->GetPrim(entry.primPath));
-        } else if (!_instancers.empty()) {
-            forgetInstancer(entry.primPath);
         }
         OutputEnum output = eOutputShown;
         if (node->hideable && !_rules.empty()) {
@@ -1376,7 +1819,46 @@ SceneDrawFilter::_PrimsAdded(const HdSceneIndexBase& /*sender*/,
     if (deferred) {
         _revealing = true;
     }
-    _SendPrimsAdded(rewritten.empty() ? entries : rewritten);
+    for (HdSceneIndexObserver::AddedPrimEntry& restored : restoredFaces) {
+        if (isFiltering() && subsetOfAbsent(restored.primPath)) {
+            restored.primType = TfToken();
+        }
+    }
+    if (restoredFaces.empty()) {
+        _SendPrimsAdded(rewritten.empty() ? entries : rewritten);
+
+        return;
+    }
+    HdSceneIndexObserver::AddedPrimEntries sent = rewritten.empty() ? entries : rewritten;
+    sent.insert(sent.end(), restoredFaces.begin(), restoredFaces.end());
+    _SendPrimsAdded(sent);
+}
+
+// The input may bring the mesh back with other topology, whose faces the old indices would not
+// name; that one comes back whole, for the next budget to fraction.
+bool
+SceneDrawFilter::restoreBudgetFaces(const HdSceneIndexObserver::AddedPrimEntry& entry)
+{
+    if (_budgetForgottenFaces.empty() || (entry.primType != HdPrimTypeTokens->mesh)) {
+        return false;
+    }
+    const auto stashed = _budgetForgottenFaces.find(entry.primPath);
+    if (stashed == _budgetForgottenFaces.end()) {
+        return false;
+    }
+    VtIntArray faces = std::move(stashed->second);
+    _budgetForgottenFaces.erase(stashed);
+    const HdIntArrayDataSourceHandle counts
+        = HdMeshSchema::GetFromParent(_GetInputSceneIndex()->GetPrim(entry.primPath).dataSource).GetTopology().GetFaceVertexCounts();
+    const int faceCount = counts ? int(counts->GetTypedValue(0.0f).size()) : 0;
+    for (const int face : faces) {
+        if ((face < 0) || (face >= faceCount)) {
+            return false;
+        }
+    }
+    _budgetFaces[entry.primPath] = std::move(faces);
+
+    return true;
 }
 
 void
@@ -1400,6 +1882,9 @@ SceneDrawFilter::_PrimsRemoved(const HdSceneIndexBase& /*sender*/,
     }
     finishRevealIfDone();
     _SendPrimsRemoved(entries);
+    if (_instancersChanged) {
+        refreshRules();
+    }
 }
 
 void
@@ -1417,6 +1902,9 @@ SceneDrawFilter::_PrimsDirtied(const HdSceneIndexBase& /*sender*/,
     }
     if (!isFiltering()) {
         _SendPrimsDirtied(entries);
+        if (_instancersChanged) {
+            refreshRules();
+        }
 
         return;
     }
@@ -1434,6 +1922,340 @@ SceneDrawFilter::_PrimsDirtied(const HdSceneIndexBase& /*sender*/,
     if (!kept.empty()) {
         _SendPrimsDirtied(kept);
     }
+    if (_instancersChanged) {
+        refreshRules();
+    }
+}
+
+const TfToken&
+SceneDrawFilter::budgetFacesChildName()
+{
+    static const TfToken token("__natronBudgetFaces");
+
+    return token;
+}
+
+SceneDrawFilter::Budget
+SceneDrawFilter::budgetFrom(const SceneViewBudget::Result& result,
+                            const std::vector<SceneViewBudget::Unit>& units)
+{
+    Budget budget;
+
+    if (!result.valid) {
+        return budget;
+    }
+    budget.hidden = result.demoted;
+    budget.hidden.insert(result.culled.begin(), result.culled.end());
+    const auto bitAt = [](const std::vector<bool>& bits, std::size_t index, bool fallback) {
+        return (index < bits.size()) ? bits[index] : fallback;
+    };
+    for (const auto& entry : result.instancers) {
+        const SceneViewBudget::InstancerResult& record = entry.second;
+        const std::size_t size = (std::max)({ record.demoted.size(), record.culled.size(), record.kept.size() });
+        std::vector<bool> off(size, false);
+        bool any = false;
+        for (std::size_t index = 0; index < size; ++index) {
+            off[index] = bitAt(record.demoted, index, false) || bitAt(record.culled, index, false) || !bitAt(record.kept, index, true);
+            any = any || off[index];
+        }
+        if (any) {
+            budget.instances.emplace(entry.first, std::move(off));
+        }
+    }
+    if (result.keptFaceFraction.empty()) {
+        return budget;
+    }
+    for (const SceneViewBudget::Unit& unit : units) {
+        if (!unit.mesh || unit.instances) {
+            continue;
+        }
+        const auto fraction = result.keptFaceFraction.find(unit.path);
+        if (fraction == result.keptFaceFraction.end()) {
+            continue;
+        }
+        const U64 seed = SceneViewBudget::pathSeed(unit.path);
+        VtIntArray omitted;
+        for (U64 face = 0; face < unit.faces; ++face) {
+            if (!SceneViewBudget::keeps(seed, std::size_t(face), fraction->second)) {
+                omitted.push_back(int(face));
+            }
+        }
+        if (!omitted.empty()) {
+            budget.invisibleFaces.emplace(unit.path, std::move(omitted));
+        }
+    }
+
+    return budget;
+} // SceneDrawFilter::budgetFrom
+
+void
+SceneDrawFilter::setBudgetBound(bool bound)
+{
+    if (!bound && _budgetBound) {
+        _budgetHolding = false;
+        releaseBudgetHolds(kUnstamped);
+        clearBudget();
+    }
+    _budgetBound = bound;
+}
+
+void
+SceneDrawFilter::setBudgetHolding(bool holding)
+{
+    _budgetHolding = holding && _budgetBound;
+}
+
+void
+SceneDrawFilter::stampBudgetHolds(unsigned long long epoch)
+{
+    if (_budgetUnstamped == 0) {
+        return;
+    }
+    for (auto& held : _budgetHeld) {
+        if (held.second == kUnstamped) {
+            held.second = epoch;
+        }
+    }
+    _budgetUnstamped = 0;
+}
+
+void
+SceneDrawFilter::releaseBudgetHolds(unsigned long long epoch)
+{
+    std::vector<SdfPath> released;
+    for (auto it = _budgetHeld.begin(); it != _budgetHeld.end();) {
+        // kUnstamped itself releases everything.
+        if ((it->second > epoch) || ((it->second == kUnstamped) && (epoch != kUnstamped))) {
+            ++it;
+            continue;
+        }
+        if (it->second == kUnstamped) {
+            --_budgetUnstamped;
+        }
+        released.push_back(it->first);
+        it = _budgetHeld.erase(it);
+    }
+    showBudgetHolds(released);
+}
+
+void
+SceneDrawFilter::showBudgetHolds(const std::vector<SdfPath>& paths)
+{
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    for (const SdfPath& path : paths) {
+        const auto node = _nodes.find(path);
+        if ((node != _nodes.end()) && (node->second.output == eOutputShown) && (_budgetHidden.count(path) == 0)) {
+            dirtied.emplace_back(path, visibilityLocators());
+        }
+    }
+    const std::size_t dirtiedBatch = 4096;
+    for (std::size_t begin = 0; begin < dirtied.size(); begin += dirtiedBatch) {
+        const std::size_t end = (std::min)(begin + dirtiedBatch, dirtied.size());
+        _SendPrimsDirtied(HdSceneIndexObserver::DirtiedPrimEntries(dirtied.begin() + begin, dirtied.begin() + end));
+    }
+}
+
+const std::pair<SdfPath, std::size_t>*
+SceneDrawFilter::nativeInstanceOf(const SdfPath& path) const
+{
+    if (_locations.empty()) {
+        return nullptr;
+    }
+    for (SdfPath at = path; !at.IsEmpty() && !at.IsAbsoluteRootPath(); at = at.GetParentPath()) {
+        const auto found = _locations.find(at);
+        if (found != _locations.end()) {
+            return &found->second;
+        }
+    }
+
+    return nullptr;
+}
+
+void
+SceneDrawFilter::applyBudget(const Budget& budget)
+{
+    if (!_budgetBound || (budget.empty() && !hasBudgetLayer())) {
+        return;
+    }
+    const auto drawn = [this](const SdfPath& path) {
+        const auto node = _nodes.find(path);
+
+        return (node != _nodes.end()) && (node->second.output == eOutputShown);
+    };
+
+    // A prim inside native instances is not in Hydra under its own path: its prototype's prim draws
+    // it. Where no other instance draws that prototype, the prim itself goes; otherwise hiding it
+    // would take it from every instance, so the outermost instance whose prototype is shared goes.
+    std::unordered_set<SdfPath, SdfPath::Hash> hidden;
+    std::unordered_map<SdfPath, std::vector<bool>, SdfPath::Hash> masks;
+    hidden.reserve(budget.hidden.size());
+    for (const SdfPath& path : budget.hidden) {
+        std::pair<SdfPath, std::size_t> instance;
+        const SdfPath drawnAt = prototypePathOf(path, &instance);
+        const auto node = drawnAt.IsEmpty() ? _nodes.end() : _nodes.find(drawnAt);
+        if (node != _nodes.end()) {
+            if (HdPrimTypeIsGprim(node->second.type)) {
+                hidden.insert(drawnAt);
+            }
+            continue;
+        }
+        if (instance.first.IsEmpty()) {
+            continue;
+        }
+        const auto record = _instancers.find(instance.first);
+        if (record == _instancers.end()) {
+            continue;
+        }
+        std::vector<bool>& bits = masks[instance.first];
+        bits.resize(record->second.locations.size(), false);
+        bits[instance.second] = true;
+    }
+    for (const auto& entry : budget.instances) {
+        std::pair<SdfPath, std::size_t> instance;
+        const SdfPath drawnAt = prototypePathOf(entry.first, &instance);
+        const auto node = drawnAt.IsEmpty() ? _nodes.end() : _nodes.find(drawnAt);
+        if ((node == _nodes.end()) || (node->second.type != HdPrimTypeTokens->instancer)) {
+            continue;
+        }
+        std::vector<bool>& bits = masks[drawnAt];
+        if (bits.empty()) {
+            // A word at a time: an instancer may hold tens of millions.
+            bits = entry.second;
+            continue;
+        }
+        if (bits.size() < entry.second.size()) {
+            bits.resize(entry.second.size(), false);
+        }
+        for (std::size_t index = 0; index < entry.second.size(); ++index) {
+            if (entry.second[index]) {
+                bits[index] = true;
+            }
+        }
+    }
+    std::unordered_map<SdfPath, VtIntArray, SdfPath::Hash> faces;
+    for (const auto& entry : budget.invisibleFaces) {
+        std::pair<SdfPath, std::size_t> instance;
+        const SdfPath drawnAt = entry.second.empty() ? SdfPath() : prototypePathOf(entry.first, &instance);
+        const auto node = drawnAt.IsEmpty() ? _nodes.end() : _nodes.find(drawnAt);
+        if ((node != _nodes.end()) && (node->second.type == HdPrimTypeTokens->mesh)) {
+            faces.emplace(drawnAt, entry.second);
+        }
+    }
+
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    HdSceneIndexObserver::AddedPrimEntries added;
+    HdSceneIndexObserver::RemovedPrimEntries removed;
+    for (const SdfPath& path : _budgetHidden) {
+        if ((hidden.count(path) == 0) && drawn(path)) {
+            dirtied.emplace_back(path, visibilityLocators());
+        }
+    }
+    for (const SdfPath& path : hidden) {
+        if ((_budgetHidden.count(path) == 0) && drawn(path)) {
+            dirtied.emplace_back(path, visibilityLocators());
+        }
+    }
+    std::vector<SdfPath> maskChanged;
+    for (const auto& entry : masks) {
+        const auto old = _budgetMasks.find(entry.first);
+        if ((old == _budgetMasks.end()) || (old->second != entry.second)) {
+            maskChanged.push_back(entry.first);
+        }
+    }
+    for (const auto& entry : _budgetMasks) {
+        if (masks.count(entry.first) == 0) {
+            maskChanged.push_back(entry.first);
+        }
+    }
+    for (const SdfPath& path : maskChanged) {
+        const auto node = _nodes.find(path);
+        if ((node != _nodes.end()) && (node->second.output != eOutputAbsent)) {
+            dirtied.emplace_back(path, maskLocators());
+        }
+    }
+    // A mesh out of Hydra keeps its faces for when it comes back, their subset held untyped like its
+    // authored ones; dirtying either would reach a mesh Hydra does not hold.
+    const bool filtering = isFiltering();
+    for (const auto& entry : _budgetFaces) {
+        if (faces.count(entry.first) == 0) {
+            const SdfPath subset = entry.first.AppendChild(budgetFacesChildName());
+            removed.emplace_back(subset);
+            if (!(filtering && subsetOfAbsent(subset))) {
+                dirtied.emplace_back(entry.first, topologyLocators());
+            }
+        }
+    }
+    for (const auto& entry : faces) {
+        const SdfPath subset = entry.first.AppendChild(budgetFacesChildName());
+        const bool absent = filtering && subsetOfAbsent(subset);
+        const auto old = _budgetFaces.find(entry.first);
+        if (old == _budgetFaces.end()) {
+            added.emplace_back(subset, absent ? TfToken() : HdPrimTypeTokens->geomSubset);
+            if (!absent) {
+                dirtied.emplace_back(entry.first, topologyLocators());
+            }
+        } else if ((old->second != entry.second) && !absent) {
+            dirtied.emplace_back(subset, subsetLocators());
+            dirtied.emplace_back(entry.first, topologyLocators());
+        }
+    }
+
+    _budgetHidden.swap(hidden);
+    _budgetMasks.swap(masks);
+    _budgetFaces.swap(faces);
+    _budgetMaskedCount = 0;
+    for (const auto& entry : _budgetMasks) {
+        _budgetMaskedCount += countSet(entry.second);
+    }
+
+    if (!removed.empty()) {
+        _SendPrimsRemoved(removed);
+    }
+    if (!added.empty()) {
+        _SendPrimsAdded(added);
+    }
+    const std::size_t dirtiedBatch = 4096;
+    for (std::size_t begin = 0; begin < dirtied.size(); begin += dirtiedBatch) {
+        const std::size_t end = (std::min)(begin + dirtiedBatch, dirtied.size());
+        _SendPrimsDirtied(HdSceneIndexObserver::DirtiedPrimEntries(dirtied.begin() + begin, dirtied.begin() + end));
+    }
+} // SceneDrawFilter::applyBudget
+
+std::size_t
+SceneDrawFilter::getBudgetHiddenCount() const
+{
+    std::size_t count = 0;
+
+    for (const SdfPath& path : _budgetHidden) {
+        const auto node = _nodes.find(path);
+        if ((node != _nodes.end()) && (node->second.output == eOutputShown)) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
+VtIntArray
+SceneDrawFilter::getBudgetInvisibleFaces(const SdfPath& mesh) const
+{
+    const auto found = _budgetFaces.find(mesh);
+
+    return (found != _budgetFaces.end()) ? found->second : VtIntArray();
+}
+
+bool
+SceneDrawFilter::isInstanceMasked(const SdfPath& instancer,
+                                  std::size_t index) const
+{
+    const HdSceneIndexPrim prim = GetPrim(instancer);
+    const HdBoolArrayDataSourceHandle mask = HdInstancerTopologySchema::GetFromParent(prim.dataSource).GetMask();
+    if (!mask) {
+        return false;
+    }
+    const VtArray<bool> bits = mask->GetTypedValue(0.f);
+
+    return (index < bits.size()) && !bits[index];
 }
 
 void

@@ -28,10 +28,15 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/vt/value.h>
@@ -40,12 +45,72 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
 NATRON_NAMESPACE_ENTER
 
 class UtilityRenderParam;
+
+/**
+ * @brief Writes tiles to the Utility buffers bound under the names the registry of UtilityAovs.h knows: the
+ * filtered AOVs take the weighted mean of a pixel's samples, the others its heaviest sample. aovs() is every such
+ * AOV bound; one the executors do not produce keeps its clear value, and has no host pixels made or written.
+ **/
+class UtilityAovFilm : public WavefrontFilm {
+public:
+    UtilityAovFilm(const PXR_NS::HdRenderPassAovBindingVector& bindings,
+                   bool progressive,
+                   std::uint32_t cryptomatteDepth = kWavefrontDefaultCryptomatteDepth);
+    virtual ~UtilityAovFilm();
+
+    UtilityAovFilm(const UtilityAovFilm&) = delete;
+    UtilityAovFilm& operator=(const UtilityAovFilm&) = delete;
+
+    // A frame's first tiles would otherwise fill whole buffers, which can be hundreds of MB, before any stop is seen.
+    virtual bool prepareTiles(const std::atomic<bool>& stop,
+                              int threads) OVERRIDE;
+    virtual void writeTile(const WavefrontTile& tile) OVERRIDE;
+    virtual UtilityRenderBuffer* deviceColor() const OVERRIDE;
+    // Null when the frame binds none of depth, prim ids and instance ids.
+    virtual UtilityDeviceAovs* deviceAovs() const OVERRIDE;
+    virtual bool showsNextPass() OVERRIDE;
+    virtual void passDrawn() OVERRIDE;
+    virtual void frameDrawn() OVERRIDE;
+    virtual WavefrontAovs aovs() const OVERRIDE;
+
+    /**
+     * @brief The passes a reader may be shown of done drawn: those published, for a watched frame, whose reader
+     * looks again each time the count changes.
+     **/
+    std::size_t shownPasses(std::size_t done) const;
+
+    // Before the frame starts over on the host: what the device drew is not shown.
+    void leaveDevice();
+
+private:
+    const std::vector<UtilityRenderBuffer*>& buffersOf(UtilityAov aov) const;
+    void publish();
+
+    UtilityAovMask _bound = 0;
+    // Indexed by utilityAovIndex(); only the produced AOVs have buffers here.
+    std::array<std::vector<UtilityRenderBuffer*>, kUtilityAovCount> _buffers;
+    // The bound light groups, by name, and the buffers of each.
+    std::vector<PXR_NS::TfToken> _lightGroups;
+    std::vector<std::vector<UtilityRenderBuffer*>> _lightGroupBuffers;
+    // The Cryptomatte levels' buffers are in _buffers too, but take their pixels from here rather than from samples.
+    UtilityCryptomatte _cryptomatte;
+    const bool _progressive;
+    std::size_t _drawn = 0;
+    std::size_t _published = 0;
+    std::chrono::steady_clock::time_point _publishedAt;
+    bool _showsNext = false;
+    bool _showsNextLatched = false;
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<UtilityDeviceAovs> _deviceAovs;
+#endif
+};
 
 /**
  * @brief Clears the bound AOVs and has the delegate's executor for the device setting draw the scene
@@ -83,6 +148,10 @@ private:
         WavefrontRect window;
         WavefrontRect display;
         WavefrontMapping mapping = WavefrontMapping::Camera;
+        bool raster = false;
+        int rasterSamples = 0;
+        WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
+        std::uint32_t cryptomatteDepth = 0;
         UtilityUnwrapTarget unwrap;
         WavefrontSampling sampling;
         WavefrontMotion motion;

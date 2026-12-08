@@ -28,7 +28,13 @@
 
 #include "Global/Macros.h"
 
+#include <array>
+#include <optional>
+#include <string>
+#include <vector>
+
 #include "Engine/EngineFwd.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
 
@@ -107,6 +113,7 @@ bool renderNodeImageOverWindow(const NodePtr& node,
  *
  * Returns false, leaving rgba untouched, for a null, deactivated, disabled or deep node, a node with
  * a mandatory input disconnected, a pixelRect that misses the region of definition, or a failed render.
+ * abortInfo stops the render as for renderNodeImage(), and the call then returns false.
  **/
 bool sampleNodeColor(const NodePtr& node,
                      double time,
@@ -114,7 +121,49 @@ bool sampleNodeColor(const NodePtr& node,
                      unsigned int mipmapLevel,
                      const RectI& pixelRect,
                      const ImageLayerDesc& layer,
-                     float rgba[4]);
+                     float rgba[4],
+                     const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr());
+
+/**
+ * @brief The channels of layer (RGBA unless given) of the pixel of node's input inputNb that holds
+ * the canonical position (x, y) at time and view, rendered at full scale through sampleNodeColor(),
+ * so a frame the input already has in the cache costs a lookup. A disabled input is looked through
+ * to the node it passes on. The input's own pixel aspect ratio places (x, y) in its pixels. Channels
+ * read as sampleNodeColor() reads them.
+ *
+ * None when node has no such input connected, (x, y) is outside the input's region of definition,
+ * or in the other cases sampleNodeColor() returns false, an abort through abortInfo included. Main
+ * thread or any thread not rendering node; an overlay pen event may call it.
+ **/
+std::optional<std::array<float, 4>> sampleNodeInputAt(const NodePtr& node,
+                                                      int inputNb,
+                                                      double time,
+                                                      ViewIdx view,
+                                                      double x,
+                                                      double y,
+                                                      const ImageLayerDesc& layer = ImageLayerDesc::getRGBAComponents(),
+                                                      const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr());
+
+/**
+ * @brief The deep samples of the pixel of node's input inputNb that holds the canonical position
+ * (x, y) at time and view, rendered at full scale over that one pixel, in the order the input stores
+ * them and untidied, with the names of their channels, as DeepFlatten::getSamplesAtPixel() returns
+ * them. A disabled input is looked through to the node it passes on, and the input's own pixel
+ * aspect ratio places (x, y) in its pixels.
+ *
+ * Returns false when node has no such input connected, the input is not deep, (x, y) is outside
+ * its data, or the render fails or is aborted through abortInfo. A pixel with no samples returns
+ * true with samples empty. Main thread or any thread not rendering node.
+ **/
+bool sampleNodeDeepInputAt(const NodePtr& node,
+                           int inputNb,
+                           double time,
+                           ViewIdx view,
+                           double x,
+                           double y,
+                           std::vector<std::string>* channelNames,
+                           std::vector<DeepSample>* samples,
+                           const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr());
 
 NATRON_NAMESPACE_EXIT
 

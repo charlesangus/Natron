@@ -49,12 +49,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const int kAlphaBit = 3;
 
-bool
-isDepthName(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack") || (name == "Zback");
-}
-
 // The colour bit a bare deep channel name stands for, or -1 for any other name.
 int
 colorBitOfName(const std::string& name)
@@ -261,7 +255,7 @@ DeepRemoveLayers::renderDeep(const DeepRenderActionArgs& args)
 
     std::vector<std::string> drop;
     for (std::vector<std::string>::const_iterator it = names.begin(); it != names.end(); ++it) {
-        if (isDepthName(*it)) {
+        if (isDeepDepthChannelName(*it)) {
             continue;
         }
         const int bit = colorBitOfName(*it);

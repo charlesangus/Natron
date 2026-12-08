@@ -92,7 +92,7 @@ public:
                        "USDPreviewSurface to the Material input to place it in the project's Materials Scope and bind it, "
                        "or name a material already in the scene with Material Path. Each matched root prim gets one "
                        "collection and one binding, which later nodes keep when they move the prims.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDAssignMaterial.png",
@@ -111,6 +111,15 @@ public:
     static std::string getBindingName(const std::string& fullyQualifiedName);
 
     virtual ~USDAssignMaterial();
+
+    // How many times the pattern was matched on a stage rather than taken from the last matches.
+    U64 getPatternQueryCount() const;
+
+    // How many times the matches were walked on a stage for their roots, instances and bindings.
+    U64 getMatchWalkCount() const;
+
+    // How many times the Material input's stage was searched for its material.
+    U64 getMaterialSearchCount() const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -145,6 +154,10 @@ private:
     // The last placement read for a projection in Geometry space, which costs frames x gprims.
     struct PlacementMemo;
     std::unique_ptr<PlacementMemo> _placementMemo;
+
+    // The roots, instances and bindings the last walk of the matches found, by input structure.
+    struct WalkMemo;
+    std::unique_ptr<WalkMemo> _walkMemo;
 };
 
 NATRON_NAMESPACE_EXIT

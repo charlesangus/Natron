@@ -131,6 +131,10 @@ std::atomic<U64> gHashedMetadataSourcesGeneration { 1 };
 std::atomic<U64> gExpressionFunctionsGeneration { 1 };
 std::atomic<U64> gExpressionFunctionsResolved { 0 };
 std::atomic<U64> gExpressionScriptsRun { 0 };
+std::atomic<U64> gExpressionEvaluations { 0 };
+std::atomic<U64> gExpressionResultStoresDroppedByGeneration { 0 };
+std::atomic<U64> gExpressionResultStoresDroppedByBindings { 0 };
+std::atomic<U64> gExpressionResultClears { 0 };
 } // anon namespace
 
 using std::make_pair; using std::pair;
@@ -453,7 +457,6 @@ struct Expr
     std::string originalExpression; //< the one input by the user
     std::string exprInvalid;
     bool hasRet;
-
     ///The list of pair<knob, dimension> dpendencies for an expression
     std::list<std::pair<KnobIWPtr, int> > dependencies;
 
@@ -496,6 +499,13 @@ struct KnobHelperPrivate
 
     // Detaching and re-adding a knob on the main thread rewrite this while render threads read it.
     std::atomic<KnobHolder*> holder;
+
+    // Set once on the main thread and never cleared. holderLifetime is written before the release store
+    // of holderLifetimeOwner, so a reader that acquires a non-null owner sees it complete, even when
+    // the backfill runs after the knob already names its holder.
+    // holderLifetimeOwner is the holder holderLifetime references, which the knob may have left since.
+    std::atomic<KnobHolder*> holderLifetimeOwner { nullptr };
+    std::weak_ptr<KnobHolder> holderLifetime;
     mutable QMutex labelMutex;
     std::string label; //< the text label that will be displayed  on the GUI
     std::string iconFilePath[2]; //< an icon to replace the label (one when checked, one when unchecked, for toggable buttons)
@@ -708,6 +718,7 @@ struct KnobHelperPrivate
         if (holder_ && !holder_->canKnobsAnimate()) {
             isAnimationEnabled = false;
         }
+        adoptHolderLifetime(holder_);
 
         mustCloneGuiCurves.resize(dimension);
         guiCurveChangedOutsideLink.resize(dimension);
@@ -743,30 +754,83 @@ struct KnobHelperPrivate
     // registerRFVListeners() for the variable the dimension's driver falls back to, if any.
     void registerDriverRFVListeners(int dimension);
 
-    std::string declarePythonVariables(bool addTab, int dimension, const std::string& expression);
+    // Declares the siblings the expression names: in its code only when namesInCodeOnly, else also
+    // in its strings and comments, where the parse for listeners finds the parameters read too.
+    std::string declarePythonVariables(bool addTab, int dimension, const std::string& expression, bool namesInCodeOnly);
 
-    // The holder, and when it is an effect the reference that keeps it alive.
+    void adoptHolderLifetime(KnobHolder* owner)
+    {
+        if (holderLifetimeOwner.load(std::memory_order_relaxed) || !owner) {
+            return;
+        }
+        std::weak_ptr<KnobHolder> lifetime = owner->getLifetimeReference();
+        if (lifetime.expired()) {
+            return;
+        }
+        holderLifetime = std::move(lifetime);
+        holderLifetimeOwner.store(owner, std::memory_order_release);
+    }
+
+    // The holder, and when a shared pointer owns it the reference that keeps it alive. A holder whose
+    // last owner let go is reported as none.
     struct HeldHolder {
         KnobHolder* holder = 0;
-        EffectInstancePtr effect;
+        KnobHolderPtr pin;
     };
 
-    HeldHolder lockHolder() const
+    HeldHolder pinHolder() const
     {
         HeldHolder held;
-        held.effect = EffectInstance::lockHolder(*publicInterface, &held.holder);
+        KnobHolder* h = holder.load(std::memory_order_acquire);
+
+        if (!h) {
+            return held;
+        }
+        KnobHolder* owner = holderLifetimeOwner.load(std::memory_order_acquire);
+        if (!owner) {
+            held.holder = h;
+
+            return held;
+        }
+        if (h == owner) {
+            held.pin = holderLifetime.lock();
+            if (held.pin) {
+                held.holder = h;
+
+                return held;
+            }
+            // A new effect may have been allocated where the knob's first one was freed. Only a
+            // registered, still owned effect is accepted, so a dying holder stays reported as none.
+            KnobHolder* registered = 0;
+            EffectInstancePtr effect = EffectInstance::lockHolder(*publicInterface, &registered);
+            if (effect) {
+                held.holder = registered;
+                held.pin = std::move(effect);
+            }
+
+            return held;
+        }
+        held.pin = EffectInstance::lockHolder(*publicInterface, &held.holder);
 
         return held;
     }
 
     bool shouldUseGuiCurve() const
     {
-        KnobHolder* h = holder.load(std::memory_order_acquire);
-        if (!h) {
+        const HeldHolder held = pinHolder();
+        if (!held.holder) {
             return false;
         }
 
-        return !h->isSetValueCurrentlyPossible() && gui.lock();
+        return !held.holder->isSetValueCurrentlyPossible() && gui.lock();
+    }
+
+    NodePtr pinHolderNode() const
+    {
+        const HeldHolder held = pinHolder();
+        const EffectInstance* effect = dynamic_cast<const EffectInstance*>(held.holder);
+
+        return effect ? effect->getNode() : NodePtr();
     }
 };
 
@@ -836,16 +900,43 @@ KnobHelper::decrementExpressionRecursionLevel() const
     --tls->expressionRecursionLevel;
 }
 
-int
-KnobHelper::getExpressionRecursionLevel() const
+bool
+KnobHelper::isExpressionEvaluating(int dimension,
+                                   ViewIdx view) const
 {
     KnobDataTLSPtr tls = _imp->tlsData->getTLSData();
 
     if (!tls) {
-        return 0;
+        return false;
+    }
+    if (tls->expressionRecursionLevel > 0) {
+        return true;
     }
 
-    return tls->expressionRecursionLevel;
+    return std::find(tls->evaluating.begin(), tls->evaluating.end(), std::make_pair(dimension, (int)view)) != tls->evaluating.end();
+}
+
+void
+KnobHelper::beginExpressionEvaluation(int dimension,
+                                      ViewIdx view) const
+{
+    KnobDataTLSPtr tls = _imp->tlsData->getOrCreateTLSData();
+
+    assert(tls);
+    tls->evaluating.push_back(std::make_pair(dimension, (int)view));
+}
+
+void
+KnobHelper::endExpressionEvaluation(int dimension,
+                                    ViewIdx view) const
+{
+    KnobDataTLSPtr tls = _imp->tlsData->getTLSData();
+
+    assert(tls);
+    assert(!tls->evaluating.empty() && (tls->evaluating.back() == std::make_pair(dimension, (int)view)));
+    Q_UNUSED(dimension);
+    Q_UNUSED(view);
+    tls->evaluating.pop_back();
 }
 
 namespace {
@@ -1481,6 +1572,10 @@ KnobHelper::moveValueAtTime(CurveChangeReason reason,
      */
     bool useGuiCurve = _imp->shouldUseGuiCurve();
 
+    KeyFrame localKey;
+    if (!newKey) {
+        newKey = &localKey;
+    }
     if ( !moveValueAtTimeInternal(useGuiCurve, time, view, dimension, dt, dv, newKey) ) {
         return false;
     }
@@ -1594,7 +1689,10 @@ KnobHelper::transformValueAtTimeInternal(bool useGuiCurve,
 
 
     try {
-        *newKey = curve->setKeyFrameValueAndTime(p.x, p.y, keyindex, NULL);
+        const KeyFrame moved = curve->setKeyFrameValueAndTime(p.x, p.y, keyindex, NULL);
+        if (newKey) {
+            *newKey = moved;
+        }
     } catch (...) {
         return false;
     }
@@ -1732,7 +1830,10 @@ KnobHelper::setInterpolationAtTime(CurveChangeReason reason,
         return false;
     }
 
-    *newKey = curve->setKeyFrameInterpolation(interpolation, keyIndex);
+    const KeyFrame changed = curve->setKeyFrameInterpolation(interpolation, keyIndex);
+    if (newKey) {
+        *newKey = changed;
+    }
 
     if (!useGuiCurve && hasGui) {
         CurvePtr guiCurve = hasGui->getCurve(view, dimension);
@@ -2093,7 +2194,7 @@ KnobHelper::getDimension() const
 void
 KnobHelper::beginChanges()
 {
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     if (held.holder) {
         held.holder->beginChanges();
     }
@@ -2102,7 +2203,7 @@ KnobHelper::beginChanges()
 void
 KnobHelper::endChanges()
 {
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     if (held.holder) {
         held.holder->endChanges();
     }
@@ -2166,7 +2267,7 @@ KnobHelper::evaluateValueChangeInternal(int dimension,
     AppInstancePtr app;
     // Once, so the begin/end bracket below stays on one holder, which it keeps alive: a render thread
     // setting a value reaches this.
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     KnobHolder* holder = held.holder;
 
     if (holder) {
@@ -3039,14 +3140,18 @@ extractAllOcurrences(const std::string& str,
     return true;
 }
 
-// Adds the identifiers in the Python source to names, strings and comments included, and returns
-// whether the source can reach the local variables of its function other than by naming them:
-// by evaluating text, by walking the stack or the frame of a running function, or by a module
-// or non-ASCII character that could do either without the telltale name being written out.
+// Adds the identifiers in the Python source to names, those in its strings and comments too unless
+// codeOnly, and returns whether the source can reach the local variables of its function other
+// than by naming them: by evaluating text, by walking the stack or the frame of a running function,
+// or by a module or non-ASCII character that could do either without the telltale name being
+// written out. Strings and comments are always searched for those, as a name in a string can reach
+// an attribute such as f_locals.
 static bool
 readExpressionNames(const std::string& source,
+                    bool codeOnly,
                     std::unordered_set<std::string>* names)
 {
+    const std::vector<bool> code = codeOnly ? pythonCodeMask(source) : std::vector<bool>();
     static const std::unordered_set<std::string> kScopeInspectors = {
         "eval", "exec", "compile", "locals", "vars", "dir", "globals",
         "_getframe", "currentframe", "stack", "getouterframes", "getframeinfo", "trace",
@@ -3071,9 +3176,12 @@ readExpressionNames(const std::string& source,
             ++end;
         }
         std::string name = source.substr(i, end - i);
+        const bool isCode = !codeOnly || code[i];
         i = end;
         inspectsScope = inspectsScope || (kScopeInspectors.find(name) != kScopeInspectors.end());
-        names->insert(std::move(name));
+        if (isCode) {
+            names->insert(std::move(name));
+        }
     }
 
     return inspectsScope;
@@ -3082,10 +3190,11 @@ readExpressionNames(const std::string& source,
 std::string
 KnobHelperPrivate::declarePythonVariables(bool addTab,
                                           int dim,
-                                          const std::string& expression)
+                                          const std::string& expression,
+                                          bool namesInCodeOnly)
 {
     // Compiling an expression, as a loop's stop condition does, runs on render threads.
-    const HeldHolder held = lockHolder();
+    const HeldHolder held = pinHolder();
     KnobHolder* holder = held.holder;
     if (!holder) {
         throw std::runtime_error("This parameter cannot have an expression");
@@ -3130,7 +3239,7 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         // quadratic. The declarations are locals: only the expression's own text can name them,
         // unless it inspects its scope.
         std::unordered_set<std::string> mentioned;
-        const bool declareAll = readExpressionNames(expression, &mentioned);
+        const bool declareAll = readExpressionNames(expression, namesInCodeOnly, &mentioned);
         if (effect) {
             mentioned.insert(effect->getNode()->getScriptName_mt_safe());
         }
@@ -3214,9 +3323,13 @@ namespace {
 thread_local ExpressionReadRecorder* innermostExpressionReadRecorder = NULL;
 } // anon namespace
 
-ExpressionReadRecorder::ExpressionReadRecorder(const KnobI* evaluating)
+ExpressionReadRecorder::ExpressionReadRecorder(const KnobI* evaluating,
+                                               int evaluatingDimension,
+                                               ViewIdx evaluatingView)
     : _outer(innermostExpressionReadRecorder)
     , _evaluating(evaluating)
+    , _evaluatingDimension(evaluatingDimension)
+    , _evaluatingView(evaluatingView)
     , _reads()
 {
     innermostExpressionReadRecorder = this;
@@ -3229,14 +3342,20 @@ ExpressionReadRecorder::~ExpressionReadRecorder()
 
 void
 ExpressionReadRecorder::record(KnobI* knob,
-                               int dimension)
+                               int dimension,
+                               ViewSpec view)
 {
     ExpressionReadRecorder* recorder = innermostExpressionReadRecorder;
-    if (!recorder || !knob || (knob == recorder->_evaluating)) {
+    if (!recorder || !knob) {
         return;
     }
-    for (const std::pair<KnobIWPtr, int>& read : recorder->_reads) {
-        if ((read.second == dimension) && (read.first.lock().get() == knob)) {
+    // Resolved here rather than by the caller: finding the current view costs every getValue().
+    const int readView = view.isCurrent() ? (int)knob->getCurrentView() : (view.isAll() ? 0 : view.value());
+    if ((knob == recorder->_evaluating) && (dimension == recorder->_evaluatingDimension) && (readView == recorder->_evaluatingView)) {
+        return;
+    }
+    for (const Read& read : recorder->_reads) {
+        if ((read.dimension == dimension) && (read.view == readView) && (read.knob.lock().get() == knob)) {
             return;
         }
     }
@@ -3244,7 +3363,8 @@ ExpressionReadRecorder::record(KnobI* knob,
     if (weak.expired()) {
         return;
     }
-    recorder->_reads.push_back(std::make_pair(weak, dimension));
+    const Read read = { weak, dimension, readView };
+    recorder->_reads.push_back(read);
 }
 
 void
@@ -3262,14 +3382,14 @@ KnobHelper::registerExpressionReads(int dimension,
         QMutexLocker k(&_imp->expressionMutex);
         const Expr& expr = _imp->expressions[dimension];
         expression = expr.originalExpression;
-        for (const std::pair<KnobIWPtr, int>& read : reads) {
-            const KnobIPtr source = read.first.lock();
+        for (const ExpressionReadRecorder::Read& read : reads) {
+            const KnobIPtr source = read.knob.lock();
             if (!source) {
                 continue;
             }
             bool known = false;
             for (const std::pair<KnobIWPtr, int>& dependency : expr.dependencies) {
-                if ((dependency.first.lock() == source) && ((dependency.second == read.second) || (dependency.second == -1))) {
+                if ((dependency.first.lock() == source) && ((dependency.second == read.dimension) || (dependency.second == -1))) {
                     known = true;
                     break;
                 }
@@ -3303,13 +3423,19 @@ KnobHelper::registerExpressionReads(int dimension,
     }
 
     const KnobIPtr thisKnob = shared_from_this();
-    for (const std::pair<KnobIWPtr, int>& read : unknown) {
-        const KnobIPtr source = read.first.lock();
-        if (!source || (source == thisKnob)) {
+    for (const ExpressionReadRecorder::Read& read : unknown) {
+        const KnobIPtr source = read.knob.lock();
+        if (!source) {
             continue;
         }
-        const int sourceDimension = (read.second >= 0) && (read.second < source->getDimension()) ? read.second : -1;
-        source->addListener(true, dimension, sourceDimension, thisKnob);
+        const int sourceDimension = (read.dimension >= 0) && (read.dimension < source->getDimension()) ? read.dimension : -1;
+        // The recorder already dropped a read of the dimension and view being evaluated: the
+        // recursion guard answers it with the stored value, so no change of it is to follow.
+        // Another dimension, or this one at another view, is an ordinary dependency.
+        if ((source == thisKnob) && (sourceDimension == -1)) {
+            continue;
+        }
+        source->addListener(true, dimension, sourceDimension, thisKnob, read.view);
     }
 }
 
@@ -3442,7 +3568,7 @@ KnobHelperPrivate::parseListenersFromExpression(int dimension,
 
     std::string declarations;
     try {
-        declarations = declarePythonVariables(false, dimension, expressionCopy);
+        declarations = declarePythonVariables(false, dimension, expressionCopy, false);
     } catch (const std::exception& e) {
         if (!readOnly) {
             throw;
@@ -3706,6 +3832,23 @@ makeExpressionArguments(double time,
 
 } // anon namespace
 
+// Whether the single-line expression is an expression on its own, so that "return" gives what
+// "ret = " assigns: not a statement, an assignment or an empty line, which only the latter takes.
+// The GIL must be held.
+static bool
+isPythonExpression(const std::string& expression)
+{
+    PyObject* code = Py_CompileString(expression.c_str(), "<expression>", Py_eval_input);
+    if (!code) {
+        PyErr_Clear();
+
+        return false;
+    }
+    Py_DECREF(code);
+
+    return true;
+}
+
 std::string
 KnobHelper::validateExpression(const std::string& expression,
                                int dimension,
@@ -3752,6 +3895,7 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
 #endif
 
     std::string exprCpy = expression;
+    bool returnsDirectly = false;
 
     //if !hasRetVariable the expression is expected to be single-line
     if (!hasRetVariable) {
@@ -3759,9 +3903,10 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
         if (foundNewLine != std::string::npos) {
             throw std::invalid_argument("unexpected new line character \'\\n\'");
         }
-        //preprend the line with "ret = ..."
-        std::string toInsert("    ret = ");
-        exprCpy.insert(0, toInsert);
+        // Eval mode rejects leading blanks that the generated "return (" line tolerates.
+        const std::size_t firstNonBlank = expression.find_first_not_of(" \t");
+        returnsDirectly = isPythonExpression(firstNonBlank == std::string::npos ? expression : expression.substr(firstNonBlank));
+        exprCpy.insert(0, returnsDirectly ? "    return (" : "    ret = ");
     } else {
         exprCpy.insert(0, "    ");
         std::size_t foundNewLine = exprCpy.find("\n");
@@ -3771,7 +3916,8 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
         }
     }
 
-    KnobHolder* holder = getHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    KnobHolder* holder = held.holder;
     if (!holder) {
         throw std::runtime_error("This parameter cannot have an expression");
     }
@@ -3779,13 +3925,14 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
     const std::string exprFuncPrefix = pythonParameterPath(holder, getName()) + ".";
     const std::string exprFuncName = expressionFunctionName(dimension);
 
-    exprCpy.append("\n    return ret\n");
+    // The parenthesis closes on its own line, after any comment ending the expression.
+    exprCpy.append(returnsDirectly ? "\n    )\n" : "\n    return ret\n");
 
     ///Now define the thisNode variable
 
     std::stringstream ss;
     ss << "def "  << exprFuncName << "(frame, view):\n";
-    ss << _imp->declarePythonVariables(true, dimension, expression);
+    ss << _imp->declarePythonVariables(true, dimension, expression, true);
 
     std::string script = ss.str();
     script.append(exprCpy);
@@ -3879,8 +4026,8 @@ KnobHelper::checkInvalidExpressions()
 {
     // A destroyed node's effect can outlive it while a render thread or a script still holds it.
     // Its knobs have no node to declare in an expression's scope and nothing will run them again.
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
-    const EffectInstance* holderEffect = held.effect.get();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(held.holder);
     if (holderEffect) {
         const NodePtr holderNode = holderEffect->getNode();
         if (!holderNode || !holderNode->hostsEffect(holderEffect)) {
@@ -3975,29 +4122,59 @@ KnobHelper::setExpressionMissingNode(int dimension,
         return;
     }
     const std::string nodeName = node->getFullyQualifiedName();
+    bool wasInvalid = false;
+    bool recorded = false;
     {
         QMutexLocker k(&_imp->expressionMutex);
         Expr& e = _imp->expressions[dimension];
         if (e.originalExpression.empty()) {
             return;
         }
-        if (e.exprInvalid.empty()) {
+        wasInvalid = !e.exprInvalid.empty();
+        if (!wasInvalid) {
             e.missingNodes.clear();
-            e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
-        } else if (!e.missingNodes.empty()) {
-            bool known = false;
-            for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
-                if (e.missingNodes[i].first.lock() == node) {
-                    known = true;
-                    break;
-                }
-            }
-            if (!known) {
-                e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
+        }
+        // Already invalid for another reason, it still needs the record: a run while the node is
+        // still reachable would otherwise make it valid again on the node's values.
+        bool known = false;
+        for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
+            if (e.missingNodes[i].first.lock() == node) {
+                known = true;
+                break;
             }
         }
+        if (!known) {
+            e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
+            recorded = true;
+        }
     }
+    // Results cached from the node would otherwise still be served in place of the knob's own value.
+    clearExpressionsResults(dimension);
     setExpressionInvalid(dimension, false, error);
+    if (wasInvalid && recorded) {
+        // Indexed when it became invalid, before the node was recorded.
+        const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+        const AppInstancePtr app = held.holder ? held.holder->getApp() : AppInstancePtr();
+        if (app) {
+            app->addInvalidExpressionKnob(shared_from_this());
+        }
+    }
+}
+
+void
+KnobHelper::getExpressionMissingNodeNames(int dimension,
+                                          std::set<std::string>* names) const
+{
+    if ((dimension < 0) || (dimension >= getDimension())) {
+        return;
+    }
+    QMutexLocker k(&_imp->expressionMutex);
+    const Expr& e = _imp->expressions[dimension];
+    for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
+        const std::string& fullName = e.missingNodes[i].second;
+        const std::size_t dot = fullName.rfind('.');
+        names->insert((dot == std::string::npos) ? fullName : fullName.substr(dot + 1));
+    }
 }
 
 bool
@@ -4052,7 +4229,7 @@ KnobHelper::setExpressionInvalid(int dimension,
     }
     invalidateContentHash();
     // A failing expression read lands here on a render thread.
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     const AppInstancePtr app = held.holder ? held.holder->getApp() : AppInstancePtr();
     if (app) {
         if (wasValid && !valid) {
@@ -4124,7 +4301,7 @@ KnobHelper::setExpressionInternal(int dimension,
     std::string exprInvalid;
     PyObject* function = 0;
     const U64 functionGeneration = gExpressionFunctionsGeneration.load();
-    ExpressionReadRecorder validationReads(this);
+    ExpressionReadRecorder validationReads(this, dimension, getCurrentView());
     try {
         exprCpy = validateExpressionInternal(expression, dimension, hasRetVariable, &exprResult, &function);
     } catch (const std::exception &e) {
@@ -4178,6 +4355,7 @@ KnobHelper::setExpressionInternal(int dimension,
         }
     }
 
+    onExpressionReplaced(dimension);
 
     //Notify the expr. has changed
     expressionChanged(dimension);
@@ -4304,6 +4482,277 @@ KnobHelper::isExpressionUsingRetVariable(int dimension) const
     return _imp->expressions[dimension].hasRet;
 }
 
+// The end of the identifier starting at begin in str, all of it code.
+static std::size_t
+identifierEnd(const std::string& str,
+              const std::vector<bool>& code,
+              std::size_t begin,
+              std::size_t end)
+{
+    std::size_t i = begin;
+
+    while ((i < end) && code[i] && isIdentifierCharacter(str[i])) {
+        ++i;
+    }
+
+    return i;
+}
+
+static std::size_t
+skipBlanks(const std::string& str,
+           const std::vector<bool>& code,
+           std::size_t begin,
+           std::size_t end)
+{
+    std::size_t i = begin;
+
+    while ((i < end) && code[i] && std::isblank((unsigned char)str[i])) {
+        ++i;
+    }
+
+    return i;
+}
+
+// Whether expression gives one value at every time given that every knob it reads does: its code
+// names only numbers, operators, keywords and value reads, written <owner>.<knob>.get() or
+// <owner>.<knob>.getValue(<dimension>), of the knobs knobNames and the nodes ownerNames. Anything
+// else makes it dependent, including every call of a bare name: expressions resolve those from
+// __main__ on each call, where a user may rebind or make them stateful.
+static bool
+isExpressionCodeTimeIndependent(const std::string& expression,
+                                bool hasRet,
+                                const std::set<std::string>& knobNames,
+                                const std::set<std::string>& ownerNames)
+{
+    static const std::set<std::string> kKeywordNames = {
+        "and", "or", "not", "if", "else", "True", "False", "None"
+    };
+    static const std::set<std::string> kComponentNames = { "x", "y", "z", "w", "r", "g", "b", "a" };
+    static const std::string kPunctuation("+-*/%()[],<>=!&|^~");
+
+    const std::vector<bool> code = pythonCodeMask(expression);
+    std::size_t begin = 0;
+    std::size_t end = expression.size();
+
+    if (hasRet) {
+        // One statement, on one line: ret = <expression>.
+        std::size_t statementBegin = std::string::npos;
+        std::size_t lineBegin = 0;
+        while (lineBegin < expression.size()) {
+            std::size_t lineEnd = expression.find('\n', lineBegin);
+            if (lineEnd == std::string::npos) {
+                lineEnd = expression.size();
+            }
+            for (std::size_t i = lineBegin; i < lineEnd; ++i) {
+                if (code[i] && !std::isspace((unsigned char)expression[i])) {
+                    if (statementBegin != std::string::npos) {
+                        return false;
+                    }
+                    statementBegin = i;
+                    end = lineEnd;
+                    break;
+                }
+            }
+            lineBegin = lineEnd + 1;
+        }
+        if (statementBegin == std::string::npos) {
+            return false;
+        }
+        const std::size_t nameEnd = identifierEnd(expression, code, statementBegin, end);
+        if (expression.compare(statementBegin, nameEnd - statementBegin, "ret") != 0) {
+            return false;
+        }
+        const std::size_t equal = skipBlanks(expression, code, nameEnd, end);
+        if ((equal >= end) || (expression[equal] != '=') || ((equal + 1 < end) && (expression[equal + 1] == '='))) {
+            return false;
+        }
+        begin = equal + 1;
+    }
+
+    // Whether the last token closed a value read, whose components may be named.
+    bool afterRead = false;
+    std::size_t i = begin;
+    while (i < end) {
+        const char c = expression[i];
+        if (!code[i]) {
+            while ((i < end) && !code[i]) {
+                ++i;
+            }
+            afterRead = false;
+            continue;
+        }
+        if (std::isspace((unsigned char)c)) {
+            ++i;
+            continue;
+        }
+        if (std::isdigit((unsigned char)c) || ((c == '.') && (i + 1 < end) && std::isdigit((unsigned char)expression[i + 1]))) {
+            while ((i < end) && (std::isdigit((unsigned char)expression[i]) || (expression[i] == '.'))) {
+                ++i;
+            }
+            if ((i < end) && ((expression[i] == 'e') || (expression[i] == 'E'))) {
+                ++i;
+                if ((i < end) && ((expression[i] == '+') || (expression[i] == '-'))) {
+                    ++i;
+                }
+                while ((i < end) && std::isdigit((unsigned char)expression[i])) {
+                    ++i;
+                }
+            }
+            if ((i < end) && ((expression[i] == 'j') || (expression[i] == 'J'))) {
+                ++i;
+            }
+            // An attribute of a number, as in 1..__class__, reaches past arithmetic.
+            if ((i < end) && code[i] && (isIdentifierCharacter(expression[i]) || (expression[i] == '.'))) {
+                return false;
+            }
+            afterRead = false;
+            continue;
+        }
+        if (c == '.') {
+            if (!afterRead) {
+                return false;
+            }
+            const std::size_t nameEnd = identifierEnd(expression, code, i + 1, end);
+            if (kComponentNames.count(expression.substr(i + 1, nameEnd - i - 1)) == 0) {
+                return false;
+            }
+            i = nameEnd;
+            if ((i < end) && code[i] && ((expression[i] == '(') || (expression[i] == '.'))) {
+                return false;
+            }
+            afterRead = false;
+            continue;
+        }
+        if (std::isalpha((unsigned char)c) || (c == '_')) {
+            std::vector<std::string> chain;
+            std::size_t j = i;
+            for (;;) {
+                const std::size_t nameEnd = identifierEnd(expression, code, j, end);
+                if (nameEnd == j) {
+                    return false;
+                }
+                chain.push_back(expression.substr(j, nameEnd - j));
+                j = nameEnd;
+                if ((j < end) && code[j] && (expression[j] == '.')) {
+                    ++j;
+                    continue;
+                }
+                break;
+            }
+            i = j;
+            afterRead = false;
+            if (chain.size() == 1) {
+                // The prefix of a string literal other than an f-string, whose fields are code.
+                if ((i < end) && ((expression[i] == '\'') || (expression[i] == '"')) && (chain[0].size() <= 2) && (chain[0].find_first_not_of("rRbBuU") == std::string::npos)) {
+                    continue;
+                }
+                if (kKeywordNames.count(chain[0]) == 0) {
+                    return false;
+                }
+                continue;
+            }
+            if ((chain.size() != 3) || ((chain[2] != "get") && (chain[2] != "getValue"))) {
+                return false;
+            }
+            if ((chain[0] != "thisNode") && (chain[0] != "thisGroup") && (ownerNames.count(chain[0]) == 0)) {
+                return false;
+            }
+            if (knobNames.count(chain[1]) == 0) {
+                return false;
+            }
+            i = skipBlanks(expression, code, i, end);
+            if ((i >= end) || (expression[i] != '(')) {
+                return false;
+            }
+            i = skipBlanks(expression, code, i + 1, end);
+            if (chain[2] == "getValue") {
+                while ((i < end) && code[i] && std::isdigit((unsigned char)expression[i])) {
+                    ++i;
+                }
+                i = skipBlanks(expression, code, i, end);
+            }
+            if ((i >= end) || !code[i] || (expression[i] != ')')) {
+                return false;
+            }
+            ++i;
+            afterRead = true;
+            continue;
+        }
+        if (kPunctuation.find(c) == std::string::npos) {
+            return false;
+        }
+        afterRead = false;
+        ++i;
+    }
+
+    return true;
+} // isExpressionCodeTimeIndependent
+
+// Whether knob reads the same value at every time: nothing animates it or makes it read anything
+// but itself.
+static bool
+isKnobValueTimeIndependent(const KnobIPtr& knob)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
+    if (!helper || helper->hasDrivers()) {
+        return false;
+    }
+    bool hasExpression;
+    bool readsOutsideKnob;
+    helper->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
+    if (hasExpression || readsOutsideKnob) {
+        return false;
+    }
+    for (int i = 0; i < helper->getDimension(); ++i) {
+        if (helper->isAnimated(i, ViewSpec::all())) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+KnobHelper::computeExpressionTimeIndependence(int dimension) const
+{
+    if ((dimension < 0) || (dimension >= _imp->dimension)) {
+        return false;
+    }
+    std::string expression;
+    bool hasRet;
+    bool usable;
+    std::list<std::pair<KnobIWPtr, int>> dependencies;
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        const Expr& e = _imp->expressions[dimension];
+        expression = e.originalExpression;
+        hasRet = e.hasRet;
+        usable = !expression.empty() && e.exprInvalid.empty() && e.metadataCycle.empty() && e.metadataDependencies.empty() && e.missingNodes.empty();
+        dependencies = e.dependencies;
+    }
+
+    // Each knob is looked at with none of this knob's locks held.
+    bool independent = usable;
+    std::set<std::string> knobNames;
+    std::set<std::string> ownerNames;
+    for (std::list<std::pair<KnobIWPtr, int>>::const_iterator it = dependencies.begin(); independent && (it != dependencies.end()); ++it) {
+        const KnobIPtr knob = it->first.lock();
+        if (!knob || (knob.get() == this) || !isKnobValueTimeIndependent(knob)) {
+            independent = false;
+            break;
+        }
+        knobNames.insert(knob->getName());
+        KnobHolderPtr pin;
+        const KnobHelper* knobHelper = dynamic_cast<const KnobHelper*>(knob.get());
+        const EffectInstance* owner = dynamic_cast<const EffectInstance*>(knobHelper ? knobHelper->pinHolder(&pin) : 0);
+        if (owner) {
+            ownerNames.insert(owner->getScriptName_mt_safe());
+        }
+    }
+
+    return independent && isExpressionCodeTimeIndependent(expression, hasRet, knobNames, ownerNames);
+} // KnobHelper::computeExpressionTimeIndependence
+
 bool
 KnobHelper::getExpressionDependencies(int dimension,
                                       std::list<std::pair<KnobIWPtr, int> >& dependencies) const
@@ -4326,8 +4775,7 @@ KnobHelper::addMetadataDependency(int dimension,
     if (!node || (dimension < 0) || (dimension >= _imp->dimension)) {
         return;
     }
-    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(_imp->holder.load(std::memory_order_acquire));
-    const NodePtr holderNode = holderEffect ? holderEffect->getNode() : NodePtr();
+    const NodePtr holderNode = _imp->pinHolderNode();
     const bool ownNode = holderNode == node;
 
     // Each hash would fold the other's last value, so every recompute would move both again.
@@ -4349,7 +4797,7 @@ KnobHelper::addMetadataDependency(int dimension,
         }
         dependencies.push_back(node);
     }
-    gExpressionMetadataDependencies.fetch_add(1);
+    gExpressionMetadataDependencies.fetch_add(1, std::memory_order_relaxed);
     moveHashedMetadataSourcesGeneration();
     // A render-hashed knob's own node drops its expression results on every hash change, which is
     // whenever its metadata can change but for Node::onMetadataChangedUnderSameHash(), which looks
@@ -4374,7 +4822,7 @@ KnobHelper::getHashedMetadataSourcesGeneration()
 void
 KnobHelper::moveHashedMetadataSourcesGeneration()
 {
-    gHashedMetadataSourcesGeneration.fetch_add(1);
+    gHashedMetadataSourcesGeneration.fetch_add(1, std::memory_order_relaxed);
 }
 
 void
@@ -4421,7 +4869,7 @@ KnobHelper::restoreExpressionFunctions()
 void
 KnobHelper::moveExpressionFunctionsGeneration()
 {
-    gExpressionFunctionsGeneration.fetch_add(1);
+    gExpressionFunctionsGeneration.fetch_add(1, std::memory_order_relaxed);
 }
 
 U64
@@ -4434,6 +4882,55 @@ U64
 KnobHelper::getExpressionScriptsRunCount()
 {
     return gExpressionScriptsRun.load();
+}
+
+U64
+KnobHelper::getExpressionEvaluationCount()
+{
+    return gExpressionEvaluations.load();
+}
+
+U64
+KnobHelper::getExpressionResultStoresDroppedByGeneration()
+{
+    return gExpressionResultStoresDroppedByGeneration.load();
+}
+
+U64
+KnobHelper::getExpressionResultStoresDroppedByBindings()
+{
+    return gExpressionResultStoresDroppedByBindings.load();
+}
+
+U64
+KnobHelper::getExpressionResultClears()
+{
+    return gExpressionResultClears.load();
+}
+
+void
+KnobHelper::noteExpressionResultStoreDropped(bool byBindings)
+{
+    (byBindings ? gExpressionResultStoresDroppedByBindings : gExpressionResultStoresDroppedByGeneration).fetch_add(1, std::memory_order_relaxed);
+}
+
+void
+KnobHelper::noteExpressionResultsCleared()
+{
+    gExpressionResultClears.fetch_add(1, std::memory_order_relaxed);
+}
+
+void
+KnobHelper::settleHolderHash() const
+{
+    if (Node::isHashComputeInProgress()) {
+        return;
+    }
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(held.holder);
+    if (effect) {
+        (void)effect->getHash();
+    }
 }
 
 void
@@ -4466,8 +4963,7 @@ KnobHelper::appendHashedMetadataSources(int dimension,
         dependencies = expr.dependencies;
         metadataDependencies = expr.metadataDependencies;
     }
-    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(_imp->holder.load(std::memory_order_acquire));
-    const NodePtr holderNode = holderEffect ? holderEffect->getNode() : NodePtr();
+    const NodePtr holderNode = _imp->pinHolderNode();
     for (std::list<NodeWPtr>::const_iterator it = metadataDependencies.begin(); it != metadataDependencies.end(); ++it) {
         NodePtr source = it->lock();
         if (source && (source != holderNode) && (std::find(sources->begin(), sources->end(), source) == sources->end())) {
@@ -4498,8 +4994,7 @@ KnobHelper::expressionReadClosesMetadataCycle(int dimension,
     if (sources.empty()) {
         return false;
     }
-    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(_imp->holder.load(std::memory_order_acquire));
-    const NodePtr holderNode = holderEffect ? holderEffect->getNode() : NodePtr();
+    const NodePtr holderNode = _imp->pinHolderNode();
     const Node* foldingNode = (holderNode && holderNode->knobMetadataReadsFoldIntoHash(*this)) ? holderNode.get() : 0;
     for (std::vector<NodePtr>::const_iterator it = sources.begin(); it != sources.end(); ++it) {
         if ((it->get() == foldingNode) || (*it)->hashDependsOn(foldingNode, this, dimension)) {
@@ -4599,7 +5094,7 @@ KnobHelper::removeExpressionDependencies(int dimension,
             ListenerDimsMap::iterator listener = other->_imp->listeners.find(thisShared);
             if (listener != other->_imp->listeners.end()) {
                 assert(dimension < (int)listener->second.size());
-                listener->second[dimension].isListening = false;
+                listener->second[dimension].stopListening();
 
                 bool hasReference = false;
                 for (std::size_t d = 0; d < listener->second.size(); ++d) {
@@ -4732,6 +5227,7 @@ KnobHelper::clearExpression(int dimension,
     removeExpressionDependencies(dimension, NULL);
     if (hadExpression) {
         moveHashedMetadataSourcesGeneration();
+        onExpressionReplaced(dimension);
     }
 
     if (clearResults) {
@@ -4826,6 +5322,7 @@ KnobHelper::executeExpression(double time,
                               PyObject** ret,
                               std::string* error) const
 {
+    gExpressionEvaluations.fetch_add(1, std::memory_order_relaxed);
     std::string expr;
     PyObject* function = 0;
     bool resolve = false;
@@ -4847,6 +5344,14 @@ KnobHelper::executeExpression(double time,
 
             return false;
         }
+        // A deleted node stays reachable from Python until its deactivation ends, and a successful
+        // run would mark the expression valid again. Only the node's return revives it.
+        if (!e.exprInvalid.empty() && !e.missingNodes.empty()) {
+            *ret = 0;
+            *error = e.exprInvalid;
+
+            return false;
+        }
         expr = e.expression;
         if (e.functionGeneration == generation) {
             // Null when the lookup under this generation failed.
@@ -4861,7 +5366,7 @@ KnobHelper::executeExpression(double time,
 
     if (resolve) {
         function = resolveExpressionFunction(expr);
-        gExpressionFunctionsResolved.fetch_add(1);
+        gExpressionFunctionsResolved.fetch_add(1, std::memory_order_relaxed);
         Py_XINCREF(function);
         functionRef.reset(function);
         PyObject* previous = function;
@@ -4906,7 +5411,7 @@ KnobHelper::executeExpression(double time,
         return true;
     }
 
-    gExpressionScriptsRun.fetch_add(1);
+    gExpressionScriptsRun.fetch_add(1, std::memory_order_relaxed);
     std::stringstream ss;
 
     ss << expr << '(' << time << ", " << view << ")\n";
@@ -5004,7 +5509,7 @@ KnobHelper::compileExpressionSource(const std::string& source,
     Py_DECREF(code);
     std::string declarations;
     try {
-        declarations = _imp->declarePythonVariables(true, 0, source);
+        declarations = _imp->declarePythonVariables(true, 0, source, false);
     } catch (const std::exception& e) {
         *error = e.what();
 
@@ -5111,6 +5616,16 @@ KnobHolder*
 KnobHelper::getHolder() const
 {
     return _imp->holder.load(std::memory_order_acquire);
+}
+
+KnobHolder*
+KnobHelper::pinHolder(KnobHolderPtr* pin) const
+{
+    KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+
+    *pin = std::move(held.pin);
+
+    return held.holder;
 }
 
 void
@@ -5853,7 +6368,7 @@ KnobHelper::checkAnimationLevel(ViewSpec view,
 {
     bool changed = false;
     // Edits made from a render thread, and endChanges() there, reach this.
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     const AppInstancePtr app = held.holder ? held.holder->getApp() : AppInstancePtr();
 
     for (int i = 0; i < _imp->dimension; ++i) {
@@ -6158,7 +6673,6 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
         queued[master] = false;
         KnobHelper* masterKnob = refreshes[master].helper;
         const std::set<int> arrivals = refreshes[master].arrivals;
-        const bool allDimensions = arrivals.count(-1) > 0;
 
         ListenerDimsMap listeners;
         masterKnob->getListeners(listeners);
@@ -6174,7 +6688,7 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
             }
             std::vector<int> matched;
             for (std::size_t i = 0; i < it->second.size(); ++i) {
-                if (it->second[i].isListening && (allDimensions || (it->second[i].targetDim == -1) || arrivals.count(it->second[i].targetDim))) {
+                if (it->second[i].isListening && it->second[i].listensTo(arrivals)) {
                     matched.push_back((int)i);
                 }
             }
@@ -6200,7 +6714,10 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
                 if (!it->second[matched[m]].isExpr) {
                     ///We still want to clone the master's dimension because otherwise we couldn't edit the curve e.g in the curve editor
                     ///For example we use it for roto knobs where selected beziers have their knobs slaved to the gui knobs
-                    refresh.clones.insert(std::make_tuple(master, matched[m], it->second[matched[m]].targetDim));
+                    const std::vector<std::pair<int, int>>& targets = it->second[matched[m]].targets;
+                    for (std::size_t t = 0; t < targets.size(); ++t) {
+                        refresh.clones.insert(std::make_tuple(master, matched[m], targets[t].first));
+                    }
                 }
             }
             if ((index != master) && refreshes[master].childSet.insert(index).second) {
@@ -6219,6 +6736,7 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
         return;
     }
 
+    // The clear resets each classification: the next read classifies against the knobs' current animation.
     for (std::size_t r = 1; r < refreshes.size(); ++r) {
         for (int i = 0; i < refreshes[r].helper->getDimension(); ++i) {
             refreshes[r].helper->clearExpressionsResults(i);
@@ -6279,7 +6797,6 @@ KnobHelper::cloneExpressions(KnobI* other,
                 bool hasRet = other->isExpressionUsingRetVariable(i);
                 if ( !expr.empty() ) {
                     setExpression(i, expr, hasRet, false);
-                    cloneExpressionsResults(other, i, i);
                 }
             }
         } else {
@@ -6292,7 +6809,6 @@ KnobHelper::cloneExpressions(KnobI* other,
             bool hasRet = other->isExpressionUsingRetVariable(otherDimension);
             if ( !expr.empty() ) {
                 setExpression(dimension, expr, hasRet, false);
-                cloneExpressionsResults(other, dimension, otherDimension);
             }
         }
     } catch (...) {
@@ -6317,7 +6833,6 @@ KnobHelper::cloneExpressionsAndCheckIfChanged(KnobI* other,
                 bool hasRet = other->isExpressionUsingRetVariable(i);
                 if ( !expr.empty() && ( (expr != _imp->expressions[i].originalExpression) || (hasRet != _imp->expressions[i].hasRet) ) ) {
                     setExpression(i, expr, hasRet, false);
-                    cloneExpressionsResults(other, i, otherDimension);
                     ret = true;
                 }
             }
@@ -6494,7 +7009,8 @@ void
 KnobHelper::addListener(const bool isExpression,
                         const int listenerDimension,
                         const int listenedToDimension,
-                        const KnobIPtr& listener)
+                        const KnobIPtr& listener,
+                        const int listenedToView)
 {
     assert( listenedToDimension == -1 || (listenedToDimension >= 0 && listenedToDimension < _imp->dimension) );
     KnobHelper* listenerIsHelper = dynamic_cast<KnobHelper*>( listener.get() );
@@ -6524,15 +7040,20 @@ KnobHelper::addListener(const bool isExpression,
         QWriteLocker l(&_imp->mastersMutex);
         ListenerDimsMap::iterator foundListening = _imp->listeners.find(listener);
         if ( foundListening != _imp->listeners.end() ) {
-            foundListening->second[listenerDimension].isListening = true;
-            foundListening->second[listenerDimension].isExpr = isExpression;
-            foundListening->second[listenerDimension].targetDim = listenedToDimension;
+            ListenerDim& dim = foundListening->second[listenerDimension];
+            // A link follows one dimension of its master; only expression reads accumulate.
+            if (!dim.isListening || !isExpression || (dim.isExpr != isExpression)) {
+                dim.targets.clear();
+            }
+            dim.isListening = true;
+            dim.isExpr = isExpression;
+            dim.addTarget(listenedToDimension, listenedToView);
         } else {
             std::vector<ListenerDim>& dims = _imp->listeners[listener];
             dims.resize( listener->getDimension() );
             dims[listenerDimension].isListening = true;
             dims[listenerDimension].isExpr = isExpression;
-            dims[listenerDimension].targetDim = listenedToDimension;
+            dims[listenerDimension].addTarget(listenedToDimension, listenedToView);
         }
     }
 
@@ -6558,7 +7079,7 @@ KnobHelper::removeListener(KnobI* listener,
     QWriteLocker l(&_imp->mastersMutex);
     for (ListenerDimsMap::iterator it = _imp->listeners.begin(); it != _imp->listeners.end(); ++it) {
         if (it->first.lock().get() == listener) {
-            it->second[listenerDimension].isListening = false;
+            it->second[listenerDimension].stopListening();
 
             bool hasDimensionListening = false;
             for (std::size_t i = 0; i < it->second.size(); ++i) {
@@ -6590,7 +7111,8 @@ KnobHelper::getCurrentTime() const
         return tExpressionTime;
     }
 
-    KnobHolder* holder = getHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    KnobHolder* holder = held.holder;
 
     return holder && holder->getApp() ? holder->getCurrentTime() : 0;
 }
@@ -6609,7 +7131,8 @@ KnobHelper::getExpressionEvaluationTime(double* time)
 ViewIdx
 KnobHelper::getCurrentView() const
 {
-    KnobHolder* holder = getHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    KnobHolder* holder = held.holder;
 
     return ( holder && holder->getApp() ) ? holder->getCurrentView() : ViewIdx(0);
 }
@@ -6673,10 +7196,10 @@ KnobHelper::randomSeed(double time,
                        unsigned int seed) const
 {
     U64 hash = 0;
-    KnobHolder* holder = getHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
 
-    if (holder) {
-        EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+    if (held.holder) {
+        EffectInstance* effect = dynamic_cast<EffectInstance*>(held.holder);
         if (effect) {
             hash = effect->getHash();
         }
@@ -8186,8 +8709,7 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
     // A node's metadata is a function of its hash, and of its revision when it changes under the
     // same hash. The holder's own node hash is left out: it folds this one in, and its metadata
     // already follows the rest of its hash. A revision only counts within this session.
-    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(_imp->holder.load(std::memory_order_acquire));
-    const NodePtr holderNode = holderEffect ? holderEffect->getNode() : NodePtr();
+    const NodePtr holderNode = _imp->pinHolderNode();
     for (std::list<NodeWPtr>::const_iterator it = metadataDependencies.begin(); it != metadataDependencies.end(); ++it) {
         NodePtr source = it->lock();
         h.appendBool(bool(source));
@@ -8295,7 +8817,8 @@ KnobHelper::invalidateContentHash()
     if (_imp->contentGenerationObserver) {
         _imp->contentGenerationObserver->fetch_add(1, std::memory_order_acq_rel);
     }
-    KnobHolder* holder = _imp->holder.load(std::memory_order_acquire);
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    KnobHolder* holder = held.holder;
     if (holder) {
         holder->bumpKnobsContentGeneration(this);
         if (GraphEditRecorder::isActive()) {
@@ -8325,7 +8848,9 @@ KnobHelper::invalidateContentHash()
         }
         KnobIPtr listener = toVisit.back();
         toVisit.pop_back();
-        KnobHolder* listenerHolder = listener->getHolder();
+        const KnobHelper* listenerHelper = dynamic_cast<const KnobHelper*>(listener.get());
+        KnobHolderPtr listenerPin;
+        KnobHolder* listenerHolder = listenerHelper ? listenerHelper->pinHolder(&listenerPin) : 0;
         if (listenerHolder) {
             listenerHolder->onKnobContentChanged(listener.get());
         }
@@ -8769,7 +9294,8 @@ KnobHelper::getExpressionContextKey(U64* key,
     }
     // A knob not on a node, such as a project variable's, reads under the context rfv gives its
     // expression: one result per context, rather than the first one's for all.
-    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(getHolder());
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(held.holder);
     RenderContextPtr current = effect ? effect->getCurrentRenderContext() : PyRFV::getProjectExpressionContext();
     // Outside a render, loop and loops read the enclosing loops' preview iteration: one result per
     // preview, so that changing it is seen.
@@ -8949,7 +9475,8 @@ KnobHelper::getDriverValue(double time,
     if (!driver) {
         return false;
     }
-    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(getHolder());
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(held.holder);
     if (!effect) {
         return false;
     }
@@ -9127,61 +9654,82 @@ void
 KnobHelper::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
                                                   std::set<NodePtr>* metadataSources) const
 {
-    std::set<KnobIPtr> deps;
-    {
-        QMutexLocker k(&_imp->expressionMutex);
-        for (int i = 0; i < _imp->dimension; ++i) {
-            for (std::list<std::pair<KnobIWPtr, int> >::const_iterator it = _imp->expressions[i].dependencies.begin();
-                 it != _imp->expressions[i].dependencies.end(); ++it) {
-                KnobIPtr knob = it->first.lock();
-                if (knob) {
-                    deps.insert(knob);
+    std::set<const KnobHelper*> visited;
+    std::vector<KnobIPtr> held;
+    getAllExpressionDependenciesRecursive(nodes, metadataSources, &visited, &held);
+}
+
+void
+KnobHelper::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
+                                                  std::set<NodePtr>* metadataSources,
+                                                  std::set<const KnobHelper*>* visitedKnobs,
+                                                  std::vector<KnobIPtr>* heldKnobs) const
+{
+    // A walk with a visited set: a dimension reading another dimension of its own knob makes the
+    // knob its own dependency, and knobs reading each other form a cycle.
+    std::set<const KnobHelper*>& visited = *visitedKnobs;
+    std::vector<KnobIPtr>& held = *heldKnobs;
+    std::vector<const KnobHelper*> pending(1, this);
+
+    while (!pending.empty()) {
+        const KnobHelper* current = pending.back();
+        pending.pop_back();
+        if (!visited.insert(current).second) {
+            continue;
+        }
+        std::set<KnobIPtr> deps;
+        {
+            QMutexLocker k(&current->_imp->expressionMutex);
+            for (int i = 0; i < current->_imp->dimension; ++i) {
+                for (std::list<std::pair<KnobIWPtr, int>>::const_iterator it = current->_imp->expressions[i].dependencies.begin();
+                     it != current->_imp->expressions[i].dependencies.end(); ++it) {
+                    KnobIPtr knob = it->first.lock();
+                    if (knob) {
+                        deps.insert(knob);
+                    }
                 }
             }
         }
-    }
-    {
-        QReadLocker k(&_imp->mastersMutex);
-        for (int i = 0; i < _imp->dimension; ++i) {
-            KnobIPtr master = _imp->masters[i].second.lock();
-            if (master) {
-                if ( std::find(deps.begin(), deps.end(), master) == deps.end() ) {
+        {
+            QReadLocker k(&current->_imp->mastersMutex);
+            for (int i = 0; i < current->_imp->dimension; ++i) {
+                KnobIPtr master = current->_imp->masters[i].second.lock();
+                if (master) {
                     deps.insert(master);
                 }
             }
         }
-    }
-    std::list<KnobIPtr> knobsToInspectRecursive;
 
-    for (std::set<KnobIPtr>::iterator it = deps.begin(); it != deps.end(); ++it) {
-        KnobHolder* holder = (*it)->getHolder();
-        EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
-        if (effect) {
-            NodePtr node = effect->getNode();
-
+        for (std::set<KnobIPtr>::iterator it = deps.begin(); it != deps.end(); ++it) {
+            const KnobHelper* depHelper = dynamic_cast<const KnobHelper*>(it->get());
+            KnobHolderPtr pin;
+            KnobHolder* holder = depHelper ? depHelper->pinHolder(&pin) : (*it)->getHolder();
+            EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+            NodePtr node;
+            if (effect) {
+                node = effect->getNode();
+            } else {
+                // A track's parameter: the track belongs to its tracker node.
+                TrackMarker* marker = dynamic_cast<TrackMarker*>(holder);
+                TrackerContextPtr tracker = marker ? marker->getContext() : TrackerContextPtr();
+                node = tracker ? tracker->getNode() : NodePtr();
+            }
+            if (!effect && !node) {
+                continue;
+            }
             nodes.insert(node);
-            knobsToInspectRecursive.push_back(*it);
-            continue;
+            if (depHelper && !visited.count(depHelper)) {
+                pending.push_back(depHelper);
+                held.push_back(*it);
+            }
         }
-        // A track's parameter: the track belongs to its tracker node.
-        TrackMarker* marker = dynamic_cast<TrackMarker*>(holder);
-        TrackerContextPtr tracker = marker ? marker->getContext() : TrackerContextPtr();
-        NodePtr trackerNode = tracker ? tracker->getNode() : NodePtr();
-        if (trackerNode) {
-            nodes.insert(trackerNode);
-            knobsToInspectRecursive.push_back(*it);
+
+        std::list<NodePtr> metadataNodes;
+        current->getMetadataDependencies(-1, &metadataNodes);
+        nodes.insert(metadataNodes.begin(), metadataNodes.end());
+        if (metadataSources) {
+            metadataSources->insert(metadataNodes.begin(), metadataNodes.end());
         }
-    }
-
-    std::list<NodePtr> metadataNodes;
-    getMetadataDependencies(-1, &metadataNodes);
-    nodes.insert(metadataNodes.begin(), metadataNodes.end());
-    if (metadataSources) {
-        metadataSources->insert(metadataNodes.begin(), metadataNodes.end());
-    }
-
-    for (std::list<KnobIPtr>::iterator it = knobsToInspectRecursive.begin(); it != knobsToInspectRecursive.end(); ++it) {
-        (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
     }
 }
 
@@ -9315,6 +9863,34 @@ KnobHolder::detachKnobs()
 }
 
 void
+KnobHolder::adoptKnobLifetimes()
+{
+    QMutexLocker k(&_imp->knobsMutex);
+    for (KnobsVec::const_iterator it = _imp->knobs.begin(); it != _imp->knobs.end(); ++it) {
+        KnobHelper* helper = dynamic_cast<KnobHelper*>(it->get());
+        if (helper && (helper->_imp->holder.load(std::memory_order_acquire) == this)) {
+            helper->_imp->adoptHolderLifetime(this);
+        }
+    }
+}
+
+void
+KnobHolder::attachKnob(KnobI* knob)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob);
+    if (!helper) {
+        return;
+    }
+    // A render clone adds the knobs it shares with its original, which stays their holder.
+    KnobHolder* current = helper->_imp->holder.load(std::memory_order_acquire);
+    if (!current || (current == this)) {
+        helper->_imp->adoptHolderLifetime(this);
+    }
+    KnobHolder* expected = 0;
+    helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
+}
+
+void
 KnobHolder::addKnobToViewerUI(const KnobIPtr& knob)
 {
     assert( QThread::currentThread() == qApp->thread() );
@@ -9375,11 +9951,7 @@ KnobHolder::addKnob(const KnobIPtr& k)
         }
     }
     _imp->knobs.push_back(k);
-    KnobHelper* helper = dynamic_cast<KnobHelper*>(k.get());
-    if (helper) {
-        KnobHolder* expected = 0;
-        helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
-    }
+    attachKnob(k.get());
     _imp->knobListGeneration.fetch_add(1, std::memory_order_acq_rel);
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
@@ -9408,11 +9980,7 @@ KnobHolder::insertKnob(int index,
         std::advance(it, index);
         _imp->knobs.insert(it, k);
     }
-    KnobHelper* helper = dynamic_cast<KnobHelper*>(k.get());
-    if (helper) {
-        KnobHolder* expected = 0;
-        helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
-    }
+    attachKnob(k.get());
     _imp->knobListGeneration.fetch_add(1, std::memory_order_acq_rel);
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
@@ -10504,8 +11072,15 @@ KnobHolder::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
 {
     QMutexLocker k(&_imp->knobsMutex);
 
+    std::set<const KnobHelper*> visited;
+    std::vector<KnobIPtr> held;
     for (KnobsVec::const_iterator it = _imp->knobs.begin(); it != _imp->knobs.end(); ++it) {
-        (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
+        const KnobHelper* helper = dynamic_cast<const KnobHelper*>(it->get());
+        if (helper) {
+            helper->getAllExpressionDependenciesRecursive(nodes, metadataSources, &visited, &held);
+        } else {
+            (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
+        }
     }
 }
 
@@ -10850,7 +11425,7 @@ knobDimensionVariesWithTime(KnobIPtr knob,
         // A slaved dimension reads its master's curve, which the next step inspects.
         if (!master.second && knob->canAnimate()) {
             const CurvePtr curve = knob->getCurve(ViewIdx(0), dimension, true);
-            if (curve && (curve->getKeyFramesCount() > 0)) {
+            if (curve && !curve->isConstant()) {
                 return true;
             }
         }

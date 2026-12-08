@@ -57,6 +57,8 @@ struct UtilityTextureImage {
     std::vector<PXR_NS::GfVec4f> texels;
     // The file's own wrap modes for s and t, which a useMetadata wrap reads; black when it has none.
     UtilityTextureRef::Wrap metadataWrap[2] = { UtilityTextureRef::eWrapBlack, UtilityTextureRef::eWrapBlack };
+    // Some texel of the full-size level has an alpha below 1.
+    bool translucent = false;
 };
 
 typedef std::shared_ptr<const UtilityTextureImage> UtilityTextureImageConstPtr;

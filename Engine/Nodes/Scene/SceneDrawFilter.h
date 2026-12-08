@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
+#include "Engine/Nodes/Scene/SceneViewBudget.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #ifdef emit
@@ -94,6 +95,21 @@ NATRON_NAMESPACE_ENTER
  * instanceLocations. So a row over an instance turns that instance off in the instancer's mask
  * (hd/instancerTopologySchema.h), and the instancer and its prototypes stay in Hydra, Hidden or not.
  *
+ * A row inside a native instance names an instance proxy, which Hydra never holds: the instance's
+ * prims draw from the instancer's one prototype, whose root stands for the instance's own prim. Such
+ * a row governs the matching prim of the prototype, nested instances in turn. A prototype is shared
+ * by every instance of the instancer, so where their rows disagree on a prim the one that draws least
+ * wins (Hidden, then BBox, then Children, then Full): one copy of a shared prototype cannot be hidden
+ * alone without touching the stage. A Children row on the instance itself then governs the
+ * prototype's root rather than turning the instance off.
+ *
+ * A polygon budget lies over the rules as a layer of its own, bound on Storm's filter alone: it holds
+ * the gprims it demotes or culls invisible, turns instances off in their instancer's mask, a
+ * PointInstancer's by index and a native one's when any gprim below it goes, and omits a fractioned
+ * mesh's faces through a geomSubset child whose visibility is false, which the scene index adapter
+ * turns into the topology's invisible faces (HdMeshTopologySchema has none of its own). It only
+ * takes away from what the rules draw, and clearing it leaves exactly what they draw.
+ *
  * The notices of one call go out together, once per prim, and a prim that ends where it started
  * sends none. They reach the render index directly, so callers hold the viewer lock and the GL
  * context, between renders. Hydra reads GetPrim() from its sync threads, which is safe only because
@@ -142,6 +158,26 @@ public:
 
     static WeakPtr find(const std::string& renderInstanceId);
 
+    // What a polygon budget takes from what the rules draw.
+    struct Budget {
+        // Gprims demoted or culled.
+        std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> hidden;
+        // By PointInstancer, indexed as its instances: true turns the instance off.
+        std::unordered_map<PXR_NS::SdfPath, std::vector<bool>, PXR_NS::SdfPath::Hash> instances;
+        // By mesh, the faces it leaves out, ascending.
+        std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtIntArray, PXR_NS::SdfPath::Hash> invisibleFaces;
+
+        bool empty() const { return hidden.empty() && instances.empty() && invisibleFaces.empty(); }
+    };
+
+    // The instances a result demotes, culls or fractions out all go from Storm, the demoted and
+    // fractioned ones to be drawn as budget boxes. A mesh's face count is its unit's.
+    static Budget budgetFrom(const SceneViewBudget::Result& result,
+                             const std::vector<SceneViewBudget::Unit>& units);
+
+    // The name of the geomSubset child that carries a fractioned mesh's omitted faces.
+    static const PXR_NS::TfToken& budgetFacesChildName();
+
     // The renderInstanceIds of every live filter.
     static std::vector<std::string> getInstanceIds();
 
@@ -151,6 +187,24 @@ public:
 
     // Whether the rule governing path, its own or its nearest ancestor's, is Hidden.
     static bool isUnderHiddenRow(const Rules& rules, const PXR_NS::SdfPath& path);
+
+    // The paths whose rule one of before and after has and the other has not or has another of,
+    // sorted.
+    static std::vector<PXR_NS::SdfPath> changedRules(const Rules& before,
+                                                     const Rules& after);
+
+    enum RuleReachEnum {
+        // No rule changed at or under path.
+        eRuleReachNone,
+        // Some changed below path alone: what lies under them may be governed otherwise.
+        eRuleReachBelow,
+        // One changed at path or above it: everything at or under path may be.
+        eRuleReachAll
+    };
+
+    // How far the rules changed at changed, as changedRules() gives them, reach path's subtree.
+    static RuleReachEnum ruleChangeReach(const std::vector<PXR_NS::SdfPath>& changed,
+                                         const PXR_NS::SdfPath& path);
 
     ~SceneDrawFilter() override;
 
@@ -268,7 +322,60 @@ public:
      */
     bool hidesEveryLight(const LightPredicate& counts = LightPredicate()) const;
 
-    const Rules& getRules() const { return _rules; }
+    /**
+     * @brief Lets applyBudget() act. Only the filter of a Storm engine is bound; a render delegate's
+     * follows the rules alone. Unbinding clears the budget.
+     */
+    void setBudgetBound(bool bound);
+    bool isBudgetBound() const { return _budgetBound; }
+
+    /**
+     * @brief Replaces the budget layer, sending only what the difference changes. Does nothing on a
+     * filter that is not bound. Holding invisible keeps Storm's draw batches, which adding and
+     * removing prims would gather again.
+     */
+    void applyBudget(const Budget& budget);
+    void clearBudget() { applyBudget(Budget()); }
+
+    /**
+     * @brief While on, a gprim the input adds reaches Hydra invisible, held until
+     * releaseBudgetHolds() covers it: the budget in place was solved before it came, and would
+     * draw it whole until the next one. One the input takes away and adds again within a render,
+     * as a resync does, comes back as it was instead. Off holds nothing new and keeps what is
+     * held; unbinding shows it.
+     */
+    void setBudgetHolding(bool holding);
+    bool isBudgetHolding() const { return _budgetHolding; }
+
+    /**
+     * @brief Gives the holds made since the last call this epoch: a budget solved for this epoch or
+     * a later one knows them. The epoch never goes down.
+     */
+    void stampBudgetHolds(unsigned long long epoch);
+
+    /**
+     * @brief Shows the holds stamped with this epoch or an earlier one, other than those the budget
+     * in place hides. Call it after applyBudget() with the epoch that budget was solved for.
+     */
+    void releaseBudgetHolds(unsigned long long epoch);
+
+    // Gprims held until a budget knows them, whatever the rules make of them.
+    std::size_t getBudgetHeldCount() const { return _budgetHeld.size(); }
+
+    // Gprims Hydra holds that the budget alone makes invisible.
+    std::size_t getBudgetHiddenCount() const;
+    // Instances the budget turns off, whether or not a rule does too.
+    std::size_t getBudgetMaskedInstanceCount() const { return _budgetMaskedCount; }
+    std::size_t getBudgetFacedMeshCount() const { return _budgetFaces.size(); }
+    // Empty for a mesh the budget leaves whole.
+    PXR_NS::VtIntArray getBudgetInvisibleFaces(const PXR_NS::SdfPath& mesh) const;
+    // Whether the instancer's mask as this filter serves it turns the instance off.
+    bool isInstanceMasked(const PXR_NS::SdfPath& instancer, std::size_t index) const;
+
+    // The rules as given, by stage path.
+    const Rules& getRules() const { return _stageRules; }
+    // The rules as they reach Hydra's prims, rows inside native instances moved onto their prototypes.
+    const Rules& getEffectiveRules() const { return _rules; }
     unsigned long long getInputAddedCount() const { return _inputAdded; }
     unsigned long long getInputRemovedCount() const { return _inputRemoved; }
     unsigned long long getInputDirtiedCount() const { return _inputDirtied; }
@@ -350,15 +457,42 @@ private:
         bool pending = false;
     };
 
+    using InstanceAdmission = std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash>;
+
     explicit SceneDrawFilter(const PXR_NS::HdSceneIndexBaseRefPtr& input);
 
     void readInstancer(const PXR_NS::SdfPath& path, const PXR_NS::HdSceneIndexPrim& prim);
     void forgetInstancer(const PXR_NS::SdfPath& path);
     PXR_NS::HdSceneIndexPrim withMask(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
+    PXR_NS::HdSceneIndexPrim withBudget(const PXR_NS::SdfPath& primPath, PXR_NS::HdSceneIndexPrim prim) const;
+    // The native instance a path lies under, as its instancer and index, or null.
+    const std::pair<PXR_NS::SdfPath, std::size_t>* nativeInstanceOf(const PXR_NS::SdfPath& path) const;
+    bool hasBudgetLayer() const { return !_budgetHidden.empty() || !_budgetMasks.empty() || !_budgetFaces.empty() || !_budgetHeld.empty(); }
+    // Sends visibility for the held paths that go, as they end shown or not.
+    void showBudgetHolds(const std::vector<PXR_NS::SdfPath>& paths);
     bool setInstanceHidden(const PXR_NS::SdfPath& instancer, Instancer& record, std::size_t index, bool hidden);
     void setInstanceWaiting(const PXR_NS::SdfPath& instancer, Instancer& record, std::size_t index, bool waiting);
     void queueMaskChange(const PXR_NS::SdfPath& instancer, Instancer& record);
     void updateInstances(const std::vector<PXR_NS::SdfPath>& roots);
+    // An instancer whose instances all draw one prototype root, as a native instancer's do.
+    static bool hasOnePrototype(const Instancer& record) { return !record.locations.empty() && (record.prototypes.size() == 1); }
+    bool instanceOffBy(const Rules& rules, const Instancer& record, std::size_t index) const;
+    Rules effectiveRules(const Rules& stageRules) const;
+    /**
+     * @brief The prim of Hydra that draws a stage path, through every native instance it lies in:
+     * the path itself outside any. Empty where a prototype on the way draws more than one instance
+     * or an instancer has no single prototype, with *shared set to the outermost such instance.
+     */
+    PXR_NS::SdfPath prototypePathOf(const PXR_NS::SdfPath& path, std::pair<PXR_NS::SdfPath, std::size_t>* shared) const;
+    // Moves the filter to the effective rules, walking the changed rows. fromInput leaves a reveal
+    // and the load arrivals as they are, for a change the input's instancers made.
+    void applyRules(Rules effective,
+                    const std::set<PXR_NS::SdfPath>& roots,
+                    const std::vector<const SceneDrawDelta*>& deltas,
+                    std::size_t revealBatch,
+                    bool fromInput);
+    // The instancers changed what the rows inside native instances govern.
+    void refreshRules();
 
     bool isFiltering() const { return !_rules.empty() || _revealing || (_root->queuedBelow != 0) || (_waitingCount != 0); }
     bool queues(const Node& node) const { return _admitting && node.hideable && !node.light; }
@@ -379,6 +513,7 @@ private:
     Node& nodeAt(const PXR_NS::SdfPath& path);
     Node* indexPrim(const PXR_NS::SdfPath& path, const PXR_NS::TfToken& primType);
     void forget(Node* top);
+    bool restoreBudgetFaces(const PXR_NS::HdSceneIndexObserver::AddedPrimEntry& entry);
     void setOutput(Node& node, OutputEnum output);
     void transition(Node& node, OutputEnum after);
     Frame rootFrame(Node* node, bool structural) const;
@@ -392,7 +527,9 @@ private:
     void finishRevealIfDone();
     void sendChanges();
 
+    Rules _stageRules;
     Rules _rules;
+    bool _instancersChanged = false;
     // The rules before the last change, while its reveal runs.
     bool _revealing = false;
     bool _stepCut = false;
@@ -405,6 +542,9 @@ private:
     std::set<PXR_NS::SdfPath> _arrivalRoots;
     // Prims Hydra drew when the input took them away during this render.
     std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> _removedHeld;
+    // Whether each instance, by location, still waited to be admitted, for the instancers the input
+    // took away during this render while admitting.
+    std::unordered_map<PXR_NS::SdfPath, InstanceAdmission, PXR_NS::SdfPath::Hash> _removedInstances;
 
     std::unordered_map<PXR_NS::SdfPath, Node, PXR_NS::SdfPath::Hash> _nodes;
     Node* _root = nullptr;
@@ -440,6 +580,20 @@ private:
     // What a call has changed so far, sent by sendChanges().
     std::vector<Node*> _changes;
     std::vector<PXR_NS::SdfPath> _maskChanges;
+
+    bool _budgetBound = false;
+    std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> _budgetHidden;
+    // By instancer, PointInstancer or native, indexed as its mask: true turns the instance off.
+    std::unordered_map<PXR_NS::SdfPath, std::vector<bool>, PXR_NS::SdfPath::Hash> _budgetMasks;
+    std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtIntArray, PXR_NS::SdfPath::Hash> _budgetFaces;
+    std::size_t _budgetMaskedCount = 0;
+    bool _budgetHolding = false;
+    // By gprim, the epoch it was stamped with, or none yet.
+    std::unordered_map<PXR_NS::SdfPath, unsigned long long, PXR_NS::SdfPath::Hash> _budgetHeld;
+    std::size_t _budgetUnstamped = 0;
+    // The gprims and instancers the input took away this render, kept to come back as they were.
+    std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> _budgetForgotten;
+    std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtIntArray, PXR_NS::SdfPath::Hash> _budgetForgottenFaces;
 
     unsigned long long _inputAdded = 0;
     unsigned long long _inputRemoved = 0;

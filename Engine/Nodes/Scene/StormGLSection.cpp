@@ -44,6 +44,7 @@ thread_local Hgi* tCollectWith = nullptr;
 } // namespace
 
 StormGLSection::StormGLSection()
+    : _owns(true)
 {
     if (tDepth == 0) {
         gSectionMutex.lock();
@@ -53,9 +54,24 @@ StormGLSection::StormGLSection()
     ++tDepth;
 }
 
+StormGLSection::StormGLSection(std::try_to_lock_t)
+    : _owns(true)
+{
+    if (tDepth == 0) {
+        if (!gSectionMutex.try_lock()) {
+            _owns = false;
+
+            return;
+        }
+        tCollectWith = nullptr;
+        ++gSectionCount;
+    }
+    ++tDepth;
+}
+
 StormGLSection::~StormGLSection()
 {
-    if (--tDepth > 0) {
+    if (!_owns || (--tDepth > 0)) {
         return;
     }
     Hgi* const hgi = tCollectWith;

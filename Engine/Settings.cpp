@@ -1128,6 +1128,12 @@ Settings::initializeKnobsNodeGraphColors()
     _defaultUsd3DGroupColor->setHintToolTip(tr("The color used for newly created USD 3D nodes."));
     _nodegraphColorsTab->addKnob(_defaultUsd3DGroupColor);
 
+    _defaultVDBGroupColor = AppManager::createKnob<KnobColor>(this, tr("VDB group"), 3);
+    _defaultVDBGroupColor->setName("vdbNodesColor");
+    _defaultVDBGroupColor->setSimplified(true);
+    _defaultVDBGroupColor->setHintToolTip(tr("The color used for newly created VDB nodes."));
+    _nodegraphColorsTab->addKnob(_defaultVDBGroupColor);
+
     _edgeDeepColor = AppManager::createKnob<KnobColor>(this, tr("Deep edges"), 3);
     _edgeDeepColor->setName("edgeDeepColor");
     _edgeDeepColor->setSimplified(true);
@@ -1145,6 +1151,12 @@ Settings::initializeKnobsNodeGraphColors()
     _edgeRawColor->setSimplified(true);
     _edgeRawColor->setHintToolTip(tr("The color used to tint node graph edges carrying camera Raw data, connected or not."));
     _nodegraphColorsTab->addKnob(_edgeRawColor);
+
+    _edgeVDBColor = AppManager::createKnob<KnobColor>(this, tr("VDB edges"), 3);
+    _edgeVDBColor->setName("edgeVDBColor");
+    _edgeVDBColor->setSimplified(true);
+    _edgeVDBColor->setHintToolTip(tr("The color used to tint node graph edges leaving a VDB node."));
+    _nodegraphColorsTab->addKnob(_edgeVDBColor);
 
     _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link lines"), 3);
     _linkLineColor->setName("linkLineColor");
@@ -1425,22 +1437,137 @@ Settings::initializeKnobsViewers()
     _viewer3DGuideSize->setDisplayMinimum(0.1);
     _viewer3DGuideSize->setDisplayMaximum(100.);
     _viewersTab->addKnob(_viewer3DGuideSize);
+    _viewer3DHandleSize = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Handle Size"));
+    _viewer3DHandleSize->setName("viewer3DHandleSize");
+    _viewer3DHandleSize->setHintToolTip(tr("How many times their usual size the transform handles are drawn in the viewer's 3D view. "
+                                           "The 3D view's Bigger and Smaller Transform Handle shortcuts change it."));
+    _viewer3DHandleSize->setMinimum(0.1);
+    _viewer3DHandleSize->setDisplayMinimum(0.25);
+    _viewer3DHandleSize->setDisplayMaximum(4.);
+    _viewersTab->addKnob(_viewer3DHandleSize);
+    _viewer3DSnap = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Snap"));
+    _viewer3DSnap->setName("viewer3DSnap");
+    _viewer3DSnap->setHintToolTip(tr("Whether drags of the transform handles in the viewer's 3D view snap, as the Viewer 3D Snap Mode says. "
+                                     "Holding the 3D view's Snap (Hold) key turns it the other way while held; holding Ctrl during a drag "
+                                     "snaps to increments either way."));
+    _viewersTab->addKnob(_viewer3DSnap);
+    _viewer3DSnapMode = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Snap Mode"));
+    _viewer3DSnapMode->setName("viewer3DSnapMode");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("grid", "Grid", tr("A move lands the handle on the 3D view's grid, at the spacing it is drawn with. "
+                                                          "Turns and scales are free.")
+                                                           .toStdString()));
+        entries.push_back(ChoiceOption("increments", "Increments", tr("Moves, turns and scales go in steps of the translate, rotate and scale steps.").toStdString()));
+        _viewer3DSnapMode->populateChoices(entries);
+    }
+    _viewer3DSnapMode->setHintToolTip(tr("What drags of the 3D view's transform handles snap to while snapping is on."));
+    _viewersTab->addKnob(_viewer3DSnapMode);
+    _viewer3DSnapTranslateStep = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Snap Translate Step"));
+    _viewer3DSnapTranslateStep->setName("viewer3DSnapTranslateStep");
+    _viewer3DSnapTranslateStep->setHintToolTip(tr("How far an increment snapped move steps, in the translate units of the value it changes."));
+    _viewer3DSnapTranslateStep->setMinimum(1e-6);
+    _viewer3DSnapTranslateStep->setDisplayMinimum(0.01);
+    _viewer3DSnapTranslateStep->setDisplayMaximum(100.);
+    _viewersTab->addKnob(_viewer3DSnapTranslateStep);
+    _viewer3DSnapRotateStep = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Snap Rotate Step"));
+    _viewer3DSnapRotateStep->setName("viewer3DSnapRotateStep");
+    _viewer3DSnapRotateStep->setHintToolTip(tr("How far an increment snapped turn steps, in degrees."));
+    _viewer3DSnapRotateStep->setMinimum(1e-3);
+    _viewer3DSnapRotateStep->setDisplayMinimum(1.);
+    _viewer3DSnapRotateStep->setDisplayMaximum(90.);
+    _viewersTab->addKnob(_viewer3DSnapRotateStep);
+    _viewer3DSnapScaleStep = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Snap Scale Step"));
+    _viewer3DSnapScaleStep->setName("viewer3DSnapScaleStep");
+    _viewer3DSnapScaleStep->setHintToolTip(tr("How far an increment snapped scale steps the factor the scale is multiplied by."));
+    _viewer3DSnapScaleStep->setMinimum(1e-6);
+    _viewer3DSnapScaleStep->setDisplayMinimum(0.01);
+    _viewer3DSnapScaleStep->setDisplayMaximum(1.);
+    _viewersTab->addKnob(_viewer3DSnapScaleStep);
+
+    _viewer3DPolygonBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Polygon Budget"));
+    _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
+    _viewer3DPolygonBudget->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamPolygonBudget) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DPolygonBudget);
+    _viewer3DPolygonLimit = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Polygon Limit"));
+    _viewer3DPolygonLimit->setName("viewer3DPolygonLimit");
+    _viewer3DPolygonLimit->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamPolygonLimit) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DPolygonLimit->setMinimum(0);
+    _viewer3DPolygonLimit->setDecimals(0);
+    _viewer3DPolygonLimit->setIncrement(1.);
+    _viewer3DPolygonLimit->setDisplayMinimum(0);
+    _viewer3DPolygonLimit->setDisplayMaximum(100000000);
+    _viewersTab->addKnob(_viewer3DPolygonLimit);
+    _viewer3DLoadBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Load Budget"));
+    _viewer3DLoadBudget->setName("viewer3DLoadBudget");
+    _viewer3DLoadBudget->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamLoadBudget) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DLoadBudget);
+    _viewer3DLoadLimit = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Load Limit"));
+    _viewer3DLoadLimit->setName("viewer3DLoadLimit");
+    _viewer3DLoadLimit->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamLoadLimit) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DLoadLimit->setMinimum(0);
+    _viewer3DLoadLimit->setDecimals(0);
+    _viewer3DLoadLimit->setIncrement(1.);
+    _viewer3DLoadLimit->setDisplayMinimum(0);
+    _viewer3DLoadLimit->setDisplayMaximum(1000000000);
+    _viewersTab->addKnob(_viewer3DLoadLimit);
+    _viewer3DCountWholeScene = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Count Whole Scene"));
+    _viewer3DCountWholeScene->setName("viewer3DCountWholeScene");
+    _viewer3DCountWholeScene->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamCountWholeScene) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DCountWholeScene);
+    _viewer3DCullDistance = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Cull Distance"));
+    _viewer3DCullDistance->setName("viewer3DCullDistance");
+    _viewer3DCullDistance->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamCullDistance) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DCullDistance->setMinimum(0.);
+    _viewer3DCullDistance->setDisplayMinimum(0.);
+    _viewer3DCullDistance->setDisplayMaximum(10000.);
+    _viewersTab->addKnob(_viewer3DCullDistance);
+    _viewer3DFractionDistance = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Fraction Distance"));
+    _viewer3DFractionDistance->setName("viewer3DFractionDistance");
+    _viewer3DFractionDistance->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamFractionDistance) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DFractionDistance->setMinimum(0.);
+    _viewer3DFractionDistance->setDisplayMinimum(0.);
+    _viewer3DFractionDistance->setDisplayMaximum(10000.);
+    _viewersTab->addKnob(_viewer3DFractionDistance);
+    _viewer3DFractionPercent = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Fraction Percent"));
+    _viewer3DFractionPercent->setName("viewer3DFractionPercent");
+    _viewer3DFractionPercent->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamFractionPercent) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DFractionPercent->setMinimum(0.);
+    _viewer3DFractionPercent->setMaximum(100.);
+    _viewer3DFractionPercent->setDisplayMinimum(0.);
+    _viewer3DFractionPercent->setDisplayMaximum(100.);
+    _viewersTab->addKnob(_viewer3DFractionPercent);
+    _viewer3DBudgetBoxes = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Budget Boxes"));
+    _viewer3DBudgetBoxes->setName("viewer3DBudgetBoxes");
+    _viewer3DBudgetBoxes->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamBudgetBoxes) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DBudgetBoxes->populateChoices(ViewerInstance::getBudgetBoxesChoices());
+    _viewersTab->addKnob(_viewer3DBudgetBoxes);
     _viewer3DTransformTarget = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Transform Target"));
     _viewer3DTransformTarget->setName("viewer3DTransformTarget");
     {
         std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("owner", "Owner, Else Edit Node", tr("The translate, rotate and scale of the node that made the prim, when it is in the viewed branch; "
-                                                                            "otherwise the USDEditTransform whose panel is open and that targets the prim, or a new one.")
+        entries.push_back(ChoiceOption("owner", "Owner, Else Edit Node", tr("On a stage: the translate, rotate and scale of the node that made the prim, when it is in the "
+                                                                            "viewed branch; otherwise the USDEditTransform whose panel is open and that targets the prim, "
+                                                                            "or a new one. On geometry: the nearest enabled GeoTransform above the viewed node whose "
+                                                                            "group is exactly the selection (an empty group moves everything). The search follows "
+                                                                            "single geometry inputs only and stops at a node fed by several, such as a merge. "
+                                                                            "Geometry has no fallback: when no GeoTransform matches, nothing moves.")
                                                                              .toStdString()));
-        entries.push_back(ChoiceOption("openEdit", "Open Edit Node", tr("The USDEditTransform whose panel is open, its pattern extended to the selection; a new one "
-                                                                        "when no panel is open.")
+        entries.push_back(ChoiceOption("openEdit", "Open Edit Node", tr("On a stage: the USDEditTransform whose panel is open, its pattern extended to the selection; "
+                                                                        "a new one when no panel is open. On geometry: the handle of the GeoTransform, GeoUVProject "
+                                                                        "or GeoPrimitive whose panel is open; nothing moves when no such panel is open.")
                                                                          .toStdString()));
-        entries.push_back(ChoiceOption("alwaysEdit", "Always Edit Node", tr("A USDEditTransform after the viewed node, reused while the selection stays the same.").toStdString()));
+        entries.push_back(ChoiceOption("alwaysEdit", "Always Edit Node", tr("On a stage: a USDEditTransform after the viewed node, reused while the selection stays the "
+                                                                            "same. On geometry: the viewed GeoTransform when it is enabled and its group is exactly "
+                                                                            "the selection; otherwise a new GeoTransform after the viewed node, grouping the "
+                                                                            "selection, with its pivot at the centre of what it moves.")
+                                                                             .toStdString()));
         _viewer3DTransformTarget->populateChoices(entries);
     }
-    _viewer3DTransformTarget->setHintToolTip(tr("Where a drag of the viewer's 3D transform handles writes the change. A new USDEditTransform "
-                                                "is inserted after the viewed node, its pattern naming the dragged prims. Each drag is one "
-                                                "undo step."));
+    _viewer3DTransformTarget->setHintToolTip(tr("Where a drag of the viewer's 3D transform handles writes the change. A node the drag creates "
+                                                "is inserted after the viewed node: on a stage a USDEditTransform whose pattern names the "
+                                                "dragged prims, on geometry a GeoTransform whose group selects the dragged components. "
+                                                "Each drag is one undo step."));
     _viewersTab->addKnob(_viewer3DTransformTarget);
 
     _viewer3DLighting = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Lighting"));
@@ -1548,12 +1675,60 @@ Settings::initializeKnobsNodeGraph()
                                      "allowing to re-use the RAM for other purposes."));
     _nodegraphTab->addKnob(_maxUndoSteps);
 
-    _disconnectedArrowLength = AppManager::createKnob<KnobInt>( this, tr("Disconnected arrow length") );
-    _disconnectedArrowLength->setName("disconnectedArrowLength");
-    _disconnectedArrowLength->setHintToolTip( tr("The size of a disconnected node input arrow in pixels.") );
-    _disconnectedArrowLength->disableSlider();
+    _pipeWidth = AppManager::createKnob<KnobInt>(this, tr("Pipe Width"));
+    _pipeWidth->setName("pipeWidth");
+    _pipeWidth->setHintToolTip(tr("The width in pixels of the pipes between nodes, connected or not. Arrowheads are sized "
+                                  "in multiples of it, and the distance from which a pipe can be grabbed grows with it."));
+    _pipeWidth->disableSlider();
+    _pipeWidth->setMinimum(1);
+    _nodegraphTab->addKnob(_pipeWidth);
 
+    _arrowheadWidth = AppManager::createKnob<KnobDouble>(this, tr("Arrowhead Width"));
+    _arrowheadWidth->setName("arrowheadWidth");
+    _arrowheadWidth->setHintToolTip(tr("How wide the arrowhead at the end of a pipe is across its base, as a multiple of the "
+                                       "Pipe Width. A pipe can be grabbed from anywhere on its arrowhead."));
+    _arrowheadWidth->disableSlider();
+    _arrowheadWidth->setMinimum(1.);
+    _nodegraphTab->addKnob(_arrowheadWidth);
+
+    _arrowheadLength = AppManager::createKnob<KnobDouble>(this, tr("Arrowhead Length"));
+    _arrowheadLength->setName("arrowheadLength");
+    _arrowheadLength->setHintToolTip(tr("How long the arrowhead at the end of a pipe is from its tip to its base, as a multiple "
+                                        "of the Pipe Width."));
+    _arrowheadLength->disableSlider();
+    _arrowheadLength->setMinimum(1.);
+    _nodegraphTab->addKnob(_arrowheadLength);
+
+    _disconnectedArrowLength = AppManager::createKnob<KnobInt>(this, tr("Disconnected Arrow Length"));
+    _disconnectedArrowLength->setName("disconnectedArrowLength");
+    _disconnectedArrowLength->setHintToolTip(tr("The length in pixels of a disconnected node input arrow."));
+    _disconnectedArrowLength->disableSlider();
+    _disconnectedArrowLength->setMinimum(0);
     _nodegraphTab->addKnob(_disconnectedArrowLength);
+
+    _outputStubLength = AppManager::createKnob<KnobInt>(this, tr("Output Stub Length"));
+    _outputStubLength->setName("outputStubLength");
+    _outputStubLength->setHintToolTip(tr("How far in pixels the output stub of the Arrow output style reaches below the node. The "
+                                         "nub of the Nub style is sized from it too."));
+    _outputStubLength->disableSlider();
+    _outputStubLength->setMinimum(1);
+    _nodegraphTab->addKnob(_outputStubLength);
+
+    _outputStyle = AppManager::createKnob<KnobChoice>(this, tr("Output Style"));
+    _outputStyle->setName("outputStyle");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("arrow", "Arrow", tr("A short pipe with an arrow head, Output Stub Length long, shown "
+                                                            "while the node feeds nothing.")
+                                                             .toStdString()));
+        entries.push_back(ChoiceOption("nub", "Nub", tr("A filled half circle under the node's bottom edge, sized from the "
+                                                        "Output Stub Length, shown whether or not the node feeds anything.")
+                                                         .toStdString()));
+        _outputStyle->populateChoices(entries);
+    }
+    _outputStyle->setHintToolTip(tr("How the output of a node is drawn. Either one is grabbed to drag a new connection from the "
+                                    "node; the nub also adds a connection to a node that already feeds others."));
+    _nodegraphTab->addKnob(_outputStyle);
 
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>( this, tr("Merge node connect to A input") );
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
@@ -2004,6 +2179,21 @@ Settings::setDefaultValues()
     _rotoShapeDragRender->setDefaultValue((int)eRotoShapeDragRenderAdaptive);
     _viewer3DNavigation->setDefaultValue((int)eViewer3DNavigationNuke);
     _viewer3DGuideSize->setDefaultValue(3.);
+    _viewer3DHandleSize->setDefaultValue(1.);
+    _viewer3DSnap->setDefaultValue(false);
+    _viewer3DSnapMode->setDefaultValue((int)eViewer3DSnapModeIncrements);
+    _viewer3DSnapTranslateStep->setDefaultValue(0.1);
+    _viewer3DSnapRotateStep->setDefaultValue(15.);
+    _viewer3DSnapScaleStep->setDefaultValue(0.1);
+    _viewer3DPolygonBudget->setDefaultValue(true);
+    _viewer3DPolygonLimit->setDefaultValue(20000000);
+    _viewer3DLoadBudget->setDefaultValue(false);
+    _viewer3DLoadLimit->setDefaultValue(200000000);
+    _viewer3DCountWholeScene->setDefaultValue(false);
+    _viewer3DCullDistance->setDefaultValue(0.);
+    _viewer3DFractionDistance->setDefaultValue(0.);
+    _viewer3DFractionPercent->setDefaultValue(25.);
+    _viewer3DBudgetBoxes->setDefaultValue((int)ViewerInstance::eBudgetBoxesBoxWire);
     _viewer3DTransformTarget->setDefaultValue((int)eViewer3DTransformTargetOwner);
     _viewer3DLighting->setDefaultValue((int)eViewer3DLightingAuto);
     _sceneStandInMode->setDefaultValue((int)eSceneStandInModeInteraction);
@@ -2016,7 +2206,12 @@ Settings::setDefaultValues()
     _autoTurbo->setDefaultValue(false);
     _snapNodesToConnections->setDefaultValue(true);
     _maxUndoSteps->setDefaultValue(200, 0);
-    _disconnectedArrowLength->setDefaultValue(30);
+    _pipeWidth->setDefaultValue(4);
+    _arrowheadWidth->setDefaultValue(5.5);
+    _arrowheadLength->setDefaultValue(5.);
+    _disconnectedArrowLength->setDefaultValue(35);
+    _outputStubLength->setDefaultValue(20);
+    _outputStyle->setDefaultValue((int)eOutputStyleNub);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -2214,6 +2409,9 @@ Settings::setDefaultValues()
     _defaultUsd3DGroupColor->setDefaultValue(0.20, 0);
     _defaultUsd3DGroupColor->setDefaultValue(0.55, 1);
     _defaultUsd3DGroupColor->setDefaultValue(0.55, 2);
+    _defaultVDBGroupColor->setDefaultValue(0.42, 0); // slate smoke grey
+    _defaultVDBGroupColor->setDefaultValue(0.49, 1);
+    _defaultVDBGroupColor->setDefaultValue(0.56, 2);
     _edgeDeepColor->setDefaultValue(0. / 255., 0); // Okabe-Ito blue
     _edgeDeepColor->setDefaultValue(114. / 255., 1);
     _edgeDeepColor->setDefaultValue(178. / 255., 2);
@@ -2225,6 +2423,10 @@ Settings::setDefaultValues()
     _edgeRawColor->setDefaultValue(204. / 255., 0); // Okabe-Ito reddish purple
     _edgeRawColor->setDefaultValue(121. / 255., 1);
     _edgeRawColor->setDefaultValue(167. / 255., 2);
+    // The VDB node colour made lighter, so it reads against the graph background.
+    _edgeVDBColor->setDefaultValue(158. / 255., 0);
+    _edgeVDBColor->setDefaultValue(178. / 255., 1);
+    _edgeVDBColor->setDefaultValue(198. / 255., 2);
     _linkLineColor->setDefaultValue(70. / 255., 0); // also the colour of linked parameter names
     _linkLineColor->setDefaultValue(140. / 255., 1);
     _linkLineColor->setDefaultValue(255. / 255., 2);
@@ -2924,6 +3126,138 @@ double
 Settings::getViewer3DGuideSize() const
 {
     return _viewer3DGuideSize->getValue();
+}
+
+double
+Settings::getViewer3DHandleSize() const
+{
+    return _viewer3DHandleSize->getValue();
+}
+
+void
+Settings::setViewer3DHandleSize(double size)
+{
+    _viewer3DHandleSize->setValue(size);
+    saveSetting(_viewer3DHandleSize.get());
+}
+
+bool
+Settings::getViewer3DSnap() const
+{
+    return _viewer3DSnap->getValue();
+}
+
+void
+Settings::setViewer3DSnap(bool snap)
+{
+    _viewer3DSnap->setValue(snap);
+    saveSetting(_viewer3DSnap.get());
+}
+
+Settings::Viewer3DSnapModeEnum
+Settings::getViewer3DSnapMode() const
+{
+    return (Viewer3DSnapModeEnum)_viewer3DSnapMode->getValue();
+}
+
+void
+Settings::setViewer3DSnapMode(Viewer3DSnapModeEnum mode)
+{
+    _viewer3DSnapMode->setValue((int)mode);
+    saveSetting(_viewer3DSnapMode.get());
+}
+
+double
+Settings::getViewer3DSnapTranslateStep() const
+{
+    return _viewer3DSnapTranslateStep->getValue();
+}
+
+void
+Settings::setViewer3DSnapTranslateStep(double step)
+{
+    _viewer3DSnapTranslateStep->setValue(step);
+    saveSetting(_viewer3DSnapTranslateStep.get());
+}
+
+double
+Settings::getViewer3DSnapRotateStep() const
+{
+    return _viewer3DSnapRotateStep->getValue();
+}
+
+void
+Settings::setViewer3DSnapRotateStep(double step)
+{
+    _viewer3DSnapRotateStep->setValue(step);
+    saveSetting(_viewer3DSnapRotateStep.get());
+}
+
+double
+Settings::getViewer3DSnapScaleStep() const
+{
+    return _viewer3DSnapScaleStep->getValue();
+}
+
+void
+Settings::setViewer3DSnapScaleStep(double step)
+{
+    _viewer3DSnapScaleStep->setValue(step);
+    saveSetting(_viewer3DSnapScaleStep.get());
+}
+
+bool
+Settings::getViewer3DPolygonBudget() const
+{
+    return _viewer3DPolygonBudget->getValue();
+}
+
+double
+Settings::getViewer3DPolygonLimit() const
+{
+    return _viewer3DPolygonLimit->getValue();
+}
+
+bool
+Settings::getViewer3DLoadBudget() const
+{
+    return _viewer3DLoadBudget->getValue();
+}
+
+double
+Settings::getViewer3DLoadLimit() const
+{
+    return _viewer3DLoadLimit->getValue();
+}
+
+bool
+Settings::getViewer3DCountWholeScene() const
+{
+    return _viewer3DCountWholeScene->getValue();
+}
+
+double
+Settings::getViewer3DCullDistance() const
+{
+    return _viewer3DCullDistance->getValue();
+}
+
+double
+Settings::getViewer3DFractionDistance() const
+{
+    return _viewer3DFractionDistance->getValue();
+}
+
+double
+Settings::getViewer3DFractionPercent() const
+{
+    return _viewer3DFractionPercent->getValue();
+}
+
+int
+Settings::getViewer3DBudgetBoxes() const
+{
+    return _viewer3DBudgetBoxes->getValue();
 }
 
 void
@@ -3633,6 +3967,16 @@ Settings::getUsd3DGroupColor(float* r,
 }
 
 void
+Settings::getVDBGroupColor(float* r,
+                           float* g,
+                           float* b) const
+{
+    *r = _defaultVDBGroupColor->getValue(0);
+    *g = _defaultVDBGroupColor->getValue(1);
+    *b = _defaultVDBGroupColor->getValue(2);
+}
+
+void
 Settings::getNodeCategoryColor(NodeCategoryEnum category,
                                float* r,
                                float* g,
@@ -3684,6 +4028,9 @@ Settings::getNodeCategoryColor(NodeCategoryEnum category,
     case eNodeCategoryUsd3D:
         getUsd3DGroupColor(r, g, b);
         break;
+    case eNodeCategoryVDB:
+        getVDBGroupColor(r, g, b);
+        break;
     case eNodeCategoryOther:
     default:
         getDefaultNodeColor(r, g, b);
@@ -3719,6 +4066,16 @@ Settings::getEdgeRawColor(float* r,
     *r = _edgeRawColor->getValue(0);
     *g = _edgeRawColor->getValue(1);
     *b = _edgeRawColor->getValue(2);
+}
+
+void
+Settings::getEdgeVDBColor(float* r,
+                          float* g,
+                          float* b) const
+{
+    *r = _edgeVDBColor->getValue(0);
+    *g = _edgeVDBColor->getValue(1);
+    *b = _edgeVDBColor->getValue(2);
 }
 
 void
@@ -3786,15 +4143,61 @@ Settings::getEdgeKindColor(DataKindEnum kind,
         return true;
     case eDataKindImage:
     case eDataKindPolymorphic:
+    case eDataKindNetwork:
     default:
         return false;
     }
+}
+
+bool
+Settings::getEdgeColor(DataKindEnum kind,
+                       NodeCategoryEnum sourceCategory,
+                       float* r,
+                       float* g,
+                       float* b) const
+{
+    if (sourceCategory == eNodeCategoryVDB) {
+        getEdgeVDBColor(r, g, b);
+        return true;
+    }
+
+    return getEdgeKindColor(kind, r, g, b);
 }
 
 int
 Settings::getDisconnectedArrowLength() const
 {
     return _disconnectedArrowLength->getValue();
+}
+
+int
+Settings::getPipeWidth() const
+{
+    return _pipeWidth->getValue();
+}
+
+double
+Settings::getArrowheadWidth() const
+{
+    return _arrowheadWidth->getValue();
+}
+
+double
+Settings::getArrowheadLength() const
+{
+    return _arrowheadLength->getValue();
+}
+
+int
+Settings::getOutputStubLength() const
+{
+    return _outputStubLength->getValue();
+}
+
+Settings::OutputStyleEnum
+Settings::getOutputStyle() const
+{
+    return (OutputStyleEnum)_outputStyle->getValue();
 }
 
 std::string

@@ -25,6 +25,7 @@
 
 #include "PyNode.h"
 
+#include <algorithm>
 #include <cassert>
 #include <map>
 #include <stdexcept>
@@ -41,6 +42,7 @@
 #include "Engine/Knob.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobChannelSet.h"
+#include "Engine/KnobColorWarpPins.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobShuffleMap.h"
@@ -49,6 +51,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Metadata/EffectMetadata.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpContext.h"
 #include "Engine/Project.h"
 #include "Engine/PyParameter.h" // checkHolderIsEditable
@@ -218,6 +221,10 @@ UserParamHolder::setHolder(KnobHolder* holder)
 bool
 UserParamHolder::checkIsEditable() const
 {
+    if (!isUnsetReference(_holderNode) && !lockOrRaise(_holderNode, "node")) {
+        return false;
+    }
+
     return checkHolderIsEditable(_holder);
 }
 
@@ -226,6 +233,7 @@ Effect::Effect(const NodePtr& node)
     , UserParamHolder(node ? node->getEffectInstance().get() : 0)
     , _node(node)
 {
+    _holderNode = node;
     if (node) {
         NodeGroupPtr grp;
         if ( node->getEffectInstance() ) {
@@ -245,10 +253,16 @@ Effect::getInternalNode() const
     return _node.lock();
 }
 
+NodePtr
+Effect::getLiveNode() const
+{
+    return lockOrRaise(_node, "node");
+}
+
 bool
 Effect::isReaderNode()
 {
-    NodePtr n = getInternalNode();
+    NodePtr n = getLiveNode();
 
     if (!n) {
         return false;
@@ -260,7 +274,7 @@ Effect::isReaderNode()
 bool
 Effect::isWriterNode()
 {
-    NodePtr n = getInternalNode();
+    NodePtr n = getLiveNode();
 
     if (!n) {
         return false;
@@ -272,7 +286,7 @@ Effect::isWriterNode()
 bool
 Effect::isOutputNode()
 {
-    NodePtr n = getInternalNode();
+    NodePtr n = getLiveNode();
 
     if (!n) {
         return false;
@@ -284,7 +298,7 @@ Effect::isOutputNode()
 void
 Effect::destroy(bool autoReconnect)
 {
-    destroyNodeFromPython(getInternalNode(), autoReconnect);
+    destroyNodeFromPython(getLiveNode(), autoReconnect);
 }
 
 // Links each node of linked, and of the groups in it, to the node of source with the same script name,
@@ -315,7 +329,7 @@ linkChildNodesByName(const NodeCollectionPtr& linked,
 Effect*
 Effect::createLinkedNode()
 {
-    NodePtr source = getInternalNode();
+    NodePtr source = getLiveNode();
 
     if (!source || !checkHolderIsEditable(source->getEffectInstance().get())) {
         return NULL;
@@ -389,7 +403,7 @@ Effect::createLinkedNode()
 bool
 Effect::unlinkAllParams()
 {
-    NodePtr node = getInternalNode();
+    NodePtr node = getLiveNode();
 
     if (!node || !checkHolderIsEditable(node->getEffectInstance().get())) {
         return false;
@@ -410,7 +424,7 @@ Effect::unlinkAllParams()
 bool
 Effect::isLinkedNode() const
 {
-    NodePtr node = getInternalNode();
+    NodePtr node = getLiveNode();
 
     return node && node->isLinkedNode();
 }
@@ -419,7 +433,7 @@ std::list<Effect*>
 Effect::getLinkedNodes() const
 {
     std::list<Effect*> ret;
-    NodePtr node = getInternalNode();
+    NodePtr node = getLiveNode();
 
     if (!node) {
         return ret;
@@ -436,7 +450,9 @@ Effect::getLinkedNodes() const
 int
 Effect::getMaxInputCount() const
 {
-    return getInternalNode()->getNInputs();
+    NodePtr node = getLiveNode();
+
+    return node ? node->getNInputs() : 0;
 }
 
 bool
@@ -446,11 +462,12 @@ Effect::canConnectInput(int inputNumber,
     if (!node) {
         return false;
     }
-
-    if ( !node->getInternalNode() ) {
+    NodePtr thisNode = getLiveNode();
+    NodePtr inputNode = node->getLiveNode();
+    if (!thisNode || !inputNode) {
         return false;
     }
-    Node::CanConnectInputReturnValue ret = getInternalNode()->canConnectInput(node->getInternalNode(), inputNumber);
+    Node::CanConnectInputReturnValue ret = thisNode->canConnectInput(inputNode, inputNumber);
 
     return ret == Node::eCanConnectInput_ok ||
            ret == Node::eCanConnectInput_differentFPS ||
@@ -461,13 +478,26 @@ bool
 Effect::connectInput(int inputNumber,
                      const Effect* input)
 {
+    if (input && input->getInternalNode() && (getInternalNode()->canConnectInput(input->getInternalNode(), inputNumber) == Node::eCanConnectInput_incompatiblePorts)) {
+        std::string reason;
+        (void)NetworkNode::checkInputConnection(input->getInternalNode(), *getInternalNode(), inputNumber, &reason);
+        const std::string message = "Cannot connect " + input->getInternalNode()->getScriptName_mt_safe() + " to " + getInternalNode()->getScriptName_mt_safe() + ": " + reason + ".";
+        // A warning, not an error: a refused connection returns False, as for any other reason,
+        // even when a warnings filter turns the warning into an exception.
+        if (PyErr_WarnEx(PyExc_RuntimeWarning, message.c_str(), 1) < 0) {
+            PyErr_Clear();
+        }
+
+        return false;
+    }
     if ( canConnectInput(inputNumber, input) ) {
-        if (IsolatedJob::refusesPythonEdit(getInternalNode()->getEffectInstance().get(), "the inputs")) {
+        NodePtr node = getInternalNode();
+        if (IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
             return false;
         }
-        PythonInputUndoGuard undo(getInternalNode(), inputNumber);
+        PythonInputUndoGuard undo(node, inputNumber);
 
-        return getInternalNode()->connectInput(input->getInternalNode(), inputNumber);
+        return node->connectInput(input->getInternalNode(), inputNumber);
     } else {
         return false;
     }
@@ -476,18 +506,21 @@ Effect::connectInput(int inputNumber,
 void
 Effect::disconnectInput(int inputNumber)
 {
-    if (IsolatedJob::refusesPythonEdit(getInternalNode()->getEffectInstance().get(), "the inputs")) {
+    NodePtr node = getLiveNode();
+
+    if (!node || IsolatedJob::refusesPythonEdit(node->getEffectInstance().get(), "the inputs")) {
         return;
     }
-    PythonInputUndoGuard undo(getInternalNode(), inputNumber);
+    PythonInputUndoGuard undo(node, inputNumber);
 
-    getInternalNode()->disconnectInput(inputNumber);
+    node->disconnectInput(inputNumber);
 }
 
 Effect*
 Effect::getInput(int inputNumber) const
 {
-    NodePtr node = getInternalNode()->getRealInput(inputNumber);
+    NodePtr thisNode = getLiveNode();
+    NodePtr node = thisNode ? thisNode->getRealInput(inputNumber) : NodePtr();
 
     if (node) {
         return new Effect(node);
@@ -499,7 +532,7 @@ Effect::getInput(int inputNumber) const
 Effect*
 Effect::getInput(const QString& inputLabel) const
 {
-    NodePtr node = getInternalNode();
+    NodePtr node = getLiveNode();
     if (!node) {
         return 0;
     }
@@ -520,22 +553,31 @@ Effect::getInput(const QString& inputLabel) const
 QString
 Effect::getScriptName() const
 {
-    return QString::fromUtf8( getInternalNode()->getScriptName_mt_safe().c_str() );
+    NodePtr node = getLiveNode();
+
+    return node ? QString::fromUtf8(node->getScriptName_mt_safe().c_str()) : QString();
 }
 
 QString
 Effect::getNodeId() const
 {
-    return QString::fromUtf8(getInternalNode()->getNodeId().c_str());
+    NodePtr node = getLiveNode();
+
+    return node ? QString::fromUtf8(node->getNodeId().c_str()) : QString();
 }
 
 bool
 Effect::setScriptName(const QString& scriptName)
 {
-    PythonNodeNameUndoGuard undo(getInternalNode());
+    NodePtr node = getLiveNode();
+
+    if (!node) {
+        return false;
+    }
+    PythonNodeNameUndoGuard undo(node);
 
     try {
-        getInternalNode()->setScriptName( scriptName.toStdString() );
+        node->setScriptName(scriptName.toStdString());
     } catch (...) {
         return false;
     }
@@ -546,39 +588,173 @@ Effect::setScriptName(const QString& scriptName)
 QString
 Effect::getLabel() const
 {
-    return QString::fromUtf8( getInternalNode()->getLabel_mt_safe().c_str() );
+    NodePtr node = getLiveNode();
+
+    return node ? QString::fromUtf8(node->getLabel_mt_safe().c_str()) : QString();
 }
 
 void
 Effect::setLabel(const QString& name)
 {
-    PythonNodeNameUndoGuard undo(getInternalNode());
+    NodePtr node = getLiveNode();
 
-    return getInternalNode()->setLabel( name.toStdString() );
+    if (!node) {
+        return;
+    }
+    PythonNodeNameUndoGuard undo(node);
+
+    node->setLabel(name.toStdString());
 }
 
 QString
 Effect::getInputLabel(int inputNumber)
 {
+    NodePtr node = getLiveNode();
+
+    if (!node) {
+        return QString();
+    }
     try {
-        return QString::fromUtf8( getInternalNode()->getInputLabel(inputNumber).c_str() );
+        return QString::fromUtf8(node->getInputLabel(inputNumber).c_str());
     } catch (const std::exception& e) {
-        getInternalNode()->getApp()->appendToScriptEditor( e.what() );
+        node->getApp()->appendToScriptEditor(e.what());
     }
 
     return QString();
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+NetworkNode*
+networkEffectOf(const NodePtr& node)
+{
+    return node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+}
+
+QStringList
+toQStringList(const std::vector<std::string>& list)
+{
+    QStringList ret;
+
+    for (const std::string& item : list) {
+        ret.push_back(QString::fromUtf8(item.c_str()));
+    }
+
+    return ret;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+QStringList
+Effect::getPorts() const
+{
+    NetworkNode* effect = networkEffectOf(getInternalNode());
+
+    return effect ? toQStringList(effect->getPorts()) : QStringList();
+}
+
+QStringList
+Effect::getPortAttributes() const
+{
+    NetworkNode* effect = networkEffectOf(getInternalNode());
+    QStringList ret;
+
+    if (!effect) {
+        return ret;
+    }
+    for (const PortDescriptor& descriptor : effect->getPortDescriptors()) {
+        ret.push_back(QString::fromUtf8(descriptor.attribute.c_str()));
+    }
+
+    return ret;
+}
+
+static bool
+editNetworkPortFromPython(const NodePtr& node,
+                          const QString& attribute,
+                          bool show)
+{
+    NetworkNode* effect = networkEffectOf(node);
+
+    if (!effect || !checkHolderIsEditable(effect)) {
+        return false;
+    }
+    if (IsolatedJob::refusesPythonEdit(effect, "the inputs")) {
+        return false;
+    }
+    UndoCommandPtr command;
+    if (!makeNetworkPortCommand(node, attribute.toStdString(), show, &command)) {
+        return false;
+    }
+    runPythonUndoCommand(node, command);
+
+    return true;
+}
+
+bool
+Effect::showPort(const QString& attribute)
+{
+    return editNetworkPortFromPython(getInternalNode(), attribute, true);
+}
+
+bool
+Effect::hidePort(const QString& attribute)
+{
+    return editNetworkPortFromPython(getInternalNode(), attribute, false);
+}
+
+QString
+Effect::getOutputForInput(const QString& inputLabel) const
+{
+    NetworkNode* effect = networkEffectOf(getInternalNode());
+
+    return effect ? QString::fromUtf8(effect->getOutputForInput(inputLabel.toStdString()).c_str()) : QString();
+}
+
+bool
+Effect::setOutputForInput(const QString& inputLabel,
+                          const QString& outputName)
+{
+    NodePtr node = getInternalNode();
+    NetworkNode* effect = networkEffectOf(node);
+
+    if (!effect || !checkHolderIsEditable(effect)) {
+        return false;
+    }
+    const std::string label = inputLabel.toStdString();
+    const std::string output = outputName.toStdString();
+    const std::vector<std::string> ports = effect->getPorts();
+    const std::vector<std::string>::const_iterator port = std::find(ports.begin(), ports.end(), label);
+    if (port == ports.end()) {
+        return false;
+    }
+    // A disconnected input takes any name: the node it is next connected to drops one it lacks.
+    NodePtr upstream = node->getInput((int)(port - ports.begin()));
+    const NetworkNode* upstreamEffect = networkEffectOf(upstream);
+    if (!output.empty() && upstreamEffect && (NetworkNode::checkConnection(*upstreamEffect, output, *effect, label) != NetworkNode::eConnectionOk)) {
+        return false;
+    }
+    KnobIPtr knob = effect->getKnobByName(kNetworkNodeParamInputOutputs);
+    if (knob && !recordPythonKnobEdit(knob)) {
+        return false;
+    }
+    effect->setOutputForInput(label, output);
+
+    return true;
+}
+
 QString
 Effect::getPluginID() const
 {
-    return QString::fromUtf8( getInternalNode()->getPluginID().c_str() );
+    NodePtr node = getLiveNode();
+
+    return node ? QString::fromUtf8(node->getPluginID().c_str()) : QString();
 }
 
 unsigned long long
 Effect::getContentHash() const
 {
-    NodePtr node = getInternalNode();
+    NodePtr node = getLiveNode();
 
     return node ? node->getContentHash() : 0;
 }
@@ -600,7 +776,9 @@ Effect::createParamWrapperForKnob(const KnobIPtr& knob)
     KnobLayerSelectPtr isLayerSelect = std::dynamic_pointer_cast<KnobLayerSelect>(knob);
     KnobChannelSelectPtr isChannelSelect = std::dynamic_pointer_cast<KnobChannelSelect>(knob);
     KnobShuffleMapPtr isShuffleMap = std::dynamic_pointer_cast<KnobShuffleMap>(knob);
+    KnobColorWarpPinsPtr isColorWarpPins = std::dynamic_pointer_cast<KnobColorWarpPins>(knob);
     KnobRenderVarsPtr isRenderVars = std::dynamic_pointer_cast<KnobRenderVars>(knob);
+    KnobAttributeRulesPtr isAttributeRules = std::dynamic_pointer_cast<KnobAttributeRules>(knob);
     KnobButtonPtr isButton = std::dynamic_pointer_cast<KnobButton>(knob);
     KnobGroupPtr isGroup = std::dynamic_pointer_cast<KnobGroup>(knob);
     KnobPagePtr isPage = std::dynamic_pointer_cast<KnobPage>(knob);
@@ -663,8 +841,12 @@ Effect::createParamWrapperForKnob(const KnobIPtr& knob)
         return new ChannelSelectParam(isChannelSelect);
     } else if (isShuffleMap) {
         return new ShuffleMapParam(isShuffleMap);
+    } else if (isColorWarpPins) {
+        return new ColorWarpPinsParam(isColorWarpPins);
     } else if (isRenderVars) {
         return new RenderVarsParam(isRenderVars);
+    } else if (isAttributeRules) {
+        return new StringParamBase(isAttributeRules);
     } else if (isGroup) {
         return new GroupParam(isGroup);
     } else if (isPage) {
@@ -684,7 +866,12 @@ std::list<Param*>
 Effect::getParams() const
 {
     std::list<Param*> ret;
-    const KnobsVec& knobs = getInternalNode()->getKnobs();
+    NodePtr node = getLiveNode();
+
+    if (!node) {
+        return ret;
+    }
+    const KnobsVec& knobs = node->getKnobs();
 
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
         Param* p = createParamWrapperForKnob(*it);
@@ -699,8 +886,11 @@ Effect::getParams() const
 Param*
 Effect::getParam(const QString& name) const
 {
-    NodePtr node = getInternalNode();
+    NodePtr node = getLiveNode();
 
+    if (!node) {
+        return NULL;
+    }
     QString fallbackSearchName;
     if (node->getApp()->isCreatingPythonGroup()) {
         // Before Natron 2.2.3, all dynamic choice parameters for multi-layer had a string parameter.
@@ -726,39 +916,59 @@ Effect::getParam(const QString& name) const
 int
 Effect::getCurrentTime() const
 {
-    return getInternalNode()->getEffectInstance()->getCurrentTime();
+    NodePtr node = getLiveNode();
+
+    return node ? node->getEffectInstance()->getCurrentTime() : 0;
 }
 
 void
 Effect::setPosition(double x,
                     double y)
 {
-    PythonNodeLayoutUndoGuard undo(getInternalNode());
+    NodePtr node = getLiveNode();
 
-    getInternalNode()->setPosition(x, y);
+    if (!node) {
+        return;
+    }
+    PythonNodeLayoutUndoGuard undo(node);
+
+    node->setPosition(x, y);
 }
 
 void
 Effect::getPosition(double* x,
                     double* y) const
 {
-    getInternalNode()->getPosition(x, y);
+    NodePtr node = getLiveNode();
+
+    if (node) {
+        node->getPosition(x, y);
+    }
 }
 
 void
 Effect::setSize(double w,
                 double h)
 {
-    PythonNodeLayoutUndoGuard undo(getInternalNode());
+    NodePtr node = getLiveNode();
 
-    getInternalNode()->setSize(w, h);
+    if (!node) {
+        return;
+    }
+    PythonNodeLayoutUndoGuard undo(node);
+
+    node->setSize(w, h);
 }
 
 void
 Effect::getSize(double* w,
                 double* h) const
 {
-    getInternalNode()->getSize(w, h);
+    NodePtr node = getLiveNode();
+
+    if (node) {
+        node->getSize(w, h);
+    }
 }
 
 void
@@ -766,8 +976,11 @@ Effect::getColor(double* r,
                  double *g,
                  double* b) const
 {
-    bool hasColor = getInternalNode()->getColor(r, g, b);
-    Q_UNUSED(hasColor);
+    NodePtr node = getLiveNode();
+
+    if (node) {
+        ignore_result(node->getColor(r, g, b));
+    }
 }
 
 void
@@ -775,23 +988,35 @@ Effect::setColor(double r,
                  double g,
                  double b)
 {
-    PythonNodeLayoutUndoGuard undo(getInternalNode());
+    NodePtr node = getLiveNode();
 
-    getInternalNode()->setColor(r, g, b);
+    if (!node) {
+        return;
+    }
+    PythonNodeLayoutUndoGuard undo(node);
+
+    node->setColor(r, g, b);
 }
 
 void
 Effect::resetColor()
 {
-    PythonNodeLayoutUndoGuard undo(getInternalNode());
+    NodePtr node = getLiveNode();
 
-    getInternalNode()->resetColor();
+    if (!node) {
+        return;
+    }
+    PythonNodeLayoutUndoGuard undo(node);
+
+    node->resetColor();
 }
 
 bool
 Effect::isNodeSelected() const
 {
-    return getInternalNode()->isUserSelected();
+    NodePtr node = getLiveNode();
+
+    return node && node->isUserSelected();
 }
 
 QString
@@ -799,7 +1024,7 @@ Effect::getPersistentMessage() const
 {
     QString message;
     int type = 0;
-    const NodePtr node = getInternalNode();
+    const NodePtr node = getLiveNode();
     if (!node) {
         return message;
     }
@@ -811,8 +1036,13 @@ Effect::getPersistentMessage() const
 void
 Effect::beginChanges()
 {
-    getInternalNode()->getEffectInstance()->beginChanges();
-    getInternalNode()->beginInputEdition();
+    NodePtr node = getLiveNode();
+
+    if (!node) {
+        return;
+    }
+    node->getEffectInstance()->beginChanges();
+    node->beginInputEdition();
 }
 
 void
@@ -820,8 +1050,13 @@ Effect::endChanges()
 {
     // The input edition closes without rendering and the holder's final evaluation covers inputs and
     // knobs together, so a mixed batch posts one render request, not two.
-    EffectInstancePtr effect = getInternalNode()->getEffectInstance();
-    if (getInternalNode()->endInputEdition(false)) {
+    NodePtr node = getLiveNode();
+
+    if (!node) {
+        return;
+    }
+    EffectInstancePtr effect = node->getEffectInstance();
+    if (node->endInputEdition(false)) {
         effect->notifyInputsChangedDuringBlock();
     }
     effect->endChanges();
@@ -831,7 +1066,7 @@ IntParam*
 UserParamHolder::createIntParam(const QString& name,
                                 const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -853,7 +1088,7 @@ Int2DParam*
 UserParamHolder::createInt2DParam(const QString& name,
                                   const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     KnobIntPtr knob = _holder->createIntKnob(name.toStdString(), label.toStdString(), 2);
@@ -874,7 +1109,7 @@ Int3DParam*
 UserParamHolder::createInt3DParam(const QString& name,
                                   const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     KnobIntPtr knob = _holder->createIntKnob(name.toStdString(), label.toStdString(), 3);
@@ -895,7 +1130,7 @@ DoubleParam*
 UserParamHolder::createDoubleParam(const QString& name,
                                    const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -917,7 +1152,7 @@ Double2DParam*
 UserParamHolder::createDouble2DParam(const QString& name,
                                      const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     KnobDoublePtr knob = _holder->createDoubleKnob(name.toStdString(), label.toStdString(), 2);
@@ -938,7 +1173,7 @@ Double3DParam*
 UserParamHolder::createDouble3DParam(const QString& name,
                                      const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     KnobDoublePtr knob = _holder->createDoubleKnob(name.toStdString(), label.toStdString(), 3);
@@ -959,7 +1194,7 @@ BooleanParam*
 UserParamHolder::createBooleanParam(const QString& name,
                                     const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -981,7 +1216,7 @@ ChoiceParam*
 UserParamHolder::createChoiceParam(const QString& name,
                                    const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1004,7 +1239,7 @@ UserParamHolder::createColorParam(const QString& name,
                                   const QString& label,
                                   bool useAlpha)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1026,7 +1261,7 @@ StringParam*
 UserParamHolder::createStringParam(const QString& name,
                                    const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1048,7 +1283,7 @@ FileParam*
 UserParamHolder::createFileParam(const QString& name,
                                  const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1070,7 +1305,7 @@ OutputFileParam*
 UserParamHolder::createOutputFileParam(const QString& name,
                                        const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1092,7 +1327,7 @@ PathParam*
 UserParamHolder::createPathParam(const QString& name,
                                  const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1114,7 +1349,7 @@ ChannelSetParam*
 UserParamHolder::createChannelSetParam(const QString& name,
                                        const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1137,7 +1372,7 @@ UserParamHolder::createLayerSelectParam(const QString& name,
                                         const QString& label,
                                         bool withChannelButtons)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1159,7 +1394,7 @@ ChannelSelectParam*
 UserParamHolder::createChannelSelectParam(const QString& name,
                                           const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1181,7 +1416,7 @@ ButtonParam*
 UserParamHolder::createButtonParam(const QString& name,
                                    const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1203,7 +1438,7 @@ SeparatorParam*
 UserParamHolder::createSeparatorParam(const QString& name,
                                       const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1225,7 +1460,7 @@ GroupParam*
 UserParamHolder::createGroupParam(const QString& name,
                                   const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1247,7 +1482,7 @@ PageParam*
 UserParamHolder::createPageParam(const QString& name,
                                  const QString& label)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1269,7 +1504,7 @@ UserParamHolder::createParametricParam(const QString& name,
                                        const QString& label,
                                        int nbCurves)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
     PythonUserKnobsUndoGuard undo(_holder);
@@ -1290,21 +1525,19 @@ UserParamHolder::createParametricParam(const QString& name,
 bool
 UserParamHolder::removeParam(Param* param)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return false;
     }
     PythonUserKnobsUndoGuard undo(_holder);
     if (!param) {
         return false;
     }
-    if ( !param->getInternalKnob() ) {
-        return false;
-    }
-    if ( !param->getInternalKnob()->isUserKnob() ) {
+    KnobIPtr knob = param->getLiveKnob();
+    if (!knob || !knob->isUserKnob()) {
         return false;
     }
 
-    _holder->deleteKnob(param->getInternalKnob().get(), true);
+    _holder->deleteKnob(knob.get(), true);
 
     return true;
 }
@@ -1314,13 +1547,14 @@ UserParamHolder::changeParamType(Param* param,
                                  const QString& typeName,
                                  bool allowReset)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return 0;
     }
-    KnobIPtr knob = param ? param->getInternalKnob() : KnobIPtr();
+    if (!param) {
+        return 0;
+    }
+    KnobIPtr knob = param->getLiveKnob();
     if (!knob) {
-        PyErr_SetString(PyExc_ValueError, "The parameter no longer exists.");
-
         return 0;
     }
     const std::string name = typeName.toStdString();
@@ -1390,10 +1624,16 @@ UserParamHolder::changeParamType(Param* param,
 void
 UserParamHolder::addRFVKnob(Param* param)
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = param ? param->getInternalKnob() : KnobIPtr();
+    KnobIPtr knob;
+    if (param) {
+        knob = param->getLiveKnob();
+        if (!knob) {
+            return;
+        }
+    }
     std::string error;
     if (!RFV::canAddAsVariable(_holder, knob, &error)) {
         PyErr_SetString(PyExc_ValueError, error.c_str());
@@ -1409,10 +1649,12 @@ UserParamHolder::addRFVKnob(Param* param)
 PageParam*
 Effect::getUserPageParam() const
 {
-    if (!checkHolderIsEditable(getInternalNode()->getEffectInstance().get())) {
+    NodePtr node = getLiveNode();
+
+    if (!node || !checkHolderIsEditable(node->getEffectInstance().get())) {
         return 0;
     }
-    KnobPagePtr page = getInternalNode()->getEffectInstance()->getOrCreateUserPageKnob();
+    KnobPagePtr page = node->getEffectInstance()->getOrCreateUserPageKnob();
 
     assert(page);
 
@@ -1422,7 +1664,7 @@ Effect::getUserPageParam() const
 void
 UserParamHolder::refreshUserParamsGUI()
 {
-    if (!checkHolderIsEditable(_holder)) {
+    if (!checkIsEditable()) {
         return;
     }
     _holder->recreateUserKnobs(false);
@@ -1432,7 +1674,8 @@ UserParamHolder::refreshUserParamsGUI()
 Roto*
 Effect::getRotoContext() const
 {
-    RotoCurveContextPtr roto = getInternalNode()->getCurveContext();
+    NodePtr node = getLiveNode();
+    RotoCurveContextPtr roto = node ? node->getCurveContext() : RotoCurveContextPtr();
 
     if (roto) {
         return new Roto(roto);
@@ -1444,7 +1687,8 @@ Effect::getRotoContext() const
 SplineWarpCurves*
 Effect::getSplineWarp() const
 {
-    SplineWarpContextPtr ctx = std::dynamic_pointer_cast<SplineWarpContext>(getInternalNode()->getCurveContext());
+    NodePtr node = getLiveNode();
+    SplineWarpContextPtr ctx = node ? std::dynamic_pointer_cast<SplineWarpContext>(node->getCurveContext()) : SplineWarpContextPtr();
 
     if (ctx) {
         return new SplineWarpCurves(ctx);
@@ -1456,7 +1700,8 @@ Effect::getSplineWarp() const
 Tracker*
 Effect::getTrackerContext() const
 {
-    TrackerContextPtr t = getInternalNode()->getTrackerContext();
+    NodePtr node = getLiveNode();
+    TrackerContextPtr t = node ? node->getTrackerContext() : TrackerContextPtr();
 
     if (t) {
         return new Tracker(t);
@@ -1470,13 +1715,14 @@ Effect::getRegionOfDefinition(double time,
                               int view) const
 {
     RectD rod;
+    NodePtr node = getLiveNode();
 
-    if ( !getInternalNode() || !getInternalNode()->getEffectInstance() ) {
+    if (!node || !node->getEffectInstance()) {
         return rod;
     }
-    U64 hash = getInternalNode()->getHashValue();
+    U64 hash = node->getHashValue();
     bool isProject;
-    StatusEnum stat = getInternalNode()->getEffectInstance()->getRegionOfDefinition_public(hash, time, RenderScale::identity, ViewIdx(view), &rod, &isProject);
+    StatusEnum stat = node->getEffectInstance()->getRegionOfDefinition_public(hash, time, RenderScale::identity, ViewIdx(view), &rod, &isProject);
     if (stat != eStatusOK) {
         return RectD();
     }
@@ -1487,10 +1733,12 @@ Effect::getRegionOfDefinition(double time,
 void
 Effect::setSubGraphEditable(bool editable)
 {
-    if ( !getInternalNode() ) {
+    NodePtr node = getLiveNode();
+
+    if (!node) {
         return;
     }
-    NodeGroup* isGroup = getInternalNode()->isEffectGroup();
+    NodeGroup* isGroup = node->isEffectGroup();
     if (isGroup) {
         isGroup->setSubGraphEditable(editable);
     }
@@ -1500,14 +1748,15 @@ std::list<ImageLayer>
 Effect::getAvailableLayers(int inputNb) const
 {
     std::list<ImageLayer> ret;
+    NodePtr node = getLiveNode();
 
-    if ( !getInternalNode() ) {
+    if (!node) {
         return ret;
     }
-    double time(getInternalNode()->getApp()->getTimeLine()->currentFrame());
+    double time(node->getApp()->getTimeLine()->currentFrame());
 
     std::list<ImageLayerDesc> availComps;
-    getInternalNode()->getEffectInstance()->getAvailableLayers(time, ViewIdx(0), inputNb, &availComps);
+    node->getEffectInstance()->getAvailableLayers(time, ViewIdx(0), inputNb, &availComps);
     ImageLayerDesc::expandColorViews(&availComps);
     for (std::list<ImageLayerDesc>::iterator it = availComps.begin(); it != availComps.end(); ++it) {
         ret.push_back(ImageLayer(*it));
@@ -1534,7 +1783,7 @@ RectI
 Effect::getOutputFormat(double time,
                         int view) const
 {
-    NodeMetadataConstPtr metadata = getEffectMetadataAt(getInternalNode(), time, view);
+    NodeMetadataConstPtr metadata = getEffectMetadataAt(getLiveNode(), time, view);
 
     if (!metadata) {
         return RectI();
@@ -1547,7 +1796,7 @@ double
 Effect::getFrameRate(double time,
                      int view) const
 {
-    NodeMetadataConstPtr metadata = getEffectMetadataAt(getInternalNode(), time, view);
+    NodeMetadataConstPtr metadata = getEffectMetadataAt(getLiveNode(), time, view);
 
     if (!metadata) {
         return 24.;
@@ -1627,7 +1876,12 @@ Effect::metadata(const QString& key,
                  double frame,
                  int view) const
 {
-    const ImageMetadata metadata = metadataOf(getInternalNode(), frame, view);
+    NodePtr node = getLiveNode();
+
+    if (!node) {
+        return NULL;
+    }
+    const ImageMetadata metadata = metadataOf(node, frame, view);
     const ImageMetadata::Value* value = metadata.find(key.toStdString());
 
     if (!value) {
@@ -1647,7 +1901,7 @@ QStringList
 Effect::metadataKeys(double frame,
                      int view) const
 {
-    const ImageMetadata metadata = metadataOf(getInternalNode(), frame, view);
+    const ImageMetadata metadata = metadataOf(getLiveNode(), frame, view);
     QStringList keys;
 
     for (ImageMetadata::const_iterator it = metadata.begin(); it != metadata.end(); ++it) {
@@ -1674,7 +1928,7 @@ double
 Effect::getPixelAspectRatio(double time,
                             int view) const
 {
-    NodeMetadataConstPtr metadata = getEffectMetadataAt(getInternalNode(), time, view);
+    NodeMetadataConstPtr metadata = getEffectMetadataAt(getLiveNode(), time, view);
 
     if (!metadata) {
         return 1.;
@@ -1687,7 +1941,7 @@ ImageBitDepthEnum
 Effect::getBitDepth(double time,
                     int view) const
 {
-    NodeMetadataConstPtr metadata = getEffectMetadataAt(getInternalNode(), time, view);
+    NodeMetadataConstPtr metadata = getEffectMetadataAt(getLiveNode(), time, view);
 
     if (!metadata) {
         return eImageBitDepthFloat;
@@ -1699,16 +1953,18 @@ Effect::getBitDepth(double time,
 void
 Effect::setPagesOrder(const QStringList& pages)
 {
-    if (!getInternalNode() || !checkHolderIsEditable(getInternalNode()->getEffectInstance().get())) {
+    NodePtr node = getLiveNode();
+
+    if (!node || !checkHolderIsEditable(node->getEffectInstance().get())) {
         return;
     }
-    PythonUserKnobsUndoGuard undo(getInternalNode()->getEffectInstance().get());
+    PythonUserKnobsUndoGuard undo(node->getEffectInstance().get());
 
     std::list<std::string> order;
     for (QStringList::const_iterator it = pages.begin(); it != pages.end(); ++it) {
         order.push_back( it->toStdString() );
     }
-    getInternalNode()->setPagesOrder(order);
+    node->setPagesOrder(order);
 }
 
 NATRON_PYTHON_NAMESPACE_EXIT

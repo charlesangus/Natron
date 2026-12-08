@@ -126,7 +126,9 @@ TEST(SceneLayerMemoTest, ChangedKeyAuthorsANewLayer)
     key.lastFrame = 200.;
     ASSERT_TRUE(memo.produce(key, ScenePayload(), "SceneLayerMemoTest", makeAuthor(2), &changedRange, &error)) << error;
     EXPECT_EQ((U64)3, memo.getAuthorCount());
-    EXPECT_NE(topLayer(changedDigest), topLayer(changedRange));
+    // Authored again to the same content: the layer stages compose already is kept.
+    EXPECT_EQ(topLayer(changedDigest), topLayer(changedRange));
+    EXPECT_NE(changedDigest.getStackHash(), changedRange.getStackHash());
 }
 
 // A new upstream with the same content re-authors nothing: the memoized layer is put on top of

@@ -222,6 +222,24 @@ LayerRegistry::LayerRegistry()
         initial.push_back(e);
     }
 
+    {
+        // DeepWorldPosition's world position, the default data of the position mattes and DeepNoise.
+        static const char* positionChannels[3] = { "x", "y", "z" };
+        LayerRegistryEntry e;
+        e.desc = ImageLayerDesc("P", positionChannels, 3);
+        e.origin = LayerRegistryEntry::eOriginUser;
+        initial.push_back(e);
+    }
+
+    {
+        // The default Output of the deep matte nodes, kept apart from the colour.
+        static const char* deepMatteChannels[1] = { "alpha" };
+        LayerRegistryEntry e;
+        e.desc = ImageLayerDesc("deepMatte", deepMatteChannels, 1);
+        e.origin = LayerRegistryEntry::eOriginUser;
+        initial.push_back(e);
+    }
+
     _entries.reset(new std::vector<LayerRegistryEntry>(initial));
 }
 

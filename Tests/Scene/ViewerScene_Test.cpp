@@ -121,7 +121,6 @@ public:
     {
     }
 
-    void setLastRenderedDeepImage(int /*textureIndex*/, unsigned int /*mipmapLevel*/, const DeepImagePtr& /*deepImage*/) OVERRIDE { }
     void disconnectInputTexture(int /*textureIndex*/, bool /*clearRoD*/) OVERRIDE { }
     void updateColorPicker(int /*textureIndex*/, int /*x*/, int /*y*/) OVERRIDE { }
 
@@ -215,6 +214,8 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         if (_viewer) {
+            // The context is cleared with no render of the viewer's left to read it, rather than while one may.
+            _viewerNode->quitAnyProcessing_blocking(false);
             _viewer->invalidateUiContext();
         }
         _viewer = 0;

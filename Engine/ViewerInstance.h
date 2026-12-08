@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "Engine/BufferableObject.h"
+#include "Engine/ChoiceOption.h"
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/OutputEffectInstance.h"
@@ -47,6 +48,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/SchedulerEligibility.h"
 #include "Engine/ViewIdx.h"
+#include "Engine/ViewerMarkers.h"
 #include "Serialization/SerializationFwd.h"
 
 // Script names of the Viewer node's knobs.
@@ -87,14 +89,19 @@
 #define kViewerParamMaxSamples "maxSamples"
 #define kViewerParamRenderEverything "renderEverything"
 #define kViewerParamRefinementPaused "refinementPaused"
+#define kViewerParamPolygonBudgetGroup "polygonBudgetGroup"
+#define kViewerParamPolygonBudget "polygonBudget"
+#define kViewerParamPolygonLimit "polygonLimit"
+#define kViewerParamLoadBudget "loadBudget"
+#define kViewerParamLoadLimit "loadLimit"
+#define kViewerParamCountWholeScene "countWholeScene"
+#define kViewerParamCullDistance "cullDistance"
+#define kViewerParamFractionDistance "fractionDistance"
+#define kViewerParamFractionPercent "fractionPercent"
+#define kViewerParamBudgetBoxes "budgetBoxes"
 #define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
-#define kViewerParamPointMarkers "pointMarkers"
-#define kViewerParamPointNumbers "pointNumbers"
-#define kViewerParamPrimitiveNumbers "primitiveNumbers"
-#define kViewerParamNormals "normals"
-#define kViewerParamNormalScale "normalScale"
-#define kViewerParamHighlightGroup "highlightGroup"
+#define kViewerParamSdfAdaptivity "sdfAdaptivity"
 
 NATRON_NAMESPACE_ENTER
 
@@ -312,6 +319,22 @@ GCC_DIAG_SUGGEST_OVERRIDE_ON
 public:
     static EffectInstance* BuildEffect(NodePtr n) WARN_UNUSED_RETURN;
 
+    // The order of the budgetBoxes knob's entries.
+    enum BudgetBoxesEnum {
+        eBudgetBoxesBoxWire,
+        eBudgetBoxesBoxShaded,
+        eBudgetBoxesMarker,
+        eBudgetBoxesOff
+    };
+
+    static std::vector<ChoiceOption> getBudgetBoxesChoices();
+
+    /**
+     * @brief The tooltip of a polygon budget knob, by its script name here; the Preferences knob of
+     * the same setting shares it.
+     **/
+    static std::string getPolygonBudgetHint(const std::string& name);
+
     ViewerInstance(NodePtr node);
 
     virtual ~ViewerInstance();
@@ -347,6 +370,11 @@ public:
 
     // What the project saves of the 3D view. Any thread.
     void sceneViewToSerialization(Serialization::SceneViewSerialization* serialization) const;
+
+    // Which of the viewer's 3D bars show: as the project was opened with them, then as the tab sets them. Any thread.
+    Serialization::ViewerBarsSerialization getViewerBars() const;
+
+    void setViewerBars(const Serialization::ViewerBarsSerialization& bars);
 
     ///Called upon node creation and then never changed
     void setUiContext(OpenGLViewerI* viewer);
@@ -402,6 +430,33 @@ public:
      * and reason is not null, *reason names the first cause.
      **/
     static bool isFrameEligibleForScheduler(const SchedulerEligibility& eligibility, const char** reason);
+
+    /**
+     * @brief The node nearest to input, input included, among input and the nodes upstream of it, that returned
+     * a partial pass in the request of info. Null when none did.
+     **/
+    static EffectInstancePtr getRefinementSource(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
+
+    /**
+     * @brief Whether the viewer asks for the pass after the one it shows from input: true when a node upstream of
+     * input, input included, returned a partial pass in the request of info and does not hold it under Pause
+     * Refinement. With info null, true when an upstream USDRender may give a further pass (USDRender::mayRefine()).
+     * Main thread only when info is null.
+     **/
+    static bool wantsRefinementFollowUp(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
+
+    /**
+     * @brief Sets the sample counts and paused state of params from source, the node getRefinementSource()
+     * gave, when params is a refining pass of a USDRender: the counts source gave params->abortInfo, not those
+     * of another request rendering it. Clears them otherwise.
+     **/
+    static void noteRefinementProgress(const EffectInstancePtr& source, UpdateViewerParams* params);
+
+    /**
+     * @brief Sets the paused mark of the counter on each viewer texture whose counter counts source, without
+     * rendering. Does nothing off the main thread.
+     **/
+    static void noteRefinementPauseChanged(const EffectInstancePtr& source, bool paused);
 
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;
@@ -465,17 +520,16 @@ private:
                                                          const RenderStatsPtr& stats,
                                                          ViewerArgs* outArgs);
 
-
     /**
-     * @brief Setup the ViewerArgs struct with the info requested by the user from the Viewer UI
+     * @brief Setup the ViewerArgs struct with the info requested by the user from the Viewer UI.
+     * Returns false once the UI context is cleared.
      **/
-    void setupMinimalUpdateViewerParams(const SequenceTime time,
+    bool setupMinimalUpdateViewerParams(const SequenceTime time,
                                         const ViewIdx view,
                                         const int textureIndex,
                                         const AbortableRenderInfoPtr& abortInfo,
                                         const bool isSequential,
                                         ViewerArgs* outArgs);
-
 
     /**
      * @brief Get the RoI from the Viewer and lookup the cache for a texture at the given mipmapLevel.
@@ -752,6 +806,15 @@ public:
      * entry, as a project load keeps it.
      **/
     static void selectDisplayTransformEntry(const KnobChoicePtr& knob, const std::string& name);
+
+    // The geometry marker settings of every category, as the marker knobs hold them.
+    ViewerMarkerOptions getMarkerOptions() const;
+
+    // Sets the marker knobs that differ from @p options.
+    void setMarkerOptions(const ViewerMarkerOptions& options);
+
+    // The category the display bar and its options popup edit.
+    ViewerMarkerCategoryEnum getMarkerCategory() const;
 
     /**
      * @brief The processor for getResolvedDisplayTransform(), from the project's working space.
@@ -1140,6 +1203,8 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
+    // A new Viewer, not one loaded or pasted, starts from the Preferences' polygon budget.
+    virtual void onEffectCreated(bool mayCreateFileDialog, const CreateNodeArgs& args) OVERRIDE FINAL;
 
     // Re-resolves the layer and alpha knobs against what the A input carries; a value that
     // resolves to nothing keeps the previous description. Returns whether a description changed.
@@ -1160,6 +1225,8 @@ private:
     mutable std::mutex _sceneViewMutex;
     std::unique_ptr<Serialization::SceneViewSerialization> _loadedSceneView;
     SceneViewSaver _sceneViewSaver;
+    // Null for the defaults.
+    std::unique_ptr<Serialization::ViewerBarsSerialization> _viewerBars;
 };
 
 enum ViewerDisplayOutputEnum {

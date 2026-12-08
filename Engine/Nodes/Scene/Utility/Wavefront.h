@@ -28,6 +28,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -45,12 +46,14 @@
 #include "Global/Macros.h"
 
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/UtilityTextures.h"
 
 NATRON_NAMESPACE_ENTER
 
+class UtilityDeviceAovs;
 class UtilityRenderBuffer;
 
 // A rectangle of pixels in the render buffers. Row 0 is the bottom of the image.
@@ -67,6 +70,8 @@ const std::uint32_t kWavefrontDefaultMaxCutouts = 16;
 const std::uint32_t kWavefrontDefaultMaxRayDepth = 10;
 const std::uint32_t kWavefrontDefaultReflectionDepth = 1;
 const std::uint32_t kWavefrontDefaultRefractionDepth = 2;
+// The default for WavefrontFrame::cryptomatteDepth.
+const std::uint32_t kWavefrontDefaultCryptomatteDepth = 6;
 // How a pixel is sampled: samplesPerSide squared samples over a filterWidth-pixel square, and which of
 // them a render draws. One sample per pixel goes through its centre with a weight of one.
 struct WavefrontSampling {
@@ -81,6 +86,18 @@ struct WavefrontSampling {
         return samplesPerSide * samplesPerSide;
     }
 };
+
+// The one sample of every pixel that a pass of Raster mode draws: its offset from the pixel's centre in pixels,
+// drawn from the pixel filter so that every pass weighs 1, and its time, from 0 at the shutter's opening to 1
+// at its closing, as a ray's.
+struct WavefrontRasterPass {
+    float jitter[2] = { 0.f, 0.f };
+    float weight = 1.f;
+    float time = 0.5f;
+};
+
+// The default for WavefrontFrame::rasterSamples.
+const int kWavefrontDefaultRasterSamples = 32;
 
 // How pixels map to rays. Camera is the USD camera's frustum. Spherical is a 360 by 180 degree
 // lat-long and Cylindrical a 360 degree band of the camera's vertical view, both about the camera's
@@ -126,6 +143,19 @@ struct WavefrontUnwrap {
 };
 typedef std::shared_ptr<const WavefrontUnwrap> WavefrontUnwrapConstPtr;
 
+// What motionFwd and motionBwd measure: the pixels a surface moves per frame; the pixels it moves while
+// the shutter is open; its view-space speed per frame, along the view's x and y; or its pixels per frame
+// over the window's width and height.
+enum class WavefrontMotionVectors {
+    PixelsPerFrame,
+    Distance,
+    Velocity,
+    Normalized,
+};
+
+// The floats of the cameraRows binding after its world-to-view rows, as wavefrontMotionCameras() lays them out.
+const std::size_t kWavefrontMotionCameraFloats = (kKernelCameraRows - 4) * 4;
+
 // What one render draws.
 struct WavefrontFrame {
     PXR_NS::GfMatrix4d worldToView = PXR_NS::GfMatrix4d(1.);
@@ -156,17 +186,135 @@ struct WavefrontFrame {
     // A camera that moves over the shutter, as RayGen.slang's cameraSteps binding takes it; empty for one
     // that does not. wavefrontDrawSamples() fills it in from the motion it draws with.
     std::vector<float> cameraSteps;
+    WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
+    // The (id, coverage) ranks each pixel of a Cryptomatte level keeps, two to a layer.
+    std::uint32_t cryptomatteDepth = kWavefrontDefaultCryptomatteDepth;
+    // wavefrontDrawSamples() fills it in from the motion it draws with; all zero, the vectors are zero.
+    std::array<float, kWavefrontMotionCameraFloats> motionCameras {};
+    // Raster mode, for the Camera mapping on a device that draws visibility buffers: each pass rasterizes which
+    // surface every pixel's sample sees, with one jitter and one time for the whole frame, and rebuilds the
+    // camera rays' hits from it; the rest of the path traces as Ray mode does. rasterSamples passes draw a frame.
+    // wavefrontDrawSamples() fills in rasterPass, and moves the camera to its time rather than filling in
+    // cameraSteps.
+    bool raster = false;
+    int rasterSamples = kWavefrontDefaultRasterSamples;
+    WavefrontRasterPass rasterPass;
+    // Set by wavefrontDrawSamples(), which calls WavefrontExecutor::finishPasses() before the film shows a pass:
+    // render() may then return with the pass's last submission still running on the device, or with the pass
+    // recorded and not yet submitted, to go in one submission with the passes after it.
+    bool passesMayRun = false;
+    // A frame someone is waiting to see, whose submissions are kept short so that its first pass shows and a stop
+    // takes hold soon, rather than one rendered for a file.
+    bool interactive = false;
 };
 
-// The outputs a film takes in tiles. An executor may leave the arrays of the others null.
+// The outputs a film takes in tiles. An executor may leave the planes of the others null.
 struct WavefrontAovs {
-    bool color = true;
-    bool depth = true;
-    bool primId = true;
-    bool instanceId = true;
+    UtilityAovMask mask = 0;
+    // The suffixes of the bound lightgroup:<name> AOVs, a plane each in this order; the LightGroup bit is set when
+    // there are any.
+    std::vector<PXR_NS::TfToken> lightGroups;
 
-    bool any() const { return color || depth || primId || instanceId; }
+    WavefrontAovs() = default;
+    explicit WavefrontAovs(UtilityAovMask bits)
+        : mask(bits)
+    {
+    }
+
+    bool has(UtilityAov aov) const { return (mask & utilityAovBit(aov)) != 0; }
+
+    void set(UtilityAov aov,
+             bool on)
+    {
+        mask = on ? (mask | utilityAovBit(aov)) : (mask & ~utilityAovBit(aov));
+    }
+
+    bool any() const { return mask != 0; }
 };
+
+static_assert(kKernelAovZlinear == utilityAovIndex(UtilityAov::Zlinear) && kKernelAovZdistance == utilityAovIndex(UtilityAov::Zdistance)
+                  && kKernelAovP == utilityAovIndex(UtilityAov::P) && kKernelAovPeye == utilityAovIndex(UtilityAov::Peye)
+                  && kKernelAovN == utilityAovIndex(UtilityAov::N) && kKernelAovNg == utilityAovIndex(UtilityAov::Ng)
+                  && kKernelAovNeye == utilityAovIndex(UtilityAov::Neye) && kKernelAovUv == utilityAovIndex(UtilityAov::Uv)
+                  && kKernelAovSt == utilityAovIndex(UtilityAov::St) && kKernelAovMotionFwd == utilityAovIndex(UtilityAov::MotionFwd)
+                  && kKernelAovMotionBwd == utilityAovIndex(UtilityAov::MotionBwd) && kKernelAovAlbedo == utilityAovIndex(UtilityAov::Albedo)
+                  && kKernelAovCoverage == utilityAovIndex(UtilityAov::Coverage) && kKernelAovPrimvar == utilityAovIndex(UtilityAov::Primvar)
+                  && kKernelAovDiffuse == utilityAovIndex(UtilityAov::Diffuse) && kKernelAovSpecular == utilityAovIndex(UtilityAov::Specular)
+                  && kKernelAovReflection == utilityAovIndex(UtilityAov::Reflection) && kKernelAovRefraction == utilityAovIndex(UtilityAov::Refraction)
+                  && kKernelAovEmission == utilityAovIndex(UtilityAov::Emission) && kKernelAovShadow == utilityAovIndex(UtilityAov::Shadow)
+                  && kKernelAovCryptoObject == utilityAovIndex(UtilityAov::CryptoObject) && kKernelAovCryptoMaterial == utilityAovIndex(UtilityAov::CryptoMaterial)
+                  && kKernelAovCryptoAsset == utilityAovIndex(UtilityAov::CryptoAsset),
+              "ShadeSurface's data AOVs are named by their UtilityAov index");
+
+// The colour, depth and ids, which a film that names no AOVs of its own takes.
+inline WavefrontAovs
+wavefrontBaseAovs()
+{
+    return WavefrontAovs(utilityAovBit(UtilityAov::Color) | utilityAovBit(UtilityAov::Depth) | utilityAovBit(UtilityAov::PrimId) | utilityAovBit(UtilityAov::InstanceId));
+}
+
+// What the executors produce; a film's other AOVs keep their clear values.
+inline WavefrontAovs
+wavefrontProducedAovs()
+{
+    return WavefrontAovs(wavefrontBaseAovs().mask | UtilityAovMask(kKernelDataAovs | kKernelLightingAovs) | utilityAovBit(UtilityAov::LightGroup));
+}
+
+// The AOVs of aovs that ShadeSurface writes into its aovOut binding, as KernelShadeParams::aovs takes them.
+inline std::uint32_t
+wavefrontDataAovs(const WavefrontAovs& aovs)
+{
+    return static_cast<std::uint32_t>(aovs.mask & (kKernelDataAovs | kKernelLightingAovs));
+}
+
+// The light group planes ShadeSurface writes after the AOVs in aovOut.
+inline std::uint32_t
+wavefrontLightGroupCount(const WavefrontAovs& aovs)
+{
+    return aovs.has(UtilityAov::LightGroup) ? static_cast<std::uint32_t>(aovs.lightGroups.size()) : 0u;
+}
+
+// Whether ShadeLights splits the lights' contributions among AOVs, which then needs KernelShadeBuffers::shadowLobes.
+inline bool
+wavefrontSplitsLighting(const WavefrontAovs& aovs)
+{
+    return (wavefrontDataAovs(aovs) & kKernelLightingAovs) != 0 || wavefrontLightGroupCount(aovs) != 0;
+}
+
+// The floats per camera ray of aovOut: the AOVs, then three per light group plane.
+inline std::size_t
+wavefrontAovFloats(const WavefrontAovs& aovs)
+{
+    return kernelDataAovFloats(wavefrontDataAovs(aovs)) + 3 * std::size_t(wavefrontLightGroupCount(aovs));
+}
+
+// Where aov's values start in an aovOut of count rays holding dataAovs, in floats.
+inline std::size_t
+wavefrontDataAovOffset(std::uint32_t dataAovs,
+                       UtilityAov aov,
+                       std::size_t count)
+{
+    return kernelDataAovStart(dataAovs, static_cast<std::uint32_t>(utilityAovIndex(aov))) * count;
+}
+
+// The bytes per sample of aov's plane in a WavefrontTile: a Cryptomatte level's is the one float of the id a
+// sample hit, which the film ranks into the four floats of each of its buffers' pixels.
+inline std::size_t
+wavefrontTilePlaneBytes(UtilityAov aov)
+{
+    const std::size_t index = utilityAovIndex(aov);
+
+    return (index < 32 && ((kKernelCryptoAovs >> index) & 1u)) ? sizeof(float) : utilityAovPixelBytes(aov);
+}
+
+// Where light group plane group starts in an aovOut of count rays holding dataAovs, in floats.
+inline std::size_t
+wavefrontLightGroupOffset(std::uint32_t dataAovs,
+                          std::size_t group,
+                          std::size_t count)
+{
+    return (kernelDataAovFloats(dataAovs) + 3 * group) * count;
+}
 
 // One sample of each pixel of a tile, in rows from its bottom. Where hitGeometry is Tracer::kNoHit
 // the arrays other than weight hold nothing.
@@ -175,14 +323,29 @@ struct WavefrontTile {
     const std::uint32_t* hitGeometry = nullptr;
     // The filter weight of each pixel's sample, misses included.
     const float* weight = nullptr;
-    // Four per pixel; null when the colour went to the film's deviceColor() on the device.
-    const float* color = nullptr;
-    const float* depth = nullptr;
-    const std::int32_t* primId = nullptr;
-    const std::int32_t* instanceId = nullptr;
-    // Whether a miss's colour is the background a dome light shows rather than the film's clear
-    // colour; a miss's other AOVs stay clear either way.
+    // Indexed by utilityAovIndex(): utilityAovComponents() values a pixel, int32s where utilityAovIsInt() and floats
+    // otherwise; null for an AOV the executor does not hand over, the colour among them when it went to the film's
+    // deviceColor() on the device.
+    std::array<const void*, kUtilityAovCount> planes {};
+    // The planes of WavefrontAovs::lightGroups, each three floats a pixel of the tile, one after another; null when
+    // none are handed over.
+    const float* lightGroups = nullptr;
+    // Whether a miss's colour, emission and light groups are the background a dome light shows rather
+    // than the film's clear values; a miss's other AOVs stay clear either way.
     bool background = false;
+
+    const void* plane(UtilityAov aov) const { return planes[utilityAovIndex(aov)]; }
+
+    void setPlane(UtilityAov aov,
+                  const void* values)
+    {
+        planes[utilityAovIndex(aov)] = values;
+    }
+
+    const float* color() const { return static_cast<const float*>(plane(UtilityAov::Color)); }
+    const float* depth() const { return static_cast<const float*>(plane(UtilityAov::Depth)); }
+    const std::int32_t* primId() const { return static_cast<const std::int32_t*>(plane(UtilityAov::PrimId)); }
+    const std::int32_t* instanceId() const { return static_cast<const std::int32_t*>(plane(UtilityAov::InstanceId)); }
 };
 
 /**
@@ -196,6 +359,20 @@ public:
     virtual void writeTile(const WavefrontTile& tile) = 0;
 
     /**
+     * @brief Called by an executor before its first writeTile() of a pass, on up to threads threads, the caller
+     * included: does up front, polling stop, what writeTile() would otherwise do unstoppably on the first tile.
+     * Returns false when stop ended it.
+     **/
+    virtual bool prepareTiles(const std::atomic<bool>& stop,
+                              int threads)
+    {
+        (void)stop;
+        (void)threads;
+
+        return true;
+    }
+
+    /**
      * @brief The one buffer the colour goes to, when an executor on a device may keep it there
      * rather than hand it over in tiles; null when the colour must come in tiles.
      **/
@@ -204,14 +381,35 @@ public:
         return nullptr;
     }
 
+    /**
+     * @brief Where an executor on a device may keep the depth and ids, as long as it also keeps the colour on
+     * the device, rather than hand them over in tiles; null when they must come in tiles. Taking a frame's first
+     * pass there, the executor keeps every pass of the frame there.
+     **/
+    virtual UtilityDeviceAovs* deviceAovs() const
+    {
+        return nullptr;
+    }
+
     // What writeTile() reads, the colour included even when deviceColor() may take it instead.
     virtual WavefrontAovs aovs() const
     {
-        return WavefrontAovs();
+        return wavefrontBaseAovs();
+    }
+
+    // Whether the passDrawn() that follows the pass now drawing will show it to readers.
+    virtual bool showsNextPass()
+    {
+        return true;
     }
 
     // Each time a sample pass was drawn in full, before the next one starts: readers may be shown it.
     virtual void passDrawn()
+    {
+    }
+
+    // Once the frame's last pass was drawn, after its passDrawn(): readers must be shown it.
+    virtual void frameDrawn()
     {
     }
 };
@@ -238,11 +436,41 @@ public:
                         int threads)
         = 0;
 
+    /**
+     * @brief Submits what the frame's render() calls recorded and left unsubmitted, then waits for the work they
+     * left running, for a frame with passesMayRun set, so that what they wrote may be read. False when stop ended the wait or the work failed; render()'s outcome
+     * then says why.
+     **/
+    virtual bool finishPasses(const std::atomic<bool>& stop)
+    {
+        (void)stop;
+
+        return true;
+    }
+
     // The bounces after the camera rays' that the last render() traced with any ray left: the deepest
     // any ray took.
     std::uint32_t bouncesTraced() const
     {
         return _bouncesTraced.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief The scene at the ends of the shutter's segments, as UtilityScene::atShutter() takes it. The last
+     * one is kept and given again for the same scene version and shutter, since taking it walks every moving
+     * instance and deforming mesh, and a frame that changes only its sampling would take it whole again. Null
+     * when stop ended it. Valid until the next call; calls must not overlap.
+     **/
+    const UtilityScene::Snapshot* shutterSnapshot(const UtilityScene::Snapshot& snapshot,
+                                                  double open,
+                                                  double close,
+                                                  int segments,
+                                                  const std::atomic<bool>& stop);
+
+    // How many times shutterSnapshot() has taken the scene rather than given the kept one.
+    std::size_t shutterSnapshotsTaken() const
+    {
+        return _shutterSnapshotsTaken;
     }
 
 protected:
@@ -261,6 +489,13 @@ protected:
 
 private:
     std::atomic<std::uint32_t> _bouncesTraced { 0 };
+    bool _shutterKept = false;
+    std::uint64_t _shutterVersion = 0;
+    double _shutterOpen = 0.;
+    double _shutterClose = 0.;
+    int _shutterSegments = 0;
+    UtilityScene::Snapshot _shuttered;
+    std::size_t _shutterSnapshotsTaken = 0;
 };
 
 // The shutter a frame is drawn over, in frames relative to it, and the camera within it.
@@ -287,6 +522,17 @@ struct WavefrontMotion {
     }
 };
 
+/**
+ * @brief Pass index of passes in Raster mode. Its jitter comes from the Halton sequence in bases 2 and 3, turned
+ * by the seed, then spread through the inverse of the pixel filter's cumulative weight over its width, so that
+ * every pass weighs the same and so does every time; one pass alone sits at the pixel centre. Its time is the centre of one of passes equal spans of the shutter, a
+ * permutation under the seed choosing which, so that no jitter goes with the same time from frame to frame and
+ * the spans, together, cover the shutter once.
+ **/
+WavefrontRasterPass wavefrontRasterPass(const WavefrontSampling& sampling,
+                                        int index,
+                                        int passes);
+
 // The frame's camera moved by how the motion's camera at time differs from its camera at the frame.
 WavefrontFrame wavefrontFrameAt(const WavefrontFrame& frame,
                                 const WavefrontMotion& motion,
@@ -299,6 +545,28 @@ WavefrontFrame wavefrontFrameAt(const WavefrontFrame& frame,
  **/
 std::vector<float> wavefrontCameraSteps(const WavefrontFrame& frame,
                                         const WavefrontMotion& motion);
+
+/**
+ * @brief How many batches of a frame's passes one submission takes, when each keeps the device busy for about
+ * batchNs: as many as fit in targetNs, at least one and at most maxBatches. One while batchNs is unknown (0), so
+ * that the device times a batch alone before batches go together. A stop that lands while a submission runs then
+ * waits for at most targetNs of the device's work.
+ **/
+std::size_t wavefrontBatchesPerSubmission(std::uint64_t batchNs,
+                                          std::uint64_t targetNs,
+                                          std::size_t maxBatches);
+
+/**
+ * @brief The device time per unit of work a mode's passes take, after one more timed pass of work units: the pass's
+ * rate taken as is while previous is 0 (none timed yet), else previous moved a quarter of the way to it. A Raster
+ * pass's time is its compute submission's, computeNs, and that of the visibility draws it waited for on the graphics
+ * queue, rasterNs: the compute queue starts only once they are done, so its own timestamps never see them.
+ * previous unchanged when computeNs or work is 0.
+ **/
+double wavefrontLearnPassNsPerWork(double previous,
+                                   std::uint64_t computeNs,
+                                   std::uint64_t rasterNs,
+                                   std::uint64_t work);
 
 /**
  * @brief Draws every sample of the frame, one per pixel per executor call, from one scene taken at the
@@ -351,6 +619,20 @@ KernelRayGenParams makeRayGenParams(const WavefrontFrame& frame,
 KernelShadeParams makeShadeParams(const WavefrontFrame& frame,
                                   std::uint32_t count);
 
+// The frame's camera as ShadeSurface's cameraRows binding takes it, in rows that take a column vector.
+std::array<float, kKernelCameraRows * 4> wavefrontCameraRows(const WavefrontFrame& frame);
+
+/**
+ * @brief How motionFwd and motionBwd measure the frame's motion, as the cameraRows binding takes it after
+ * the world-to-view rows: the shutter times each measures from and to, and the scale of each one's x and y;
+ * then each one's camera at its from time and at its to time, three rows each that turn a world position
+ * into x, y and the w they divide by. motionFwd measures from the frame's time to the shutter's close and
+ * motionBwd from it to the open, each across the whole shutter when the frame's time is at its end. Only
+ * the Camera mapping with an open shutter moves; anything else gives zero vectors.
+ **/
+std::array<float, kWavefrontMotionCameraFloats> wavefrontMotionCameras(const WavefrontFrame& frame,
+                                                                       const WavefrontMotion& motion);
+
 /**
  * @brief The bounces after the camera rays' a frame traces at most: without transmissive surfaces only
  * reflections continue a path, so no more than the reflection depth. None for a UvUnwrap without
@@ -375,7 +657,12 @@ public:
     KernelShadeBuffers buffers() const;
     // Changes whenever the texels do, so a device copy of them can be kept otherwise.
     std::uint64_t texelVersion() const;
+    // Changes whenever the colours, triangles, points, coordinates or normals do, so device copies of them can be
+    // kept otherwise.
+    std::uint64_t geometryDataVersion() const;
     std::uint32_t lightCount() const;
+    // Each light's UtilityLightDesc::lightGroup, in the order of the light records.
+    const std::vector<PXR_NS::TfToken>& lightGroups() const;
     // Whether a dome light shows where camera rays miss.
     bool hasBackground() const;
     // Whether any material can leave holes in its surface, which rays then need ResolveHits to go
@@ -384,6 +671,9 @@ public:
     // Whether any surface may let light through it, which then refracts camera rays, and shadow rays
     // need ResolveHits to go on through.
     bool hasTransmission() const;
+    // Whether every surface shows the same whatever lights it and whatever it reflects, so that a camera
+    // ray's first hit alone decides its pixel.
+    bool shadesUnlit() const;
     // The 32-bit words of each light-link and shadow-link mask.
     std::uint32_t linkWords() const;
     // What lets an occlusion query skip the casters a shadow ray's light is not shadow-linked to;
@@ -401,13 +691,14 @@ private:
         std::uint64_t pointsVersion;
         std::uint64_t stVersion;
         std::uint64_t normalsVersion;
+        std::uint64_t aovPrimvarVersion;
         std::size_t pointCount;
 
         bool operator==(const SourceVersion& other) const
         {
             return id == other.id && colorVersion == other.colorVersion && topologyVersion == other.topologyVersion
                 && pointsVersion == other.pointsVersion && stVersion == other.stVersion && normalsVersion == other.normalsVersion
-                && pointCount == other.pointCount;
+                && aovPrimvarVersion == other.aovPrimvarVersion && pointCount == other.pointCount;
         }
     };
 
@@ -422,6 +713,7 @@ private:
     std::vector<PXR_NS::GfVec4f> _texels;
     std::vector<UtilityTextureAssetConstPtr> _textureAssets;
     std::uint64_t _texelVersion = 0;
+    std::uint64_t _geometryDataVersion = 0;
     // False while a stopped buildTexels() left the texels short of _textureAssets.
     bool _texelsComplete = false;
     std::vector<PXR_NS::GfVec4f> _points;
@@ -432,18 +724,21 @@ private:
     std::vector<float> _motionRows;
     std::vector<PXR_NS::GfVec2f> _sts;
     std::vector<PXR_NS::GfVec4f> _normals;
+    std::vector<PXR_NS::GfVec4f> _primvars;
     std::vector<SourceVersion> _sources;
     std::vector<KernelLightRecord> _lights;
     // The dome importance tables and IES tables the light records point into.
     std::vector<float> _lightData;
     // Each light's light-link and shadow-link category; empty for all of the scene.
     std::vector<std::pair<PXR_NS::TfToken, PXR_NS::TfToken>> _lightLinks;
+    std::vector<PXR_NS::TfToken> _lightGroups;
     std::uint32_t _linkWords = 0;
     // Whether any light's shadows fall from only some of the scene, which needs filtered occlusion.
     bool _shadowLinked = false;
     bool _background = false;
     bool _holes = false;
     bool _transmission = false;
+    bool _unlit = true;
     std::vector<std::uint32_t> _linkMasks;
     // Material paths in the order of _materials from index 1.
     std::map<PXR_NS::SdfPath, std::uint32_t> _materialIndices;
@@ -461,6 +756,17 @@ private:
  **/
 bool wavefrontShowsBackground(const WavefrontFrame& frame,
                               const WavefrontShadeTables& tables);
+
+// The name of the light group of the lights with none, and of what surfaces show themselves.
+const PXR_NS::TfToken& wavefrontDefaultLightGroup();
+
+/**
+ * @brief Per light of tables, the plane of aovs' light groups its light goes to or kKernelNoLightGroup, then
+ * the plane of the default group: lightCount() + 1 values, as KernelShadeBuffers::lightGroupPlanes and
+ * KernelShadeParams::aovLayout take them.
+ **/
+std::vector<std::uint32_t> wavefrontLightGroupPlanes(const WavefrontShadeTables& tables,
+                                                     const WavefrontAovs& aovs);
 
 NATRON_NAMESPACE_EXIT
 

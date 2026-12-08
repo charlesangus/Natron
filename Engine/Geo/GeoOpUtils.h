@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -50,6 +52,15 @@ NATRON_NAMESPACE_ENTER
  * offsets are never selected.
  **/
 typedef std::vector<char> GeoElementMask;
+
+/** @brief Sorts @p v and drops repeated values. */
+template <typename T>
+void
+geoSortUnique(std::vector<T>& v)
+{
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+}
 
 /** @brief The live offsets of a map, in element-number order. */
 std::vector<std::size_t> geoLiveOffsets(const GeoIndexMap& map);
@@ -213,6 +224,59 @@ std::string geoEncodeEdgePattern(const GeoDetail& detail,
                                  std::span<const GeoEdge> edges,
                                  bool emptyMeansEverything = false);
 
+inline constexpr std::int32_t kGeoDefaultCurveLod = 10;
+
+enum GeoCurveSamplingEnum {
+    eGeoCurveSamplingSegmentsPerSpan = 0,
+    eGeoCurveSamplingSegmentLength,
+};
+
+/** @brief How a Bezier curve is cut into polyline segments. */
+struct GeoCurveSampling {
+    GeoCurveSamplingEnum mode = eGeoCurveSamplingSegmentsPerSpan;
+    // Segments in every span of a curve (mode eGeoCurveSamplingSegmentsPerSpan); at least 1.
+    std::int32_t segmentsPerSpan = kGeoDefaultCurveLod;
+    // Target segment length, in the length unit of P (mode eGeoCurveSamplingSegmentLength); a span gets
+    // as many equal steps in its parameter as fit its length, at least one.
+    double segmentLength = 0.1;
+};
+
+/**
+ * @brief Replaces the Bezier curve primitives selected in @p selected (every one when null,
+ * indexed by primitive offset) with polylines of new points on the curves. Points and vertices
+ * take the attribute values interpolated linearly between the control points that bound the
+ * span (integer, string and array attributes take the nearer control point's); primitives keep
+ * their attributes. A closed curve becomes a polyline whose last vertex reuses its first
+ * point. Control points no other primitive uses are deleted. Throws std::invalid_argument for
+ * a sampling that is not positive. Returns how many curves were converted.
+ **/
+std::size_t geoBezierToPolylines(GeoDetailBuilder& builder,
+                                 const GeoElementMask* selected,
+                                 const GeoCurveSampling& sampling);
+
+/**
+ * @brief Replaces the selected polylines of two or more vertices (every polyline when
+ * @p selected is null) with open cubic Bezier curves through their points, with Catmull-Rom
+ * tangents. The curve keeps the original points as its anchors and adds two handle points per
+ * segment, whose attributes are interpolated a third and two thirds of the way along it.
+ * Primitives keep their attributes. Returns how many polylines were converted.
+ **/
+std::size_t geoPolylinesToBezier(GeoDetailBuilder& builder,
+                                 const GeoElementMask* selected);
+
+/**
+ * @brief For operators that read curves as polylines: when @p detail holds Bezier curves,
+ * replaces it with a copy where they are polylines at kGeoDefaultCurveLod segments per span and
+ * returns true, setting @p infoMessage (when not null) to say so. Otherwise leaves @p detail
+ * alone and returns false.
+ **/
+bool geoEnsurePolylines(GeoDetailConstPtr* detail,
+                        std::string* infoMessage);
+
+/** @brief The same conversion applied in place to @p builder. */
+bool geoEnsurePolylines(GeoDetailBuilder& builder,
+                        std::string* infoMessage);
+
 /** @brief Calls f(edge) for each edge of @p prim when it is a polygon or polyline. */
 template <typename F>
 void
@@ -248,6 +312,34 @@ geoForEachEdge(const GeoDetail& detail, F&& f)
     });
 }
 
+/** @brief Whether name holds only ASCII letters, digits and underscores and does not start with a digit. */
+bool geoIsValidAttribName(std::string_view name);
+
+/**
+ * @brief Any text as a valid attribute or group name (letters, digits and underscores, not
+ * starting with a digit). A name that already obeys that is returned unchanged, except one
+ * starting with "xn__", which gets another "xn__" in front. Anything else becomes "xn__"
+ * followed by its characters' Punycode form with "_" as the delimiter, so "foo:bar" is
+ * "xn__foobar_rla". A name whose valid characters themselves start with "xn__" and that also
+ * holds an invalid character does not survive geoDecodeAttribName().
+ **/
+std::string geoEncodeAttribName(std::string_view name);
+
+/** @brief The text geoEncodeAttribName() was given; a name that is not encoded is returned unchanged. */
+std::string geoDecodeAttribName(std::string_view name);
+
+/**
+ * @brief Carries every edge group of @p source through an operator that replaced part of the
+ * topology in @p builder; call it once the replaced primitives and points are deleted. A member
+ * with both points in @p replacedPoints (indexed by source point offset) that is no longer an edge
+ * of a live polygon or polyline is dropped. Then for each (source edge, output edge) pair of
+ * @p lineage whose source edge is a member, the output edge joins the group if it is a live edge.
+ **/
+void geoRemapEdgeGroups(GeoDetailBuilder& builder,
+                        const GeoDetail& source,
+                        const std::vector<char>& replacedPoints,
+                        std::span<const std::pair<GeoEdge, GeoEdge>> lineage);
+
 /**
  * @brief The description two attributes of one name share after a merge: integer and float
  * storage promote to float, 32 to 64 bits, and the larger tuple wins. The type info is the
@@ -273,6 +365,32 @@ void geoCopyAttributeElements(const GeoAttribute& src,
  **/
 GeoAttribute& geoConformAttribute(GeoDetailBuilder& builder, GeoAttribClassEnum cls, const GeoAttributeDesc& desc);
 
+/** @brief What an attribute of @p desc holds, for messages: "text", "a dict array", "numeric" and so on. */
+const char* geoKindOf(const GeoAttributeDesc& desc);
+
+/** @brief Two elements of one class of a detail and the weight of the second; a == b for a single element. */
+struct GeoElementMix {
+    GeoOffset a = 0;
+    GeoOffset b = 0;
+    double t = 0.;
+};
+
+typedef std::vector<std::pair<const GeoAttribute*, GeoAttribute*>> GeoAttributePairs;
+
+/**
+ * @brief Copies the attributes and group membership of class @p cls of @p source element
+ * pair.second to the builder's element pair.first, for every pair.
+ **/
+void geoCopyElements(GeoDetailBuilder& builder,
+                     const GeoDetail& source,
+                     GeoAttribClassEnum cls,
+                     std::span<const std::pair<GeoOffset, GeoOffset>> pairs);
+
+/** @brief Writes element @p destination of every pair from the mix: a copy for a single element, a blend otherwise. */
+void geoCarryMix(const GeoAttributePairs& pairs,
+                 std::size_t destination,
+                 const GeoElementMix& mix);
+
 /** @brief Fills dst's elements [begin, end) with src's default, converted; nothing for strings and arrays. */
 void geoFillWithDefaultOf(const GeoAttribute& src, GeoAttribute& dst, std::size_t begin, std::size_t end);
 
@@ -281,6 +399,20 @@ void geoFillWithDefaultOf(const GeoAttribute& src, GeoAttribute& dst, std::size_
  * by filling every element, since a non-empty attribute's default cannot change.
  **/
 void geoAdoptDefault(const GeoAttribute& src, GeoAttribute& dst);
+
+/**
+ * @brief Triangles of a polygon by ear clipping, as indices into @p points, each turning the way
+ * the polygon does. Unlike a constrained Delaunay triangulation it keeps every corner, even ones
+ * that land on the same spot, uses only the polygon's own diagonals, and never fails: a
+ * self-touching polygon that runs out of ears finishes as a fan.
+ **/
+std::vector<std::array<std::size_t, 3>> geoEarClip(std::span<const std::array<double, 2>> points);
+
+/**
+ * @brief The vertex "uv" attribute of the builder when it is a float attribute of at least two
+ * components, otherwise a new float32 one of three components that replaces it.
+ **/
+GeoAttribute& geoVertexUVAttribute(GeoDetailBuilder& builder);
 
 enum GeoRotateOrderEnum {
     eGeoRotateOrderXYZ = 0,
@@ -300,6 +432,32 @@ GeoMatrix4 geoComposeTransform(const std::array<double, 3>& translate,
                                const std::array<double, 3>& scale,
                                const std::array<double, 3>& pivot,
                                GeoRotateOrderEnum order);
+
+/** @brief The order scale, rotate and translate apply in, first named first. */
+enum GeoTransformOrderEnum {
+    eGeoTransformOrderSRT = 0,
+    eGeoTransformOrderSTR,
+    eGeoTransformOrderRST,
+    eGeoTransformOrderRTS,
+    eGeoTransformOrderTSR,
+    eGeoTransformOrderTRS,
+};
+
+/**
+ * @brief Scale with shear, rotate (degrees, in @p rotateOrder) and translate applied in
+ * @p transformOrder, all in a pivot frame placed at @p pivot and turned by
+ * @p pivotRotateDegrees (also in @p rotateOrder). Shear is x by y, x by z and y by z, applied
+ * after the scale. With no shear, no pivot rotation and Scale Rot Trans this is the
+ * five-argument geoComposeTransform().
+ **/
+GeoMatrix4 geoComposeTransform(const std::array<double, 3>& translate,
+                               const std::array<double, 3>& rotateDegrees,
+                               const std::array<double, 3>& scale,
+                               const std::array<double, 3>& shear,
+                               const std::array<double, 3>& pivot,
+                               const std::array<double, 3>& pivotRotateDegrees,
+                               GeoTransformOrderEnum transformOrder,
+                               GeoRotateOrderEnum rotateOrder);
 
 NATRON_NAMESPACE_EXIT
 

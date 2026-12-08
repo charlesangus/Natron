@@ -54,6 +54,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -89,7 +90,11 @@ public:
 
         parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
         parameters.gpuEnabled = false;
-        _engine.reset(new UsdImagingGLEngine(parameters));
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
         _engine->SetEnablePresentation(false);
         _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(0));
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
@@ -131,7 +136,7 @@ public:
 
 private:
     UsdStageRefPtr _stage;
-    std::unique_ptr<UsdImagingGLEngine> _engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
 
 std::set<std::string>

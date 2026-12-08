@@ -28,7 +28,8 @@
 
 #include "Global/Macros.h"
 
-#include <functional>
+#include <atomic>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,10 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 NATRON_NAMESPACE_ENTER
+
+namespace VolumeFields {
+struct Grid;
+}
 
 /**
  * @brief What of a stage a render delegate cannot render. Hydra drops a prim of a type its
@@ -53,8 +58,6 @@ struct Support {
     PXR_NS::TfToken materialBindingPurpose;
     // Types a scene index registered for the delegate makes meshes of before it sees them.
     PXR_NS::TfTokenVector tessellated;
-    // Whether the delegate builds a node of a shader id; every id when unset.
-    std::function<bool(const PXR_NS::TfToken&)> takesShader;
     // The delegate's aovNames render stat; empty when it publishes none.
     std::vector<std::string> publishedAovs;
 };
@@ -79,13 +82,98 @@ void setAvailableAovsForTests(const std::string& rendererId,
 
 /**
  * @brief The node's warning about what rendererName cannot render of stage, one line per kind:
- * per Hydra prim type it does not make, per shader id it does not build, and for materials with
- * no surface in its render contexts, each line naming the kind and its prims. Empty when it
- * renders everything.
+ * per Hydra prim type it does not make, and for materials with neither a surface nor a volume in
+ * its render contexts but one authored for another renderer, each line naming the kind and its
+ * prims. Empty when it renders everything.
  **/
 std::string warningText(const PXR_NS::UsdStageRefPtr& stage,
                         const Support& support,
                         const std::string& rendererName) WARN_UNUSED_RETURN;
+
+// What a delegate takes of a volume's fields beyond OpenVDB files.
+struct VolumeLimits {
+    // All of a volume's fields must come from one file.
+    bool singleFile = false;
+    // The field names it renders; every name when empty.
+    PXR_NS::TfTokenVector fieldNames;
+    // By field name, the OpenVDB value type the field's grid must have. A delegate that fails the
+    // whole volume over a grid of another type is given the volume without that field.
+    std::map<PXR_NS::TfToken, std::string> gridTypes;
+    // Whether a volume with no field named density that it can render has the field
+    // StormVolumeDefaultMaterial::chooseField() picks among its other fields, of density's grid
+    // type, bound as its density.
+    bool densityFallback = false;
+
+    static VolumeLimits moonRay() WARN_UNUSED_RETURN;
+};
+
+// A volume field as planFields() weighs it.
+struct FieldGrid {
+    // The name the volume binds the field under.
+    PXR_NS::TfToken name;
+    // OpenVDB's value type of the grid the field reads, empty when it is not known.
+    std::string valueType;
+    bool isLevelSet = false;
+};
+
+struct FieldPlan {
+    // The fields left out for a grid of a type the limits' gridTypes rule out.
+    PXR_NS::TfTokenVector leftOut;
+    // The field bound as density in place of a missing one, empty for none.
+    PXR_NS::TfToken density;
+};
+
+// What a delegate with limits is given of a volume with fields: VolumeLimits says how.
+FieldPlan planFields(const std::vector<FieldGrid>& fields,
+                     const VolumeLimits& limits) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The stage's UsdVolVolume prims, found once per stage edit so a change of time alone does
+ * not walk the stage again. No walk at all when no layer the stage composes authors a prim of a
+ * Volume type. A volume in an instancing prototype is found once, by the path of its first
+ * instance's proxy. Partial once cancel is set, for the caller to drop.
+ **/
+std::vector<PXR_NS::SdfPath> volumePrims(const PXR_NS::UsdStageRefPtr& stage,
+                                         const std::atomic<bool>* cancel = nullptr) WARN_UNUSED_RETURN;
+
+/**
+ * @brief What of volumes' fields at time a delegate with limits cannot render, a line per problem,
+ * naming each volume and field: field prims or files missing, unreadable files, grids not in their
+ * file, fields outside limits and fields whose grid is of a type limits rule out; a field
+ * limits bind as density in place of a missing one is not named. Each distinct file is read
+ * once, and only its grids' metadata.
+ * Partial once cancel is set, for the caller to drop.
+ **/
+std::string volumeWarningText(const PXR_NS::UsdStageRefPtr& stage,
+                              const std::vector<PXR_NS::SdfPath>& volumes,
+                              PXR_NS::UsdTimeCode time,
+                              const VolumeLimits& limits,
+                              const std::string& rendererName,
+                              const std::atomic<bool>* cancel = nullptr) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The bytes of the dense texture Storm loads grid into before it downsamples it: one texel
+ * per voxel of the box around the active voxels, of the grid's own value type. 0 for a value type
+ * Storm does not load, which it leaves unrendered rather than downsampled, and when the file
+ * records no bounds.
+ **/
+double stormTextureBytes(const VolumeFields::Grid& grid) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The line telling the artist which of volumes' fields a delegate that downsamples its
+ * field textures shows at a lower resolution: those whose dense size, estimated from their grids'
+ * metadata, is over limitMegabytes or the field prim's own textureMemory. Empty when none is.
+ * Partial once cancel is set, for the caller to drop.
+ **/
+std::string downsampleText(const PXR_NS::UsdStageRefPtr& stage,
+                           const std::vector<PXR_NS::SdfPath>& volumes,
+                           PXR_NS::UsdTimeCode time,
+                           double limitMegabytes,
+                           const std::string& rendererName,
+                           const std::atomic<bool>* cancel = nullptr) WARN_UNUSED_RETURN;
+
+// Whether line is one volumeWarningText() writes, of any renderer.
+bool isVolumeWarningLine(const std::string& line) WARN_UNUSED_RETURN;
 } // namespace DelegateSupport
 
 NATRON_NAMESPACE_EXIT

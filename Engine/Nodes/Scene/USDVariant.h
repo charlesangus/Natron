@@ -67,7 +67,7 @@ public:
         .label = "USDVariant",
         .description = "Select a variant of a variant set on the prims a pattern matches, switching what composes under "
                        "them: a model's shading, level of detail or any alternative the set holds.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_COMPOSITION,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDVariant.png",
@@ -105,6 +105,7 @@ public:
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,

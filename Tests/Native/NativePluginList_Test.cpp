@@ -48,6 +48,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Deep/DeepWrite.h"
 #include "Engine/Nodes/Geometry/GeoFileCache.h"
+#include "Engine/Nodes/Geometry/VDBWrite.h"
 #include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/Merge/Merge.h"
@@ -59,6 +60,7 @@
 #include "Engine/Nodes/Metadata/MetadataTimeCode.h"
 #include "Engine/Nodes/Metadata/MetadataView.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/RFV/RFVRead.h"
 #include "Engine/Nodes/RFV/RFVSet.h"
 #include "Engine/Nodes/RFV/RFVSwitch.h"
@@ -169,7 +171,8 @@ TEST_F(NativePluginListTest, EveryFragmentIsRegisteredAndEveryNativePluginHasAFr
                 }
             }
             if (!matchesFragment) {
-                if (testRegisteredPluginIds().count(versions.first)) {
+                // Network plug-ins are registered from their manifests, not from fragments.
+                if (testRegisteredPluginIds().count(versions.first) || ((void (*)())builder.second == (void (*)())&NetworkNode::BuildEffect)) {
                     continue;
                 }
                 EffectInstancePtr effect(builder.second(NodePtr()));
@@ -354,8 +357,8 @@ TEST_F(NativePluginListTest, NativeWriteIsTheOnlyImageWriter)
         for (const Plugin* plugin : versions.second) {
             if (plugin->isWriter()) {
                 // isWriter is the render-target role NatronRenderer -w needs. USDWrite writes scenes and
-                // GeoFileCache writes native geometry files, neither an image format.
-                EXPECT_TRUE(versions.first == PLUGINID_NATRON_WRITE || versions.first == PLUGINID_NATRON_DEEPWRITE || versions.first == PLUGINID_NATRON_USDWRITE || versions.first == PLUGINID_NATRON_GEOFILECACHE) << versions.first;
+                // GeoFileCache and VDBWrite write geometry and volume files, none of them an image format.
+                EXPECT_TRUE(versions.first == PLUGINID_NATRON_WRITE || versions.first == PLUGINID_NATRON_DEEPWRITE || versions.first == PLUGINID_NATRON_USDWRITE || versions.first == PLUGINID_NATRON_GEOFILECACHE || versions.first == PLUGINID_NATRON_VDBWRITE) << versions.first;
             }
         }
     }

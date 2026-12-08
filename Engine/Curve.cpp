@@ -1522,6 +1522,25 @@ Curve::getKeyFramesCount() const
     return (int)_imp->keyFrames.size();
 }
 
+bool
+Curve::isConstant() const
+{
+    QMutexLocker l(&_imp->_lock);
+
+    if (_imp->keyFrames.empty()) {
+        return true;
+    }
+    // A tangent would carry the value away past the outermost keyframe, so it counts even alone.
+    const double value = _imp->keyFrames.begin()->getValue();
+    for (KeyFrameSet::const_iterator it = _imp->keyFrames.begin(); it != _imp->keyFrames.end(); ++it) {
+        if ((it->getValue() != value) || (it->getLeftDerivative() != 0.) || (it->getRightDerivative() != 0.)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 KeyFrameSet
 Curve::getKeyFrames_mt_safe() const
 {

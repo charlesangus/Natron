@@ -28,8 +28,11 @@
 
 #include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include <QDebug>
 #include <QPointer>
@@ -38,9 +41,10 @@
 #include <QUndoCommand>
 
 #include <QAction>
-#include <QVBoxLayout>
 #include <QCheckBox>
+#include <QMenu>
 #include <QPalette>
+#include <QVBoxLayout>
 
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -50,7 +54,6 @@
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
-#include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -65,7 +68,7 @@
 #include "Gui/ChannelsComboBox.h"
 #include "Gui/ClickableLabel.h"
 #include "Gui/GeoDisplay.h"
-#include "Gui/GeoDisplayBar.h"
+#include "Gui/GeoGroupList.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
@@ -75,9 +78,13 @@
 #include "Gui/Label.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/NodeViewerContext.h"
 #include "Gui/ScaleSliderQWidget.h"
 #include "Gui/SceneBreadcrumbBar.h"
+#include "Gui/SceneDisplayBar.h"
 #include "Gui/SceneSelectionActions.h"
+#include "Gui/SceneToolBar.h"
+#include "Gui/SceneTopBar.h"
 #include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SpinBox.h"
@@ -91,7 +98,7 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-const char* const kViewerKnobNames[] = {
+const char* const kViewerToolbarKnobNames[] = {
     kViewerParamEnableGain,
     kViewerParamGain,
     kViewerParamEnableGamma,
@@ -126,14 +133,45 @@ const char* const kViewerKnobNames[] = {
     kViewerParamRenderEverything,
     kViewerParamRefinementPaused,
     kViewerParamApplyCameraExposure,
+    kViewerParamPolygonBudget,
+    kViewerParamPolygonLimit,
+    kViewerParamLoadBudget,
+    kViewerParamLoadLimit,
+    kViewerParamCountWholeScene,
+    kViewerParamCullDistance,
+    kViewerParamFractionDistance,
+    kViewerParamFractionPercent,
+    kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
-    kViewerParamPointMarkers,
-    kViewerParamPointNumbers,
-    kViewerParamPrimitiveNumbers,
-    kViewerParamNormals,
-    kViewerParamNormalScale,
-    kViewerParamHighlightGroup,
+    kViewerParamSdfAdaptivity,
 };
+
+bool
+isMarkerKnob(const std::string& name)
+{
+    static const std::set<std::string> names = []() {
+        const std::vector<std::string> all = viewerMarkerKnobNames();
+
+        return std::set<std::string>(all.begin(), all.end());
+    }();
+
+    return names.count(name) > 0;
+}
+
+// The knobs the toolbar shows and its undo steps record: its own, then the geometry marker knobs.
+const std::vector<std::string>&
+viewerKnobNames()
+{
+    static const std::vector<std::string> names = []() {
+        std::vector<std::string> all(std::begin(kViewerToolbarKnobNames), std::end(kViewerToolbarKnobNames));
+        const std::vector<std::string> markers = viewerMarkerKnobNames();
+        all.insert(all.end(), markers.begin(), markers.end());
+
+        return all;
+    }();
+
+    return names;
+}
 
 // One value per dimension: numbers for bool/int/double knobs, strings for string knobs.
 struct ViewerKnobValues {
@@ -286,8 +324,9 @@ public:
             return;
         }
         std::vector<ViewerKnobValues> before;
-        for (std::size_t i = 0; i < sizeof(kViewerKnobNames) / sizeof(kViewerKnobNames[0]); ++i) {
-            KnobIPtr knob = node->getKnobByName(kViewerKnobNames[i]);
+        const std::vector<std::string>& names = viewerKnobNames();
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            KnobIPtr knob = node->getKnobByName(names[i]);
             before.push_back(knob ? readViewerKnob(knob) : ViewerKnobValues());
         }
         {
@@ -295,7 +334,7 @@ public:
             apply();
         }
         for (std::size_t i = 0; i < before.size(); ++i) {
-            KnobIPtr knob = node->getKnobByName(kViewerKnobNames[i]);
+            KnobIPtr knob = node->getKnobByName(viewerKnobNames()[i]);
             if (!knob) {
                 continue;
             }
@@ -343,7 +382,7 @@ private:
         }
         ViewerKnobEdits edits(node);
         for (Changes::const_iterator it = _changes.begin(); it != _changes.end(); ++it) {
-            KnobIPtr knob = node->getKnobByName(kViewerKnobNames[it->first]);
+            KnobIPtr knob = node->getKnobByName(viewerKnobNames()[it->first]);
             if (knob) {
                 writeViewerKnob(knob, after ? it->second.second : it->second.first);
             }
@@ -558,9 +597,9 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     _imp->firstRowLayout->addWidget(_imp->zoomCombobox);
 
-    const int pixmapIconSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
-    const QSize buttonSize( TO_DPIX(NATRON_MEDIUM_BUTTON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE) );
-    const QSize buttonIconSize(TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_ICON_SIZE));
+    const int pixmapIconSize = TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE);
+    const QSize buttonSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_SIZE));
+    const QSize buttonIconSize(TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), TO_DPIY(NATRON_VIEWER_2D_BUTTON_ICON_SIZE));
     QIcon lockIcon;
     appPTR->getIcon(NATRON_PIXMAP_UNLOCKED, NATRON_PIXMAP_LOCKED, pixmapIconSize, &lockIcon);
 
@@ -693,12 +732,17 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
         std::list<std::string> actions;
         actions.push_back(kShortcutIDActionPauseViewerInputA);
         actions.push_back(kShortcutIDActionPauseViewer);
-        setToolTipWithShortcut2(kShortcutGroupViewer, actions,
-                                "<p><b>" + tr("Pause Updates:").toStdString() + "</b></p><p>" +
-                                tr("When activated the viewer will not update after any change that would modify the image "
-                                   "displayed in the viewport.").toStdString() + "</p>" +
-                                "<p><b>" + tr("Keyboard shortcut: %1").toStdString() + "</b></p>" +
-                                tr("Use %2 to pause both input A and B").toStdString() + "</b></p>", _imp->pauseButton);
+        std::string tooltip = "<p><b>" + tr("Pause Updates:").toStdString() + "</b></p><p>";
+        tooltip += tr("When activated the viewer will not update after any change that would modify the image "
+                      "displayed in the viewport.")
+                       .toStdString();
+        tooltip += "</p><p><b>" + tr("Keyboard shortcut: %1").toStdString() + "</b></p>";
+        tooltip += tr("Use %2 to pause both input A and B").toStdString() + "</b></p><p>";
+        tooltip += tr("In the 3D view, Shift+P selects components by pattern instead (Select by Pattern in the 3D "
+                      "viewer shortcuts); use this button there.")
+                       .toStdString();
+        tooltip += "</p>";
+        setToolTipWithShortcut2(kShortcutGroupViewer, actions, tooltip, _imp->pauseButton);
     }
     _imp->firstRowLayout->addWidget(_imp->pauseButton);
 
@@ -910,80 +954,39 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     _imp->secondRowLayout->addWidget(_imp->pickerButton);
 
-    /*Progressive render row*/
-    _imp->sceneRenderRow = new QWidget(this);
-    _imp->sceneRenderRow->setObjectName(QString::fromUtf8("sceneRenderRow"));
-    _imp->sceneRenderRowLayout = new QHBoxLayout(_imp->sceneRenderRow);
-    _imp->sceneRenderRowLayout->setSpacing(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING));
-    _imp->sceneRenderRowLayout->setContentsMargins(TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING),
-                                                   TO_DPIX(NATRON_DENSITY_TOOLBAR_SPACING * 2), TO_DPIY(NATRON_DENSITY_TOOLBAR_SPACING));
-    _imp->mainLayout->addWidget(_imp->sceneRenderRow);
-
-    const QString maxSamplesTt = NATRON_NAMESPACE::convertFromPlainText(tr("The samples per pixel the renderer refines the 3D view to; "
-                                                                           "0 uses the renderer's default. MoonRay renders a square number "
-                                                                           "of samples, the next one up when this is not one. A change restarts the render."),
-                                                                        NATRON_NAMESPACE::WhiteSpaceNormal);
-    Label* maxSamplesLabel = new Label(tr("Max Samples"), _imp->sceneRenderRow);
-    maxSamplesLabel->setToolTip(maxSamplesTt);
-    _imp->sceneRenderRowLayout->addWidget(maxSamplesLabel);
-    _imp->maxSamplesBox = new SpinBox(_imp->sceneRenderRow, SpinBox::eSpinBoxTypeInt);
-    _imp->maxSamplesBox->setObjectName(QString::fromUtf8(kViewerParamMaxSamples));
-    _imp->maxSamplesBox->setMinimum(0);
-    _imp->maxSamplesBox->setValue(0);
-    _imp->maxSamplesBox->setMinimumWidth(_imp->maxSamplesBox->fontMetrics().horizontalAdvance(QString::fromUtf8("1048576")) + TO_DPIX(24));
-    _imp->maxSamplesBox->setToolTip(maxSamplesTt);
-    _imp->sceneRenderRowLayout->addWidget(_imp->maxSamplesBox);
-
-    _imp->refinementPausedButton = new Button(tr("Pause"), _imp->sceneRenderRow);
-    _imp->refinementPausedButton->setObjectName(QString::fromUtf8(kViewerParamRefinementPaused));
-    _imp->refinementPausedButton->setFocusPolicy(Qt::NoFocus);
-    _imp->refinementPausedButton->setCheckable(true);
-    _imp->refinementPausedButton->setChecked(false);
-    _imp->refinementPausedButton->setDown(false);
-    _imp->refinementPausedButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Holds the refinement at its current samples; "
-                                                                                       "releasing it continues from them. Edits wait until it is released."),
-                                                                                    NATRON_NAMESPACE::WhiteSpaceNormal));
-    _imp->sceneRenderRowLayout->addWidget(_imp->refinementPausedButton);
-
-    _imp->renderEverythingButton = new Button(tr("Render Everything"), _imp->sceneRenderRow);
-    _imp->renderEverythingButton->setObjectName(QString::fromUtf8(kViewerParamRenderEverything));
-    _imp->renderEverythingButton->setFocusPolicy(Qt::NoFocus);
-    _imp->renderEverythingButton->setCheckable(true);
-    _imp->renderEverythingButton->setChecked(false);
-    _imp->renderEverythingButton->setDown(false);
-    _imp->renderEverythingButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("Renders the whole scene, ignoring the draw states, and loads every payload. "
-                                                                                       "Turning it off brings the draw states back and unloads nothing."),
-                                                                                    NATRON_NAMESPACE::WhiteSpaceNormal));
-    _imp->sceneRenderRowLayout->addWidget(_imp->renderEverythingButton);
-
-    _imp->refineSamplesLabel = new Label(QString(), _imp->sceneRenderRow);
-    _imp->refineSamplesLabel->setObjectName(QString::fromUtf8("refineSamples"));
-    _imp->refineSamplesLabel->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("The samples per pixel of the frame shown, against the cap."),
-                                                                                NATRON_NAMESPACE::WhiteSpaceNormal));
-    _imp->sceneRenderRowLayout->addWidget(_imp->refineSamplesLabel);
-    _imp->sceneRenderRowLayout->addStretch();
-    _imp->sceneRenderRow->hide();
-    // The first switch to the 3D view shows the row: its style sheet polish is done
+    /*3D view top bar*/
+    _imp->sceneTopBar = new SceneTopBar(this);
+    _imp->mainLayout->addWidget(_imp->sceneTopBar);
+    _imp->maxSamplesBox = _imp->sceneTopBar->getMaxSamplesBox();
+    _imp->refinementPausedButton = _imp->sceneTopBar->getRefinementPausedButton();
+    _imp->renderEverythingButton = _imp->sceneTopBar->getRenderEverythingButton();
+    _imp->refineSamplesLabel = _imp->sceneTopBar->getRefineSamplesLabel();
+    _imp->sceneTopBar->hide();
+    // The first switch to the 3D view shows the bar: its style sheet polish is done
     // now rather than on that switch.
-    _imp->sceneRenderRow->ensurePolished();
+    _imp->sceneTopBar->ensurePolished();
     QObject::connect(_imp->maxSamplesBox, SIGNAL(valueChanged(double)), this, SLOT(onMaxSamplesBoxChanged(double)));
     QObject::connect(_imp->refinementPausedButton, SIGNAL(clicked(bool)), this, SLOT(onRefinementPausedButtonClicked(bool)));
     QObject::connect(_imp->renderEverythingButton, SIGNAL(clicked(bool)), this, SLOT(onRenderEverythingButtonClicked(bool)));
 
-    _imp->geoDisplayRow = new GeoDisplayBar(this);
-    _imp->mainLayout->addWidget(_imp->geoDisplayRow);
-    _imp->geoDisplayRow->hide();
-    _imp->geoDisplayRow->setEditCallback([this](const GeoDisplayOptions& options) {
-        editViewerKnobs(tr("Geometry Display"), [this, options]() {
-            _imp->setViewerValue<bool>(kViewerParamPointMarkers, options.pointMarkers);
-            _imp->setViewerValue<bool>(kViewerParamPointNumbers, options.pointNumbers);
-            _imp->setViewerValue<bool>(kViewerParamPrimitiveNumbers, options.primitiveNumbers);
-            _imp->setViewerValue<bool>(kViewerParamNormals, options.normals);
-            _imp->setViewerValue<double>(kViewerParamNormalScale, options.normalScale);
-            _imp->setViewerValue<std::string>(kViewerParamHighlightGroup, options.highlightGroup);
-        });
-        refreshSceneRenderFromKnobs();
-    });
+    // Before the GL viewer, whose context menu holds them too.
+    const struct
+    {
+        QAction** action;
+        const char* name;
+        QString text;
+    } barToggles[] = {
+        { &_imp->toggleToolBarAction, "viewerToggleToolBar", tr("Tool Bar") },
+        { &_imp->toggleDisplayBarAction, "viewerToggleDisplayBar", tr("Display Bar") },
+        { &_imp->toggleTopBarAction, "viewerToggleTopBar", tr("Top Bar") },
+    };
+    for (const auto& toggle : barToggles) {
+        QAction* action = new QAction(toggle.text, this);
+        action->setObjectName(QString::fromUtf8(toggle.name));
+        action->setCheckable(true);
+        QObject::connect(action, &QAction::triggered, this, &ViewerTab::onViewerBarToggled);
+        *toggle.action = action;
+    }
     /*=============================================*/
 
     /*OpenGL viewer*/
@@ -1032,8 +1035,25 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
         }
     }
 
-
+    // Node toolbars go in front of the tool bar, at the layout's start.
+    _imp->sceneToolBar = new SceneToolBar(_imp->viewerContainer);
+    _imp->sceneToolBar->hide();
+    _imp->viewerLayout->addWidget(_imp->sceneToolBar);
     _imp->viewerLayout->addWidget(_imp->viewerSubContainer);
+    _imp->sceneDisplayBar = new SceneDisplayBar(_imp->viewerContainer);
+    _imp->sceneDisplayBar->hide();
+    _imp->viewerLayout->addWidget(_imp->sceneDisplayBar);
+    _imp->sceneDisplayBar->setEditCallback([this](const GeoDisplayOptions& options,
+                                                  ViewerMarkerCategoryEnum category) {
+        editViewerKnobs(tr("Geometry Display"), [this, options, category]() {
+            if (_imp->viewerNode) {
+                _imp->viewerNode->setMarkerOptions(options.markers);
+            }
+            _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
+            _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
+        });
+        refreshSceneRenderFromKnobs();
+    });
 
     // The viewer area takes all the spare height, whichever of the image view and the
     // scene view is shown, so the settings rows and the player keep their own height.
@@ -1227,7 +1247,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     _imp->timeFormat->setCurrentIndex_no_emit(1);
     _imp->timeFormat->setToolTip( NATRON_NAMESPACE::convertFromPlainText(tr("Set the time display format.")
                                                                          , NATRON_NAMESPACE::WhiteSpaceNormal));
-    _imp->timeFormat->setFixedSize(_imp->timeFormat->widthToFit(QStringList() << tr("TC") << tr("TF")), TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE));
+    _imp->timeFormat->setFixedSize(_imp->timeFormat->widthToFit(QStringList() << tr("TC") << tr("TF")), TO_DPIY(NATRON_VIEWER_2D_BUTTON_SIZE));
 
     QIcon icFreeze;
     appPTR->getIcon(NATRON_PIXMAP_FREEZE_ENABLED, pixmapIconSize, &icFreeze);
@@ -1496,6 +1516,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
     _imp->viewerNode->setUiContext( getViewer() );
+    loadViewerBars();
 
     {
         ProjectPtr project = getGui()->getApp()->getProject();
@@ -1527,8 +1548,8 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     }
 
     // The toolbar shows the viewer node's knobs, and follows them whoever sets them.
-    for (std::size_t i = 0; i < sizeof(kViewerKnobNames) / sizeof(kViewerKnobNames[0]); ++i) {
-        KnobIPtr knob = _imp->viewerNode->getKnobByName(kViewerKnobNames[i]);
+    for (const std::string& name : viewerKnobNames()) {
+        KnobIPtr knob = _imp->viewerNode->getKnobByName(name);
         KnobSignalSlotHandlerPtr handler = knob ? knob->getSignalSlotHandler() : KnobSignalSlotHandlerPtr();
         if (handler) {
             QObject::connect(handler.get(), SIGNAL(valueChanged(ViewSpec, int, int)), this, SLOT(onViewerKnobValueChanged(ViewSpec, int, int)));
@@ -1555,6 +1576,21 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
     onActiveInputDataKindChanged();
 }
 
+bool
+ViewerTab::reselectGroupOf(const NodePtr& node)
+{
+    if (!_imp->reselect) {
+        // The session views the node's input itself, which brings the scene view up.
+        createSceneViewport();
+    }
+    if (!_imp->reselect) {
+        return false;
+    }
+    _imp->reselect->beginFor(node);
+
+    return true;
+}
+
 SceneViewport*
 ViewerTab::getSceneViewport() const
 {
@@ -1565,6 +1601,177 @@ bool
 ViewerTab::isShowingScene() const
 {
     return _imp->sceneViewport && !_imp->sceneViewport->isHidden();
+}
+
+void
+ViewerTab::createSceneViewport()
+{
+    ViewerInstance* node = _imp->viewerNode;
+
+    if (!node || _imp->sceneViewport) {
+        return;
+    }
+    _imp->sceneViewport = new SceneViewport(_imp->viewerSubContainer);
+    _imp->sceneViewport->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    _imp->sceneViewport->hide();
+    QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
+    const int index = _imp->viewerSubContainerLayout->indexOf(_imp->viewer);
+    _imp->sceneBreadcrumbBar = new SceneBreadcrumbBar(_imp->sceneViewport, _imp->viewerSubContainer);
+    _imp->sceneBreadcrumbBar->hide();
+    QObject::connect(_imp->sceneBreadcrumbBar, &SceneBreadcrumbBar::showInSceneGraphRequested, this, [this](const QStringList& paths) {
+        if (Gui* gui = getGui()) {
+            gui->showPrimsInSceneGraph(this, paths);
+        }
+    });
+    _imp->viewerSubContainerLayout->insertWidget(index + 1, _imp->sceneBreadcrumbBar);
+    _imp->viewerSubContainerLayout->insertWidget(index + 2, _imp->sceneViewport, 1);
+    // The node offering a handle tool the view draws whose settings panel was opened last.
+    const std::function<NodePtr()> openEditNode = [this]() -> NodePtr {
+        Gui* gui = getGui();
+        if (!gui) {
+            return NodePtr();
+        }
+        const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
+        for (DockablePanel* dockable : panels) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (panelNode && panelNode->isActivated() && NodeViewerContext::findHandleTool(panelNode->getPluginID())
+                && _imp->sceneViewport && _imp->sceneViewport->drawsHandleOf(panelNode)) {
+                return panelNode;
+            }
+        }
+
+        return NodePtr();
+    };
+    _imp->sceneViewport->setTransformNodeProvider(openEditNode);
+    _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
+        return getSceneViewedNode();
+    });
+    const auto budgetNode = [this]() -> NodePtr {
+        return _imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr();
+    };
+    const auto budgetEdit = [this](const QString& text, const std::function<void()>& apply) {
+        editViewerKnobs(text, apply);
+    };
+    _imp->sceneViewport->setPolygonBudgetKnobs(budgetNode, budgetEdit);
+    refreshSceneDisplayTransform();
+    {
+        SceneViewport::SelectionActions actions;
+        actions.setOnNodeBlocker = [this](const QStringList& paths) -> QString {
+            return SceneSelectionActions::setOnNodeBlocker(getGui(), paths);
+        };
+        actions.setOnNode = [this](const QStringList& paths) {
+            SceneSelectionActions::setOnCurrentNode(getGui(), paths);
+        };
+        actions.createFromSelection = [this](const QStringList& paths) {
+            SceneSelectionActions::createFromSelection(getGui(), getSceneViewedNode(), paths);
+        };
+        actions.createFromComponents = [this](const GeoDetailConstPtr& detail, const GeoComponentSelection& selection) {
+            SceneSelectionActions::createFromComponents(getGui(), getSceneViewedNode(), detail, selection);
+        };
+        auto reselect = std::make_shared<SceneSelectionActions::ReselectSession>(getGui(), this, _imp->sceneViewport);
+        _imp->reselect = reselect;
+        actions.reselect = [reselect]() { reselect->begin(); };
+        actions.commitReselect = [reselect](const GeoComponentSelection& selection) { reselect->commit(selection); };
+        actions.cancelReselect = [reselect]() { reselect->cancel(); };
+        _imp->sceneViewport->setSelectionActions(actions);
+    }
+    {
+        SceneTransformPolicyTarget::Context context;
+        context.viewedNode = [this]() -> NodePtr {
+            return getSceneViewedNode();
+        };
+        context.evaluationContext = [this]() -> SceneEvaluationContext {
+            return _imp->viewerNode->getSceneEvaluationContext();
+        };
+        context.openEditNode = openEditNode;
+        context.undoHistory = [this]() -> UndoHistory* {
+            Gui* gui = getGui();
+
+            return gui ? gui->getUndoHistory() : nullptr;
+        };
+        _imp->sceneViewport->setTransformTarget(std::make_shared<SceneTransformPolicyTarget>(context));
+    }
+    _imp->sceneViewport->setCameraNodeProvider([this](const std::string& primPath) -> NodePtr {
+        std::set<Node*> visited;
+
+        return findCameraNode(getSceneViewedNode(), primPath, &visited);
+    });
+    if (Gui* gui = getGui()) {
+        _imp->sceneViewport->setUndoHistory(gui->getUndoHistory());
+    }
+    {
+        // Called on the viewport's load thread, and not once the viewport is destroyed.
+        const std::weak_ptr<EffectInstance> viewer = _imp->viewerNode->shared_from_this();
+        const SceneViewportRenderer::LoadSetEvaluator evaluate = [viewer](const SceneLoadSetPtr& loadSet,
+                                                                          ScenePayload* payload,
+                                                                          SceneLoadReachPtr* reach) {
+            const EffectInstancePtr effect = viewer.lock();
+            ViewerInstance* instance = dynamic_cast<ViewerInstance*>(effect.get());
+            std::string error;
+
+            return instance && instance->evaluateSceneForLoadSet(loadSet, payload, reach, &error);
+        };
+        const SceneViewportRenderer::LoadSetCommitted committed = [this, viewer](const SceneLoadSetPtr& loadSet,
+                                                                                 bool reevaluate) {
+            const EffectInstancePtr effect = viewer.lock();
+            ViewerInstance* instance = dynamic_cast<ViewerInstance*>(effect.get());
+            if (!instance) {
+                return;
+            }
+            // Set here rather than on the main thread, so an evaluation starting meanwhile
+            // already matches on what the stage now loads.
+            instance->setSceneLoadSet(loadSet);
+            if (!reevaluate) {
+                return;
+            }
+            QMetaObject::invokeMethod(this, [this]() {
+                if (_imp->viewerNode && isShowingScene()) {
+                    _imp->viewerNode->renderCurrentFrame(true);
+                } }, Qt::QueuedConnection);
+        };
+        _imp->sceneViewport->setLoadSetEvaluator(evaluate, committed);
+    }
+    QObject::connect(_imp->sceneViewport, &SceneViewport::rendererChanged, this, &ViewerTab::refreshSceneRenderRow);
+    QObject::connect(_imp->sceneViewport, &SceneViewport::refineStateChanged, this, &ViewerTab::refreshRefineSamplesLabel);
+    QObject::connect(_imp->sceneViewport, &SceneViewport::cameraExposureChanged, this, &ViewerTab::refreshCameraExposureControls);
+    QObject::connect(_imp->sceneViewport, &SceneViewport::geoPickModeChanged, _imp->sceneToolBar, [this](int mode) {
+        _imp->sceneToolBar->setPickMode(mode);
+    });
+    _imp->sceneToolBar->setPickModeCallback([this](int mode) {
+        if (_imp->sceneViewport) {
+            _imp->sceneViewport->setGeoPickMode((GeoComponentEnum)mode);
+        }
+    });
+    _imp->sceneToolBar->setViewport(_imp->sceneViewport);
+    _imp->sceneDisplayBar->setViewport(_imp->sceneViewport);
+    _imp->groupList = new GeoGroupList(_imp->sceneViewport);
+    _imp->groupList->setHighlightColours(_imp->bars.groupColours);
+    _imp->groupList->setHighlightCallback([this]() {
+        _imp->bars.groupColours = _imp->groupList->highlightColours();
+        if (_imp->viewerNode) {
+            _imp->viewerNode->setViewerBars(_imp->bars);
+            if (Gui* gui = getGui()) {
+                gui->getApp()->triggerAutoSave();
+            }
+        }
+        refreshSceneRenderFromKnobs();
+    });
+    _imp->sceneDisplayBar->setGroupListCallback([this](bool shown) {
+        if (_imp->groupList) {
+            _imp->groupList->setRequested(shown);
+        }
+    });
+    _imp->sceneTopBar->setViewport(_imp->sceneViewport);
+    _imp->sceneViewport->setContextMenuExtender([this](QMenu* menu) { extendSceneContextMenu(menu); });
+    refreshSceneRenderFromKnobs();
+    // Before the first sync, so that the saved loads go out with the scene's first stage.
+    _imp->sceneViewport->restoreSceneView(node->getLoadedSceneView());
+    // They were saved against the scene shown now, which must not cancel them as another's.
+    _imp->sceneLoadsNode = getSceneViewedNode();
+    SceneViewport* viewport = _imp->sceneViewport;
+    node->setSceneViewSaver([viewport](Serialization::SceneViewSerialization* serialization) { viewport->saveSceneView(serialization); });
 }
 
 void
@@ -1588,137 +1795,7 @@ ViewerTab::onActiveInputDataKindChanged()
         return;
     }
     if (scene && !_imp->sceneViewport) {
-        _imp->sceneViewport = new SceneViewport(_imp->viewerSubContainer);
-        _imp->sceneViewport->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        _imp->sceneViewport->hide();
-        QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
-        const int index = _imp->viewerSubContainerLayout->indexOf(_imp->viewer);
-        _imp->sceneBreadcrumbBar = new SceneBreadcrumbBar(_imp->sceneViewport, _imp->viewerSubContainer);
-        _imp->sceneBreadcrumbBar->hide();
-        QObject::connect(_imp->sceneBreadcrumbBar, &SceneBreadcrumbBar::showInSceneGraphRequested, this, [this](const QStringList& paths) {
-            if (Gui* gui = getGui()) {
-                gui->showPrimsInSceneGraph(this, paths);
-            }
-        });
-        _imp->viewerSubContainerLayout->insertWidget(index + 1, _imp->sceneBreadcrumbBar);
-        _imp->viewerSubContainerLayout->insertWidget(index + 2, _imp->sceneViewport, 1);
-        // The USDEditTransform whose settings panel was opened last.
-        const std::function<NodePtr()> openEditNode = [this]() -> NodePtr {
-            Gui* gui = getGui();
-            if (!gui) {
-                return NodePtr();
-            }
-            const std::list<DockablePanel*> panels = gui->getVisiblePanels_mt_safe();
-            for (DockablePanel* dockable : panels) {
-                NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
-                NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
-                NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
-                if (panelNode && panelNode->isActivated() && (panelNode->getPluginID() == PLUGINID_NATRON_USDEDITTRANSFORM)) {
-                    return panelNode;
-                }
-            }
-
-            return NodePtr();
-        };
-        _imp->sceneViewport->setTransformNodeProvider(openEditNode);
-        _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
-            return getSceneViewedNode();
-        });
-        refreshSceneDisplayTransform();
-        {
-            SceneViewport::SelectionActions actions;
-            actions.setOnNodeBlocker = [this](const QStringList& paths) -> QString {
-                return SceneSelectionActions::setOnNodeBlocker(getGui(), paths);
-            };
-            actions.setOnNode = [this](const QStringList& paths) {
-                SceneSelectionActions::setOnCurrentNode(getGui(), paths);
-            };
-            actions.createFromSelection = [this](const QStringList& paths) {
-                SceneSelectionActions::createFromSelection(getGui(), getSceneViewedNode(), paths);
-            };
-            actions.createFromComponents = [this](const GeoDetailConstPtr& detail, const GeoComponentSelection& selection) {
-                SceneSelectionActions::createFromComponents(getGui(), getSceneViewedNode(), detail, selection);
-            };
-            auto reselect = std::make_shared<SceneSelectionActions::ReselectSession>(getGui(), this, _imp->sceneViewport);
-            actions.reselect = [reselect]() { reselect->begin(); };
-            actions.commitReselect = [reselect](const GeoComponentSelection& selection) { reselect->commit(selection); };
-            actions.cancelReselect = [reselect]() { reselect->cancel(); };
-            _imp->sceneViewport->setSelectionActions(actions);
-        }
-        {
-            SceneTransformPolicyTarget::Context context;
-            context.viewedNode = [this]() -> NodePtr {
-                return getSceneViewedNode();
-            };
-            context.evaluationContext = [this]() -> SceneEvaluationContext {
-                return _imp->viewerNode->getSceneEvaluationContext();
-            };
-            context.openEditNode = openEditNode;
-            context.undoHistory = [this]() -> UndoHistory* {
-                Gui* gui = getGui();
-
-                return gui ? gui->getUndoHistory() : nullptr;
-            };
-            _imp->sceneViewport->setTransformTarget(std::make_shared<SceneTransformPolicyTarget>(context));
-        }
-        _imp->sceneViewport->setCameraNodeProvider([this](const std::string& primPath) -> NodePtr {
-            std::set<Node*> visited;
-
-            return findCameraNode(getSceneViewedNode(), primPath, &visited);
-        });
-        if (Gui* gui = getGui()) {
-            _imp->sceneViewport->setUndoHistory(gui->getUndoHistory());
-        }
-        {
-            // Called on the viewport's load thread, and not once the viewport is destroyed.
-            const std::weak_ptr<EffectInstance> viewer = _imp->viewerNode->shared_from_this();
-            const SceneViewportRenderer::LoadSetEvaluator evaluate = [viewer](const SceneLoadSetPtr& loadSet,
-                                                                              ScenePayload* payload,
-                                                                              SceneLoadReachPtr* reach) {
-                const EffectInstancePtr effect = viewer.lock();
-                ViewerInstance* instance = dynamic_cast<ViewerInstance*>(effect.get());
-                std::string error;
-
-                return instance && instance->evaluateSceneForLoadSet(loadSet, payload, reach, &error);
-            };
-            const SceneViewportRenderer::LoadSetCommitted committed = [this, viewer](const SceneLoadSetPtr& loadSet,
-                                                                                     bool reevaluate) {
-                const EffectInstancePtr effect = viewer.lock();
-                ViewerInstance* instance = dynamic_cast<ViewerInstance*>(effect.get());
-                if (!instance) {
-                    return;
-                }
-                // Set here rather than on the main thread, so an evaluation starting meanwhile
-                // already matches on what the stage now loads.
-                instance->setSceneLoadSet(loadSet);
-                if (!reevaluate) {
-                    return;
-                }
-                QMetaObject::invokeMethod(this, [this]() {
-                    if (_imp->viewerNode && isShowingScene()) {
-                        _imp->viewerNode->renderCurrentFrame(true);
-                    } }, Qt::QueuedConnection);
-            };
-            _imp->sceneViewport->setLoadSetEvaluator(evaluate, committed);
-        }
-        QObject::connect(_imp->sceneViewport, &SceneViewport::rendererChanged, this, &ViewerTab::refreshSceneRenderRow);
-        QObject::connect(_imp->sceneViewport, &SceneViewport::refineStateChanged, this, &ViewerTab::refreshRefineSamplesLabel);
-        QObject::connect(_imp->sceneViewport, &SceneViewport::cameraExposureChanged, this, &ViewerTab::refreshCameraExposureControls);
-        QObject::connect(_imp->sceneViewport, &SceneViewport::geoPickModeChanged, _imp->geoDisplayRow, [this](int mode) {
-            _imp->geoDisplayRow->setPickMode(mode);
-        });
-        _imp->geoDisplayRow->setPickModeCallback([this](int mode) {
-            if (_imp->sceneViewport) {
-                _imp->sceneViewport->setGeoPickMode((GeoComponentEnum)mode);
-            }
-        });
-        refreshSceneRenderFromKnobs();
-        // Before the first sync, so that the saved loads go out with the scene's first stage.
-        _imp->sceneViewport->restoreSceneView(node->getLoadedSceneView());
-        // They were saved against the scene shown now, which must not cancel them as another's.
-        _imp->sceneLoadsNode = getSceneViewedNode();
-        SceneViewport* viewport = _imp->sceneViewport;
-        node->setSceneViewSaver([viewport](Serialization::SceneViewSerialization* serialization) { viewport->saveSceneView(serialization); });
+        createSceneViewport();
     }
     if (!_imp->sceneViewport) {
         return;
@@ -1858,12 +1935,15 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     if (!ok) {
         _imp->sceneViewport->setError(QString::fromStdString(error));
+        _imp->sceneCookErrorShown = true;
 
         return;
     }
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
-        if (!changed && onlyNewGeometry) {
+        // A failed cook took the scene off the view, and the good cook after it may serve the
+        // very detail shown before the failure, from the cache: it is new to the view all the same.
+        if (!changed && onlyNewGeometry && !_imp->sceneCookErrorShown) {
             return;
         }
     }
@@ -1877,6 +1957,7 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     _imp->sceneViewport->setSceneEvaluatedFor(loadSet, reach);
     _imp->sceneViewport->setScene(scene, frame, fps);
+    _imp->sceneCookErrorShown = false;
 }
 
 void
@@ -1961,11 +2042,16 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if ((name == kViewerParamInPoint) || (name == kViewerParamOutPoint)) {
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
-    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamPointMarkers) || (name == kViewerParamPointNumbers) || (name == kViewerParamPrimitiveNumbers) || (name == kViewerParamNormals) || (name == kViewerParamNormalScale) || (name == kViewerParamHighlightGroup)) {
+    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
+               || (name == kViewerParamSdfAdaptivity)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
         refreshSceneDisplayTransform();
+    } else if ((name == kViewerParamPolygonBudget) || (name == kViewerParamPolygonLimit) || (name == kViewerParamLoadBudget) || (name == kViewerParamLoadLimit) || (name == kViewerParamCountWholeScene) || (name == kViewerParamCullDistance) || (name == kViewerParamFractionDistance) || (name == kViewerParamFractionPercent) || (name == kViewerParamBudgetBoxes)) {
+        if (_imp->sceneViewport) {
+            _imp->sceneViewport->refreshPolygonBudget();
+        }
     } else if (name == kViewerParamMapSiblingOverlays) {
         refreshMapSiblingOverlaysFromKnob();
     }
@@ -1986,6 +2072,9 @@ ViewerTab::refreshAllFromViewerKnobs()
     refreshFrameRangeFromKnobs();
     refreshSceneRenderFromKnobs();
     refreshCameraExposureControls();
+    if (_imp->sceneViewport) {
+        _imp->sceneViewport->refreshPolygonBudget();
+    }
     refreshMapSiblingOverlaysFromKnob();
 }
 
@@ -2086,13 +2175,14 @@ ViewerTab::refreshSceneRenderFromKnobs()
     const bool paused = _imp->viewerValue<bool>(kViewerParamRefinementPaused, false);
     const bool everything = _imp->viewerValue<bool>(kViewerParamRenderEverything, false);
     GeoDisplayOptions geoOptions;
-    geoOptions.pointMarkers = _imp->viewerValue<bool>(kViewerParamPointMarkers, false);
-    geoOptions.pointNumbers = _imp->viewerValue<bool>(kViewerParamPointNumbers, false);
-    geoOptions.primitiveNumbers = _imp->viewerValue<bool>(kViewerParamPrimitiveNumbers, false);
-    geoOptions.normals = _imp->viewerValue<bool>(kViewerParamNormals, false);
-    geoOptions.normalScale = _imp->viewerValue<double>(kViewerParamNormalScale, geoOptions.normalScale);
-    geoOptions.highlightGroup = _imp->viewerValue<std::string>(kViewerParamHighlightGroup, std::string());
-    _imp->geoDisplayRow->setOptions(geoOptions);
+    if (_imp->viewerNode) {
+        geoOptions.markers = _imp->viewerNode->getMarkerOptions();
+    }
+    if (_imp->groupList) {
+        geoOptions.highlightGroups = _imp->groupList->highlightGroups();
+    }
+    geoOptions.sdfAdaptivity = _imp->viewerValue<double>(kViewerParamSdfAdaptivity, geoOptions.sdfAdaptivity);
+    _imp->sceneDisplayBar->setOptions(geoOptions, _imp->viewerNode ? _imp->viewerNode->getMarkerCategory() : eViewerMarkerCategoryDisplayed);
 
     {
         QSignalBlocker b0(_imp->maxSamplesBox), b1(_imp->refinementPausedButton), b2(_imp->renderEverythingButton);
@@ -2140,27 +2230,36 @@ ViewerTab::onRenderEverythingButtonClicked(bool on)
 void
 ViewerTab::refreshSceneRenderRow()
 {
-    if (!_imp->sceneRenderRow) {
+    if (!_imp->sceneTopBar) {
         return;
     }
-    bool topVisible;
+    bool topVisible, leftVisible, rightVisible;
     {
         QMutexLocker l(&_imp->visibleToolbarsMutex);
         topVisible = _imp->topToolbarVisible;
+        leftVisible = _imp->leftToolbarVisible;
+        rightVisible = _imp->rightToolbarVisible;
     }
     const bool scene = isShowingScene();
     const bool progressive = scene && (_imp->sceneViewport->getRenderer().getActiveRendererId() != kRenderDelegateStormId);
-
-    // The row stays for every renderer so switching renderers never resizes the 3D view, which would
-    // rescale its fitted framing.
-    const bool show = topVisible && scene;
     const bool geometry = scene && _imp->viewerNode && (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry);
-    const bool showGeometry = topVisible && geometry;
-    const bool toggled = (_imp->sceneRenderRow->isVisibleTo(this) != show) || (_imp->geoDisplayRow->isVisibleTo(this) != showGeometry);
-    _imp->sceneRenderRow->setVisible(show);
-    _imp->maxSamplesBox->setEnabled(progressive);
-    _imp->refinementPausedButton->setEnabled(progressive);
-    _imp->geoDisplayRow->setVisible(showGeometry);
+    const Serialization::ViewerBarsSerialization& bars = _imp->bars;
+    const bool showTool = leftVisible && (scene ? bars.toolBar3D : bars.toolBar2D);
+    const bool showDisplay = rightVisible && (scene ? bars.displayBar3D : bars.displayBar2D);
+    const bool showTop = topVisible && scene && bars.topBar3D;
+
+    const bool toggled = (_imp->sceneTopBar->isVisibleTo(this) != showTop) || (_imp->sceneToolBar->isVisibleTo(this) != showTool)
+        || (_imp->sceneDisplayBar->isVisibleTo(this) != showDisplay);
+    _imp->sceneTopBar->setVisible(showTop);
+    _imp->sceneToolBar->setVisible(showTool);
+    _imp->sceneDisplayBar->setVisible(showDisplay);
+    _imp->sceneTopBar->setActive(scene, progressive);
+    _imp->sceneToolBar->setActive(scene, geometry);
+    _imp->sceneDisplayBar->setActive(scene, geometry);
+    if (_imp->groupList) {
+        _imp->groupList->setActive(scene && geometry);
+    }
+    refreshViewerBarActions();
     // Without geometry, as downstream of a conversion to a scene, only prims are picked.
     if (_imp->sceneViewport) {
         _imp->sceneViewport->setGeometryContext(geometry);
@@ -2174,13 +2273,83 @@ ViewerTab::refreshSceneRenderRow()
         // Laid out now rather than at the posted layout request, so that the view's resize, which
         // paints it, comes before any repaint asked for after this (SceneViewport::setRendererId()).
         _imp->mainLayout->activate();
+        _imp->viewerLayout->activate();
     }
+}
+
+void
+ViewerTab::refreshViewerBarActions()
+{
+    const bool scene = isShowingScene();
+    const Serialization::ViewerBarsSerialization& bars = _imp->bars;
+    const QSignalBlocker b0(_imp->toggleToolBarAction), b1(_imp->toggleDisplayBarAction), b2(_imp->toggleTopBarAction);
+
+    _imp->toggleToolBarAction->setChecked(scene ? bars.toolBar3D : bars.toolBar2D);
+    _imp->toggleDisplayBarAction->setChecked(scene ? bars.displayBar3D : bars.displayBar2D);
+    // The top bar holds 3D controls only.
+    _imp->toggleTopBarAction->setChecked(bars.topBar3D);
+    _imp->toggleTopBarAction->setEnabled(scene);
+}
+
+void
+ViewerTab::onViewerBarToggled()
+{
+    Serialization::ViewerBarsSerialization& bars = _imp->bars;
+    if (isShowingScene()) {
+        bars.toolBar3D = _imp->toggleToolBarAction->isChecked();
+        bars.displayBar3D = _imp->toggleDisplayBarAction->isChecked();
+        bars.topBar3D = _imp->toggleTopBarAction->isChecked();
+    } else {
+        bars.toolBar2D = _imp->toggleToolBarAction->isChecked();
+        bars.displayBar2D = _imp->toggleDisplayBarAction->isChecked();
+    }
+    if (_imp->viewerNode) {
+        _imp->viewerNode->setViewerBars(bars);
+        // The flags are saved with the project but are no knob, so nothing else marks it changed.
+        if (Gui* gui = getGui()) {
+            gui->getApp()->triggerAutoSave();
+        }
+    }
+    refreshSceneRenderRow();
+}
+
+QList<QAction*>
+ViewerTab::getViewerBarToggleActions() const
+{
+    return { _imp->toggleToolBarAction, _imp->toggleDisplayBarAction, _imp->toggleTopBarAction };
+}
+
+void
+ViewerTab::loadViewerBars()
+{
+    if (_imp->viewerNode) {
+        _imp->bars = _imp->viewerNode->getViewerBars();
+    }
+    if (_imp->groupList && (_imp->groupList->highlightColours() != _imp->bars.groupColours)) {
+        _imp->groupList->setHighlightColours(_imp->bars.groupColours);
+        refreshSceneRenderFromKnobs();
+    }
+    refreshSceneRenderRow();
+}
+
+void
+ViewerTab::extendSceneContextMenu(QMenu* menu)
+{
+    refreshViewerBarActions();
+    if (_imp->viewerNode && (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry)) {
+        QMenu* geometry = menu->addMenu(tr("Geometry Display"));
+        geometry->addActions(_imp->sceneDisplayBar->getGeometryToggleActions());
+    }
+    QMenu* bars = menu->addMenu(tr("Bars"));
+    bars->addAction(_imp->toggleToolBarAction);
+    bars->addAction(_imp->toggleDisplayBarAction);
+    bars->addAction(_imp->toggleTopBarAction);
 }
 
 void
 ViewerTab::refreshRefineSamplesLabel()
 {
-    if (!_imp->sceneViewport || !_imp->sceneRenderRow->isVisible()) {
+    if (!_imp->sceneViewport || !_imp->sceneTopBar->isVisible()) {
         return;
     }
     if (_imp->sceneViewport->getRenderer().getActiveRendererId() == kRenderDelegateStormId) {
@@ -2201,6 +2370,7 @@ void
 ViewerTab::onProjectLoaded()
 {
     _imp->viewer->fitImageToFormatUnlessNavigated();
+    loadViewerBars();
 }
 
 void

@@ -143,6 +143,7 @@ struct GpuContext::Shared {
     mutable std::condition_variable cond;
     GpuCalibration calibration;
     std::string deviceName;
+    std::string unavailableReason;
     std::atomic<std::uint64_t> maxStorageBufferRange { 0 };
     std::atomic<bool> pushDescriptor { false };
     std::atomic<bool> transferSharesComputeQueue { false };
@@ -219,6 +220,14 @@ GpuContext::GpuContext(const GpuContextOptions& options)
         return;
     }
 #endif
+    {
+        std::lock_guard<std::mutex> k(_shared->mutex);
+#ifdef NATRON_HAVE_GPU
+        _shared->unavailableReason = "GPU compute is turned off in the Preferences or by NATRON_GPU=off";
+#else
+        _shared->unavailableReason = "Natron was built without the Vulkan backend";
+#endif
+    }
     _shared->state.store(eInitUnavailable);
 }
 
@@ -301,6 +310,25 @@ GpuContext::deviceName() const
     std::lock_guard<std::mutex> k(_shared->mutex);
 
     return _shared->deviceName;
+}
+
+std::string
+GpuContext::unavailableReason() const
+{
+    if (isAvailable()) {
+        return std::string();
+    }
+    std::lock_guard<std::mutex> k(_shared->mutex);
+
+    return _shared->unavailableReason;
+}
+
+void
+GpuContext::setUnavailableReason(const std::string& reason)
+{
+    std::lock_guard<std::mutex> k(_shared->mutex);
+
+    _shared->unavailableReason = reason;
 }
 
 std::uint64_t
@@ -407,6 +435,7 @@ GpuContext::recoverIfLost()
         _shared->timedOutForSession = true;
         const std::string message
             = "GPU compute is turned off for this session because a GPU operation did not finish in time";
+        setUnavailableReason(message);
         if (_options.infoLog) {
             _options.infoLog(message);
         } else {
@@ -443,6 +472,7 @@ GpuContext::recoverIfLost()
     } else {
         _shared->nextRecoveryAttempt = now + std::chrono::seconds(10);
         message = "GPU compute could not recover from a device loss: " + status.message;
+        setUnavailableReason(message);
     }
     if (_options.infoLog) {
         _options.infoLog(message);
@@ -759,6 +789,7 @@ GpuContext::initialize()
         shared.alignmentChanged = false;
     }
     const std::string message = "GPU compute is unavailable: " + failure;
+    setUnavailableReason((failure.rfind("no usable Vulkan device", 0) == 0) ? failure : "no usable Vulkan device (" + failure + ")");
     if (_options.infoLog) {
         _options.infoLog(message);
     } else {

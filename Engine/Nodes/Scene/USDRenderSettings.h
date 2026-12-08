@@ -92,7 +92,7 @@ public:
                        "renderer's own settings on a page of its own. Make Active makes it the scene's render settings, "
                        "which USDRender renders with unless it is told otherwise. The AOVs page picks the AOVs each renderer "
                        "renders, authored as RenderVars of a RenderProduct.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_RENDER,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,
@@ -137,6 +137,7 @@ public:
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;

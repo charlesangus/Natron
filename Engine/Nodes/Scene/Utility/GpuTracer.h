@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,15 @@ public:
     virtual bool update(const UtilityScene::Snapshot& snapshot,
                         int threads,
                         const std::atomic<bool>* stop = nullptr) OVERRIDE;
+
+    /**
+     * @brief Updates the geometry and instance tables raster passes draw from, without building or refitting
+     * any structure: a frame whose every hit comes from the visibility buffer never traces, and the builds
+     * cost far more than its draws. A trace before the next update() fails. The next update() builds what this
+     * skipped, and one of the same version builds only that.
+     **/
+    bool updateForRaster(const UtilityScene::Snapshot& snapshot,
+                         const std::atomic<bool>* stop = nullptr);
     virtual void intersect(const RayBatch& rays,
                            const HitBatch& hits) const OVERRIDE;
     virtual void occluded(const RayBatch& rays,
@@ -125,6 +135,80 @@ public:
                                           std::uint32_t maskStride,
                                           std::uint32_t maskOffset) const;
 
+    /**
+     * @brief One drawn geometry of a RasterScene. points and indices are the very buffers its triangle
+     * structure was built from, read through their device addresses: pointSteps steps of pointCount points
+     * (three floats each, one after another), above one step only for a deforming geometry, and three uint32
+     * indices per triangle, which can also be bound as an index buffer. Its instances are the instanceCount
+     * entries of RasterScene::instances from firstInstance on.
+     **/
+    struct RasterGeometry {
+        const gpu::GpuBuffer* points = nullptr;
+        const gpu::GpuBuffer* indices = nullptr;
+        std::uint32_t pointCount = 0;
+        std::uint32_t triangleCount = 0;
+        std::uint32_t pointSteps = 1;
+        std::uint32_t firstInstance = 0;
+        std::uint32_t instanceCount = 0;
+    };
+
+    /**
+     * @brief The last update's scene as a raster pass draws it, grouped by geometry. Only the instance tables
+     * are new; the points and triangles are the tracer's own. instances holds two uint32 per drawn instance:
+     * the placement a hit reports as its instance, and the first float4 row of its transform in transforms.
+     * There the first row holds the step count in x as a uint32: 0 for an instance that holds still, followed
+     * by the four rows of its row-vector object-to-world matrix, or two or more, followed by that many steps
+     * as UtilityTypes.slang's stepAtTime() reads them. commands holds one VkDrawIndexedIndirectCommand per
+     * geometry, drawing its triangles for its instances. hitTables holds what rebuilds a hit from a drawn
+     * placement and triangle, in rows of four uint32: a header holding the device address of transforms, low word
+     * first; then one row per placement of the snapshot, holding the dense geometry index a hit reports, the first
+     * row of the placement's transform and the row of its geometry's record, all kNoHit for a placement that is
+     * not drawn; then two rows per drawn geometry, the device addresses of its points and of its indices, then its
+     * point count and point steps. All four are read through device addresses or as an indirect buffer, and live
+     * as long as the scene the shared pointer holds.
+     **/
+    struct RasterScene {
+        std::vector<RasterGeometry> geometries;
+        const gpu::GpuBuffer* instances = nullptr;
+        const gpu::GpuBuffer* transforms = nullptr;
+        const gpu::GpuBuffer* commands = nullptr;
+        const gpu::GpuBuffer* hitTables = nullptr;
+    };
+
+    /**
+     * @brief The raster form of the last update's scene, built on the first request after it. Null, with
+     * a status that says why, when the tracer cannot run or the tables cannot be held; an empty scene has
+     * no geometries. No update() may run while it is in use.
+     **/
+    gpu::GpuStatus rasterScene(std::shared_ptr<const RasterScene>& out) const;
+
+    // What recordVisibility() draws with.
+    struct VisibilityPass {
+        // The rows of the row-vector view-projection, from world space into Vulkan's clip space: y runs down
+        // the attachment and depth from 0 at w = near to w at far.
+        float viewProjection[4][4] = { { 1.f, 0.f, 0.f, 0.f }, { 0.f, 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f, 0.f }, { 0.f, 0.f, 0.f, 1.f } };
+        // The pass's sub-pixel offset in texels of the pass's attachment, applied after the projection.
+        float jitter[2] = { 0.f, 0.f };
+        // The pass's time, from 0 at the shutter's opening to 1 at its closing, as a ray's: points are
+        // interpolated linearly, translation and stretch linearly and rotation by slerp.
+        float time = 0.5f;
+        // When not empty, what RasterCutout.slang binds, in its binding order, so that a texel where a surface has
+        // a hole is left to the surface behind it rather than drawn.
+        std::span<const gpu::GpuBuffer* const> cutoutBuffers;
+        // The window pixel of the attachment's first texel, which the cutout test's camera rays go through.
+        int origin[2] = { 0, 0 };
+    };
+
+    /**
+     * @brief Records into the raster pass open on ctx, a raster context's whose colour attachment is
+     * R32G32_UINT and that has a depth attachment, each drawn instance at the pass's time: every texel a
+     * triangle covers nearest gets the instance and primitive ids a ray through its centre would hit, and
+     * the others keep the pass's clear value. One indirect draw per geometry; the context's abort check runs
+     * before each. The context keeps the scene alive until it is destroyed; no update() may run before then.
+     **/
+    gpu::GpuStatus recordVisibility(gpu::GpuRecordContext& ctx,
+                                    const VisibilityPass& pass) const;
+
     // Lowers the instances one top-level structure takes, so that tests split small scenes. Never raises it.
     void limitInstancesPerStructure(std::size_t count);
 
@@ -156,6 +240,10 @@ public:
     std::vector<std::shared_ptr<gpu::GpuKernel>> kernels() const;
 
 private:
+    bool updateScene(const UtilityScene::Snapshot& snapshot,
+                     const std::atomic<bool>* stop,
+                     bool structures);
+
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
 };

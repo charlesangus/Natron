@@ -303,13 +303,15 @@ authorValue(const PXR_NS::UsdAttribute& attribute,
  * graft->payload, gives them their types and binds the prim with authorMaterialBinding().
  * graft->materialPath is the grafted path of material's first UsdShadeMaterial, depth first.
  * materialContext is the context material was evaluated on (getMaterialInputContext()).
- * Returns false with *errorMessage set when primPath is not an absolute prim path, a root of
- * material is at primPath itself, or authoring fails.
+ * Every graft entry records author as its author. Returns false with *errorMessage set when
+ * primPath is not an absolute prim path, a root of material is at primPath itself, or authoring
+ * fails.
  **/
 bool graftMaterialInput(const ScenePayload& material,
                         const SceneEvaluationContext& materialContext,
                         const std::string& primPath,
                         const std::string& layerTag,
+                        const NodePtr& author,
                         SceneGraftMemo* memo,
                         SceneMaterialGraft* graft,
                         std::string* errorMessage);
@@ -392,6 +394,7 @@ bool graftSharedMaterial(const ScenePayload& material,
                          const SceneEvaluationContext& materialContext,
                          const std::string& scope,
                          const std::string& layerTag,
+                         const NodePtr& author,
                          SceneGraftMemo* memo,
                          SceneMaterialGraft* graft,
                          std::string* errorMessage);
@@ -617,8 +620,10 @@ typedef std::function<bool(const PXR_NS::UsdPrim& prim)> PatternFilter;
  * context's load set, when there is none yet and one is needed; a caller reading the stage
  * afterwards borrows it the same way when *lease is still empty. The pattern's reach goes to
  * context's reach, when set. With traverseInstanceProxies, prims inside native instances are
- * searched and can match too (SceneOps::selectPrims()). Returns false with *errorMessage set when
- * pattern does not parse or the stage does not compose.
+ * searched and can match too (SceneOps::selectPrims()). A non-zero structureDigest
+ * (SceneOps::getStructureDigest() of upstream) lets matches found on another stack with the same
+ * digest hold too; only for a filter that reads nothing the digest leaves out. Returns false with
+ * *errorMessage set when pattern does not parse or the stage does not compose.
  **/
 bool matchPattern(PrimPatternCache* cache,
                   const ScenePayload& upstream,
@@ -629,7 +634,8 @@ bool matchPattern(PrimPatternCache* cache,
                   SceneQueryPool::Lease* lease,
                   PatternMatches* matches,
                   std::string* errorMessage,
-                  bool traverseInstanceProxies = false);
+                  bool traverseInstanceProxies = false,
+                  U64 structureDigest = 0);
 
 /**
  * @brief The warning a node gives when pattern matches nothing, saying how many unloaded

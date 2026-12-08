@@ -291,7 +291,9 @@ void
 KnobGuiChoice::onEntryAppended()
 {
     KnobChoicePtr knob = _knob.lock();
-    if (!knob) {
+    // The knob's signals are connected before createWidget() makes the combo box, which reads the
+    // entries itself.
+    if (!knob || !_comboBox) {
         return;
     }
 
@@ -322,6 +324,9 @@ void
 KnobGuiChoice::onEntriesPopulated()
 {
     KnobChoicePtr knob = _knob.lock();
+    if (!knob || !_comboBox) {
+        return;
+    }
 
     _comboBox->clear();
     std::vector<ChoiceOption> entries = knob->getEntries_mt_safe();

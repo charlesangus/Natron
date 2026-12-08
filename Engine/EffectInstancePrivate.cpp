@@ -956,7 +956,8 @@ void
 EffectInstance::Implementation::unmarkImageAsBeingRendered(const ImagePtr& img,
                                                            const std::list<RectI>& rects,
                                                            bool renderFailed,
-                                                           bool retracted)
+                                                           bool retracted,
+                                                           bool keepPixels)
 {
     if ( !img->usesBitMap() ) {
         return;
@@ -974,7 +975,7 @@ EffectInstance::Implementation::unmarkImageAsBeingRendered(const ImagePtr& img,
         ibr->retracted = true;
     }
     for (std::list<RectI>::const_iterator it = rects.begin(); it!=rects.end();++it) {
-        if (renderFailed) {
+        if (renderFailed && !keepPixels) {
             img->clearBitmap(*it);
         } else {
             img->markForRendered(*it);

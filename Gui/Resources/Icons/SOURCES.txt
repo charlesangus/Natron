@@ -9,6 +9,7 @@ lucide/bold.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934
 lucide/box.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/brush-cleaning.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/brush.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+lucide/camera.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 lucide/chevron-down.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | MIT
 lucide/chevron-right.svg | Lucide 1.55.0, Feather-derived (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | MIT
 lucide/chevrons-down-up.svg | Lucide 1.55.0 (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
@@ -116,12 +117,65 @@ natron/buildup.svg | Natron custom ("buildup", 3-2-1 pyramid of circles) | GPL-2
 natron/checkerboard.svg | Natron custom ("checkerboard", rounded frame split 2x2) | GPL-2.0-or-later
 natron/clear-anim-bw.svg | Natron custom ("clear-anim-bw", trash can with a left chevron) | GPL-2.0-or-later
 natron/clear-anim-fw.svg | Natron custom ("clear-anim-fw", trash can with a right chevron) | GPL-2.0-or-later
+natron/clipping.svg | Natron custom ("clipping", side-on view frustum from an eye point, cut by a near and a far plane, the part between them filled) | GPL-2.0-or-later
 natron/clone-stamp.svg | Natron custom ("clone-stamp", two overlapping stamps) | GPL-2.0-or-later
 natron/cusp-point.svg | Natron custom ("cusp-point", sharp corner with a filled square point) | GPL-2.0-or-later
+natron/deep-add.svg | Natron custom ("deep-add", Lucide plus at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-add-layers.svg | Natron custom ("deep-add-layers", Lucide list-plus at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-adjust-bbox.svg | Natron custom ("deep-adjust-bbox", Lucide scan at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-blur.svg | Natron custom ("deep-blur", Lucide droplet at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-clamp.svg | Natron custom ("deep-clamp", Lucide chevrons-down-up at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-color-lookup.svg | Natron custom ("deep-color-lookup", Lucide spline at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-color-matrix.svg | Natron custom ("deep-color-matrix", Lucide grid-3x3 at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-constant.svg | Natron custom ("deep-constant", Lucide square at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-copy-bbox.svg | Natron custom ("deep-copy-bbox", Lucide copy at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-crop.svg | Natron custom ("deep-crop", Lucide crop at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-depth-blur.svg | Natron custom ("deep-depth-blur", Lucide focus at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-expression.svg | Natron custom ("deep-expression", Lucide code at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-from-image.svg | Natron custom ("deep-from-image", Lucide image-down at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-gamma.svg | Natron custom ("deep-gamma", Natron gamma at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-grade.svg | Natron custom ("deep-grade", Lucide sliders-horizontal at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-channel.svg | Natron custom ("deep-group-channel", Lucide menu at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-color.svg | Natron custom ("deep-group-color", Lucide palette at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-filter.svg | Natron custom ("deep-group-filter", Natron filter at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-matte.svg | Natron custom ("deep-group-matte", Lucide pipette at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-merge.svg | Natron custom ("deep-group-merge", Lucide layers-2 at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-transform.svg | Natron custom ("deep-group-transform", Lucide move at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-utility.svg | Natron custom ("deep-group-utility", Lucide wrench at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-hue-shift.svg | Natron custom ("deep-hue-shift", Lucide rainbow at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-id-matte.svg | Natron custom ("deep-id-matte", Lucide hash at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-info.svg | Natron custom ("deep-info", Lucide info at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-invert.svg | Natron custom ("deep-invert", Natron inverted at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-keymix.svg | Natron custom ("deep-keymix", Lucide columns-2 at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-merge.svg | Natron custom ("deep-merge", Lucide blend at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-multiply.svg | Natron custom ("deep-multiply", Lucide x at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-noise.svg | Natron custom ("deep-noise", Lucide waves-horizontal at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-normal-matte.svg | Natron custom ("deep-normal-matte", Lucide arrow-up-from-dot at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-position-matte.svg | Natron custom ("deep-position-matte", Lucide axis-3d at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-posterize.svg | Natron custom ("deep-posterize", Lucide chart-no-axes-column-increasing at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-read.svg | Natron custom ("deep-read", Lucide folder-open at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-recolor.svg | Natron custom ("deep-recolor", Lucide paint-bucket at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-reformat.svg | Natron custom ("deep-reformat", Lucide scaling at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-remove-layers.svg | Natron custom ("deep-remove-layers", Lucide list-x at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-sample.svg | Natron custom ("deep-sample", Lucide table at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-saturation.svg | Natron custom ("deep-saturation", Lucide droplets at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-shuffle.svg | Natron custom ("deep-shuffle", Lucide shuffle at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-slice.svg | Natron custom ("deep-slice", Lucide slice at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-thinner.svg | Natron custom ("deep-thinner", Lucide funnel at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-to-image.svg | Natron custom ("deep-to-image", Lucide image-up at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-transform.svg | Natron custom ("deep-transform", Lucide move-3d at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-world-position.svg | Natron custom ("deep-world-position", Lucide globe at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-write.svg | Natron custom ("deep-write", Lucide save at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
 natron/deep.svg | Natron custom ("Deep v3", D in a rounded square, Lucide-grid) | GPL-2.0-or-later
+natron/draw-shaded.svg | Natron custom ("draw-shaded", oblique cube with three faces filled at different opacities) | GPL-2.0-or-later
+natron/draw-unshaded.svg | Natron custom ("draw-unshaded", oblique cube silhouette filled flat) | GPL-2.0-or-later
+natron/draw-wireframe.svg | Natron custom ("draw-wireframe", oblique cube drawn as its twelve edges) | GPL-2.0-or-later
+natron/usd.svg | Natron custom (isometric cube on two stacked layers, Lucide-grid) | GPL-2.0-or-later
 natron/ellipse-handles.svg | Natron custom ("ellipse-handles", circle with four corner handles) | GPL-2.0-or-later
 natron/filter.svg | Natron custom ("Filter v2", droplet with fins, after Phosphor drop-half) | GPL-2.0-or-later
 natron/gamma.svg | Natron custom ("gamma", Greek letter gamma as a single open stroke) | GPL-2.0-or-later
+natron/handle-transform.svg | Natron custom ("handle-transform", ring with up and right arrows and a solid scale box on a diagonal arm) | GPL-2.0-or-later
+natron/hulls.svg | Natron custom ("hulls", dashed polygon outline around a curve) | GPL-2.0-or-later
 natron/in-point.svg | Natron custom ("in-point", L with a filled corner triangle) | GPL-2.0-or-later
 natron/incr-next.svg | Natron custom ("incr-next", bounded jump bars with a right arrow) | GPL-2.0-or-later
 natron/incr-prev.svg | Natron custom ("incr-prev", bounded jump bars with a left arrow) | GPL-2.0-or-later
@@ -138,8 +192,12 @@ natron/key-next.svg | Natron custom ("key-next", outline diamond beside a right 
 natron/key-on-move.svg | Natron custom ("key-on-move", outline diamond at the centre of move's arrows) | GPL-2.0-or-later
 natron/key-prev.svg | Natron custom ("key-prev", left chevron beside an outline diamond) | GPL-2.0-or-later
 natron/layout-anchor.svg | Natron custom ("layout-anchor", layout-grid with the top-left cell filled) | GPL-2.0-or-later
+natron/lighting-auto.svg | Natron custom ("lighting-auto", light bulb with a stroked letter A) | GPL-2.0-or-later
+natron/lighting-headlight.svg | Natron custom ("lighting-headlight", headlamp with four horizontal beams) | GPL-2.0-or-later
+natron/lighting-scene.svg | Natron custom ("lighting-scene", light bulb) | GPL-2.0-or-later
 natron/link-cursor.svg | Natron custom ("link-cursor", arrow tip at the hotspot with a black halo) | GPL-2.0-or-later
 natron/link-mult-cursor.svg | Natron custom ("link-mult-cursor", link-cursor plus a small x) | GPL-2.0-or-later
+natron/look-through.svg | Natron custom ("look-through", eye at the top left over a movie camera at the bottom right) | GPL-2.0-or-later
 natron/loop.svg | Natron custom ("loop", begin and end blocks joined by a link, with a return arrow from end to begin) | GPL-2.0-or-later
 natron/marker-break.svg | Natron custom ("marker-break", four-point star key marker) | GPL-2.0-or-later
 natron/marker-c.svg | Natron custom ("marker-c", ring with a C inside) | GPL-2.0-or-later
@@ -150,20 +208,46 @@ natron/marker-linear.svg | Natron custom ("marker-linear", diamond key marker) |
 natron/marker-node-root.svg | Natron custom ("marker-node-root", closed-tab key marker) | GPL-2.0-or-later
 natron/marker-r.svg | Natron custom ("marker-r", ring with an R inside) | GPL-2.0-or-later
 natron/marker-z.svg | Natron custom ("marker-z", ring with a Z inside) | GPL-2.0-or-later
+natron/normals.svg | Natron custom ("normals", curved surface with two arrows standing off it) | GPL-2.0-or-later
 natron/open-close-curve.svg | Natron custom ("open-close-curve", solid arc completed by a dashed arc) | GPL-2.0-or-later
 natron/out-point.svg | Natron custom ("out-point", mirrored in-point) | GPL-2.0-or-later
+natron/pick-edges.svg | Natron custom ("pick-edges", triangle with one heavy edge) | GPL-2.0-or-later
+natron/pick-points.svg | Natron custom ("pick-points", triangle with filled dots at its corners) | GPL-2.0-or-later
+natron/pick-primitives.svg | Natron custom ("pick-primitives", filled triangle) | GPL-2.0-or-later
 natron/play-reverse.svg | Natron custom ("play-reverse", Lucide play mirrored horizontally) | GPL-2.0-or-later
+natron/point-markers.svg | Natron custom ("point-markers", polyline with filled square points) | GPL-2.0-or-later
+natron/point-numbers.svg | Natron custom ("point-numbers", filled dot with a number sign) | GPL-2.0-or-later
+natron/point-positions.svg | Natron custom ("point-positions", axes with a point and dashed lines to them) | GPL-2.0-or-later
+natron/point-uvs.svg | Natron custom ("point-uvs", square with the letters u and v) | GPL-2.0-or-later
 natron/pressure.svg | Natron custom ("pressure", tapered S-squiggle) | GPL-2.0-or-later
+natron/primitive-normals.svg | Natron custom ("primitive-normals", face with an arrow standing off its centre) | GPL-2.0-or-later
+natron/primitive-numbers.svg | Natron custom ("primitive-numbers", triangle with a number sign) | GPL-2.0-or-later
+natron/purpose-default.svg | Natron custom ("purpose-default", rounded tile with the letter D) | GPL-2.0-or-later
+natron/purpose-guide.svg | Natron custom ("purpose-guide", rounded tile with the letter G) | GPL-2.0-or-later
+natron/purpose-proxy.svg | Natron custom ("purpose-proxy", rounded tile with the letter P) | GPL-2.0-or-later
+natron/purpose-render.svg | Natron custom ("purpose-render", rounded tile with the letter R) | GPL-2.0-or-later
+natron/purpose-several.svg | Natron custom ("purpose-several", two stacked rounded tiles, the front one with a plus) | GPL-2.0-or-later
 natron/rectangle-handles.svg | Natron custom ("rectangle-handles", rectangle with corner handles) | GPL-2.0-or-later
 natron/remove-feather.svg | Natron custom ("remove-feather", pen nib, feather point and a minus) | GPL-2.0-or-later
 natron/remove-points.svg | Natron custom ("remove-points", pen-tool nib with a minus) | GPL-2.0-or-later
 natron/render-scale.svg | Natron custom ("render-scale", hollow square with an inset filled square) | GPL-2.0-or-later
+natron/renderer.svg | Natron custom ("renderer", film frame with sprocket holes down both sides and a dot in the middle) | GPL-2.0-or-later
 natron/rfv.svg | Natron custom ("rfv", italic lowercase x over a left-pointing arrow, Lucide-grid) | GPL-2.0-or-later
 natron/roi.svg | Natron custom ("roi", square with crop-style tick marks) | GPL-2.0-or-later
 natron/select-curves.svg | Natron custom ("select-curves", pointer arrow beside a Bezier arc) | GPL-2.0-or-later
 natron/select-feather.svg | Natron custom ("select-feather", pointer arrow with a dashed-outline point) | GPL-2.0-or-later
 natron/select-points.svg | Natron custom ("select-points", pointer arrow with a solid control point) | GPL-2.0-or-later
+natron/show-grid.svg | Natron custom ("show-grid", ground grid in perspective with heavy X, Y and Z axes from its centre) | GPL-2.0-or-later
 natron/smooth-s.svg | Natron custom ("smooth-s", a stroked letter S) | GPL-2.0-or-later
+natron/snap.svg | Natron custom ("snap", a magnet) | GPL-2.0-or-later
+natron/tint-backfaces.svg | Natron custom ("tint-backfaces", tinted face seen from behind) | GPL-2.0-or-later
 natron/track-all-keys.svg | Natron custom ("track-all-keys", two keyframe diamonds in front of play triangles) | GPL-2.0-or-later
 natron/track-current-key.svg | Natron custom ("track-current-key", one keyframe diamond in front of play triangles) | GPL-2.0-or-later
 natron/track-range.svg | Natron custom ("track-range", play triangle with a closing bracket) | GPL-2.0-or-later
+natron/transform-combined.svg | Natron custom ("transform-combined", ring around a solid centre box with up and right arrows and a scale box on a diagonal arm) | GPL-2.0-or-later
+natron/transform-space.svg | Natron custom ("transform-space", three axis arrows from one corner) | GPL-2.0-or-later
+natron/vdb.svg | Natron custom ("vdb", solid cloud breaking into voxel squares underneath, Lucide-grid) | GPL-2.0-or-later
+natron/vertex-markers.svg | Natron custom ("vertex-markers", triangle with dots inset at its corners) | GPL-2.0-or-later
+natron/vertex-numbers.svg | Natron custom ("vertex-numbers", triangle with numbers at its corners) | GPL-2.0-or-later
+natron/view-orthographic.svg | Natron custom ("view-orthographic", movie camera with three parallel lines ahead of its lens) | GPL-2.0-or-later
+natron/view-perspective.svg | Natron custom ("view-perspective", movie camera with a widening frustum ahead of its lens) | GPL-2.0-or-later

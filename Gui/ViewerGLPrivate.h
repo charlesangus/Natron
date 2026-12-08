@@ -30,6 +30,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,8 @@ CLANG_DIAG_ON(uninitialized)
 #define MAX_MIP_MAP_LEVELS 20
 
 NATRON_NAMESPACE_ENTER
+
+class ColorSpaceView;
 
 /*This class is the the core of the viewer : what displays images, overlays, etc...
    Everything related to OpenGL will (almost always) be in this class */
@@ -125,13 +128,11 @@ struct TextureInfo
         , format()
         , pixelAspectRatio(1.)
         , lastRenderedTiles(MAX_MIP_MAP_LEVELS)
-        , lastRenderedDeepTiles(MAX_MIP_MAP_LEVELS)
 #ifdef NATRON_HAVE_GPU
         , lastRenderedDeviceTiles(MAX_MIP_MAP_LEVELS)
         , pendingDeviceRoot()
 #endif
         , memoryHeldByLastRenderedImages(0)
-        , memoryHeldByLastRenderedDeepImages(0)
         , imageOnDemand(false)
         , onDemandLayer()
         , onDemandRect()
@@ -157,9 +158,6 @@ struct TextureInfo
 
     // Hold shared pointers here because some images might not be held by the cache
     std::vector<ImagePtr> lastRenderedTiles;
-    // The deep image each entry of lastRenderedTiles was flattened from, for the sample probe;
-    // NULL at a level whose image did not come from deep data
-    std::vector<DeepImagePtr> lastRenderedDeepTiles;
 #ifdef NATRON_HAVE_GPU
     // The device root a level was drawn from when it went to the texture without a RAM image; downloaded into
     // lastRenderedTiles the first time the colour picker or the histogram reads that level.
@@ -168,11 +166,6 @@ struct TextureInfo
     GpuDeviceImagePtr pendingDeviceRoot;
 #endif
     U64 memoryHeldByLastRenderedImages;
-    // Registered separately from memoryHeldByLastRenderedImages: the deep payload a
-    // lastRenderedDeepTiles entry keeps alive is not the same allocation as the flattened image,
-    // and can be considerably larger, so it must be accounted for on its own for the memory-stats
-    // total to reflect what is actually resident.
-    U64 memoryHeldByLastRenderedDeepImages;
     // Set when the frame on screen came from the viewer cache without the image it was made from, which the
     // output picker and the histogram then render from the viewed node at mipmapLevel and time the first time
     // they read it. onDemandRect is the texture's rect, in pixel coordinates at mipmapLevel.
@@ -251,6 +244,9 @@ struct ViewerGL::Implementation
     /////// currentViewerInfo
     QString currentViewerInfo_btmLeftBBOXoverlay[2]; /*!< The string holding the bottom left corner coordinates of the dataWindow*/
     QString currentViewerInfo_topRightBBOXoverlay[2]; /*!< The string holding the top right corner coordinates of the dataWindow*/
+    int refinementSamples[2]; /*!< The counts behind refinementOverlay, negative when it is empty*/
+    int refinementTarget[2];
+    QString refinementOverlay[2]; /*!< "N / M samples" while the texture shown is a pass of a refining render, empty otherwise*/
     QString currentViewerInfo_resolutionOverlay[2]; /*!< The string holding the resolution overlay, e.g: "1920x1080"*/
 
     ///////Picker info, used only by the main-thread
@@ -294,6 +290,10 @@ struct ViewerGL::Implementation
     bool isUpdatingTexture;
     bool renderOnPenUp;
     int updateViewerPboIndex;  // always accessed in the main thread: initialized in the constructor, then always accessed and modified by updateViewer()
+    std::unique_ptr<ColorSpaceView> colorSpaceView;
+    bool colorSpaceViewActive;
+    // A press in the inset sends the moves and the release that follow it there too.
+    bool colorSpaceViewCapture;
 
 public:
 

@@ -71,6 +71,19 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+// Short, as the scheduler thread leaves its active state right after it has reported the stop.
+const int kPausedFramePollMs = 5;
+
+// Read by the GUI tests, which cannot otherwise tell a render this file requested from any other.
+void
+incrementCounterProperty(QObject* object,
+                         const char* name)
+{
+    object->setProperty(name, object->property(name).toInt() + 1);
+}
+} // namespace
+
 void
 ViewerTab::onDisplayTransformComboBoxChanged(int /*index*/)
 {
@@ -188,13 +201,13 @@ ViewerTab::setPlaybackMode(PlaybackModeEnum mode)
 
     switch (mode) {
     case ePlaybackModeLoop:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeBounce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeOnce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     default:
         break;
@@ -224,13 +237,13 @@ ViewerTab::togglePlaybackMode()
     QIcon pix;
     switch (mode) {
     case ePlaybackModeLoop:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeBounce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeOnce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     default:
         break;
@@ -295,19 +308,155 @@ ViewerTab::toggleStartBackward()
 void
 ViewerTab::startPause(bool b)
 {
+    if (!b) {
+        pausePlayback();
+
+        return;
+    }
     abortRendering();
-    if (b) {
-        Gui* gui = getGui();
-        if (!gui) {
-            return;
+    forgetPausedFrames();
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    GuiAppInstancePtr app = gui->getApp();
+    if (!app) {
+        return;
+    }
+    app->setLastViewerUsingTimeline(_imp->viewerNode->getNode());
+    std::vector<ViewIdx> viewsToRender(1, getCurrentView());
+    _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionForward);
+}
+
+void
+ViewerTab::pausePlayback()
+{
+    Gui* gui = getGui();
+    if (!gui) {
+        abortRendering();
+
+        return;
+    }
+    const std::list<ViewerTab*> tabs = gui->getViewersList();
+    std::list<ViewerTab*> playing;
+    for (ViewerTab* tab : tabs) {
+        ViewerInstance* viewer = tab->getInternalNode();
+        if (viewer && viewer->getRenderEngine()->isDoingSequentialRender()) {
+            // Taken before the abort: stopping, the scheduler can move the timeline back to the 2D viewer's
+            // last image, depending on whether the abort beat its restart check.
+            tab->_imp->pausedFrame = tab->getTimeLine()->currentFrame();
+            // The scheduler thread moves the timeline concurrently, so a test reading it just before the pause
+            // can see the frame before this one.
+            if (tab->_imp->viewer) {
+                tab->_imp->viewer->setProperty("natronPausedFrame", *tab->_imp->pausedFrame);
+            }
+            playing.push_back(tab);
         }
-        GuiAppInstancePtr app = gui->getApp();
-        if (!app) {
-            return;
+    }
+    abortRendering();
+    for (ViewerTab* tab : playing) {
+        // A pause never resumes: with a restart allowed, the render of the paused frame would play on.
+        tab->getInternalNode()->getRenderEngine()->setPlaybackAutoRestartEnabled(false);
+    }
+    if (playing.empty()) {
+        for (ViewerTab* tab : tabs) {
+            tab->renderTimelineFrameIfStale(true);
         }
-        app->setLastViewerUsingTimeline( _imp->viewerNode->getNode() );
-        std::vector<ViewIdx> viewsToRender(1, getCurrentView());
-        _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionForward);
+    }
+}
+
+void
+ViewerTab::showPausedFrameOnceStopped()
+{
+    if (!_imp->pausedFrame || !_imp->viewerNode) {
+        return;
+    }
+    // Run from the stop the scheduler reports, which comes after its move of the timeline but before it
+    // leaves its active state, in which a render would be taken for a playback restart.
+    if (_imp->viewerNode->getRenderEngine()->isDoingSequentialRender()) {
+        QTimer::singleShot(kPausedFramePollMs, this, &ViewerTab::showPausedFrameOnceStopped);
+
+        return;
+    }
+    const int frame = *_imp->pausedFrame;
+    _imp->pausedFrame.reset();
+    TimeLinePtr timeline = getTimeLine();
+    if (timeline->currentFrame() != frame) {
+        // A seek like the user's, which renders every viewer at the frame.
+        timeline->seekFrame(frame, false, nullptr, eTimelineChangeReasonOtherSeek);
+        incrementCounterProperty(_imp->viewer, "natronPauseFrameRenders");
+    } else if (Gui* gui = getGui()) {
+        // The other tabs were left alone while the scheduler could still move the timeline.
+        for (ViewerTab* tab : gui->getViewersList()) {
+            tab->renderTimelineFrameIfStale(true);
+        }
+    }
+    incrementCounterProperty(_imp->viewer, "natronPausedFrameShown");
+}
+
+void
+ViewerTab::forgetPausedFrames()
+{
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    for (ViewerTab* tab : gui->getViewersList()) {
+        tab->_imp->pausedFrame.reset();
+    }
+}
+
+bool
+ViewerTab::showsFrameOtherThan(int frame) const
+{
+    if (!_imp->viewerNode) {
+        return false;
+    }
+    if (isShowingScene()) {
+        if (_imp->viewerNode->isViewerPaused(0) || (_imp->viewerNode->getActiveInputDataKind() != eDataKindGeometry)) {
+            return false;
+        }
+        int shown = 0;
+
+        return _imp->viewerNode->getShownGeometry(0, nullptr, &shown, nullptr, nullptr) && (shown != frame);
+    }
+    for (int i = 0; i < 2; ++i) {
+        int shown = 0;
+        if (!_imp->viewerNode->isViewerPaused(i) && _imp->viewer->getDisplayedTextureTime(i, &shown) && (shown != frame)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+ViewerTab::renderTimelineFrameIfStale(bool afterAbort)
+{
+    if (!_imp->viewerNode || _imp->viewerNode->isDoingPartialUpdates()) {
+        return;
+    }
+    RenderEnginePtr engine = _imp->viewerNode->getRenderEngine();
+    // Right after an abort, a current-frame render still running is the aborted one, which brings nothing.
+    if (afterAbort ? engine->isDoingSequentialRender() : engine->hasThreadsWorking()) {
+        return;
+    }
+    if (!showsFrameOtherThan(getTimeLine()->currentFrame())) {
+        return;
+    }
+    engine->renderCurrentFrame(false, true);
+    incrementCounterProperty(_imp->viewer, "natronPauseFrameRenders");
+}
+
+void
+ViewerTab::renderTimelineFrameWhereStale()
+{
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    for (ViewerTab* tab : gui->getViewersList()) {
+        tab->renderTimelineFrameIfStale(false);
     }
 }
 
@@ -403,6 +552,8 @@ ViewerTab::onEngineStarted(bool forward)
 {
     _imp->staleCueTiming.setPlayback(true, _imp->staleCueClock.elapsed());
     refreshStaleCue();
+    // Playback started again by any route: a pending return to the paused frame no longer applies.
+    _imp->pausedFrame.reset();
 
     Gui* gui = getGui();
     if (!gui) {
@@ -477,6 +628,7 @@ ViewerTab::onEngineStopped()
     _imp->currentFrameBox->setValue( _imp->viewerNode->getTimeline()->currentFrame() );
     // Playback stopped, aborted or paused: its last frame may never have reached an upload.
     refreshTimelineCacheLineIfStale();
+    showPausedFrameOnceStopped();
 
     if ( getGui() && getGui()->isGUIFrozen() && appPTR->getCurrentSettings()->isAutoTurboEnabled() ) {
         getGui()->onFreezeUIButtonClicked(false);
@@ -509,20 +661,24 @@ ViewerTab::abortViewersAndRefresh()
 void
 ViewerTab::startBackward(bool b)
 {
-    abortRendering();
-    if (b) {
-        Gui* gui = getGui();
-        if (!gui) {
-            return;
-        }
-        GuiAppInstancePtr app = gui->getApp();
-        if (!app) {
-            return;
-        }
-        app->setLastViewerUsingTimeline( _imp->viewerNode->getNode() );
-        std::vector<ViewIdx> viewsToRender(1, getCurrentView());
-        _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionBackward);
+    if (!b) {
+        pausePlayback();
+
+        return;
     }
+    abortRendering();
+    forgetPausedFrames();
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    GuiAppInstancePtr app = gui->getApp();
+    if (!app) {
+        return;
+    }
+    app->setLastViewerUsingTimeline(_imp->viewerNode->getNode());
+    std::vector<ViewIdx> viewsToRender(1, getCurrentView());
+    _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionBackward);
 }
 
 void
@@ -647,6 +803,9 @@ ViewerTab::onCurrentTimeSpinBoxChanged(double time)
 void
 ViewerTab::centerViewer()
 {
+    if (_imp->viewer->frameColorSpaceViewUnderPointer()) {
+        return;
+    }
     _imp->viewer->fitImageToFormat();
     if ( _imp->viewer->displayingImage() ) {
         _imp->viewerNode->renderCurrentFrame(true);
@@ -756,12 +915,58 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
     Qt::KeyboardModifiers modifiers = e->modifiers();
     Qt::Key key = (Qt::Key)Gui::handleNativeKeys( e->key(), e->nativeScanCode(), e->nativeVirtualKey() );
 
+    // Over the colour space inset, node overlays and the bindings that act on the 2D image
+    // (channels, zoom, wipe, region of interest...) would change things hidden behind it.
+    // Framing, playback and the panel layout still apply there.
+    const auto colorSpaceKeepsKey = [&]() {
+        static const char* const playerActions[] = {
+            kShortcutIDActionPlayerPrevious,
+            kShortcutIDActionPlayerBackward,
+            kShortcutIDActionPlayerStop,
+            kShortcutIDActionPlayerForward,
+            kShortcutIDActionPlayerNext,
+            kShortcutIDActionPlayerPrevIncr,
+            kShortcutIDActionPlayerNextIncr,
+            kShortcutIDActionPlayerFirst,
+            kShortcutIDActionPlayerLast,
+            kShortcutIDActionPlayerPlaybackIn,
+            kShortcutIDActionPlayerPlaybackOut,
+            kShortcutIDActionPlayerPrevKF,
+            kShortcutIDActionPlayerNextKF,
+        };
+        static const char* const viewerActions[] = {
+            kShortcutIDActionFitViewer,
+            kShortcutIDActionHideAll,
+            kShortcutIDActionShowAll,
+            kShortcutIDActionHidePlayer,
+            kShortcutIDActionHideTimeline,
+            kShortcutIDActionHideInfobar,
+            kShortcutIDActionHideLeft,
+            kShortcutIDActionHideRight,
+            kShortcutIDActionHideTop,
+        };
+        for (const char* id : playerActions) {
+            if (isKeybind(kShortcutGroupPlayer, id, modifiers, key)) {
+                return true;
+            }
+        }
+        for (const char* id : viewerActions) {
+            if (isKeybind(kShortcutGroupViewer, id, modifiers, key)) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
     const unsigned int mipmapLevel = _imp->viewer->getCurrentMipmapLevel();
-    if ( e->isAutoRepeat() && notifyOverlaysKeyRepeat(RenderScale::fromMipmapLevel(mipmapLevel), e) ) {
+    if (_imp->viewer->isColorSpaceInsetUnderPointer() && !colorSpaceKeepsKey()) {
+        accept = false;
+    } else if (e->isAutoRepeat() && notifyOverlaysKeyRepeat(RenderScale::fromMipmapLevel(mipmapLevel), e)) {
         update();
-    } else if ( notifyOverlaysKeyDown(RenderScale::fromMipmapLevel(mipmapLevel), e) ) {
+    } else if (notifyOverlaysKeyDown(RenderScale::fromMipmapLevel(mipmapLevel), e)) {
         update();
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionLuminance, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionLuminance, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 0) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -770,7 +975,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(0);
             setDisplayChannels(0, true);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionRed, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionRed, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 2) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -779,7 +984,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(2);
             setDisplayChannels(2, true);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionGreen, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionGreen, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 3) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -788,7 +993,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(3);
             setDisplayChannels(3, true);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionBlue, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionBlue, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 4) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -797,7 +1002,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(4);
             setDisplayChannels(4, true);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionAlpha, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionAlpha, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 5) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -806,7 +1011,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(5);
             setDisplayChannels(5, true);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionLuminanceA, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionLuminanceA, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 0) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -815,7 +1020,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(0);
             setDisplayChannels(0, false);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionRedA, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionRedA, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 2) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -824,7 +1029,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(2);
             setDisplayChannels(2, false);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionGreenA, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionGreenA, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 3) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -833,7 +1038,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(3);
             setDisplayChannels(3, false);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionBlueA, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionBlueA, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 4) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -842,7 +1047,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(4);
             setDisplayChannels(4, false);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionAlphaA, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionAlphaA, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 5) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -851,7 +1056,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(5);
             setDisplayChannels(5, false);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionMatteOverlay, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionMatteOverlay, modifiers, key)) {
         int currentIndex = _imp->viewerChannels->activeIndex();
         if (currentIndex == 6) {
             _imp->viewerChannels->setCurrentIndex_no_emit(1);
@@ -860,53 +1065,53 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
             _imp->viewerChannels->setCurrentIndex_no_emit(6);
             setDisplayChannels(6, false);
         }
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionPauseViewer, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionPauseViewer, modifiers, key)) {
         toggleViewerPauseMode(true);
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionPauseViewerInputA, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionPauseViewerInputA, modifiers, key)) {
         toggleViewerPauseMode(false);
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPrevious, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPrevious, modifiers, key)) {
         previousFrame();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerBackward, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerBackward, modifiers, key)) {
         toggleStartBackward();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerStop, modifiers, key) ) {
-        abortRendering();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerForward, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerStop, modifiers, key)) {
+        pausePlayback();
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerForward, modifiers, key)) {
         toggleStartForward();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNext, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNext, modifiers, key)) {
         nextFrame();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPrevIncr, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPrevIncr, modifiers, key)) {
         //prev incr
         previousIncrement();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNextIncr, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNextIncr, modifiers, key)) {
         //next incr
         nextIncrement();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerFirst, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerFirst, modifiers, key)) {
         //first frame
         firstFrame();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerLast, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerLast, modifiers, key)) {
         //last frame
         lastFrame();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPlaybackIn, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPlaybackIn, modifiers, key)) {
         onPlaybackInButtonClicked();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPlaybackOut, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPlaybackOut, modifiers, key)) {
         onPlaybackOutButtonClicked();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPrevKF, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerPrevKF, modifiers, key)) {
         //prev key
         app->goToPreviousKeyframe();
-    } else if ( isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNextKF, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNextKF, modifiers, key)) {
         //next key
         app->goToNextKeyframe();
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionFitViewer, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionFitViewer, modifiers, key)) {
         centerViewer();
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionClipEnabled, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionClipEnabled, modifiers, key)) {
         onClipToProjectButtonToggle( !_imp->clipToProjectFormatButton->isDown() );
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionRefresh, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionRefresh, modifiers, key)) {
         refresh(false);
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionRefreshWithStats, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionRefreshWithStats, modifiers, key)) {
         refresh(true);
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionROIEnabled, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionROIEnabled, modifiers, key)) {
         onEnableViewerRoIButtonToggle(!_imp->viewerValue<bool>(kViewerParamEnableUserRoI, false));
-    } else if ( isKeybind(kShortcutGroupViewer, kShortcutIDActionNewROI, modifiers, key) ) {
+    } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionNewROI, modifiers, key)) {
         onCreateNewRoIPressed();
     } else if (isKeybind(kShortcutGroupViewer, kShortcutIDActionAutoProxyScrubbing, modifiers, key)) {
         onAutoProxyButtonToggle(!appPTR->getCurrentSettings()->isAutoProxyEnabled());
@@ -1036,7 +1241,7 @@ ViewerTab::keyReleaseEvent(QKeyEvent* e)
         return QWidget::keyPressEvent(e);
     }
     const unsigned int mipmapLevel = _imp->viewer->getCurrentMipmapLevel();
-    if ( notifyOverlaysKeyUp(RenderScale::fromMipmapLevel(mipmapLevel), e) ) {
+    if (notifyOverlaysKeyUp(RenderScale::fromMipmapLevel(mipmapLevel), e)) {
         _imp->viewer->redraw();
     } else {
         handleUnCaughtKeyUpEvent(e);

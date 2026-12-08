@@ -59,9 +59,10 @@ public:
         .description = "Write deep data to a deep EXR file, as a scanline or a tiled part, "
                        "and pass it through unchanged. Every channel is written under its own "
                        "name, deep AOVs included, and samples keep the order they arrived in.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-write.svg",
         .isWriter = true,
         .outputKind = eDataKindDeep,
         .inputs = kDeepWriteInputs,

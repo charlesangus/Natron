@@ -265,7 +265,7 @@ ScenePrimitiveNode::renderScene(const SceneRenderActionArgs& args,
     }
 
     SceneMaterialGraft graft;
-    if (!SceneNodeAuthoring::graftMaterialInput(args.getInputScene(0), args.getInputContext(0), primPath->getValue(), getScriptName_mt_safe(), &_graftMemo, &graft, errorMessage)) {
+    if (!SceneNodeAuthoring::graftMaterialInput(args.getInputScene(0), args.getInputContext(0), primPath->getValue(), getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;

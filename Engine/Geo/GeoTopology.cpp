@@ -85,13 +85,34 @@ remapReferences(GeoAttribute& column,
 bool
 geoPrimitiveTypeIsValid(std::int32_t type)
 {
-    return type >= eGeoPrimitivePolygon && type <= eGeoPrimitivePackedUSD;
+    return type >= eGeoPrimitivePolygon && type <= eGeoPrimitiveBezierCurve;
 }
 
 bool
 geoPrimitiveIsPacked(GeoPrimitiveTypeEnum type)
 {
     return type == eGeoPrimitivePackedGeometry || type == eGeoPrimitivePackedUSD;
+}
+
+bool
+geoPrimitiveIsSingleVertex(GeoPrimitiveTypeEnum type)
+{
+    return geoPrimitiveIsPacked(type) || type == eGeoPrimitiveVDB;
+}
+
+bool
+geoBezierVertexCountValid(std::int32_t order,
+                          bool closed,
+                          GeoOffset vertexCount)
+{
+    if (order < kGeoBezierMinOrder || order > kGeoBezierMaxOrder) {
+        return false;
+    }
+    if (closed) {
+        return vertexCount >= 2 && vertexCount % (order - 1) == 0;
+    }
+
+    return vertexCount >= order && (vertexCount - order) % (order - 1) == 0;
 }
 
 GeoOffset
@@ -101,9 +122,11 @@ geoPrimitiveMinVertexCount(GeoPrimitiveTypeEnum type)
     case eGeoPrimitivePolygon:
         return 3;
     case eGeoPrimitivePolyline:
+    case eGeoPrimitiveBezierCurve:
         return 2;
     case eGeoPrimitivePackedGeometry:
     case eGeoPrimitivePackedUSD:
+    case eGeoPrimitiveVDB:
         return 1;
     }
 

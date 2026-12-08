@@ -25,8 +25,12 @@
 
 #include "DelegateSupport.h"
 
+#include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
+#include "Engine/Nodes/Scene/VolumeFields.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <map>
 #include <mutex>
 #include <set>
@@ -39,6 +43,8 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usd/usdShade/input.h>
 #include <pxr/usd/usdShade/tokens.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
 #include <pxr/usdImaging/usdImaging/adapterRegistry.h>
 #include <pxr/usdImaging/usdImaging/apiSchemaAdapter.h>
 #include <pxr/usdImaging/usdImaging/primAdapter.h>
@@ -46,6 +52,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -154,21 +161,79 @@ namespace {
         return text;
     }
 
-    void
-    collectShaders(const UsdShadeShader& shader,
-                   std::set<SdfPath>* visited,
-                   std::vector<UsdShadeShader>* shaders)
+    bool
+    isCancelled(const std::atomic<bool>* cancel)
     {
-        if (!shader || !visited->insert(shader.GetPath()).second) {
-            return;
-        }
-        shaders->push_back(shader);
-        for (const UsdShadeInput& input : shader.GetInputs()) {
-            for (const UsdAttribute& source : input.GetValueProducingAttributes(true)) {
-                collectShaders(UsdShadeShader(source.GetPrim()), visited, shaders);
+        return cancel && cancel->load();
+    }
+
+    bool
+    isVolumeType(const TfToken& typeName)
+    {
+        static const TfType volumeType = TfType::Find<UsdVolVolume>();
+
+        return !typeName.IsEmpty() && UsdSchemaRegistry::GetTypeFromSchemaTypeName(typeName).IsA(volumeType);
+    }
+
+    // Whether a layer the stage composes authors a prim spec of a Volume type. Read from the
+    // layers, without composing, so a stage with none costs no walk of its prims.
+    bool
+    mayHaveVolumes(const UsdStageRefPtr& stage,
+                   const std::atomic<bool>* cancel)
+    {
+        for (const SdfLayerHandle& layer : stage->GetUsedLayers()) {
+            if (isCancelled(cancel)) {
+                return false;
+            }
+            if (!layer) {
+                continue;
+            }
+            bool found = false;
+            layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath& path) {
+                TfToken typeName;
+                found = found || (path.IsPrimOrPrimVariantSelectionPath() && layer->HasField(path, SdfFieldKeys->TypeName, &typeName) && isVolumeType(typeName));
+            });
+            if (found) {
+                return true;
             }
         }
+
+        return false;
     }
+
+    // The path of path's prim as its prototype's first instance shows it, through every
+    // prototype it is nested in; path itself when it is in none, or in one with no instance.
+    SdfPath
+    shownPath(const UsdStageRefPtr& stage,
+              SdfPath path)
+    {
+        for (;;) {
+            const SdfPathVector prefixes = path.GetPrefixes();
+            if (prefixes.empty()) {
+                return path;
+            }
+            const UsdPrim root = stage->GetPrimAtPath(prefixes.front());
+            if (!root || !root.IsPrototype()) {
+                return path;
+            }
+            const std::vector<UsdPrim> instances = root.GetInstances();
+            if (instances.empty()) {
+                return path;
+            }
+            path = path.ReplacePrefix(root.GetPath(), instances.front().GetPath());
+        }
+    }
+
+    const char* const kNoFieldPrim = " finds no field prim for volume fields: ";
+    const char* const kNoFile = " finds no file for volume fields: ";
+    const char* const kUnreadable = " cannot read the OpenVDB files of volume fields: ";
+    const char* const kNoGrid = " finds no grid of the given name for volume fields: ";
+    const char* const kNotOpenVdb = " reads only OpenVDB volume fields, not: ";
+    const char* const kRendersOnly = " renders only ";
+    const char* const kSkipsFields = " volume fields and skips: ";
+    const char* const kDownsamples = " shows these volume fields at a lower resolution to fit its Volume Max Texture Memory Per Field setting; raise the setting to see them in full, as a final render does: ";
+    const char* const kSeveralFiles = " reads each volume's fields from one file and cannot render volumes whose fields span several: ";
+    const char* const kWrongType = " renders volumes without the fields whose grid type it cannot use (";
 } // anon namespace
 
 Support
@@ -269,6 +334,8 @@ availableAovs(const std::string& rendererId)
         return published.empty() ? MoonRayAovs::catalogue() : published;
     } else if (RenderDelegates::isStorm(rendererId)) {
         return stormAovs();
+    } else if (rendererId == kRenderDelegateUtilityId) {
+        return utilityAovChecklistNames();
     }
 
     return std::vector<std::string>();
@@ -324,30 +391,23 @@ warningText(const UsdStageRefPtr& stage,
         }
     }
 
-    std::map<std::string, std::vector<std::string>> byShader;
     std::vector<std::string> noSurface;
     TfTokenVector contexts = support.materialRenderContexts;
     contexts.push_back(UsdShadeTokens->universalRenderContext);
     for (const SdfPath& path : materials) {
         const UsdShadeMaterial material(stage->GetPrimAtPath(path));
-        const UsdShadeShader surface = material.ComputeSurfaceSource(contexts);
-        if (!surface) {
-            // One with no surface at all is not authored for another renderer.
-            if (!material.GetSurfaceOutputs().empty()) {
+        if (material.ComputeSurfaceSource(contexts) || material.ComputeVolumeSource(contexts)) {
+            continue;
+        }
+        // One with no surface or volume at all is not authored for another renderer. The schema
+        // gives every material an unauthored outputs:surface, so only an authored output counts.
+        std::vector<UsdShadeOutput> outputs = material.GetSurfaceOutputs();
+        const std::vector<UsdShadeOutput> volumeOutputs = material.GetVolumeOutputs();
+        outputs.insert(outputs.end(), volumeOutputs.begin(), volumeOutputs.end());
+        for (const UsdShadeOutput& output : outputs) {
+            if (output.GetAttr().IsAuthored()) {
                 appendName(&noSurface, path.GetString());
-            }
-            continue;
-        }
-        if (!support.takesShader) {
-            continue;
-        }
-        std::set<SdfPath> visited;
-        std::vector<UsdShadeShader> shaders;
-        collectShaders(surface, &visited, &shaders);
-        for (const UsdShadeShader& shader : shaders) {
-            TfToken id;
-            if (shader.GetShaderId(&id) && !id.IsEmpty() && !support.takesShader(id)) {
-                appendName(&byShader[id.GetString()], path.GetString());
+                break;
             }
         }
     }
@@ -356,11 +416,8 @@ warningText(const UsdStageRefPtr& stage,
     for (const std::pair<const std::string, std::vector<std::string>>& kind : byType) {
         lines.push_back(rendererName + " cannot render prims of type " + kind.first + ": " + joinNames(kind.second));
     }
-    for (const std::pair<const std::string, std::vector<std::string>>& kind : byShader) {
-        lines.push_back(rendererName + " cannot build shader " + kind.first + " in materials: " + joinNames(kind.second));
-    }
     if (!noSurface.empty()) {
-        lines.push_back(rendererName + " finds no surface for its render contexts in materials: " + joinNames(noSurface));
+        lines.push_back(rendererName + " finds no surface or volume for its render contexts in materials: " + joinNames(noSurface));
     }
     std::string text;
     for (const std::string& line : lines) {
@@ -372,6 +429,382 @@ warningText(const UsdStageRefPtr& stage,
 
     return text;
 } // warningText
+
+VolumeLimits
+VolumeLimits::moonRay()
+{
+    VolumeLimits limits;
+    limits.singleFile = true;
+    limits.fieldNames = { TfToken("density"), TfToken("emission"), TfToken("velocity") };
+    // MoonRay's VdbGeometry drops the volume when its density grid is not a FloatGrid or its
+    // emission grid not a Vec3SGrid; a velocity grid of another type it ignores.
+    limits.gridTypes[TfToken("density")] = "float";
+    limits.gridTypes[TfToken("emission")] = "vec3s";
+    limits.densityFallback = true;
+
+    return limits;
+}
+
+FieldPlan
+planFields(const std::vector<FieldGrid>& fields,
+           const VolumeLimits& limits)
+{
+    static const TfToken kDensity("density");
+    static const TfToken kFloat("float");
+    FieldPlan plan;
+    bool hasDensity = false;
+    const std::map<TfToken, std::string>::const_iterator densityType = limits.gridTypes.find(kDensity);
+    std::vector<StormVolumeDefaultMaterial::Field> candidates;
+    for (const FieldGrid& field : fields) {
+        const std::map<TfToken, std::string>::const_iterator type = limits.gridTypes.find(field.name);
+        if ((type != limits.gridTypes.end()) && !field.valueType.empty() && (field.valueType != type->second)) {
+            plan.leftOut.push_back(field.name);
+            continue;
+        }
+        if (field.name == kDensity) {
+            hasDensity = true;
+        }
+        if (contains(limits.fieldNames, field.name)) {
+            continue;
+        }
+        const bool fits = field.valueType.empty() || (densityType == limits.gridTypes.end()) || (field.valueType == densityType->second);
+        if (fits) {
+            StormVolumeDefaultMaterial::Field candidate;
+            candidate.name = field.name;
+            candidate.dataType = field.valueType.empty() ? TfToken() : kFloat;
+            candidate.isLevelSet = field.isLevelSet;
+            candidates.push_back(candidate);
+        }
+    }
+    if (limits.densityFallback && !hasDensity) {
+        plan.density = StormVolumeDefaultMaterial::chooseField(candidates);
+    }
+
+    return plan;
+}
+
+std::vector<SdfPath>
+volumePrims(const UsdStageRefPtr& stage,
+            const std::atomic<bool>* cancel)
+{
+    std::vector<SdfPath> paths;
+
+    if (!stage || !mayHaveVolumes(stage, cancel)) {
+        return paths;
+    }
+    // Each prototype is walked once rather than through every instance's proxies.
+    const auto collect = [&](const UsdPrimRange& range) {
+        for (const UsdPrim& prim : range) {
+            if (isCancelled(cancel)) {
+                return false;
+            }
+            if (prim.IsA<UsdVolVolume>()) {
+                paths.push_back(shownPath(stage, prim.GetPath()));
+            }
+        }
+
+        return true;
+    };
+    if (!collect(stage->Traverse())) {
+        return paths;
+    }
+    for (const UsdPrim& prototype : stage->GetPrototypes()) {
+        if (!collect(UsdPrimRange(prototype))) {
+            break;
+        }
+    }
+
+    return paths;
+}
+
+std::string
+volumeWarningText(const UsdStageRefPtr& stage,
+                  const std::vector<SdfPath>& volumes,
+                  UsdTimeCode time,
+                  const VolumeLimits& limits,
+                  const std::string& rendererName,
+                  const std::atomic<bool>* cancel)
+{
+    if (!stage || volumes.empty()) {
+        return std::string();
+    }
+    struct FileGrids {
+        bool read = false;
+        std::string error;
+        std::set<std::string> names;
+        std::vector<VolumeFields::Grid> grids;
+    };
+    std::map<std::string, FileGrids> files;
+    std::vector<std::string> notOpenVdb;
+    std::vector<std::string> noFieldPrim;
+    std::vector<std::string> noFile;
+    std::vector<std::string> unreadable;
+    std::vector<std::string> noGrid;
+    std::vector<std::string> unnamed;
+    std::vector<std::string> severalFiles;
+    std::vector<std::string> wrongType;
+
+    for (const SdfPath& path : volumes) {
+        if (isCancelled(cancel)) {
+            return std::string();
+        }
+        const UsdVolVolume volume(stage->GetPrimAtPath(path));
+        if (!volume) {
+            continue;
+        }
+        std::set<std::string> volumeFiles;
+        std::vector<FieldGrid> fieldGrids;
+        std::map<TfToken, std::string> gridNames;
+        TfTokenVector outsideLimits;
+        const auto labelOf = [&path](const TfToken& name) { return path.GetString() + " (" + name.GetString() + ")"; };
+        for (const std::pair<const TfToken, SdfPath>& field : volume.GetFieldPaths()) {
+            const std::string label = labelOf(field.first);
+            if (!limits.fieldNames.empty() && !contains(limits.fieldNames, field.first)) {
+                outsideLimits.push_back(field.first);
+            }
+            // A field whose grid cannot be read is weighed as one of unknown type, as the filters
+            // that act on planFields() weigh it.
+            fieldGrids.emplace_back();
+            FieldGrid& fieldGrid = fieldGrids.back();
+            fieldGrid.name = field.first;
+            const UsdPrim fieldPrim = stage->GetPrimAtPath(field.second);
+            if (!fieldPrim) {
+                appendName(&noFieldPrim, label + ": " + field.second.GetString());
+                continue;
+            }
+            if (!fieldPrim.IsA<UsdVolOpenVDBAsset>()) {
+                appendName(&notOpenVdb, label);
+                continue;
+            }
+            const UsdVolOpenVDBAsset asset(fieldPrim);
+            SdfAssetPath filePath;
+            asset.GetFilePathAttr().Get(&filePath, time);
+            const std::string resolved = filePath.GetResolvedPath();
+            if (resolved.empty()) {
+                appendName(&noFile, label + (filePath.GetAssetPath().empty() ? std::string() : ": " + filePath.GetAssetPath()));
+                continue;
+            }
+            volumeFiles.insert(resolved);
+            FileGrids& grids = files[resolved];
+            if (!grids.read) {
+                if (isCancelled(cancel)) {
+                    return std::string();
+                }
+                grids.read = true;
+                std::vector<VolumeFields::Grid> read;
+                if (VolumeFields::readGrids(resolved, &read, &grids.error)) {
+                    for (const VolumeFields::Grid& grid : read) {
+                        grids.names.insert(grid.name);
+                    }
+                    grids.grids.swap(read);
+                }
+            }
+            if (!grids.error.empty()) {
+                appendName(&unreadable, label + ": " + resolved);
+                continue;
+            }
+            TfToken gridName;
+            asset.GetFieldNameAttr().Get(&gridName, time);
+            // With no grid named, which grid is read is the renderer's choice.
+            if (!gridName.IsEmpty() && !grids.names.count(gridName.GetString())) {
+                appendName(&noGrid, label + ": " + gridName.GetString() + " in " + resolved);
+            }
+            if (!gridName.IsEmpty()) {
+                int index = -1;
+                if (!asset.GetFieldIndexAttr().Get(&index, time)) {
+                    index = -1;
+                }
+                const std::vector<const VolumeFields::Grid*> bound = VolumeFields::boundGrids(grids.grids, gridName.GetString(), index);
+                if (!bound.empty()) {
+                    fieldGrid.valueType = bound.front()->valueType;
+                    fieldGrid.isLevelSet = (bound.front()->gridClass == "level set");
+                }
+            }
+            gridNames[field.first] = gridName.GetString();
+        }
+        const FieldPlan plan = planFields(fieldGrids, limits);
+        for (const TfToken& name : plan.leftOut) {
+            for (const FieldGrid& fieldGrid : fieldGrids) {
+                if (fieldGrid.name == name) {
+                    appendName(&wrongType, labelOf(name) + ": " + gridNames[name] + " is " + fieldGrid.valueType);
+                }
+            }
+        }
+        for (const TfToken& name : outsideLimits) {
+            if (name != plan.density) {
+                appendName(&unnamed, labelOf(name));
+            }
+        }
+        if (limits.singleFile && (volumeFiles.size() > 1)) {
+            appendName(&severalFiles, path.GetString());
+        }
+    }
+
+    std::vector<std::string> lines;
+    if (!noFieldPrim.empty()) {
+        lines.push_back(rendererName + kNoFieldPrim + joinNames(noFieldPrim));
+    }
+    if (!noFile.empty()) {
+        lines.push_back(rendererName + kNoFile + joinNames(noFile));
+    }
+    if (!unreadable.empty()) {
+        lines.push_back(rendererName + kUnreadable + joinNames(unreadable));
+    }
+    if (!noGrid.empty()) {
+        lines.push_back(rendererName + kNoGrid + joinNames(noGrid));
+    }
+    if (!notOpenVdb.empty()) {
+        lines.push_back(rendererName + kNotOpenVdb + joinNames(notOpenVdb));
+    }
+    if (!unnamed.empty()) {
+        std::string names;
+        for (size_t i = 0; i < limits.fieldNames.size(); ++i) {
+            names += (i ? ((i + 1 == limits.fieldNames.size()) ? " and " : ", ") : "") + limits.fieldNames[i].GetString();
+        }
+        lines.push_back(rendererName + kRendersOnly + names + kSkipsFields + joinNames(unnamed));
+    }
+    if (!wrongType.empty()) {
+        std::string needs;
+        for (const std::pair<const TfToken, std::string>& type : limits.gridTypes) {
+            needs += (needs.empty() ? "" : ", ") + type.first.GetString() + " needs " + type.second;
+        }
+        lines.push_back(rendererName + kWrongType + needs + "): " + joinNames(wrongType));
+    }
+    if (!severalFiles.empty()) {
+        lines.push_back(rendererName + kSeveralFiles + joinNames(severalFiles));
+    }
+    std::string text;
+    for (const std::string& line : lines) {
+        if (!text.empty()) {
+            text += '\n';
+        }
+        text += line;
+    }
+
+    return text;
+} // volumeWarningText
+
+double
+stormTextureBytes(const VolumeFields::Grid& grid)
+{
+    // The grid types Storm's OpenVDB texture loader takes, each kept at its own precision.
+    double bytesPerVoxel = 0.;
+    if (grid.valueType == "float") {
+        bytesPerVoxel = sizeof(float);
+    } else if (grid.valueType == "double") {
+        bytesPerVoxel = sizeof(double);
+    } else if (grid.valueType == "vec3s") {
+        bytesPerVoxel = 3 * sizeof(float);
+    } else if (grid.valueType == "vec3d") {
+        bytesPerVoxel = 3 * sizeof(double);
+    }
+    if (!grid.hasBounds) {
+        return 0.;
+    }
+    // The box's size in index space, not its world extent over the voxel size, which a rotated
+    // or sheared transform inflates.
+    double voxels = 1.;
+    for (int axis = 0; axis < 3; ++axis) {
+        voxels *= std::max(grid.indexSize[axis], 0);
+    }
+
+    return voxels * bytesPerVoxel;
+}
+
+std::string
+downsampleText(const UsdStageRefPtr& stage,
+               const std::vector<SdfPath>& volumes,
+               UsdTimeCode time,
+               double limitMegabytes,
+               const std::string& rendererName,
+               const std::atomic<bool>* cancel)
+{
+    if (!stage || volumes.empty()) {
+        return std::string();
+    }
+    const double kBytesPerMegabyte = 1048576.;
+    std::map<std::string, std::vector<VolumeFields::Grid>> files;
+    std::vector<std::string> over;
+
+    for (const SdfPath& path : volumes) {
+        if (isCancelled(cancel)) {
+            return std::string();
+        }
+        const UsdVolVolume volume(stage->GetPrimAtPath(path));
+        if (!volume) {
+            continue;
+        }
+        for (const std::pair<const TfToken, SdfPath>& field : volume.GetFieldPaths()) {
+            const UsdPrim fieldPrim = stage->GetPrimAtPath(field.second);
+            if (!fieldPrim || !fieldPrim.IsA<UsdVolOpenVDBAsset>()) {
+                continue;
+            }
+            const UsdVolOpenVDBAsset asset(fieldPrim);
+            SdfAssetPath filePath;
+            asset.GetFilePathAttr().Get(&filePath, time);
+            const std::string resolved = filePath.GetResolvedPath();
+            if (resolved.empty()) {
+                continue;
+            }
+            std::map<std::string, std::vector<VolumeFields::Grid>>::iterator file = files.find(resolved);
+            if (file == files.end()) {
+                std::vector<VolumeFields::Grid> read;
+                std::string error;
+                if (isCancelled(cancel)) {
+                    return std::string();
+                }
+                if (!VolumeFields::readGrids(resolved, &read, &error)) {
+                    read.clear();
+                }
+                file = files.insert(std::make_pair(resolved, read)).first;
+            }
+            TfToken gridName;
+            asset.GetFieldNameAttr().Get(&gridName, time);
+            const VolumeFields::Grid* grid = nullptr;
+            for (const VolumeFields::Grid& g : file->second) {
+                if (gridName.IsEmpty() || (g.name == gridName.GetString())) {
+                    grid = &g;
+                    break;
+                }
+            }
+            const double bytes = grid ? stormTextureBytes(*grid) : 0.;
+            if (bytes <= 0.) {
+                continue;
+            }
+            const double megabytes = bytes / kBytesPerMegabyte;
+            // A field prim's own textureMemory takes the place of the delegate's setting for it.
+            double limit = limitMegabytes;
+            float own = 0.f;
+            const UsdAttribute memory = fieldPrim.GetAttribute(TfToken("textureMemory"));
+            if (memory && memory.Get(&own, time) && (own > 0.f)) {
+                limit = own;
+            }
+            if (megabytes > limit) {
+                char sizes[96];
+                std::snprintf(sizes, sizeof(sizes), "needs about %.0f MB, over its limit of %.0f MB", megabytes, limit);
+                appendName(&over, path.GetString() + " (" + field.first.GetString() + ") " + sizes);
+            }
+        }
+    }
+    if (over.empty()) {
+        return std::string();
+    }
+
+    return rendererName + kDownsamples + joinNames(over);
+}
+
+bool
+isVolumeWarningLine(const std::string& line)
+{
+    for (const char* phrase : { kNoFieldPrim, kNoFile, kUnreadable, kNoGrid, kNotOpenVdb, kSeveralFiles, kWrongType }) {
+        if (line.find(phrase) != std::string::npos) {
+            return true;
+        }
+    }
+    const size_t rendersOnly = line.find(kRendersOnly);
+
+    return (rendersOnly != std::string::npos) && (line.find(kSkipsFields, rendersOnly) != std::string::npos);
+}
 } // namespace DelegateSupport
 
 NATRON_NAMESPACE_EXIT

@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <list>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 #include <vector>
@@ -398,6 +399,12 @@ public:
     Edge* getOutputArrow() const;
     Edge* getInputArrow(int inputNb) const;
 
+    // Never null: every node is built with a RadialLayout.
+    ConnectorLayout* getConnectorLayout() const
+    {
+        return _connectorLayout.get();
+    }
+
     /*Returns true if the point is included in the rectangle +10px on all edges.*/
     bool isNearby(QPointF &point);
 
@@ -441,9 +448,6 @@ public:
     // The laid-out body size that resize() takes: no outline pen.
     virtual QRectF bodyRect() const;
 
-    /*Returns an edge if the node has an edge close to the
-       point pt. pt is in scene coord.*/
-    Edge* hasEdgeNearbyPoint(const QPointF& pt);
     Edge* hasBendPointNearbyPoint(const QPointF & pt);
 
     void refreshPosition( double x, double y, bool skipMagnet = false, const QPointF & mouseScenePos = QPointF() );
@@ -649,10 +653,19 @@ public:
     static QColor contrastingLabelTextColor(const QColor& background);
 
     /**
+     * @brief The dashed outline a node whose plug-in is missing is drawn with.
+     **/
+    static QPen missingPluginOutline();
+
+    /**
      * @brief Recomputes the data-kind colour of this node's input and output edges; @p force
      * recomputes it even when the kind itself is unchanged, e.g. after its colour preference changed.
      **/
     void refreshEdgesDataKindPen(bool force);
+
+    // Re-reads the pipe preferences (width, disconnected arrow and output stub lengths, output
+    // style) into this node's input and output edges.
+    void refreshEdgesPipeStyle();
 
     // Runs the refreshes, NodeGraph::DeferredRefreshEnum flags, this node left to a node refresh
     // batch.
@@ -669,6 +682,38 @@ protected:
     virtual bool mustAddResizeHandle() const { return false; }
 
     virtual bool wantsLabelWrap() const { return true; }
+
+    NodeGraphTextItem* getNameItem() const { return _nameItem; }
+
+    /**
+     * @brief Text as the node graph draws it on a node: HTML for a text item, the font it is set
+     * in, and a font colour the user picked, which wins over a colour contrasting with the body.
+     **/
+    struct NodeLabelText {
+        QString html;
+        QFont font;
+        bool hasUserFontColor = false;
+        QColor userFontColor;
+    };
+
+    /**
+     * @brief The name, then the label knob's text, then the channels summary, as the name item
+     * shows them; an empty name or summary is left out.
+     **/
+    static NodeLabelText makeNodeLabelText(const QString& name,
+                                           const QString& label,
+                                           const QString& channelsExtraLabel,
+                                           bool framed,
+                                           bool antialias);
+
+    // The label knob's text alone, set as the name item sets it under the name.
+    NodeLabelText getUserLabelText() const;
+
+    // Gives the lines of label text that wrap the hanging indent the name item's lines get.
+    static void indentWrappedLabelLines(NodeGraphTextItem* item);
+
+    // Called once the name item holds new text, before the node is resized to it.
+    virtual void nameItemTextChanged() { }
 
     virtual void getInitialSize(int *w, int *h) const;
 
@@ -789,6 +834,9 @@ public Q_SLOTS:
 
     void refreshRenderingIndicator();
 
+    // Test hook: while set, refreshRenderingIndicator() lights every input edge and ignores the render state.
+    void setRenderingIndicatorForced(bool forced);
+
     // Queues refreshRenderingIndicator() on the graph when a render starts or ends here.
     void onRenderingStateChanged();
 
@@ -842,6 +890,9 @@ Q_SIGNALS:
 protected:
 
     virtual void createGui();
+
+    // Call before the inputs are initialized, which is when a layout places them.
+    void setConnectorLayout(std::unique_ptr<ConnectorLayout> layout);
     // The panel is created hidden and outside the properties bin; buildPanel() docks an open one.
     virtual NodeSettingsPanel* createPanel(QVBoxLayout* container, const NodeGuiPtr& thisAsShared);
 
@@ -865,6 +916,19 @@ protected:
     virtual bool drawsUserColorAsBody() const { return false; }
 
     /**
+     * @brief False for a subclass that draws its own selection look instead of the state
+     * indicator's selected fill; selectionLookChanged() then tells it when to show it.
+     **/
+    virtual bool showsSelectionInStateIndicator() const { return true; }
+
+    virtual void selectionLookChanged(bool /*selected*/) { }
+
+    /**
+     * @brief True when the node's pipes are drawn in the selected colour while it is selected.
+     **/
+    virtual bool selectionColorsEdges() const { return true; }
+
+    /**
      * @brief Called whenever the node's colours are refreshed, for a subclass whose label is not
      * _nameItem (e.g. DotGui, whose label sits beside the disk) to keep that label readable.
      **/
@@ -876,6 +940,20 @@ protected:
     virtual void applyDisabledState(bool disabled);
 
     virtual QVariant itemChange(GraphicsItemChange change, const QVariant& value) OVERRIDE;
+
+public:
+    // The halo drawn behind the pipes, or NULL when the node has none.
+    NodeGraphRectItem* getStateIndicator() const
+    {
+        return _stateIndicator;
+    }
+
+    // Whether the halo is the node's sibling in the graph rather than its child.
+    bool isStateIndicatorSibling() const;
+
+private:
+    void syncStateIndicatorTransform();
+    void syncStateIndicatorVisibility();
 
 private:
     /**
@@ -983,12 +1061,17 @@ private:
     QGraphicsRectItem* _messageBorder;
     QGraphicsSimpleTextItem* _messageCaption;
     QString _messageCaptionLine;
+    // For a node above the pipes, a sibling of the node in the graph rather than a child, so that it
+    // can stack under the pipes while the node's own items stack above them; the node keeps it in
+    // step. A backdrop, under the pipes already, keeps it as a child.
     NodeGraphRectItem* _stateIndicator;
+    bool _stateIndicatorWanted = false; //< whether the indicator is to be shown while the node is visible
     bool _stateIndicatorSelected; //< the selection refreshStateIndicator() last showed
     // Whether the node executed on each device since the refresh before the last one, as refreshRenderingIndicator()
     // took the counts.
     bool _ranOnCpu = false;
     bool _ranOnGpu = false;
+    bool _renderingIndicatorForced = false;
     std::uint64_t _stackingSerial = 0;
 
     QGraphicsItem* edgeParent() const;
@@ -1006,6 +1089,7 @@ private:
     /*the graphical input arrows*/
     std::vector<Edge*> _inputEdges;
     Edge* _outputEdge;
+    std::unique_ptr<ConnectorLayout> _connectorLayout;
     NodeSettingsPanel* _settingsPanel;
 
     ///This is valid only if the node is a multi-instance and this is the main instance.

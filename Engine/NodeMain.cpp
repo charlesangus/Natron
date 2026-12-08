@@ -119,6 +119,7 @@ Node::load(const CreateNodeArgs& args)
             _imp->effect.reset(func.second(thisShared));
         }
         assert(_imp->effect);
+        _imp->effect->adoptKnobLifetimes();
         _imp->hostedEffect.store(_imp->effect.get(), std::memory_order_release);
 
         initNodeScriptName(serialization.get(), QString::fromUtf8(argFixedName.c_str()));
@@ -888,7 +889,7 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         if (!allProcessingQuit) {
             quitAnyProcessing_blocking(false);
         }
-        doDestroyNodeInternalEnd(false);
+        doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
         NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
         NodesList nodesToWatch;

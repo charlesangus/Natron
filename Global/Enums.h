@@ -185,6 +185,8 @@ enum PixmapEnum {
     NATRON_PIXMAP_COLOR_GROUPING,
     NATRON_PIXMAP_TRANSFORM_GROUPING,
     NATRON_PIXMAP_DEEP_GROUPING,
+    NATRON_PIXMAP_VDB_GROUPING,
+    NATRON_PIXMAP_USD_GROUPING,
     NATRON_PIXMAP_METADATA_GROUPING,
     NATRON_PIXMAP_RFV_GROUPING,
     NATRON_PIXMAP_FILTER_GROUPING,
@@ -193,6 +195,7 @@ enum PixmapEnum {
     NATRON_PIXMAP_MISC_GROUPING,
     NATRON_PIXMAP_OPEN_EFFECTS_GROUPING,
     NATRON_PIXMAP_TIME_GROUPING,
+    NATRON_PIXMAP_RAW_GROUP,
     NATRON_PIXMAP_LOOP_GROUP,
     NATRON_PIXMAP_PAINT_GROUPING,
     NATRON_PIXMAP_KEYER_GROUPING,
@@ -519,6 +522,9 @@ enum DataKindEnum {
     eDataKindPolymorphic,
     eDataKindRaw,
     eDataKindGeometry,
+    // A node of a port network (shaders, kernels, channels): it joins other network nodes only,
+    // and is never rendered, viewed or cached.
+    eDataKindNetwork,
 };
 
 enum NodeCategoryEnum {
@@ -537,6 +543,7 @@ enum NodeCategoryEnum {
     eNodeCategoryDeep,
     eNodeCategoryNative3D,
     eNodeCategoryUsd3D,
+    eNodeCategoryVDB,
     eNodeCategoryOther,
 };
 

@@ -86,6 +86,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Merge/Switch.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
@@ -301,6 +302,13 @@ public:
     }
 
     void applyNodeCreationContext(const Plugin* plugin, CreateNodeArgs& args);
+
+    // The collection a node made from args goes in once applyNodeCreationContext() ran, null for
+    // the project.
+    NodeCollectionPtr creationCollectionOf(const CreateNodeArgs& args) const;
+
+    // Whether the user may create plugin, which is not user creatable, where args put it.
+    bool hostsInternalPlugin(const Plugin& plugin, const CreateNodeArgs& args) const;
 
     void declareCurrentAppVariable_Python();
 
@@ -1415,17 +1423,51 @@ AppInstance::getNodeCreationContextCollection() const
     return _imp->creationContext.collection.lock();
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// Plug-ins' internal nodes are created out of the project, with no collection.
+bool
+takesNodeCreationContext(const CreateNodeArgs& args)
+{
+    return !args.getProperty<bool>(kCreateNodeArgsPropOutOfProject) && !args.getProperty<bool>(kCreateNodeArgsPropNoNodeGUI) && !args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization);
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+NodeCollectionPtr
+AppInstancePrivate::creationCollectionOf(const CreateNodeArgs& args) const
+{
+    NodeCollectionPtr collection = args.getProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer);
+
+    if (collection || !takesNodeCreationContext(args)) {
+        return collection;
+    }
+
+    return _publicInterface->getNodeCreationContextCollection();
+}
+
+bool
+AppInstancePrivate::hostsInternalPlugin(const Plugin& plugin,
+                                        const CreateNodeArgs& args) const
+{
+    if (!plugin.getIsForInternalUseOnly() || !plugin.isActivated() || plugin.getIsDeprecated()) {
+        return false;
+    }
+    // Network node types are for internal use only, which keeps them out of the main graph's
+    // menus; a network builder's graph is where every user path creates its targets' types.
+    const NodeCollectionPtr collection = creationCollectionOf(args);
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(collection.get());
+
+    return builder && builder->hostsPlugin(plugin.getPluginID().toStdString());
+}
+
 void
 AppInstancePrivate::applyNodeCreationContext(const Plugin* plugin,
                                              CreateNodeArgs& args)
 {
     NodeCollectionPtr collection = _publicInterface->getNodeCreationContextCollection();
 
-    if (!collection) {
-        return;
-    }
-    // Plug-ins' internal nodes are created out of the project, with no collection.
-    if (args.getProperty<bool>(kCreateNodeArgsPropOutOfProject) || args.getProperty<bool>(kCreateNodeArgsPropNoNodeGUI) || args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization)) {
+    if (!collection || !takesNodeCreationContext(args)) {
         return;
     }
     NodeCollectionPtr argsGroup = args.getProperty<NodeCollectionPtr>(kCreateNodeArgsPropGroupContainer);
@@ -1508,11 +1550,39 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
     }
 
     bool allowUserCreatablePlugins = args.getProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins);
-    if ( !plugin->getIsUserCreatable() && !allowUserCreatablePlugins ) {
+    if (!plugin->getIsUserCreatable() && !allowUserCreatablePlugins && !_imp->hostsInternalPlugin(*plugin, args)) {
         //The plug-in should not be instantiable by the user
         qDebug() << "Attempt to create" << argsPluginID << "which is not user creatable";
 
         return node;
+    }
+
+    {
+        // A network builder's graph holds network nodes only, so a compositing node is refused on
+        // every path: menus, scripts, paste and project load.
+        const NodeCollectionPtr target = _imp->creationCollectionOf(args);
+        const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(target.get());
+        if (builder && !builder->acceptsPlugin(plugin->getPluginID().toStdString())) {
+            *status = eCreateNodeStatusRefused;
+            const std::string title("Cannot create node");
+            const std::string message = tr("A network builder holds network nodes only: %1 cannot be created inside it.").arg(argsPluginID).toStdString();
+            std::cerr << message << std::endl;
+            if (!isSilentCreation) {
+                errorDialog(title, message, false);
+            }
+
+            return node;
+        }
+        std::string refusal;
+        if (builder && builder->refusesNewNode(plugin->getPluginID().toStdString(), &refusal)) {
+            *status = eCreateNodeStatusRefused;
+            std::cerr << refusal << std::endl;
+            if (!isSilentCreation) {
+                errorDialog("Cannot create node", refusal, false);
+            }
+
+            return node;
+        }
     }
 
     _imp->applyNodeCreationContext(plugin, args);
@@ -1703,7 +1773,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 setGroupLabelIDAndVersion(node, modulePath, moduleName);
             }
             onGroupCreationFinished(node, serialization, autoConnect);
-        } else if ( createInitialNodes && !serialization  && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP) ) {
+        } else if (createInitialNodes && !serialization && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP)) {
             //if the node is a group and we're not loading the project, create one input and one output
             NodePtr input, output;
 
@@ -1739,6 +1809,11 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
             onGroupCreationFinished(node, serialization, autoConnect);
 
             ///Now that the group is created and all nodes loaded, autoconnect the group like other nodes.
+        } else if (createInitialNodes && createGui && !_imp->_creatingGroup) {
+            NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isGrp.get());
+            if (builder) {
+                builder->populateNewGraph();
+            }
         }
     }
 
@@ -1781,6 +1856,10 @@ AppInstance::createNodeOrMissingPluginPlaceholder(CreateNodeArgs& args,
     NodePtr node = createNodeInternal(args, &status);
 
     if (node) {
+        return node;
+    }
+
+    if (status == eCreateNodeStatusRefused) {
         return node;
     }
 
@@ -1846,6 +1925,7 @@ AppInstance::exportDocs(const QString path)
         QStringList groups;
         // Group ordering is set at every place in the code where GROUP_ORDER appears in the comments
         groups << QString::fromUtf8(PLUGIN_GROUP_IMAGE);
+        groups << QString::fromUtf8(PLUGIN_GROUP_RAW);
         groups << QString::fromUtf8(PLUGIN_GROUP_PAINT);
         groups << QString::fromUtf8(PLUGIN_GROUP_TIME);
         groups << QString::fromUtf8(PLUGIN_GROUP_CHANNEL);
@@ -1854,6 +1934,10 @@ AppInstance::exportDocs(const QString path)
         groups << QString::fromUtf8(PLUGIN_GROUP_KEYER);
         groups << QString::fromUtf8(PLUGIN_GROUP_MERGE);
         groups << QString::fromUtf8(PLUGIN_GROUP_TRANSFORM);
+        groups << QString::fromUtf8(PLUGIN_GROUP_3D);
+        groups << QString::fromUtf8(PLUGIN_GROUP_USD);
+        groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY);
+        groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
         groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
         groups << QString::fromUtf8(PLUGIN_GROUP_LOOP);
         groups << QString::fromUtf8(PLUGIN_GROUP_RFV);
@@ -3007,7 +3091,8 @@ nameReachesAnything(const std::string& name)
 }
 
 // The identifiers in the knob's invalid expressions, quoted ones included, with thisNode and
-// thisParam read as the name of the knob's node.
+// thisParam read as the name of the knob's node, and the names of the deactivated nodes that made
+// them invalid, which an expression can reach through code not in its text.
 void
 readInvalidExpressionNames(const KnobIPtr& knob,
                            std::set<std::string>* names,
@@ -3026,6 +3111,7 @@ readInvalidExpressionNames(const KnobIPtr& knob,
         if (knob->isExpressionValid(d, 0)) {
             continue;
         }
+        knob->getExpressionMissingNodeNames(d, names);
         const std::string expr = knob->getExpression(d);
         std::size_t i = 0;
         while (i < expr.size()) {

@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -46,7 +47,9 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
@@ -148,6 +151,103 @@ getPointInstancerPrototypes(const PXR_NS::UsdStageRefPtr& stage)
     }
 
     return prototypes;
+}
+
+std::string
+joinNames(const std::vector<std::string>& names)
+{
+    std::string joined;
+    for (const std::string& name : names) {
+        joined += (joined.empty() ? std::string() : std::string(", ")) + name;
+    }
+
+    return joined;
+}
+
+// Whether the USDVolumeMaterial's Storm shader at materialPath gives off no light at any time.
+bool
+isEmissionOff(const PXR_NS::UsdStageRefPtr& materialStage,
+              const PXR_NS::SdfPath& materialPath)
+{
+    const PXR_NS::UsdShadeShader shader(materialStage->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialStormShader))));
+    const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken("emissionStrength")) : PXR_NS::UsdShadeInput();
+    float strength = 0.f;
+
+    return input && !input.GetAttr().ValueMightBeTimeVarying() && input.Get(&strength) && (strength == 0.f);
+}
+
+// The grid names a USDVolumeMaterial's Storm field readers name, the shaders it authors beside
+// its Cycles and MoonRay ones, leaving out the emission grid while the material gives off no
+// light; empty when the prim holds none.
+std::vector<std::string>
+getMaterialGridNames(const PXR_NS::UsdStageRefPtr& materialStage,
+                     const PXR_NS::SdfPath& materialPath)
+{
+    std::vector<std::string> names;
+    std::vector<const char*> readers { kUSDVolumeMaterialStormDensityField };
+    if (!isEmissionOff(materialStage, materialPath)) {
+        readers.push_back(kUSDVolumeMaterialStormEmissionField);
+    }
+    for (const char* reader : readers) {
+        const PXR_NS::UsdShadeShader shader(materialStage->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(reader))));
+        const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken("fieldname")) : PXR_NS::UsdShadeInput();
+        PXR_NS::TfToken name;
+        if (input && input.Get(&name) && !name.IsEmpty() && (std::find(names.begin(), names.end(), name.GetString()) == names.end())) {
+            names.push_back(name.GetString());
+        }
+    }
+
+    return names;
+}
+
+struct VolumeMissingGrids {
+    PXR_NS::SdfPath volume;
+    std::vector<std::string> missing;
+    std::vector<std::string> bound;
+};
+
+// The Volume prims at or under paths, each with the field:<name> relationships it binds.
+std::vector<VolumeMissingGrids>
+findVolumes(const PXR_NS::UsdStageRefPtr& sceneStage,
+            const std::vector<PXR_NS::SdfPath>& paths)
+{
+    std::vector<VolumeMissingGrids> found;
+    for (const PXR_NS::SdfPath& path : getOutermostPaths(paths)) {
+        PXR_NS::UsdPrimRange range(sceneStage->GetPrimAtPath(path));
+        for (const PXR_NS::UsdPrim& prim : range) {
+            if (prim.GetTypeName() != PXR_NS::TfToken("Volume")) {
+                continue;
+            }
+            VolumeMissingGrids entry;
+            entry.volume = prim.GetPath();
+            for (const PXR_NS::UsdProperty& property : prim.GetPropertiesInNamespace(PXR_NS::TfToken("field"))) {
+                entry.bound.push_back(property.GetBaseName().GetString());
+            }
+            found.push_back(entry);
+        }
+    }
+
+    return found;
+}
+
+// The volumes among volumes that lack a grid in gridNames, each with the grids it lacks.
+std::vector<VolumeMissingGrids>
+findVolumesMissingGrids(const std::vector<VolumeMissingGrids>& volumes,
+                        const std::vector<std::string>& gridNames)
+{
+    std::vector<VolumeMissingGrids> found;
+    for (VolumeMissingGrids entry : volumes) {
+        for (const std::string& name : gridNames) {
+            if (std::find(entry.bound.begin(), entry.bound.end(), name) == entry.bound.end()) {
+                entry.missing.push_back(name);
+            }
+        }
+        if (!entry.missing.empty()) {
+            found.push_back(entry);
+        }
+    }
+
+    return found;
 }
 
 bool
@@ -410,14 +510,46 @@ struct USDAssignMaterial::PlacementMemo {
     std::shared_ptr<const PXR_NS::SdfPathSet> prototypes;
 };
 
+struct USDAssignMaterial::WalkMemo {
+    std::mutex lock;
+    bool valid = false;
+    U64 key = 0;
+    SceneLoadSetPtr loadSet;
+    std::vector<RootMatches> roots;
+    std::vector<InstanceBinding> instances;
+    QStringList skipped;
+    U64 walkCount = 0;
+};
+
 USDAssignMaterial::USDAssignMaterial(NodePtr node)
     : NativeEffectBase(node)
     , _placementMemo(new PlacementMemo)
+    , _walkMemo(new WalkMemo)
 {
 }
 
 USDAssignMaterial::~USDAssignMaterial()
 {
+}
+
+U64
+USDAssignMaterial::getPatternQueryCount() const
+{
+    return _patternMatches.getQueryCount();
+}
+
+U64
+USDAssignMaterial::getMatchWalkCount() const
+{
+    std::lock_guard<std::mutex> l(_walkMemo->lock);
+
+    return _walkMemo->walkCount;
+}
+
+U64
+USDAssignMaterial::getMaterialSearchCount() const
+{
+    return _graftMemo.getMaterialSearchCount();
 }
 
 const NodeSpec*
@@ -578,13 +710,20 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
         return list;
     };
 
+    const auto nodeName = [this]() { return getScriptName_mt_safe(); };
     ScenePayload base = upstream;
+    ScenePayload graftedMaterial;
     std::string materialPath;
     SceneGeometryProjection projection;
     std::shared_ptr<const ProjectionPlacement> placement = std::make_shared<ProjectionPlacement>();
     if (materialConnected) {
         SceneMaterialGraft graft;
-        if (!SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), args.getInputContext(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), &_graftMemo, &graft, errorMessage)) {
+        bool grafted = false;
+        {
+            const utilityProfile::Span timed("assign_material_graft", nodeName);
+            grafted = SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), args.getInputContext(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage);
+        }
+        if (!grafted) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;
@@ -599,6 +738,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             base = SceneOps::appendEntry(base, entry);
         }
         materialPath = graft.materialPath;
+        graftedMaterial = graft.payload;
         projection = graft.projection;
         if (!graft.unmappedLinks.empty()) {
             QString warning = tr("These relationship targets and connections of the material lie under no root prim of the "
@@ -638,18 +778,35 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     std::vector<RootMatches> roots;
     std::vector<InstanceBinding> instances;
     if (!isBlank(pattern)) {
+        // With the material from the Material input, nothing below reads an attribute value of the
+        // scene unless a projection is placed, so an edit leaving the scene's structure alone, a
+        // transform's, keeps the matches and their walk.
+        U64 structureDigest = 0;
+        if (materialConnected && !upstream.isEmpty()) {
+            const utilityProfile::Span timed("assign_material_structure", nodeName);
+            structureDigest = SceneOps::getStructureDigest(upstream);
+        }
         SceneQueryPool::Lease lease;
         SceneNodeAuthoring::PatternMatches matched;
-        if (!SceneNodeAuthoring::matchPattern(&_patternMatches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &matched, errorMessage, true)) {
+        bool matchedOk = false;
+        {
+            const utilityProfile::Span timed("assign_material_match", nodeName);
+            matchedOk = SceneNodeAuthoring::matchPattern(&_patternMatches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &lease, &matched, errorMessage, true, structureDigest);
+        }
+        if (!matchedOk) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;
         }
         const std::vector<PXR_NS::SdfPath>& found = matched.paths;
         PXR_NS::UsdStageRefPtr stage;
-        if (!upstream.isEmpty()) {
-            // The bindings already on the matches' roots and the material are read on the stage.
+        // The bindings already on the matches' roots and the material are read on the stage.
+        const auto acquireStage = [&]() {
+            if (stage || upstream.isEmpty()) {
+                return true;
+            }
             if (!lease.isValid()) {
+                const utilityProfile::Span timed("assign_material_borrow", nodeName);
                 lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
             }
             stage = lease.getStage();
@@ -659,95 +816,138 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 }
                 setPersistentMessage(eMessageTypeError, *errorMessage);
 
+                return false;
+            }
+
+            return true;
+        };
+        U64 walkKey = 0;
+        if (structureDigest) {
+            ContentHasher keyHasher;
+            keyHasher.appendU64(structureDigest);
+            keyHasher.appendString(scope);
+            keyHasher.appendString(bindingPurpose.GetString());
+            keyHasher.appendU64(found.size());
+            for (const PXR_NS::SdfPath& path : found) {
+                keyHasher.appendString(path.GetString());
+            }
+            walkKey = keyHasher.finalize();
+        }
+        QStringList skipped;
+        bool walked = false;
+        if (walkKey) {
+            std::lock_guard<std::mutex> l(_walkMemo->lock);
+            const SceneEvaluationContext remembered(0, _walkMemo->loadSet);
+            if (_walkMemo->valid && (_walkMemo->key == walkKey) && remembered.hasSameLoadSet(args.context)) {
+                roots = _walkMemo->roots;
+                instances = _walkMemo->instances;
+                skipped = _walkMemo->skipped;
+                walked = true;
+            }
+        }
+        if (!walked) {
+            if (!acquireStage()) {
                 return eStatusFailed;
             }
-        }
-        std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash> rootIndices;
-        std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash> instanceIndices;
-        const auto noteInstance = [&](const PXR_NS::SdfPath& instanceRoot, const PXR_NS::SdfPath& narrowMatch) {
-            const std::pair<std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash>::iterator, bool> added = instanceIndices.emplace(instanceRoot, instances.size());
-            if (added.second) {
-                InstanceBinding instance;
-                instance.root = instanceRoot;
-                const PXR_NS::UsdRelationship direct = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(instanceRoot)).GetDirectBindingRel(bindingPurpose);
-                instance.alreadyBound = direct && direct.HasAuthoredTargets();
-                instances.push_back(instance);
+            std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash> rootIndices;
+            std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash> instanceIndices;
+            const auto noteInstance = [&](const PXR_NS::SdfPath& instanceRoot, const PXR_NS::SdfPath& narrowMatch) {
+                const std::pair<std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash>::iterator, bool> added = instanceIndices.emplace(instanceRoot, instances.size());
+                if (added.second) {
+                    InstanceBinding instance;
+                    instance.root = instanceRoot;
+                    const PXR_NS::UsdRelationship direct = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(instanceRoot)).GetDirectBindingRel(bindingPurpose);
+                    instance.alreadyBound = direct && direct.HasAuthoredTargets();
+                    instances.push_back(instance);
+                }
+                InstanceBinding& instance = instances[added.first->second];
+                if (narrowMatch.IsEmpty()) {
+                    instance.wholeInstanceMatched = true;
+                } else {
+                    instance.narrowMatches.push_back(narrowMatch);
+                }
+            };
+            const utilityProfile::Span walk("assign_material_prim_walk", nodeName);
+            std::vector<PXR_NS::SdfPath> unproxied;
+            for (const PXR_NS::SdfPath& path : found) {
+                const PXR_NS::SdfPath root = getRootPrim(path);
+                if (!scope.empty() && (root.GetName() == scope)) {
+                    skipped += QString::fromStdString(path.GetString());
+                    continue;
+                }
+                const PXR_NS::UsdPrim matched = stage->GetPrimAtPath(path);
+                if (matched.IsInstanceProxy()) {
+                    noteInstance(getInstanceRoot(matched), path);
+                    continue;
+                }
+                unproxied.push_back(path);
             }
-            InstanceBinding& instance = instances[added.first->second];
-            if (narrowMatch.IsEmpty()) {
-                instance.wholeInstanceMatched = true;
-            } else {
-                instance.narrowMatches.push_back(narrowMatch);
-            }
-        };
-        QStringList skipped;
-        std::vector<PXR_NS::SdfPath> unproxied;
-        for (const PXR_NS::SdfPath& path : found) {
-            const PXR_NS::SdfPath root = getRootPrim(path);
-            if (!scope.empty() && (root.GetName() == scope)) {
-                skipped += QString::fromStdString(path.GetString());
-                continue;
-            }
-            const PXR_NS::UsdPrim matched = stage->GetPrimAtPath(path);
-            if (matched.IsInstanceProxy()) {
-                noteInstance(getInstanceRoot(matched), path);
-                continue;
-            }
-            unproxied.push_back(path);
-        }
-        for (const PXR_NS::SdfPath& path : getOutermostPaths(unproxied)) {
-            PXR_NS::UsdPrimRange range(stage->GetPrimAtPath(path));
-            for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
-                if (it->IsInstance()) {
-                    noteInstance(it->GetPath(), PXR_NS::SdfPath());
-                    it.PruneChildren();
+            for (const PXR_NS::SdfPath& path : getOutermostPaths(unproxied)) {
+                PXR_NS::UsdPrimRange range(stage->GetPrimAtPath(path));
+                for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+                    if (it->IsInstance()) {
+                        noteInstance(it->GetPath(), PXR_NS::SdfPath());
+                        it.PruneChildren();
+                    }
                 }
             }
-        }
-        for (const PXR_NS::SdfPath& path : unproxied) {
-            const PXR_NS::SdfPath root = getRootPrim(path);
-            if (stage->GetPrimAtPath(path).IsInstance() && instances[instanceIndices[path]].alreadyBound) {
-                continue;
-            }
-            const std::pair<std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash>::iterator, bool> inserted = rootIndices.emplace(root, roots.size());
-            if (inserted.second) {
-                RootMatches matches;
-                matches.root = root;
-                matches.existingBindings = SceneNodeAuthoring::getCollectionBindingNames(stage->GetPrimAtPath(root));
-                roots.push_back(matches);
-            }
-            roots[inserted.first->second].paths.push_back(path);
-        }
-        PXR_NS::SdfPathSet collected;
-        for (const RootMatches& matches : roots) {
-            collected.insert(matches.paths.begin(), matches.paths.end());
-        }
-        for (InstanceBinding& instance : instances) {
-            if (instance.alreadyBound) {
-                // A stronger collection binding from an ancestor would win over the kept direct binding.
-                const std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash>::const_iterator root = rootIndices.find(getRootPrim(instance.root));
-                if ((root != rootIndices.end()) && isUnderAny(instance.root, collected)) {
-                    roots[root->second].excludes.push_back(instance.root);
+            for (const PXR_NS::SdfPath& path : unproxied) {
+                const PXR_NS::SdfPath root = getRootPrim(path);
+                if (stage->GetPrimAtPath(path).IsInstance() && instances[instanceIndices[path]].alreadyBound) {
+                    continue;
                 }
-                continue;
-            }
-            if (instance.wholeInstanceMatched) {
-                continue;
-            }
-            const PXR_NS::SdfPathSet narrowMatches(instance.narrowMatches.begin(), instance.narrowMatches.end());
-            bool everyGprimMatched = true;
-            PXR_NS::UsdPrimRange range(stage->GetPrimAtPath(instance.root), PXR_NS::UsdTraverseInstanceProxies());
-            for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
-                // A match covers all below it, so any gprim the walk still reaches is left out.
-                if (narrowMatches.count(it->GetPath())) {
-                    it.PruneChildren();
-                } else if (it->IsA<PXR_NS::UsdGeomGprim>()) {
-                    everyGprimMatched = false;
-                    break;
+                const std::pair<std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash>::iterator, bool> inserted = rootIndices.emplace(root, roots.size());
+                if (inserted.second) {
+                    RootMatches matches;
+                    matches.root = root;
+                    matches.existingBindings = SceneNodeAuthoring::getCollectionBindingNames(stage->GetPrimAtPath(root));
+                    roots.push_back(matches);
                 }
+                roots[inserted.first->second].paths.push_back(path);
             }
-            // Binding the whole instance then reaches nothing the pattern left out.
-            instance.wholeInstanceMatched = everyGprimMatched;
+            PXR_NS::SdfPathSet collected;
+            for (const RootMatches& matches : roots) {
+                collected.insert(matches.paths.begin(), matches.paths.end());
+            }
+            for (InstanceBinding& instance : instances) {
+                if (instance.alreadyBound) {
+                    // A stronger collection binding from an ancestor would win over the kept direct binding.
+                    const std::unordered_map<PXR_NS::SdfPath, std::size_t, PXR_NS::SdfPath::Hash>::const_iterator root = rootIndices.find(getRootPrim(instance.root));
+                    if ((root != rootIndices.end()) && isUnderAny(instance.root, collected)) {
+                        roots[root->second].excludes.push_back(instance.root);
+                    }
+                    continue;
+                }
+                if (instance.wholeInstanceMatched) {
+                    continue;
+                }
+                const PXR_NS::SdfPathSet narrowMatches(instance.narrowMatches.begin(), instance.narrowMatches.end());
+                bool everyGprimMatched = true;
+                PXR_NS::UsdPrimRange range(stage->GetPrimAtPath(instance.root), PXR_NS::UsdTraverseInstanceProxies());
+                for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+                    // A match covers all below it, so any gprim the walk still reaches is left out.
+                    if (narrowMatches.count(it->GetPath())) {
+                        it.PruneChildren();
+                    } else if (it->IsA<PXR_NS::UsdGeomGprim>()) {
+                        everyGprimMatched = false;
+                        break;
+                    }
+                }
+                // Binding the whole instance then reaches nothing the pattern left out.
+                instance.wholeInstanceMatched = everyGprimMatched;
+            }
+            std::lock_guard<std::mutex> l(_walkMemo->lock);
+            ++_walkMemo->walkCount;
+            _walkMemo->valid = (walkKey != 0);
+            _walkMemo->key = walkKey;
+            _walkMemo->loadSet = args.context.loadSet;
+            _walkMemo->roots = roots;
+            _walkMemo->instances = instances;
+            _walkMemo->skipped = skipped;
+        }
+        // A remembered walk leaves the stage unborrowed, and the checks below read the matches' volumes and the material on it.
+        if ((!roots.empty() || !instances.empty()) && !isBlank(materialPath) && !acquireStage()) {
+            return eStatusFailed;
         }
         if (!skipped.isEmpty()) {
             warnings += tr("These matches lie inside the Materials Scope /%1 and are skipped: %2")
@@ -770,12 +970,52 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             }
             SceneNodeAuthoring::readGeometryProjection(materialPrim, &projection);
         }
+        std::vector<VolumeMissingGrids> boundVolumes;
+        if (!roots.empty() && !isBlank(materialPath) && stage) {
+            std::vector<PXR_NS::SdfPath> boundPaths;
+            for (const RootMatches& matches : roots) {
+                boundPaths.insert(boundPaths.end(), matches.paths.begin(), matches.paths.end());
+            }
+            boundVolumes = findVolumes(stage, boundPaths);
+        }
+        if (!boundVolumes.empty()) {
+            // The material node sees no scene, so the grids it names are checked here, against the volumes it is bound to.
+            PXR_NS::UsdStageRefPtr materialStage = materialConnected ? PXR_NS::UsdStageRefPtr() : stage;
+            SceneQueryPool::Lease materialLease;
+            if (materialConnected && !graftedMaterial.isEmpty()) {
+                std::string leaseError;
+                materialLease = SceneQueryPool::instance().borrow(graftedMaterial, args.context.loadSet, &leaseError);
+                materialStage = materialLease.getStage();
+                if (!materialStage && !leaseError.empty()) {
+                    warnings += tr("The grids the material %1 reads could not be checked against its volumes: %2")
+                                    .arg(QString::fromStdString(materialPath))
+                                    .arg(QString::fromStdString(leaseError));
+                }
+            }
+            std::vector<std::string> gridNames;
+            if (materialStage) {
+                gridNames = getMaterialGridNames(materialStage, PXR_NS::SdfPath(materialPath));
+            }
+            if (!gridNames.empty()) {
+                const std::vector<VolumeMissingGrids> lacking = findVolumesMissingGrids(boundVolumes, gridNames);
+                for (std::size_t i = 0; (i < lacking.size()) && ((int)i < kMaxPathsNamed); ++i) {
+                    warnings += tr("The material %1 reads the grid %2, which the volume %3 does not bind as a field (it binds: %4).")
+                                    .arg(QString::fromStdString(materialPath))
+                                    .arg(QString::fromStdString(joinNames(lacking[i].missing)))
+                                    .arg(QString::fromStdString(lacking[i].volume.GetString()))
+                                    .arg(lacking[i].bound.empty() ? tr("no fields") : QString::fromStdString(joinNames(lacking[i].bound)));
+                }
+                if ((int)lacking.size() > kMaxPathsNamed) {
+                    warnings += tr("%1 more volumes lack a grid the material reads.").arg((int)lacking.size() - kMaxPathsNamed);
+                }
+            }
+        }
         if ((!roots.empty() || !instances.empty()) && !projection.framePrimvar.empty()) {
             SceneLayerEdit range;
             app->getProject()->getFrameRange(&range.firstFrame, &range.lastFrame);
             const double framesPerSecond = app->getProject()->getProjectFrameRate();
             ContentHasher upstreamHasher;
-            upstreamHasher.appendU64(upstream.getStackHash());
+            upstreamHasher.appendU64(upstream.getContentHash());
             SceneNodeAuthoring::appendUpstreamMetadata(upstream, &upstreamHasher);
             const U64 upstreamKey = upstreamHasher.finalize();
             ContentHasher keyHasher;
@@ -813,6 +1053,10 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
                 }
             }
             if (!memoized) {
+                if (!acquireStage()) {
+                    return eStatusFailed;
+                }
+                const utilityProfile::Span timed("assign_material_placement", nodeName);
                 std::shared_ptr<const PXR_NS::SdfPathSet> prototypes;
                 {
                     std::lock_guard<std::mutex> l(_placementMemo->lock);
@@ -1002,7 +1246,12 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
     reads.frameRange = placement->animated;
-    if (!emitSceneLayer(base, reads, author, outputScene, errorMessage)) {
+    bool emitted = false;
+    {
+        const utilityProfile::Span timed("assign_material_emit", nodeName);
+        emitted = emitSceneLayer(base, reads, author, outputScene, errorMessage);
+    }
+    if (!emitted) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;

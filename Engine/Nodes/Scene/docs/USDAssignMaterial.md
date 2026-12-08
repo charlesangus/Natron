@@ -68,5 +68,9 @@ warning. A pattern entry that is not an absolute path, or a Material Path that
 is not an absolute prim path, sets a node error and the scene action fails.
 Relationship targets or connections of the material that lie under no root of
 the Material input are dropped and named in a node warning, as in USDXformPrim.
+A USDVolumeMaterial bound to Volume prims sets a node warning naming each volume
+that does not bind, as a `field:` relationship, a grid the material reads: its
+Density Grid, and its Emission Grid unless Emission Strength is 0 and not animated.
+Volumes inside native instances are not checked.
 
 Tolerance: none recorded.

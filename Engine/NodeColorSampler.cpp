@@ -26,6 +26,8 @@
 #include "NodeColorSampler.h"
 
 #include <algorithm>
+#include <climits>
+#include <cmath>
 #include <list>
 #include <map>
 #include <string>
@@ -37,6 +39,9 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/DeepFlatten.h"
+#include "Engine/DeepImage.h"
+#include "Engine/DeepPixelOps.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/Image.h"
@@ -203,6 +208,7 @@ renderNodeImageImpl(const NodePtr& node,
     // Raw values are camera-native, per-photosite on a mosaic: no RGBA reading of them means anything.
     case eDataKindRaw:
     case eDataKindGeometry:
+    case eDataKindNetwork:
         return ImagePtr();
     case eDataKindImage:
     case eDataKindScene:
@@ -332,10 +338,11 @@ sampleNodeColor(const NodePtr& node,
                 unsigned int mipmapLevel,
                 const RectI& pixelRect,
                 const ImageLayerDesc& layer,
-                float rgba[4])
+                float rgba[4],
+                const AbortableRenderInfoPtr& abortInfo)
 {
     RectI roi;
-    const ImagePtr image = renderNodeImage(node, time, view, mipmapLevel, pixelRect, layer, &roi);
+    const ImagePtr image = renderNodeImage(node, time, view, mipmapLevel, pixelRect, layer, &roi, abortInfo);
     if (!image) {
         return false;
     }
@@ -390,5 +397,129 @@ sampleNodeColor(const NodePtr& node,
 
     return true;
 } // sampleNodeColor
+
+std::optional<std::array<float, 4>>
+sampleNodeInputAt(const NodePtr& node,
+                  int inputNb,
+                  double time,
+                  ViewIdx view,
+                  double x,
+                  double y,
+                  const ImageLayerDesc& layer,
+                  const AbortableRenderInfoPtr& abortInfo)
+{
+    if (!node || !std::isfinite(x) || !std::isfinite(y)) {
+        return std::nullopt;
+    }
+    const NodePtr input = node->getInput(inputNb);
+    if (!input || !input->getEffectInstance()) {
+        return std::nullopt;
+    }
+    const EffectInstancePtr effective = input->getEffectInstance()->getNearestNonDisabled(time);
+    if (!effective) {
+        return std::nullopt;
+    }
+    const NodeMetadataConstPtr metadata = effective->getRenderMetadata(time, view);
+    double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    if (!(par > 0.)) {
+        par = 1.;
+    }
+    const double px = std::floor(x / par);
+    const double py = std::floor(y);
+    if ((px < INT_MIN + 1.) || (px > INT_MAX - 1.) || (py < INT_MIN + 1.) || (py > INT_MAX - 1.)) {
+        return std::nullopt;
+    }
+    const RectI pixel((int)px, (int)py, (int)px + 1, (int)py + 1);
+    std::array<float, 4> rgba;
+    if (!sampleNodeColor(effective->getNode(), time, view, 0, pixel, layer, rgba.data(), abortInfo)) {
+        return std::nullopt;
+    }
+
+    return rgba;
+}
+
+bool
+sampleNodeDeepInputAt(const NodePtr& node,
+                      int inputNb,
+                      double time,
+                      ViewIdx view,
+                      double x,
+                      double y,
+                      std::vector<std::string>* channelNames,
+                      std::vector<DeepSample>* samples,
+                      const AbortableRenderInfoPtr& abortInfoArg)
+{
+    assert(channelNames && samples);
+    if (!node || !std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    const NodePtr input = node->getInput(inputNb);
+    if (!input || !input->getEffectInstance()) {
+        return false;
+    }
+    const EffectInstancePtr effect = input->getEffectInstance()->getNearestNonDisabled(time);
+    if (!effect) {
+        return false;
+    }
+    const NodePtr effectNode = effect->getNode();
+    if (!effectNode || !effectNode->isActivated() || effectNode->hasMandatoryInputDisconnected() || (effectNode->getEffectiveOutputDataKind() != eDataKindDeep)) {
+        return false;
+    }
+    const NodeMetadataConstPtr metadata = effect->getRenderMetadata(time, view);
+    double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    if (!(par > 0.)) {
+        par = 1.;
+    }
+    const double px = std::floor(x / par);
+    const double py = std::floor(y);
+    if ((px < INT_MIN + 1.) || (px > INT_MAX - 1.) || (py < INT_MIN + 1.) || (py > INT_MAX - 1.)) {
+        return false;
+    }
+    const RectI pixel((int)px, (int)py, (int)px + 1, (int)py + 1);
+
+    AbortableRenderInfoPtr abortInfo = abortInfoArg ? abortInfoArg : AbortableRenderInfo::create(false, 0);
+    AbortableThread* isAbortable = dynamic_cast<AbortableThread*>(QThread::currentThread());
+    if (isAbortable) {
+        isAbortable->setAbortInfo(true /*isRenderUserInteraction*/, abortInfo, effect);
+    }
+
+    bool found = false;
+    {
+        ParallelRenderArgsSetter frameRenderArgs(time,
+                                                 view,
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 abortInfo,
+                                                 effectNode,
+                                                 0 /*textureIndex*/,
+                                                 effectNode->getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+        EffectInstance::RenderDeepRoIArgs args(time,
+                                               RenderScale::identity,
+                                               0 /*mipmapLevel*/,
+                                               view,
+                                               false /*byPassCache*/,
+                                               pixel,
+                                               RectD(),
+                                               0 /*caller*/,
+                                               time);
+        DeepImagePtr image;
+        if ((effect->renderDeepRoI(args, &image) == EffectInstance::eRenderRoIRetCodeOk) && image) {
+            channelNames->clear();
+            samples->clear();
+            found = DeepFlatten::getSamplesAtPixel(*image, pixel.x1, pixel.y1, channelNames, samples);
+        }
+    }
+
+    // As renderNodeImageImpl(): only a worker thread's TLS is cleaned up.
+    if (!isMainThread()) {
+        appPTR->getAppTLS()->cleanupTLSForThread();
+    }
+
+    return found;
+} // sampleNodeDeepInputAt
 
 NATRON_NAMESPACE_EXIT

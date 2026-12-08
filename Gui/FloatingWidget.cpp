@@ -34,6 +34,7 @@
 #include <QApplication> // qApp
 
 #include <QScreen>
+#include <QWindow>
 
 #include <QScrollArea>
 #include "Engine/Project.h"
@@ -105,9 +106,9 @@ FloatingWidget::~FloatingWidget()
 }
 
 void
-FloatingWidget::setWidget(QWidget* w)
+FloatingWidget::setWidget(QWidget* w, const QSize& minSize)
 {
-    QSize widgetSize = w->size();
+    QSize widgetSize = w->size().expandedTo(minSize);
 
     assert(w);
     if (_embeddedWidget) {
@@ -118,13 +119,40 @@ FloatingWidget::setWidget(QWidget* w)
     w->setVisible(true);
     w->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
-    QScreen* desktop = QGuiApplication::primaryScreen();
-    assert(desktop != nullptr);
-    QRect geom = desktop->availableGeometry();
+    QScreen* screen = QGuiApplication::screenAt(w->mapToGlobal(w->rect().center()));
+    if (!screen && parentWidget() && parentWidget()->window()->windowHandle()) {
+        screen = parentWidget()->window()->windowHandle()->screen();
+    }
+    if (!screen) {
+        screen = QGuiApplication::primaryScreen();
+    }
+    assert(screen != nullptr);
+    const QRect geom = screen->availableGeometry();
 
-    widgetSize.setWidth( std::min( widgetSize.width(), geom.width() ) );
-    widgetSize.setHeight( std::min( widgetSize.height(), geom.height() ) );
+    // availableGeometry() bounds the window frame, not the client area. Borrow the frame
+    // thickness from the main window, since this one has no frame until it is shown.
+    int frameW = 0;
+    int frameH = 40;
+    if (parentWidget() && parentWidget()->isWindow() && parentWidget()->isVisible()) {
+        const QRect fg = parentWidget()->frameGeometry();
+        const QRect cg = parentWidget()->geometry();
+        frameW = std::max(0, fg.width() - cg.width());
+        frameH = std::max(0, fg.height() - cg.height());
+    }
+
+    widgetSize.setWidth(std::min(widgetSize.width(), geom.width() - frameW));
+    widgetSize.setHeight(std::min(widgetSize.height(), geom.height() - frameH));
     resize(widgetSize);
+
+    // Keep the whole frame, title bar included, on that screen.
+    const QSize outer(widgetSize.width() + frameW, widgetSize.height() + frameH);
+    QPoint topLeft = pos();
+    if (!geom.contains(topLeft) || topLeft.x() + outer.width() > geom.right() + 1
+        || topLeft.y() + outer.height() > geom.bottom() + 1) {
+        topLeft.setX(std::max(geom.left(), std::min(topLeft.x(), geom.right() + 1 - outer.width())));
+        topLeft.setY(std::max(geom.top() + frameH, std::min(topLeft.y(), geom.bottom() + 1 - outer.height() + frameH)));
+        move(topLeft);
+    }
     show();
 }
 

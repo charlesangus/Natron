@@ -58,6 +58,8 @@ struct RotoLayerSerialization;
 struct RotoStrokeCurvesSerialization;
 struct RotoStrokeItemSerialization;
 struct SceneViewSerialization;
+struct ViewerBarsSerialization;
+struct ViewerGroupColourSerialization;
 struct SplitterChildSerialization;
 struct SplitterSerialization;
 struct TemplateImportSerialization;

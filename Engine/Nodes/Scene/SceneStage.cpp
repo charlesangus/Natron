@@ -29,7 +29,9 @@
 #include <chrono>
 #include <condition_variable>
 #include <list>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -42,11 +44,15 @@
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
 #include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/pointInstancer.h>
 
 #include "Engine/FileStampRegistry.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -260,6 +266,141 @@ getPayloadAssets(const PXR_NS::UsdPrim& prim)
 
     return assets;
 }
+// Deep enough for any real nesting of instances, short of a prototype that instances itself.
+constexpr int kMaxFaceCountNesting = 16;
+constexpr std::size_t kFaceCountPollPrims = 4096;
+
+U64
+facesUnder(const PXR_NS::UsdPrim& root,
+           std::map<PXR_NS::SdfPath, U64>* prototypes,
+           const std::function<bool()>& cancelled,
+           int nesting);
+
+U64
+prototypeFaces(const PXR_NS::UsdPrim& prototype,
+               std::map<PXR_NS::SdfPath, U64>* prototypes,
+               const std::function<bool()>& cancelled,
+               int nesting)
+{
+    if (!prototype || (nesting >= kMaxFaceCountNesting)) {
+        return 0;
+    }
+    const std::map<PXR_NS::SdfPath, U64>::const_iterator found = prototypes->find(prototype.GetPath());
+    if (found != prototypes->end()) {
+        return found->second;
+    }
+    const U64 faces = facesUnder(prototype, prototypes, cancelled, nesting + 1);
+    if (!(cancelled && cancelled())) {
+        (*prototypes)[prototype.GetPath()] = faces;
+    }
+
+    return faces;
+}
+
+U64
+facesUnder(const PXR_NS::UsdPrim& root,
+           std::map<PXR_NS::SdfPath, U64>* prototypes,
+           const std::function<bool()>& cancelled,
+           int nesting)
+{
+    U64 faces = 0;
+    std::size_t visited = 0;
+    const PXR_NS::UsdPrimRange range(root, PXR_NS::UsdPrimDefaultPredicate);
+
+    for (PXR_NS::UsdPrimRange::const_iterator it = range.begin(); it != range.end(); ++it) {
+        if (((++visited % kFaceCountPollPrims) == 0) && cancelled && cancelled()) {
+            return faces;
+        }
+        const PXR_NS::UsdPrim& prim = *it;
+        if (prim.IsInstance()) {
+            faces += prototypeFaces(prim.GetPrototype(), prototypes, cancelled, nesting);
+            continue;
+        }
+        if (prim.IsA<PXR_NS::UsdGeomMesh>()) {
+            faces += PXR_NS::UsdGeomMesh(prim).GetFaceCount();
+            continue;
+        }
+        if (!prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
+            continue;
+        }
+        const PXR_NS::UsdGeomPointInstancer instancer(prim);
+        PXR_NS::VtIntArray indices;
+        PXR_NS::SdfPathVector targets;
+        instancer.GetProtoIndicesAttr().Get(&indices);
+        instancer.GetPrototypesRel().GetForwardedTargets(&targets);
+        std::vector<U64> instances(targets.size(), 0);
+        for (const int index : indices) {
+            if ((index >= 0) && (std::size_t(index) < instances.size())) {
+                ++instances[index];
+            }
+        }
+        for (std::size_t k = 0; k < targets.size(); ++k) {
+            if (instances[k] != 0) {
+                faces += instances[k] * prototypeFaces(prim.GetStage()->GetPrimAtPath(targets[k]), prototypes, cancelled, nesting);
+            }
+        }
+        // Its prototypes draw only as its instances.
+        it.PruneChildren();
+    }
+
+    return faces;
+}
+
+// What loading an instance with its descendants brings in.
+struct PrototypePayloads {
+    std::size_t payloads = 0;
+    std::vector<std::string> assets;
+};
+
+/*
+ * Instances sharing a prototype share the load state of every payload below them, so one walk of
+ * the prototype answers for all of them. Cancelled, it returns null and caches nothing.
+ */
+const PrototypePayloads*
+getPrototypePayloads(const PXR_NS::UsdPrim& prototype,
+                     std::map<PXR_NS::SdfPath, PrototypePayloads>* prototypes,
+                     const std::function<bool()>& poll,
+                     int nesting)
+{
+    static const PrototypePayloads none;
+
+    if (!prototype || (nesting >= kMaxFaceCountNesting)) {
+        return &none;
+    }
+    const std::map<PXR_NS::SdfPath, PrototypePayloads>::const_iterator found = prototypes->find(prototype.GetPath());
+    if (found != prototypes->end()) {
+        return &found->second;
+    }
+    PrototypePayloads below;
+    std::set<std::string> assets;
+    const PXR_NS::UsdPrimRange range(prototype, PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract);
+    for (PXR_NS::UsdPrimRange::const_iterator it = range.begin(); it != range.end(); ++it) {
+        if (poll()) {
+            return nullptr;
+        }
+        if (isUnloadedPayload(*it)) {
+            ++below.payloads;
+            const std::vector<std::string> own = getPayloadAssets(*it);
+            assets.insert(own.begin(), own.end());
+            // Its children do not compose until it is loaded.
+            it.PruneChildren();
+        } else if (it->IsInstance()) {
+            const PrototypePayloads* nested = getPrototypePayloads(it->GetPrototype(), prototypes, poll, nesting + 1);
+            if (!nested) {
+                return nullptr;
+            }
+            below.payloads += nested->payloads;
+            assets.insert(nested->assets.begin(), nested->assets.end());
+            it.PruneChildren();
+        }
+    }
+    below.assets.assign(assets.begin(), assets.end());
+
+    PrototypePayloads& cached = (*prototypes)[prototype.GetPath()];
+    cached = std::move(below);
+
+    return &cached;
+}
 } // anonymous namespace
 
 // What the callback SceneTeardown runs once idle shares with the stage.
@@ -272,6 +413,89 @@ struct SceneStage::DeferredLoadsWake {
     // Whether a callback is registered, and whether one has run since the loads were put off.
     std::atomic<bool> waiting { false };
     std::atomic<bool> ready { false };
+};
+
+namespace {
+
+// One listener for every stage, never destroyed: TfNotice::Revoke() does not wait for a delivery
+// already running on the writing thread, so a per-stage listener could be freed under it. A late
+// delivery finds its stage gone from the map and counts nothing.
+class OutsideEditsListener
+    : public PXR_NS::TfWeakBase {
+public:
+    static OutsideEditsListener& instance()
+    {
+        static OutsideEditsListener* listener = new OutsideEditsListener();
+
+        return *listener;
+    }
+
+    PXR_NS::TfNotice::Key add(const PXR_NS::UsdStageRefPtr& stage,
+                              const std::shared_ptr<std::atomic<U64>>& count)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _counts[get_pointer(stage)] = count;
+        }
+
+        return PXR_NS::TfNotice::Register(PXR_NS::TfCreateWeakPtr(this), &OutsideEditsListener::changed, PXR_NS::UsdStageWeakPtr(stage));
+    }
+
+    void remove(const PXR_NS::UsdStage* stage,
+                PXR_NS::TfNotice::Key& key)
+    {
+        PXR_NS::TfNotice::Revoke(key);
+        std::lock_guard<std::mutex> lock(_mutex);
+        _counts.erase(stage);
+    }
+
+private:
+    void changed(const PXR_NS::UsdNotice::ObjectsChanged& notice)
+    {
+        if (!SceneWriteBarrier::isWritingOnThisThread()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(_mutex);
+        const auto found = _counts.find(get_pointer(notice.GetStage()));
+        if (found != _counts.end()) {
+            ++*found->second;
+        }
+    }
+
+    std::mutex _mutex;
+    std::map<const PXR_NS::UsdStage*, std::shared_ptr<std::atomic<U64>>> _counts;
+};
+
+} // namespace
+
+// Counts the changes of the stage a SceneWriteBarrier write makes, on the writing thread: those
+// are edits of shared layers, which the owner's own syncs and loads never are.
+class SceneStage::OutsideEdits {
+public:
+    explicit OutsideEdits(const PXR_NS::UsdStageRefPtr& stage)
+        : _stage(get_pointer(stage))
+        , _count(std::make_shared<std::atomic<U64>>(0))
+    {
+        _key = OutsideEditsListener::instance().add(stage, _count);
+    }
+
+    ~OutsideEdits()
+    {
+        OutsideEditsListener::instance().remove(_stage, _key);
+    }
+
+    OutsideEdits(const OutsideEdits&) = delete;
+    OutsideEdits& operator=(const OutsideEdits&) = delete;
+
+    U64 getCount() const
+    {
+        return _count->load();
+    }
+
+private:
+    const PXR_NS::UsdStage* _stage;
+    std::shared_ptr<std::atomic<U64>> _count;
+    PXR_NS::TfNotice::Key _key;
 };
 
 SceneStage::SceneStage(PXR_NS::UsdStage::InitialLoadSet load)
@@ -290,6 +514,9 @@ SceneStage::SceneStage(PXR_NS::UsdStage::InitialLoadSet load)
     // fields that change.
     SceneOps::writeRootMetadata(_root, _metadata, nullptr);
     _stage = SceneOps::openStage(_root, load);
+    if (_stage) {
+        _outsideEdits.reset(new OutsideEdits(_stage));
+    }
 }
 
 SceneStage::~SceneStage()
@@ -323,6 +550,7 @@ SceneStage::isSyncedTo(const ScenePayload& payload) const
 bool
 SceneStage::sync(const ScenePayload& payload)
 {
+    const utilityProfile::Scope timed(utilityProfile::Stage::SceneStageSync);
     if (!_stage) {
         return false;
     }
@@ -340,19 +568,71 @@ SceneStage::sync(const ScenePayload& payload)
         return false;
     }
 
+    std::vector<std::string> composedSubLayerPaths;
+    std::vector<LineageLayer> lineageLayers;
+    // Each lineage layer to fill, by its index in lineageLayers, and the layer to fill it from.
+    std::vector<std::pair<std::size_t, PXR_NS::SdfLayerRefPtr>> transfers;
+    if (stackChanged) {
+        // A lineage's new layer swapped in as a sublayer resyncs every property it authors
+        // (UsdNotice::ObjectsChanged resynced paths), and Pcp rebuilds the root's layer stack.
+        // TransferContent into the layer already composed diffs the two layers' data instead:
+        // only the fields whose values changed are noticed, as changed info, and identical
+        // content sends no notice at all.
+        const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(payload);
+        composedSubLayerPaths.reserve(layers.size());
+        lineageLayers.reserve(_lineageLayers.size());
+        for (std::vector<SceneLayerEntry>::const_reverse_iterator it = layers.rbegin(); it != layers.rend(); ++it) {
+            const U64 lineage = it->lineage;
+            const auto sameLineage = [lineage](const LineageLayer& other) {
+                return other.lineage == lineage;
+            };
+            if (!lineage || !it->layer || (std::find_if(lineageLayers.begin(), lineageLayers.end(), sameLineage) != lineageLayers.end())) {
+                composedSubLayerPaths.push_back(it->layer ? it->layer->GetIdentifier() : std::string());
+                continue;
+            }
+            const std::vector<LineageLayer>::const_iterator kept = std::find_if(_lineageLayers.begin(), _lineageLayers.end(), sameLineage);
+            LineageLayer composed;
+            if (kept != _lineageLayers.end()) {
+                composed = *kept;
+            } else {
+                composed.lineage = lineage;
+                composed.layer = PXR_NS::SdfLayer::CreateAnonymous("natron-scene-lineage");
+                if (!composed.layer) {
+                    composedSubLayerPaths.push_back(it->layer->GetIdentifier());
+                    continue;
+                }
+            }
+            composedSubLayerPaths.push_back(composed.layer->GetIdentifier());
+            if (composed.source != it->layer) {
+                transfers.push_back(std::make_pair(lineageLayers.size(), it->layer));
+            }
+            lineageLayers.push_back(composed);
+        }
+    }
+
     {
-        // One change block: the stage recomposes once, after both edits, and its notices name
+        // One change block: the stage recomposes once, after every edit, and its notices name
         // only the paths whose opinions changed. SetSubLayerPaths replaces the list; USD diffs
         // the old and new layer stacks itself when it processes the change.
         PXR_NS::SdfChangeBlock block;
-        if (stackChanged) {
+        for (const std::pair<std::size_t, PXR_NS::SdfLayerRefPtr>& transfer : transfers) {
+            LineageLayer& composed = lineageLayers[transfer.first];
+            composed.layer->TransferContent(transfer.second);
+            composed.source = transfer.second;
+            SceneOps::setLayerOwner(composed.layer, SceneOps::getLayerOwner(transfer.second));
+        }
+        if (stackChanged && (composedSubLayerPaths != _composedSubLayerPaths)) {
             std::vector<std::string> rootSubLayers(1, _projections->GetIdentifier());
-            rootSubLayers.insert(rootSubLayers.end(), subLayerPaths.begin(), subLayerPaths.end());
+            rootSubLayers.insert(rootSubLayers.end(), composedSubLayerPaths.begin(), composedSubLayerPaths.end());
             _root->SetSubLayerPaths(rootSubLayers);
         }
         if (metadataChanged) {
             SceneOps::writeRootMetadata(_root, metadata, &_metadata);
         }
+    }
+    if (stackChanged) {
+        _composedSubLayerPaths.swap(composedSubLayerPaths);
+        _lineageLayers.swap(lineageLayers);
     }
 
     // The old payload goes only now: the stage has let go of layers no longer sublayered.
@@ -361,6 +641,22 @@ SceneStage::sync(const ScenePayload& payload)
     _metadata = metadata;
     syncProjections();
     ++_editCount;
+    {
+        // Held loads of prims the new stack no longer composes would keep loading reported stopped.
+        std::lock_guard<std::mutex> lock(_loadMutex);
+        for (std::map<PXR_NS::SdfPath, PendingLoadEnum>::iterator it = _heldLoads.begin(); it != _heldLoads.end();) {
+            if (_stage->GetPrimAtPath(it->first)) {
+                ++it;
+            } else {
+                _heldExclusions.erase(it->first);
+                _loadOrigins.erase(it->first);
+                it = _heldLoads.erase(it);
+            }
+        }
+        for (std::map<PXR_NS::SdfPath, KindRequest>::iterator it = _heldKindRequests.begin(); it != _heldKindRequests.end();) {
+            it = _stage->GetPrimAtPath(it->first) ? std::next(it) : _heldKindRequests.erase(it);
+        }
+    }
 
     return true;
 }
@@ -410,7 +706,7 @@ SceneStage::getCommonBaseLength(const ScenePayload& payload) const
 U64
 SceneStage::getEditCount() const
 {
-    return _editCount;
+    return _editCount + (_outsideEdits ? _outsideEdits->getCount() : 0);
 }
 
 void
@@ -549,8 +845,24 @@ SceneStage::requestLoad(const PXR_NS::SdfPathVector& paths,
 
     for (const PXR_NS::SdfPath& path : paths) {
         if (path.IsAbsoluteRootOrPrimPath()) {
+            bool again = false;
+            for (const std::pair<const PXR_NS::SdfPath, PendingLoadEnum>& held : _heldLoads) {
+                const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::const_iterator origin = _loadOrigins.find(held.first);
+                if ((held.first.HasPrefix(path)) || ((origin != _loadOrigins.end()) && origin->second.HasPrefix(path))) {
+                    again = true;
+                    break;
+                }
+            }
+            if (again) {
+                _overriddenLoads.insert(path);
+            } else {
+                _overriddenLoads.erase(path);
+            }
             _deferredLoads.erase(path);
             _deferredExclusions.erase(path);
+            _loadOrigins.erase(path);
+            _heldLoads.erase(path);
+            _heldExclusions.erase(path);
             _pendingLoads[path] = withDescendants ? ePendingLoadWithDescendants : ePendingLoadOwn;
             if (withDescendants && !excluded.empty()) {
                 _pendingExclusions[path] = PXR_NS::SdfPathSet(excluded.begin(), excluded.end());
@@ -560,6 +872,8 @@ SceneStage::requestLoad(const PXR_NS::SdfPathVector& paths,
             _loadFailures.erase(path);
         }
     }
+    // The admission decides again with what the request changes.
+    releaseHeldLoadsLocked();
 }
 
 void
@@ -571,6 +885,10 @@ SceneStage::requestUnload(const PXR_NS::SdfPathVector& paths)
         if (path.IsAbsoluteRootOrPrimPath()) {
             _deferredLoads.erase(path);
             _deferredExclusions.erase(path);
+            _loadOrigins.erase(path);
+            _heldLoads.erase(path);
+            _heldExclusions.erase(path);
+            _overriddenLoads.erase(path);
             _pendingLoads[path] = ePendingUnload;
             _pendingExclusions.erase(path);
             _loadFailures.erase(path);
@@ -589,8 +907,11 @@ SceneStage::requestLoadToKind(const PXR_NS::SdfPathVector& roots,
             KindRequest& request = _kindRequests[root];
             request = KindRequest();
             request.kind = kind;
+            request.overridden = (_heldKindRequests.erase(root) != 0);
         }
     }
+    // The admission decides again with what the request changes.
+    releaseHeldLoadsLocked();
 }
 
 void
@@ -605,6 +926,7 @@ SceneStage::requestUnloadBelowKind(const PXR_NS::SdfPathVector& roots,
             request = KindRequest();
             request.kind = kind;
             request.unload = true;
+            _heldKindRequests.erase(root);
         }
     }
 }
@@ -617,8 +939,13 @@ SceneStage::cancelPendingLoads()
     _pendingLoads.clear();
     _pendingExclusions.clear();
     _kindRequests.clear();
+    _heldKindRequests.clear();
     _deferredLoads.clear();
     _deferredExclusions.clear();
+    _loadOrigins.clear();
+    _heldLoads.clear();
+    _heldExclusions.clear();
+    _overriddenLoads.clear();
     if (_servicingLoads) {
         _allCancelledWhileServicing = true;
     }
@@ -637,14 +964,99 @@ SceneStage::cancelPendingLoads(const PXR_NS::SdfPathVector& paths)
         }
         _deferredLoads.erase(path);
         _deferredExclusions.erase(path);
+        _overriddenLoads.erase(path);
         const std::map<PXR_NS::SdfPath, KindRequest>::iterator kindFound = _kindRequests.find(path);
         if ((kindFound != _kindRequests.end()) && !kindFound->second.unload) {
             _kindRequests.erase(kindFound);
         }
+        _heldKindRequests.erase(path);
         if (_servicingLoads) {
             _cancelledWhileServicing.insert(path);
         }
     }
+    const PXR_NS::SdfPathSet cancelled(paths.begin(), paths.end());
+    for (std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::iterator it = _loadOrigins.begin(); it != _loadOrigins.end();) {
+        if (cancelled.count(it->second) == 0) {
+            ++it;
+            continue;
+        }
+        _pendingLoads.erase(it->first);
+        _pendingExclusions.erase(it->first);
+        _heldLoads.erase(it->first);
+        _heldExclusions.erase(it->first);
+        it = _loadOrigins.erase(it);
+    }
+}
+
+void
+SceneStage::setLoadChunk(std::size_t payloads)
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    _loadChunk = payloads;
+}
+
+void
+SceneStage::setLoadAdmission(const std::function<bool(bool overridden)>& admit)
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    _loadAdmission = admit;
+}
+
+void
+SceneStage::releaseHeldLoads()
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    releaseHeldLoadsLocked();
+}
+
+void
+SceneStage::releaseHeldLoadsLocked()
+{
+    for (const std::pair<const PXR_NS::SdfPath, PendingLoadEnum>& load : _heldLoads) {
+        if (!_pendingLoads.insert(load).second) {
+            continue;
+        }
+        const std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet>::const_iterator excluded = _heldExclusions.find(load.first);
+        if (excluded != _heldExclusions.end()) {
+            _pendingExclusions[load.first] = excluded->second;
+        }
+    }
+    _heldLoads.clear();
+    _heldExclusions.clear();
+    _kindRequests.insert(_heldKindRequests.begin(), _heldKindRequests.end());
+    _heldKindRequests.clear();
+}
+
+bool
+SceneStage::hasHeldLoads() const
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    return !_heldLoads.empty() || !_heldKindRequests.empty();
+}
+
+void
+SceneStage::takeCommittedLoads(PXR_NS::SdfPathVector* loaded,
+                               PXR_NS::SdfPathVector* unloaded)
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    loaded->clear();
+    unloaded->clear();
+    loaded->swap(_committedLoads);
+    unloaded->swap(_committedUnloads);
+}
+
+void
+SceneStage::getCommittedLoads(PXR_NS::SdfPathVector* paths) const
+{
+    std::lock_guard<std::mutex> lock(_loadMutex);
+
+    *paths = _committedLoads;
+    paths->insert(paths->end(), _committedUnloads.begin(), _committedUnloads.end());
 }
 
 bool
@@ -706,15 +1118,86 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
 {
     std::map<PXR_NS::SdfPath, PendingLoadEnum> batch;
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet> exclusions;
+    // The request each request of the batch came from, itself for one made with requestLoad().
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> origins;
     std::map<PXR_NS::SdfPath, KindRequest> kindRequests;
+    std::size_t chunk = 0;
+    std::function<bool(bool overridden)> admit;
+    bool followUpsPending = false;
+    bool overriddenPending = false;
+    {
+        std::lock_guard<std::mutex> lock(_loadMutex);
+        admit = _loadAdmission;
+        PXR_NS::SdfPathSet stillOverridden;
+        for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& origin : _loadOrigins) {
+            const bool overridden = _overriddenLoads.count(origin.second) != 0;
+            if (overridden) {
+                stillOverridden.insert(origin.second);
+            }
+            if (_pendingLoads.count(origin.first) != 0) {
+                (overridden ? overriddenPending : followUpsPending) = true;
+            }
+        }
+        for (const std::pair<const PXR_NS::SdfPath, KindRequest>& request : _kindRequests) {
+            if (request.second.followUp && !request.second.unload) {
+                (request.second.overridden ? overriddenPending : followUpsPending) = true;
+            }
+        }
+        // An override lasts as long as loads of its request remain.
+        for (const PXR_NS::SdfPath& path : _overriddenLoads) {
+            if (_pendingLoads.count(path) != 0) {
+                stillOverridden.insert(path);
+            }
+        }
+        _overriddenLoads.swap(stillOverridden);
+    }
+    const bool admitted = !followUpsPending || !admit || admit(false);
+    const bool overriddenAdmitted = !overriddenPending || !admit || admit(true);
     {
         std::lock_guard<std::mutex> lock(_loadMutex);
         takeReadyDeferredLoads();
+        if (!admitted || !overriddenAdmitted) {
+            for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& origin : _loadOrigins) {
+                const std::map<PXR_NS::SdfPath, PendingLoadEnum>::iterator pending = _pendingLoads.find(origin.first);
+                if (pending == _pendingLoads.end()) {
+                    continue;
+                }
+                if ((_overriddenLoads.count(origin.second) != 0) ? overriddenAdmitted : admitted) {
+                    continue;
+                }
+                _heldLoads[origin.first] = pending->second;
+                _pendingLoads.erase(pending);
+                const std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet>::iterator excluded = _pendingExclusions.find(origin.first);
+                if (excluded != _pendingExclusions.end()) {
+                    _heldExclusions[origin.first] = std::move(excluded->second);
+                    _pendingExclusions.erase(excluded);
+                }
+            }
+            for (std::map<PXR_NS::SdfPath, KindRequest>::iterator it = _kindRequests.begin(); it != _kindRequests.end();) {
+                const KindRequest& request = it->second;
+                if (!request.followUp || request.unload || (request.overridden ? overriddenAdmitted : admitted)) {
+                    ++it;
+                    continue;
+                }
+                _heldKindRequests[it->first] = request;
+                it = _kindRequests.erase(it);
+            }
+        }
         if (_pendingLoads.empty() && _kindRequests.empty()) {
             return false;
         }
         batch.swap(_pendingLoads);
         exclusions.swap(_pendingExclusions);
+        for (const std::pair<const PXR_NS::SdfPath, PendingLoadEnum>& request : batch) {
+            const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::iterator origin = _loadOrigins.find(request.first);
+            if (origin == _loadOrigins.end()) {
+                origins[request.first] = request.first;
+            } else {
+                origins[request.first] = origin->second;
+                _loadOrigins.erase(origin);
+            }
+        }
+        chunk = _loadChunk;
         kindRequests.swap(_kindRequests);
         _cancelledWhileServicing.clear();
         _allCancelledWhileServicing = false;
@@ -751,9 +1234,22 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
     std::map<PXR_NS::SdfPath, SplitLoad> splitLoads;
     // The request whose walk found each payload a load with descendants names.
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> foundBy;
+    // The payloads found past the chunk, asked for with their descendants once the walk is done.
+    std::map<PXR_NS::SdfPath, SplitLoad> pastChunk;
+    // The instances loaded with their descendants for the payloads of their prototype, whose
+    // assets are those payloads' and not their own.
+    PXR_NS::SdfPathSet instanceLoads;
+    std::size_t taken = 0;
+    const auto originOf = [&origins](const PXR_NS::SdfPath& request) {
+        const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::const_iterator found = origins.find(request);
+
+        return (found != origins.end()) ? found->second : request;
+    };
     // The root of the kind request whose walk found each payload it loads, which walks again once
     // they are loaded.
     std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> kindLoads;
+    // The kind requests whose walks found more than the chunk had room for.
+    PXR_NS::SdfPathSet kindMore;
     // The kind requests as they were taken, put back as they were if the batch is.
     const std::map<PXR_NS::SdfPath, KindRequest> takenKindRequests = kindRequests;
     U64 composition = 0;
@@ -763,6 +1259,10 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
         composition = _editCount;
         rules = _stage->GetLoadRules();
         std::size_t visited = 0;
+        const std::function<bool()> poll = [&visited, &isCancelled]() { return ((++visited % kCancelPollPrims) == 0) && isCancelled(); };
+        std::map<PXR_NS::SdfPath, PrototypePayloads> prototypes;
+        // The prototypes whose nested payloads this batch has charged to the chunk.
+        PXR_NS::SdfPathSet charged;
         for (const std::pair<const PXR_NS::SdfPath, PendingLoadEnum>& request : batch) {
             const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(request.first);
             if (!prim) {
@@ -775,16 +1275,28 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
             case ePendingLoadOwn:
                 if (isUnloadedPayload(prim)) {
                     opened.ownLoads[request.first] = getPayloadAssets(prim);
+                    ++taken;
                 }
                 break;
             case ePendingLoadWithDescendants: {
                 const std::map<PXR_NS::SdfPath, PXR_NS::SdfPathSet>::const_iterator excludedFound = exclusions.find(request.first);
                 const PXR_NS::SdfPathSet noExclusions;
                 const PXR_NS::SdfPathSet& excluded = (excludedFound != exclusions.end()) ? excludedFound->second : noExclusions;
-                // The predicate leaves IsLoaded out, or the walk would not see what it looks for.
-                const PXR_NS::UsdPrimRange range(prim, PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract);
+                // SdfPath order puts a path's descendants right after it.
+                const auto excludedBelow = [&excluded](const PXR_NS::SdfPath& path) {
+                    PXR_NS::SdfPathSet below;
+                    for (PXR_NS::SdfPathSet::const_iterator candidate = excluded.upper_bound(path); (candidate != excluded.end()) && candidate->HasPrefix(path); ++candidate) {
+                        below.insert(*candidate);
+                    }
+
+                    return below;
+                };
+                // The predicate leaves IsLoaded out, or the walk would not see what it looks for. It
+                // goes into an instance only for the exclusions below it, which take loading its
+                // nested payloads at their instance proxy paths, one instance at a time.
+                const PXR_NS::UsdPrimRange range(prim, PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract));
                 for (PXR_NS::UsdPrimRange::const_iterator it = range.begin(); it != range.end(); ++it) {
-                    if (((++visited % kCancelPollPrims) == 0) && isCancelled()) {
+                    if (poll()) {
                         walkCancelled = true;
 
                         return;
@@ -795,13 +1307,17 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                         continue;
                     }
                     if (isUnloadedPayload(*it)) {
-                        // SdfPath order puts a path's descendants right after it.
-                        PXR_NS::SdfPathSet below;
-                        for (PXR_NS::SdfPathSet::const_iterator candidate = excluded.upper_bound(path); (candidate != excluded.end()) && candidate->HasPrefix(path); ++candidate) {
-                            below.insert(*candidate);
-                        }
+                        PXR_NS::SdfPathSet below = excludedBelow(path);
                         foundBy[path] = request.first;
-                        if (below.empty()) {
+                        if (chunk != 0) {
+                            if (taken < chunk) {
+                                ++taken;
+                                opened.ownLoads[path] = getPayloadAssets(*it);
+                                splitLoads[path] = SplitLoad { request.first, std::move(below) };
+                            } else {
+                                pastChunk[path] = SplitLoad { request.first, std::move(below) };
+                            }
+                        } else if (below.empty()) {
                             opened.descendantLoads[path] = getPayloadAssets(*it);
                         } else {
                             // Loading its nested payloads would load the excluded ones too.
@@ -810,6 +1326,40 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                         }
                         // Its children do not compose until it is loaded.
                         it.PruneChildren();
+                    } else if (it->IsInstance()) {
+                        const PXR_NS::UsdPrim prototype = it->GetPrototype();
+                        const PrototypePayloads* nested = getPrototypePayloads(prototype, &prototypes, poll, 0);
+                        if (!nested) {
+                            walkCancelled = true;
+
+                            return;
+                        }
+                        if ((nested->payloads != 0) && !excludedBelow(path).empty()) {
+                            continue;
+                        }
+                        it.PruneChildren();
+                        if (nested->payloads == 0) {
+                            continue;
+                        }
+                        /*
+                         * Loaded at its root with its descendants, an instance's relative load rules
+                         * are those of every other instance so loaded, which then share one
+                         * prototype. The files a prototype's payloads open are read once a batch,
+                         * so its first instance charges them to the chunk and the others of the
+                         * batch come with it, recomposed and instanced again in one commit.
+                         */
+                        foundBy[path] = request.first;
+                        const bool first = (charged.count(prototype.GetPath()) == 0);
+                        if (first && (chunk != 0) && (taken >= chunk)) {
+                            pastChunk[path] = SplitLoad { request.first, PXR_NS::SdfPathSet() };
+                            continue;
+                        }
+                        if (first) {
+                            charged.insert(prototype.GetPath());
+                            taken += nested->payloads;
+                        }
+                        opened.descendantLoads[path] = nested->assets;
+                        instanceLoads.insert(path);
                     }
                 }
                 break;
@@ -843,16 +1393,40 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                 if ((request.second.asked.count(path) != 0) || (opened.descendantLoads.count(path) != 0)) {
                     continue;
                 }
+                const bool taking = (opened.ownLoads.count(path) == 0);
+                if (taking && (chunk != 0) && (taken >= chunk)) {
+                    kindMore.insert(request.first);
+                    continue;
+                }
                 request.second.asked.insert(path);
                 kindLoads[path] = request.first;
-                if (opened.ownLoads.count(path) == 0) {
+                if (taking) {
                     opened.ownLoads[path] = getPayloadAssets(_stage->GetPrimAtPath(path));
+                    ++taken;
                 }
             }
         }
     });
     if (walkCancelled) {
         return true;
+    }
+    if (!pastChunk.empty()) {
+        std::lock_guard<std::mutex> lock(_loadMutex);
+        if (!_allCancelledWhileServicing) {
+            for (std::pair<const PXR_NS::SdfPath, SplitLoad>& past : pastChunk) {
+                const PXR_NS::SdfPath origin = originOf(past.second.request);
+                if ((_cancelledWhileServicing.count(origin) != 0) || (_cancelledWhileServicing.count(past.second.request) != 0) || (_pendingLoads.count(past.first) != 0)) {
+                    continue;
+                }
+                _pendingLoads[past.first] = ePendingLoadWithDescendants;
+                if (past.second.excluded.empty()) {
+                    _pendingExclusions.erase(past.first);
+                } else {
+                    _pendingExclusions[past.first] = std::move(past.second.excluded);
+                }
+                _loadOrigins[past.first] = origin;
+            }
+        }
     }
 
     if (!cancelled) {
@@ -937,8 +1511,37 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
             });
         }
     }
+    // Puts back the kind requests with more to walk: those this batch loaded for when loaded is
+    // true, and those the chunk left payloads of. A cancel of one or a newer one at its root says
+    // otherwise.
+    const auto putBackKindRequests = [&](bool loaded) {
+        std::lock_guard<std::mutex> lock(_loadMutex);
+        if (_allCancelledWhileServicing) {
+            return;
+        }
+        PXR_NS::SdfPathSet roots = kindMore;
+        if (loaded) {
+            for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& load : kindLoads) {
+                roots.insert(load.second);
+            }
+        }
+        for (const PXR_NS::SdfPath& root : roots) {
+            const std::map<PXR_NS::SdfPath, KindRequest>::const_iterator request = kindRequests.find(root);
+            if ((request == kindRequests.end()) || (_cancelledWhileServicing.count(root) != 0)) {
+                continue;
+            }
+            KindRequest again = request->second;
+            if (loaded && std::any_of(kindLoads.begin(), kindLoads.end(), [&root](const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& load) { return load.second == root; })) {
+                again.followUp = true;
+            }
+            _kindRequests.insert(std::make_pair(root, again));
+        }
+    };
     PXR_NS::SdfPathSet& ownPaths = opened.ownPaths;
     PXR_NS::SdfPathSet& descendantPaths = opened.descendantPaths;
+    if (ownPaths.empty() && descendantPaths.empty() && unloads.empty() && !isCancelled()) {
+        putBackKindRequests(false);
+    }
     if ((ownPaths.empty() && descendantPaths.empty() && unloads.empty()) || isCancelled()) {
         return true;
     }
@@ -969,13 +1572,22 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
         // A sync while the files were opening may have taken a prim away, or composed another
         // payload at its path, which was not asked for there and whose files are not open.
         const bool recomposed = (_editCount != composition);
-        const auto keepComposed = [this, recomposed](PXR_NS::SdfPathSet* paths, const PathAssets* assets) {
+        std::map<PXR_NS::SdfPath, PrototypePayloads> composedPrototypes;
+        const std::function<bool()> never = []() { return false; };
+        const auto composedAssets = [&](const PXR_NS::UsdPrim& prim, const PXR_NS::SdfPath& path) {
+            if (instanceLoads.count(path) == 0) {
+                return getPayloadAssets(prim);
+            }
+
+            return prim.IsInstance() ? getPrototypePayloads(prim.GetPrototype(), &composedPrototypes, never, 0)->assets : std::vector<std::string>();
+        };
+        const auto keepComposed = [this, recomposed, &composedAssets](PXR_NS::SdfPathSet* paths, const PathAssets* assets) {
             for (PXR_NS::SdfPathSet::iterator it = paths->begin(); it != paths->end();) {
                 const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(*it);
                 bool keep = bool(prim);
                 if (keep && recomposed && assets) {
                     const PathAssets::const_iterator found = assets->find(*it);
-                    keep = (found != assets->end()) && (getPayloadAssets(prim) == found->second);
+                    keep = (found != assets->end()) && (composedAssets(prim, *it) == found->second);
                 }
                 it = keep ? std::next(it) : paths->erase(it);
             }
@@ -993,6 +1605,12 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
         }
         _lastLoadHoldMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     });
+    if (!requeue) {
+        std::lock_guard<std::mutex> lock(_loadMutex);
+        _committedLoads.insert(_committedLoads.end(), descendantPaths.begin(), descendantPaths.end());
+        _committedLoads.insert(_committedLoads.end(), ownPaths.begin(), ownPaths.end());
+        _committedUnloads.insert(_committedUnloads.end(), unloads.begin(), unloads.end());
+    }
     if (requeue) {
         std::lock_guard<std::mutex> lock(_loadMutex);
         if (!_allCancelledWhileServicing) {
@@ -1009,6 +1627,10 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                 if (excluded != exclusions.end()) {
                     _pendingExclusions[request.first] = excluded->second;
                 }
+                const PXR_NS::SdfPath origin = originOf(request.first);
+                if (origin != request.first) {
+                    _loadOrigins[request.first] = origin;
+                }
             }
             for (const std::pair<const PXR_NS::SdfPath, KindRequest>& request : takenKindRequests) {
                 if (request.second.unload || (_cancelledWhileServicing.count(request.first) == 0)) {
@@ -1016,18 +1638,8 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                 }
             }
         }
-    } else if (!kindLoads.empty()) {
-        std::lock_guard<std::mutex> lock(_loadMutex);
-        if (!_allCancelledWhileServicing) {
-            for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPath>& load : kindLoads) {
-                // A cancel of the request or a newer one at its root says otherwise.
-                const std::map<PXR_NS::SdfPath, KindRequest>::const_iterator request = kindRequests.find(load.second);
-                if ((request == kindRequests.end()) || (_cancelledWhileServicing.count(load.second) != 0)) {
-                    continue;
-                }
-                _kindRequests.insert(*request);
-            }
-        }
+    } else {
+        putBackKindRequests(true);
     }
     if (!requeue && !splitLoads.empty()) {
         std::lock_guard<std::mutex> lock(_loadMutex);
@@ -1036,12 +1648,20 @@ SceneStage::serviceLoads(const LockedSection& readLocked,
                 // A load that failed or went, a cancel of the payload or of the request that found it,
                 // or a newer request for either, says otherwise. A newer request for the one that
                 // found it walks again, past the payload now loaded, with its own exclusions.
+                const PXR_NS::SdfPath origin = originOf(split.second.request);
                 if ((ownPaths.count(split.first) == 0) || (_cancelledWhileServicing.count(split.first) != 0) || (_cancelledWhileServicing.count(split.second.request) != 0)
-                    || (_pendingLoads.count(split.first) != 0) || (_pendingLoads.count(split.second.request) != 0)) {
+                    || (_cancelledWhileServicing.count(origin) != 0) || (_pendingLoads.count(split.first) != 0) || (_pendingLoads.count(split.second.request) != 0)) {
                     continue;
                 }
                 _pendingLoads[split.first] = ePendingLoadWithDescendants;
-                _pendingExclusions[split.first] = std::move(split.second.excluded);
+                if (split.second.excluded.empty()) {
+                    _pendingExclusions.erase(split.first);
+                } else {
+                    _pendingExclusions[split.first] = std::move(split.second.excluded);
+                }
+                if (origin != split.first) {
+                    _loadOrigins[split.first] = origin;
+                }
             }
         }
     }
@@ -1062,6 +1682,7 @@ SceneStage::applyLoadSet(const SceneLoadSetPtr& loadSet)
     if (!SceneOps::applyLoadSet(_stage, loadSet.get())) {
         return false;
     }
+    ++_loadSetApplyCount;
     ++_loadEditCount;
 
     return true;
@@ -1091,6 +1712,12 @@ U64
 SceneStage::getLoadEditCount() const
 {
     return _loadEditCount;
+}
+
+U64
+SceneStage::getLoadSetApplyCount() const
+{
+    return _loadSetApplyCount;
 }
 
 double
@@ -1143,6 +1770,14 @@ SceneStage::syncTo(const SceneStageSnapshot& snapshot)
     }
 
     return edited;
+}
+
+U64
+sceneFacesUnder(const PXR_NS::UsdPrim& root,
+                std::map<PXR_NS::SdfPath, U64>* prototypes,
+                const std::function<bool()>& cancelled)
+{
+    return root ? facesUnder(root, prototypes, cancelled, 0) : 0;
 }
 
 NATRON_NAMESPACE_EXIT

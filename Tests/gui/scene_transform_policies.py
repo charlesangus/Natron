@@ -9,15 +9,16 @@ Checks, per policy:
   0 Owner, Else Edit Node: dragging the light writes Key's translate and adds no node; the change,
     in Rig's turned space, moves the light along world X (the local delta is 30 degrees off X); one
     Edit > Undo restores Key's translate exactly. Dragging the box (no owner) inserts a
-    USDEditTransform between Merge and the Viewer with pattern /World/Box; one Undo removes it and
+    USDEditTransform between Merge and the Viewer with pattern /World/Box and opens its settings
+    panel; a second drag edits that node rather than adding another; Undo twice removes it and
     reconnects the Viewer to Merge.
   0 Owner, Else Edit Node, behind a USDEditTransform Shadow (pattern /Rig/Key, between Merge and
     the Viewer): in Replace mode it discards Key's transform, so dragging the light writes Shadow's
     translate, leaves Key alone and adds no node; one Undo restores Shadow. In Append mode the drag
     writes Key again. Shadow is then deleted.
   2 Always Edit Node: dragging the light inserts a USDEditTransform after Merge with pattern
-    /Rig/Key and leaves Key alone; a second drag of the same selection reuses it (it is the viewed
-    node); Undo twice restores the graph.
+    /Rig/Key, opens its panel and leaves Key alone; a second drag of the same selection reuses it;
+    Undo twice restores the graph.
   1 Open Edit Node: with the settings panel of a USDEditTransform Open (pattern empty, between
     Merge and the Viewer) shown, dragging the light writes Open's translate and adds /Rig/Key to its
     pattern; one Undo restores both.
@@ -294,8 +295,19 @@ try:
             check(viewer_input() == node.getScriptName(), "the Viewer now shows it")
             source = node.getInput(0)
             check(source is not None and source.getScriptName() == "Merge", "it is inserted after Merge")
+            ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
+            check(ok, "the drag opens the created node's settings panel")
         ok = yield from wait_scene()
         save_shots("scene-policy-edit-node")
+        if len(created) == 1:
+            first = created[0].getParam("translate").getValue(0)
+            require(drag_x(v), "the X arrow is drawn on the box after the first drag")
+            again = edit_nodes()
+            check(len(again) == 1, "a second drag of the box edits the node whose panel the first opened (%d nodes)" % len(again))
+            check(abs(created[0].getParam("translate").getValue(0) - first) > 1e-3, "and moves it further")
+            check(edit_undo(), "Edit > Undo undoes the second drag")
+            check(abs(created[0].getParam("translate").getValue(0) - first) < 1e-9, "which restores the first drag's value")
+            ok = yield from wait_scene()
         check(edit_undo(), "Edit > Undo is enabled after the drag")
         ok = yield ("until", lambda: edit_nodes() == [], POLL_TIMEOUT_S)
         check(ok, "one Undo removes the created node")
@@ -315,6 +327,8 @@ try:
         ok = yield from wait_scene()
         save_shots("scene-policy-always")
         if created:
+            ok = yield ("until", lambda: panel_of(created[0]) is not None, POLL_TIMEOUT_S)
+            check(ok, "the drag opens the created node's settings panel")
             first = created[0].getParam("translate").getValue(0)
             require(drag_x(v), "the X arrow is drawn after the first drag")
             again = edit_nodes()

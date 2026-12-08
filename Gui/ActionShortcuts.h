@@ -441,6 +441,12 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DScaleTool "scaleTool"
 #define kShortcutDescActionViewer3DScaleTool "Scale Tool"
 
+#define kShortcutIDActionViewer3DTransformTool "transformTool"
+#define kShortcutDescActionViewer3DTransformTool "Transform Tool"
+
+#define kShortcutIDActionViewer3DNodeHandleTool "nodeHandleTool"
+#define kShortcutDescActionViewer3DNodeHandleTool "Node Handle Tool"
+
 #define kShortcutIDActionViewer3DCycleTool "cycleTransformTool"
 #define kShortcutDescActionViewer3DCycleTool "Cycle Transform Tool"
 
@@ -449,6 +455,30 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DTogglePivot "toggleTransformPivot"
 #define kShortcutDescActionViewer3DTogglePivot "Toggle Selection Centre/Current Prim Pivot"
+
+#define kShortcutIDActionViewer3DTogglePivotMode "togglePivotMode"
+#define kShortcutDescActionViewer3DTogglePivotMode "Toggle Pivot Mode"
+
+#define kShortcutIDActionViewer3DHandleBigger "transformHandleBigger"
+#define kShortcutDescActionViewer3DHandleBigger "Bigger Transform Handle"
+
+#define kShortcutIDActionViewer3DHandleSmaller "transformHandleSmaller"
+#define kShortcutDescActionViewer3DHandleSmaller "Smaller Transform Handle"
+
+#define kShortcutIDActionViewer3DTogglePersistent "togglePersistentHandle"
+#define kShortcutDescActionViewer3DTogglePersistent "Toggle Persistent Handle"
+
+#define kShortcutIDActionViewer3DToggleDetach "toggleDetachedHandle"
+#define kShortcutDescActionViewer3DToggleDetach "Toggle Detached Handle"
+
+#define kShortcutIDActionViewer3DKeyTransform "keyTransform"
+#define kShortcutDescActionViewer3DKeyTransform "Key Transform"
+
+#define kShortcutIDActionViewer3DToggleSnap "toggleSnap"
+#define kShortcutDescActionViewer3DToggleSnap "Toggle Snapping"
+
+#define kShortcutIDActionViewer3DSnapHold "snapHold"
+#define kShortcutDescActionViewer3DSnapHold "Snap (Hold)"
 
 #define kShortcutIDActionViewer3DSetSelectionOnNode "setSelectionOnCurrentNode"
 #define kShortcutDescActionViewer3DSetSelectionOnNode "Set Selection on Current Node"
@@ -509,6 +539,9 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DReselect "geoReselect"
 #define kShortcutDescActionViewer3DReselect "Reselect for Current Node"
+
+#define kShortcutIDActionViewer3DPatternSelect "geoPatternSelect"
+#define kShortcutDescActionViewer3DPatternSelect "Select by Pattern"
 
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"
@@ -1129,6 +1162,13 @@ bool mouseGesturesOverlap(MouseGestureEnum a, MouseGestureEnum b);
 // The modifiers a mouse binding is matched on: Control, Alt, Shift and Meta of modifiers, plus
 // kShortcutModifierSpace when spaceHeld.
 Qt::KeyboardModifiers mouseBindingModifiers(Qt::KeyboardModifiers modifiers, bool spaceHeld);
+
+// Whether a mouse binding of the 3D viewer needs Space held.
+bool viewer3DMouseBindingsUseSpace();
+
+// Whether the 3D viewer's mouse action actionID is bound to button with modifiers. Without the GUI
+// application manager, as in tests, the default navigation preset's bindings are matched instead.
+bool viewer3DMatchesMouseBinding(const char* actionID, Qt::KeyboardModifiers modifiers, Qt::MouseButton button);
 
 // A binding as the shortcut editor shows it, such as "Alt+LeftButton", "Space+MiddleButton" or
 // "Ctrl+Wheel".

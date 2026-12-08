@@ -141,6 +141,47 @@ public:
     bool isSuperseded() const;
 
     /**
+     * @brief Lets a progressive renderer return a partial frame for this request instead of
+     * rendering to convergence; the requester then asks again until the frame converges. Set by
+     * the viewer on current-frame and playback requests, never on writers or previews.
+     **/
+    void setAcceptsRefinement();
+
+    bool acceptsRefinement() const;
+
+    /**
+     * @brief Marks this request as a frame of the viewer's playback. A renderer that refines returns at most one
+     * pass for it, and only where it is set to show playback that way; the viewer asks for no pass after it.
+     **/
+    void setPlaybackFrame();
+
+    bool isPlaybackFrame() const;
+
+    /**
+     * @brief Called by a renderer that returned a partial frame under acceptsRefinement(), so the
+     * requester knows the output is not final and must not be cached. Cannot be reversed. The
+     * source's output and the outputs of the nodes downstream of it count as refining. samples and
+     * targetSamples are what the pass holds and what the final frame will, -1 where unknown; a later
+     * call for the same source replaces them.
+     **/
+    void markRefining(const Node* source,
+                      int samples = -1,
+                      int targetSamples = -1);
+
+    bool isRefining() const;
+
+    // Whether node itself returned a partial pass in this request, marked through markRefining(node).
+    bool isRefiningSource(const Node* node) const;
+
+    // The counts node gave markRefining() in this request; false where it marked none.
+    bool refiningSamples(const Node* node,
+                         int* samples,
+                         int* targetSamples) const;
+
+    // Whether effect's output in this request is not final: effect or a node upstream of it was marked refining.
+    bool isRefiningOutputOf(const EffectInstance* effect) const;
+
+    /**
      * @brief Registers the thread as part of this render request. Whenever AbortableThread::setAbortInfo is called, the thread is automatically registered
      * in this class as to be part of this render. This is used to monitor running threads for a specific render and to know if a thread has stalled when
      * the user called setAborted()
@@ -176,6 +217,29 @@ public:
 private:
 
     std::unique_ptr<AbortableRenderInfoPrivate> _imp;
+};
+
+/**
+ * @brief The requests of the two viewer textures whose refining pass was shown and whose next pass is not asked for
+ * yet. Holds them strongly: the render that showed a pass lets go of its request as soon as the frame is on screen,
+ * often before the follow-up runs, and a request nothing holds any more still wants its next pass. Not thread safe.
+ **/
+class RefinementFollowUp {
+public:
+    /**
+     * @brief Notes that the pass of info for textureIndex was shown. Returns true when no follow-up was pending, in
+     * which case the caller schedules one call to take().
+     **/
+    bool note(int textureIndex, const AbortableRenderInfoPtr& info);
+
+    /**
+     * @brief Clears what was noted, returning whether any of it is still the latest request of its texture.
+     **/
+    bool take();
+
+private:
+    AbortableRenderInfoPtr _pending[2];
+    bool _scheduled = false;
 };
 
 NATRON_NAMESPACE_EXIT

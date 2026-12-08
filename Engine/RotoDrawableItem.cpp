@@ -49,6 +49,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/CoonsRegularization.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/FeatherPoint.h"
 #include "Engine/Format.h"
 #include "Engine/Hash64.h"
@@ -756,13 +757,29 @@ RotoDrawableItem::isMaskFrameInvariant(U64 contentHash) const
 
 namespace {
 
-// A single keyframe holds its value at every frame, so only a second one makes a knob vary. A
-// knob keeps one curve per dimension for every view, so view 0's count is every view's.
+// A knob keeps one curve per dimension for every view, so view 0's curve is every view's.
 bool
 knobVariesOverFrames(const KnobIPtr& knob)
 {
+    if (!knob->canAnimate()) {
+        return false;
+    }
     for (int i = 0; i < knob->getDimension(); ++i) {
-        if (knob->getKeyFramesCount(ViewIdx(0), i) > 1) {
+        const CurvePtr curve = knob->getCurve(ViewIdx(0), i, true);
+        if (curve && !curve->isConstant()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+pointVariesOverFrames(const BezierCP& point)
+{
+    const CurvePtr curves[] = { point.getXCurve(), point.getYCurve(), point.getLeftXCurve(), point.getLeftYCurve(), point.getRightXCurve(), point.getRightYCurve() };
+    for (const CurvePtr& curve : curves) {
+        if (curve && !curve->isConstant()) {
             return true;
         }
     }
@@ -796,19 +813,42 @@ RotoDrawableItem::computeMaskFrameInvariant() const
         }
         const std::list<BezierCPPtr> points = isBezier->getControlPoints_mt_safe(false);
         for (std::list<BezierCPPtr>::const_iterator it = points.begin(); it != points.end(); ++it) {
-            if ((*it)->getKeyframesCount(false) > 1) {
+            if (pointVariesOverFrames(**it)) {
                 return false;
             }
         }
         const std::list<BezierCPPtr> feathers = isBezier->getFeatherPoints_mt_safe(false);
         for (std::list<BezierCPPtr>::const_iterator it = feathers.begin(); it != feathers.end(); ++it) {
-            if ((*it)->getKeyframesCount(false) > 1) {
+            if (pointVariesOverFrames(**it)) {
                 return false;
             }
         }
     }
 
     return true;
+}
+
+bool
+RotoDrawableItem::isFrameInvariant() const
+{
+    if (!isMaskFrameInvariant()) {
+        return false;
+    }
+    if (!isGloballyActivated()) {
+        return true;
+    }
+    const KnobIPtr lifetimeKnobs[] = { _imp->lifeTime, _imp->lifeTimeFrame, _imp->activated };
+    for (const KnobIPtr& knob : lifetimeKnobs) {
+        bool hasExpression = false;
+        bool readsOutsideKnob = false;
+        knob->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
+        if (hasExpression || readsOutsideKnob || knobVariesOverFrames(knob)) {
+            return false;
+        }
+    }
+    const int lifetime = _imp->lifeTime->getValue();
+
+    return (lifetime == eRotoPaintItemLifeTimeTypeAll) || (lifetime == eRotoPaintItemLifeTimeTypeCustom);
 }
 
 NodePtr

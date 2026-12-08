@@ -3,6 +3,7 @@
 #include "GpuSizeClass.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -32,7 +33,15 @@ namespace {
 
     constexpr uint64_t kPoisonTimeoutNs = 30'000'000'000ull;
 
+    std::atomic<uint64_t> gQuarantinedInProcess { 0 };
+
 } // namespace
+
+uint64_t
+GpuBufferPool::quarantinedBuffersInProcess()
+{
+    return gQuarantinedInProcess.load(std::memory_order_relaxed);
+}
 
 void
 GpuBufferHandle::touch() const
@@ -77,6 +86,8 @@ GpuBufferPool::~GpuBufferPool()
     dev_.finishRetiring();
     returnQuarantined();
     trim();
+    std::lock_guard<std::mutex> lock(mutex_);
+    gQuarantinedInProcess.fetch_sub(quarantine_.size(), std::memory_order_relaxed);
 }
 
 VkDeviceSize
@@ -179,6 +190,7 @@ GpuBufferPool::returnQuarantined()
             doomed.push_back(std::move(it->buffer));
         }
         it = quarantine_.erase(it);
+        gQuarantinedInProcess.fetch_sub(1, std::memory_order_relaxed);
     }
 }
 
@@ -285,7 +297,8 @@ GpuBufferPool::acquire(VkDeviceSize size, GpuBufferHandle& out)
             GpuBuffer buf;
             allocations_.fetch_add(1, std::memory_order_relaxed);
             const VkBufferUsageFlags usage
-                = kGpuBufferDefaultUsage | (dev_.supportsRayQuery() ? kGpuBufferRayQueryUsage : 0);
+                = kGpuBufferDefaultUsage | (dev_.supportsRayQuery() ? kGpuBufferRayQueryUsage : 0)
+                | (dev_.supportsConditionalRendering() ? VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT : 0);
             GpuStatus s = GpuBuffer::createDeviceLocal(dev_, cls, usage, buf);
             if (s.ok()) {
                 return handOut(std::move(buf));
@@ -481,6 +494,7 @@ GpuBufferPool::release(detail::BufferLease* lease)
         if (mark != 0) {
             quarantine_.push_back({ std::move(buf), mark });
             stats_.quarantinedBytes += size;
+            gQuarantinedInProcess.fetch_add(1, std::memory_order_relaxed);
         } else if (usageLocked() + size <= limit) {
             free_[size].push_back(std::move(buf));
             stats_.pooledBytes += size;

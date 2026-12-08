@@ -169,6 +169,12 @@ public:
     std::string deviceName() const;
 
     /**
+     * @brief Why the context is not available: the initialization failure, a session-long turn-off after a timed-out
+     * operation, a failed recovery from a device loss, or the mode being Off. Empty while available or still starting.
+     **/
+    std::string unavailableReason() const;
+
+    /**
      * @brief The current device's maxStorageBufferRange, kept from its creation so that reading it needs no hold on a
      * runtime a device loss recovery may be tearing down. Valid once initialization succeeded.
      **/
@@ -242,6 +248,7 @@ private:
 
     void initialize();
     void finish(bool available);
+    void setUnavailableReason(const std::string& reason);
 
     const GpuContextOptions _options;
     const GpuResolvedMode _mode;

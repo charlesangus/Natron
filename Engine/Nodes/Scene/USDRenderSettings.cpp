@@ -67,6 +67,12 @@ USDRenderSettings::~USDRenderSettings()
 {
 }
 
+void
+USDRenderSettings::quitBackgroundWork(bool blocking)
+{
+    _cameraMenuRefresh.quit(blocking);
+}
+
 const NodeSpec*
 USDRenderSettings::nodeSpec() const
 {

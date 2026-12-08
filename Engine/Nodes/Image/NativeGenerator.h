@@ -195,7 +195,8 @@ generatorDefaultExtent()
  * output metadata and frame range. Its knobs are the generator's, then the op's, on one
  * "Controls" page. An op with a `const NativeGenerator* generator` member gets it pointed at the
  * node's, so that bake() can read the region of definition and pixel aspect ratio. An op with a
- * `bool knobChanged(KnobI*)` member sees the knob changes the generator does not handle. An op
+ * `bool knobChanged(KnobI*)` or `bool knobChanged(KnobI*, ValueChangedReasonEnum)` member sees the
+ * knob changes the generator does not handle. An op
  * with an `onKnobsAboutToBeLoaded(KnobHolder*, const Serialization::NodeSerialization&)` member
  * is given a saved node before its knob values are restored, to create the knobs it made at
  * run time; an `onPresetAboutToBeApplied` member of the same signature is given a preset or pasted
@@ -275,7 +276,9 @@ protected:
     {
         const bool handled = _generator.knobChanged(k, reason, time);
 
-        if constexpr (requires(OP& o, KnobI* knob) { { o.knobChanged(knob) } -> std::convertible_to<bool>; }) {
+        if constexpr (requires(OP& o, KnobI* knob, ValueChangedReasonEnum r) { { o.knobChanged(knob, r) } -> std::convertible_to<bool>; }) {
+            return this->op().knobChanged(k, reason) || handled;
+        } else if constexpr (requires(OP& o, KnobI* knob) { { o.knobChanged(knob) } -> std::convertible_to<bool>; }) {
             return this->op().knobChanged(k) || handled;
         } else {
             return handled;

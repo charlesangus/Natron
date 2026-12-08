@@ -84,6 +84,8 @@ file(GLOB NatronEngineGeometry_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometr
 set_source_files_properties(${NatronEngineGeometry_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 # Releases the Python lock only if its caller holds it, which the limited API cannot ask.
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/VectorFollowTask.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+# LensFlare reads its lights and camera off a USD stage here, keeping LensFlare.cpp free of USD.
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Generator/LensFlareUsdLights.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 
 # Native node registration fragments (see Engine/Nodes/NativeRegistry.h), aggregated into
 # NativeRegistryAll.inc. Sorted so the registration order does not depend on the filesystem.

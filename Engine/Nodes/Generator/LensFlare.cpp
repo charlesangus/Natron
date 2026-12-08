@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <random>
@@ -602,10 +603,14 @@ LensFlareOp::gpu(const Params& /*params*/) const
 }
 
 bool
-LensFlareOp::knobChanged(KnobI* k)
+LensFlareOp::knobChanged(KnobI* k,
+                         ValueChangedReasonEnum reason)
 {
     if (!k) {
         return false;
+    }
+    if (usdLights && usdLights->knobChanged(k, reason)) {
+        return true;
     }
     if (k == addLightButton.lock().get()) {
         addLight();
@@ -1383,6 +1388,10 @@ struct LightValues {
     double intensity = 0.;
     std::string illuminant;
     Optics::Rgb tint { 1., 1., 1. };
+    // Set for a light whose direction is known apart from where it lands, as a USD light's is.
+    bool hasDirection = false;
+    Optics::Vec3 direction { 0., 0., 1. };
+    Optics::SpectralWhite white = Optics::SpectralWhite::Physical;
 };
 
 float
@@ -1434,9 +1443,11 @@ settingsErrorMessage(const LensFlareOp::Params& params)
 LensFlare::LensFlare(NodePtr node)
     : Base(node)
     , _traceCache(new LensFlareTraceCache())
+    , _usdLights(new LensFlareUsdLights(this, kLensFlareInputScene, kLensFlareInputDepth))
     , _renderErrorMutex()
     , _renderError()
 {
+    op().usdLights = _usdLights.get();
 }
 
 LensFlare::~LensFlare()
@@ -1555,6 +1566,13 @@ LensFlare::addInputLayersNeeded(double time,
             it->second.remove_if(isProducedLayer);
         }
     }
+    comps->erase(kLensFlareInputScene);
+    comps->erase(kLensFlareInputDepth);
+    ImageLayerDesc depthLayer;
+    int depthChannel = -1;
+    if (depthUsed(time, view, &depthLayer, &depthChannel)) {
+        (*comps)[kLensFlareInputDepth].push_back(depthLayer);
+    }
 }
 
 RectI
@@ -1637,6 +1655,86 @@ LensFlare::purgeCaches()
 }
 
 void
+LensFlare::initializeKnobs()
+{
+    Base::initializeKnobs();
+    _usdLights->createKnobs(op().sensorSize.lock());
+}
+
+void
+LensFlare::quitBackgroundWork(bool blocking)
+{
+    _usdLights->quitBackgroundWork(blocking);
+    Base::quitBackgroundWork(blocking);
+}
+
+FramesNeededMap
+LensFlare::getFramesNeeded(double time,
+                           ViewIdx view)
+{
+    FramesNeededMap frames = Base::getFramesNeeded(time, view);
+
+    // The scene is evaluated whole, at the render's time, rather than pulled as frames.
+    frames.erase(kLensFlareInputScene);
+    ImageLayerDesc depthLayer;
+    int depthChannel = -1;
+    if (!depthUsed(time, view, &depthLayer, &depthChannel)) {
+        frames.erase(kLensFlareInputDepth);
+    }
+
+    return frames;
+}
+
+void
+LensFlare::onInputChanged(int inputNo)
+{
+    Base::onInputChanged(inputNo);
+    _usdLights->onInputChanged(inputNo);
+}
+
+void
+LensFlare::onNodeHashChanged(U64 hash)
+{
+    Base::onNodeHashChanged(hash);
+    _usdLights->onNodeHashChanged();
+}
+
+RectD
+LensFlare::filmFormat(double time,
+                      ViewIdx view)
+{
+    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+    const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    const RectI format = metadata ? metadata->getOutputFormat() : RectI();
+
+    return RectD(format.x1 * par, format.y1, format.x2 * par, format.y2);
+}
+
+bool
+LensFlare::usdLightsAt(double time,
+                       ViewIdx view,
+                       LensFlareUsdLights::Result* result,
+                       std::string* errorMessage)
+{
+    *result = LensFlareUsdLights::Result();
+    errorMessage->clear();
+    if (!_usdLights->isActive()) {
+        return true;
+    }
+
+    return _usdLights->lightsAt(getRenderHash(), time, view, filmFormat(time, view), result, errorMessage);
+}
+
+bool
+LensFlare::depthUsed(double time,
+                     ViewIdx view,
+                     ImageLayerDesc* layer,
+                     int* channel)
+{
+    return _usdLights->isActive() && _usdLights->depthChannel(time, view, layer, channel);
+}
+
+void
 LensFlare::getRegionsOfInterest(double time,
                                 const RenderScale& scale,
                                 const RectD& outputRoD,
@@ -1645,6 +1743,12 @@ LensFlare::getRegionsOfInterest(double time,
                                 RoIMap* ret)
 {
     Base::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+    // Scene is no image, and the depth is read only where the USD lights' samples land.
+    for (const int index : { kLensFlareInputScene, kLensFlareInputDepth }) {
+        if (const EffectInstancePtr input = getInput(index)) {
+            ret->erase(input);
+        }
+    }
 
     const KnobReader reader(time, view);
     for (const int index : { kLensFlareInputGhostAperture, kLensFlareInputStarburstAperture }) {
@@ -1664,6 +1768,32 @@ LensFlare::getRegionsOfInterest(double time,
         } else {
             ret->insert(std::make_pair(input, rod));
         }
+    }
+
+    const EffectInstancePtr depth = getInput(kLensFlareInputDepth);
+    ImageLayerDesc depthLayer;
+    int depthChannel = -1;
+    if (!depth || !depthUsed(time, view, &depthLayer, &depthChannel)) {
+        return;
+    }
+    LensFlareUsdLights::Result usd;
+    std::string error;
+    RectD bounds;
+    if (!usdLightsAt(time, view, &usd, &error) || !LensFlareUsdLights::sampleBounds(usd.lights, &bounds)) {
+        return;
+    }
+    // A pixel either side, so the pixels the samples fall in are inside at any scale.
+    const double par = generator().getPixelAspectRatio(time, view);
+    const double pixel = (double)(1u << scale.toMipmapLevel());
+    bounds.x1 -= pixel * std::max(par, 1.);
+    bounds.x2 += pixel * std::max(par, 1.);
+    bounds.y1 -= pixel;
+    bounds.y2 += pixel;
+    RoIMap::iterator found = ret->find(depth);
+    if (found != ret->end()) {
+        found->second.merge(bounds);
+    } else {
+        ret->insert(std::make_pair(depth, bounds));
     }
 }
 
@@ -1885,7 +2015,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
 {
     const LensFlareOp& flare = op();
     const KnobReader reader(args.time, args.view);
-    const LensFlareOp::Params params = bakeParams(flare, reader);
+    LensFlareOp::Params params = bakeParams(flare, reader);
 
     std::vector<LightValues> lights;
     for (const LensFlareOp::LightKnobs& knobs : flare.lights()) {
@@ -1941,6 +2071,76 @@ LensFlare::drawFlare(const RenderActionArgs& args,
 
         return true;
     }
+
+    const NodeMetadataConstPtr metadata = getRenderMetadata(args.time, args.view);
+    const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    LensFlareGhosts::FilmFormat film;
+    {
+        const RectD format = filmFormat(args.time, args.view);
+        film.x1 = format.x1;
+        film.y1 = format.y1;
+        film.x2 = format.x2;
+        film.y2 = format.y2;
+    }
+
+    LensFlareUsdLights::Result usd;
+    if (!usdLightsAt(args.time, args.view, &usd, &error)) {
+        setRenderError(error);
+
+        return true;
+    }
+    if (_usdLights->isActive()) {
+        params.sensorWidth = usd.sensorWidthMm;
+    }
+    std::vector<double> visible(usd.lights.size(), 1.);
+    ImageLayerDesc depthLayer;
+    int depthChannel = -1;
+    RectD depthBounds;
+    if (!usd.lights.empty() && depthUsed(args.time, args.view, &depthLayer, &depthChannel) && LensFlareUsdLights::sampleBounds(usd.lights, &depthBounds)) {
+        RectI depthRoi;
+        // The layer is read as it is stored, not in the clip's colour layout.
+        const ImagePtr depth = getImage(kLensFlareInputDepth, args.time, args.mappedScale, args.view, &depthBounds, &depthLayer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &depthRoi);
+        if (aborted()) {
+            return false;
+        }
+        const int depthComps = depth ? (int)depth->getComponentsCount() : 0;
+        if (depth && PassExec::isFloatImage(depth) && (depthChannel < depthComps)) {
+            const RectI bounds = depth->getBounds();
+            const double scale = args.mappedScale.toOfxPointD().x;
+            const double pixelAspect = (par > 0.) ? par : 1.;
+            Image::ReadAccess access(depth.get());
+            // Outside the depth image nothing hides the light.
+            const LensFlareUsdLights::DepthSampler depthAt = [&](double x,
+                                                                 double y) -> float {
+                float value = std::numeric_limits<float>::infinity();
+                PassExec::readChannelRow(depth.get(), &access, bounds, depthComps, depthChannel, (int)std::floor(x * scale / pixelAspect), (int)std::floor(y * scale), 1, value, &value);
+
+                return value;
+            };
+            const double tolerance = _usdLights->occlusionTolerance(args.time, args.view);
+            for (std::size_t i = 0; i < usd.lights.size(); ++i) {
+                visible[i] = LensFlareUsdLights::visibleFraction(usd.lights[i], depthAt, tolerance);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < usd.lights.size(); ++i) {
+        const LensFlareUsdLights::Light& source = usd.lights[i];
+        LightValues light;
+        light.intensity = source.intensity * visible[i];
+        if (!(light.intensity > 0.)) {
+            continue;
+        }
+        light.x = source.x;
+        light.y = source.y;
+        // A USD light's colour is its tint, over an illuminant that renders white.
+        light.illuminant = "D65";
+        light.white = Optics::SpectralWhite::WorkingSpace;
+        light.tint = { source.tint[0], source.tint[1], source.tint[2] };
+        light.hasDirection = true;
+        light.direction = Optics::Vec3 { source.direction[0], source.direction[1], source.direction[2] };
+        lights.push_back(light);
+    }
+
     setRenderError(std::string());
 
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
@@ -1968,17 +2168,6 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     appendKey(&baseKey, params.minSliver);
     appendKey(&baseKey, params.cullPercentage);
     baseKey.push_back((std::uint64_t)(std::int64_t)isolateGhost);
-
-    const NodeMetadataConstPtr metadata = getRenderMetadata(args.time, args.view);
-    const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
-    LensFlareGhosts::FilmFormat film;
-    {
-        const RectI format = metadata ? metadata->getOutputFormat() : RectI();
-        film.x1 = format.x1 * par;
-        film.y1 = format.y1;
-        film.x2 = format.x2 * par;
-        film.y2 = format.y2;
-    }
 
     LensFlareGhostImage::Settings ghostSettings;
     ghostSettings.aperture = aperture;
@@ -2134,7 +2323,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     LensFlareStarburst::sharedCache().setByteBudget(LensFlareTraceCache::byteBudget());
 
     for (const LightValues& light : lights) {
-        const Optics::Vec3 direction = LensFlareGhosts::lightDirection(light.x, light.y, film, params.sensorWidth, facts.effectiveFocalLength);
+        const Optics::Vec3 direction = light.hasDirection ? light.direction : LensFlareGhosts::lightDirection(light.x, light.y, film, params.sensorWidth, facts.effectiveFocalLength);
         LensFlareTraceCache::Key key = baseKey;
         appendKey(&key, direction.x);
         appendKey(&key, direction.y);
@@ -2167,7 +2356,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
                 return false;
             }
             std::vector<Optics::Rgb> colours;
-            if (LensFlareRaster::sampleColours(traced->wavelengthsNm, params.subWavelengths, light.illuminant, xyzToWorking, Optics::SpectralWhite::Physical, light.tint, light.intensity, &colours)) {
+            if (LensFlareRaster::sampleColours(traced->wavelengthsNm, params.subWavelengths, light.illuminant, xyzToWorking, light.white, light.tint, light.intensity, &colours)) {
                 ++lensFlareGhostRasters;
                 if (!LensFlareRaster::rasteriseGhosts(traced->meshes, ghostImage, colours, raster, nThreads, aborted, buffers.ghosts)) {
                     return false;
@@ -2185,7 +2374,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
             return false;
         }
         std::vector<Optics::Rgb> table;
-        if (!starburst || !LensFlareStarburst::spectrumTable(light.illuminant, xyzToWorking, Optics::SpectralWhite::Physical, light.tint, light.intensity * params.starburstIntensity, &table)) {
+        if (!starburst || !LensFlareStarburst::spectrumTable(light.illuminant, xyzToWorking, light.white, light.tint, light.intensity * params.starburstIntensity, &table)) {
             continue;
         }
         LensFlareStarburst::Layout layout;

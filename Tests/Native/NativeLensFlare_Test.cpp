@@ -297,6 +297,46 @@ TEST_F(NativeLensFlareTest, KnobsHaveTheirDefaults)
     EXPECT_EQ(std::string("1024"), sizes[resolution->getDefaultValue(0)].id);
 }
 
+TEST_F(NativeLensFlareTest, UsdLightKnobsHaveTheirDefaults)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    KnobBoolPtr usdLights = findKnob<KnobBool>(node, kLensFlareParamUsdLights);
+    ASSERT_TRUE(usdLights != nullptr);
+    EXPECT_TRUE(usdLights->getDefaultValue(0));
+    EXPECT_EQ(std::string("USD Lights"), usdLights->getLabel());
+    EXPECT_TRUE(findKnob<KnobChoice>(node, kLensFlareParamCamera) != nullptr);
+    KnobStringPtr cameraPath = findKnob<KnobString>(node, kLensFlareParamCameraPath);
+    ASSERT_TRUE(cameraPath != nullptr);
+    EXPECT_EQ(std::string(), cameraPath->getDefaultValue(0));
+    KnobStringPtr pattern = findKnob<KnobString>(node, kLensFlareParamLightPattern);
+    ASSERT_TRUE(pattern != nullptr);
+    EXPECT_EQ(std::string(kLensFlareDefaultLightPattern), pattern->getDefaultValue(0));
+    EXPECT_EQ(std::string("Light Pattern"), pattern->getLabel());
+    KnobDoublePtr scale = findKnob<KnobDouble>(node, kLensFlareParamUsdIntensityScale);
+    ASSERT_TRUE(scale != nullptr);
+    EXPECT_EQ(1., scale->getDefaultValue(0));
+    EXPECT_EQ(std::string("USD Intensity Scale"), scale->getLabel());
+    KnobIntPtr samples = findKnob<KnobInt>(node, kLensFlareParamOcclusionSamples);
+    ASSERT_TRUE(samples != nullptr);
+    EXPECT_EQ(kLensFlareDefaultOcclusionSamples, samples->getDefaultValue(0));
+    EXPECT_EQ(std::string("Occlusion Samples"), samples->getLabel());
+    KnobDoublePtr tolerance = findKnob<KnobDouble>(node, kLensFlareParamOcclusionTolerance);
+    ASSERT_TRUE(tolerance != nullptr);
+    EXPECT_EQ(kLensFlareDefaultOcclusionTolerance, tolerance->getDefaultValue(0));
+    EXPECT_EQ(std::string("Occlusion Tolerance"), tolerance->getLabel());
+    KnobIPtr depthLayer = node->getKnobByName(kLensFlareParamDepthLayer);
+    ASSERT_TRUE(depthLayer != nullptr);
+    EXPECT_EQ(std::string("Depth Layer"), depthLayer->getLabel());
+
+    // With nothing connected to Scene, Sensor Size is the knob's own.
+    KnobDoublePtr sensor = findKnob<KnobDouble>(node, kLensFlareParamSensorSize);
+    ASSERT_TRUE(sensor != nullptr);
+    EXPECT_TRUE(sensor->isEnabled(0));
+}
+
 TEST_F(NativeLensFlareTest, ApertureInputsAreOptional)
 {
     resetProject();
@@ -304,11 +344,15 @@ TEST_F(NativeLensFlareTest, ApertureInputsAreOptional)
     ASSERT_TRUE(node != nullptr);
     EffectInstancePtr effect = node->getEffectInstance();
 
-    EXPECT_EQ(2, effect->getNInputs());
+    EXPECT_EQ(4, effect->getNInputs());
     EXPECT_EQ(std::string("Ghost Aperture"), effect->getInputLabel(kLensFlareInputGhostAperture));
     EXPECT_TRUE(effect->isInputOptional(kLensFlareInputGhostAperture));
     EXPECT_EQ(std::string("Starburst Aperture"), effect->getInputLabel(kLensFlareInputStarburstAperture));
     EXPECT_TRUE(effect->isInputOptional(kLensFlareInputStarburstAperture));
+    EXPECT_EQ(std::string("Scene"), effect->getInputLabel(kLensFlareInputScene));
+    EXPECT_TRUE(effect->isInputOptional(kLensFlareInputScene));
+    EXPECT_EQ(std::string("Depth"), effect->getInputLabel(kLensFlareInputDepth));
+    EXPECT_TRUE(effect->isInputOptional(kLensFlareInputDepth));
 
     std::list<ImageLayerDesc> layers;
     layers.push_back(ImageLayerDesc::getRGBAComponents());

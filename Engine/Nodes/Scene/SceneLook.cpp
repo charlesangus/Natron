@@ -26,6 +26,7 @@
 #include "SceneLook.h"
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <optional>
@@ -41,6 +42,7 @@
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/pathExpression.h>
+#include <pxr/usd/sdf/relationshipSpec.h>
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primTypeInfo.h>
 #include <pxr/usd/usd/tokens.h>
@@ -951,6 +953,126 @@ removeMaterials(const PXR_NS::SdfLayerHandle& out,
     }
 }
 
+const char* const kIncludesSuffix = ":includes";
+const char* const kExcludesSuffix = ":excludes";
+
+bool
+isIncludesName(const std::string& name)
+{
+    const std::string prefix = PXR_NS::UsdTokens->collection.GetString() + ":";
+    const std::size_t suffix = std::strlen(kIncludesSuffix);
+
+    return startsWith(name, prefix) && (name.size() > prefix.size() + suffix) && (name.compare(name.size() - suffix, suffix, kIncludesSuffix) == 0);
+}
+
+// The prims the look's collections under root include, outside its materials.
+std::set<PXR_NS::SdfPath>
+includedLookPrims(const PXR_NS::SdfLayerHandle& look,
+                  const PXR_NS::SdfPath& root,
+                  const PXR_NS::SdfPathVector& materials)
+{
+    std::set<PXR_NS::SdfPath> prims;
+
+    look->Traverse(root, [&](const PXR_NS::SdfPath& path) {
+        if (!path.IsPropertyPath() || path.ContainsPrimVariantSelection() || !isIncludesName(path.GetName())) {
+            return;
+        }
+        const PXR_NS::SdfRelationshipSpecHandle includes = look->GetRelationshipAtPath(path);
+        if (!includes) {
+            return;
+        }
+        for (const PXR_NS::SdfPath& item : includes->GetTargetPathList().GetAppliedItems()) {
+            if (item.IsPrimPath() && item.HasPrefix(root) && !inMaterial(item, materials)) {
+                prims.insert(item);
+            }
+        }
+    });
+
+    return prims;
+}
+
+// In the look, a prim another collection includes is outside this collection unless it sits under
+// one of its includes. Matching by name can nest it under one, where this collection would expand
+// over it and, if its binding ranks stronger, bind it with another material than the look does;
+// excluding it keeps the look's material on it.
+bool
+excludeRenested(const PXR_NS::SdfLayerHandle& look,
+                const PXR_NS::SdfPath& sourceIncludes,
+                const PXR_NS::SdfLayerHandle& out,
+                const PXR_NS::SdfPath& destinationIncludes,
+                const std::set<PXR_NS::SdfPath>& included,
+                const PlaceFn& place)
+{
+    const PXR_NS::SdfRelationshipSpecHandle includes = look->GetRelationshipAtPath(sourceIncludes);
+
+    if (!includes) {
+        return true;
+    }
+    PXR_NS::SdfPathVector own;
+    for (const PXR_NS::SdfPath& item : includes->GetTargetPathList().GetAppliedItems()) {
+        if (item.IsPrimPath()) {
+            own.push_back(item);
+        }
+    }
+    std::vector<PXR_NS::SdfPathVector> ownPlaced;
+    for (const PXR_NS::SdfPath& item : own) {
+        ownPlaced.push_back(place(item));
+    }
+    PXR_NS::SdfPathVector excluded;
+    for (const PXR_NS::SdfPath& prim : included) {
+        const bool member = std::any_of(own.begin(), own.end(), [&prim](const PXR_NS::SdfPath& item) {
+            return prim.HasPrefix(item);
+        });
+        if (member) {
+            continue;
+        }
+        for (const PXR_NS::SdfPath& placed : place(prim)) {
+            for (const PXR_NS::SdfPathVector& items : ownPlaced) {
+                const bool nested = std::any_of(items.begin(), items.end(), [&placed](const PXR_NS::SdfPath& item) {
+                    return (placed != item) && placed.HasPrefix(item);
+                });
+                if (nested && (std::find(excluded.begin(), excluded.end(), placed) == excluded.end())) {
+                    excluded.push_back(placed);
+                }
+            }
+        }
+    }
+    if (excluded.empty()) {
+        return true;
+    }
+    const std::string includesName = sourceIncludes.GetName();
+    const std::string excludesName = includesName.substr(0, includesName.size() - std::strlen(kIncludesSuffix)) + kExcludesSuffix;
+    const PXR_NS::SdfPath destination = destinationIncludes.GetPrimPath().AppendProperty(PXR_NS::TfToken(excludesName));
+    if (!out->GetRelationshipAtPath(destination)) {
+        const PXR_NS::SdfPrimSpecHandle owner = out->GetPrimAtPath(destination.GetPrimPath());
+        if (!owner || !PXR_NS::SdfRelationshipSpec::New(owner, excludesName, false)) {
+            return false;
+        }
+    }
+    PXR_NS::SdfPathListOp paths;
+    out->HasField(destination, PXR_NS::SdfFieldKeys->TargetPaths, &paths);
+    if (paths.IsExplicit()) {
+        PXR_NS::SdfPathVector items = paths.GetExplicitItems();
+        for (const PXR_NS::SdfPath& path : excluded) {
+            if (std::find(items.begin(), items.end(), path) == items.end()) {
+                items.push_back(path);
+            }
+        }
+        paths.SetExplicitItems(items);
+    } else {
+        PXR_NS::SdfPathVector items = paths.GetPrependedItems();
+        for (const PXR_NS::SdfPath& path : excluded) {
+            if (std::find(items.begin(), items.end(), path) == items.end()) {
+                items.push_back(path);
+            }
+        }
+        paths.SetPrependedItems(items);
+    }
+    out->SetField(destination, PXR_NS::SdfFieldKeys->TargetPaths, paths);
+
+    return true;
+}
+
 // Copies the properties and applied API schemas of the look's prim at source onto an over at
 // destination in out, leaving any property out already holds there.
 bool
@@ -961,7 +1083,8 @@ copyOnto(const PXR_NS::SdfLayerHandle& look,
          const PXR_NS::SdfPath& sourceRoot,
          const PXR_NS::SdfPath& target,
          double timeScale,
-         const PlaceFn& place)
+         const PlaceFn& place,
+         const std::set<PXR_NS::SdfPath>& included)
 {
     const PXR_NS::SdfPrimSpecHandle from = look->GetPrimAtPath(source);
 
@@ -976,6 +1099,9 @@ copyOnto(const PXR_NS::SdfLayerHandle& look,
     if (look->HasField(source, PXR_NS::UsdTokens->apiSchemas, &schemas)) {
         ComposedCopy::Copier::addApiSchemas(onto, schemas.GetAppliedItems());
     }
+    // Excludes are added once every property is copied, so the look's own excludes are not skipped
+    // as already held.
+    PXR_NS::SdfPathVector copiedIncludes;
     for (const PXR_NS::SdfPropertySpecHandle& property : from->GetProperties()) {
         const PXR_NS::SdfPath sourceProperty = property->GetPath();
         const PXR_NS::SdfPath destinationProperty = destination.AppendProperty(sourceProperty.GetNameToken());
@@ -986,6 +1112,14 @@ copyOnto(const PXR_NS::SdfLayerHandle& look,
             return false;
         }
         placeProperty(look, sourceProperty, out, destinationProperty, place);
+        if (isIncludesName(sourceProperty.GetName())) {
+            copiedIncludes.push_back(sourceProperty);
+        }
+    }
+    for (const PXR_NS::SdfPath& includes : copiedIncludes) {
+        if (!excludeRenested(look, includes, out, destination.AppendProperty(includes.GetNameToken()), included, place)) {
+            return false;
+        }
     }
     // Property order ranks the collection bindings on a prim; without it USD ranks them by name,
     // so a mesh's collection, which expands to its subsets, could outrank a subset's own.
@@ -1379,6 +1513,7 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
         return true;
     };
     const std::set<PXR_NS::SdfPath> lookPrims = byName ? namedLookPrims(look, sourceRoot, materials) : std::set<PXR_NS::SdfPath>();
+    const std::set<PXR_NS::SdfPath> included = byName ? includedLookPrims(look, sourceRoot, materials) : std::set<PXR_NS::SdfPath>();
     for (const PXR_NS::SdfPath& target : sortedTargets) {
         if (aborted && aborted()) {
             return fail(EffectInstance::tr("Applying the look was cancelled."));
@@ -1402,7 +1537,7 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
             placeSubtree(look, sourceRoot, out, target, place);
             continue;
         }
-        if (!copyOnto(look, sourceRoot, out, target, sourceRoot, target, timeScale, place)) {
+        if (!copyOnto(look, sourceRoot, out, target, sourceRoot, target, timeScale, place, included)) {
             return fail(failed);
         }
         for (const PXR_NS::SdfPath& lookPrim : lookPrims) {
@@ -1411,7 +1546,7 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
                 continue;
             }
             for (const PXR_NS::SdfPath& match : matches->second) {
-                if (!copyOnto(look, lookPrim, out, match, sourceRoot, target, timeScale, place)) {
+                if (!copyOnto(look, lookPrim, out, match, sourceRoot, target, timeScale, place, included)) {
                     return fail(failed);
                 }
             }

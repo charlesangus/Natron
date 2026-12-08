@@ -810,7 +810,7 @@ TEST(MtlxMoonRayBackend, DisplayP3TakesMaterialXsMatrixOneChannelAtATime)
 // MaterialX moves a vector3 by a matrix44's translation row, as the point (x, y, z, 1).
 TEST(MtlxMoonRayBackend, TransformMatrixVector3M4KeepsTheTranslationRow)
 {
-    const std::set<std::string> classes = withClasses({ "ND_transformmatrix_vector3M4", "ND_combine2_vector4VF", "ND_transformmatrix_vector4", "ND_convert_vector4_vector3" });
+    const std::set<std::string> classes = withClasses({ "ND_combine2_vector4VF", "ND_transformmatrix_vector4", "ND_convert_vector4_vector3" });
     GfMatrix4d shift(1.);
     shift.SetRow(3, GfVec4d(0.25, 0.5, 0.75, 1.));
     HdMaterialNetwork2 network = surfaceNetwork();
@@ -859,7 +859,7 @@ TEST(MtlxMoonRayBackend, TransformMatrixVector3M4KeepsTheTranslationRow)
 // MaterialX moves a vector2 by a matrix33's translation row, as the point (x, y, 1).
 TEST(MtlxMoonRayBackend, TransformMatrixVector2M3KeepsTheTranslationRow)
 {
-    const std::set<std::string> classes = withClasses({ "ND_transformmatrix_vector2M3", "ND_combine2_vector4VV", "ND_convert_vector4_vector3", "ND_transformmatrix_vector3", "ND_convert_vector3_vector2" });
+    const std::set<std::string> classes = withClasses({ "ND_combine2_vector4VV", "ND_convert_vector4_vector3", "ND_transformmatrix_vector3", "ND_convert_vector3_vector2" });
     GfMatrix3d shift(1.);
     shift.SetRow(2, GfVec3d(0.25, 0.5, 1.));
     HdMaterialNetwork2 network = surfaceNetwork();

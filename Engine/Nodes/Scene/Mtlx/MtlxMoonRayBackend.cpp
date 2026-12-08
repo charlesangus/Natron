@@ -72,8 +72,8 @@ const char* const kRejectedCategories[] = { "blur", "heighttonormal" };
 // them, so the four-wide ones lose their fourth channel. The color4 colour-space transforms skip or
 // transpose the matrix as their color3 forms do, which are expanded instead. range clamps after its
 // gamma and never between outlow and outhigh, colorcorrect applies its steps in another order and
-// with another lift, trianglewave has half MaterialX's period, and tiledcircles and tiledhexagons
-// stagger alternate rows along their own lattice.
+// with another lift, trianglewave has half MaterialX's period, tiledcircles staggers alternate rows
+// along its own lattice, and tiledhexagons is inlined to match it, as MaterialX's nodegraph defines it.
 const char* const kUnusableClasses[] = {
     "ND_adobergb_to_lin_rec709_color4",
     "ND_colorcorrect_color3",

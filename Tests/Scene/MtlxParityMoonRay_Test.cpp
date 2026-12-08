@@ -45,6 +45,7 @@
 #include <gtest/gtest.h>
 
 #include <QByteArray>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QString>
@@ -78,6 +79,13 @@ NATRON_NAMESPACE_USING
 
 namespace {
 typedef std::map<std::string, std::string> Exceptions;
+
+// A nodedef accepted to differ in some cases only, so the others are still held to the reference.
+struct CaseException {
+    std::set<std::string> cases;
+    std::string reason;
+};
+typedef std::map<std::string, CaseException> CaseExceptions;
 
 const double kTolerance = 1e-3;
 // Set to 1 to run every type variant instead of the curated ones.
@@ -385,9 +393,11 @@ parityListPath()
 
 // "exceptions" names the nodedefs accepted to differ and why; "tolerances" widens the tolerance of
 // a nodedef whose MoonRay shader computes in a different but equivalent way; "strayPixels" lets a
-// nodedef differ on that many pixels, with the reason, where only an edge is computed otherwise.
+// nodedef differ on that many pixels, with the reason, where only an edge is computed otherwise;
+// "caseExceptions" accepts a nodedef to differ in the named cases ("defaults", "non-default inputs") only.
 bool
 loadParityList(Exceptions* exceptions,
+               CaseExceptions* caseExceptions,
                MtlxParity::Tolerances* tolerances)
 {
     std::ifstream in(parityListPath(), std::ios::binary);
@@ -400,6 +410,16 @@ loadParityList(Exceptions* exceptions,
     for (auto it = entries.begin(); it != entries.end(); ++it) {
         (*exceptions)[it.key().toStdString()] = it.value().toString().toStdString();
     }
+    const QJsonObject partial = document.object().value(QStringLiteral("caseExceptions")).toObject();
+    for (auto it = partial.begin(); it != partial.end(); ++it) {
+        const QJsonObject entry = it.value().toObject();
+        CaseException& exception = (*caseExceptions)[it.key().toStdString()];
+        exception.reason = entry.value(QStringLiteral("reason")).toString().toStdString();
+        const QJsonArray names = entry.value(QStringLiteral("cases")).toArray();
+        for (const QJsonValue& name : names) {
+            exception.cases.insert(name.toString().toStdString());
+        }
+    }
     const QJsonObject widened = document.object().value(QStringLiteral("tolerances")).toObject();
     for (auto it = widened.begin(); it != widened.end(); ++it) {
         tolerances->perNode[it.key().toStdString()] = it.value().toDouble(kTolerance);
@@ -410,6 +430,30 @@ loadParityList(Exceptions* exceptions,
     }
 
     return document.isObject();
+}
+
+// Excepted as a whole, or failing only in cases its caseExceptions entry names.
+bool
+isAccepted(const std::string& nodeDef,
+           const Exceptions& accepted,
+           const CaseExceptions& acceptedCases,
+           const std::map<std::string, std::set<std::string>>& failingCases)
+{
+    if (accepted.count(nodeDef) != 0) {
+        return true;
+    }
+    const CaseExceptions::const_iterator partial = acceptedCases.find(nodeDef);
+    const std::map<std::string, std::set<std::string>>::const_iterator failed = failingCases.find(nodeDef);
+    if (partial == acceptedCases.end() || failed == failingCases.end()) {
+        return false;
+    }
+    for (const std::string& name : failed->second) {
+        if (partial->second.cases.count(name) == 0) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 std::string
@@ -501,13 +545,15 @@ TEST_F(MtlxParityMoonRayTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAn
     const std::shared_ptr<const MtlxBackend> backend = MtlxSceneIndex::makeBackend(kMtlxMoonRayRenderer);
     ASSERT_TRUE(backend != nullptr);
     Exceptions accepted;
-    ASSERT_TRUE(loadParityList(&accepted, &_tolerances)) << "cannot read " << parityListPath();
+    CaseExceptions acceptedCases;
+    ASSERT_TRUE(loadParityList(&accepted, &acceptedCases, &_tolerances)) << "cannot read " << parityListPath();
 
     const std::vector<ParityVariant> all = translatedAtomics(*backend);
     ASSERT_FALSE(all.empty());
     const std::vector<ParityVariant> variants = fullSweep() ? all : curated(all, *backend);
 
     std::map<std::string, std::string> failures;
+    std::map<std::string, std::set<std::string>> failingCases;
     std::set<std::string> ran;
     int cases = 0;
     for (const ParityVariant& variant : variants) {
@@ -519,6 +565,9 @@ TEST_F(MtlxParityMoonRayTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAn
             for (const auto& set : sets) {
                 ++cases;
                 const std::string difference = run(set.second);
+                if (!difference.empty()) {
+                    failingCases[variant.nodeDef].insert(set.first);
+                }
                 if (!difference.empty() && failures.count(variant.nodeDef) == 0) {
                     failures[variant.nodeDef] = std::string(set.first) + (output.empty() ? "" : ", output " + output) + ": " + difference;
                 }
@@ -531,7 +580,7 @@ TEST_F(MtlxParityMoonRayTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAn
     report << cases << " cases over " << variants.size() << " nodedefs (" << (fullSweep() ? "full" : "curated") << " sweep)\n";
     for (const std::string& name : ran) {
         const auto failed = failures.find(name);
-        const bool listed = accepted.count(name) != 0;
+        const bool listed = isAccepted(name, accepted, acceptedCases, failingCases);
         report << (failed == failures.end() ? "match " : (listed ? "excepted " : "MISMATCH ")) << name << " (tolerance " << _tolerances.of(name) << ")";
         if (failed != failures.end()) {
             report << ": " << failed->second;
@@ -542,13 +591,24 @@ TEST_F(MtlxParityMoonRayTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAn
     std::string unexpected;
     std::string stale;
     for (const auto& failure : failures) {
-        if (accepted.count(failure.first) == 0) {
+        if (!isAccepted(failure.first, accepted, acceptedCases, failingCases)) {
             unexpected += "    " + jsonString(failure.first) + ": " + jsonString(failure.second) + ",\n";
         }
     }
     for (const auto& entry : accepted) {
         if (ran.count(entry.first) != 0 && failures.count(entry.first) == 0) {
             stale += "    " + jsonString(entry.first) + '\n';
+        }
+    }
+    for (const auto& entry : acceptedCases) {
+        if (ran.count(entry.first) == 0) {
+            continue;
+        }
+        const std::set<std::string>& failed = failingCases[entry.first];
+        for (const std::string& name : entry.second.cases) {
+            if (failed.count(name) == 0) {
+                stale += "    " + jsonString(entry.first) + " case " + jsonString(name) + '\n';
+            }
         }
     }
     EXPECT_TRUE(unexpected.empty()) << "nodedefs that differ from the MaterialX reference and are not in " << parityListPath()

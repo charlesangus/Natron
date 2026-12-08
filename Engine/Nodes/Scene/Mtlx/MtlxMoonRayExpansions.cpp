@@ -624,6 +624,12 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
             mapping.expand = [classes](MtlxExpansion& e) {
                 return expandColourMatrix(e, classes, "ND_srgb_texture_to_lin_rec709_color3", kLinDisplayP3ToLinRec709);
             };
+        } else if (name == "ND_transformmatrix_vector3M4") {
+            mapping.target = name;
+            mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector3M4(e, classes); };
+        } else if (name == "ND_transformmatrix_vector2M3") {
+            mapping.target = name;
+            mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector2M3(e, classes); };
         } else if (!installed) {
             continue;
         } else if (category == "atan2") {
@@ -665,12 +671,6 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
         } else if (category == "ramp4") {
             mapping.target = name;
             mapping.expand = [](MtlxExpansion& e) { return expandTopBottom(e, { { "valuetl", "valuebl" }, { "valuetr", "valuebr" } }); };
-        } else if (name == "ND_transformmatrix_vector3M4") {
-            mapping.target = name;
-            mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector3M4(e, classes); };
-        } else if (name == "ND_transformmatrix_vector2M3") {
-            mapping.target = name;
-            mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector2M3(e, classes); };
         } else if (hasMatrix44Input(nodeDef)) {
             mapping.target = name;
             mapping.expand = expandMatrix44;

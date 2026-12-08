@@ -42,7 +42,6 @@
     "ND_reflect_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
     "ND_refract_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
     "ND_smoothstep_color3": "with low above high, MoonRay swaps them and returns 1 minus the curve; MaterialX returns 1 for an input at or above high and 0 at or below low before any curve",
-    "ND_tiledhexagons_color3": "with staggered on, MaterialX's reference renders no hexagon at any pixel: its hexagon nodegraph tests the square root of a sum that is negative inside the shape, which GLSL leaves undefined, and the compiled staggered pattern takes every inside pixel as outside; MoonRay runs the same nodegraph and draws the hexagons, as unstaggered both agree",
     "ND_unifiednoise2d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_unifiednoise3d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_worleynoise2d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
@@ -51,6 +50,12 @@
     "ND_worleynoise3d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_worleynoise3d_vector2": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_worleynoise3d_vector3": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's"
+  },
+  "caseExceptions": {
+    "ND_tiledhexagons_color3": {
+      "cases": ["non-default inputs"],
+      "reason": "with staggered on, the reference's hexagon nodegraph takes the square root of a sum that is negative inside the shape, which is undefined in GLSL, so the staggered reference draws no hexagon at any pixel; with staggered off both renderers agree"
+    }
   },
   "strayPixels": {
     "ND_splitlr_color3": {

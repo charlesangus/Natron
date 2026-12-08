@@ -55,7 +55,8 @@ in memory first: when a check fails, no file is written.
   graph to OpenEXR files, as USDWrite does.
 - **Variant Layers** also writes a file per variant of **Variant Layers Set** into
   **Variant Layers Directory**. Each one sublayers the top file and selects its
-  variant.
+  variant. The Asset Gallery lists variant layers only in the default directory,
+  `variants`.
 - **Record Dependencies** lists every file the payload brings in, in the root
   prim's asset info as `payloadAssetDependencies`.
 
@@ -166,7 +167,10 @@ The [Asset Gallery](../../../../docs/asset-gallery.md) lists components laid out
 Writing again overwrites the files the node names. It removes only the files it
 wrote before that it no longer produces: the Extra Layer file when there are no
 extra edits, `thumbnail.png` when Thumbnail Mode is None, `<name>_<variant>.usd` files in Variant Layers Directory that this
-write did not produce, and the `<name>_layerN` files beside the top file. Every
+write did not produce, the `<name>_layerN` files beside the top file, and a top
+file `<name>.usd`, `<name>.usda` or `<name>.usdc` of another extension than
+Location's, which an earlier write made before Location's extension changed. A
+file the input scene reads is never removed; the write warns that it is kept. Every
 other file in the folder is left alone. A layer knob renamed since the last write
 leaves the file of its old name behind. The written files that are open in the
 session are reloaded, so the scenes using them update.

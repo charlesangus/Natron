@@ -797,6 +797,55 @@ namePaths(const std::vector<PXR_NS::SdfPath>& paths,
     return list;
 }
 
+QString
+purposeName(const PXR_NS::TfToken& purpose)
+{
+    return purpose.IsEmpty() ? EffectInstance::tr("all purposes") : QString::fromStdString(purpose.GetString());
+}
+
+QStringList
+describeCheck(const LookCheckReport& report)
+{
+    QStringList lines;
+
+    if (report.missingCount > 0) {
+        lines += EffectInstance::tr("The scene has no prim at these paths the look binds, so their bindings bind nothing: %1")
+                     .arg(namePaths(report.missingPrims, report.missingCount));
+    }
+    if (report.overriddenCount > 0) {
+        QStringList named;
+        for (const LookOverriddenBinding& binding : report.overriddenBindings) {
+            const QString resolved = binding.resolved.IsEmpty() ? EffectInstance::tr("no material") : QString::fromStdString(binding.resolved.GetString());
+            named += EffectInstance::tr("%1 (%2) resolves to %3, not %4")
+                         .arg(QString::fromStdString(binding.prim.GetString()))
+                         .arg(purposeName(binding.purpose))
+                         .arg(resolved)
+                         .arg(QString::fromStdString(binding.authored.GetString()));
+        }
+        QString list = named.join(QLatin1String("; "));
+        const std::size_t shown = (std::size_t)named.size();
+        if (report.overriddenCount > shown) {
+            list = EffectInstance::tr("%1 and %2 more").arg(list).arg((qulonglong)(report.overriddenCount - shown));
+        }
+        lines += EffectInstance::tr("A stronger opinion binds another material: %1").arg(list);
+    }
+    if (report.instanceBlockedCount > 0) {
+        lines += EffectInstance::tr("These prims sit inside instances, where USD ignores the look's bindings: %1")
+                     .arg(namePaths(report.instanceBlockedPrims, report.instanceBlockedCount));
+    }
+    if (report.unloadedCount > 0) {
+        lines += EffectInstance::tr("%1 prims the look binds lie below payloads that are not loaded, so they are not checked.")
+                     .arg((qulonglong)report.unloadedCount);
+    }
+    if (!report.expressionCollections.empty()) {
+        lines += EffectInstance::tr("These collections the look binds select their members by expression, so the prims they "
+                                    "bind are not checked: %1")
+                     .arg(namePaths(report.expressionCollections, report.expressionCollections.size()));
+    }
+
+    return lines;
+}
+
 bool
 bakeLookInto(const PXR_NS::UsdStageRefPtr& stage,
              const LookBakeOptions& options,

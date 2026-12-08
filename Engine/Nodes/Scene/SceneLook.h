@@ -34,6 +34,7 @@
 #include <vector>
 
 #include <QString>
+#include <QStringList>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -197,6 +198,12 @@ namespace SceneLook {
  * are of total.
  **/
 QString namePaths(const std::vector<PXR_NS::SdfPath>& paths, std::size_t total);
+
+// A binding purpose as a report names it: "all purposes" for the empty one.
+QString purposeName(const PXR_NS::TfToken& purpose);
+
+// One readable line per kind of problem report holds; empty when it holds none.
+QStringList describeCheck(const LookCheckReport& report);
 
 /**
  * @brief Authors into look what stage composes of the look under options.root.

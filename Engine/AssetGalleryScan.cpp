@@ -25,6 +25,7 @@
 #include "AssetGalleryScan.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <utility>
 
 // clang-format off
@@ -39,6 +40,7 @@ CLANG_DIAG_OFF(deprecated-declarations)
 CLANG_DIAG_ON(deprecated-declarations)
 // clang-format on
 
+#include "Engine/Nodes/Scene/ComponentLayout.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_ENTER
@@ -144,8 +146,8 @@ namespace {
             component.mtime = modifiedMs(topFile);
             component.size = topFile.size();
             const QDir dir(absDir);
-            for (const char* thumbnail : { "thumbnail.png", "thumbnail.jpg" }) {
-                const QString fileName = QString::fromLatin1(thumbnail);
+            const QString pngName = QString::fromLatin1(ComponentLayout::kThumbnailFileName);
+            for (const QString& fileName : { pngName, QFileInfo(pngName).completeBaseName() + QString::fromLatin1(".jpg") }) {
                 if (!names.contains(fileName)) {
                     continue;
                 }
@@ -164,7 +166,7 @@ namespace {
                 return false;
             }
 
-            const QString variantsName = QString::fromLatin1("variants");
+            const QString variantsName = QString::fromLatin1(ComponentLayout::kVariantLayersDirectory);
             if (!names.contains(variantsName)) {
                 return true;
             }
@@ -442,21 +444,33 @@ QString
 fileKnobValue(const std::map<std::string, std::string>& pathVariables,
               const QString& absPath)
 {
-    const std::string path = QDir::cleanPath(absPath).toStdString();
-    std::map<std::string, std::string> holding;
+    const QString cleaned = QDir::cleanPath(absPath);
+    const QString canonical = QFileInfo(cleaned).canonicalFilePath();
+    const QString path = canonical.isEmpty() ? cleaned : canonical;
+    QString bestName;
+    QString bestFolder;
     for (const auto& variable : pathVariables) {
-        const std::string& folder = variable.second;
-        if (folder.empty() || (path.compare(0, folder.size(), folder) != 0)) {
+        if (variable.second.empty()) {
             continue;
         }
-        if ((path.size() == folder.size()) || (folder.back() == '/') || (path[folder.size()] == '/')) {
-            holding.insert(variable);
+        const QString spelled = QDir::cleanPath(QString::fromStdString(variable.second));
+        const QString canonicalFolder = QFileInfo(spelled).canonicalFilePath();
+        const QString folder = canonicalFolder.isEmpty() ? spelled : canonicalFolder;
+        const bool holds = (path == folder) || path.startsWith(folder.endsWith(kSeparator) ? folder : folder + kSeparator);
+        if (holds && (folder.size() > bestFolder.size())) {
+            bestName = QString::fromStdString(variable.first);
+            bestFolder = folder;
         }
     }
-    std::string value = path;
-    Project::findReplaceVariable(holding, value);
+    if (bestName.isEmpty()) {
+        return cleaned;
+    }
+    QString rest = path.mid(bestFolder.size());
+    if (!rest.isEmpty() && !rest.startsWith(kSeparator)) {
+        rest.prepend(kSeparator);
+    }
 
-    return QString::fromStdString(value);
+    return QLatin1Char('[') + bestName + QLatin1Char(']') + rest;
 }
 
 QString

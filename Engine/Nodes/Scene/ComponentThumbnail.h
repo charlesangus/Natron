@@ -41,9 +41,6 @@ NATRON_NAMESPACE_ENTER
  * colourspace the project gives 8-bit files written to its path, tagged with it.
  **/
 namespace ComponentThumbnail {
-// The thumbnail's file name in the component's folder.
-extern const char* const kFileName;
-
 /**
  * @brief Writes width x height RGBA pixels, 4 floats each, rows top-down, in the project's working
  * space, to path as the thumbnail: unpremultiplied when premultiplied is set, converted to

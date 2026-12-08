@@ -479,6 +479,26 @@ TEST(AssetGalleryScan, FileKnobValueLongestPathVariableWins)
               AssetGalleryScan::fileKnobValue(variables, QString::fromUtf8("/show/library2/rock.usdc")));
 }
 
+TEST(AssetGalleryScan, FileKnobValueResolvesSymbolicLinks)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString real = canonicalPath(dir);
+    ASSERT_TRUE(touch(real, QString::fromLatin1("mnt/show/library/chair/chair.usd")));
+    const QString show = QDir(real).filePath(QString::fromLatin1("mnt/show"));
+    const QString linked = QDir(real).filePath(QString::fromLatin1("home/show"));
+    ASSERT_TRUE(QDir().mkpath(QFileInfo(linked).absolutePath()));
+    ASSERT_TRUE(QFile::link(show, linked));
+    const QString expected = QString::fromUtf8("[Project]/library/chair/chair.usd");
+
+    std::map<std::string, std::string> variables;
+    variables[NATRON_PROJECT_ENV_VAR_NAME] = linked.toStdString();
+    EXPECT_EQ(expected, AssetGalleryScan::fileKnobValue(variables, show + QString::fromLatin1("/library/chair/chair.usd")));
+
+    variables[NATRON_PROJECT_ENV_VAR_NAME] = show.toStdString();
+    EXPECT_EQ(expected, AssetGalleryScan::fileKnobValue(variables, linked + QString::fromLatin1("/library/chair/chair.usd")));
+}
+
 TEST(AssetGalleryScan, NodeNameForAssetSanitises)
 {
     const auto name = [](const char* text) { return AssetGalleryScan::nodeNameForAsset(QString::fromUtf8(text)).toStdString(); };

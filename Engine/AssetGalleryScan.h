@@ -51,7 +51,8 @@ NATRON_NAMESPACE_ENTER
  * file is ever opened.
  *
  * A folder D holding D/<basename D>.usd (else .usda, else .usdc) is a component, listed once by its
- * top file; the scan does not descend into it apart from reading variants/<name>_<variant>.usd.
+ * top file; the scan does not descend into it apart from reading <name>_<variant>.usd files in its
+ * ComponentLayout::kVariantLayersDirectory folder.
  * Every other USD file is a plain file, except <stem>_layer<N>.<ext> beside <stem>.<ext>.
  */
 namespace AssetGalleryScan {
@@ -122,10 +123,12 @@ ScanReport scanRoot(const QString& root,
 /**
  * @brief How a File knob spells absPath: through the longest of pathVariables (name to absolute
  * folder, as Project::getPathVariableTargets() gives them) whose folder holds it, as
- * "[Name]/rest", else absPath itself.
+ * "[Name]/rest", else absPath itself, cleaned.
  *
  * Unlike Project::simplifyPath(), a variable only applies to paths inside its folder: "/a/proj"
- * does not turn "/a/project2/x.usd" into "[Project]ect2/x.usd".
+ * does not turn "/a/project2/x.usd" into "[Project]ect2/x.usd". The path and the folders are
+ * compared with symbolic links resolved where they exist, since the scan hands out canonical paths
+ * while a project is often opened through a link.
  */
 QString fileKnobValue(const std::map<std::string, std::string>& pathVariables,
                       const QString& absPath);

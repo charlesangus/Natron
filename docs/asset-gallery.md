@@ -50,7 +50,9 @@ The scan does not descend into a component folder, so its `payload.usdc`, `geo.u
 ### Variant layers
 
 A component's `variants/<name>_<variant>.usd` files (written by USDComponentOutput's Variant Layers)
-are found by the scan but hidden by default. Show them with Kind, Variant Layers. Each appears as
+are found by the scan but hidden by default. Only the `variants` folder is read: variant layers
+written to another Variant Layers Directory are not listed, since telling them apart from other
+USD files in the component's subfolders would mean opening them. Show them with Kind, Variant Layers. Each appears as
 "`<component>` · `<variant>`" with its component's thumbnail. Dropping one references that file.
 The gallery does not read variant sets out of USD; choose variants after the drop with USDVariant.
 A variant layer has no star or tags of its own: it shares its component's, so starring or tagging
@@ -145,8 +147,9 @@ its default prim path is `/<asset>`.
 The node's File is the asset's absolute path, written through the project's path variables when
 one applies: `[Project]/assets/chair/chair.usd` for a saved project, using the longest variable
 whose folder holds the asset. A variable only applies when the asset is inside its
-folder, so `/show` does not rewrite `/showreel/x.usd`. With an unsaved project the path stays
-absolute.
+folder, so `/show` does not rewrite `/showreel/x.usd`. Symbolic links are resolved on both sides
+first, so a project opened through a link to the library's folder still gets `[Project]/…`. With
+an unsaved project the path stays absolute.
 
 An asset deleted since the last scan still gets its node, and USDReference reports the missing
 file. The next refresh removes the entry.

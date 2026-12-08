@@ -63,6 +63,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/IO/IoColorSpace.h"
+#include "Engine/Nodes/Scene/ComponentLayout.h"
 #include "Engine/Nodes/Scene/ComponentThumbnail.h"
 #include "Engine/Nodes/Scene/ComponentThumbnailCamera.h"
 #include "Engine/Nodes/Scene/ComponentThumbnailScene.h"
@@ -418,7 +419,7 @@ protected:
 
     QString thumbnailPath() const
     {
-        return folder().filePath(QString::fromUtf8(ComponentThumbnail::kFileName));
+        return folder().filePath(QString::fromUtf8(ComponentLayout::kThumbnailFileName));
     }
 
     static void setMode(const NodePtr& node,

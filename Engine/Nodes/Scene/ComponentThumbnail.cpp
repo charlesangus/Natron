@@ -46,10 +46,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-namespace ComponentThumbnail {
-const char* const kFileName = "thumbnail.png";
-} // namespace ComponentThumbnail
-
 namespace {
 unsigned char
 quantize(float value)

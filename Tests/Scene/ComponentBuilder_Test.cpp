@@ -30,6 +30,8 @@
 #include <pxr/usd/usdGeom/modelAPI.h>
 #include <pxr/usd/usdGeom/subset.h>
 
+#include <algorithm>
+#include <atomic>
 #include <map>
 #include <string>
 #include <thread>
@@ -45,6 +47,7 @@
 
 #include "BaseTest.h"
 
+#include "Engine/AssetGalleryScan.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -52,7 +55,7 @@
 #include "Engine/Nodes/Geometry/GeoGroup.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
-#include "Engine/Nodes/Scene/ComponentThumbnail.h"
+#include "Engine/Nodes/Scene/ComponentLayout.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -226,6 +229,38 @@ pointCount(const PXR_NS::UsdStageRefPtr& stage,
     }
 
     return points.size();
+}
+
+// Everything the Asset Gallery's scan lists under root.
+std::vector<AssetGalleryScan::AssetEntry>
+scanLibrary(const QString& root)
+{
+    std::vector<AssetGalleryScan::AssetEntry> entries;
+    std::atomic<bool> cancelled(false);
+    const AssetGalleryScan::ScanReport report = AssetGalleryScan::scanRoot(root, QStringList(), cancelled, [&entries](std::vector<AssetGalleryScan::AssetEntry>&& batch) {
+        entries.insert(entries.end(), batch.begin(), batch.end());
+    });
+
+    EXPECT_TRUE(report.errors.isEmpty()) << report.errors.join(QLatin1Char('\n')).toStdString();
+    EXPECT_FALSE(report.cancelled);
+
+    return entries;
+}
+
+std::vector<std::string>
+relPathsOfKind(const std::vector<AssetGalleryScan::AssetEntry>& entries,
+               AssetGalleryScan::AssetKind kind)
+{
+    std::vector<std::string> paths;
+
+    for (const AssetGalleryScan::AssetEntry& entry : entries) {
+        if (entry.kind == kind) {
+            paths.push_back(entry.relPath.toStdString());
+        }
+    }
+    std::sort(paths.begin(), paths.end());
+
+    return paths;
 }
 } // anonymous namespace
 
@@ -481,6 +516,14 @@ protected:
         return status;
     }
 
+    void setThumbnailMode(USDComponentOutput::ThumbnailModeEnum mode)
+    {
+        KnobChoice* knob = getKnob<KnobChoice>(_output, kUSDComponentOutputParamThumbnailMode);
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue((int)mode);
+    }
+
     void publish()
     {
         ASSERT_TRUE(bool(_output));
@@ -490,12 +533,14 @@ protected:
         EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
     }
 
-    // The published component referenced at /set/chair_01 with the geometry and material
-    // variants selected, written to shots/<name>.usda and opened afresh from disk.
+    // The published component (referencedFile, else topFile()) referenced at /set/chair_01 with
+    // the geometry and material variants selected, written to shots/<name>.usda and opened afresh
+    // from disk.
     PXR_NS::UsdStageRefPtr loadShot(const char* name,
                                     const char* geometryVariantName,
                                     const char* materialVariantName,
-                                    PXR_NS::UsdStage::InitialLoadSet loadSet = PXR_NS::UsdStage::LoadAll)
+                                    PXR_NS::UsdStage::InitialLoadSet loadSet = PXR_NS::UsdStage::LoadAll,
+                                    const QString& referencedFile = QString())
     {
         NodePtr set = reading("set.usda", kSet);
         NodePtr reference = make(PLUGINID_NATRON_USDREFERENCE);
@@ -512,7 +557,7 @@ protected:
         KnobFile* file = getKnob<KnobFile>(reference, kUSDReferenceParamFile);
         EXPECT_TRUE(file != NULL);
         if (file) {
-            file->setValue(topFile().toStdString());
+            file->setValue((referencedFile.isEmpty() ? topFile() : referencedFile).toStdString());
         }
         EXPECT_TRUE(reference->connectInput(set, 0));
 
@@ -596,8 +641,8 @@ TEST_F(ComponentBuilderTest, PublishedComponentLoadsWithVariants)
     ASSERT_TRUE(bool(_output));
     publish();
 
-    EXPECT_TRUE(QFileInfo(folder().filePath(QString::fromUtf8(ComponentThumbnail::kFileName))).isFile());
-    EXPECT_GT(QFileInfo(folder().filePath(QString::fromUtf8(ComponentThumbnail::kFileName))).size(), (qint64)0);
+    EXPECT_TRUE(QFileInfo(folder().filePath(QString::fromUtf8(ComponentLayout::kThumbnailFileName))).isFile());
+    EXPECT_GT(QFileInfo(folder().filePath(QString::fromUtf8(ComponentLayout::kThumbnailFileName))).size(), (qint64)0);
 
     // The published top file on its own.
     const PXR_NS::SdfLayerRefPtr top = PXR_NS::SdfLayer::OpenAsAnonymous(topFile().toStdString());
@@ -717,4 +762,85 @@ TEST_F(ComponentBuilderTest, RepublishChangesSeenAfterReload)
     const PXR_NS::GfVec3f after = diffuseColour(boundMaterial(stage, meshPath));
     EXPECT_GT(after[1], before[1]);
     EXPECT_LT(after[2], before[2]);
+}
+
+TEST_F(ComponentBuilderTest, PublishedComponentListedByGallery)
+{
+    buildPublishGraph();
+    ASSERT_TRUE(bool(_output));
+    const QString picture = writeFile("picture.png", "a png source is copied byte for byte");
+    setThumbnailMode(USDComponentOutput::eThumbnailModeFile);
+    KnobFile* thumbnailFile = getKnob<KnobFile>(_output, kUSDComponentOutputParamThumbnailFile);
+    ASSERT_TRUE(thumbnailFile != NULL);
+    thumbnailFile->setValue(picture.toStdString());
+    KnobBool* variantLayers = getKnob<KnobBool>(_output, kUSDComponentOutputParamVariantLayers);
+    ASSERT_TRUE(variantLayers != NULL);
+    variantLayers->setValue(true);
+    setString(_output, kUSDComponentOutputParamVariantLayersSet, "mtl");
+    publish();
+
+    const QString root = QFileInfo(_dir.path()).canonicalFilePath();
+    const std::vector<AssetGalleryScan::AssetEntry> entries = scanLibrary(root);
+
+    ASSERT_EQ(std::vector<std::string>(1, "assets/chair/chair.usd"), relPathsOfKind(entries, AssetGalleryScan::AssetKind::Component));
+    EXPECT_EQ(std::vector<std::string>(1, "looks/red.usda"), relPathsOfKind(entries, AssetGalleryScan::AssetKind::File));
+    std::vector<std::string> expectedLayers;
+    expectedLayers.push_back("assets/chair/variants/chair_blue.usd");
+    expectedLayers.push_back("assets/chair/variants/chair_red.usd");
+    ASSERT_EQ(expectedLayers, relPathsOfKind(entries, AssetGalleryScan::AssetKind::VariantLayer));
+
+    const QString canonicalFolder = QFileInfo(folder().path()).canonicalFilePath();
+    for (const AssetGalleryScan::AssetEntry& entry : entries) {
+        if (entry.kind == AssetGalleryScan::AssetKind::File) {
+            continue;
+        }
+        EXPECT_EQ(QDir(canonicalFolder).filePath(QString::fromUtf8(ComponentLayout::kThumbnailFileName)).toStdString(), entry.thumbnailPath.toStdString()) << entry.relPath.toStdString();
+        if (entry.kind != AssetGalleryScan::AssetKind::VariantLayer) {
+            continue;
+        }
+        EXPECT_EQ("assets/chair/chair.usd", entry.componentRelPath.toStdString());
+        const PXR_NS::UsdStageRefPtr layerStage = PXR_NS::UsdStage::Open(QDir(root).filePath(entry.relPath).toStdString(), PXR_NS::UsdStage::LoadNone);
+        ASSERT_TRUE(bool(layerStage)) << entry.relPath.toStdString();
+        const PXR_NS::UsdPrim chair = layerStage->GetPrimAtPath(PXR_NS::SdfPath("/chair"));
+        ASSERT_TRUE(bool(chair)) << entry.relPath.toStdString();
+        EXPECT_EQ(entry.variant.toStdString(), chair.GetVariantSets().GetVariantSet("mtl").GetVariantSelection());
+    }
+    QFile copied(QDir(canonicalFolder).filePath(QString::fromUtf8(ComponentLayout::kThumbnailFileName)));
+    ASSERT_TRUE(copied.open(QIODevice::ReadOnly));
+    EXPECT_EQ(std::string("a png source is copied byte for byte"), copied.readAll().toStdString());
+
+    const QString published = QDir(root).filePath(QString::fromUtf8("assets/chair/chair.usd"));
+    EXPECT_EQ(QFileInfo(topFile()).canonicalFilePath().toStdString(), published.toStdString());
+    std::map<std::string, std::string> variables;
+    variables[NATRON_PROJECT_ENV_VAR_NAME] = _dir.path().toStdString();
+    EXPECT_EQ("[Project]/assets/chair/chair.usd", AssetGalleryScan::fileKnobValue(variables, published).toStdString());
+
+    const PXR_NS::UsdStageRefPtr shot = loadShot("gallery", "sphere", "blue", PXR_NS::UsdStage::LoadAll, published);
+    ASSERT_TRUE(bool(shot));
+    const PXR_NS::UsdPrim instance = shot->GetPrimAtPath(PXR_NS::SdfPath(kInstance));
+    ASSERT_TRUE(bool(instance));
+    EXPECT_EQ("sphere", instance.GetVariantSets().GetVariantSet("geo").GetVariantSelection());
+    EXPECT_EQ("blue", instance.GetVariantSets().GetVariantSet("mtl").GetVariantSelection());
+    std::size_t points = 0;
+    expectCombination(shot, "blue", &points);
+}
+
+TEST_F(ComponentBuilderTest, NewLocationExtensionRemovesTheOldTopFile)
+{
+    buildPublishGraph();
+    ASSERT_TRUE(bool(_output));
+    setThumbnailMode(USDComponentOutput::eThumbnailModeNone);
+    publish();
+    ASSERT_TRUE(QFileInfo(topFile()).isFile());
+
+    const QString asciiTop = folder().filePath(QString::fromUtf8("chair.usda"));
+    KnobOutputFile* location = getKnob<KnobOutputFile>(_output, kUSDComponentOutputParamLocation);
+    ASSERT_TRUE(location != NULL);
+    location->setValue(asciiTop.toStdString());
+    publish();
+
+    EXPECT_FALSE(QFileInfo::exists(topFile()));
+    EXPECT_TRUE(QFileInfo(asciiTop).isFile());
+    const std::vector<AssetGalleryScan::AssetEntry> entries = scanLibrary(QFileInfo(_dir.path()).canonicalFilePath());
+    EXPECT_EQ(std::vector<std::string>(1, "assets/chair/chair.usda"), relPathsOfKind(entries, AssetGalleryScan::AssetKind::Component));
 }

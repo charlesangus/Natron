@@ -53,6 +53,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Scene/ComponentLayout.h"
 #include "Engine/Nodes/Scene/ComponentThumbnail.h"
 #include "Engine/Nodes/Scene/ComponentThumbnailScene.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -657,8 +658,10 @@ USDComponentOutput::initializeKnobs()
 
     KnobStringPtr variantLayersDirectory = createKnob<KnobString>(tr("Variant Layers Directory"));
     variantLayersDirectory->setName(kUSDComponentOutputParamVariantLayersDirectory);
-    variantLayersDirectory->setHintToolTip(tr("The directory, relative to Location's and inside it, that Variant Layers writes to."));
-    variantLayersDirectory->setDefaultValue("variants");
+    variantLayersDirectory->setHintToolTip(tr("The directory, relative to Location's and inside it, that Variant Layers writes to. "
+                                              "The Asset Gallery lists variant layers only in the default, %1.")
+                                               .arg(QString::fromUtf8(ComponentLayout::kVariantLayersDirectory)));
+    variantLayersDirectory->setDefaultValue(ComponentLayout::kVariantLayersDirectory);
     variantLayersDirectory->setAnimationEnabled(false);
     outputPage->addKnob(variantLayersDirectory);
     _variantLayersDirectory = variantLayersDirectory;
@@ -1319,9 +1322,9 @@ USDComponentOutput::writeFrameRange(int firstFrame,
             return fail(tr("%1 and %2 both name %3: each file of the component needs a name of its own.").arg(inserted.first->second, file.label, file.path));
         }
     }
+    std::set<QString> readFiles;
     {
         std::set<const PXR_NS::SdfLayer*> visited;
-        std::set<QString> readFiles;
         collectReadFiles(input, &visited, &readFiles);
         for (const NamedFile& file : named) {
             if (readFiles.count(UsdExportLayout::comparisonPath(file.path)) > 0) {
@@ -1441,7 +1444,7 @@ USDComponentOutput::writeFrameRange(int firstFrame,
 
     KnobChoicePtr thumbnailModeKnob = _thumbnailMode.lock();
     const bool writesThumbnail = thumbnailModeKnob && (thumbnailModeKnob->getValue() != eThumbnailModeNone);
-    const QString thumbnailPath = QDir::cleanPath(QDir(dir).absoluteFilePath(QString::fromUtf8(ComponentThumbnail::kFileName)));
+    const QString thumbnailPath = QDir::cleanPath(QDir(dir).absoluteFilePath(QString::fromUtf8(ComponentLayout::kThumbnailFileName)));
 
     std::set<QString> written;
     written.insert(UsdExportLayout::comparisonPath(topPath));
@@ -1458,6 +1461,11 @@ USDComponentOutput::writeFrameRange(int firstFrame,
     if (!writesThumbnail) {
         stale += thumbnailPath;
     }
+    // A top file of another extension comes from an earlier write under another Location; the
+    // gallery prefers .usd over .usda and .usdc, so it would keep listing that one.
+    for (const char* extension : { ".usd", ".usda", ".usdc" }) {
+        stale += QDir(dir).absoluteFilePath(baseName + QString::fromUtf8(extension));
+    }
     if (variantDirValid && QDir(variantDir).exists()) {
         const QRegularExpression variantLayerName(QString::fromUtf8("^") + QRegularExpression::escape(baseName + QLatin1Char('_')) + QString::fromUtf8(".+\\.usd$"));
         const QDir variantsDir(variantDir);
@@ -1468,7 +1476,13 @@ USDComponentOutput::writeFrameRange(int firstFrame,
         }
     }
     for (const QString& path : stale) {
-        if (QFileInfo(path).isFile() && (written.count(UsdExportLayout::comparisonPath(path)) == 0) && !QFile::remove(path)) {
+        const QString key = UsdExportLayout::comparisonPath(path);
+        if (!QFileInfo(path).isFile() || (written.count(key) > 0)) {
+            continue;
+        }
+        if (readFiles.count(key) > 0) {
+            warnings += tr("%1, which an earlier write of the component left, is kept: the input scene reads it.").arg(path);
+        } else if (!QFile::remove(path)) {
             warnings += tr("Cannot remove %1, which an earlier write of the component left.").arg(path);
         }
     }
@@ -1747,7 +1761,7 @@ USDComponentOutput::startThumbnailWrite()
 
         return false;
     }
-    const QString path = QDir::cleanPath(QFileInfo(topPath).absoluteDir().absoluteFilePath(QString::fromUtf8(ComponentThumbnail::kFileName)));
+    const QString path = QDir::cleanPath(QFileInfo(topPath).absoluteDir().absoluteFilePath(QString::fromUtf8(ComponentLayout::kThumbnailFileName)));
 
     const AbortableRenderInfoPtr job = AbortableRenderInfo::create(true, 0);
     {

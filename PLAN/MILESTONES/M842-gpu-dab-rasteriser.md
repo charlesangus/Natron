@@ -33,7 +33,7 @@ This milestone builds a texel-space GPU rasteriser in the GPU framework (`Engine
 
 ## Phase 842.1: Bench
 
-- [ ] M842.P1.T1 — Bench per-move latency and brush choice
+- [x] M842.P1.T1 — Bench per-move latency and brush choice
   - files: `Tests/gui/m819_paint_perf.py`, a new `tools/bench/paint_perf_summary.py`
   - approach: have the view record every move's move → frame time for each stroke (a list property beside `natronStrokeMoveToFrameMaxMs`), so the bench reports a true p95 over moves rather than over per-stroke maxima. Add `PAINT_PERF_BRUSH` (default Solid) to pick the stroke type. The summary script reads the JSONL and prints p50/p95 for pen-down → first frame, move → frame, and pen-up → final frame plus paint idle, along with the RSS steady-window check from M819 - Texture Painting UAT Round 1's Decisions (strokes 8-39, growth minus `natronPaintPagesBytes` growth ≤ 64 MB). It prints one line per target with pass or fail. Timings never fail the GUI script itself.
   - verify: a remote `build.sh --gui Tests/gui/m819_paint_perf.py` run on the ship base writes per-move lists, and the summary script prints all three targets and the RSS line from its JSONL.
@@ -41,25 +41,25 @@ This milestone builds a texel-space GPU rasteriser in the GPU framework (`Engine
 
 ## Phase 842.2: Device kernels
 
-- [ ] M842.P2.T1 — Paint-camera depth map
+- [x] M842.P2.T1 — Paint-camera depth map
   - files: new `Engine/Gpu/Kernels/paint_depth.slang` + `.cmake` (`slang_add_raster`), new `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Gpu/CMakeLists.txt`
   - approach: record a raster pass that draws every target mesh's triangles, from positions and index buffers pulled in the vertex stage, into an R32_SFLOAT colour attachment of view depth with a D32 depth attachment (`GpuRasterDepth::Less`, `GpuRecordContext::beginRaster`). The camera is `SceneRaster::ExplicitCamera` (perspective and orthographic, near and far clip). The map is at view resolution and is rebuilt only when the camera or meshes change (`TexelSplat`'s `sameContext`).
   - verify: a new gtest `Tests/Scene/GpuTexelPaint_Test.cpp` on lavapipe renders an occluder in front of a quad and matches analytic depths within 1e-5 in both projections.
   - size: M
 
-- [ ] M842.P2.T2 — UV-space surface map with seam gutter
+- [x] M842.P2.T2 — UV-space surface map with seam gutter
   - files: new `Engine/Gpu/Kernels/paint_surface.slang` + `.cmake`, `Engine/Gpu/GpuTexelPaint.{h,cpp}`
   - approach: raster the target triangles in texel space. The vertex stage maps st to the texel coordinates of one UDIM tile region, laid out as `TexelPages` lays a tile (bottom-up rows, texel centres at (x + 0.5) / size). The pass writes mesh, triangle and barycentrics into an R32G32B32A32_UINT attachment (`beginRasterUint`, the `rasterVisibility` path). A compute pass then grows owners `TexelPages::kSeamGutter` texels into uncovered texels, with the same rule `Coverage::owners` uses. The map covers the stroke's candidate pages only, never the whole tile, and is cached per page for the stroke, as the CPU visibility cache is.
   - verify: `GpuTexelPaint_Test` compares owners and barycentrics with `Coverage` and `PaintMeshIndex` texel hits on a UV-seamed cube and a two-tile mesh. Owners match except ties on shared edges, and barycentrics match within 1e-5.
   - size: L
 
-- [ ] M842.P2.T3 — Ordered Solid dab kernel into a page atlas
+- [x] M842.P2.T3 — Ordered Solid dab kernel into a page atlas
   - files: new `Engine/Gpu/Kernels/paint_dabs.slang`, `Engine/Gpu/GpuTexelPaint.{h,cpp}`
   - approach: keep a device page atlas, slots of 64×64 texels holding RGBA plus touched as float, with a page-key → slot table. Dispatch one compute pass per dab batch over the batch's dirty pages. Each texel takes its surface point from the P2.T2 map and tests visibility against the P2.T1 map with `depthBias`, as `TextureProjection::Args::depthBias` does. It then walks the batch's dabs in stroke order (centre, radius, hardness and the other `RotoStrokeDabs::BrushParams`, opacity, Build Up) with Surface or View footprint distance, and applies the Solid blend and touched update exactly as `TexelSplat`'s `brushTexel`/`blendTowards` do. Walking dabs in order inside one texel keeps the result order-exact without per-dab barriers. Upload and readback are page-granular. Readback rounds to half, so results match `TexelPages`.
   - verify: `GpuTexelPaint_Test` lays one dab and a 10-dab stroke on a flat quad and matches a CPU reference of the same formula within one half-float ulp.
   - size: L
 
-- [ ] M842.P2.T4 — Parity test against TexelSplat
+- [x] M842.P2.T4 — Parity test against TexelSplat
   - files: new `Tests/Scene/GpuTexelSplatParity_Test.cpp`, `Tests/CMakeLists.txt` (or the Scene suite list)
   - approach: lay the same strokes through `TexelSplat::paint` on the CPU and through the P2 kernels into separate `TexelPages`, and compare page by page. Fixtures are synthetic: a quad, a self-occluding cube, a seamed mesh and two UDIM tiles. Parameterise with `INSTANTIATE_TEST_CASE_P` over footprint × Build Up × opacity × channel mask. Tolerance: on texels both backends see, max |Δ| ≤ one half ulp. Texels whose visibility differs must lie within one texel of an occlusion edge and number at most 0.5% of the painted texels. The test prints the observed maxima so the bound can be tightened.
   - verify: the suite passes on lavapipe in the debug and release presets, and fails when the kernel's opacity is perturbed by 1% (a checked mutation, reverted).
@@ -67,7 +67,7 @@ This milestone builds a texel-space GPU rasteriser in the GPU framework (`Engine
 
 ## Phase 842.3: Wire into painting
 
-- [ ] M842.P3.T1 — GPU backend behind TexelSplat
+- [x] M842.P3.T1 — GPU backend behind TexelSplat
   - files: `Engine/Nodes/Scene/TexelSplat.{h,cpp}` (`LiveStroke::paint` ~2067, `paint` ~2349), `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/GpuContext.h`
   - approach: when the app's `GpuContext` is available, the device has `rasterVisibility` and `rasterFloatBlend`, and the stroke is Solid, `LiveStroke` and `paint()` lay the stroke on the GPU. Pages are uploaded on first touch from `TexelPages`, base fill included. `beforeWrite` is called before the first write, as now, so journals stay correct. The touched pages are read back into `TexelPages` at the end of each `paint()` (interim; M843 - Paint Into Storm UDIM Texture moves this). Restarts, `takeJournal`, carried sub-strokes and `cancelled` keep their CPU semantics. Any GPU failure before the first write falls back to the CPU for the whole stroke. A failure after it restores the journalled pages and relays the stroke on the CPU. The backend is chosen once per stroke.
   - verify: the existing `TexelSplat_Test`, `USDTexturePaint_Test` and `LiveTexture_Test` pass on lavapipe with the GPU backend active. A new case in `GpuTexelSplatParity_Test` drives `LiveStroke` over growing sub-strokes and matches the CPU `LiveStroke`. A forced device failure mid-stroke ends with pages equal to a CPU-only run.
@@ -93,3 +93,4 @@ This milestone builds a texel-space GPU rasteriser in the GPU framework (`Engine
 
 - 2026-12-07 — The dab rasteriser runs in Vulkan on the GPU framework with the GlInterop hand-off into Storm's GL texture, not in Storm's GL context (user confirmed /cat-plan's default, 2026-12-07).
 - 2026-12-08 — P1.T1 (9a0690ce75) and P2.T1-T3 (888a8a333d) implemented; gate pending. Interpretations taken by the implementer: the seam gutter follows the CPU's actual `gutterOf` rule (two passes, each unlaid, unowned texel takes the mean of its laid neighbours), since `Coverage::owners` grows nothing; the depth map draws occluders too, matching `PaintMeshIndex::visible`, and occlusion is a depth lookup at the floor-clamped pixel; one owner per texel (last triangle drawn), with ≤ 0.5 % of covered texels allowed to differ on shared edges; GPU maths is float where the CPU uses double. Extra kernels `paint_surface_store.slang` and `paint_gutter.slang`. Gutter targets are candidate pages ±1 and the surface map covers ±2. Bench: per-move list property `natronStrokeMoveToFrameMs`, `PAINT_PERF_BRUSH`, `tools/bench/paint_perf_summary.py` (RSS window = stroke rows 8→39).
+- 2026-12-08 — Gate 47990117638 on 3002a4a07a green: full ctest 1367/1367 on lavapipe (GpuTexelPaint, 64 parity cases with 0 coverage diffs and ≤ 1 half step, GpuLiveStrokeParity growing-stroke and device-failure cases, texel/USD paint suites with the GPU forced) and all eight F11 paint GUI scripts. P1.T1, P2.T1-T4 and P3.T1 done. Fixes on the way: surface triangles dilated half a texel so shared-edge texels follow the CPU owner (lavapipe's edge rule dropped the quad diagonal); seam-cube residual are float/double ties at tile 160, counted apart; a pre-existing race in `RotoStrokeItem::evaluateStroke` (looped the stroke vector unlocked while `appendPoint` reallocated it; SIGSEGV in m314) now walks a copy taken under the lock. Bench summary on the gate (llvmpipe, CPU path): pen-down p95 266 ms, move p95 175 ms, pen-up p95 1106 ms, RSS window +5.0 MB PASS. P3.T2 open: fallbacks counted once per run instead of per stroke, and the GUI run never takes the GPU (Auto refuses llvmpipe).

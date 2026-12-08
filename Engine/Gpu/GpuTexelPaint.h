@@ -240,7 +240,7 @@ private:
     // Pages read back: per page of keys, its slot, or none when it was never uploaded.
     struct PendingRead {
         std::vector<std::size_t> held;
-        std::vector<uint32_t> slots;
+        std::vector<uint32_t> slotIndices;
     };
 
     GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record);

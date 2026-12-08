@@ -1168,15 +1168,15 @@ GpuTexelPaint::planRead(std::span<const PageKey> keys,
                         PendingRead& read)
 {
     read.held.clear();
-    read.slots.clear();
+    read.slotIndices.clear();
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const std::map<PageKey, uint32_t>::const_iterator it = paintSlots_.find(keys[i]);
         if (it != paintSlots_.end()) {
             read.held.push_back(i);
-            read.slots.push_back(it->second);
+            read.slotIndices.push_back(it->second);
         }
     }
-    const VkDeviceSize bytes = read.slots.size() * kReadPageBytes;
+    const VkDeviceSize bytes = read.slotIndices.size() * kReadPageBytes;
     if ((bytes == 0) || (readStaging_.size() >= bytes)) {
         return {};
     }
@@ -1189,16 +1189,16 @@ GpuStatus
 GpuTexelPaint::recordRead(GpuRecordContext& ctx,
                           const PendingRead& read)
 {
-    if (read.slots.empty()) {
+    if (read.slotIndices.empty()) {
         return {};
     }
     std::vector<VkBufferCopy> outCopies;
     std::vector<VkBufferCopy> fillCopies;
     std::vector<VkBufferCopy> laidCopies;
     std::vector<VkBufferCopy> filledCopies;
-    for (std::size_t i = 0; i < read.slots.size(); ++i) {
+    for (std::size_t i = 0; i < read.slotIndices.size(); ++i) {
         const VkDeviceSize at = i * kReadPageBytes;
-        const VkDeviceSize slot = read.slots[i];
+        const VkDeviceSize slot = read.slotIndices[i];
         outCopies.push_back(VkBufferCopy { slot * kPageBytes, at, kPageBytes });
         fillCopies.push_back(VkBufferCopy { slot * kPageBytes, at + kPageBytes, kPageBytes });
         laidCopies.push_back(VkBufferCopy { slot * kTexelWordBytes, at + 2 * kPageBytes, kTexelWordBytes });
@@ -1226,7 +1226,7 @@ GpuTexelPaint::finishRead(std::span<const PageKey> keys,
 {
     data.assign(keys.size() * std::size_t(kPageFloats), 0.f);
     laid.assign(keys.size(), 0);
-    if (read.slots.empty()) {
+    if (read.slotIndices.empty()) {
         return;
     }
     const std::byte* base = static_cast<const std::byte*>(readStaging_.mapped());
@@ -1248,7 +1248,7 @@ GpuTexelPaint::finishRead(std::span<const PageKey> keys,
             }
         }
     }
-    counters_.pagesReadBack += read.slots.size();
+    counters_.pagesReadBack += read.slotIndices.size();
 }
 
 GpuStatus
@@ -1258,7 +1258,7 @@ GpuTexelPaint::readPages(std::span<const PageKey> keys,
 {
     PendingRead read;
     GpuStatus s = planRead(keys, read);
-    if (s.ok() && !read.slots.empty()) {
+    if (s.ok() && !read.slotIndices.empty()) {
         s = run([this, &read](GpuRecordContext& ctx) { return recordRead(ctx, read); });
     }
     if (!s.ok()) {

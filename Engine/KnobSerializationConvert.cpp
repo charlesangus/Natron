@@ -1312,4 +1312,200 @@ createUserKnobFromSerialization(KnobHolder* holder,
     return knob;
 } // createUserKnobFromSerialization
 
+void
+userKnobLayoutToSerialization(const KnobIPtr& knob,
+                              Serialization::GroupKnobSerialization* layout)
+{
+    KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knob.get());
+    KnobPage* isPage = dynamic_cast<KnobPage*>(knob.get());
+
+    assert(isGroup || isPage);
+
+    layout->name = knob->getName();
+    layout->label = knob->getLabel();
+    layout->tooltip = knob->getHintToolTip();
+    layout->secret = knob->getIsSecret();
+
+    KnobsVec children;
+    if (isGroup) {
+        layout->isSetAsTab = isGroup->isTab();
+        layout->isOpened = isGroup->getValue();
+        layout->isRFVGroup = isGroup->isRFVGroup();
+        children = isGroup->getChildren();
+    } else if (isPage) {
+        children = isPage->getChildren();
+    }
+
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        // A page lists every knob below it; a knob inside a sub-group is saved by that group.
+        if (isPage && (children[i]->getParentKnob().get() != isPage)) {
+            continue;
+        }
+        // A plug-in's own knob placed on a user page is saved, if at all, with the plug-in's
+        // knobs; in the layout it would come back as a user knob.
+        if (!children[i]->isUserKnob()) {
+            continue;
+        }
+        layout->children.push_back(Serialization::GroupKnobChildSerialization());
+        Serialization::GroupKnobChildSerialization& child = layout->children.back();
+        KnobGroupPtr isChildGroup = std::dynamic_pointer_cast<KnobGroup>(children[i]);
+        if (isChildGroup) {
+            child.isGroup = true;
+            userKnobLayoutToSerialization(isChildGroup, &child.group);
+        } else {
+            children[i]->toSerialization(&child.knob);
+        }
+    }
+}
+
+void
+userKnobPagesToSerialization(const KnobHolder& holder,
+                             std::list<Serialization::GroupKnobSerialization>* userPages)
+{
+    const std::vector<KnobIPtr> knobs = holder.getKnobs_mt_safe();
+    for (std::size_t i = 0; i < knobs.size(); ++i) {
+        if (knobs[i]->isUserKnob() && dynamic_cast<KnobPage*>(knobs[i].get())) {
+            userPages->push_back(Serialization::GroupKnobSerialization());
+            userKnobLayoutToSerialization(knobs[i], &userPages->back());
+        }
+    }
+}
+
+std::list<std::string>
+getKnobPagesOrder(const KnobHolder& holder)
+{
+    const KnobsVec& knobs = holder.getKnobs();
+    std::list<std::string> ret;
+
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (dynamic_cast<KnobPage*>(it->get())) {
+            ret.push_back((*it)->getName());
+        }
+    }
+
+    return ret;
+}
+
+void
+setKnobPagesOrder(KnobHolder& holder,
+                  const std::list<std::string>& pagesOrder)
+{
+    std::list<KnobIPtr> pagesOrdered;
+
+    for (std::list<std::string>::const_iterator it = pagesOrder.begin(); it != pagesOrder.end(); ++it) {
+        const KnobsVec& knobs = holder.getKnobs();
+        for (KnobsVec::const_iterator it2 = knobs.begin(); it2 != knobs.end(); ++it2) {
+            if ((*it2)->getName() == *it) {
+                pagesOrdered.push_back(*it2);
+                holder.removeKnobFromList(it2->get());
+                break;
+            }
+        }
+    }
+    int index = 0;
+    for (std::list<KnobIPtr>::iterator it = pagesOrdered.begin(); it != pagesOrdered.end(); ++it, ++index) {
+        holder.insertKnob(index, *it);
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+void
+restoreUserKnobsRecursive(KnobHolder& holder,
+                          const std::list<Serialization::GroupKnobChildSerialization>& knobs,
+                          const KnobGroupPtr& group,
+                          const KnobPagePtr& page,
+                          const std::function<void(const std::string&)>& refusedKnob)
+{
+    for (std::list<Serialization::GroupKnobChildSerialization>::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if (it->isGroup) {
+            const Serialization::GroupKnobSerialization& groupSerialization = it->group;
+            KnobIPtr found = holder.getKnobByName(groupSerialization.name);
+            KnobGroupPtr grp;
+            if (!found) {
+                grp = AppManager::createKnob<KnobGroup>(&holder, groupSerialization.label, 1, false);
+            } else {
+                grp = std::dynamic_pointer_cast<KnobGroup>(found);
+                if (!grp) {
+                    continue;
+                }
+            }
+            grp->setAsUserKnob(true);
+            grp->setName(groupSerialization.name);
+            grp->setHintToolTip(groupSerialization.tooltip);
+            grp->setSecret(groupSerialization.secret);
+            if (groupSerialization.isSetAsTab) {
+                grp->setAsTab();
+            }
+            if (groupSerialization.isRFVGroup) {
+                grp->setAsRFVGroup(true);
+            }
+            page->addKnob(grp);
+            if (group) {
+                if (!group->addKnob(grp)) {
+                    if (refusedKnob) {
+                        refusedKnob(grp->getName());
+                    }
+                    if (!found) {
+                        holder.deleteKnob(grp.get(), false);
+                    }
+                    continue;
+                }
+            }
+            grp->setValue(groupSerialization.isOpened);
+            restoreUserKnobsRecursive(holder, groupSerialization.children, grp, page, refusedKnob);
+        } else {
+            const Serialization::KnobSerialization& knobSerialization = it->knob;
+            assert(knobSerialization.isUserKnob);
+
+            KnobIPtr found = holder.getKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(knobSerialization.name));
+            KnobIPtr knob = createUserKnobFromSerialization(&holder, knobSerialization, found);
+            if (!knob) {
+                continue;
+            }
+            if (group) {
+                if (!group->addKnob(knob)) {
+                    if (refusedKnob) {
+                        refusedKnob(knob->getName());
+                    }
+                    if (!found) {
+                        holder.deleteKnob(knob.get(), false);
+                    }
+                    continue;
+                }
+            } else if (page) {
+                page->addKnob(knob);
+            }
+        }
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+void
+restoreUserKnobPages(KnobHolder& holder,
+                     const std::list<Serialization::GroupKnobSerialization>& userPages,
+                     const std::list<std::string>& pagesOrder,
+                     const std::function<void(const std::string&)>& refusedKnob)
+{
+    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
+        KnobIPtr found = holder.getKnobByName(it->name);
+        KnobPagePtr page;
+        if (!found) {
+            page = AppManager::createKnob<KnobPage>(&holder, it->label, 1, false);
+            page->setAsUserKnob(true);
+            page->setName(it->name);
+        } else {
+            page = std::dynamic_pointer_cast<KnobPage>(found);
+        }
+        if (page) {
+            page->setHintToolTip(it->tooltip);
+            page->setSecret(it->secret);
+            restoreUserKnobsRecursive(holder, it->children, KnobGroupPtr(), page, refusedKnob);
+        }
+    }
+    setKnobPagesOrder(holder, pagesOrder);
+    holder.onUserKnobsChanged();
+}
+
 NATRON_NAMESPACE_EXIT

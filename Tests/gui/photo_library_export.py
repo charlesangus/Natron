@@ -37,7 +37,7 @@ try:
     import NatronGui
     from PySide6.QtCore import QItemSelectionModel, QTimer
     from PySide6.QtGui import QAction, QColor, QImage, QImageReader
-    from PySide6.QtWidgets import QComboBox, QGraphicsView, QLineEdit, QListView, QListWidget, QPushButton, QWidget
+    from PySide6.QtWidgets import QComboBox, QGraphicsView, QLineEdit, QListView, QListWidget, QPushButton, QToolButton, QWidget
 
     import guitest as gt
     from guitest import check, require
@@ -162,6 +162,29 @@ try:
             index = combo.findText(PRESET)
             require(index >= 0, "the dialog offers the %s preset (%s)" % (PRESET, [combo.itemText(i) for i in range(combo.count())]))
             combo.setCurrentIndex(index)
+            file_name = hold(dialog.findChild(QLineEdit, "photoExportFileName"))
+            browse = hold(dialog.findChild(QToolButton, "photoExportBrowse"))
+            colourspace = hold(dialog.findChild(QComboBox, "photoExportColourspace"))
+            require(None not in (file_name, browse, colourspace), "the dialog has the file name, browse and colourspace controls")
+            check(folder.text() == "", "the built-in preset's folder is empty, not a token (%r)" % folder.text())
+            check("/" in file_name.text() and "{" in file_name.text(),
+                  "the built-in preset's subfolders live in the file name (%r)" % file_name.text())
+            check(browse.isEnabled() and folder.isEnabled(), "the folder and its browse button are usable")
+            check(os.path.isdir(os.path.expanduser("~")), "the browse dialog has a real folder to start in")
+            check(isinstance(colourspace, QComboBox), "the colourspace is a dropdown")
+            check(colourspace.count() > 1 and colourspace.itemData(0) == "",
+                  "the colourspace dropdown starts with the output's own and lists the config's spaces (%d)" % colourspace.count())
+            check(colourspace.currentIndex() == 0, "the built-in preset keeps the output's colourspace")
+            space = colourspace.itemData(1)
+            colourspace.setCurrentIndex(1)
+            other = combo.findText("Full TIFF 16-bit")
+            if other >= 0:
+                combo.setCurrentIndex(other)
+                check(colourspace.currentIndex() == 0, "switching preset resets the colourspace (%r)" % colourspace.currentData())
+                combo.setCurrentIndex(index)
+            colourspace.setCurrentIndex(colourspace.findData(space))
+            check(colourspace.currentData() == space, "the chosen colourspace is held (%r)" % space)
+            colourspace.setCurrentIndex(0)
             folder.setText(destination)
             ok = yield ("until", settled(lambda: dialog.property("natronPhotoExportPlanned")
                                          and dialog.property("natronPhotoExportPlannedFiles") == 2), PLAN_TIMEOUT_S)

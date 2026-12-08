@@ -239,8 +239,8 @@ TEST(PhotoExportPresets, BuiltInsAndJsonRoundTrip)
     own.colourspace = "sRGB";
     own.bitDepth = "16i";
     own.quality = 75;
-    own.folderTemplate = "/tmp/proofs/{date}";
-    own.fileNameTemplate = "{stem}_proof";
+    own.folderTemplate = "/tmp/proofs";
+    own.fileNameTemplate = "{date}/{stem}_proof";
     own.conflict = PhotoExportPreset::eConflictSkip;
     PhotoExportPreset web = builtIns[0];
     web.builtIn = false;
@@ -362,15 +362,15 @@ TEST(PhotoExportPresets, SavingOverAnUnreadableFileKeepsIt)
     EXPECT_FALSE(QFileInfo::exists(QString::fromStdString(file + ".bak3")));
 }
 
-TEST(PhotoExportPresets, FolderTokensStayInsideTheirFolder)
+TEST(PhotoExportPresets, SubfolderTokensStayInsideTheirFolder)
 {
-    EXPECT_EQ(std::string("/srv/_/x"), expandExportFolder("/srv/{purpose}/x", "/photos/IMG_1.jpg", "..", ""));
-    EXPECT_EQ(std::string("/srv/_/x"), expandExportFolder("/srv/{take}/x", "/photos/IMG_1.jpg", "web", "."));
-    EXPECT_EQ(std::string("/srv/.._.._etc"), expandExportFolder("/srv/{purpose}", "/photos/IMG_1.jpg", "../../etc", ""));
-    EXPECT_EQ(std::string("/srv/a_b"), expandExportFolder("/srv/{take}", "/photos/IMG_1.jpg", "", "a\\b"));
-    EXPECT_EQ(std::string("/srv/{take}/bw"), expandExportFolder("/srv/{purpose}/{take}", "/photos/IMG_1.jpg", "{take}", "bw"))
+    EXPECT_EQ(std::string("/srv/_/x"), expandExportFolder("/srv", "{purpose}/x/{stem}", "/photos/IMG_1.jpg", "..", ""));
+    EXPECT_EQ(std::string("/srv/_/x"), expandExportFolder("/srv", "{take}/x/{stem}", "/photos/IMG_1.jpg", "web", "."));
+    EXPECT_EQ(std::string("/srv/.._.._etc"), expandExportFolder("/srv", "{purpose}/{stem}", "/photos/IMG_1.jpg", "../../etc", ""));
+    EXPECT_EQ(std::string("/srv/a_b"), expandExportFolder("/srv", "{take}/{stem}", "/photos/IMG_1.jpg", "", "a\\b"));
+    EXPECT_EQ(std::string("/srv/{take}/bw"), expandExportFolder("/srv", "{purpose}/{take}/{stem}", "/photos/IMG_1.jpg", "{take}", "bw"))
         << "a substituted value is not expanded again";
-    EXPECT_EQ(std::string("/srv/{stem}"), expandExportFolder("/srv/{purpose}", "/photos/IMG_1.jpg", "{stem}", ""));
+    EXPECT_EQ(std::string("/srv/{stem}"), expandExportFolder("/srv", "{purpose}/{stem}", "/photos/IMG_1.jpg", "{stem}", ""));
 }
 
 TEST(PhotoExportTemporaries, OnlyTheProcessFilesAreRemoved)
@@ -402,13 +402,37 @@ TEST(PhotoExportTemporaries, OnlyTheProcessFilesAreRemoved)
     EXPECT_TRUE(removeRenderTemporaries(base + "/missing/A_web.jpg", 4242).empty());
 }
 
-TEST(PhotoExportPresets, FolderTemplates)
+TEST(PhotoExportPresets, FileNameSubfolders)
 {
-    EXPECT_EQ(std::string("/photos/day1/export/web"), expandExportFolder("{imageFolder}/export/{purpose}", "/photos/day1/IMG_1.jpg", "web", ""));
-    EXPECT_EQ(std::string("/photos/day1/export"), expandExportFolder("{imageFolder}/export/{purpose}", "/photos/day1/IMG_1.jpg", "", ""));
-    EXPECT_EQ(std::string("/photos/day1/out/IMG_1/bw"), expandExportFolder("out/{stem}/{take}", "/photos/day1/IMG_1.jpg", "web", "bw"));
-    EXPECT_EQ(std::string("/srv/20261205/a_b"), expandExportFolder("/srv/{date}/{purpose}", "/photos/IMG_1.jpg", "a/b", "", "20261205"));
-    EXPECT_EQ(std::string("/photos/day1"), expandExportFolder("", "/photos/day1/IMG_1.jpg", "web", ""));
+    EXPECT_EQ(std::string("/photos/day1/export/web"), expandExportFolder("", "export/{purpose}/{stem}", "/photos/day1/IMG_1.jpg", "web", ""));
+    EXPECT_EQ(std::string("/photos/day1/export"), expandExportFolder("", "export/{purpose}/{stem}", "/photos/day1/IMG_1.jpg", "", ""));
+    EXPECT_EQ(std::string("/photos/day1/out/IMG_1/bw"), expandExportFolder("out", "{stem}/{take}/{stem}", "/photos/day1/IMG_1.jpg", "web", "bw"));
+    EXPECT_EQ(std::string("/srv/20261205/a_b"), expandExportFolder("/srv", "{date}/{purpose}/{stem}", "/photos/IMG_1.jpg", "a/b", "", "20261205"));
+    EXPECT_EQ(std::string("/photos/day1"), expandExportFolder("", "{stem}_x", "/photos/day1/IMG_1.jpg", "web", ""));
+    std::string none;
+    EXPECT_EQ(std::string("{stem}_x"), splitExportFileName("{stem}_x", &none));
+    EXPECT_TRUE(none.empty());
+
+    std::string subfolders;
+    EXPECT_EQ(std::string("{stem}"), splitExportFileName("export/{purpose}/{stem}", &subfolders));
+    EXPECT_EQ(std::string("export/{purpose}"), subfolders);
+}
+
+TEST(PhotoExportPresets, FolderTakesNoTokens)
+{
+    EXPECT_FALSE(exportFolderError("{imageFolder}/export").empty());
+    EXPECT_FALSE(exportFolderError("/srv/{date}").empty());
+    EXPECT_TRUE(exportFolderError("/srv/proofs").empty());
+    EXPECT_TRUE(exportFolderError("").empty());
+}
+
+TEST(PhotoExportPresets, BuiltInsPutSubfoldersInTheFileName)
+{
+    for (const PhotoExportPreset& preset : builtInExportPresets()) {
+        EXPECT_TRUE(preset.folderTemplate.empty()) << preset.name;
+        EXPECT_EQ(std::string("export/{purpose}/{stem}"), preset.fileNameTemplate) << preset.name;
+        EXPECT_TRUE(exportFolderError(preset.folderTemplate).empty()) << preset.name;
+    }
 }
 
 TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
@@ -529,6 +553,40 @@ TEST_F(PhotoExportFixture, PresetSettingsAndPurposesApply)
     EXPECT_EQ(PhotoExportJob::eItemSkipped, none.item(0).state) << describe(none);
     ASSERT_EQ((std::size_t)1, none.errors().size());
     EXPECT_NE(std::string::npos, none.errors()[0].find("archive"));
+}
+
+TEST_F(PhotoExportFixture, FileNameSubfoldersAreCreatedAndTokenFoldersRefused)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t a = 0;
+    addImage("A.png", &a);
+    addWebPrintTake(a, "A.png");
+
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    std::vector<std::int64_t> imageIds(1, a);
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, imageIds, std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)1, items.size());
+
+    PhotoExportPreset preset = allPurposes(folder + "/out", PhotoExportPreset::eConflictUniqueName);
+    preset.fileType = "png";
+    preset.fileNameTemplate = "sub/{purpose}/{stem}_x";
+    PhotoExportJob job(items, preset);
+    runJob(job);
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_TRUE(job.errors().empty()) << describe(job);
+    EXPECT_TRUE(exists(folder + "/out/sub/web/A_x.png"));
+    EXPECT_TRUE(exists(folder + "/out/sub/print/A_x.png"));
+
+    PhotoExportPreset tokenFolder = preset;
+    tokenFolder.folderTemplate = folder + "/{purpose}";
+    PhotoExportJob refused(items, tokenFolder);
+    runJob(refused);
+    ASSERT_TRUE(refused.isFinished());
+    EXPECT_EQ(PhotoExportJob::eItemFailed, refused.item(0).state) << describe(refused);
+    EXPECT_FALSE(exists(folder + "/{purpose}"));
 }
 
 TEST_F(PhotoExportFixture, ConflictPoliciesBehave)

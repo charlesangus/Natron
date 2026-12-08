@@ -49,10 +49,11 @@ class PhotoCatalog;
  * settings the RenderOutputs leave unset, and where the files go. An empty string or a zero
  * number leaves the field to the RenderOutput, then to the Write's own defaults.
  *
- * The destination folder template takes {imageFolder}, {purpose}, {stem}, {take} and {date}
- * (yyyyMMdd); a relative result is relative to the image's folder, and an empty template is the
- * image's folder. The file name template takes the RenderOutput tokens ({stem}, {ext},
- * {purpose}, {take}, {version}, {date}).
+ * The destination folder is a plain folder without tokens; a relative one is relative to the
+ * image's folder, and an empty one is the image's folder. The file name template takes the
+ * RenderOutput tokens ({stem}, {ext}, {purpose}, {take}, {version}, {date}) and may start with
+ * '/'-separated subfolders, which take {purpose}, {stem}, {take} and {date} (yyyyMMdd) and are
+ * created under the folder.
  **/
 struct PhotoExportPreset {
     enum ConflictPolicy {
@@ -118,11 +119,19 @@ std::string loadExportPresets(const std::string& file, std::vector<PhotoExportPr
 std::string saveExportPresets(const std::string& file, const std::vector<PhotoExportPreset>& presets,
                               std::string* backup = nullptr);
 
-/// Expands a folder template for one image and purpose into an absolute, clean path. Tokens are
-/// expanded in one pass, so a value holding a token stays as it is; the values are made single
-/// folder names (separators become '_', and so does a value of "." or "..").
-std::string expandExportFolder(const std::string& folderTemplate, const std::string& imagePath, const std::string& purpose,
-                               const std::string& take, const std::string& date = std::string());
+/// The reason a folder is refused, or empty: tokens belong in the file name's subfolders.
+std::string exportFolderError(const std::string& folder);
+
+/// Splits a file name template at its last '/': returns the file name part and sets subfolders to
+/// the leading '/'-separated part.
+std::string splitExportFileName(const std::string& fileNameTemplate, std::string* subfolders);
+
+/// The absolute, clean destination of one image and purpose: the folder, then the subfolders of the
+/// file name template with their tokens expanded in one pass, so a value holding a token stays as
+/// it is. The values are made single folder names (separators become '_', and so does a value of
+/// "." or "..").
+std::string expandExportFolder(const std::string& folder, const std::string& fileNameTemplate, const std::string& imagePath,
+                               const std::string& purpose, const std::string& take, const std::string& date = std::string());
 
 /// Removes the temporary files the render process pid left beside target, named as the image
 /// writer names them, and returns those it could not remove.

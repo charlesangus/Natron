@@ -33,6 +33,8 @@
 
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QDate>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
@@ -58,6 +60,7 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
@@ -98,7 +101,7 @@ struct PhotoExportDialog::Implementation {
     QComboBox* fileType = nullptr;
     QComboBox* resize = nullptr;
     QSpinBox* resizeValue = nullptr;
-    QLineEdit* colourspace = nullptr;
+    QComboBox* colourspace = nullptr;
     QComboBox* bitDepth = nullptr;
     QSpinBox* quality = nullptr;
     QLineEdit* folder = nullptr;
@@ -165,7 +168,7 @@ PhotoExportDialog::Implementation::showPreset(const PhotoExportPreset& p)
     selectData(fileType, fromStd(p.fileType));
     selectData(resize, fromStd(p.resize));
     resizeValue->setValue(p.resizeValue);
-    colourspace->setText(fromStd(p.colourspace));
+    selectData(colourspace, fromStd(p.colourspace));
     selectData(bitDepth, fromStd(p.bitDepth));
     quality->setValue(p.quality);
     folder->setText(fromStd(p.folderTemplate));
@@ -191,7 +194,7 @@ PhotoExportDialog::Implementation::edited() const
     p.fileType = fileType->currentData().toString().toStdString();
     p.resize = resize->currentData().toString().toStdString();
     p.resizeValue = resizeValue->value();
-    p.colourspace = colourspace->text().trimmed().toStdString();
+    p.colourspace = colourspace->currentData().toString().toStdString();
     p.bitDepth = bitDepth->currentData().toString().toStdString();
     p.quality = quality->value();
     p.folderTemplate = folder->text().trimmed().toStdString();
@@ -432,10 +435,19 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     resizeRow->addWidget(_imp->resizeValue);
     form->addRow(tr("Resize"), resizeRow);
 
-    _imp->colourspace = new QLineEdit(this);
+    _imp->colourspace = new QComboBox(this);
     _imp->colourspace->setObjectName(QStringLiteral("photoExportColourspace"));
-    _imp->colourspace->setPlaceholderText(fromOutput);
-    _imp->colourspace->setToolTip(tr("The colourspace the files are written in, by its name in the colour configuration."));
+    _imp->colourspace->addItem(fromOutput, QString());
+    {
+        ProjectColorManagement colours;
+        std::string colourError;
+        const std::string envOverride = appPTR->getCurrentSettings()->getOCIOEnvOverride();
+        colours.load(envOverride.empty() ? appPTR->getCurrentSettings()->getDefaultOCIOConfigSourceForNewProjects() : envOverride, std::string(), &colourError);
+        for (const std::string& space : colours.getColorSpaces()) {
+            _imp->colourspace->addItem(fromStd(space), fromStd(space));
+        }
+    }
+    _imp->colourspace->setToolTip(tr("The colourspace the files are written in."));
     form->addRow(tr("Colourspace"), _imp->colourspace);
 
     _imp->bitDepth = new QComboBox(this);
@@ -456,8 +468,8 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     _imp->folder = new QLineEdit(this);
     _imp->folder->setObjectName(QStringLiteral("photoExportFolder"));
     _imp->folder->setPlaceholderText(tr("The image's folder"));
-    _imp->folder->setToolTip(tr("Where the files go: a folder, or a template using {imageFolder}, {purpose}, {stem}, {take} and {date}. "
-                                "A relative folder is relative to the image's folder."));
+    _imp->folder->setToolTip(tr("The folder the files go to. A relative folder is relative to the image's folder. "
+                                "Subfolders that vary per image go in the File Name."));
     QToolButton* browse = new QToolButton(this);
     browse->setObjectName(QStringLiteral("photoExportBrowse"));
     browse->setText(QStringLiteral("..."));
@@ -468,7 +480,8 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     _imp->fileName = new QLineEdit(this);
     _imp->fileName->setObjectName(QStringLiteral("photoExportFileName"));
     _imp->fileName->setPlaceholderText(fromOutput);
-    _imp->fileName->setToolTip(tr("The file name without extension, using {stem}, {ext}, {purpose}, {take}, {version} and {date}."));
+    _imp->fileName->setToolTip(tr("The file name without extension, using {stem}, {ext}, {purpose}, {take}, {version} and {date}. "
+                                  "Subfolders can come first, separated by '/' and using {purpose}, {stem}, {take} and {date}; they are created in the folder."));
     form->addRow(tr("File Name"), _imp->fileName);
 
     _imp->conflict = new QComboBox(this);
@@ -528,10 +541,10 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
         }
         changed();
     });
-    for (QLineEdit* edit : { _imp->purposes, _imp->colourspace, _imp->folder, _imp->fileName }) {
+    for (QLineEdit* edit : { _imp->purposes, _imp->folder, _imp->fileName }) {
         QObject::connect(edit, &QLineEdit::textChanged, this, changed);
     }
-    for (QComboBox* combo : { _imp->fileType, _imp->resize, _imp->bitDepth, _imp->conflict }) {
+    for (QComboBox* combo : { _imp->fileType, _imp->resize, _imp->colourspace, _imp->bitDepth, _imp->conflict }) {
         QObject::connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, changed);
     }
     for (QSpinBox* spin : { _imp->resizeValue, _imp->quality }) {
@@ -540,7 +553,15 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     QObject::connect(_imp->saveAs, &QPushButton::clicked, this, [this]() { _imp->saveAsNew(); });
     QObject::connect(_imp->remove, &QPushButton::clicked, this, [this]() { _imp->removePreset(); });
     QObject::connect(browse, &QToolButton::clicked, this, [this]() {
-        const QString dir = QFileDialog::getExistingDirectory(this, tr("Export Folder"), _imp->folder->text());
+        QString start = _imp->folder->text().trimmed();
+        if (start.startsWith(QStringLiteral("~/"))) {
+            start = QDir::homePath() + start.mid(1);
+        }
+        while (!start.isEmpty() && !QFileInfo(start).isDir()) {
+            const QString parent = QFileInfo(start).absolutePath();
+            start = (parent == start) ? QString() : parent;
+        }
+        const QString dir = QFileDialog::getExistingDirectory(this, tr("Export Folder"), start.isEmpty() ? QDir::homePath() : start);
         if (!dir.isEmpty()) {
             _imp->folder->setText(dir);
         }

@@ -179,8 +179,10 @@ PhotoExportPreset::overrides(const std::string& folder) const
     if (quality > 0) {
         o.quality = quality;
     }
-    if (!fileNameTemplate.empty()) {
-        o.fileNameTemplate = fileNameTemplate;
+    std::string subfolders;
+    const std::string name = splitExportFileName(fileNameTemplate, &subfolders);
+    if (!name.empty()) {
+        o.fileNameTemplate = name;
     }
 
     return o;
@@ -248,7 +250,7 @@ builtInExportPresets()
     web.resizeValue = 2048;
     web.bitDepth = "8i";
     web.quality = 90;
-    web.folderTemplate = "{imageFolder}/export/{purpose}";
+    web.fileNameTemplate = "export/{purpose}/{stem}";
     web.builtIn = true;
     presets.push_back(web);
 
@@ -257,7 +259,7 @@ builtInExportPresets()
     tiff.fileType = "tif";
     tiff.resize = kRenderOutputResizeNone;
     tiff.bitDepth = "16i";
-    tiff.folderTemplate = "{imageFolder}/export/{purpose}";
+    tiff.fileNameTemplate = "export/{purpose}/{stem}";
     tiff.builtIn = true;
     presets.push_back(tiff);
 
@@ -471,38 +473,70 @@ saveExportPresets(const std::string& file, const std::vector<PhotoExportPreset>&
 }
 
 std::string
-expandExportFolder(const std::string& folderTemplate, const std::string& imagePath, const std::string& purpose,
+exportFolderError(const std::string& folder)
+{
+    if (folder.find_first_of("{}") != std::string::npos) {
+        return "The export folder is a plain folder and takes no tokens; put subfolders with tokens in the file name, such as export/{purpose}/{stem}";
+    }
+
+    return std::string();
+}
+
+std::string
+splitExportFileName(const std::string& fileNameTemplate, std::string* subfolders)
+{
+    const std::size_t slash = fileNameTemplate.find_last_of('/');
+    if (slash == std::string::npos) {
+        subfolders->clear();
+
+        return fileNameTemplate;
+    }
+    *subfolders = fileNameTemplate.substr(0, slash);
+
+    return fileNameTemplate.substr(slash + 1);
+}
+
+std::string
+expandExportFolder(const std::string& folder, const std::string& fileNameTemplate, const std::string& imagePath, const std::string& purpose,
                    const std::string& take, const std::string& date)
 {
     const QFileInfo image(fromStd(imagePath));
     const QString imageFolder = image.absolutePath();
-    const QString tokens[] = { QStringLiteral("{imageFolder}"), QStringLiteral("{purpose}"), QStringLiteral("{stem}"), QStringLiteral("{take}"), QStringLiteral("{date}") };
-    const QString values[] = { imageFolder, fromStd(pathSafe(purpose)), fromStd(pathSafe(image.completeBaseName().toStdString())), fromStd(pathSafe(take)),
+    const QString tokens[] = { QStringLiteral("{purpose}"), QStringLiteral("{stem}"), QStringLiteral("{take}"), QStringLiteral("{date}") };
+    const QString values[] = { fromStd(pathSafe(purpose)), fromStd(pathSafe(image.completeBaseName().toStdString())), fromStd(pathSafe(take)),
                                fromStd(pathSafe(date.empty() ? QDate::currentDate().toString(QStringLiteral("yyyyMMdd")).toStdString() : date)) };
-    const QString tmpl = fromStd(folderTemplate);
-    QString folder;
+    std::string subfolders;
+    splitExportFileName(fileNameTemplate, &subfolders);
+    const QString tmpl = fromStd(subfolders);
+    QString sub;
     for (qsizetype i = 0; i < tmpl.size();) {
         bool matched = false;
         for (std::size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); ++t) {
             if (QStringView(tmpl).mid(i).startsWith(tokens[t])) {
-                folder += values[t];
+                sub += values[t];
                 i += tokens[t].size();
                 matched = true;
                 break;
             }
         }
         if (!matched) {
-            folder += tmpl[i++];
+            sub += tmpl[i++];
         }
     }
-    if (folder.startsWith(QStringLiteral("~/"))) {
-        folder = QDir::homePath() + folder.mid(1);
+    QString path = fromStd(folder);
+    if (path.startsWith(QStringLiteral("~/"))) {
+        path = QDir::homePath() + path.mid(1);
     }
-    if (QDir::isRelativePath(folder)) {
-        folder = imageFolder + QLatin1Char('/') + folder;
+    if (path.isEmpty()) {
+        path = imageFolder;
+    } else if (QDir::isRelativePath(path)) {
+        path = imageFolder + QLatin1Char('/') + path;
+    }
+    if (!sub.isEmpty()) {
+        path += QLatin1Char('/') + sub;
     }
 
-    return QDir::cleanPath(folder).toStdString();
+    return QDir::cleanPath(path).toStdString();
 }
 
 std::vector<std::string>
@@ -717,7 +751,7 @@ groupByFolder(const std::vector<std::string>& chosen, const PhotoExportPreset& p
 {
     FolderGroups groups;
     for (const std::string& p : chosen) {
-        const std::string folder = expandExportFolder(preset.folderTemplate, item.imagePath, p, item.takeName, date);
+        const std::string folder = expandExportFolder(preset.folderTemplate, preset.fileNameTemplate, item.imagePath, p, item.takeName, date);
         auto it = std::find_if(groups.begin(), groups.end(), [&folder](const FolderGroups::value_type& g) { return g.first == folder; });
         if (it == groups.end()) {
             groups.push_back(std::make_pair(folder, std::vector<std::string>(1, p)));
@@ -774,6 +808,13 @@ planItem(const PhotoExportItem& item, const PhotoExportItemOutputs& described, c
          std::set<std::string>* planned)
 {
     ItemPlan plan;
+    const std::string folderError = exportFolderError(preset.folderTemplate);
+    if (!folderError.empty()) {
+        plan.state = PhotoExportJob::eItemFailed;
+        plan.message = folderError;
+
+        return plan;
+    }
     if (!described.error.empty()) {
         plan.state = PhotoExportJob::eItemFailed;
         plan.message = described.error;
@@ -1047,6 +1088,10 @@ PhotoExportJob::Implementation::attach(int index, ItemRun& run, const AppInstanc
     const PhotoExportItem& item = items[index];
     const ProjectPtr project = app->getProject();
 
+    const std::string folderError = exportFolderError(preset.folderTemplate);
+    if (!folderError.empty()) {
+        return folderError;
+    }
     std::set<std::string> present;
     for (const RenderOutputDescription& output : describeRenderOutputs(project)) {
         present.insert(output.purpose);

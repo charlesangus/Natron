@@ -54,6 +54,7 @@ add_library(NatronGpu STATIC
     GpuWrap.cpp
     GpuFlow.cpp
     GlInterop.cpp
+    GpuTexelPaint.cpp
     Vma.cpp
     ${NATRON_SPIRV_REFLECT_DIR}/spirv_reflect.c
 )

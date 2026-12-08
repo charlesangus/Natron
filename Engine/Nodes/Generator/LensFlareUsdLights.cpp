@@ -667,7 +667,7 @@ LensFlareUsdLights::lightsAt(U64 renderHash,
     if (!input) {
         *result = Result();
         *errorMessage = "Nothing is connected to the Scene input.";
-    } else if (input->evaluateScene(EffectInstance::EvaluateSceneArgs(time, view), &scene, errorMessage) != eRenderRoIRetCodeOk) {
+    } else if (input->evaluateScene(EffectInstance::EvaluateSceneArgs(time, view), &scene, errorMessage) != EffectInstance::eRenderRoIRetCodeOk) {
         *result = Result();
         if (errorMessage->empty()) {
             *errorMessage = "The Scene input could not be evaluated.";

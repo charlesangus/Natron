@@ -987,6 +987,18 @@ copyOnto(const PXR_NS::SdfLayerHandle& look,
         }
         placeProperty(look, sourceProperty, out, destinationProperty, place);
     }
+    // Property order ranks the collection bindings on a prim; without it USD ranks them by name,
+    // so a mesh's collection, which expands to its subsets, could outrank a subset's own.
+    const std::vector<PXR_NS::TfToken> lookOrder = from->GetPropertyOrder();
+    if (!lookOrder.empty()) {
+        std::vector<PXR_NS::TfToken> order = lookOrder;
+        for (const PXR_NS::TfToken& name : onto->GetPropertyOrder()) {
+            if (std::find(lookOrder.begin(), lookOrder.end(), name) == lookOrder.end()) {
+                order.push_back(name);
+            }
+        }
+        onto->SetPropertyOrder(order);
+    }
 
     return true;
 }

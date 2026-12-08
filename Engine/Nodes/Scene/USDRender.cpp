@@ -1554,6 +1554,7 @@ USDRender::specAovs(double time,
         return given;
     }
     ++gSpecAovsComputations;
+    const utilityProfile::Span timed("spec_aovs");
     ActiveSettings read;
     if (!active) {
         ++gSpecAovsReads;
@@ -2172,6 +2173,7 @@ USDRender::deriveOutputMetadata(double time,
 
         return metadata;
     }
+    const utilityProfile::Span timed("prim_id_table");
     EffectInstancePtr input = getInput(0);
     ScenePayload scene;
     std::string error;

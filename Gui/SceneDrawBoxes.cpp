@@ -319,6 +319,23 @@ enum UnitStepEnum {
     eUnitStepUnitPrune
 };
 
+typedef std::unordered_map<SdfPath, bool, SdfPath::Hash> ForcedPaths;
+
+// Whether the nearest row at or above path in forced is forced.
+bool
+unitForced(const ForcedPaths& forced,
+           const SdfPath& path)
+{
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        const ForcedPaths::const_iterator found = forced.find(at);
+        if (found != forced.end()) {
+            return found->second;
+        }
+    }
+
+    return false;
+}
+
 // What the units pass does at a prim whose ancestors the rules draw. A rule of the prim's own
 // decides it; without one, a Children parent makes it a box.
 UnitStepEnum
@@ -727,6 +744,27 @@ SceneDrawBoxes::setRules(const SceneDrawFilter::Rules& rules)
 }
 
 void
+SceneDrawBoxes::setForcedRows(const ForcedRowsPtr& forced)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const bool wasEmpty = !_forced || _forced->empty();
+        const bool isEmpty = !forced || forced->empty();
+        if ((wasEmpty && isEmpty) || (!wasEmpty && !isEmpty && (*_forced == *forced))) {
+            return;
+        }
+        _forced = forced;
+        ++_forcedGeneration;
+        // Boxes and units do not depend on forcing: only the solve does.
+        if (_budgetLive) {
+            ++_budgetSerial;
+            _budgetPending = true;
+        }
+    }
+    _changed.notify_all();
+}
+
+void
 SceneDrawBoxes::setTime(double time)
 {
     {
@@ -878,6 +916,7 @@ SceneDrawBoxes::solveBudget()
 {
     std::shared_ptr<Budget> budget = std::make_shared<Budget>();
     BudgetPtr previous;
+    ForcedRowsPtr forced;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if (!budgetDue()) {
@@ -889,11 +928,14 @@ SceneDrawBoxes::solveBudget()
         budget->settings = _budgetSettings;
         budget->units = _units;
         budget->requestedAt = _budgetRequestedAt;
+        budget->forcedGeneration = _forcedGeneration;
+        forced = _forced;
         previous = _budget;
     }
     // Hysteresis holds only against a result for the same settings and draw states: a unit a draw
     // state or load brings back has no decision of its own in the previous result to hold.
     const bool comparable = previous && previous->units && (previous->units->contentGeneration == budget->units->contentGeneration)
+        && (previous->forcedGeneration == budget->forcedGeneration)
         && (previous->settings.limit == budget->settings.limit)
         && (previous->settings.countWholeScene == budget->settings.countWholeScene)
         && (previous->settings.cullDistance == budget->settings.cullDistance)
@@ -901,7 +943,8 @@ SceneDrawBoxes::solveBudget()
         && (previous->settings.fractionPercent == budget->settings.fractionPercent);
     const std::chrono::steady_clock::time_point solveStart = std::chrono::steady_clock::now();
     budget->solveStartedAt = solveStart;
-    budget->result = SceneViewBudget::solve(budget->units->units, budget->camera, budget->settings,
+    const std::vector<Unit>& solved = exemptUnits(budget->units, forced, budget->forcedGeneration);
+    budget->result = SceneViewBudget::solve(solved, budget->camera, budget->settings,
                                             comparable ? previous->result : SceneViewBudget::Result());
     budget->filter = SceneDrawFilter::budgetFrom(budget->result, budget->units->units);
     const std::chrono::steady_clock::time_point boxesStart = std::chrono::steady_clock::now();
@@ -936,6 +979,38 @@ SceneDrawBoxes::solveBudget()
         _published();
     }
 } // SceneDrawBoxes::solveBudget
+
+const std::vector<SceneDrawBoxes::Unit>&
+SceneDrawBoxes::exemptUnits(const UnitsPtr& units,
+                            const ForcedRowsPtr& forced,
+                            U64 forcedGeneration)
+{
+    if (!forced || forced->empty()) {
+        _exemptSource.reset();
+        std::vector<Unit>().swap(_exemptUnits);
+        _forcedPaths.clear();
+        _forcedPathsGeneration = 0;
+
+        return units->units;
+    }
+    if (forcedGeneration != _forcedPathsGeneration) {
+        _forcedPaths.clear();
+        for (const SceneDrawStates::ForcedRows::value_type& row : *forced) {
+            _forcedPaths.emplace(SdfPath(row.first), row.second);
+        }
+        _forcedPathsGeneration = forcedGeneration;
+        _exemptSource.reset();
+    }
+    if (_exemptSource != units) {
+        _exemptUnits = units->units;
+        for (Unit& unit : _exemptUnits) {
+            unit.exempt = unitForced(_forcedPaths, unit.path);
+        }
+        _exemptSource = units;
+    }
+
+    return _exemptUnits;
+}
 
 void
 SceneDrawBoxes::relist()
@@ -1927,9 +2002,10 @@ SceneDrawBoxes::run()
                 lock.unlock();
                 // The destructor joins this thread on the main thread, and freeing what a large
                 // stage filled these with takes seconds.
-                SceneTeardown::release(std::make_tuple(std::move(_entries), std::move(_unitEntries), std::move(_bboxCache)));
+                SceneTeardown::release(std::make_tuple(std::move(_entries), std::move(_unitEntries), std::move(_bboxCache), std::move(_exemptUnits)));
                 _entries.clear();
                 _unitEntries.clear();
+                _exemptUnits.clear();
                 _bboxCache.reset();
 
                 return;

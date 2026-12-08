@@ -331,6 +331,18 @@ The last line runs only the blur gate on existing PNGs. The gtest version of the
 without the node graph: `NATRON_UTILITY_RASTER_BENCH=1 build/release/Tests/Tests --gtest_filter='NatronUtilityRasterPart2.Bench*'`.
 On llvmpipe the numbers say nothing about hardware; run it on the GPU host.
 
+Raster quality against pass count: the `BenchRasterPassesQualityAndCost` test draws four scenes (overlapping fast
+quads, a spinning card, a deforming mesh, a static and a moving card carrying a projected plate) at 32 and 64 passes
+and prints one JSON record each (`utility_raster_passes`) with the RMSE, mean error, and the error where surfaces
+overlap and along edges against a frame drawn at 256 passes, with the passes, submissions, raster, compute and total
+GPU time, the raster stage's CPU time and the profile stages. `NATRON_UTILITY_RASTER_BENCH_FULL=1` draws 1920x1080
+against 1024 passes. It runs on lavapipe too, where only the errors mean anything:
+
+```
+BENCH_RASTER_PASSES=build/release/Tests/Tests python3 -I tools/bench/utility_raster_bench.py
+BENCH_RASTER_PASSES_LOG=saved-test-output.txt python3 -I tools/bench/utility_raster_bench.py
+```
+
 ## Page-fault bench
 
 `page_fault_bench.c` faults a fresh anonymous buffer and reports what the kernel did, with no Natron
@@ -676,7 +688,7 @@ the viewer connection) and `to_first_frame` (from the connection to that frame).
 Loads count as over when nothing is pending or composing, every posted draw change is presented, no
 reveal runs, and the loaded layer count, load edits, prims added and posted changes have held still for
 `BENCH_SETTLE_S` (2 s). `load_all`, `reveal_load_all`, the scenarios that start from a settled scene and
-the workflow's Load + Draw block and reopen wait for that, bounded by the scenario limit, and keep the
+the workflow's Geometry (Load Payloads) block and reopen wait for that, bounded by the scenario limit, and keep the
 counts before and after and the wait in a `*_settle` field; the time judged ends where the still window
 began.
 
@@ -830,7 +842,7 @@ M481 - Viewer Polygon Budgets lands.
 ### End-to-end budget run
 
 `workflow` chains what a user does on one scene in one process: `open`, a twirl into a payload,
-Geometry on one asset, Load + Draw on a block, a pattern node (a USDEditTransform with a `primPattern`,
+Geometry on one asset, Geometry (Load Payloads) on a block, a pattern node (a USDEditTransform with a `primPattern`,
 `BENCH_PATTERN` or the branch's descendants) inserted below USDRead and viewed, a switch to that node
 with the Scene Graph panel following the selection, a prim selected in the inspector, a project save,
 and a reset and reopen of the saved project. Each step has its own `ms`, `stall_ms`, `stall_at`, `stalls_over_budget`, `started_at` and `ended_at` (the

@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -54,6 +55,8 @@ enum class Stage : std::size_t {
     Uploads,
     FilmBegin,
     Raster,
+    // The visibility-to-hits dispatch inside a Raster stage's device time, timed apart from the draws before it.
+    RasterHits,
     RasterSubmitWait,
     RayGenIntersect,
     Resolve,
@@ -64,6 +67,16 @@ enum class Stage : std::size_t {
     GpuSubmitWait,
     WriteTile,
     PublishPass,
+    // The camera of each raster pass at its time in the shutter, or the camera steps of a Ray frame.
+    CameraSteps,
+    // A pass's render() on the executor; its own time is the work no finer stage inside it covers.
+    PassRender,
+    // A pass's end: waiting for the passes the film shows, and handing the pass to the film.
+    PassDrawn,
+    // Opening a record context, and ending one: its final submission's bookkeeping and the release of what it
+    // recorded, apart from the waits under the submit stages.
+    RecorderBegin,
+    RecorderEnd,
     // Outside a frame's draw, on the threads Hydra and its callers run.
     Clear,
     RenderCall,
@@ -87,6 +100,14 @@ enum class Stage : std::size_t {
     // The render pass's Execute on the calling thread, up to handing the frame to its own thread.
     PassExecute,
     SceneSnapshot,
+    // A texture's file opened and its pixels read, its pixels converted to linear float, its mip levels built, all
+    // inside ShadeTables on the thread that loads it; then every image and level packed into the one texel table,
+    // and that table copied to the device, whose gpu_ms is the copies' device time.
+    TextureDecode,
+    TextureConvert,
+    TextureMips,
+    TexelPack,
+    TextureUpload,
     Count
 };
 
@@ -94,14 +115,33 @@ inline constexpr std::size_t kStageCount = static_cast<std::size_t>(Stage::Count
 
 const char* stageName(Stage stage);
 
+// Whether the device time of stage falls within that of other stages' submissions, timed apart from them, so that
+// a frame's device time leaves it out of its sum. Shade, RasterHits and FilmAccumulate time one batch's kernels
+// each, the first shading dispatch for Shade, from timestamps taken only while profiling.
+bool gpuTimeNested(Stage stage);
+
 bool enabledFromEnvironment();
+
+inline std::atomic<bool>&
+enabledFlag()
+{
+    static std::atomic<bool> on(enabledFromEnvironment());
+
+    return on;
+}
 
 inline bool
 enabled()
 {
-    static const bool on = enabledFromEnvironment();
+    return enabledFlag().load(std::memory_order_relaxed);
+}
 
-    return on;
+// Times frames whatever NATRON_UTILITY_PROFILE says, so that a test checks what a profiled frame records. Frames
+// still append their records only to the file the variable names.
+inline void
+setEnabledForTests(bool on)
+{
+    enabledFlag().store(on, std::memory_order_relaxed);
 }
 
 class Scope;
@@ -116,8 +156,10 @@ struct FrameState {
     // Device time of the submissions waited for under each stage, from timestamps the device wrote around them.
     std::array<double, kStageCount> gpuMs {};
     // Device time of each visibility draw submission on the graphics queue, which gpuMs, timed on the compute queue,
-    // leaves out.
+    // leaves out. Draws recorded into the compute submissions are timed under Stage::Raster in gpuMs instead.
     std::vector<double> rasterGpuMs;
+    // The queue submissions made, which waits for passes left running do not add to.
+    std::uint64_t submits = 0;
     std::vector<double> passMs;
     bool inPass = false;
     Clock::time_point passStart;
@@ -133,6 +175,9 @@ void addGpuTime(Stage stage,
 // Adds ms of graphics queue time, of one visibility draw submission, to the frame open on this thread; nothing outside
 // one.
 void addRasterGpuTime(double ms);
+
+// Counts a queue submission in the frame open on this thread; nothing outside one.
+void noteSubmit();
 
 // The thread's state for scopes outside a frame's draw, which its outermost scope adds to the process-wide one.
 FrameState* looseFrame();

@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
+#include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneViewBudget.h"
 #include "Global/GlobalDefines.h"
 
@@ -231,6 +232,8 @@ public:
         SceneDrawFilter::Budget filter;
         // What it was solved against.
         UnitsPtr units;
+        // Of the forced rows it was solved with.
+        U64 forcedGeneration = 0;
         BudgetBoxSet budgetBoxSet;
         // Of solve() with budgetFrom(), and of building budgetBoxSet.
         double solveMs = 0.;
@@ -262,6 +265,9 @@ public:
     ~SceneDrawBoxes();
 
     void setRules(const SceneDrawFilter::Rules& rules);
+    // The rows whose units the budget leaves alone, as SceneDrawStates::forcedRows() gives them.
+    using ForcedRowsPtr = std::shared_ptr<const SceneDrawStates::ForcedRows>;
+    void setForcedRows(const ForcedRowsPtr& forced);
     void setTime(double time);
     // loadVersion changes with every load or unload, version with every other edit.
     void setStageVersion(U64 version, U64 loadVersion = 0);
@@ -508,6 +514,9 @@ private:
     // request by loads alone, which the filter holds back until a budget with them in is applied.
     bool budgetDue() const;
     void solveBudget();
+    // units' with each unit's exempt set from forced; units' own without forced rows. Kept until
+    // either changes.
+    const std::vector<Unit>& exemptUnits(const UnitsPtr& units, const ForcedRowsPtr& forced, U64 forcedGeneration);
     void publishUnits(const Request& request,
                       std::vector<Unit>&& units,
                       std::size_t nativeCount,
@@ -526,6 +535,8 @@ private:
     mutable std::mutex _mutex;
     mutable std::condition_variable _changed;
     SceneDrawFilter::Rules _rules;
+    ForcedRowsPtr _forced;
+    U64 _forcedGeneration = 0;
     double _time = 0.;
     U64 _stageVersion = 0;
     U64 _loadVersion = 0;
@@ -565,6 +576,10 @@ private:
     // took away, and loads elsewhere, do not read it again.
     std::unordered_map<PXR_NS::SdfPath, UnitEntry, PXR_NS::SdfPath::Hash> _unitEntries;
     std::unique_ptr<PXR_NS::UsdGeomBBoxCache> _bboxCache;
+    std::unordered_map<PXR_NS::SdfPath, bool, PXR_NS::SdfPath::Hash> _forcedPaths;
+    U64 _forcedPathsGeneration = 0;
+    UnitsPtr _exemptSource;
+    std::vector<Unit> _exemptUnits;
     const void* _entriesStage = nullptr;
     U64 _entriesVersion = 0;
     U64 _entriesLoadVersion = 0;

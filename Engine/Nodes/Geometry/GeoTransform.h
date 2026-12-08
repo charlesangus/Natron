@@ -102,9 +102,10 @@ public:
                        "Attributes tagged as points, vectors, normals, quaternions or matrices "
                        "follow the transform; packed primitives have their transform multiplied "
                        "by it.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoTransform.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

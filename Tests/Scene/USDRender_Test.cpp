@@ -2248,7 +2248,7 @@ protected:
         USDRenderRendererTest::SetUp();
         // Natron Utility too traces one ray through each pixel's centre, and Storm renders the cage,
         // which a level above 0 would refine on the Utility side. Storm has no reflections.
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
         const char* samples = std::getenv("HDX_MSAA_SAMPLE_COUNT");
         ASSERT_TRUE(samples && (std::strcmp(samples, "1") == 0)) << "run this suite alone with HDX_MSAA_SAMPLE_COUNT=1, as ctest does";
     }
@@ -2326,6 +2326,7 @@ TEST_F(USDRenderSingleSampleTest, NatronUtilityPicksNestedInstancesAsStormDoes)
     expectNestedInstancesInPlace(storm);
     request.owner = &utilityOwner;
     request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
     ASSERT_TRUE(HydraRender::render(request, &utility, &error)) << error;
     EXPECT_GT(expectMatchesSingleSampleStorm(storm.depth, storm.primId, utility.depth, utility.primId), 100u);
     HydraRender::releaseAll();
@@ -2483,8 +2484,9 @@ TEST_F(USDRenderRendererTest, ARayRenderAfterARasterFallbackClearsTheFallbackWar
     const std::string id = kRenderDelegateUtilityId;
     const std::string onCpu = std::string("        token ") + RenderSettingsPrim::attributeName(id, kUtilitySettingDevice) + " = \"" + kUtilityDeviceCpu + "\"\n";
     const std::string raster = onCpu + "        token " + RenderSettingsPrim::attributeName(id, kUtilitySettingRenderMode) + " = \"" + kUtilityRenderModeRaster + "\"\n";
+    const std::string ray = onCpu + "        token " + RenderSettingsPrim::attributeName(id, kUtilitySettingRenderMode) + " = \"" + kUtilityRenderModeRay + "\"\n";
     std::vector<std::string> paths;
-    for (const std::pair<const char*, std::string>& c : { std::make_pair("raster", raster), std::make_pair("ray", onCpu) }) {
+    for (const std::pair<const char*, std::string>& c : { std::make_pair("raster", raster), std::make_pair("ray", ray) }) {
         const QString filePath = tmp.path() + QString::fromUtf8("/mode-") + QString::fromUtf8(c.first) + QString::fromUtf8(".usda");
         QFile file(filePath);
         ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -3014,6 +3016,7 @@ TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
     HydraRender::Request request = referenceRequest(stage, 1., &owner);
     request.renderer = kRenderDelegateUtilityId;
     request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
     request.settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(2);
     request.settings[kUtilitySettingSeed] = PXR_NS::VtValue(1);
     HydraRender::Result first;
@@ -3034,6 +3037,63 @@ TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
     HydraRender::Result subdivided;
     ASSERT_TRUE(HydraRender::render(request, &subdivided, &error)) << error;
     EXPECT_EQ(builds + 1, HydraRender::getEngineBuildCount());
+    HydraRender::releaseAll();
+}
+
+namespace {
+float
+maxDifference(const std::vector<float>& a,
+              const std::vector<float>& b)
+{
+    float largest = 0.f;
+
+    for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        largest = std::max(largest, std::fabs(a[i] - b[i]));
+    }
+
+    return largest;
+}
+} // anon namespace
+
+// A setting at the delegate's default is left out of the request, so changing the samples, the seed or the mode
+// for the first time adds a key, and changing it back removes one; neither makes the engine again, and the frame
+// is the one a fresh engine draws.
+TEST(USDRenderRenderers, ChangingASettingFromOrToItsDefaultKeepsNatronUtilitysEngine)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(kFixture);
+    ASSERT_TRUE(stage);
+    const int owner = 0;
+    const int freshOwner = 1;
+    HydraRender::Request request = referenceRequest(stage, 1., &owner);
+    request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
+    HydraRender::Result first;
+    std::string error;
+
+    ASSERT_TRUE(HydraRender::render(request, &first, &error)) << error;
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+
+    request.settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(2);
+    request.settings[kUtilitySettingSeed] = PXR_NS::VtValue(5);
+    HydraRender::Result changed;
+    ASSERT_TRUE(HydraRender::render(request, &changed, &error)) << error;
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "a setting moved off its default made the engine again";
+
+    HydraRender::Request fresh = request;
+    fresh.owner = &freshOwner;
+    HydraRender::Result expected;
+    ASSERT_TRUE(HydraRender::render(fresh, &expected, &error)) << error;
+    ASSERT_EQ(expected.rgba.size(), changed.rgba.size());
+    EXPECT_LT(maxDifference(expected.rgba, changed.rgba), 1e-5f);
+
+    request.settings.erase(kUtilitySettingPixelSamples);
+    request.settings.erase(kUtilitySettingSeed);
+    HydraRender::Result back;
+    ASSERT_TRUE(HydraRender::render(request, &back, &error)) << error;
+    EXPECT_EQ(builds + 1, HydraRender::getEngineBuildCount()) << "only the fresh owner's engine was made";
+    ASSERT_EQ(first.rgba.size(), back.rgba.size());
+    EXPECT_LT(maxDifference(first.rgba, back.rgba), 1e-5f);
     HydraRender::releaseAll();
 }
 

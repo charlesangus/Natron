@@ -131,6 +131,7 @@ refineRequest(const void* owner,
     request.renderer = kRenderDelegateUtilityId;
     request.frustum = refineCamera();
     request.settings[kUtilitySettingDevice] = VtValue(TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = VtValue(TfToken(kUtilityRenderModeRay));
     request.settings[kUtilitySettingPixelSamples] = VtValue(kRefineSamplesPerSide);
     request.interactive = true;
     request.refine = refine;

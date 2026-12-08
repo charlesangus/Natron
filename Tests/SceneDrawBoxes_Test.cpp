@@ -983,6 +983,42 @@ TEST(SceneDrawBoxes, ALiveBudgetIsSolvedAgainWhenTheUnitsChangeAndACancelledOneI
     EXPECT_EQ(boxes->getBudget(), again);
 }
 
+TEST(SceneDrawBoxes, ForcingARowSolvesTheBudgetAgainOverTheSameUnits)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::unique_ptr<SceneDrawBoxes> boxes = boxesOver(stage);
+    SceneViewBudget::Settings settings;
+    settings.limit = 1;
+    settings.countWholeScene = true;
+
+    const U64 serial = boxes->requestBudget(budgetCamera(), settings);
+    ASSERT_TRUE(boxes->waitForBudget(serial, kWait));
+    const SceneDrawBoxes::BudgetPtr first = boxes->getBudget();
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->result.exemptCount, 0u);
+    EXPECT_TRUE(first->result.isDemoted(SdfPath("/World/Cube")));
+    const U64 generation = boxes->getGeneration();
+
+    boxes->setForcedRows(std::make_shared<const SceneDrawStates::ForcedRows>(SceneDrawStates::ForcedRows {
+        { "/World", true },
+        { "/World/Cloud", false },
+    }));
+    ASSERT_TRUE(boxes->waitForBudget(first->serial + 1, kWait));
+    const SceneDrawBoxes::BudgetPtr forced = boxes->getBudget();
+    EXPECT_EQ(forced->units, first->units);
+    EXPECT_EQ(boxes->getGeneration(), generation);
+    EXPECT_GT(forced->result.exemptCount, 0u);
+    EXPECT_FALSE(forced->result.isDemoted(SdfPath("/World/Cube")));
+    EXPECT_TRUE(forced->result.isDemoted(SdfPath("/World/Cloud")));
+
+    boxes->setForcedRows(std::make_shared<const SceneDrawStates::ForcedRows>());
+    ASSERT_TRUE(boxes->waitForBudget(forced->serial + 1, kWait));
+    const SceneDrawBoxes::BudgetPtr unforced = boxes->getBudget();
+    EXPECT_EQ(unforced->units, first->units);
+    EXPECT_EQ(unforced->result.exemptCount, 0u);
+    EXPECT_EQ(unforced->result.demoted, first->result.demoted);
+}
+
 namespace {
 // A Cube beside a payload holding another, unloaded.
 struct PayloadScene {

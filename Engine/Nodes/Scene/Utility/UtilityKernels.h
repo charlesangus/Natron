@@ -124,6 +124,64 @@ struct KernelRasterHitsParams {
 
 static_assert(sizeof(KernelRasterHitsParams) == 128, "KernelRasterHitsParams must match RasterHitsParams");
 
+// Mirrors RasterShadeFrame in Kernels/RasterShadeAccumulate.slang, whose comments say what each field holds. Each
+// position is a float3 with the scalar after it in the same 16 bytes.
+struct KernelRasterShadeFrame {
+    float nearAtCentre[3];
+    float time;
+    float nearPerX[3];
+    float weight;
+    float nearPerY[3];
+    float jitterX;
+    float farAtCentre[3];
+    float jitterY;
+    float farPerX[3];
+    float viewZAtNear;
+    float farPerY[3];
+    float viewZAtFar;
+    float projection[4];
+    float pixelFootprint[4];
+    std::uint32_t clearValue[4];
+    std::int32_t window[4];
+    std::uint32_t scene[4];
+    std::uint32_t picks[4];
+    std::uint32_t pickPlanes[4];
+    std::uint32_t pickMisses[4];
+};
+
+static_assert(sizeof(KernelRasterShadeFrame) == 224, "KernelRasterShadeFrame must match RasterShadeFrame");
+
+// Mirror kImageFloatTexels and kImageLevels in Kernels/UtilityTypes.slang: the flag of an image record's levels word
+// for an image stored float, and the bits that count its levels.
+const std::uint32_t kKernelImageFloatTexels = 0x80000000u;
+const std::uint32_t kKernelImageLevels = 0xffffu;
+
+// Mirror kFrameBackground and kFrameConstantPlate in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeBackground = 1;
+const std::uint32_t kKernelRasterShadeConstantPlate = 2;
+
+// Mirrors RasterShadeParams in Kernels/RasterShadeAccumulate.slang.
+struct KernelRasterShadeParams {
+    std::int32_t tileX;
+    std::int32_t tileY;
+    std::int32_t tileWidth;
+    std::int32_t tileHeight;
+    std::uint32_t filmWidth;
+    std::uint32_t filmRows;
+    std::int32_t filmY;
+    std::uint32_t writes;
+    std::uint32_t layers;
+};
+
+static_assert(sizeof(KernelRasterShadeParams) == 36, "KernelRasterShadeParams must match RasterShadeParams");
+
+// Mirrors kMaxLayers in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeMaxLayers = 8;
+
+// Mirror kWritesFilm and kWritesPicks in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeWritesFilm = 1;
+const std::uint32_t kKernelRasterShadeWritesPicks = 2;
+
 // Mirrors RayGenParams in Kernels/RayGen.slang, where each position is a float3 with the scalar after
 // it in the same 16 bytes.
 struct KernelRayGenParams {
@@ -460,10 +518,13 @@ struct KernelShadeBuffers {
     std::size_t materialCount = 0;
     const KernelTextureBinding* textureBindings = nullptr;
     std::size_t textureBindingCount = 0;
-    const std::uint32_t* images = nullptr; // four per image: width, height, levels, first texel
+    // Four per image: width, height, levels with kKernelImageFloatTexels set for an image stored float, and the
+    // 8-byte unit of texels its full-size level starts at.
+    const std::uint32_t* images = nullptr;
     std::size_t imageCount = 0;
-    const float* texels = nullptr; // four per texel
-    std::size_t texelCount = 0;
+    // Half-float RGBA texels of 8 bytes, or float RGBA of 16 for an image stored float.
+    const unsigned char* texels = nullptr;
+    std::size_t texelBytes = 0;
     const KernelProjectionRecord* projections = nullptr;
     std::size_t projectionCount = 0;
     const float* points = nullptr; // four per point

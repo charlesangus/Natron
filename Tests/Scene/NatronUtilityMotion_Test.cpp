@@ -418,6 +418,8 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelSamples), VtValue(pixelSamples));
         _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(subdivLevel));
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
+        // Ray draws the pixels these tests read; Raster is the delegate's default.
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingPixelFilter), VtValue(TfToken(kUtilityFilterBox)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingFilterWidth), VtValue(1.f));
         _engine->SetRendererSetting(TfToken(kUtilitySettingShutterSegments), VtValue(segments));
@@ -467,6 +469,12 @@ public:
     std::string device() const
     {
         return VtDictionaryGet<std::string>(_engine->GetRenderStats(), kUtilityStatDevice, VtDefault = std::string());
+    }
+
+    void setSetting(const char* key,
+                    const VtValue& value)
+    {
+        _engine->SetRendererSetting(TfToken(key), value);
     }
 
     // How many pixels of the middle row are partly covered.

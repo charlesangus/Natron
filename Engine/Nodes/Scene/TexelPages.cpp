@@ -148,6 +148,9 @@ std::mutex g_bandMutex;
 // Most recently used first.
 std::list<FileBandPtr> g_bands;
 std::atomic<std::uint64_t> g_bandDecodes(0);
+// Bands some BandHold keeps, whether or not g_bands still holds them; under g_bandMutex.
+std::vector<std::weak_ptr<FileBand>> g_heldBands;
+thread_local TexelPages::BandHold* t_bandHold = nullptr;
 
 // With g_bandMutex held.
 bool
@@ -1195,6 +1198,21 @@ TexelPages::clearBandCache()
     g_bands.clear();
 }
 
+TexelPages::BandHold::BandHold()
+    : _outer(t_bandHold)
+{
+    t_bandHold = this;
+}
+
+TexelPages::BandHold::~BandHold()
+{
+    t_bandHold = _outer;
+    _bands.clear();
+    std::lock_guard<std::mutex> lock(g_bandMutex);
+    g_heldBands.erase(std::remove_if(g_heldBands.begin(), g_heldBands.end(), [](const std::weak_ptr<FileBand>& held) { return held.expired(); }),
+                      g_heldBands.end());
+}
+
 bool
 TexelPages::readFileRegion(const std::string& path,
                            int size,
@@ -1281,6 +1299,21 @@ TexelPages::readFileRegion(const std::string& path,
                     break;
                 }
             }
+            for (std::vector<std::weak_ptr<FileBand>>::iterator it = g_heldBands.begin(); !band && (it != g_heldBands.end());) {
+                FileBandPtr held = it->lock();
+                if (!held) {
+                    it = g_heldBands.erase(it);
+                    continue;
+                }
+                if ((held->row1 == row1) && (held->path == path) && (held->identity == identity)) {
+                    band = held;
+                    g_bands.push_front(band);
+                    while (g_bands.size() > kMaxBands) {
+                        g_bands.pop_back();
+                    }
+                }
+                ++it;
+            }
             if (!band) {
                 band = std::make_shared<FileBand>();
                 band->path = path;
@@ -1295,6 +1328,10 @@ TexelPages::readFileRegion(const std::string& path,
                 while (g_bands.size() > kMaxBands) {
                     g_bands.pop_back();
                 }
+            }
+            if (t_bandHold && (std::find(t_bandHold->_bands.begin(), t_bandHold->_bands.end(), band) == t_bandHold->_bands.end())) {
+                t_bandHold->_bands.push_back(band);
+                g_heldBands.push_back(band);
             }
         }
         {

@@ -18,6 +18,7 @@
 namespace gpu {
 
 class GpuKernelRegistry;
+class GpuPipelineCache;
 class GpuRecordContext;
 
 // Lays Solid paint strokes on texture pages on the device, as TexelSplat lays them on the CPU: a
@@ -30,7 +31,8 @@ class GpuRecordContext;
 // state from its upload until dropPages(); what it read before the stroke is kept, so that dabs
 // laid in later calls blend from it as TexelSplat's carried strokes do.
 //
-// Every call submits its work and waits for it. Methods are not thread-safe.
+// Every call submits its work and waits for it; layDabs() records its whole batch, from the pages'
+// upload to their read back, in one submit. Methods are not thread-safe.
 class GpuTexelPaint {
 public:
     static constexpr int kPageSize = 64;
@@ -114,13 +116,36 @@ public:
         std::array<float, 3> weights {};
     };
 
-    // Reads what a page holds before the stroke, kPageFloats floats; false with *error set fails the call.
-    using ReadPage = std::function<bool(const PageKey& key, float* data, std::string* error)>;
+    // Reads what pages hold before the stroke, kPageFloats floats per page in the keys' order. The keys
+    // come sorted by tile, plane, then row by row, so that pages sharing a band of the tile's file are
+    // read together. False fails the call, with *error set unless the reader was stopped.
+    using ReadPages = std::function<bool(std::span<const PageKey> keys, float* data, std::string* error)>;
+
+    // Where layDabs() reads pages back once its dabs are laid, as readPages() does.
+    struct ReadBack {
+        std::span<const PageKey> keys;
+        std::vector<float>* data = nullptr;
+        std::vector<uint8_t>* laid = nullptr;
+    };
+
+    // What the painter's device work has cost since it was made; every count only grows.
+    struct Counters {
+        uint64_t submits = 0;
+        // Host time from each submit until the device finished it.
+        uint64_t submitWaitNs = 0;
+        uint64_t meshUploads = 0;
+        uint64_t depthMaps = 0;
+        uint64_t surfaceChunks = 0;
+        uint64_t pagesRead = 0;
+        uint64_t pagesUploaded = 0;
+        uint64_t pagesReadBack = 0;
+    };
 
     // Whether the device can draw the depth and surface maps.
     static bool supported(const GpuDevice& device);
 
-    explicit GpuTexelPaint(GpuKernelRegistry& registry);
+    // Without a pipeline cache every submit builds its own raster pipelines.
+    explicit GpuTexelPaint(GpuKernelRegistry& registry, GpuPipelineCache* pipelines = nullptr);
     ~GpuTexelPaint();
     GpuTexelPaint(const GpuTexelPaint&) = delete;
     GpuTexelPaint& operator=(const GpuTexelPaint&) = delete;
@@ -151,9 +176,12 @@ public:
 
     // Lays dabs, in order, on the texels of `pages` they reach, then grows the gutter around them.
     // `pages` must hold every page the dabs reach; the pages the gutter may reach are added. Pages not
-    // yet uploaded are read through readPage first.
+    // yet uploaded are read through readPages first. `reached`, when not empty, holds per dab the pages
+    // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. With
+    // readBack, its pages are read back in the same submit.
     GpuStatus layDabs(const Brush& brush, std::span<const Dab> dabs, std::span<const PageKey> pages,
-                      const ReadPage& readPage);
+                      const ReadPages& readPages, std::span<const std::vector<PageKey>> reached = {},
+                      const ReadBack* readBack = nullptr);
 
     // What each page holds as the stroke leaves it, kPageFloats floats per page rounded to half as
     // TexelPages stores them, and per page whether the stroke laid on it or grew its gutter into it.
@@ -167,6 +195,10 @@ public:
     // The pages the gutter around `pages` reaches in a tile of tileSize() texels, `pages` included.
     std::vector<PageKey> gutterTargets(std::span<const PageKey> pages) const;
 
+    // How many pages the surface map holds.
+    std::size_t surfacePages() const { return surfaceSlots_.size(); }
+    const Counters& counters() const { return counters_; }
+
 private:
     struct SurfaceKey {
         int tile = 1001;
@@ -176,19 +208,70 @@ private:
         auto operator<=>(const SurfaceKey&) const = default;
     };
 
-    GpuStatus run(bool raster, const std::function<GpuStatus(GpuRecordContext&)>& record);
-    GpuStatus upload(std::span<const std::byte> bytes, GpuBuffer& dst);
+    // One region of a tile the surface pass draws, and its pages' entries in storeEntries_.
+    struct SurfaceChunk {
+        int tile = 1001;
+        int x1 = 0;
+        int y1 = 0;
+        int width = 0;
+        int height = 0;
+        uint32_t firstEntry = 0;
+        uint32_t pageCount = 0;
+    };
+
+    // Bytes for the device, gathered so that one staging buffer and one submit carry them all.
+    struct Upload {
+        struct Copy {
+            const GpuBuffer* dst = nullptr;
+            VkDeviceSize from = 0;
+            VkDeviceSize to = 0;
+            VkDeviceSize bytes = 0;
+        };
+
+        std::vector<std::byte> bytes;
+        std::vector<Copy> copies;
+
+        // Zeroed room for `size` bytes, where the returned offset begins.
+        VkDeviceSize reserve(std::size_t size);
+        VkDeviceSize add(std::span<const std::byte> data);
+        void copy(std::span<const std::byte> data, const GpuBuffer& dst, VkDeviceSize to = 0);
+    };
+
+    // Pages read back: per page of keys, its slot, or none when it was never uploaded.
+    struct PendingRead {
+        std::vector<std::size_t> held;
+        std::vector<uint32_t> slots;
+    };
+
+    GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record);
+    GpuStatus stage(const Upload& upload);
+    GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload);
     GpuStatus ensureBuffer(GpuBuffer& buffer, VkDeviceSize bytes);
     GpuStatus growAtlases(std::vector<std::pair<GpuBuffer*, VkDeviceSize>> atlases, uint32_t& capacity, uint32_t needed);
-    GpuStatus ensurePages(std::span<const PageKey> keys, const ReadPage& readPage);
-    GpuStatus drawSurfaceChunk(int tile, int x1, int y1, int width, int height,
-                               const std::vector<std::pair<SurfaceKey, uint32_t>>& pages);
+    GpuStatus planSurface(std::span<const PageKey> pages, std::vector<SurfaceChunk>& chunks, std::vector<int32_t>& entries);
+    GpuStatus recordSurface(GpuRecordContext& ctx, const std::vector<SurfaceChunk>& chunks);
+    GpuStatus recordDepthMap(GpuRecordContext& ctx);
+    GpuStatus assignPaintSlots(std::span<const PageKey> keys);
+    // Copies each key's page, kPageFloats floats from `at` in the upload, to its slot and starts its stroke.
+    void addPageCopies(Upload& upload, std::span<const PageKey> keys, VkDeviceSize at);
+    GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload);
+    GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
+    GpuStatus recordRead(GpuRecordContext& ctx, const PendingRead& read);
+    void finishRead(std::span<const PageKey> keys, const PendingRead& read, std::vector<float>& data, std::vector<uint8_t>& laid);
     int pagesPerSide() const;
+    int surfaceSide() const;
 
     GpuKernelRegistry& registry_;
     GpuDevice& device_;
+    GpuPipelineCache* pipelines_ = nullptr;
     std::function<bool()> stop_;
     int size_ = 0;
+    Counters counters_;
+
+    // Grow-only and reused by every submit; dropped after a failed one, which the device may still be
+    // running.
+    GpuBuffer uploadStaging_;
+    GpuBuffer readStaging_;
 
     GpuBuffer depthPoints_;
     GpuBuffer depthTriangles_;
@@ -213,8 +296,7 @@ private:
     uint32_t surfaceCapacity_ = 0;
     std::map<SurfaceKey, uint32_t> surfaceSlots_;
     std::unique_ptr<GpuTexture> regionAttachment_;
-    int regionWidth_ = 0;
-    int regionHeight_ = 0;
+    int regionSide_ = 0;
     GpuBuffer region_;
     GpuBuffer storeEntries_;
 
@@ -230,6 +312,7 @@ private:
     GpuBuffer dabs_;
     GpuBuffer stops_;
     GpuBuffer dabEntries_;
+    GpuBuffer dabBins_;
     GpuBuffer gutterEntries_;
 };
 

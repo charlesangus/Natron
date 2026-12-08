@@ -444,7 +444,9 @@ public:
      * ends a frozen stroke. Any thread.
      *
      * Of the direct strokes: those laid on the GPU, those laid on the CPU by TexelSplat's kFallback
-     * reason (a GPU stroke that fails counts in both), and nanoseconds their paint()s spent on the GPU.
+     * reason (a GPU stroke that fails counts in both), and nanoseconds their paint()s spent on the GPU:
+     * gpuDabDeviceNs waiting on submits, gpuDabHostNs the rest. bandDecodes counts the file bands
+     * decoded while they read pages, others' decodes meanwhile included.
      **/
     struct PaintPhaseStats {
         quint64 paintDirectNs = 0;
@@ -453,6 +455,14 @@ public:
         quint64 gpuDabStrokes = 0;
         std::map<std::string, quint64> gpuDabFallbacks;
         quint64 gpuDabNs = 0;
+        quint64 gpuDabDeviceNs = 0;
+        quint64 gpuDabHostNs = 0;
+        quint64 gpuDabSubmits = 0;
+        quint64 bandDecodes = 0;
+        quint64 pagesRead = 0;
+        quint64 pagesUploaded = 0;
+        quint64 pagesReadBack = 0;
+        quint64 surfaceChunks = 0;
     };
 
     static PaintPhaseStats getPaintPhaseStats() WARN_UNUSED_RETURN;

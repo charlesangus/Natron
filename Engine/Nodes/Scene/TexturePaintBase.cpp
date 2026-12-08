@@ -461,6 +461,14 @@ struct PaintPhaseCounters {
     std::atomic<quint64> commitStrokeNs { 0 };
     std::atomic<quint64> gpuDabStrokes { 0 };
     std::atomic<quint64> gpuDabNs { 0 };
+    std::atomic<quint64> gpuDabDeviceNs { 0 };
+    std::atomic<quint64> gpuDabHostNs { 0 };
+    std::atomic<quint64> gpuDabSubmits { 0 };
+    std::atomic<quint64> bandDecodes { 0 };
+    std::atomic<quint64> pagesRead { 0 };
+    std::atomic<quint64> pagesUploaded { 0 };
+    std::atomic<quint64> pagesReadBack { 0 };
+    std::atomic<quint64> surfaceChunks { 0 };
     std::mutex fallbacksMutex;
     std::map<std::string, quint64> gpuDabFallbacks;
 };
@@ -503,6 +511,14 @@ TexturePaintBase::getPaintPhaseStats()
     stats.commitStrokeNs = counters.commitStrokeNs.load();
     stats.gpuDabStrokes = counters.gpuDabStrokes.load();
     stats.gpuDabNs = counters.gpuDabNs.load();
+    stats.gpuDabDeviceNs = counters.gpuDabDeviceNs.load();
+    stats.gpuDabHostNs = counters.gpuDabHostNs.load();
+    stats.gpuDabSubmits = counters.gpuDabSubmits.load();
+    stats.bandDecodes = counters.bandDecodes.load();
+    stats.pagesRead = counters.pagesRead.load();
+    stats.pagesUploaded = counters.pagesUploaded.load();
+    stats.pagesReadBack = counters.pagesReadBack.load();
+    stats.surfaceChunks = counters.surfaceChunks.load();
     {
         std::lock_guard<std::mutex> lock(counters.fallbacksMutex);
         stats.gpuDabFallbacks = counters.gpuDabFallbacks;
@@ -4003,6 +4019,7 @@ struct USDTexturePaintDirect {
             std::size_t subStrokes = 0;
             std::string fallback;
             std::uint64_t deviceNs = 0;
+            TexelSplat::DeviceStats device;
         };
         Counted counted;
 
@@ -4013,6 +4030,16 @@ struct USDTexturePaintDirect {
             PaintPhaseCounters& counters = paintPhaseCounters();
             counters.gpuDabNs += (quint64)(live->deviceNs() - counted.deviceNs);
             counted.deviceNs = live->deviceNs();
+            const TexelSplat::DeviceStats& device = live->deviceStats();
+            counters.gpuDabDeviceNs += (quint64)(device.submitWaitNs - counted.device.submitWaitNs);
+            counters.gpuDabHostNs += (quint64)(device.hostNs - counted.device.hostNs);
+            counters.gpuDabSubmits += (quint64)(device.submits - counted.device.submits);
+            counters.bandDecodes += (quint64)(device.bandDecodes - counted.device.bandDecodes);
+            counters.pagesRead += (quint64)(device.pagesRead - counted.device.pagesRead);
+            counters.pagesUploaded += (quint64)(device.pagesUploaded - counted.device.pagesUploaded);
+            counters.pagesReadBack += (quint64)(device.pagesReadBack - counted.device.pagesReadBack);
+            counters.surfaceChunks += (quint64)(device.surfaceChunks - counted.device.surfaceChunks);
+            counted.device = device;
             if (live->backend() == TexelSplat::eBackendNone) {
                 return;
             }
@@ -4057,6 +4084,8 @@ struct USDTexturePaintDirect {
     std::mutex mutex;
     bool prepared = false;
     PaintMeshIndex index;
+    // Keeps the meshes, depth map and surface map on the GPU from one stroke to the next.
+    std::shared_ptr<TexelSplat::DeviceCache> device = std::make_shared<TexelSplat::DeviceCache>();
     std::shared_ptr<const TexelSplat::Coverage> coverage;
     SceneRaster::ExplicitCamera camera;
     TexelSplat::FootprintEnum footprint = TexelSplat::eFootprintSurface;
@@ -4944,6 +4973,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     context.pages = direct.pages.get();
     context.plane = 0;
     context.cancelled = cancelled;
+    context.device = direct.device;
     const std::size_t attempts = direct.coverage->tiles().size() + 1;
     for (std::size_t i = (carry && !replay) ? prefix : direct.laid.size(); i < items.size(); ++i) {
         if (cancelled && cancelled()) {

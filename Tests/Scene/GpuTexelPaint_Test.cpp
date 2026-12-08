@@ -663,13 +663,15 @@ protected:
         _paint->setTileSize(kFlatTileSize);
 
         const std::vector<Paint::PageKey> keys = tilePages(1001, kFlatTileSize);
-        const Paint::ReadPage readPage = [](const Paint::PageKey&, float* data, std::string*) {
-            fillPre(data);
+        const Paint::ReadPages readPages = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+            for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+                fillPre(data + i * (std::size_t)Paint::kPageFloats);
+            }
             return true;
         };
         for (std::size_t first = 0; first < dabs.size(); first += batch) {
             const std::size_t count = std::min(batch, dabs.size() - first);
-            s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data() + first, count), keys, readPage);
+            s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data() + first, count), keys, readPages);
             ASSERT_TRUE(s.ok()) << s.message;
         }
         std::vector<float> data;

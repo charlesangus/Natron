@@ -137,6 +137,26 @@ bool surfaceCentre(const PaintMeshIndex& index,
                    PXR_NS::GfVec3d* centre,
                    double* worldPerUnit) WARN_UNUSED_RETURN;
 
+/**
+ * @brief The GPU painter that the strokes of one paint context share, so that the meshes, the
+ * camera's depth map and the surface map stay on the device from one stroke to the next while they
+ * still hold. A stroke made without one has a painter of its own.
+ **/
+class DeviceCache {
+public:
+    struct Implementation;
+
+    DeviceCache();
+    ~DeviceCache();
+    DeviceCache(const DeviceCache&) = delete;
+    DeviceCache& operator=(const DeviceCache&) = delete;
+
+    Implementation& implementation() { return *_imp; }
+
+private:
+    std::unique_ptr<Implementation> _imp;
+};
+
 struct Context {
     const PaintMeshIndex* index = nullptr;
     // For the seam gutter: texels no target covers take the paint laid beside them.
@@ -171,6 +191,25 @@ struct Context {
     std::function<bool(const std::vector<TexelPages::PageKey>& pages, std::string* error)> beforeWrite;
     // When set and true, painting stops and paint() returns false with an empty error.
     std::function<bool()> cancelled;
+    // Shared by the strokes laid with it, one at a time or not; not part of what a stroke is laid with.
+    std::shared_ptr<DeviceCache> device;
+};
+
+// What a stroke's paint()s cost on the GPU.
+struct DeviceStats {
+    // Laying the stroke on the GPU less submitWaitNs: planning dabs, reading pages, packing uploads.
+    std::uint64_t hostNs = 0;
+    // From each submit until the device finished it.
+    std::uint64_t submitWaitNs = 0;
+    std::uint64_t submits = 0;
+    // The file bands decoded while the stroke read pages, other readers' meanwhile included.
+    std::uint64_t bandDecodes = 0;
+    std::uint64_t pagesRead = 0;
+    std::uint64_t pagesUploaded = 0;
+    std::uint64_t pagesReadBack = 0;
+    std::uint64_t surfaceChunks = 0;
+    std::uint64_t meshUploads = 0;
+    std::uint64_t depthMaps = 0;
 };
 
 /**
@@ -288,6 +327,8 @@ public:
 
     // How long the stroke's paint()s spent laying it on the GPU, reading the pages back included.
     std::uint64_t deviceNs() const;
+
+    const DeviceStats& deviceStats() const;
 
 private:
     struct Implementation;

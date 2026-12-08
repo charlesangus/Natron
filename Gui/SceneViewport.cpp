@@ -14655,6 +14655,14 @@ SceneViewport::publishPaintAttribution()
     }
     setProperty("natronGpuDabFallbacks", fallbacks);
     setProperty("natronGpuDabMs", (double)phase.gpuDabNs / 1e6);
+    setProperty("natronGpuDabDeviceMs", (double)phase.gpuDabDeviceNs / 1e6);
+    setProperty("natronGpuDabHostMs", (double)phase.gpuDabHostNs / 1e6);
+    publish("natronGpuDabSubmits", phase.gpuDabSubmits);
+    publish("natronPaintBandDecodes", phase.bandDecodes);
+    publish("natronGpuDabPagesRead", phase.pagesRead);
+    publish("natronGpuDabPagesUploaded", phase.pagesUploaded);
+    publish("natronGpuDabPagesReadBack", phase.pagesReadBack);
+    publish("natronGpuDabSurfaceChunks", phase.surfaceChunks);
 
     const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
     publish("natronTileReadCount", tiles.reads);

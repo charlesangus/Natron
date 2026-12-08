@@ -145,6 +145,9 @@ public:
 
     void clear();
 
+    // Changes whenever the meshes the index holds may have, and differs from every other index's.
+    std::uint64_t buildId() const;
+
     const std::vector<SceneRaster::TriangulatedMesh>& targets() const;
     const std::vector<SceneRaster::TriangulatedMesh>& occluders() const;
 

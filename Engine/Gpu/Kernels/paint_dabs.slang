@@ -2,7 +2,8 @@
 // lays them: each texel's surface point comes from the surface atlas, is tested against the paint
 // camera's depth map, and takes every dab's opacity into the stroke's mask before the blend.
 
-// Per page: its paint slot, its surface slot, then the tile coordinates of its texel (0, 0).
+// Per page: its paint slot, its surface slot, the tile coordinates of its texel (0, 0), then where
+// its dabs begin in paintDabBins and how many there are.
 [[vk::binding(0, 0)]] StructuredBuffer<int> paintDabEntries;
 // Per texel of a surface slot: triangle + 1 (0 for none) and its three weights' bits.
 [[vk::binding(1, 0)]] StructuredBuffer<uint> paintDabSurface;
@@ -24,6 +25,8 @@
 [[vk::binding(9, 0)]] RWStructuredBuffer<float> paintDabOut;
 [[vk::binding(10, 0)]] RWStructuredBuffer<float> paintDabMask;
 [[vk::binding(11, 0)]] RWStructuredBuffer<uint> paintDabLaid;
+// Per page, the dabs that reach it, in stroke order.
+[[vk::binding(12, 0)]] StructuredBuffer<uint> paintDabBins;
 
 // flags: bit 0 Build Up, bit 1 the Surface footprint, bit 2 the perspective camera, bits 3 to 6 the
 // painted channels.
@@ -106,8 +109,10 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
     if ((local >= 4096u) || (page >= paintDab.pageCount)) {
         return;
     }
-    const uint paintSlot = uint(paintDabEntries[4u * page]);
-    const uint surfaceSlot = uint(paintDabEntries[4u * page + 1u]);
+    const uint paintSlot = uint(paintDabEntries[6u * page]);
+    const uint surfaceSlot = uint(paintDabEntries[6u * page + 1u]);
+    const uint binFirst = uint(paintDabEntries[6u * page + 4u]);
+    const uint binCount = uint(paintDabEntries[6u * page + 5u]);
     const uint surface = 4u * (surfaceSlot * 4096u + local);
     const uint owner = paintDabSurface[surface];
     if (owner == 0u) {
@@ -149,7 +154,8 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
     const uint texel = paintSlot * 4096u + local;
     float mask = paintDabMask[texel];
     bool hit = false;
-    for (uint d = 0u; d < paintDab.dabCount; ++d) {
+    for (uint b = 0u; b < binCount; ++b) {
+        const uint d = paintDabBins[binFirst + b];
         const uint base = 16u * d;
         float alpha = 0.0;
         if (paintDabDabs[base + 7u] != 0.0) {

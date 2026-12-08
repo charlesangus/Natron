@@ -722,12 +722,14 @@ protected:
             const std::vector<Paint::PageKey> tileKeys = tilePages(tile);
             keys.insert(keys.end(), tileKeys.begin(), tileKeys.end());
         }
-        const Paint::ReadPage readPage = [pages](const Paint::PageKey& key, float* data, std::string* error) {
-            TexelPages::PageData page;
-            if (!pages->read(TexelSplatDevice::pageKey(key), &page, error)) {
-                return false;
+        const Paint::ReadPages readPages = [pages](std::span<const Paint::PageKey> keys, float* data, std::string* error) {
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                TexelPages::PageData page;
+                if (!pages->read(TexelSplatDevice::pageKey(keys[i]), &page, error)) {
+                    return false;
+                }
+                TexelSplatDevice::toFloats(page, data + i * (std::size_t)Paint::kPageFloats);
             }
-            TexelSplatDevice::toFloats(page, data);
 
             return true;
         };
@@ -735,9 +737,9 @@ protected:
         const std::vector<Paint::Dab> dabs = deviceDabs(stroke, index, view, c.surface);
         ASSERT_GT(dabs.size(), 2u);
         const std::size_t half = dabs.size() / 2;
-        s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data(), half), keys, readPage);
+        s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data(), half), keys, readPages);
         ASSERT_TRUE(s.ok()) << s.message;
-        s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data() + half, dabs.size() - half), keys, readPage);
+        s = _paint->layDabs(brush, std::span<const Paint::Dab>(dabs.data() + half, dabs.size() - half), keys, readPages);
         ASSERT_TRUE(s.ok()) << s.message;
 
         std::vector<Paint::PageKey> uploaded;
@@ -1065,6 +1067,82 @@ protected:
         _runtime->device().injectFault(gpu::GpuFaultPlan::Kind::Off, 0);
     }
 
+    enum ChangeEnum {
+        eChangeNone,
+        eChangeCamera,
+        eChangeMesh,
+    };
+
+    // Lays the case's stroke over the quad twice, each time with a LiveStroke of its own and, on the
+    // GPU, one DeviceCache; between the two, change moves the camera or rebuilds the index with a
+    // smaller quad. second gets the second stroke's device stats, first the first's.
+    void layTwice(const Case& c,
+                  bool onGpu,
+                  ChangeEnum change,
+                  TexelPages* pages,
+                  TexelSplat::DeviceStats* first,
+                  TexelSplat::DeviceStats* second)
+    {
+        Scene scene = quadScene();
+        PaintMeshIndex index;
+        std::string error;
+        ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+        ASSERT_TRUE(layPrior(pages, scene.tiles, &error)) << error;
+        const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1) {
+                if (change == eChangeCamera) {
+                    scene.camera = orthoCamera(4., 2.);
+                } else if (change == eChangeMesh) {
+                    Mesh mesh;
+                    mesh.path = SdfPath("/Quad");
+                    const GfVec3f p[4] = { GfVec3f(-0.9f, -0.9f, 0), GfVec3f(0.9f, -0.9f, 0), GfVec3f(0.9f, 0.9f, 0), GfVec3f(-0.9f, 0.9f, 0) };
+                    addFace(&mesh, p, UvRect { 0.f, 0.f, 1.f, 1.f });
+                    scene.targets.assign(1, mesh);
+                    ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+                }
+            }
+            const PaintView view = paintView(scene.camera);
+            const TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+            TexelSplat::Coverage coverage(index, kTileSize);
+            TexelSplat::Context context;
+            context.index = &index;
+            context.coverage = &coverage;
+            context.camera = scene.camera;
+            context.footprint = c.surface ? TexelSplat::eFootprintSurface : TexelSplat::eFootprintView;
+            context.pages = pages;
+            context.depthBias = kDepthBias;
+            context.threads = 4;
+            context.gpu = onGpu;
+            if (onGpu) {
+                context.device = cache;
+            }
+            TexelSplat::LiveStroke live;
+            ASSERT_TRUE(live.paint(context, stroke, &error)) << "stroke " << pass << ": " << error;
+            EXPECT_EQ(onGpu ? TexelSplat::eBackendGpu : TexelSplat::eBackendCpu, live.backend());
+            *((pass == 0) ? first : second) = live.deviceStats();
+        }
+    }
+
+    // Texels of the quad that differ by more than a half step, the first few reported.
+    int differing(const std::vector<Texel>& cpu,
+                  const std::vector<Texel>& gpu)
+    {
+        int count = 0;
+        for (std::size_t i = 0; i < cpu.size(); ++i) {
+            int steps = 0;
+            for (int k = 0; k < 5; ++k) {
+                steps = std::max(steps, halfSteps(cpu[i][k], gpu[i][k]));
+            }
+            if ((steps > 1) && (count++ < 8)) {
+                ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " differs by " << steps << " half steps";
+            }
+        }
+
+        return count;
+    }
+
     void readQuad(TexelPages& pages,
                   std::vector<Texel>* texels)
     {
@@ -1167,6 +1245,46 @@ GPU_TEST_F(GpuLiveStrokeParity, ADeviceFailureEndsAsTheCpuAlone)
                 }
             }
             EXPECT_EQ(0, differing);
+        }
+    }
+}
+// Two strokes laid one after the other with one DeviceCache match the CPU's whether the camera
+// or the meshes change between them or nothing does, and a second stroke that changes nothing
+// reuses the meshes, depth map and surface map the first left on the device.
+GPU_TEST_F(GpuLiveStrokeParity, TwoStrokesOnOneDeviceCacheMatchTheCpu)
+{
+    const char* const names[] = { "no change", "a camera change", "a mesh change" };
+    for (const Case& c : liveCases()) {
+        for (int change = eChangeNone; change <= eChangeMesh; ++change) {
+            SCOPED_TRACE(caseName(c) + " with " + names[change]);
+            TexelSplat::DeviceStats unused;
+            TexelPages cpuPages(kTileSize, greyBase());
+            ASSERT_NO_FATAL_FAILURE(layTwice(c, false, (ChangeEnum)change, &cpuPages, &unused, &unused));
+            TexelSplat::DeviceStats first;
+            TexelSplat::DeviceStats second;
+            TexelPages gpuPages(kTileSize, greyBase());
+            ASSERT_NO_FATAL_FAILURE(layTwice(c, true, (ChangeEnum)change, &gpuPages, &first, &second));
+
+            std::vector<Texel> cpu;
+            std::vector<Texel> gpu;
+            ASSERT_NO_FATAL_FAILURE(readQuad(cpuPages, &cpu));
+            ASSERT_NO_FATAL_FAILURE(readQuad(gpuPages, &gpu));
+            EXPECT_EQ(0, differing(cpu, gpu));
+
+            EXPECT_EQ(1u, first.meshUploads);
+            EXPECT_GT(second.submits, 0u);
+            EXPECT_GT(second.pagesReadBack, 0u);
+            if (change == eChangeNone) {
+                EXPECT_EQ(0u, second.meshUploads);
+                EXPECT_EQ(0u, second.depthMaps);
+                EXPECT_EQ(0u, second.surfaceChunks);
+            } else if (change == eChangeCamera) {
+                EXPECT_EQ(0u, second.meshUploads);
+                EXPECT_EQ(first.depthMaps, second.depthMaps);
+            } else {
+                EXPECT_EQ(1u, second.meshUploads);
+                EXPECT_EQ(first.surfaceChunks > 0, second.surfaceChunks > 0);
+            }
         }
     }
 }

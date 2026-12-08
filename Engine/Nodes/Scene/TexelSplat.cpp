@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -2051,15 +2052,24 @@ namespace {
     // always holds every dab it was given.
     const std::size_t kDeviceBatch = 256;
 
+    // Past this many pages a shared painter's surface map is drawn again for the next stroke rather than kept.
+    const std::size_t kKeptSurfacePages = 2048;
+
     /**
-     * A stroke's painter on the application's device. A stroke stays alive between updates, so the
-     * runtime's loss and teardown let go of its painter rather than wait for the stroke to settle.
+     * A painter on the application's device, a stroke's own or shared by a DeviceCache's. A stroke
+     * stays alive between updates, so the runtime's loss and teardown let go of its painter rather
+     * than wait for the stroke to settle.
      **/
     struct DevicePainter {
         std::timed_mutex mutex;
         const gpu::GpuRuntime* runtime = nullptr;
         std::shared_ptr<void> hold;
         std::unique_ptr<DevicePaint> paint;
+        // The index and build the meshes came from; null when the device holds none.
+        const PaintMeshIndex* meshIndex = nullptr;
+        std::uint64_t meshBuild = 0;
+        // The stroke whose pages the device holds, 0 for none.
+        std::uint64_t pagesOwner = 0;
 
         // Under mutex.
         void release()
@@ -2067,6 +2077,9 @@ namespace {
             paint.reset();
             hold.reset();
             runtime = nullptr;
+            meshIndex = nullptr;
+            meshBuild = 0;
+            pagesOwner = 0;
         }
     };
 
@@ -2127,6 +2140,36 @@ namespace {
         gPainters.push_back(painter);
     }
 
+    // Adds what the painter's counters gained over its scope to a stroke's stats.
+    class DeviceTally {
+    public:
+        DeviceTally(const DevicePaint& paint,
+                    DeviceStats* stats)
+            : _paint(paint)
+            , _start(paint.counters())
+            , _stats(stats)
+        {
+        }
+
+        ~DeviceTally()
+        {
+            const DevicePaint::Counters& now = _paint.counters();
+            _stats->submits += now.submits - _start.submits;
+            _stats->submitWaitNs += now.submitWaitNs - _start.submitWaitNs;
+            _stats->meshUploads += now.meshUploads - _start.meshUploads;
+            _stats->depthMaps += now.depthMaps - _start.depthMaps;
+            _stats->surfaceChunks += now.surfaceChunks - _start.surfaceChunks;
+            _stats->pagesRead += now.pagesRead - _start.pagesRead;
+            _stats->pagesUploaded += now.pagesUploaded - _start.pagesUploaded;
+            _stats->pagesReadBack += now.pagesReadBack - _start.pagesReadBack;
+        }
+
+    private:
+        const DevicePaint& _paint;
+        const DevicePaint::Counters _start;
+        DeviceStats* _stats;
+    };
+
     enum DeviceOutcomeEnum {
         eDeviceLaid,
         // Cancelled, or a page could not be read or written: as on the CPU.
@@ -2135,6 +2178,22 @@ namespace {
     };
 #endif // NATRON_HAVE_GPU
 } // namespace
+
+struct DeviceCache::Implementation {
+#ifdef NATRON_HAVE_GPU
+    std::mutex mutex;
+    std::shared_ptr<DevicePainter> painter;
+#endif
+};
+
+DeviceCache::DeviceCache()
+    : _imp(new Implementation)
+{
+}
+
+DeviceCache::~DeviceCache()
+{
+}
 
 const char* const kFallbackNoGpu = "no GPU";
 const char* const kFallbackUnsupportedDevice = "GPU unsupported";
@@ -2145,7 +2204,15 @@ const char* const kFallbackOutOfMemory = "out of device memory";
 struct LiveStroke::Implementation {
     explicit Implementation(bool journal)
         : keepsJournal(journal)
+        , id(nextId())
     {
+    }
+
+    static std::uint64_t nextId()
+    {
+        static std::atomic<std::uint64_t> ids(0);
+
+        return ++ids;
     }
 
     ~Implementation()
@@ -2184,11 +2251,8 @@ struct LiveStroke::Implementation {
 #ifdef NATRON_HAVE_GPU
         if (device) {
             std::lock_guard<std::timed_mutex> lock(device->mutex);
-            if (device->paint) {
-                device->paint->dropPages();
-            }
+            dropOwnPages();
         }
-        deviceReady = false;
         deviceDabs.clear();
         pending.clear();
 #endif
@@ -2231,27 +2295,62 @@ struct LiveStroke::Implementation {
 
             return;
         }
-        std::shared_ptr<DevicePainter> painter = std::make_shared<DevicePainter>();
-        painter->runtime = runtime;
-        painter->hold = hold;
-        painter->paint.reset(new DevicePaint(runtime->registry()));
-        addPainter(painter);
+        DeviceCache::Implementation* cache = now.device ? &now.device->implementation() : nullptr;
+        std::shared_ptr<DevicePainter> painter;
+        if (cache) {
+            std::lock_guard<std::mutex> lock(cache->mutex);
+            painter = cache->painter;
+        }
+        if (painter) {
+            std::lock_guard<std::timed_mutex> lock(painter->mutex);
+            if (!painter->paint || (painter->runtime != runtime)) {
+                painter.reset();
+            }
+        }
+        if (!painter) {
+            painter = std::make_shared<DevicePainter>();
+            painter->runtime = runtime;
+            painter->hold = hold;
+            painter->paint.reset(new DevicePaint(runtime->registry(), &runtime->pipelines()));
+            addPainter(painter);
+            if (cache) {
+                std::lock_guard<std::mutex> lock(cache->mutex);
+                cache->painter = painter;
+            }
+        }
         device = painter;
+        sharedDevice = cache != nullptr;
         backend = eBackendGpu;
 #else
         fallback = kFallbackNoGpu;
 #endif
     }
 
+#ifdef NATRON_HAVE_GPU
+    // Under device->mutex.
+    void dropOwnPages()
+    {
+        if (device->paint && (device->pagesOwner == id)) {
+            device->paint->dropPages();
+            device->pagesOwner = 0;
+        }
+    }
+#endif
+
+    // Lets go of the stroke's painter; a shared one keeps all but the stroke's pages for the next.
     void releaseDevice()
     {
 #ifdef NATRON_HAVE_GPU
         if (device) {
             std::lock_guard<std::timed_mutex> lock(device->mutex);
-            device->release();
+            if (sharedDevice) {
+                dropOwnPages();
+            } else {
+                device->release();
+            }
         }
         device.reset();
-        deviceReady = false;
+        sharedDevice = false;
         deviceDabs.clear();
         pending.clear();
 #endif
@@ -2359,6 +2458,11 @@ struct LiveStroke::Implementation {
         const bool memory = (status.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) || (status.result == VK_ERROR_OUT_OF_HOST_MEMORY) || status.budgetContention;
         fallback = memory ? kFallbackOutOfMemory : kFallbackDeviceError;
         backend = eBackendCpu;
+        // A shared painter goes too: the next stroke starts on a painter of its own.
+        if (device) {
+            std::lock_guard<std::timed_mutex> lock(device->mutex);
+            device->release();
+        }
         releaseDevice();
     }
 
@@ -2379,7 +2483,8 @@ struct LiveStroke::Implementation {
 
             return eDeviceFailed;
         }
-        if (!deviceReady) {
+        const DeviceTally tally(*paint, &deviceStats);
+        if ((device->meshIndex != s.index) || (device->meshBuild != s.index->buildId())) {
             std::vector<TexelSplatDevice::Mesh> targets;
             std::vector<TexelSplatDevice::Mesh> occluders;
             for (const SceneRaster::TriangulatedMesh& mesh : s.index->targets()) {
@@ -2396,18 +2501,29 @@ struct LiveStroke::Implementation {
             for (const TexelSplatDevice::Mesh& mesh : occluders) {
                 occluderViews.push_back(mesh.view());
             }
+            device->meshIndex = nullptr;
             *status = paint->setMeshes(targetViews, occluderViews);
-            if (status->ok()) {
-                *status = paint->setCamera(TexelSplatDevice::camera(s.view, kDepthMapSize));
-            }
             if (!status->ok()) {
                 return eDeviceFailed;
             }
-            paint->setTileSize(s.size);
-            deviceReady = true;
+            device->meshIndex = s.index;
+            device->meshBuild = s.index->buildId();
         }
-        if (!startsWith(walked, deviceDabs, sameDab)) {
+        *status = paint->setCamera(TexelSplatDevice::camera(s.view, kDepthMapSize));
+        if (!status->ok()) {
+            return eDeviceFailed;
+        }
+        const bool resized = paint->tileSize() != s.size;
+        paint->setTileSize(s.size);
+        if (resized || (device->pagesOwner != id) || !startsWith(walked, deviceDabs, sameDab)) {
             paint->dropPages();
+            if (device->pagesOwner != id) {
+                // Another stroke's surface map may hold far more pages than this one reaches.
+                if (paint->surfacePages() > kKeptSurfacePages) {
+                    paint->dropSurface();
+                }
+            }
+            device->pagesOwner = id;
             deviceDabs.clear();
             for (const std::pair<const PageKey, Written>& entry : written) {
                 pending.insert(entry.first);
@@ -2425,20 +2541,65 @@ struct LiveStroke::Implementation {
 
         const PageSource before(now.pages, &written);
         std::string readError;
-        const DevicePaint::ReadPage readPage = [&before, &readError](const DevicePaint::PageKey& key,
-                                                                     float* data,
-                                                                     std::string* message) {
-            PageData page;
-            if (!before.read(TexelSplatDevice::pageKey(key), &page, &readError)) {
-                *message = readError;
-
-                return false;
+        bool readStopped = false;
+        // The keys come row by row; each row's pages share their file's bands, so one thread reads a
+        // row while others read theirs, and a band is decoded once however many pages it serves.
+        const DevicePaint::ReadPages readPages = [&](std::span<const DevicePaint::PageKey> keys,
+                                                     float* data,
+                                                     std::string* message) {
+            std::vector<std::size_t> rows;
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                if ((i == 0) || (keys[i].tile != keys[i - 1].tile) || (keys[i].plane != keys[i - 1].plane) || (keys[i].py != keys[i - 1].py)) {
+                    rows.push_back(i);
+                }
             }
-            TexelSplatDevice::toFloats(page, data);
+            rows.push_back(keys.size());
+            const int rowCount = (int)rows.size() - 1;
+            std::vector<std::string> errors(rowCount);
+            std::vector<std::uint8_t> failed(rowCount, 0);
+            std::atomic<bool> stop(false);
+            std::atomic<bool> cancelled(false);
+            parallelForOnGlobalPool(rowCount, s.threads, [&](int r) {
+                const TexelPages::BandHold hold;
+                for (std::size_t i = rows[r]; i < rows[r + 1]; ++i) {
+                    if (stop.load()) {
+                        return;
+                    }
+                    if (s.cancelled()) {
+                        cancelled = true;
+                        stop = true;
 
-            return true;
+                        return;
+                    }
+                    PageData page;
+                    if (!before.read(TexelSplatDevice::pageKey(keys[i]), &page, &errors[r])) {
+                        failed[r] = 1;
+                        stop = true;
+
+                        return;
+                    }
+                    TexelSplatDevice::toFloats(page, data + i * (std::size_t)DevicePaint::kPageFloats);
+                }
+            });
+            for (int r = 0; r < rowCount; ++r) {
+                if (failed[r]) {
+                    readError = errors[r].empty() ? std::string("A page could not be read.") : errors[r];
+                    *message = readError;
+
+                    return false;
+                }
+            }
+            readStopped = cancelled.load();
+
+            return !readStopped;
         };
 
+        std::vector<PageKey> readKeys;
+        std::vector<DevicePaint::PageKey> readDeviceKeys;
+        std::vector<float> data;
+        std::vector<std::uint8_t> laid;
+        DevicePaint::ReadBack readBack;
+        bool readDone = false;
         std::size_t next = deviceDabs.size();
         ScreenBins bins;
         if (!surface && (next < walked.size())) {
@@ -2491,40 +2652,65 @@ struct LiveStroke::Implementation {
             for (const PageKey& key : pages) {
                 keys.push_back(TexelSplatDevice::pageKey(key));
             }
-            *status = paint->layDabs(brush, batch, keys, readPage);
+            std::vector<std::vector<DevicePaint::PageKey>> dabPages(count);
+            for (int i = 0; i < count; ++i) {
+                dabPages[i].reserve(reached[i].size());
+                for (const PageKey& key : reached[i]) {
+                    dabPages[i].push_back(TexelSplatDevice::pageKey(key));
+                }
+            }
+            // The last batch reads back every page the stroke changed in its own submit.
+            std::set<PageKey> changed = pending;
+            changed.insert(pages.begin(), pages.end());
+            if (brush.gutter) {
+                for (const DevicePaint::PageKey& key : paint->gutterTargets(keys)) {
+                    changed.insert(TexelSplatDevice::pageKey(key));
+                }
+            }
+            const bool last = end == walked.size();
+            if (last) {
+                readKeys.assign(changed.begin(), changed.end());
+                readDeviceKeys.clear();
+                for (const PageKey& key : readKeys) {
+                    readDeviceKeys.push_back(TexelSplatDevice::pageKey(key));
+                }
+                readBack.keys = readDeviceKeys;
+                readBack.data = &data;
+                readBack.laid = &laid;
+            }
+            *status = paint->layDabs(brush, batch, keys, readPages, dabPages, last ? &readBack : nullptr);
             if (!readError.empty()) {
                 *error = readError;
 
                 return eDeviceStopped;
             }
+            if (readStopped) {
+                return eDeviceStopped;
+            }
             if (!status->ok()) {
                 return eDeviceFailed;
             }
-            pending.insert(pages.begin(), pages.end());
-            if (brush.gutter) {
-                for (const DevicePaint::PageKey& key : paint->gutterTargets(keys)) {
-                    pending.insert(TexelSplatDevice::pageKey(key));
-                }
-            }
+            pending.swap(changed);
             deviceDabs.insert(deviceDabs.end(), walked.begin() + (std::ptrdiff_t)next, walked.begin() + (std::ptrdiff_t)end);
             next = end;
+            readDone = last;
         }
         if (s.cancelled()) {
             return eDeviceStopped;
         }
 
-        const std::vector<PageKey> keys(pending.begin(), pending.end());
-        std::vector<DevicePaint::PageKey> deviceKeys;
-        deviceKeys.reserve(keys.size());
-        for (const PageKey& key : keys) {
-            deviceKeys.push_back(TexelSplatDevice::pageKey(key));
+        if (!readDone) {
+            readKeys.assign(pending.begin(), pending.end());
+            readDeviceKeys.clear();
+            for (const PageKey& key : readKeys) {
+                readDeviceKeys.push_back(TexelSplatDevice::pageKey(key));
+            }
+            *status = paint->readPages(readDeviceKeys, data, laid);
+            if (!status->ok()) {
+                return eDeviceFailed;
+            }
         }
-        std::vector<float> data;
-        std::vector<std::uint8_t> laid;
-        *status = paint->readPages(deviceKeys, data, laid);
-        if (!status->ok()) {
-            return eDeviceFailed;
-        }
+        const std::vector<PageKey>& keys = readKeys;
         for (std::size_t i = 0; i < keys.size(); ++i) {
             Out out;
             out.key = keys[i];
@@ -2549,9 +2735,15 @@ struct LiveStroke::Implementation {
                                   std::string* error)
     {
         const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        const std::uint64_t waitedBefore = deviceStats.submitWaitNs;
+        const std::uint64_t decodesBefore = TexelPages::bandDecodeCount();
         std::vector<Out> outs;
         const DeviceOutcomeEnum outcome = layDevice(s, now, stroke, walked, &outs, status, error);
-        deviceNs += (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count();
+        const std::uint64_t elapsed = (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count();
+        const std::uint64_t waited = deviceStats.submitWaitNs - waitedBefore;
+        deviceNs += elapsed;
+        deviceStats.hostNs += (elapsed > waited) ? (elapsed - waited) : 0;
+        deviceStats.bandDecodes += TexelPages::bandDecodeCount() - decodesBefore;
         if (outcome != eDeviceLaid) {
             return outcome;
         }
@@ -2592,11 +2784,14 @@ struct LiveStroke::Implementation {
     VisibilityCache visibility;
     BackendEnum backend = eBackendNone;
     std::string fallback;
+    // Tells the stroke's pages on a shared painter from another stroke's.
+    const std::uint64_t id;
     std::uint64_t deviceNs = 0;
+    DeviceStats deviceStats;
 #ifdef NATRON_HAVE_GPU
     std::shared_ptr<DevicePainter> device;
-    // Whether the device holds the meshes and camera of the stroke as started.
-    bool deviceReady = false;
+    // Whether device is a DeviceCache's, which outlives the stroke.
+    bool sharedDevice = false;
     // The dabs the device laid since its pages were last dropped, ahead of dabs after a cancel.
     std::vector<Dab> deviceDabs;
     // The pages the device changed that the pages have not taken yet.
@@ -2860,6 +3055,12 @@ std::uint64_t
 LiveStroke::deviceNs() const
 {
     return _imp->deviceNs;
+}
+
+const DeviceStats&
+LiveStroke::deviceStats() const
+{
+    return _imp->deviceStats;
 }
 
 bool

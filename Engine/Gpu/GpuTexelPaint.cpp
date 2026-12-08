@@ -5,10 +5,12 @@
 #include "GpuRecord.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <set>
+#include <tuple>
 
 namespace gpu {
 
@@ -20,7 +22,10 @@ namespace {
     constexpr VkDeviceSize kPageBytes = VkDeviceSize(GpuTexelPaint::kPageFloats) * sizeof(float);
     constexpr VkDeviceSize kTexelWordBytes = VkDeviceSize(GpuTexelPaint::kPageTexels) * sizeof(uint32_t);
     constexpr VkDeviceSize kSurfaceSlotBytes = VkDeviceSize(GpuTexelPaint::kPageTexels) * 4 * sizeof(uint32_t);
+    // A page read back: its rgba and touched as laid, as the gutter filled them, then which texels were laid and filled.
+    constexpr VkDeviceSize kReadPageBytes = 2 * kPageBytes + 2 * kTexelWordBytes;
     constexpr int kDabFloats = 16;
+    constexpr int kDabEntryInts = 6;
     constexpr int kGutterEntryInts = 20;
     constexpr int kCameraFloats = 28;
     // PaintMeshIndex's least occlusion bias, which keeps a surface from hiding itself.
@@ -47,10 +52,14 @@ namespace {
     struct StorePush {
         int32_t width;
         int32_t height;
+        int32_t stride;
         uint32_t pageCount;
-        uint32_t pad;
+        uint32_t firstEntry;
+        uint32_t pad0;
+        uint32_t pad1;
+        uint32_t pad2;
     };
-    static_assert(sizeof(StorePush) == 16);
+    static_assert(sizeof(StorePush) == 32);
 
     struct DabPush {
         uint32_t dabCount;
@@ -165,53 +174,64 @@ namespace {
         return (det > 1e-12 * g11 * g22) && ((normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]) > 0.);
     }
 
-    struct Staged {
-        GpuBuffer staging;
-        const GpuBuffer* dst = nullptr;
-        VkDeviceSize offset = 0;
-        VkDeviceSize bytes = 0;
-    };
+    // A staging buffer past this is let go at the stroke's end rather than kept for the next.
+    constexpr VkDeviceSize kKeptStagingBytes = VkDeviceSize(32) << 20;
 
-    GpuStatus
-    stage(GpuDevice& device,
-          std::span<const std::byte> bytes,
-          const GpuBuffer& dst,
-          VkDeviceSize offset,
-          std::vector<Staged>& staged)
+    VkDeviceSize
+    stagingSize(VkDeviceSize needed)
     {
-        GpuStatus s;
-        if (bytes.empty()) {
-            return s;
+        VkDeviceSize size = VkDeviceSize(1) << 20;
+        while (size < needed) {
+            size *= 2;
         }
-        Staged entry;
-        s = GpuBuffer::createStaging(device, bytes.size(), kGpuBufferDefaultUsage, entry.staging);
-        if (!s.ok()) {
-            return s;
-        }
-        std::memcpy(entry.staging.mapped(), bytes.data(), bytes.size());
-        entry.dst = &dst;
-        entry.offset = offset;
-        entry.bytes = bytes.size();
-        staged.push_back(std::move(entry));
 
-        return s;
+        return size;
     }
 
-    GpuStatus
-    recordStaged(GpuRecordContext& ctx,
-                 const std::vector<Staged>& staged)
+    bool
+    rowMajor(const GpuTexelPaint::PageKey& a,
+             const GpuTexelPaint::PageKey& b)
     {
-        GpuStatus s;
-        for (const Staged& entry : staged) {
-            if (s.ok()) {
-                s = ctx.copyBuffer(entry.staging, 0, *entry.dst, entry.offset, entry.bytes);
-            }
-        }
-
-        return s;
+        return std::tie(a.tile, a.plane, a.py, a.px) < std::tie(b.tile, b.plane, b.py, b.px);
     }
 
 } // namespace
+
+VkDeviceSize
+GpuTexelPaint::Upload::reserve(std::size_t size)
+{
+    const VkDeviceSize at = (VkDeviceSize(bytes.size()) + 15) & ~VkDeviceSize(15);
+    bytes.resize(std::size_t(at) + size);
+
+    return at;
+}
+
+VkDeviceSize
+GpuTexelPaint::Upload::add(std::span<const std::byte> data)
+{
+    const VkDeviceSize at = reserve(data.size());
+    if (!data.empty()) {
+        std::memcpy(bytes.data() + at, data.data(), data.size());
+    }
+
+    return at;
+}
+
+void
+GpuTexelPaint::Upload::copy(std::span<const std::byte> data,
+                            const GpuBuffer& dst,
+                            VkDeviceSize to)
+{
+    if (data.empty()) {
+        return;
+    }
+    Copy entry;
+    entry.dst = &dst;
+    entry.from = add(data);
+    entry.to = to;
+    entry.bytes = data.size();
+    copies.push_back(entry);
+}
 
 bool
 GpuTexelPaint::supported(const GpuDevice& device)
@@ -219,9 +239,11 @@ GpuTexelPaint::supported(const GpuDevice& device)
     return device.info().rasterFloatBlend && device.info().rasterVisibility;
 }
 
-GpuTexelPaint::GpuTexelPaint(GpuKernelRegistry& registry)
+GpuTexelPaint::GpuTexelPaint(GpuKernelRegistry& registry,
+                             GpuPipelineCache* pipelines)
     : registry_(registry)
     , device_(registry.device())
+    , pipelines_(pipelines)
 {
 }
 
@@ -239,12 +261,17 @@ GpuTexelPaint::pagesPerSide() const
     return (size_ + kPageSize - 1) / kPageSize;
 }
 
+int
+GpuTexelPaint::surfaceSide() const
+{
+    return std::min(kSurfaceChunkPages * kPageSize, size_);
+}
+
 GpuStatus
-GpuTexelPaint::run(bool raster,
-                   const std::function<GpuStatus(GpuRecordContext&)>& record)
+GpuTexelPaint::run(const std::function<GpuStatus(GpuRecordContext&)>& record)
 {
     std::unique_ptr<GpuRecordContext> ctx;
-    GpuStatus s = raster ? GpuRecordContext::createRaster(registry_, ctx) : GpuRecordContext::create(registry_, ctx);
+    GpuStatus s = GpuRecordContext::createRaster(registry_, ctx, nullptr, pipelines_);
     if (!s.ok()) {
         return s;
     }
@@ -252,11 +279,18 @@ GpuTexelPaint::run(bool raster,
         ctx->setAbortCheck(stop_);
     }
     s = record(*ctx);
+    if (s.ok()) {
+        const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        s = ctx->submitAndWait(30'000'000'000ull, stop_);
+        ++counters_.submits;
+        counters_.submitWaitNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count());
+    }
     if (!s.ok()) {
-        return s;
+        uploadStaging_.reset();
+        readStaging_.reset();
     }
 
-    return ctx->submitAndWait(30'000'000'000ull, stop_);
+    return s;
 }
 
 GpuStatus
@@ -273,16 +307,40 @@ GpuTexelPaint::ensureBuffer(GpuBuffer& buffer,
 }
 
 GpuStatus
-GpuTexelPaint::upload(std::span<const std::byte> bytes,
-                      GpuBuffer& dst)
+GpuTexelPaint::stage(const Upload& upload)
 {
-    GpuStatus s = ensureBuffer(dst, bytes.size());
-    std::vector<Staged> staged;
-    if (s.ok()) {
-        s = stage(device_, bytes, dst, 0, staged);
+    if (upload.bytes.empty()) {
+        return {};
     }
-    if (s.ok() && !staged.empty()) {
-        s = run(false, [&staged](GpuRecordContext& ctx) { return recordStaged(ctx, staged); });
+    if (uploadStaging_.size() < upload.bytes.size()) {
+        uploadStaging_.reset();
+        const GpuStatus s = GpuBuffer::createStaging(device_, stagingSize(upload.bytes.size()), kGpuBufferDefaultUsage, uploadStaging_);
+        if (!s.ok()) {
+            return s;
+        }
+    }
+    std::memcpy(uploadStaging_.mapped(), upload.bytes.data(), upload.bytes.size());
+
+    return {};
+}
+
+GpuStatus
+GpuTexelPaint::recordUpload(GpuRecordContext& ctx,
+                            const Upload& upload)
+{
+    // One copy per destination, so that its barriers are paid once.
+    std::vector<const GpuBuffer*> order;
+    std::map<const GpuBuffer*, std::vector<VkBufferCopy>> regions;
+    for (const Upload::Copy& entry : upload.copies) {
+        std::vector<VkBufferCopy>& list = regions[entry.dst];
+        if (list.empty()) {
+            order.push_back(entry.dst);
+        }
+        list.push_back(VkBufferCopy { entry.from, entry.to, entry.bytes });
+    }
+    GpuStatus s;
+    for (std::size_t i = 0; (i < order.size()) && s.ok(); ++i) {
+        s = ctx.copyBuffer(uploadStaging_, *order[i], regions[order[i]]);
     }
 
     return s;
@@ -312,7 +370,7 @@ GpuTexelPaint::growAtlases(std::vector<std::pair<GpuBuffer*, VkDeviceSize>> atla
         s = GpuBuffer::createDeviceLocal(device_, slots * atlases[i].second, kGpuBufferDefaultUsage, grown[i]);
     }
     if (s.ok() && (capacity > 0)) {
-        s = run(false, [&](GpuRecordContext& ctx) {
+        s = run([&](GpuRecordContext& ctx) {
             GpuStatus c;
             for (std::size_t i = 0; (i < atlases.size()) && c.ok(); ++i) {
                 c = ctx.copyBuffer(*atlases[i].first, 0, grown[i], 0, VkDeviceSize(capacity) * atlases[i].second);
@@ -402,18 +460,30 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     meshesSet_ = false;
     depthCurrent_ = false;
     dropSurface();
-    GpuStatus s = upload(bytesOf(points), depthPoints_);
+    GpuStatus s = ensureBuffer(depthPoints_, points.size() * sizeof(float));
     if (s.ok()) {
-        s = upload(bytesOf(depthTriangles), depthTriangles_);
+        s = ensureBuffer(depthTriangles_, depthTriangles.size() * sizeof(uint32_t));
     }
     if (s.ok()) {
-        s = upload(bytesOf(st), targetSt_);
+        s = ensureBuffer(targetSt_, st.size() * sizeof(float));
     }
     if (s.ok()) {
-        s = upload(bytesOf(flags), targetFlags_);
+        s = ensureBuffer(targetFlags_, flags.size() * sizeof(uint32_t));
     }
     if (s.ok()) {
-        s = upload(bytesOf(triangles), targetTriangles_);
+        s = ensureBuffer(targetTriangles_, triangles.size() * sizeof(float));
+    }
+    Upload upload;
+    upload.copy(bytesOf(points), depthPoints_);
+    upload.copy(bytesOf(depthTriangles), depthTriangles_);
+    upload.copy(bytesOf(st), targetSt_);
+    upload.copy(bytesOf(flags), targetFlags_);
+    upload.copy(bytesOf(triangles), targetTriangles_);
+    if (s.ok()) {
+        s = stage(upload);
+    }
+    if (s.ok() && !upload.copies.empty()) {
+        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload); });
     }
     if (!s.ok()) {
         return s;
@@ -421,6 +491,7 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     depthTriangleCount_ = uint32_t(depthTriangles.size() / 3);
     targetTriangleCount_ = uint32_t(flags.size());
     meshesSet_ = true;
+    ++counters_.meshUploads;
 
     return s;
 }
@@ -457,7 +528,15 @@ GpuTexelPaint::setCamera(const Camera& camera)
     }
     cameraSet_ = false;
     depthCurrent_ = false;
-    const GpuStatus s = upload(bytesOf(values), cameraBuffer_);
+    GpuStatus s = ensureBuffer(cameraBuffer_, values.size() * sizeof(float));
+    Upload upload;
+    upload.copy(bytesOf(values), cameraBuffer_);
+    if (s.ok()) {
+        s = stage(upload);
+    }
+    if (s.ok()) {
+        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload); });
+    }
     if (s.ok()) {
         camera_ = camera;
         cameraSet_ = true;
@@ -477,14 +556,8 @@ GpuTexelPaint::setTileSize(int size)
 }
 
 GpuStatus
-GpuTexelPaint::buildDepthMap()
+GpuTexelPaint::recordDepthMap(GpuRecordContext& ctx)
 {
-    if (!meshesSet_ || !cameraSet_) {
-        return failure(VK_ERROR_INITIALIZATION_FAILED, "the depth map needs meshes and a camera");
-    }
-    if (depthCurrent_) {
-        return {};
-    }
     GpuStatus s;
     if (!depthColour_) {
         s = GpuTexture::createAttachment(device_, camera_.mapWidth, camera_.mapHeight, VK_FORMAT_R32_SFLOAT, depthColour_);
@@ -506,21 +579,35 @@ GpuTexelPaint::buildDepthMap()
         push.depthColumn[r] = float(camera_.worldToCamera[std::size_t(4 * r + 2)]);
     }
     const float infinity = std::numeric_limits<float>::infinity();
-    s = run(true, [&](GpuRecordContext& ctx) {
-        GpuStatus r = ctx.beginRaster(*depthColour_, { infinity, infinity, infinity, infinity }, depthAttachment_.get(), 1.f);
-        if (r.ok() && (depthTriangleCount_ > 0)) {
-            r = ctx.draw(GpuRasterId::paint_depth, GpuRasterBlend::Replace, { &depthPoints_, &depthTriangles_ }, bytesOf(push),
-                         3 * depthTriangleCount_);
-        }
-        if (r.ok()) {
-            r = ctx.endRaster();
-        }
-        if (r.ok()) {
-            r = ctx.copyToImage(depthMap_);
-        }
-        return r;
-    });
+    s = ctx.beginRaster(*depthColour_, { infinity, infinity, infinity, infinity }, depthAttachment_.get(), 1.f);
+    if (s.ok() && (depthTriangleCount_ > 0)) {
+        s = ctx.draw(GpuRasterId::paint_depth, GpuRasterBlend::Replace, { &depthPoints_, &depthTriangles_ }, bytesOf(push),
+                     3 * depthTriangleCount_);
+    }
+    if (s.ok()) {
+        s = ctx.endRaster();
+    }
+    if (s.ok()) {
+        s = ctx.copyToImage(depthMap_);
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::buildDepthMap()
+{
+    if (!meshesSet_ || !cameraSet_) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the depth map needs meshes and a camera");
+    }
+    if (depthCurrent_) {
+        return {};
+    }
+    const GpuStatus s = run([this](GpuRecordContext& ctx) { return recordDepthMap(ctx); });
     depthCurrent_ = s.ok();
+    if (s.ok()) {
+        ++counters_.depthMaps;
+    }
 
     return s;
 }
@@ -535,7 +622,7 @@ GpuTexelPaint::readDepthMap(std::vector<float>& depth)
         s = GpuBuffer::createStaging(device_, bytes, kGpuBufferDefaultUsage, staging);
     }
     if (s.ok()) {
-        s = run(false, [&](GpuRecordContext& ctx) { return ctx.copyBuffer(depthMap_, 0, staging, 0, bytes); });
+        s = run([&](GpuRecordContext& ctx) { return ctx.copyBuffer(depthMap_, 0, staging, 0, bytes); });
     }
     if (s.ok()) {
         depth.resize(std::size_t(camera_.mapWidth) * camera_.mapHeight);
@@ -546,67 +633,10 @@ GpuTexelPaint::readDepthMap(std::vector<float>& depth)
 }
 
 GpuStatus
-GpuTexelPaint::drawSurfaceChunk(int tile,
-                                int x1,
-                                int y1,
-                                int width,
-                                int height,
-                                const std::vector<std::pair<SurfaceKey, uint32_t>>& pages)
+GpuTexelPaint::planSurface(std::span<const PageKey> pages,
+                           std::vector<SurfaceChunk>& chunks,
+                           std::vector<int32_t>& entries)
 {
-    GpuStatus s;
-    if (!regionAttachment_ || (regionWidth_ != width) || (regionHeight_ != height)) {
-        regionAttachment_.reset();
-        s = GpuTexture::createAttachment(device_, uint32_t(width), uint32_t(height), VK_FORMAT_R32G32B32A32_UINT, regionAttachment_);
-        regionWidth_ = s.ok() ? width : 0;
-        regionHeight_ = s.ok() ? height : 0;
-    }
-    if (s.ok()) {
-        s = ensureBuffer(region_, regionAttachment_->packedBytes());
-    }
-    std::vector<int32_t> entries;
-    for (const std::pair<SurfaceKey, uint32_t>& page : pages) {
-        entries.push_back(int32_t(page.second));
-        entries.push_back(page.first.px * kPageSize - x1);
-        entries.push_back(page.first.py * kPageSize - y1);
-    }
-    if (s.ok()) {
-        s = ensureBuffer(storeEntries_, entries.size() * sizeof(int32_t));
-    }
-    if (!s.ok()) {
-        return s;
-    }
-    const SurfacePush push { (tile - 1001) % 10, (tile - 1001) / 10, size_, x1, y1, width, height, 0 };
-    const StorePush store { width, height, uint32_t(pages.size()), 0 };
-
-    return run(true, [&](GpuRecordContext& ctx) {
-        GpuStatus r = ctx.beginRasterUint(*regionAttachment_, { 0u, 0u, 0u, 0u });
-        if (r.ok() && (targetTriangleCount_ > 0)) {
-            r = ctx.draw(GpuRasterId::paint_surface, GpuRasterBlend::Replace, { &targetSt_, &targetFlags_ }, bytesOf(push),
-                         3 * targetTriangleCount_);
-        }
-        if (r.ok()) {
-            r = ctx.endRaster();
-        }
-        if (r.ok()) {
-            r = ctx.copyToImage(region_);
-        }
-        if (r.ok()) {
-            r = ctx.updateBuffer(storeEntries_, 0, bytesOf(entries));
-        }
-        if (r.ok()) {
-            r = ctx.dispatch(GpuKernelId::paint_surface_store, { &region_, &storeEntries_, &surfaceAtlas_ }, store,
-                             { uint32_t(kPageTexels), uint32_t(pages.size()), 1u });
-        }
-        return r;
-    });
-}
-
-GpuStatus
-GpuTexelPaint::prepareSurface(std::span<const PageKey> pages)
-{
-    if (!meshesSet_ || (size_ <= 0)) {
-        return failure(VK_ERROR_INITIALIZATION_FAILED, "the surface map needs meshes and a tile size");
-    }
     const int side = pagesPerSide();
     std::map<int, std::set<SurfaceKey>> missing;
     std::size_t count = 0;
@@ -623,36 +653,121 @@ GpuTexelPaint::prepareSurface(std::span<const PageKey> pages)
         return {};
     }
     GpuStatus s = growAtlases({ { &surfaceAtlas_, kSurfaceSlotBytes } }, surfaceCapacity_, uint32_t(surfaceSlots_.size() + count));
-    for (std::map<int, std::set<SurfaceKey>>::const_iterator tile = missing.begin(); (tile != missing.end()) && s.ok(); ++tile) {
+    if (!s.ok()) {
+        return s;
+    }
+    const int region = surfaceSide();
+    for (const std::pair<const int, std::set<SurfaceKey>>& tile : missing) {
         int px0 = side;
         int py0 = side;
         int px1 = 0;
         int py1 = 0;
-        for (const SurfaceKey& key : tile->second) {
+        for (const SurfaceKey& key : tile.second) {
             px0 = std::min(px0, key.px);
             py0 = std::min(py0, key.py);
             px1 = std::max(px1, key.px + 1);
             py1 = std::max(py1, key.py + 1);
         }
-        for (int cy = py0; (cy < py1) && s.ok(); cy += kSurfaceChunkPages) {
-            for (int cx = px0; (cx < px1) && s.ok(); cx += kSurfaceChunkPages) {
-                std::vector<std::pair<SurfaceKey, uint32_t>> chunk;
-                for (const SurfaceKey& key : tile->second) {
+        for (int cy = py0; cy < py1; cy += kSurfaceChunkPages) {
+            for (int cx = px0; cx < px1; cx += kSurfaceChunkPages) {
+                SurfaceChunk chunk;
+                chunk.tile = tile.first;
+                chunk.x1 = cx * kPageSize;
+                chunk.y1 = cy * kPageSize;
+                chunk.width = std::min(region, size_ - chunk.x1);
+                chunk.height = std::min(region, size_ - chunk.y1);
+                chunk.firstEntry = uint32_t(entries.size() / 3);
+                for (const SurfaceKey& key : tile.second) {
                     if ((key.px >= cx) && (key.px < cx + kSurfaceChunkPages) && (key.py >= cy) && (key.py < cy + kSurfaceChunkPages)) {
                         const uint32_t slot = uint32_t(surfaceSlots_.size());
                         surfaceSlots_[key] = slot;
-                        chunk.push_back(std::make_pair(key, slot));
+                        entries.push_back(int32_t(slot));
+                        entries.push_back(key.px * kPageSize - chunk.x1);
+                        entries.push_back(key.py * kPageSize - chunk.y1);
+                        ++chunk.pageCount;
                     }
                 }
-                if (chunk.empty()) {
-                    continue;
+                if (chunk.pageCount > 0) {
+                    chunks.push_back(chunk);
                 }
-                const int x1 = cx * kPageSize;
-                const int y1 = cy * kPageSize;
-                s = drawSurfaceChunk(tile->first, x1, y1, std::min(kSurfaceChunkPages * kPageSize, size_ - x1),
-                                     std::min(kSurfaceChunkPages * kPageSize, size_ - y1), chunk);
             }
         }
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::recordSurface(GpuRecordContext& ctx,
+                             const std::vector<SurfaceChunk>& chunks)
+{
+    if (chunks.empty()) {
+        return {};
+    }
+    // Every chunk draws into one attachment of the widest chunk's size, so that a batch of them reuses
+    // it; a chunk at the tile's edge stores only its part of it.
+    const int side = surfaceSide();
+    GpuStatus s;
+    if (!regionAttachment_ || (regionSide_ != side)) {
+        regionAttachment_.reset();
+        s = GpuTexture::createAttachment(device_, uint32_t(side), uint32_t(side), VK_FORMAT_R32G32B32A32_UINT, regionAttachment_);
+        regionSide_ = s.ok() ? side : 0;
+    }
+    if (s.ok()) {
+        s = ensureBuffer(region_, regionAttachment_->packedBytes());
+    }
+    for (std::size_t i = 0; (i < chunks.size()) && s.ok(); ++i) {
+        const SurfaceChunk& chunk = chunks[i];
+        const SurfacePush push { (chunk.tile - 1001) % 10, (chunk.tile - 1001) / 10, size_, chunk.x1, chunk.y1, side, side, 0 };
+        const StorePush store { chunk.width, chunk.height, side, chunk.pageCount, chunk.firstEntry, 0u, 0u, 0u };
+        s = ctx.beginRasterUint(*regionAttachment_, { 0u, 0u, 0u, 0u });
+        if (s.ok() && (targetTriangleCount_ > 0)) {
+            s = ctx.draw(GpuRasterId::paint_surface, GpuRasterBlend::Replace, { &targetSt_, &targetFlags_ }, bytesOf(push),
+                         3 * targetTriangleCount_);
+        }
+        if (s.ok()) {
+            s = ctx.endRaster();
+        }
+        if (s.ok()) {
+            s = ctx.copyToImage(region_);
+        }
+        if (s.ok()) {
+            s = ctx.dispatch(GpuKernelId::paint_surface_store, { &region_, &storeEntries_, &surfaceAtlas_ }, store,
+                             { uint32_t(kPageTexels), chunk.pageCount, 1u });
+        }
+        if (s.ok()) {
+            ++counters_.surfaceChunks;
+        }
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::prepareSurface(std::span<const PageKey> pages)
+{
+    if (!meshesSet_ || (size_ <= 0)) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the surface map needs meshes and a tile size");
+    }
+    std::vector<SurfaceChunk> chunks;
+    std::vector<int32_t> entries;
+    GpuStatus s = planSurface(pages, chunks, entries);
+    Upload upload;
+    if (s.ok() && !chunks.empty()) {
+        s = ensureBuffer(storeEntries_, entries.size() * sizeof(int32_t));
+        upload.copy(bytesOf(entries), storeEntries_);
+    }
+    if (s.ok() && !chunks.empty()) {
+        s = stage(upload);
+    }
+    if (s.ok() && !chunks.empty()) {
+        s = run([&](GpuRecordContext& ctx) {
+            GpuStatus r = recordUpload(ctx, upload);
+            if (r.ok()) {
+                r = recordSurface(ctx, chunks);
+            }
+            return r;
+        });
     }
     if (!s.ok()) {
         dropSurface();
@@ -672,7 +787,7 @@ GpuTexelPaint::readSurface(const PageKey& page,
     GpuBuffer staging;
     GpuStatus s = GpuBuffer::createStaging(device_, kSurfaceSlotBytes, kGpuBufferDefaultUsage, staging);
     if (s.ok()) {
-        s = run(false, [&](GpuRecordContext& ctx) {
+        s = run([&](GpuRecordContext& ctx) {
             return ctx.copyBuffer(surfaceAtlas_, VkDeviceSize(it->second) * kSurfaceSlotBytes, staging, 0, kSurfaceSlotBytes);
         });
     }
@@ -697,20 +812,16 @@ GpuTexelPaint::readSurface(const PageKey& page,
 }
 
 GpuStatus
-GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
-                           std::span<const float> data)
+GpuTexelPaint::assignPaintSlots(std::span<const PageKey> keys)
 {
-    if (data.size() != keys.size() * std::size_t(kPageFloats)) {
-        return failure(VK_ERROR_INITIALIZATION_FAILED, "the page data does not match the pages");
-    }
     std::set<PageKey> fresh;
     for (const PageKey& key : keys) {
         if (!paintSlots_.count(key)) {
             fresh.insert(key);
         }
     }
-    GpuStatus s = growAtlases({ { &pre_, kPageBytes }, { &out_, kPageBytes }, { &fill_, kPageBytes }, { &mask_, kTexelWordBytes }, { &laid_, kTexelWordBytes }, { &filled_, kTexelWordBytes } },
-                              paintCapacity_, uint32_t(paintSlots_.size() + fresh.size()));
+    const GpuStatus s = growAtlases({ { &pre_, kPageBytes }, { &out_, kPageBytes }, { &fill_, kPageBytes }, { &mask_, kTexelWordBytes }, { &laid_, kTexelWordBytes }, { &filled_, kTexelWordBytes } },
+                                    paintCapacity_, uint32_t(paintSlots_.size() + fresh.size()));
     if (!s.ok()) {
         return s;
     }
@@ -718,36 +829,48 @@ GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
         const uint32_t slot = uint32_t(paintSlots_.size());
         paintSlots_[key] = slot;
     }
+
+    return s;
+}
+
+void
+GpuTexelPaint::addPageCopies(Upload& upload,
+                             std::span<const PageKey> keys,
+                             VkDeviceSize at)
+{
     if (keys.empty()) {
-        return s;
+        return;
     }
-    GpuBuffer staging;
-    GpuBuffer zeros;
-    s = GpuBuffer::createStaging(device_, keys.size() * kPageBytes, kGpuBufferDefaultUsage, staging);
-    if (s.ok()) {
-        s = GpuBuffer::createStaging(device_, kTexelWordBytes, kGpuBufferDefaultUsage, zeros);
-    }
-    if (!s.ok()) {
-        return s;
-    }
-    std::memcpy(staging.mapped(), data.data(), keys.size() * kPageBytes);
-    std::memset(zeros.mapped(), 0, kTexelWordBytes);
-    s = run(false, [&](GpuRecordContext& ctx) {
-        GpuStatus r;
-        for (std::size_t i = 0; (i < keys.size()) && r.ok(); ++i) {
-            const VkDeviceSize slot = paintSlots_.find(keys[i])->second;
-            r = ctx.copyBuffer(staging, i * kPageBytes, pre_, slot * kPageBytes, kPageBytes);
-            if (r.ok()) {
-                r = ctx.copyBuffer(staging, i * kPageBytes, out_, slot * kPageBytes, kPageBytes);
-            }
-            for (const GpuBuffer* words : { &mask_, &laid_, &filled_ }) {
-                if (r.ok()) {
-                    r = ctx.copyBuffer(zeros, 0, *words, slot * kTexelWordBytes, kTexelWordBytes);
-                }
-            }
+    const VkDeviceSize zeros = upload.reserve(std::size_t(kTexelWordBytes));
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const VkDeviceSize slot = paintSlots_.find(keys[i])->second;
+        const VkDeviceSize from = at + i * kPageBytes;
+        upload.copies.push_back(Upload::Copy { &pre_, from, slot * kPageBytes, kPageBytes });
+        upload.copies.push_back(Upload::Copy { &out_, from, slot * kPageBytes, kPageBytes });
+        for (const GpuBuffer* words : { &mask_, &laid_, &filled_ }) {
+            upload.copies.push_back(Upload::Copy { words, zeros, slot * kTexelWordBytes, kTexelWordBytes });
         }
-        return r;
-    });
+    }
+    counters_.pagesUploaded += keys.size();
+}
+
+GpuStatus
+GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
+                           std::span<const float> data)
+{
+    if (data.size() != keys.size() * std::size_t(kPageFloats)) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the page data does not match the pages");
+    }
+    GpuStatus s = assignPaintSlots(keys);
+    if (!s.ok() || keys.empty()) {
+        return s;
+    }
+    Upload upload;
+    addPageCopies(upload, keys, upload.add(std::as_bytes(data)));
+    s = stage(upload);
+    if (s.ok()) {
+        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload); });
+    }
     if (!s.ok()) {
         dropPages();
     }
@@ -756,30 +879,39 @@ GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
 }
 
 GpuStatus
-GpuTexelPaint::ensurePages(std::span<const PageKey> keys,
-                           const ReadPage& readPage)
+GpuTexelPaint::planPages(std::span<const PageKey> keys,
+                         const ReadPages& readPages,
+                         Upload& upload)
 {
-    std::vector<PageKey> missing;
+    std::set<PageKey> unique;
     for (const PageKey& key : keys) {
         if (!paintSlots_.count(key)) {
-            missing.push_back(key);
+            unique.insert(key);
         }
     }
-    if (missing.empty()) {
+    if (unique.empty()) {
         return {};
     }
-    if (!readPage) {
+    if (!readPages) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "a page the stroke reaches was not uploaded");
     }
-    std::vector<float> data(missing.size() * std::size_t(kPageFloats));
-    for (std::size_t i = 0; i < missing.size(); ++i) {
-        std::string error;
-        if (!readPage(missing[i], data.data() + i * std::size_t(kPageFloats), &error)) {
-            return failure(VK_ERROR_INITIALIZATION_FAILED, error.empty() ? std::string("a page could not be read") : error);
-        }
+    std::vector<PageKey> missing(unique.begin(), unique.end());
+    std::sort(missing.begin(), missing.end(), rowMajor);
+    const VkDeviceSize at = upload.reserve(missing.size() * std::size_t(kPageBytes));
+    std::string error;
+    if (!readPages(missing, reinterpret_cast<float*>(upload.bytes.data() + at), &error)) {
+        GpuStatus stopped = failure(VK_INCOMPLETE, error.empty() ? std::string("the page reads were stopped") : error);
+        stopped.aborted = error.empty();
+
+        return stopped;
+    }
+    counters_.pagesRead += missing.size();
+    const GpuStatus s = assignPaintSlots(missing);
+    if (s.ok()) {
+        addPageCopies(upload, missing, at);
     }
 
-    return uploadPages(missing, data);
+    return s;
 }
 
 std::vector<GpuTexelPaint::PageKey>
@@ -805,10 +937,15 @@ GpuStatus
 GpuTexelPaint::layDabs(const Brush& brush,
                        std::span<const Dab> dabs,
                        std::span<const PageKey> pages,
-                       const ReadPage& readPage)
+                       const ReadPages& readPages,
+                       std::span<const std::vector<PageKey>> reached,
+                       const ReadBack* readBack)
 {
     if (!meshesSet_ || !cameraSet_ || (size_ <= 0)) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "laying dabs needs meshes, a camera and a tile size");
+    }
+    if (!reached.empty() && (reached.size() != dabs.size())) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the pages each dab reaches do not match the dabs");
     }
     const int side = pagesPerSide();
     std::set<PageKey> candidateSet;
@@ -818,21 +955,26 @@ GpuTexelPaint::layDabs(const Brush& brush,
         }
     }
     if (dabs.empty() || candidateSet.empty()) {
-        return {};
+        return readBack ? this->readPages(readBack->keys, *readBack->data, *readBack->laid) : GpuStatus();
     }
     const std::vector<PageKey> candidates(candidateSet.begin(), candidateSet.end());
     const std::vector<PageKey> targets = brush.gutter ? gutterTargets(candidates) : std::vector<PageKey>();
-    std::vector<PageKey> surfaceKeys = brush.gutter ? gutterTargets(targets) : candidates;
-    std::vector<PageKey> paintKeys = brush.gutter ? targets : candidates;
+    const std::vector<PageKey> surfaceKeys = brush.gutter ? gutterTargets(targets) : candidates;
+    const std::vector<PageKey> paintKeys = brush.gutter ? targets : candidates;
 
-    GpuStatus s = buildDepthMap();
-    if (s.ok()) {
-        s = prepareSurface(surfaceKeys);
-    }
-    if (s.ok()) {
-        s = ensurePages(paintKeys, readPage);
-    }
+    // Pages are read before any slot is taken, so that a stopped read leaves the painter as it was.
+    Upload upload;
+    GpuStatus s = planPages(paintKeys, readPages, upload);
     if (!s.ok()) {
+        return s;
+    }
+    std::vector<SurfaceChunk> chunks;
+    std::vector<int32_t> storeEntries;
+    s = planSurface(surfaceKeys, chunks, storeEntries);
+    if (!s.ok()) {
+        dropSurface();
+        dropPages();
+
         return s;
     }
 
@@ -863,6 +1005,30 @@ GpuTexelPaint::layDabs(const Brush& brush,
             stopValues.push_back(float(stop.second));
         }
     }
+    // Per candidate page the dabs that reach it, in stroke order, so that a texel blends exactly the
+    // dabs it would blend walking them all.
+    std::vector<std::vector<uint32_t>> bins(candidates.size());
+    if (reached.empty()) {
+        for (std::vector<uint32_t>& bin : bins) {
+            bin.resize(dabs.size());
+            for (std::size_t d = 0; d < dabs.size(); ++d) {
+                bin[d] = uint32_t(d);
+            }
+        }
+    } else {
+        for (std::size_t d = 0; d < dabs.size(); ++d) {
+            for (const PageKey& key : reached[d]) {
+                const std::vector<PageKey>::const_iterator it = std::lower_bound(candidates.begin(), candidates.end(), key);
+                if ((it == candidates.end()) || (*it != key)) {
+                    continue;
+                }
+                std::vector<uint32_t>& bin = bins[std::size_t(it - candidates.begin())];
+                if (bin.empty() || (bin.back() != uint32_t(d))) {
+                    bin.push_back(uint32_t(d));
+                }
+            }
+        }
+    }
     const auto surfaceSlot = [this](const PageKey& key) -> int32_t {
         const std::map<SurfaceKey, uint32_t>::const_iterator it = surfaceSlots_.find(SurfaceKey { key.tile, key.px, key.py });
         return (it != surfaceSlots_.end()) ? int32_t(it->second) : -1;
@@ -872,11 +1038,17 @@ GpuTexelPaint::layDabs(const Brush& brush,
         return (it != paintSlots_.end()) ? int32_t(it->second) : -1;
     };
     std::vector<int32_t> dabEntries;
-    for (const PageKey& key : candidates) {
+    std::vector<uint32_t> binValues;
+    dabEntries.reserve(candidates.size() * kDabEntryInts);
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const PageKey& key = candidates[i];
         dabEntries.push_back(paintSlot(key));
         dabEntries.push_back(surfaceSlot(key));
         dabEntries.push_back(key.px * kPageSize);
         dabEntries.push_back(key.py * kPageSize);
+        dabEntries.push_back(int32_t(binValues.size()));
+        dabEntries.push_back(int32_t(bins[i].size()));
+        binValues.insert(binValues.end(), bins[i].begin(), bins[i].end());
     }
     std::vector<int32_t> gutterEntries;
     gutterEntries.reserve(targets.size() * kGutterEntryInts);
@@ -901,22 +1073,31 @@ GpuTexelPaint::layDabs(const Brush& brush,
         s = ensureBuffer(dabEntries_, dabEntries.size() * sizeof(int32_t));
     }
     if (s.ok()) {
+        s = ensureBuffer(dabBins_, binValues.size() * sizeof(uint32_t));
+    }
+    if (s.ok()) {
         s = ensureBuffer(gutterEntries_, gutterEntries.size() * sizeof(int32_t));
     }
-    std::vector<Staged> staged;
     if (s.ok()) {
-        s = stage(device_, bytesOf(dabValues), dabs_, 0, staged);
+        s = ensureBuffer(storeEntries_, storeEntries.size() * sizeof(int32_t));
+    }
+    upload.copy(bytesOf(dabValues), dabs_);
+    upload.copy(bytesOf(stopValues), stops_);
+    upload.copy(bytesOf(dabEntries), dabEntries_);
+    upload.copy(bytesOf(binValues), dabBins_);
+    upload.copy(bytesOf(gutterEntries), gutterEntries_);
+    upload.copy(bytesOf(storeEntries), storeEntries_);
+    PendingRead read;
+    if (s.ok() && readBack) {
+        s = planRead(readBack->keys, read);
     }
     if (s.ok()) {
-        s = stage(device_, bytesOf(stopValues), stops_, 0, staged);
-    }
-    if (s.ok()) {
-        s = stage(device_, bytesOf(dabEntries), dabEntries_, 0, staged);
-    }
-    if (s.ok()) {
-        s = stage(device_, bytesOf(gutterEntries), gutterEntries_, 0, staged);
+        s = stage(upload);
     }
     if (!s.ok()) {
+        dropSurface();
+        dropPages();
+
         return s;
     }
 
@@ -937,13 +1118,21 @@ GpuTexelPaint::layDabs(const Brush& brush,
                             0u,
                             0u };
     const GutterPush gutterPush { uint32_t(targets.size()), int32_t(size_), 0u, 0u };
+    const bool drawDepth = !depthCurrent_;
 
-    return run(false, [&](GpuRecordContext& ctx) {
-        GpuStatus r = recordStaged(ctx, staged);
+    s = run([&](GpuRecordContext& ctx) {
+        GpuStatus r = recordUpload(ctx, upload);
+        if (r.ok() && drawDepth) {
+            r = recordDepthMap(ctx);
+        }
         if (r.ok()) {
+            r = recordSurface(ctx, chunks);
+        }
+        if (r.ok()) {
+            ctx.computeBarrier();
             r = ctx.dispatch(GpuKernelId::paint_dabs,
                              { &dabEntries_, &surfaceAtlas_, &targetTriangles_, &targetFlags_, &cameraBuffer_, &depthMap_, &dabs_,
-                               &stops_, &pre_, &out_, &mask_, &laid_ },
+                               &stops_, &pre_, &out_, &mask_, &laid_, &dabBins_ },
                              dabPush, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
         }
         if (r.ok() && !targets.empty()) {
@@ -951,63 +1140,102 @@ GpuTexelPaint::layDabs(const Brush& brush,
             r = ctx.dispatch(GpuKernelId::paint_gutter, { &gutterEntries_, &surfaceAtlas_, &out_, &laid_, &fill_, &filled_ },
                              gutterPush, { uint32_t(kPageTexels), uint32_t(targets.size()), 1u });
         }
+        if (r.ok() && readBack) {
+            r = recordRead(ctx, read);
+        }
         return r;
     });
+    if (!s.ok()) {
+        depthCurrent_ = false;
+        dropSurface();
+        dropPages();
+
+        return s;
+    }
+    if (drawDepth) {
+        depthCurrent_ = true;
+        ++counters_.depthMaps;
+    }
+    if (readBack) {
+        finishRead(readBack->keys, read, *readBack->data, *readBack->laid);
+    }
+
+    return s;
 }
 
 GpuStatus
-GpuTexelPaint::readPages(std::span<const PageKey> keys,
-                         std::vector<float>& data,
-                         std::vector<uint8_t>& laid)
+GpuTexelPaint::planRead(std::span<const PageKey> keys,
+                        PendingRead& read)
 {
-    // Indices into keys of the pages uploaded, and their slots.
-    std::vector<std::size_t> held;
-    std::vector<uint32_t> slots;
+    read.held.clear();
+    read.slots.clear();
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const std::map<PageKey, uint32_t>::const_iterator it = paintSlots_.find(keys[i]);
         if (it != paintSlots_.end()) {
-            held.push_back(i);
-            slots.push_back(it->second);
+            read.held.push_back(i);
+            read.slots.push_back(it->second);
         }
     }
-    data.assign(keys.size() * std::size_t(kPageFloats), 0.f);
-    laid.assign(keys.size(), 0);
-    if (slots.empty()) {
+    const VkDeviceSize bytes = read.slots.size() * kReadPageBytes;
+    if ((bytes == 0) || (readStaging_.size() >= bytes)) {
         return {};
     }
-    const VkDeviceSize perPage = 2 * kPageBytes + 2 * kTexelWordBytes;
-    GpuBuffer staging;
-    GpuStatus s = GpuBuffer::createStaging(device_, slots.size() * perPage, kGpuBufferDefaultUsage, staging);
+    readStaging_.reset();
+
+    return GpuBuffer::createStaging(device_, stagingSize(bytes), kGpuBufferDefaultUsage, readStaging_);
+}
+
+GpuStatus
+GpuTexelPaint::recordRead(GpuRecordContext& ctx,
+                          const PendingRead& read)
+{
+    if (read.slots.empty()) {
+        return {};
+    }
+    std::vector<VkBufferCopy> outCopies;
+    std::vector<VkBufferCopy> fillCopies;
+    std::vector<VkBufferCopy> laidCopies;
+    std::vector<VkBufferCopy> filledCopies;
+    for (std::size_t i = 0; i < read.slots.size(); ++i) {
+        const VkDeviceSize at = i * kReadPageBytes;
+        const VkDeviceSize slot = read.slots[i];
+        outCopies.push_back(VkBufferCopy { slot * kPageBytes, at, kPageBytes });
+        fillCopies.push_back(VkBufferCopy { slot * kPageBytes, at + kPageBytes, kPageBytes });
+        laidCopies.push_back(VkBufferCopy { slot * kTexelWordBytes, at + 2 * kPageBytes, kTexelWordBytes });
+        filledCopies.push_back(VkBufferCopy { slot * kTexelWordBytes, at + 2 * kPageBytes + kTexelWordBytes, kTexelWordBytes });
+    }
+    GpuStatus s = ctx.copyBuffer(out_, readStaging_, outCopies);
     if (s.ok()) {
-        s = run(false, [&](GpuRecordContext& ctx) {
-            GpuStatus r;
-            for (std::size_t i = 0; (i < slots.size()) && r.ok(); ++i) {
-                const VkDeviceSize at = i * perPage;
-                r = ctx.copyBuffer(out_, slots[i] * kPageBytes, staging, at, kPageBytes);
-                if (r.ok()) {
-                    r = ctx.copyBuffer(fill_, slots[i] * kPageBytes, staging, at + kPageBytes, kPageBytes);
-                }
-                if (r.ok()) {
-                    r = ctx.copyBuffer(laid_, slots[i] * kTexelWordBytes, staging, at + 2 * kPageBytes, kTexelWordBytes);
-                }
-                if (r.ok()) {
-                    r = ctx.copyBuffer(filled_, slots[i] * kTexelWordBytes, staging, at + 2 * kPageBytes + kTexelWordBytes,
-                                       kTexelWordBytes);
-                }
-            }
-            return r;
-        });
+        s = ctx.copyBuffer(fill_, readStaging_, fillCopies);
     }
-    if (!s.ok()) {
-        return s;
+    if (s.ok()) {
+        s = ctx.copyBuffer(laid_, readStaging_, laidCopies);
     }
-    const std::byte* base = static_cast<const std::byte*>(staging.mapped());
-    for (std::size_t h = 0; h < held.size(); ++h) {
-        const std::size_t i = held[h];
-        const float* outValues = reinterpret_cast<const float*>(base + h * perPage);
-        const float* fillValues = reinterpret_cast<const float*>(base + h * perPage + kPageBytes);
-        const uint32_t* laidWords = reinterpret_cast<const uint32_t*>(base + h * perPage + 2 * kPageBytes);
-        const uint32_t* filledWords = reinterpret_cast<const uint32_t*>(base + h * perPage + 2 * kPageBytes + kTexelWordBytes);
+    if (s.ok()) {
+        s = ctx.copyBuffer(filled_, readStaging_, filledCopies);
+    }
+
+    return s;
+}
+
+void
+GpuTexelPaint::finishRead(std::span<const PageKey> keys,
+                          const PendingRead& read,
+                          std::vector<float>& data,
+                          std::vector<uint8_t>& laid)
+{
+    data.assign(keys.size() * std::size_t(kPageFloats), 0.f);
+    laid.assign(keys.size(), 0);
+    if (read.slots.empty()) {
+        return;
+    }
+    const std::byte* base = static_cast<const std::byte*>(readStaging_.mapped());
+    for (std::size_t h = 0; h < read.held.size(); ++h) {
+        const std::size_t i = read.held[h];
+        const float* outValues = reinterpret_cast<const float*>(base + h * kReadPageBytes);
+        const float* fillValues = reinterpret_cast<const float*>(base + h * kReadPageBytes + kPageBytes);
+        const uint32_t* laidWords = reinterpret_cast<const uint32_t*>(base + h * kReadPageBytes + 2 * kPageBytes);
+        const uint32_t* filledWords = reinterpret_cast<const uint32_t*>(base + h * kReadPageBytes + 2 * kPageBytes + kTexelWordBytes);
         float* page = data.data() + i * std::size_t(kPageFloats);
         for (int t = 0; t < kPageTexels; ++t) {
             const float* from = filledWords[t] ? fillValues : outValues;
@@ -1020,6 +1248,23 @@ GpuTexelPaint::readPages(std::span<const PageKey> keys,
             }
         }
     }
+    counters_.pagesReadBack += read.slots.size();
+}
+
+GpuStatus
+GpuTexelPaint::readPages(std::span<const PageKey> keys,
+                         std::vector<float>& data,
+                         std::vector<uint8_t>& laid)
+{
+    PendingRead read;
+    GpuStatus s = planRead(keys, read);
+    if (s.ok() && !read.slots.empty()) {
+        s = run([this, &read](GpuRecordContext& ctx) { return recordRead(ctx, read); });
+    }
+    if (!s.ok()) {
+        return s;
+    }
+    finishRead(keys, read, data, laid);
 
     return s;
 }
@@ -1028,6 +1273,12 @@ void
 GpuTexelPaint::dropPages()
 {
     paintSlots_.clear();
+    if (uploadStaging_.size() > kKeptStagingBytes) {
+        uploadStaging_.reset();
+    }
+    if (readStaging_.size() > kKeptStagingBytes) {
+        readStaging_.reset();
+    }
 }
 
 void

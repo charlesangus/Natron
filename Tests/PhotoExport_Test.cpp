@@ -157,6 +157,14 @@ protected:
         return preset;
     }
 
+    static PhotoExportPreset exportSubfolders()
+    {
+        PhotoExportPreset preset = allPurposes(std::string(), PhotoExportPreset::eConflictUniqueName);
+        preset.fileNameTemplate = "export/{purpose}/";
+
+        return preset;
+    }
+
     static void runJob(PhotoExportJob& job)
     {
         QEventLoop loop;
@@ -469,17 +477,17 @@ TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
         outputs.push_back(describeExportItem(item, std::string()));
     }
     const std::atomic<bool> keepGoing(false);
-    const PhotoExportPlan counted = planExport(items, outputs, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName),
+    const PhotoExportPlan counted = planExport(items, outputs, exportSubfolders(),
                                                std::string(), keepGoing);
     EXPECT_FALSE(counted.cancelled);
     EXPECT_TRUE(counted.problems.empty());
     std::vector<std::string> countedFiles = counted.files;
     EXPECT_FALSE(exists(folder + "/export")) << "planning writes nothing";
     const std::atomic<bool> stop(true);
-    EXPECT_TRUE(planExport(items, outputs, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName), std::string(), stop)
+    EXPECT_TRUE(planExport(items, outputs, exportSubfolders(), std::string(), stop)
                     .cancelled);
 
-    PhotoExportJob job(items, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName));
+    PhotoExportJob job(items, exportSubfolders());
     job.setMaxParallel(2);
     runJob(job);
     ASSERT_TRUE(job.isFinished()) << describe(job);

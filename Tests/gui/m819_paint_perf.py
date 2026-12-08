@@ -31,11 +31,18 @@ PAINT_PERF_TRIM_EVERY=N (default 0) has the view measure VmRSS before and after 
 Nth stroke, as rss_before_trim_kb and rss_after_trim_kb; it is always measured after the last stroke, once
 that row's other fields are read. Trimming returns freed memory, so it changes the RSS of later strokes.
 
-Timings and memory never fail the run; a stroke that does not settle within SETTLE_TIMEOUT_S, or a setup
-failure, does.
+Brushes whose result depends on paint already on the texture (Eraser, Clone, Reveal, Blur, Smear, Dodge, Burn)
+change no texel on a fresh texture, so no stroke frame would arrive. For those the script first lays
+PREPAINT_STROKES vertical Solid strokes in varied colours across the stroke area, then switches to the measured
+brush; they are not in the measured rows, and the header's "prepaint" lists their colours (null for Solid).
+
+Timings and memory never fail the run; a stroke that does not settle within SETTLE_TIMEOUT_S, a stroke that
+produces no patch frame (wiring "paint"), a run with no stroke rows, a Natron that exits before the stroke loop
+finishes, or a setup failure, does.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Timings are meaningful only on a real GPU display.
 """
+import atexit
 import json
 import os
 import sys
@@ -51,6 +58,9 @@ BRUSH = os.environ.get("PAINT_PERF_BRUSH", "Solid")
 # Brush name to the viewer-toolbar tool id of the paint node's tool knobs.
 BRUSH_TOOLS = {"Solid": "PaintSolidTool", "Eraser": "EraserTool", "Clone": "CloneTool", "Reveal": "RevealTool",
                "Blur": "BlurTool", "Smear": "SmearTool", "Dodge": "DodgeTool", "Burn": "BurnTool"}
+PAINT_DEPENDENT = ("Eraser", "Clone", "Reveal", "Blur", "Smear", "Dodge", "Burn")
+PREPAINT_COLOURS = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.), (1., 1., 0.))
+PREPAINT_X = (0.42, 0.47, 0.52, 0.57)
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_TIMEOUT_S = 60.0
@@ -303,11 +313,9 @@ try:
         ordered = sorted(values)
         return ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))]
 
-    def pick_brush():
-        """Picks BRUSH in the viewer toolbar's tool menus; the Solid brush is the node's default."""
-        if BRUSH == "Solid":
-            return
-        tool_id = BRUSH_TOOLS[BRUSH]
+    def pick_brush(brush):
+        """Picks brush in the viewer toolbar's tool menus."""
+        tool_id = BRUSH_TOOLS[brush]
         for button in widgets_of("ViewerToolButton"):
             try:
                 if not button.isVisible():
@@ -321,7 +329,7 @@ try:
                         return
             except RuntimeError:
                 continue
-        require(False, "the viewer toolbar offers the %s brush (%s)" % (BRUSH, tool_id))
+        require(False, "the viewer toolbar offers the %s brush (%s)" % (brush, tool_id))
 
     def steps():
         require(paint.connectInput(0, usd), "connect USDTexturePaint to the USDRead")
@@ -363,26 +371,62 @@ try:
         renderer = gl_renderer()
         software_gl = any(name in (renderer or "").lower() for name in SOFTWARE_GL)
         out = open(jsonl_path, "w")
-        baseline = read_row(v, {"stroke": -1, "baseline": True, "bake_generation": bake_generation()})
-        baseline["attributed_bytes"] = attributed_bytes(baseline, software_gl)
+        prepaint_colours = [list(c) for c in PREPAINT_COLOURS] if BRUSH in PAINT_DEPENDENT else None
         out.write(json.dumps({
             "header": True, "scene": os.path.basename(scene_path), "udim": 1001, "tile_px": 4096,
             "paint_model": "Direct", "wiring": WIRING, "brush": BRUSH, "strokes": STROKES, "trim_every": TRIM_EVERY,
+            "prepaint": prepaint_colours,
             "gl_renderer": renderer, "software_gl": software_gl,
             "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
             "view_px": [v.width(), v.height()], "display": os.environ.get("DISPLAY"),
             "properties_present": [n for n in PROPERTIES if v.property(n) is not None],
         }) + "\n")
-        out.write(json.dumps(baseline) + "\n")
         out.flush()
 
-        pick_brush()
         v.activateWindow()
         v.setFocus()
         width = v.width()
         height = v.height()
+        if prepaint_colours:
+            landed_count = 0
+            for i, rgb in enumerate(prepaint_colours):
+                for dim, value in enumerate(rgb):
+                    colour.setValue(value, dim)
+                generation = bake_generation()
+                start = QPoint(int(width * PREPAINT_X[i]), int(height * 0.25))
+                yield from drag(v, start, QPoint(0, int(height * 0.5)))
+                QApplication.processEvents()
+                ok = yield ("until", lambda: settled() and bake_generation() > generation, SETTLE_TIMEOUT_S)
+                landed_count += bool(ok)
+                check(ok, "pre-paint stroke %d (Solid, colour %r) landed within %d s" % (i, rgb, SETTLE_TIMEOUT_S))
+            for dim, value in enumerate((1., 0., 0.)):
+                colour.setValue(value, dim)
+            out.write(json.dumps({"header": True, "prepaint_landed": landed_count}) + "\n")
+            out.flush()
+            ok = yield ("until", settled, SETTLE_TIMEOUT_S)
+            require(ok, "the view settles after the pre-paint")
+            pick_brush(BRUSH)
+            v.activateWindow()
+            v.setFocus()
+        elif BRUSH != "Solid":
+            pick_brush(BRUSH)
+            v.activateWindow()
+            v.setFocus()
+
+        baseline = read_row(v, {"stroke": -1, "baseline": True, "bake_generation": bake_generation()})
+        baseline["attributed_bytes"] = attributed_bytes(baseline, software_gl)
+        out.write(json.dumps(baseline) + "\n")
+        out.flush()
+
         rows = []
         previous = baseline
+        loop_done = [False]
+
+        def exited_early():
+            if not loop_done[0]:
+                check(False, "Natron exited before the stroke loop finished (%d of %d strokes recorded)" % (
+                    len(rows), STROKES))
+        atexit.register(exited_early)
         for n in range(STROKES):
             generation = bake_generation()
             # Strokes cycle over rows of the middle of the view so each one lands on fresh texels.
@@ -414,6 +458,10 @@ try:
             published_before = previous.get("natronDirectPublishCount")
             row["landed"] = bool(row["bake_generation"] > generation and isinstance(published, int)
                                  and isinstance(published_before, int) and published > published_before)
+            if WIRING == "paint":
+                check(isinstance(row.get("natronPenDownToFirstFrameMs"), (int, float)),
+                      "stroke %d produced a patch frame (natronPenDownToFirstFrameMs %r)" % (
+                          n, row.get("natronPenDownToFirstFrameMs")))
             check(row["landed"], "stroke %d landed (bakeGeneration %d, was %d; natronDirectPublishCount %r, was %r)" % (
                 n, row["bake_generation"], generation, published, published_before))
             row["attributed_bytes"] = attributed_bytes(row, software_gl)
@@ -430,8 +478,12 @@ try:
             out.write(json.dumps(row) + "\n")
             out.flush()
         out.close()
+        loop_done[0] = True
 
         section("Summary")
+        if not rows:
+            check(False, "the stroke loop recorded no stroke rows (PAINT_PERF_STROKES=%d)" % STROKES)
+            guitest.finish()
         settles = [r["settle_ms"] for r in rows]
         late = [r["vm_rss_kb"] for r in rows[GROWTH_FROM_STROKE - 1:] if r["vm_rss_kb"] is not None]
         growth_mb = (late[-1] - late[0]) / 1024. if len(late) > 1 else 0.

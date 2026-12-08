@@ -219,6 +219,13 @@ struct ZDefocusState {
     std::unique_ptr<float[]> previous;
     std::size_t additiveCapacity = 0;
 
+    // With grouped compositing, per pixel, nPlanes + 1 planes (the last the coverage): the sum of
+    // the open group's slices, laid over slot 2 and the coverage after slice k when closesGroup[k].
+    bool grouped = false;
+    std::vector<unsigned char> closesGroup;
+    std::unique_ptr<float[]> group;
+    std::size_t groupCapacity = 0;
+
     static std::size_t tablePlaneSize(const PassScratch& scratch)
     {
         return ((std::size_t)scratch.width + 1) * (std::size_t)scratch.height;
@@ -242,6 +249,11 @@ struct ZDefocusState {
             behind.reset(new float[additivePixels]);
             previous.reset(new float[additivePixels]);
             additiveCapacity = additivePixels;
+        }
+        const std::size_t groupPixels = grouped ? (std::size_t)scratch.width * (std::size_t)scratch.height * ((std::size_t)scratch.nPlanes + 1) : 0;
+        if (groupCapacity < groupPixels) {
+            group.reset(new float[groupPixels]);
+            groupCapacity = groupPixels;
         }
     }
 
@@ -308,10 +320,11 @@ clearWorker(const ZDefocusStatePtr& state)
         float* const coverage = state->coverage.get();
         float* const behind = state->additive ? state->behind.get() : nullptr;
         float* const previous = state->additive ? state->previous.get() : nullptr;
+        float* const group = state->grouped ? state->group.get() : nullptr;
         const int groups = state->coverageGroups;
         const PassScratch* buffers = &scratch;
 
-        return [coverage, behind, previous, groups, buffers](int y) {
+        return [coverage, behind, previous, group, groups, buffers](int y) {
             const int width = buffers->width;
             const std::size_t row = (std::size_t)y * width;
             const std::size_t stride = (std::size_t)width * (std::size_t)buffers->height;
@@ -326,6 +339,11 @@ clearWorker(const ZDefocusStatePtr& state)
                 for (int p = 0; p <= buffers->nPlanes; ++p) {
                     std::fill(behind + p * stride + row, behind + p * stride + row + width, 0.f);
                     std::fill(previous + p * stride + row, previous + p * stride + row + width, 0.f);
+                }
+            }
+            if (group) {
+                for (int p = 0; p <= buffers->nPlanes; ++p) {
+                    std::fill(group + p * stride + row, group + p * stride + row + width, 0.f);
                 }
             }
         };
@@ -389,6 +407,83 @@ layAdditive(const float* c,
 }
 
 /**
+ * @brief Whether each slice closes its occlusion group, from back to front over the used slices.
+ * A group opens at its farthest slice and takes each nearer used slice whose signed blur radius
+ * is within the gap of that first one's, so that a group never spans more than the gap whatever
+ * the slice spacing.
+ **/
+std::vector<unsigned char>
+groupClosures(const std::vector<ZDefocusSlice>& sliceList,
+              const std::vector<unsigned char>& used,
+              const ZDefocusEngineVariant& variant,
+              double renderScale)
+{
+    std::vector<unsigned char> closes(sliceList.size(), 0);
+    const auto signedRadius = [&](int k) {
+        return std::copysign(sliceList[k].radiusY, sliceList[k].coc);
+    };
+    const auto gap = [&](double a,
+                         double b) {
+        if (variant.groupGapRelative >= 0.) {
+            return variant.groupGapRelative * std::max(std::abs(a), std::abs(b));
+        }
+        if (variant.groupGapPixels >= 0.) {
+            return variant.groupGapPixels * renderScale;
+        }
+
+        return 0.25 * std::max(std::abs(a), std::abs(b));
+    };
+    int last = -1;
+    double first = 0.;
+
+    for (int k = (int)sliceList.size() - 1; k >= 0; --k) {
+        if (!used[k]) {
+            continue;
+        }
+        const double r = signedRadius(k);
+        if ((last >= 0) && (std::abs(first - r) < gap(first, r))) {
+            last = k;
+            continue;
+        }
+        if (last >= 0) {
+            closes[last] = 1;
+        }
+        first = r;
+        last = k;
+    }
+    if (last >= 0) {
+        closes[last] = 1;
+    }
+
+    return closes;
+}
+
+/**
+ * @brief Slice k's colour c added to its group's sum, and when the group closes, the sum laid
+ * over dst with the group's whole coverage groupAlpha, and cleared. The slices of one surface
+ * that the tent split spreads apart then never hide each other.
+ **/
+void
+layGrouped(const float* c,
+           const float* groupAlpha,
+           float* dst,
+           float* sum,
+           bool closes,
+           int n)
+{
+    for (int i = 0; i < n; ++i) {
+        sum[i] += c[i];
+    }
+    if (!closes) {
+        return;
+    }
+    for (int i = 0; i < n; ++i) {
+        dst[i] = sum[i] + std::max(0.f, 1.f - groupAlpha[i]) * dst[i];
+        sum[i] = 0.f;
+    }
+}
+
+/**
  * @brief Over the render window, slice k's defocused layer laid over slot 2 and the coverage:
  * the layer's colour plus what its coverage leaves of the slices behind it.
  **/
@@ -403,6 +498,8 @@ compositeWorker(const ZDefocusStatePtr& state,
         float* const coverage = state->coverage.get();
         float* const behind = state->additive ? state->behind.get() : nullptr;
         float* const previous = state->additive ? state->previous.get() : nullptr;
+        float* const group = state->grouped ? state->group.get() : nullptr;
+        const bool closes = group && state->closesGroup[k];
         const std::size_t planeSize = ZDefocusState::tablePlaneSize(scratch);
         const PassScratch* buffers = &scratch;
         const int x1 = std::clamp(s->window.x1 - scratch.rect.x1, 0, scratch.width);
@@ -413,7 +510,7 @@ compositeWorker(const ZDefocusStatePtr& state,
         std::shared_ptr<std::vector<double>> acc = std::make_shared<std::vector<double>>(n);
         std::shared_ptr<std::vector<float>> rows = std::make_shared<std::vector<float>>(2 * n + (std::size_t)scratch.width);
 
-        return [s, k, tables, coverage, behind, previous, planeSize, buffers, x1, x2, y1, y2, n, acc, rows](int y) {
+        return [s, k, tables, coverage, behind, previous, group, closes, planeSize, buffers, x1, x2, y1, y2, n, acc, rows](int y) {
             if ((y < y1) || (y >= y2) || (x1 == x2)) {
                 return;
             }
@@ -433,6 +530,12 @@ compositeWorker(const ZDefocusStatePtr& state,
                 bokehGatherRow(tables + (std::size_t)nPlanes * planeSize, width, height, layer.runs, y, x1, x2, s->edgeMode, acc->data(), a);
             }
             float* const cov = coverage + row + x1;
+            float* const groupAlpha = group ? group + (std::size_t)nPlanes * stride + row + x1 : nullptr;
+            if (groupAlpha) {
+                for (int i = 0; i < x2 - x1; ++i) {
+                    groupAlpha[i] += a[i];
+                }
+            }
             for (int p = 0; p < nPlanes; ++p) {
                 if (layer.sharp) {
                     const float* const src = buffers->plane(1, p) + row + x1;
@@ -448,6 +551,10 @@ compositeWorker(const ZDefocusStatePtr& state,
                                 previous + (std::size_t)nPlanes * stride + row + x1, x2 - x1);
                     continue;
                 }
+                if (group) {
+                    layGrouped(c, groupAlpha, dst, group + (std::size_t)p * stride + row + x1, closes, x2 - x1);
+                    continue;
+                }
                 for (int i = 0; i < x2 - x1; ++i) {
                     dst[i] = c[i] + std::max(0.f, 1.f - a[i]) * dst[i];
                 }
@@ -455,6 +562,16 @@ compositeWorker(const ZDefocusStatePtr& state,
             if (behind) {
                 float* const lastAlpha = previous + (std::size_t)nPlanes * stride + row + x1;
                 layAdditive(a, a, cov, behind + (std::size_t)nPlanes * stride + row + x1, lastAlpha, lastAlpha, x2 - x1);
+
+                return;
+            }
+            if (groupAlpha) {
+                if (closes) {
+                    for (int i = 0; i < x2 - x1; ++i) {
+                        cov[i] = groupAlpha[i] + std::max(0.f, 1.f - groupAlpha[i]) * cov[i];
+                        groupAlpha[i] = 0.f;
+                    }
+                }
 
                 return;
             }
@@ -1587,6 +1704,18 @@ ZDefocusEngineVariant::fromEnvironment()
             variant.additiveAdjacent = true;
         } else if (n == QLatin1String("populated")) {
             variant.populatedRange = true;
+        } else if (n == QLatin1String("grouped")) {
+            variant.grouped = true;
+        }
+    }
+    bool ok = false;
+    const double relative = QString::fromLocal8Bit(qgetenv("NATRON_ZDEFOCUS_GROUP_GAP_REL")).toDouble(&ok);
+    if (ok && std::isfinite(relative) && (relative >= 0.)) {
+        variant.groupGapRelative = relative;
+    } else {
+        const double pixels = QString::fromLocal8Bit(qgetenv("NATRON_ZDEFOCUS_GROUP_GAP_PX")).toDouble(&ok);
+        if (ok && std::isfinite(pixels) && (pixels >= 0.)) {
+            variant.groupGapPixels = pixels;
         }
     }
 
@@ -3244,6 +3373,7 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         }
     }
     state->additive = params.variant.additiveAdjacent && params.gathers() && !params.lens.isActive();
+    state->grouped = params.variant.grouped && !state->additive && params.gathers() && !params.lens.isActive();
     std::vector<unsigned char> used(sliceList.size(), 0);
     std::vector<double> centres;
     for (const ZDefocusSlice& slice : sliceList) {
@@ -3336,6 +3466,9 @@ ZDefocus::renderOp(const RenderActionArgs& args,
 
     if (!params.gathers()) {
         return runPassesCpu(*this, plan, args, perPixelPasses(params, state));
+    }
+    if (state->grouped) {
+        state->closesGroup = groupClosures(sliceList, used, params.variant, context.scale.toOfxPointD().y);
     }
     const PassExtent extent = passListExtent(full);
     const Pass& first = full.passes.front();

@@ -229,16 +229,34 @@ scoreMasked(int width,
 
         return score;
     }
-    for (std::size_t i = 0; i < std::min(n, mask.size()); ++i) {
+    const std::size_t end = std::min(n, mask.size());
+    const auto brightest = [&truth](std::size_t i) {
+        return std::max(truth[i * 4], std::max(truth[i * 4 + 1], truth[i * 4 + 2]));
+    };
+    std::vector<float> levels;
+    for (std::size_t i = 0; i < end; ++i) {
+        if (mask[i]) {
+            levels.push_back(brightest(i));
+        }
+    }
+    float dark = 0.f;
+    if (!levels.empty()) {
+        // A percentile rather than the peak, so that one noisy truth sample does not set it.
+        const std::size_t rank = levels.size() * 9 / 10;
+        std::nth_element(levels.begin(), levels.begin() + rank, levels.end());
+        dark = 0.25f * levels[rank];
+    }
+    for (std::size_t i = 0; i < end; ++i) {
         if (!mask[i]) {
             continue;
         }
         const double alpha = std::min(1., std::max(0., (double)truth[i * 4 + 3]));
+        const bool isDark = brightest(i) < dark;
         for (int c = 0; c < 4; ++c) {
             const double d = (double)candidate[i * 4 + c] - truth[i * 4 + c];
             sum += d * d;
             if (c < 3) {
-                score.halo += (1. - alpha) * std::max(0., d);
+                score.halo += isDark ? std::max(0., d) : 0.;
                 score.hole += alpha * std::max(0., -d);
             }
         }

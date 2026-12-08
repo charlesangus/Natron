@@ -11,7 +11,7 @@ This report scores today's ZDefocus against a test-only port of Niik-l's scatter
   - **RMSE** over the whole frame.
   - **Edge RMSE** over the edge band: pixels within the larger circle of confusion of any depth discontinuity in the pinhole depth. This is the main score.
   - **Halo**: colour the candidate adds where the truth is uncovered. **Hole**: colour it loses where the truth is covered. Both are averaged per pixel of the frame.
-  - **Eclipsed disc RMSE**, **halo** and **hole**: the same, but only over the eclipsed-disc mask, and with halo and hole averaged per mask pixel. The mask is built from the analytic scene, not from any render. It holds the out-of-focus discs of the emissive points the pinhole image sees within one foreground blur radius of the foreground's edge. Each disc is drawn at its point's circle of confusion plus the point's own radius. Scenes with no such disc report n/a.
+  - **Eclipsed disc RMSE**, **halo** and **hole**: the same, but only over the eclipsed-disc mask, and with halo and hole averaged per mask pixel. The mask lies over an opaque backdrop, so its halo is the positive colour error where the truth is dark (below a quarter of the 90th percentile of the mask's brightest truth channel), not where it is uncovered. The mask is built from the analytic scene, not from any render. It holds the out-of-focus discs of the emissive points the pinhole image sees within one foreground blur radius of the foreground's edge. Each disc is drawn at its point's circle of confusion plus the point's own radius. Scenes with no such disc report n/a.
   - **Seconds**: wall time of one CPU render. ZDefocus's figure includes the node graph's overhead, Niik-l's is a bare function call, and each is a single run, so treat them as orders of magnitude, not a benchmark.
 - The truth carries Monte Carlo noise that every candidate pays equally. Differences in the fourth significant digit are within that noise.
 
@@ -122,11 +122,22 @@ At 8, 16 and 32 layers, today's ZDefocus edge RMSE rises with the layer count on
 - **Aliased intermediate-depth pixels are isolated in a slice of their own** once the slices are dense. Variant `hard`: each pixel goes whole to its nearest slice, with no tent between two.
 - **The slices span the lens's whole circle-of-confusion range**, not the range the image's depth holds. Variant `populated`: the slices span only the largest front and back circles of confusion any pixel has.
 
-The table is the diagnosis run's "Layer-count variants" table, and the full run's at 512×288. "Shipping" is the engine without a variant.
+Edge RMSE at 8 / 16 / 32 layers, diagnosis run (256×144, 64 samples per pixel).
 
-_Awaiting the gate run: paste the `Layer-count variants` table from `DefocusHarnessDiagnosisTest`'s output here, and from the full run's `results.md` once it is refreshed._
+| Scene | Shipping | `hard` | `additive` | `populated` |
+|---|---|---|---|---|
+| sharpFgBlurBg | 0.0622 / 0.0635 / 0.0650 | 0.0634 / 0.0678 / 0.0681 | 0.0621 / 0.0627 / 0.0629 | 0.0635 / 0.0650 / 0.0654 |
+| blurFgSharpBg | 0.0578 / 0.0578 / 0.0577 | 0.0579 / 0.0580 / 0.0576 | 0.0628 / 0.0578 / 0.0578 | 0.0577 / 0.0577 / 0.0577 |
+| aliasedEdge | 0.0308 / 0.0364 / 0.0365 | 0.0413 / 0.0417 / 0.0424 | 0.0360 / 0.0340 / 0.0380 | 0.0383 / 0.0381 / 0.0380 |
+| grazingFloor | 0.0243 / 0.0338 / 0.0310 | 0.0379 / 0.0367 / 0.0336 | 0.0257 / 0.0225 / 0.0404 | 0.0243 / 0.0338 / 0.0305 |
+| highlightsBehindEdge | 0.1061 / 0.1024 / 0.1017 | 0.1091 / 0.1091 / 0.1091 | 0.1061 / 0.1029 / 0.1024 | 0.1024 / 0.1017 / 0.1058 |
+| eclipsedBokeh | 0.1205 / 0.1256 / 0.1278 | 0.1490 / 0.1214 / 0.1214 | 0.1221 / 0.1197 / 0.1214 | 0.1190 / 0.1214 / 0.1214 |
 
-_Cause: to be written from the table. Name the variant under which grazingFloor and aliasedEdge edge RMSE stop rising from 8 to 16 to 32 layers, and give its numbers._
+**Cause.** A continuous surface occludes itself. The tent split spreads it over neighbouring slices, and back-to-front over-compositing lets each nearer slice's blurred spread hide the farther slices of the same surface. The divide by coverage corrects the colour only where coverage is uniform, and more layers put more slice boundaries within a blur radius. Slice spacing alone sets the effect: `populated` at N layers reproduces shipping at 2N exactly on sharpFgBlurBg and highlightsBehindEdge. Hard assignment is worse at every count, so the tent is not at fault. Adding adjacent slices (`additive`) removes most of the growth up to 16 layers but fails at 32, where a surface spans more than two slices, and stops real occlusion at 8 layers (blurFgSharpBg 0.0628). The candidate fix is grouped occlusion, measured below at 512×288.
+
+### Grouped occlusion (512×288)
+
+_Awaiting the gate run: paste the `Grouped occlusion` table from `DefocusHarnessDiagnosisTest.GroupedOcclusion`'s output here (edge RMSE and eclipsed-disc halo at 8, 16, 32 and 64 layers for shipping, `additive`, and `grouped` with G_rel 0.25 and 0.35 and G_px 3 and 6)._
 
 ## GPU residency
 

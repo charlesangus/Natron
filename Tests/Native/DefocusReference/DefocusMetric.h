@@ -80,6 +80,14 @@ std::vector<unsigned char> eclipsedDiscMask(const AnalyticScene& scene,
                                             const std::vector<float>& depth,
                                             double nearDepth);
 
+/**
+ * A candidate's error over a mask. Its halo is not DefocusScore's: the eclipsed discs lie over an
+ * opaque backdrop, where the truth's alpha is 1 and an alpha-weighted halo is always 0. It is the
+ * positive RGB error where the truth is dark, below a quarter of the 90th percentile of the
+ * mask's brightest truth channel, which is where an eclipsed disc's light must not reach: the
+ * discs are several times brighter than the foreground that eclipses them. Hole is the colour
+ * lost where the truth is covered, as DefocusScore's.
+ **/
 struct MaskedScore {
     double rmse = 0.;
     // Per mask pixel, as DefocusScore's are per frame pixel.

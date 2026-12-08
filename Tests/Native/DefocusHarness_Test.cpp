@@ -61,7 +61,10 @@ namespace {
 const std::uint64_t kSeed = 1;
 const int kCropSize = 256;
 const char* const kVariantEnvironment = "NATRON_ZDEFOCUS_ENGINE_VARIANT";
+const char* const kGapRelativeEnvironment = "NATRON_ZDEFOCUS_GROUP_GAP_REL";
+const char* const kGapPixelsEnvironment = "NATRON_ZDEFOCUS_GROUP_GAP_PX";
 const int kLayerCounts[] = { 8, 16, 32 };
+const int kGroupedLayerCounts[] = { 8, 16, 32, 64 };
 
 /**
  * One candidate configuration: ZDefocus with knob overrides and an engine variant (empty for the
@@ -71,6 +74,9 @@ struct CandidateConfig {
     std::string engine;
     std::string name;
     std::string variant;
+    // The grouped variant's gap, as the environment spells it; empty when unset.
+    std::string gapRelative;
+    std::string gapPixels;
     std::vector<ZDefocusKnobOverride> overrides;
     NiiklSettings niikl;
 };
@@ -91,20 +97,106 @@ zdefocusConfigName(const std::string& variant,
 }
 
 std::vector<CandidateConfig>
+joined(std::vector<CandidateConfig> a,
+       const std::vector<CandidateConfig>& b)
+{
+    a.insert(a.end(), b.begin(), b.end());
+
+    return a;
+}
+
+CandidateConfig
+zdefocusConfig(const std::string& variant,
+               const std::string& label,
+               int layers)
+{
+    CandidateConfig c;
+
+    c.engine = "zdefocus";
+    c.name = zdefocusConfigName(label, layers);
+    c.variant = variant;
+    c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamLayers, std::vector<double>(1, (double)layers)));
+
+    return c;
+}
+
+std::vector<CandidateConfig>
 zdefocusConfigs(const std::string& variant)
 {
     std::vector<CandidateConfig> configs;
 
     for (int layers : kLayerCounts) {
-        CandidateConfig c;
-        c.engine = "zdefocus";
-        c.name = zdefocusConfigName(variant, layers);
-        c.variant = variant;
-        c.overrides.push_back(zdefocusKnobOverride(kZDefocusParamLayers, std::vector<double>(1, (double)layers)));
-        configs.push_back(c);
+        configs.push_back(zdefocusConfig(variant, variant, layers));
     }
 
     return configs;
+}
+
+/**
+ * The grouped variant's gaps: two fractions of the larger blur radius, and two fixed gaps in
+ * full-size pixels. At 512 wide the grouped scenes' slices are 1 to 3.5 px of radius apart at 8
+ * layers, and the smallest gap between an occluder and what it hides is aliasedEdge's, from
+ * -4.3 px in front of the focus to 3.9 px behind it: 3 px groups neighbouring slices from the
+ * coarsest count on, and 6 px groups as widely as it can while that card still occludes.
+ **/
+struct GroupGap {
+    std::string label;
+    std::string relative;
+    std::string pixels;
+};
+
+const std::vector<GroupGap>&
+groupGaps()
+{
+    static const std::vector<GroupGap> gaps = {
+        { "grouped-rel0.25", "0.25", std::string() },
+        { "grouped-rel0.35", "0.35", std::string() },
+        { "grouped-px3", std::string(), "3" },
+        { "grouped-px6", std::string(), "6" },
+    };
+
+    return gaps;
+}
+
+// The grouped variant at every gap and at 8 to 64 layers.
+std::vector<CandidateConfig>
+groupedOnlyConfigs()
+{
+    std::vector<CandidateConfig> configs;
+
+    for (const GroupGap& gap : groupGaps()) {
+        for (int layers : kGroupedLayerCounts) {
+            CandidateConfig c = zdefocusConfig("grouped", gap.label, layers);
+            c.gapRelative = gap.relative;
+            c.gapPixels = gap.pixels;
+            configs.push_back(c);
+        }
+    }
+
+    return configs;
+}
+
+// The shipping engine and additive compositing at 8 to 64 layers, then the grouped variant.
+std::vector<CandidateConfig>
+groupedConfigs()
+{
+    std::vector<CandidateConfig> configs;
+
+    for (const std::string& variant : { std::string(), std::string("additive") }) {
+        for (int layers : kGroupedLayerCounts) {
+            configs.push_back(zdefocusConfig(variant, variant, layers));
+        }
+    }
+
+    return joined(configs, groupedOnlyConfigs());
+}
+
+const std::vector<std::string>&
+groupedSceneNames()
+{
+    static const std::vector<std::string> names = { "grazingFloor", "aliasedEdge", "blurFgSharpBg", "eclipsedBokeh" };
+
+    return names;
 }
 
 std::vector<CandidateConfig>
@@ -148,15 +240,6 @@ variantConfigs()
     return configs;
 }
 
-std::vector<CandidateConfig>
-joined(std::vector<CandidateConfig> a,
-       const std::vector<CandidateConfig>& b)
-{
-    a.insert(a.end(), b.begin(), b.end());
-
-    return a;
-}
-
 struct HarnessRow {
     std::string scene;
     std::string engine;
@@ -166,21 +249,32 @@ struct HarnessRow {
     double seconds = 0.;
 };
 
-// Sets the engine variant for the renders that follow, and clears it when it goes.
+void
+setEnvironment(const char* name,
+               const std::string& value)
+{
+    if (value.empty()) {
+        qunsetenv(name);
+    } else {
+        qputenv(name, QByteArray(value.c_str()));
+    }
+}
+
+// Sets the engine variant and its gap for the renders that follow, and clears them when it goes.
 class ScopedEngineVariant {
 public:
-    explicit ScopedEngineVariant(const std::string& variant)
+    explicit ScopedEngineVariant(const CandidateConfig& c)
     {
-        if (variant.empty()) {
-            qunsetenv(kVariantEnvironment);
-        } else {
-            qputenv(kVariantEnvironment, QByteArray(variant.c_str()));
-        }
+        setEnvironment(kVariantEnvironment, c.variant);
+        setEnvironment(kGapRelativeEnvironment, c.gapRelative);
+        setEnvironment(kGapPixelsEnvironment, c.gapPixels);
     }
 
     ~ScopedEngineVariant()
     {
         qunsetenv(kVariantEnvironment);
+        qunsetenv(kGapRelativeEnvironment);
+        qunsetenv(kGapPixelsEnvironment);
     }
 };
 
@@ -188,15 +282,16 @@ class DefocusHarnessTest
     : public BaseTest {
 protected:
     /**
-     * Scores each of `configs` on every scene at width x height against a thin-lens truth of
-     * `samples` per pixel. With a non-empty `reportDir`, writes each scene's truth and each
-     * candidate's result and difference there as crops around the edge band.
+     * Scores each of `configs` on every scene, or on `scenes` when not empty, at width x height
+     * against a thin-lens truth of `samples` per pixel. With a non-empty `reportDir`, writes each
+     * scene's truth and each candidate's result and difference there as crops around the edge band.
      **/
     std::vector<HarnessRow> run(int width,
                                 int height,
                                 int samples,
                                 const std::vector<CandidateConfig>& configs,
-                                const std::string& reportDir)
+                                const std::string& reportDir,
+                                const std::vector<std::string>& scenes = std::vector<std::string>())
     {
         std::vector<HarnessRow> rows;
         ZDefocusCandidate zdefocus(getApp());
@@ -205,7 +300,7 @@ protected:
         // The nodes are made here so that no timed render pays for creating them.
         EXPECT_TRUE(zdefocus.prepare(&prepareError)) << prepareError;
 
-        for (const std::string& name : fixtureSceneNames()) {
+        for (const std::string& name : scenes.empty() ? fixtureSceneNames() : scenes) {
             const FixtureScene f = makeFixtureScene(name, width, height);
             const PinholeImage pinhole = f.scene.renderPinhole(f.pinhole);
             const std::vector<float> truth = f.scene.renderThinLens(samples, kSeed);
@@ -223,7 +318,7 @@ protected:
                 bool ok = false;
                 const auto start = std::chrono::steady_clock::now();
                 if (c.engine == "zdefocus") {
-                    const ScopedEngineVariant variant(c.variant);
+                    const ScopedEngineVariant variant(c);
                     ok = zdefocus.render(f.scene.camera, pinhole, c.overrides, &result, &error);
                 } else {
                     ok = runNiiklDefocus(f.scene.camera, pinhole, c.niikl, &result, &error);
@@ -340,6 +435,50 @@ writeVariantMarkdown(std::ostream& out,
     }
 }
 
+/**
+ * The grouped run: per scene and configuration, the edge RMSE and the eclipsed-disc halo at 8,
+ * 16, 32 and 64 layers.
+ **/
+void
+writeGroupedMarkdown(std::ostream& out,
+                     const std::vector<HarnessRow>& rows,
+                     int width,
+                     int height,
+                     int samples)
+{
+    std::vector<std::string> labels = { std::string(), std::string("additive") };
+
+    for (const GroupGap& gap : groupGaps()) {
+        labels.push_back(gap.label);
+    }
+    out << "# Grouped occlusion\n\n";
+    out << width << "x" << height << ", " << samples << " thin-lens samples per pixel, seed " << kSeed << ".\n\n";
+    out << "| Scene | Config | Edge 8 | Edge 16 | Edge 32 | Edge 64 | Disc halo 8 | Disc halo 16 | Disc halo 32 | Disc halo 64 |\n";
+    out << "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n";
+    for (const std::string& scene : groupedSceneNames()) {
+        for (const std::string& label : labels) {
+            std::vector<const HarnessRow*> found;
+            for (int layers : kGroupedLayerCounts) {
+                const HarnessRow* r = findRow(rows, scene, zdefocusConfigName(label, layers));
+                if (r) {
+                    found.push_back(r);
+                }
+            }
+            if (found.size() != sizeof(kGroupedLayerCounts) / sizeof(kGroupedLayerCounts[0])) {
+                continue;
+            }
+            out << "| " << scene << " | " << (label.empty() ? std::string("shipping") : label);
+            for (const HarnessRow* r : found) {
+                out << " | " << formatNumber(r->score.edgeRmse);
+            }
+            for (const HarnessRow* r : found) {
+                out << " | " << formatDisc(r->disc, r->disc.halo);
+            }
+            out << " |\n";
+        }
+    }
+}
+
 // A table per scene, then the edge RMSE each scatter configuration gains from position and normal.
 void
 writeMarkdown(std::ostream& out,
@@ -418,7 +557,7 @@ expectFinite(const std::vector<HarnessRow>& rows)
 // finite scores, and the reframed eclipsedBokeh has discs for its eclipsed-disc score.
 TEST_F(DefocusHarnessTest, Smoke)
 {
-    const std::vector<CandidateConfig> configs = joined(candidateConfigs(), variantConfigs());
+    const std::vector<CandidateConfig> configs = joined(joined(candidateConfigs(), variantConfigs()), groupedOnlyConfigs());
     const std::vector<HarnessRow> rows = run(64, 36, 16, configs, std::string());
 
     EXPECT_EQ(fixtureSceneNames().size() * configs.size(), rows.size());
@@ -472,4 +611,29 @@ TEST_F(DefocusHarnessDiagnosisTest, LayerVariants)
               << csv.str() << "----- END defocus-diagnosis results.csv -----\n";
     std::cout << "----- BEGIN defocus-diagnosis results.md -----\n"
               << md.str() << "----- END defocus-diagnosis results.md -----" << std::endl;
+}
+
+/**
+ * The shipping engine, additive compositing and the grouped variant at each gap, at 8 to 64
+ * layers on the scenes whose edge error grows with the layer count or that test real occlusion.
+ * The CSV and the table go to standard output, as LayerVariants' do.
+ **/
+TEST_F(DefocusHarnessDiagnosisTest, GroupedOcclusion)
+{
+    const int width = 512;
+    const int height = 288;
+    const int samples = 64;
+    const std::vector<CandidateConfig> configs = groupedConfigs();
+    const std::vector<HarnessRow> rows = run(width, height, samples, configs, std::string(), groupedSceneNames());
+
+    EXPECT_EQ(groupedSceneNames().size() * configs.size(), rows.size());
+    expectFinite(rows);
+    std::ostringstream csv;
+    std::ostringstream md;
+    writeCsv(csv, rows);
+    writeGroupedMarkdown(md, rows, width, height, samples);
+    std::cout << "----- BEGIN defocus-grouped results.csv -----\n"
+              << csv.str() << "----- END defocus-grouped results.csv -----\n";
+    std::cout << "----- BEGIN defocus-grouped results.md -----\n"
+              << md.str() << "----- END defocus-grouped results.md -----" << std::endl;
 }

@@ -225,3 +225,33 @@ TEST_F(ProjectUserParamsPythonTest, AProjectParamReadingItselfThroughRootTermina
     ASSERT_NO_THROW(selfRead->setExpression(0, "root.selfRead.get() + 1", false, false));
     selfRead->getValue(0);
 }
+
+TEST_F(ProjectUserParamsPythonTest, RenamingAParamRewritesRootReferencesOnly)
+{
+    const std::string a = app();
+    std::string error;
+    ASSERT_TRUE(run(a + ".createIntParam('shotNumber', 'Shot Number')\n" + a + ".shotNumber.set(3)\n", &error)) << error;
+    KnobIntPtr shotNumber = projectInt("shotNumber");
+    ASSERT_TRUE(bool(shotNumber));
+
+    NodePtr blur = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR), PLUGIN_MAJOR_NATRON_BLUR);
+    ASSERT_TRUE(bool(blur));
+    KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(blur->getKnobByName(kBlurParamSize));
+    ASSERT_TRUE(bool(size));
+    ASSERT_NO_THROW(size->setExpression(0, "shotNumberOffset = 2\nret = root.shotNumber.get() + shotNumberOffset", true, true));
+    EXPECT_EQ(5., size->getValue(0));
+
+    KnobI::ListenerDimsMap listeners;
+    shotNumber->getListeners(listeners);
+    ASSERT_TRUE(listeners.find(size) != listeners.end());
+
+    UserKnobSpec spec = specFromKnob(shotNumber);
+    spec.name = "shot";
+    ASSERT_TRUE(applySpec(getApp()->getProject().get(), shotNumber, spec, &error)) << error;
+
+    EXPECT_EQ("shotNumberOffset = 2\nret = root.shot.get() + shotNumberOffset", size->getExpression(0));
+    EXPECT_EQ(5., size->getValue(0));
+
+    projectInt("shot")->setValue(10);
+    EXPECT_EQ(12., size->getValue(0));
+}

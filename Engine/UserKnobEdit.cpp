@@ -2004,6 +2004,16 @@ renameUserKnobInExpression(KnobHolder* holder,
 {
     NodePtr node = nodeOfHolder(holder);
     if (!node) {
+        Project* project = dynamic_cast<Project*>(holder);
+        if (project && project->getApp()) {
+            // A project knob is reached through the app object, or through its alias root.
+            std::set<std::string> projectOwners;
+            projectOwners.insert("root");
+            projectOwners.insert("app");
+            projectOwners.insert(project->getApp()->getAppIDString());
+
+            return renameKnobInExpressionCode(expression, oldName, newName, projectOwners);
+        }
         // Without a node there is no owner name for the code to be parsed against.
         std::string ret = expression;
         for (std::size_t pos = ret.find(oldName); pos != std::string::npos; pos = ret.find(oldName, pos + newName.size())) {

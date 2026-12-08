@@ -68,8 +68,8 @@ struct WavefrontRect {
 const std::uint32_t kWavefrontDefaultMaxCutouts = 16;
 // The defaults for WavefrontFrame's ray depths.
 const std::uint32_t kWavefrontDefaultMaxRayDepth = 10;
-const std::uint32_t kWavefrontDefaultReflectionDepth = 1;
-const std::uint32_t kWavefrontDefaultRefractionDepth = 2;
+const std::uint32_t kWavefrontDefaultReflectionDepth = 0;
+const std::uint32_t kWavefrontDefaultRefractionDepth = 0;
 // The default for WavefrontFrame::cryptomatteDepth.
 const std::uint32_t kWavefrontDefaultCryptomatteDepth = 6;
 // How a pixel is sampled: samplesPerSide squared samples over a filterWidth-pixel square, and which of
@@ -415,6 +415,18 @@ public:
 };
 
 /**
+ * @brief The sample passes of one frame, as WavefrontExecutor::renderPasses() draws them. frameAt(i, pass) makes
+ * pass i's frame out of the one before it, starting from the frame renderPasses() was given; between passes only
+ * the camera, the raster pass and its time, and the sample index may change. drawn(i) runs after pass i was
+ * recorded, to hand it to the film, and returns false to end the frame early.
+ **/
+struct WavefrontPasses {
+    int count = 0;
+    std::function<void(int, WavefrontFrame&)> frameAt;
+    std::function<bool(int)> drawn;
+};
+
+/**
  * @brief Runs ray generation, intersection, shading and film writing for a frame. Render passes see only
  * this, so a device's executor can replace the CPU's.
  **/
@@ -435,6 +447,17 @@ public:
                         const std::atomic<bool>& stop,
                         int threads)
         = 0;
+
+    /**
+     * @brief Draws every pass of a frame into the film, as render() would one after the other, calling passes.drawn
+     * after each. Returns false when stop, a failed pass or passes.drawn ended it. Calls must not overlap.
+     **/
+    virtual bool renderPasses(const UtilityScene::Snapshot& snapshot,
+                              const WavefrontFrame& frame,
+                              const WavefrontPasses& passes,
+                              WavefrontFilm& film,
+                              const std::atomic<bool>& stop,
+                              int threads);
 
     /**
      * @brief Submits what the frame's render() calls recorded and left unsubmitted, then waits for the work they
@@ -645,7 +668,7 @@ std::uint32_t wavefrontBounceLimit(const WavefrontFrame& frame,
  * @brief The scene's shading data as the flat tables ShadeSurface binds. A geometry's position in the
  * tables is its position in the snapshot, the index Tracer reports. Per-geometry arrays are only
  * recopied when a geometry's colours, coordinates, points or topology changed, and texels only when
- * the set of textures read changed. Material 0 is what geometry without a usable material shades as.
+ * the set of textures read changed, then only those of the images that did while every size stays the same. Material 0 is what geometry without a usable material shades as.
  **/
 class WavefrontShadeTables {
 public:
@@ -657,6 +680,21 @@ public:
     KernelShadeBuffers buffers() const;
     // Changes whenever the texels do, so a device copy of them can be kept otherwise.
     std::uint64_t texelVersion() const;
+
+    // Where one image's levels sit in the texel table: count units from offset, the full-size level first. A unit
+    // is kTexelUnitBytes, one half texel, and a float texel takes two.
+    static constexpr std::size_t kTexelUnitBytes = 8;
+    struct TexelSlot {
+        UtilityTextureImageConstPtr image;
+        std::size_t offset = 0;
+        std::size_t count = 0;
+    };
+
+    // The images of the texel table in the order of its image records, null for a missing UDIM tile.
+    const std::vector<TexelSlot>& texelSlots() const;
+    // On, the tables lay the texels out but never fill them in: buffers() then has no texels, only their count,
+    // and whatever reads them builds the table from texelSlots(), mips included. Off by default.
+    void setTexelsOnDevice(bool onDevice);
     // Changes whenever the colours, triangles, points, coordinates or normals do, so device copies of them can be
     // kept otherwise.
     std::uint64_t geometryDataVersion() const;
@@ -710,7 +748,14 @@ private:
     std::vector<KernelTextureBinding> _textureBindings;
     std::vector<KernelProjectionRecord> _projections;
     std::vector<std::uint32_t> _images;
-    std::vector<PXR_NS::GfVec4f> _texels;
+    // The texel table's bytes, kTexelUnitBytes per unit.
+    std::vector<unsigned char> _texels;
+    std::vector<TexelSlot> _texelSlots;
+    // Per slot, the UtilityTextureImage::serial whose levels _texels holds there, 0 for none.
+    std::vector<std::uint64_t> _packedSerials;
+    // The units of the texel table.
+    std::size_t _texelTotal = 0;
+    bool _texelsOnDevice = false;
     std::vector<UtilityTextureAssetConstPtr> _textureAssets;
     std::uint64_t _texelVersion = 0;
     std::uint64_t _geometryDataVersion = 0;

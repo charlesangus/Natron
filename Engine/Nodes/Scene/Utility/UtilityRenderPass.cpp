@@ -617,7 +617,7 @@ mappingSetting(const VtValue& value)
 bool
 rasterSetting(const VtValue& value)
 {
-    const std::string mode = value.IsEmpty() ? std::string(kUtilityRenderModeRay) : deviceSettingText(value);
+    const std::string mode = value.IsEmpty() ? std::string(kUtilityRenderModeRaster) : deviceSettingText(value);
 
     if (mode == kUtilityRenderModeRay) {
         return false;

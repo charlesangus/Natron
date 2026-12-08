@@ -49,6 +49,7 @@
 #define kTestPluginIDDataKindGeometrySource "test.natron.built-in.DataKindGeometrySource"
 #define kTestPluginIDDataKindGeometrySink "test.natron.built-in.DataKindGeometrySink"
 #define kTestPluginIDDataKindSceneSink "test.natron.built-in.DataKindSceneSink"
+#define kTestPluginIDDataKindAdapterChoice "test.natron.built-in.DataKindAdapterChoice"
 
 NATRON_NAMESPACE_ENTER
 
@@ -695,6 +696,66 @@ public:
                                                 DataKindEnum kind) const OVERRIDE WARN_UNUSED_RETURN
     {
         return kind == eDataKindRaw;
+    }
+};
+
+// Three image-or-deep inputs in the order the preferred-input passes rank them, so a deep
+// upstream shows which pass picked: Plain (image only) is the kind-blind choice, Adapted takes
+// deep through the deep-to-image adapter, and Deep declares deep.
+class DataKindTestAdapterChoice
+    : public NoOpBase {
+public:
+    static EffectInstance* BuildEffect(NodePtr n)
+    {
+        return new DataKindTestAdapterChoice(n);
+    }
+
+    DataKindTestAdapterChoice(NodePtr n)
+        : NoOpBase(n)
+    {
+    }
+
+    virtual bool getMakeSettingsPanel() const OVERRIDE FINAL { return false; }
+
+    virtual std::string getPluginID() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return kTestPluginIDDataKindAdapterChoice;
+    }
+
+    virtual std::string getPluginLabel() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return "Test Data Kind Adapter Choice";
+    }
+
+    virtual std::string getPluginDescription() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return "";
+    }
+
+    virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return (inputNb == 0) ? "Plain" : ((inputNb == 1) ? "Adapted" : "Deep");
+    }
+
+    virtual int getNInputs() const OVERRIDE WARN_UNUSED_RETURN
+    {
+        return 3;
+    }
+
+    virtual DataKindEnum getOutputDataKind() const OVERRIDE WARN_UNUSED_RETURN
+    {
+        return eDataKindImage;
+    }
+
+    virtual DataKindEnum getInputDataKind(int inputNb) const OVERRIDE WARN_UNUSED_RETURN
+    {
+        return (inputNb == 2) ? eDataKindDeep : eDataKindImage;
+    }
+
+    virtual bool inputAcceptsDataKindViaAdapter(int inputNb,
+                                                DataKindEnum kind) const OVERRIDE WARN_UNUSED_RETURN
+    {
+        return (inputNb == 1) && (kind == eDataKindDeep);
     }
 };
 

@@ -2950,6 +2950,13 @@ inputAcceptsViaAdapter(const EffectInstancePtr& effect,
     return (isRegisteredAdapter(from, required) || isViewerOnlyAdapter(effect, from, required)) && effect->inputAcceptsDataKindViaAdapter(inputNb, from);
 }
 
+bool
+Node::inputAcceptsKindViaAdapter(int inputNb,
+                                 DataKindEnum kind) const
+{
+    return inputAcceptsViaAdapter(_imp->effect, inputNb, kind, _imp->effect->getInputDataKind(inputNb));
+}
+
 // The node whose consumers receive what node delivers. A GroupOutput has none inside its group:
 // what reaches it leaves through the group node, so the group node's consumers are the ones.
 static NodePtr
@@ -5471,6 +5478,21 @@ Node::getEffectInstance() const
     return _imp->effect;
 }
 
+std::optional<DataKindEnum>
+Node::getOutputDataKindIfKnown() const
+{
+    if (!_imp->effect) {
+        return std::nullopt;
+    }
+    bool ambiguous = false;
+    const DataKindEnum kind = getEffectiveOutputDataKind(&ambiguous);
+    if (ambiguous) {
+        return std::nullopt;
+    }
+
+    return kind;
+}
+
 namespace {
 std::atomic<U64> downstreamWalkVisits { 0 };
 
@@ -7283,7 +7305,7 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
-    if (major == PLUGIN_GROUP_GEOMETRY) {
+    if (major == PLUGIN_GROUP_GEOMETRY_ROOT) {
         *category = eNodeCategoryNative3D;
 
         return true;

@@ -189,6 +189,7 @@
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobUndoCommand.h"
@@ -206,6 +207,7 @@
 #include "Gui/SceneTransformWidget.h"
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/ViewerTab.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -327,6 +329,70 @@ double
 degreesToRadians(double d)
 {
     return d * M_PI / 180.;
+}
+
+GfVec3d
+stageUpAxis(bool zUp)
+{
+    return zUp ? GfVec3d(0., 0., 1.) : GfVec3d(0., 1., 0.);
+}
+
+// From the pivot towards the free camera's eye, unit length.
+GfVec3d
+freeEyeDirection(const SceneViewportRenderer::FreeCamera& camera,
+                 bool zUp)
+{
+    const double az = degreesToRadians(camera.azimuth);
+    const double el = degreesToRadians(camera.elevation);
+    const double ce = std::cos(el);
+
+    if (zUp) {
+        return GfVec3d(ce * std::sin(az), -ce * std::cos(az), std::sin(el));
+    }
+
+    return GfVec3d(ce * std::sin(az), std::sin(el), ce * std::cos(az));
+}
+
+// The free camera's frame: back points from the pivot to the eye, up is the top of the view.
+// An axis view looks straight along its axis, with Top and Bottom upright as seen from the front.
+void
+freeViewBasis(const SceneViewportRenderer::FreeCamera& camera,
+              bool zUp,
+              GfVec3d* back,
+              GfVec3d* up)
+{
+    const GfVec3d u = stageUpAxis(zUp);
+    // The axis the front view looks back along: +Z when Y is up, -Y when Z is.
+    const GfVec3d front = zUp ? GfVec3d(0., -1., 0.) : GfVec3d(0., 0., 1.);
+    const GfVec3d x(1., 0., 0.);
+
+    *up = u;
+    switch (camera.viewMode) {
+    case SceneViewportRenderer::eViewModePerspective:
+    case SceneViewportRenderer::eViewModeOrthographic:
+        *back = freeEyeDirection(camera, zUp);
+        break;
+    case SceneViewportRenderer::eViewModeFront:
+        *back = front;
+        break;
+    case SceneViewportRenderer::eViewModeBack:
+        *back = -front;
+        break;
+    case SceneViewportRenderer::eViewModeRight:
+        *back = x;
+        break;
+    case SceneViewportRenderer::eViewModeLeft:
+        *back = -x;
+        break;
+    case SceneViewportRenderer::eViewModeTop:
+        *back = u;
+        *up = -front;
+        break;
+    case SceneViewportRenderer::eViewModeBottom:
+        *back = -u;
+        *up = front;
+        break;
+    }
 }
 
 /**
@@ -2265,7 +2331,7 @@ struct SceneViewportRenderer::Implementation {
 
     GfVec3d worldUp() const
     {
-        return zUp ? GfVec3d(0., 0., 1.) : GfVec3d(0., 1., 0.);
+        return stageUpAxis(zUp);
     }
 
     GfVec3d pivot() const
@@ -2273,62 +2339,15 @@ struct SceneViewportRenderer::Implementation {
         return GfVec3d(freeCamera.pivot[0], freeCamera.pivot[1], freeCamera.pivot[2]);
     }
 
-    // From the pivot towards the free camera's eye, unit length.
-    GfVec3d eyeDirection() const
-    {
-        const double az = degreesToRadians(freeCamera.azimuth);
-        const double el = degreesToRadians(freeCamera.elevation);
-        const double ce = std::cos(el);
-
-        if (zUp) {
-            return GfVec3d(ce * std::sin(az), -ce * std::cos(az), std::sin(el));
-        }
-
-        return GfVec3d(ce * std::sin(az), std::sin(el), ce * std::cos(az));
-    }
-
     bool isOrthographic() const
     {
         return freeCamera.viewMode != eViewModePerspective;
     }
 
-    // The free camera's frame: back points from the pivot to the eye, up is the top of the view.
-    // An orthographic view looks straight along its axis, with Top and Bottom upright as seen
-    // from the front.
     void viewBasis(GfVec3d* back,
                    GfVec3d* up) const
     {
-        const GfVec3d u = worldUp();
-        // The axis the front view looks back along: +Z when Y is up, -Y when Z is.
-        const GfVec3d front = zUp ? GfVec3d(0., -1., 0.) : GfVec3d(0., 0., 1.);
-        const GfVec3d x(1., 0., 0.);
-
-        *up = u;
-        switch (freeCamera.viewMode) {
-        case eViewModePerspective:
-            *back = eyeDirection();
-            break;
-        case eViewModeFront:
-            *back = front;
-            break;
-        case eViewModeBack:
-            *back = -front;
-            break;
-        case eViewModeRight:
-            *back = x;
-            break;
-        case eViewModeLeft:
-            *back = -x;
-            break;
-        case eViewModeTop:
-            *back = u;
-            *up = -front;
-            break;
-        case eViewModeBottom:
-            *back = -u;
-            *up = front;
-            break;
-        }
+        freeViewBasis(freeCamera, zUp, back, up);
     }
 
     /**
@@ -5446,6 +5465,8 @@ struct SceneViewportRenderer::Implementation {
         stats.limit = result.limit;
         stats.demoted = result.demotedCount;
         stats.culled = result.culledCount;
+        stats.exempt = result.exemptCount;
+        stats.exemptFaces = result.exemptFaces;
         stats.aloneOverLimit = result.aloneOverLimit.IsEmpty() ? std::string() : result.aloneOverLimit.GetString();
         stats.aloneOverLimitInstance = result.aloneOverLimitIsInstance ? (long long)result.aloneOverLimitInstance : -1;
         stats.hidden = filter ? filter->getBudgetHiddenCount() : 0;
@@ -6759,6 +6780,10 @@ SceneViewportRenderer::postDrawChange(const SceneDrawChange& change,
     if (posted) {
         postDrawDelta(delta, revealBatch, change.startedAt);
     }
+    // Forcing a row changes no rule, only what the budget may take, so it goes to the solve alone.
+    if (change.forced && _imp->boxes) {
+        _imp->boxes->setForcedRows(change.forced);
+    }
     if (!change.cancelledLoads.empty()) {
         cancelStageLoads(change.cancelledLoads);
     }
@@ -7898,6 +7923,7 @@ SceneViewportRenderer::setViewMode(ViewModeEnum mode)
     // Perspective (V) after an orthographic view starts from its angle.
     switch (mode) {
     case eViewModePerspective:
+    case eViewModeOrthographic:
         break;
     case eViewModeFront:
         _imp->freeCamera.azimuth = 0.;
@@ -8032,16 +8058,86 @@ SceneViewportRenderer::getViewPose(int width,
     }
     const FreeCamera& freeCamera = _imp->freeCamera;
     const double distance = std::max(freeCamera.distance, 1e-9);
-    GfVec3d back, up;
-    _imp->viewBasis(&back, &up);
-    GfMatrix4d view;
-    view.SetLookAt(_imp->pivot() + back * distance, _imp->pivot(), up);
-    storeMatrix(view.GetInverse(), pose->cameraToWorld);
+    freeCameraToWorld(freeCamera, _imp->zUp, pose->cameraToWorld);
     pose->orthographic = _imp->isOrthographic();
     const double tanHalf = std::tan(degreesToRadians(freeCamera.fovY) * 0.5);
     pose->viewHeight = pose->orthographic ? 2. * distance * tanHalf : 2. * tanHalf;
     _imp->freeClipRange(&pose->nearClip, &pose->farClip);
     pose->pivotDepth = distance;
+
+    return true;
+}
+
+void
+SceneViewportRenderer::freeCameraToWorld(const FreeCamera& camera,
+                                         bool zUp,
+                                         double cameraToWorld[16])
+{
+    const GfVec3d pivot(camera.pivot[0], camera.pivot[1], camera.pivot[2]);
+    GfVec3d back, up;
+    freeViewBasis(camera, zUp, &back, &up);
+    GfMatrix4d view;
+    view.SetLookAt(pivot + back * std::max(camera.distance, 1e-9), pivot, up);
+    storeMatrix(view.GetInverse(), cameraToWorld);
+}
+
+SceneViewportRenderer::FreeCamera
+SceneViewportRenderer::freeCameraFromPose(const CameraPose& pose,
+                                          bool zUp,
+                                          double orthographicFovY)
+{
+    GfMatrix4d cameraToWorld;
+    std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, cameraToWorld.GetArray());
+    const GfVec3d eye = cameraToWorld.ExtractTranslation();
+    const GfVec3d back = cameraToWorld.TransformDir(GfVec3d(0., 0., 1.)).GetNormalized();
+    const double depth = std::max(pose.pivotDepth, 1e-9);
+    const GfVec3d pivot = eye - back * depth;
+    FreeCamera camera;
+
+    camera.pivot[0] = pivot[0];
+    camera.pivot[1] = pivot[1];
+    camera.pivot[2] = pivot[2];
+    const GfVec3d stageUp = stageUpAxis(zUp);
+    const double sinElevation = std::max(-1., std::min(1., GfDot(back, stageUp)));
+    camera.elevation = std::max(kMinElevation, std::min(kMaxElevation, radiansToDegrees(std::asin(sinElevation))));
+    GfVec3d heading = back - stageUp * sinElevation;
+    if (std::abs(sinElevation) > std::sin(degreesToRadians(kMaxElevation))) {
+        // Looking nearly straight up or down, back's level part is too short to trust, and the
+        // heading lies in the camera's up: an unrolled view's up leans away from the eye when it
+        // looks down and towards it when it looks up.
+        const GfVec3d cameraUp = cameraToWorld.TransformDir(GfVec3d(0., 1., 0.));
+        heading = (cameraUp - stageUp * GfDot(cameraUp, stageUp)) * (sinElevation > 0. ? -1. : 1.);
+    }
+    camera.azimuth = radiansToDegrees(zUp ? std::atan2(heading[0], -heading[1]) : std::atan2(heading[0], heading[2]));
+    if (pose.orthographic) {
+        // An orthographic image does not depend on the eye's distance, so the field of view is
+        // kept and the distance gives the view height at the pivot.
+        camera.fovY = orthographicFovY;
+        camera.distance = pose.viewHeight * 0.5 / std::tan(degreesToRadians(orthographicFovY) * 0.5);
+        camera.viewMode = eViewModeOrthographic;
+    } else {
+        camera.distance = depth;
+        camera.fovY = radiansToDegrees(2. * std::atan(pose.viewHeight * 0.5));
+        camera.viewMode = eViewModePerspective;
+    }
+
+    return camera;
+}
+
+bool
+SceneViewportRenderer::adoptLookThrough()
+{
+    if (_imp->lookThrough.empty()) {
+        return true;
+    }
+    CameraPose pose;
+    bool busy = false;
+    if (getViewPose(1, 1, &pose, &busy)) {
+        setFreeCamera(freeCameraFromPose(pose, _imp->zUp, _imp->freeCamera.fovY));
+    } else if (busy) {
+        return false;
+    }
+    _imp->lookThrough.clear();
 
     return true;
 }
@@ -8144,10 +8240,15 @@ void
 SceneViewportRenderer::tumble(double azimuthDegrees,
                               double elevationDegrees)
 {
+    // Noted before the handoff, so that reveal steps holding the stage yield to the next event.
     _imp->noteCameraMoved();
-    _imp->lookThrough.clear();
-    // Tumbling an orthographic view leaves its axis.
-    _imp->freeCamera.viewMode = eViewModePerspective;
+    if (!adoptLookThrough()) {
+        return;
+    }
+    // Tumbling an axis view leaves its axis.
+    if (_imp->freeCamera.viewMode != eViewModeOrthographic) {
+        _imp->freeCamera.viewMode = eViewModePerspective;
+    }
     _imp->freeCamera.azimuth = std::fmod(_imp->freeCamera.azimuth + azimuthDegrees, 360.);
     _imp->freeCamera.elevation = std::max(kMinElevation, std::min(kMaxElevation, _imp->freeCamera.elevation + elevationDegrees));
 }
@@ -8182,8 +8283,11 @@ SceneViewportRenderer::pan(double dxPixels,
                            double dyPixels,
                            int viewHeight)
 {
+    // Noted before the handoff, so that reveal steps holding the stage yield to the next event.
     _imp->noteCameraMoved();
-    _imp->lookThrough.clear();
+    if (!adoptLookThrough()) {
+        return;
+    }
     GfVec3d back, viewUp;
     _imp->viewBasis(&back, &viewUp);
     const GfVec3d right = GfCross(viewUp, back).GetNormalized();
@@ -8200,8 +8304,11 @@ SceneViewportRenderer::pan(double dxPixels,
 void
 SceneViewportRenderer::dolly(double factor)
 {
+    // Noted before the handoff, so that reveal steps holding the stage yield to the next event.
     _imp->noteCameraMoved();
-    _imp->lookThrough.clear();
+    if (!adoptLookThrough()) {
+        return;
+    }
     if (factor > 0.) {
         _imp->freeCamera.distance = std::max(_imp->freeCamera.distance * factor, 1e-9);
     }
@@ -10332,6 +10439,21 @@ defaultKeyBinding(const char* actionID)
     return nullptr;
 }
 
+// The tab holding widget when k is the key that opens the node-creation menu, else null.
+ViewerTab*
+tabMenuKey(const QWidget* widget,
+           const QKeyEvent* k)
+{
+    for (QWidget* w = widget->parentWidget(); w; w = w->parentWidget()) {
+        if (ViewerTab* tab = dynamic_cast<ViewerTab*>(w)) {
+            // With the pointer over another panel the key belongs to that panel.
+            return (tab->isTabMenuKey(k) && tab->getGui() && (tab->getGui()->getKeyRoutingPanel() == tab)) ? tab : nullptr;
+        }
+    }
+
+    return nullptr;
+}
+
 bool
 matchesKeyBinding(const char* actionID,
                   Qt::KeyboardModifiers modifiers,
@@ -11314,6 +11436,8 @@ viewModeName(SceneViewportRenderer::ViewModeEnum mode)
         return "top";
     case SceneViewportRenderer::eViewModeBottom:
         return "bottom";
+    case SceneViewportRenderer::eViewModeOrthographic:
+        return "orthographic";
     }
 
     return "perspective";
@@ -15065,13 +15189,16 @@ struct DrawKey {
     SceneDrawStateEnum state;
     // Whether the state goes on the parents of the rows rather than on the rows.
     bool toParent;
+    // Whether the key sets the Geometry button's variant (SceneGraphModel::geometryVariant()) in
+    // place of state, so the key and the button set the same thing.
+    bool geometryVariant;
 };
 
 const DrawKey kDrawKeys[] = {
-    { kShortcutIDActionViewer3DDrawPassThrough, eSceneDrawStatePassThrough, false },
-    { kShortcutIDActionViewer3DDrawGeometry, eSceneDrawStateFull, false },
-    { kShortcutIDActionViewer3DDrawLoadAndDraw, eSceneDrawStateLoadAll, false },
-    { kShortcutIDActionViewer3DDrawParentBBox, eSceneDrawStateBBox, true },
+    { kShortcutIDActionViewer3DDrawPassThrough, eSceneDrawStatePassThrough, false, false },
+    { kShortcutIDActionViewer3DDrawGeometry, eSceneDrawStateFull, false, true },
+    { kShortcutIDActionViewer3DDrawGeometryLoad, eSceneDrawStateLoadAll, false, false },
+    { kShortcutIDActionViewer3DDrawParentBBox, eSceneDrawStateBBox, true, false },
 };
 
 const DrawKey*
@@ -17474,6 +17601,9 @@ SceneViewport::publishBudget()
     QString hud;
     if (on && (stats.serial != 0)) {
         hud = tr("Budget: %1 / %2 polys, %3 demoted, %4 culled").arg(stats.drawn).arg(stats.limit).arg(stats.demoted).arg(stats.culled);
+        if (stats.exempt != 0) {
+            hud += tr(", %1 forced").arg(stats.exempt);
+        }
         if (!stats.aloneOverLimit.empty()) {
             QString alone = QString::fromStdString(stats.aloneOverLimit);
             if (stats.aloneOverLimitInstance >= 0) {
@@ -17494,6 +17624,8 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("limit")] = QVariant::fromValue<qulonglong>(stats.limit);
     published[QString::fromUtf8("demoted")] = QVariant::fromValue<qulonglong>(stats.demoted);
     published[QString::fromUtf8("culled")] = QVariant::fromValue<qulonglong>(stats.culled);
+    published[QString::fromUtf8("exempt")] = QVariant::fromValue<qulonglong>(stats.exempt);
+    published[QString::fromUtf8("exemptFaces")] = QVariant::fromValue<qulonglong>(stats.exemptFaces);
     published[QString::fromUtf8("aloneOverLimit")] = QString::fromStdString(stats.aloneOverLimit);
     published[QString::fromUtf8("aloneOverLimitInstance")] = QVariant::fromValue<qlonglong>(stats.aloneOverLimitInstance);
     published[QString::fromUtf8("hidden")] = QVariant::fromValue<qulonglong>(stats.hidden);
@@ -18680,7 +18812,7 @@ SceneViewport::paintGL()
         // elevation and vertical field of view.
         const SceneViewportRenderer::FreeCamera& camera = _imp->renderer.getFreeCamera();
         setProperty("natronSceneFreeCamera", QVariantList { camera.pivot[0], camera.pivot[1], camera.pivot[2], camera.distance, camera.azimuth, camera.elevation, camera.fovY });
-        // A tumble turns an orthographic view to perspective.
+        // A tumble turns an axis view to perspective, and keeps an orthographic one.
         setProperty("natronSceneViewMode", QString::fromUtf8(viewModeName(camera.viewMode)));
         // Free navigation stops looking through a camera.
         setProperty("natronSceneLookThrough", QString::fromStdString(_imp->renderer.getLookThroughCamera()));
@@ -19952,7 +20084,7 @@ SceneViewport::event(QEvent* e)
             || (drawModeForKey(k->modifiers(), k->key()) >= 0) || matchesKeyBinding(kShortcutIDActionViewer3DShowGrid, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DShowGuides, k->modifiers(), k->key()) || (isTransformKey(k->modifiers(), k->key()) && offersTransformTool(transformToolForKey(k->modifiers(), k->key())))
             || matchesKeyBinding(kShortcutIDActionViewer3DSetSelectionOnNode, k->modifiers(), k->key())
-            || matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || drawKeyFor(k->modifiers(), k->key())
+            || matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || tabMenuKey(this, k) || drawKeyFor(k->modifiers(), k->key())
             || (pickwalkForKey(k->modifiers(), k->key()) >= 0)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
@@ -19968,7 +20100,7 @@ SceneViewport::event(QEvent* e)
     // QWidget::event() spends Tab on moving the focus before keyPressEvent() sees it.
     if (e->type() == QEvent::KeyPress) {
         QKeyEvent* k = static_cast<QKeyEvent*>(e);
-        if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key())) {
+        if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || tabMenuKey(this, k)) {
             keyPressEvent(k);
 
             return true;
@@ -20066,7 +20198,7 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         if (_imp->drawStates) {
             const QStringList selection = getSelection();
             const bool toParent = drawKey->toParent;
-            const SceneDrawStateEnum state = drawKey->state;
+            const SceneDrawStateEnum state = drawKey->geometryVariant ? SceneGraphModel::geometryVariant() : drawKey->state;
             // The rows are found as the edit runs, so the key never waits on an edit under way and
             // acts on the states the edits before it left.
             editDrawStates([selection, toParent, state](SceneDrawStates* states) {
@@ -20092,6 +20224,13 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     }
     if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, e->modifiers(), e->key())) {
         createFromSelection(getSelection());
+        e->accept();
+
+        return;
+    }
+    // Only reached when Create Node from Selection is not on this key.
+    if (ViewerTab* tab = tabMenuKey(this, e)) {
+        tab->launchTabMenu();
         e->accept();
 
         return;
@@ -20243,6 +20382,21 @@ SceneViewport::keyReleaseEvent(QKeyEvent* e)
         return;
     }
     e->ignore();
+}
+
+void
+SceneViewport::enterEvent(QEnterEvent* e)
+{
+    // The tab does not get its own enter event when the pointer comes in from one of its child
+    // widgets, so claim the hover focus from here as well.
+    for (QWidget* w = parentWidget(); w; w = w->parentWidget()) {
+        ViewerTab* tab = dynamic_cast<ViewerTab*>(w);
+        if (tab) {
+            tab->enterEventBase();
+            break;
+        }
+    }
+    QOpenGLWidget::enterEvent(e);
 }
 
 void

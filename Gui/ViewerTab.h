@@ -152,6 +152,18 @@ public:
      **/
     bool claimShortcutOverride(QKeyEvent* e);
 
+    /**
+     * @brief Whether e is the key that opens the node-creation menu, which the viewer's image
+     * answers as the node graph does.
+     **/
+    bool isTabMenuKey(const QKeyEvent* e) const;
+
+    /**
+     * @brief Opens the node-creation menu at the pointer over the node graph that holds the viewer
+     * node, for the graph's selection, as Tab does in the node graph.
+     **/
+    void launchTabMenu();
+
 private:
     // The overlay node's frame and position for a pointer event at pos; false when the event must not reach it.
     bool overlayTimeAndPosition(const NodePtr& node, const QPointF& pos, double* time, QPointF* transformPos, bool keepBehind = false);

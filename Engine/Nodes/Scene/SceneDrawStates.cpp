@@ -47,7 +47,7 @@ const int kNoRequest = -1;
 struct Frame {
     std::string path;
     FrameKindEnum kind;
-    // A Load + Draw above wants what is drawn here. Only a drawn frame is covered by a load with
+    // A Geometry (Load Payloads) above wants what is drawn here. Only a drawn frame is covered by a load with
     // descendants; a Pass Through row has left that load, so what its rows draw must be asked for anew.
     bool loading;
     // The row in this walk whose load covers this frame, or kNoRequest if that row is above the root.
@@ -170,9 +170,11 @@ descend(const Frame& parent,
         frame.kind = eFramePassThrough;
         break;
     case eSceneDrawStateFull:
+    case eSceneDrawStateFullForced:
         frame.kind = eFrameDrawn;
         break;
     case eSceneDrawStateLoadAll:
+    case eSceneDrawStateLoadAllForced:
         frame.kind = eFrameDrawn;
         frame.loading = true;
         break;
@@ -225,19 +227,65 @@ sceneDrawStateName(SceneDrawStateEnum state)
     case eSceneDrawStateFull:
         return "geometry";
     case eSceneDrawStateLoadAll:
-        return "loadAndDraw";
+        return "geometryLoad";
     case eSceneDrawStateHidden:
         return "hide";
+    case eSceneDrawStateFullForced:
+        return "geometryForced";
+    case eSceneDrawStateLoadAllForced:
+        return "geometryLoadForced";
     }
 
     return "";
+}
+
+const std::vector<SceneDrawStateEnum>&
+sceneDrawStateList()
+{
+    static const std::vector<SceneDrawStateEnum> states { eSceneDrawStateBBox, eSceneDrawStatePassThrough, eSceneDrawStateFull, eSceneDrawStateLoadAll,
+                                                          eSceneDrawStateHidden, eSceneDrawStateFullForced, eSceneDrawStateLoadAllForced };
+
+    return states;
+}
+
+bool
+sceneDrawStateIsGeometry(SceneDrawStateEnum state)
+{
+    const SceneDrawStateEnum unforced = sceneDrawStateUnforced(state);
+
+    return (unforced == eSceneDrawStateFull) || (unforced == eSceneDrawStateLoadAll);
+}
+
+bool
+sceneDrawStateLoadsPayloads(SceneDrawStateEnum state)
+{
+    return sceneDrawStateUnforced(state) == eSceneDrawStateLoadAll;
+}
+
+bool
+sceneDrawStateIsForced(SceneDrawStateEnum state)
+{
+    return (state == eSceneDrawStateFullForced) || (state == eSceneDrawStateLoadAllForced);
+}
+
+SceneDrawStateEnum
+sceneDrawStateUnforced(SceneDrawStateEnum state)
+{
+    switch (state) {
+    case eSceneDrawStateFullForced:
+        return eSceneDrawStateFull;
+    case eSceneDrawStateLoadAllForced:
+        return eSceneDrawStateLoadAll;
+    default:
+        return state;
+    }
 }
 
 bool
 sceneDrawStateFromName(const std::string& name,
                        SceneDrawStateEnum* state)
 {
-    for (SceneDrawStateEnum candidate : { eSceneDrawStateBBox, eSceneDrawStatePassThrough, eSceneDrawStateFull, eSceneDrawStateLoadAll, eSceneDrawStateHidden }) {
+    for (SceneDrawStateEnum candidate : sceneDrawStateList()) {
         if (name == sceneDrawStateName(candidate)) {
             *state = candidate;
 
@@ -327,10 +375,12 @@ SceneDrawStates::effectsUnder(const std::string& root,
                 effect.load = (direct || parent.loading) ? eLoadOwn : eLoadNone;
                 break;
             case eSceneDrawStateFull:
+            case eSceneDrawStateFullForced:
                 effect.rule = (parent.kind == eFrameDrawn) ? eRuleNone : eRuleDrawn;
                 effect.load = (parent.loading && !covered) ? eLoadWithDescendants : eLoadNone;
                 break;
             case eSceneDrawStateLoadAll:
+            case eSceneDrawStateLoadAllForced:
                 effect.rule = (parent.kind == eFrameDrawn) ? eRuleNone : eRuleDrawn;
                 effect.load = covered ? eLoadNone : eLoadWithDescendants;
                 break;
@@ -463,7 +513,7 @@ SceneDrawStates::applyRowEdit(const SceneDrawRowEdit& edit,
                 SceneDrawStateEnum ancestorState = eSceneDrawStateFull;
                 const bool found = lookUp(_states, _policy, ancestor, &ancestorState);
                 if (found ? stops(ancestorState) : (frame.kind == eFramePassThrough)) {
-                    _states[ancestor] = Stored { eSceneDrawStatePassThrough, false };
+                    putState(ancestor, Stored { eSceneDrawStatePassThrough, false });
                     ancestorState = eSceneDrawStatePassThrough;
                     frame = descend(frame, ancestor, true, ancestorState);
                 } else {
@@ -471,16 +521,19 @@ SceneDrawStates::applyRowEdit(const SceneDrawRowEdit& edit,
                 }
             }
         }
-        _states[edit.path] = Stored { edit.state, true };
+        putState(edit.path, Stored { edit.state, true });
         break;
     }
     case SceneDrawRowEdit::eKindClear:
-        _states.erase(edit.path);
+        eraseState(edit.path);
         break;
     case SceneDrawRowEdit::eKindClearBelow: {
         const StateMap::iterator first = _states.upper_bound(edit.path);
         StateMap::iterator last = first;
         while ((last != _states.end()) && isBelow(last->first, edit.path)) {
+            if (sceneDrawStateIsForced(last->second.state)) {
+                --_forcedSet;
+            }
             ++last;
         }
         _states.erase(first, last);
@@ -595,6 +648,7 @@ SceneDrawStates::clearAllStates()
     std::size_t visited = 0;
     const Effects before = effectsUnder("/", &visited);
     _states.clear();
+    _forcedSet = 0;
 
     return applyEdit("/", std::vector<std::string>(), before, visited);
 }
@@ -605,7 +659,18 @@ SceneDrawStates::setPolicyState(const std::string& path,
 {
     std::size_t visited = 0;
     const Effects before = effectsUnder(path, &visited);
-    _policy[path] = Policy { state, std::string() };
+    PolicyMap::iterator found = _policy.find(path);
+    if (found == _policy.end()) {
+        found = _policy.emplace(path, Policy { state, std::string() }).first;
+    } else {
+        if (sceneDrawStateIsForced(found->second.state)) {
+            --_forcedPolicy;
+        }
+        found->second = Policy { state, std::string() };
+    }
+    if (sceneDrawStateIsForced(state)) {
+        ++_forcedPolicy;
+    }
 
     return applyEdit(path, std::vector<std::string>(), before, visited);
 }
@@ -615,7 +680,13 @@ SceneDrawStates::clearPolicyState(const std::string& path)
 {
     std::size_t visited = 0;
     const Effects before = effectsUnder(path, &visited);
-    _policy.erase(path);
+    const PolicyMap::iterator found = _policy.find(path);
+    if (found != _policy.end()) {
+        if (sceneDrawStateIsForced(found->second.state)) {
+            --_forcedPolicy;
+        }
+        _policy.erase(found);
+    }
 
     return applyEdit(path, std::vector<std::string>(), before, visited);
 }
@@ -650,7 +721,15 @@ SceneDrawStates::replacePolicyStates(const PolicyStates& policy)
         return SceneDrawDelta();
     }
 
-    return editUnder(changed, std::vector<std::string>(), [this, &policy]() { _policy = policy; });
+    return editUnder(changed, std::vector<std::string>(), [this, &policy]() {
+        _policy = policy;
+        _forcedPolicy = 0;
+        for (const PolicyMap::value_type& row : _policy) {
+            if (sceneDrawStateIsForced(row.second.state)) {
+                ++_forcedPolicy;
+            }
+        }
+    });
 }
 
 bool
@@ -672,7 +751,7 @@ sceneAddDrawRuleMatch(const std::string& path,
                       const std::string& origin,
                       SceneDrawStates::PolicyStates* policy)
 {
-    if ((state == eSceneDrawStateFull) || (state == eSceneDrawStateLoadAll)) {
+    if (sceneDrawStateIsGeometry(state)) {
         // Whether the row above is a Pass Through row, whose unset children are boxes.
         bool passingThrough = false;
         for (const std::string& ancestor : ancestorsOf(path)) {
@@ -734,10 +813,81 @@ SceneDrawStates::resolve(const std::string& path) const
     return resolved;
 }
 
+SceneDrawStates::ForcedRows
+SceneDrawStates::forcedRows() const
+{
+    ForcedRows forced;
+    const PathLess less;
+    // The rows above the current one, each with whether it is forced.
+    std::vector<std::pair<std::string, bool>> above;
+    StateMap::const_iterator set = _states.begin();
+    PolicyMap::const_iterator policed = _policy.begin();
+    while ((set != _states.end()) || (policed != _policy.end())) {
+        const bool takeSet = (set != _states.end()) && ((policed == _policy.end()) || !less(policed->first, set->first));
+        const std::string& path = takeSet ? set->first : policed->first;
+        const bool isForced = sceneDrawStateIsForced(takeSet ? set->second.state : policed->second.state);
+        while (!above.empty() && !isBelow(path, above.back().first)) {
+            above.pop_back();
+        }
+        const bool parentForced = !above.empty() && above.back().second;
+        if (isForced != parentForced) {
+            forced[path] = isForced;
+        }
+        above.push_back(std::make_pair(path, isForced));
+        if (takeSet) {
+            if ((policed != _policy.end()) && (policed->first == path)) {
+                ++policed;
+            }
+            ++set;
+        } else {
+            ++policed;
+        }
+    }
+
+    return forced;
+}
+
 std::size_t
 SceneDrawStates::storedCount() const
 {
     return _states.size();
+}
+
+std::size_t
+SceneDrawStates::forcedCount() const
+{
+    return _forcedSet + _forcedPolicy;
+}
+
+void
+SceneDrawStates::putState(const std::string& path,
+                          const Stored& stored)
+{
+    StateMap::iterator found = _states.find(path);
+    if (found == _states.end()) {
+        found = _states.emplace(path, stored).first;
+    } else {
+        if (sceneDrawStateIsForced(found->second.state)) {
+            --_forcedSet;
+        }
+        found->second = stored;
+    }
+    if (sceneDrawStateIsForced(stored.state)) {
+        ++_forcedSet;
+    }
+}
+
+void
+SceneDrawStates::eraseState(const std::string& path)
+{
+    const StateMap::iterator found = _states.find(path);
+    if (found == _states.end()) {
+        return;
+    }
+    if (sceneDrawStateIsForced(found->second.state)) {
+        --_forcedSet;
+    }
+    _states.erase(found);
 }
 
 std::vector<SceneDrawLoadRequest>
@@ -774,6 +924,12 @@ SceneDrawStates::replaceSetStates(const std::vector<std::pair<std::string, Store
     std::size_t visited = 0;
     const Effects before = effectsUnder("/", &visited);
     _states = StateMap(states.begin(), states.end());
+    _forcedSet = 0;
+    for (const StateMap::value_type& row : _states) {
+        if (sceneDrawStateIsForced(row.second.state)) {
+            ++_forcedSet;
+        }
+    }
 
     return applyEdit("/", std::vector<std::string>(), before, visited);
 }
@@ -789,7 +945,7 @@ SceneDrawStates::mergeSetStates(const std::vector<std::pair<std::string, Stored>
 
     return editUnder(roots, std::vector<std::string>(), [this, &states]() {
         for (const std::pair<std::string, Stored>& state : states) {
-            _states[state.first] = state.second;
+            putState(state.first, state.second);
         }
     });
 }
@@ -799,7 +955,7 @@ SceneDrawStates::clearSetStates(const std::vector<std::string>& paths)
 {
     return editUnder(paths, std::vector<std::string>(), [this, &paths]() {
         for (const std::string& path : paths) {
-            _states.erase(path);
+            eraseState(path);
         }
     });
 }

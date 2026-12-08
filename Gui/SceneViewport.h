@@ -1283,6 +1283,10 @@ public:
     void getGeometryNoticeCounts(U64* removed,
                                  U64* added) const;
 
+    // GeoSceneIndex::dirtyCounts() of the Storm engine's native geometry, as points only, points and
+    // extent, xform only, topology and other.
+    std::array<U64, 5> getGeometryDirtyCounts() const;
+
     // The segments of the hovered prim's bounds box as resolved for the hover now; empty when
     // there is none. For scripts, through natronSceneHoverBox.
     std::vector<std::array<double, 3>> getHoverBoxSegments() const;
@@ -2441,6 +2445,7 @@ private:
     // Draws the composing status over what the framebuffer has, or the background if it has no scene.
     void paintComposingStatus();
     void noteBlankPaint();
+    void notePresent(const char* branch);
 
     // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
     enum StaleWorkEnum {

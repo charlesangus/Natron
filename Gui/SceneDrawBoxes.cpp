@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -36,6 +37,7 @@
 
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
@@ -48,6 +50,8 @@
 #include <pxr/base/gf/matrix3d.h>
 #include <pxr/base/gf/range3d.h>
 #include <pxr/base/gf/vec4d.h>
+#include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/boundable.h>
@@ -425,6 +429,193 @@ detailFaces(const GeoDetail& detail,
 
     return total;
 }
+
+// The points a points stand-in of @p detail draws: its gprims' points, with packed copies
+// flattened. A packed copy's own point is its pivot, which no gprim draws.
+U64
+detailPoints(const GeoDetail& detail,
+             int depth,
+             DetailFaces* known)
+{
+    const DetailFaces::const_iterator found = known->find(&detail);
+    if (found != known->end()) {
+        return found->second;
+    }
+    U64 total = U64(detail.pointCount());
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    for (GeoOffset primitive = 0; primitive < primitives.offsetSize(); ++primitive) {
+        if (!primitives.isLive(primitive) || (detail.primitiveType(primitive) != eGeoPrimitivePackedGeometry)) {
+            continue;
+        }
+        total -= (std::min)(total, U64(1));
+        if (depth < kMaxInstancerNesting) {
+            if (const GeoDetailConstPtr packed = geoPackedDetail(detail, primitive)) {
+                total += detailPoints(*packed, depth + 1, known);
+            }
+        }
+    }
+    known->emplace(&detail, total);
+
+    return total;
+}
+
+// What GeoSceneIndex serves each copy at in the viewport: a hidden copy does not draw, and a copy
+// drawn by a stand-in counts at the stand-in's cost, through a prototype of its own appended after
+// the instancer's, bounded as the full prototype is.
+void
+servedAtViewportLod(const std::vector<GeoSceneIndex::ViewportLodEnum>& lods,
+                    const std::vector<GeoDetailConstPtr>& packedOf,
+                    DetailFaces* knownPoints,
+                    SceneViewBudget::Instances* instances)
+{
+    const std::size_t prototypeCount = instances->prototypes.size();
+    std::map<std::pair<int, int>, int> standIns;
+    for (std::size_t index = 0; index < lods.size(); ++index) {
+        const int k = instances->protoIndices[index];
+        const GeoSceneIndex::ViewportLodEnum lod = lods[index];
+        if ((k < 0) || (std::size_t(k) >= prototypeCount) || (lod == GeoSceneIndex::eViewportLodFull)) {
+            continue;
+        }
+        if (lod == GeoSceneIndex::eViewportLodHidden) {
+            if (instances->mask.empty()) {
+                instances->mask.assign(lods.size(), true);
+            }
+            instances->mask[index] = false;
+            continue;
+        }
+        const auto made = standIns.emplace(std::make_pair(k, int(lod)), int(instances->prototypes.size()));
+        if (made.second) {
+            SceneViewBudget::Prototype standIn = instances->prototypes[std::size_t(k)];
+            if (lod == GeoSceneIndex::eViewportLodBox) {
+                // Twelve two-point curves, each counted as one segment.
+                standIn.faces = 12;
+            } else if (lod == GeoSceneIndex::eViewportLodCentroid) {
+                standIn.faces = 1;
+            } else {
+                standIn.faces = packedOf[std::size_t(k)] ? detailPoints(*packedOf[std::size_t(k)], 1, knownPoints) : 0;
+            }
+            instances->prototypes.push_back(standIn);
+        }
+        instances->protoIndices[index] = made.first->second;
+    }
+}
+
+void
+addInstances(const SceneViewBudget::Instances& instances,
+             std::size_t begin,
+             std::size_t end,
+             GfRange3d* range,
+             U64* faces)
+{
+    for (std::size_t index = begin; index < end; ++index) {
+        if (!instances.draws(index)) {
+            continue;
+        }
+        const SceneViewBudget::Prototype& prototype = instances.prototypes[std::size_t(instances.protoIndices[index])];
+        *faces += prototype.faces;
+        const GfMatrix4d toWorld = instances.instanceTransform(index);
+        if (prototype.bounded) {
+            range->UnionWith(GfBBox3d(GfRange3d(GfVec3d(prototype.min), GfVec3d(prototype.max)), toWorld).ComputeAlignedRange());
+        } else {
+            range->UnionWith(toWorld.Transform(GfVec3d(0.)));
+        }
+    }
+}
+
+void
+setInstancesBound(const SceneViewBudget::Instances& instances,
+                  const GfRange3d& range,
+                  U64 faces,
+                  SceneViewBudget::Unit* unit)
+{
+    unit->faces = faces;
+    if (range.IsEmpty()) {
+        const GfVec3f origin(instances.toWorld.ExtractTranslation());
+        unit->min = origin;
+        unit->max = origin;
+        unit->bounded = false;
+    } else {
+        unit->min = GfVec3f(range.GetMin());
+        unit->max = GfVec3f(range.GetMax());
+        unit->bounded = true;
+    }
+}
+
+template <typename T>
+void
+partitionValue(const GeoUsdValueMap& values,
+               const SdfPath& attribute,
+               T* out)
+{
+    const GeoUsdValueMap::const_iterator found = values.find(attribute);
+    if ((found != values.end()) && found->second.IsHolding<T>()) {
+        *out = found->second.UncheckedGet<T>();
+    }
+}
+
+// The arrays GeoSceneIndex serves the instancer partition with, shared rather than copied, placed
+// by the instancer's world transform. Each prototype is counted and bounded from the packed detail
+// its first instance embeds, which its prototype root draws untransformed.
+std::shared_ptr<SceneViewBudget::Instances>
+nativeInstances(const GeoUsdConvert& convert,
+                std::size_t partition,
+                const SdfPath& prefix,
+                DetailFaces* known)
+{
+    const SdfPath& path = convert.partitionPath(partition);
+    std::shared_ptr<SceneViewBudget::Instances> instances = std::make_shared<SceneViewBudget::Instances>();
+    instances->toWorld = GeoSceneIndex::convertWorld(convert, path);
+    if (const std::shared_ptr<const GeoUsdValueMap> values = convert.partitionValues(partition)) {
+        partitionValue(*values, path.AppendProperty(UsdGeomTokens->protoIndices), &instances->protoIndices);
+        partitionValue(*values, path.AppendProperty(UsdGeomTokens->positions), &instances->positions);
+        partitionValue(*values, path.AppendProperty(UsdGeomTokens->orientations), &instances->orientations);
+        partitionValue(*values, path.AppendProperty(UsdGeomTokens->scales), &instances->scales);
+    }
+    VtValue targets;
+    SdfPathVector roots;
+    if (convert.field(path.AppendProperty(UsdGeomTokens->prototypes), SdfFieldKeys->TargetPaths, &targets) && targets.IsHolding<SdfPathListOp>()) {
+        roots = targets.UncheckedGet<SdfPathListOp>().GetExplicitItems();
+    }
+    instances->prototypes.resize(roots.size());
+    std::vector<bool> found(roots.size(), false);
+    std::vector<GeoDetailConstPtr> packedOf(roots.size());
+    std::size_t remaining = roots.size();
+    const GeoDetail& detail = *convert.detail();
+    const std::vector<std::size_t>& primitives = convert.partitionPrimitives(partition);
+    const std::size_t count = (std::min)(primitives.size(), instances->protoIndices.size());
+    for (std::size_t index = 0; (index < count) && (remaining != 0); ++index) {
+        const int k = instances->protoIndices[index];
+        if ((k < 0) || (std::size_t(k) >= roots.size()) || found[std::size_t(k)]) {
+            continue;
+        }
+        found[std::size_t(k)] = true;
+        --remaining;
+        const GeoOffset primitive = GeoOffset(primitives[index]);
+        const GeoDetailConstPtr packed = geoPackedDetail(detail, primitive);
+        if (!packed) {
+            continue;
+        }
+        packedOf[std::size_t(k)] = packed;
+        SceneViewBudget::Prototype& prototype = instances->prototypes[std::size_t(k)];
+        prototype.faces = detailFaces(*packed, 1, known);
+        if (!packed->pointMap().empty() || !packed->primitiveMap().empty()) {
+            const GeoBounds bounds = geoPackedLocalBounds(detail, primitive);
+            prototype.min = GfVec3f(float(bounds.min[0]), float(bounds.min[1]), float(bounds.min[2]));
+            prototype.max = GfVec3f(float(bounds.max[0]), float(bounds.max[1]), float(bounds.max[2]));
+            prototype.bounded = true;
+        }
+    }
+    for (std::size_t k = 0; k < roots.size(); ++k) {
+        instances->prototypes[k].path = roots[k].ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix);
+    }
+    const std::vector<GeoSceneIndex::ViewportLodEnum> lods = GeoSceneIndex::instanceViewportLods(convert, partition);
+    if (lods.size() == instances->protoIndices.size()) {
+        DetailFaces knownPoints;
+        servedAtViewportLod(lods, packedOf, &knownPoints, instances.get());
+    }
+
+    return instances;
+}
 } // anon namespace
 
 bool
@@ -453,6 +644,21 @@ SceneDrawBoxes::nativeUnits(const GeoUsdConvert& convert,
         Unit unit;
         unit.path = convertPath.ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix);
         if (!nativeCounted(rules, unit.path)) {
+            continue;
+        }
+        if (kind == eGeoUsdPrimInstancer) {
+            std::shared_ptr<Instances> instances = nativeInstances(convert, partition, prefix, &known);
+            GfRange3d range;
+            U64 faces = 0;
+            for (std::size_t begin = 0; begin < instances->size(); begin += kInstanceChunk) {
+                if (cancelled && cancelled()) {
+                    return false;
+                }
+                addInstances(*instances, begin, (std::min)(begin + kInstanceChunk, instances->size()), &range, &faces);
+            }
+            setInstancesBound(*instances, range, faces, &unit);
+            unit.instances = std::move(instances);
+            units->push_back(std::move(unit));
             continue;
         }
         GeoBounds bounds;
@@ -2252,32 +2458,9 @@ SceneDrawBoxes::settleInstances(const Request& request,
             return false;
         }
         solveBudget();
-        const std::size_t end = (std::min)(begin + kInstanceChunk, size);
-        for (std::size_t index = begin; index < end; ++index) {
-            if (!instances.draws(index)) {
-                continue;
-            }
-            const Prototype& prototype = instances.prototypes[std::size_t(instances.protoIndices[index])];
-            faces += prototype.faces;
-            const GfMatrix4d toWorld = instances.instanceTransform(index);
-            if (prototype.bounded) {
-                range.UnionWith(GfBBox3d(GfRange3d(GfVec3d(prototype.min), GfVec3d(prototype.max)), toWorld).ComputeAlignedRange());
-            } else {
-                range.UnionWith(toWorld.Transform(GfVec3d(0.)));
-            }
-        }
+        addInstances(instances, begin, (std::min)(begin + kInstanceChunk, size), &range, &faces);
     }
-    unit->faces = faces;
-    if (range.IsEmpty()) {
-        const GfVec3f origin(instances.toWorld.ExtractTranslation());
-        unit->min = origin;
-        unit->max = origin;
-        unit->bounded = false;
-    } else {
-        unit->min = GfVec3f(range.GetMin());
-        unit->max = GfVec3f(range.GetMax());
-        unit->bounded = true;
-    }
+    setInstancesBound(instances, range, faces, unit);
 
     return true;
 } // SceneDrawBoxes::settleInstances

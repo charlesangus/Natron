@@ -649,6 +649,10 @@ public:
     /**
      * @brief Takes the built values of every partition of @p previous with the same path, kind
      * and signature. Call before any field query on this object. Returns how many it took.
+     * Of a mesh, curves or points partition not placed at its source that differs but has the
+     * same elements and topology, the next build reuses the arrays whose sources are unchanged,
+     * so a moved mesh rebuilds only its points and extent. Numeric attribute pages are compared
+     * byte for byte; string, dictionary and array attributes and groups by content hash.
      **/
     std::size_t adoptUnchangedPartitions(const GeoUsdConvert& previous);
 
@@ -697,6 +701,7 @@ public:
 
 private:
     struct Partition;
+    struct PartitionPages;
     struct SpecEntry;
     struct PropertyPlan;
 
@@ -777,6 +782,19 @@ private:
                      GeoUsdValueMap& values,
                      std::unordered_map<PXR_NS::TfToken, std::vector<double>, PXR_NS::TfToken::HashFunctor>* magnitudes = nullptr) const;
     U64 computeSignature(const Partition& partition) const;
+    // The signature without the content of the pages, groups and detail attributes it reads.
+    U64 structureSignature(const Partition& partition) const;
+    std::shared_ptr<const PartitionPages> partitionPages(const Partition& partition) const;
+    // Whether every page, group and detail attribute the partition reads holds what @p old's did
+    // in @p previous, given equal structure signatures.
+    bool samePagedInputs(const GeoUsdConvert& previous,
+                         const Partition& old,
+                         const Partition& partition) const;
+    // Fills partition.carried with old's values that a rebuild would produce unchanged.
+    void carryUnchangedValues(const GeoUsdConvert& previous,
+                              const Partition& old,
+                              const GeoUsdValueMap& oldValues,
+                              const Partition& partition) const;
     void visitPrim(const PXR_NS::SdfPath& path,
                    const std::function<bool(const PXR_NS::SdfPath&)>& visitor,
                    bool* stop) const;

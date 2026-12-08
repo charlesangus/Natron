@@ -178,6 +178,25 @@ public:
     static PXR_NS::GfMatrix4d convertWorld(const GeoUsdConvert& convert,
                                            const PXR_NS::SdfPath& convertPath);
 
+    /** @brief How an instance draws in the viewport: its prototype, or a stand-in, or nothing. */
+    enum ViewportLodEnum {
+        eViewportLodFull = 0,
+        eViewportLodPoints,
+        eViewportLodBox,
+        eViewportLodCentroid,
+        eViewportLodHidden,
+    };
+
+    /**
+     * @brief Per instance of the convert's instancer or native-instances partition @p partition,
+     * in protoIndices order, the level of detail it is served at: its prototype root's
+     * primvars:viewportlod or model:drawMode, then a native instance prim's own, then the packed
+     * primitive's viewportlod attribute. Empty when every instance is served in full. An instance
+     * whose prototype has no root prim is served in full unless hidden.
+     **/
+    static std::vector<ViewportLodEnum> instanceViewportLods(const GeoUsdConvert& convert,
+                                                             std::size_t partition);
+
     /**
      * @brief Serves @p next instead of the current convert. It first adopts the current convert's
      * unchanged partitions, so call it before any field query on @p next. Null serves nothing.
@@ -217,11 +236,37 @@ public:
     std::size_t addedNoticeCount() const;
 
     /**
+     * @brief Prims update() has dirtied since this scene index was made and sent to an observer,
+     * by what their locator set names. Dirties are only worked out while something observes.
+     **/
+    struct DirtyCounts {
+        // The set is exactly primvars/points.
+        std::size_t pointsOnly = 0;
+        // The set is exactly primvars/points and extent, what a move past the old bounds sends.
+        std::size_t pointsAndExtent = 0;
+        // The set is exactly xform.
+        std::size_t xform = 0;
+        // The set holds mesh or basis curves topology.
+        std::size_t topology = 0;
+        // Any other set.
+        std::size_t other = 0;
+    };
+    DirtyCounts dirtyCounts() const;
+
+    /**
      * @brief How many times update() has swapped the served convert. Unlike the notice counts it
      * rises for an edit that moves no prim, such as a radius, so a reader that cached a measure
      * of the served geometry knows to take it again. Any thread.
      **/
     std::size_t generation() const;
+
+    /**
+     * @brief Receives how long each phase of update() took, in milliseconds, by phase name:
+     * geoAdopt, geoSnapshot, geoValues, geoCompare and geoSend. Unset, update() reads no clock.
+     * Set it before the first update(); it is called on update()'s thread.
+     **/
+    using TimingCallback = std::function<void(const char* phase, double ms)>;
+    void setTimingCallback(TimingCallback callback);
 
     PXR_NS::HdSceneIndexPrim GetPrim(const PXR_NS::SdfPath& primPath) const override;
     PXR_NS::SdfPathVector GetChildPrimPaths(const PXR_NS::SdfPath& primPath) const override;
@@ -241,6 +286,12 @@ private:
     std::atomic<std::size_t> _removedNotices { 0 };
     std::atomic<std::size_t> _addedNotices { 0 };
     std::atomic<std::size_t> _generation { 0 };
+    std::atomic<std::size_t> _dirtyPointsOnly { 0 };
+    std::atomic<std::size_t> _dirtyPointsAndExtent { 0 };
+    std::atomic<std::size_t> _dirtyXform { 0 };
+    std::atomic<std::size_t> _dirtyTopology { 0 };
+    std::atomic<std::size_t> _dirtyOther { 0 };
+    TimingCallback _timing;
 };
 
 NATRON_NAMESPACE_EXIT

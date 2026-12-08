@@ -29,6 +29,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -229,6 +230,9 @@ fieldFile(const GeoUsdConvert& convert,
     return SdfAssetPath(file.GetAssetPath(), resolved);
 }
 
+// Reads a convert's partition values; update() passes one that charges the reads to geoValues.
+using ValuesReader = std::function<std::shared_ptr<const GeoUsdValueMap>(const GeoUsdConvert&, std::size_t)>;
+
 // The resolved files of the field prims update() has met, by convert path, each resolved once.
 using FieldFiles = std::unordered_map<SdfPath, SdfAssetPath, SdfPath::Hash>;
 
@@ -241,6 +245,7 @@ TfToken
 servedType(const GeoUsdConvert& convert,
            const SdfPath& path,
            const TfToken& usdType,
+           const ValuesReader& valuesOf,
            FieldFiles* files)
 {
     const TfToken type = hydraType(usdType);
@@ -259,7 +264,7 @@ servedType(const GeoUsdConvert& convert,
     if (type == openvdbAssetType()) {
         auto file = files->find(path);
         if (file == files->end()) {
-            file = files->emplace(path, fieldFile(*owner, owner->partitionValues(p).get(), path)).first;
+            file = files->emplace(path, fieldFile(*owner, valuesOf(*owner, p).get(), path)).first;
         }
         if (file->second.GetAssetPath().empty()) {
             return TfToken();
@@ -577,7 +582,8 @@ instanceTransforms(const GeoUsdConvert& convert,
 // options, converts to the same prims.
 std::map<SdfPath, U64>
 prototypeHashes(const GeoUsdConvert& convert,
-                std::size_t partition)
+                std::size_t partition,
+                const ValuesReader& valuesOf)
 {
     std::map<SdfPath, U64> hashes;
     const SdfPath instancer = convert.partitionPath(partition);
@@ -596,7 +602,7 @@ prototypeHashes(const GeoUsdConvert& convert,
             return hashes;
         }
         roots = targets.GetExplicitItems();
-        attributeAs(convert, convert.partitionValues(partition).get(), instancer.AppendProperty(UsdGeomTokens->protoIndices), &protoIndices);
+        attributeAs(convert, valuesOf(convert, partition).get(), instancer.AppendProperty(UsdGeomTokens->protoIndices), &protoIndices);
     }
     const std::vector<std::size_t>& primitives = convert.partitionPrimitives(partition);
     const std::size_t n = std::min(primitives.size(), protoIndices.size());
@@ -662,29 +668,21 @@ sameOptions(const GeoUsdConvertOptions& a,
     return a.rootPath == b.rootPath && a.packedMode == b.packedMode && a.defaultPointWidth == b.defaultPointWidth && a.inputScene == b.inputScene;
 }
 
-enum ViewportLodEnum {
-    eViewportLodFull = 0,
-    eViewportLodPoints,
-    eViewportLodBox,
-    eViewportLodCentroid,
-    eViewportLodHidden,
-};
-
 const char* const kViewportLodAttr = "viewportlod";
 
 const char*
-viewportLodName(ViewportLodEnum lod)
+viewportLodName(GeoSceneIndex::ViewportLodEnum lod)
 {
     switch (lod) {
-    case eViewportLodFull:
+    case GeoSceneIndex::eViewportLodFull:
         return "full";
-    case eViewportLodPoints:
+    case GeoSceneIndex::eViewportLodPoints:
         return "points";
-    case eViewportLodBox:
+    case GeoSceneIndex::eViewportLodBox:
         return "box";
-    case eViewportLodCentroid:
+    case GeoSceneIndex::eViewportLodCentroid:
         return "centroid";
-    case eViewportLodHidden:
+    case GeoSceneIndex::eViewportLodHidden:
         return "hidden";
     }
 
@@ -694,9 +692,9 @@ viewportLodName(ViewportLodEnum lod)
 // Leaves @p lod alone for an empty or unknown name, so the next source of the level can answer.
 bool
 parseViewportLod(std::string_view name,
-                 ViewportLodEnum* lod)
+                 GeoSceneIndex::ViewportLodEnum* lod)
 {
-    for (const ViewportLodEnum l : { eViewportLodFull, eViewportLodPoints, eViewportLodBox, eViewportLodCentroid, eViewportLodHidden }) {
+    for (const GeoSceneIndex::ViewportLodEnum l : { GeoSceneIndex::eViewportLodFull, GeoSceneIndex::eViewportLodPoints, GeoSceneIndex::eViewportLodBox, GeoSceneIndex::eViewportLodCentroid, GeoSceneIndex::eViewportLodHidden }) {
         if (name == viewportLodName(l)) {
             *lod = l;
 
@@ -712,7 +710,7 @@ parseViewportLod(std::string_view name,
 bool
 usdViewportLod(const GeoUsdConvert& convert,
                const SdfPath& path,
-               ViewportLodEnum* lod)
+               GeoSceneIndex::ViewportLodEnum* lod)
 {
     static const TfToken primvar("primvars:viewportlod");
     const SdfPath primvarPath = path.AppendProperty(primvar);
@@ -735,12 +733,12 @@ usdViewportLod(const GeoUsdConvert& convert,
     }
     // There are no card textures to draw, so cards fall back to the bounds they would sit on.
     if (drawMode == UsdGeomTokens->bounds || drawMode == UsdGeomTokens->cards) {
-        *lod = eViewportLodBox;
+        *lod = GeoSceneIndex::eViewportLodBox;
 
         return true;
     }
     if (drawMode == UsdGeomTokens->origin) {
-        *lod = eViewportLodCentroid;
+        *lod = GeoSceneIndex::eViewportLodCentroid;
 
         return true;
     }
@@ -756,6 +754,113 @@ mayHaveUsdViewportLod(const GeoUsdConvert& convert,
 
     return convert.hasSpec(path.AppendProperty(primvar)) || convert.hasSpec(path.AppendProperty(UsdGeomTokens->modelDrawMode));
 }
+
+// Each instance's level of detail, false and @p lods empty when every instance draws in full.
+// @p roots are the prototype roots' convert paths, empty where a root has no prim; @p instancePrims
+// the instance prims of native instances, else null; @p primitives the packed primitives of a
+// partition served at the top, else null. @p readProtoIndices is only called when some level is set.
+bool
+instanceLods(const GeoUsdConvert& c,
+             const SdfPathVector& roots,
+             const SdfPathVector* instancePrims,
+             const std::vector<std::size_t>* primitives,
+             const std::function<VtIntArray()>& readProtoIndices,
+             VtIntArray* protoIndices,
+             std::vector<GeoSceneIndex::ViewportLodEnum>* lods)
+{
+    lods->clear();
+    const GeoAttribute* detailLods = nullptr;
+    if (primitives && c.detail()) {
+        detailLods = c.detail()->findAttribute(eGeoAttribClassPrimitive, kViewportLodAttr);
+        if (detailLods && detailLods->storage() != eGeoStorageString) {
+            detailLods = nullptr;
+        }
+    }
+    const std::size_t prototypeCount = roots.size();
+    std::vector<GeoSceneIndex::ViewportLodEnum> rootLods(prototypeCount, GeoSceneIndex::eViewportLodFull);
+    bool any = detailLods != nullptr;
+    for (std::size_t k = 0; k < prototypeCount; ++k) {
+        if (!roots[k].IsEmpty() && usdViewportLod(c, roots[k], &rootLods[k])) {
+            any = any || rootLods[k] != GeoSceneIndex::eViewportLodFull;
+        }
+    }
+    if (!any && instancePrims) {
+        any = std::any_of(instancePrims->begin(), instancePrims->end(), [&](const SdfPath& p) {
+            return mayHaveUsdViewportLod(c, p);
+        });
+    }
+    if (!any) {
+        return false;
+    }
+
+    *protoIndices = readProtoIndices();
+    const std::size_t n = protoIndices->size();
+    const bool byPrimitive = detailLods && primitives->size() == n;
+    const bool byInstancePrim = instancePrims && instancePrims->size() == n;
+    lods->assign(n, GeoSceneIndex::eViewportLodFull);
+    bool split = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const int k = (*protoIndices)[i];
+        GeoSceneIndex::ViewportLodEnum lod = (k >= 0 && std::size_t(k) < prototypeCount) ? rootLods[std::size_t(k)] : GeoSceneIndex::eViewportLodFull;
+        if (byInstancePrim) {
+            usdViewportLod(c, (*instancePrims)[i], &lod);
+        }
+        if (byPrimitive) {
+            parseViewportLod(detailLods->getString((*primitives)[i]), &lod);
+        }
+        (*lods)[i] = lod;
+        split = split || lod != GeoSceneIndex::eViewportLodFull;
+    }
+    if (!split) {
+        lods->clear();
+    }
+
+    return split;
+} // instanceLods
+
+using TimingClock = std::chrono::steady_clock;
+
+double
+millisecondsSince(TimingClock::time_point start)
+{
+    return std::chrono::duration<double, std::milli>(TimingClock::now() - start).count();
+}
+
+// Reports one phase of update() when it ends or goes out of scope; reads no clock with no callback.
+class PhaseTimer {
+public:
+    PhaseTimer(const GeoSceneIndex::TimingCallback& callback,
+               const char* phase)
+        : _callback(callback)
+        , _phase(callback ? phase : nullptr)
+    {
+        if (_phase) {
+            _start = TimingClock::now();
+        }
+    }
+
+    PhaseTimer(const PhaseTimer&) = delete;
+    PhaseTimer& operator=(const PhaseTimer&) = delete;
+
+    ~PhaseTimer()
+    {
+        stop();
+    }
+
+    // Reports the phase less @p excludedMs spent in work reported under another phase.
+    void stop(double excludedMs = 0.)
+    {
+        if (_phase) {
+            _callback(_phase, millisecondsSince(_start) - excludedMs);
+            _phase = nullptr;
+        }
+    }
+
+private:
+    const GeoSceneIndex::TimingCallback& _callback;
+    const char* _phase;
+    TimingClock::time_point _start;
+};
 
 } // anon namespace
 
@@ -817,7 +922,7 @@ struct GeoSceneIndex::Snapshot {
     void gatherNested(const SdfPath& instancerPath,
                       const GfMatrix4d& toRoot,
                       const std::function<void(const SdfPath&, const SdfPath&, const GfMatrix4d&)>& gather) const;
-    void splitByViewportLod(const SdfPath& instancerPath);
+    void splitByViewportLod(const SdfPath& instancerPath, const ValuesReader& valuesOf);
 };
 
 HdContainerDataSourceHandle
@@ -917,76 +1022,48 @@ GeoSceneIndex::Snapshot::buildPrimvars(const Prim& prim,
 }
 
 void
-GeoSceneIndex::Snapshot::splitByViewportLod(const SdfPath& instancerPath)
+GeoSceneIndex::Snapshot::splitByViewportLod(const SdfPath& instancerPath,
+                                            const ValuesReader& valuesOf)
 {
     Prim& instancer = *prims.at(instancerPath);
     const GeoUsdConvert& c = *convert;
     const std::size_t prototypeCount = instancer.prototypes.size();
 
+    SdfPathVector roots(prototypeCount);
+    for (std::size_t k = 0; k < prototypeCount; ++k) {
+        if (const Prim* root = find(instancer.prototypes[k])) {
+            roots[k] = root->source;
+        }
+    }
     // The packed primitives of an instancer inside a prototype belong to the prototype's detail,
     // which is not the served one.
-    const GeoAttribute* detailLods = nullptr;
-    const std::vector<std::size_t>* primitives = nullptr;
-    if (instancer.instancer.IsEmpty() && instancer.partition >= 0 && c.detail()) {
-        detailLods = c.detail()->findAttribute(eGeoAttribClassPrimitive, kViewportLodAttr);
-        if (detailLods && detailLods->storage() != eGeoStorageString) {
-            detailLods = nullptr;
+    const bool top = instancer.instancer.IsEmpty() && instancer.partition >= 0 && c.detail();
+    const std::vector<std::size_t>* primitives = top ? &c.partitionPrimitives(std::size_t(instancer.partition)) : nullptr;
+    VtIntArray protoIndices;
+    std::vector<ViewportLodEnum> lods;
+    const bool split = instanceLods(c, roots, instancer.native ? &instancer.instances : nullptr, primitives, [&]() {
+        VtIntArray read;
+        if (instancer.native) {
+            read = instancer.protoIndices;
+        } else {
+            const std::shared_ptr<const GeoUsdValueMap> values = top ? valuesOf(c, std::size_t(instancer.partition)) : nullptr;
+            attributeAs(c, values.get(), instancer.source.AppendProperty(UsdGeomTokens->protoIndices), &read);
         }
-        primitives = &c.partitionPrimitives(std::size_t(instancer.partition));
-    }
-    std::vector<ViewportLodEnum> rootLods(prototypeCount, eViewportLodFull);
-    bool any = detailLods != nullptr;
-    for (std::size_t k = 0; k < prototypeCount; ++k) {
-        const Prim* root = find(instancer.prototypes[k]);
-        if (root && usdViewportLod(c, root->source, &rootLods[k])) {
-            any = any || rootLods[k] != eViewportLodFull;
-        }
-    }
-    if (!any && instancer.native) {
-        any = std::any_of(instancer.instances.begin(), instancer.instances.end(), [&](const SdfPath& p) {
-            return mayHaveUsdViewportLod(c, p);
-        });
-    }
-    if (!any) {
+
+        return read; }, &protoIndices, &lods);
+    if (!split) {
         return;
     }
-
-    VtIntArray protoIndices;
-    if (instancer.native) {
-        protoIndices = instancer.protoIndices;
-    } else {
-        const std::shared_ptr<const GeoUsdValueMap> values = instancer.instancer.IsEmpty() ? c.partitionValues(std::size_t(instancer.partition)) : nullptr;
-        attributeAs(c, values.get(), instancer.source.AppendProperty(UsdGeomTokens->protoIndices), &protoIndices);
-    }
     const std::size_t n = protoIndices.size();
-    const bool byPrimitive = detailLods && primitives->size() == n;
-    const bool byInstancePrim = instancer.native && instancer.instances.size() == n;
-    std::vector<ViewportLodEnum> lods(n, eViewportLodFull);
     // Ordered by prototype then level, so which instance first asks for a stand-in does not move
     // the stand-ins' slots.
     std::set<std::pair<int, int>> standIns;
-    bool split = false;
     for (std::size_t i = 0; i < n; ++i) {
         const int k = protoIndices[i];
         const bool valid = k >= 0 && std::size_t(k) < prototypeCount;
-        ViewportLodEnum lod = valid ? rootLods[std::size_t(k)] : eViewportLodFull;
-        if (byInstancePrim) {
-            usdViewportLod(c, instancer.instances[i], &lod);
+        if (valid && lods[i] != eViewportLodFull && lods[i] != eViewportLodHidden && find(instancer.prototypes[std::size_t(k)])) {
+            standIns.emplace(k, int(lods[i]));
         }
-        if (byPrimitive) {
-            parseViewportLod(detailLods->getString((*primitives)[i]), &lod);
-        }
-        lods[i] = lod;
-        if (lod == eViewportLodFull) {
-            continue;
-        }
-        split = true;
-        if (valid && lod != eViewportLodHidden && find(instancer.prototypes[std::size_t(k)])) {
-            standIns.emplace(k, int(lod));
-        }
-    }
-    if (!split) {
-        return;
     }
 
     std::map<std::pair<int, int>, int> slotOf;
@@ -1477,6 +1554,61 @@ GeoSceneIndex::convertWorld(const GeoUsdConvert& convert,
     return world;
 }
 
+std::vector<GeoSceneIndex::ViewportLodEnum>
+GeoSceneIndex::instanceViewportLods(const GeoUsdConvert& convert,
+                                    std::size_t partition)
+{
+    const SdfPath& path = convert.partitionPath(partition);
+    NativeInstancing native;
+    SdfPathVector roots;
+    const bool isNative = convert.partitionKind(partition) == eGeoUsdPrimNativeInstances;
+    if (isNative) {
+        if (!nativeInstancing(convert, path, &native)) {
+            return {};
+        }
+        roots = native.prototypes;
+    } else {
+        SdfPathListOp targets;
+        if (!fieldAs(convert, path.AppendProperty(UsdGeomTokens->prototypes), SdfFieldKeys->TargetPaths, &targets)) {
+            return {};
+        }
+        roots = targets.GetExplicitItems();
+    }
+    for (SdfPath& root : roots) {
+        if (!convert.hasSpec(root)) {
+            root = SdfPath();
+        }
+    }
+    VtIntArray protoIndices;
+    std::vector<ViewportLodEnum> lods;
+    const bool split = instanceLods(convert, roots, isNative ? &native.instances : nullptr, convert.detail() ? &convert.partitionPrimitives(partition) : nullptr, [&]() {
+        VtIntArray read;
+        if (isNative) {
+            read = native.protoIndices;
+        } else {
+            attributeAs(convert, convert.partitionValues(partition).get(), path.AppendProperty(UsdGeomTokens->protoIndices), &read);
+        }
+
+        return read; }, &protoIndices, &lods);
+    if (!split) {
+        return {};
+    }
+    // Snapshot::splitByViewportLod makes no stand-in for a prototype without a root prim.
+    bool any = false;
+    for (std::size_t i = 0; i < lods.size(); ++i) {
+        const int k = protoIndices[i];
+        if (lods[i] != eViewportLodHidden && k >= 0 && std::size_t(k) < roots.size() && roots[std::size_t(k)].IsEmpty()) {
+            lods[i] = eViewportLodFull;
+        }
+        any = any || lods[i] != eViewportLodFull;
+    }
+    if (!any) {
+        lods.clear();
+    }
+
+    return lods;
+} // GeoSceneIndex::instanceViewportLods
+
 HdSceneIndexPrim
 GeoSceneIndex::GetPrim(const SdfPath& primPath) const
 {
@@ -1530,9 +1662,22 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
     // Partition signatures hash the detail only, so they say nothing across differing options.
     const bool sameSource = next && before->convert && sameOptions(next->options(), before->convert->options());
     if (sameSource) {
+        const PhaseTimer adoptTimer(_timing, "geoAdopt");
         next->adoptUnchangedPartitions(*before->convert);
     }
 
+    double valuesMs = 0.;
+    const ValuesReader valuesOf = [&](const GeoUsdConvert& c, std::size_t partition) -> std::shared_ptr<const GeoUsdValueMap> {
+        if (!_timing) {
+            return c.partitionValues(partition);
+        }
+        const TimingClock::time_point start = TimingClock::now();
+        std::shared_ptr<const GeoUsdValueMap> values = c.partitionValues(partition);
+        valuesMs += millisecondsSince(start);
+
+        return values;
+    };
+    PhaseTimer snapshotTimer(_timing, "geoSnapshot");
     auto after = std::make_shared<Snapshot>();
     after->convert = next;
     after->prims.emplace(SdfPath::AbsoluteRootPath(), std::make_unique<Prim>());
@@ -1552,7 +1697,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
             if (partition >= 0 && servedKind(c.partitionKind(std::size_t(partition)))) {
                 TfToken usdType;
                 fieldAs(c, path, SdfFieldKeys->TypeName, &usdType);
-                const TfToken type = servedType(c, path, usdType, &fieldFiles);
+                const TfToken type = servedType(c, path, usdType, valuesOf, &fieldFiles);
                 NativeInstancing native;
                 if (hydraType(usdType).IsEmpty() && nativeInstancing(c, path, &native)) {
                     natives.emplace(path, std::move(native));
@@ -1579,7 +1724,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
             TfToken usdType;
             fieldAs(c, source, SdfFieldKeys->TypeName, &usdType);
             if (partition >= 0 && servedKind(c.partitionKind(std::size_t(partition)))) {
-                prim->type = servedType(c, source, usdType, &fieldFiles);
+                prim->type = servedType(c, source, usdType, valuesOf, &fieldFiles);
                 prim->partition = partition;
             }
             if (prim->type == openvdbAssetType()) {
@@ -1650,7 +1795,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
         }
         // Prototype roots follow their instancer in the walk above, so the split waits for them.
         for (const SdfPath& path : instancers) {
-            after->splitByViewportLod(path);
+            after->splitByViewportLod(path, valuesOf);
         }
         for (auto& entry : after->prims) {
             if (!entry.first.IsAbsoluteRootPath()) {
@@ -1659,6 +1804,8 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
         }
     }
 
+    snapshotTimer.stop(valuesMs);
+
     HdSceneIndexObserver::RemovedPrimEntries removed;
     HdSceneIndexObserver::AddedPrimEntries added;
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
@@ -1666,14 +1813,16 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
     // by traversal; dirtied locators matter to observers only.
     const bool observed = _IsObserved();
     {
+        PhaseTimer compareTimer(_timing, "geoCompare");
+        const double snapshotValuesMs = valuesMs;
         auto retyped = [&](const Prim& a, const Prim& b) {
             return a.type != b.type || (a.partition >= 0) != (b.partition >= 0) || a.source.IsEmpty() != b.source.IsEmpty() || a.instancer != b.instancer || a.prototypeRoot != b.prototypeRoot || a.native != b.native;
         };
         std::map<std::size_t, std::map<SdfPath, U64>> beforeHashes, afterHashes;
-        auto prototypeHash = [](std::map<std::size_t, std::map<SdfPath, U64>>& cache, const GeoUsdConvert& c, std::size_t partition, const SdfPath& root) {
+        auto prototypeHash = [&](std::map<std::size_t, std::map<SdfPath, U64>>& cache, const GeoUsdConvert& c, std::size_t partition, const SdfPath& root) {
             auto it = cache.find(partition);
             if (it == cache.end()) {
-                it = cache.emplace(partition, prototypeHashes(c, partition)).first;
+                it = cache.emplace(partition, prototypeHashes(c, partition, valuesOf)).first;
             }
             const auto h = it->second.find(root);
 
@@ -1735,7 +1884,16 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
                 const GeoUsdConvert& nc = *next;
                 const std::size_t op = std::size_t(a->partition), np = std::size_t(b.partition);
                 const bool inPrototype = !b.outerPrototype.IsEmpty();
-                bool changed = !sameSource || oc.partitionSignature(op) != nc.partitionSignature(np);
+                // Adopted values are the predecessor's own map, so identity answers without hashing
+                // the pages; the signatures only decide when the old values were never built.
+                bool changed = !sameSource;
+                if (!changed) {
+                    if (oc.isPartitionBuilt(op)) {
+                        changed = !nc.isPartitionBuilt(np) || valuesOf(nc, np) != valuesOf(oc, op);
+                    } else {
+                        changed = oc.partitionSignature(op) != nc.partitionSignature(np);
+                    }
+                }
                 if (changed && inPrototype && sameSource) {
                     // An instance change alters the instancer's signature, not its prototypes'.
                     const U64 h = prototypeHash(afterHashes, nc, np, b.outerPrototype);
@@ -1749,8 +1907,8 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
                         // Nothing read the old values, so there is nothing to compare them with.
                         locators.insert(partitionLocators(b.type));
                     } else {
-                        const std::shared_ptr<const GeoUsdValueMap> ov = inPrototype ? nullptr : oc.partitionValues(op);
-                        const std::shared_ptr<const GeoUsdValueMap> nv = inPrototype ? nullptr : nc.partitionValues(np);
+                        const std::shared_ptr<const GeoUsdValueMap> ov = inPrototype ? nullptr : valuesOf(oc, op);
+                        const std::shared_ptr<const GeoUsdValueMap> nv = inPrototype ? nullptr : valuesOf(nc, np);
                         std::set<TfToken> properties(a->properties.begin(), a->properties.end());
                         properties.insert(b.properties.begin(), b.properties.end());
                         for (const TfToken& property : properties) {
@@ -1784,8 +1942,13 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
                 dirtied.emplace_back(path, locators);
             }
         }
+        compareTimer.stop(valuesMs - snapshotValuesMs);
+        if (_timing) {
+            _timing("geoValues", valuesMs);
+        }
     }
 
+    const PhaseTimer sendTimer(_timing, "geoSend");
     if (beforeAdding && !added.empty()) {
         beforeAdding(added);
     }
@@ -1806,6 +1969,39 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
         _SendPrimsAdded(added);
     }
     if (!dirtied.empty()) {
+        std::size_t pointsOnly = 0, pointsAndExtent = 0, xform = 0, topology = 0, other = 0;
+        const HdDataSourceLocator points = HdPrimvarsSchema::GetPointsLocator();
+        const HdDataSourceLocator extent = HdExtentSchema::GetDefaultLocator();
+        const HdDataSourceLocator xformLocator = HdXformSchema::GetDefaultLocator();
+        const HdDataSourceLocator meshTopology = HdMeshSchema::GetTopologyLocator();
+        const HdDataSourceLocator curvesTopology = HdBasisCurvesSchema::GetTopologyLocator();
+        for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : dirtied) {
+            bool hasPoints = false, hasExtent = false, hasXform = false, hasTopology = false;
+            std::size_t count = 0;
+            for (const HdDataSourceLocator& l : entry.dirtyLocators) {
+                ++count;
+                hasPoints = hasPoints || l == points;
+                hasExtent = hasExtent || l == extent;
+                hasXform = hasXform || l == xformLocator;
+                hasTopology = hasTopology || l == meshTopology || l == curvesTopology;
+            }
+            if (hasTopology) {
+                ++topology;
+            } else if (hasPoints && count == 1) {
+                ++pointsOnly;
+            } else if (hasPoints && hasExtent && count == 2) {
+                ++pointsAndExtent;
+            } else if (hasXform && count == 1) {
+                ++xform;
+            } else {
+                ++other;
+            }
+        }
+        _dirtyPointsOnly += pointsOnly;
+        _dirtyPointsAndExtent += pointsAndExtent;
+        _dirtyXform += xform;
+        _dirtyTopology += topology;
+        _dirtyOther += other;
         _SendPrimsDirtied(dirtied);
     }
 }
@@ -1822,10 +2018,29 @@ GeoSceneIndex::addedNoticeCount() const
     return _addedNotices;
 }
 
+GeoSceneIndex::DirtyCounts
+GeoSceneIndex::dirtyCounts() const
+{
+    DirtyCounts counts;
+    counts.pointsOnly = _dirtyPointsOnly;
+    counts.pointsAndExtent = _dirtyPointsAndExtent;
+    counts.xform = _dirtyXform;
+    counts.topology = _dirtyTopology;
+    counts.other = _dirtyOther;
+
+    return counts;
+}
+
 std::size_t
 GeoSceneIndex::generation() const
 {
     return _generation;
+}
+
+void
+GeoSceneIndex::setTimingCallback(TimingCallback callback)
+{
+    _timing = std::move(callback);
 }
 
 NATRON_NAMESPACE_EXIT

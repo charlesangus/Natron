@@ -223,9 +223,17 @@ try:
                     return panel
         return None
 
+    def has_tab(panel, text):
+        for tabs in panel.findChildren(QTabWidget):
+            for i in range(tabs.count()):
+                if tabs.tabText(i).replace("&", "") == text:
+                    return True
+        return False
+
     def project_panel():
+        # The Variables rows are not built until the tab is first shown, so the tab itself identifies the panel.
         for panel in gt.widgets_of("DockablePanel"):
-            if panel.isVisible() and button_in(panel, "Edit variables...") is not None:
+            if panel.isVisible() and has_tab(panel, "Variables"):
                 return panel
         return None
 

@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -54,6 +55,8 @@
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/imaging/garch/glApi.h>
@@ -64,6 +67,8 @@
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
+#include "Engine/Nodes/Scene/TexelSplat.h"
+#include "Engine/RotoStrokeDabs.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GlInterop.h"
@@ -74,6 +79,7 @@
 #include "Engine/Nodes/Scene/LivePaintFeed.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Gpu/GpuTestDevice.h"
+#include "GpuPaintContext.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -2148,6 +2154,271 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
 }
 
 INSTANTIATE_TEST_CASE_P(Formats, LivePaintMipTest, ::testing::Values(false, true));
+
+namespace {
+    // Two strokes over a quad facing an orthographic camera, its st the whole of tile 1001.
+    const int kCarryTileSize = 256;
+
+    struct CarryScene {
+        std::vector<SceneRaster::TriangulatedMesh> targets;
+        std::vector<SceneRaster::TriangulatedMesh> occluders;
+        SceneRaster::ExplicitCamera camera;
+    };
+
+    CarryScene
+    carryScene()
+    {
+        CarryScene scene;
+        SceneRaster::TriangulatedMesh mesh;
+        mesh.path = SdfPath("/Quad");
+        const GfVec3f p[4] = { GfVec3f(-1, -1, 0), GfVec3f(1, -1, 0), GfVec3f(1, 1, 0), GfVec3f(-1, 1, 0) };
+        const GfVec2f st[4] = { GfVec2f(0, 0), GfVec2f(1, 0), GfVec2f(1, 1), GfVec2f(0, 1) };
+        const GfVec3f normal(0, 0, 1);
+        for (const GfVec3f& point : p) {
+            mesh.worldPoints.push_back(point);
+        }
+        const int order[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+        for (const auto& triangle : order) {
+            mesh.triangles.push_back(GfVec3i(triangle[0], triangle[1], triangle[2]));
+            mesh.faceIndices.push_back(0);
+            mesh.normals.push_back(normal);
+            mesh.hasSt.push_back(1);
+            for (int k : triangle) {
+                mesh.st.push_back(st[k]);
+            }
+        }
+        scene.targets.push_back(mesh);
+        scene.camera.cameraToWorld[14] = 5.;
+        scene.camera.viewHeight = 2.4;
+        scene.camera.aspect = 1.;
+        scene.camera.orthographic = true;
+
+        return scene;
+    }
+
+    // The stroke through path as it grows, a few points at a time.
+    std::vector<TexelSplat::Stroke>
+    carryStages(const TexelSplat::PaintView& view,
+                const std::vector<GfVec3d>& path,
+                const float (&colour)[3])
+    {
+        std::vector<Point> projected;
+        for (const GfVec3d& p : path) {
+            Point point;
+            EXPECT_TRUE(view.project(p, &point.x, &point.y));
+            projected.push_back(point);
+        }
+        RotoStrokeDabs::StrokePoints line;
+        for (std::size_t i = 0; i + 1 < projected.size(); ++i) {
+            for (int k = 0; k < 4; ++k) {
+                const double t = k / 4.;
+                Point point;
+                point.x = projected[i].x + t * (projected[i + 1].x - projected[i].x);
+                point.y = projected[i].y + t * (projected[i + 1].y - projected[i].y);
+                line.push_back(std::make_pair(point, 1.));
+            }
+        }
+        line.push_back(std::make_pair(projected.back(), 1.));
+
+        TexelSplat::Stroke stroke;
+        stroke.type = eRotoStrokeTypeSolid;
+        stroke.brush.brushSizePixel = 0.5 / view.worldPerUnit(path.front());
+        stroke.brush.brushHardness = 0.5;
+        stroke.brush.brushSpacing = 0.1;
+        stroke.opacity = 0.8;
+        std::copy(colour, colour + 3, stroke.color);
+        std::vector<TexelSplat::Stroke> stages;
+        for (std::size_t n = 2;; n = std::min(n + 3, line.size())) {
+            stroke.points = RotoStrokeDabs::Strokes(1, RotoStrokeDabs::StrokePoints(line.begin(), std::next(line.begin(), (std::ptrdiff_t)n)));
+            stages.push_back(stroke);
+            if (n == line.size()) {
+                break;
+            }
+        }
+
+        return stages;
+    }
+
+    typedef std::vector<GfHalf> CarryTile;
+
+    // Every texel of the tile as the pages store it, rgba then touched.
+    void
+    readCarryTile(TexelPages& pages,
+                  CarryTile* tile)
+    {
+        tile->clear();
+        const int side = kCarryTileSize / TexelPages::kPageSize;
+        for (int py = 0; py < side; ++py) {
+            for (int px = 0; px < side; ++px) {
+                TexelPages::PageKey key;
+                key.px = px;
+                key.py = py;
+                TexelPages::PageData page;
+                std::string error;
+                ASSERT_TRUE(pages.read(key, &page, &error)) << error;
+                std::vector<GfHalf> halves;
+                TexelPages::pack(page, &halves);
+                tile->insert(tile->end(), halves.begin(), halves.end());
+            }
+        }
+    }
+
+    // Texels whose bits differ, the first few reported.
+    int
+    carryDiffers(const CarryTile& expected,
+                 const CarryTile& got,
+                 const char* what)
+    {
+        int count = 0;
+        EXPECT_EQ(expected.size(), got.size()) << what;
+        for (std::size_t i = 0; i < std::min(expected.size(), got.size()); ++i) {
+            if ((expected[i].bits() != got[i].bits()) && (count++ < 8)) {
+                ADD_FAILURE() << what << ": half " << i << " is " << float(got[i]) << ", not " << float(expected[i]);
+            }
+        }
+
+        return count;
+    }
+
+    struct HeldPenUp {
+        HeldPenUp() { TexelSplat::LiveStroke::holdPenUpReadbackForTests(true); }
+        ~HeldPenUp() { TexelSplat::LiveStroke::holdPenUpReadbackForTests(false); }
+    };
+} // anonymous namespace
+
+// LiveStroke on the application's GPU context, forced onto the CPU device when the context refuses it.
+class GpuPaintCarryTest : public gputest::SkippableTest {
+protected:
+    void SetUp() override
+    {
+        _context.reset(new GpuPaintContext());
+        if (!_context->active()) {
+            GPUTEST_SKIP_TEST() << "no GPU context that can draw float and visibility attachments";
+        }
+        std::string error;
+        ASSERT_TRUE(_index.build(_scene.targets, _scene.occluders, 1, &error)) << error;
+        ASSERT_TRUE(_view.init(_scene.camera, &error)) << error;
+        _coverage.reset(new TexelSplat::Coverage(_index, kCarryTileSize));
+    }
+
+    void TearDown() override
+    {
+        TexelSplat::LiveStroke::holdPenUpReadbackForTests(false);
+        _coverage.reset();
+        _context.reset();
+        _check.expectClean("the test");
+    }
+
+    std::unique_ptr<TexelPages> makePages()
+    {
+        const TexelPages::BaseFill grey = [](int, int, const RectI& texels, float* rgba, std::string*) {
+            std::fill_n(rgba, (std::size_t)texels.width() * (std::size_t)texels.height() * 4, 0.5f);
+
+            return true;
+        };
+
+        return std::unique_ptr<TexelPages>(new TexelPages(kCarryTileSize, grey, std::size_t(1) << 28));
+    }
+
+    // Lays stroke a (0) or b (1) stage by stage, every stage but the last held on the device, and takes
+    // its journal.
+    void lay(int which,
+             TexelPages* pages,
+             const std::shared_ptr<TexelSplat::DeviceCache>& cache,
+             std::vector<TexelPages::Snapshot>* journal,
+             TexelSplat::DeviceStats* stats)
+    {
+        const float colours[2][3] = { { 0.9f, 0.35f, 0.15f }, { 0.1f, 0.6f, 0.95f } };
+        const std::vector<GfVec3d> paths[2] = {
+            { GfVec3d(-0.7, -0.5, 0.), GfVec3d(0., 0.3, 0.), GfVec3d(0.6, -0.2, 0.), GfVec3d(0.75, 0.6, 0.) },
+            { GfVec3d(-0.6, 0.6, 0.), GfVec3d(0., 0.3, 0.), GfVec3d(0.5, -0.6, 0.) },
+        };
+        const std::vector<TexelSplat::Stroke> stages = carryStages(_view, paths[which], colours[which]);
+        ASSERT_GT(stages.size(), 2u);
+        TexelSplat::Context context;
+        context.index = &_index;
+        context.coverage = _coverage.get();
+        context.camera = _scene.camera;
+        context.footprint = TexelSplat::eFootprintView;
+        context.pages = pages;
+        context.depthBias = 0.01;
+        context.threads = 4;
+        context.gpu = true;
+        context.device = cache;
+        TexelSplat::LiveStroke live;
+        std::string error;
+        for (std::size_t i = 0; i < stages.size(); ++i) {
+            context.holdOnDevice = i + 1 < stages.size();
+            ASSERT_TRUE(live.paint(context, stages[i], &error)) << "stroke " << which << ", stage " << i << ": " << error;
+        }
+        EXPECT_EQ(TexelSplat::eBackendGpu, live.backend()) << live.fallbackReason();
+        *stats = live.deviceStats();
+        *journal = live.takeJournal();
+    }
+
+    CarryScene _scene = carryScene();
+    PaintMeshIndex _index;
+    TexelSplat::PaintView _view;
+    std::unique_ptr<TexelSplat::Coverage> _coverage;
+    gputest::ValidationCheck _check;
+
+private:
+    std::unique_ptr<GpuPaintContext> _context;
+};
+
+// Stroke A ends still held on a shared device; B then paints over A's pages there. Neither reads a page
+// back before its pen-up, B journals A's pages from the device as A left them, both land in the pages
+// exactly as when A is read back at its own pen-up, and undoing B then A puts every texel back.
+GPU_TEST_F(GpuPaintCarryTest, UndoCarriedStrokes)
+{
+    CarryTile initial;
+    CarryTile afterA;
+    CarryTile afterB;
+    {
+        std::unique_ptr<TexelPages> pages = makePages();
+        const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+        std::vector<TexelPages::Snapshot> journal;
+        TexelSplat::DeviceStats stats;
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &initial));
+        ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterA));
+        ASSERT_NO_FATAL_FAILURE(lay(1, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterB));
+    }
+    ASSERT_FALSE(std::equal(initial.begin(), initial.end(), afterA.begin(), afterA.end(),
+                            [](const GfHalf& a, const GfHalf& b) { return a.bits() == b.bits(); }))
+        << "stroke A paints";
+
+    std::unique_ptr<TexelPages> pages = makePages();
+    const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+    std::vector<TexelPages::Snapshot> journalA;
+    std::vector<TexelPages::Snapshot> journalB;
+    TexelSplat::DeviceStats statsA;
+    TexelSplat::DeviceStats statsB;
+    {
+        const HeldPenUp held;
+        ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journalA, &statsA));
+    }
+    CarryTile got;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(initial, got, "the pages while A is held on the device"));
+    ASSERT_NO_FATAL_FAILURE(lay(1, pages.get(), cache, &journalB, &statsB));
+    EXPECT_EQ(0u, statsA.readBacks);
+    EXPECT_EQ(0u, statsA.heldReadBacks);
+    EXPECT_EQ(0u, statsB.heldReadBacks);
+    EXPECT_GT(statsB.readBacks, 0u) << "B reads its pages back at its pen-up";
+    EXPECT_GT(statsB.pagesJournalled, 0u) << "B journals A's pages from the device";
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterB, got, "A and B"));
+
+    std::string error;
+    ASSERT_TRUE(pages->restore(journalB, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterA, got, "B undone"));
+    ASSERT_TRUE(pages->restore(journalA, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(initial, got, "A undone"));
+}
 } // namespace
 
 #endif // NATRON_HAVE_GPU

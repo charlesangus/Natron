@@ -1044,6 +1044,26 @@ TexelPages::restore(const std::vector<Snapshot>& snapshots,
 }
 
 bool
+TexelPages::snapshotOf(const PageKey& key,
+                       const PageData& page,
+                       Snapshot* snapshot,
+                       std::string* error)
+{
+    if ((page.rgba.size() != (std::size_t)kPageTexels * 4) || (page.touched.size() != (std::size_t)kPageTexels)) {
+        return fail(error, "A paint page is malformed.");
+    }
+    if (_imp->texelsOf(key).isNull()) {
+        return fail(error, "A paint page lies outside its tile.");
+    }
+    std::vector<GfHalf> halves;
+    toHalves(page, &halves);
+    snapshot->key = key;
+    snapshot->page = makePage(_imp->budget, _imp->spill, false, std::move(halves));
+
+    return _imp->budget->balance(error);
+}
+
+bool
 TexelPages::exportTile(int tile,
                        int plane,
                        float* rgba,

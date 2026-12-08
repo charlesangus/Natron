@@ -2055,6 +2055,8 @@ namespace {
     // Past this many pages a shared painter's surface map is drawn again for the next stroke rather than kept.
     const std::size_t kKeptSurfacePages = 2048;
 
+    std::atomic<bool> gHoldPenUpReadback { false };
+
     /**
      * A painter on the application's device, a stroke's own or shared by a DeviceCache's. A stroke
      * stays alive between updates, so the runtime's loss and teardown let go of its painter rather
@@ -2073,6 +2075,11 @@ namespace {
         std::uint64_t meshBuild = 0;
         // The stroke whose pages the device holds, 0 for none.
         std::uint64_t pagesOwner = 0;
+        // Pages a settled stroke left on the device that newerPages has not taken yet. A stroke on
+        // newerPages takes them over with the device and journals each before it lays on it; any other
+        // reads them back into newerPages first.
+        std::set<TexelPages::PageKey> newer;
+        TexelPages* newerPages = nullptr;
         // Context::releasingDevice of the last stroke that handed its paint on.
         std::function<void()> releasing;
 
@@ -2094,6 +2101,38 @@ namespace {
             meshIndex = nullptr;
             meshBuild = 0;
             pagesOwner = 0;
+            newer.clear();
+            newerPages = nullptr;
+        }
+
+        // Under mutex. Reads newer back into newerPages, unless the paint is gone or a teardown stops it,
+        // and leaves the paint without a stop.
+        void syncNewer()
+        {
+            if (paint && newerPages && !newer.empty()) {
+                paint->setStop([this]() { return yielding.load(); });
+                const std::vector<TexelPages::PageKey> keys(newer.begin(), newer.end());
+                std::vector<gpu::GpuTexelPaint::PageKey> deviceKeys;
+                for (const TexelPages::PageKey& key : keys) {
+                    deviceKeys.push_back(TexelSplatDevice::pageKey(key));
+                }
+                std::vector<float> data;
+                std::vector<std::uint8_t> laid;
+                if (paint->readPages(deviceKeys, data, laid).ok()) {
+                    for (std::size_t i = 0; i < keys.size(); ++i) {
+                        if (!laid[i]) {
+                            continue;
+                        }
+                        TexelPages::PageData page;
+                        TexelSplatDevice::fromFloats(data.data() + i * (std::size_t)gpu::GpuTexelPaint::kPageFloats, &page);
+                        std::string error;
+                        (void)newerPages->write(keys[i], page, &error);
+                    }
+                }
+                paint->setStop(nullptr);
+            }
+            newer.clear();
+            newerPages = nullptr;
         }
     };
 
@@ -2165,10 +2204,12 @@ namespace {
     class DeviceTally {
     public:
         DeviceTally(const DevicePaint& paint,
-                    DeviceStats* stats)
+                    DeviceStats* stats,
+                    bool held)
             : _paint(paint)
             , _start(paint.counters())
             , _stats(stats)
+            , _held(held)
         {
         }
 
@@ -2184,12 +2225,18 @@ namespace {
             _stats->pagesUploaded += now.pagesUploaded - _start.pagesUploaded;
             _stats->pagesReadBack += now.pagesReadBack - _start.pagesReadBack;
             _stats->composeAroundPagesRead += now.belowPagesRead - _start.belowPagesRead;
+            _stats->readBacks += now.readBacks - _start.readBacks;
+            if (_held) {
+                _stats->heldReadBacks += now.readBacks - _start.readBacks;
+            }
+            _stats->pagesJournalled += now.pagesJournalled - _start.pagesJournalled;
         }
 
     private:
         const DevicePaint& _paint;
         const DevicePaint::Counters _start;
         DeviceStats* _stats;
+        bool _held;
     };
 
     enum DeviceOutcomeEnum {
@@ -2355,6 +2402,7 @@ struct LiveStroke::Implementation {
     void dropOwnPages()
     {
         if (device->paint && (device->pagesOwner == id)) {
+            device->syncNewer();
             device->paint->dropPages();
             device->pagesOwner = 0;
         }
@@ -2389,7 +2437,7 @@ struct LiveStroke::Implementation {
     {
         std::vector<PageKey> first;
         for (const Out& out : outs) {
-            if (out.laid && !written.count(out.key)) {
+            if (out.laid && !written.count(out.key) && !carriedOuts.count(out.key)) {
                 first.push_back(out.key);
             }
         }
@@ -2490,6 +2538,54 @@ struct LiveStroke::Implementation {
         releaseDevice();
     }
 
+    bool held(const Context& now) const
+    {
+        return now.holdOnDevice || gHoldPenUpReadback.load();
+    }
+
+    // Under device->mutex. Journals the pages another stroke left on the device, keys, from their copies
+    // there: one that stroke laid on as it left it, any other as the pages hold it.
+    bool journalCarried(const Context& now,
+                        const PageSource& before,
+                        const std::vector<PageKey>& keys,
+                        const std::vector<float>& data,
+                        const std::vector<std::uint8_t>& laid,
+                        std::string* error)
+    {
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            device->newer.erase(keys[i]);
+        }
+        std::map<PageKey, Written> added;
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            Written& entry = added[keys[i]];
+            if (laid[i]) {
+                PageData page;
+                TexelSplatDevice::fromFloats(data.data() + i * (std::size_t)DevicePaint::kPageFloats, &page);
+                if (!now.pages->snapshotOf(keys[i], page, &entry.journal, error)) {
+                    return false;
+                }
+                continue;
+            }
+            std::vector<TexelPages::Snapshot> snapshot;
+            if (!now.pages->snapshot(std::vector<PageKey>(1, keys[i]), &snapshot, error)) {
+                return false;
+            }
+            entry.journal = std::move(snapshot[0]);
+            if (!entry.journal.page) {
+                PageData pre;
+                if (!before.read(keys[i], &pre, error)) {
+                    return false;
+                }
+                TexelPages::pack(pre, &entry.base);
+            }
+        }
+        for (std::pair<const PageKey, Written>& entry : added) {
+            written[entry.first] = std::move(entry.second);
+        }
+
+        return !now.beforeWrite || now.beforeWrite(keys, error);
+    }
+
     // Lays the dabs the device does not hold yet and, unless the context holds them there, reads back
     // the pages the stroke changed, as outs.
     DeviceOutcomeEnum layDevice(const Setup& s,
@@ -2508,13 +2604,26 @@ struct LiveStroke::Implementation {
 
             return eDeviceFailed;
         }
-        const DeviceTally tally(*paint, &deviceStats);
+        const bool hold = held(now);
+        const DeviceTally tally(*paint, &deviceStats, hold);
         DevicePainter* const painter = device.get();
-        const bool hold = now.holdOnDevice;
         if (now.laidOnDevice) {
             device->releasing = now.releasingDevice;
         }
-        paint->setStop([&s, painter]() { return painter->yielding.load() || s.cancelled(); });
+        carriedOuts.clear();
+        // A fresh stroke on the pages the last one left on the device starts from them as they are there.
+        // Any other start reads them back first.
+        const bool resized = paint->tileSize() != s.size;
+        const bool restart = resized || (device->pagesOwner != id) || !startsWith(walked, deviceDabs, sameDab);
+        bool inherit = false;
+        if (restart && !device->newer.empty()) {
+            inherit = !resized && (device->pagesOwner == 0) && deviceDabs.empty() && written.empty() && (device->newerPages == now.pages);
+            if (!inherit) {
+                device->syncNewer();
+            }
+        }
+        const std::function<bool()> stop = [&s, painter]() { return painter->yielding.load() || s.cancelled(); };
+        paint->setStop(stop);
         struct StopGuard {
             DevicePaint* paint;
             ~StopGuard() { paint->setStop(nullptr); }
@@ -2523,6 +2632,11 @@ struct LiveStroke::Implementation {
         // teardown sends the stroke to the CPU. Either way the device's pages no longer follow
         // deviceDabs, so the next call lays the stroke on it afresh.
         const auto failed = [&]() {
+            // The pages left by another stroke hold none of this one's dabs, as the batches that lay on
+            // them are never stopped, so they are read back before the restart drops them.
+            if (device->pagesOwner == id) {
+                device->syncNewer();
+            }
             device->pagesOwner = 0;
             if ((status->result == VK_INCOMPLETE) && s.cancelled()) {
                 return eDeviceStopped;
@@ -2563,9 +2677,12 @@ struct LiveStroke::Implementation {
         if (!status->ok()) {
             return failed();
         }
-        const bool resized = paint->tileSize() != s.size;
         paint->setTileSize(s.size);
-        if (resized || (device->pagesOwner != id) || !startsWith(walked, deviceDabs, sameDab)) {
+        if (inherit) {
+            device->pagesOwner = id;
+            device->newerPages = now.pages;
+            pending.insert(device->newer.begin(), device->newer.end());
+        } else if (restart) {
             paint->dropPages();
             if (device->pagesOwner != id) {
                 // Another stroke's surface map may hold far more pages than this one reaches.
@@ -2680,11 +2797,31 @@ struct LiveStroke::Implementation {
             // Unless held, the last batch reads back every page the stroke changed in its own submit.
             std::set<PageKey> changed = pending;
             changed.insert(pages.begin(), pages.end());
+            std::set<PageKey> gutterPages;
             if (brush.gutter) {
                 for (const DevicePaint::PageKey& key : paint->gutterTargets(keys)) {
                     changed.insert(TexelSplatDevice::pageKey(key));
+                    gutterPages.insert(TexelSplatDevice::pageKey(key));
                 }
             }
+            // The pages another stroke left that this batch lays on first are journalled on the device, as
+            // they are there, in the batch's own submit.
+            std::vector<PageKey> carriedFirst;
+            for (const PageKey& key : device->newer) {
+                if ((pages.count(key) || gutterPages.count(key)) && !written.count(key)) {
+                    carriedFirst.push_back(key);
+                }
+            }
+            std::vector<DevicePaint::PageKey> journalKeys;
+            for (const PageKey& key : carriedFirst) {
+                journalKeys.push_back(TexelSplatDevice::pageKey(key));
+            }
+            std::vector<float> journalData;
+            std::vector<std::uint8_t> journalLaid;
+            DevicePaint::Journal journal;
+            journal.keys = journalKeys;
+            journal.data = &journalData;
+            journal.laid = &journalLaid;
             // The pages compose() reads around those painted, less those this stroke wrote, which it reads as
             // they are now rather than as they were before the stroke.
             std::vector<DevicePaint::PageKey> around;
@@ -2717,7 +2854,14 @@ struct LiveStroke::Implementation {
                 readBack.data = &data;
                 readBack.laid = &laid;
             }
-            *status = paint->layDabs(brush, batch, keys, readPages, dabPages, last ? &readBack : nullptr, around);
+            // Once submitted, a stopped batch's dabs still land on the pages it journals, which then hold
+            // neither stroke's paint as it was; only a teardown, which loses them anyway, stops it.
+            if (!carriedFirst.empty()) {
+                paint->setStop([painter]() { return painter->yielding.load(); });
+            }
+            *status = paint->layDabs(brush, batch, keys, readPages, dabPages, last ? &readBack : nullptr, around,
+                                     carriedFirst.empty() ? nullptr : &journal);
+            paint->setStop(stop);
             if (!readError.empty()) {
                 *error = readError;
 
@@ -2728,6 +2872,12 @@ struct LiveStroke::Implementation {
             }
             if (!status->ok()) {
                 return failed();
+            }
+            if (!carriedFirst.empty() && !journalCarried(now, before, carriedFirst, journalData, journalLaid, error)) {
+                device->syncNewer();
+                device->pagesOwner = 0;
+
+                return eDeviceStopped;
             }
             pending.swap(changed);
             deviceDabs.insert(deviceDabs.end(), walked.begin() + (std::ptrdiff_t)next, walked.begin() + (std::ptrdiff_t)end);
@@ -2743,6 +2893,10 @@ struct LiveStroke::Implementation {
         if (hold) {
             return eDeviceLaid;
         }
+        // The pages left by another stroke that this one never laid on are written without a journal.
+        carriedOuts.swap(device->newer);
+        device->newer.clear();
+        device->newerPages = nullptr;
 
         if (!readDone) {
             readKeys.assign(pending.begin(), pending.end());
@@ -2792,13 +2946,14 @@ struct LiveStroke::Implementation {
         if (outcome != eDeviceLaid) {
             return outcome;
         }
-        if (!now.holdOnDevice) {
+        if (!held(now)) {
             const PageSource before(now.pages, &written);
             std::map<PageKey, Written> added;
             if (!journalFirst(now, before, outs, &added, error) || !writeOuts(now, s.threads, added, outs, error)) {
                 return eDeviceStopped;
             }
             pending.clear();
+            carriedOuts.clear();
         }
         std::vector<SmearDab> noSmears;
         finish(walked, noSmears, stroke, outs);
@@ -2828,6 +2983,8 @@ struct LiveStroke::Implementation {
     Works works;
     std::map<PageKey, Grown> grown;
     std::map<PageKey, Written> written;
+    // The pages another stroke left on the device that this one reads back without having laid on them.
+    std::set<PageKey> carriedOuts;
     VisibilityCache visibility;
     BackendEnum backend = eBackendNone;
     std::string fallback;
@@ -3049,11 +3206,51 @@ LiveStroke::takeJournal()
     for (std::pair<const PageKey, Written>& entry : st.written) {
         journal.push_back(std::move(entry.second.journal));
     }
+#ifdef NATRON_HAVE_GPU
+    // A stroke still held on the device: the pages hold every page it changed as it was before it, but
+    // those another stroke left there, and a DeviceCache's device keeps what it laid for the next stroke.
+    if (st.device && !st.pending.empty()) {
+        std::lock_guard<std::timed_mutex> lock(st.device->mutex);
+        DevicePainter& painter = *st.device;
+        if (painter.paint && (painter.pagesOwner == st.id)) {
+            std::vector<PageKey> unwritten;
+            for (const PageKey& key : st.pending) {
+                if (!st.written.count(key) && !painter.newer.count(key)) {
+                    unwritten.push_back(key);
+                }
+            }
+            std::vector<TexelPages::Snapshot> snapshots;
+            std::string error;
+            if (st.keepsJournal && st.context.pages->snapshot(unwritten, &snapshots, &error)) {
+                for (TexelPages::Snapshot& snapshot : snapshots) {
+                    journal.push_back(std::move(snapshot));
+                }
+            }
+            painter.newer.insert(st.pending.begin(), st.pending.end());
+            painter.newerPages = st.context.pages;
+            if (!st.sharedDevice || !painter.paint->carryPages().ok()) {
+                painter.syncNewer();
+            }
+            painter.pagesOwner = 0;
+        }
+        st.pending.clear();
+    }
+#endif
     st.clear();
     st.releaseDevice();
     st.settled = true;
 
     return journal;
+}
+
+void
+LiveStroke::holdPenUpReadbackForTests(bool hold)
+{
+#ifdef NATRON_HAVE_GPU
+    gHoldPenUpReadback.store(hold);
+#else
+    (void)hold;
+#endif
 }
 
 int

@@ -6,6 +6,7 @@
 
 #include <array>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -134,6 +135,15 @@ public:
         std::vector<uint8_t>* laid = nullptr;
     };
 
+    // Pages layDabs() copies on the device in its submit, before its dabs, and reads into data and laid as
+    // readPages() would have read them then: an undo journal of pages only the device holds as they are.
+    // Every key must be held. The copies count against the budget, as the atlases do.
+    struct Journal {
+        std::span<const PageKey> keys;
+        std::vector<float>* data = nullptr;
+        std::vector<uint8_t>* laid = nullptr;
+    };
+
     // One rectangle compose() wrote, in the texels of its tile from the bottom-left: RGBA float rows
     // bottom-up, width * height texels, `offset` bytes into composed().
     struct ComposedRect {
@@ -192,6 +202,10 @@ public:
         uint64_t pagesRead = 0;
         uint64_t pagesUploaded = 0;
         uint64_t pagesReadBack = 0;
+        // Submits waited for to read pages back, layDabs()'s own read back included.
+        uint64_t readBacks = 0;
+        // Pages layDabs() copied for a Journal.
+        uint64_t pagesJournalled = 0;
         // The pages around the stroke read for compose(), by it or ahead of it by layDabs().
         uint64_t belowPagesRead = 0;
         // The painted pages copied on the device from the pages around a stroke read before, rather
@@ -243,12 +257,13 @@ public:
     // `pages` must hold every page the dabs reach; the pages the gutter may reach are added. Pages not
     // yet uploaded are read through readPages first. `reached`, when not empty, holds per dab the pages
     // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. With
-    // readBack, its pages are read back in the same submit. The pages of `around` neither laid on nor
+    // readBack, its pages are read back in the same submit, and with journal its pages are copied in it. The pages of `around` neither laid on nor
     // held yet are read in the same readPages call and kept for compose() as compose.below would read
     // them, so readPages must read those as it does.
     GpuStatus layDabs(const Brush& brush, std::span<const Dab> dabs, std::span<const PageKey> pages,
                       const ReadPages& readPages, std::span<const std::vector<PageKey>> reached = {},
-                      const ReadBack* readBack = nullptr, std::span<const PageKey> around = {});
+                      const ReadBack* readBack = nullptr, std::span<const PageKey> around = {},
+                      const Journal* journal = nullptr);
 
     // What each page holds as the stroke leaves it, kPageFloats floats per page rounded to half as
     // TexelPages stores them, and per page whether the stroke laid on it or grew its gutter into it.
@@ -281,6 +296,11 @@ public:
     // needs far less of it, as a viewport may still be importing it.
     void dropPages();
     void dropSurface();
+
+    // Ends the stroke but keeps every page for the next one, which starts from what this one left, as
+    // if it had been read back and uploaded again. A page the stroke laid on or grew its gutter into
+    // reads as laid until the pages are dropped. Runs without waiting for the device.
+    GpuStatus carryPages();
 
     // The pages the gutter around `pages` reaches in a tile of tileSize() texels, `pages` included.
     std::vector<PageKey> gutterTargets(std::span<const PageKey> pages) const;
@@ -364,8 +384,12 @@ private:
     GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
     // Records the chunk of the read's pages that begins at `first`.
     GpuStatus recordRead(GpuRecordContext& ctx, const PendingRead& read, std::size_t first);
+    // Records copies of the slots' pages to staging, as a read lays them out.
+    GpuStatus recordSlotCopies(GpuRecordContext& ctx, std::span<const uint32_t> slots, const GpuBuffer& staging);
     // Unpacks the chunk recordRead() recorded into data and laid, which hold every key's page.
     void finishRead(const PendingRead& read, std::size_t first, std::vector<float>& data, std::vector<uint8_t>& laid);
+    // Unpacks a page copied as a read lays them out into kPageFloats floats at page, and whether it was laid.
+    static void unpackPage(const std::byte* from, float* page, uint8_t& laid);
     // Reads the chunks from `first` on, a submit each.
     GpuStatus readChunks(const PendingRead& read, std::size_t first, std::vector<float>& data, std::vector<uint8_t>& laid);
     int pagesPerSide() const;
@@ -393,6 +417,8 @@ private:
     // read staging buffer holds one chunk of a read.
     GpuBuffer uploadStaging_;
     GpuBuffer readStaging_;
+    // Where layDabs() copies a Journal's pages.
+    GpuBuffer journalStaging_;
 
     GpuBuffer depthPoints_;
     GpuBuffer depthTriangles_;
@@ -427,6 +453,8 @@ private:
     GpuBuffer mask_;
     GpuBuffer laid_;
     GpuBuffer filled_;
+    // One word per slot: 1 once carryPages() carried paint the stroke laid there.
+    GpuBuffer carried_;
     uint32_t paintCapacity_ = 0;
     std::map<PageKey, uint32_t> paintSlots_;
 

@@ -232,6 +232,12 @@ struct DeviceStats {
     std::uint64_t pagesRead = 0;
     std::uint64_t pagesUploaded = 0;
     std::uint64_t pagesReadBack = 0;
+    // Submits waited for to read pages back, and those of them while the stroke was held on the device,
+    // which should be none.
+    std::uint64_t readBacks = 0;
+    std::uint64_t heldReadBacks = 0;
+    // Pages another stroke left on the device that were copied there as the stroke first laid on them.
+    std::uint64_t pagesJournalled = 0;
     // The pages around those painted that the device read to compose the stroke's texels.
     std::uint64_t composeAroundPagesRead = 0;
     std::uint64_t surfaceChunks = 0;
@@ -325,8 +331,17 @@ public:
      **/
     bool paint(const Context& context, const Stroke& stroke, std::string* error) WARN_UNUSED_RETURN;
 
-    // The pages the stroke wrote, as they were before it; the stroke cannot be laid after this.
+    /**
+     * The pages the stroke wrote, as they were before it; the stroke cannot be laid after this. A stroke
+     * still held on a DeviceCache's device leaves its pages there for the next stroke laid with it, which
+     * takes them as they are; otherwise they are read back into the pages when another stroke needs the
+     * device.
+     **/
     std::vector<TexelPages::Snapshot> takeJournal();
+
+    // While set, a paint() that is not held on the device is laid as if it were, so its pages are left
+    // on the device for takeJournal().
+    static void holdPenUpReadbackForTests(bool hold);
 
     // How many times the stroke was laid again from its start.
     int restarts() const;

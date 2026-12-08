@@ -190,6 +190,9 @@ public:
 
     bool restore(const std::vector<Snapshot>& snapshots, std::string* error) WARN_UNUSED_RETURN;
 
+    // A snapshot of key holding page, to restore() later; the pages are not written.
+    bool snapshotOf(const PageKey& key, const PageData& page, Snapshot* snapshot, std::string* error) WARN_UNUSED_RETURN;
+
     /**
      * @brief Writes the painted pages of a tile's plane over rgba, size * size premultiplied RGBA
      * texels, and their touched values over touched when it is not null (size * size floats);

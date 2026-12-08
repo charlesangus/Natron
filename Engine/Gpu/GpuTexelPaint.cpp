@@ -24,8 +24,9 @@ namespace {
     constexpr VkDeviceSize kPageBytes = VkDeviceSize(GpuTexelPaint::kPageFloats) * sizeof(float);
     constexpr VkDeviceSize kTexelWordBytes = VkDeviceSize(GpuTexelPaint::kPageTexels) * sizeof(uint32_t);
     constexpr VkDeviceSize kSurfaceSlotBytes = VkDeviceSize(GpuTexelPaint::kPageTexels) * 4 * sizeof(uint32_t);
-    // A page read back: its rgba and touched as laid, as the gutter filled them, then which texels were laid and filled.
-    constexpr VkDeviceSize kReadPageBytes = 2 * kPageBytes + 2 * kTexelWordBytes;
+    // A page read back: its rgba and touched as laid, as the gutter filled them, then which texels were laid and
+    // filled, then whether its slot carries paint.
+    constexpr VkDeviceSize kReadPageBytes = 2 * kPageBytes + 2 * kTexelWordBytes + sizeof(uint32_t);
     constexpr int kDabFloats = 16;
     constexpr int kDabEntryInts = 6;
     constexpr int kGutterEntryInts = 20;
@@ -89,6 +90,14 @@ namespace {
         uint32_t pad1;
     };
     static_assert(sizeof(GutterPush) == 16);
+
+    struct CarryPush {
+        uint32_t slotCount;
+        uint32_t pad0;
+        uint32_t pad1;
+        uint32_t pad2;
+    };
+    static_assert(sizeof(CarryPush) == 16);
 
     struct ComposePush {
         uint32_t rectCount;
@@ -204,8 +213,8 @@ namespace {
     static_assert(kReadChunkPages > 0);
     // An atlas past this is let go when its pages or surface map are dropped, rather than kept for the next stroke.
     constexpr VkDeviceSize kKeptAtlasBytes = VkDeviceSize(64) << 20;
-    // pre_, out_ and fill_, then mask_, laid_ and filled_.
-    constexpr VkDeviceSize kPaintSlotBytes = 3 * kPageBytes + 3 * kTexelWordBytes;
+    // pre_, out_ and fill_, then mask_, laid_ and filled_, then carried_.
+    constexpr VkDeviceSize kPaintSlotBytes = 3 * kPageBytes + 3 * kTexelWordBytes + sizeof(uint32_t);
 
     std::atomic<uint64_t> gBudgetForTests { 0 };
 
@@ -457,6 +466,7 @@ GpuTexelPaint::run(const std::function<GpuStatus(GpuRecordContext&)>& record,
     if (!s.ok()) {
         uploadStaging_.reset();
         readStaging_.reset();
+        journalStaging_.reset();
     }
 
     return s;
@@ -1014,7 +1024,7 @@ GpuTexelPaint::assignPaintSlots(std::span<const PageKey> keys)
             fresh.insert(key);
         }
     }
-    const GpuStatus s = growAtlases({ { &pre_, kPageBytes }, { &out_, kPageBytes }, { &fill_, kPageBytes }, { &mask_, kTexelWordBytes }, { &laid_, kTexelWordBytes }, { &filled_, kTexelWordBytes } },
+    const GpuStatus s = growAtlases({ { &pre_, kPageBytes }, { &out_, kPageBytes }, { &fill_, kPageBytes }, { &mask_, kTexelWordBytes }, { &laid_, kTexelWordBytes }, { &filled_, kTexelWordBytes }, { &carried_, sizeof(uint32_t) } },
                                     paintCapacity_, uint32_t(paintSlots_.size() + fresh.size()));
     if (!s.ok()) {
         return s;
@@ -1044,6 +1054,7 @@ GpuTexelPaint::addPageCopies(Upload& upload,
         for (const GpuBuffer* words : { &mask_, &laid_, &filled_ }) {
             upload.copies.push_back(Upload::Copy { words, zeros, slot * kTexelWordBytes, kTexelWordBytes });
         }
+        upload.copies.push_back(Upload::Copy { &carried_, zeros, slot * sizeof(uint32_t), sizeof(uint32_t) });
     }
     counters_.pagesUploaded += keys.size();
 }
@@ -1155,6 +1166,7 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
             for (const GpuBuffer* words : { &mask_, &laid_, &filled_ }) {
                 upload.copies.push_back(Upload::Copy { words, zeros, slot * kTexelWordBytes, kTexelWordBytes });
             }
+            upload.copies.push_back(Upload::Copy { &carried_, zeros, slot * sizeof(uint32_t), sizeof(uint32_t) });
         }
         counters_.belowPagesReused += reused.size();
     }
@@ -1205,7 +1217,8 @@ GpuTexelPaint::layDabs(const Brush& brush,
                        const ReadPages& readPages,
                        std::span<const std::vector<PageKey>> reached,
                        const ReadBack* readBack,
-                       std::span<const PageKey> around)
+                       std::span<const PageKey> around,
+                       const Journal* journal)
 {
     if (!meshesSet_ || !cameraSet_ || (size_ <= 0)) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "laying dabs needs meshes, a camera and a tile size");
@@ -1361,6 +1374,25 @@ GpuTexelPaint::layDabs(const Brush& brush,
     if (s.ok() && readBack) {
         s = planRead(readBack->keys, read);
     }
+    std::vector<uint32_t> journalSlots;
+    if (s.ok() && journal) {
+        for (const PageKey& key : journal->keys) {
+            const std::map<PageKey, uint32_t>::const_iterator it = paintSlots_.find(key);
+            if (it == paintSlots_.end()) {
+                s = failure(VK_ERROR_INITIALIZATION_FAILED, "a journalled page is not held");
+                break;
+            }
+            journalSlots.push_back(it->second);
+        }
+        const VkDeviceSize bytes = VkDeviceSize(journalSlots.size()) * kReadPageBytes;
+        if (s.ok() && (bytes > 0) && (journalStaging_.size() < bytes)) {
+            journalStaging_.reset();
+            s = withinBudget(stagingSize(bytes));
+            if (s.ok()) {
+                s = GpuBuffer::createStaging(device_, stagingSize(bytes), kGpuBufferDefaultUsage, journalStaging_);
+            }
+        }
+    }
     if (s.ok()) {
         s = stage(upload);
     }
@@ -1392,6 +1424,10 @@ GpuTexelPaint::layDabs(const Brush& brush,
 
     s = run([&](GpuRecordContext& ctx) {
         GpuStatus r = recordUpload(ctx, upload);
+        // Before any dab, so that the journal holds the pages as they were.
+        if (r.ok() && !journalSlots.empty()) {
+            r = recordSlotCopies(ctx, journalSlots, journalStaging_);
+        }
         if (r.ok() && drawDepth) {
             r = recordDepthMap(ctx);
         }
@@ -1427,7 +1463,17 @@ GpuTexelPaint::layDabs(const Brush& brush,
         ++counters_.depthMaps;
     }
     dirty_.insert(paintKeys.begin(), paintKeys.end());
+    if (journal) {
+        journal->data->assign(journalSlots.size() * std::size_t(kPageFloats), 0.f);
+        journal->laid->assign(journalSlots.size(), 0);
+        const std::byte* base = static_cast<const std::byte*>(journalStaging_.mapped());
+        for (std::size_t i = 0; i < journalSlots.size(); ++i) {
+            unpackPage(base + i * kReadPageBytes, journal->data->data() + i * std::size_t(kPageFloats), (*journal->laid)[i]);
+        }
+        counters_.pagesJournalled += journalSlots.size();
+    }
     if (readBack) {
+        ++counters_.readBacks;
         readBack->data->assign(readBack->keys.size() * std::size_t(kPageFloats), 0.f);
         readBack->laid->assign(readBack->keys.size(), 0);
         finishRead(read, 0, *readBack->data, *readBack->laid);
@@ -1472,27 +1518,41 @@ GpuTexelPaint::recordRead(GpuRecordContext& ctx,
     if (first >= end) {
         return {};
     }
+
+    return recordSlotCopies(ctx, std::span<const uint32_t>(read.slotIndices).subspan(first, end - first), readStaging_);
+}
+
+GpuStatus
+GpuTexelPaint::recordSlotCopies(GpuRecordContext& ctx,
+                                std::span<const uint32_t> slots,
+                                const GpuBuffer& staging)
+{
     std::vector<VkBufferCopy> outCopies;
     std::vector<VkBufferCopy> fillCopies;
     std::vector<VkBufferCopy> laidCopies;
     std::vector<VkBufferCopy> filledCopies;
-    for (std::size_t i = first; i < end; ++i) {
-        const VkDeviceSize at = (i - first) * kReadPageBytes;
-        const VkDeviceSize slot = read.slotIndices[i];
+    std::vector<VkBufferCopy> carriedCopies;
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        const VkDeviceSize at = i * kReadPageBytes;
+        const VkDeviceSize slot = slots[i];
         outCopies.push_back(VkBufferCopy { slot * kPageBytes, at, kPageBytes });
         fillCopies.push_back(VkBufferCopy { slot * kPageBytes, at + kPageBytes, kPageBytes });
         laidCopies.push_back(VkBufferCopy { slot * kTexelWordBytes, at + 2 * kPageBytes, kTexelWordBytes });
         filledCopies.push_back(VkBufferCopy { slot * kTexelWordBytes, at + 2 * kPageBytes + kTexelWordBytes, kTexelWordBytes });
+        carriedCopies.push_back(VkBufferCopy { slot * sizeof(uint32_t), at + 2 * kPageBytes + 2 * kTexelWordBytes, sizeof(uint32_t) });
     }
-    GpuStatus s = ctx.copyBuffer(out_, readStaging_, outCopies);
+    GpuStatus s = ctx.copyBuffer(out_, staging, outCopies);
     if (s.ok()) {
-        s = ctx.copyBuffer(fill_, readStaging_, fillCopies);
-    }
-    if (s.ok()) {
-        s = ctx.copyBuffer(laid_, readStaging_, laidCopies);
+        s = ctx.copyBuffer(fill_, staging, fillCopies);
     }
     if (s.ok()) {
-        s = ctx.copyBuffer(filled_, readStaging_, filledCopies);
+        s = ctx.copyBuffer(laid_, staging, laidCopies);
+    }
+    if (s.ok()) {
+        s = ctx.copyBuffer(filled_, staging, filledCopies);
+    }
+    if (s.ok()) {
+        s = ctx.copyBuffer(carried_, staging, carriedCopies);
     }
 
     return s;
@@ -1511,24 +1571,35 @@ GpuTexelPaint::finishRead(const PendingRead& read,
     const std::byte* base = static_cast<const std::byte*>(readStaging_.mapped());
     for (std::size_t h = first; h < end; ++h) {
         const std::size_t i = read.held[h];
-        const std::byte* at = base + (h - first) * kReadPageBytes;
-        const float* outValues = reinterpret_cast<const float*>(at);
-        const float* fillValues = reinterpret_cast<const float*>(at + kPageBytes);
-        const uint32_t* laidWords = reinterpret_cast<const uint32_t*>(at + 2 * kPageBytes);
-        const uint32_t* filledWords = reinterpret_cast<const uint32_t*>(at + 2 * kPageBytes + kTexelWordBytes);
-        float* page = data.data() + i * std::size_t(kPageFloats);
-        for (int t = 0; t < kPageTexels; ++t) {
-            const float* from = filledWords[t] ? fillValues : outValues;
-            for (int c = 0; c < 4; ++c) {
-                page[4 * t + c] = roundToHalf(from[4 * t + c]);
-            }
-            page[4 * kPageTexels + t] = roundToHalf(from[4 * kPageTexels + t]);
-            if (laidWords[t] || filledWords[t]) {
-                laid[i] = 1;
-            }
-        }
+        unpackPage(base + (h - first) * kReadPageBytes, data.data() + i * std::size_t(kPageFloats), laid[i]);
     }
     counters_.pagesReadBack += end - first;
+}
+
+void
+GpuTexelPaint::unpackPage(const std::byte* from,
+                          float* page,
+                          uint8_t& laid)
+{
+    const float* outValues = reinterpret_cast<const float*>(from);
+    const float* fillValues = reinterpret_cast<const float*>(from + kPageBytes);
+    const uint32_t* laidWords = reinterpret_cast<const uint32_t*>(from + 2 * kPageBytes);
+    const uint32_t* filledWords = reinterpret_cast<const uint32_t*>(from + 2 * kPageBytes + kTexelWordBytes);
+    uint32_t carried;
+    std::memcpy(&carried, from + 2 * kPageBytes + 2 * kTexelWordBytes, sizeof(carried));
+    if (carried) {
+        laid = 1;
+    }
+    for (int t = 0; t < kPageTexels; ++t) {
+        const float* values = filledWords[t] ? fillValues : outValues;
+        for (int c = 0; c < 4; ++c) {
+            page[4 * t + c] = roundToHalf(values[4 * t + c]);
+        }
+        page[4 * kPageTexels + t] = roundToHalf(values[4 * kPageTexels + t]);
+        if (laidWords[t] || filledWords[t]) {
+            laid = 1;
+        }
+    }
 }
 
 GpuStatus
@@ -1540,6 +1611,7 @@ GpuTexelPaint::readChunks(const PendingRead& read,
     GpuStatus s;
     for (std::size_t from = first; (from < read.slotIndices.size()) && s.ok(); from += kReadChunkPages) {
         s = run([this, &read, from](GpuRecordContext& ctx) { return recordRead(ctx, read, from); });
+        ++counters_.readBacks;
         if (s.ok()) {
             finishRead(read, from, data, laid);
         }
@@ -1941,6 +2013,9 @@ GpuTexelPaint::dropPages()
     if (uploadStaging_.size() > kKeptStagingBytes) {
         uploadStaging_.reset();
     }
+    if (journalStaging_.size() > kKeptStagingBytes) {
+        journalStaging_.reset();
+    }
     if (composeScratch_.size() + composeDistance_.size() > kKeptAtlasBytes) {
         composeScratch_.reset();
         composeDistance_.reset();
@@ -1954,11 +2029,32 @@ GpuTexelPaint::dropPages()
         composedGeneration_ = nextComposedGeneration();
     }
     if (VkDeviceSize(paintCapacity_) * kPaintSlotBytes > kKeptAtlasBytes) {
-        for (GpuBuffer* atlas : { &pre_, &out_, &fill_, &mask_, &laid_, &filled_ }) {
+        for (GpuBuffer* atlas : { &pre_, &out_, &fill_, &mask_, &laid_, &filled_, &carried_ }) {
             atlas->reset();
         }
         paintCapacity_ = 0;
     }
+}
+
+GpuStatus
+GpuTexelPaint::carryPages()
+{
+    const uint32_t slots = uint32_t(paintSlots_.size());
+    if (slots == 0) {
+        return {};
+    }
+    const CarryPush push { slots, 0u, 0u, 0u };
+    const GpuStatus s = run(
+        [&](GpuRecordContext& ctx) {
+            return ctx.dispatch(GpuKernelId::paint_carry, { &pre_, &out_, &fill_, &mask_, &laid_, &filled_, &carried_ }, push,
+                                { uint32_t(kPageTexels), slots, 1u });
+        },
+        false);
+    if (!s.ok()) {
+        dropPages();
+    }
+
+    return s;
 }
 
 void

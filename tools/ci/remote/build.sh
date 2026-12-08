@@ -18,10 +18,15 @@
 #                        the -DDEBUG traps, so it takes neither --appimage nor --gui.
 #   --tests           -> also run the ctest suite and smoke tests remotely; the
 #                        ctest logs are downloaded even when the run fails.
+#                        The suite runs in two shards (`ctest -I 1,,2` and
+#                        `-I 2,,2`); their logs, ctest-shard<i>.log, are
+#                        concatenated into ctest.log, and a result line per
+#                        shard plus the combined counts are printed.
 #   --ctest-regex <re> -> implies --tests; the ctest job runs only the ctest
 #                        entries matching <re> (`ctest -R`; one entry per gtest
 #                        suite, e.g. '^NativeBlurTest$'), and a regex matching
-#                        none fails the job. The smoke test still runs. For
+#                        none fails the job. A regex run is not sharded: shard 1
+#                        runs every match. The smoke test still runs. For
 #                        intermediate fix builds only: a milestone's
 #                        verification gate must run the full suite without it.
 #   --record-goldens  -> implies --tests; also records the native, Cycles and MoonRay golden
@@ -42,8 +47,8 @@
 #                        per seed with GTEST_SHUFFLE=1 GTEST_RANDOM_SEED=<seed>,
 #                        after its unshuffled run, e.g. --shuffle-seeds 1,2,3.
 #                        Every seed runs even if an earlier one failed, and each
-#                        run's log is ctest-seed<seed>.log next to
-#                        the unshuffled ctest.log. The ctest step's
+#                        run's log is ctest-seed<seed>.log (both shards' halves,
+#                        concatenated) next to the unshuffled ctest.log. The ctest step's
 #                        timeout is a fixed 120 minutes, which fits about five
 #                        seeds on the debug preset, so at most 5 seeds are
 #                        accepted.
@@ -200,6 +205,8 @@ REPEAT_TEST=""
 REPEAT_PARALLEL=""
 REPEAT_TIMEOUT=""
 CTEST_REGEX=""
+# The remote Test job's matrix; a ctest_regex run uses shard 1 alone.
+CTEST_SHARDS=2
 CMAKE_ARGS=""
 GUI_SCRIPTS=""
 FROM_RUN=""
@@ -247,6 +254,7 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             CTEST_REGEX="$1"
+            CTEST_SHARDS=1
             shift
             RUN_TESTS=true
             BUILD_OPTION=true
@@ -510,6 +518,9 @@ if [[ -n "${ATTACH}" ]]; then
         exit 1
     fi
     ATTACH_WHAT="${BASH_REMATCH[2]%% · *}"
+    if [[ "${ATTACH_WHAT}" == *", ctest -R "* ]]; then
+        CTEST_SHARDS=1
+    fi
     # The free-form ctest regex and cmake args come last in the name; cut them so their text
     # cannot match a flag.
     ATTACH_FLAGS="${ATTACH_WHAT%%, ctest -R *}"
@@ -817,6 +828,59 @@ download_artifact() {
 
 APPIMAGE=""
 CTEST_LOG_DIR=""
+CTEST_RESULT_LINES=()
+
+# Concatenates the shards' logs into ctest.log and each seed's into ctest-seed<seed>.log, so the
+# directory reads as one unsharded run, and records each shard's ctest result line and the sums.
+# An artifact from a run without shards already has ctest.log and is left as it is.
+merge_ctest_shards() {
+    local dir="$1" shard log line failed total sum_failed=0 sum_total=0 complete=true seeds=() seed name
+    [[ -n "$(find "${dir}" -maxdepth 1 -name 'ctest-shard*.log' -print -quit)" ]] || return 0
+    : >"${dir}/ctest.log"
+    for ((shard = 1; shard <= CTEST_SHARDS; shard++)); do
+        log="${dir}/ctest-shard${shard}.log"
+        if [[ ! -f "${log}" ]]; then
+            CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: no log")
+            complete=false
+            continue
+        fi
+        {
+            echo "== ctest shard ${shard} of ${CTEST_SHARDS} =="
+            cat "${log}"
+        } >>"${dir}/ctest.log"
+        line="$(grep -E 'tests passed, [0-9]+ tests? failed out of [0-9]+' "${log}" | tail -n 1 || true)"
+        if [[ -z "${line}" ]]; then
+            CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: no result line (timed out or cancelled?)")
+            complete=false
+            continue
+        fi
+        CTEST_RESULT_LINES+=("shard ${shard} of ${CTEST_SHARDS}: ${line}")
+        failed="$(sed -E 's/.*tests passed, ([0-9]+) tests? failed out of ([0-9]+).*/\1/' <<<"${line}")"
+        total="$(sed -E 's/.*tests passed, ([0-9]+) tests? failed out of ([0-9]+).*/\2/' <<<"${line}")"
+        sum_failed=$((sum_failed + failed))
+        sum_total=$((sum_total + total))
+    done
+    if [[ "${complete}" == "true" ]]; then
+        CTEST_RESULT_LINES+=("all shards: $((sum_total - sum_failed)) passed, ${sum_failed} failed out of ${sum_total}")
+    else
+        CTEST_RESULT_LINES+=("all shards: incomplete, ${sum_failed} failed out of ${sum_total} reported")
+    fi
+    while IFS= read -r name; do
+        [[ "${name}" =~ ^ctest-shard[0-9]+-seed([0-9]+)\.log$ ]] && seeds+=("${BASH_REMATCH[1]}")
+    done < <(find "${dir}" -maxdepth 1 -name 'ctest-shard*-seed*.log' -printf '%f\n' | sort -u)
+    for seed in $(printf '%s\n' ${seeds[@]+"${seeds[@]}"} | sort -nu); do
+        : >"${dir}/ctest-seed${seed}.log"
+        for ((shard = 1; shard <= CTEST_SHARDS; shard++)); do
+            log="${dir}/ctest-shard${shard}-seed${seed}.log"
+            if [[ -f "${log}" ]]; then
+                {
+                    echo "== ctest shard ${shard} of ${CTEST_SHARDS}, seed ${seed} =="
+                    cat "${log}"
+                } >>"${dir}/ctest-seed${seed}.log"
+            fi
+        done
+    done
+}
 
 if [[ "${WANT_APPIMAGE}" == "true" ]]; then
     if download_artifact "natron-${PRESET}-${HEAD_SHA}"; then
@@ -839,6 +903,7 @@ fi
 if [[ "${RUN_TESTS}" == "true" ]]; then
     if download_artifact "ctest-logs-${PRESET}-${HEAD_SHA}"; then
         CTEST_LOG_DIR="${OUT_DIR}"
+        merge_ctest_shards "${CTEST_LOG_DIR}"
     fi
 fi
 
@@ -961,7 +1026,10 @@ if [[ -n "${PARITY_DIR}" ]]; then
 fi
 if [[ -n "${CTEST_LOG_DIR}" ]]; then
     echo "ctest logs: ${CTEST_LOG_DIR}"
-    for log in "${CTEST_LOG_DIR}"/ctest-*-seed*.log; do
+    for line in ${CTEST_RESULT_LINES[@]+"${CTEST_RESULT_LINES[@]}"}; do
+        echo "ctest: ${line}"
+    done
+    for log in "${CTEST_LOG_DIR}"/ctest-seed*.log; do
         if [[ -f "${log}" ]]; then
             echo "shuffled ctest log: ${log}"
         fi

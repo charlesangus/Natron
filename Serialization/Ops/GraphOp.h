@@ -77,12 +77,11 @@ struct SetInputOp {
 };
 
 /**
- * @brief Gives a node a new script name and, when set, a new label.
+ * @brief Gives a node a new script name.
  **/
 struct RenameOp {
     std::string nodeId;
     std::string scriptName;
-    std::optional<std::string> label;
 };
 
 struct NodeUiColor {

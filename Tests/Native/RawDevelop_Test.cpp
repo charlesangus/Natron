@@ -116,7 +116,7 @@ TEST_F(RawDevelopTest, BuildsTheSixNodesInOrderInABackdrop)
     EXPECT_EQ(std::string(PLUGINID_NATRON_RAWINPUTCOLOR), chain.inputColor->getPluginID());
     EXPECT_EQ(std::string(PLUGINID_NATRON_RAWCOLORCALIBRATION), chain.colorCalibration->getPluginID());
     EXPECT_EQ(std::string(PLUGINID_NATRON_BACKDROP), chain.backdrop->getPluginID());
-    EXPECT_EQ(std::string(kRawDevelopBackdropTitle), chain.backdrop->getLabel());
+    EXPECT_EQ(std::string(kRawDevelopBackdropName), chain.backdrop->getScriptName());
 
     EXPECT_EQ(read, chain.prepare->getInput(0));
     EXPECT_EQ(chain.prepare, chain.temperature->getInput(0));

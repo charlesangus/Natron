@@ -233,15 +233,6 @@ NodeGraphPrivate::pasteNode(const Serialization::NodeSerializationPtr& internalS
     NodeGuiPtr gui = std::dynamic_pointer_cast<NodeGui>(gui_i);
     assert(gui);
 
-    if ((grp == group.lock()) && (!sourceNode || (sourceNode->getGroup() == group.lock()))) {
-        // We pasted the node in the same group, give it another label.
-        // If the label is available, use it as is.
-        // Else look for a similar name by adding a (different) number suffix.
-        n->setLabel(grp->findAvailableNodeName(internalSerialization->label, true, n.get()));
-    } else {
-        //If we paste the node in a different graph, it can keep its scriptname/label
-    }
-
     if (internalSerialization->layout.hasPosition && !offset.isNull()) {
         double x, y;
         n->getPosition(&x, &y);

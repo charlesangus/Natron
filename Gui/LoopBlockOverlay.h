@@ -151,6 +151,14 @@ public:
     static std::set<std::string> templatesOf(const NodePtr& node,
                                              const TemplateHulls& hulls);
 
+    /**
+     * @brief The key of the innermost template whose hull, drawn round its visible template
+     * node and members, holds scenePos, or an empty string when none does.
+     **/
+    static std::string templateHullAt(const NodesList& graphNodes,
+                                      const ProjectPtr& project,
+                                      const QPointF& scenePos);
+
 public Q_SLOTS:
 
     void refresh();

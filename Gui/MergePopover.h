@@ -50,16 +50,17 @@ class QVBoxLayout;
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief A frameless, non-modal popover beside one node of a graph: a button for each choice of
- * each of the node's merge conflicts, Accept for those the merge chose without a choice, with All
- * Mine and All Theirs. While the graph comparison shows the node as added or changed, it lists
- * every change instead: each changed knob reads "Knob <label> differs, use:" with Ours and
- * Theirs, followed by its values, then inputs, rename, user knobs, roto shapes, tracks, position
- * and the rest, with Revert Local Changes (Take Update in an update preview). Opened for the
- * project, it sits above the merge bar and lists the conflicts of no node in the graph, project
- * settings among them. Hovering a choice previews it on the graph. It closes on Escape, on a click
- * elsewhere than on the graph, and once nothing is left to show; the graph closes it on its own
- * clicks.
+ * @brief A frameless, non-modal popover beside one node of a graph: the node's script name over a
+ * table with a row for each of the node's merge conflicts, or, while the graph comparison shows
+ * the node as added or changed, for each change: each knob, input, rename, user knobs, roto
+ * shapes, tracks, appearance and plug-in, and in an update preview each local edit the update
+ * keeps. Each row reads label, Ours (this graph, or Mine) and Theirs (the compared version), then
+ * its buttons: the choices of a conflict, or Use Ours and Use Theirs for a knob. Below the table
+ * are Revert Local Changes (Take Update in an update preview), Ours for All and Theirs for All.
+ * Opened for the project, it sits above the merge bar and lists the conflicts of no node in the
+ * graph, project settings among them. Hovering a choice previews it on the graph. It closes on
+ * Escape, on a click elsewhere than on the graph, and once nothing is left to show; the graph
+ * closes it on its own clicks.
  **/
 class MergePopover
     : public QFrame {
@@ -75,6 +76,9 @@ public:
     // Shows the popover for node; returns false, leaving it closed, when node has nothing to show.
     bool openFor(const NodeGuiPtr& node);
 
+    // Shows the popover for the ghost of a removed node, offering Restore; returns false, leaving it closed, when nodeId has no such ghost.
+    bool openForGhost(const std::string& nodeId);
+
     // Shows the conflicts of no node in the graph; returns false, leaving it closed, when there are none.
     bool openForProject();
 
@@ -84,7 +88,7 @@ public:
     // The node the popover is open for, empty when closed or open for the project.
     std::string nodeId() const;
 
-    // The texts the popover shows, heading first, without its buttons; empty when closed.
+    // The heading, then each table row as "label | ours | theirs"; empty when closed.
     QStringList rows() const;
 
     // Keeps the popover beside its node after the view moved.
@@ -117,10 +121,12 @@ protected:
 private:
     void showError(const QString& error);
     void open();
+    void rebuildGhost();
 
     NodeGraph* _graph;
     bool _open;
     bool _forProject;
+    bool _forGhost;
     std::string _nodeId;
     QStringList _rows;
     QVBoxLayout* _layout;

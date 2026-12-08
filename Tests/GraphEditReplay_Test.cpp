@@ -180,7 +180,6 @@ TEST_F(GraphEditReplayTest, ReplayingRecordedEditsOnTheSavedProjectGivesTheEdite
     recorder->flush();
 
     merge->setScriptName("MergeRenamed");
-    grade->setLabel("Graded");
     merge->disconnectInput(1);
     ASSERT_TRUE(NodeCollection::connectNodes(1, dot, merge, false));
     for (int i = 0; i < 20; ++i) {

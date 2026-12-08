@@ -194,6 +194,7 @@ set(Tests_SOURCES
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
     NodeConvert_Test.cpp
+    NodeLabel_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
     ProjectMerge_Test.cpp

@@ -107,7 +107,6 @@ protected:
         source->toSerialization(serialization.get());
         source->destroyNode(true, false);
         serialization->scriptName = scriptName;
-        serialization->label = scriptName;
         serialization->id = id;
 
         return serialization;
@@ -270,10 +269,10 @@ TEST_F(GraphOpApplyTest, SetInputRenameAndNodeUi)
     expectAllApplied(apply({ SetInputOp { blurId, label, std::string() } }));
     EXPECT_EQ(blur->getRealInput(0), nullptr);
 
-    expectAllApplied(apply({ RenameOp { dotId, "Feed", std::string("Feed in") } }));
+    expectAllApplied(apply({ RenameOp { dotId, "Feed" } }));
     EXPECT_EQ(dot->getScriptName(), "Feed");
-    EXPECT_EQ(dot->getLabel(), "Feed in");
-    const std::vector<OpResult> taken = apply({ RenameOp { blurId, "Feed", std::nullopt } });
+    EXPECT_EQ(dot->getLabel(), "Feed");
+    const std::vector<OpResult> taken = apply({ RenameOp { blurId, "Feed" } });
     ASSERT_EQ(taken.size(), 1u);
     EXPECT_EQ(taken[0].status, OpStatus::eInvalid);
 

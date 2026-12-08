@@ -447,7 +447,6 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _graph(NULL)
     , _internalNode()
     , _selected(false)
-    , _settingNameFromGui(false)
     , _panelOpenedBeforeDeactivate(false)
     , _pluginIcon(NULL)
     , _pluginIconFrame(NULL)
@@ -530,7 +529,7 @@ NodeGui::initialize(NodeGraph* dag,
 
     internalNode->setNodeGuiPointer(thisAsShared);
 
-    QObject::connect( internalNode.get(), SIGNAL(labelChanged(QString)), this, SLOT(onInternalNameChanged(QString)) );
+    QObject::connect(internalNode.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onInternalNameChanged(QString)));
     QObject::connect( internalNode.get(), SIGNAL(refreshEdgesGUI()), this, SLOT(refreshEdges()) );
     QObject::connect( internalNode.get(), SIGNAL(knobsInitialized()), this, SLOT(initializeKnobs()) );
     QObject::connect( internalNode.get(), SIGNAL(inputsInitialized()), this, SLOT(initializeInputs()) );
@@ -648,7 +647,7 @@ NodeGui::initialize(NodeGraph* dag,
 
     _initializingGui = false;
     if (_nameItemHtmlDeferred) {
-        setNameItemHtml(_deferredName, _deferredLabel);
+        setNameItemHtml(_deferredLabel);
     }
 } // initialize
 
@@ -840,7 +839,7 @@ NodeGui::restoreStateAfterCreation()
         replaceLineBreaksWithHtmlParagraph(_nodeLabel);
     }
     ///Refresh the name in the line edit
-    onInternalNameChanged( QString::fromUtf8( internalNode->getLabel().c_str() ) );
+    onInternalNameChanged(QString::fromUtf8(internalNode->getScriptName().c_str()));
     onLayerSelectionChanged();
     internalNode->refreshIdentityState();
     onPersistentMessageChanged();
@@ -1234,7 +1233,7 @@ NodeGui::createGui()
 
 
     _nameItem = new NodeGraphTextItem(getDagGui(), this, false);
-    _nameItem->setPlainText( QString::fromUtf8( node->getLabel().c_str() ) );
+    _nameItem->setPlainText(QString::fromUtf8(node->getScriptName().c_str()));
     // setNameItemHtml() re-picks this against the real body colour as soon as the category
     // colour is known; until then, fall back to black against the still-undetermined body.
     QColor initialCategoryColor;
@@ -4638,7 +4637,7 @@ void
 NodeGui::runDeferredRefreshes(int refreshes)
 {
     if ((refreshes & NodeGraph::eDeferredRefreshName) && _nameItemHtmlDeferred) {
-        setNameItemHtmlNow(_deferredName, _deferredLabel);
+        setNameItemHtmlNow(_deferredLabel);
     }
     if (refreshes & NodeGraph::eDeferredRefreshEdgeLines) {
         for (std::vector<Edge*>::iterator it = _inputEdges.begin(); it != _inputEdges.end(); ++it) {
@@ -4656,27 +4655,26 @@ NodeGui::runDeferredRefreshes(int refreshes)
 }
 
 void
-NodeGui::setNameItemHtml(const QString & name,
-                         const QString & label)
+NodeGui::setNameItemHtml(const QString& label)
 {
     if (_initializingGui || (_graph && _graph->deferNodeRefresh(this, NodeGraph::eDeferredRefreshName))) {
-        _deferredName = name;
         _deferredLabel = label;
         _nameItemHtmlDeferred = true;
 
         return;
     }
-    setNameItemHtmlNow(name, label);
+    setNameItemHtmlNow(label);
 }
 
 void
-NodeGui::setNameItemHtmlNow(const QString& name,
-                            const QString& label)
+NodeGui::setNameItemHtmlNow(const QString& label)
 {
     _nameItemHtmlDeferred = false;
-    if ( !_graph->getGui() || !_nameItem) {
+    NodePtr node = getNode();
+    if (!_graph->getGui() || !_nameItem || !node) {
         return;
     }
+    const QString name = QString::fromUtf8(node->getScriptName().c_str());
 
     NameItemInputs inputs;
     inputs.name = name;
@@ -4855,7 +4853,7 @@ NodeGui::onLayerSelectionChanged()
         return;
     }
     _channelsExtraLabel = extraLayerStr;
-    setNameItemHtml(QString::fromUtf8(internalNode->getLabel().c_str()), _nodeLabel);
+    setNameItemHtml(_nodeLabel);
 }
 
 void
@@ -4877,7 +4875,7 @@ NodeGui::refreshNodeText(const QString & label)
         _nodeLabel = KnobGuiString::removeNatronHtmlTag(_nodeLabel);
     }
     replaceLineBreaksWithHtmlParagraph(_nodeLabel); ///< maybe we should do this in the knob itself when the user writes ?
-    setNameItemHtml(QString::fromUtf8( node->getLabel().c_str() ), _nodeLabel);
+    setNameItemHtml(_nodeLabel);
 
     // For the merge nodes, set its operator icon
     if (node->getPlugin()->getPluginID() == QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE)) {
@@ -5239,11 +5237,7 @@ NodeGui::onParentMultiInstancePositionChanged(int x,
 void
 NodeGui::onInternalNameChanged(const QString & s)
 {
-    if (_settingNameFromGui) {
-        return;
-    }
-
-    setNameItemHtml(s, _nodeLabel);
+    setNameItemHtml(_nodeLabel);
 
     if (_settingsPanel) {
         _settingsPanel->setName(s);
@@ -5263,19 +5257,14 @@ NodeGui::setName(const QString & newName)
     if (!node) {
         return;
     }
-    std::string oldScriptName = node->getScriptName();
     try {
         node->setScriptName(stdName);
     } catch (const std::exception& e) {
         Dialogs::errorDialog(tr("Rename").toStdString(), tr("Could not set node script-name to ").toStdString() + stdName + ": " + e.what());
         return;
     }
-
-    _settingNameFromGui = true;
-    node->setLabel( newName.toStdString() );
-    _settingNameFromGui = false;
-
-    onInternalNameChanged(newName);
+    // The panel's name field still holds the typed text when it made no rename (same name after sanitising).
+    onInternalNameChanged(QString::fromUtf8(node->getScriptName().c_str()));
 }
 
 void

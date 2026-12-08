@@ -127,7 +127,7 @@ NodeGraph::NodeGraph(Gui* gui,
         std::string label;
         makeFullyQualifiedLabel(isGrp->getNode().get(), &label);
         setLabel(label);
-        QObject::connect( isGrp->getNode().get(), SIGNAL(labelChanged(QString)), this, SLOT(onGroupNameChanged(QString)) );
+        QObject::connect(isGrp->getNode().get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onGroupNameChanged(QString)));
         QObject::connect( isGrp->getNode().get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onGroupScriptNameChanged(QString)) );
     } else {
         setScriptName(kNodeGraphObjectName);

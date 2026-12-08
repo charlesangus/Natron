@@ -26,6 +26,7 @@
 #include "NodeChangeRows.h"
 
 #include <algorithm>
+#include <functional>
 #include <list>
 #include <map>
 #include <optional>
@@ -33,6 +34,7 @@
 #include <variant>
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QStringList>
 
 #include "Serialization/CurveSerialization.h"
 #include "Serialization/KnobSerialization.h"
@@ -46,8 +48,6 @@ tr(const char* text)
 {
     return QCoreApplication::translate("NodeChangeRows", text);
 }
-
-const char* const kArrow = " \xe2\x86\x92 ";
 
 QString
 valueText(const Serialization::KnobValueSerialization& value)
@@ -63,14 +63,6 @@ valueText(const Serialization::KnobValueSerialization& value)
         }
     },
                       value);
-}
-
-QString
-changeRow(const QString& name,
-          const QString& before,
-          const QString& after)
-{
-    return name + QString::fromUtf8(": ") + before + QString::fromUtf8(kArrow) + after;
 }
 
 // A knob saved folded has one dimension standing for all of them.
@@ -191,22 +183,6 @@ keyTimesText(const Serialization::CurveSerialization* before,
 }
 
 QString
-curveRow(const QString& name,
-         const QString& before,
-         const QString& after,
-         const Serialization::CurveSerialization* beforeCurve,
-         const Serialization::CurveSerialization* afterCurve)
-{
-    QString row = changeRow(name, before, after);
-    const QString times = keyTimesText(beforeCurve, afterCurve);
-    if (!times.isEmpty()) {
-        row += QString::fromUtf8(" (") + times + QString::fromUtf8(")");
-    }
-
-    return row;
-}
-
-QString
 knobText(const std::optional<Serialization::KnobSerialization>& knob,
          std::size_t dimensions)
 {
@@ -227,11 +203,17 @@ knobText(const std::optional<Serialization::KnobSerialization>& knob,
     return allSame ? texts.front() : texts.join(QString::fromUtf8(", "));
 }
 
-void
-knobRows(const ProjectMerge::NodeChange::KnobChange& knob,
-         QStringList* rows)
+QString
+orDiffers(const QString& text)
 {
-    const QString name = QString::fromStdString(knob.name);
+    return text.isEmpty() ? tr("differs") : text;
+}
+
+void
+knobCells(const ProjectMerge::NodeChange::KnobChange& knob,
+          QString* ours,
+          QString* theirs)
+{
     const std::size_t beforeCount = knob.before ? knob.before->dimensions.size() : 0;
     const std::size_t afterCount = knob.after ? knob.after->dimensions.size() : 0;
     const std::size_t dimensions = std::max<std::size_t>(1, std::max(beforeCount, afterCount));
@@ -240,52 +222,42 @@ knobRows(const ProjectMerge::NodeChange::KnobChange& knob,
     const std::list<Serialization::CurveSerialization>& beforeParametric = (knob.before && knob.before->parametricCurves) ? *knob.before->parametricCurves : noCurves;
     const std::list<Serialization::CurveSerialization>& afterParametric = (knob.after && knob.after->parametricCurves) ? *knob.after->parametricCurves : noCurves;
     if (!beforeParametric.empty() || !afterParametric.empty()) {
+        QStringList beforeParts;
+        QStringList afterParts;
         std::list<Serialization::CurveSerialization>::const_iterator b = beforeParametric.begin();
         std::list<Serialization::CurveSerialization>::const_iterator a = afterParametric.begin();
         for (int index = 0; (b != beforeParametric.end()) || (a != afterParametric.end()); ++index) {
             const Serialization::CurveSerialization* beforeCurve = (b != beforeParametric.end()) ? &*b++ : nullptr;
             const Serialization::CurveSerialization* afterCurve = (a != afterParametric.end()) ? &*a++ : nullptr;
-            if (!keyTimesText(beforeCurve, afterCurve).isEmpty()) {
-                rows->push_back(curveRow(tr("%1 curve %2").arg(name).arg(index), keysText(beforeCurve), keysText(afterCurve), beforeCurve, afterCurve));
+            const QString times = keyTimesText(beforeCurve, afterCurve);
+            if (!times.isEmpty()) {
+                beforeParts << tr("curve %1: %2").arg(index).arg(keysText(beforeCurve));
+                afterParts << tr("curve %1: %2 (%3)").arg(index).arg(keysText(afterCurve), times);
             }
         }
+        *ours = orDiffers(afterParts.join(QString::fromUtf8("; ")));
+        *theirs = orDiffers(beforeParts.join(QString::fromUtf8("; ")));
 
         return;
     }
 
-    bool animated = false;
+    *ours = knobText(knob.after, dimensions);
+    *theirs = knobText(knob.before, dimensions);
+    QStringList times;
     for (std::size_t i = 0; i < dimensions; ++i) {
-        animated = animated || curveOf(dimensionOf(knob.before, i)) || curveOf(dimensionOf(knob.after, i));
-    }
-    if (!animated) {
-        const QString before = knobText(knob.before, dimensions);
-        const QString after = knobText(knob.after, dimensions);
-        rows->push_back((before == after) ? tr("%1: changed").arg(name) : changeRow(name, before, after));
-
-        return;
-    }
-    const bool folded = (dimensions == 1);
-    const std::size_t rowCount = rows->size();
-    for (std::size_t i = 0; i < dimensions; ++i) {
-        const Serialization::KnobDimensionSerialization* beforeDimension = dimensionOf(knob.before, i);
-        const Serialization::KnobDimensionSerialization* afterDimension = dimensionOf(knob.after, i);
-        const QString dimensionName = folded ? name : QString::fromUtf8("%1[%2]").arg(name).arg(i);
-        const QString beforeText = dimensionText(beforeDimension);
-        const QString afterText = dimensionText(afterDimension);
-        const Serialization::CurveSerialization* beforeCurve = curveOf(beforeDimension);
-        const Serialization::CurveSerialization* afterCurve = curveOf(afterDimension);
-        if (beforeCurve || afterCurve) {
-            if ((beforeText != afterText) || !keyTimesText(beforeCurve, afterCurve).isEmpty()) {
-                rows->push_back(curveRow(dimensionName, beforeText, afterText, beforeCurve, afterCurve));
-            }
-        } else if (beforeText != afterText) {
-            rows->push_back(changeRow(dimensionName, beforeText, afterText));
+        const QString dimensionTimes = keyTimesText(curveOf(dimensionOf(knob.before, i)), curveOf(dimensionOf(knob.after, i)));
+        if (!dimensionTimes.isEmpty() && !times.contains(dimensionTimes)) {
+            times << dimensionTimes;
         }
     }
-    if (rows->size() == rowCount) {
-        rows->push_back(tr("%1: changed").arg(name));
+    if (!times.isEmpty()) {
+        *ours += QString::fromUtf8(" (") + times.join(QString::fromUtf8("; ")) + QString::fromUtf8(")");
     }
-} // knobRows
+    if (*ours == *theirs) {
+        *ours = tr("differs");
+        *theirs = tr("differs");
+    }
+} // knobCells
 
 QString
 sourceText(const std::string& source)
@@ -293,88 +265,127 @@ sourceText(const std::string& source)
     return source.empty() ? tr("none") : QString::fromStdString(source);
 }
 
+NodeChangeRows::Row
+flagRow(const QString& label)
+{
+    return NodeChangeRows::Row { label, tr("differs"), tr("differs"), std::string() };
+}
+
 } // namespace
 
 namespace NodeChangeRows {
 
 std::vector<Row>
-describe(const ProjectMerge::NodeChange& change)
+table(const ProjectMerge::NodeChange& change)
 {
     std::vector<Row> rows;
-    const auto add = [&rows](const QString& text) {
-        rows.push_back(Row { text, std::string() });
-    };
     switch (change.kind) {
     case ProjectMerge::NodeChange::eAdded:
-        add(tr("Added"));
+        rows.push_back(Row { tr("Node"), tr("present"), tr("absent"), std::string() });
         break;
     case ProjectMerge::NodeChange::eRemoved:
-        add(tr("Removed"));
+        rows.push_back(Row { tr("Node"), tr("absent"), tr("present"), std::string() });
         break;
     case ProjectMerge::NodeChange::eChanged:
         if (change.renamed) {
-            add(changeRow(tr("Renamed"), QString::fromStdString(change.previousScriptName), QString::fromStdString(change.scriptName)));
+            rows.push_back(Row { tr("Script name"), QString::fromStdString(change.scriptName), QString::fromStdString(change.previousScriptName), std::string() });
         }
         for (const ProjectMerge::NodeChange::KnobChange& knob : change.knobChanges) {
-            QStringList lines;
-            knobRows(knob, &lines);
-            for (const QString& line : lines) {
-                rows.push_back(Row { line, knob.name });
-            }
+            Row row { QString::fromStdString(knob.label.empty() ? knob.name : knob.label), QString(), QString(), knob.name };
+            knobCells(knob, &row.ours, &row.theirs);
+            rows.push_back(row);
         }
         for (const ProjectMerge::NodeChange::InputChange& input : change.inputChanges) {
             const QString name = input.label.empty() ? tr("Input") : tr("Input %1").arg(QString::fromStdString(input.label));
-            add(changeRow(name, sourceText(input.before), sourceText(input.after)));
-        }
-        if (change.moved) {
-            add(tr("Moved"));
+            rows.push_back(Row { name, sourceText(input.after), sourceText(input.before), std::string() });
         }
         if (change.appearance) {
-            add(tr("Appearance changed"));
+            rows.push_back(flagRow(tr("Appearance")));
         }
         if (change.userKnobs) {
-            add(tr("User knobs changed"));
+            rows.push_back(flagRow(tr("User knobs")));
         }
         if (change.roto) {
-            add(tr("Roto shapes changed"));
+            rows.push_back(flagRow(tr("Roto shapes")));
         }
         if (change.tracker) {
-            add(tr("Tracks changed"));
+            rows.push_back(flagRow(tr("Tracks")));
         }
         if (change.recreated) {
-            add(tr("Plug-in or group changed"));
+            rows.push_back(flagRow(tr("Plug-in or group")));
         }
         break;
     }
 
     return rows;
-} // describe
+} // table
 
-std::vector<Row>
-describeKept(const ProjectMerge::NodeChange& change)
+Row
+conflictRow(const Serialization::MergeConflict& conflict,
+            const std::function<QString(const std::string&)>& nameOf)
 {
-    std::vector<Row> rows;
-    if (change.kind == ProjectMerge::NodeChange::eAdded) {
-        rows.push_back(Row { tr("Local node kept"), std::string() });
+    Row row { ProjectMerge::conflictLabel(conflict), tr("differs"), tr("differs"), std::string() };
+    const auto knobSide = [&conflict](const Serialization::MergeConflictValue& value) {
+        const std::size_t dimensions = value.knob ? std::max<std::size_t>(1, value.knob->dimensions.size()) : 1;
+        if (conflict.dimension >= 0) {
+            return dimensionText(dimensionOf(value.knob, (std::size_t)conflict.dimension));
+        }
 
-        return rows;
+        return knobText(value.knob, dimensions);
+    };
+    const auto inputSide = [&conflict, &nameOf](const Serialization::MergeConflictValue& value) {
+        for (const Serialization::MergeConflictConnection& connection : value.connections) {
+            if (conflict.input.empty() || (connection.input == conflict.input)) {
+                return connection.sourceId.empty() ? tr("none") : nameOf(connection.sourceId);
+            }
+        }
+
+        return tr("differs");
+    };
+    switch (conflict.kind) {
+    case Serialization::MergeConflictKind::eValue:
+        row.ours = knobSide(conflict.mine);
+        row.theirs = knobSide(conflict.theirs);
+        row.knob = conflict.knob;
+        break;
+    case Serialization::MergeConflictKind::eInput:
+    case Serialization::MergeConflictKind::eSpliceChoice:
+        row.ours = inputSide(conflict.mine);
+        row.theirs = inputSide(conflict.theirs);
+        break;
+    case Serialization::MergeConflictKind::eDeleteModify: {
+        const bool mineDeleted = (conflict.side == Serialization::MergeSide::eMine);
+        row.ours = mineDeleted ? tr("deleted") : tr("changed");
+        row.theirs = mineDeleted ? tr("changed") : tr("deleted");
+        break;
     }
-    for (const Row& row : describe(change)) {
-        rows.push_back(Row { tr("Local edit kept: %1").arg(row.text), std::string() });
+    case Serialization::MergeConflictKind::eReparent: {
+        const auto groupOf = [&nameOf](const Serialization::MergeConflictValue& value) {
+            if (!value.parent) {
+                return tr("differs");
+            }
+
+            return value.parent->empty() ? tr("top level") : nameOf(*value.parent);
+        };
+        row.ours = groupOf(conflict.mine);
+        row.theirs = groupOf(conflict.theirs);
+        break;
+    }
+    case Serialization::MergeConflictKind::eStructuralInsert:
+    case Serialization::MergeConflictKind::eAdopted:
+    case Serialization::MergeConflictKind::eRotoShape:
+        break;
     }
 
-    return rows;
-}
+    return row;
+} // conflictRow
 
-QStringList
-texts(const ProjectMerge::NodeChange& change)
+QString
+text(const Row& row)
 {
-    QStringList lines;
-    for (const Row& row : describe(change)) {
-        lines << row.text;
-    }
+    const QString separator = QString::fromUtf8(" | ");
 
-    return lines;
+    return row.label + separator + row.ours + separator + row.theirs;
 }
 
 } // namespace NodeChangeRows

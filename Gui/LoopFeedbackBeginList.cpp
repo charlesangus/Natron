@@ -172,7 +172,6 @@ LoopFeedbackBeginList::rebuild()
             }
             QObject::connect(node.get(), SIGNAL(inputChanged(int)), this, SLOT(scheduleRebuild()));
             QObject::connect(node.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(scheduleRebuild()));
-            QObject::connect(node.get(), SIGNAL(labelChanged(QString)), this, SLOT(scheduleRebuild()));
             _watched.push_back(node);
         }
     }

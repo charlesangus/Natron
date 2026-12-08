@@ -190,7 +190,6 @@ def createInstance(app,group):
     # Start of node "Shuffle1"
     lastNode = app.createNode("ShuffleCopy", 1, group)
     lastNode.setScriptName("Shuffle1")
-    lastNode.setLabel("Shuffle1")
     lastNode.setPosition(759, 87)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.6, 0.24, 0.39)
@@ -210,7 +209,6 @@ def createInstance(app,group):
     # Start of node "Transform2"
     lastNode = app.createNode("Transform", 1, group)
     lastNode.setScriptName("Transform2")
-    lastNode.setLabel("Transform2")
     lastNode.setPosition(759, 167)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.7, 0.3, 0.1)
@@ -244,7 +242,6 @@ def createInstance(app,group):
     # Start of node "Premult1"
     lastNode = app.createNode("Premult", 1, group)
     lastNode.setScriptName("Premult1")
-    lastNode.setLabel("Premult1")
     lastNode.setPosition(759, 341)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.3, 0.37, 0.776)
@@ -256,7 +253,6 @@ def createInstance(app,group):
     # Start of node "Multiply1"
     lastNode = app.createNode("Multiply", 1, group)
     lastNode.setScriptName("Multiply1")
-    lastNode.setLabel("Multiply1")
     lastNode.setPosition(759, -23)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.48, 0.66, 1)
@@ -286,7 +282,6 @@ def createInstance(app,group):
     # Start of node "Solid1"
     lastNode = app.createNode("Constant", 1, group)
     lastNode.setScriptName("Solid1")
-    lastNode.setLabel("Solid1")
     lastNode.setPosition(584, 87)
     lastNode.setSize(80, 34)
     lastNode.setColor(0.3, 0.5, 0.2)
@@ -314,7 +309,6 @@ def createInstance(app,group):
     # Start of node "InputSource"
     lastNode = app.createNode("Input", 1, group)
     lastNode.setScriptName("InputSource")
-    lastNode.setLabel("InputSource")
     lastNode.setPosition(759, -112)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.3, 0.5, 0.2)
@@ -325,7 +319,6 @@ def createInstance(app,group):
 
     # Start of node "Output1"
     lastNode = app.createNode("Output", 1, group)
-    lastNode.setLabel("Output1")
     lastNode.setPosition(1000, 497)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.7, 0.7, 0.7)
@@ -337,7 +330,6 @@ def createInstance(app,group):
     # Start of node "Blur1"
     lastNode = app.createNode("Blur", 1, group)
     lastNode.setScriptName("Blur1")
-    lastNode.setLabel("Blur1")
     lastNode.setPosition(759, 260)
     lastNode.setSize(104, 34)
     lastNode.setColor(0.8, 0.5, 0.3)
@@ -354,7 +346,6 @@ def createInstance(app,group):
     # Start of node "Merge1"
     lastNode = app.createNode("Merge", 1, group)
     lastNode.setScriptName("Merge1")
-    lastNode.setLabel("Merge1")
     lastNode.setPosition(1000, 329)
     lastNode.setSize(104, 56)
     lastNode.setColor(0.3, 0.37, 0.776)

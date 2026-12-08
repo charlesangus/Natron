@@ -192,7 +192,6 @@ public:
         , inputsLabelsMutex()
         , inputLabels()
         , scriptName()
-        , label()
         , cacheID()
         , cacheIDClaimed(false)
         , nodeId()
@@ -418,8 +417,7 @@ public:
     std::vector<std::string> inputLabels; // inputs name, protected by inputsLabelsMutex
     std::vector<std::string> inputHints; // protected by inputsLabelsMutex
     std::vector<bool> inputsVisibility; // protected by inputsMutex
-    std::string scriptName; //node name internally and as visible to python
-    std::string label; // node label as visible in the GUI
+    std::string scriptName; // node name internally and as visible to python
 
     // A UUID, not the script name: the caches are shared by every project in the process.
     std::string cacheID;

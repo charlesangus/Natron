@@ -162,16 +162,10 @@ public:
     bool checkIfNodeNameExists(const std::string & n, const Node* caller) const;
 
     /**
-     * @brief Returns true if a node has the give label n in the group. This is not called recursively on subgroups.
+     * @brief Returns n if no other node of the group has it as script-name, else the first free
+     * of base, base_2, base_3, ... where base is n without an "_<digits>" suffix.
      **/
-    bool checkIfNodeLabelExists(const std::string & n, const Node* caller) const;
-
-    /**
-     * @brief Returns n if no other node of the group has it as script-name (label if label is
-     * true), else the first free of base, base_2, base_3, ... where base is n without an
-     * "_<digits>" suffix.
-     **/
-    std::string findAvailableNodeName(const std::string& n, bool label, const Node* caller) const;
+    std::string findAvailableNodeName(const std::string& n, const Node* caller) const;
 
     /**
      * @brief While one exists, the name checks of this collection look the names up in an
@@ -187,10 +181,10 @@ public:
     };
 
     /**
-     * @brief Called by a node whose script-name, label or cache ID changed, with the names it
-     * gave up, so that an open NamingBatch keeps up.
+     * @brief Called by a node whose script-name changed, with the name it gave up, so that an
+     * open NamingBatch keeps up.
      **/
-    void notifyNodeNamesChanged(const NodePtr& node, const std::string& oldScriptName, const std::string& oldLabel);
+    void notifyNodeNamesChanged(const NodePtr& node, const std::string& oldScriptName);
 
     /**
      * @brief Called by a node of the collection that is deactivated, freeing its names.

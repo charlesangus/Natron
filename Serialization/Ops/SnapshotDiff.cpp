@@ -152,7 +152,6 @@ namespace {
             std::string id;
             std::string current;
             std::string target;
-            std::optional<std::string> label;
         };
 
         void emitRenames()
@@ -164,12 +163,8 @@ namespace {
                 }
                 const NodeSerialization& a = *_a.find(entry.first)->node;
                 const NodeSerialization& b = *entry.second.node;
-                if ((a.scriptName != b.scriptName) || (a.label != b.label)) {
-                    PendingRename rename { entry.first, a.scriptName, b.scriptName, std::nullopt };
-                    if (a.label != b.label) {
-                        rename.label = b.label;
-                    }
-                    byScope[idOf(entry.second.parent)].push_back(rename);
+                if (a.scriptName != b.scriptName) {
+                    byScope[idOf(entry.second.parent)].push_back(PendingRename { entry.first, a.scriptName, b.scriptName });
                 }
             }
             for (std::pair<const std::string, std::vector<PendingRename>>& scope : byScope) {
@@ -194,7 +189,7 @@ namespace {
                     if ((it->target == it->current) || !taken->count(it->target)) {
                         taken->erase(it->current);
                         taken->insert(it->target);
-                        _ops.push_back(RenameOp { it->id, it->target, it->label });
+                        _ops.push_back(RenameOp { it->id, it->target });
                         it = pending->erase(it);
                         progress = true;
                     } else {
@@ -209,7 +204,7 @@ namespace {
                     }
                     taken->erase(first.current);
                     taken->insert(temporary);
-                    _ops.push_back(RenameOp { first.id, temporary, std::nullopt });
+                    _ops.push_back(RenameOp { first.id, temporary });
                     first.current = temporary;
                 }
             }

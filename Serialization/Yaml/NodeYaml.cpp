@@ -225,11 +225,6 @@ namespace YamlDetail {
             emitInt(em, node.pluginMajorVersion);
             emitInt(em, node.pluginMinorVersion);
             em << YAML::EndSeq;
-            if (node.label != node.scriptName) {
-                emitKey(em, "label");
-                em << YAML::Value;
-                emitString(em, node.label);
-            }
             if (withIdentity && !node.cacheID.empty()) {
                 emitKey(em, "cacheID");
                 em << YAML::Value;
@@ -345,11 +340,6 @@ namespace YamlDetail {
             }
             data.pluginMajorVersion = readInt(version[0], context + ".version");
             data.pluginMinorVersion = readInt(version[1], context + ".version");
-            if (YAML::Node label = reader.get("label")) {
-                data.label = readString(label, context + ".label");
-            } else {
-                data.label = scriptName;
-            }
             if (YAML::Node cacheID = reader.get("cacheID")) {
                 data.cacheID = readString(cacheID, context + ".cacheID");
             }

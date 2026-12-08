@@ -241,7 +241,6 @@ struct SimGraph {
         for (const SimNode& sim : nodes) {
             NodeSerializationPtr node = std::make_shared<NodeSerialization>();
             node->scriptName = sim.name;
-            node->label = sim.name;
             node->pluginID = sim.plugin;
             node->id = sim.id;
             node->inputs = sim.inputs;

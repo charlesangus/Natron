@@ -112,7 +112,6 @@ namespace {
         change.nodeId = flat.node->id;
         change.parentId = flat.parentId;
         change.scriptName = flat.node->scriptName;
-        change.label = flat.node->label;
         change.pluginID = flat.node->pluginID;
         change.hasPosition = flat.node->layout.hasPosition;
         change.x = flat.node->layout.x;
@@ -432,6 +431,24 @@ namespace {
         }
     }
 
+    // Roto items and tracks carry knobs of their own, read from a file in the same partial form
+    // as a node's.
+    void
+    toSavedItemKnobs(const std::list<Serialization::NodeSerializationPtr>& nodes)
+    {
+        for (const Serialization::NodeSerializationPtr& node : nodes) {
+            if (!node) {
+                continue;
+            }
+            ItemKnobs items;
+            collectItemKnobs(node.get(), &items);
+            for (ItemKnobs::value_type& item : items) {
+                toSavedKnobs(item.second);
+            }
+            toSavedItemKnobs(node->children);
+        }
+    }
+
     typedef std::map<std::string, Serialization::NodeSerialization*> EditableNodes;
 
     void
@@ -508,6 +525,10 @@ namespace {
                 ItemKnobs::const_iterator same = otherItems.find(item.first);
                 if (same != otherItems.end()) {
                     dropLiveDefaultKnobs(*same->second, item.second);
+                    std::list<Serialization::KnobSerialization>* saved = same->second;
+                    saved->remove_if([&item](const Serialization::KnobSerialization& knob) {
+                        return !hasKnobNamed(*item.second, knob.name) && Serialization::isDefaultKnob(knob);
+                    });
                 }
             }
         }
@@ -910,28 +931,43 @@ applyAllOrNothing(const ProjectPtr& project,
     return results;
 }
 
+namespace {
+    const Serialization::NodeSerialization*
+    nodeWithId(const std::shared_ptr<const Serialization::ProjectSerialization>& snapshot,
+               const std::string& nodeId)
+    {
+        if (!snapshot || nodeId.empty()) {
+            return nullptr;
+        }
+        std::vector<const std::list<Serialization::NodeSerializationPtr>*> pending(1, &snapshot->nodes.nodes);
+        while (!pending.empty()) {
+            const std::list<Serialization::NodeSerializationPtr>* nodes = pending.back();
+            pending.pop_back();
+            for (const Serialization::NodeSerializationPtr& node : *nodes) {
+                if (!node) {
+                    continue;
+                }
+                if (node->id == nodeId) {
+                    return node.get();
+                }
+                pending.push_back(&node->children);
+            }
+        }
+
+        return nullptr;
+    }
+} // anon namespace
+
 const Serialization::NodeSerialization*
 ChangeSummary::otherNode(const std::string& nodeId) const
 {
-    if (!other || nodeId.empty()) {
-        return nullptr;
-    }
-    std::vector<const std::list<Serialization::NodeSerializationPtr>*> pending(1, &other->nodes.nodes);
-    while (!pending.empty()) {
-        const std::list<Serialization::NodeSerializationPtr>* nodes = pending.back();
-        pending.pop_back();
-        for (const Serialization::NodeSerializationPtr& node : *nodes) {
-            if (!node) {
-                continue;
-            }
-            if (node->id == nodeId) {
-                return node.get();
-            }
-            pending.push_back(&node->children);
-        }
-    }
+    return nodeWithId(other, nodeId);
+}
 
-    return nullptr;
+const Serialization::NodeSerialization*
+ChangeSummary::keptNode(const std::string& nodeId) const
+{
+    return nodeWithId(keptOther, nodeId);
 }
 
 const NodeChange*
@@ -1071,23 +1107,6 @@ namespace {
         FlatNodes::const_iterator found = nodes.find(id);
 
         return shift.groupOffset((found == nodes.end()) ? std::string() : found->second.parentId);
-    }
-
-    // A node without a shift, such as one moved to another group or given or stripped of a
-    // position, moved by definition.
-    bool
-    movedWithinGroup(const LayoutShift& shift,
-                     const FlatNodes& to,
-                     const std::string& id)
-    {
-        std::map<std::string, Offset>::const_iterator shifted = shift.nodes.find(id);
-        FlatNodes::const_iterator node = to.find(id);
-        if ((shifted == shift.nodes.end()) || (node == to.end())) {
-            return true;
-        }
-        const Offset group = shift.groupOffset(node->second.parentId);
-
-        return std::hypot(shifted->second.first - group.first, shifted->second.second - group.second) > kMovedThreshold;
     }
 
     void
@@ -1931,6 +1950,43 @@ namespace {
         return result;
     }
 
+    // Gives the version nodes the template still calls by the name the import replaced the local
+    // names the import gave them, so those renames are not listed as changes. Returns the renames
+    // it made, by node ID.
+    std::map<std::string, std::pair<std::string, std::string>>
+    applyImportRenames(const Serialization::TemplateImportSerialization& entry,
+                       std::list<Serialization::NodeSerializationPtr>* nodes)
+    {
+        std::map<std::string, std::pair<std::string, std::string>> applied;
+        Serialization::ScopedNodeRenames scoped;
+        Serialization::NodeRenames& renames = scoped[std::string()];
+        for (const Serialization::NodeSerializationPtr& node : *nodes) {
+            std::map<std::string, std::pair<std::string, std::string>>::const_iterator found = entry.renamed.find(node->id);
+            if ((found != entry.renamed.end()) && (node->scriptName == found->second.first)) {
+                renames[node->scriptName] = found->second.second;
+                applied.insert(*found);
+            }
+        }
+        if (renames.empty()) {
+            return applied;
+        }
+        for (const Serialization::NodeSerializationPtr& node : *nodes) {
+            Serialization::renameNodeReferencesRecursive(node.get(), scoped, std::string());
+            for (std::pair<const std::string, std::string>& input : node->inputs) {
+                Serialization::NodeRenames::const_iterator found = renames.find(input.second);
+                if (found != renames.end()) {
+                    input.second = found->second;
+                }
+            }
+            Serialization::NodeRenames::const_iterator own = renames.find(node->scriptName);
+            if (own != renames.end()) {
+                node->scriptName = own->second;
+            }
+        }
+
+        return applied;
+    }
+
     // Moves and resizes the nodes of a template version as updates pushed and grew them, so the
     // room an update made is not listed as a change.
     void
@@ -1971,6 +2027,8 @@ namespace {
         // grown as the updates made room. How after differs from it is what the update keeps.
         Serialization::ProjectSerialization version;
         std::set<std::string> scope;
+        // The nodes of version, by ID, that stand for a base node the artist deleted.
+        std::set<std::string> deletedLocally;
     };
 
     // status stays eError, with error set, unless the merge was worked out; then it is eUpdated.
@@ -2047,6 +2105,7 @@ namespace {
             }
         }
         Serialization::eraseTemplateNodes(&theirs.nodes.nodes);
+        const std::map<std::string, std::pair<std::string, std::string>> renamed = applyImportRenames(entry, &theirs.nodes.nodes);
         options.templatePath = QFileInfo(QString::fromStdString(path)).absoluteFilePath().toStdString();
         options.templateImportedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
 
@@ -2078,6 +2137,7 @@ namespace {
 
             return prepared;
         }
+        prepared.updated->renamed = renamed;
 
         prepared.before = Serialization::editableState(mine);
         prepared.after = Serialization::editableState(merged.merged);
@@ -2109,6 +2169,11 @@ namespace {
         }
         remapNodeIds(prepared.version.nodes.nodes, addedIds);
         prepared.scope = plan.scope;
+        for (const std::pair<const std::string, std::string>& entry : plan.baseToTheirs.baseToOther) {
+            if (plan.baseToMine.otherFor(entry.first).empty()) {
+                prepared.deletedLocally.insert(entry.second);
+            }
+        }
         prepared.ops = Serialization::diffSnapshots(prepared.before, prepared.after);
         prepared.conflicts = std::move(merged.conflicts);
         prepared.nameClashes = std::move(merged.nameClashes);
@@ -2120,7 +2185,8 @@ namespace {
     ChangeSummary compareSnapshots(const ProjectPtr& project, const Serialization::ProjectSerialization& other, bool exactPlacement);
     ChangeSummary compareStates(const ProjectPtr& project, const Serialization::ProjectSerialization& live, const Serialization::ProjectSerialization& other, bool exactPlacement);
 
-    // The live nodes the template covers that the update leaves with edits of their own.
+    // The live nodes the template covers that the update leaves with edits of their own, and the
+    // nodes of the version the artist deleted that the update leaves deleted.
     std::vector<NodeChange>
     keptEdits(const ProjectPtr& project,
               const PreparedUpdate& prepared)
@@ -2131,7 +2197,9 @@ namespace {
         ChangeSummary all = compareStates(project, prepared.after, prepared.version, false);
         std::vector<NodeChange> kept;
         for (NodeChange& change : all.nodes) {
-            if ((change.kind != NodeChange::eRemoved) && prepared.scope.count(change.nodeId) && liveNodes.count(change.nodeId)) {
+            const bool edited = (change.kind != NodeChange::eRemoved) && prepared.scope.count(change.nodeId) && liveNodes.count(change.nodeId);
+            const bool deleted = (change.kind == NodeChange::eRemoved) && prepared.deletedLocally.count(change.nodeId) && !liveNodes.count(change.nodeId);
+            if (edited || deleted) {
                 kept.push_back(std::move(change));
             }
         }
@@ -2227,6 +2295,8 @@ previewUpdate(const ProjectPtr& project,
     }
     preview.summary = compareSnapshots(project, prepared.after, true);
     preview.summary.kept = keptEdits(project, prepared);
+    preview.summary.keptOther = std::make_shared<const Serialization::ProjectSerialization>(std::move(prepared.version));
+    preview.summary.keptTemplateKey = templateKey;
     preview.conflicts = std::move(prepared.conflicts);
 
     return preview;
@@ -2322,6 +2392,8 @@ namespace {
         dropDefaultOnlyKnobs(project, &before, &after);
         toSavedKnobs(&before);
         toSavedKnobs(&after);
+        toSavedItemKnobs(before.nodes.nodes);
+        toSavedItemKnobs(after.nodes.nodes);
 
         FlatNodes beforeNodes;
         FlatNodes afterNodes;
@@ -2329,11 +2401,7 @@ namespace {
         std::vector<std::string> afterOrder;
         flatten(before.nodes.nodes, std::string(), &beforeNodes, &beforeOrder);
         flatten(after.nodes.nodes, std::string(), &afterNodes, &afterOrder);
-        LayoutShift shift = layoutShift(beforeNodes, afterNodes);
-        if (exactPlacement) {
-            // Each node that is about to move is shown moving, however many move with it.
-            shift.groups.clear();
-        }
+        const LayoutShift shift = layoutShift(beforeNodes, afterNodes);
 
         std::map<std::string, NodeChange> changed;
         ChangeSummary summary;
@@ -2387,12 +2455,9 @@ namespace {
                     change->renamed = true;
                 }
             } else if (const Serialization::SetNodeUiOp* ui = std::get_if<Serialization::SetNodeUiOp>(&op)) {
-                const bool appearance = ui->size || ui->color || ui->overlayColor;
-                const bool moved = ui->position && movedWithinGroup(shift, afterNodes, ui->nodeId);
-                if (appearance || moved) {
+                if (ui->size || ui->color || ui->overlayColor) {
                     if (NodeChange* change = changeFor(ui->nodeId)) {
-                        change->appearance = change->appearance || appearance;
-                        change->moved = change->moved || moved;
+                        change->appearance = true;
                     }
                 }
             } else if (const Serialization::SetUserKnobsOp* userKnobs = std::get_if<Serialization::SetUserKnobsOp>(&op)) {
@@ -2596,6 +2661,7 @@ namespace {
                 const Serialization::MergePlan own = Serialization::planMerge(*entry.base, mine, *entry.base, templateKey);
                 scope.insert(own.scope.begin(), own.scope.end());
             }
+            applyImportRenames(entry, &other.nodes.nodes);
             applyRoomMade(entry.pushed, entry.grown, &other.nodes.nodes);
             break;
         }
@@ -2634,8 +2700,11 @@ recompare(const ProjectPtr& project,
     ChangeSummary summary = compareSnapshots(project, *previous.source, previous.exactPlacement);
     summary.other = previous.other;
     summary.source = previous.source;
+    summary.keptOther = previous.keptOther;
+    summary.keptTemplateKey = previous.keptTemplateKey;
     for (const NodeChange& change : previous.kept) {
-        if (project->findNodeById(change.nodeId)) {
+        const bool live = static_cast<bool>(project->findNodeById(change.nodeId));
+        if (live == (change.kind != NodeChange::eRemoved)) {
             summary.kept.push_back(change);
         }
     }
@@ -3078,7 +3147,19 @@ restoreOperations(const ProjectPtr& project,
     assert(QThread::currentThread() == qApp->thread());
     ops->clear();
     pending->clear();
-    if (!summary.other) {
+    bool fromKept = static_cast<bool>(summary.keptOther) && !nodeIds.empty();
+    for (const std::string& id : nodeIds) {
+        const NodeChange* kept = summary.findKept(id);
+        if (summary.find(id) || !kept || (kept->kind != NodeChange::eRemoved)) {
+            fromKept = false;
+        }
+    }
+    const std::shared_ptr<const Serialization::ProjectSerialization> source = fromKept ? summary.keptOther : summary.other;
+    const std::string& templateKey = fromKept ? summary.keptTemplateKey : summary.templateKey;
+    const auto changeFor = [&](const std::string& id) {
+        return fromKept ? summary.findKept(id) : summary.find(id);
+    };
+    if (!source) {
         return failWith(error, QCoreApplication::translate("ProjectMerge", "The comparison holds no other version to restore from"));
     }
     const Serialization::ProjectSerialization before = liveEditableState(project);
@@ -3087,7 +3168,7 @@ restoreOperations(const ProjectPtr& project,
     FlatNodes live;
     std::vector<std::string> otherOrder;
     std::vector<std::string> liveOrder;
-    flatten(summary.other->nodes.nodes, std::string(), &other, &otherOrder);
+    flatten(source->nodes.nodes, std::string(), &other, &otherOrder);
     flatten(after.nodes.nodes, std::string(), &live, &liveOrder);
 
     const std::set<std::string> wanted(nodeIds.begin(), nodeIds.end());
@@ -3118,7 +3199,7 @@ restoreOperations(const ProjectPtr& project,
         while (!below.empty()) {
             const Serialization::NodeSerialization* node = below.back();
             below.pop_back();
-            if (summary.templateKey.empty() && !node->id.empty() && live.count(node->id)) {
+            if (templateKey.empty() && !node->id.empty() && live.count(node->id)) {
                 return failWith(error, QCoreApplication::translate("ProjectMerge", "%1 cannot be restored: %2 is already in the project").arg(QString::fromStdString(other.at(id).node->scriptName)).arg(QString::fromStdString(node->scriptName)));
             }
             if (!node->id.empty()) {
@@ -3181,8 +3262,8 @@ restoreOperations(const ProjectPtr& project,
             Serialization::renameNodeReferencesRecursive(copy.get(), renames, qualifiedGroupName(other, node.parentId));
         }
         copy->scriptName = names.at(id);
-        if (!summary.templateKey.empty()) {
-            liveIds[id] = giveTemplateOrigin(copy.get(), summary.templateKey);
+        if (!templateKey.empty()) {
+            liveIds[id] = giveTemplateOrigin(copy.get(), templateKey);
         }
         copy->inputs.clear();
         for (const std::pair<const std::string, std::string>& input : node.node->inputs) {
@@ -3191,7 +3272,7 @@ restoreOperations(const ProjectPtr& project,
                 copy->inputs[input.first] = source;
             }
         }
-        if (const NodeChange* change = summary.find(id)) {
+        if (const NodeChange* change = changeFor(id)) {
             copy->layout.hasPosition = true;
             copy->layout.x = change->placedX;
             copy->layout.y = change->placedY;
@@ -3244,33 +3325,64 @@ revertOperations(const ProjectPtr& project,
 {
     assert(QThread::currentThread() == qApp->thread());
     std::vector<Serialization::GraphOp> ops;
-    if (!summary.other) {
+    if (!summary.other && !summary.keptOther) {
         return ops;
     }
     const Serialization::ProjectSerialization before = liveEditableState(project);
     Serialization::ProjectSerialization after = Serialization::editableState(before);
     FlatNodes other;
+    FlatNodes kept;
     FlatNodes live;
     std::vector<std::string> order;
-    flatten(summary.other->nodes.nodes, std::string(), &other, &order);
+    if (summary.other) {
+        flatten(summary.other->nodes.nodes, std::string(), &other, &order);
+    }
+    if (summary.keptOther) {
+        flatten(summary.keptOther->nodes.nodes, std::string(), &kept, &order);
+    }
     flatten(after.nodes.nodes, std::string(), &live, &order);
     for (const std::string& id : nodeIds) {
         const NodeChange* change = summary.find(id);
+        const FlatNodes* versions = &other;
+        if (!change || (change->kind != NodeChange::eChanged)) {
+            change = summary.findKept(id);
+            versions = &kept;
+        }
         EditableNode node;
-        if (!change || (change->kind != NodeChange::eChanged) || !other.count(id) || !live.count(id) || !findEditable(&after.nodes.nodes, id, &node)) {
+        if (!change || (change->kind != NodeChange::eChanged) || !versions->count(id) || !live.count(id) || !findEditable(&after.nodes.nodes, id, &node)) {
             continue;
         }
         for (const NodeChange::KnobChange& knob : change->knobChanges) {
             ops.push_back(knobOperation(project, id, knob));
         }
-        const FlatNode& was = other.at(id);
+        const FlatNode& was = versions->at(id);
         const std::string& parentId = live.at(id).parentId;
         for (const std::string& label : change->inputs) {
-            const Serialization::NodeSerialization* source = liveSibling(live, parentId, idOfScriptName(other, was.parentId, inputNamed(*was.node, label)));
+            const Serialization::NodeSerialization* source = liveSibling(live, parentId, idOfScriptName(*versions, was.parentId, inputNamed(*was.node, label)));
             if (source) {
                 node.node->inputs[label] = source->scriptName;
             } else {
                 node.node->inputs.erase(label);
+            }
+        }
+        if (change->renamed && node.siblings && (node.node->scriptName != was.node->scriptName)) {
+            bool taken = false;
+            for (const Serialization::NodeSerializationPtr& sibling : *node.siblings) {
+                taken = taken || (sibling && (sibling != node.node) && (sibling->scriptName == was.node->scriptName));
+            }
+            if (!taken) {
+                // Inputs name their source by script name, so readers would lose the renamed node.
+                for (const Serialization::NodeSerializationPtr& sibling : *node.siblings) {
+                    if (!sibling) {
+                        continue;
+                    }
+                    for (std::pair<const std::string, std::string>& input : sibling->inputs) {
+                        if (input.second == node.node->scriptName) {
+                            input.second = was.node->scriptName;
+                        }
+                    }
+                }
+                node.node->scriptName = was.node->scriptName;
             }
         }
         if (change->appearance) {
@@ -3286,6 +3398,18 @@ revertOperations(const ProjectPtr& project,
             node.node->layout.overlayR = layout.overlayR;
             node.node->layout.overlayG = layout.overlayG;
             node.node->layout.overlayB = layout.overlayB;
+        }
+        if (change->userKnobs) {
+            node.node->userPages = was.node->userPages;
+            node.node->pagesOrder = was.node->pagesOrder;
+        }
+        if (change->roto) {
+            node.node->hasRotoContext = was.node->hasRotoContext;
+            node.node->rotoContext = was.node->rotoContext;
+        }
+        if (change->tracker) {
+            node.node->hasTrackerContext = was.node->hasTrackerContext;
+            node.node->trackerContext = was.node->trackerContext;
         }
     }
     for (Serialization::GraphOp& op : Serialization::diffSnapshots(before, after)) {
@@ -3360,48 +3484,6 @@ removeAddedOperations(const ProjectPtr& project,
     }
 
     return Serialization::diffSnapshots(before, after);
-}
-
-bool
-canRestorePosition(const ChangeSummary& summary,
-                   const std::string& nodeId)
-{
-    const NodeChange* change = summary.find(nodeId);
-    const Serialization::NodeSerialization* other = summary.otherNode(nodeId);
-
-    return change && (change->kind == NodeChange::eChanged) && change->moved && other && other->layout.hasPosition;
-}
-
-std::vector<Serialization::GraphOp>
-restorePositionOperations(const ProjectPtr& project,
-                          const ChangeSummary& summary,
-                          const std::vector<std::string>& nodeIds)
-{
-    assert(QThread::currentThread() == qApp->thread());
-    std::vector<Serialization::GraphOp> ops;
-    if (!summary.other || !summary.live) {
-        return ops;
-    }
-    FlatNodes other;
-    FlatNodes compared;
-    std::vector<std::string> order;
-    flatten(summary.other->nodes.nodes, std::string(), &other, &order);
-    flatten(summary.live->nodes.nodes, std::string(), &compared, &order);
-    const LayoutShift shift = layoutShift(other, compared);
-    for (const std::string& id : nodeIds) {
-        const NodeChange* change = summary.find(id);
-        if (!canRestorePosition(summary, id) || !other.count(id) || !project->findNodeById(id)) {
-            continue;
-        }
-        const Serialization::NodeLayoutSerialization& layout = other.at(id).node->layout;
-        const Offset offset = shift.groupOffset(change->parentId);
-        Serialization::SetNodeUiOp move;
-        move.nodeId = id;
-        move.position = std::make_pair(layout.x + offset.first, layout.y + offset.second);
-        ops.push_back(Serialization::GraphOp(std::move(move)));
-    }
-
-    return ops;
 }
 
 Serialization::MergeConflict

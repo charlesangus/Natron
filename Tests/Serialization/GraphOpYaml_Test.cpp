@@ -74,7 +74,6 @@ makeNode(const std::string& id,
     NodeSerializationPtr node = std::make_shared<NodeSerialization>();
     node->id = id;
     node->scriptName = scriptName;
-    node->label = scriptName;
     node->pluginID = pluginID;
     node->pluginMajorVersion = 1;
     node->pluginMinorVersion = 0;
@@ -121,12 +120,9 @@ TEST(GraphOpYaml, DeleteRenameAndSetInput)
 {
     EXPECT_EQ(std::get<DeleteNodeOp>(roundTrip(DeleteNodeOp { "id000001" })).nodeId, "id000001");
 
-    const RenameOp rename = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2", std::nullopt }));
+    const RenameOp rename = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2" }));
+    EXPECT_EQ(rename.nodeId, "id000001");
     EXPECT_EQ(rename.scriptName, "Sharpen2");
-    EXPECT_FALSE(rename.label.has_value());
-    const RenameOp relabel = std::get<RenameOp>(roundTrip(RenameOp { "id000001", "Sharpen2", std::string("Edge sharpen") }));
-    ASSERT_TRUE(relabel.label.has_value());
-    EXPECT_EQ(*relabel.label, "Edge sharpen");
 
     const SetInputOp connect = std::get<SetInputOp>(roundTrip(SetInputOp { "id000001", "Source", "id000002" }));
     EXPECT_EQ(connect.inputLabel, "Source");
@@ -302,7 +298,7 @@ TEST(GraphOpYaml, BatchKeepsOrder)
     const std::vector<GraphOp> ops {
         DeleteNodeOp { "id000003" },
         SetInputOp { "id000001", "Source", "id000002" },
-        RenameOp { "id000002", "Grade2", std::nullopt },
+        RenameOp { "id000002", "Grade2" },
     };
     const std::string text = encodeGraphOpsYaml(ops);
     const std::vector<DecodedGraphOp> decoded = decodeGraphOpsYaml(text);

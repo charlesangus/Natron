@@ -120,7 +120,7 @@ changeReport(const ChangeSummary& summary)
     const QString arrow = QString::fromUtf8(" \xe2\x86\x92 ");
     QStringList added;
     QStringList removed;
-    QStringList moved;
+    QStringList renamed;
     QStringList knobs;
     QStringList connections;
     for (const NodeChange& change : summary.nodes) {
@@ -135,10 +135,7 @@ changeReport(const ChangeSummary& summary)
             continue;
         }
         if (change.renamed) {
-            moved << tr("%1 renamed from %2").arg(name).arg(QString::fromStdString(change.previousScriptName));
-        }
-        if (change.moved) {
-            moved << name;
+            renamed << tr("%1 renamed from %2").arg(name).arg(QString::fromStdString(change.previousScriptName));
         }
         for (const NodeChange::KnobChange& knob : change.knobChanges) {
             knobs << name + QString::fromUtf8(".") + QString::fromStdString(knob.name) + QString::fromUtf8(": ") + knobText(knob.before) + arrow + knobText(knob.after);
@@ -154,7 +151,7 @@ changeReport(const ChangeSummary& summary)
     QStringList lines;
     appendSection(&lines, tr("Nodes added:"), added);
     appendSection(&lines, tr("Nodes removed:"), removed);
-    appendSection(&lines, tr("Nodes moved or renamed:"), moved);
+    appendSection(&lines, tr("Nodes renamed:"), renamed);
     appendSection(&lines, tr("Knobs changed:"), knobs);
     appendSection(&lines, tr("Connections changed:"), connections);
 

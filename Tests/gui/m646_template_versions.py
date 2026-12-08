@@ -11,20 +11,22 @@ defined and published from Python in its own folder.
 Reopening the artist's project, the Template node shows version 2 as newer and offers both published
 versions, newest first, as its Target Version; its knobs are in Template Info, Publishing, Template
 Update and Members groups. Update to Latest first shows the update as the node graph's comparison and changes nothing;
-the preview marks Local as moved out of Blur3's way and Blur2, whose size edit the update keeps, in
-the local green, which the merge bar counts. Apply Update on the merge bar takes Blur1's size
+the preview leaves Local, which the update moves out of Blur3's way, unmarked and marks Blur2,
+whose size edit the update keeps, in the local green, which the merge bar counts. Apply Update on the merge bar takes Blur1's size
 and Blur3 from version 2, puts Blur3 where its ghost was, pushes Local down so that no two nodes
 overlap, keeps the artist's Blur2 size, raises no conflict, and shows a report of what it changed that is also written next to the
 project. The report's Undo Update undoes the update, and the push, in one step and takes its entry out of the
 report file; applying the update again and pressing OK closes the report. Running it again says the
 template is up to date. Update To Target on version 1 previews an update that would remove Blur3,
-tinted red, and clearing it changes nothing. Pointing the publish folder elsewhere does not rescan the
+tinted red, and clearing it changes nothing. With Blur2 and Blur3 deleted, the same preview draws
+Blur2 as a ghost of a local deletion the update keeps. Pointing the publish folder elsewhere does not rescan the
 versions until Refresh is pressed. Update from File... with other's file warns that it is
 another template, and Cancel leaves the graph as it was. Remove from Template takes Blur3 out of the
 hull, and Add to Template puts it back. Mid, put between Blur1 and Blur2, is in the hull without an
 origin, and Remove from Template on it alone takes it out. A node made the node graph's way with a
 member selected joins the template; the Template node's Remove Selected and Add Selected take it out
-and put it back. Deleting the Template node detaches the template: the hull
+and put it back. A node made with nothing selected joins the template when it is placed inside the
+hull, and not when it is placed outside. Deleting the Template node detaches the template: the hull
 and the template actions are gone and the members stay. One undo brings the Template node, the hull
 and the template actions back. Copying and pasting the Template node and its members makes a
 second template with its own key, and with two templates a node outside both offers Add to Template
@@ -51,6 +53,7 @@ TEMPLATE_ACTIONS = ("actionGraphUpdateToLatest", "actionGraphUpdateFromFile", "a
                     "actionGraphAddToTemplate", "actionGraphRemoveFromTemplate")
 
 try:
+    import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QLabel, QLineEdit, QMainWindow, QMenu,
@@ -301,12 +304,13 @@ try:
         return shown[0] if len(shown) == 1 else None
 
     def merge_bar_counts():
-        """The text of the merge bar's counts that are shown, or None."""
+        """The texts of the merge bar's counts that are shown, or None."""
         win = main_window()
         if win is None:
             return None
-        shown = [label.text() for label in win.findChildren(QLabel, "mergeBarCounts") if label.isVisible()]
-        return shown[0] if len(shown) == 1 else None
+        names = ("mergeBarIncomingCount", "mergeBarAddedCount", "mergeBarChangedCount", "mergeBarRemovedCount", "mergeBarKeptCount")
+        shown = [label.text() for name in names for label in win.findChildren(QLabel, name) if label.isVisible()]
+        return shown or None
 
     def report_text():
         """The text of the update report window when it is shown, else None."""
@@ -519,11 +523,11 @@ try:
         check(app.getDiffTint(app.getNode("Blur2")) == "local",
               "the preview marks Blur2, whose size edit the update keeps, as local (%r)" % app.getDiffTint(app.getNode("Blur2")))
         counts = merge_bar_counts()
-        check(counts is not None and "keeps 1 local edits (green)" in counts,
+        check(counts is not None and "1 kept" in counts,
               "the merge bar counts the one local edit the update keeps (%r)" % counts)
         local_before = app.getNode(LOCAL).getPosition()
-        check(app.getDiffTint(app.getNode(LOCAL)) == "moved",
-              "the preview marks Local, where Blur3 lands, as moved out of its way (%r)" % app.getDiffTint(app.getNode(LOCAL)))
+        check(app.getDiffTint(app.getNode(LOCAL)) == "",
+              "the preview leaves Local, which the update moves out of Blur3's way, unmarked (%r)" % app.getDiffTint(app.getNode(LOCAL)))
         ghost = app.getDiffGhostRect(0)
         ghost_at = (ghost.x1, ghost.y1)
         gt.shot("m646_update_preview_adds.png")
@@ -628,6 +632,31 @@ try:
         check(template_node().getParam("version").getValue() == 2, "the import stays at version 2")
         template_node().getParam("targetVersion").set(0)
 
+        gt.section("kept local deletion")
+        kept_path = os.path.join(gt.OUT, "m646_before_deletion.ntpz")
+        require(app.saveProjectAs(kept_path), "save before deleting Blur2 and Blur3")
+        before = snapshot()
+        for name in ("Blur3", "Blur2"):
+            app.getNode(name).destroy(False)
+        yield ("sleep", SETTLE_MS)
+        template_node().getParam("targetVersion").set(1)
+        press("updateToTarget", "Update To Target on version 1 without Blur2 and Blur3")
+        ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
+        check(ok, "Update To Target previews the update to version 1 (%r)" % status_message())
+        yield ("sleep", SETTLE_MS)
+        ghosts = [(str(g["name"]), bool(g["kept"])) for g in app.getComparisonGhosts()]
+        if not check(ghosts == [("Blur2", True)],
+                     "the preview draws Blur2, deleted here and kept deleted by the update, as a kept ghost (%r)" % ghosts):
+            yield from explain_preview(("Blur1", LOCAL))
+        gt.shot("m646_update_preview_kept_deletion.png")
+        app.clearGraphComparison()
+        yield ("sleep", SETTLE_MS)
+        require(app.saveProjectAs(os.path.join(gt.OUT, "m646_after_deletion.ntpz")), "save the project without Blur2 and Blur3")
+        require(app.resetProject(), "reset the project")
+        require(app.loadProject(kept_path) is not None, "reopen the project from before the deletion")
+        ok = yield ("until", lambda: template_node() is not None and snapshot() == before, POLL_TIMEOUT_S)
+        check(ok, "the reopened project holds Blur2 and Blur3 again")
+
         gt.section("refresh")
         template_node().getParam("publishDir").setValue(other_dir)
         yield ("sleep", 3 * SETTLE_MS)
@@ -719,6 +748,32 @@ try:
         app.getNode(joined).destroy()
         yield ("sleep", SETTLE_MS)
         require(app.getNode(joined) is None, "delete the new node")
+
+        gt.section("a node placed in the hull joins the template")
+        b2x, b2y, b2w, b2h = rect_of(app.getNode("Blur2"))
+        b3y = app.getNode("Blur3").getPosition()[1]
+        inside = (b2x, (b2y + b2h + b3y) / 2.0 - b2h / 2.0)
+        outside = (min(n.getPosition()[0] for n in app.getChildren()) - 400.0, b2y)
+        placed = {}
+        for where, pos in (("inside", inside), ("outside", outside)):
+            app.clearSelection()
+            QApplication.processEvents()
+            props = {"CreateNodeArgsPropNodeInitialPosition": NatronEngine.FloatNodeCreationProperty([pos[0], pos[1]])}
+            made = app.createNodeInGraph(BLUR, -1, None, props)
+            require(made is not None, "createNodeInGraph() makes a Blur %s the hull" % where)
+            placed[where] = made.getScriptName()
+            made = None
+        yield ("sleep", SETTLE_MS)
+        app.setSelection([app.getNode(placed["inside"])])
+        has_add, has_remove = yield from membership_menu(placed["inside"], "the menu of the node placed in the hull")
+        check(has_remove and not has_add, "a node placed in the hull with nothing selected joins the template (add %r, remove %r)" % (has_add, has_remove))
+        app.setSelection([app.getNode(placed["outside"])])
+        has_add, has_remove = yield from membership_menu(placed["outside"], "the menu of the node placed outside the hull")
+        check(not has_remove, "a node placed outside the hull does not join the template (add %r, remove %r)" % (has_add, has_remove))
+        for name in placed.values():
+            app.getNode(name).destroy()
+        yield ("sleep", SETTLE_MS)
+        require(all(app.getNode(n) is None for n in placed.values()), "delete the placed nodes")
 
         gt.section("delete the template node")
         view = graph_view()

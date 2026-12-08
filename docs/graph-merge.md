@@ -153,6 +153,8 @@ A node belongs to a template when:
   node alike; or
 - it was added with **Add to Template** or the Template node's **Add Selected**.
 
+A node created inside a template's hull joins that template.
+
 A node made while nothing is selected, while the selection holds nodes of no template or of two
 templates, or from a script with `app.createNode()`, joins no template.
 
@@ -189,12 +191,13 @@ is one undo step.
    Update to Latest from the right-click menu with any member selected. Nothing changes yet: the
    node graph shows what the update would do as a comparison. Nodes the update adds are drawn as
    blue ghosts, nodes it would change are tinted amber and nodes it would remove red, and the
-   merge bar says which version is previewed and counts what the update adds, changes, removes
-   and moves. Members the artist edited and the update leaves that way are tinted green, the
+   merge bar says which version is previewed and counts what the update adds, changes and
+   removes. Members the artist edited and the update leaves that way are tinted green, the
    merge bar counts them as local edits kept, and each one's popover lists the knobs, inputs and
    placement it keeps under "Local edit kept". The picks of the
    comparison (Restore, Revert, Take, Remove) work as usual, so the artist can take parts of the
-   update ahead of the rest.
+   update ahead of the rest. A node the artist deleted and the update keeps deleted is drawn as
+   a green ghost; clicking it opens a popover with Restore.
 6. **The artist applies it.** **Apply Update** on the merge bar merges the version into the shot:
    - nodes the artist added stay where they are, and nodes the supervisor added appear;
    - knobs only one side changed take that side's value;
@@ -213,8 +216,8 @@ is one undo step.
    the template is up to date. When a newer version is published, the Template node shows its
    path.
 
-After an update is applied, a window lists what it changed: the nodes added, removed, and moved
-or renamed; each knob changed, with its value before and after; each connection changed, with
+After an update is applied, a window lists what it changed: the nodes added, removed and
+renamed; each knob changed, with its value before and after; each connection changed, with
 the node it came from before and after; and the number of conflicts raised. The same report is
 appended to `<script name>_template_updates.txt` next to the script, once the script has been
 saved, so the history of updates stays with the shot. **OK** closes the window. **Undo Update**
@@ -305,8 +308,10 @@ node graph itself.
 
 **File > Compare with File...** and **Compare with Template Base** (on a template node's
 context menu) show how the project differs from another version: added nodes are tinted
-green, changed nodes amber, moved nodes are outlined, and nodes the other version has but the
-project does not are drawn as ghosts where they would sit, tinted red. In the preview of a
+green and changed nodes amber, and nodes the other version has but the
+project does not are drawn as ghosts where they would sit, tinted red. Moves are not reported:
+a node that only changed position is no change, and the preview shows every node at its new
+position. In the preview of a
 template update the colours follow the update instead: ghosts are the nodes it adds, in blue,
 and the nodes it removes are tinted red. Ghosts can be selected like nodes:
 click one, Shift- or Ctrl-click to add or remove one, or drag a rubber band over them. Selected
@@ -331,8 +336,6 @@ offer several.
   Update**, as it takes what the update brings for the node.
 - **Remove** (added nodes) deletes the node and connects its readers as deleting it in the node
   graph does: to the source of its one connected input, and to nothing when several are connected.
-- **Restore Position** (moved nodes) moves the node back to where the other version has it. It
-  is not offered when the other version gives the node no position.
 
 ### Splicing restored nodes back in
 
@@ -358,24 +361,34 @@ gets a new node ID, so the same node can be restored into each import of the tem
 ### The merge popover
 
 Click the conflict badge of a node with merge conflicts (its tooltip says "Click to resolve")
-to open the merge popover beside it. It lists each of the node's conflicts with a button for
-each choice it can take, and **All Mine** and **All Theirs** for all of them. Each choice is
-one undo step. While a comparison shows a node as added, changed or moved, click the change
-marker on the node to open the same popover listing every change: added, renamed, each changed
-parameter, inputs, position, appearance, user parameters, roto shapes, tracks and the plug-in.
-Each changed parameter reads "Knob <label> differs, use:" with **Ours** and **Theirs**, the
-active one checked. **Theirs** gives it the other version's value, as one undo step. In a plain
-comparison **Ours** only confirms the value already there. While a template update is previewed,
-**Ours** pins the parameter: Apply Update keeps its current value, whatever the update brings,
-and **Theirs** unpins it. **Revert Local Changes** (**Take Update** in an update preview) does
-what the merge bar's pick of that name does; it is disabled on a node that only moved, where
-Restore Position applies.
+to open the merge popover beside it. While a comparison shows a node as added or changed, click
+the change marker on the node to open the same popover listing every change. Clicking the ghost
+of a removed node, or a green ghost of a node the artist deleted that an update keeps deleted,
+opens a popover with **Restore**.
+
+The popover starts with the node's script name over a table with the columns **Ours** (this
+graph) and **Theirs** (the compared version), one row for each conflict or change: added,
+renamed, each changed parameter, inputs, appearance, user parameters, roto shapes, tracks and the
+plug-in. Moves are not reported, so a node that only moved has no popover. The last columns hold
+the row's buttons: the choices of a conflict, or **Use Ours** and **Use Theirs** for a
+parameter, the active one checked. **Use Theirs** gives the parameter the other version's value,
+as one undo step. In a plain comparison **Use Ours** only confirms the value already there. While
+a template update is previewed, **Use Ours** pins the parameter: Apply Update keeps its current
+value, whatever the update brings, and **Use Theirs** unpins it. Below the table, **Ours for
+All** and **Theirs for All** apply the choice to every row of the popover. **Revert Local
+Changes** (**Take Update** in an update preview) does what the merge bar's pick of that name does.
+Each choice is one undo step.
 
 The popover is not modal. It refreshes after every choice, and closes on Escape, on a click
 elsewhere, or once nothing on the node is left to choose.
 
 Only choices that are possible and lead somewhere new are offered: a choice that would give
 the same result as one listed before it is left out.
+
+### Node names in the graph
+
+The first line of a node in the graph is always its script name, with its label, when it has
+one, below it.
 
 ### Previews of structural conflicts
 
@@ -390,15 +403,19 @@ that side. Conflicts reopened from a saved project keep their previews.
 ### The merge bar
 
 A bar along the bottom of the node graph shows either the comparison or the conflicts, never
-both, and is hidden when there is neither.
+both, and is hidden when there is neither. It has two rows.
 
-- During a comparison it names what is compared, counts the added, changed, removed and moved
-  nodes, and offers **Previous Change**, **Next Change**, **Restore Selected**, **Revert
-  Selected** and **Clear Comparison**. While it previews a template update it offers **Apply
-  Update** as well. When merge conflicts are waiting, such as the splice
-  choices a Restore adds, it counts them too.
-- While the project has merge conflicts it counts them and offers **Previous Conflict**,
-  **Next Conflict**, **All Mine** and **All Theirs**.
+The first row is the status: what is compared, or "Merge conflicts", with counts, each next to a
+colour swatch that serves as the legend: blue for incoming nodes, amber for changed, red for
+removed, green for kept local edits and kept local deletions, and the conflicts. When merge
+conflicts are waiting during a comparison, such as the splice choices a Restore adds, it counts
+them too.
+
+The second row holds icon buttons: **Previous Change** and **Next Change**, **Previous
+Conflict** and **Next Conflict**, **Revert Local Changes** (**Take Update** in an update
+preview), **Restore**, **Apply Update** (while an update is previewed), **Ours for All**,
+**Theirs for All**, and a close button that clears the comparison. **Ours for All** and **Theirs
+for All** give every merge conflict the state this project or the other side had.
 
 Starting a comparison hides the conflict badges, their popover sections and previews, and
 conflict navigation until it is cleared; an update that raises
@@ -426,11 +443,12 @@ raises `RuntimeError` with the reason when the pick fails:
   name or node ID, or the selected ghosts when the list is empty. `splice` is `"ask"`,
   `"keepMine"` or `"everywhere"`, as Restore, Restore (Keep My Wiring) and Restore (Splice
   Everywhere).
-- `app.revertFromComparison(effects)`, `app.removeAddedFromComparison(effects)` and
-  `app.restorePositionFromComparison(effects)` are Revert Local Changes, Remove and Restore Position.
+- `app.revertFromComparison(effects)` and `app.removeAddedFromComparison(effects)` are Revert
+  Local Changes and Remove.
 - `app.takeKnobFromComparison(effect, knobName)` is Take on one parameter.
 - `app.getComparisonGhosts()` lists the ghosts as dicts with `name`, `nodeId`, `group` (empty
-  at the top level) and `selected`; `app.selectComparisonGhosts(nodeNames)` selects exactly the
+  at the top level), `selected` and `kept` (true for a node the artist deleted that an update
+  keeps deleted); `app.selectComparisonGhosts(nodeNames)` selects exactly the
   ghosts named.
 - `app.openMergePopover(effect)` and `app.isMergePopoverOpen()` open and query the popover, and
   `app.mergeBarMode()` returns `"comparison"`, `"conflicts"` or `"none"`.

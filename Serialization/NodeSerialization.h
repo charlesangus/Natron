@@ -178,7 +178,6 @@ struct NodeSerialization {
     // The node's persistent ID, 32 lowercase hex characters, or empty when it is not known.
     std::string id;
     NodeOriginSerialization origin;
-    std::string label;
     std::string scriptName;
     std::string pluginID;
     int pluginMajorVersion;
@@ -224,7 +223,6 @@ struct NodeSerialization {
     NodeSerialization()
         : id()
         , origin()
-        , label()
         , scriptName()
         , pluginID()
         , pluginMajorVersion(-1)

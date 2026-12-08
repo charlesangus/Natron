@@ -188,7 +188,6 @@ makeTemplateNode(const Serialization::TemplateNodeState& state,
     node->id = newId();
     node->pluginID = PLUGINID_NATRON_TEMPLATE;
     node->scriptName = scriptName;
-    node->label = scriptName;
     node->layout.hasPosition = hasPosition;
     node->layout.x = x;
     node->layout.y = y;
@@ -325,23 +324,20 @@ Project::importTemplate(const QString& filePath,
     }
     Serialization::eraseTemplateNodes(&imported.nodes.nodes);
     Serialization::eraseProjectSettings(&imported);
-    entry.base = std::make_shared<Serialization::ProjectSerialization>(imported);
 
-    std::list<Serialization::NodeSerializationPtr> nodes;
-    for (const Serialization::NodeSerializationPtr& node : imported.nodes.nodes) {
-        nodes.push_back(Serialization::OpsDetail::deepCopyNode(*node));
-    }
     Serialization::ScopedNodeRenames scoped;
     Serialization::NodeRenames& renames = scoped[std::string()];
     std::set<std::string> picked;
-    for (const Serialization::NodeSerializationPtr& node : nodes) {
+    for (const Serialization::NodeSerializationPtr& node : imported.nodes.nodes) {
         const std::string name = ProjectTemplateDetail::uniqueScriptName(node->scriptName, target, picked);
         picked.insert(name);
         if (name != node->scriptName) {
             renames[node->scriptName] = name;
+            entry.renamed[node->id] = std::make_pair(node->scriptName, name);
         }
     }
-    for (const Serialization::NodeSerializationPtr& node : nodes) {
+    const auto renamedCopy = [&scoped, &renames](const Serialization::NodeSerialization& original) {
+        Serialization::NodeSerializationPtr node = Serialization::OpsDetail::deepCopyNode(original);
         Serialization::renameNodeReferencesRecursive(node.get(), scoped, std::string());
         for (std::pair<const std::string, std::string>& input : node->inputs) {
             Serialization::NodeRenames::const_iterator found = renames.find(input.second);
@@ -351,12 +347,19 @@ Project::importTemplate(const QString& filePath,
         }
         Serialization::NodeRenames::const_iterator own = renames.find(node->scriptName);
         if (own != renames.end()) {
-            if (node->label == node->scriptName) {
-                node->label = own->second;
-            }
             node->scriptName = own->second;
         }
-        stampImportedNode(node.get(), entry.key);
+
+        return node;
+    };
+
+    entry.base = std::make_shared<Serialization::ProjectSerialization>(imported);
+    entry.base->nodes.nodes.clear();
+    std::list<Serialization::NodeSerializationPtr> nodes;
+    for (const Serialization::NodeSerializationPtr& node : imported.nodes.nodes) {
+        entry.base->nodes.nodes.push_back(renamedCopy(*node));
+        nodes.push_back(renamedCopy(*node));
+        stampImportedNode(nodes.back().get(), entry.key);
     }
 
     Serialization::TemplateNodeState state;

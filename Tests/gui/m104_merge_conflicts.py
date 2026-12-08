@@ -5,10 +5,10 @@ imported, the artist sets Blur1's size to 2, and the update to version 2 raises 
 folded knob, for all its dimensions. No dialog opens: the node graph's merge bar counts the conflict
 and the graph frames Blur1, which carries the badge. Next Conflict on the merge bar opens Blur1's
 popover, which lists the conflict. The conflict is resolved from the popover with Theirs, Base and
-Mine in turn, each undone with Edit > Undo, which brings the conflict back. All Theirs clears the
-conflicts and the badge; undoing it brings them back, and the project saved like that and reopened
-puts the merge bar in conflict mode with the same count; All Theirs in the reopened Blur1's popover
-clears the badge it came up with.
+Mine in turn, each undone with Edit > Undo, which brings the conflict back. Theirs for All clears
+the conflicts and the badge; undoing it brings them back, and the project saved like that and
+reopened puts the merge bar in conflict mode with the same count; Theirs for All in the reopened
+Blur1's popover clears the badge it came up with.
 
 Then an input conflict: version 2 of a second template feeds Blur2 from a new Blur3, the artist
 feeds it from Artist, and the update keeps Artist with a conflict in Blur2's popover. Theirs there
@@ -279,15 +279,15 @@ try:
 
         gt.section("resolve all")
         yield from open_popover(blur1, "all")
-        require(click("mergePopoverAllTheirs"), "All Theirs")
+        require(click("mergePopoverTheirsForAll"), "Theirs for All")
         yield ("sleep", SETTLE_MS)
-        check_conflicts(0, "after All Theirs")
-        check(size_of(blur1) == (SUPERVISOR_SIZE, SUPERVISOR_SIZE), "All Theirs gives the template's size (%r)" % (size_of(blur1),))
+        check_conflicts(0, "after Theirs for All")
+        check(size_of(blur1) == (SUPERVISOR_SIZE, SUPERVISOR_SIZE), "Theirs for All gives the template's size (%r)" % (size_of(blur1),))
         check(not app.isMergeConflictBadgeShown(blur1), "the badge goes away once every conflict is resolved")
-        if undo("All Theirs"):
+        if undo("Theirs for All"):
             yield ("sleep", SETTLE_MS)
-            check_conflicts(count, "after undoing All Theirs")
-            check(app.isMergeConflictBadgeShown(blur1), "undoing All Theirs brings the badge back")
+            check_conflicts(count, "after undoing Theirs for All")
+            check(app.isMergeConflictBadgeShown(blur1), "undoing Theirs for All brings the badge back")
 
         gt.section("reopen")
         require(app.saveProjectAs(shot), "save the shot with its conflicts")
@@ -306,7 +306,7 @@ try:
         check_conflicts(count, "after reopening")
         check(popover_rows()[:1] == [app.getNode("Blur1").getScriptName()], "Next Conflict opens the reopened Blur1's popover (%r)" % (popover_rows(),))
         check(app.isMergeConflictBadgeShown(app.getNode("Blur1")), "the reopened Blur1 carries the badge")
-        require(click("mergePopoverAllTheirs"), "All Theirs in the reopened shot")
+        require(click("mergePopoverTheirsForAll"), "Theirs for All in the reopened shot")
         yield ("sleep", SETTLE_MS)
         check_conflicts(0, "after resolving the reopened conflicts")
         check(not app.isMergeConflictBadgeShown(app.getNode("Blur1")), "resolving the reopened conflicts clears the badge the load put on Blur1")

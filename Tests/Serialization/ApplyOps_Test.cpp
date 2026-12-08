@@ -144,7 +144,6 @@ plainNode(int id,
     NodeSerializationPtr node = std::make_shared<NodeSerialization>();
     node->id = nid(id);
     node->scriptName = scriptName;
-    node->label = scriptName;
     node->pluginID = pluginID;
     node->pluginMajorVersion = 1;
     node->pluginMinorVersion = 0;
@@ -259,10 +258,10 @@ TEST(ApplyOps, RenameKeepsConnectionsByName)
 {
     ProjectSerialization project = base();
     const std::vector<OpResult> results = apply(&project, {
-                                                              RenameOp { nid(2), "Soften", std::string("Soft blur") },
-                                                              RenameOp { nid(4), "Grade1", std::nullopt },
-                                                              RenameOp { nid(99), "Anything", std::nullopt },
-                                                              RenameOp { nid(1), std::string(), std::nullopt },
+                                                              RenameOp { nid(2), "Soften" },
+                                                              RenameOp { nid(4), "Grade1" },
+                                                              RenameOp { nid(99), "Anything" },
+                                                              RenameOp { nid(1), std::string() },
                                                           });
     EXPECT_TRUE(results[0].applied());
     EXPECT_EQ(results[1].status, OpStatus::eInvalid) << "a sibling is called Grade1";
@@ -270,7 +269,7 @@ TEST(ApplyOps, RenameKeepsConnectionsByName)
     EXPECT_EQ(results[3].status, OpStatus::eInvalid);
 
     std::string expected = kBaseGraph;
-    expected.replace(expected.find("  Blur1:\n"), std::string("  Blur1:\n").size(), "  Soften:\n    label: \"Soft blur\"\n");
+    expected.replace(expected.find("  Blur1:\n"), std::string("  Blur1:\n").size(), "  Soften:\n");
     expected.replace(expected.find("{Input1: \"Blur1\"}"), std::string("{Input1: \"Blur1\"}").size(), "{Input1: \"Soften\"}");
     EXPECT_SAME_PROJECT(projectFromYaml(expected), project);
 }
@@ -457,8 +456,8 @@ TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)
 {
     ProjectSerialization project = base();
     const std::vector<OpResult> results = apply(&project, {
-                                                              RenameOp { nid(99), "Ghost", std::nullopt },
-                                                              RenameOp { nid(1), "Plate", std::nullopt },
+                                                              RenameOp { nid(99), "Ghost" },
+                                                              RenameOp { nid(1), "Plate" },
                                                               SetInputOp { nid(2), "Source", nid(98) },
                                                               DeleteNodeOp { nid(7) },
                                                           });
@@ -468,7 +467,7 @@ TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)
     EXPECT_TRUE(results[3].applied());
 
     std::string expected = kBaseGraph;
-    expected.replace(expected.find("  Read1:\n"), std::string("  Read1:\n").size(), "  Plate:\n    label: \"Read1\"\n");
+    expected.replace(expected.find("  Read1:\n"), std::string("  Read1:\n").size(), "  Plate:\n");
     expected.replace(expected.find("{Source: \"Read1\"}"), std::string("{Source: \"Read1\"}").size(), "{Source: \"Plate\"}");
     expected.erase(expected.find("  Viewer1:\n"));
     EXPECT_SAME_PROJECT(projectFromYaml(expected), project);
@@ -477,9 +476,9 @@ TEST(ApplyOps, AFailedOperationDoesNotStopTheOthers)
 TEST(ApplyOps, InputsNamingUnknownNodesAreKept)
 {
     ProjectSerialization project = baseWith("{\"1\": \"Group1\"}", "{\"1\": \"Group1\", \"2\": \"Elsewhere\"}");
-    expectAllApplied(apply(&project, { RenameOp { nid(3), "Comp", std::nullopt } }));
+    expectAllApplied(apply(&project, { RenameOp { nid(3), "Comp" } }));
     std::string expected = kBaseGraph;
-    expected.replace(expected.find("  Group1:\n"), std::string("  Group1:\n").size(), "  Comp:\n    label: \"Group1\"\n");
+    expected.replace(expected.find("  Group1:\n"), std::string("  Group1:\n").size(), "  Comp:\n");
     expected.replace(expected.find("{\"1\": \"Group1\"}"), std::string("{\"1\": \"Group1\"}").size(), "{\"1\": \"Comp\", \"2\": \"Elsewhere\"}");
     EXPECT_SAME_PROJECT(projectFromYaml(expected), project);
 }

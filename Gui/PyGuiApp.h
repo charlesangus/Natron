@@ -243,7 +243,7 @@ public:
 
     void clearGraphComparison();
 
-    // "added", "changed", "moved", "removed" for a node an update preview would remove, "local"
+    // "added", "changed", "removed" for a node an update preview would remove, "local"
     // for one whose own edits it keeps, or an empty string when the comparison does not mark
     // effect's node.
     QString getDiffTint(Effect* effect) const;
@@ -265,21 +265,19 @@ public:
     bool restoreFromComparison(const QStringList& nodeNames = QStringList(), const QString& splice = QString());
 
     /**
-     * @brief Revert Local Changes, Take, Remove and Restore Position on the nodes of effects, each one
-     * undo step on each graph holding them. False when none of the nodes has that pick; raises
-     * RuntimeError when the pick fails.
+     * @brief Revert Local Changes, Take and Remove on the nodes of effects, each one undo step on
+     * each graph holding them. False when none of the nodes has that pick; raises RuntimeError
+     * when the pick fails.
      **/
     bool revertFromComparison(const std::list<Effect*>& effects);
     bool takeKnobFromComparison(Effect* effect, const QString& knobName);
     bool removeAddedFromComparison(const std::list<Effect*>& effects);
-    bool restorePositionFromComparison(const std::list<Effect*>& effects);
 
     // The picks above, reporting a failure in error instead of raising it.
     bool restoreFromComparisonChecked(const QStringList& nodeNames, const QString& splice, QString* error);
     bool revertFromComparisonChecked(const std::list<Effect*>& effects, QString* error);
     bool takeKnobFromComparisonChecked(Effect* effect, const QString& knobName, QString* error);
     bool removeAddedFromComparisonChecked(const std::list<Effect*>& effects, QString* error);
-    bool restorePositionFromComparisonChecked(const std::list<Effect*>& effects, QString* error);
 
     // Selects the ghosts named in nodeNames (script names or node IDs) in their graphs, and no other.
     void selectComparisonGhosts(const QStringList& nodeNames);
@@ -287,7 +285,8 @@ public:
     /**
      * @brief The removed nodes the comparison draws as ghosts, as a list of dicts: "name" (the
      * script name the node had), "nodeId", "group" (the fully qualified name of the group whose
-     * graph draws it, empty for the top level) and "selected".
+     * graph draws it, empty for the top level), "selected" and "kept" (a local deletion an update
+     * preview keeps).
      **/
     PyObject* getComparisonGhosts() const;
 
@@ -296,8 +295,8 @@ public:
     bool isMergePopoverOpen() const;
 
     /**
-     * @brief The texts the open merge popover shows, its heading (the node's script name, or Project)
-     * first, then each conflict, and each change as the graph comparison lists it, without the
+     * @brief The rows the open merge popover shows: its heading (the node's script name, or Project)
+     * and each conflict and change as "label | ours | theirs", without the column headings and
      * buttons; empty when no popover is open.
      **/
     QStringList getMergePopoverRows() const;

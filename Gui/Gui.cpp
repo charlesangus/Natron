@@ -346,7 +346,7 @@ Gui::createNodeGUI(NodePtr node,
         throw std::logic_error("");
     }
     NodeGuiPtr nodeGui = graph->createNodeGUI(node, args);
-    QObject::connect( node.get(), SIGNAL(labelChanged(QString)), this, SLOT(onNodeNameChanged(QString)) );
+    QObject::connect(node.get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onNodeNameChanged(QString)));
     assert(nodeGui);
 
     return nodeGui;

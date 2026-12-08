@@ -1123,8 +1123,6 @@ GuiApp::getDiffTint(Effect* effect) const
         return QString::fromUtf8("added");
     case NodeGraphDiffOverlay::eTintChanged:
         return QString::fromUtf8("changed");
-    case NodeGraphDiffOverlay::eTintMoved:
-        return QString::fromUtf8("moved");
     case NodeGraphDiffOverlay::eTintRemoved:
         return QString::fromUtf8("removed");
     case NodeGraphDiffOverlay::eTintLocal:
@@ -1190,7 +1188,8 @@ graphOfChange(Gui* gui,
     return group ? dynamic_cast<NodeGraph*>(group->getNodeGraph()) : 0;
 }
 
-// The removed nodes of the comparison drawn as ghosts, each with the graph drawing it.
+// The removed nodes of the comparison drawn as ghosts, then the local deletions an update preview
+// keeps, each with the graph drawing it.
 std::vector<std::pair<const ProjectMerge::NodeChange*, NodeGraph*>>
 drawnGhosts(Gui* gui,
             const ProjectPtr& project)
@@ -1200,14 +1199,20 @@ drawnGhosts(Gui* gui,
     if (!summary) {
         return ghosts;
     }
-    for (const ProjectMerge::NodeChange& change : summary->nodes) {
-        if (change.kind != ProjectMerge::NodeChange::eRemoved) {
-            continue;
+    const auto add = [&](const std::vector<ProjectMerge::NodeChange>& changes) {
+        for (const ProjectMerge::NodeChange& change : changes) {
+            if (change.kind != ProjectMerge::NodeChange::eRemoved) {
+                continue;
+            }
+            NodeGraph* graph = graphOfChange(gui, project, change);
+            if (graph && graph->getDiffOverlay() && !graph->getDiffOverlay()->ghostRectOf(change.nodeId).isEmpty()) {
+                ghosts.push_back(std::make_pair(&change, graph));
+            }
         }
-        NodeGraph* graph = graphOfChange(gui, project, change);
-        if (graph && graph->getDiffOverlay() && !graph->getDiffOverlay()->ghostRectOf(change.nodeId).isEmpty()) {
-            ghosts.push_back(std::make_pair(&change, graph));
-        }
+    };
+    add(summary->nodes);
+    if (gui->hasPendingTemplateUpdate()) {
+        add(summary->kept);
     }
 
     return ghosts;
@@ -1369,21 +1374,6 @@ GuiApp::removeAddedFromComparison(const std::list<Effect*>& effects)
     return removeAddedFromComparisonChecked(effects, &error);
 }
 
-bool
-GuiApp::restorePositionFromComparisonChecked(const std::list<Effect*>& effects,
-                                             QString* error)
-{
-    return pickByGraph(idsByGraph(effects), MergePicks::restorePosition, error);
-}
-
-bool
-GuiApp::restorePositionFromComparison(const std::list<Effect*>& effects)
-{
-    QString error;
-
-    return restorePositionFromComparisonChecked(effects, &error);
-}
-
 void
 GuiApp::selectComparisonGhosts(const QStringList& nodeNames)
 {
@@ -1414,11 +1404,13 @@ GuiApp::getComparisonGhosts() const
         PyObject* nodeId = PyUnicode_FromString(change.nodeId.c_str());
         PyObject* group = PyUnicode_FromString(parent ? parent->getFullyQualifiedName().c_str() : "");
         PyObject* selected = PyBool_FromLong(ghosts[i].second->getDiffOverlay()->isGhostSelected(change.nodeId));
-        const bool ok = dict && name && nodeId && group && selected && (PyDict_SetItemString(dict, "name", name) == 0) && (PyDict_SetItemString(dict, "nodeId", nodeId) == 0) && (PyDict_SetItemString(dict, "group", group) == 0) && (PyDict_SetItemString(dict, "selected", selected) == 0);
+        PyObject* kept = PyBool_FromLong(getInternalGuiApp()->getGui()->getGraphComparison()->findKept(change.nodeId) == &change);
+        const bool ok = dict && name && nodeId && group && selected && kept && (PyDict_SetItemString(dict, "name", name) == 0) && (PyDict_SetItemString(dict, "nodeId", nodeId) == 0) && (PyDict_SetItemString(dict, "group", group) == 0) && (PyDict_SetItemString(dict, "selected", selected) == 0) && (PyDict_SetItemString(dict, "kept", kept) == 0);
         Py_XDECREF(name);
         Py_XDECREF(nodeId);
         Py_XDECREF(group);
         Py_XDECREF(selected);
+        Py_XDECREF(kept);
         if (!ok) {
             Py_XDECREF(dict);
             Py_DECREF(list);

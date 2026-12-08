@@ -480,6 +480,46 @@ LoopBlockOverlay::templatesOf(const NodePtr& node,
     return keys;
 }
 
+std::string
+LoopBlockOverlay::templateHullAt(const NodesList& graphNodes,
+                                 const ProjectPtr& project,
+                                 const QPointF& scenePos)
+{
+    const TemplateHulls hulls = templateHulls(graphNodes, project);
+    std::string innermost;
+    double innermostArea = std::numeric_limits<double>::max();
+    for (const NodePtr& node : graphNodes) {
+        TemplateNode* effect = templateEffectOf(node);
+        NodeGui* templateGui = guiOf(node);
+        if (!effect || !templateGui || !templateGui->isVisible()) {
+            continue;
+        }
+        const TemplateHulls::const_iterator members = hulls.find(effect->getTemplateKey());
+        if (members == hulls.end()) {
+            continue;
+        }
+        std::vector<QRectF> rects(1, sceneRectOf(templateGui));
+        for (Node* member : members->second) {
+            NodeGui* gui = member ? dynamic_cast<NodeGui*>(member->getNodeGui().get()) : 0;
+            if (gui && gui->isVisible()) {
+                rects.push_back(sceneRectOf(gui));
+            }
+        }
+        const QPainterPath hull = paddedHull(rects);
+        if (!hull.contains(scenePos)) {
+            continue;
+        }
+        const QRectF bounds = hull.boundingRect();
+        const double area = bounds.width() * bounds.height();
+        if (area < innermostArea) {
+            innermostArea = area;
+            innermost = members->first;
+        }
+    }
+
+    return innermost;
+}
+
 namespace {
 
 double

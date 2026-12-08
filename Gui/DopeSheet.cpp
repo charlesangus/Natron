@@ -1407,8 +1407,8 @@ DSNodePtr DopeSheet::createDSNode(const NodeGuiPtr &nodeGui,
 
     DSNodePtr dsNode( new DSNode(this, itemType, nodeGui, nameItem) );
 
-    connect( node.get(), SIGNAL(labelChanged(QString)),
-             this, SLOT(onNodeNameChanged(QString)) );
+    connect(node.get(), SIGNAL(scriptNameChanged(QString)),
+            this, SLOT(onNodeNameChanged(QString)));
 
     RotoCurveContextPtr curveContext = node->getCurveContext();
     if (curveContext) {

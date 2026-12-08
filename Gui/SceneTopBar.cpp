@@ -219,8 +219,8 @@ SceneTopBar::addToolOptions(QWidget* container,
     entry.name->setObjectName(QString::fromUtf8("sceneToolOptionsNode"));
     if (node) {
         Label* name = entry.name;
-        QObject::connect(node.get(), &Node::labelChanged, name, [name](const QString& label) {
-            name->setText(label);
+        QObject::connect(node.get(), &Node::scriptNameChanged, name, [name](const QString& scriptName) {
+            name->setText(scriptName);
         });
     }
     _toolOptionsLayout->addWidget(entry.divider);

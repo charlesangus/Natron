@@ -58,7 +58,7 @@ sameImports(const std::list<Serialization::TemplateImportSerialization>& a,
 {
     return std::equal(a.begin(), a.end(), b.begin(), b.end(),
                       [](const Serialization::TemplateImportSerialization& x, const Serialization::TemplateImportSerialization& y) {
-                          return (x.key == y.key) && (x.templateId == y.templateId) && (x.name == y.name) && (x.version == y.version) && (x.publishDir == y.publishDir) && (x.path == y.path) && (x.contentHash == y.contentHash) && (x.importedAt == y.importedAt) && (x.excluded == y.excluded) && (x.pushed == y.pushed) && (x.base == y.base);
+                          return (x.key == y.key) && (x.templateId == y.templateId) && (x.name == y.name) && (x.version == y.version) && (x.publishDir == y.publishDir) && (x.path == y.path) && (x.contentHash == y.contentHash) && (x.importedAt == y.importedAt) && (x.excluded == y.excluded) && (x.pushed == y.pushed) && (x.renamed == y.renamed) && (x.base == y.base);
                       });
 }
 
@@ -91,6 +91,7 @@ keepPublished(std::list<Serialization::TemplateImportSerialization> target,
             entry.contentHash = now->contentHash;
             entry.importedAt = now->importedAt;
             entry.pushed = now->pushed;
+            entry.renamed = now->renamed;
             entry.base = now->base;
         }
     }

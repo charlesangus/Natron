@@ -109,6 +109,11 @@ struct TemplateImportSerialization {
     // How much updates grew member backdrops to keep holding their members, width then height, by
     // the backdrop's ID in base; a comparison with a version adds these as it adds pushed.
     std::map<std::string, std::pair<double, double>> grown;
+    // The members the import renamed because their name was taken here, template name then
+    // local name, by the member's ID in base. base already carries the local names; a version
+    // node still called by its template name gets the local one too, so the import's own renames
+    // never read as edits.
+    std::map<std::string, std::pair<std::string, std::string>> renamed;
     std::shared_ptr<ProjectSerialization> base;
 };
 

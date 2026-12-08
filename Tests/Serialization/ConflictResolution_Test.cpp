@@ -731,7 +731,6 @@ TEST(ConflictResolution, BaseForADeletedNodePutsBackItsInputsAndLabel)
     scenario.theirs.set("Grade1", "gamma", { 1.2 });
     scenario.theirs.get("Grade1").inputs["Source"] = "Constant1";
     Projects projects(scenario);
-    nodeAt(projects.theirs, "Grade1")->label = "Tweaked";
     const Serialization::MergeResult result = projects.merge();
     const MergeConflict* conflict = conflictOn(result, MergeConflictKind::eDeleteModify, "Grade1");
     ASSERT_TRUE(conflict != nullptr);
@@ -742,7 +741,6 @@ TEST(ConflictResolution, BaseForADeletedNodePutsBackItsInputsAndLabel)
     Serialization::NodeSerializationPtr grade = nodeAt(project, "Grade1");
     ASSERT_TRUE(grade != nullptr);
     EXPECT_EQ(inputOf(project, "Grade1", "Source"), "TplIn");
-    EXPECT_EQ(grade->label, nodeAt(projects.base, "Grade1")->label);
     EXPECT_TRUE(valuesOf(*grade, "gamma").empty());
     EXPECT_EQ(valuesOf(*grade, "white"), std::vector<double>({ 0.9 }));
 }

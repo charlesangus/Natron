@@ -129,9 +129,6 @@ namespace {
             } else if constexpr (std::is_same_v<T, RenameOp>) {
                 emitStringEntry(em, "node", op.nodeId);
                 emitStringEntry(em, "name", op.scriptName);
-                if (op.label) {
-                    emitStringEntry(em, "label", *op.label);
-                }
             } else if constexpr (std::is_same_v<T, SetNodeUiOp>) {
                 emitStringEntry(em, "node", op.nodeId);
                 emitPairEntry(em, "pos", op.position);
@@ -338,9 +335,6 @@ namespace {
             RenameOp op;
             op.nodeId = requiredId(reader, map, "node");
             op.scriptName = requiredString(reader, map, "name");
-            if (YAML::Node label = reader.get("label")) {
-                op.label = readString(label, context + ".label");
-            }
             result = std::move(op);
         } else if (name == "setNodeUi") {
             SetNodeUiOp op;

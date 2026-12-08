@@ -28,37 +28,40 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
 #include <QString>
-#include <QStringList>
 
 #include "Engine/ProjectMerge.h"
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief What a graph comparison lists for one node, one readable line per change: each changed
- * knob as before → after, with the key counts and key times of curves, the sources of inputs, a
- * rename, and the user knobs, roto shapes, tracks, position, appearance or plug-in that changed.
- * Before is the compared version, after the live graph.
+ * @brief What a graph comparison lists for one node, as table rows of what differs: each changed
+ * knob, with the key counts and key times of curves, the sources of inputs, a rename, and the
+ * user knobs, roto shapes, tracks, appearance or plug-in that changed. Ours is the live graph,
+ * Theirs the compared version.
  **/
 namespace NodeChangeRows {
 
 struct Row {
-    QString text;
-    // The name of the changed knob the row describes, empty for other rows.
+    QString label;
+    QString ours;
+    QString theirs;
+    // The name of the knob the row is about, empty for other rows.
     std::string knob;
 };
 
-std::vector<Row> describe(const ProjectMerge::NodeChange& change);
+std::vector<Row> table(const ProjectMerge::NodeChange& change);
 
-// The rows of a local edit an update keeps, from ChangeSummary::kept: each names the edit as kept,
-// and none names a knob, since there is nothing to pick for one.
-std::vector<Row> describeKept(const ProjectMerge::NodeChange& change);
+// A merge conflict as a row, Mine as Ours; nameOf names a node by its ID.
+Row conflictRow(const Serialization::MergeConflict& conflict,
+                const std::function<QString(const std::string&)>& nameOf);
 
-QStringList texts(const ProjectMerge::NodeChange& change);
+// "label | ours | theirs".
+QString text(const Row& row);
 
 } // namespace NodeChangeRows
 

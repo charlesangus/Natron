@@ -657,7 +657,7 @@ NodeCurveEditorContext::NodeCurveEditorContext(QTreeWidget* tree,
     nameItem->setExpanded(true);
     nameItem->setText( 0, QString::fromUtf8( _node->getNode()->getLabel().c_str() ) );
 
-    QObject::connect( node->getNode().get(), SIGNAL(labelChanged(QString)), this, SLOT(onNameChanged(QString)) );
+    QObject::connect(node->getNode().get(), SIGNAL(scriptNameChanged(QString)), this, SLOT(onNameChanged(QString)));
     const std::list<std::pair<KnobIWPtr, KnobGuiPtr> > & knobs = node->getKnobs();
     bool hasAtLeast1KnobWithACurveShown = false;
     // A curve host's item rows go under this row too, so it stays shown for them.

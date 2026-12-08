@@ -37,6 +37,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QGraphicsRectItem>
 #include <QPainter>
 #include <QPen>
+#include <QTransform>
 #include <QtCore/QMetaObject>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -200,6 +201,7 @@ NodeGraphDiffOverlay::NodeGraphDiffOverlay(NodeGraph* graph,
     , _selectedGhosts()
     , _tints()
     , _neighbours()
+    , _displayMoved()
     , _pending(false)
 {
     _wires->setObjectName(QString::fromUtf8("NodeDiffWireItem"));
@@ -227,7 +229,6 @@ NodeGraphDiffOverlay::tintColor(TintEnum tint)
         return removedColor();
     case eTintNone:
     case eTintChanged:
-    case eTintMoved:
         break;
     }
 
@@ -244,12 +245,6 @@ QColor
 NodeGraphDiffOverlay::incomingColor()
 {
     return QColor(70, 150, 255);
-}
-
-bool
-NodeGraphDiffOverlay::isOnlyMoved(const ProjectMerge::NodeChange& change)
-{
-    return change.moved && change.knobs.empty() && change.inputs.empty() && !change.renamed && !change.appearance && !change.userKnobs && !change.roto && !change.tracker && !change.recreated;
 }
 
 // Where the segment from inside rect towards outside leaves rect.
@@ -481,13 +476,13 @@ NodeGraphDiffOverlay::refresh()
             if (found->second->kind == ProjectMerge::NodeChange::eAdded) {
                 tint = update ? eTintRemoved : eTintAdded;
             } else if (found->second->kind == ProjectMerge::NodeChange::eChanged) {
-                tint = isOnlyMoved(*found->second) ? eTintMoved : eTintChanged;
+                tint = eTintChanged;
             }
         }
-        if (update && summary && ((tint == eTintNone) || (tint == eTintMoved)) && summary->findKept(id)) {
+        if (update && summary && (tint == eTintNone) && summary->findKept(id)) {
             tint = eTintLocal;
         }
-        node->setChangeMarkerShown(tint == eTintChanged);
+        node->setChangeMarkerShown((tint == eTintChanged) || (tint == eTintLocal));
         node->refreshMergeConflictBadge();
         QGraphicsRectItem* item = tintItemOf(node.get());
         if (tint == eTintNone) {
@@ -501,7 +496,7 @@ NodeGraphDiffOverlay::refresh()
         tints[node.get()] = tint;
         const QColor color = tintColor(tint);
         QColor fill = color;
-        fill.setAlphaF((tint == eTintMoved) ? 0. : 0.35);
+        fill.setAlphaF(0.35);
         QPen pen(color);
         pen.setWidthF(2.);
         pen.setCosmetic(true);
@@ -519,6 +514,8 @@ NodeGraphDiffOverlay::refresh()
         }
     }
     _tints = std::move(tints);
+    // Placed before the wires are measured, which follow the items' transforms.
+    applyDisplayMoves(update ? summary : 0, live);
     for (const std::pair<const NodeGui* const, TintEnum>& entry : _tints) {
         fitTint(const_cast<NodeGui*>(entry.first));
     }
@@ -531,54 +528,36 @@ NodeGraphDiffOverlay::refresh()
     }
     const bool hadGhosts = !_ghosts.empty() || _wires->isVisible();
     _ghosts.clear();
+    const QColor keptColor = tintColor(eTintLocal);
+    // Ghosts in the order of the wires drawn from them, with their colours.
+    std::vector<std::pair<const ProjectMerge::NodeChange*, QColor>> ghostChanges;
+    const auto addGhost = [&](const ProjectMerge::NodeChange& change, const QColor& color) {
+        if ((change.kind != ProjectMerge::NodeChange::eRemoved) || (change.parentId != groupId) || !change.hasPosition || ghostRects.count(change.nodeId)) {
+            return;
+        }
+        const QRectF rect(QPointF(change.placedX, change.placedY), size);
+        ghostRects[change.nodeId] = rect;
+        NodeDiffGhostItem* ghost = new NodeDiffGhostItem(_nodeRoot, change.nodeId, rect, QString::fromStdString(change.scriptName), color);
+        ghost->setObjectName(QString::fromUtf8("NodeDiffGhostItem"));
+        _ghosts.push_back(ghost);
+        ghostChanges.push_back(std::make_pair(&change, color));
+    };
     if (summary) {
         for (const ProjectMerge::NodeChange& change : summary->nodes) {
-            if ((change.kind != ProjectMerge::NodeChange::eRemoved) || (change.parentId != groupId) || !change.hasPosition) {
-                continue;
+            addGhost(change, ghostColor);
+        }
+        if (update) {
+            for (const ProjectMerge::NodeChange& change : summary->kept) {
+                addGhost(change, keptColor);
             }
-            const QRectF rect(QPointF(change.placedX, change.placedY), size);
-            ghostRects[change.nodeId] = rect;
-            NodeDiffGhostItem* ghost = new NodeDiffGhostItem(_nodeRoot, change.nodeId, rect, QString::fromStdString(change.label.empty() ? change.scriptName : change.label), ghostColor);
-            ghost->setObjectName(QString::fromUtf8("NodeDiffGhostItem"));
-            _ghosts.push_back(ghost);
         }
     }
     std::vector<NodeDiffWireItem::Wire> wires;
-    // The live nodes an update preview pushes aside to make room are outlined where the update puts
-    // them, and the ghosts' wires run to that outline.
-    std::map<std::string, QRectF> destinations;
-    if (update && summary) {
-        const QColor movedColor = tintColor(eTintMoved);
-        for (const ProjectMerge::NodeChange& change : summary->nodes) {
-            if ((change.kind != ProjectMerge::NodeChange::eChanged) || !change.moved || (change.parentId != groupId)) {
-                continue;
-            }
-            const Serialization::NodeSerialization* target = summary->otherNode(change.nodeId);
-            std::map<std::string, NodeGuiPtr>::const_iterator node = live.find(change.nodeId);
-            if (!target || !target->layout.hasPosition || (node == live.end()) || !node->second->isVisible()) {
-                continue;
-            }
-            const QRectF from = node->second->mapToItem(_nodeRoot, node->second->boundingRect()).boundingRect();
-            const QRectF to = from.translated(target->layout.x - change.x, target->layout.y - change.y);
-            destinations[change.nodeId] = to;
-            wires.push_back(NodeDiffWireItem::Wire { QLineF(to.topLeft(), to.topRight()), movedColor });
-            wires.push_back(NodeDiffWireItem::Wire { QLineF(to.topRight(), to.bottomRight()), movedColor });
-            wires.push_back(NodeDiffWireItem::Wire { QLineF(to.bottomRight(), to.bottomLeft()), movedColor });
-            wires.push_back(NodeDiffWireItem::Wire { QLineF(to.bottomLeft(), to.topLeft()), movedColor });
-            wires.push_back(NodeDiffWireItem::Wire { wireBetween(from, to), movedColor });
-        }
-    }
     std::unordered_set<const NodeGui*> neighbours;
     const auto rectOf = [&](const std::string& id, QRectF* rect) {
         std::map<std::string, QRectF>::const_iterator ghost = ghostRects.find(id);
         if (ghost != ghostRects.end()) {
             *rect = ghost->second;
-
-            return true;
-        }
-        std::map<std::string, QRectF>::const_iterator destination = destinations.find(id);
-        if (destination != destinations.end()) {
-            *rect = destination->second;
 
             return true;
         }
@@ -591,23 +570,19 @@ NodeGraphDiffOverlay::refresh()
 
         return true;
     };
-    if (summary) {
-        for (const ProjectMerge::NodeChange& change : summary->nodes) {
-            std::map<std::string, QRectF>::const_iterator self = ghostRects.find(change.nodeId);
-            if ((change.kind != ProjectMerge::NodeChange::eRemoved) || (self == ghostRects.end())) {
-                continue;
+    for (const std::pair<const ProjectMerge::NodeChange*, QColor>& entry : ghostChanges) {
+        const ProjectMerge::NodeChange& change = *entry.first;
+        const QRectF& self = ghostRects[change.nodeId];
+        QRectF other;
+        for (const ProjectMerge::NodeChange::Link& source : change.sources) {
+            if (rectOf(source.nodeId, &other)) {
+                wires.push_back(NodeDiffWireItem::Wire { wireBetween(other, self), entry.second });
             }
-            QRectF other;
-            for (const ProjectMerge::NodeChange::Link& source : change.sources) {
-                if (rectOf(source.nodeId, &other)) {
-                    wires.push_back(NodeDiffWireItem::Wire { wireBetween(other, self->second), ghostColor });
-                }
-            }
-            // A wire between two ghosts is drawn once, from the reader's sources.
-            for (const ProjectMerge::NodeChange::Link& reader : change.readers) {
-                if (!ghostRects.count(reader.nodeId) && rectOf(reader.nodeId, &other)) {
-                    wires.push_back(NodeDiffWireItem::Wire { wireBetween(self->second, other), ghostColor });
-                }
+        }
+        // A wire between two ghosts is drawn once, from the reader's sources.
+        for (const ProjectMerge::NodeChange::Link& reader : change.readers) {
+            if (!ghostRects.count(reader.nodeId) && rectOf(reader.nodeId, &other)) {
+                wires.push_back(NodeDiffWireItem::Wire { wireBetween(self, other), entry.second });
             }
         }
     }
@@ -630,6 +605,59 @@ NodeGraphDiffOverlay::refresh()
         Q_EMIT ghostSelectionChanged();
     }
 } // NodeGraphDiffOverlay::refresh
+
+void
+NodeGraphDiffOverlay::applyDisplayMoves(const ProjectMerge::ChangeSummary* summary,
+                                        const std::map<std::string, NodeGuiPtr>& live)
+{
+    std::map<std::string, NodeGuiWPtr> moved;
+    std::vector<NodeGuiPtr> touched;
+    if (summary) {
+        for (const std::pair<const std::string, NodeGuiPtr>& entry : live) {
+            const Serialization::NodeSerialization* target = summary->otherNode(entry.first);
+            if (!target || !target->layout.hasPosition) {
+                continue;
+            }
+            double x = 0.;
+            double y = 0.;
+            entry.second->getNode()->getPosition(&x, &y);
+            const QTransform shift = QTransform::fromTranslate(target->layout.x - x, target->layout.y - y);
+            if (shift.isIdentity()) {
+                continue;
+            }
+            moved[entry.first] = entry.second;
+            if (entry.second->transform() != shift) {
+                entry.second->setTransform(shift);
+                touched.push_back(entry.second);
+            }
+        }
+    }
+    for (const std::pair<const std::string, NodeGuiWPtr>& entry : _displayMoved) {
+        const NodeGuiPtr node = entry.second.lock();
+        if (node && !moved.count(entry.first) && !node->transform().isIdentity()) {
+            node->setTransform(QTransform());
+            touched.push_back(node);
+        }
+    }
+    _displayMoved = std::move(moved);
+    for (const NodeGuiPtr& node : touched) {
+        node->refreshEdges();
+        const NodePtr internal = node->getNode();
+        if (internal) {
+            for (const NodeWPtr& output : internal->getGuiOutputs()) {
+                const NodePtr reader = output.lock();
+                if (reader) {
+                    reader->doRefreshEdgesGUI();
+                }
+            }
+        }
+        _graph->noteNodeGeometryChanged(node.get());
+    }
+    if (!touched.empty()) {
+        _graph->scheduleLoopBlockRefresh(false);
+        _graph->invalidateNavigatorImage();
+    }
+} // NodeGraphDiffOverlay::applyDisplayMoves
 
 NATRON_NAMESPACE_EXIT
 NATRON_NAMESPACE_USING

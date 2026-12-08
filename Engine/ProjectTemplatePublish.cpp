@@ -279,6 +279,7 @@ Project::publishTemplate(const std::string& key,
     entry.base = std::make_shared<Serialization::ProjectSerialization>(written);
     entry.pushed.clear();
     entry.grown.clear();
+    entry.renamed.clear();
     entry.version = next;
     entry.path = filePath.toStdString();
     entry.contentHash = Serialization::sha256Hex(writtenYaml);

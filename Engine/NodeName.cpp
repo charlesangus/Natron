@@ -64,7 +64,7 @@ Node::initNodeScriptName(const Serialization::NodeSerialization* serialization, 
         // If the script name is available, use it as is (else we get issue #755).
         // Else look for a similar name by adding a (different) number suffix.
         if (group) {
-            name = group->findAvailableNodeName(name, false, this);
+            name = group->findAvailableNodeName(name, this);
         }
         //This version of setScriptName will not error if the name is invalid or already taken
         setScriptName_no_error_check(name);
@@ -75,12 +75,11 @@ Node::initNodeScriptName(const Serialization::NodeSerialization* serialization, 
         // If the serialized script name is available, use it as is (else we get issue #755).
         // Else look for a similar name by adding a (different) number suffix.
         if (group) {
-            name = group->findAvailableNodeName(name, false, this);
+            name = group->findAvailableNodeName(name, this);
         }
 
         //This version of setScriptName will not error if the name is invalid or already taken
         setScriptName_no_error_check(name);
-        setLabel(serialization->label);
 
     } else {
         std::string name;
@@ -310,46 +309,16 @@ Node::getFullyQualifiedName() const
     return getFullyQualifiedNameInternal( getScriptName_mt_safe() );
 }
 
-void
-Node::setLabel(const std::string& label)
-{
-    assert( QThread::currentThread() == qApp->thread() );
-
-    std::string oldLabel;
-    {
-        QMutexLocker k(&_imp->nameMutex);
-        if (label == _imp->label) {
-            return;
-        }
-        oldLabel = _imp->label;
-        _imp->label = label;
-    }
-    if (GraphEditRecorder::isActive()) {
-        GraphEditRecorder::onNodeRenamed(this);
-    }
-    NodeCollectionPtr collection = getGroup();
-    if (collection) {
-        collection->notifyNodeNamesChanged(shared_from_this(), getScriptName_mt_safe(), oldLabel);
-        collection->notifyNodeNameChanged( shared_from_this() );
-    }
-    Q_EMIT labelChanged( QString::fromUtf8( label.c_str() ) );
-}
-
 const std::string&
 Node::getLabel() const
 {
-    assert( QThread::currentThread() == qApp->thread() );
-    QMutexLocker k(&_imp->nameMutex);
-
-    return _imp->label;
+    return getScriptName();
 }
 
 std::string
 Node::getLabel_mt_safe() const
 {
-    QMutexLocker k(&_imp->nameMutex);
-
-    return _imp->label;
+    return getScriptName_mt_safe();
 }
 
 void
@@ -512,15 +481,9 @@ Node::setNameInternal(const std::string& name,
         }
     }
 
-    std::string oldLabel;
     {
         QMutexLocker l(&_imp->nameMutex);
         _imp->scriptName = newName;
-        oldLabel = _imp->label;
-        ///Set the label at the same time if the label is empty
-        if ( _imp->label.empty() ) {
-            _imp->label = newName;
-        }
     }
     if (!oldName.empty() && GraphEditRecorder::isActive()) {
         GraphEditRecorder::onNodeRenamed(this);
@@ -532,7 +495,7 @@ Node::setNameInternal(const std::string& name,
     std::string fullySpecifiedName = getFullyQualifiedName();
 
     if (collection) {
-        collection->notifyNodeNamesChanged(shared_from_this(), oldName, oldLabel);
+        collection->notifyNodeNamesChanged(shared_from_this(), oldName);
     }
 
     if (collection) {
@@ -605,7 +568,6 @@ Node::setNameInternal(const std::string& name,
 
     QString qnewName = QString::fromUtf8( newName.c_str() );
     Q_EMIT scriptNameChanged(qnewName);
-    Q_EMIT labelChanged(qnewName);
 } // Node::setNameInternal
 
 void

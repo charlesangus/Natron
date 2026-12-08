@@ -266,6 +266,7 @@ public:
 
     std::shared_ptr<UndoRecorderI> undoRecorder;
     int replayingUndo;
+    int applyingGraphOps;
 
     // The project knobs declared as attributes of the app object, by name.
     std::map<std::string, KnobIWPtr> pythonProjectParams;
@@ -297,6 +298,7 @@ public:
         , creationContext()
         , undoRecorder()
         , replayingUndo(0)
+        , applyingGraphOps(0)
         , pythonProjectParams()
     {
     }
@@ -524,6 +526,23 @@ bool
 AppInstance::isReplayingUndo() const
 {
     return _imp->replayingUndo > 0;
+}
+
+void
+AppInstance::setApplyingGraphOps(bool applying)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (applying) {
+        ++_imp->applyingGraphOps;
+    } else if (_imp->applyingGraphOps > 0) {
+        --_imp->applyingGraphOps;
+    }
+}
+
+bool
+AppInstance::isApplyingGraphOps() const
+{
+    return _imp->applyingGraphOps > 0;
 }
 
 void
@@ -1169,7 +1188,6 @@ AppInstance::createNodeFromPythonModule(Plugin* plugin,
                         group->initNodeName(plugin->getLabelWithoutSuffix().toStdString(), &containerName);
                     }
                     containerNode->setScriptName(containerName);
-                    containerNode->setLabel(containerName);
                 } catch (...) {
                 }
             }
@@ -1783,11 +1801,6 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 args.setProperty(kCreateNodeArgsPropAddUndoRedoCommand, false);
                 args.setProperty(kCreateNodeArgsPropSettingsOpened, false);
                 output = createNode(args);
-                try {
-                    output->setLabel("Output");
-                } catch (...) {
-                }
-
                 assert(output);
             }
             {

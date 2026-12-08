@@ -624,9 +624,6 @@ TEST_F(HashInvariantsTest, LabelEditsKeepHash)
     ASSERT_TRUE(bool(chain.blur));
     const U64 before = chain.blur->getHashValue();
 
-    chain.blur->setLabel("A label that renders nothing");
-    EXPECT_EQ(before, chain.blur->getHashValue());
-
     KnobStringPtr labelKnob = std::dynamic_pointer_cast<KnobString>(chain.blur->getKnobByName(kUserLabelKnobName));
     ASSERT_TRUE(bool(labelKnob));
     labelKnob->setValue(std::string("note shown under the node name"));

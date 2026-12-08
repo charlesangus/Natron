@@ -24,6 +24,9 @@ and its Theirs resolves the conflict. The project is saved with the other still 
 and reopened: the merge bar counts the one conflict again, Next Conflict opens the popover of its
 node, which keeps the badge and the artist's value, and All Theirs there clears the badge.
 
+Imported again beside a local Blur1, version 1's nodes are renamed to free names, and the node graph
+draws every node's script name on its first line.
+
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m97_template_merge.py
 """
 import os
@@ -43,9 +46,10 @@ CONFLICT_V2 = {"Blur1": 4.0, "Blur2": 6.0}
 CONFLICT_ARTIST = {"Blur1": 2.0, "Blur2": 3.0}
 
 try:
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer
     from PySide6.QtGui import QAction, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QLabel, QLineEdit, QMainWindow, QMenu, QPushButton)
+    from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QGraphicsTextItem, QLabel, QLineEdit, QMainWindow,
+                                   QMenu, QPushButton)
 
     import guitest as gt
     from guitest import check, report, require
@@ -275,6 +279,21 @@ try:
     def graph_view():
         views = [v for v in gt.widgets_of("NodeGraph") if v.isVisible()]
         return views[0] if views else None
+
+    def drawn_first_line(node):
+        """The first line of the name the node graph draws on node. Never call parentItem() here:
+        the wrapper PySide builds for the NodeGui parent deletes the node's graphics item when it
+        is collected."""
+        view = graph_view()
+        if view is None or node is None:
+            return None
+        x, y = node.getPosition()
+        w, h = node.getSize()
+        rect = QRectF(x, y, w, h)
+        for it in view.items(view.mapFromScene(rect).boundingRect()):
+            if isinstance(it, QGraphicsTextItem) and rect.contains(it.sceneBoundingRect().center()):
+                return it.toPlainText().split("\n")[0].strip()
+        return None
 
     def graph_menu(name, action_name, label, select=True):
         """Right-clicks node name in the node graph and picks the context-menu action action_name.
@@ -512,11 +531,26 @@ try:
         check(not app.isMergeConflictBadgeShown(app.getNode(resolved[0])), "the reopened %s carries no badge" % resolved[0])
         check(size_of(app.getNode(left)) == (CONFLICT_ARTIST[left],) * 2, "the reopened %s keeps the artist's size" % left)
         check(size_of(app.getNode(resolved[0])) == (CONFLICT_V2[resolved[0]],) * 2, "the reopened %s keeps the resolved size" % resolved[0])
-        require(click("mergePopoverAllTheirs"), "All Theirs in the reopened conflict's popover")
+        require(click("mergePopoverTheirsForAll"), "Theirs for All in the reopened conflict's popover")
         yield ("sleep", SETTLE_MS)
         check_conflicts(0, "after resolving the reopened conflict")
         check(not app.isMergeConflictBadgeShown(app.getNode(left)), "resolving clears the badge the load put on " + left)
         check(size_of(app.getNode(left)) == (CONFLICT_V2[left],) * 2, "All Theirs gives %s the template's size" % left)
+
+        gt.section("import name clash")
+        require(app.saveProjectAs(shot), "save the resolved project so the reset has no unsaved changes")
+        require(app.resetProject(), "reset the project for the name clash")
+        yield ("sleep", SETTLE_MS)
+        local = blur("Blur1", -400, 0)
+        local_plugin = local.getPluginID()
+        local = None
+        yield from through_file_dialog("actionImportTemplate", clean_v1, "File > Import Template... (name clash)")
+        yield ("sleep", SETTLE_MS)
+        blurs = [n.getScriptName() for n in app.getChildren() if n.getPluginID() == local_plugin]
+        check(len(blurs) == 3 and "Blur1" in blurs, "the import beside a local Blur1 makes two more Blurs (%r)" % blurs)
+        for name in blurs:
+            got = drawn_first_line(app.getNode(name))
+            check(got == name, "the node graph draws %s's script name on its first line (got %r)" % (name, got))
 
     gt.run(steps())
 except Exception:

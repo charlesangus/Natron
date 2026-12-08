@@ -260,7 +260,6 @@ everyKind()
     deleted.base.node->id = "blur";
     deleted.base.node->scriptName = "Blur1";
     deleted.base.node->pluginID = "net.sf.cimg.CImgBlur";
-    deleted.base.node->label = "Soft";
     deleted.base.parent = std::string();
     deleted.base.connections = { connection("blur", "Source", "grade") };
     conflicts.push_back(deleted);

@@ -2034,8 +2034,9 @@ public:
      **/
     std::string getFullyQualifiedName() const;
 
-    void setLabel(const std::string& label);
-
+    /**
+     * @brief The script name; see getScriptName().
+     **/
     const std::string& getLabel() const;
     std::string getLabel_mt_safe() const;
     std::string getBeforeRenderCallback() const;
@@ -2932,7 +2933,6 @@ Q_SIGNALS:
 
     void canRedoChanged(bool);
 
-    void labelChanged(QString);
     void scriptNameChanged(QString);
     void inputEdgeLabelChanged(int, QString);
 

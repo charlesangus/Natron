@@ -157,9 +157,6 @@ std::optional<TemplateVersion> findLatestVersion(const QString& dir,
 std::vector<TemplateVersion> listTemplateVersions(const QString& dir,
                                                   const std::string& templateId);
 
-// Scene units a node may move within its group, past its group's offset, before it counts as moved.
-const double kMovedThreshold = 10.;
-
 struct NodeChange {
     enum Kind {
         eAdded,
@@ -173,7 +170,6 @@ struct NodeChange {
     std::string parentId;
     // As in the live project, or as in the other snapshot for a removed node.
     std::string scriptName;
-    std::string label;
     std::string pluginID;
     bool hasPosition = false;
     double x = 0.;
@@ -220,9 +216,6 @@ struct NodeChange {
     std::vector<Link> sources;
     std::vector<Link> readers;
     bool renamed = false;
-    // eChanged: the node moved more than kMovedThreshold within its group, its group's offset
-    // taken off.
-    bool moved = false;
     // eChanged: the node's size, colour or overlay colour changed.
     bool appearance = false;
     bool userKnobs = false;
@@ -251,13 +244,19 @@ struct ChangeSummary {
     // The template import other is a version of, empty when it is not one.
     std::string templateKey;
     // Other is what the live project is about to become, as in an update preview: removed nodes are
-    // placed where other has them, and a node moved means moved, with no group offset taken off.
+    // placed where other has them, with no group offset taken off.
     bool exactPlacement = false;
     // In an update preview, the live nodes the template covers that keep edits of their own through
     // the update: how the graph the update would make differs there from the version it updates
     // to, as compare() lists changes, with that version as before. A node the artist added between
-    // members is listed as added. Empty outside an update preview.
+    // members is listed as added, and a node of the version the artist deleted, which the update
+    // leaves deleted, as removed. Empty outside an update preview.
     std::vector<NodeChange> kept;
+    // The version kept is measured against, in the same form as other; null outside an update
+    // preview.
+    std::shared_ptr<const Serialization::ProjectSerialization> keptOther;
+    // The template import keptOther is a version of.
+    std::string keptTemplateKey;
 
     const NodeChange* find(const std::string& nodeId) const;
 
@@ -267,6 +266,11 @@ struct ChangeSummary {
      * @brief The node of the other snapshot with that ID, with its children for a group, or null.
      **/
     const Serialization::NodeSerialization* otherNode(const std::string& nodeId) const;
+
+    /**
+     * @brief The node of keptOther with that ID, with its children for a group, or null.
+     **/
+    const Serialization::NodeSerialization* keptNode(const std::string& nodeId) const;
 };
 
 /**
@@ -377,7 +381,8 @@ struct PendingSplice {
  * such input is added to pending. An ID the live project has, or that the other version does not,
  * is skipped, as is a node inside a group restored with it. Outside a template version, a restored
  * group with a node whose ID the live project has fails the restore. Returns false with error set, and no
- * operations, when a node's group is neither live nor restored with it.
+ * operations, when a node's group is neither live nor restored with it. When every node asked for
+ * is a removal in summary's kept edits rather than in its nodes, the nodes come from keptOther.
  **/
 bool restoreOperations(const ProjectPtr& project,
                        const ChangeSummary& summary,
@@ -388,10 +393,13 @@ bool restoreOperations(const ProjectPtr& project,
                        QString* error);
 
 /**
- * @brief The operations that give changed nodes, by ID, their other version's state of each
- * changed knob, input and appearance (size, colour and overlay colour). An input goes back to its
- * source in the other version when that is live in the node's group, and is disconnected
- * otherwise. Nodes that are not changed in summary are skipped.
+ * @brief The operations that give changed nodes, by ID, their other version's state of everything
+ * that changed: knobs, inputs, script name, appearance (size, colour and overlay colour), user
+ * knobs, roto shapes and tracks. An input goes back to its source in the other version when that
+ * is live in the node's group, and is disconnected otherwise. A script name another node of the
+ * group holds is left as it is. A node changed in summary's kept edits goes back to keptOther,
+ * the version the update keeps those edits against; otherwise to other. Nodes changed in neither
+ * are skipped.
  **/
 std::vector<Serialization::GraphOp> revertOperations(const ProjectPtr& project,
                                                      const ChangeSummary& summary,
@@ -416,22 +424,6 @@ bool takeKnobOperations(const ProjectPtr& project,
 std::vector<Serialization::GraphOp> removeAddedOperations(const ProjectPtr& project,
                                                           const ChangeSummary& summary,
                                                           const std::vector<std::string>& nodeIds);
-
-/**
- * @brief Whether the node with that ID is moved in summary and has a position in the other
- * version to go back to.
- **/
-bool canRestorePosition(const ChangeSummary& summary,
-                        const std::string& nodeId);
-
-/**
- * @brief The operations that move moved nodes, by ID, back to their position in the other
- * version, shifted by their group's offset so a whole template moved stays where it is. Nodes
- * canRestorePosition() refuses are skipped.
- **/
-std::vector<Serialization::GraphOp> restorePositionOperations(const ProjectPtr& project,
-                                                              const ChangeSummary& summary,
-                                                              const std::vector<std::string>& nodeIds);
 
 /**
  * @brief A splice choice for each of pending, appended to the project's merge conflicts in place

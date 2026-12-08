@@ -201,6 +201,8 @@ public:
      * as changed, its changed knobs. Returns false when it has neither.
      **/
     bool openMergePopover(const NodeGuiPtr& node);
+    bool openGhostMergePopover(const std::string& nodeId);
+    QRectF getGhostRect(const std::string& nodeId) const;
 
     void closeMergePopover();
 

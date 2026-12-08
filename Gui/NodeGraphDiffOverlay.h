@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -127,10 +128,12 @@ private:
 
 /**
  * @brief Shows the Gui's graph comparison over one node graph: added nodes tinted green, changed
- * ones amber with a change marker, nodes only moved within their group outlined in amber, and
- * nodes only the compared version has drawn as red ghosts the user can select. An update preview
- * reads the other way round: the nodes the update adds are blue ghosts and the live nodes it
- * removes are tinted red. None of it is saved with the project.
+ * ones amber with a change marker, and nodes only the compared version has drawn as red ghosts the
+ * user can select. An update preview reads the other way round: the nodes the update adds are blue
+ * ghosts, the live nodes it removes are tinted red, the local edits it keeps green, and the local
+ * deletions it keeps are green ghosts. It also shows the live nodes where the update places them,
+ * by a transform of their items that leaves the nodes' positions alone, so the preview is neither
+ * saved nor undoable. None of it is saved with the project.
  **/
 class NodeGraphDiffOverlay
     : public QObject {
@@ -143,7 +146,6 @@ public:
         eTintNone,
         eTintAdded,
         eTintChanged,
-        eTintMoved,
         // A live node an update preview would remove.
         eTintRemoved,
         // A live node whose own edits an update preview shows the update keeping.
@@ -200,9 +202,6 @@ public:
     // The ID of the group whose nodes the graph shows, empty for the top level.
     static std::string groupIdOf(const NodeGraph* graph);
 
-    // Whether the change is a position within the group and nothing else.
-    static bool isOnlyMoved(const ProjectMerge::NodeChange& change);
-
     static QColor tintColor(TintEnum tint);
 
     static QColor removedColor();
@@ -222,6 +221,8 @@ public Q_SLOTS:
 private:
     void fitTint(NodeGui* gui);
     void applyGhostSelection();
+    void applyDisplayMoves(const ProjectMerge::ChangeSummary* summary,
+                           const std::map<std::string, NodeGuiPtr>& live);
 
     NodeGraph* _graph;
     QGraphicsItem* _nodeRoot;
@@ -231,6 +232,8 @@ private:
     std::unordered_map<const NodeGui*, TintEnum> _tints;
     // The live nodes a ghost has a wire to.
     std::unordered_set<const NodeGui*> _neighbours;
+    // The live nodes an update preview shows where the update places them.
+    std::map<std::string, NodeGuiWPtr> _displayMoved;
     bool _pending;
 };
 

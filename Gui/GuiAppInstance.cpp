@@ -634,25 +634,15 @@ GuiAppInstance::findAndTryLoadUntitledAutoSave()
     return true;
 } // findAndTryLoadAutoSave
 
-void
+bool
 GuiAppInstance::joinSelectedTemplate(const NodePtr& node,
-                                     NodeGraph* graph,
+                                     const NodesList& graphNodes,
                                      const NodesGuiList& selectedNodes)
 {
-    if (selectedNodes.empty() || node->isBackdropNode() || dynamic_cast<TemplateNode*>(node->getEffectInstance().get())) {
-        return;
+    if (selectedNodes.empty()) {
+        return false;
     }
     const ProjectPtr project = getProject();
-    if (!project || project->getTemplateImports().empty()) {
-        return;
-    }
-    NodesList graphNodes;
-    for (const NodeGuiPtr& gui : graph->getAllActiveNodes()) {
-        const NodePtr graphNode = gui->getNode();
-        if (graphNode && (graphNode != node)) {
-            graphNodes.push_back(graphNode);
-        }
-    }
     const LoopBlockOverlay::TemplateHulls hulls = LoopBlockOverlay::templateHulls(graphNodes, project);
     // Every selected node must belong to the template: a node made from a mixed selection is
     // as likely meant for the graph around the template as for the template itself.
@@ -671,13 +661,44 @@ GuiAppInstance::joinSelectedTemplate(const NodePtr& node,
             common->swap(both);
         }
         if (common->empty()) {
-            return;
+            return false;
         }
     }
     if (!common || (common->size() != 1) || !project->hasTemplateImport(*common->begin())) {
+        return false;
+    }
+
+    return project->addToTemplate(*common->begin(), node, 0);
+}
+
+void
+GuiAppInstance::joinTemplate(const NodePtr& node,
+                             const NodeGuiPtr& nodeGui,
+                             NodeGraph* graph,
+                             const NodesGuiList& selectedNodes)
+{
+    if (node->isBackdropNode() || dynamic_cast<TemplateNode*>(node->getEffectInstance().get())) {
         return;
     }
-    project->addToTemplate(*common->begin(), node, 0);
+    const ProjectPtr project = getProject();
+    if (!project || project->isLoadingProject() || isCreatingNodeTree() || isApplyingGraphOps() || project->getTemplateImports().empty()) {
+        return;
+    }
+    NodesList graphNodes;
+    for (const NodeGuiPtr& gui : graph->getAllActiveNodes()) {
+        const NodePtr graphNode = gui->getNode();
+        if (graphNode && (graphNode != node)) {
+            graphNodes.push_back(graphNode);
+        }
+    }
+    if (joinSelectedTemplate(node, graphNodes, selectedNodes)) {
+        return;
+    }
+    const QPointF centre = nodeGui->mapToScene(nodeGui->boundingRect().center());
+    const std::string key = LoopBlockOverlay::templateHullAt(graphNodes, project, centre);
+    if (!key.empty() && project->hasTemplateImport(key)) {
+        project->addToTemplate(key, node, 0);
+    }
 }
 
 void
@@ -812,7 +833,7 @@ GuiAppInstance::createNodeGui(const NodePtr &node,
 
     if (!serialization && !parentMultiInstance && args.getProperty<bool>(kCreateNodeArgsPropAutoConnect)) {
         NodeCreationStageLog::Scope stage("templateJoin");
-        joinSelectedTemplate(node, graph, selectedNodes);
+        joinTemplate(node, nodegui, graph, selectedNodes);
     }
 } // createNodeGui
 

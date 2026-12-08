@@ -139,10 +139,8 @@ namespace MergeDetail {
     void mergeParents(MergeContext* context);
     // Renames every node whose name a sibling took first, now that each node has its group.
     void settleNames(MergeContext* context);
-    // Script names, labels and layout of the nodes both sides kept.
+    // Script names and layout of the nodes both sides kept.
     void mergeAppearance(MergeContext* context);
-    // Labels free among siblings, since a node's label is the name the node graph shows.
-    void settleLabels(MergeContext* context);
     // Knobs of the nodes both sides kept, and the adopted-node conflicts.
     void mergeKnobs(MergeContext* context);
     // Inputs of the nodes both sides kept.

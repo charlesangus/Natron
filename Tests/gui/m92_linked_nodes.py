@@ -352,7 +352,6 @@ try:
 
         gt.section("create linked node")
         a = create(BLUR, 0, 0).getScriptName()
-        app.getNode(a).setLabel("Original")
         yield ("sleep", SETTLE_MS)
         before = script_names()
         select_only(a)
@@ -505,7 +504,6 @@ try:
         gt.section("linked knob names on a Linked Node pair")
         gt.close_all_panels()
         p = create(BLUR, 0, 600, panel=True).getScriptName()
-        app.getNode(p).setLabel("PanelOriginal")
         yield ("sleep", SETTLE_MS)
         gt.require(panel_of(p) is not None, "the panel of %s is open" % p)
         check(link_state(p) == "plain" and linked_labels_in_panel(p) == 0,
@@ -533,9 +531,7 @@ try:
 
         gt.section("partially linked knob")
         u = create(BLUR, 0, 750, panel=True).getScriptName()
-        app.getNode(u).setLabel("PartSource")
         v = create(BLUR, 300, 750, panel=True).getScriptName()
-        app.getNode(v).setLabel("PartTarget")
         yield ("sleep", SETTLE_MS)
         gt.require(app.getNode(v).getParam(PARAM).linkTo(app.getNode(u).getParam(PARAM), 0, 0),
                    "link only the first dimension of %s.%s to %s" % (v, PARAM, u))
@@ -599,9 +595,7 @@ try:
         gt.section("paste link")
         gt.close_all_panels()
         s = create(BLUR, 0, 900, panel=True).getScriptName()
-        app.getNode(s).setLabel("LinkSource")
         t = create(BLUR, 300, 900, panel=True).getScriptName()
-        app.getNode(t).setLabel("LinkTarget")
         yield ("sleep", SETTLE_MS)
         gt.require(panel_of(s) is not None and panel_of(t) is not None, "the panels of %s and %s are open" % (s, t))
         set_value(s, 3.0)
@@ -643,12 +637,13 @@ try:
         gt.section("nearest-member lines and line styles")
         before = lines()
         r1 = create(BLUR, 0, 1500).getScriptName()
-        app.getNode(r1).setLabel("Row1")
+        gt.require(app.getNode(r1).setScriptName("Row1"), "rename %s to Row1" % r1)
+        r1 = "Row1"
         rows = [r1]
         for i in range(2, 5):
             n = app.getNode(r1).createLinkedNode()
             gt.require(n is not None, "createLinkedNode made Row%d" % i)
-            n.setLabel("Row%d" % i)
+            gt.require(n.setScriptName("Row%d" % i), "rename the linked node to Row%d" % i)
             n.setPosition(300 * (i - 1), 1500)
             rows.append(n.getScriptName())
         yield ("sleep", SETTLE_MS)
@@ -679,11 +674,13 @@ try:
         gt.section("direct expression arrows")
         before = lines()
         ctrl = create(BLUR, 0, 2500).getScriptName()
-        app.getNode(ctrl).setLabel("Ctrl")
+        gt.require(app.getNode(ctrl).setScriptName("Ctrl"), "rename %s to Ctrl" % ctrl)
+        ctrl = "Ctrl"
         readers = []
         for i in range(1, 5):
             n = create(BLUR, 300 * i, 2500).getScriptName()
-            app.getNode(n).setLabel("Reader%d" % i)
+            gt.require(app.getNode(n).setScriptName("Reader%d" % i), "rename %s to Reader%d" % (n, i))
+            n = "Reader%d" % i
             gt.require(app.getNode(n).getParam(PARAM).setExpression("%s.%s.getValue(0)" % (ctrl, PARAM), False, 0),
                        "set an expression on Reader%d reading Ctrl" % i)
             readers.append(n)

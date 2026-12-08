@@ -122,7 +122,7 @@ private:
 };
 
 /**
- * @brief Records what a Python call changes on a node's script name and label.
+ * @brief Records what a Python call changes on a node's script name.
  **/
 class PythonNodeNameUndoGuard {
 public:
@@ -137,7 +137,6 @@ private:
     UndoRecorderPtr _recorder;
     NodePtr _node;
     std::string _scriptName;
-    std::string _label;
 };
 
 struct PythonNodeLayout;

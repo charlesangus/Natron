@@ -323,7 +323,7 @@ MergeConflictPreview::redraw()
             std::map<std::string, QRectF> ghosts;
             if (value.node && !live.count(value.node->id)) {
                 const QRectF rect(QPointF(value.node->layout.x, value.node->layout.y), ghostSize);
-                const QString label = QString::fromStdString(value.node->label.empty() ? value.node->scriptName : value.node->label);
+                const QString label = QString::fromStdString(value.node->scriptName);
                 NodeDiffGhostItem* ghost = new NodeDiffGhostItem(_nodeRoot, value.node->id, rect, label, color);
                 ghost->setObjectName(QString::fromUtf8("MergeConflictPreviewGhost"));
                 ghost->setZValue(kPreviewDepth);

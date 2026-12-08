@@ -57,7 +57,6 @@ makeNode(const std::string& scriptName,
 {
     NodeSerializationPtr node = std::make_shared<NodeSerialization>();
     node->scriptName = scriptName;
-    node->label = scriptName;
     node->pluginID = pluginID;
     node->pluginMajorVersion = 4;
     node->pluginMinorVersion = 0;

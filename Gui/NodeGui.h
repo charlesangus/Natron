@@ -980,9 +980,9 @@ private:
 
     void refreshAttachedEdgesAndLinks(bool refreshEdgesNow = true);
 
-    void setNameItemHtml(const QString & name, const QString & label);
+    void setNameItemHtml(const QString& label);
 
-    void setNameItemHtmlNow(const QString& name, const QString& label);
+    void setNameItemHtmlNow(const QString& label);
 
     void togglePreview_internal(bool refreshPreview = true);
 
@@ -1030,8 +1030,6 @@ private:
     bool _selected;
     mutable QMutex _selectedMutex;
 
-    /*A pointer to the graphical text displaying the name.*/
-    bool _settingNameFromGui;
     bool _panelOpenedBeforeDeactivate;
     NodeGraphPixmapItem* _pluginIcon;
     QGraphicsRectItem* _pluginIconFrame;
@@ -1082,7 +1080,7 @@ private:
     // their end, from the last name and label it was given.
     bool _initializingGui = false;
     bool _nameItemHtmlDeferred = false;
-    QString _deferredName, _deferredLabel;
+    QString _deferredLabel;
     NodeGuiIndicatorPtr _streamIssuesWarning;
     NodeGuiDisabledCross* _disabledCross;
     NodeGuiDecorations* _indicatorLayer;

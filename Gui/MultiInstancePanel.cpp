@@ -1337,7 +1337,11 @@ MultiInstancePanel::onItemDataChanged(TableItem* item)
     const std::vector<KnobIPtr> & knobs = node->getKnobs();
 
     if (modelIndex.column() == COL_SCRIPT_NAME) {
-        node->setLabel( data.toString().toStdString() );
+        try {
+            node->setScriptName(data.toString().toStdString());
+        } catch (const std::exception& e) {
+            Dialogs::errorDialog(node->getScriptName_mt_safe(), e.what());
+        }
     }
 
     int instanceSpecificIndex = COL_FIRST_KNOB;

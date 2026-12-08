@@ -193,7 +193,6 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
     const Serialization::NodeSerializationPtr stored = placeholder ? placeholder->getStoredSerialization() : Serialization::NodeSerializationPtr();
     if (stored) {
         *serialization = *deepCopyNodeSerialization(*stored);
-        serialization->label = getLabel_mt_safe();
         serialization->scriptName = getScriptName_mt_safe();
         serialization->knobsAge = 0;
         serialization->cacheID = getCacheID();
@@ -254,7 +253,6 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
 
     // Kept in the file format but no longer meaningful, so it is always written as 0.
     serialization->knobsAge = 0;
-    serialization->label = getLabel_mt_safe();
     serialization->scriptName = getScriptName_mt_safe();
     serialization->cacheID = getCacheID();
     serialization->id = getNodeId();

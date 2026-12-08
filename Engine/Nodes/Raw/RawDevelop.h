@@ -32,7 +32,7 @@
 
 #include "Engine/EngineFwd.h"
 
-#define kRawDevelopBackdropTitle "Develop RAW"
+#define kRawDevelopBackdropName "DevelopRAW"
 
 NATRON_NAMESPACE_ENTER
 

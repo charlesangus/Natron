@@ -377,9 +377,6 @@ private:
                 return OpResult::invalid(e.what());
             }
         }
-        if (op.label) {
-            node->setLabel(*op.label);
-        }
 
         return OpResult();
     }
@@ -727,6 +724,7 @@ applyGraphOps(const ProjectPtr& project,
 {
     assert(QThread::currentThread() == qApp->thread());
     GraphEditRecorder::Suppress suppress;
+    ApplyingGraphOpsFlag_RAII applying(project->getApp());
     LiveGraph graph(project);
     std::vector<OpResult> results;
     results.reserve(ops.size());

@@ -496,7 +496,6 @@ namespace {
     restoreNodeState(const NodeSerialization& recorded,
                      NodeSerialization* live)
     {
-        live->label = recorded.label;
         live->layout = recorded.layout;
         live->userPages = recorded.userPages;
         live->pagesOrder = recorded.pagesOrder;

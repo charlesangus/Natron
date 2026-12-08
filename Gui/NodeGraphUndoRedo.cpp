@@ -2368,8 +2368,12 @@ GroupFromSelectionCommand::redo()
 
                     NodePtr input = _graph->getGui()->getApp()->createNode(args);
                     assert(input);
-                    std::string inputLabel = originalNodeInternal->getLabel() + '_' + originalNodeInternal->getInputLabel(i);
-                    input->setLabel(inputLabel);
+                    std::string inputName = originalNodeInternal->getScriptName() + '_' + originalNodeInternal->getInputLabel(i);
+                    try {
+                        input->setScriptName(inputName);
+                    } catch (const std::exception&) {
+                        // The name is taken or not a valid script name; the input keeps its default one.
+                    }
 
                     // Position the input node correctly
                     double offsetX, offsetY;

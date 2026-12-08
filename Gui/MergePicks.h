@@ -61,12 +61,15 @@ bool restore(NodeGraph* graph,
              QString* error);
 
 /**
- * @brief The name of revert(): Revert Local Changes, or Take Update while the comparison previews
- * a template update, where the compared version is what the update would make of the graph.
+ * @brief The name of revert() for nodeIds: Take Update while the comparison previews a template
+ * update, where the compared version is what the update would make of the graph, and Revert Local
+ * Changes outside one or when a node only differs by a local edit the update keeps.
  **/
-QString revertLabel(Gui* gui);
+QString revertLabel(Gui* gui,
+                    const std::vector<std::string>& nodeIds);
 
-// Gives changed nodes the compared version's state.
+// Gives changed nodes the compared version's state; a local edit an update keeps goes back to the
+// version the update replaces.
 bool revert(NodeGraph* graph,
             const std::vector<std::string>& nodeIds,
             QString* error);
@@ -77,20 +80,21 @@ bool takeKnob(NodeGraph* graph,
               const std::string& knobName,
               QString* error);
 
+// takeKnob() for each of knobNames, as one undo step.
+bool takeKnobs(NodeGraph* graph,
+               const std::string& nodeId,
+               const std::vector<std::string>& knobNames,
+               QString* error);
+
 // Deletes added nodes.
 bool removeAdded(NodeGraph* graph,
                  const std::vector<std::string>& nodeIds,
                  QString* error);
 
-// Moves moved nodes back.
-bool restorePosition(NodeGraph* graph,
-                     const std::vector<std::string>& nodeIds,
-                     QString* error);
-
 /**
  * @brief Adds to menu the picks that apply to the selection of graph: Restore and its splice
- * variants for ghosts, revertLabel() for changed nodes, Remove for added ones and Restore
- * Position for moved ones. Each acts on the part of the selection it applies to.
+ * variants for ghosts, kept local deletions included, revertLabel() for changed nodes and kept
+ * local edits, and Remove for added nodes. Each acts on the part of the selection it applies to.
  **/
 void addMenuActions(QMenu* menu,
                     NodeGraph* graph);

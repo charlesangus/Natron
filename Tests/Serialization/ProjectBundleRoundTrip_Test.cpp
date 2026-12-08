@@ -350,7 +350,6 @@ TEST_F(ProjectBundleRoundTripTest, TemplateEntryKeepsItsIdentityVersionAndExclus
     Serialization::ProjectSerialization base;
     Serialization::NodeSerializationPtr baseNode = std::make_shared<Serialization::NodeSerialization>();
     baseNode->scriptName = "Grade1";
-    baseNode->label = "Grade1";
     baseNode->pluginID = "Grade";
     baseNode->id = "0123456789abcdef0123456789abcdef";
     base.nodes.nodes.push_back(baseNode);
@@ -365,6 +364,7 @@ TEST_F(ProjectBundleRoundTripTest, TemplateEntryKeepsItsIdentityVersionAndExclus
     entry.contentHash = "abc123";
     entry.importedAt = "2026-11-27T10:00:00Z";
     entry.excluded = { "fedcba9876543210fedcba9876543210", "aaaabbbbccccddddeeeeffff00001111" };
+    entry.renamed[baseNode->id] = std::make_pair(std::string("Grade1"), std::string("Grade3"));
     entry.base = std::make_shared<Serialization::ProjectSerialization>(base);
     project->setTemplateImport(entry);
 
@@ -386,6 +386,7 @@ TEST_F(ProjectBundleRoundTripTest, TemplateEntryKeepsItsIdentityVersionAndExclus
     EXPECT_EQ(entry.contentHash, read.contentHash);
     EXPECT_EQ(entry.importedAt, read.importedAt);
     EXPECT_TRUE(entry.excluded == read.excluded);
+    EXPECT_TRUE(entry.renamed == read.renamed);
     ASSERT_TRUE(read.base != nullptr);
     ASSERT_EQ(1u, read.base->nodes.nodes.size());
     EXPECT_EQ(baseNode->id, read.base->nodes.nodes.front()->id);

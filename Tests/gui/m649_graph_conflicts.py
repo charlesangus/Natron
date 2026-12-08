@@ -8,18 +8,17 @@ whole-knob conflict on Key's animated size and an input conflict on Rd.
 
 No dialog opens, the merge bar is in conflict mode and the graph frames the first conflicted node. Clicking Val's badge opens the popover with the choices the conflict lists;
 Theirs resolves it and closes the popover, Edit > Undo brings it back, and Theirs again resolves
-it. Key's one conflict offers Mine, Theirs and Base and no per-key choice, and All Mine resolves it
+it. Key's one conflict offers Mine, Theirs and Base and no per-key choice, and Ours for All resolves it
 and is undone. Alt+Down and Alt+Up frame the conflicted nodes in turn and open their popovers. On
 Rd's popover, hovering Theirs draws its preview wire in full, and clicking the end of that wire
 feeds Rd from Feed; Edit > Undo feeds it from Artist again.
 
 A comparison with a saved copy, after Val's size and Up's position change, hides the badges and
 puts the merge bar in comparison mode with the conflicts counted as waiting, and Alt+Down opens no
-popover; Alt+Shift+Down and Alt+Shift+Up frame and select the changed nodes. Val's popover reads
-that its size knob differs with Ours active; Theirs gives it the saved value as one undo step, and
-Revert Local Changes does the same for the whole node. Up, which only moved, lists "Moved" with a
-disabled Revert Local Changes and no Ours or Theirs. Clearing the comparison brings the badges
-back. All Theirs on the merge bar resolves everything and is undone, and the project saved and
+popover; Alt+Shift+Down and Alt+Shift+Up frame and select Val, the one changed node, since Up only
+moved and a move is not a change. Val's popover lists its size, 7 here and 4 in the copy, with Use
+Ours active; Use Theirs gives it the saved value as one undo step, and Revert Local Changes does the
+same for the whole node. Up has no popover. Clearing the comparison brings the badges back. All Theirs on the merge bar resolves everything and is undone, and the project saved and
 reopened opens no dialog and still draws Rd's structural preview.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m649_graph_conflicts.py
@@ -296,9 +295,6 @@ try:
     def popover_rows():
         return [str(r) for r in app.getMergePopoverRows()]
 
-    def knob_heading(rows):
-        return [r for r in rows if r.startswith("Knob ") and r.endswith(" differs, use:")]
-
     def steps():
         gt.section("templates")
         ok = yield ("until", lambda: main_window() is not None, STARTUP_TIMEOUT_S)
@@ -380,8 +376,8 @@ try:
         require(len(val_conflicts) == 1, "Val has one conflict (%r)" % (val_conflicts,))
         labels = [str(l) for l in val_conflicts[0]["choiceLabels"]]
         check(popover_buttons() == labels, "the popover offers the conflict's choices %r (got %r)" % (labels, popover_buttons()))
-        check(popover_has("mergePopoverAllMine") and popover_has("mergePopoverAllTheirs"),
-              "the popover offers All Mine and All Theirs")
+        check(popover_has("mergePopoverOursForAll") and popover_has("mergePopoverTheirsForAll"),
+              "the popover offers Ours for All and Theirs for All")
         check(QApplication.activeModalWidget() is None, "the popover is not modal")
         gt.shot("m649_merge_popover.png")
         for attempt in ("first", "again"):
@@ -418,17 +414,17 @@ try:
         labels = [str(l) for l in c["choiceLabels"]]
         check(texts == labels, "Key's popover offers the conflict's choices %r (got %r)" % (labels, texts))
         key_count = len(conflicts_on("Key"))
-        require(click_popover_named("mergePopoverAllMine", "All Mine on Key's popover"), "All Mine on Key")
+        require(click_popover_named("mergePopoverOursForAll", "Ours for All on Key's popover"), "Ours for All on Key")
         yield ("sleep", SETTLE_MS)
-        check(len(conflicts_on("Key")) == 0, "All Mine resolves every conflict of Key")
-        check(abs(key_at(key) - ARTIST_SIZE) < 1e-9, "All Mine keeps the artist's key at frame %g (%r)" % (KEY_FRAME, key_at(key)))
+        check(len(conflicts_on("Key")) == 0, "Ours for All resolves every conflict of Key")
+        check(abs(key_at(key) - ARTIST_SIZE) < 1e-9, "Ours for All keeps the artist's key at frame %g (%r)" % (KEY_FRAME, key_at(key)))
         ok = yield ("until", lambda: not app.isMergePopoverOpen(), POLL_TIMEOUT_S)
         check(ok, "the popover closes once Key has nothing left to choose")
-        if undo("All Mine on Key"):
+        if undo("Ours for All on Key"):
             yield ("sleep", SETTLE_MS)
-            check(len(conflicts_on("Key")) == key_count, "undoing All Mine brings Key's conflicts back")
+            check(len(conflicts_on("Key")) == key_count, "undoing Ours for All brings Key's conflicts back")
             ok = yield ("until", lambda: bar_counts(count), POLL_TIMEOUT_S)
-            check(ok, "undoing All Mine restores the merge bar's count (%r)" % bar_count_text())
+            check(ok, "undoing Ours for All restores the merge bar's count (%r)" % bar_count_text())
 
         gt.section("navigation")
         remaining = conflicted_names()
@@ -488,8 +484,8 @@ try:
         require(app.compareWithFile(snapshot), "compare with the saved copy")
         ok = yield ("until", lambda: app.mergeBarMode() == "comparison", POLL_TIMEOUT_S)
         check(ok, "a comparison puts the merge bar in comparison mode (%r)" % app.mergeBarMode())
-        check(app.getDiffTint(val) == "changed" and app.getDiffTint(up) == "moved",
-              "Val is changed and Up moved (%r, %r)" % (app.getDiffTint(val), app.getDiffTint(up)))
+        check(app.getDiffTint(val) == "changed" and app.getDiffTint(up) == "",
+              "Val is changed and the moved Up is not marked (%r, %r)" % (app.getDiffTint(val), app.getDiffTint(up)))
         for name in remaining:
             check(not app.isMergeConflictBadgeShown(app.getNode(name)), "the comparison hides %s's badge" % name)
         waiting = "1 merge conflict waiting" if len(conflicts()) == 1 else "%d merge conflicts waiting" % len(conflicts())
@@ -505,18 +501,15 @@ try:
         check(not app.isMergePopoverOpen(), "Alt+Down opens no conflict popover during a comparison")
         graph.resetTransform()
         QApplication.processEvents()
-        selected = []
-        for mods, label in ((Qt.AltModifier | Qt.ShiftModifier, "Alt+Shift+Down"), (Qt.AltModifier | Qt.ShiftModifier, "Alt+Shift+Down")):
-            press(graph, Qt.Key_Down, mods)
+        for key, label in ((Qt.Key_Down, "Alt+Shift+Down"), (Qt.Key_Up, "Alt+Shift+Up")):
+            app.clearSelection()
+            QApplication.processEvents()
+            graph.resetTransform()
+            QApplication.processEvents()
+            press(graph, key, Qt.AltModifier | Qt.ShiftModifier)
             yield ("sleep", SETTLE_MS)
             names_now = [n.getScriptName() for n in app.getSelectedNodes()]
-            selected.append(names_now[0] if len(names_now) == 1 else None)
-            check(selected[-1] is not None and framed(app.getNode(selected[-1])), "%s frames and selects a changed node (%r)" % (label, names_now))
-        check(sorted(n for n in selected if n) == ["Up", "Val"], "Alt+Shift+Down visits Val and Up (%r)" % selected)
-        press(graph, Qt.Key_Up, Qt.AltModifier | Qt.ShiftModifier)
-        yield ("sleep", SETTLE_MS)
-        names_now = [n.getScriptName() for n in app.getSelectedNodes()]
-        check(names_now == [selected[0]], "Alt+Shift+Up goes back to %r (%r)" % (selected[0], names_now))
+            check(names_now == ["Val"] and framed(val), "%s frames and selects Val, the one changed node (%r)" % (label, names_now))
         p = popover()
         if p is not None:
             QApplication.sendEvent(p, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
@@ -524,15 +517,17 @@ try:
 
         gt.section("popover picks")
         require(app.openMergePopover(val), "open Val's popover during the comparison")
-        ok = yield ("until", lambda: popover_rows()[:1] == [val.getScriptName()] and widget(QPushButton, "mergePopoverTheirs_size", True) is not None, POLL_TIMEOUT_S)
-        check(ok, "Val's popover lists it with Theirs on size (%r)" % popover_rows())
-        check(len(knob_heading(popover_rows())) == 1, "Val's popover reads that its size knob differs (%r)" % popover_rows())
-        ours = widget(QPushButton, "mergePopoverOurs_size", True)
-        check(ours is not None and ours.isChecked(), "Ours is the active choice on Val's size")
+        ok = yield ("until", lambda: popover_rows()[:1] == [val.getScriptName()] and widget(QPushButton, "mergePopoverUseTheirs_size", True) is not None, POLL_TIMEOUT_S)
+        check(ok, "Val's popover lists it with Use Theirs on size (%r)" % popover_rows())
+        rows = popover_rows()
+        check(len(rows) == 2 and rows[1].split(" | ")[1:] == ["%g" % EDITED_SIZE, "%g" % SUPERVISOR_SIZE],
+              "Val's popover lists one row, its size: %g here, %g in the copy (%r)" % (EDITED_SIZE, SUPERVISOR_SIZE, rows))
+        ours = widget(QPushButton, "mergePopoverUseOurs_size", True)
+        check(ours is not None and ours.isChecked(), "Use Ours is the active choice on Val's size")
         revert = widget(QPushButton, "mergePopoverRevertNode", True)
         check(revert is not None and revert.text() == "Revert Local Changes", "Val's popover offers Revert Local Changes (%r)" % (revert.text() if revert else None))
-        theirs = widget(QPushButton, "mergePopoverTheirs_size", True)
-        if click_button(theirs, "Theirs on Val's size in the popover"):
+        theirs = widget(QPushButton, "mergePopoverUseTheirs_size", True)
+        if click_button(theirs, "Use Theirs on Val's size in the popover"):
             ok = yield ("until", lambda: size_is(val, SUPERVISOR_SIZE), POLL_TIMEOUT_S)
             check(ok, "Theirs gives Val the saved size (%r)" % (size_of(val),))
             ok = yield ("until", lambda: app.getDiffTint(val) == "", POLL_TIMEOUT_S)
@@ -550,14 +545,7 @@ try:
             check(ok, "Revert Local Changes gives Val the saved size (%r)" % (size_of(val),))
             ok = yield ("until", lambda: app.getDiffTint(val) == "", POLL_TIMEOUT_S)
             check(ok, "after Revert Local Changes Val no longer differs (%r)" % app.getDiffTint(val))
-        require(app.openMergePopover(up), "open Up's popover")
-        ok = yield ("until", lambda: popover_rows() == [up.getScriptName(), "Moved"] and widget(QPushButton, "mergePopoverRevertNode", True) is not None, POLL_TIMEOUT_S)
-        check(ok, "Up's popover lists only that it moved (%r)" % popover_rows())
-        revert = widget(QPushButton, "mergePopoverRevertNode", True)
-        check(revert is not None and not revert.isEnabled(), "Revert Local Changes is disabled on Up, which only moved")
-        check(not any(w.isVisible() and (w.objectName().startswith("mergePopoverOurs_") or w.objectName().startswith("mergePopoverTheirs_"))
-                      for w in QApplication.allWidgets() if isinstance(w, QPushButton)),
-              "Up's popover offers no Ours or Theirs")
+        check(not app.openMergePopover(up), "Up, which only moved, has no popover")
         p = popover()
         if p is not None:
             QApplication.sendEvent(p, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))

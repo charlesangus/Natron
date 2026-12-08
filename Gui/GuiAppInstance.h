@@ -293,8 +293,11 @@ private:
     // Shows the application-modal progress dialog whenever `node`'s tracker tracks, if it has one.
     void followTrackingInModal(const NodePtr& node);
 
-    // Makes a node made next to a selection that lies wholly inside one template a member of it.
-    void joinSelectedTemplate(const NodePtr& node, NodeGraph* graph, const NodesGuiList& selectedNodes);
+    // Makes a node the user made a member of the template its selection lies wholly inside, or
+    // else of the template whose hull its centre landed in.
+    void joinTemplate(const NodePtr& node, const NodeGuiPtr& nodeGui, NodeGraph* graph, const NodesGuiList& selectedNodes);
+
+    bool joinSelectedTemplate(const NodePtr& node, const NodesList& graphNodes, const NodesGuiList& selectedNodes);
 
     std::unique_ptr<GuiAppInstancePrivate> _imp;
 };

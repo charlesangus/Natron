@@ -719,35 +719,31 @@ class NodeNameCommand
     : public UndoCommand {
 public:
     NodeNameCommand(const NodePtr& node,
-                    const std::string& scriptNameBefore,
-                    const std::string& labelBefore)
-        : UndoCommand("Rename " + node->getLabel_mt_safe())
+                    const std::string& scriptNameBefore)
+        : UndoCommand("Rename " + node->getScriptName_mt_safe())
         , _node(node)
         , _scriptNameBefore(scriptNameBefore)
-        , _labelBefore(labelBefore)
         , _scriptNameAfter(node->getScriptName_mt_safe())
-        , _labelAfter(node->getLabel_mt_safe())
     {
     }
 
     bool changes() const
     {
-        return (_scriptNameBefore != _scriptNameAfter) || (_labelBefore != _labelAfter);
+        return _scriptNameBefore != _scriptNameAfter;
     }
 
     virtual void undo() OVERRIDE FINAL
     {
-        apply(_scriptNameBefore, _labelBefore);
+        apply(_scriptNameBefore);
     }
 
     virtual void redo() OVERRIDE FINAL
     {
-        apply(_scriptNameAfter, _labelAfter);
+        apply(_scriptNameAfter);
     }
 
 private:
-    void apply(const std::string& scriptName,
-               const std::string& label)
+    void apply(const std::string& scriptName)
     {
         NodePtr node = _node.lock();
         if (!node) {
@@ -760,16 +756,11 @@ private:
                 // Another node took the name since; the node keeps its current one.
             }
         }
-        if (node->getLabel_mt_safe() != label) {
-            node->setLabel(label);
-        }
     }
 
     NodeWPtr _node;
     std::string _scriptNameBefore;
-    std::string _labelBefore;
     std::string _scriptNameAfter;
-    std::string _labelAfter;
 };
 
 } // anon namespace
@@ -1403,11 +1394,9 @@ PythonNodeNameUndoGuard::PythonNodeNameUndoGuard(const NodePtr& node)
     : _recorder(recorderForNode(node))
     , _node(node)
     , _scriptName()
-    , _label()
 {
     if (_recorder) {
         _scriptName = node->getScriptName_mt_safe();
-        _label = node->getLabel_mt_safe();
     }
 }
 
@@ -1416,7 +1405,7 @@ PythonNodeNameUndoGuard::~PythonNodeNameUndoGuard()
     if (!_recorder) {
         return;
     }
-    std::shared_ptr<NodeNameCommand> command = std::make_shared<NodeNameCommand>(_node, _scriptName, _label);
+    std::shared_ptr<NodeNameCommand> command = std::make_shared<NodeNameCommand>(_node, _scriptName);
     if (command->changes()) {
         _recorder->record(command, touchedNode(_node));
     }

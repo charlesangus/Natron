@@ -188,7 +188,8 @@ idsWhere(const ProjectMerge::ChangeSummary& summary,
     std::vector<std::string> kept;
     for (const std::string& id : nodeIds) {
         const ProjectMerge::NodeChange* change = summary.find(id);
-        if (change && applies(*change)) {
+        const ProjectMerge::NodeChange* keptChange = summary.findKept(id);
+        if ((change && applies(*change)) || (keptChange && applies(*keptChange))) {
             kept.push_back(id);
         }
     }
@@ -205,7 +206,7 @@ isRemoved(const ProjectMerge::NodeChange& change)
 bool
 isChanged(const ProjectMerge::NodeChange& change)
 {
-    return (change.kind == ProjectMerge::NodeChange::eChanged) && !NodeGraphDiffOverlay::isOnlyMoved(change);
+    return change.kind == ProjectMerge::NodeChange::eChanged;
 }
 
 bool
@@ -232,6 +233,31 @@ addAction(QMenu* menu,
     action->setObjectName(QString::fromUtf8(objectName));
 
     return action;
+}
+
+// The ops giving knobName of nodeId the compared version's state, from the kept edits when the
+// comparison itself does not list the knob.
+bool
+knobOperations(NodeGraph* graph,
+               const ProjectMerge::ChangeSummary& summary,
+               const std::string& nodeId,
+               const std::string& knobName,
+               std::vector<Serialization::GraphOp>* ops)
+{
+    const ProjectPtr project = graph->getGui()->getApp()->getProject();
+    if (ProjectMerge::takeKnobOperations(project, summary, nodeId, knobName, ops)) {
+        return true;
+    }
+    const ProjectMerge::NodeChange* kept = summary.findKept(nodeId);
+    if (!kept || !summary.keptOther) {
+        return false;
+    }
+    ProjectMerge::ChangeSummary keptView;
+    keptView.nodes.push_back(*kept);
+    keptView.other = summary.keptOther;
+    keptView.templateKey = summary.keptTemplateKey;
+
+    return ProjectMerge::takeKnobOperations(project, keptView, nodeId, knobName, ops);
 }
 
 } // anon namespace
@@ -299,14 +325,27 @@ revert(NodeGraph* graph,
         return false;
     }
 
-    return pick(graph, revertLabel(graph->getGui()), ProjectMerge::revertOperations(graph->getGui()->getApp()->getProject(), *summary, ids),
+    return pick(graph, revertLabel(graph->getGui(), ids), ProjectMerge::revertOperations(graph->getGui()->getApp()->getProject(), *summary, ids),
                 std::vector<ProjectMerge::PendingSplice>(), error);
 }
 
 QString
-revertLabel(Gui* gui)
+revertLabel(Gui* gui,
+            const std::vector<std::string>& nodeIds)
 {
-    return (gui && gui->hasPendingTemplateUpdate()) ? tr("Take Update") : tr("Revert Local Changes");
+    const ProjectMerge::ChangeSummary* summary = gui ? gui->getGraphComparison() : 0;
+    if (!summary || !gui->hasPendingTemplateUpdate()) {
+        return tr("Revert Local Changes");
+    }
+    for (const std::string& id : nodeIds) {
+        const ProjectMerge::NodeChange* change = summary->find(id);
+        const ProjectMerge::NodeChange* kept = summary->findKept(id);
+        if ((!change || (change->kind != ProjectMerge::NodeChange::eChanged)) && kept && isChanged(*kept)) {
+            return tr("Revert Local Changes");
+        }
+    }
+
+    return tr("Take Update");
 }
 
 bool
@@ -320,13 +359,37 @@ takeKnob(NodeGraph* graph,
         return false;
     }
     std::vector<Serialization::GraphOp> ops;
-    if (!ProjectMerge::takeKnobOperations(graph->getGui()->getApp()->getProject(), *summary, nodeId, knobName, &ops)) {
+    if (!knobOperations(graph, *summary, nodeId, knobName, &ops)) {
         *error = tr("%1 is not a changed parameter of that node.").arg(QString::fromStdString(knobName));
 
         return false;
     }
 
     return pick(graph, tr("Take %1").arg(QString::fromStdString(knobName)), ops, std::vector<ProjectMerge::PendingSplice>(), error);
+}
+
+bool
+takeKnobs(NodeGraph* graph,
+          const std::string& nodeId,
+          const std::vector<std::string>& knobNames,
+          QString* error)
+{
+    const ProjectMerge::ChangeSummary* summary = comparisonOf(graph, error);
+    if (!summary) {
+        return false;
+    }
+    std::vector<Serialization::GraphOp> ops;
+    for (const std::string& knobName : knobNames) {
+        std::vector<Serialization::GraphOp> knobOps;
+        if (knobOperations(graph, *summary, nodeId, knobName, &knobOps)) {
+            ops.insert(ops.end(), knobOps.begin(), knobOps.end());
+        }
+    }
+    if (ops.empty()) {
+        return false;
+    }
+
+    return pick(graph, tr("Theirs for All"), ops, std::vector<ProjectMerge::PendingSplice>(), error);
 }
 
 bool
@@ -338,32 +401,18 @@ removeAdded(NodeGraph* graph,
     if (!summary) {
         return false;
     }
-    const std::vector<std::string> ids = idsWhere(*summary, nodeIds, isAdded);
+    std::vector<std::string> ids;
+    for (const std::string& id : nodeIds) {
+        const ProjectMerge::NodeChange* change = summary->find(id);
+        if (change && isAdded(*change)) {
+            ids.push_back(id);
+        }
+    }
     if (ids.empty()) {
         return false;
     }
 
     return pick(graph, tr("Remove"), ProjectMerge::removeAddedOperations(graph->getGui()->getApp()->getProject(), *summary, ids),
-                std::vector<ProjectMerge::PendingSplice>(), error);
-}
-
-bool
-restorePosition(NodeGraph* graph,
-                const std::vector<std::string>& nodeIds,
-                QString* error)
-{
-    const ProjectMerge::ChangeSummary* summary = comparisonOf(graph, error);
-    if (!summary) {
-        return false;
-    }
-    const std::vector<std::string> ids = idsWhere(*summary, nodeIds, [summary](const ProjectMerge::NodeChange& change) {
-        return ProjectMerge::canRestorePosition(*summary, change.nodeId);
-    });
-    if (ids.empty()) {
-        return false;
-    }
-
-    return pick(graph, tr("Restore Position"), ProjectMerge::restorePositionOperations(graph->getGui()->getApp()->getProject(), *summary, ids),
                 std::vector<ProjectMerge::PendingSplice>(), error);
 }
 
@@ -379,11 +428,12 @@ addMenuActions(QMenu* menu,
     const std::vector<std::string> ids = selectedNodeIds(graph);
     const bool removed = !idsWhere(*summary, ids, isRemoved).empty();
     const bool changed = !idsWhere(*summary, ids, isChanged).empty();
-    const bool added = !idsWhere(*summary, ids, isAdded).empty();
-    const bool moved = !idsWhere(*summary, ids, [summary](const ProjectMerge::NodeChange& change) {
-                            return ProjectMerge::canRestorePosition(*summary, change.nodeId);
-                        }).empty();
-    if (!removed && !changed && !added && !moved) {
+    bool added = false;
+    for (const std::string& id : ids) {
+        const ProjectMerge::NodeChange* change = summary->find(id);
+        added = added || (change && isAdded(*change));
+    }
+    if (!removed && !changed && !added) {
         return;
     }
     menu->addSeparator();
@@ -404,13 +454,10 @@ addMenuActions(QMenu* menu,
              [](NodeGraph* g, const std::vector<std::string>& n, QString* e) { return restore(g, n, ProjectMerge::SpliceMode::eEverywhere, e); });
     }
     if (changed) {
-        bind(addAction(menu, revertLabel(graph->getGui()), "actionGraphRevertLocalChanges"), revert);
+        bind(addAction(menu, revertLabel(graph->getGui(), ids), "actionGraphRevertLocalChanges"), revert);
     }
     if (added) {
         bind(addAction(menu, tr("Remove"), "actionGraphRemoveAdded"), removeAdded);
-    }
-    if (moved) {
-        bind(addAction(menu, tr("Restore Position"), "actionGraphRestorePosition"), restorePosition);
     }
 } // addMenuActions
 

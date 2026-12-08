@@ -507,10 +507,10 @@ try:
               "the tool options start with the node's name (%r, node %r)" % ([n.text() for n in names], edit.getLabel()))
         if len(names) == 1:
             old_label = edit.getLabel()
-            edit.setLabel("RenamedEdit")
+            edit.setScriptName("RenamedEdit")
             ok = yield ("until", lambda: names[0].text() == "RenamedEdit", POLL_TIMEOUT_S)
             check(ok, "renaming the node renames it in the top bar (%r)" % (names[0].text(),))
-            edit.setLabel(old_label)
+            edit.setScriptName(old_label)
             yield ("until", lambda: names[0].text() == old_label, POLL_TIMEOUT_S)
         node_handle = control("sceneToolBar", "sceneToolNodeHandle")
         ok = yield ("until", lambda: node_handle.isEnabled(), POLL_TIMEOUT_S)

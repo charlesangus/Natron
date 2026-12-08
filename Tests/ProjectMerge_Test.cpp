@@ -507,6 +507,64 @@ TEST_F(ProjectMergeTest, ACleanUpdateChangesTheTemplateNodesAndKeepsTheArtistsOv
     EXPECT_TRUE(again.conflicts.empty());
 }
 
+TEST_F(ProjectMergeTest, AMemberImportedUnderAnotherNameIsNoRenameInCompareOrUpdate)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveTemplateVersions(dir, &v1, &v2);
+    NodePtr local = createBlur("Blur1");
+    ASSERT_NE(local, nullptr);
+    QString error;
+    ASSERT_EQ(project()->importTemplate(v1, NodeCollectionPtr(), &error).size(), 2u) << error.toStdString();
+    ASSERT_EQ(project()->getTemplateImports().size(), 1u);
+    const Serialization::TemplateImportSerialization entry = project()->getTemplateImports().front();
+    std::string importedName;
+    for (const std::pair<const std::string, std::pair<std::string, std::string>>& rename : entry.renamed) {
+        if (rename.second.first == "Blur1") {
+            importedName = rename.second.second;
+        }
+    }
+    ASSERT_FALSE(importedName.empty());
+    ASSERT_NE(importedName, "Blur1");
+    NodePtr imported = nodeNamed(importedName);
+    ASSERT_NE(imported, nullptr);
+    ASSERT_NE(imported, local);
+
+    const ProjectMerge::ChangeSummary base = compareWithBase();
+    for (const ProjectMerge::NodeChange& change : base.nodes) {
+        EXPECT_FALSE(change.renamed) << change.scriptName;
+    }
+    EXPECT_EQ(base.find(imported->getNodeId()), nullptr);
+
+    ProjectMerge::ChangeSummary version;
+    const ProjectMerge::NodeChange* change = changeAgainstFile(v2, imported, &version);
+    ASSERT_NE(change, nullptr);
+    EXPECT_FALSE(change->renamed);
+    for (const ProjectMerge::NodeChange& other : version.nodes) {
+        EXPECT_FALSE(other.renamed) << other.scriptName;
+    }
+
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), entry.key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    EXPECT_TRUE(result.conflicts.empty());
+    EXPECT_TRUE(result.nameClashes.empty());
+    for (const Serialization::GraphOp& op : result.ops) {
+        EXPECT_EQ(std::get_if<Serialization::RenameOp>(&op), nullptr);
+    }
+    EXPECT_EQ(local->getScriptName(), "Blur1");
+    EXPECT_EQ(imported->getScriptName(), importedName);
+    EXPECT_DOUBLE_EQ(blurSize(imported)->getValue(0), 4.);
+    EXPECT_EQ(project()->getTemplateImports().front().renamed, entry.renamed);
+
+    const ProjectMerge::ChangeSummary updated = compareWithBase();
+    for (const ProjectMerge::NodeChange& other : updated.nodes) {
+        EXPECT_FALSE(other.renamed) << other.scriptName;
+    }
+    EXPECT_EQ(updated.find(imported->getNodeId()), nullptr);
+}
+
 TEST_F(ProjectMergeTest, AnUpdateTagsTheNodeThatStandsInForADeletedTemplateNode)
 {
     QTemporaryDir dir;
@@ -1001,7 +1059,6 @@ TEST_F(ProjectMergeTest, MovingTheWholeTemplateIsNoChange)
 
     const ProjectMerge::ChangeSummary summary = compareWithBase();
     for (const ProjectMerge::NodeChange& change : summary.nodes) {
-        EXPECT_FALSE(change.moved) << change.scriptName;
         EXPECT_FALSE(change.appearance) << change.scriptName;
     }
     for (int i = 1; i <= 3; ++i) {
@@ -1009,7 +1066,7 @@ TEST_F(ProjectMergeTest, MovingTheWholeTemplateIsNoChange)
     }
 }
 
-TEST_F(ProjectMergeTest, ANodeMovedWithinTheTemplateIsOnlyMoved)
+TEST_F(ProjectMergeTest, MovingANodeWithinTheTemplateIsNoChange)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1017,23 +1074,10 @@ TEST_F(ProjectMergeTest, ANodeMovedWithinTheTemplateIsOnlyMoved)
     QString v2;
     saveChainTemplate(dir, [] { }, &v1, &v2);
     importChain(v1);
-    for (int i = 1; i <= 3; ++i) {
-        moveBy(nodeNamed("Blur" + std::to_string(i)), 500., 300.);
-    }
-    NodePtr blur2 = nodeNamed("Blur2");
-    moveBy(blur2, 150., 0.);
+    moveBy(nodeNamed("Blur2"), 150., 0.);
     moveBy(nodeNamed("Blur3"), 4., -3.);
 
-    const ProjectMerge::ChangeSummary summary = compareWithBase();
-    ASSERT_EQ(summary.nodes.size(), 1u);
-    const ProjectMerge::NodeChange& change = summary.nodes.front();
-    EXPECT_EQ(change.nodeId, blur2->getNodeId());
-    EXPECT_EQ(change.kind, ProjectMerge::NodeChange::eChanged);
-    EXPECT_TRUE(change.moved);
-    EXPECT_FALSE(change.appearance);
-    EXPECT_FALSE(change.renamed);
-    EXPECT_TRUE(change.knobs.empty());
-    EXPECT_TRUE(change.inputs.empty());
+    EXPECT_TRUE(compareWithBase().nodes.empty());
 }
 
 TEST_F(ProjectMergeTest, ARemovedNodeIsPlacedByItsNeighboursOffset)
@@ -1113,7 +1157,7 @@ TEST_F(ProjectMergeTest, NodesInAGroupUseTheGroupsOwnOffset)
 
     const ProjectMerge::ChangeSummary summary = compareWithBase();
     for (const ProjectMerge::NodeChange& change : summary.nodes) {
-        EXPECT_EQ(change.moved, change.nodeId == inner2Id) << change.scriptName;
+        EXPECT_NE(change.nodeId, inner2Id) << change.scriptName;
         EXPECT_FALSE(change.appearance) << change.scriptName;
     }
     const ProjectMerge::NodeChange* wired = summary.find(removedIds[0]);
@@ -1496,6 +1540,49 @@ TEST_F(ProjectMergeTest, RevertingAChangedNodeGivesItTheOtherVersionsKnobsAndInp
     });
 }
 
+TEST_F(ProjectMergeTest, RevertingARenameGivesTheNodeItsOtherNameBack)
+{
+    std::vector<NodePtr> chain = createChain(3);
+    ASSERT_EQ(chain.size(), 3u);
+    const Serialization::ProjectSerialization before = snapshot();
+    chain[1]->setScriptName("Soft");
+
+    const ProjectMerge::ChangeSummary summary = ProjectMerge::compare(project(), before);
+    const std::string id = chain[1]->getNodeId();
+    const ProjectMerge::NodeChange* change = summary.find(id);
+    ASSERT_NE(change, nullptr);
+    EXPECT_TRUE(change->renamed);
+    applyAndUndo(ProjectMerge::revertOperations(project(), summary, std::vector<std::string>(1, id)), [&]() {
+        EXPECT_EQ(chain[1]->getScriptName(), "Blur2");
+        EXPECT_EQ(chain[2]->getInput(0), chain[1]);
+        EXPECT_TRUE(ProjectMerge::compare(project(), before).nodes.empty());
+    });
+}
+
+TEST_F(ProjectMergeTest, RevertingARotoEditPutsTheShapeBack)
+{
+    NodePtr roto = createIn(PLUGINID_NATRON_ROTO, project(), "Roto1");
+    ASSERT_NE(roto, nullptr);
+    RotoContextPtr context = roto->getRotoContext();
+    ASSERT_NE(context, nullptr);
+    BezierPtr shape = context->makeBezier(10., 10., "Bezier", 1., false);
+    ASSERT_NE(shape, nullptr);
+    shape->addControlPoint(90., 10., 1.);
+    shape->addControlPoint(90., 90., 1.);
+    shape->setCurveFinished(true);
+    const Serialization::ProjectSerialization before = snapshot();
+    shape->movePointByIndex(0, 1., 15., 0.);
+
+    const ProjectMerge::ChangeSummary summary = ProjectMerge::compare(project(), before);
+    const std::string id = roto->getNodeId();
+    const ProjectMerge::NodeChange* change = summary.find(id);
+    ASSERT_NE(change, nullptr);
+    EXPECT_TRUE(change->roto);
+    applyAndUndo(ProjectMerge::revertOperations(project(), summary, std::vector<std::string>(1, id)), [&]() {
+        EXPECT_EQ(ProjectMerge::compare(project(), before).find(id), nullptr);
+    });
+}
+
 TEST_F(ProjectMergeTest, TakingOneKnobLeavesTheNodesOtherChanges)
 {
     std::vector<NodePtr> chain = createChain(2);
@@ -1704,7 +1791,7 @@ TEST_F(ProjectMergeTest, RemovingAnAddedMergeBridgesItsReaderAsDeletingItDoes)
     }
 }
 
-TEST_F(ProjectMergeTest, RestoringAPositionPutsAMovedNodeBack)
+TEST_F(ProjectMergeTest, AMovedNodeIsNoChange)
 {
     std::vector<NodePtr> chain = createChain(3);
     ASSERT_EQ(chain.size(), 3u);
@@ -1712,37 +1799,9 @@ TEST_F(ProjectMergeTest, RestoringAPositionPutsAMovedNodeBack)
     chain[1]->setPosition(300., 100.);
 
     const ProjectMerge::ChangeSummary summary = ProjectMerge::compare(project(), before);
-    const std::string id = chain[1]->getNodeId();
-    const ProjectMerge::NodeChange* change = summary.find(id);
-    ASSERT_NE(change, nullptr);
-    ASSERT_TRUE(change->moved);
-    applyAndUndo(ProjectMerge::restorePositionOperations(project(), summary, std::vector<std::string>(1, id)), [&]() {
-        double x = 0.;
-        double y = 0.;
-        chain[1]->getPosition(&x, &y);
-        EXPECT_DOUBLE_EQ(x, 0.);
-        EXPECT_DOUBLE_EQ(y, 100.);
-        EXPECT_TRUE(ProjectMerge::compare(project(), before).nodes.empty());
-    });
+    EXPECT_TRUE(summary.nodes.empty());
 }
 
-TEST_F(ProjectMergeTest, RestorePositionIsNotOfferedWhenTheOtherVersionHasNoPosition)
-{
-    std::vector<NodePtr> chain = createChain(2);
-    ASSERT_EQ(chain.size(), 2u);
-    Serialization::ProjectSerialization before = snapshot();
-    for (const Serialization::NodeSerializationPtr& node : before.nodes.nodes) {
-        if (node && (node->scriptName == "Blur2")) {
-            node->layout.hasPosition = false;
-        }
-    }
-    chain[1]->setPosition(300., 100.);
-
-    const ProjectMerge::ChangeSummary summary = ProjectMerge::compare(project(), before);
-    const std::string id = chain[1]->getNodeId();
-    EXPECT_FALSE(ProjectMerge::canRestorePosition(summary, id));
-    EXPECT_TRUE(ProjectMerge::restorePositionOperations(project(), summary, std::vector<std::string>(1, id)).empty());
-}
 TEST_F(ProjectMergeTest, PendingSplicesBecomeSpliceChoicesThatReplaceEarlierOnes)
 {
     std::vector<NodePtr> chain = createChain(2);
@@ -1934,6 +1993,42 @@ TEST_F(ProjectMergeTest, ALiveRotoShapeMatchesTheFileItWasSavedTo)
     EXPECT_TRUE(change->roto);
 }
 
+TEST_F(ProjectMergeTest, AnImportedRotoShapeIsNoChange)
+{
+    NodePtr roto = createIn(PLUGINID_NATRON_ROTO, project(), "Roto1");
+    ASSERT_NE(roto, nullptr);
+    RotoContextPtr context = roto->getRotoContext();
+    ASSERT_NE(context, nullptr);
+    BezierPtr shape = context->makeBezier(10., 10., "Bezier", 1., false);
+    ASSERT_NE(shape, nullptr);
+    shape->addControlPoint(90., 10., 1.);
+    shape->addControlPoint(90., 90., 1.);
+    shape->setCurveFinished(true);
+    defineTemplate({ roto });
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString path;
+    ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("tpl.ntpz"), &path));
+    roto.reset();
+    shape.reset();
+    context.reset();
+    project()->reset(false, true);
+    QString error;
+    ASSERT_EQ(project()->importTemplate(path, NodeCollectionPtr(), &error).size(), 1u) << error.toStdString();
+
+    const ProjectMerge::ChangeSummary summary = compareWithBase();
+    for (const ProjectMerge::NodeChange& change : summary.nodes) {
+        ADD_FAILURE() << change.scriptName << " kind " << int(change.kind) << " roto " << change.roto << " knobs " << change.knobs.size();
+    }
+
+    QString shot;
+    ASSERT_TRUE(project()->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("shot.ntpz"), &shot));
+    NodePtr imported = nodeNamed("Roto1");
+    ASSERT_NE(imported, nullptr);
+    ProjectMerge::ChangeSummary saved;
+    EXPECT_EQ(changeAgainstFile(shot, imported, &saved), nullptr);
+}
+
 TEST_F(ProjectMergeTest, ALiveRotoPaintStrokeMatchesTheFileItWasSavedTo)
 {
     NodePtr rotoPaint = createIn(PLUGINID_NATRON_ROTOPAINT, project(), "RotoPaint1");
@@ -1982,7 +2077,6 @@ TEST_F(ProjectMergeTest, ATemplateRenameOntoALocalNodesNameTakesTheNextFreeName)
         NodePtr first = nodeNamed("Blur1");
         ASSERT_NE(first, nullptr);
         first->setScriptName("Grade2");
-        first->setLabel("Grade2");
     };
     saveChainTemplate(dir, rename, &v1, &v2);
     importChain(v1);
@@ -1993,25 +2087,20 @@ TEST_F(ProjectMergeTest, ATemplateRenameOntoALocalNodesNameTakesTheNextFreeName)
     NodePtr local = createBlur("Grade2");
     ASSERT_NE(local, nullptr);
     ASSERT_EQ(local->getScriptName(), "Grade2");
-    local->setLabel("Grade2");
 
     const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), key, v2);
     ASSERT_TRUE(result.ok) << result.error.toStdString();
     NodePtr renamed = project()->findNodeById(importedId);
     ASSERT_NE(renamed, nullptr);
     EXPECT_EQ(local->getScriptName(), "Grade2");
-    EXPECT_EQ(local->getLabel(), "Grade2");
     EXPECT_EQ(renamed->getScriptName(), "Grade3");
-    EXPECT_EQ(renamed->getLabel(), "Grade3");
     ASSERT_EQ(result.nameClashes.size(), 1u);
     EXPECT_EQ(result.nameClashes.front().nodeId, importedId);
     EXPECT_EQ(result.nameClashes.front().wanted, "Grade2");
     EXPECT_EQ(result.nameClashes.front().given, "Grade3");
 
-    std::set<std::string> labels;
     std::set<std::string> scriptNames;
     for (const NodePtr& node : project()->getNodes()) {
-        EXPECT_TRUE(labels.insert(node->getLabel()).second) << node->getLabel();
         EXPECT_TRUE(scriptNames.insert(node->getScriptName()).second) << node->getScriptName();
     }
 
@@ -2021,7 +2110,7 @@ TEST_F(ProjectMergeTest, ATemplateRenameOntoALocalNodesNameTakesTheNextFreeName)
     EXPECT_TRUE(again.ops.empty());
     EXPECT_TRUE(again.nameClashes.empty());
     EXPECT_EQ(project()->findNodeById(importedId), renamed);
-    EXPECT_EQ(renamed->getLabel(), "Grade3");
+    EXPECT_EQ(renamed->getScriptName(), "Grade3");
 }
 
 TEST_F(ProjectMergeTest, ANodeInsertedIntoAnInputLeavesTheInputUnchanged)
@@ -2232,19 +2321,18 @@ TEST_F(ProjectMergeTest, APreviewShowsTheNodesAnUpdateAddsAndPushesWhereTheUpdat
     const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), key, v2);
     ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
     std::map<std::string, std::pair<double, double>> ghosts;
-    std::map<std::string, std::pair<double, double>> moves;
     for (const ProjectMerge::NodeChange& change : preview.summary.nodes) {
         if (change.kind == ProjectMerge::NodeChange::eRemoved) {
             ghosts[change.scriptName] = std::make_pair(change.placedX, change.placedY);
-        } else if ((change.kind == ProjectMerge::NodeChange::eChanged) && change.moved) {
-            const Serialization::NodeSerialization* target = preview.summary.otherNode(change.nodeId);
-            ASSERT_NE(target, nullptr);
-            moves[change.nodeId] = std::make_pair(target->layout.x, target->layout.y);
         }
     }
     EXPECT_EQ(ghosts.size(), 2u);
-    EXPECT_EQ(moves.count(nodeNamed("Local")->getNodeId()), 1u);
-    EXPECT_EQ(moves.count(nodeNamed("Blur1")->getNodeId()), 0u);
+    const std::string localId = nodeNamed("Local")->getNodeId();
+    EXPECT_EQ(preview.summary.find(localId), nullptr);
+    const Serialization::NodeSerialization* target = preview.summary.otherNode(localId);
+    ASSERT_NE(target, nullptr);
+    std::map<std::string, std::pair<double, double>> moves;
+    moves[localId] = std::make_pair(target->layout.x, target->layout.y);
 
     const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), key, v2);
     ASSERT_TRUE(result.ok) << result.error.toStdString();
@@ -2276,14 +2364,14 @@ TEST_F(ProjectMergeTest, MembersAnUpdatePushedAsideAreNotMovedAgainstTheTemplate
     const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), key, v2);
     ASSERT_TRUE(result.ok) << result.error.toStdString();
     expectAt(note, 0., 190.);
-    EXPECT_GT(yOf(nodeNamed("Blur2")), 200. + ProjectMerge::kMovedThreshold);
+    EXPECT_GT(yOf(nodeNamed("Blur2")), 210.);
     expectNoOverlaps();
     EXPECT_EQ(project()->getTemplateImports().front().pushed.size(), 2u);
 
     const ProjectMerge::ChangeSummary summary = compareWithBase();
     for (const char* name : { "Blur1", "Insert1", "Blur2", "Blur3" }) {
         const ProjectMerge::NodeChange* change = summary.find(nodeNamed(name)->getNodeId());
-        EXPECT_TRUE(!change || !change->moved) << name;
+        EXPECT_TRUE(!change || !change->appearance) << name;
     }
 
     const ProjectMerge::UpdateResult again = ProjectMerge::updateFromTemplate(project(), key, v2);
@@ -2341,8 +2429,8 @@ describeKept(const std::vector<ProjectMerge::NodeChange>& kept)
     std::ostringstream out;
     for (const ProjectMerge::NodeChange& change : kept) {
         out << "\n"
-            << change.scriptName << " (label " << change.label << ", kind " << int(change.kind) << ")"
-            << " moved=" << change.moved << " renamed=" << change.renamed << " appearance=" << change.appearance
+            << change.scriptName << " (kind " << int(change.kind) << ")"
+            << " renamed=" << change.renamed << " appearance=" << change.appearance
             << " userKnobs=" << change.userKnobs << " roto=" << change.roto << " tracker=" << change.tracker
             << " recreated=" << change.recreated;
         for (const std::string& knob : change.knobs) {
@@ -2378,7 +2466,6 @@ TEST_F(ProjectMergeTest, APreviewListsTheLocalEditsTheUpdateKeeps)
     ASSERT_NE(kept, nullptr);
     EXPECT_EQ(kept->kind, ProjectMerge::NodeChange::eChanged);
     EXPECT_EQ(kept->knobs, std::vector<std::string>(1, kBlurParamSize));
-    EXPECT_FALSE(kept->moved);
     EXPECT_EQ(preview.summary.kept.size(), 1u);
     EXPECT_EQ(preview.summary.findKept(nodeNamed("Blur1")->getNodeId()), nullptr);
     EXPECT_EQ(preview.summary.findKept(nodeNamed("Blur3")->getNodeId()), nullptr);
@@ -2393,6 +2480,46 @@ TEST_F(ProjectMergeTest, APreviewListsTheLocalEditsTheUpdateKeeps)
     const bool saved = blurSize(nodeNamed("Blur2"))->toSerialization(&live);
     EXPECT_TRUE(plain.summary.kept.empty()) << describeKept(plain.summary.kept) << "\nconflicts: " << plain.conflicts.size()
                                             << "\nlive Blur2 size (saved " << saved << "): " << knobText(live);
+}
+
+TEST_F(ProjectMergeTest, APreviewKeepsANodeTheArtistDeletedAndCanRestoreIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveChainTemplate(dir, [this] { setSize(nodeNamed("Blur1"), 4.); }, &v1, &v2);
+    importChain(v1);
+    NodePtr blur3 = nodeNamed("Blur3");
+    ASSERT_NE(blur3, nullptr);
+    blur3->destroyNode(true, false);
+    blur3.reset();
+    const std::string key = project()->getTemplateImports().front().key;
+
+    const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), key, v2);
+    ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
+    std::string deletedId;
+    for (const ProjectMerge::NodeChange& change : preview.summary.kept) {
+        if ((change.kind == ProjectMerge::NodeChange::eRemoved) && (change.scriptName == "Blur3")) {
+            deletedId = change.nodeId;
+        }
+    }
+    ASSERT_FALSE(deletedId.empty()) << describeKept(preview.summary.kept);
+    EXPECT_EQ(preview.summary.find(deletedId), nullptr);
+    ASSERT_NE(preview.summary.keptNode(deletedId), nullptr);
+
+    const ProjectMerge::ChangeSummary again = ProjectMerge::recompare(project(), preview.summary);
+    EXPECT_NE(again.findKept(deletedId), nullptr);
+
+    std::vector<Serialization::GraphOp> ops;
+    std::vector<ProjectMerge::PendingSplice> pending;
+    QString error;
+    ASSERT_TRUE(ProjectMerge::restoreOperations(project(), preview.summary, std::vector<std::string>(1, deletedId), ProjectMerge::SpliceMode::eEverywhere, &ops, &pending, &error)) << error.toStdString();
+    applyAndUndo(ops, [&]() {
+        NodePtr restored = nodeNamed("Blur3");
+        ASSERT_NE(restored, nullptr);
+        EXPECT_EQ(restored->getInput(0), nodeNamed("Blur2"));
+    });
 }
 
 namespace {
@@ -2577,7 +2704,7 @@ TEST_F(ProjectMergeTest, AMemberBackdropMakingRoomGrewIsNotResizedAgainstTheTemp
 
     const ProjectMerge::ChangeSummary summary = compareWithBase();
     const ProjectMerge::NodeChange* change = summary.find(frame->getNodeId());
-    EXPECT_TRUE(!change || (!change->appearance && !change->moved));
+    EXPECT_TRUE(!change || !change->appearance);
 
     const ProjectMerge::UpdateResult again = ProjectMerge::updateFromTemplate(project(), key, v2);
     ASSERT_TRUE(again.ok) << again.error.toStdString();

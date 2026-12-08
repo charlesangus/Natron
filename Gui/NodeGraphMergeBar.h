@@ -44,13 +44,14 @@ class QWidget;
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief A bar along the bottom of a node graph, below its view. While the Gui shows a graph
- * comparison it names what is compared, counts the added, changed, removed and moved nodes and
- * offers Previous Change, Next Change, Restore Selected, Revert Local Changes (Take Update in an
- * update preview) and Clear Comparison. Otherwise, while the project has merge conflicts, it counts
- * them and offers Previous Conflict, Next Conflict, All Mine and All Theirs; stepping reaches the
- * conflicts of no node in the graph too, shown in a popover above the bar. It is hidden when
- * there is neither.
+ * @brief A bar along the bottom of a node graph, below its view, in two rows. While the Gui shows
+ * a graph comparison, the first row names what is compared and counts the nodes beside swatches of
+ * the overlay's colours, which serve as its legend: added, changed and removed, or in an update
+ * preview incoming, changed, removed and kept. The second offers Previous and Next Change, Revert
+ * Local Changes (Take Update in an update preview), Restore, Apply Update in an update preview,
+ * and Clear Comparison. Otherwise, while the project has merge conflicts, it counts them and
+ * offers Previous and Next Conflict, Ours All and Theirs All; stepping reaches the conflicts of no
+ * node in the graph too, shown in a popover above the bar. It is hidden when there is neither.
  **/
 class NodeGraphMergeBar
     : public QFrame {
@@ -88,17 +89,27 @@ private:
 
     NodeGraph* _graph;
     ModeEnum _mode;
-    QWidget* _comparison;
     QLabel* _compared;
-    QLabel* _counts;
+    QWidget* _addedEntry;
+    QLabel* _added;
+    QWidget* _incomingEntry;
+    QLabel* _incoming;
+    QLabel* _changed;
+    QLabel* _removed;
+    QWidget* _keptEntry;
+    QLabel* _kept;
     // In comparison mode, the merge conflicts waiting for the comparison to be cleared, such as
     // the splice choices a Restore adds; hidden when there are none.
+    QWidget* _waitingEntry;
     QLabel* _waitingConflicts;
+    QWidget* _conflictEntry;
+    QLabel* _conflictCount;
+    QWidget* _comparisonCounts;
+    QWidget* _comparisonButtons;
+    QWidget* _conflictButtons;
     QPushButton* _restoreSelected;
     QPushButton* _revertSelected;
     QPushButton* _applyUpdate;
-    QWidget* _conflicts;
-    QLabel* _conflictCount;
     QLabel* _error;
 };
 

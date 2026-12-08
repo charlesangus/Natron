@@ -128,6 +128,18 @@ NodeGraph::openMergePopover(const NodeGuiPtr& node)
     return node && (node->getDagGui() == this) && _imp->mergePopover && _imp->mergePopover->openFor(node);
 }
 
+bool
+NodeGraph::openGhostMergePopover(const std::string& nodeId)
+{
+    return _imp->mergePopover && _imp->mergePopover->openForGhost(nodeId);
+}
+
+QRectF
+NodeGraph::getGhostRect(const std::string& nodeId) const
+{
+    return _imp->_diffOverlay ? _imp->_diffOverlay->ghostRectOf(nodeId) : QRectF();
+}
+
 void
 NodeGraph::closeMergePopover()
 {
@@ -333,6 +345,7 @@ NodeGraph::handleMergePress(QMouseEvent* e,
             } else {
                 deselect();
                 _imp->_diffOverlay->setGhostSelection(std::set<std::string> { ghost });
+                openGhostMergePopover(ghost);
             }
 
             return true;

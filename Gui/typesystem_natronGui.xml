@@ -147,18 +147,6 @@
                 return %CONVERTTOPYTHON[bool](picked);
             </inject-code>
         </modify-function>
-        <modify-function signature="restorePositionFromComparisonChecked(std::list&lt;Effect*&gt;,QString*)" remove="all"/>
-        <modify-function signature="restorePositionFromComparison(std::list&lt;Effect*&gt;)">
-            <inject-code class="target" position="beginning">
-                QString positionError;
-                const bool picked = %CPPSELF.restorePositionFromComparisonChecked(%1, &amp;positionError);
-                if (!picked &amp;&amp; !positionError.isEmpty()) {
-                    PyErr_SetString(PyExc_RuntimeError, positionError.toUtf8().constData());
-                    return 0;
-                }
-                return %CONVERTTOPYTHON[bool](picked);
-            </inject-code>
-        </modify-function>
         <modify-function signature="getViewer(QString)const">
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>

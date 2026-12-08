@@ -155,9 +155,9 @@ try:
         long_layer = "a_layer_with_a_very_long_name_00000003"
         node_a = app.createNode("Constant")
         node_b = app.createNode("Constant")
-        node_b.setLabel(long_b)
+        node_b.setScriptName(long_b)
         shuffle = app.createNode("Shuffle")
-        shuffle.setLabel(long_a)
+        shuffle.setScriptName(long_a)
         shuffle.getParam("out1").setLayer(long_layer)
         shuffle.connectInput(0, node_a)
         require(viewer.connectInput(0, shuffle), "the Viewer shows the shuffled A input")

@@ -560,6 +560,15 @@ public:
 
     bool isReplayingUndo() const;
 
+    /**
+     * @brief Set while graph operations are applied to the project (an import, an update or a
+     * revert). They set every saved value themselves, so a node must not re-derive a value
+     * from a new input then, as it does when the user connects one. Main thread only.
+     **/
+    void setApplyingGraphOps(bool applying);
+
+    bool isApplyingGraphOps() const;
+
     virtual void appendToScriptEditor(const std::string& str);
     virtual void printAutoDeclaredVariable(const std::string& str);
 
@@ -787,6 +796,28 @@ public:
 
         if (a) {
             a->setIsCreatingNodeTree(false);
+        }
+    }
+};
+
+class ApplyingGraphOpsFlag_RAII {
+    AppInstanceWPtr _app;
+
+public:
+    explicit ApplyingGraphOpsFlag_RAII(const AppInstancePtr& app)
+        : _app(app)
+    {
+        if (app) {
+            app->setApplyingGraphOps(true);
+        }
+    }
+
+    ~ApplyingGraphOpsFlag_RAII()
+    {
+        AppInstancePtr a = _app.lock();
+
+        if (a) {
+            a->setApplyingGraphOps(false);
         }
     }
 };

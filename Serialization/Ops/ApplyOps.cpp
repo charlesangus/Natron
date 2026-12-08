@@ -348,9 +348,6 @@ namespace {
                 return OpResult::invalid("the script name \"" + op.scriptName + "\" is empty or taken");
             }
             found->node->scriptName = op.scriptName;
-            if (op.label) {
-                found->node->label = *op.label;
-            }
 
             return OpResult();
         }

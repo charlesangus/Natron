@@ -247,17 +247,16 @@ TEST(SnapshotDiff, GroupDeletedWithItsChildren)
     EXPECT_EQ(std::get<DeleteNodeOp>(ops[0]).nodeId, nid(5));
 }
 
-TEST(SnapshotDiff, RenameAndRelabelKeepConnections)
+TEST(SnapshotDiff, RenamesKeepConnections)
 {
     const std::vector<GraphOp> ops = checkedDiff(kGraph, edited({
-                                                             { "  Blur1:\n", "  Soften:\n    label: \"Soft\"\n" },
+                                                             { "  Blur1:\n", "  Soften:\n" },
                                                              { "{A: \"Constant1\", B: \"Blur1\"}", "{A: \"Constant1\", B: \"Soften\"}" },
                                                              { "      Grade1:\n", "      Look:\n" },
                                                              { "{Source: \"Grade1\"}", "{Source: \"Look\"}" },
                                                          }));
     ASSERT_EQ(names(ops), (std::vector<std::string> { "rename", "rename" }));
     EXPECT_EQ(std::get<RenameOp>(ops[0]).scriptName, "Soften");
-    EXPECT_EQ(std::get<RenameOp>(ops[0]).label, std::optional<std::string>("Soft"));
 }
 
 TEST(SnapshotDiff, SwappedNamesGoThroughATemporaryName)

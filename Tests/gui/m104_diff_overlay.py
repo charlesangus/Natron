@@ -4,13 +4,14 @@ A base project holds Blur1 -> Blur2 -> Blur3 and a lone Blur4, with Blur1's size
 saved, Blur1's size goes to 5, Blur2 is deleted without reconnecting, Blur3's size gets keys at
 frames 1 and 10, and Blur5 is created. Comparing with the saved base tints Blur5 as added and
 Blur1 and Blur3 as changed, leaves Blur4 untinted and draws one ghost, for Blur2. Blur1's popover
-reads "Knob <label> differs, use:" then its size change, Blur3's its keys and its input, which lost
-Blur2, and Blur5's that it was added. Clear Comparison on the merge bar closes the popover and
-removes every tint and the ghost; so does clearing it from Python after comparing again.
+is a table: its size row reads "<label> | 5 | 3" (Ours, then Theirs) with Use Ours and Use Theirs,
+Blur3's lists its keys and their times and its input, which lost Blur2, and Blur5's that the node
+is present here and absent there. Clear Comparison on the merge bar closes the popover and removes
+every tint and the ghost; so does clearing it from Python after comparing again.
 
 Then a second base is saved with Blur5 wired to Blur1 just below it. Moving every node by the same
-amount marks nothing; moving Blur4 further marks it as moved, outlined and not tinted, and its
-popover lists "Moved". Deleting Blur5 draws its ghost beside Blur1's moved position.
+amount marks nothing, and so does moving Blur4 further on its own: no tint, no ghost and no
+popover. Deleting Blur5 draws its ghost beside Blur1's moved position.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m104_diff_overlay.py
 """
@@ -24,7 +25,7 @@ POLL_TIMEOUT_S = 20.0
 SETTLE_MS = 400
 BLUR = "Blur"
 SIZE = "size"
-ARROW = " → "
+SEP = " | "
 
 try:
     from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton
@@ -53,8 +54,8 @@ try:
     def popover_rows():
         return [str(r) for r in app.getMergePopoverRows()]
 
-    def is_knob_heading(row):
-        return row.startswith("Knob ") and row.endswith(" differs, use:")
+    def cells(row):
+        return row.split(SEP)
 
     def blur(name, x, y, source=None):
         node = app.createNode(BLUR)
@@ -126,29 +127,30 @@ try:
         yield from rows_for(app.getNode("Blur1"))
         rows = popover_rows()
         report("NOTE Blur1 rows %r" % rows)
-        check(len(rows) == 3 and rows[0] == "Blur1" and is_knob_heading(rows[1]) and rows[2] == "size: 3" + ARROW + "5",
-              "Blur1 reads that its size knob differs, then its size change (%r)" % rows)
-        check(widget(QPushButton, "mergePopoverOurs_size") is not None and widget(QPushButton, "mergePopoverTheirs_size") is not None,
-              "Blur1's size row offers Ours and Theirs")
-        ours = widget(QPushButton, "mergePopoverOurs_size")
-        check(ours is not None and ours.isChecked(), "outside an update preview Ours is the active choice")
+        check(len(rows) == 2 and rows[0] == "Blur1" and cells(rows[1])[1:] == ["5", "3"],
+              "Blur1 lists one row, its size: 5 here, 3 in the base (%r)" % rows)
+        check(widget(QPushButton, "mergePopoverUseOurs_size") is not None and widget(QPushButton, "mergePopoverUseTheirs_size") is not None,
+              "Blur1's size row offers Use Ours and Use Theirs")
+        ours = widget(QPushButton, "mergePopoverUseOurs_size")
+        check(ours is not None and ours.isChecked(), "outside an update preview Use Ours is the active choice")
+        check(widget(QPushButton, "mergePopoverOursForAll") is not None and widget(QPushButton, "mergePopoverTheirsForAll") is not None,
+              "the popover offers Ours for All and Theirs for All")
 
         yield from rows_for(app.getNode("Blur5"))
         rows = popover_rows()
         report("NOTE Blur5 rows %r" % rows)
-        check(rows == ["Blur5", "Added"], "Blur5 lists that it was added (%r)" % rows)
+        check(rows == ["Blur5", "Node" + SEP + "present" + SEP + "absent"], "Blur5 lists that it is new (%r)" % rows)
 
         yield from rows_for(app.getNode("Blur3"))
         rows = popover_rows()
         report("NOTE Blur3 rows %r" % rows)
         check(rows[:1] == ["Blur3"], "Blur3's heading comes first (%r)" % rows)
-        keys = [r for r in rows if r.startswith(SIZE) and "2 keys" in r and "added at 1, 10" in r]
-        check(len(keys) > 0, "Blur3 lists its two new keys and their times (%r)" % rows)
-        lost = [r for r in rows if r.startswith("Input") and r.endswith(": Blur2" + ARROW + "none")]
-        check(len(lost) == 1, "Blur3 lists its input losing Blur2 (%r)" % rows)
+        keys = [r for r in rows[1:] if "2 keys" in cells(r)[1] and "added at 1, 10" in cells(r)[1]]
+        check(len(keys) == 1, "Blur3 lists its two new keys and their times under Ours (%r)" % rows)
+        lost = [r for r in rows[1:] if r.startswith("Input") and cells(r)[1:] == ["none", "Blur2"]]
+        check(len(lost) == 1, "Blur3 lists its input, unconnected here and Blur2 in the base (%r)" % rows)
         report("NOTE Blur3 input %r is labelled %r" % (lost, input_label))
-        heading = [r for r in rows if is_knob_heading(r)]
-        check(len(heading) == 1, "Blur3 reads that one knob differs (%r)" % rows)
+        check(widget(QPushButton, "mergePopoverUseTheirs_size") is not None, "Blur3's size row offers Use Theirs")
         gt.shot("m104_diff_popover.png")
 
         gt.section("clear")
@@ -196,17 +198,14 @@ try:
         blur4.setPosition(x + 200, y)
         yield ("sleep", SETTLE_MS)
         require(app.compareWithFile(layout_base), "compare after moving Blur4 on its own")
-        ok = yield ("until", lambda: app.getDiffTint(app.getNode("Blur4")) != "", POLL_TIMEOUT_S)
-        check(ok, "moving Blur4 on its own marks it")
+        ok = yield ("until", bar_compares, POLL_TIMEOUT_S)
+        check(ok, "the merge bar shows the comparison after moving Blur4")
+        yield ("sleep", SETTLE_MS)
         found = tints(layout_names)
         report("NOTE tints after moving Blur4 %r" % found)
-        moved = [n for n, t in found.items() if t == "moved"]
-        check(moved == ["Blur4"], "one node is outlined as moved, Blur4 (%r)" % moved)
-        check(all(t == "" for n, t in found.items() if n != "Blur4"), "no other node is marked (%r)" % found)
-        yield from rows_for(blur4)
-        rows = popover_rows()
-        report("NOTE Blur4 rows %r" % rows)
-        check(rows == ["Blur4", "Moved"], "Blur4 lists only that it moved (%r)" % rows)
+        check(all(t == "" for t in found.values()), "moving Blur4 on its own marks no node (%r)" % found)
+        check(app.getDiffGhostCount() == 0, "moving Blur4 on its own draws no ghost (got %d)" % app.getDiffGhostCount())
+        check(not app.openMergePopover(blur4), "Blur4 has no popover, as nothing about it differs")
         gt.shot("m104_diff_moved.png")
 
         blur1 = app.getNode("Blur1")

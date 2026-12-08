@@ -1401,11 +1401,6 @@
                 %CPPSELF.%FUNCTION_NAME(%1);
             </inject-code>
         </modify-function>
-        <modify-function signature="setLabel(QString)">
-            <inject-code class="target" position="beginning">
-                %CPPSELF.%FUNCTION_NAME(%1);
-            </inject-code>
-        </modify-function>
         <modify-function signature="metadata(QString)const">
             <modify-argument index="return">
                 <replace-type modified-type="PyObject"/>

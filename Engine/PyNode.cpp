@@ -362,9 +362,6 @@ Effect::createLinkedNode()
     if (!copy) {
         return NULL;
     }
-    if (collection->checkIfNodeLabelExists(copy->getLabel(), copy.get())) {
-        copy->setLabel(copy->getScriptName());
-    }
     double x, y, w, h;
     source->getPosition(&x, &y);
     source->getSize(&w, &h);
@@ -591,19 +588,6 @@ Effect::getLabel() const
     NodePtr node = getLiveNode();
 
     return node ? QString::fromUtf8(node->getLabel_mt_safe().c_str()) : QString();
-}
-
-void
-Effect::setLabel(const QString& name)
-{
-    NodePtr node = getLiveNode();
-
-    if (!node) {
-        return;
-    }
-    PythonNodeNameUndoGuard undo(node);
-
-    node->setLabel(name.toStdString());
 }
 
 QString

@@ -4,16 +4,17 @@ A base project holds, side by side: A1 -> Mid -> A3; B1 -> P1 -> P2 -> B4; a Gro
 GBlur; C1 -> S -> C3 with a lone Other; a lone Grade1; D1 -> D3; and a lone Mover. After it is
 saved, Mid, P1, P2, Grp and S are deleted without reconnecting, C3 is fed from Other, Grade1's
 multiply and gamma change, Added is inserted between D1 and D3 and Mover is moved. Comparing with
-the base draws the five ghosts and the node graph's merge bar counts the changes.
+the base draws the five ghosts, leaves the moved Mover unmarked, and the node graph's merge bar
+counts the added, changed and removed nodes.
 
 Restore brings Mid back spliced between A1 and A3, and Edit > Undo puts its ghost back. A rubber band
 selects the ghosts of P1 and P2, and Restore Selected on the merge bar brings them back as a chain.
 Restoring Grp brings it back with GBlur inside. Restoring S leaves C3 on Other, since the artist
 rewired it, and adds a splice choice on C3, which the merge bar counts as waiting: Splice In feeds
-C3 from S, Edit > Undo brings the choice back and Keep My Wiring keeps Other. Take on Grade1's multiply gives it the base value and leaves
-gamma, Revert Local Changes gives gamma the base value too, Remove deletes Added and bridges D1 to D3,
-and Restore Position puts Mover back. The merge bar's counts follow every pick, and Clear Comparison
-hides the bar.
+C3 from S, Edit > Undo brings the choice back and Keep My Wiring keeps Other. Use Theirs on the
+multiply row of Grade1's popover gives it the base value and leaves gamma, Revert Local Changes
+gives gamma the base value too, and Remove deletes Added and bridges D1 to D3. The merge bar's
+counts follow every pick, and Clear Comparison hides the bar.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m649_compare_picks.py
 """
@@ -33,7 +34,6 @@ COLUMN_B = 400.0
 BAND_MARGIN = 20.0
 DRAG_STEPS = 8
 MOVE_BY = (300.0, 200.0)
-POSITION_TOLERANCE = 1.0
 GHOSTS = ["Grp", "Mid", "P1", "P2", "S"]
 
 try:
@@ -116,16 +116,14 @@ try:
         return None
 
     def bar_counts():
-        """The merge bar's added, changed, removed and moved counts, or None when it shows none."""
-        label = shown_widget(QLabel, "mergeBarCounts")
-        if label is None:
-            return None
+        """The merge bar's added, changed and removed counts, or None when it shows none."""
         found = {}
-        for part in label.text().split(","):
-            words = part.split()
-            if len(words) == 2 and words[0].isdigit():
+        for kind in ("Added", "Changed", "Removed"):
+            label = shown_widget(QLabel, "mergeBar%sCount" % kind)
+            words = label.text().split() if label is not None else []
+            if len(words) == 2 and words[0].isdigit() and words[1] == kind.lower():
                 found[words[1]] = int(words[0])
-        return found if len(found) == 4 else None
+        return found if len(found) == 3 else None
 
     def waiting_text():
         """The merge bar's count of merge conflicts waiting for the comparison to clear, or None when hidden."""
@@ -267,11 +265,11 @@ try:
         check(app.mergeBarMode() == "comparison", "the merge bar is in comparison mode (%r)" % app.mergeBarMode())
         graph = show_top_level_graph()
         require(graph is not None, "the node graph is up")
-        counts = yield from expect_counts({"added": 1, "changed": 4, "moved": 1}, "after comparing")
+        counts = yield from expect_counts({"added": 1, "changed": 4}, "after comparing")
         report("NOTE counts after comparing %r" % counts)
-        require(bar_counts() is not None, "the merge bar shows added, changed, removed and moved counts")
+        require(bar_counts() is not None, "the merge bar shows added, changed and removed counts")
         check(counts.get("removed", 0) >= len(GHOSTS), "the merge bar counts at least the %d removed nodes (%r)" % (len(GHOSTS), counts))
-        for name, tint in (("Grade1", "changed"), ("Added", "added"), ("Mover", "moved"), ("A3", "changed"), ("D3", "")):
+        for name, tint in (("Grade1", "changed"), ("Added", "added"), ("Mover", ""), ("A3", "changed"), ("D3", "")):
             check(app.getDiffTint(app.getNode(name)) == tint, "%s is marked %s (%r)" % (name, tint, app.getDiffTint(app.getNode(name))))
         gt.shot("m649_compare_toolbar.png")
 
@@ -285,7 +283,7 @@ try:
         check(source_of(app.getNode("A3")) == "Mid", "the restored Mid is spliced into A3 (%r)" % source_of(app.getNode("A3")))
         check("Mid" not in ghost_names(), "Mid's ghost is gone (%r)" % ghost_names())
         yield from expect_counts({"added": before["added"], "changed": before["changed"] - 1,
-                                  "removed": before["removed"] - 1, "moved": before["moved"]}, "after Restore")
+                                  "removed": before["removed"] - 1}, "after Restore")
         if undo("Restore"):
             yield ("sleep", SETTLE_MS)
             check(app.getNode("Mid") is None, "undoing Restore removes Mid again")
@@ -331,7 +329,7 @@ try:
         check(source_of(app.getNode("P2")) == "P1", "P2 is fed by P1, as a chain (%r)" % source_of(app.getNode("P2")))
         check(source_of(app.getNode("B4")) == "P2", "B4 is fed by P2 (%r)" % source_of(app.getNode("B4")))
         counts = yield from expect_counts({"added": before["added"], "changed": before["changed"] - 1,
-                                           "removed": before["removed"] - 2, "moved": before["moved"]}, "after Restore Selected")
+                                           "removed": before["removed"] - 2}, "after Restore Selected")
 
         gt.section("restore a group")
         before = dict(counts)
@@ -341,7 +339,7 @@ try:
         check(app.getNode("Grp.GBlur") is not None, "the restored Grp holds GBlur")
         check("Grp" not in ghost_names(), "Grp's ghost is gone (%r)" % ghost_names())
         show_top_level_graph()
-        ok = yield ("until", lambda: counts_are({"added": before["added"], "changed": before["changed"], "moved": before["moved"]})
+        ok = yield ("until", lambda: counts_are({"added": before["added"], "changed": before["changed"]})
                     and bar_counts()["removed"] < before["removed"], POLL_TIMEOUT_S)
         check(ok, "after restoring Grp the merge bar counts fewer removed nodes (%r, was %r)" % (bar_counts(), before))
         counts = bar_counts() or before
@@ -363,7 +361,7 @@ try:
               "the splice choice reads Keep My Wiring and Splice In (%r)" % (choices[0]["choiceLabels"],))
         check(app.mergeBarMode() == "comparison", "the comparison keeps the merge bar (%r)" % app.mergeBarMode())
         counts = yield from expect_counts({"added": before["added"], "changed": before["changed"],
-                                           "removed": before["removed"] - 1, "moved": before["moved"]}, "after Restore S")
+                                           "removed": before["removed"] - 1}, "after Restore S")
         show_top_level_graph()
         ok = yield ("until", lambda: waiting_text() == "1 merge conflict waiting", POLL_TIMEOUT_S)
         check(ok, "the merge bar shows the splice choice waiting (%r)" % waiting_text())
@@ -386,7 +384,13 @@ try:
 
         gt.section("take")
         grade = app.getNode("Grade1")
-        require(app.takeKnobFromComparison(grade, "multiply"), "Take multiply on Grade1")
+        require(app.openMergePopover(grade), "open Grade1's popover")
+        ok = yield ("until", lambda: shown_widget(QPushButton, "mergePopoverUseTheirs_multiply") is not None, POLL_TIMEOUT_S)
+        require(ok, "Grade1's popover offers Use Theirs for multiply (%r)" % [str(r) for r in app.getMergePopoverRows()])
+        check(shown_widget(QPushButton, "mergePopoverUseOurs_gamma") is not None, "Grade1's popover offers Use Ours for gamma")
+        check(shown_widget(QPushButton, "mergePopoverTheirsForAll") is not None, "Grade1's popover offers Theirs for All")
+        shown_widget(QPushButton, "mergePopoverUseTheirs_multiply").click()
+        QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         check(close(values_of(grade.getParam("multiply")), base_multiply), "Take gives multiply the base value (%r)" % (values_of(grade.getParam("multiply")),))
         check(all(abs(v - 0.5) < 1e-6 for v in values_of(grade.getParam("gamma"))), "Take leaves gamma alone (%r)" % (values_of(grade.getParam("gamma")),))
@@ -400,7 +404,7 @@ try:
         check(close(values_of(grade.getParam("gamma")), base_gamma), "Revert Local Changes gives gamma the base value (%r)" % (values_of(grade.getParam("gamma")),))
         check(app.getDiffTint(grade) == "", "Grade1 is no longer marked (%r)" % app.getDiffTint(grade))
         counts = yield from expect_counts({"added": before["added"], "changed": before["changed"] - 1,
-                                           "removed": before["removed"], "moved": before["moved"]}, "after Revert Local Changes")
+                                           "removed": before["removed"]}, "after Revert Local Changes")
 
         gt.section("remove")
         before = dict(counts)
@@ -409,19 +413,8 @@ try:
         check(app.getNode("Added") is None, "Remove deletes Added")
         check(source_of(app.getNode("D3")) == "D1", "Remove bridges D1 to D3 (%r)" % source_of(app.getNode("D3")))
         counts = yield from expect_counts({"added": before["added"] - 1, "changed": before["changed"],
-                                           "removed": before["removed"], "moved": before["moved"]}, "after Remove")
+                                           "removed": before["removed"]}, "after Remove")
 
-        gt.section("restore position")
-        before = dict(counts)
-        mover = app.getNode("Mover")
-        require(app.restorePositionFromComparison([mover]), "Restore Position on Mover")
-        yield ("sleep", SETTLE_MS)
-        x, y = mover.getPosition()
-        check(abs(x - base_mover[0]) <= POSITION_TOLERANCE and abs(y - base_mover[1]) <= POSITION_TOLERANCE,
-              "Restore Position puts Mover back at %r (got %r)" % (base_mover, (x, y)))
-        check(app.getDiffTint(mover) == "", "Mover is no longer marked (%r)" % app.getDiffTint(mover))
-        counts = yield from expect_counts({"added": before["added"], "changed": before["changed"],
-                                           "removed": before["removed"], "moved": before["moved"] - 1}, "after Restore Position")
         report("NOTE counts at the end %r" % counts)
 
         gt.section("clear")

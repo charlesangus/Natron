@@ -723,7 +723,6 @@ GraphEditRecorder::onNodeRenamed(Node* node)
     Serialization::RenameOp op;
     op.nodeId = node->getNodeId();
     op.scriptName = node->getScriptName_mt_safe();
-    op.label = node->getLabel_mt_safe();
     Entry entry;
     entry.op = Serialization::GraphOp(op);
     entry.subject = node;

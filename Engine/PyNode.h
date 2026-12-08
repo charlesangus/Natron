@@ -355,14 +355,9 @@ public:
     bool setScriptName(const QString& scriptName);
 
     /**
-     * @brief Returns the name of the Effect as displayed on the GUI
+     * @brief The script name, as displayed on the GUI.
      **/
     QString getLabel() const;
-
-    /**
-     * @brief Set the name of the Effect as used on the GUI
-     **/
-    void setLabel(const QString& name);
 
     /**
      * @brief Returns the ID of the plug-in embedded into the Effect

@@ -94,7 +94,6 @@ TEST(TemplateProvenanceYaml, OriginsAndTemplateEntriesRoundTripWithTheBaseAsAMem
     Serialization::ProjectSerialization base;
     Serialization::NodeSerializationPtr baseNode = std::make_shared<Serialization::NodeSerialization>();
     baseNode->scriptName = "Grade1";
-    baseNode->label = "Grade1";
     baseNode->pluginID = "Grade";
     baseNode->id = "0123456789abcdef0123456789abcdef";
     base.nodes.nodes.push_back(baseNode);
@@ -102,7 +101,6 @@ TEST(TemplateProvenanceYaml, OriginsAndTemplateEntriesRoundTripWithTheBaseAsAMem
     Serialization::ProjectSerialization shot;
     Serialization::NodeSerializationPtr node = std::make_shared<Serialization::NodeSerialization>();
     node->scriptName = "Grade2";
-    node->label = "Grade2";
     node->pluginID = "Grade";
     node->id = "fedcba9876543210fedcba9876543210";
     node->origin.templateKey = "grade_tpl";
@@ -153,7 +151,6 @@ TEST(TemplateProvenanceYaml, TheClipboardCarriesAnOriginAndAPresetNever)
 {
     Serialization::NodeSerializationPtr node = std::make_shared<Serialization::NodeSerialization>();
     node->scriptName = "Grade2";
-    node->label = "Grade2";
     node->pluginID = "Grade";
     node->origin.templateKey = "grade_tpl";
     node->origin.nodeId = "0123456789abcdef0123456789abcdef";
@@ -358,7 +355,6 @@ TEST_F(TemplateImportTest, ACopyDropsItsOriginWhileTheOriginalIsActive)
     Serialization::NodeSerialization serialization;
     original->toSerialization(&serialization);
     serialization.scriptName = "Grade1_copy";
-    serialization.label = "Grade1_copy";
     NodePtr duplicate = createFrom(serialization);
     ASSERT_TRUE(duplicate != nullptr);
     EXPECT_TRUE(duplicate->getOriginTemplate().empty());
@@ -366,7 +362,6 @@ TEST_F(TemplateImportTest, ACopyDropsItsOriginWhileTheOriginalIsActive)
     original->deactivate(NodesList(), true, false, true, false, false);
     EXPECT_EQ(project()->findActiveNodeWithOrigin("grade_tpl", "0123456789abcdef0123456789abcdef"), NodePtr());
     serialization.scriptName = "Grade1_pasted";
-    serialization.label = "Grade1_pasted";
     NodePtr pasted = createFrom(serialization);
     ASSERT_TRUE(pasted != nullptr);
     EXPECT_EQ(pasted->getOriginTemplate(), "grade_tpl");

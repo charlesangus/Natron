@@ -137,6 +137,16 @@ namespace {
                 }
                 em << YAML::EndMap;
             }
+            if (!entry.renamed.empty()) {
+                emitKey(em, "renamed");
+                em << YAML::Value << YAML::BeginMap;
+                for (const std::pair<const std::string, std::pair<std::string, std::string>>& rename : entry.renamed) {
+                    emitKey(em, rename.first);
+                    em << YAML::Value;
+                    emitStringList(em, std::vector<std::string> { rename.second.first, rename.second.second });
+                }
+                em << YAML::EndMap;
+            }
             em << YAML::EndMap;
             if (entry.base) {
                 PrefixedBlobSink baseSink(sink, templateFolder(entry.key));
@@ -201,6 +211,19 @@ namespace {
                     const std::string nodeId = readKey(growth.first, context + ".grown");
                     const std::vector<double> value = readDoubleVector(growth.second, context + ".grown." + nodeId, 2);
                     entry.grown[nodeId] = std::make_pair(value[0], value[1]);
+                }
+            }
+            if (const YAML::Node renamed = entryReader.get("renamed")) {
+                if (!renamed.IsMap()) {
+                    fail(renamed, context + ".renamed", "expected a map");
+                }
+                for (const auto& rename : renamed) {
+                    const std::string nodeId = readKey(rename.first, context + ".renamed");
+                    const std::vector<std::string> names = readStringVector(rename.second, context + ".renamed." + nodeId);
+                    if (names.size() != 2) {
+                        fail(rename.second, context + ".renamed." + nodeId, "expected the template name and the local name");
+                    }
+                    entry.renamed[nodeId] = std::make_pair(names[0], names[1]);
                 }
             }
             entryReader.finish();

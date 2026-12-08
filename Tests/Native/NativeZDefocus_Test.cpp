@@ -516,12 +516,16 @@ TEST_F(NativeZDefocusTest, FrontFilterOffIsBitIdenticalAndImageWithoutInputBehav
 // dark as the filter gets, and the kernel's shares can only move towards even. The filter is larger
 // than the element so that the moved patch stays on the image: past its edge the filter is clear,
 // which would brighten the side the patch moves towards.
+// The point shares the plane's depth, so every pixel lands in the same slices with the same
+// weights and the measure is a fixed blend of those slices' kernels, whatever the compositing. A
+// point of alpha 0.3 laid over the plane would be 0.51 deep, behind the plane, and its share would
+// also depend on how the plane's nearer slices hide or add to its light.
 TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKernels)
 {
     const int px = 52;
     const int py = 24;
     NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
-    NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0. });
     NodePtr filter = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
     ASSERT_TRUE(bool(points) && bool(filter));
     ASSERT_TRUE(setKnobValues(filter, kRampParamPoint0, { (double)kWindow.x1, 0. }));

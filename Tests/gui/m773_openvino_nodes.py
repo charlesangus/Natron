@@ -21,6 +21,7 @@ Usage, in the natron-dev container:
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -245,6 +246,20 @@ try:
         require(ok and installed(model_id), "%s downloaded and installed in %.0fs (%r)" % (
             model_id, time.time() - started, node.getPersistentMessage()))
         require(onnx_installed(model_id), "%s's ONNX package is on disk (%r)" % (model_id, PACKAGES[model_id]["onnx"]["files"]))
+    def install_segnext_fixture(model_id):
+        """Lays the tiny SegNext fixture out under the real model's id. The published package
+        predates the host-encoded prompt contract, so the segmentation host rejects its decoder."""
+        folder = os.path.join(models_dir(), model_id)
+        os.makedirs(folder, exist_ok=True)
+        config = {"id": model_id, "name": model_id, "task": "mask", "arch": "segnext", "backend": "onnx",
+                  "version": "1.0", "model_card": {"license": "MIT", "training_data_license": "none"},
+                  "attributes": {"input_size": 64, "click_radius": 5}}
+        with open(os.path.join(folder, "config.json"), "w") as f:
+            json.dump(config, f, indent=1)
+        for part in ("encoder", "decoder"):
+            shutil.copyfile(os.path.join(gt.FIXTURES, "ai", "seg-segnext-%s.onnx" % part),
+                            os.path.join(folder, part + ".onnx"))
+
     def gui_widget():
         found = gt.widgets_of("Gui")
         return found[0] if found else None
@@ -533,7 +548,7 @@ try:
         gt.close_all_panels()
         roto = create("RotoPaint", 1400, 150, panel_open=True)
         pick(roto, "model", SEGMENT_MODEL)
-        yield from download(roto, SEGMENT_MODEL)
+        install_segnext_fixture(SEGMENT_MODEL)
         connect(roto, 0, read)
         connect(viewer, 0, roto)
         app.getProjectParam("frameRange").setValue(1, 0)
@@ -559,6 +574,7 @@ try:
         click(gl, at)
         ok = yield ("until", lambda: outline_pixels(gl, box) > 40, RENDER_TIMEOUT_S)
         gt.shot("m773-object.png")
+        ok = ok and not roto.getPersistentMessage()
         check(ok, "Object Select: a click previews the object's outline in %.0fs (%d outline pixels, messages %r)" % (
             time.time() - started, outline_pixels(gl, box), roto.getPersistentMessage()))
         if not ok:

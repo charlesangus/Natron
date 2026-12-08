@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -694,6 +695,18 @@ public:
      * saved with their definitions, recreated on load and deleted when the project is reset.
      **/
     KnobGroupPtr getRFVGroup() const;
+
+    /**
+     * @brief Whether knob is a project knob that is the variables page or sits on it. That page
+     * has its own editor and its variables are saved with projectKnobs, so the editing, saving,
+     * undo and reset of the other user pages leave it alone.
+     **/
+    static bool isOnVariablesPage(const KnobIPtr& knob);
+
+    /**
+     * @brief Appends the layout of every user page but the variables page, in page order.
+     **/
+    void userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const;
 
     /**
      * @brief Has the variables, the only project knobs that can animate or hold an expression, tell

@@ -832,20 +832,6 @@ private:
 
 namespace {
 
-// The variables page has its own editor and undo, and the variables in it must outlive any
-// rebuild of the project's other user knobs.
-bool
-isOnProjectVariablesPage(const KnobIPtr& knob)
-{
-    for (KnobIPtr k = knob; k; k = k->getParentKnob()) {
-        if (dynamic_cast<KnobPage*>(k.get()) && (k->getName() == kProjectParamRFVPage)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 // The user knobs a snapshot of holder rebuilds.
 bool
 isRebuiltUserKnob(const KnobHolder& holder,
@@ -855,7 +841,8 @@ isRebuiltUserKnob(const KnobHolder& holder,
         return false;
     }
 
-    return !dynamic_cast<const Project*>(&holder) || !isOnProjectVariablesPage(knob);
+    // The variables in the variables page must outlive any rebuild of the other user knobs.
+    return !Project::isOnVariablesPage(knob);
 }
 
 void
@@ -889,10 +876,7 @@ struct PythonUserKnobs {
     explicit PythonUserKnobs(const Project& project)
         : serialization()
     {
-        userKnobPagesToSerialization(project, &serialization.userPages);
-        serialization.userPages.remove_if([](const Serialization::GroupKnobSerialization& page) {
-            return page.name == kProjectParamRFVPage;
-        });
+        project.userPagesToSerialization(&serialization.userPages);
         serialization.pagesOrder = getKnobPagesOrder(project);
     }
 
@@ -994,10 +978,7 @@ struct PythonUserKnobs {
             }
             restored.push_back(knob);
             knob->storeLinksFromSerialization(**it);
-            try {
-                knob->restoreExpressionsFromSerialization(**it, noRenames);
-            } catch (...) {
-            }
+            knob->restoreExpressionsFromSerialization(**it, noRenames);
             // A link to a node that is gone stays unresolved rather than abort the restore.
             knob->restoreLinks(allNodes, noRenames, false);
         }

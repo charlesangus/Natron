@@ -279,6 +279,18 @@ NodeCollection::nodesToSerialization(Serialization::NodeCollectionSerialization*
 }
 
 void
+Project::userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const
+{
+    std::list<Serialization::GroupKnobSerialization> pages;
+    userKnobPagesToSerialization(*this, &pages);
+    for (std::list<Serialization::GroupKnobSerialization>::iterator it = pages.begin(); it != pages.end(); ++it) {
+        if (it->name != kProjectParamRFVPage) {
+            userPages->push_back(*it);
+        }
+    }
+}
+
+void
 Project::toSerialization(Serialization::ProjectSerialization* serialization) const
 {
     assert(serialization);
@@ -361,10 +373,7 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
     }
 
     // The variables page is part of every project and its variables are saved above.
-    userKnobPagesToSerialization(*this, &serialization->userPages);
-    serialization->userPages.remove_if([](const Serialization::GroupKnobSerialization& page) {
-        return page.name == kProjectParamRFVPage;
-    });
+    userPagesToSerialization(&serialization->userPages);
     // Without user pages the built-in pages are in the order the project creates them in.
     if (!serialization->userPages.empty()) {
         serialization->pagesOrder = getKnobPagesOrder(*this);

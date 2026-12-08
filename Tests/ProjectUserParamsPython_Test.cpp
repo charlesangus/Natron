@@ -30,6 +30,8 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/CLArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Blur.h"
@@ -131,6 +133,65 @@ TEST_F(ProjectUserParamsPythonTest, RootNamesTheApp)
     std::string error;
 
     ASSERT_TRUE(run("assert root is " + a + "\n", &error)) << error;
+}
+
+TEST_F(ProjectUserParamsPythonTest, AnotherAppLeavesRootOnApp)
+{
+    const AppInstancePtr original = getApp();
+    std::string error;
+    ASSERT_TRUE(run("rootBefore = root\n", &error)) << error;
+
+    CLArgs args;
+    AppInstancePtr other = appPTR->newBackgroundInstance(args, true);
+    ASSERT_TRUE(bool(other));
+    appPTR->setAsTopLevelInstance(original->getAppID());
+    const std::string otherID = "app" + std::to_string(other->getAppID() + 1);
+
+    const bool ok = run("assert root is rootBefore\nassert root is app\nassert root is not " + otherID + "\n", &error);
+
+    appPTR->quitNow(other);
+    other.reset();
+    appPTR->setAsTopLevelInstance(original->getAppID());
+    EXPECT_TRUE(ok) << error;
+}
+
+TEST_F(ProjectUserParamsPythonTest, ANodeNamedRootLeavesRootOnTheProject)
+{
+    const std::string a = app();
+    std::string error;
+    ASSERT_TRUE(run(a + ".createIntParam('shotNumber', 'Shot Number')\n" + a + ".shotNumber.set(4)\n", &error)) << error;
+
+    NodePtr named = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR), PLUGIN_MAJOR_NATRON_BLUR);
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR), PLUGIN_MAJOR_NATRON_BLUR);
+    ASSERT_TRUE(named && reader);
+    ASSERT_NO_THROW(named->setScriptName("root"));
+    ASSERT_EQ(std::string("root"), named->getScriptName());
+    KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(reader->getKnobByName(kBlurParamSize));
+    ASSERT_TRUE(bool(size));
+
+    ASSERT_NO_THROW(size->setExpression(0, "root.shotNumber.get() * 2", false, true));
+    EXPECT_EQ(8., size->getValue(0));
+}
+
+TEST_F(ProjectUserParamsPythonTest, ATopLevelNodeCannotTakeAProjectParamName)
+{
+    const std::string a = app();
+    std::string error;
+    ASSERT_TRUE(run(a + ".createIntParam('shotNumber', 'Shot Number')\n" + a + ".createIntParam('Blur1', 'Blur 1')\n", &error)) << error;
+
+    NodePtr blur = createNode(QString::fromUtf8(PLUGINID_NATRON_BLUR), PLUGIN_MAJOR_NATRON_BLUR);
+    ASSERT_TRUE(bool(blur));
+    EXPECT_NE(std::string("Blur1"), blur->getScriptName());
+    EXPECT_THROW(blur->setScriptName("shotNumber"), std::runtime_error);
+    EXPECT_NE(std::string("shotNumber"), blur->getScriptName());
+
+    ASSERT_TRUE(run("import NatronEngine\n"
+                    "assert isinstance("
+                        + a + ".shotNumber, NatronEngine.IntParam)\n"
+                              "assert isinstance("
+                        + a + ".Blur1, NatronEngine.IntParam)\n",
+                    &error))
+        << error;
 }
 
 TEST_F(ProjectUserParamsPythonTest, ABlurSizeReadsProjectParamsThroughRootAndFollowsTheirEdits)

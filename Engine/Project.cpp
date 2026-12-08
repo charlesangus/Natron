@@ -4896,6 +4896,21 @@ Project::getRFVGroup() const
     return _imp->rfvGroup;
 }
 
+bool
+Project::isOnVariablesPage(const KnobIPtr& knob)
+{
+    if (!knob || !dynamic_cast<Project*>(knob->getHolder())) {
+        return false;
+    }
+    for (KnobIPtr k = knob; k; k = k->getParentKnob()) {
+        if (dynamic_cast<KnobPage*>(k.get()) && (k->getName() == kProjectParamRFVPage)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void
 Project::refreshVariablesAfterTimeChange(bool isPlayback,
                                          double time)

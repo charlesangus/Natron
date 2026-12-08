@@ -2390,3 +2390,62 @@ TEST_F(UserKnobEdit, UndoingAProjectUserKnobLeavesTheVariablesAlone)
     EXPECT_TRUE(run("assert " + a + ".shotNumber.get() == 7\n"));
     expectVariablesUntouched();
 }
+
+TEST_F(UserKnobEdit, ACopyToAProjectWithoutAUserPageGoesOnANewUserPageThatIsSaved)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    NodePtr source = createBlur();
+    ASSERT_TRUE(bool(source));
+    KnobIPtr size = source->getKnobByName(kBlurParamSize);
+    ASSERT_TRUE(bool(size));
+    recorder->commands.clear();
+
+    std::string error;
+    KnobIPtr copy = copyKnobToHolder(project.get(), size, KnobIPtr(), -1, &error);
+    ASSERT_TRUE(copy != nullptr) << error;
+    EXPECT_EQ(1, recorder->userKnobCommands());
+    EXPECT_FALSE(Project::isOnVariablesPage(copy));
+    KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(copy->getParentKnob());
+    ASSERT_TRUE(bool(page));
+    EXPECT_TRUE(page->isUserKnob());
+    EXPECT_EQ(page, defaultUserPage(project.get()));
+
+    std::list<Serialization::GroupKnobSerialization> pages;
+    project->userPagesToSerialization(&pages);
+    bool saved = false;
+    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        EXPECT_NE(std::string(kProjectParamRFVPage), it->name);
+        for (std::list<Serialization::GroupKnobChildSerialization>::const_iterator child = it->children.begin(); child != it->children.end(); ++child) {
+            saved = saved || (!child->isGroup && (child->knob.name == copy->getName()));
+        }
+    }
+    EXPECT_TRUE(saved);
+}
+
+TEST_F(UserKnobEdit, ACopyOrPasteToTheProjectSkipsNamesTakenOnTheApp)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    NodePtr source = createBlur();
+    ASSERT_TRUE(bool(source));
+    KnobIntPtr clashing = addTyped<KnobInt>(source, "timelineGetTime");
+    ASSERT_TRUE(bool(clashing));
+    const std::string a = getApp()->getAppIDString();
+
+    EXPECT_EQ(std::string("timelineGetTime2"), uniqueKnobName(project.get(), "timelineGetTime"));
+
+    std::string error;
+    KnobIPtr copy = copyKnobToHolder(project.get(), clashing, KnobIPtr(), -1, &error);
+    ASSERT_TRUE(copy != nullptr) << error;
+    EXPECT_EQ(std::string("timelineGetTime2"), copy->getName());
+
+    const std::string text = copyUserKnobs(holderOf(source), { KnobIPtr(clashing) });
+    const std::list<KnobIPtr> pasted = pasteUserKnobs(project.get(), text, defaultUserPage(project.get()), -1, &error);
+    ASSERT_EQ(1u, pasted.size()) << error;
+    EXPECT_EQ(std::string("timelineGetTime3"), pasted.front()->getName());
+
+    EXPECT_TRUE(run("assert callable(" + a + ".timelineGetTime)\n"
+                                             "assert "
+                    + a + ".timelineGetTime2.getScriptName() == 'timelineGetTime2'\n"));
+}

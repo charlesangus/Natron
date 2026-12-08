@@ -496,7 +496,7 @@ ProjectPrivate::clearUserKnobs()
     std::vector<KnobIPtr> pages;
     bool deleted = false;
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        if (!(*it)->isUserKnob() || (*it == rfvGroup) || ((*it)->getName() == kProjectParamRFVPage)) {
+        if (!(*it)->isUserKnob() || Project::isOnVariablesPage(*it)) {
             continue;
         }
         // A page goes after its knobs, which would otherwise be left without one.
@@ -638,6 +638,7 @@ ProjectPrivate::runOnProjectSaveCallback(const std::string& filename,
             std::stringstream ss;
             if (appID != "app") {
                 ss << "app = " << appID << "\n";
+                ss << "root = " << appID << "\n";
             }
             ss << "ret = " << onProjectSave << "(\"" << filename << "\"," << appID << ",";
             if (autoSave) {
@@ -719,7 +720,7 @@ ProjectPrivate::runOnProjectCloseCallback()
         std::string appID = _publicInterface->getApp()->getAppIDString();
         std::string script;
         if (appID != "app") {
-            script = script +  "app = " + appID;
+            script = script + "app = " + appID + "\nroot = " + appID;
         }
         script = script + "\n" + onProjectClose + "(" + appID + ")\n";
         std::string err;
@@ -770,7 +771,7 @@ ProjectPrivate::runOnProjectLoadCallback()
         std::string appID = _publicInterface->getApp()->getAppIDString();
         std::string script;
         if (appID != "app") {
-            script =  script + "app = " + appID;
+            script = script + "app = " + appID + "\nroot = " + appID;
         }
         script =  script + "\n" + cb + "(" + appID + ")\n";
         std::string err;

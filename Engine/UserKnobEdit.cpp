@@ -1237,6 +1237,7 @@ uniqueKnobName(KnobHolder* holder,
 {
     const std::string base = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(wanted);
     NodeCollection* isCollection = dynamic_cast<NodeCollection*>(holder);
+    const bool isProject = dynamic_cast<Project*>(holder) != nullptr;
     for (int no = 1;; ++no) {
         const std::string name = (no == 1 && !numbered) ? base : base + std::to_string(no);
         if (holder->getKnobByName(name) || NATRON_PYTHON_NAMESPACE::isKeyword(name)) {
@@ -1245,9 +1246,27 @@ uniqueKnobName(KnobHolder* holder,
         if (isCollection && isCollection->getNodeByName(name)) {
             continue;
         }
+        if (isProject && !RFV::getProjectParamNameError(holder->getApp(), name).empty()) {
+            continue;
+        }
 
         return name;
     }
+}
+
+KnobPagePtr
+defaultUserPage(KnobHolder* holder)
+{
+    std::list<KnobPage*> pages;
+    holder->getUserPages(pages);
+    for (std::list<KnobPage*>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>((*it)->shared_from_this());
+        if (page && !Project::isOnVariablesPage(page)) {
+            return page;
+        }
+    }
+
+    return holder->getOrCreateUserPageKnob();
 }
 
 UserKnobSpec
@@ -1950,9 +1969,7 @@ copyKnobToHolder(KnobHolder* holder,
     UserKnobsUndoScope undo(holder, "Copy parameter " + name);
     KnobIPtr container = parent;
     if (!container) {
-        std::list<KnobPage*> pages;
-        holder->getUserPages(pages);
-        container = pages.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : pages.front()->shared_from_this();
+        container = defaultUserPage(holder);
     }
     KnobIPtr knob = createUserKnobFromSerialization(holder, serialization);
     if (!knob) {

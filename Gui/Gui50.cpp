@@ -1110,7 +1110,7 @@ Gui::addMenuEntry(const QString & menuGrouping,
     }
 
     std::string appID = getApp()->getAppIDString();
-    std::string script = "app = " + appID + "\n" + pythonFunction + "()\n";
+    std::string script = "app = " + appID + "\nroot = " + appID + "\n" + pythonFunction + "()\n";
     QAction* action = _imp->findActionRecursive(0, _imp->menubar, grouping);
     ActionWithShortcut* aws = dynamic_cast<ActionWithShortcut*>(action);
     if (aws) {

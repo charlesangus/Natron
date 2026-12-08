@@ -3221,7 +3221,6 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
     if (appID != "app") {
         ss << tabStr << "app = " << appID << "\n";
     }
-    ss << tabStr << "root = " << appID << "\n";
 
     //Define all nodes reachable through expressions in the scope
 
@@ -3267,7 +3266,9 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         }
     }
 
-    // Declared after the nodes, so that rfv, loop and loops always name the variables.
+    // Declared after the nodes, so that root, rfv, loop and loops always name the project and the
+    // variables.
+    ss << tabStr << "root = " << appID << "\n";
     PyRFV::ensureDeclared();
     ss << tabStr << "rfv = " << PyRFV::kMainGlobalName << "\n";
     ss << tabStr << "loop = " << PyRFV::kMainLoopGlobalName << "\n";

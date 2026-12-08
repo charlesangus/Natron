@@ -351,7 +351,7 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     // The shaders whose inputs, values or outputs differ from MaterialX's go through an expansion that
     // keeps the shader and adapts around it: whole categories, single classes, and every class with a
     // matrix44 input. inside and outside each run the other's shader.
-    const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "cloverleaf", "ramptb", "splittb", "ramp4" };
+    const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "place2d", "cloverleaf", "ramptb", "splittb", "ramp4" };
     const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2" };
     for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
         EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;

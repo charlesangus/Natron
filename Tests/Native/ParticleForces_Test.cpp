@@ -55,13 +55,13 @@
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleAttract.h"
 #include "Engine/Nodes/Particles/ParticleAxisForce.h"
-#include "Engine/Nodes/Particles/ParticleCurlNoise.h"
 #include "Engine/Nodes/Particles/ParticleDrag.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
 #include "Engine/Nodes/Particles/ParticleForceCommon.h"
 #include "Engine/Nodes/Particles/ParticleLoopBegin.h"
 #include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleNoise.h"
 #include "Engine/Nodes/Particles/ParticleSpeedLimit.h"
 #include "Engine/Nodes/Particles/ParticleWind.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -225,22 +225,6 @@ distance(const Vec3& a,
     return length({ a[0] - b[0], a[1] - b[1], a[2] - b[2] });
 }
 
-// The curl noise field at each position: the force it gives particles of mass 1 at rest.
-std::vector<Vec3>
-curlField(const std::vector<Vec3>& at,
-          const ParticleCurlNoiseParams& params)
-{
-    GeoDetailBuilder b;
-    cloud(b, at, std::vector<Vec3>(at.size(), Vec3 { 0., 0., 0. }));
-    ParticleCurlNoiseParams p = params;
-    p.mode = eParticleCurlNoiseModeForce;
-    p.amplitude = 1.;
-    std::string error;
-
-    EXPECT_TRUE(ParticleCurlNoise::apply(b, ParticleForceCommonParams(), p, NULL, &error)) << error;
-
-    return vectors(b.detail(), kGeoParticleAttrForce);
-}
 } // namespace
 
 class ParticleForcesTest
@@ -410,7 +394,6 @@ TEST_F(ParticleForcesTest, PluginIdentity)
     expectNativeIdentity(PLUGINID_NATRON_PARTICLEWIND, 1, "ParticleWind");
     expectNativeIdentity(PLUGINID_NATRON_PARTICLEDRAG, 1, "ParticleDrag");
     expectNativeIdentity(PLUGINID_NATRON_PARTICLESPEEDLIMIT, 1, "ParticleSpeedLimit");
-    expectNativeIdentity(PLUGINID_NATRON_PARTICLECURLNOISE, 1, "ParticleCurlNoise");
     expectNativeIdentity(PLUGINID_NATRON_PARTICLEATTRACT, 1, "ParticleAttract");
     expectNativeIdentity(PLUGINID_NATRON_PARTICLEAXISFORCE, 1, "ParticleAxisForce");
 }
@@ -823,19 +806,6 @@ TEST_F(ParticleForcesTest, PixelTwinsUsedIn2DOnly)
         asPixels.minimumSpeed = spatial.pixelMinimumSpeed;
         expectPixelTwins(spatial, asPixels, [](GeoDetailBuilder& b, const ParticleSpeedLimitParams& p, std::string* e) { return ParticleSpeedLimit::apply(b, ParticleForceCommonParams(), p, NULL, e); }, "ParticleSpeedLimit");
     }
-    for (ParticleCurlNoiseModeEnum mode : { eParticleCurlNoiseModeForce, eParticleCurlNoiseModeVelocity }) {
-        ParticleCurlNoiseParams spatial;
-        spatial.mode = mode;
-        spatial.amplitude = 1.;
-        spatial.frequency = { 1., 1., 1. };
-        spatial.pixelAmplitude = 30.;
-        spatial.pixelFrequency = { 0.3, 0.4, 0.5 };
-        spatial.time = 0.25;
-        ParticleCurlNoiseParams asPixels = spatial;
-        asPixels.amplitude = spatial.pixelAmplitude;
-        asPixels.frequency = spatial.pixelFrequency;
-        expectPixelTwins(spatial, asPixels, [](GeoDetailBuilder& b, const ParticleCurlNoiseParams& p, std::string* e) { return ParticleCurlNoise::apply(b, ParticleForceCommonParams(), p, NULL, e); }, mode == eParticleCurlNoiseModeForce ? "ParticleCurlNoise force" : "ParticleCurlNoise velocity");
-    }
     {
         ParticleAxisForceParams spatial;
         spatial.axis = { 0., 1., 0. };
@@ -873,8 +843,8 @@ TEST_F(ParticleForcesTest, PixelTwinsUsedIn2DOnly)
         { PLUGINID_NATRON_PARTICLEFORCE, kParticleForceParamPixelGravity, "Pixel Gravity", 1, -200. },
         { PLUGINID_NATRON_PARTICLEWIND, kParticleWindParamPixelWind, "Pixel Wind", 0, 100. },
         { PLUGINID_NATRON_PARTICLESPEEDLIMIT, kParticleSpeedLimitParamPixelMaximumSpeed, "Pixel Maximum Speed", 0, 1000. },
-        { PLUGINID_NATRON_PARTICLECURLNOISE, kParticleCurlNoiseParamPixelAmplitude, "Pixel Amplitude", 0, 10000. },
-        { PLUGINID_NATRON_PARTICLECURLNOISE, kParticleCurlNoiseParamPixelFrequency, "Pixel Frequency", 2, 0.01 },
+        { PLUGINID_NATRON_PARTICLENOISE, kParticleNoiseParamPixelAmplitude, "Pixel Amplitude", 0, 100. },
+        { PLUGINID_NATRON_PARTICLENOISE, kParticleNoiseParamPixelFrequency, "Pixel Frequency", 2, 0.01 },
         { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelAxis, "Pixel Axis", 2, 1. },
         { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelRadius, "Pixel Radius", 0, 100. },
         { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelCenter, "Pixel Center", 1, 0. },
@@ -936,177 +906,6 @@ TEST_F(ParticleForcesTest, AGroupThatSelectsNothingLeavesTheSolverAlone)
     const std::vector<Vec3> p = pullPositions(sim, 6.);
     ASSERT_EQ(1u, p.size());
     expectVec(start[0], p[0], 1e-6, "unselected");
-}
-
-TEST_F(ParticleForcesTest, CurlNoiseIsDivergenceFree)
-{
-    // A step this small keeps the finite-difference error down to float rounding.
-    const double h = 0.01;
-    const std::vector<Vec3> centers = scattered(24, 0.9);
-    std::vector<Vec3> stencil;
-    for (const Vec3& c : centers) {
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-            for (double sign : { 1., -1. }) {
-                Vec3 p = c;
-                p[axis] += sign * h;
-                stencil.push_back(p);
-            }
-        }
-    }
-    ParticleCurlNoiseParams params;
-    params.octaves = 2;
-    params.time = 0.37;
-    const std::vector<Vec3> field = curlField(stencil, params);
-    ASSERT_EQ(stencil.size(), field.size());
-
-    double total = 0.;
-    for (std::size_t i = 0; i < centers.size(); ++i) {
-        double divergence = 0.;
-        double magnitude = 0.;
-        for (std::size_t axis = 0; axis < 3; ++axis) {
-            const Vec3& plus = field[6 * i + 2 * axis];
-            const Vec3& minus = field[6 * i + 2 * axis + 1];
-            const double d = (plus[axis] - minus[axis]) / (2. * h);
-            divergence += d;
-            magnitude += std::fabs(d);
-        }
-        total += magnitude;
-        EXPECT_LE(std::fabs(divergence), 0.01 * magnitude + 0.02) << "center " << i << ", |partials| " << magnitude;
-    }
-    // A field without variation would pass trivially.
-    EXPECT_GT(total / (double)centers.size(), 0.5);
-}
-
-TEST_F(ParticleForcesTest, CurlNoiseAnimatesContinuouslyInTime)
-{
-    const std::vector<Vec3> at = scattered(32, 2.);
-    ParticleCurlNoiseParams params;
-    params.time = 1.;
-    const std::vector<Vec3> now = curlField(at, params);
-    params.time = 1. + 1e-4;
-    const std::vector<Vec3> soon = curlField(at, params);
-    params.time = 1.5;
-    const std::vector<Vec3> later = curlField(at, params);
-    ASSERT_EQ(at.size(), now.size());
-
-    double size = 0.;
-    double step = 0.;
-    double change = 0.;
-    for (std::size_t i = 0; i < at.size(); ++i) {
-        size += length(now[i]);
-        step += distance(now[i], soon[i]);
-        change += distance(now[i], later[i]);
-    }
-    EXPECT_GT(size, 0.);
-    EXPECT_LT(step, 0.01 * size);
-    EXPECT_GT(change, 0.1 * size);
-}
-
-TEST_F(ParticleForcesTest, CurlNoiseScalesTheFieldIntoForceOrBlendsTheVelocity)
-{
-    const std::vector<Vec3> at = { { 0.1, 0.2, 0.3 }, { -0.4, 0.5, 0.25 } };
-    const std::vector<Vec3> v0 = { { 1., 0., 0. }, { 0., -2., 1. } };
-    ParticleCurlNoiseParams params;
-    params.time = 0.5;
-    const std::vector<Vec3> field = curlField(at, params);
-    ASSERT_EQ(2u, field.size());
-    std::string error;
-
-    {
-        GeoDetailBuilder b;
-        cloud(b, at, v0, { 2., 1. });
-        ParticleCurlNoiseParams p = params;
-        p.amplitude = 3.;
-        ASSERT_TRUE(ParticleCurlNoise::apply(b, ParticleForceCommonParams(), p, NULL, &error)) << error;
-        const std::vector<Vec3> force = vectors(b.detail(), kGeoParticleAttrForce);
-        for (std::size_t i = 0; i < 2; ++i) {
-            expectVec({ 3. * field[i][0], 3. * field[i][1], 3. * field[i][2] }, force[i], 1e-5, "force " + std::to_string(i));
-        }
-        // The sampled field does not stay on the particles.
-        EXPECT_EQ((GeoIndex)2, b.detail().pointCount());
-        EXPECT_TRUE(b.detail().findAttribute(eGeoAttribClassPoint, "__particleCurlNoiseField") == NULL);
-    }
-    {
-        GeoDetailBuilder b;
-        cloud(b, at, v0);
-        ParticleCurlNoiseParams p = params;
-        p.mode = eParticleCurlNoiseModeVelocity;
-        p.amplitude = 2.;
-        p.blend = 0.25;
-        ASSERT_TRUE(ParticleCurlNoise::apply(b, ParticleForceCommonParams(), p, NULL, &error)) << error;
-        const std::vector<Vec3> v = vectors(b.detail(), kGeoParticleAttrVelocity);
-        for (std::size_t i = 0; i < 2; ++i) {
-            Vec3 expected;
-            for (std::size_t c = 0; c < 3; ++c) {
-                expected[c] = v0[i][c] + (2. * field[i][c] - v0[i][c]) * 0.25;
-            }
-            expectVec(expected, v[i], 1e-5, "velocity " + std::to_string(i));
-        }
-    }
-}
-
-// A particle from start under ParticleCurlNoise in velocity mode, sampling the field at each of times
-// (seconds) and integrating each substep over dt, as a solver body does.
-static Vec3
-replayCurlNoise(const Vec3& start,
-                const ParticleCurlNoiseParams& params,
-                const std::vector<double>& times,
-                float dt)
-{
-    GeoDetailBuilder b;
-    cloud(b, { start }, { { 0., 0., 0. } });
-    std::string error;
-
-    for (double t : times) {
-        ParticleCurlNoiseParams p = params;
-        p.time = t;
-        EXPECT_TRUE(ParticleCurlNoise::apply(b, ParticleForceCommonParams(), p, NULL, &error)) << error;
-        GeoParticles::step(b, eGeoParticleIntegratorSymplecticEuler, dt);
-    }
-
-    return positions(b.detail())[0];
-}
-
-TEST_F(ParticleForcesTest, CurlNoiseInASolverSamplesTheFieldAtEachSubstepsTime)
-{
-    NodePtr point = onePoint();
-    ASSERT_TRUE(point != NULL);
-    const std::vector<Vec3> start = pullPositions(point, kStartFrame);
-    ASSERT_EQ(1u, start.size());
-
-    // v is set to the field every substep, so the path depends only on where and when the field
-    // is read; a fast animation makes half a frame matter.
-    ParticleCurlNoiseParams params;
-    params.mode = eParticleCurlNoiseModeVelocity;
-    params.amplitude = 4.;
-    params.blend = 1.;
-    params.animationSpeed = 30.;
-
-    NodePtr curl;
-    NodePtr sim = particleLoop(point, PLUGINID_NATRON_PARTICLECURLNOISE, &curl);
-    ASSERT_TRUE(sim != NULL);
-    setInt(sim, kGeoSolverEndParamSubsteps, 2);
-    setChoice(curl, kParticleCurlNoiseParamMode, (int)eParticleCurlNoiseModeVelocity);
-    setDouble(curl, kParticleCurlNoiseParamAmplitude, params.amplitude);
-    setDouble(curl, kParticleCurlNoiseParamBlend, params.blend);
-    setDouble(curl, kParticleCurlNoiseParamAnimationSpeed, params.animationSpeed);
-
-    const std::vector<Vec3> p = pullPositions(sim, kStartFrame + 2.);
-    ASSERT_EQ(1u, p.size());
-    ASSERT_GT(fps(), 0.);
-    const float dt = (float)(0.5 / fps());
-    // Frames 2 and 3, two substeps each, end at frame - 1 + (k + 1) / 2.
-    const std::vector<double> substepTimes = { 1.5 / fps(), 2. / fps(), 2.5 / fps(), 3. / fps() };
-    const std::vector<double> frameTimes = { 2. / fps(), 2. / fps(), 3. / fps(), 3. / fps() };
-    const Vec3 fractional = replayCurlNoise(start[0], params, substepTimes, dt);
-    const Vec3 whole = replayCurlNoise(start[0], params, frameTimes, dt);
-
-    // Sampling at whole frames would land somewhere else.
-    const double apart = distance(fractional, whole);
-    ASSERT_GT(apart, 1e-3);
-    EXPECT_GT(distance(start[0], p[0]), 1e-3);
-    expectVec(fractional, p[0], 1e-5, "substep times");
-    EXPECT_GT(distance(whole, p[0]), 0.5 * apart);
 }
 
 TEST_F(ParticleForcesTest, AttractToAGoalIsADampedSpring)

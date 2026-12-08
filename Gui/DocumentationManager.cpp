@@ -82,6 +82,8 @@ DocumentationManager::DocumentationManager(QObject *parent)
     (void)QT_TR_NOOP(PLUGIN_GROUP_USD_IO);
     (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY);
     (void)QT_TR_NOOP(PLUGIN_GROUP_VDB);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_PARTICLES);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_PARTICLES "/Forces");
     (void)QT_TR_NOOP(PLUGIN_GROUP_DEEP);
     (void)QT_TR_NOOP(PLUGIN_GROUP_METADATA);
     (void)QT_TR_NOOP(PLUGIN_GROUP_LOOP);
@@ -414,6 +416,7 @@ DocumentationManager::handler(QHttpRequest *req,
             groups << QString::fromUtf8(PLUGIN_GROUP_3D);
             groups << QString::fromUtf8(PLUGIN_GROUP_USD);
             groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY);
+            groups << QString::fromUtf8(PLUGIN_GROUP_PARTICLES);
             groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
             groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
             groups << QString::fromUtf8(PLUGIN_GROUP_LOOP);

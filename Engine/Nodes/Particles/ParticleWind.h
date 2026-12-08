@@ -72,7 +72,7 @@ public:
         .description = "Blows the particles along with a wind inside a particle loop. Each particle takes a force "
                        "of Air Resistance times the difference between the wind's velocity and its own, so it "
                        "speeds up or slows down until it moves with the wind; heavier particles take longer.",
-        .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
+        .grouping = PLUGIN_GROUP_PARTICLES "/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-wind.svg",

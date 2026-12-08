@@ -138,7 +138,7 @@ public:
                        "the pixel. A vector layer of the image, such as forward motion, can add to their "
                        "velocity. Ids, Birth Rate and Life work as on ParticleEmit. Set the ParticleLoopEnd's "
                        "Space to 2D to keep them on the image.",
-        .grouping = PLUGIN_GROUP_3D "/Particles",
+        .grouping = PLUGIN_GROUP_PARTICLES,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-emit-image.svg",

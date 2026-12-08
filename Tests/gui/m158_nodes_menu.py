@@ -55,7 +55,7 @@ PROP_TOOLBUTTON_ICON = "natronToolButtonIcon"
 PROP_LOOP_PAIR = "natronLoopPair"
 
 NAMED_ORDER = ["Image", "Raw", "Draw", "Time", "Channel", "Color", "Filter", "Keyer", "Merge", "Transform", "3D", "USD",
-               "Geometry", "VDB", "Deep", "Metadata", "Loop", "Reverse Flow Variable", "Views", "ToolSets", "Other", "Misc"]
+               "Geometry", "VDB", "Particles", "Deep", "Metadata", "Loop", "Reverse Flow Variable", "Views", "ToolSets", "Other", "Misc"]
 DEFAULT_GROUPING = "Misc"
 MERGE_GROUPING = "Merge"
 MERGE_ID = "Merge"

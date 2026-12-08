@@ -186,9 +186,9 @@ try:
         return None
 
     def menu_action(kind):
-        """The ParticleLoop pair action of the Nodes menu's 3D/Particles submenu, or None."""
+        """The ParticleLoop pair action of the Nodes menu's top-level Particles submenu, or None."""
         menu = NatronGui.natron.nodesMenu()
-        for grouping in ("3D", "Particles"):
+        for grouping in ("Particles",):
             found = None
             for a in menu.actions() if menu is not None else []:
                 if a.property("natronPluginOwned") and a.property("natronGrouping") == grouping and gt.menu_of(a) is not None:
@@ -204,7 +204,7 @@ try:
         app.clearSelection()
         app.selectNode(source, True)
         action = menu_action(PAIR_KIND)
-        require(action is not None, "the Nodes menu has a %s action in 3D/Particles" % PAIR_KIND)
+        require(action is not None, "the Nodes menu has a %s action in Particles" % PAIR_KIND)
         action.trigger()
         QApplication.processEvents()
         ok = yield ("until", lambda: app.getNode(first_name) is not None, POLL_TIMEOUT_S)

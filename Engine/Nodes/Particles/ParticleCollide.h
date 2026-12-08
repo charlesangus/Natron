@@ -75,7 +75,7 @@ public:
                        "hit the particle bounces, slides, sticks or dies, and the hit attributes hitnum, "
                        "hittime, hitpos, hitN and hitv are set for that substep. A moving or deforming "
                        "collider is followed between frames and its motion carries the particles it touches.",
-        .grouping = PLUGIN_GROUP_3D "/Particles",
+        .grouping = PLUGIN_GROUP_PARTICLES,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-collide.svg",

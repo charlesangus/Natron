@@ -1,8 +1,8 @@
-"""A particle fountain pushed by the force nodes: ParticleForce, ParticleWind, ParticleCurlNoise and ParticleInteract in a
+"""A particle fountain pushed by the force nodes: ParticleForce, ParticleWind, ParticleNoise and ParticleInteract in a
 particle solver block, with a ParticleWrangle setting the particles' size.
 
 Graph: an empty point stream -> ParticleLoopBegin -> ParticleEmit (Source: a raised grid)
--> ParticleWrangle (f@pscale = 0.04;) -> ParticleForce (gravity) -> ParticleWind -> ParticleCurlNoise -> ParticleInteract
+-> ParticleWrangle (f@pscale = 0.04;) -> ParticleForce (gravity) -> ParticleWind -> ParticleNoise -> ParticleInteract
 -> ParticleLoopEnd -> GeoToUSD -> Viewer1. The block's two ends and its ParticleEmit are made by
 app.createLoopPair("ParticleLoop", None, grid). The stage is read by flattening the GeoToUSD to a .usda
 through a probe USDWrite and opening it with pxr.
@@ -13,7 +13,7 @@ Checks:
   - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the scene view with
     no error;
   - frame 48: the Points prim holds particles, with widths authored by the ParticleWrangle's pscale;
-  - ParticleWind, ParticleCurlNoise and ParticleInteract: switching a node's Enable knob off changes the particles'
+  - ParticleWind, ParticleNoise and ParticleInteract: switching a node's Enable knob off changes the particles'
     positions at frame 48 (a digest of the positions differs), and back on restores them;
   - ParticleForce: switched off, the particles do not fall (their mean height is higher).
 Screenshot: m406-particle-forces-frame48-view.png in $NATRON_GUI_TEST_OUT, the scene view framed on the
@@ -138,10 +138,10 @@ try:
     require(force.connectInput(0, size), "connect the ParticleWrangle into the ParticleForce")
     wind = make("ParticleWind", 0, 500)
     require(wind.connectInput(0, force), "connect the ParticleForce into the ParticleWind")
-    curl = make("ParticleCurlNoise", 0, 550)
-    require(curl.connectInput(0, wind), "connect the ParticleWind into the ParticleCurlNoise")
+    curl = make("ParticleNoise", 0, 550)
+    require(curl.connectInput(0, wind), "connect the ParticleWind into the ParticleNoise")
     interact = make("ParticleInteract", 0, 600)
-    require(interact.connectInput(0, curl), "connect the ParticleCurlNoise into the ParticleInteract")
+    require(interact.connectInput(0, curl), "connect the ParticleNoise into the ParticleInteract")
     param(interact, "radius").setValue(INTERACT_RADIUS)
     param(interact, "usePscale").setValue(False)
     end.disconnectInput(0)
@@ -289,7 +289,7 @@ try:
               "frame 48: the particles have positive widths from the ParticleWrangle's pscale (%s)" % (widths[:3],))
 
         section("enable knobs")
-        for label, node in (("ParticleWind", wind), ("ParticleCurlNoise", curl), ("ParticleInteract", interact)):
+        for label, node in (("ParticleWind", wind), ("ParticleNoise", curl), ("ParticleInteract", interact)):
             param(node, "enable").setValue(False)
             stage_off, points_off, off_positions = read_points(LAST_FRAME)
             check(differs(base, digest(off_positions)),

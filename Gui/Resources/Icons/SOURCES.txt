@@ -214,7 +214,6 @@ natron/out-point.svg | Natron custom ("out-point", mirrored in-point) | GPL-2.0-
 natron/particle-attract.svg | Natron custom ("particle-attract", Lucide magnet with dots drawn toward it, Lucide-grid) | GPL-2.0-or-later
 natron/particle-axis-force.svg | Natron custom ("particle-axis-force", a vertical axis with an orbit ellipse, Lucide-grid) | GPL-2.0-or-later
 natron/particle-collide.svg | Natron custom ("particle-collide", a dot bouncing off a line, Lucide-grid) | GPL-2.0-or-later
-natron/particle-curl-noise.svg | Natron custom ("particle-curl-noise", a swirl with dots, Lucide-grid) | GPL-2.0-or-later
 natron/particle-drag.svg | Natron custom ("particle-drag", a dot with trailing dashes, Lucide-grid) | GPL-2.0-or-later
 natron/particle-emit.svg | Natron custom ("particle-emit", dots leaving a surface line, Lucide-grid) | GPL-2.0-or-later
 natron/particle-emit-image.svg | Natron custom ("particle-emit-image", Lucide image (picture frame) with dots leaving it, Lucide-grid) | GPL-2.0-or-later
@@ -223,6 +222,7 @@ natron/particle-group.svg | Natron custom ("particle-group", a burst of dots, Lu
 natron/particle-interact.svg | Natron custom ("particle-interact", two dots with two-way arrows, Lucide-grid) | GPL-2.0-or-later
 natron/particle-kill.svg | Natron custom ("particle-kill", a dot beside an x, Lucide-grid) | GPL-2.0-or-later
 natron/particle-loop.svg | Natron custom ("particle-loop", Lucide rotate-cw (circular arrow) with dots at its centre, Lucide-grid) | GPL-2.0-or-later
+natron/particle-noise.svg | Natron custom ("particle-noise", wavy flow lines of a noise field with dots, Lucide-grid) | GPL-2.0-or-later
 natron/particle-render.svg | Natron custom ("particle-render", Lucide camera with a lens dot, Lucide-grid) | GPL-2.0-or-later
 natron/particle-speed-limit.svg | Natron custom ("particle-speed-limit", Lucide gauge over a ground line, Lucide-grid) | GPL-2.0-or-later
 natron/particle-wind.svg | Natron custom ("particle-wind", Lucide wind lines with dots, Lucide-grid) | GPL-2.0-or-later

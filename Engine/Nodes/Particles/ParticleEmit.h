@@ -195,7 +195,7 @@ public:
                        "id that is never reused, age 0, a life, a velocity, a pscale and the source attributes "
                        "listed, taken where it is born. A moving source is interpolated between frames "
                        "at each substep. The same seed always gives the same particles.",
-        .grouping = PLUGIN_GROUP_3D "/Particles",
+        .grouping = PLUGIN_GROUP_PARTICLES,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-emit.svg",

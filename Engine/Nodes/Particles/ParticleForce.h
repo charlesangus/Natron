@@ -73,7 +73,7 @@ public:
         .description = "Adds gravity and a constant force to the particles inside a particle loop. Gravity is an "
                        "acceleration, so every particle falls alike whatever its mass; Force is a force, so lighter "
                        "particles move more. Particles with a mass of 0 or less take neither.",
-        .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
+        .grouping = PLUGIN_GROUP_PARTICLES "/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-force.svg",

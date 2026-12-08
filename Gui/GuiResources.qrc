@@ -292,7 +292,6 @@
         <file>Resources/Icons/natron/particle-attract.svg</file>
         <file>Resources/Icons/natron/particle-axis-force.svg</file>
         <file>Resources/Icons/natron/particle-collide.svg</file>
-        <file>Resources/Icons/natron/particle-curl-noise.svg</file>
         <file>Resources/Icons/natron/particle-drag.svg</file>
         <file>Resources/Icons/natron/particle-emit.svg</file>
         <file>Resources/Icons/natron/particle-emit-image.svg</file>
@@ -301,6 +300,7 @@
         <file>Resources/Icons/natron/particle-interact.svg</file>
         <file>Resources/Icons/natron/particle-kill.svg</file>
         <file>Resources/Icons/natron/particle-loop.svg</file>
+        <file>Resources/Icons/natron/particle-noise.svg</file>
         <file>Resources/Icons/natron/particle-render.svg</file>
         <file>Resources/Icons/natron/particle-speed-limit.svg</file>
         <file>Resources/Icons/natron/particle-wind.svg</file>

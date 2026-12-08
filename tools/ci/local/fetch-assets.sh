@@ -145,7 +145,7 @@ fi
 # SEEXPR_REF: wdas/SeExpr, branch v1-2.11, not v2/v3 -- openfx-io's
 # SeNoise.cpp targets the v1-2.11 header layout. Not forked.
 OPENFX_IO_REPO="https://github.com/charlesangus/openfx-io.git"
-OPENFX_IO_REF="21da5a41cb56600297a9c6277daf6337f2a17f64"
+OPENFX_IO_REF="02ae4e30bc942641ecec469f6da43462f248ac82"
 SEEXPR_REPO="https://github.com/wdas/SeExpr.git"
 SEEXPR_REF="a5f02bb03199630759b0b94a64f37ce56c08675a"
 
@@ -191,7 +191,7 @@ SEEXPR_REF="a5f02bb03199630759b0b94a64f37ce56c08675a"
 # it depends on OIIO/OCIO/SeExpr, so it configures and links clean against
 # this container with no other source changes needed.
 OPENFX_MISC_REPO="https://github.com/charlesangus/openfx-misc.git"
-OPENFX_MISC_REF="eb4cb39ce25d2e8527469d056bedcda9ffbee216"
+OPENFX_MISC_REF="3ee7ebe46a3645ae46a66514250601a626c48449"
 
 # LCMS2_REF: mm2/Little-CMS at the lcms2.16 tag. Built from source even
 # though the image already ships /usr/local/lib/liblcms2.so.2.0.19 with a
@@ -243,7 +243,7 @@ IMAGEMAGICK_REF="b2dd67b1681e23d0e0b9769d81bed23f05129e2a"
 # thread limit fixed while they run, so renders with different OpenMP
 # settings cannot change it under one another's per-thread arrays.
 OPENFX_ARENA_REPO="https://github.com/charlesangus/openfx-arena.git"
-OPENFX_ARENA_REF="88e6bc92ba81afa832ce98acc25521ebded02a74"
+OPENFX_ARENA_REF="0458da8b58d29e760dd4571bd1ce7a08c0e54f9c"
 
 # RAWSPEED_REF: darktable-org/rawspeed at the commit darktable's release
 # below pins as its src/external/rawspeed submodule, so the decoder and the

@@ -672,6 +672,31 @@ GuiApp::triggerTabMenuAction(QAction* action)
     TabMenuBridge::triggerAction(action);
 }
 
+void
+GuiApp::setToolbarMode(const QString& mode)
+{
+    ToolbarModeEnum value;
+
+    if (!Gui::toolbarModeFromName(mode.toStdString(), &value)) {
+        const std::string message = tr("Unknown toolbar mode \"%1\": expected universal, usd or geometry.").arg(mode).toStdString();
+        PyErr_SetString(PyExc_ValueError, message.c_str());
+
+        return;
+    }
+    Gui* gui = getGui();
+    if (gui) {
+        gui->setToolbarMode(value);
+    }
+}
+
+QString
+GuiApp::getToolbarMode() const
+{
+    Gui* gui = getGui();
+
+    return QString::fromStdString(Gui::toolbarModeName(gui ? gui->getToolbarMode() : eToolbarModeUniversal));
+}
+
 PyViewer::PyViewer(const NodePtr& node)
     : _node(node)
 {

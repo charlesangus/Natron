@@ -43,6 +43,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QIcon>
 #include <QKeySequence>
 #include <QMenu>
+#include <QPainter>
 #include <QPixmapCache>
 #include <QSettings>
 #include <QTimer>
@@ -1362,6 +1363,12 @@ pluginSubmenuIconPath(const QString& grouping)
         { PLUGIN_GROUP_USD_EDIT, NATRON_ICONS_PATH "lucide/pencil.svg" },
         { PLUGIN_GROUP_USD_RENDER, NATRON_ICONS_PATH "lucide/circle-play.svg" },
         { PLUGIN_GROUP_USD_IO, NATRON_ICONS_PATH "lucide/hard-drive.svg" },
+        { PLUGIN_GROUP_GEOMETRY_CREATE, NATRON_ICONS_PATH "lucide/plus.svg" },
+        { PLUGIN_GROUP_GEOMETRY_MODIFY, NATRON_ICONS_PATH "lucide/wrench.svg" },
+        { PLUGIN_GROUP_GEOMETRY_COMBINE, NATRON_ICONS_PATH "lucide/blend.svg" },
+        { PLUGIN_GROUP_GEOMETRY_SCRIPT, NATRON_ICONS_PATH "lucide/file-code.svg" },
+        { PLUGIN_GROUP_GEOMETRY_IO, NATRON_ICONS_PATH "lucide/hard-drive.svg" },
+        { PLUGIN_GROUP_GEOMETRY_USD, NATRON_ICONS_PATH "natron/usd.svg" },
         { PLUGIN_GROUP_DEEP_COLOR, NATRON_ICONS_PATH "natron/deep-group-color.svg" },
         { PLUGIN_GROUP_DEEP_MATTE, NATRON_ICONS_PATH "natron/deep-group-matte.svg" },
         { PLUGIN_GROUP_DEEP_MERGE, NATRON_ICONS_PATH "natron/deep-group-merge.svg" },
@@ -1398,7 +1405,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_TRANSFORM,
     PLUGIN_GROUP_3D,
     PLUGIN_GROUP_USD,
-    PLUGIN_GROUP_GEOMETRY,
+    PLUGIN_GROUP_GEOMETRY_ROOT,
     PLUGIN_GROUP_VDB,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
@@ -1441,7 +1448,7 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_MERGE_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_TRANSFORM)) {
         e = NATRON_PIXMAP_TRANSFORM_GROUPING;
-    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_3D) || grouping == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY)) {
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_3D) || grouping == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT)) {
         e = NATRON_PIXMAP_3D_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_VDB)) {
         e = NATRON_PIXMAP_VDB_GROUPING;
@@ -1475,6 +1482,27 @@ submenuIconPath(const PluginGroupNode& node)
     return pluginSubmenuIconPath(node.getParent()->getLabel() + QLatin1Char('/') + node.getLabel());
 }
 
+QPixmap
+fitPixmapCentred(const QPixmap& src, int size)
+{
+    if (src.isNull()) {
+        return src;
+    }
+    const qreal ratio = src.devicePixelRatio();
+    const int physical = qRound(size * ratio);
+    if (src.width() == physical && src.height() == physical) {
+        return src;
+    }
+    const QPixmap scaled = src.scaled(physical, physical, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPixmap canvas(physical, physical);
+    canvas.fill(Qt::transparent);
+    canvas.setDevicePixelRatio(ratio);
+    QPainter painter(&canvas);
+    painter.drawPixmap(QPointF((physical - scaled.width()) / 2.0 / ratio, (physical - scaled.height()) / 2.0 / ratio), scaled);
+    painter.end();
+    return canvas;
+}
+
 void
 makePluginGroupIcons(const PluginGroupNode& node,
                      QIcon* menuIcon,
@@ -1483,7 +1511,7 @@ makePluginGroupIcons(const PluginGroupNode& node,
     const QString iconPath = node.getIconPath().isEmpty() ? submenuIconPath(node) : node.getIconPath();
 
     if (!iconPath.isEmpty() && QFile::exists(iconPath)) {
-        int menuSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
+        int menuSize = TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE);
         int toolButtonSize = !node.hasParent() ? TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE) : TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
         if (ThemedIcon::isSvgPath(iconPath)) {
             // A built-in plugin (e.g. RotoPaint) pointed at a vendored glyph gets the
@@ -1498,14 +1526,9 @@ makePluginGroupIcons(const PluginGroupNode& node,
             *menuIcon = ThemedIcon::tintedIcon(iconPath, menuSize);
             *toolButtonIcon = ThemedIcon::tintedIcon(iconPath, toolButtonSize);
         } else {
-            QPixmap pix(iconPath);
-            QPixmap menuPix = pix, toolbuttonPix = pix;
-            if ((std::max(menuPix.width(), menuPix.height()) != menuSize) && !menuPix.isNull()) {
-                menuPix = menuPix.scaled(menuSize, menuSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
-            if ((std::max(toolbuttonPix.width(), toolbuttonPix.height()) != toolButtonSize) && !toolbuttonPix.isNull()) {
-                toolbuttonPix = toolbuttonPix.scaled(toolButtonSize, toolButtonSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
+            const QPixmap pix(iconPath);
+            const QPixmap menuPix = fitPixmapCentred(pix, menuSize);
+            const QPixmap toolbuttonPix = fitPixmapCentred(pix, toolButtonSize);
             menuIcon->addPixmap(menuPix);
             toolButtonIcon->addPixmap(toolbuttonPix);
         }
@@ -1805,34 +1828,37 @@ actionTextLessThan(const QAction* lhs,
     return lhs->text() < rhs->text();
 }
 
-// The USD submenus follow the order of the nodes' workflow rather than the alphabet.
-const char* const usdSubmenusOrdered[] = {
-    "Prims", "Lights", "Cameras", "Materials", "Composition", "Edit", "Render", "IO"
-};
-const int usdSubmenusCount = sizeof(usdSubmenusOrdered) / sizeof(usdSubmenusOrdered[0]);
-
-int
-usdSubmenuRank(const QAction* action)
+// The USD and Geometry submenus follow the order of the nodes' workflow rather than the alphabet.
+const QStringList&
+workflowSubmenuOrder(const QString& topLevelGrouping)
 {
-    const QString grouping = action->property(kNodesMenuPropGrouping).toString();
+    static const QStringList usd = {
+        QStringLiteral("Prims"), QStringLiteral("Lights"), QStringLiteral("Cameras"), QStringLiteral("Materials"),
+        QStringLiteral("Composition"), QStringLiteral("Edit"), QStringLiteral("Render"), QStringLiteral("IO")
+    };
+    static const QStringList geometry = {
+        QStringLiteral("Create"), QStringLiteral("Modify"), QStringLiteral("Combine"), QStringLiteral("Script"),
+        QStringLiteral("IO"), QStringLiteral("USD")
+    };
+    static const QStringList none;
 
-    for (int i = 0; i < usdSubmenusCount; ++i) {
-        if (grouping == QString::fromUtf8(usdSubmenusOrdered[i])) {
-            return i;
-        }
+    if (topLevelGrouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {
+        return usd;
+    }
+    if (topLevelGrouping == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT)) {
+        return geometry;
     }
 
-    return usdSubmenusCount;
+    return none;
 }
 
-bool
-usdSubmenuLessThan(const QAction* lhs,
-                   const QAction* rhs)
+int
+workflowSubmenuRank(const QStringList& order,
+                    const QAction* action)
 {
-    const int lhsRank = usdSubmenuRank(lhs);
-    const int rhsRank = usdSubmenuRank(rhs);
+    const int index = order.indexOf(action->property(kNodesMenuPropGrouping).toString());
 
-    return lhsRank != rhsRank ? lhsRank < rhsRank : actionTextLessThan(lhs, rhs);
+    return index < 0 ? order.size() : index;
 }
 
 void
@@ -1842,8 +1868,14 @@ sortPluginOwnedSubmenus(QMenu* menu)
 
     for (int i = 0; i < actions.size(); ++i) {
         if (actions[i]->menu() && isPluginOwned(actions[i])) {
-            if (actions[i]->property(kNodesMenuPropGrouping).toString() == QString::fromUtf8(PLUGIN_GROUP_USD)) {
-                orderPluginOwnedActions(actions[i]->menu(), usdSubmenuLessThan);
+            const QStringList& order = workflowSubmenuOrder(actions[i]->property(kNodesMenuPropGrouping).toString());
+            if (!order.isEmpty()) {
+                orderPluginOwnedActions(actions[i]->menu(), [&order](const QAction* lhs, const QAction* rhs) {
+                    const int lhsRank = workflowSubmenuRank(order, lhs);
+                    const int rhsRank = workflowSubmenuRank(order, rhs);
+
+                    return lhsRank != rhsRank ? lhsRank < rhsRank : actionTextLessThan(lhs, rhs);
+                });
             } else {
                 orderPluginOwnedActions(actions[i]->menu(), actionTextLessThan);
             }
@@ -2143,9 +2175,11 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
         QIcon menuIcon, toolButtonIcon;
         makePluginGroupIcons(group, &menuIcon, &toolButtonIcon);
         menu = new Menu(parent);
+        menu->setProperty(kNodesMenuPropNodeMenu, true);
         // "/" would nest a submenu in a grouping string, so the I/O segment is spelled IO and only its title shows the slash.
-        const bool isUsdIo = group.getLabel() == QString::fromUtf8("IO") && group.hasParent() && !group.getParent()->hasParent() && group.getParent()->getLabel() == QString::fromUtf8(PLUGIN_GROUP_USD);
-        menu->setTitle(escapedMenuText(isUsdIo ? QString::fromUtf8("I/O") : group.getLabel()));
+        const QString topLevelLabel = group.hasParent() && !group.getParent()->hasParent() ? group.getParent()->getLabel() : QString();
+        const bool isIoSubmenu = group.getLabel() == QString::fromUtf8("IO") && (topLevelLabel == QString::fromUtf8(PLUGIN_GROUP_USD) || topLevelLabel == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT));
+        menu->setTitle(escapedMenuText(isIoSubmenu ? QString::fromUtf8("I/O") : group.getLabel()));
         menu->setIcon(menuIcon);
         QAction* menuAction = menu->menuAction();
         menuAction->setProperty(kNodesMenuPropPluginOwned, true);
@@ -2269,6 +2303,7 @@ GuiApplicationManager::rebuildNodesMenu()
     if (!_imp->nodesMenu) {
         _imp->nodesMenu = new Menu(NULL);
         _imp->nodesMenu->setObjectName(QString::fromUtf8(kNodesMenuObjectName));
+        _imp->nodesMenu->setProperty(kNodesMenuPropNodeMenu, true);
         // As in the node graph, colours follow saved settings rather than settingChanged(), so a
         // discarded Preferences edit never shows.
         QObject::connect(getCurrentSettings().get(), &Settings::settingsSaved, this, [this]() {

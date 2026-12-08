@@ -42,7 +42,10 @@ enum SceneDrawStateEnum {
     eSceneDrawStatePassThrough,
     eSceneDrawStateFull,
     eSceneDrawStateLoadAll,
-    eSceneDrawStateHidden
+    eSceneDrawStateHidden,
+    // As Full and LoadAll, and the viewer's polygon budget leaves what they draw alone.
+    eSceneDrawStateFullForced,
+    eSceneDrawStateLoadAllForced
 };
 
 /**

@@ -375,6 +375,10 @@ public:
 
     ColorTrackballWheelWidthEnum getColorTrackballWheelWidth() const;
 
+    // "universal", "usd" or "geometry": what the left toolbar's buttons offer.
+    std::string getNodeToolbarMode() const;
+    void setNodeToolbarMode(const std::string& mode);
+
     /**
      * @brief The share of the adjust panel's width the colour wheel takes: 1/2, 1/3, 1/4 or 1/5.
      **/
@@ -746,6 +750,7 @@ private:
     KnobBoolPtr _useCursorPositionIncrements;
     KnobChoicePtr _colorTrackballFeedback;
     KnobChoicePtr _colorTrackballWheelWidth;
+    KnobStringPtr _nodeToolbarMode;
     KnobFilePtr _defaultLayoutFile;
 #ifdef Q_OS_WIN
     KnobBoolPtr _enableConsoleWindow;

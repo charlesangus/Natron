@@ -492,8 +492,8 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DDrawGeometry "drawStateGeometry"
 #define kShortcutDescActionViewer3DDrawGeometry "Draw Geometry"
 
-#define kShortcutIDActionViewer3DDrawLoadAndDraw "drawStateLoadAndDraw"
-#define kShortcutDescActionViewer3DDrawLoadAndDraw "Load + Draw"
+#define kShortcutIDActionViewer3DDrawGeometryLoad "drawStateGeometryLoad"
+#define kShortcutDescActionViewer3DDrawGeometryLoad "Draw Geometry (Load Payloads)"
 
 #define kShortcutIDActionViewer3DDrawParentBBox "drawStateParentBBox"
 #define kShortcutDescActionViewer3DDrawParentBBox "BBox Parent"
@@ -627,6 +627,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphSelectUp "selUp"
 #define kShortcutDescActionGraphSelectUp "Select Tree Upward"
 
+#define kShortcutIDActionGraphSelectAllUpstream "selAllUpstream"
+#define kShortcutDescActionGraphSelectAllUpstream "Select All Upstream"
+
 #define kShortcutIDActionGraphSelectDown "selDown"
 #define kShortcutDescActionGraphSelectDown "Select Tree Downward"
 
@@ -671,6 +674,13 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionGraphTogglePreview "togglePreview"
 #define kShortcutDescActionGraphTogglePreview "Toggle Preview Images"
+
+#define kShortcutIDActionGraphToolbarModeUniversal "toolbarModeUniversal"
+#define kShortcutDescActionGraphToolbarModeUniversal "Toolbar Mode: Universal"
+#define kShortcutIDActionGraphToolbarModeUSD "toolbarModeUSD"
+#define kShortcutDescActionGraphToolbarModeUSD "Toolbar Mode: USD"
+#define kShortcutIDActionGraphToolbarModeGeometry "toolbarModeGeometry"
+#define kShortcutDescActionGraphToolbarModeGeometry "Toolbar Mode: Geometry"
 
 // Node shortcuts for the Merge menu's actions, in the kShortcutGroupNodes group next to the plug-in
 // shortcuts. The IDs double as the nodes menu actions' object names (see initGui.py).
@@ -1207,9 +1217,10 @@ struct SceneGraphBulkKeyBinding {
 const std::vector<SceneGraphBulkKeyBinding>& getSceneGraphBulkKeyBindings();
 
 /**
- * @brief The scene graph panel's Unfold All Below, Unfold To <kind> for the built-in kinds and
- * Fold All Below, as key actions of the 3D viewer group with the row menu entries' object names
- * as IDs; none is bound by default. action is "unfold" or "fold"; scope is "below" or a kind.
+ * @brief The scene graph panel's Unfold One Level, Unfold All Below, Unfold To <kind> for the
+ * built-in kinds and Fold All Below, as key actions of the 3D viewer group with the row menu
+ * entries' object names as IDs; none is bound by default. action is "unfold" or "fold"; scope is
+ * "oneLevel" (the selected rows alone), "below" or a kind.
  **/
 const std::vector<SceneGraphBulkKeyBinding>& getSceneGraphFoldKeyBindings();
 

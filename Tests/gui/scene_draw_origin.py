@@ -39,11 +39,11 @@ A_CUBE = "/World/A/Cube"
 B_CUBE = "/World/B/Cube"
 ROWS = [WORLD, A, A_CUBE, B, B_CUBE]
 # SceneDrawStateEnum, which the panel's draw state role holds, and the USDExpandHierarchy's Draw menu.
-STATES = ["bbox", "passThrough", "geometry", "loadAndDraw", "hide"]
+STATES = ["bbox", "passThrough", "geometry", "geometryLoad", "hide"]
 # SceneDrawOriginEnum, which the panel's origin role holds.
 ORIGINS = ["viewer", "graph", "inherited", "default"]
 # USDRead's Initial Draw menu, in order.
-INITIAL_DRAW = ["bbox", "levels", "toKind", "geometry", "loadAndDraw"]
+INITIAL_DRAW = ["bbox", "levels", "toKind", "geometry", "geometryLoad"]
 
 SCENE = """#usda 1.0
 (

@@ -145,9 +145,10 @@ public:
         .description = "Round or chamfer polygon edges and cut off corners: each bevelled edge becomes a strip of polygons "
                        "following a round, straight or custom profile, and the corners where bevelled edges meet are "
                        "patched. Attributes, uv seams and groups are kept.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPolyBevel.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

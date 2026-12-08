@@ -36,12 +36,12 @@ Acceptance sketch:
 
 ## Phase 294.1: Baseline and diagnosis
 
-- [ ] M294.P1.T1 — Refresh the harness baseline and let it score ZDefocus variants
+- [x] M294.P1.T1 — Refresh the harness baseline and let it score ZDefocus variants
   - files: `Tests/Native/DefocusReference/ZDefocusCandidate.{h,cpp}`, `Tests/Native/DefocusHarness_Test.cpp`, `Tests/Native/DefocusReference/{Scenes,DefocusMetric}.{h,cpp}`, `docs/defocus/harness-results.md`
   - approach: `ZDefocusCandidate::render` takes a list of knob overrides (script name → value), so later tasks add configurations without touching the harness. Add an `eclipsedDisc` metric: halo and edge RMSE inside a mask of the pinhole-visible discs within one foreground blur radius of the foreground edge (mask from the analytic scene). Re-run the full mode on the reframed eclipsedBokeh and refresh the report's baseline rows.
   - verify: `ctest -R DefocusHarness` passes; the full run rewrites `results.csv`; no eclipsedBokeh row says "re-run pending".
   - size: M
-- [ ] M294.P1.T2 — Find why ZDefocus's edge error grows with layer count
+- [x] M294.P1.T2 — Find why ZDefocus's edge error grows with layer count
   - files: `Engine/Nodes/Filter/ZDefocus.cpp` (a test-only internal switch, not a knob), `docs/defocus/harness-results.md`
   - approach: test three suspects through the harness: (a) adjacent slices of one surface occluding each other under the tent split and over-composite (`weightRow`, `compositeWorker`); (b) aliased intermediate-depth pixels isolated in their own slice at higher counts; (c) slices spread over the camera's full CoC range instead of the image's populated range (`ZDefocus::slices`). Prototype one variant per suspect (hard assignment, additive compositing of adjacent slices, populated-range spacing) and score each at 8, 16 and 32 layers.
   - verify: the report gains a section naming the cause with numbers, and one variant under which grazingFloor and aliasedEdge edge RMSE do not rise from 8 to 16 to 32 layers.
@@ -66,7 +66,7 @@ Acceptance sketch:
   - size: L
 - [ ] M294.P2.T3 — Apply the layer-count fix from P1.T2
   - files: `Engine/Nodes/Filter/ZDefocus.cpp`
-  - approach: make the variant P1.T2 recommends the engine's only behaviour. The PM re-briefs this task from P1.T2's finding before dispatch.
+  - approach: make grouped occlusion with a fixed 3 px gap (scaled by render scale) the engine's only behaviour: slices whose signed centre radii differ from the group's farthest slice by less than 3 px add colour and coverage into a group accumulator, and groups over-composite. Remove the diagnosis env switches (`hard`, `additive`, `populated`, the group-gap overrides) from the engine; keep the harness's grouped comparison only as recorded numbers.
   - verify: harness edge RMSE does not rise from 8 to 16 to 32 layers in any scene; `NativeZDefocus` changes are explained.
   - size: L
 - [ ] M294.P2.T4 — Re-run the harness and check it with the user
@@ -160,3 +160,4 @@ Acceptance sketch:
 - 2026-12-08 — P1 diagnosis switches: env `NATRON_ZDEFOCUS_ENGINE_VARIANT` = `additive` for suspect (a), `hard` for (b), `populated` for (c); they can be combined. Numbers come from ctest `DefocusHarnessDiagnosisTest.LayerVariants` (stdout block).
 - 2026-12-08 — **P1.T2 diagnosis (gate2 run 48009500216, 256×144):** the edge error grows because a continuous surface occludes itself. The tent split spreads it over neighbouring slices, and back-to-front over-compositing lets nearer slices hide farther slices of the same surface. Layer count acts only through slice spacing: populated at N layers equals shipping at 2N. Hard assignment is refuted (worse at every count). `additive` fixes the nearest boundary up to 16 layers, but breaks at 32 and weakens real occlusion (blurFgSharpBg). No variant passes the verify. Next: prototype **grouped occlusion** (slices add within a group whose blur radii differ by less than a gap G; groups over-composite), with G tried as a fraction of the radius and as a fixed pixel gap, run at 512×288 over 8/16/32/64 layers on grazingFloor, aliasedEdge, blurFgSharpBg and eclipsedBokeh, before briefing P2.T3. eclipsed_disc_halo reads 0 everywhere and needs fixing.
 - 2026-12-08 — Grouped variant: a group starts at its farthest used slice and takes nearer slices whose signed radius differs from it by less than G, so opposite sides of focus never merge. G_px candidates are 3 and 6 (aliasedEdge's real occluder gap is about 8.2 px). eclipsed_disc_halo now measures positive error where the truth is dark: the old alpha-weighted form was always 0 over the opaque backdrop. The diagnosis suites run in PR CI for now and move behind an env opt-in before merge (P7.T1 replaces them with a CI bound).
+- 2026-12-08 — **P1 done; P2.T3 adopts grouped occlusion with G = 3 px (PM, from gate3 run 48026342617 at 512×288).** Edge RMSE across 8/16/32/64 layers: aliasedEdge 0.0390/0.0386/0.0387/0.0385 (shipping 0.0363/0.0425/0.0441/0.0450), grazingFloor 0.0288/0.0282/0.0282/0.0279 (shipping 0.0253/0.0352/0.0315/0.0278), blurFgSharpBg unchanged at 0.0611 (occlusion kept), eclipsedBokeh 0.1284/0.1283/0.1282 at 16+ (shipping 0.1364/0.1390/0.1299). The 6 px gap breaks blurFgSharpBg (0.0675). Relative 0.25 still rises on aliasedEdge. Grouped is slightly behind shipping at 8 layers on aliasedEdge and grazingFloor, but flat and better at every denser count, which is the regime Auto layers uses.

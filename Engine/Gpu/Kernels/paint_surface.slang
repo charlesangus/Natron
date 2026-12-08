@@ -36,11 +36,37 @@ float2 paintSurfaceCorner(uint triangle, uint k)
     return float2(tx, ty);
 }
 
+// How far, in texels, each edge is pushed out before the device rasterises the triangle.
+static const float kPaintSurfaceMargin = 0.5;
+
+// Corner k of the triangle with every edge moved kPaintSurfaceMargin outward. The device's rule for
+// a centre on an edge is its own and may give it to neither of two triangles by rasterizeTexels()'
+// rule, so the device draws past every edge and the fragment test alone decides.
+float2 paintSurfaceDilatedCorner(uint triangle, uint k)
+{
+    const float2 t = paintSurfaceCorner(triangle, k);
+    const float2 next = paintSurfaceCorner(triangle, (k + 1u) % 3u);
+    const float2 previous = paintSurfaceCorner(triangle, (k + 2u) % 3u);
+    const float area = (next.x - t.x) * (previous.y - t.y) - (next.y - t.y) * (previous.x - t.x);
+    const float lengthIn = length(t - previous);
+    const float lengthOut = length(next - t);
+    if ((area == 0.0) || !(lengthIn > 0.0) || !(lengthOut > 0.0)) {
+        return t;
+    }
+    const float sign = (area > 0.0) ? 1.0 : -1.0;
+    const float2 normalIn = sign * float2(t.y - previous.y, previous.x - t.x) / lengthIn;
+    const float2 normalOut = sign * float2(next.y - t.y, t.x - next.x) / lengthOut;
+    // The miter grows without bound as the corner's angle closes; past this the sliver's tip, within
+    // the margin of it, may be left to the device's rule.
+    const float bend = max(1.0 + dot(normalIn, normalOut), 1e-6);
+    return t + kPaintSurfaceMargin * (normalIn + normalOut) / bend;
+}
+
 [shader("vertex")]
 PaintSurfaceVarying paintSurfaceVertex(uint vertex : SV_VulkanVertexID)
 {
     const uint triangle = vertex / 3;
-    const float2 t = paintSurfaceCorner(triangle, vertex - 3 * triangle);
+    const float2 t = paintSurfaceDilatedCorner(triangle, vertex - 3 * triangle);
     const bool hasSt = (paintSurfaceFlags[triangle] & 1u) != 0u;
     PaintSurfaceVarying o;
     // A triangle without st collapses to one point outside the view, which covers nothing.

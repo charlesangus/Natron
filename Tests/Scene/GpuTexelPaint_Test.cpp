@@ -457,7 +457,7 @@ protected:
         ASSERT_EQ(std::size_t(mapSize) * mapSize, depth.size());
 
         const GfMatrix4d inverse = camera.viewProjection.GetInverse();
-        const double margin = 0.2;
+        const double margin = 0.1;
         int onTarget = 0;
         int onOccluder = 0;
         int empty = 0;

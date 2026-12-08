@@ -865,7 +865,7 @@ future core work has solid ground to build on.
 | M803 | Native Geometry Hover Bounds | done | M624 | natron-executor-4 | E9 | F41 |  | [M803-native-geometry-hover-bounds.md](PLAN/MILESTONES/M803-native-geometry-hover-bounds.md) |
 | M804 | ncnn Segmentation Re-exports | done | M770, M772 | natron-executor-3 | E16 | F49 |  | [M804-ncnn-segmentation-re-exports.md](PLAN/MILESTONES/M804-ncnn-segmentation-re-exports.md) |
 | M805 | ncnn Upscale Denoise Re-exports | done | M770, M772, M804, M773 | natron-executor-3 | E16 | F49 |  | [M805-ncnn-upscale-denoise-re-exports.md](PLAN/MILESTONES/M805-ncnn-upscale-denoise-re-exports.md) |
-| M806 | ncnn Flow Model Re-export | todo | M770, M772, M804, M805, M773 |  | E16 | F49 |  | [M806-ncnn-flow-model-re-export.md](PLAN/MILESTONES/M806-ncnn-flow-model-re-export.md) |
+| M806 | ncnn Flow Model Re-export | doing | M770, M772, M804, M805, M773 | natron-executor-3 | E16 | F49 |  | [M806-ncnn-flow-model-re-export.md](PLAN/MILESTONES/M806-ncnn-flow-model-re-export.md) |
 | M807 | Cycles Cancel Without Blocking Teardown | todo | M748 |  | E14 |  |  | [M807-cycles-cancel-without-blocking-teardown.md](PLAN/MILESTONES/M807-cycles-cancel-without-blocking-teardown.md) |
 | M808 | Deleted Driver Invalidates Expressions | done | M507 | | E14 |  |  | [M808-deleted-driver-invalidates-expressions.md](PLAN/MILESTONES/M808-deleted-driver-invalidates-expressions.md) |
 | M809 | Produced Planes Keep Channels | todo | M469 |  | E14 |  |  | [M809-produced-planes-keep-channels.md](PLAN/MILESTONES/M809-produced-planes-keep-channels.md) |

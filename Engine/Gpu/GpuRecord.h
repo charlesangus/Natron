@@ -240,6 +240,11 @@ public:
     // destroyed.
     void waitExternalSemaphore(VkSemaphore semaphore);
 
+    // Makes submitAndWait() signal `semaphore`, a binary semaphore another API waits on, once every command of the
+    // context is done. The caller keeps it alive until then. A context that fails or is stopped or aborted before
+    // its last command buffer is submitted leaves it unsignalled.
+    void signalExternalSemaphore(VkSemaphore semaphore);
+
     // For tests that need work left pending on the device: makes submit() and submitAndWait() also wait for
     // `value`, a timeline semaphore value that may be signalled later, before any command of the context runs. The
     // caller keeps the semaphore alive until the work is done. An aborted context drops the wait unless it also has
@@ -256,6 +261,13 @@ public:
     // work is done.
     GpuStatus copyFromExternal(const GpuBuffer& src, VkDeviceSize srcBytes, const GpuBuffer& dst,
                                std::span<const VkBufferCopy> regions);
+
+    // Records handing `bytes` of `buffer`, a GpuBuffer::createExportable() buffer, from offset on over to another API,
+    // once the dispatches and copies recorded before it have written them.
+    GpuStatus releaseToExternal(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes);
+    // Records taking back the range releaseToExternal() handed over, before the dispatches and copies recorded after
+    // it read or write it.
+    GpuStatus acquireFromExternal(const GpuBuffer& buffer, VkDeviceSize offset, VkDeviceSize bytes);
 
     // Records copies of `regions` from `src` into `dst`, both buffers of this device, ordered after the dispatches
     // recorded before it and visible to those recorded after and to host reads once the context's work is done.
@@ -319,6 +331,16 @@ public:
     // the signal alone, so `signal` is still reached, and returns GpuStatus::aborted.
     GpuStatus submit(std::span<const TimelineValue> waits, TimelineValue signal, const std::function<bool()>& stop = {});
 
+    // As submitAndWait(), but returns once the work is submitted: once done it signals the external semaphores and
+    // `signal`, when given. What the context holds goes to GpuDevice::retireWhenSignalled() at once, so the context
+    // may be destroyed on return and the buffers the caller releases meanwhile are neither reused nor freed before
+    // the work is done; the caller waits for `signal` before writing what the work reads. A split context first
+    // runs all its command buffers but the last as submitAndWait() does. An aborted context submits its external
+    // waits and `signal` alone and returns GpuStatus::aborted. `submitted`, when given, tells whether `signal`
+    // was submitted, so whether it will be reached, whatever the status.
+    GpuStatus submitAndRetire(TimelineValue signal = {}, uint64_t timeoutNs = 30'000'000'000ull,
+                              const std::function<bool()>& stop = {}, bool* submitted = nullptr);
+
 private:
     // Acceleration-structure builds record Vulkan commands of their own into the context's buffer.
     friend class GpuAccelRecorder;
@@ -332,7 +354,7 @@ private:
     GpuStatus beginCommandBuffer(VkCommandBuffer& out);
     // A null `cmd` submits the waits alone.
     GpuStatus submitFenced(VkCommandBuffer cmd, std::span<const VkSemaphoreSubmitInfo> waits, uint64_t timeoutNs,
-                           const std::function<bool()>& stop);
+                           const std::function<bool()>& stop, std::span<const VkSemaphoreSubmitInfo> signalSemaphores = {});
     // Hands the submitted work behind `fence`, and everything the context holds, to GpuDevice::retireWhenSignalled().
     void retireWork(VkFence fence);
     std::shared_ptr<void> takeHoldings(std::shared_ptr<void> finalizer);
@@ -379,6 +401,7 @@ private:
     std::vector<std::shared_ptr<GpuKernel>> kernels_;
     std::vector<std::shared_ptr<void>> heldObjects_;
     std::vector<VkSemaphore> externalWaits_;
+    std::vector<VkSemaphore> externalSignals_;
     std::vector<TimelineValue> timelineWaits_;
     // Every buffer the commands read or write, for GpuDevice::retireWhenSignalled().
     std::vector<VkBuffer> touched_;

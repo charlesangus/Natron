@@ -21,7 +21,10 @@
 
 #include "Engine/Flow/DisFlow.h"
 #include "Engine/Flow/TvL1Flow.h"
+
+#ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBufferPool.h"
+#endif
 
 NATRON_NAMESPACE_USING
 #ifdef NATRON_HAVE_GPU

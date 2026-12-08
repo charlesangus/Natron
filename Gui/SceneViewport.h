@@ -71,8 +71,6 @@ class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
 
-struct LiveTexturePatch;
-
 namespace EngineLifecycle {
 class TryWaiter;
 }
@@ -278,15 +276,21 @@ public:
     void setLoadsWakeCallback(const std::function<void()>& callback);
 
     /**
-     * @brief Queues, from any thread, texels a stroke rewrote in live textures, for the next frame
-     * to write into the textures its Storm engine holds. True when a Storm engine reads any of them.
-     **/
-    bool queueLiveTexturePatches(const std::vector<LiveTexturePatch>& patches);
-
-    /**
-     * @brief The number of frames that wrote queued live-texture patches into a Storm engine so far.
+     * @brief The number of frames that wrote live paint into a Storm engine so far.
      **/
     quint64 getLivePatchUploadCount() const;
+
+    /**
+     * @brief Subscribes to live paint composed on the GPU, which the next frame writes into the
+     * textures its Storm engine holds; arrived is called, from the painting thread, when some is
+     * delivered. A null arrived unsubscribes. Called on the main thread only, as are the two below.
+     **/
+    void watchLivePaint(const std::function<void()>& arrived);
+    // How live paint reaches this context's textures, as NATRON_VIEWER_HANDOFF names it; empty until
+    // some has.
+    QString getLivePaintRung() const;
+    // Texture levels read back to the host to rebuild mip levels under live paint.
+    quint64 getLivePatchReadbacks() const;
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;

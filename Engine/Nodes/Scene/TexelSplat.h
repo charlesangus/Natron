@@ -28,11 +28,14 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Global/Enums.h"
@@ -43,6 +46,10 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/RectI.h"
 #include "Engine/RotoStrokeDabs.h"
+
+namespace gpu {
+class GpuTexelPaint;
+}
 
 NATRON_NAMESPACE_ENTER
 
@@ -193,6 +200,24 @@ struct Context {
     std::function<bool()> cancelled;
     // Shared by the strokes laid with it, one at a time or not; not part of what a stroke is laid with.
     std::shared_ptr<DeviceCache> device;
+    /**
+     * Whether a stroke laid on the GPU keeps what it lays there, for laidOnDevice to hand on, until a
+     * paint() without it reads the pages the stroke changed back into pages, once. Neither this nor
+     * the two below are part of what a stroke is laid with.
+     **/
+    bool holdOnDevice = false;
+    // With holdOnDevice, whether the pages around those a stroke paints are read with them, for the
+    // device's compose() that laidOnDevice is expected to run: what it reads them from, pages, must
+    // not change before it does.
+    bool composeAround = false;
+    // With composeAround, the windows the compose is clipped to, as gpu::GpuTexelPaint::Compose's
+    // windows: the pages around wholly outside a tile and plane's window are not read.
+    std::map<std::pair<int, int>, std::array<int, 4>> composeWindows;
+    // Called, with the device's paint to itself, once a paint() laid its dabs on the GPU, before
+    // anything is read back.
+    std::function<void(gpu::GpuTexelPaint& paint)> laidOnDevice;
+    // Called before the device paint that laidOnDevice was handed is released.
+    std::function<void()> releasingDevice;
 };
 
 // What a stroke's paint()s cost on the GPU.
@@ -207,6 +232,8 @@ struct DeviceStats {
     std::uint64_t pagesRead = 0;
     std::uint64_t pagesUploaded = 0;
     std::uint64_t pagesReadBack = 0;
+    // The pages around those painted that the device read to compose the stroke's texels.
+    std::uint64_t composeAroundPagesRead = 0;
     std::uint64_t surfaceChunks = 0;
     std::uint64_t meshUploads = 0;
     std::uint64_t depthMaps = 0;

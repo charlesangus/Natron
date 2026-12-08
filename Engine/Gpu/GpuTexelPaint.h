@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -31,9 +32,9 @@ class GpuRecordContext;
 // state from its upload until dropPages(); what it read before the stroke is kept, so that dabs
 // laid in later calls blend from it as TexelSplat's carried strokes do.
 //
-// Every call submits its work and waits for it; layDabs() records its whole batch, from the pages'
-// upload to their read back, in one submit, past which a large read back takes further submits.
-// Methods are not thread-safe.
+// Every call submits its work and waits for it, but a compose() told not to wait; layDabs() records
+// its whole batch, from the pages' upload to their read back, in one submit, past which a large read
+// back takes further submits. Methods are not thread-safe.
 //
 // The page and surface atlases grow only as far as the device's memory budget allows, and a call
 // that would pass it fails with VK_ERROR_OUT_OF_DEVICE_MEMORY before allocating. Atlases past a kept
@@ -133,6 +134,53 @@ public:
         std::vector<uint8_t>* laid = nullptr;
     };
 
+    // One rectangle compose() wrote, in the texels of its tile from the bottom-left: RGBA float rows
+    // bottom-up, width * height texels, `offset` bytes into composed().
+    struct ComposedRect {
+        int tile = 1001;
+        int plane = 0;
+        int x = 0;
+        int y = 0;
+        int width = 0;
+        int height = 0;
+        VkDeviceSize offset = 0;
+        // The run of changed pages it was grown from, x1, y1, x2, y2 within the tile.
+        std::array<int, 4> painted {};
+    };
+
+    // What compose() composes, and how its output is handed over.
+    struct Compose {
+        // A premultiplied texture keeps the colour as rendered; a straight one divides out the alpha
+        // and fills the colour of the transparent texels within kComposeFillBand of a covered one.
+        bool premultiplied = false;
+        // Reads the pages the atlas does not hold as the texture shows them under the stroke, as
+        // ReadPages reads; each is read once per stroke.
+        ReadPages below;
+        // The pages to compose, empty for those changed since the last compose().
+        std::span<const PageKey> pages;
+        // Makes composed() exportable, handed to another API after each compose() and taken back by
+        // the next.
+        bool external = false;
+        // Binary semaphores, made by createExportableSemaphore(), that the compose waits for and
+        // signals once it is done. They are signalled only when rects comes back not empty; after a
+        // failure their state is unknown and the caller makes new ones.
+        std::span<const VkSemaphore> waits;
+        std::span<const VkSemaphore> signalSemaphores;
+        // Per tile and plane, the texels x1, y1, x2, y2 the texture holds, as LiveTextureStore's
+        // window: the runs, their fill band and what the fill reads are clipped to it. A tile and
+        // plane without one is clipped to the tile.
+        std::map<std::pair<int, int>, std::array<int, 4>> windows;
+        // False returns once the work is submitted, for a reader that waits on signalSemaphores: the
+        // painter's next call that uses the device, awaitCompose() included, waits for it first.
+        bool wait = true;
+        // With wait false, called by the wait that finds the submitted work failed, as the device was
+        // lost or the work timed out: signalSemaphores are then never signalled.
+        std::function<void()> failedLater;
+    };
+
+    // The band LiveTextureStore fills the colour of transparent texels over.
+    static constexpr int kComposeFillBand = 8;
+
     // What the painter's device work has cost since it was made; every count only grows.
     struct Counters {
         uint64_t submits = 0;
@@ -144,6 +192,12 @@ public:
         uint64_t pagesRead = 0;
         uint64_t pagesUploaded = 0;
         uint64_t pagesReadBack = 0;
+        // The pages around the stroke read for compose(), by it or ahead of it by layDabs().
+        uint64_t belowPagesRead = 0;
+        // The painted pages copied on the device from the pages around a stroke read before, rather
+        // than read again.
+        uint64_t belowPagesReused = 0;
+        uint64_t composes = 0;
     };
 
     // Whether the device can draw the depth and surface maps.
@@ -154,6 +208,8 @@ public:
     ~GpuTexelPaint();
     GpuTexelPaint(const GpuTexelPaint&) = delete;
     GpuTexelPaint& operator=(const GpuTexelPaint&) = delete;
+
+    GpuDevice& device() const { return device_; }
 
     // Each submit's wait returns early, failed with VK_INCOMPLETE, once stop returns true.
     void setStop(std::function<bool()> stop);
@@ -187,17 +243,42 @@ public:
     // `pages` must hold every page the dabs reach; the pages the gutter may reach are added. Pages not
     // yet uploaded are read through readPages first. `reached`, when not empty, holds per dab the pages
     // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. With
-    // readBack, its pages are read back in the same submit.
+    // readBack, its pages are read back in the same submit. The pages of `around` neither laid on nor
+    // held yet are read in the same readPages call and kept for compose() as compose.below would read
+    // them, so readPages must read those as it does.
     GpuStatus layDabs(const Brush& brush, std::span<const Dab> dabs, std::span<const PageKey> pages,
                       const ReadPages& readPages, std::span<const std::vector<PageKey>> reached = {},
-                      const ReadBack* readBack = nullptr);
+                      const ReadBack* readBack = nullptr, std::span<const PageKey> around = {});
 
     // What each page holds as the stroke leaves it, kPageFloats floats per page rounded to half as
     // TexelPages stores them, and per page whether the stroke laid on it or grew its gutter into it.
     // A page never uploaded reads as zeros the stroke did not lay on.
     GpuStatus readPages(std::span<const PageKey> keys, std::vector<float>& data, std::vector<uint8_t>& laid);
 
-    // Ends the stroke: every page is forgotten.
+    // The pages layDabs() changed since the last compose(), sorted.
+    std::vector<PageKey> dirtyPages() const;
+
+    // Composes the texels LiveTextureStore::rewriteFrozen() writes for each run of changed pages of a
+    // row, as TexturePaintBase rewrites a frozen texture: the run's texels, grown by the fill band for
+    // a straight texture, from the pages as TexelPages publishes them, else as compose.below reads
+    // them. Each run's texels go to composed() at its rect's offset, in the order of rects. The pages
+    // composed stop counting as changed.
+    GpuStatus compose(const Compose& compose, std::vector<ComposedRect>& rects);
+    // Valid until the next compose() or dropPages(), which may make a new buffer, then with a
+    // composedGeneration() no painter in the process has used before.
+    const GpuBuffer& composed() const { return composed_; }
+    uint64_t composedGeneration() const { return composedGeneration_; }
+    // The bytes the last compose() wrote from the start of composed().
+    VkDeviceSize composedBytes() const { return composedBytes_; }
+    // The last compose()'s texels, as composed() holds them, read back to the host.
+    GpuStatus readComposed(std::vector<float>& texels);
+    // Waits for the work of a compose() that did not wait for it. Returns an aborted VK_INCOMPLETE,
+    // still owing the wait, once the stop callback returns true.
+    GpuStatus awaitCompose();
+
+    // Ends the stroke: every page is forgotten, and the atlases, staging and compose buffers past
+    // what is kept between strokes are released. An exported composed() stays until a compose()
+    // needs far less of it, as a viewport may still be importing it.
     void dropPages();
     void dropSurface();
 
@@ -206,7 +287,7 @@ public:
 
     // How many pages the surface map holds.
     std::size_t surfacePages() const { return surfaceSlots_.size(); }
-    // The bytes the page and surface atlases hold on the device.
+    // The bytes the page and surface atlases and the compose buffers hold on the device.
     uint64_t atlasBytes() const;
     const Counters& counters() const { return counters_; }
 
@@ -239,8 +320,16 @@ private:
             VkDeviceSize bytes = 0;
         };
 
+        // A copy between two of the painter's buffers, recorded after the copies from staging.
+        struct DeviceCopy {
+            const GpuBuffer* src = nullptr;
+            const GpuBuffer* dst = nullptr;
+            VkBufferCopy region {};
+        };
+
         std::vector<std::byte> bytes;
         std::vector<Copy> copies;
+        std::vector<DeviceCopy> deviceCopies;
 
         // Zeroed room for `size` bytes, where the returned offset begins.
         VkDeviceSize reserve(std::size_t size);
@@ -254,7 +343,8 @@ private:
         std::vector<uint32_t> slotIndices;
     };
 
-    GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record);
+    // Without wait, returns once submitted, the work reaching composeTimeline_ at composeSubmitted_.
+    GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record, bool wait = true);
     GpuStatus stage(const Upload& upload);
     GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload);
     GpuStatus ensureBuffer(GpuBuffer& buffer, VkDeviceSize bytes);
@@ -266,9 +356,10 @@ private:
     GpuStatus recordSurface(GpuRecordContext& ctx, const std::vector<SurfaceChunk>& chunks);
     GpuStatus recordDepthMap(GpuRecordContext& ctx);
     GpuStatus assignPaintSlots(std::span<const PageKey> keys);
-    // Copies each key's page, kPageFloats floats from `at` in the upload, to its slot and starts its stroke.
-    void addPageCopies(Upload& upload, std::span<const PageKey> keys, VkDeviceSize at);
-    GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload);
+    // Copies each key's page, kPageFloats floats at its offset in the upload, to its slot and starts its stroke.
+    void addPageCopies(Upload& upload, std::span<const PageKey> keys, std::span<const VkDeviceSize> offsets);
+    GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload,
+                        std::span<const PageKey> around);
     // Sizes the read staging buffer for one chunk of the read.
     GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
     // Records the chunk of the read's pages that begins at `first`.
@@ -279,6 +370,9 @@ private:
     GpuStatus readChunks(const PendingRead& read, std::size_t first, std::vector<float>& data, std::vector<uint8_t>& laid);
     int pagesPerSide() const;
     int surfaceSide() const;
+    // Makes `buffer` at least `bytes` long within the budget, counting what it already holds.
+    GpuStatus ensureScratch(GpuBuffer& buffer, VkDeviceSize bytes);
+    GpuStatus ensureComposed(VkDeviceSize bytes, bool external);
 
     GpuKernelRegistry& registry_;
     GpuDevice& device_;
@@ -286,6 +380,14 @@ private:
     std::function<bool()> stop_;
     int size_ = 0;
     Counters counters_;
+
+    // Reached by the work of each compose() that did not wait for it: composeSubmitted_ is the last
+    // value submitted, composeReached_ the last waited for.
+    VkSemaphore composeTimeline_ = VK_NULL_HANDLE;
+    uint64_t composeSubmitted_ = 0;
+    uint64_t composeReached_ = 0;
+    // The failedLater of the compose awaitCompose() waits for.
+    std::function<void()> composeFailed_;
 
     // Reused by every submit; dropped after a failed one, which the device may still be running. The
     // read staging buffer holds one chunk of a read.
@@ -333,6 +435,24 @@ private:
     GpuBuffer dabEntries_;
     GpuBuffer dabBins_;
     GpuBuffer gutterEntries_;
+
+    std::set<PageKey> dirty_;
+    // Pages of the tile under the stroke, as compose.below reads them, kPageFloats floats per slot.
+    GpuBuffer below_;
+    uint32_t belowCapacity_ = 0;
+    std::map<PageKey, uint32_t> belowSlots_;
+    GpuBuffer composeRects_;
+    GpuBuffer composePages_;
+    GpuBuffer composeScratch_;
+    GpuBuffer composeDistance_;
+    // Bound where an atlas has not been made yet.
+    GpuBuffer composeEmpty_;
+    GpuBuffer composed_;
+    bool composedExternal_ = false;
+    // Whether the last compose() handed composed_ over to another API.
+    bool composedReleased_ = false;
+    uint64_t composedGeneration_ = 0;
+    VkDeviceSize composedBytes_ = 0;
 };
 
 } // namespace gpu

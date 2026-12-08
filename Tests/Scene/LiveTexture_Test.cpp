@@ -2220,7 +2220,7 @@ TEST_F(LiveTextureTest, AnAbortedPrepareStopsWaitingForAnotherRendersTexture)
     first.join();
 }
 
-TEST_F(LiveTextureTest, PatchingAFrozenTextureRewritesOnlyTheDabAndItsFillBand)
+TEST_F(LiveTextureTest, RewritingAFrozenTextureWritesOnlyTheDabAndItsFillBand)
 {
     const int size = 96;
     const int band = LiveTextureBuffer::kTransparentFillBand;
@@ -2228,7 +2228,7 @@ TEST_F(LiveTextureTest, PatchingAFrozenTextureRewritesOnlyTheDabAndItsFillBand)
     static const char nodeToken = 0;
     const Node* node = reinterpret_cast<const Node*>(&nodeToken);
     const U64 hash = 0x5eed;
-    const std::string uri = "natron://patch-test/rgba";
+    const std::string uri = "natron://rewrite-test/rgba";
 
     const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
     ASSERT_TRUE(bool(buffer));
@@ -2243,14 +2243,19 @@ TEST_F(LiveTextureTest, PatchingAFrozenTextureRewritesOnlyTheDabAndItsFillBand)
     LiveTextureStore& store = LiveTextureStore::instance();
     store.insert(uri, buffer, origin);
 
-    std::vector<LiveTexturePatch> heard;
-    const int listener = store.addPatchListener([&heard](const std::vector<LiveTexturePatch>& patches) {
-        heard.insert(heard.end(), patches.begin(), patches.end());
-    });
+    struct Heard {
+        LiveTextureTarget target;
+        RectI rect;
+        std::vector<float> rgba;
+    };
+    std::vector<Heard> heard;
+    const LiveTextureStore::Rewritten rewritten = [&heard](const LiveTextureTarget& target, const RectI& rect, const std::vector<float>& rgba) {
+        heard.push_back(Heard { target, rect, rgba });
+    };
     // A dab of opaque red over dab, transparent elsewhere, as the node renders it premultiplied.
     const RectI dab(40, 40, 44, 44);
     std::vector<RectI> asked;
-    const LiveTextureStore::PatchRender render = [&](int /*tile*/, const std::string& layer, const RectI& rect, std::vector<float>* rgba) {
+    const LiveTextureStore::TexelRender render = [&](int /*tile*/, const std::string& layer, const RectI& rect, std::vector<float>* rgba) {
         EXPECT_EQ(std::string("rgba"), layer);
         asked.push_back(rect);
         rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 0.f);
@@ -2267,28 +2272,37 @@ TEST_F(LiveTextureTest, PatchingAFrozenTextureRewritesOnlyTheDabAndItsFillBand)
         return true;
     };
 
-    EXPECT_TRUE(store.patchFrozen(node, 1., 0, true, dab, render).empty()) << "nothing is patched before the node is frozen";
+    EXPECT_EQ(0u, store.rewriteFrozen(node, 1., 0, true, dab, render, rewritten)) << "nothing is rewritten before the node is frozen";
+    EXPECT_TRUE(store.getFrozenTargets(node, 1., 0, true).empty());
     store.freeze(node, hash);
     U64 frozen = 0;
     ASSERT_TRUE(store.getFrozen(node, &frozen));
     EXPECT_EQ(hash, frozen);
-    EXPECT_TRUE(store.patchFrozen(node, 1., 1002, false, dab, render).empty()) << "a single texture shows no UDIM tile";
+    EXPECT_EQ(0u, store.rewriteFrozen(node, 1., 1002, false, dab, render, rewritten)) << "a single texture shows no UDIM tile";
+    EXPECT_TRUE(store.getFrozenTargets(node, 1., 1002, false).empty());
 
-    const std::vector<LiveTexturePatch> patches = store.patchFrozen(node, 1., 0, true, dab, render);
-    ASSERT_EQ(1u, patches.size());
+    const std::vector<LiveTextureTarget> targets = store.getFrozenTargets(node, 1., 0, true);
+    ASSERT_EQ(1u, targets.size());
+    EXPECT_EQ(uri, targets.front().uri);
+    EXPECT_EQ(-1, targets.front().layer);
+    EXPECT_EQ(size, targets.front().width);
+    EXPECT_EQ(size, targets.front().height);
+    EXPECT_EQ(std::string("rgba"), targets.front().sourceLayer);
+    EXPECT_EQ(RectI(0, 0, size, size), targets.front().window);
+    EXPECT_FALSE(targets.front().premultiplied);
+
+    EXPECT_EQ(1u, store.rewriteFrozen(node, 1., 0, true, dab, render, rewritten));
     ASSERT_EQ(1u, asked.size());
     EXPECT_EQ(RectI(dab.x1 - 2 * band, dab.y1 - 2 * band, dab.x2 + 2 * band, dab.y2 + 2 * band), asked.front()) << "the fill reads twice the band";
-    const LiveTexturePatch& patch = patches.front();
-    EXPECT_EQ(uri, patch.uri);
-    EXPECT_EQ(-1, patch.layer);
-    EXPECT_EQ(size, patch.width);
-    EXPECT_EQ(size, patch.height);
+    ASSERT_EQ(1u, heard.size()) << "rewritten hears of each texture written";
+    const Heard& one = heard.front();
+    EXPECT_EQ(uri, one.target.uri);
+    EXPECT_EQ(-1, one.target.layer);
+    EXPECT_EQ(size, one.target.width);
+    EXPECT_EQ(size, one.target.height);
     const RectI written(dab.x1 - band, dab.y1 - band, dab.x2 + band, dab.y2 + band);
-    EXPECT_EQ(written, patch.rect);
-    ASSERT_TRUE(bool(patch.rgba));
-    EXPECT_EQ(std::size_t(written.width()) * std::size_t(written.height()) * 4, patch.rgba->size());
-    ASSERT_EQ(1u, heard.size()) << "the listeners hear of the patch";
-    EXPECT_EQ(patch.rect, heard.front().rect);
+    EXPECT_EQ(written, one.rect);
+    EXPECT_EQ(std::size_t(written.width()) * std::size_t(written.height()) * 4, one.rgba.size());
 
     const LiveTextureBufferConstPtr held = store.find(uri);
     ASSERT_TRUE(bool(held));
@@ -2299,6 +2313,12 @@ TEST_F(LiveTextureTest, PatchingAFrozenTextureRewritesOnlyTheDabAndItsFillBand)
             const float* texel = row + 4 * x;
             const bool inDab = (x >= dab.x1) && (x < dab.x2) && (y >= dab.y1) && (y < dab.y2);
             const bool inBand = !inDab && (x >= written.x1) && (x < written.x2) && (y >= written.y1) && (y < written.y2);
+            if (inDab || inBand) {
+                const float* heardTexel = one.rgba.data() + (std::size_t(y - written.y1) * std::size_t(written.width()) + std::size_t(x - written.x1)) * 4;
+                for (int c = 0; c < 4; ++c) {
+                    EXPECT_EQ(texel[c], heardTexel[c]) << "rewritten hears the texels written " << x << ", " << y << ", channel " << c;
+                }
+            }
             if (inDab) {
                 EXPECT_EQ(1.f, texel[0]) << "dab texel " << x << ", " << y;
                 EXPECT_EQ(1.f, texel[3]) << "dab texel " << x << ", " << y;
@@ -2319,11 +2339,11 @@ TEST_F(LiveTextureTest, PatchingAFrozenTextureRewritesOnlyTheDabAndItsFillBand)
         }
     }
 
-    store.removePatchListener(listener);
     store.thaw(node);
     EXPECT_FALSE(store.getFrozen(node, &frozen));
-    EXPECT_TRUE(store.patchFrozen(node, 1., 0, true, dab, render).empty()) << "a thawed node is not patched";
-    EXPECT_EQ(1u, heard.size()) << "a removed listener hears nothing";
+    EXPECT_EQ(0u, store.rewriteFrozen(node, 1., 0, true, dab, render, rewritten)) << "a thawed node is not rewritten";
+    EXPECT_EQ(1u, heard.size()) << "nothing written, nothing heard";
+    EXPECT_TRUE(store.getFrozenTargets(node, 1., 0, true).empty());
 }
 
 TEST_F(LiveTextureTest, TheBudgetKeepsATextureAStrokePaintsInPlace)
@@ -2359,23 +2379,23 @@ TEST_F(LiveTextureTest, TheBudgetKeepsATextureAStrokePaintsInPlace)
     store.freeze(node, hash);
 
     const RectI dab(4, 4, 6, 6);
-    const LiveTextureStore::PatchRender render = [](int /*tile*/, const std::string& /*layer*/, const RectI& rect, std::vector<float>* rgba) {
+    const LiveTextureStore::TexelRender render = [](int /*tile*/, const std::string& /*layer*/, const RectI& rect, std::vector<float>* rgba) {
         rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 1.f);
 
         return true;
     };
-    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size());
+    EXPECT_EQ(1u, store.rewriteFrozen(node, 1., 0, true, dab, render));
 
     // Another texture prepared since, as a second viewer would, leaves the painted one the coldest.
     store.insert(other, otherBuffer);
     store.setByteBudget(1);
     EXPECT_TRUE(store.contains(painted)) << "the texture being painted is not evicted";
-    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size()) << "later dabs still reach it";
+    EXPECT_EQ(1u, store.rewriteFrozen(node, 1., 0, true, dab, render)) << "later dabs still reach it";
     EXPECT_TRUE(store.thaw(node)) << "every dab reached the texture";
 
     store.freeze(node, hash);
-    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size());
+    EXPECT_EQ(1u, store.rewriteFrozen(node, 1., 0, true, dab, render));
     store.clear();
-    EXPECT_TRUE(store.patchFrozen(node, 1., 0, true, dab, render).empty());
+    EXPECT_EQ(0u, store.rewriteFrozen(node, 1., 0, true, dab, render));
     EXPECT_FALSE(store.thaw(node)) << "a painted texture gone mid-stroke leaves the stroke incomplete";
 }

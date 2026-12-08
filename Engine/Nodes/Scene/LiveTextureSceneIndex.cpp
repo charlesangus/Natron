@@ -185,6 +185,22 @@ usdTextureType()
     return token;
 }
 
+// The value type of a MaterialX image node's output, which its id ends with, or empty when type is
+// no MaterialX image node.
+std::string
+materialXImageType(const TfToken& type)
+{
+    const std::string& id = type.GetString();
+    for (const char* prefix : { "ND_image_", "ND_tiledimage_" }) {
+        const std::size_t length = std::strlen(prefix);
+        if (id.compare(0, length, prefix) == 0) {
+            return id.substr(length);
+        }
+    }
+
+    return std::string();
+}
+
 // The parameter naming the file a node of type reads, null for a type that reads none.
 const TfToken*
 fileParameter(const TfToken& type)
@@ -199,8 +215,15 @@ fileParameter(const TfToken& type)
         { TfToken("ImageNormalMap"), TfToken("tangent_space_normal_texture") },
     };
     const std::map<TfToken, TfToken>::const_iterator found = files.find(type);
+    if (found != files.end()) {
+        return &found->second;
+    }
+    static const TfToken materialXFile("file");
+    if (!materialXImageType(type).empty()) {
+        return &materialXFile;
+    }
 
-    return (found == files.end()) ? nullptr : &found->second;
+    return nullptr;
 }
 
 // The Cycles image nodes whose colour space and alpha are their own sockets, not the
@@ -218,6 +241,7 @@ isCyclesTextureType(const TfToken& type)
 
 VtValue
 missingOutput(const GfVec4f& colour,
+              const TfToken& textureType,
               const TfToken& output)
 {
     static const TfToken rgb("rgb");
@@ -226,6 +250,25 @@ missingOutput(const GfVec4f& colour,
     static const TfToken alpha("alpha");
     static const char* const channels = "rgba";
 
+    const std::string imageType = materialXImageType(textureType);
+    if (!imageType.empty()) {
+        if (output != out) {
+            return VtValue();
+        }
+        if (imageType == "float") {
+            return VtValue(colour[0]);
+        }
+        if (imageType == "vector2") {
+            return VtValue(GfVec2f(colour[0], colour[1]));
+        }
+        if ((imageType == "color4") || (imageType == "vector4")) {
+            return VtValue(colour);
+        }
+        if ((imageType == "color3") || (imageType == "vector3")) {
+            return VtValue(GfVec3f(colour[0], colour[1], colour[2]));
+        }
+        return VtValue();
+    }
     if ((output == rgb) || (output == color) || (output == out)) {
         return VtValue(GfVec3f(colour[0], colour[1], colour[2]));
     }
@@ -252,6 +295,7 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
     static const TfToken normalInput("normal");
 
     const GfVec4f colour(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
+    const TfToken textureType = network->GetNodeType(texture);
 
     for (const TfToken& node : network->GetNodeNames()) {
         if (node == texture) {
@@ -263,7 +307,7 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
             VtValue value;
             for (const HdMaterialNetworkInterface::InputConnection& connection : connections) {
                 if (connection.upstreamNodeName == texture) {
-                    value = missingOutput(colour, connection.upstreamOutputName);
+                    value = missingOutput(colour, textureType, connection.upstreamOutputName);
                 } else {
                     kept.push_back(connection);
                 }
@@ -338,7 +382,18 @@ filterNetwork(HdMaterialNetworkInterface* network,
         }
         const LiveTextureBufferConstPtr buffer = holds.get(network->GetMaterialPrimPath(), node, uri);
         if (buffer) {
-            network->SetNodeParameterValue(node, *parameter, text ? VtValue(buffer->getFilePath()) : VtValue(SdfAssetPath(uri, buffer->getFilePath())));
+            const VtValue path = text ? VtValue(buffer->getFilePath()) : VtValue(SdfAssetPath(uri, buffer->getFilePath()));
+            if (!materialXImageType(type).empty()) {
+                // The buffer already holds working-space values, so a colour space authored on the
+                // file would convert them a second time.
+                HdMaterialNetworkInterface::NodeParamData data = network->GetNodeParameterData(node, *parameter);
+                data.value = path;
+                data.colorSpace = TfToken();
+                network->DeleteNodeParameter(node, *parameter);
+                network->SetNodeParameterData(node, *parameter, data);
+            } else {
+                network->SetNodeParameterValue(node, *parameter, path);
+            }
             if (native) {
                 network->SetNodeParameterValue(node, cyclesColourSpace, VtValue(std::string(raw.GetString())));
                 network->SetNodeParameterValue(node, alphaType, VtValue(std::string(channelPacked.GetString())));

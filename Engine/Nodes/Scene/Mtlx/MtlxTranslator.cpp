@@ -460,12 +460,38 @@ public:
             for (auto it = translation.network.nodes.begin(); it != translation.network.nodes.end();) {
                 it = it->second.foldedOnly ? translation.network.nodes.erase(it) : std::next(it);
             }
+            if (_backend.prunesUnusedNodes() && !translation.network.terminals.empty()) {
+                pruneUnreachable(&translation.network);
+            }
             translation.approximations = std::move(_approximations);
         }
         return translation;
     }
 
 private:
+    static void pruneUnreachable(MtlxNetwork* network)
+    {
+        std::set<std::string> reached;
+        std::vector<std::string> pending;
+        for (const auto& terminal : network->terminals) {
+            pending.push_back(terminal.second.node);
+        }
+        while (!pending.empty()) {
+            const std::string name = std::move(pending.back());
+            pending.pop_back();
+            const auto node = network->nodes.find(name);
+            if (node == network->nodes.end() || !reached.insert(name).second) {
+                continue;
+            }
+            for (const auto& connection : node->second.connections) {
+                pending.push_back(connection.second.node);
+            }
+        }
+        for (auto it = network->nodes.begin(); it != network->nodes.end();) {
+            it = reached.count(it->first) ? std::next(it) : network->nodes.erase(it);
+        }
+    }
+
     void report(MtlxUntranslatable::Reason reason, const std::string& node, const std::string& nodeDef, const std::string& detail)
     {
         const std::string key = std::to_string(static_cast<int>(reason)) + '\n' + node + '\n' + nodeDef;
@@ -878,13 +904,7 @@ private:
     void mapTerminal(const std::string& name, const MtlxConnection& connection)
     {
         MtlxTerminal kind;
-        if (name == "surface") {
-            kind = MtlxTerminal::Surface;
-        } else if (name == "displacement") {
-            kind = MtlxTerminal::Displacement;
-        } else if (name == "volume") {
-            kind = MtlxTerminal::Volume;
-        } else {
+        if (!mtlxTerminalKind(name, &kind)) {
             reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node, "unknown terminal '" + name + "'");
             return;
         }
@@ -1191,7 +1211,25 @@ MtlxTranslator::translate(HdMaterialNetworkInterface* network) const
     for (const TfToken& terminal : network->GetTerminalNames()) {
         session.translateTerminal(terminal, _library.document());
     }
-    return session.finish();
+    MtlxTranslation translation = session.finish();
+    translation.authored = authoredTerminals(network);
+    return translation;
+}
+
+std::set<MtlxTerminal>
+MtlxTranslator::authoredTerminals(const HdMaterialNetworkInterface* network)
+{
+    std::set<MtlxTerminal> kinds;
+    if (!network) {
+        return kinds;
+    }
+    for (const TfToken& terminal : network->GetTerminalNames()) {
+        MtlxTerminal kind;
+        if (mtlxTerminalKind(terminal.GetString(), &kind)) {
+            kinds.insert(kind);
+        }
+    }
+    return kinds;
 }
 
 MtlxTranslation
@@ -1207,7 +1245,7 @@ MtlxTranslator::translateInPlace(HdMaterialNetworkInterface* network) const
 MtlxNetwork
 MtlxTranslator::renderedNetwork(const MtlxTranslation& translation) const
 {
-    return translation.translated() ? translation.network : _backend.fallback();
+    return translation.translated() ? translation.network : _backend.fallbackFor(translation.authored);
 }
 
 void

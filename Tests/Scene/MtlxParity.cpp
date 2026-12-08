@@ -376,7 +376,7 @@ describe(const Comparison& comparison)
         return comparison.error;
     }
     std::ostringstream stream;
-    stream << "largest difference " << comparison.maxAbsDiff << " at (" << comparison.x << ", " << comparison.y << ") channel " << comparison.channel << ": reference " << comparison.reference << ", candidate " << comparison.candidate;
+    stream << comparison.pixelsOver << " pixels beyond the tolerance, largest difference " << comparison.maxAbsDiff << " at (" << comparison.x << ", " << comparison.y << ") channel " << comparison.channel << ": reference " << comparison.reference << ", candidate " << comparison.candidate;
     const struct {
         const char* name;
         const float* values;
@@ -397,7 +397,8 @@ Comparison
 compareImages(const Image& reference,
               const Image& candidate,
               int channels,
-              double tolerance)
+              double tolerance,
+              int strayPixels)
 {
     Comparison result;
     if (reference.pixels.empty() || candidate.pixels.empty()) {
@@ -421,6 +422,7 @@ compareImages(const Image& reference,
     }
     for (int y = 0; y < reference.height; ++y) {
         for (int x = 0; x < reference.width; ++x) {
+            bool over = false;
             for (int c = 0; c < channels; ++c) {
                 const float r = reference.at(x, y, c);
                 const float k = candidate.at(x, y, c);
@@ -428,6 +430,7 @@ compareImages(const Image& reference,
                 if (std::isnan(r) || std::isnan(k)) {
                     diff = (std::isnan(r) && std::isnan(k)) ? 0. : std::numeric_limits<double>::infinity();
                 }
+                over = over || !(diff <= tolerance);
                 if ((diff > result.maxAbsDiff) || ((x == 0) && (y == 0) && (c == 0))) {
                     result.maxAbsDiff = diff;
                     result.x = x;
@@ -437,6 +440,7 @@ compareImages(const Image& reference,
                     result.candidate = k;
                 }
             }
+            result.pixelsOver += over ? 1 : 0;
         }
     }
     result.referenceChannels = std::min(reference.channels, 4);
@@ -447,7 +451,7 @@ compareImages(const Image& reference,
     for (int c = 0; c < result.candidateChannels; ++c) {
         result.candidatePixel[c] = candidate.at(result.x, result.y, c);
     }
-    result.ok = (result.maxAbsDiff <= tolerance);
+    result.ok = (result.pixelsOver <= strayPixels);
 
     return result;
 }
@@ -458,6 +462,14 @@ Tolerances::of(const std::string& nodeDef) const
     std::map<std::string, double>::const_iterator it = perNode.find(nodeDef);
 
     return (it == perNode.end()) ? fallback : it->second;
+}
+
+int
+Tolerances::strayPixelsOf(const std::string& nodeDef) const
+{
+    std::map<std::string, int>::const_iterator it = strayPixels.find(nodeDef);
+
+    return (it == strayPixels.end()) ? 0 : it->second;
 }
 
 struct ReferenceEvaluator::Implementation {
@@ -806,9 +818,14 @@ compareThroughUSDRender(ReferenceEvaluator& evaluator,
 
         return result;
     }
+    if (tolerances.negativeShownAsZero) {
+        for (float& value : reference.pixels) {
+            value = std::max(value, 0.f);
+        }
+    }
     const int channels = (reference.channels < 3) ? reference.channels : 3;
 
-    return compareImages(reference, candidate, channels, tolerances.of(parityCase.nodeDef));
+    return compareImages(reference, candidate, channels, tolerances.of(parityCase.nodeDef), tolerances.strayPixelsOf(parityCase.nodeDef));
 }
 } // namespace MtlxParity
 

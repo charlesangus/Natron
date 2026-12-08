@@ -1,0 +1,114 @@
+{
+  "exceptions": {
+    "ND_cellnoise2d_float": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
+    "ND_cellnoise3d_float": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
+    "ND_fractal3d_color3": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_color3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_color4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_color4FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_float": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_vector2": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_vector2FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_vector3": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_vector3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_vector4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_fractal3d_vector4FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_color3": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_color3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_color4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_color4FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_float": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_vector2": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_vector2FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_vector3": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_vector3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_vector4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise2d_vector4FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_color3": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_color3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_color4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_color4FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_float": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_vector2": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_vector2FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_vector3": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_vector3FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_vector4": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_noise3d_vector4FA": "MoonRay's own Perlin noise (NOISE_perlinFractal3D) has other gradients and another hash than MaterialX's, so the pattern differs everywhere",
+    "ND_randomcolor_float": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
+    "ND_randomcolor_integer": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
+    "ND_randomfloat_float": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
+    "ND_randomfloat_integer": "MoonRay hashes the cell or seed through its noise permutation table, not MaterialX's Jenkins hash, so every value differs",
+    "ND_reflect_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
+    "ND_refract_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
+    "ND_smoothstep_color3": "with low above high, MoonRay swaps them and returns 1 minus the curve; MaterialX returns 1 for an input at or above high and 0 at or below low before any curve",
+    "ND_unifiednoise2d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
+    "ND_unifiednoise3d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
+    "ND_worleynoise2d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
+    "ND_worleynoise2d_vector2": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
+    "ND_worleynoise2d_vector3": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
+    "ND_worleynoise3d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
+    "ND_worleynoise3d_vector2": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
+    "ND_worleynoise3d_vector3": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's"
+  },
+  "caseExceptions": {
+    "ND_tiledhexagons_color3": {
+      "cases": ["non-default inputs"],
+      "reason": "with staggered on, the reference's hexagon nodegraph takes the square root of a sum that is negative inside the shape, which is undefined in GLSL, so the staggered reference draws no hexagon at any pixel; with staggered off both renderers agree"
+    }
+  },
+  "strayPixels": {
+    "ND_splitlr_color3": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_color4": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_float": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_vector2": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_vector3": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splitlr_vector4": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_color3": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_color4": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_float": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_vector2": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_vector3": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_splittb_vector4": {
+      "pixels": 32,
+      "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_tiledcircles_color3": {
+      "pixels": 1,
+      "reason": "with staggered on, one pixel centre lies within 4e-6 of a circle's squared radius, where the single-precision texture coordinate of MoonRay's camera ray and the reference's interpolated one round to opposite sides of the edge"
+    }
+  }
+}

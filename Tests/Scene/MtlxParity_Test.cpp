@@ -208,3 +208,25 @@ TEST(MtlxParity, CompareImagesReportsTheLargestDifference)
     smaller.pixels.resize(2);
     EXPECT_FALSE(MtlxParity::compareImages(reference, smaller, 1, 1e-5).error.empty());
 }
+
+TEST(MtlxParity, StrayPixelsAllowOnlyThatManyPixelsBeyondTheTolerance)
+{
+    MtlxParity::Image reference;
+    reference.width = 2;
+    reference.height = 2;
+    reference.channels = 2;
+    reference.pixels = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+    MtlxParity::Image candidate = reference;
+    candidate.pixels[0] = 0.5f;
+    candidate.pixels[1] = 0.5f;
+    candidate.pixels[5] = 0.25f;
+
+    EXPECT_EQ(2, MtlxParity::compareImages(reference, candidate, 2, 1e-5).pixelsOver);
+    EXPECT_FALSE(MtlxParity::compareImages(reference, candidate, 2, 1e-5, 1).ok);
+    EXPECT_TRUE(MtlxParity::compareImages(reference, candidate, 2, 1e-5, 2).ok);
+
+    MtlxParity::Tolerances tolerances;
+    tolerances.strayPixels["ND_splittb_float"] = 32;
+    EXPECT_EQ(32, tolerances.strayPixelsOf("ND_splittb_float"));
+    EXPECT_EQ(0, tolerances.strayPixelsOf("ND_splitlr_float"));
+}

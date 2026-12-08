@@ -59,10 +59,15 @@ set(_natron_long_suite_timeouts
     # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
     # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
     MtlxParityCyclesTest 1800
+    # One variant per MoonRay node family, twice, at about 0.85 s a card on a quiet runner; the full
+    # sweep (NATRON_MTLX_PARITY_FULL=1) of about 1400 cards took 1171 s.
+    MtlxParityMoonRayTest 900
     # Debug: about 50 s alone and past 300 s beside other suites, one Cycles render per family.
     USDRenderCyclesMtlxMathTest 900
     # Debug: about 105 s alone.
     USDRenderCyclesMtlxSurfacesTest 900
+    # About 42 s alone for its 48 sphere renders, about four times that beside other suites.
+    USDRenderMoonRayMtlxSurfacesTest 900
     # Debug under load: every case renders the chain several times, and one pass of the suite
     # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
     # attaches, which also trips the cases' wall-clock guards.
@@ -184,6 +189,18 @@ else()
     set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 endif()
 
+# The MoonRay parity sweep renders a card per case through MaterialX's GLSL reference and MoonRay; a
+# build without MoonRay skips it, so only a bundled one may require it.
+if(NOT "MtlxParityMoonRayTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParityMoonRayTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+if(NATRON_MOONRAY_BUNDLED)
+    set_tests_properties(MtlxParityMoonRayTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1;NATRON_TEST_REQUIRE_MOONRAY=1")
+else()
+    set_tests_properties(MtlxParityMoonRayTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+endif()
+
 # The USD read MaterialX suite includes a Storm render that needs a GL context and would otherwise pass by skipping.
 if(NOT "USDReadMtlxTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
     message(FATAL_ERROR "SuiteProperties.cmake: 'USDReadMtlxTest' is not a registered test; "
@@ -199,7 +216,7 @@ if(NATRON_MOONRAY_BUNDLED)
             USDRenderMoonRayEveryShader1Test USDRenderMoonRayEveryShader2Test USDRenderMoonRayEveryShader3Test
             USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest
             USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest
-            USDRenderMoonRayMtlxShadersTest)
+            USDRenderMoonRayMtlxShadersTest USDRenderMoonRayMtlxTest MtlxCoverage)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")

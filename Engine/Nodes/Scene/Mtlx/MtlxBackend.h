@@ -230,6 +230,12 @@ enum class MtlxTerminal {
 };
 
 /**
+ * @brief The terminal a Hydra material terminal name (surface, displacement, volume) stands for, false
+ * for any other name.
+ **/
+bool mtlxTerminalKind(const std::string& name, MtlxTerminal* kind);
+
+/**
  * @brief What a renderer can take from a MaterialX network, as a table of nodedef mappings.
  *
  * Nodedef names are qualified (namespace:name) when the nodedef sits in a namespace. A rejected
@@ -268,6 +274,20 @@ public:
     void setFallback(MtlxNetwork network);
 
     /**
+     * @brief Makes the translated network drop every native node no terminal reaches. For a backend
+     * whose expansions add nodes for outputs that nothing reads.
+     **/
+    void setPrunesUnusedNodes(bool prune)
+    {
+        _prunesUnusedNodes = prune;
+    }
+
+    bool prunesUnusedNodes() const
+    {
+        return _prunesUnusedNodes;
+    }
+
+    /**
      * @brief Makes a translated network that has terminal also carry the material config key set
      * to value, unless the material already sets that key.
      **/
@@ -293,6 +313,14 @@ public:
 
     virtual MtlxNetwork fallback() const;
 
+    /**
+     * @brief fallback() cut down to the shape of a material whose terminals are authored: its surface
+     * terminal, plus each other terminal of an authored kind, with the nodes those reach. A renderer
+     * may need a terminal the material relies on (a volume prim's volume shader), while one the
+     * material never had would change how the fallback renders on its geometry.
+     **/
+    MtlxNetwork fallbackFor(const std::set<MtlxTerminal>& authored) const;
+
 private:
     std::string _context;
     std::map<std::string, MtlxNodeMapping> _mappings;
@@ -300,6 +328,7 @@ private:
     std::map<MtlxTerminal, std::string> _terminals;
     std::map<MtlxTerminal, std::map<std::string, PXR_NS::VtValue>> _terminalConfig;
     MtlxNetwork _fallback;
+    bool _prunesUnusedNodes = false;
 };
 
 NATRON_NAMESPACE_EXIT

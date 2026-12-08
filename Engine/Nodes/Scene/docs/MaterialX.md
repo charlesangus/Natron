@@ -224,4 +224,143 @@ default. Set `NATRON_MTLX_PARITY_FULL=1` to run every variant; that takes about 
 
 ### MoonRay
 
-Coverage is listed here as the MoonRay backend is added.
+MoonRay materials are translated to MoonRay shaders and built by the MoonRay delegate in the
+progressive viewer and in USDRender, the same way. MoonRay has no closure-level shaders, so a
+surface shader is mapped straight onto a `DwaBaseMaterial`, input by input, rather than built
+from closures.
+
+**Translated**
+
+- **Surfaces:** `open_pbr_surface`, `standard_surface`, `UsdPreviewSurface`, `gltf_pbr`,
+  `disney_principled` and `surface_unlit` map onto `DwaBaseMaterial`, as do the lama lobes it can
+  express (diffuse, conductor, dielectric, subsurface, translucent, sheen and emission) combined by
+  `surface`. An input the material cannot express is dropped or approximated, as listed below.
+- **Patterns:** every `ND_*` map shader MoonRay ships is passed through with its id unchanged, so
+  the noise, maths, logic, colour, geometry and texture nodes follow MaterialX's definitions. The
+  shipped shaders that cannot run as their node are left out (see Not translated), and `inside`
+  and `outside` run each other's shader, since MoonRay's compute the reverse of MaterialX's.
+  A node the library implements as a nodegraph is expanded into those, so the nodes of the
+  standard library not listed under Not translated work wherever their parts do. Where MoonRay's
+  shader computes something else than MaterialX's definition and the library has a nodegraph for
+  the node, the nodegraph is used instead: `range`, `colorcorrect`, `trianglewave`,
+  `tiledcircles`, `tiledhexagons`, and the color4 forms of the Adobe RGB and Display P3
+  transforms.
+- **Expansions:** MoonRay maps have one output, so `separate2`, `separate3` and `separate4` become
+  one `extract` per connected output. `dot` nodes are removed and their links joined, and an
+  unconnected `dot` becomes a constant of its type. `normalmap` feeds the material's normal input.
+  MoonRay's `switch` stops at `in5`, so a constant `which` that selects `in6` to `in10` has that
+  input moved to `in1`. The worley `style` input is dropped at its default, the distance style,
+  which is the only one MoonRay's worley noise has. Matrix values are passed in single precision,
+  and `transformmatrix` of a vector3 by a matrix44 or a vector2 by a matrix33 runs MoonRay's
+  vector4 or vector3 transform on the point (x, y, z, 1) or (x, y, 1), since its own forms drop the
+  matrix's translation row,
+  and the `amount` of `hsvadjust` on color4 and the inputs of `mix` on vector2 with a vector2 mix
+  are widened to the width MoonRay's shaders declare.
+  `rotate2d` and `rotate3d` get their `amount` negated, since MoonRay turns the other way;
+  `cloverleaf` gets its `center` doubled, since MoonRay centres the leaves on half of it; and
+  `ramptb`, `splittb` and `ramp4` get their top and bottom values swapped, since MoonRay puts the
+  top ones at v = 0. A connected `amount` or `center` goes through a `multiply`.
+  `texcoord` on vector2 goes through a `multiply` by (1, -1), since MoonRay's gives (u, -v); with
+  no `multiply_vector2` shader installed it is not translated. `fract` becomes `in` minus
+  `floor(in)`, as MoonRay has no shader for it. The color3 forms of `lin_adobergb_to_lin_rec709`,
+  `adobergb_to_lin_rec709`, `lin_displayp3_to_lin_rec709` and `srgb_displayp3_to_lin_rec709`
+  apply MaterialX's matrix as three `dotproduct` nodes, after MoonRay's own Adobe RGB or sRGB
+  transfer function where the node has one, since MoonRay's shaders skip or transpose the matrix.
+- **Displacement:** `displacement` with a float becomes a `NormalDisplacement`, its scale the
+  height multiplier. With a vector it becomes a `VectorDisplacement` read in tangent, binormal,
+  normal order; a connected scale on it cannot be translated, since its factor takes no connection.
+- **Volume:** `volume` becomes a `BaseVolume`. `absorption_vdf` sets its attenuation colour and
+  `anisotropic_vdf` its extinction, albedo and anisotropy; `uniform_edf` sets its emission, and
+  `multiply` of a VDF or EDF by a float scales the attenuation or the emission. `anisotropic_vdf`
+  needs constant absorption and scattering, since the albedo is the scattering over their sum.
+  A volume material that cannot be translated falls back to a `BaseVolume` that glows magenta
+  without scattering or attenuating, so the volume shows the fallback colour too.
+- **Textures:** an `image` or `tiledimage` node reads a `natron://` live texture as it reads a
+  file, and pointing it at another source re-renders the material.
+
+**Not translated.** These nodes have no MoonRay mapping, so a material using one falls back to
+magenta (see Magenta fallback). The list is the one in
+`Tests/fixtures/mtlx/coverage-moonray.json`.
+
+- Build a material node; shader-typed values have no mapping and terminals are routed by the core: `ND_lama_surface`, `ND_surfacematerial`, `ND_volumematerial`.
+- MoonRay has no closure shaders; only the lama lobes a DwaBaseMaterial stands for translate: `ND_add_bsdf`, `ND_add_edf`, `ND_add_vdf`, `ND_burley_diffuse_bsdf`, `ND_chiang_hair_absorption_from_color`, `ND_chiang_hair_bsdf`, `ND_chiang_hair_roughness`, `ND_conductor_bsdf`, `ND_conical_edf`, `ND_deon_hair_absorption_from_melanin`, `ND_dielectric_bsdf`, `ND_generalized_schlick_bsdf`, `ND_generalized_schlick_edf`, `ND_layer_bsdf`, `ND_layer_vdf`, `ND_measured_edf`, `ND_mix_bsdf`, `ND_mix_edf`, `ND_mix_vdf`, `ND_multiply_bsdfC`, `ND_multiply_bsdfF`, `ND_multiply_edfC`, `ND_multiply_vdfC`, `ND_oren_nayar_diffuse_bsdf`, `ND_sheen_bsdf`, `ND_subsurface_bsdf`, `ND_translucent_bsdf`.
+- Convolution; MoonRay maps cannot sample their neighbours: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`, `ND_heighttonormal_vector3`.
+- DwaBaseMaterial's iridescence is an artistic hue ramp, not a thin film: `ND_lama_iridescence`.
+- DwaBaseMaterial's specular has no generalized Schlick reflectance curve: `ND_lama_generalized_schlick`.
+- Flake procedurals have no MoonRay shader: `ND_flake2d`, `ND_flake3d`.
+- The nodegraph needs ifequal on integers, which MoonRay has no shader for: `ND_standard_surface_to_gltf_pbr`.
+- The nodegraph needs viewdirection, which MoonRay has no shader for: `ND_gooch_shade`.
+- Lama combiners; MoonRay has no closure shaders to compose, and a DwaBaseMaterial's lobes are fixed: `ND_lama_add_bsdf`, `ND_lama_add_edf`, `ND_lama_layer_bsdf`, `ND_lama_mix_bsdf`, `ND_lama_mix_edf`.
+- Light shaders are not material nodes; Hydra lights are separate prims: `ND_directional_light`, `ND_light`, `ND_point_light`, `ND_spot_light`.
+- Matrices have no MoonRay shader attribute type: `ND_creatematrix_vector3_matrix33`, `ND_creatematrix_vector3_matrix44`, `ND_creatematrix_vector4_matrix44`, `ND_extract_matrix33`, `ND_extract_matrix44`, `ND_ifequal_matrix33`, `ND_ifequal_matrix33B`, `ND_ifequal_matrix33I`, `ND_ifequal_matrix44`, `ND_ifequal_matrix44B`, `ND_ifequal_matrix44I`, `ND_ifgreater_matrix33`, `ND_ifgreater_matrix33I`, `ND_ifgreater_matrix44`, `ND_ifgreater_matrix44I`, `ND_ifgreatereq_matrix33`, `ND_ifgreatereq_matrix33I`, `ND_ifgreatereq_matrix44`, `ND_ifgreatereq_matrix44I`, `ND_switch_matrix33`, `ND_switch_matrix33I`, `ND_switch_matrix44`, `ND_switch_matrix44I`.
+- They mix whole shaders; a DwaBaseMaterial cannot blend two materials: `ND_mix_displacementshader`, `ND_mix_surfaceshader`, `ND_mix_volumeshader`.
+- MoonRay has no integer or boolean map shader for these: `ND_add_integer`, `ND_convert_boolean_integer`, `ND_convert_integer_boolean`, `ND_ifequal_boolean`, `ND_ifequal_booleanB`, `ND_ifequal_booleanI`, `ND_ifequal_integer`, `ND_ifequal_integerB`, `ND_ifequal_integerI`, `ND_ifgreater_boolean`, `ND_ifgreater_booleanI`, `ND_ifgreater_integer`, `ND_ifgreater_integerI`, `ND_ifgreatereq_boolean`, `ND_ifgreatereq_booleanI`, `ND_ifgreatereq_integer`, `ND_ifgreatereq_integerI`, `ND_logical_and`, `ND_logical_not`, `ND_logical_or`, `ND_logical_xor`, `ND_subtract_integer`.
+- MoonRay has no ND_artistic_ior shader: `ND_artistic_ior`.
+- MoonRay has no ND_blackbody shader: `ND_blackbody`.
+- MoonRay has no ND_fractal2d shader, and its nodegraph needs one: `ND_fractal2d_color3`, `ND_fractal2d_color3FA`, `ND_fractal2d_color4`, `ND_fractal2d_color4FA`, `ND_fractal2d_float`, `ND_fractal2d_vector2`, `ND_fractal2d_vector2FA`, `ND_fractal2d_vector3`, `ND_fractal2d_vector3FA`, `ND_fractal2d_vector4`, `ND_fractal2d_vector4FA`.
+- MoonRay has no ND_viewdirection shader: `ND_viewdirection_vector3`.
+- MoonRay shader attributes take a string or a filename as a value, never from a connection: `ND_UsdPrimvarReader_filename`, `ND_UsdPrimvarReader_string`, `ND_constant_filename`, `ND_constant_string`, `ND_dot_filename`, `ND_dot_string`, `ND_geompropvalueuniform_filename`, `ND_geompropvalueuniform_string`.
+- OSL-only closure; MoonRay takes no OSL shader nodes from MaterialX: `ND_osl_set_ci`.
+- MoonRay's DSO for it does not load, as it references an attribute key it does not define: `ND_exp_vector4`, `ND_remap_color4`, and `ND_range_color4`, whose nodegraph needs `ND_remap_color4`.
+- MoonRay's constant shader samples no boolean value, and mcrt crashes on it: `ND_constant_boolean`.
+- MoonRay builds these as `mix_color3_color3`, so the fourth channel is lost: `ND_mix_color4_color4`, `ND_mix_vector4_vector4`.
+- Worley noise in the solid cell style (`style` 1); MoonRay's worley noise has only the distance style: `worleynoise2d`, `worleynoise3d`, and `unifiednoise2d` and `unifiednoise3d` of the worley type.
+
+A raw closure network wired by hand (`dielectric_bsdf`, `layer` and the like) is one of the
+closure nodes above: it falls back with a warning naming the first closure.
+
+**Approximated inputs.** Every input below is read by `DwaBaseMaterial` in some other way than
+the surface shader defines it. Set away from its default it gets the approximation note (see
+Approximations). Inputs a `DwaBaseMaterial` has no use for (normals, tangents) are dropped
+without a note; a shading normal reaches it only through a `normalmap`, and a normal map's scale
+other than 1, or a connected one, is approximate.
+
+- *standard_surface*: `specular_color` (the metal's edge colour; dielectric reflection has no
+  colour); `specular_anisotropy`, `coat_anisotropy`, `coat_rotation` (a different stretch curve;
+  the clearcoat is isotropic); `transmission_depth`, `transmission_scatter`,
+  `transmission_scatter_anisotropy` (refraction has no interior volume);
+  `transmission_dispersion` (MoonRay's dispersion model differs); `subsurface` (scattering is
+  full or none, so a partial weight shortens the radius); `subsurface_anisotropy` (isotropic);
+  `sheen` (modelled as fuzz); `coat_color` (tints what lies under the coat); `coat_affect_color`,
+  `coat_affect_roughness`; `thin_film_thickness` and `thin_film_IOR` (iridescence is a hue ramp,
+  not a thin film).
+- *open_pbr_surface*: the same set under OpenPBR's names (`specular_roughness_anisotropy`,
+  `coat_roughness_anisotropy`, `transmission_dispersion_scale` and
+  `transmission_dispersion_abbe_number`, `subsurface_weight`, `subsurface_scatter_anisotropy`),
+  plus `coat_darkening` and `thin_film_weight`.
+- *UsdPreviewSurface*: `useSpecularWorkflow` and `specularColor` (the workflow turns metallic off
+  and the luminance of the colour becomes the reflectance; the colour is lost); `opacityMode`
+  (presence always cuts out); `displacement` (a separate terminal) and `occlusion` (MoonRay
+  computes its own).
+- *gltf_pbr*: `occlusion`, `specular_color`, `thickness`, `attenuation_distance` and
+  `attenuation_color` (dropped); `iridescence`, `iridescence_ior`, `iridescence_thickness` (no
+  thin film); `sheen_color` (fuzz is shown at full weight unless the colour is black);
+  `anisotropy_strength`; `dispersion`.
+- *disney_principled*: `anisotropic`, `specularTint` (reflection has no colour), `sheen` (fuzz),
+  `clearcoat` and `clearcoatGloss` (a different lobe; one minus it), `subsurface` and
+  `subsurfaceDistance`.
+- *lama conductor*: `IOR` and `extinction` in scientific mode (the reflectance at normal
+  incidence; the edge stays white), `anisotropy`. *lama dielectric*: `reflectionTint`,
+  `anisotropy` and the interior volume inputs (`absorptionColor`, `absorptionRadius`,
+  `scatterColor`, `scatterAnisotropy`). *lama diffuse* and *lama translucent*:
+  `energyCompensation`. *lama sheen*: `roughness`. *lama subsurface*: `sssMode`, `sssIOR`,
+  `sssAnisotropy`, `sssBleed`, `sssFollowTopology`, `sssSubset`, `sssContinuationRays`, `mode`
+  and `albedoInversionMethod`; a connected `sssRadius` keeps the colour but loses its scale.
+- *surface_unlit*: `transmission` and `transmission_color` (no transparency that does not refract).
+- *multiply of a VDF or EDF*: a weight that is not a constant.
+- *switch*: a connected `which`, while `in6` to `in10` are 0 and unconnected (MaterialX gives 0
+  from `which` 5 on, MoonRay gives `in1`). With any of them set or connected the node is not
+  translated.
+
+The per-input tables are in `Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.cpp`; each row names the
+`DwaBaseMaterial` attribute, the conversion and whether it is approximate.
+
+**Differences that stay.** All of them, with the reason for each, are listed in
+`Tests/fixtures/mtlx/parity-exceptions-moonray.json`. Among them: MoonRay's noise, cell noise, random and
+worley shaders hash and place their features their own way, so the patterns differ everywhere;
+`smoothstep` with `low` above `high` returns one minus the curve; `splitlr` and `splittb` step
+hard where MaterialX anti-aliases the edge, which changes only the pixels along it.
+
+The parity check over the translated nodes (`MtlxParityMoonRayTest`) runs one variant per node
+family by default, and also every variant the backend expands where its family's pick is mapped
+straight to its shader. Set `NATRON_MTLX_PARITY_FULL=1` to run every variant.

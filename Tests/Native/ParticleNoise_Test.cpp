@@ -571,7 +571,7 @@ TEST_F(ParticleNoiseTest, ZeroFrequencyGivesNoNaN)
                     if (allZero && (which != eParticleNoiseFieldVector)) {
                         expectVec({ 0., 0., 0. }, toVec(v), 0., "zero frequency");
                     }
-                    if (allZero && (which == eParticleNoiseFieldVector)) {
+                    if ((which == eParticleNoiseFieldVector) && !(frequency[0] != 0.) && !(frequency[1] != 0.) && !(frequency[2] != 0.)) {
                         expectVec(toVec(particleNoiseField(params, Vec3 { 0., 0., 0. })), toVec(v), 0., "uniform vector at zero frequency");
                     }
                 }

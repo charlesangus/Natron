@@ -64,3 +64,4 @@ Small native-geometry viewer bugs found by the M617 - Native Geometry Viewer Arc
 - 2026-12-06 — Merged main (F42 - Geometry USD Bridge Controls) as eaad084dd0. Constant widths now go through the same halving, so USDToGeoControls_Test's PromoteConstantsOnPointsAndCurves expects pscale = widths/2.
 - 2026-12-06 — T6 code 25a05b8364: an early return in ViewerTab::showEvaluatedScene skipped setScene when a good cook served the same cached detail, so the error never cleared. Gate4 run 47701727554 green; UAT round 2 AppImage staged.
 - 2026-12-07 — UAT round 2 approved (user). Main merged as d33cca1e27; PR CI running.
+- 2026-12-07 — Review round 2 (T6 and the widths merge resolution): 5 fixed (a cook-error flag guards the early return, second error checked with a different message, widths always an array). PR CI 47927876975 green after rerunning a USDRenderRefineTest flake (filed to the inbox). Merged to main as 54b5a157bf (PR #576).

@@ -10,7 +10,8 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
 
 The lines are found among the graph scene's items by their tool tips: "... are Linked Nodes" for
 the solid lines between Linked Nodes, "<------->" for the dashed lines of knob links and "(master)"
-for expression arrows; the badge by its "is a Linked Node" tool tip. Each set of Linked Nodes, and each
+for expression arrows. A node's badges share one item whose tool tip is only set under the cursor, so
+the badge is found with app.isLinkedNodeBadgeShown and sits on the node's bottom-left corner. Each set of Linked Nodes, and each
 knob link group, draws a line from each member to its nearest other member, joined into one tree of
 lines, so four Linked Nodes in a row draw three lines. An expression is a directed edge, so every
 reader draws one arrow straight to each node it reads, wherever the nodes are.
@@ -39,7 +40,7 @@ PARAM = "size"
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QMetaObject, QPoint, Qt, QTimer
+    from PySide6.QtCore import QMetaObject, QPoint, QPointF, QRect, Qt, QTimer
     from PySide6.QtGui import QCursor
     from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QWidget
 
@@ -104,21 +105,18 @@ try:
         """Saves the Linked Node badge of the node at 1:1 graph zoom, cropped, and enlarged four times
         without smoothing."""
         graph = root_graph()
-        node_pos = app.getNode(name).getPosition()
-        badges = []
-        for item in graph.items():
-            if item.isVisible() and "is a Linked Node" in item.toolTip().replace("&nbsp;", " "):
-                badges.append(item)
-        if not check(len(badges) > 0, "found a Linked Node badge to crop"):
+        node = app.getNode(name)
+        if not check(app.isLinkedNodeBadgeShown(node), "found a Linked Node badge to crop"):
             return
-        # The badge nearest the node's top-left corner sits on that node's bottom-left corner.
-        badge = min(badges, key=lambda it: abs(it.sceneBoundingRect().center().x() - node_pos[0])
-                    + abs(it.sceneBoundingRect().center().y() - node_pos[1]))
+        x, y = node.getPosition()[0:2]
+        h = node.getSize()[1]
+        center = QPointF(x, y + h)
         graph.resetTransform()
-        graph.centerOn(badge.sceneBoundingRect().center())
+        graph.centerOn(center)
         QApplication.processEvents()
         check(abs(graph.transform().m11() - 1.0) < 1e-9, "the graph is at 1:1 zoom for the badge crop")
-        r = graph.mapFromScene(badge.sceneBoundingRect()).boundingRect().adjusted(-40, -30, 40, 30)
+        c = graph.mapFromScene(center)
+        r = QRect(c.x() - 50, c.y() - 40, 100, 80)
         pix = graph.viewport().grab(r)
         path = os.path.join(gt.OUT, "m92_badge_1x.png")
         if pix.save(path):
@@ -146,8 +144,7 @@ try:
                 counts["knob"] += 1
             elif "(master)" in tip:
                 counts["expression"] += 1
-            elif "is a Linked Node" in tip:
-                counts["glyph"] += 1
+        counts["glyph"] = sum(1 for n in app.getChildren() if app.isLinkedNodeBadgeShown(n))
         return counts
 
     def line_items(kind):

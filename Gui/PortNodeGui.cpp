@@ -918,6 +918,14 @@ void
 PortNodeGui::nameItemTextChanged()
 {
     refreshLabel();
+    NodePtr node = getNode();
+    const QString nodeName = node ? QString::fromUtf8(node->getFullyQualifiedName().c_str()) : QString();
+    for (PortItem* item : _portItems) {
+        item->setData(kPortItemDataNode, nodeName);
+    }
+    for (PortGroupItem* item : _groupItems) {
+        item->setData(kPortItemDataNode, nodeName);
+    }
 }
 
 void

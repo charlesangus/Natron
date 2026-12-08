@@ -5645,6 +5645,12 @@ NodeGui::isMergeConflictBadgeShown() const
     return _mergeConflictIndicator && _mergeConflictIndicator->isActive();
 }
 
+bool
+NodeGui::isLinkedNodeBadgeShown() const
+{
+    return _linkedNodeIndicator && _linkedNodeIndicator->isActive();
+}
+
 void
 NodeGui::setMergeConflictCount(std::size_t count)
 {

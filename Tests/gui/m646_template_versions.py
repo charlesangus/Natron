@@ -658,6 +658,8 @@ try:
         check(ok, "the reopened project holds Blur2 and Blur3 again")
 
         gt.section("refresh")
+        ok = yield ("until", lambda: target_options() == ["2", "1"], POLL_TIMEOUT_S)
+        check(ok, "the reopened project's Template node lists both versions (%r)" % target_options())
         template_node().getParam("publishDir").setValue(other_dir)
         yield ("sleep", 3 * SETTLE_MS)
         check(target_options() == ["2", "1"], "changing the publish folder does not rescan the versions (%r)" % target_options())

@@ -501,12 +501,12 @@ try:
         check(not app.isMergePopoverOpen(), "Alt+Down opens no conflict popover during a comparison")
         graph.resetTransform()
         QApplication.processEvents()
-        for key, label in ((Qt.Key_Down, "Alt+Shift+Down"), (Qt.Key_Up, "Alt+Shift+Up")):
+        for shortcut, label in ((Qt.Key_Down, "Alt+Shift+Down"), (Qt.Key_Up, "Alt+Shift+Up")):
             app.clearSelection()
             QApplication.processEvents()
             graph.resetTransform()
             QApplication.processEvents()
-            press(graph, key, Qt.AltModifier | Qt.ShiftModifier)
+            press(graph, shortcut, Qt.AltModifier | Qt.ShiftModifier)
             yield ("sleep", SETTLE_MS)
             names_now = [n.getScriptName() for n in app.getSelectedNodes()]
             check(names_now == ["Val"] and framed(val), "%s frames and selects Val, the one changed node (%r)" % (label, names_now))

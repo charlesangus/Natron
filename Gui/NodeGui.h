@@ -557,6 +557,7 @@ public:
      **/
     void setMergeConflictCount(std::size_t count);
     bool isMergeConflictBadgeShown() const;
+    bool isLinkedNodeBadgeShown() const;
     // Hides the merge conflict badge while the Gui shows a graph comparison, shows it again after.
     void refreshMergeConflictBadge();
     bool isMergeConflictBadgeAt(const QPointF& scenePos) const;

@@ -562,12 +562,14 @@ namespace {
         return ids;
     }
 
-    // Whether wanted is source itself or feeds it through a chain of inputs of any length.
+    // Whether wanted is source itself or feeds it through a chain of inputs of any length; with
+    // absentFrom, a chain only through nodes absent from it.
     bool
     reachesUpstream(const FlatNodes& nodes,
                     const NodeIdsByName& ids,
                     const std::string& source,
-                    const std::string& wanted)
+                    const std::string& wanted,
+                    const FlatNodes* absentFrom = nullptr)
     {
         std::set<std::string> seen;
         std::vector<std::string> pending(1, source);
@@ -579,6 +581,9 @@ namespace {
             }
             FlatNodes::const_iterator node = nodes.find(id);
             if ((node == nodes.end()) || !seen.insert(id).second) {
+                continue;
+            }
+            if (absentFrom && (absentFrom->find(id) != absentFrom->end())) {
                 continue;
             }
             for (const std::pair<const std::string, std::string>& input : node->second.node->inputs) {
@@ -2417,8 +2422,10 @@ namespace {
             return &it->second;
         };
         // Nodes inserted between an input and its source leave the input fed by the same source, so
-        // an input changed only when its old source no longer feeds it at all.
+        // an input changed only when its old source no longer feeds it at all. Likewise nodes removed
+        // from between them, as when an update preview's incoming nodes sit above a live node.
         const NodeIdsByName afterIds = nodeIdsByName(afterNodes);
+        const NodeIdsByName beforeIds = nodeIdsByName(beforeNodes);
         auto inputChanged = [&](const std::string& id, const std::string& label) {
             FlatNodes::const_iterator was = beforeNodes.find(id);
             FlatNodes::const_iterator is = afterNodes.find(id);
@@ -2430,8 +2437,11 @@ namespace {
             if (oldSource == newSource) {
                 return false;
             }
-            if (oldSource.empty() || newSource.empty() || (afterNodes.find(oldSource) == afterNodes.end())) {
+            if (oldSource.empty() || newSource.empty()) {
                 return true;
+            }
+            if (afterNodes.find(oldSource) == afterNodes.end()) {
+                return !reachesUpstream(beforeNodes, beforeIds, oldSource, newSource, &afterNodes);
             }
 
             return !reachesUpstream(afterNodes, afterIds, newSource, oldSource);

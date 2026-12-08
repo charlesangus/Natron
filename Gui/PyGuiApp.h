@@ -233,6 +233,9 @@ public:
     // Whether effect's node shows the badge of a node with unresolved merge conflicts.
     bool isMergeConflictBadgeShown(Effect* effect) const;
 
+    // Whether effect's node shows the chain-link badge of a Linked Node.
+    bool isLinkedNodeBadgeShown(Effect* effect) const;
+
     /**
      * @brief Shows over the node graphs how the project differs from the project file at filePath,
      * or from the stored base of the template import templateKey. False when it could not be read,

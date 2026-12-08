@@ -1074,6 +1074,17 @@ GuiApp::isMergeConflictBadgeShown(Effect* effect) const
 }
 
 bool
+GuiApp::isLinkedNodeBadgeShown(Effect* effect) const
+{
+    if (!effect) {
+        return false;
+    }
+    NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>(effect->getInternalNode()->getNodeGui());
+
+    return nodeUi && nodeUi->isVisible() && nodeUi->isLinkedNodeBadgeShown();
+}
+
+bool
 GuiApp::compareWithFile(const QString& filePath)
 {
     ProjectMerge::ChangeSummary summary;

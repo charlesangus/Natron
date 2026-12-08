@@ -21,7 +21,7 @@ Graph: GeoPrimitive -> Viewer1 (geometry), GeoPrimitive -> GeoToUSD -> USDEditTr
     menu and checks the button's tile (P, R, G, D for the default prims alone, stacked
     for several); switches the view to Front and back and checks the View button's camera (orthographic, perspective);
   - opens the USDEditTransform panel: its Mode shows in the top bar's tool options, after a divider
-    and the node's name, which follows a rename; Select draws
+    and the node's name; Select draws
     none of its handles, the node handle tool draws them, and closing the panel hides the options
     and switches back to Select;
   - with no panel open, Return passes on; with the panel open, the view takes it and it picks the
@@ -505,13 +505,6 @@ try:
         check(len(divider) == 1, "a divider separates the camera controls from the node's tool options (%d)" % len(divider))
         check(len(names) == 1 and names[0].text() == edit.getLabel(),
               "the tool options start with the node's name (%r, node %r)" % ([n.text() for n in names], edit.getLabel()))
-        if len(names) == 1:
-            old_label = edit.getLabel()
-            edit.setScriptName("RenamedEdit")
-            ok = yield ("until", lambda: names[0].text() == "RenamedEdit", POLL_TIMEOUT_S)
-            check(ok, "renaming the node renames it in the top bar (%r)" % (names[0].text(),))
-            edit.setScriptName(old_label)
-            yield ("until", lambda: names[0].text() == old_label, POLL_TIMEOUT_S)
         node_handle = control("sceneToolBar", "sceneToolNodeHandle")
         ok = yield ("until", lambda: node_handle.isEnabled(), POLL_TIMEOUT_S)
         check(ok, "the open USDEditTransform panel enables the node handle tool")

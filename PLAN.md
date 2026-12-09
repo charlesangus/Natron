@@ -910,7 +910,7 @@ future core work has solid ground to build on.
 | M850 | Look Targets And Name Matching | done | M586 | natron-executor-2 | E27 | F43 |  | [M850-look-targets-and-name-matching.md](PLAN/MILESTONES/M850-look-targets-and-name-matching.md) |
 | M851 | Gate Ctest Sharding | done | - | natron-executor-2 | E2 |  |  | [M851-gate-ctest-sharding.md](PLAN/MILESTONES/M851-gate-ctest-sharding.md) |
 | M852 | Utility Renderer Points | todo | - |  | E19 |  |  | [M852-utility-renderer-points.md](PLAN/MILESTONES/M852-utility-renderer-points.md) |
-| M853 | Camera Shutter And Render Settings Override | todo | - |  | E9 |  |  | [M853-camera-shutter-and-render-settings-override.md](PLAN/MILESTONES/M853-camera-shutter-and-render-settings-override.md) |
+| M853 | Camera Shutter And Render Settings Override | doing | - | natron-executor-2 | E9 |  |  | [M853-camera-shutter-and-render-settings-override.md](PLAN/MILESTONES/M853-camera-shutter-and-render-settings-override.md) |
 | M854 | Component Material Across Geo Variants | done | M850 | natron-executor-2 | E27 | F43 |  | [M854-component-material-across-geo-variants.md](PLAN/MILESTONES/M854-component-material-across-geo-variants.md) |
 | M855 | Velocity Motion Blur In Cycles | done | - | natron-executor-2 | E9 |  |  | [M855-velocity-motion-blur-in-cycles.md](PLAN/MILESTONES/M855-velocity-motion-blur-in-cycles.md) |
 | M856 | MoonRay Volume Compression Knob | done | - | natron-executor-5 | E8 |  |  | [M856-moonray-volume-compression-knob.md](PLAN/MILESTONES/M856-moonray-volume-compression-knob.md) |

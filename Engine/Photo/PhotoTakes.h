@@ -74,13 +74,33 @@ std::map<std::string, std::vector<TakeVersions>> groupTakeFiles(const std::vecto
 /// unreadable or missing folder gives an empty list.
 std::vector<TakeVersions> listTakes(const std::string& imagePath);
 
+/// What a take's develop bake file name ends with, in place of the project file's ".ntpz".
+extern const char* const kPhotoBakeSuffix;
+
+/// The EXR a take's bake Write renders its develop to: take.format() with ".ntpz" replaced by
+/// kPhotoBakeSuffix, so "<image>.v001.develop.exr" for the main take.
+std::string bakeFileFor(const TakeName& take);
+
+/// Whether node is a take's bake Write: a native Write with Read Back on whose file ends in
+/// kPhotoBakeSuffix.
+bool isBakeWrite(const NodePtr& node);
+
+/// Points every bake Write of project (isBakeWrite), in groups too, at bakeFileFor(take), for a
+/// take file about to be written under take's name.
+void repointBakeWrites(const ProjectPtr& project, const TakeName& take);
+
 /// The placeholder file name that marks the Read of a take template that is re-pointed at the
 /// image, besides an empty name.
 extern const char* const kPhotoTemplateImagePlaceholder;
 
 /// Builds in the empty project of app the graph a new take starts from: the template project at
-/// templatePath (empty builds Read, RenderOutput with an empty purpose, and Viewer) with its Read
-/// nodes re-pointed at imagePath, as createTake describes. Saves nothing. Call from the main thread.
+/// templatePath with its Read nodes re-pointed at imagePath, as createTake describes. An empty
+/// templatePath builds Read, RenderOutput with an empty purpose, and Viewer; for a camera raw image
+/// the Read goes through the Develop RAW chain with a Switch "denoise" (0: none, 1: DenoiseProfiled,
+/// 2: RawNeuralDenoise, left unconnected when it cannot be created) before RawInputColor, and a
+/// bake Write "developBake" (bakeFileFor the main take's version 1) feeds the RenderOutput. That
+/// project is frames 1-1 with Lock Range on, at RawPrepare's output format for a raw image and
+/// the Read's otherwise. Saves nothing. Call from the main thread.
 std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath);
 
 /// Creates the first version of a take of imagePath: the template project at templatePath (empty

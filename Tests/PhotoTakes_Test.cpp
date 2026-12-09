@@ -32,7 +32,10 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <string>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -46,19 +49,33 @@
 #include <ofxImageEffect.h>
 
 #include "BaseTest.h"
+#include "Native/RawFixtures.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Filter/DenoiseProfiled.h"
+#include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Nodes/Merge/Switch.h"
+#include "Engine/Nodes/Raw/RawColorCalibration.h"
+#include "Engine/Nodes/Raw/RawDemosaic.h"
+#include "Engine/Nodes/Raw/RawHighlights.h"
+#include "Engine/Nodes/Raw/RawInputColor.h"
+#include "Engine/Nodes/Raw/RawNeuralDenoise.h"
+#include "Engine/Nodes/Raw/RawPrepare.h"
+#include "Engine/Nodes/Raw/RawTemperature.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Project.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -316,6 +333,192 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     EXPECT_EQ(1u, nodesOf(PLUGINID_NATRON_VIEWER).size());
     NodePtr output = nodesOf(PLUGINID_NATRON_RENDEROUTPUT).front();
     EXPECT_EQ(reads.front(), output->getInput(0));
+    EXPECT_EQ(0u, nodesOf(PLUGINID_NATRON_WRITE).size());
+
+    const ProjectPtr project = getApp()->getProject();
+    Format format;
+    project->getProjectDefaultFormat(&format);
+    EXPECT_EQ(8, format.width());
+    EXPECT_EQ(8, format.height());
+    double first = 0., last = 0.;
+    project->getFrameRange(&first, &last);
+    EXPECT_EQ(1., first);
+    EXPECT_EQ(1., last);
+    EXPECT_TRUE(project->isFrameRangeLocked());
+}
+
+TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = dir.path().toStdString() + "/" + bayerFixture().file;
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::copy_file(bayerFixture().path(), image, ec)) << ec.message();
+
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+
+    const char* const singles[] = {
+        PLUGINID_NATRON_RAWPREPARE,
+        PLUGINID_NATRON_RAWTEMPERATURE,
+        PLUGINID_NATRON_RAWHIGHLIGHTS,
+        PLUGINID_NATRON_RAWDEMOSAIC,
+        PLUGINID_NATRON_DENOISEPROFILED,
+        PLUGINID_NATRON_RAWNEURALDENOISE,
+        PLUGINID_NATRON_SWITCH,
+        PLUGINID_NATRON_RAWINPUTCOLOR,
+        PLUGINID_NATRON_RAWCOLORCALIBRATION,
+        PLUGINID_NATRON_WRITE,
+        PLUGINID_NATRON_RENDEROUTPUT,
+        PLUGINID_NATRON_VIEWER,
+    };
+    for (const char* id : singles) {
+        ASSERT_EQ(1u, nodesOf(id).size()) << id;
+    }
+    const NodesList reads = readers();
+    ASSERT_EQ(1u, reads.size());
+    const NodePtr read = reads.front();
+    EXPECT_EQ(image, readerFile(read));
+
+    const NodePtr prepare = nodesOf(PLUGINID_NATRON_RAWPREPARE).front();
+    const NodePtr temperature = nodesOf(PLUGINID_NATRON_RAWTEMPERATURE).front();
+    const NodePtr highlights = nodesOf(PLUGINID_NATRON_RAWHIGHLIGHTS).front();
+    const NodePtr demosaic = nodesOf(PLUGINID_NATRON_RAWDEMOSAIC).front();
+    const NodePtr profiled = nodesOf(PLUGINID_NATRON_DENOISEPROFILED).front();
+    const NodePtr neural = nodesOf(PLUGINID_NATRON_RAWNEURALDENOISE).front();
+    const NodePtr denoise = nodesOf(PLUGINID_NATRON_SWITCH).front();
+    const NodePtr inputColor = nodesOf(PLUGINID_NATRON_RAWINPUTCOLOR).front();
+    const NodePtr calibration = nodesOf(PLUGINID_NATRON_RAWCOLORCALIBRATION).front();
+    const NodePtr bake = nodesOf(PLUGINID_NATRON_WRITE).front();
+    const NodePtr output = nodesOf(PLUGINID_NATRON_RENDEROUTPUT).front();
+    const NodePtr viewer = nodesOf(PLUGINID_NATRON_VIEWER).front();
+
+    EXPECT_EQ(read, prepare->getInput(0));
+    EXPECT_EQ(prepare, temperature->getInput(0));
+    EXPECT_EQ(temperature, highlights->getInput(0));
+    EXPECT_EQ(highlights, demosaic->getInput(0));
+    EXPECT_EQ(demosaic, profiled->getInput(0));
+    EXPECT_EQ(highlights, neural->getInput(0));
+    EXPECT_EQ(demosaic, denoise->getInput(0));
+    EXPECT_EQ(profiled, denoise->getInput(1));
+    EXPECT_EQ(neural, denoise->getInput(2));
+    EXPECT_EQ(denoise, inputColor->getInput(0));
+    EXPECT_EQ(inputColor, calibration->getInput(0));
+    EXPECT_EQ(calibration, bake->getInput(0));
+    EXPECT_EQ(bake, output->getInput(0));
+    EXPECT_EQ(output, viewer->getInput(0));
+
+    EXPECT_EQ(std::string("denoise"), denoise->getScriptName());
+    KnobInt* which = dynamic_cast<KnobInt*>(denoise->getKnobByName(kSwitchParamWhich).get());
+    ASSERT_TRUE(which != nullptr);
+    EXPECT_EQ(0, which->getValue());
+
+    EXPECT_EQ(std::string("developBake"), bake->getScriptName());
+    KnobBool* readBack = dynamic_cast<KnobBool*>(bake->getKnobByName(kNatronWriteParamReadBack).get());
+    ASSERT_TRUE(readBack != nullptr);
+    EXPECT_TRUE(readBack->getValue());
+    KnobOutputFile* bakeFile = dynamic_cast<KnobOutputFile*>(bake->getKnobByName(kOfxImageEffectFileParamName).get());
+    ASSERT_TRUE(bakeFile != nullptr);
+    EXPECT_EQ(image + ".v001.develop.exr", bakeFile->getValue());
+    EXPECT_TRUE(isBakeWrite(bake));
+    const std::pair<const char*, const char*> choices[] = {
+        { kNatronWriteParamBitDepth, "16f" },
+        { kNatronWriteParamCompression, "zip" },
+    };
+    for (const std::pair<const char*, const char*>& choice : choices) {
+        KnobChoice* knob = dynamic_cast<KnobChoice*>(bake->getKnobByName(choice.first).get());
+        ASSERT_TRUE(knob != nullptr) << choice.first;
+        EXPECT_EQ(std::string(choice.second), knob->getActiveEntry().id) << choice.first;
+    }
+    KnobChoice* colorspace = dynamic_cast<KnobChoice*>(bake->getKnobByName(kNatronWriteParamColorspace).get());
+    ASSERT_TRUE(colorspace != nullptr);
+    EXPECT_EQ(getApp()->getProject()->getWorkingColorSpace(), colorspace->getActiveEntry().id);
+
+    std::set<std::pair<double, double>> positions;
+    const NodesList nodes = projectNodes();
+    for (const NodePtr& node : nodes) {
+        double x = 0., y = 0.;
+        node->getPosition(&x, &y);
+        positions.insert(std::make_pair(x, y));
+    }
+    EXPECT_EQ(nodes.size(), positions.size());
+}
+
+TEST_F(TakeFixture, RawTakeProjectIsOneFrameAtThePreparedFormat)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = dir.path().toStdString() + "/" + bayerFixture().file;
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::copy_file(bayerFixture().path(), image, ec)) << ec.message();
+
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+
+    const NodesList prepares = nodesOf(PLUGINID_NATRON_RAWPREPARE);
+    ASSERT_EQ(1u, prepares.size());
+    const NodesList reads = readers();
+    ASSERT_EQ(1u, reads.size());
+    const NodeMetadataConstPtr prepared = prepares.front()->getEffectInstance()->getMetadata(1., ViewIdx(0));
+    const NodeMetadataConstPtr sensor = reads.front()->getEffectInstance()->getMetadata(1., ViewIdx(0));
+    ASSERT_TRUE(prepared != nullptr);
+    ASSERT_TRUE(sensor != nullptr);
+    EXPECT_FALSE(prepared->getOutputFormat() == sensor->getOutputFormat()) << "the fixture's prepared format is cropped";
+
+    const ProjectPtr project = getApp()->getProject();
+    Format format;
+    project->getProjectDefaultFormat(&format);
+    EXPECT_EQ(prepared->getOutputFormat().x1, format.x1);
+    EXPECT_EQ(prepared->getOutputFormat().y1, format.y1);
+    EXPECT_EQ(prepared->getOutputFormat().x2, format.x2);
+    EXPECT_EQ(prepared->getOutputFormat().y2, format.y2);
+    EXPECT_EQ(prepared->getPixelAspectRatio(-1), format.getPixelAspectRatio());
+    double first = 0., last = 0.;
+    project->getFrameRange(&first, &last);
+    EXPECT_EQ(1., first);
+    EXPECT_EQ(1., last);
+    EXPECT_TRUE(project->isFrameRangeLocked());
+}
+
+TEST_F(TakeFixture, RepointBakeWritesMovesOnlyTheBakeWrites)
+{
+    const ProjectPtr project = getApp()->getProject();
+    const auto makeWrite = [&](const std::string& file, bool readBack) {
+        CreateNodeArgs args(PLUGINID_NATRON_WRITE, project);
+        args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        NodePtr write = getApp()->createNode(args);
+        EXPECT_TRUE(write != nullptr);
+        if (!write) {
+            return write;
+        }
+        write->setOutputFilesForWriter(file);
+        KnobBool* knob = dynamic_cast<KnobBool*>(write->getKnobByName(kNatronWriteParamReadBack).get());
+        EXPECT_TRUE(knob != nullptr);
+        if (knob) {
+            knob->setValue(readBack);
+        }
+
+        return write;
+    };
+    const NodePtr bake = makeWrite("/old/IMG_0001.CR2.v001.develop.exr", true);
+    const NodePtr plate = makeWrite("/old/plate.exr", true);
+    const NodePtr unread = makeWrite("/old/IMG_0001.CR2.v001.develop.exr", false);
+    ASSERT_TRUE(bake && plate && unread);
+    EXPECT_TRUE(isBakeWrite(bake));
+    EXPECT_FALSE(isBakeWrite(plate));
+    EXPECT_FALSE(isBakeWrite(unread));
+
+    repointBakeWrites(project, make("/new/IMG_0001.CR2", "bw", 2));
+
+    const auto fileOf = [](const NodePtr& node) {
+        return dynamic_cast<KnobOutputFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get())->getValue();
+    };
+    EXPECT_EQ("/new/IMG_0001.CR2.bw.v002.develop.exr", fileOf(bake));
+    EXPECT_EQ("/old/plate.exr", fileOf(plate));
+    EXPECT_EQ("/old/IMG_0001.CR2.v001.develop.exr", fileOf(unread));
 }
 
 TEST_F(TakeFixture, CreateTakeRefusesAnExistingTakeAndBadNames)
@@ -524,6 +727,15 @@ TEST_F(TakeFixture, TakeSavesKeepTheCatalogInStep)
     EXPECT_EQ(std::vector<std::string>({ "|2", "bw|1" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
     EXPECT_EQ(std::vector<std::string>({ "0" }), sqlRows(catalogPath, "SELECT count(*) FROM thumbnails"));
     getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}
+
+TEST(PhotoTakesName, BakeFileFollowsTheTakeFile)
+{
+    EXPECT_EQ("/p/IMG_0001.CR3.v001.develop.exr", bakeFileFor(make("/p/IMG_0001.CR3", "", 1)));
+    EXPECT_EQ("/p/IMG_0001.CR3.bw.v003.develop.exr", bakeFileFor(make("/p/IMG_0001.CR3", "bw", 3)));
+    EXPECT_EQ("/p/a.v1000.develop.exr", bakeFileFor(make("/p/a", "", 1000)));
+    EXPECT_EQ("/p/IMG.0001.final.CR2.warm.v002.develop.exr", bakeFileFor(make("/p/IMG.0001.final.CR2", "warm", 2)));
+    EXPECT_EQ(std::string(".develop.exr"), kPhotoBakeSuffix);
 }
 
 TEST(PhotoTakesName, CatalogTakeNameUsesTheRecordedVersion)

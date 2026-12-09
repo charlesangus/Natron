@@ -37,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include <QDateTime>
 #include <QDebug>
 #include <QString>
 #include <QThreadPool>
@@ -48,19 +49,31 @@
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Filter/DenoiseProfiled.h"
+#include "Engine/Nodes/IO/NativeWrite.h"
+#include "Engine/Nodes/IO/OiioWriteSupport.h"
+#include "Engine/Nodes/IO/RawExtensions.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Nodes/Merge/Switch.h"
+#include "Engine/Nodes/Raw/RawDevelop.h"
+#include "Engine/Nodes/Raw/RawNeuralDenoise.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoScratchApp.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
 
 const char* const kPhotoTemplateImagePlaceholder = "{image}";
+const char* const kPhotoBakeSuffix = ".develop.exr";
 
 namespace {
 const char kProjectExtension[] = ".ntpz";
@@ -273,6 +286,48 @@ listTakes(const std::string& imagePath)
     return groupTakeFiles(files, std::vector<std::string>(1, imageName))[imageName];
 }
 
+std::string
+bakeFileFor(const TakeName& take)
+{
+    std::string file = take.format();
+    file.resize(file.size() - (sizeof(kProjectExtension) - 1));
+
+    return file + kPhotoBakeSuffix;
+}
+
+bool
+isBakeWrite(const NodePtr& node)
+{
+    if (!node || node->getPluginID() != PLUGINID_NATRON_WRITE) {
+        return false;
+    }
+    KnobBool* readBack = dynamic_cast<KnobBool*>(node->getKnobByName(kNatronWriteParamReadBack).get());
+    KnobOutputFile* file = dynamic_cast<KnobOutputFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get());
+    if (!readBack || !file || !readBack->getValue()) {
+        return false;
+    }
+    const std::string value = file->getValue();
+    const std::string suffix = kPhotoBakeSuffix;
+
+    return value.size() > suffix.size() && value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+void
+repointBakeWrites(const ProjectPtr& project, const TakeName& take)
+{
+    if (!project) {
+        return;
+    }
+    NodesList nodes;
+    project->getNodes_recursive(nodes, true);
+    const std::string file = bakeFileFor(take);
+    for (const NodePtr& node : nodes) {
+        if (isBakeWrite(node)) {
+            node->setOutputFilesForWriter(file);
+        }
+    }
+}
+
 namespace {
 std::string
 readFileName(const NodePtr& node, KnobFile** knob)
@@ -282,22 +337,221 @@ readFileName(const NodePtr& node, KnobFile** knob)
     return *knob ? (*knob)->getValue() : std::string();
 }
 
+const char kDenoiseSwitchName[] = "denoise";
+const char kBakeWriteName[] = "developBake";
+
+// Headless nodes report no size; this is the node graph's default node size.
+const double kDefaultNodeWidth = 80.;
+const double kDefaultNodeHeight = 30.;
+const double kBranchGap = 40.;
+
+void
+logTakeProblem(const std::string& message)
+{
+    appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("Photo take"), QDateTime::currentDateTime(), QString::fromStdString(message));
+}
+
+NodePtr
+createGraphNode(const AppInstancePtr& app, const char* pluginID, const std::string& name = std::string())
+{
+    CreateNodeArgs args(pluginID, app->getProject());
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+    args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+    if (!name.empty()) {
+        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, name);
+    }
+
+    return app->createNode(args);
+}
+
+RawDevelop::NodeSize
+layoutSize(const NodePtr& node)
+{
+    RawDevelop::NodeSize size;
+    node->getSize(&size.width, &size.height);
+    if (size.width <= 0. || size.height <= 0.) {
+        size.width = kDefaultNodeWidth;
+        size.height = kDefaultNodeHeight;
+    }
+
+    return size;
+}
+
+bool
+setChoiceByID(const NodePtr& node, const char* name, const std::string& id)
+{
+    KnobChoice* knob = dynamic_cast<KnobChoice*>(node->getKnobByName(name).get());
+    if (!knob) {
+        return false;
+    }
+    knob->setValueFromID(id, 0);
+
+    return knob->getActiveEntry().id == id;
+}
+
+struct RawTakeNodes {
+    RawDevelop::Chain chain;
+    NodePtr profiled;
+    NodePtr neural; // null when it could not be created
+    NodePtr denoise;
+    NodePtr bake;
+};
+
+std::string
+buildRawDevelop(const AppInstancePtr& app, const NodePtr& read, const std::string& imagePath, RawTakeNodes* nodes)
+{
+    nodes->chain = RawDevelop::buildHeadlessChain(read, false, false);
+    const RawDevelop::Chain& chain = nodes->chain;
+    if (!chain.hasDevelopNodes()) {
+        return "Cannot build the raw development of " + imagePath;
+    }
+
+    nodes->profiled = createGraphNode(app, PLUGINID_NATRON_DENOISEPROFILED);
+    nodes->denoise = createGraphNode(app, PLUGINID_NATRON_SWITCH, kDenoiseSwitchName);
+    if (!nodes->profiled || !nodes->denoise) {
+        return "Cannot create the denoise nodes of the take";
+    }
+    if (!NodeCollection::connectNodes(0, chain.demosaic, nodes->profiled) || !NodeCollection::connectNodes(0, chain.demosaic, nodes->denoise) || !NodeCollection::connectNodes(1, nodes->profiled, nodes->denoise) || !chain.inputColor->replaceInput(nodes->denoise, 0)) {
+        return "Cannot connect the denoise nodes of the take";
+    }
+    KnobInt* which = dynamic_cast<KnobInt*>(nodes->denoise->getKnobByName(kSwitchParamWhich).get());
+    if (!which) {
+        return "The denoise Switch has no which parameter";
+    }
+    which->setValue(0, ViewSpec::all(), 0);
+
+    // RawNeuralDenoise replaces the demosaic, so it takes the Bayer data before RawDemosaic.
+    nodes->neural = createGraphNode(app, PLUGINID_NATRON_RAWNEURALDENOISE);
+    if (!nodes->neural) {
+        logTakeProblem("RawNeuralDenoise cannot be created; input 2 of the denoise Switch is left unconnected.");
+    } else if (!NodeCollection::connectNodes(0, chain.highlights, nodes->neural) || !NodeCollection::connectNodes(2, nodes->neural, nodes->denoise)) {
+        logTakeProblem("RawNeuralDenoise cannot be connected; input 2 of the denoise Switch is left unconnected.");
+        nodes->neural->destroyNode(false, false);
+        nodes->neural.reset();
+    }
+
+    nodes->bake = createGraphNode(app, PLUGINID_NATRON_WRITE, kBakeWriteName);
+    if (!nodes->bake || !NodeCollection::connectNodes(0, chain.colorCalibration, nodes->bake)) {
+        return "Cannot create the develop bake Write of the take";
+    }
+    TakeName mainTake;
+    mainTake.imagePath = imagePath;
+    mainTake.version = 1;
+    // The file type comes from the extension and refreshes the bit depth and compression menus.
+    nodes->bake->setOutputFilesForWriter(bakeFileFor(mainTake));
+    const std::string workingSpace = app->getProject()->getWorkingColorSpace();
+    if (!setChoiceByID(nodes->bake, kNatronWriteParamBitDepth, OiioWriteSupport::dataTypeId(OiioWriteSupport::DataType::Half)) || !setChoiceByID(nodes->bake, kNatronWriteParamCompression, "zip") || !setChoiceByID(nodes->bake, kNatronWriteParamColorspace, workingSpace)) {
+        return "Cannot set the develop bake Write to a half float ZIP EXR in the working space " + workingSpace;
+    }
+    KnobBool* readBack = dynamic_cast<KnobBool*>(nodes->bake->getKnobByName(kNatronWriteParamReadBack).get());
+    if (!readBack) {
+        return "The develop bake Write has no Read Back parameter";
+    }
+    readBack->setValue(true);
+
+    return std::string();
+}
+
+void
+layoutTakeGraph(const NodePtr& read, const std::vector<NodePtr>& column, const RawTakeNodes* raw)
+{
+    read->setPosition(0., 0.);
+    const RawDevelop::NodeSize readSize = layoutSize(read);
+    std::vector<RawDevelop::NodeSize> sizes;
+    for (const NodePtr& node : column) {
+        sizes.push_back(layoutSize(node));
+    }
+    const RawDevelop::ChainLayout layout = RawDevelop::layoutChain(0., 0., readSize.width, readSize.height, sizes);
+    for (std::size_t i = 0; i < column.size(); ++i) {
+        column[i]->setPosition(layout.nodes[i].x, layout.nodes[i].y);
+    }
+    if (!raw) {
+        return;
+    }
+    const std::vector<NodePtr>::const_iterator demosaic = std::find(column.begin(), column.end(), raw->chain.demosaic);
+    if (demosaic == column.end()) {
+        return;
+    }
+    const RawDevelop::GraphRect& anchor = layout.nodes[(std::size_t)(demosaic - column.begin())];
+    double x = anchor.x + anchor.width + kBranchGap;
+    for (const NodePtr& branch : { raw->profiled, raw->neural }) {
+        if (branch) {
+            branch->setPosition(x, anchor.y);
+            x += layoutSize(branch).width + kBranchGap;
+        }
+    }
+}
+
+void
+setTakeProjectSettings(const ProjectPtr& project, const NodePtr& formatSource)
+{
+    KnobInt* range = dynamic_cast<KnobInt*>(project->getKnobByName("frameRange").get());
+    KnobBool* lock = dynamic_cast<KnobBool*>(project->getKnobByName("lockRange").get());
+    if (range) {
+        range->setValue(1, ViewSpec::all(), 0);
+        range->setValue(1, ViewSpec::all(), 1);
+    }
+    if (lock) {
+        lock->setValue(true);
+    }
+
+    const EffectInstancePtr effect = formatSource->getEffectInstance();
+    const NodeMetadataConstPtr metadata = effect ? effect->getMetadata(1., ViewIdx(0)) : NodeMetadataConstPtr();
+    const Format format = metadata ? Format(metadata->getOutputFormat(), metadata->getPixelAspectRatio(-1)) : Format();
+    if (format.isNull()) {
+        logTakeProblem("The take keeps the default project format: " + formatSource->getScriptName_mt_safe() + " gives no output format.");
+
+        return;
+    }
+    // setOrAddProjectFormat only replaces the project format while automatic setting is on, and
+    // creating the Read may have turned it off.
+    project->setAutoSetProjectFormatEnabled(true);
+    project->setOrAddProjectFormat(format);
+}
+
 std::string
 buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
 {
     const ProjectPtr project = app->getProject();
     CreateNodeArgs readArgs(PLUGINID_NATRON_READ, project);
     NodePtr read = app->createReader(imagePath, readArgs);
+    if (!read) {
+        return "Cannot create the default take graph";
+    }
+
+    const bool raw = RawExtensions::isRawPath(imagePath);
+    RawTakeNodes rawNodes;
+    if (raw) {
+        const std::string error = buildRawDevelop(app, read, imagePath, &rawNodes);
+        if (!error.empty()) {
+            return error;
+        }
+    }
+
     CreateNodeArgs outArgs(PLUGINID_NATRON_RENDEROUTPUT, project);
     NodePtr output = app->createNode(outArgs);
     CreateNodeArgs viewerArgs(PLUGINID_NATRON_VIEWER, project);
     NodePtr viewer = app->createNode(viewerArgs);
-    if (!read || !output || !viewer) {
+    if (!output || !viewer) {
         return "Cannot create the default take graph";
     }
-    if (!output->connectInput(read, 0) || !viewer->connectInput(output, 0)) {
+    if (!output->connectInput(raw ? rawNodes.bake : read, 0) || !viewer->connectInput(output, 0)) {
         return "Cannot connect the default take graph";
     }
+
+    std::vector<NodePtr> column;
+    if (raw) {
+        const RawDevelop::Chain& chain = rawNodes.chain;
+        column = { chain.prepare, chain.temperature, chain.highlights, chain.demosaic, rawNodes.denoise, chain.inputColor, chain.colorCalibration, rawNodes.bake };
+    }
+    column.push_back(output);
+    column.push_back(viewer);
+    layoutTakeGraph(read, column, raw ? &rawNodes : nullptr);
+
+    setTakeProjectSettings(project, raw ? rawNodes.chain.prepare : read);
+
     return std::string();
 }
 

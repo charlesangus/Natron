@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -131,7 +132,10 @@ struct EnvLibraryDir {
     {
         std::filesystem::create_directories(path);
         std::ofstream(path / "natron_env_defs.mtlx") << kEnvLibrary;
-        ::setenv("PXR_MTLX_PLUGIN_SEARCH_PATHS", path.c_str(), 1);
+        // Other tests' static libraries share the variable, in an unspecified order.
+        const char* const others = ::getenv("PXR_MTLX_PLUGIN_SEARCH_PATHS");
+        const std::string value = (others && *others) ? (path.string() + ":" + others) : path.string();
+        ::setenv("PXR_MTLX_PLUGIN_SEARCH_PATHS", value.c_str(), 1);
     }
 
     ~EnvLibraryDir()

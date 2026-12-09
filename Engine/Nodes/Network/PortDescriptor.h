@@ -24,6 +24,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
@@ -103,10 +104,12 @@ struct OutputPortDescriptor {
     std::string type;
     PortTypeClass typeClass = PortTypeClass::Custom;
     bool array = false;
+    // When not empty, the output feeds inputs on these of its node's targets only.
+    std::vector<std::string> targets;
 
     bool operator==(const OutputPortDescriptor& other) const
     {
-        return (name == other.name) && (type == other.type) && (typeClass == other.typeClass) && (array == other.array);
+        return (name == other.name) && (type == other.type) && (typeClass == other.typeClass) && (array == other.array) && (targets == other.targets);
     }
 };
 

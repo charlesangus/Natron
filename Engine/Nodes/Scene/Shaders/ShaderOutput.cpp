@@ -25,7 +25,10 @@
 
 #include "ShaderOutput.h"
 
+#include <map>
+
 #include "Engine/Nodes/Network/PortDescriptor.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 
 NATRON_NAMESPACE_ENTER
@@ -48,6 +51,17 @@ terminalType(const ShaderTerminal& terminal)
     if (terminal.target == kShaderTargetPreview) {
         return TerminalType { "terminal", PortTypeClass::Closure };
     }
+    if (terminal.target == kShaderTargetMaterialX) {
+        const char* type = "surfaceshader";
+        if (terminal.output == "displacement") {
+            type = "displacementshader";
+        } else if (terminal.output == "volume") {
+            type = "volumeshader";
+        }
+        const std::map<std::string, PortTypeClass>::const_iterator found = mtlxPortTypeTable().find(type);
+
+        return TerminalType { type, (found == mtlxPortTypeTable().end()) ? PortTypeClass::Custom : found->second };
+    }
     if (terminal.output == "displacement") {
         return cycles ? TerminalType { "vector", PortTypeClass::Vector3 } : TerminalType { "Displacement", PortTypeClass::Displacement };
     }
@@ -61,8 +75,15 @@ terminalType(const ShaderTerminal& terminal)
 std::string
 terminalLabel(const ShaderTerminal& terminal)
 {
-    const std::string renderer = (terminal.target == kShaderTargetCycles) ? "Cycles" : (terminal.target == kShaderTargetPreview) ? "Preview"
-                                                                                                                                 : "MoonRay";
+    std::string renderer = "MoonRay";
+
+    if (terminal.target == kShaderTargetCycles) {
+        renderer = "Cycles";
+    } else if (terminal.target == kShaderTargetPreview) {
+        renderer = "Preview";
+    } else if (terminal.target == kShaderTargetMaterialX) {
+        renderer = "MaterialX";
+    }
 
     return renderer + " " + shaderLabelFromScriptName(terminal.output);
 }
@@ -200,6 +221,9 @@ shaderOutputTerminals()
         { "moonray_surface", kShaderTargetMoonRay, "surface" },
         { "moonray_displacement", kShaderTargetMoonRay, "displacement" },
         { "moonray_volume", kShaderTargetMoonRay, "volume" },
+        { "mtlx_surface", kShaderTargetMaterialX, "surface" },
+        { "mtlx_displacement", kShaderTargetMaterialX, "displacement" },
+        { "mtlx_volume", kShaderTargetMaterialX, "volume" },
         { "preview_surface", kShaderTargetPreview, "surface" },
     };
 
@@ -218,10 +242,12 @@ shaderOutputLayout()
                          "nothing connected leaves that output off the material. The Preview Surface "
                          "terminal takes a USD Preview Surface network, which the viewport and any "
                          "renderer without a network of its own draw; left empty, the builder "
-                         "makes one from its Cycles or MoonRay surface. The knobs are settings of "
+                         "makes one from its Cycles or MoonRay surface. The MaterialX terminals "
+                         "take a MaterialX network, which Storm reads as it is and a renderer "
+                         "without a network of its own translates. The knobs are settings of "
                          "the material as a whole, such as how its displacement is applied.";
     layout.grouping = "Shader";
-    layout.targets = { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetPreview };
+    layout.targets = { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetMaterialX, kShaderTargetPreview };
     layout.builderResult = true;
     for (const ShaderTerminal& terminal : shaderOutputTerminals()) {
         const TerminalType type = terminalType(terminal);

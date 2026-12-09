@@ -367,6 +367,34 @@ NetworkNode::registeredPlugins()
     return registry.registered;
 }
 
+std::vector<const NetworkNodeLayout*>
+NetworkNode::layoutsTakingOutput(const NetworkNodeLayout& layout,
+                                 const std::string& attribute,
+                                 const std::vector<std::string>& outputTargets,
+                                 const OutputPortDescriptor& output)
+{
+    const std::vector<const NetworkNodeLayout*> candidates = layout.variantLayouts ? layout.variantLayouts(layout.pluginId) : std::vector<const NetworkNodeLayout*> { &layout };
+    std::vector<const NetworkNodeLayout*> ret;
+
+    for (const NetworkNodeLayout* candidate : candidates) {
+        if (!candidate) {
+            continue;
+        }
+        for (const NetworkAttribute& port : candidate->attributes) {
+            if ((port.name != attribute) || !canShowPort(port) || port.image) {
+                continue;
+            }
+            const std::vector<std::string>& inputTargets = port.targets.empty() ? candidate->targets : port.targets;
+            if (canConnectPorts(outputTargets, output, inputTargets, port.port)) {
+                ret.push_back(candidate);
+            }
+            break;
+        }
+    }
+
+    return ret;
+}
+
 EffectInstance*
 NetworkNode::BuildEffect(NodePtr node)
 {
@@ -389,21 +417,20 @@ NetworkNode::NetworkNode(NodePtr node)
 {
     const Plugin* plugin = node ? node->getPlugin() : nullptr;
 
-    _layout = plugin ? findLayout(plugin->getPluginID().toStdString()) : nullptr;
-    if (!_layout) {
-        _layout = &emptyLayout();
-    }
+    const NetworkNodeLayout* found = plugin ? findLayout(plugin->getPluginID().toStdString()) : nullptr;
+    _layout.store(found ? found : &emptyLayout(), std::memory_order_release);
+    _attributeKnobs.store(std::make_shared<const AttributeKnobs>(AttributeKnobs { &layout(), {} }), std::memory_order_release);
     _spec = NodeSpec {
-        .id = _layout->pluginId,
-        .label = _layout->label,
-        .description = _layout->description,
-        .grouping = _layout->grouping,
+        .id = layout().pluginId,
+        .label = layout().label,
+        .description = layout().description,
+        .grouping = layout().grouping,
         .majorVersion = 1,
         .minorVersion = 0,
         .internal = true,
         .outputKind = eDataKindNetwork,
     };
-    publishSpec(sanitizePorts(_layout->defaultPorts));
+    publishSpec(sanitizePorts(layout().defaultPorts));
 }
 
 NetworkNode::~NetworkNode()
@@ -413,7 +440,7 @@ NetworkNode::~NetworkNode()
 const NetworkAttribute*
 NetworkNode::findAttribute(const std::string& name) const
 {
-    for (const NetworkAttribute& attribute : _layout->attributes) {
+    for (const NetworkAttribute& attribute : layout().attributes) {
         if (attribute.name == name) {
             return &attribute;
         }
@@ -452,23 +479,48 @@ NetworkNode::knobNameOf(const std::string& attribute)
 }
 
 KnobIPtr
+NetworkNode::AttributeKnobs::knob(const std::string& attribute) const
+{
+    const std::map<std::string, KnobIPtr>::const_iterator it = knobs.find(attribute);
+
+    return (it == knobs.end()) ? KnobIPtr() : it->second;
+}
+
+KnobIPtr
 NetworkNode::getAttributeKnob(const std::string& attribute) const
 {
-    const std::map<std::string, KnobIWPtr>::const_iterator it = _attributeKnobs.find(attribute);
+    return getAttributeKnobs()->knob(attribute);
+}
 
-    return (it == _attributeKnobs.end()) ? KnobIPtr() : it->second.lock();
+NetworkNode::AttributeKnobsPtr
+NetworkNode::getAttributeKnobs() const
+{
+    return _attributeKnobs.load(std::memory_order_acquire);
+}
+
+NodePtr
+NetworkNode::sourceThroughDots(const NodePtr& node)
+{
+    return throughDots(node);
 }
 
 void
-NetworkNode::initializeKnobs()
+NetworkNode::createAttributeKnobs(const NetworkNodeLayout& current)
 {
     std::map<std::string, KnobPagePtr> pages;
     std::map<std::pair<std::string, std::string>, KnobGroupPtr> groups;
-    KnobPagePtr firstPage;
+    KnobPagePtr firstPage = _firstPage.lock();
 
-    for (const std::string& pageLabel : _layout->pages) {
-        KnobPagePtr page = createKnob<KnobPage>(pageLabel);
-        page->setName(knobScriptName(pageLabel) + "Page");
+    for (const std::string& pageLabel : current.pages) {
+        const std::string pageName = knobScriptName(pageLabel) + "Page";
+        KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(getKnobByName(pageName));
+        if (!page && firstPage && (firstPage->getLabel() == pageLabel)) {
+            page = firstPage;
+        }
+        if (!page) {
+            page = createKnob<KnobPage>(pageLabel);
+            page->setName(pageName);
+        }
         pages[pageLabel] = page;
         if (!firstPage) {
             firstPage = page;
@@ -477,13 +529,15 @@ NetworkNode::initializeKnobs()
     if (!firstPage) {
         firstPage = createKnob<KnobPage>(tr("Controls").toStdString());
     }
+    _firstPage = firstPage;
 
+    std::map<std::string, KnobIPtr> created;
     std::map<std::string, KnobIPtr> rampKnobs;
-    for (const NetworkAttribute& attribute : _layout->attributes) {
+    for (const NetworkAttribute& attribute : current.attributes) {
         if (!attribute.ramp.empty()) {
             const std::map<std::string, KnobIPtr>::const_iterator rampIt = rampKnobs.find(attribute.ramp);
             if (rampIt != rampKnobs.end()) {
-                _attributeKnobs[attribute.name] = rampIt->second;
+                created[attribute.name] = rampIt->second;
                 continue;
             }
         }
@@ -505,11 +559,22 @@ NetworkNode::initializeKnobs()
                 group = createKnob<KnobGroup>(attribute.group);
                 group->setName(knobScriptName(attribute.page) + "_" + knobScriptName(attribute.group));
                 page->addKnob(group);
+                _attributeGroups.push_back(group);
             }
             group->addKnob(knob);
         }
-        _attributeKnobs[attribute.name] = knob;
+        created[attribute.name] = knob;
     }
+
+    _layout.store(&current, std::memory_order_release);
+    _attributeKnobs.store(std::make_shared<const AttributeKnobs>(AttributeKnobs { &current, std::move(created) }), std::memory_order_release);
+}
+
+void
+NetworkNode::initializeKnobs()
+{
+    createAttributeKnobs(layout());
+    KnobPagePtr firstPage = _firstPage.lock();
 
     KnobStringPtr ports = createKnob<KnobString>(tr("Ports").toStdString());
     ports->setName(kNetworkNodeParamPorts);
@@ -533,7 +598,7 @@ NetworkNode::initializeKnobs()
     // The default is the fold a new node starts in, so a node saved in it reloads in it.
     KnobIntPtr portFold = createKnob<KnobInt>(tr("Port Fold").toStdString());
     portFold->setName(kNetworkNodeParamPortFold);
-    portFold->setDefaultValue((int)defaultPortFold(*_layout));
+    portFold->setDefaultValue((int)defaultPortFold(layout()));
     portFold->setAnimationEnabled(false);
     portFold->setEvaluateOnChange(false);
     portFold->setSecret(true);
@@ -651,7 +716,7 @@ NetworkNode::sanitizePorts(const std::vector<std::string>& ports) const
             ret.push_back(port);
         }
     }
-    for (const NetworkAttribute& attribute : _layout->attributes) {
+    for (const NetworkAttribute& attribute : layout().attributes) {
         if (attribute.portOnly && seen.insert(attribute.name).second) {
             ret.push_back(attribute.name);
         }
@@ -741,7 +806,7 @@ NetworkNode::getPortDescriptors() const
     const std::vector<std::string> ports = getPorts();
     std::vector<PortDescriptor> ret;
 
-    for (const NetworkAttribute& attribute : _layout->attributes) {
+    for (const NetworkAttribute& attribute : layout().attributes) {
         if (!attribute.linkable) {
             continue;
         }
@@ -793,6 +858,68 @@ NetworkNode::applyPorts(const std::vector<std::string>& requested)
     writePortsKnob(networkJoinPorts(ports));
     pruneInputOutputs();
     refreshKnobsEnabled();
+}
+
+std::map<std::string, KnobIPtr>
+NetworkNode::replaceLayout(const NetworkNodeLayout& next)
+{
+    const NetworkNodeLayout& previousLayout = layout();
+    const std::vector<std::string> oldPorts = getPorts();
+    std::set<std::string> oldAttributes;
+    for (const NetworkAttribute& attribute : previousLayout.attributes) {
+        oldAttributes.insert(attribute.name);
+    }
+    std::vector<std::string> ports;
+    for (const std::string& port : oldPorts) {
+        for (const NetworkAttribute& attribute : next.attributes) {
+            if ((attribute.name == port) && canShowPort(attribute)) {
+                ports.push_back(port);
+                break;
+            }
+        }
+    }
+    for (const std::string& port : next.defaultPorts) {
+        if (!oldAttributes.count(port)) {
+            ports.push_back(port);
+        }
+    }
+
+    // Readers keep the previous layout and its knobs, deleted or not, until next's are made.
+    std::map<std::string, KnobIPtr> previous = getAttributeKnobs()->knobs;
+    // Deleting a group also deletes the children it still has, with their GUI. The attribute
+    // knobs go first, without theirs, so that the groups are empty by then.
+    std::set<KnobI*> deleted;
+    for (const auto& entry : previous) {
+        if (deleted.insert(entry.second.get()).second) {
+            _disabledKnobs.erase(entry.second.get());
+            deleteKnob(entry.second.get(), false);
+        }
+    }
+    for (std::vector<KnobIWPtr>::reverse_iterator it = _attributeGroups.rbegin(); it != _attributeGroups.rend(); ++it) {
+        if (KnobIPtr group = it->lock()) {
+            deleteKnob(group.get(), false);
+        }
+    }
+    _attributeGroups.clear();
+
+    createAttributeKnobs(next);
+
+    const std::vector<std::string> sanitized = sanitizePorts(ports);
+    if (sanitized == oldPorts) {
+        // applyPorts() changes nothing for the same labels, but their descriptors are next's now.
+        NodePtr node = getNode();
+        _applyingPorts = true;
+        publishSpec(sanitized);
+        node->initializeInputs();
+        _applyingPorts = false;
+        writePortsKnob(networkJoinPorts(sanitized));
+        pruneInputOutputs();
+        refreshKnobsEnabled();
+    } else {
+        applyPorts(sanitized);
+    }
+
+    return previous;
 }
 
 void
@@ -863,8 +990,9 @@ NetworkNode::refreshKnobsEnabled()
     }
     std::map<KnobI*, KnobIPtr> knobs;
     std::set<KnobI*> driven;
-    for (const auto& entry : _attributeKnobs) {
-        KnobIPtr knob = entry.second.lock();
+    const AttributeKnobsPtr attributeKnobs = getAttributeKnobs();
+    for (const auto& entry : attributeKnobs->knobs) {
+        const KnobIPtr& knob = entry.second;
         if (!knob) {
             continue;
         }
@@ -906,6 +1034,7 @@ NetworkNode::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& s
     if (!serialization) {
         return;
     }
+    onAboutToLoadKnobs(serialization);
     // The inputs must exist before the loader connects them, and it connects them by label. The
     // ports knob is saved unless it is empty, its default.
     std::vector<std::string> savedPorts;
@@ -932,7 +1061,7 @@ NetworkNode::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& s
         project->addLoadWarning(tr("%1.%2: %3 has no such parameter; its value was dropped")
                                     .arg(nodeName)
                                     .arg(QString::fromUtf8(knob.name.c_str()))
-                                    .arg(QString::fromUtf8(_layout->pluginId.c_str())));
+                                    .arg(QString::fromUtf8(layout().pluginId.c_str())));
     }
 }
 
@@ -944,9 +1073,10 @@ NetworkNode::onKnobsLoaded()
     pruneInputOutputs();
     // The loader restores the saved enabled states, which only record which ports were connected
     // then; refreshKnobsEnabled() disables the knobs of the ports connected now.
-    for (const auto& entry : _attributeKnobs) {
-        if (KnobIPtr knob = entry.second.lock()) {
-            enableUnlinkedDimensions(knob.get());
+    const AttributeKnobsPtr attributeKnobs = getAttributeKnobs();
+    for (const auto& entry : attributeKnobs->knobs) {
+        if (entry.second) {
+            enableUnlinkedDimensions(entry.second.get());
         }
     }
     _disabledKnobs.clear();
@@ -967,7 +1097,7 @@ NetworkNode::knobChanged(KnobI* k,
     }
     // The knob's own default is empty; the node's default is the layout's.
     if (reason == eValueChangedReasonRestoreDefault) {
-        applyPorts(_layout->defaultPorts);
+        applyPorts(layout().defaultPorts);
     } else {
         applyPorts(networkSplitPorts(ports->getValue()));
     }
@@ -1095,18 +1225,18 @@ NetworkNode::onInputChanged(int inputNb)
     const bool otherUpstream = (previous != _portUpstreams.end()) && (previous->second.lock() != input);
     _portUpstreams[label] = input;
     const std::string output = getOutputForInput(label);
-    if (output.empty()) {
-        return;
+    if (!output.empty()) {
+        const NetworkNode* upstream = dynamic_cast<const NetworkNode*>(input->getEffectInstance().get());
+        // A missing shader's outputs are unknown, so the name its reader saved is kept for the day
+        // the shader is back.
+        const bool missingUpstream = dynamic_cast<const MissingPluginNode*>(input->getEffectInstance().get()) != NULL;
+        // A loader or a paste connects inputs one at a time after all their names are set, with no
+        // previous upstream, so only the changed input's entry is checked.
+        if (otherUpstream || (!upstream && !missingUpstream) || (upstream && !upstream->findOutput(output))) {
+            setOutputForInput(label, std::string());
+        }
     }
-    const NetworkNode* upstream = dynamic_cast<const NetworkNode*>(input->getEffectInstance().get());
-    // A missing shader's outputs are unknown, so the name its reader saved is kept for the day
-    // the shader is back.
-    const bool missingUpstream = dynamic_cast<const MissingPluginNode*>(input->getEffectInstance().get()) != NULL;
-    // A loader or a paste connects inputs one at a time after all their names are set, with no
-    // previous upstream, so only the changed input's entry is checked.
-    if (otherUpstream || (!upstream && !missingUpstream) || (upstream && !upstream->findOutput(output))) {
-        setOutputForInput(label, std::string());
-    }
+    onPortConnected(inputNb);
 }
 
 NetworkNode::ConnectionCheckEnum
@@ -1134,8 +1264,19 @@ NetworkNode::checkConnection(const NetworkNode& upstream,
         const std::vector<std::string>& inputTargets = attribute->targets.empty() ? downstream.layout().targets : attribute->targets;
         if (!portTargetsShared(upstream.layout().targets, inputTargets)) {
             check = eConnectionNoCommonTarget;
-        } else if (!canConnectPorts(upstream.layout().targets, *output, inputTargets, attribute->port, &why)) {
+        } else {
             check = eConnectionTypeMismatch;
+            const std::vector<PortDescriptor> accepted = downstream.acceptedInputPorts(*attribute);
+            for (std::size_t i = 0; i < accepted.size(); ++i) {
+                std::string portWhy;
+                if (canConnectPorts(upstream.layout().targets, *output, inputTargets, accepted[i], &portWhy)) {
+                    check = eConnectionOk;
+                    break;
+                }
+                if (i == 0) {
+                    why = portWhy;
+                }
+            }
         }
     }
     if (reason) {

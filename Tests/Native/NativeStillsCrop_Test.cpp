@@ -103,10 +103,10 @@ pixelRegionOfDefinition(const NodePtr& node,
 }
 
 RectI
-projectFormat()
+projectFormat(const AppInstancePtr& app)
 {
     Format f;
-    getApp()->getProject()->getProjectDefaultFormat(&f);
+    app->getProject()->getProjectDefaultFormat(&f);
 
     return RectI(f.x1, f.y1, f.x2, f.y2);
 }
@@ -425,13 +425,13 @@ TEST_F(NativeStillsCropTest, ProjectFormatFollowsTheCrop)
 {
     NodePtr node = createFormatChain(64, 48);
     ASSERT_TRUE(bool(node));
-    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat(getApp()));
 
     ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 25. }));
-    EXPECT_EQ(RectI(0, 0, 48, 48), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 48, 48), projectFormat(getApp()));
     ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginTop, { 50. }));
-    EXPECT_EQ(RectI(0, 0, 48, 24), projectFormat());
-    EXPECT_EQ(outputFormat(node), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 48, 24), projectFormat(getApp()));
+    EXPECT_EQ(outputFormat(node), projectFormat(getApp()));
 }
 
 // Undo re-sets the old value as a GUI edit; the project format follows it back.
@@ -443,9 +443,9 @@ TEST_F(NativeStillsCropTest, UndoRestoresTheProjectFormat)
     ASSERT_TRUE(bool(margin));
 
     margin->setValue(50., ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, NULL);
-    EXPECT_EQ(RectI(0, 0, 32, 48), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 32, 48), projectFormat(getApp()));
     margin->setValue(0., ViewSpec::all(), 0, eValueChangedReasonNatronGuiEdited, NULL);
-    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat(getApp()));
 }
 
 TEST_F(NativeStillsCropTest, ProjectFormatIsLeftAloneWhenOff)
@@ -456,11 +456,11 @@ TEST_F(NativeStillsCropTest, ProjectFormatIsLeftAloneWhenOff)
 
     ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 25. }));
     EXPECT_EQ(RectI(0, 0, 48, 48), outputFormat(node));
-    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat(getApp()));
 
     // Turning it back on applies at once.
     ASSERT_TRUE(setKnobValues(node, kStillsCropParamSetsProjectFormat, { 1. }));
-    EXPECT_EQ(RectI(0, 0, 48, 48), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 48, 48), projectFormat(getApp()));
 }
 
 // A project saved with another format gets the crop's back on load.
@@ -469,13 +469,13 @@ TEST_F(NativeStillsCropTest, LoadingAProjectSetsTheFormat)
     NodePtr node = createFormatChain(64, 48);
     ASSERT_TRUE(bool(node));
     ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginBottom, { 25. }));
-    EXPECT_EQ(RectI(0, 0, 64, 36), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 64, 36), projectFormat(getApp()));
     const std::string name = node->getScriptName();
     node.reset();
 
     ProjectPtr project = getApp()->getProject();
     project->setProjectFormat(Format(0, 0, 100, 80, "nativeStillsCropOther", 1.));
-    ASSERT_EQ(RectI(0, 0, 100, 80), projectFormat());
+    ASSERT_EQ(RectI(0, 0, 100, 80), projectFormat(getApp()));
 
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
@@ -489,5 +489,5 @@ TEST_F(NativeStillsCropTest, LoadingAProjectSetsTheFormat)
     NodePtr loaded = project->getNodeByName(name);
     ASSERT_TRUE(bool(loaded));
     EXPECT_EQ(RectI(0, 0, 64, 36), outputFormat(loaded));
-    EXPECT_EQ(RectI(0, 0, 64, 36), projectFormat());
+    EXPECT_EQ(RectI(0, 0, 64, 36), projectFormat(getApp()));
 }

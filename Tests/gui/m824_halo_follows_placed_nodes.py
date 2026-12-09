@@ -152,17 +152,24 @@ try:
         return any(gt.is_white(gt.pixel(image, c, row))
                    for c in range(int(math.floor(left - HALO_OFFSET * s)), int(math.floor(left)) + 1))
 
-    def mid_row_halo(graph, node):
-        """The outermost white pixel left of the body on its middle row, in scene x."""
+    def upper_row_halo(graph, node):
+        """The outer edge, in scene x, of the white run beside the body's left edge on a row 20% down
+        the body, clear of the side input arrows at mid height. The run is followed outward from the
+        body and ends at the first non-white pixel."""
         image = gt.grab_view(graph)
         s = gt.device_scale(graph, image)
         x, y, w, h = rect_of(node)
         left, top = gt.to_device(graph, image, x, y)
-        row = int(math.floor(top + h * s / 2.0))
-        reach = 3.0 * HALO_OFFSET * s
-        lefts = [c for c in range(int(math.floor(left - reach)), int(math.floor(left)) + 1)
-                 if gt.is_white(gt.pixel(image, c, row))]
-        return (x - (left - min(lefts)) / s) if lefts else None
+        row = int(math.floor(top + h * s * 0.2))
+        reach = int(math.ceil(3.0 * HALO_OFFSET * s))
+        start = int(math.floor(left))
+        outer = None
+        for c in range(start, start - reach - 1, -1):
+            if gt.is_white(gt.pixel(image, c, row)):
+                outer = c
+            elif outer is not None:
+                break
+        return (x - (left - outer) / s) if outer is not None else None
 
     def siblings(group, node):
         getter = getattr(group, "getChildren", None) if group is not None else app.getChildren
@@ -212,7 +219,7 @@ try:
         halo = halo_extent(graph, node)
         report("NOTE %s: body %s, halo %s" % (label, fmt(body), fmt(halo)))
         check(halo_beside_left(graph, node), "%s: the halo shows beside the body's left edge" % label)
-        lo = mid_row_halo(graph, node)
+        lo = upper_row_halo(graph, node)
         check(lo is not None and abs(lo - (x - HALO_OFFSET)) <= HALO_TOL,
               "%s: the halo's left side sits %g units outside the body (at %s, body left %.1f)"
               % (label, HALO_OFFSET, "none" if lo is None else "%.1f" % lo, x))

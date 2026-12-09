@@ -1197,6 +1197,7 @@ CardProject25D::readMap(int inputNb,
                         double time,
                         ViewIdx view,
                         const RenderScale& scale,
+                        const RenderContinuationArgs* probe,
                         StatusEnum* status)
 {
     *status = eStatusOK;
@@ -1221,6 +1222,27 @@ CardProject25D::readMap(int inputNb,
         }
         if ((c == 1) && (channels[0] >= 0) && (layers[1] == layers[0])) {
             images[1] = images[0];
+        } else if (probe) {
+            const EffectInstancePtr input = getInput(inputNb);
+            const NodeMetadataConstPtr metadata = input ? input->getRenderMetadata(time, view) : NodeMetadataConstPtr();
+            const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+            const unsigned int mipmapLevel = scale.toMipmapLevel();
+            RenderContinuationRequest request;
+            request.node = input ? input->getNode() : NodePtr();
+            request.context = probe->context;
+            request.time = time;
+            request.view = view;
+            request.roi = window.toCanonical_noClipping(mipmapLevel, par);
+            request.comps.push_back(layers[c]);
+            std::map<ImageLayerDesc, ImagePtr> planes;
+            // A map that did not render is not a zero map: its inverse would be cached under the map's key.
+            if (pullRenderContinuationRequest(request, mipmapLevel, &planes) != eRenderRoIRetCodeOk) {
+                *status = eStatusFailed;
+
+                return MapFieldConstPtr();
+            }
+            std::map<ImageLayerDesc, ImagePtr>::const_iterator found = planes.find(layers[c]);
+            images[c] = (found != planes.end()) ? found->second : (planes.empty() ? ImagePtr() : planes.begin()->second);
         } else {
             RectI roi;
             images[c] = getImage(inputNb, time, scale, view, NULL, &layers[c], false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roi);
@@ -1264,6 +1286,41 @@ CardProject25D::readMap(int inputNb,
             }
         }
     }
+    field->key = hashMapField(inputNb, time, view, scale, grid, layers, channels);
+
+    return field;
+} // CardProject25D::readMap
+
+bool
+CardProject25D::mapFieldKey(int inputNb,
+                            double time,
+                            ViewIdx view,
+                            const RenderScale& scale,
+                            U64* key)
+{
+    MapGrid grid;
+    if (!mapGrid(inputNb, time, view, scale, &grid)) {
+        return false;
+    }
+    ImageLayerDesc layers[2];
+    int channels[2] = { -1, -1 };
+    (void)resolveMapChannels(inputNb, time, view, &layers[0], &channels[0], &layers[1], &channels[1]);
+    *key = hashMapField(inputNb, time, view, scale, grid, layers, channels);
+
+    return true;
+}
+
+U64
+CardProject25D::hashMapField(int inputNb,
+                             double time,
+                             ViewIdx view,
+                             const RenderScale& scale,
+                             const MapGrid& grid,
+                             const ImageLayerDesc layers[2],
+                             const int channels[2]) const
+{
+    const RectI& format = grid.format;
+    const RectI& window = grid.window;
     // What the field is made of, not its values: hashing every pixel would cost a pass over the
     // whole map on every render.
     const EffectInstancePtr input = getInput(inputNb);
@@ -1279,24 +1336,38 @@ CardProject25D::readMap(int inputNb,
     key = hashBytes(key, &s.y, sizeof(s.y));
     const int bounds[8] = { format.x1, format.y1, format.x2, format.y2, window.x1, window.y1, window.x2, window.y2 };
     key = hashBytes(key, bounds, sizeof(bounds));
-    const unsigned char offsetsFlag = offsets ? 1 : 0;
+    const unsigned char offsetsFlag = grid.offsets ? 1 : 0;
     key = hashBytes(key, &offsetsFlag, sizeof(offsetsFlag));
-    key = hashBytes(key, offset, 2 * sizeof(double));
-    key = hashBytes(key, gain, 2 * sizeof(double));
+    key = hashBytes(key, grid.offset, 2 * sizeof(double));
+    key = hashBytes(key, grid.gain, 2 * sizeof(double));
     for (int c = 0; c < 2; ++c) {
         key = hashBytes(key, &channels[c], sizeof(channels[c]));
         const std::string& layerID = layers[c].getLayerID();
         key = hashBytes(key, layerID.data(), layerID.size() + 1);
     }
-    field->key = key;
 
-    return field;
-} // CardProject25D::readMap
+    return key;
+}
 
 namespace {
 // A few keys, so concurrent renders of an animated map at different frames do not evict each
 // other's inverse.
 constexpr std::size_t kInverseCacheSize = 4;
+}
+
+CardProject25D::MapFieldConstPtr
+CardProject25D::cachedInverse(U64 key)
+{
+    std::lock_guard<std::mutex> lock(_inverseMutex);
+    for (std::list<MapFieldConstPtr>::iterator it = _inverses.begin(); it != _inverses.end(); ++it) {
+        if ((*it)->key == key) {
+            _inverses.splice(_inverses.begin(), _inverses, it);
+
+            return _inverses.front();
+        }
+    }
+
+    return MapFieldConstPtr();
 }
 
 StatusEnum
@@ -1406,8 +1477,19 @@ CardProject25D::invertedMap(const MapFieldConstPtr& field,
     {
         std::lock_guard<std::mutex> lock(_inverseMutex);
         _inverses.push_front(inverse);
+        // An inverse something else still holds is one a probed render has yet to read, which
+        // renderOpGpu() cannot solve again; the cache outgrows its size rather than drop it.
         while (_inverses.size() > kInverseCacheSize) {
-            _inverses.pop_back();
+            std::list<MapFieldConstPtr>::iterator unheld = _inverses.end();
+            for (std::list<MapFieldConstPtr>::iterator it = _inverses.begin(); it != _inverses.end(); ++it) {
+                if (it->use_count() == 1) {
+                    unheld = it;
+                }
+            }
+            if (unheld == _inverses.end()) {
+                break;
+            }
+            _inverses.erase(unheld);
         }
     }
     endSolving();
@@ -2317,11 +2399,11 @@ CardProject25D::renderOp(const RenderActionArgs& args,
 
     // The maps are read before any image is locked: fetching renders upstream.
     StatusEnum status = eStatusOK;
-    MapFieldConstPtr undistort = readMap(kCardProject25DInputUndistort, args.time, args.view, args.mappedScale, &status);
+    MapFieldConstPtr undistort = readMap(kCardProject25DInputUndistort, args.time, args.view, args.mappedScale, NULL, &status);
     if (status != eStatusOK) {
         return status;
     }
-    MapFieldConstPtr redistort = readMap(kCardProject25DInputRedistort, args.time, args.view, args.mappedScale, &status);
+    MapFieldConstPtr redistort = readMap(kCardProject25DInputRedistort, args.time, args.view, args.mappedScale, NULL, &status);
     if (status != eStatusOK) {
         return status;
     }
@@ -2536,27 +2618,76 @@ putGpuProjection(const CardProjectMath::Projection& p,
     }
 }
 
+gpu::GpuBuffer*
+uploadGpuScratch(const GpuRenderArgs& args,
+                 std::span<const std::byte> all)
+{
+    gpu::GpuRecordContext& ctx = args.context;
+    const std::size_t bytes = all.size();
+    if (all.empty() || (bytes > ctx.maxScratchBytes())) {
+        return nullptr;
+    }
+    gpu::GpuBuffer* buffer = nullptr;
+    if (!ctx.scratch(bytes, buffer) || !buffer) {
+        return nullptr;
+    }
+    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
+    const std::size_t chunk = 65536;
+    for (std::size_t offset = 0; offset < bytes; offset += chunk) {
+        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, bytes - offset)))) {
+            return nullptr;
+        }
+    }
+
+    return buffer;
+}
+
+// An inverse uploaded by one member is read by the others recorded under its
+// GpuRenderArgs::recordScope. It lives in a scratch buffer of the recorder that uploaded it, so it
+// goes with that recorder: the next strip, or a retry, uploads it again.
+struct GpuInverseUpload {
+    const void* scope = nullptr;
+    const void* effect = nullptr;
+    U64 key = 0;
+    gpu::GpuBuffer* buffer = nullptr;
+};
+
+gpu::GpuBuffer*
+uploadGpuInverse(const GpuRenderArgs& args,
+                 const void* effect,
+                 const std::shared_ptr<const CardProject25DMapField>& inverse)
+{
+    static thread_local std::weak_ptr<GpuInverseUpload> lastUpload;
+    std::shared_ptr<GpuInverseUpload> upload = lastUpload.lock();
+    if (upload && (upload->scope == args.recordScope) && (upload->effect == effect) && (upload->key == inverse->key)) {
+        return upload->buffer;
+    }
+    gpu::GpuBuffer* const buffer = uploadGpuScratch(args, std::as_bytes(std::span<const float>(inverse->d)));
+    if (!buffer) {
+        return nullptr;
+    }
+    upload = std::make_shared<GpuInverseUpload>();
+    upload->scope = args.recordScope;
+    upload->effect = effect;
+    upload->key = inverse->key;
+    upload->buffer = buffer;
+    args.context.hold(upload);
+    lastUpload = upload;
+
+    return buffer;
+}
+
 bool
 uploadGpuWords(const GpuRenderArgs& args,
                const std::vector<uint32_t>& words,
                GpuImageView* view)
 {
-    gpu::GpuRecordContext& ctx = args.context;
-    const std::size_t bytes = words.size() * sizeof(uint32_t);
-    if (words.empty() || (words.size() > (std::size_t)INT32_MAX) || (bytes > ctx.maxScratchBytes())) {
+    if (words.size() > (std::size_t)INT32_MAX) {
         return false;
     }
-    gpu::GpuBuffer* buffer = nullptr;
-    if (!ctx.scratch(bytes, buffer) || !buffer) {
+    gpu::GpuBuffer* const buffer = uploadGpuScratch(args, std::as_bytes(std::span<const uint32_t>(words)));
+    if (!buffer) {
         return false;
-    }
-    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
-    const std::size_t chunk = 65536;
-    const std::span<const std::byte> all = std::as_bytes(std::span<const uint32_t>(words));
-    for (std::size_t offset = 0; offset < bytes; offset += chunk) {
-        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, bytes - offset)))) {
-            return false;
-        }
     }
     view->buffer = buffer;
     view->bounds = RectI(0, 0, (int)words.size(), 1);
@@ -2620,11 +2751,17 @@ CardProject25D::canRenderOpOnGpu(const GpuQuery& query) const
         || (plan.sourceInput != kCardProject25DInputSource)) {
         return false;
     }
-    // A single map's inverse is solved on the CPU from the map's pixels.
+    // A single map's inverse, solved on the CPU, goes up whole in one scratch buffer.
     const bool undistort = (bool)getInput(kCardProject25DInputUndistort);
     const bool redistort = (bool)getInput(kCardProject25DInputRedistort);
     if (undistort != redistort) {
-        return false;
+        MapGrid grid;
+        if (mapGrid(undistort ? kCardProject25DInputUndistort : kCardProject25DInputRedistort, query.time, query.view, query.mappedScale, &grid)) {
+            const uint64_t bytes = (uint64_t)grid.window.width() * (uint64_t)grid.window.height() * 2 * sizeof(float);
+            if ((bytes / sizeof(float) > (uint64_t)INT32_MAX) || (bytes > query.maxScratchBytes)) {
+                return false;
+            }
+        }
     }
     for (int inputNb : { kCardProject25DInputUndistort, kCardProject25DInputRedistort }) {
         ImageLayerDesc layer;
@@ -2723,6 +2860,61 @@ CardProject25D::getOpGpuInputRoI(int inputNb,
     return roi;
 } // CardProject25D::getOpGpuInputRoI
 
+int
+CardProject25D::singleMapInput() const
+{
+    const bool undistort = (bool)getInput(kCardProject25DInputUndistort);
+    const bool redistort = (bool)getInput(kCardProject25DInputRedistort);
+    if (undistort == redistort) {
+        return -1;
+    }
+
+    return undistort ? kCardProject25DInputUndistort : kCardProject25DInputRedistort;
+}
+
+bool
+CardProject25D::offersRenderContinuation() const
+{
+    return singleMapInput() >= 0;
+}
+
+bool
+CardProject25D::supportsRenderContinuationOnGpu() const
+{
+    return true;
+}
+
+bool
+CardProject25D::getRenderContinuation(const RenderContinuationArgs& args,
+                                      RenderContinuation* continuation)
+{
+    const int inputNb = singleMapInput();
+    if (inputNb < 0) {
+        return false;
+    }
+    // The scale renderOp() and renderOpGpu() key the map at, or the inverse solved here is not the one they look up.
+    const RenderScale scale = RenderScale::fromMipmapLevel((supportsRenderScaleMaybe() == eSupportsYes) ? args.mipmapLevel : 0);
+    U64 key = 0;
+    if (!mapFieldKey(inputNb, args.time, args.view, scale, &key)) {
+        return false;
+    }
+    MapFieldConstPtr inverse = cachedInverse(key);
+    StatusEnum status = eStatusOK;
+    if (!inverse) {
+        const MapFieldConstPtr field = readMap(inputNb, args.time, args.view, scale, &args, &status);
+        if (status == eStatusOK) {
+            status = invertedMap(field, &inverse);
+        }
+    }
+    continuation->continuation = [inverse, status]() {
+        (void)inverse;
+
+        return status;
+    };
+
+    return true;
+}
+
 StatusEnum
 CardProject25D::renderOpGpu(const GpuRenderArgs& args)
 {
@@ -2748,6 +2940,23 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
         setPersistentMessage(eMessageTypeError, error);
 
         return eStatusFailed;
+    }
+    // A single map's missing side is its inverse, as on the CPU, which getRenderContinuation()
+    // solved before the region started recording. A miss fails the render, which the region then
+    // renders on the CPU: reading the map here would render upstream while the region holds its
+    // device buffers.
+    const int singleMap = singleMapInput();
+    MapFieldConstPtr inverse;
+    int inverseSide = -1;
+    if (singleMap >= 0) {
+        U64 key = 0;
+        if (mapFieldKey(singleMap, query.time, query.view, query.mappedScale, &key)) {
+            inverse = cachedInverse(key);
+            if (!inverse) {
+                return eStatusFailed;
+            }
+        }
+        inverseSide = (singleMap == kCardProject25DInputUndistort) ? 0 : 1;
     }
     clearPersistentMessage(false);
 
@@ -2814,6 +3023,38 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
     const uint32_t applyFlags[2] = { kCardGpuRedistort, kCardGpuUndistort };
     const uint32_t offsetFlags[2] = { kCardGpuRedistortOffsets, kCardGpuUndistortOffsets };
     for (int k = 0; k < 2; ++k) {
+        if (k == inverseSide) {
+            if (!inverse || (inverse->width <= 0) || (inverse->height <= 0)) {
+                continue;
+            }
+            GpuImageView& view = views[1 + k];
+            view.buffer = uploadGpuInverse(args, this, inverse);
+            if (!view.buffer) {
+                return eStatusFailed;
+            }
+            view.byteOffset = 0;
+            view.bounds = RectI(0, 0, inverse->width, inverse->height);
+            view.rowStrideFloats = 2 * inverse->width;
+            view.nComps = 2;
+            // The field already holds normalized displacements: the offsets mode with no offset,
+            // unit gain and unit size passes each value through unchanged.
+            CardProjectGpuMap& map = *maps[k];
+            params.flags |= applyFlags[k] | offsetFlags[k];
+            map.offset = 0;
+            map.stride = (uint32_t)view.rowStrideFloats;
+            map.bounds[2] = inverse->width;
+            map.bounds[3] = inverse->height;
+            map.comps = 2;
+            map.componentU = 0;
+            map.componentV = 1;
+            map.size[0] = inverse->width;
+            map.size[1] = inverse->height;
+            setWarpGpuDouble(mapFrames[k]->x1, map.frameX1);
+            setWarpGpuDouble(mapFrames[k]->y1, map.frameY1);
+            setWarpGpuDouble(mapFrames[k]->width(), map.frameW);
+            setWarpGpuDouble(mapFrames[k]->height(), map.frameH);
+            continue;
+        }
         MapGrid grid;
         if (!mapGrid(mapInputs[k], query.time, query.view, query.mappedScale, &grid)) {
             continue;

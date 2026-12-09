@@ -116,6 +116,9 @@ public:
         return true;
     }
 
+    // At the held frame when a hold shows this node's overlay, as its keyboard shortcuts do.
+    virtual void runKnobEdit(const std::function<void()>& edit) OVERRIDE FINAL;
+
     void onToolButtonShortcutPressed(const QString& roleID);
 
     /**

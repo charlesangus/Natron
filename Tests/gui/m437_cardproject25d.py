@@ -18,6 +18,12 @@ Cases, each on a fresh graph:
                along the row through the square's middle, and the render moved that edge at least WARP_MIN_PX
                from where the Source has it, so the mapping is really exercised.
              - Frame Hold off changes the output, and puts the edge back where the Source has it.
+             - With Frame Hold back on, a Select All tool drag of the square's bottom right control point,
+               found where the drawn right and bottom edges meet, keys the shape at the projection frame
+               (frame 1) and not at PAN_FRAME, moves that point at frame 1 the way it was dragged, and moves
+               the drawn edge with it; one undo takes it back.
+             - Clicks on the viewer toolbar's Remove Keyframe and Add Keyframe buttons take the key at frame 1
+               off and put it back, and key nothing at PAN_FRAME.
   gizmo      The CardProject25D panel is open, at frame 1, where the card fills the frame.
              - The gizmo is drawn once its camera arrives from the worker.
              - Two drags of the X axis handle raise Translate X; one undo takes back the second drag only and a
@@ -35,8 +41,8 @@ Run in the natron-dev container (software GL needs the same setup as the other G
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
         NATRON_GUI_TEST_OUT=build/m437-card/out GUI_TEST_TIMEOUT=420 \\
         Tests/gui/run-gui-test.sh Tests/gui/m437_cardproject25d.py <AppImage or build/fast/App/Natron>'
-Screenshots: m437_roto_hold.png, m437_hold_off.png, m437_gizmo.png, m437_gizmo_translate.png,
-m437_gizmo_rotate.png, m437_gizmo_scale.png.
+Screenshots: m437_roto_hold.png, m437_hold_off.png, m437_roto_hold_edit.png, m437_gizmo.png,
+m437_gizmo_translate.png, m437_gizmo_rotate.png, m437_gizmo_scale.png.
 
 Canonical coordinates are mapped to viewer widget pixels through the ViewerGL's
 natronCanonicalToWidget property [origin x, origin y, pixels per unit x, pixels per unit y].
@@ -88,11 +94,20 @@ ROTATE_TOL_DEG = 1.0
 SCALE_TO = 0.8
 SCALE_TOL = 0.03
 VALUE_TOL = 1e-6
+# The square's control point at canonical (SQUARE x + half, SQUARE y - half).
+EDIT_POINT = 1
+EDIT_DRAG_PX = (-40.0, 0.0)
+# The drawn control point is where the drawn right and bottom edges meet, each sampled at these fractions
+# of the side away from the corner: next to the corner the feather bar and tangent handles cross the edges.
+CORNER_SAMPLE_FRACTIONS = (0.5, 0.25)
+CORNER_MAX_PX = 80.0
+CORNER_POINT_PX = 3
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, Q_ARG
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
@@ -198,6 +213,41 @@ try:
                 continue
         return None
 
+    def viewer_tab():
+        w = held["gl"]
+        while w is not None and gt.class_name(w) != "ViewerTab":
+            w = w.parentWidget()
+        return w
+
+    def viewer_button(label):
+        """The viewer toolbar's button for the knob labelled label. Natron's Button declares no Q_OBJECT, so
+        its class name is QPushButton; an icon button's viewer tooltip starts with the bold label."""
+        tab = viewer_tab()
+        needle = "<b>%s</b>" % label
+        for w in gt.widgets_of("QPushButton"):
+            try:
+                if w.isVisible() and needle in (w.toolTip() or "") and (tab is None or tab.isAncestorOf(w)):
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def select_tool(tool_id):
+        """Triggers the viewer toolbar action of tool_id, whose data is [tool group, tool]. Not the tool's
+        shortcut: pressed again, a shortcut cycles to the group's next tool."""
+        for button in gt.widgets_of("ViewerToolButton"):
+            try:
+                actions = button.actions()
+            except RuntimeError:
+                continue
+            for action in actions:
+                data = action.data()
+                if data and len(data) == 2 and str(data[1]) == tool_id:
+                    action.trigger()
+                    QApplication.processEvents()
+                    return True
+        return False
+
     def choose(combo, text):
         items = [str(i) for i in (combo.property("natronItems") or [])]
         for index, item in enumerate(items):
@@ -287,6 +337,65 @@ try:
             if best is None or abs(centre - x_expected) < abs(best - x_expected):
                 best = centre
         return best
+
+    def overlay_crossing_in_column(img, x, y_expected):
+        """Weighted centre in y of the overlay cluster nearest y_expected along column x, or None."""
+        y0 = max(0, int(y_expected) - EDGE_WINDOW)
+        y1 = min(img.height(), int(y_expected) + EDGE_WINDOW)
+        clusters = []
+        current = []
+        for y in range(y0, y1):
+            w = overlay_weight(img.pixelColor(x, y))
+            if w > 30:
+                current.append((y + 0.5, float(w)))
+            elif current:
+                clusters.append(current)
+                current = []
+        if current:
+            clusters.append(current)
+        best = None
+        for cl in clusters:
+            total = sum(w for _, w in cl)
+            centre = sum(y * w for y, w in cl) / total
+            if best is None or abs(centre - y_expected) < abs(best - y_expected):
+                best = centre
+        return best
+
+    def line_intersection(p1, p2, q1, q2):
+        """Where the line through p1 and p2 meets the line through q1 and q2, or None if they are parallel."""
+        d1 = (p2[0] - p1[0], p2[1] - p1[1])
+        d2 = (q2[0] - q1[0], q2[1] - q1[1])
+        den = d1[0] * d2[1] - d1[1] * d2[0]
+        if abs(den) < 1e-9:
+            return None
+        t = ((q1[0] - p1[0]) * d2[1] - (q1[1] - p1[1]) * d2[0]) / den
+        return (p1[0] + t * d1[0], p1[1] + t * d1[1])
+
+    def drawn_bottom_right(img, mid_row, right_x, unwarped):
+        """Widget point where the overlay draws the square's bottom right control point: the meeting point of
+        the drawn right edge, crossing row mid_row (half a side above the corner) at right_x, and the drawn
+        bottom edge. A held mapping is a homography, so the drawn edges stay straight. unwarped is the
+        corner's matrix-only widget point."""
+        side = 2.0 * SQUARE[2] * abs(mapping()[2])
+        near_row = int(round(unwarped[1] - CORNER_SAMPLE_FRACTIONS[1] * side))
+        near_x = overlay_crossing(img, near_row, right_x)
+        bottom_cols = [int(round(right_x - f * side)) for f in CORNER_SAMPLE_FRACTIONS]
+        bottom_ys = [overlay_crossing_in_column(img, c, unwarped[1]) for c in bottom_cols]
+        if near_x is None or None in bottom_ys:
+            return None
+        return line_intersection((right_x, mid_row + 0.5), (near_x, near_row + 0.5),
+                                 (bottom_cols[0] + 0.5, bottom_ys[0]), (bottom_cols[1] + 0.5, bottom_ys[1]))
+
+    def overlay_near(img, p, radius):
+        cx, cy = int(p[0]), int(p[1])
+        for y in range(max(0, cy - radius), min(img.height(), cy + radius + 1)):
+            for x in range(max(0, cx - radius), min(img.width(), cx + radius + 1)):
+                if overlay_weight(img.pixelColor(x, y)) > 30:
+                    return True
+        return False
+
+    def shape_keys(shape):
+        return sorted(float(k) for k in shape.getKeyframes())
 
     def changed_pixels(a, b):
         n = 0
@@ -422,6 +531,99 @@ try:
               % (followed_edge, source_edge[0]))
         toggle_overlays()
         yield ("sleep", SETTLE_MS)
+
+        yield from roto_hold_edit(roto, card, shape, source_edge, row)
+
+    def roto_hold_edit(roto, card, shape, source_edge, row):
+        """At PAN_FRAME with the overlay held: a point drag and a toolbar key act at the projection frame."""
+        label = "roto-hold-edit"
+        gt.section(label)
+        param(card, "frameHold").set(True)
+        toggle_overlays()
+
+        def edge_warped():
+            edge = edge_crossing(grab(), row, source_edge[0])
+            return edge is not None and abs(edge - source_edge[0]) >= WARP_MIN_PX
+
+        ok = yield ("until", edge_warped, POLL_TIMEOUT_S)
+        check(ok, "%s: Frame Hold back on warps the render again" % label)
+        toggle_overlays()
+        yield from wait_cue_clear(label)
+
+        check(select_tool("SelectAllTool"), "%s: the Roto Select All tool is active for the drag" % label)
+        yield ("sleep", SETTLE_MS)
+        before = grab()
+        drawn_edge = overlay_crossing(before, row, source_edge[0])
+        point = shape.getControlPointPosition(EDIT_POINT, 1)
+        unwarped = to_widget(point[0], point[1])
+        corner = drawn_bottom_right(before, row, drawn_edge, unwarped) if drawn_edge is not None else None
+        if not check(corner is not None, "%s: found where the drawn right edge (%r) meets the drawn bottom edge"
+                     % (label, drawn_edge)):
+            return
+        report("NOTE %s: control point drawn at (%.1f, %.1f), unwarped at (%.1f, %.1f)"
+               % (label, corner[0], corner[1], unwarped[0], unwarped[1]))
+        offset = math.hypot(corner[0] - unwarped[0], corner[1] - unwarped[1])
+        check(offset <= CORNER_MAX_PX, "%s: the drawn control point is %.1f px from its unwarped place (at most %g)"
+              % (label, offset, CORNER_MAX_PX))
+        check(overlay_near(before, corner, CORNER_POINT_PX),
+              "%s: the overlay draws the control point at (%.1f, %.1f)" % (label, corner[0], corner[1]))
+
+        keys_before = shape_keys(shape)
+        report("NOTE %s: shape keys before the drag %r" % (label, keys_before))
+        end = (corner[0] + EDIT_DRAG_PX[0], corner[1] + EDIT_DRAG_PX[1])
+        drag(straight(corner, end))
+        yield ("sleep", RENDER_MS)
+
+        keys = shape_keys(shape)
+        check(1.0 in keys, "%s: the drag at frame %d keyed the projection frame 1: %r" % (label, PAN_FRAME, keys))
+        check(float(PAN_FRAME) not in keys, "%s: the drag left frame %d unkeyed: %r" % (label, PAN_FRAME, keys))
+        moved = shape.getControlPointPosition(EDIT_POINT, 1)
+        dx, dy = moved[0] - point[0], moved[1] - point[1]
+        expected_dx = EDIT_DRAG_PX[0] / mapping()[2]
+        check(dx <= 0.5 * expected_dx and abs(dy) <= 0.5 * abs(expected_dx),
+              "%s: the point moved (%.2f, %.2f) at frame 1, the way the drag went (about %.2f in x)" % (label, dx, dy, expected_dx))
+
+        yield from wait_cue_clear(label)
+        after = grab()
+        gt.shot("m437_roto_hold_edit.png")
+        followed = overlay_crossing(after, row, drawn_edge + EDIT_DRAG_PX[0] / 2.0)
+        check(followed is not None and followed <= drawn_edge - abs(EDIT_DRAG_PX[0]) / 4.0,
+              "%s: the drawn right edge followed the point to x = %r (was %.2f)" % (label, followed, drawn_edge))
+
+        undo(roto.getScriptName())
+        yield ("sleep", SETTLE_MS)
+        restored = shape.getControlPointPosition(EDIT_POINT, 1)
+        check(shape_keys(shape) == keys_before, "%s: one undo takes the drag's key back: %r" % (label, shape_keys(shape)))
+        check(abs(restored[0] - point[0]) <= VALUE_TOL and abs(restored[1] - point[1]) <= VALUE_TOL,
+              "%s: one undo puts the point back at frame 1: (%.4f, %.4f), was (%.4f, %.4f)"
+              % (label, restored[0], restored[1], point[0], point[1]))
+
+        # The shape is keyed at frame 1 already, so an Add Keyframe click alone could not tell a key at the
+        # projection frame from no key at all: Remove Keyframe takes frame 1's key off first.
+        label = "roto-hold-toolbar-key"
+        gt.section(label)
+        param(roto, "selectAllAction").trigger()
+        QApplication.processEvents()
+        remove_key = viewer_button("Remove Keyframe")
+        add_key = viewer_button("Add Keyframe")
+        if not check(remove_key is not None and add_key is not None,
+                     "%s: found the viewer toolbar's Remove Keyframe (%r) and Add Keyframe (%r) buttons" % (label, remove_key, add_key)):
+            return
+        check(shape_keys(shape) == [1.0], "%s: the shape is keyed at frame 1 only before the clicks: %r" % (label, shape_keys(shape)))
+        activate()
+        QTest.mouseClick(remove_key, Qt.LeftButton)
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        removed_keys = shape_keys(shape)
+        check(1.0 not in removed_keys,
+              "%s: the Remove Keyframe click at frame %d removed the projection frame 1's key: %r" % (label, PAN_FRAME, removed_keys))
+        activate()
+        QTest.mouseClick(add_key, Qt.LeftButton)
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        keys = shape_keys(shape)
+        check(1.0 in keys, "%s: the Add Keyframe click at frame %d keyed the projection frame 1: %r" % (label, PAN_FRAME, keys))
+        check(float(PAN_FRAME) not in keys, "%s: the Add Keyframe click left frame %d unkeyed: %r" % (label, PAN_FRAME, keys))
 
     # ---- the gizmo case ------------------------------------------------------------------------
 

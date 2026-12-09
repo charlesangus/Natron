@@ -421,13 +421,30 @@ private:
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief Accepts what the stages accept in float with no lens map or with both, each read
+     * @brief Accepts what the stages accept in float with no lens map, with both, or with one whose
+     * inverse fits in GPU scratch memory, each read
      * from one layer. A held Source is taken only where nothing passes through from the render
      * time: no mask, full mix, every channel processed and nothing unpremultiplied.
      **/
     virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief With a single lens map, solves its inverse before the render, which renderOpGpu()
+     * then only looks up: reading the map there would render upstream while a GPU region holds
+     * its device buffers. The continuation holds the inverse until the render has read it and
+     * ends the render with the solve's status.
+     **/
+    virtual bool getRenderContinuation(const RenderContinuationArgs& args,
+                                       RenderContinuation* continuation) OVERRIDE FINAL;
+
+    virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // The connected map when exactly one is, else -1.
+    int singleMapInput() const WARN_UNUSED_RETURN;
 
     virtual bool getOpGpuInputLayer(int inputNb,
                                     const ImageLayerDesc& plane,
@@ -491,8 +508,21 @@ private:
     // False when inputNb is not connected or has no grid.
     bool mapGrid(int inputNb, double time, ViewIdx view, const RenderScale& scale, MapGrid* grid) const WARN_UNUSED_RETURN;
 
-    // The map of inputNb as given, null when it is not connected or cannot be read.
-    MapFieldConstPtr readMap(int inputNb, double time, ViewIdx view, const RenderScale& scale, StatusEnum* status);
+    // The map of inputNb as given, null when it is not connected or cannot be read. Read with
+    // getImage() in a render action, or under probe's context with pullRenderContinuationRequest()
+    // in getRenderContinuation(), whose thread has no render action for getImage().
+    MapFieldConstPtr readMap(int inputNb, double time, ViewIdx view, const RenderScale& scale,
+                             const RenderContinuationArgs* probe, StatusEnum* status);
+
+    // The key readMap() gives the map of inputNb, without reading its pixels; false when readMap()
+    // would give no map.
+    bool mapFieldKey(int inputNb, double time, ViewIdx view, const RenderScale& scale, U64* key) WARN_UNUSED_RETURN;
+
+    U64 hashMapField(int inputNb, double time, ViewIdx view, const RenderScale& scale, const MapGrid& grid,
+                     const ImageLayerDesc layers[2], const int channels[2]) const WARN_UNUSED_RETURN;
+
+    // The cached inverse of the map whose key is key, null when none is cached.
+    MapFieldConstPtr cachedInverse(U64 key);
 
     // The numerical inverse of field into *inverted, cached by field's key; eStatusFailed, with
     // nothing cached, when the render is aborted while it is solved.

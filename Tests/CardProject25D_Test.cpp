@@ -53,6 +53,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
@@ -737,6 +738,70 @@ TEST_F(CardProject25DGpuTest, AMapPairRendersAlikeOnTheGpu)
     ASSERT_TRUE(setKnobValues(redistort, kConstantParamColor, { 0.4, 0.6, 0., 0. }));
     ASSERT_TRUE(setKnobValues(undistort, kConstantParamColor, { 0.3, 0.55, 0., 0. }));
     expectGpuParity("STMap pair", { source, camera, redistort, undistort, card }, card, 1.);
+}
+
+// A single map's other side is its inverse, solved on the CPU. The map is a diagonal IDistort ramp,
+// so its inverse is not a translation.
+TEST_F(CardProject25DGpuTest, AOneMapRendersAlikeOnTheGpu)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 0., 7. }));
+    ASSERT_TRUE(setKnobValues(card, kResamplerParamFilterType, { (double)Resampler::eFilterCubic }));
+    NodePtr map = make(PLUGINID_NATRON_RAMP);
+    ASSERT_TRUE(bool(map));
+    ASSERT_TRUE(setKnobValues(map, kRampParamPoint0, { 0., 0. }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamPoint1, { kFrameWidth, kFrameHeight }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamColor0, { -2., -1.5, 0., 0. }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamColor1, { 3., 2., 0., 0. }));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRedistortMode, std::string(kCardProject25DMapModeIDistort)));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamUndistortMode, std::string(kCardProject25DMapModeIDistort)));
+
+    connectNodes(map, card, kCardProject25DInputUndistort, true);
+    expectGpuParity("Undistort only", { source, camera, map, card }, card, 1.);
+
+    disconnectNodes(map, card, true);
+    connectNodes(map, card, kCardProject25DInputRedistort, true);
+    expectGpuParity("Redistort only", { source, camera, map, card }, card, 1.);
+}
+
+// The inverse is solved from the map's pixels before the card's region records, so a map rendered
+// on the GPU is read back from the frame's store rather than rendered again while the region holds
+// its buffers.
+TEST_F(CardProject25DGpuTest, AOneMapRenderedOnTheGpuRendersAlike)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 0., 7. }));
+    ASSERT_TRUE(setKnobValues(card, kResamplerParamFilterType, { (double)Resampler::eFilterCubic }));
+    NodePtr map = make(PLUGINID_NATRON_RAMP);
+    ASSERT_TRUE(bool(map));
+    ASSERT_TRUE(setKnobValues(map, kRampParamPoint0, { 0., 0. }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamPoint1, { kFrameWidth, kFrameHeight }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamColor0, { -2., -1.5, 0., 0. }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamColor1, { 3., 2., 0., 0. }));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamUndistortMode, std::string(kCardProject25DMapModeIDistort)));
+    connectNodes(map, card, kCardProject25DInputUndistort, true);
+
+    const std::vector<NodePtr> graph = { source, camera, map, card };
+    const EndToEndResult result = renderEndToEnd(graph, card, RectI(0, 0, (int)kFrameWidth, (int)kFrameHeight), 1.);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(map->getScriptName_mt_safe())) << "the map was not rendered on the GPU";
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(card->getScriptName_mt_safe())) << "the card fell back to the CPU";
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, ParityTolerance::resampling());
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "worst " << diff.worstAbsolute << ", first at float " << diff.firstMismatchIndex;
+
+    // A second frame finds the inverse cached and solves nothing before the region.
+    expectGpuParity("cached inverse", graph, card, 1.);
 }
 
 namespace {

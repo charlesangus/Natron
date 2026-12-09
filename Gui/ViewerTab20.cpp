@@ -361,6 +361,23 @@ ViewerTab::overlayTime(const NodePtr& node,
     return true;
 }
 
+bool
+ViewerTab::heldOverlayTimeOf(const NodePtr& node,
+                             double* time)
+{
+    if (!node) {
+        return false;
+    }
+    const double viewerTime = getGui()->getApp()->getTimeLine()->currentFrame();
+    const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, getCurrentView(), node);
+    if (!placement.visible || !placement.held) {
+        return false;
+    }
+    *time = placement.time;
+
+    return true;
+}
+
 const ViewerTabPrivate::PenInverse*
 ViewerTabPrivate::penInverseOf(const NodePtr& node) const
 {

@@ -626,7 +626,7 @@ future core work has solid ground to build on.
 | M542 | PyroSolver Node And Sourcing | done | M541, M404 | natron-executor-7 | E22 | F35 | | [M542-pyrosolver-node-and-sourcing.md](PLAN/MILESTONES/M542-pyrosolver-node-and-sourcing.md) |
 | M543 | Pyro Fields And Combustion | done | M542 | natron-executor-7 | E22 | F35 | | [M543-pyro-fields-and-combustion.md](PLAN/MILESTONES/M543-pyro-fields-and-combustion.md) |
 | M544 | Pyro Shaping Forces | done | M543 | natron-executor-7 | E22 | F35 | | [M544-pyro-shaping-forces.md](PLAN/MILESTONES/M544-pyro-shaping-forces.md) |
-| M545 | Pyro Collisions | doing | M543, M418 | natron-executor-7 | E22 | F35 | | [M545-pyro-collisions.md](PLAN/MILESTONES/M545-pyro-collisions.md) |
+| M545 | Pyro Collisions | blocked | M543, M418 | natron-executor-7 | E22 | F35 | | [M545-pyro-collisions.md](PLAN/MILESTONES/M545-pyro-collisions.md) |
 | M546 | PyroSource And Rasterize | done | M417, M359 | natron-executor-7 | E22 | F35 | | [M546-pyrosource-and-rasterize.md](PLAN/MILESTONES/M546-pyrosource-and-rasterize.md) |
 | M547 | Pyro Look And Post-Process | todo | M543, M347 |  | E22 | F35 | | [M547-pyro-look-and-post-process.md](PLAN/MILESTONES/M547-pyro-look-and-post-process.md) |
 | M548 | Pyro Quick Setups And Checkpoints | todo | M544, M545, M546, M547 |  | E22 | F35 | | [M548-pyro-quick-setups-and-checkpoints.md](PLAN/MILESTONES/M548-pyro-quick-setups-and-checkpoints.md) |
@@ -1027,6 +1027,8 @@ future core work has solid ground to build on.
 | F52 | Geometry Groups And Cleanup | open |  |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
 
 # Open questions
+
+- **M545 - Pyro Collisions / F35 - Pyro paused (user, 2026-12-09).** M545's work is committed and pushed on `milestone/m545-pyro-collisions` (ffdfb93115). Its gate was cancelled before it finished; the last full gate (48319779093) failed only on a too-strict ground-plane test and a GUI guide-timing check, both fixed in ffdfb93115 but not yet re-gated. Resume: unblock, re-gate (`--ctest-regex Pyro --appimage --gui Tests/gui/m545_pyro_collision.py`), then review and PR into `feature/f35-pyro`. Don't claim other F35 members until the user resumes F35.
 
 - **F33 - Graph Diff And Merge UAT round 3 (user, 2026-12-07):** asked for 15 changes, being fixed on the Feature branch in batches; Needs stays uat.
   - **Template node:** organise its knobs; they are one undivided list now.

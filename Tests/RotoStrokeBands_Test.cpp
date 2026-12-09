@@ -422,6 +422,7 @@ TEST_F(RotoStrokeBandsTest, AGrowingStrokeEvaluatesAsAFreshOne)
         return stroke;
     };
     const RotoStrokeItemPtr growing = makeStroke("Growing");
+    growing->getLifeTimeFrameKnob()->setValue((int)kTime, ViewSpec::all(), 0);
     growing->getBrushSizeKnob()->setValue(24., ViewSpec::all(), 0);
     growing->getBrushSpacingKnob()->setValue(0.1, ViewSpec::all(), 0);
     growing->getPressureSizeKnob()->setValue(true, ViewSpec::all(), 0);

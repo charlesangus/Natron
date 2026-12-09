@@ -1,0 +1,581 @@
+"""Checks the StillsCrop viewer interact in the running GUI and takes the screenshots for sign-off.
+
+The source is a generated 600x400 landscape PNG of coloured 100-pixel blocks (no greys), read by a
+Read node. The viewer shows the StillsCrop output at 100% in the Un-tone-mapped view, with the
+node's settings panel open; positions come from the viewer's natronCanonicalToWidget property.
+Sections (all by default; M862_GUI_SECTIONS selects some, comma-separated):
+    edge        Aspect Free: dragging the right edge in grows marginRight and shrinks the format
+    square      Aspect 1:1: dragging a corner keeps the crop square
+    move        a drag inside the crop moves it and keeps its size
+    rotate      a drag outside the crop changes the rotation
+    straighten  the Straighten tool: a line drawn at 4 degrees sets the rotation to -4
+    swap        X swaps a 3:2 landscape crop to portrait
+    guides      Rule Of Thirds draws its lines inside the frame and nothing outside it
+    pixels      the viewer shows the node's render exactly, uncropped and cropped
+Every gesture is undone with one Edit > Undo.
+
+Results and screenshots go where Tests/gui/run-gui-test.sh puts them; see guitest.py. The run fits
+in a GUI_TEST_TIMEOUT of 180 seconds on a 1920x1080 screen.
+"""
+import math
+import os
+import sys
+import traceback
+
+ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
+sys.path.insert(0, os.path.join(ROOT, "Tests", "gui"))
+
+STARTUP_TIMEOUT_S = 60.0
+POLL_TIMEOUT_S = 10.0
+WATCHDOG_S = 170
+SETTLE_MS = 700
+WINDOW_SIZE = (1920, 1080)
+GEOMETRY_POLL_MS = 200
+GEOMETRY_STABLE_POLLS = 5
+GEOMETRY_TIMEOUT_S = 15.0
+ALL_SECTIONS = ("edge", "square", "move", "rotate", "straighten", "swap", "guides", "pixels")
+
+PLUGIN_VIEWER = "Viewer"
+PLUGIN_CROP = "StillsCrop"
+
+SOURCE_W, SOURCE_H = 600, 400
+BLOCK = 100
+# Room the outside drags need around the image, in widget pixels.
+OUTSIDE_ROOM = 90
+EDGE_DRAG = 120
+MARGIN_TOLERANCE = 1.5
+STRAIGHTEN_DEGREES = 4.0
+STRAIGHTEN_LENGTH = 300.0
+ROTATION_TOLERANCE = 0.3
+ROTATE_MIN = 5.0
+COLOUR_TOLERANCE = 6
+GUIDE_DIFF_MIN = 30
+GUIDE_NEAR = 3.0
+GUIDE_PIXELS_MIN = 40
+OUTSIDE_SLACK = 2.0
+
+try:
+    import faulthandler
+
+    import NatronEngine
+    from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt
+    from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent, QMouseEvent
+    from PySide6.QtWidgets import QApplication, QMainWindow
+
+    import guitest as gt
+    from guitest import check, report
+
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    wanted = os.environ.get("M862_GUI_SECTIONS", "").strip()
+    SECTIONS = [s.strip() for s in wanted.split(",") if s.strip()] if wanted else list(ALL_SECTIONS)
+    for _s in SECTIONS:
+        if _s not in ALL_SECTIONS:
+            raise RuntimeError("unknown section %r in M862_GUI_SECTIONS; known: %s" % (_s, ", ".join(ALL_SECTIONS)))
+
+    # PySide wrappers and nodes used across steps.
+    held = {}
+
+    # ---- source ----------------------------------------------------------------------------
+
+    def block_colour(i, j):
+        """The colour of block column i, row j (row 0 at the top of the file); saturated, never grey."""
+        c = QColor.fromHsv(((i + 6 * j) * 7 % 24) * 15, 220, 230)
+        return (c.red(), c.green(), c.blue())
+
+    def write_source():
+        path = os.path.join(gt.OUT, "m862-stills-crop-source.png")
+        image = QImage(SOURCE_W, SOURCE_H, QImage.Format_RGB32)
+        for j in range(SOURCE_H // BLOCK):
+            for i in range(SOURCE_W // BLOCK):
+                r, g, b = block_colour(i, j)
+                colour = QColor(r, g, b)
+                for y in range(j * BLOCK, (j + 1) * BLOCK):
+                    for x in range(i * BLOCK, (i + 1) * BLOCK):
+                        image.setPixelColor(x, y, colour)
+        gt.require(image.save(path, "PNG"), "write the source image " + path)
+        return path
+
+    def source_colour(x, y):
+        """The source colour at canonical (x, y), y up."""
+        return block_colour(int(x) // BLOCK, (SOURCE_H - 1 - int(y)) // BLOCK)
+
+    # ---- graph helpers ---------------------------------------------------------------------
+
+    def param(name):
+        p = held["crop"].getParam(name)
+        gt.require(p is not None, "StillsCrop has a parameter %r" % name)
+        return p
+
+    def output_size():
+        fmt = held["crop"].getOutputFormat(app.timelineGetTime(), 0)
+        return fmt.width(), fmt.height()
+
+    def snapshot():
+        names = ("rotation", "marginLeft", "marginRight", "marginTop", "marginBottom")
+        values = tuple(round(param(n).get(), 6) for n in names)
+        return values + (param("orientation").get(),)
+
+    def reset(aspect):
+        param("aspect").set(aspect)
+        param("orientation").set("auto")
+        param("guides").set("none")
+        param("resetCrop").trigger()
+        QApplication.processEvents()
+
+    # ---- GUI plumbing ----------------------------------------------------------------------
+
+    def main_window():
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and gt.class_name(w) == "Gui":
+                return w
+        return None
+
+    def widget_with_tip(class_name, needle):
+        for w in gt.widgets_of(class_name):
+            try:
+                if w.isVisible() and needle in (w.toolTip() or ""):
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def choose(combo, text):
+        """Selects the first item containing text (case-insensitive); False if there is none."""
+        items = [str(i) for i in (combo.property("natronItems") or [])]
+        for index, item in enumerate(items):
+            if text.lower() in item.lower():
+                QMetaObject.invokeMethod(combo, "setCurrentIndex", Q_ARG(int, index))
+                QApplication.processEvents()
+                return True
+        return False
+
+    def edit_menu_action(prefix):
+        win = main_window()
+        if win is None or win.menuBar() is None:
+            return None
+        for act in win.menuBar().actions():
+            menu = gt.menu_of(act)
+            if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                for a in menu.actions():
+                    if a.text().replace("&", "").lower().startswith(prefix):
+                        return a
+        return None
+
+    def tool_action(tool_id):
+        """The viewer toolbar's action for tool_id, from the visible tool buttons."""
+        for button in gt.widgets_of("ViewerToolButton"):
+            try:
+                if not button.isVisible():
+                    continue
+                for act in button.actions():
+                    data = act.data()
+                    if data and len(data) > 1 and data[1] == tool_id:
+                        return act
+            except RuntimeError:
+                continue
+        return None
+
+    def visible_viewer():
+        found = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
+        return found[0] if found else None
+
+    def frame_all():
+        for tab in gt.widgets_of("ViewerTab"):
+            try:
+                if tab.isVisible() and tab.metaObject().indexOfMethod("centerViewer()") >= 0:
+                    QMetaObject.invokeMethod(tab, "centerViewer")
+                    QApplication.processEvents()
+                    return
+            except RuntimeError:
+                continue
+        report("NOTE could not frame the viewer: no centerViewer slot found")
+
+    def geometry_key():
+        window = gt._find_main_window()
+        gl = visible_viewer()
+        if window is None or gl is None:
+            return None
+        g = window.geometry()
+        return (g.x(), g.y(), g.width(), g.height(), gl.width(), gl.height())
+
+    def place_main_window():
+        """Without a window manager the main window is not maximised: size it to the screen."""
+        window = gt._find_main_window()
+        if window is None:
+            report("NOTE could not find the main window to resize")
+            return
+        window.showNormal()
+        window.setGeometry(0, 0, WINDOW_SIZE[0], WINDOW_SIZE[1])
+        QApplication.processEvents()
+
+    def wait_stable_geometry():
+        waited = 0
+        last, same = None, 0
+        while waited < GEOMETRY_TIMEOUT_S * 1000:
+            yield ("sleep", GEOMETRY_POLL_MS)
+            waited += GEOMETRY_POLL_MS
+            QApplication.processEvents()
+            now = geometry_key()
+            same = same + 1 if (now is not None and now == last) else 0
+            last = now
+            if same >= GEOMETRY_STABLE_POLLS:
+                return
+        report("NOTE geometry did not settle within %gs: %r" % (GEOMETRY_TIMEOUT_S, last))
+
+    def mapping():
+        """(ox, oy, sx, sy): widget = (ox + sx * x, oy + sy * y) for canonical (x, y), or None."""
+        gl = visible_viewer()
+        value = gl.property("natronCanonicalToWidget") if gl is not None else None
+        if not value or len(value) != 4:
+            return None
+        m = tuple(float(v) for v in value)
+        return m if m[2] != 0. and m[3] != 0. else None
+
+    def to_widget(x, y):
+        ox, oy, sx, sy = mapping()
+        return QPointF(ox + sx * x, oy + sy * y)
+
+    def to_canonical(wx, wy):
+        ox, oy, sx, sy = mapping()
+        return (wx - ox) / sx, (wy - oy) / sy
+
+    def viewer_grab():
+        widget = visible_viewer()
+        if widget is None:
+            return None
+        top_left = widget.mapToGlobal(widget.rect().topLeft())
+        QApplication.processEvents()
+        img = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        return img.copy(top_left.x(), top_left.y(), widget.width(), widget.height())
+
+    def pixel(img, wx, wy):
+        x, y = int(math.floor(wx)), int(math.floor(wy))
+        if img is None or not (0 <= x < img.width() and 0 <= y < img.height()):
+            return None
+        c = img.pixelColor(x, y)
+        return (c.red(), c.green(), c.blue())
+
+    def send_mouse(widget, kind, pos, button, buttons, modifiers=Qt.NoModifier):
+        glob = QPointF(widget.mapToGlobal(QPoint(int(pos.x()), int(pos.y()))))
+        QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(pos), glob, button, buttons, modifiers))
+        QApplication.processEvents()
+
+    def drag(start, end, steps=8):
+        gl = visible_viewer()
+        gt.require(gl is not None, "the viewer is visible")
+        send_mouse(gl, QEvent.MouseMove, start, Qt.NoButton, Qt.NoButton)
+        send_mouse(gl, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+        for i in range(1, steps + 1):
+            send_mouse(gl, QEvent.MouseMove, start + (end - start) * (i / float(steps)), Qt.NoButton, Qt.LeftButton)
+        send_mouse(gl, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
+
+    def park_mouse():
+        """Moves the pointer to a viewer corner, away from the crop's handles."""
+        gl = visible_viewer()
+        if gl is not None:
+            send_mouse(gl, QEvent.MouseMove, QPointF(4, 4), Qt.NoButton, Qt.NoButton)
+
+    def send_key(key):
+        gl = visible_viewer()
+        gt.require(gl is not None, "the viewer is visible")
+        QApplication.sendEvent(gl, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, "x"))
+        QApplication.sendEvent(gl, QKeyEvent(QEvent.KeyRelease, key, Qt.NoModifier, "x"))
+        QApplication.processEvents()
+
+    def check_one_undo(before, after, what):
+        """One Edit > Undo puts the knobs back from after to before; Redo puts the gesture back."""
+        check(after != before, "%s changes the crop (%r -> %r)" % (what, before, after))
+        undo = edit_menu_action("undo")
+        if not check(undo is not None and undo.isEnabled(), "Edit > Undo is enabled after %s" % what):
+            return
+        undo.trigger()
+        QApplication.processEvents()
+        check(snapshot() == before, "one undo takes %s back (%r, want %r)" % (what, snapshot(), before))
+        redo = edit_menu_action("redo")
+        if check(redo is not None and redo.isEnabled(), "Edit > Redo is enabled after undoing %s" % what):
+            redo.trigger()
+            QApplication.processEvents()
+            check(snapshot() == after, "redo puts %s back (%r, want %r)" % (what, snapshot(), after))
+
+    # ---- setup -----------------------------------------------------------------------------
+
+    def setup():
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = app.createNode(PLUGIN_VIEWER)
+        read = app.createReader(write_source())
+        gt.require(read is not None, "create a Read on the generated source")
+        gt.close_all_panels()
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
+        crop = app.createNode(PLUGIN_CROP, -1, None, props)
+        gt.require(crop is not None, "create " + PLUGIN_CROP, gt.plugin_problem(PLUGIN_CROP))
+        crop.setPosition(0, 200)
+        gt.require(crop.connectInput(0, read), "connect the StillsCrop to the Read")
+        if viewer.getInput(0) is not None:
+            viewer.disconnectInput(0)
+        gt.require(viewer.connectInput(0, crop), "connect the viewer to the StillsCrop")
+        held["crop"] = crop
+        held["read"] = read
+        yield ("sleep", SETTLE_MS)
+        check(gt.any_panel_open(), "the StillsCrop settings panel is open")
+        check(output_size() == (SOURCE_W, SOURCE_H), "the default crop is the whole %dx%d source (%r)"
+              % (SOURCE_W, SOURCE_H, output_size()))
+
+        yield from wait_stable_geometry()
+        frame_all()
+        yield from wait_stable_geometry()
+        view_combo = widget_with_tip("ComboBox", "View:")
+        zoom_combo = widget_with_tip("ComboBox", "Zoom:")
+        gt.require(view_combo is not None and zoom_combo is not None, "found the viewer's View and Zoom menus")
+        check(choose(view_combo, "Un-tone-mapped") or choose(view_combo, "Raw"),
+              "the viewer shows the Un-tone-mapped (or Raw) view (items %r)" % (view_combo.property("natronItems"),))
+        check(choose(zoom_combo, "100%"), "the viewer zooms to 100%")
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: mapping() is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "the viewer publishes natronCanonicalToWidget")
+        report("NOTE canonical to widget mapping %r" % (mapping(),))
+
+        gl = visible_viewer()
+        low, high = to_widget(0, 0), to_widget(SOURCE_W, SOURCE_H)
+        left, right = min(low.x(), high.x()), max(low.x(), high.x())
+        top, bottom = min(low.y(), high.y()), max(low.y(), high.y())
+        gt.require(left >= OUTSIDE_ROOM and top >= 0 and right + OUTSIDE_ROOM <= gl.width() and bottom <= gl.height(),
+                   "the image and room to its right fit in the %dx%d viewer (image at %g,%g to %g,%g)"
+                   % (gl.width(), gl.height(), left, top, right, bottom))
+
+    def settle():
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+
+    # ---- sections --------------------------------------------------------------------------
+
+    def section_edge():
+        gt.section("edge")
+        reset("free")
+        yield from settle()
+        before = snapshot()
+        drag(to_widget(SOURCE_W, SOURCE_H / 2.0), to_widget(SOURCE_W - EDGE_DRAG, SOURCE_H / 2.0))
+        yield from settle()
+        gt.shot("m862-edge.png")
+        after = snapshot()
+        right = param("marginRight").get()
+        want = 100.0 * EDGE_DRAG / SOURCE_W
+        check(abs(right - want) <= MARGIN_TOLERANCE, "dragging the right edge in sets marginRight to about %g (%g)" % (want, right))
+        check(param("marginLeft").get() == 0. and param("marginTop").get() == 0. and param("marginBottom").get() == 0.,
+              "the right edge drag leaves the other margins at 0 (%r)" % (after,))
+        w, h = output_size()
+        check(w < SOURCE_W and abs(w - (SOURCE_W - EDGE_DRAG)) <= 2 and h == SOURCE_H,
+              "the format shrinks to about %dx%d (%dx%d)" % (SOURCE_W - EDGE_DRAG, SOURCE_H, w, h))
+        check_one_undo(before, after, "the edge drag")
+
+    def section_square():
+        gt.section("square")
+        reset("1:1")
+        yield from settle()
+        check(output_size() == (SOURCE_H, SOURCE_H), "1:1 crops the landscape source to %dx%d (%r)" % (SOURCE_H, SOURCE_H, output_size()))
+        before = snapshot()
+        drag(to_widget(SOURCE_H, SOURCE_H), to_widget(SOURCE_H - 60, SOURCE_H - 90))
+        yield from settle()
+        gt.shot("m862-square.png")
+        after = snapshot()
+        w, h = output_size()
+        check(abs(w - h) <= 1 and w < SOURCE_H, "dragging a corner with 1:1 keeps the crop square and smaller (%dx%d)" % (w, h))
+        check_one_undo(before, after, "the 1:1 corner drag")
+
+    def section_move():
+        gt.section("move")
+        reset("free")
+        param("marginLeft").set(20.0)
+        param("marginRight").set(20.0)
+        param("marginTop").set(20.0)
+        param("marginBottom").set(20.0)
+        yield from settle()
+        size = output_size()
+        before = snapshot()
+        drag(to_widget(size[0] / 2.0, size[1] / 2.0), to_widget(size[0] / 2.0 + 60, size[1] / 2.0 - 30))
+        yield from settle()
+        gt.shot("m862-move.png")
+        after = snapshot()
+        check(output_size() == size, "the inside drag keeps the crop's size (%r, was %r)" % (output_size(), size))
+        check(param("marginLeft").get() > 20.0 and param("marginRight").get() < 20.0,
+              "the inside drag moves the crop right (left %g, right %g)" % (param("marginLeft").get(), param("marginRight").get()))
+        check(param("marginBottom").get() < 20.0 and param("marginTop").get() > 20.0,
+              "the inside drag moves the crop down (bottom %g, top %g)" % (param("marginBottom").get(), param("marginTop").get()))
+        check(param("rotation").get() == 0., "the inside drag leaves the rotation alone")
+        check_one_undo(before, after, "the inside drag")
+
+    def section_rotate():
+        gt.section("rotate")
+        reset("free")
+        yield from settle()
+        before = snapshot()
+        x = SOURCE_W + OUTSIDE_ROOM / 2.0 / abs(mapping()[2])
+        drag(to_widget(x, SOURCE_H / 2.0), to_widget(x, SOURCE_H / 2.0 + 120))
+        yield from settle()
+        gt.shot("m862-rotate.png")
+        after = snapshot()
+        rotation = param("rotation").get()
+        check(abs(rotation) >= ROTATE_MIN, "a drag outside the crop turns the picture (rotation %g)" % rotation)
+        check_one_undo(before, after, "the outside drag")
+
+    def section_straighten():
+        gt.section("straighten")
+        reset("free")
+        yield from settle()
+        action = tool_action("straightenToolAction")
+        gt.require(action is not None, "the viewer toolbar has the Straighten tool")
+        action.trigger()
+        yield from settle()
+        before = snapshot()
+        a = math.radians(STRAIGHTEN_DEGREES)
+        x0, y0 = 150.0, 150.0
+        start = to_widget(x0, y0)
+        end = to_widget(x0 + STRAIGHTEN_LENGTH * math.cos(a), y0 + STRAIGHTEN_LENGTH * math.sin(a))
+        drag(start, end, steps=10)
+        yield from settle()
+        gt.shot("m862-straighten.png")
+        after = snapshot()
+        rotation = param("rotation").get()
+        check(abs(rotation + STRAIGHTEN_DEGREES) <= ROTATION_TOLERANCE,
+              "a Straighten line at %g degrees sets the rotation to %g (%g)" % (STRAIGHTEN_DEGREES, -STRAIGHTEN_DEGREES, rotation))
+        check(param("marginLeft").get() == 0. and param("marginRight").get() == 0.,
+              "the Straighten line does not move the margins")
+        check_one_undo(before, after, "the Straighten line")
+        crop_tool = tool_action("cropToolAction")
+        if check(crop_tool is not None, "the viewer toolbar has the Crop tool"):
+            crop_tool.trigger()
+        yield from settle()
+
+    def section_swap():
+        gt.section("swap")
+        reset("3:2")
+        yield from settle()
+        w, h = output_size()
+        check(w > h, "3:2 on the landscape source is landscape (%dx%d)" % (w, h))
+        before = snapshot()
+        park_mouse()
+        send_key(Qt.Key_X)
+        yield from settle()
+        gt.shot("m862-swap.png")
+        after = snapshot()
+        w, h = output_size()
+        check(h > w and abs(w / float(h) - 2.0 / 3.0) <= 0.01, "X swaps the 3:2 crop to portrait 2:3 (%dx%d)" % (w, h))
+        check_one_undo(before, after, "X")
+
+    def section_guides():
+        gt.section("guides")
+        reset("free")
+        park_mouse()
+        yield from settle()
+        plain = viewer_grab()
+        param("guides").set("ruleOfThirds")
+        yield from settle()
+        guided = viewer_grab()
+        gt.shot("m862-guides.png")
+        gt.require(plain is not None and guided is not None and plain.size() == guided.size(), "grab the viewer twice")
+
+        lines_x = (SOURCE_W / 3.0, 2.0 * SOURCE_W / 3.0)
+        lines_y = (SOURCE_H / 3.0, 2.0 * SOURCE_H / 3.0)
+        near = {("x", v): 0 for v in lines_x}
+        near.update({("y", v): 0 for v in lines_y})
+        inside_elsewhere = outside = 0
+        low, high = to_widget(-40, -40), to_widget(SOURCE_W + 40, SOURCE_H + 40)
+        for wy in range(int(min(low.y(), high.y())), int(max(low.y(), high.y())), 1):
+            for wx in range(int(min(low.x(), high.x())), int(max(low.x(), high.x())), 2):
+                a, b = pixel(plain, wx, wy), pixel(guided, wx, wy)
+                if a is None or b is None or sum(abs(p - q) for p, q in zip(a, b)) <= GUIDE_DIFF_MIN:
+                    continue
+                x, y = to_canonical(wx + 0.5, wy + 0.5)
+                if x < -OUTSIDE_SLACK or x > SOURCE_W + OUTSIDE_SLACK or y < -OUTSIDE_SLACK or y > SOURCE_H + OUTSIDE_SLACK:
+                    outside += 1
+                    continue
+                hit = False
+                for v in lines_x:
+                    if abs(x - v) <= GUIDE_NEAR:
+                        near[("x", v)] += 1
+                        hit = True
+                for v in lines_y:
+                    if abs(y - v) <= GUIDE_NEAR:
+                        near[("y", v)] += 1
+                        hit = True
+                if not hit:
+                    inside_elsewhere += 1
+        report("NOTE thirds pixels per line %r, elsewhere inside %d, outside %d" % (near, inside_elsewhere, outside))
+        for (axis, v), n in sorted(near.items()):
+            check(n >= GUIDE_PIXELS_MIN, "the thirds line at %s = %.1f is drawn inside the frame (%d pixels)" % (axis, v, n))
+        check(inside_elsewhere == 0, "the guides change nothing inside the frame off the thirds lines (%d pixels)" % inside_elsewhere)
+        check(outside == 0, "the guides draw nothing outside the frame (%d pixels)" % outside)
+        param("guides").set("none")
+        yield from settle()
+
+    def matches_source(offset_x, offset_y, size):
+        """Mismatches between the viewer and the source at block centres of the output."""
+        img = viewer_grab()
+        bad = []
+        for sy in range(BLOCK // 2, SOURCE_H, BLOCK):
+            for sx in range(BLOCK // 2, SOURCE_W, BLOCK):
+                x, y = sx - offset_x, sy - offset_y
+                if not (BLOCK / 4.0 <= x <= size[0] - BLOCK / 4.0 and BLOCK / 4.0 <= y <= size[1] - BLOCK / 4.0):
+                    continue
+                p = to_widget(x + 0.5, y + 0.5)
+                got, want = pixel(img, p.x(), p.y()), source_colour(sx, sy)
+                if got is None or max(abs(g - w) for g, w in zip(got, want)) > COLOUR_TOLERANCE:
+                    bad.append(((x, y), got, want))
+        return bad
+
+    def section_pixels():
+        gt.section("pixels")
+        for label, margin_left, margin_bottom in (("uncropped", 0.0, 0.0), ("cropped", 25.0, 25.0)):
+            reset("free")
+            param("marginLeft").set(margin_left)
+            param("marginBottom").set(margin_bottom)
+            park_mouse()
+            offset = (int(round(SOURCE_W * margin_left / 100.0)), int(round(SOURCE_H * margin_bottom / 100.0)))
+            size = (SOURCE_W - offset[0], SOURCE_H - offset[1])
+            check(output_size() == size, "the %s format is %dx%d (%r)" % (label, size[0], size[1], output_size()))
+            ok = yield ("until", lambda: not matches_source(offset[0], offset[1], size), POLL_TIMEOUT_S)
+            gt.shot("m862-pixels-%s.png" % label)
+            bad = matches_source(offset[0], offset[1], size)
+            check(ok and not bad, "the viewer shows the %s render's pixels unchanged (mismatches %r)" % (label, bad[:4]))
+
+    # ---- driver ----------------------------------------------------------------------------
+
+    def steps():
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        gt.require(ok, "viewer widget is up")
+        place_main_window()
+        yield from wait_stable_geometry()
+        gt.close_all_panels()
+        yield from setup()
+
+        runners = {
+            "edge": section_edge,
+            "square": section_square,
+            "move": section_move,
+            "rotate": section_rotate,
+            "straighten": section_straighten,
+            "swap": section_swap,
+            "guides": section_guides,
+            "pixels": section_pixels,
+        }
+        for name in SECTIONS:
+            report("NOTE running section " + name)
+            try:
+                yield from runners[name]()
+            except SystemExit:
+                raise
+            except Exception:
+                check(False, "section %s raised: %s" % (name, traceback.format_exc()))
+                gt.shot("error-%s.png" % name)
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

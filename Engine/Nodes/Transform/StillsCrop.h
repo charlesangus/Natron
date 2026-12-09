@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <list>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Format.h"
 #include "Engine/Nodes/Image/FilterKnobs.h"
@@ -60,6 +62,16 @@
 #define kStillsCropParamGridVertical "gridVertical"
 #define kStillsCropParamGridSubdivisions "gridSubdivisions"
 #define kStillsCropParamSetsProjectFormat "setsProjectFormat"
+
+#define kStillsCropUIParamToolbar "stillsCropToolbar"
+#define kStillsCropUIParamCropTool "cropTool"
+#define kStillsCropUIParamCropToolLabel "Crop Tool"
+#define kStillsCropUIParamCropToolAction "cropToolAction"
+#define kStillsCropUIParamCropToolActionLabel "Crop"
+#define kStillsCropUIParamStraightenTool "straightenTool"
+#define kStillsCropUIParamStraightenToolLabel "Straighten Tool"
+#define kStillsCropUIParamStraightenToolAction "straightenToolAction"
+#define kStillsCropUIParamStraightenToolActionLabel "Straighten"
 
 NATRON_NAMESPACE_ENTER
 
@@ -215,6 +227,61 @@ public:
      **/
     void syncProjectFormat();
 
+    virtual void getPluginShortcuts(std::list<PluginActionShortcut>* shortcuts) OVERRIDE FINAL;
+
+    virtual bool hasOverlayDrawList() const OVERRIDE FINAL
+    {
+        return true;
+    }
+
+    virtual void buildOverlay(double time,
+                              const RenderScale& renderScale,
+                              ViewIdx view,
+                              OverlayDrawList* list) OVERRIDE FINAL;
+
+    virtual void onOverlayPenDownModifiers(KeyboardModifiers modifiers) OVERRIDE FINAL;
+
+    virtual bool onOverlayPenDown(double time,
+                                  const RenderScale& renderScale,
+                                  ViewIdx view,
+                                  const QPointF& viewportPos,
+                                  const QPointF& pos,
+                                  double pressure,
+                                  double timestamp,
+                                  PenType pen) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool onOverlayPenMotion(double time,
+                                    const RenderScale& renderScale,
+                                    ViewIdx view,
+                                    const QPointF& viewportPos,
+                                    const QPointF& pos,
+                                    double pressure,
+                                    double timestamp) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool onOverlayPenUp(double time,
+                                const RenderScale& renderScale,
+                                ViewIdx view,
+                                const QPointF& viewportPos,
+                                const QPointF& pos,
+                                double pressure,
+                                double timestamp) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool onOverlayKeyDown(double time,
+                                  const RenderScale& renderScale,
+                                  ViewIdx view,
+                                  Key key,
+                                  KeyboardModifiers modifiers) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool onOverlayKeyUp(double time,
+                                const RenderScale& renderScale,
+                                ViewIdx view,
+                                Key key,
+                                KeyboardModifiers modifiers) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool onOverlayFocusLost(double time,
+                                    const RenderScale& renderScale,
+                                    ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 protected:
     virtual StatusEnum getPreferredMetadataAt(double time,
                                               ViewIdx view,
@@ -240,6 +307,49 @@ private:
 
     void endUndoStep(bool opened);
 
+    void createToolbarKnobs();
+
+    /// Whether the viewer shows this node or one downstream of it, so the overlay is drawn in the
+    /// output's coordinates; otherwise it is drawn over the source.
+    bool overlayInOutputSpace(double time, ViewIdx view) const;
+
+    /// Canonical units per screen pixel in the viewer the overlay is drawn in.
+    bool overlayPixelScale(double* scale) const;
+
+    bool straightenToolActive() const;
+
+    void setMargins(const StillsCropGeometry::Box& box, const StillsCropGeometry::Box& frame, double time);
+
+    enum DragEnum {
+        eDragNone = 0,
+        eDragResize,
+        eDragMove,
+        eDragRotate,
+        eDragStraighten
+    };
+
+    /// One viewer gesture, with the geometry it started from.
+    struct OverlayDrag {
+        DragEnum type = eDragNone;
+        // The side a resize moves on each axis: -1 the low one, 1 the high one, 0 neither.
+        int sideX = 0;
+        int sideY = 0;
+        bool outputSpace = true;
+        double time = 0.;
+        ViewIdx view;
+        StillsCropGeometry::Result geometry;
+        double startX = 0.;
+        double startY = 0.;
+        double lastX = 0.;
+        double lastY = 0.;
+        double rotation = 0.;
+    };
+
+    OverlayDrag _drag;
+    bool _shiftHeld = false;
+    bool _controlHeld = false;
+    KnobGroupWPtr _cropTool;
+    KnobGroupWPtr _straightenTool;
     KnobButtonWPtr _swapOrientation;
     KnobButtonWPtr _resetCrop;
     KnobChoiceWPtr _guides;

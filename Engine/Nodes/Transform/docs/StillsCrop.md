@@ -49,6 +49,27 @@ triangles and the golden guides horizontally, vertically or both. With Grid, `gr
 `gridVertical` set the number of lines each way and `gridSubdivisions` the fainter lines between
 them. The guides are drawn only; they never change the render.
 
+## In the viewer
+
+With the settings panel open, the viewer draws the crop frame with a handle on each corner and
+edge, and the guides inside it. Nothing is drawn into the image. When the viewer shows this node or
+a node after it, the frame sits on the output's edges; when it shows a node before it, the frame is
+drawn turned over the source, where the crop will cut.
+
+The Crop tool of the viewer toolbar edits the crop as darktable does:
+
+- Drag a corner or an edge to resize the crop. With an aspect other than Free the ratio is kept: a
+  corner keeps the opposite corner in place, an edge keeps the opposite edge and grows the crop
+  about its centre the other way. Hold Shift to keep the ratio and the centre whatever the aspect.
+- Drag inside the crop to move it. Shift keeps it from moving sideways, Ctrl from moving up or
+  down.
+- Drag outside the crop to turn the picture about its centre.
+- Press X to swap landscape and portrait.
+
+While a drag lasts the crop's size shows as "W x H (ratio)". The Straighten tool draws a line:
+draw it along something that should be level or plumb, and on release `rotation` straightens it.
+Each drag, and each X, is one undo step.
+
 ## Project format
 
 `setsProjectFormat` on keeps the project format equal to the node's output format: after a knob

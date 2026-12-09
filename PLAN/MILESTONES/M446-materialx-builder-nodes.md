@@ -1,6 +1,6 @@
 # M446 - MaterialX Builder Nodes
 
-Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX networks are built in Natron and render in Storm, Cycles and MoonRay. It extends F2 - Native Shader Networks' manifest (M350 - Shader Manifest And Nodes) with entries generated from MaterialX nodedefs, adds an `mtlx` terminal set to `ShaderOutput` (M352 - USDMaterialBuilder Node), and adds two MaterialX builder presets. MaterialX defines one nodedef per type variant (about 1,000 in the standard libraries). Natron shows one node per node name (about 250) with a Type knob instead. Ships on its own after F2 - Native Shader Networks and F26 - MaterialX Rendering land.
+Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX networks are built in Natron and render in Storm, Cycles and MoonRay. It extends F2 - Native Shader Networks' manifest (M350 - Shader Manifest And Nodes) with entries generated from MaterialX nodedefs, adds an `mtlx` terminal set to `ShaderOutput` (M352 - USDMaterialBuilder Node), and adds two MaterialX builder presets. MaterialX defines one nodedef per type variant (about 1,000 in the standard libraries). Natron shows one node per node name (about 250) with a Type knob instead. Member of F26 - MaterialX Rendering (user, 2026-12-09): branches off and merges into `feature/f26-materialx-rendering`; the Feature's UAT covers it.
 
 ## Scope
 
@@ -67,3 +67,4 @@ Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX netw
 - 2026-11-15 — **One node per MaterialX node name with a Type knob (user, grilling):** about 250 nodes instead of about 1,000 typed ones.
 - 2026-11-15 — **Builder presets instead of a starter rule (user):** a plain builder starts blank; presets create it with a starter network, like Merge's presets. MaterialX OpenPBR and Standard Surface presets here; Cycles Principled BSDF and MoonRay DwaBaseMaterial presets in M352 - USDMaterialBuilder Node.
 - 2026-11-15 — **MaterialX and native nodes never share a network:** each render context's network is separate in USD and the delegates read one context each.
+- 2026-12-09 — **Brought into F26 - MaterialX Rendering (user):** MaterialX support isn't done without authoring in USDMaterialBuilder. F26 waits for this member before it ships; the F26 UAT already run carries over, and only the builder part needs re-checking.

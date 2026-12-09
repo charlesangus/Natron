@@ -68,3 +68,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - The first implementation stretched velocity along its own direction. The user chose to rework it to the reference model: the velocity component along the gradient of the Threshold Field (temperature by default) is stretched where the field is below the Threshold Range and squashed above it, blended across the range.
   - The noise (Mode, Block Size, Roughness, Pulse Length, octaves) modulates that strength.
   - There are no extra knobs: Threshold Range is the stretch-to-squash blend.
+- 2026-12-09 — **Screenshots approved (user):** the Shape page, the shaped plume and the Turbulence shape guide from the GUI check are OK for F35 - Pyro's UAT.

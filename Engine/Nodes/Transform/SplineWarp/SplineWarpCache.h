@@ -71,7 +71,22 @@ public:
                  const std::function<Value()>& compute,
                  const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe())
     {
+        return get(key, std::function<bool(const Key&)>(), [&compute](const ValuePtr&) {
+            return compute();
+        }, aborted);
+    }
+
+    /**
+     * @brief On a miss, the most recently used entry that covers() accepts is waited for and passed
+     * to compute(), or null when there is none or it failed.
+     **/
+    ValuePtr get(const Key& key,
+                 const std::function<bool(const Key&)>& covers,
+                 const std::function<Value(const ValuePtr& cover)>& compute,
+                 const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe())
+    {
         std::shared_future<ValuePtr> future;
+        std::shared_future<ValuePtr> coverFuture;
         std::shared_ptr<std::promise<ValuePtr>> promise;
         {
             std::lock_guard<std::mutex> l(_mutex);
@@ -83,6 +98,15 @@ public:
                 }
             }
             if (!future.valid()) {
+                if (covers) {
+                    for (typename std::list<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
+                        if (covers(it->first)) {
+                            _entries.splice(_entries.begin(), _entries, it);
+                            coverFuture = it->second;
+                            break;
+                        }
+                    }
+                }
                 promise = std::make_shared<std::promise<ValuePtr>>();
                 future = promise->get_future().share();
                 _entries.push_front(Entry(key, future));
@@ -93,19 +117,24 @@ public:
         }
         if (promise) {
             try {
-                promise->set_value(std::make_shared<const Value>(compute()));
+                ValuePtr cover;
+                if (coverFuture.valid()) {
+                    waitFor(coverFuture, aborted);
+                    try {
+                        cover = coverFuture.get();
+                    } catch (...) {
+                        cover.reset();
+                    }
+                }
+                promise->set_value(std::make_shared<const Value>(compute(cover)));
             } catch (...) {
                 // Out of the list before the waiters wake, so a retry computes afresh rather than
                 // finding this failure again.
                 remove(key);
                 promise->set_exception(std::current_exception());
             }
-        } else if (aborted) {
-            while (future.wait_for(kAbortPollInterval) != std::future_status::ready) {
-                if (aborted()) {
-                    throw SplineWarpBuildAborted();
-                }
-            }
+        } else {
+            waitFor(future, aborted);
         }
 
         return future.get();
@@ -135,6 +164,20 @@ private:
     typedef std::pair<Key, std::shared_future<ValuePtr>> Entry;
 
     static constexpr std::chrono::milliseconds kAbortPollInterval { 10 };
+
+    // Returns once future is ready; throws SplineWarpBuildAborted when aborted returns true first.
+    static void waitFor(const std::shared_future<ValuePtr>& future,
+                        const SplineWarpAbortProbe& aborted)
+    {
+        if (!aborted) {
+            return;
+        }
+        while (future.wait_for(kAbortPollInterval) != std::future_status::ready) {
+            if (aborted()) {
+                throw SplineWarpBuildAborted();
+            }
+        }
+    }
 
     void remove(const Key& key)
     {

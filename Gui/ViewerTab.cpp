@@ -1617,6 +1617,12 @@ ViewerTab::createSceneViewport()
     _imp->sceneViewport->hide();
     QObject::connect(_imp->sceneViewport, &SceneViewport::outOfDateChanged, this, &ViewerTab::onSceneOutOfDateChanged);
     QObject::connect(_imp->sceneViewport, &SceneViewport::sceneProgressed, this, &ViewerTab::onSceneProgressed);
+    _imp->sceneViewport->setOverlayPenHandler([this](const SceneOverlayPenEvent& event) { return onSceneOverlayPen(event); });
+    // Overlays change with their knobs and their nodes' own state, which say so only to the 2D
+    // viewer's redraws, so the 3D view gathers them again a few times a second while shown.
+    _imp->sceneOverlayTimer = new QTimer(this);
+    _imp->sceneOverlayTimer->setInterval(100);
+    QObject::connect(_imp->sceneOverlayTimer, &QTimer::timeout, this, &ViewerTab::refreshSceneOverlays);
     const int index = _imp->viewerSubContainerLayout->indexOf(_imp->viewer);
     _imp->sceneBreadcrumbBar = new SceneBreadcrumbBar(_imp->sceneViewport, _imp->viewerSubContainer);
     _imp->sceneBreadcrumbBar->hide();
@@ -1807,9 +1813,13 @@ ViewerTab::onActiveInputDataKindChanged()
         _imp->sceneBreadcrumbBar->show();
         _imp->sceneViewport->show();
         showEvaluatedScene(getTimeLine()->currentFrame(), false);
+        _imp->sceneOverlayTimer->start();
+        refreshSceneOverlays();
     } else {
+        _imp->sceneOverlayTimer->stop();
         _imp->sceneBreadcrumbBar->hide();
         _imp->sceneViewport->hide();
+        refreshSceneOverlays();
         // Lets go of the scene's layers; the viewport keeps its stage and engine for the next one.
         _imp->sceneViewport->clearScene();
         _imp->viewer->show();

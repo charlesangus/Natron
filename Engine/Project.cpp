@@ -105,6 +105,7 @@
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/ProjectPrivate.h"
 #include "Engine/RFV.h"
 #include "Engine/RectDSerialization.h"
@@ -3602,6 +3603,7 @@ Project::reset(bool aboutToQuit, bool blocking)
         QMutexLocker k(&_imp->projectClosingMutex);
         _imp->projectClosing = true;
     }
+    OverlayMapFetch::abortAppFetches(getApp().get(), false);
     getApp()->aboutToDestroyProjectNodes();
 
     if (!blocking) {
@@ -3630,6 +3632,7 @@ Project::closeProject_blocking(bool aboutToQuit)
         QMutexLocker k(&_imp->projectClosingMutex);
         _imp->projectClosing = true;
     }
+    OverlayMapFetch::abortAppFetches(getApp().get(), false);
     getApp()->aboutToDestroyProjectNodes();
     NodesList nodesToWatch;
     getNodes_recursive(nodesToWatch, false);
@@ -3666,7 +3669,8 @@ Project::doResetEnd(bool aboutToQuit)
         }
     }
 
-
+    // A fetch started after the nodes quit their processing must not render on cleared nodes.
+    OverlayMapFetch::abortAppFetches(getApp().get(), true);
     if (aboutToQuit) {
         clearNodesBlocking();
     } else {
@@ -3676,6 +3680,7 @@ Project::doResetEnd(bool aboutToQuit)
     // Idle query stages compose the closed project's layers and keep the files they read open, so
     // a file changed on disk since is read again by the next project.
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseOverlayMaps(0);
 
     if (!aboutToQuit) {
         {

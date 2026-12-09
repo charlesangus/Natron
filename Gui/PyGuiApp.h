@@ -107,6 +107,25 @@ public:
 
     /* Python API: do not use ViewIdx */
     int getCurrentView() const;
+
+    // Whether every overlay mapped through warps that would take a press has its pen map prepared
+    // for the current state at the current frame and view; true when no overlay is mapped through
+    // warps. The call starts preparing the maps that are not. Readiness is per warp chain, not
+    // per point: a press at a point whose part of the map still waits on an image can be held
+    // while this is true. While false, a press is held only when no map prepared earlier for the
+    // same warps, frame and view can stand in: see getLastOverlayPressPath().
+    bool isOverlayPenMapReady() const;
+
+    // Whether a press waits for its overlay's pen map before it is replayed.
+    bool hasHeldOverlayPress() const;
+
+    // How the last press on the viewer reached its overlays: "held" when it waited for a pen map
+    // (hasHeldOverlayPress() is then true until it is replayed or dropped, and "held" remains
+    // after either), "current" or "earlier" when an overlay took it through the pen map for the
+    // current state or one prepared earlier for the same warps, frame and view, "direct" when an
+    // overlay took it without warps, "none" when no overlay took it or the viewer handled it
+    // before the overlays.
+    QString getLastOverlayPressPath() const;
 };
 
 class GuiApp

@@ -3632,6 +3632,16 @@ public:
 
     void setMultipleParamsEditLevel(KnobHolder::MultipleParamsEditEnum level);
 
+    /**
+     * @brief Brackets a gesture, such as an overlay drag, whose multiple-edit commands fold into one
+     * undo step and never into a step made outside it (see UndoGesture). Main thread only.
+     **/
+    void beginUndoGesture();
+    void endUndoGesture();
+
+    // The open gesture's key, 0 when none is open.
+    quint64 getUndoGestureKey() const;
+
     virtual bool isProject() const
     {
         return false;

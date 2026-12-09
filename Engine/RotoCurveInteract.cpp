@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <map>
 
@@ -37,10 +39,13 @@
 #include "Engine/AppManager.h"
 #include "Engine/Bezier.h"
 #include "Engine/BezierCP.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/OverlayDrawListPen.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/OverlaySupport.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/Project.h"
@@ -55,7 +60,6 @@
 #include "Engine/TrackerContext.h"
 #include "Engine/Transform.h"
 #include "Engine/ViewerInstance.h"
-#include "Global/GLIncludes.h"
 
 NATRON_NAMESPACE_ENTER
 RotoCurveInteract::RotoCurveInteract(EffectInstance* host)
@@ -94,9 +98,31 @@ RotoCurveInteract::RotoCurveInteract(EffectInstance* host)
     , cloneOffset(0., 0.)
     , mouseCenterOnSizeChange()
     , _host(host)
+    , _curvesOverlay()
+    , _curvesExtrasOverlay()
+    , _curvesOverlayRebuilds(0)
+    , _hoverCursor(eCursorDefault)
+    , _hoverTangentTests(0)
+    , _selectedCpsBoxKey()
+    , _selectedCpsBoxWalkPolygons()
+    , _selectedCpsBoxPassPolygons()
+    , _selectedCpsBoxPassTransformIds()
+    , _selectedCpsBoxPassTime(0.)
+    , _selectedCpsBoxPassKeyed(false)
+    , _selectedCpsBoxPassCurrent(false)
+    , _selectedCpsBoxComputes(0)
+    , _toolsOverlay()
+    , _toolsViewportOverlay()
+    , _cloneSourceOverlay()
     , _dragRender()
     , _dragRenderWatch()
     , _dragRenderGesture(0)
+    , _curvesOverlaySelection()
+    , _curvesOverlaySelectionValid(false)
+    , _curvesOverlaySelectionItemsGeneration(0)
+    , _curvesOverlaySelectionCpsGeneration(0)
+    , _curvesOverlaySelectionShapes()
+    , _curvesOverlaySelectionBuilds(0)
 {
 }
 
@@ -376,11 +402,14 @@ RotoCurveInteract::nearbyShownBezier(const QPointF& pos,
                                      double tolerance,
                                      int* index,
                                      double* t,
-                                     bool* feather) const
+                                     bool* feather,
+                                     OverlayHitLookups* lookups) const
 {
-    return getCurveContext()->isNearbyBezier(pos.x(), pos.y(), tolerance, index, t, feather, [this](const BezierPtr& curve) {
-        return isCurveShown(curve);
-    });
+    return getCurveContext()->isNearbyBezier(
+        pos.x(), pos.y(), tolerance, index, t, feather, [this](const BezierPtr& curve) {
+            return isCurveShown(curve);
+        },
+        lookups);
 }
 
 bool
@@ -416,11 +445,12 @@ RotoCurveInteract::isBboxClickAnywhereEnabled() const
 }
 
 void
-RotoCurveInteract::drawSelectedCp(double time,
-                                  const BezierCPPtr& cp,
-                                  double x,
-                                  double y,
-                                  const Transform::Matrix3x3& transform)
+RotoCurveInteract::buildSelectedCp(OverlayDrawListPen& pen,
+                                   double time,
+                                   const BezierCPPtr& cp,
+                                   double x,
+                                   double y,
+                                   const Transform::Matrix3x3& transform)
 {
     /// if the tangent is being dragged, color it
     bool colorLeftTangent = false;
@@ -440,66 +470,54 @@ RotoCurveInteract::drawSelectedCp(double time,
 
     bool drawLeftHandle = leftDeriv.x != x || leftDeriv.y != y;
     bool drawRightHandle = rightDeriv.x != x || rightDeriv.y != y;
-    glBegin(GL_POINTS);
+    pen.begin(OverlayDrawListPen::eModePoints);
     if (drawLeftHandle) {
         if (colorLeftTangent) {
-            glColor3f(0.2, 1., 0.);
+            pen.color(0.2, 1., 0.);
         }
-        glVertex2d(leftDeriv.x, leftDeriv.y);
+        pen.vertex(leftDeriv.x, leftDeriv.y);
         if (colorLeftTangent) {
-            glColor3d(0.85, 0.67, 0.);
+            pen.color(0.85, 0.67, 0.);
         }
     }
     if (drawRightHandle) {
         if (colorRightTangent) {
-            glColor3f(0.2, 1., 0.);
+            pen.color(0.2, 1., 0.);
         }
-        glVertex2d(rightDeriv.x, rightDeriv.y);
+        pen.vertex(rightDeriv.x, rightDeriv.y);
         if (colorRightTangent) {
-            glColor3d(0.85, 0.67, 0.);
+            pen.color(0.85, 0.67, 0.);
         }
     }
-    glEnd();
+    pen.end();
 
-    glBegin(GL_LINE_STRIP);
+    pen.begin(OverlayDrawListPen::eModeLineStrip);
     if (drawLeftHandle) {
-        glVertex2d(leftDeriv.x, leftDeriv.y);
+        pen.vertex(leftDeriv.x, leftDeriv.y);
     }
-    glVertex2d(x, y);
+    pen.vertex(x, y);
     if (drawRightHandle) {
-        glVertex2d(rightDeriv.x, rightDeriv.y);
+        pen.vertex(rightDeriv.x, rightDeriv.y);
     }
-    glEnd();
-} // drawSelectedCp
+    pen.end();
+} // buildSelectedCp
 
 void
-RotoCurveInteract::drawEllipse(double x,
-                               double y,
-                               double radiusX,
-                               double radiusY,
-                               int l,
-                               double r,
-                               double g,
-                               double b,
-                               double a)
+RotoCurveInteract::buildEllipse(OverlayDrawListPen& pen,
+                                double x,
+                                double y,
+                                double radiusX,
+                                double radiusY)
 {
-    glColor3f(r * l * a, g * l * a, b * l * a);
-
-    glPushMatrix();
-    //  center the oval at x_center, y_center
-    glTranslatef((float)x, (float)y, 0.f);
-    //  draw the oval using line segments
-    glBegin(GL_LINE_LOOP);
     // we don't need to be pixel-perfect here, it's just an interact!
     // 40 segments is enough.
+    pen.begin(OverlayDrawListPen::eModeLineLoop);
     double m = 2 * 3.14159265358979323846264338327950288419717 / 40.;
     for (int i = 0; i < 40; ++i) {
         double theta = i * m;
-        glVertex2d(radiusX * std::cos(theta), radiusY * std::sin(theta));
+        pen.vertex(x + radiusX * std::cos(theta), y + radiusY * std::sin(theta));
     }
-    glEnd();
-
-    glPopMatrix();
+    pen.end();
 }
 
 KnobButtonPtr
@@ -579,42 +597,59 @@ RotoCurveInteract::dragBrushSize(const KnobDoublePtr& size,
 }
 
 void
+RotoCurveInteract::buildCloneSource(OverlayDrawListPen& pen,
+                                    const QPointF& centre,
+                                    const std::pair<double, double>& offset,
+                                    double radius,
+                                    double opacity)
+{
+    const double sourceX = centre.x() + offset.first;
+    const double sourceY = centre.y() + offset.second;
+    const bool shadow = pen.shadow();
+
+    pen.setShadow(true);
+    pen.color(.5 * opacity, .5 * opacity, .5 * opacity);
+    pen.lineWidth(1.5);
+    pen.begin(OverlayDrawListPen::eModeLines);
+    if (state == eEventStateDraggingCloneOffset) {
+        pen.vertex(centre.x(), centre.y());
+        pen.vertex(sourceX, sourceY);
+    }
+    pen.vertex(sourceX, sourceY - radius);
+    pen.vertex(sourceX, sourceY + radius);
+    pen.vertex(sourceX - radius, sourceY);
+    pen.vertex(sourceX + radius, sourceY);
+    pen.end();
+
+    pen.color(opacity / 2., opacity / 2., opacity / 2.);
+    buildEllipse(pen, sourceX, sourceY, radius, radius);
+    pen.setShadow(shadow);
+}
+
+void
 RotoCurveInteract::drawCloneSource(const QPointF& centre,
                                    const std::pair<double, double>& offset,
                                    double radius,
-                                   double opacity,
-                                   double screenPixelRatio,
-                                   const std::pair<double, double>& viewportSize)
+                                   double opacity)
 {
-    GLdouble projection[16];
-    glGetDoublev(GL_PROJECTION_MATRIX, projection);
-    // How much to translate GL_PROJECTION by to move exactly one pixel on screen.
-    const double shadowX = 2. / (projection[0] * viewportSize.first);
-    const double shadowY = 2. / (projection[5] * viewportSize.second);
-    const double sourceX = centre.x() + offset.first;
-    const double sourceY = centre.y() + offset.second;
-
-    for (int l = 0; l < 2; ++l) {
-        glMatrixMode(GL_PROJECTION);
-        const int direction = (l == 0) ? 1 : -1;
-        glTranslated(direction * shadowX, -direction * shadowY, 0);
-        glMatrixMode(GL_MODELVIEW);
-
-        glColor3f(.5f * l * opacity, .5f * l * opacity, .5f * l * opacity);
-        glLineWidth(1.5 * screenPixelRatio);
-        glBegin(GL_LINES);
-        if (state == eEventStateDraggingCloneOffset) {
-            glVertex2d(centre.x(), centre.y());
-            glVertex2d(sourceX, sourceY);
-        }
-        glVertex2d(sourceX, sourceY - radius);
-        glVertex2d(sourceX, sourceY + radius);
-        glVertex2d(sourceX - radius, sourceY);
-        glVertex2d(sourceX + radius, sourceY);
-        glEnd();
-
-        drawEllipse(sourceX, sourceY, radius, radius, l, 1.f, 1.f, 1.f, opacity / 2.);
+    OverlaySupport* overlay = _host->getCurrentViewportForOverlays();
+    if (!overlay) {
+        return;
     }
+    ContentHasher signature;
+    signature.appendDouble(centre.x());
+    signature.appendDouble(centre.y());
+    signature.appendDouble(offset.first);
+    signature.appendDouble(offset.second);
+    signature.appendDouble(radius);
+    signature.appendDouble(opacity);
+    signature.appendBool(state == eEventStateDraggingCloneOffset);
+    if (OverlayDrawList* list = _cloneSourceOverlay.rebuildFor(signature.finalize())) {
+        OverlayDrawListPen pen(list);
+        pen.setDeformable(false);
+        buildCloneSource(pen, centre, offset, radius, opacity);
+    }
+    overlay->drawOverlayDrawList(_cloneSourceOverlay.list(), OverlayDrawState());
 }
 
 void
@@ -627,126 +662,112 @@ RotoCurveInteract::startLifeTimeAtCurrentFrame(const RotoDrawableItemPtr& item)
     }
 }
 
-void
-RotoCurveInteract::drawArrow(double centerX,
-                             double centerY,
-                             double rotate,
-                             bool hovered,
-                             const std::pair<double, double>& pixelScale)
-{
-    GLProtectMatrix pm(GL_MODELVIEW);
+namespace {
 
+// Adds a glyph about (centerX, centerY) from vertices in canonical units at that centre, turned by
+// rotate degrees the way glRotatef turns the canonical frame.
+void
+addRotatedGlyph(OverlayDrawListPen& pen,
+                OverlayDrawListPen::ModeEnum mode,
+                double centerX,
+                double centerY,
+                double rotate,
+                const std::pair<double, double>& pixelScale,
+                std::initializer_list<QPointF> points)
+{
+    const double a = rotate * 3.14159265358979323846 / 180.;
+    const double c = std::cos(a);
+    const double s = std::sin(a);
+
+    pen.beginGlyph(mode, centerX, centerY);
+    for (const QPointF& p : points) {
+        pen.vertex((c * p.x() - s * p.y()) / pixelScale.first, (s * p.x() + c * p.y()) / pixelScale.second);
+    }
+    pen.end();
+}
+
+} // anonymous namespace
+
+void
+RotoCurveInteract::buildArrow(OverlayDrawListPen& pen,
+                              double centerX,
+                              double centerY,
+                              double rotate,
+                              bool hovered,
+                              const std::pair<double, double>& pixelScale)
+{
     if (hovered) {
-        glColor3f(0., 1., 0.);
+        pen.color(0., 1., 0.);
     } else {
-        glColor3f(1., 1., 1.);
+        pen.color(1., 1., 1.);
     }
 
     double arrowLenght = kTransformArrowLenght * pixelScale.second;
     double arrowWidth = kTransformArrowWidth * pixelScale.second;
     double arrowHeadHeight = 4 * pixelScale.second;
 
-    glTranslatef(centerX, centerY, 0.);
-    glRotatef(rotate, 0., 0., 1.);
     QPointF bottom(0., -arrowLenght);
     QPointF top(0, arrowLenght);
     /// the arrow head is 4 pixels long and kTransformArrowWidth * 2 large
-    double screenPixelRatio = _host->getCurrentViewportForOverlays()->getScreenPixelRatio();
-    glLineWidth(1 * screenPixelRatio);
-    glBegin(GL_LINES);
-    glVertex2f(top.x(), top.y());
-    glVertex2f(bottom.x(), bottom.y());
-    glEnd();
-
-    glBegin(GL_POLYGON);
-    glVertex2f(bottom.x(), bottom.y());
-    glVertex2f(bottom.x() + arrowWidth, bottom.y() + arrowHeadHeight);
-    glVertex2f(bottom.x() - arrowWidth, bottom.y() + arrowHeadHeight);
-    glEnd();
-
-    glBegin(GL_POLYGON);
-    glVertex2f(top.x(), top.y());
-    glVertex2f(top.x() - arrowWidth, top.y() - arrowHeadHeight);
-    glVertex2f(top.x() + arrowWidth, top.y() - arrowHeadHeight);
-    glEnd();
+    pen.lineWidth(1.);
+    addRotatedGlyph(pen, OverlayDrawListPen::eModeLines, centerX, centerY, rotate, pixelScale, { top, bottom });
+    addRotatedGlyph(pen, OverlayDrawListPen::eModePolygon, centerX, centerY, rotate, pixelScale,
+                    { bottom, QPointF(bottom.x() + arrowWidth, bottom.y() + arrowHeadHeight), QPointF(bottom.x() - arrowWidth, bottom.y() + arrowHeadHeight) });
+    addRotatedGlyph(pen, OverlayDrawListPen::eModePolygon, centerX, centerY, rotate, pixelScale,
+                    { top, QPointF(top.x() - arrowWidth, top.y() - arrowHeadHeight), QPointF(top.x() + arrowWidth, top.y() - arrowHeadHeight) });
 }
 
 void
-RotoCurveInteract::drawBendedArrow(double centerX,
-                                   double centerY,
-                                   double rotate,
-                                   bool hovered,
-                                   const std::pair<double, double>& pixelScale)
+RotoCurveInteract::buildBendedArrow(OverlayDrawListPen& pen,
+                                    double centerX,
+                                    double centerY,
+                                    double rotate,
+                                    bool hovered,
+                                    const std::pair<double, double>& pixelScale)
 {
-    GLProtectMatrix p(GL_MODELVIEW);
-
     if (hovered) {
-        glColor3f(0., 1., 0.);
+        pen.color(0., 1., 0.);
     } else {
-        glColor3f(1., 1., 1.);
+        pen.color(1., 1., 1.);
     }
 
     double arrowLenght = kTransformArrowLenght * pixelScale.second;
     double arrowWidth = kTransformArrowWidth * pixelScale.second;
     double arrowHeadHeight = 4 * pixelScale.second;
-
-    glTranslatef(centerX, centerY, 0.);
-    glRotatef(rotate, 0., 0., 1.);
 
     /// by default we draw the top left
     QPointF bottom(0., -arrowLenght / 2.);
     QPointF right(arrowLenght / 2., 0.);
-    glBegin(GL_LINE_STRIP);
-    glVertex2f(bottom.x(), bottom.y());
-    glVertex2f(0., 0.);
-    glVertex2f(right.x(), right.y());
-    glEnd();
-
-    glBegin(GL_POLYGON);
-    glVertex2f(bottom.x(), bottom.y() - arrowHeadHeight);
-    glVertex2f(bottom.x() - arrowWidth, bottom.y());
-    glVertex2f(bottom.x() + arrowWidth, bottom.y());
-    glEnd();
-
-    glBegin(GL_POLYGON);
-    glVertex2f(right.x() + arrowHeadHeight, right.y());
-    glVertex2f(right.x(), right.y() - arrowWidth);
-    glVertex2f(right.x(), right.y() + arrowWidth);
-    glEnd();
+    addRotatedGlyph(pen, OverlayDrawListPen::eModeLineStrip, centerX, centerY, rotate, pixelScale, { bottom, QPointF(0., 0.), right });
+    addRotatedGlyph(pen, OverlayDrawListPen::eModePolygon, centerX, centerY, rotate, pixelScale,
+                    { QPointF(bottom.x(), bottom.y() - arrowHeadHeight), QPointF(bottom.x() - arrowWidth, bottom.y()), QPointF(bottom.x() + arrowWidth, bottom.y()) });
+    addRotatedGlyph(pen, OverlayDrawListPen::eModePolygon, centerX, centerY, rotate, pixelScale,
+                    { QPointF(right.x() + arrowHeadHeight, right.y()), QPointF(right.x(), right.y() - arrowWidth), QPointF(right.x(), right.y() + arrowWidth) });
 }
 
 void
-RotoCurveInteract::drawSelectedCpsBBOX()
+RotoCurveInteract::buildSelectedCpsBBOX(OverlayDrawListPen& pen,
+                                        const std::pair<double, double>& pixelScale)
 {
-    std::pair<double, double> pixelScale;
-
-    _host->getCurrentViewportForOverlays()->getPixelScale(pixelScale.first, pixelScale.second);
-
     {
-        GLProtectAttrib a(GL_HINT_BIT | GL_ENABLE_BIT | GL_LINE_BIT | GL_POINT_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_TRANSFORM_BIT);
-
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glEnable(GL_LINE_SMOOTH);
-        glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
+        pen.setSmoothLines(true);
+        pen.setSmoothPoints(false);
 
         QPointF topLeft = selectedCpsBbox.topLeft();
         QPointF btmRight = selectedCpsBbox.bottomRight();
 
-        double screenPixelRatio = _host->getCurrentViewportForOverlays()->getScreenPixelRatio();
-
         if (hoverState == eHoverStateBbox) {
-            glColor4f(0.9, 0.5, 0, 1.);
+            pen.color(0.9, 0.5, 0, 1.);
         } else {
-            glColor4f(0.8, 0.8, 0.8, 1.);
+            pen.color(0.8, 0.8, 0.8, 1.);
         }
-        glLineWidth(1.5 * screenPixelRatio);
-        glBegin(GL_LINE_LOOP);
-        glVertex2f(topLeft.x(), btmRight.y());
-        glVertex2f(topLeft.x(), topLeft.y());
-        glVertex2f(btmRight.x(), topLeft.y());
-        glVertex2f(btmRight.x(), btmRight.y());
-        glEnd();
+        pen.lineWidth(1.5);
+        pen.begin(OverlayDrawListPen::eModeLineLoop);
+        pen.vertex(topLeft.x(), btmRight.y());
+        pen.vertex(topLeft.x(), topLeft.y());
+        pen.vertex(btmRight.x(), topLeft.y());
+        pen.vertex(btmRight.x(), btmRight.y());
+        pen.end();
 
         const QPointF pivot = getSelectedCpsPivot();
         const bool pivotMoved = pivot != selectedCpsBbox.center();
@@ -760,32 +781,30 @@ RotoCurveInteract::drawSelectedCpsBBOX()
         selectedCpsCrossVertLine.setLine(midX, midY - xHairMidSizeY, midX, midY + xHairMidSizeY);
 
         if (pivotMoved) {
-            glColor4f(0.9, 0.5, 0, 1.);
+            pen.color(0.9, 0.5, 0, 1.);
         }
-        glLineWidth(1.5 * screenPixelRatio);
-        glBegin(GL_LINES);
+        pen.lineWidth(1.5);
+        pen.begin(OverlayDrawListPen::eModeLines);
         if (pivotMoved) {
             // A placed pivot may sit outside the box, so its cross is not clipped to it.
-            glVertex2f(selectedCpsCrossHorizLine.p1().x(), selectedCpsCrossHorizLine.p1().y());
-            glVertex2f(selectedCpsCrossHorizLine.p2().x(), selectedCpsCrossHorizLine.p2().y());
-            glVertex2f(selectedCpsCrossVertLine.p1().x(), selectedCpsCrossVertLine.p1().y());
-            glVertex2f(selectedCpsCrossVertLine.p2().x(), selectedCpsCrossVertLine.p2().y());
+            pen.vertex(selectedCpsCrossHorizLine.p1().x(), selectedCpsCrossHorizLine.p1().y());
+            pen.vertex(selectedCpsCrossHorizLine.p2().x(), selectedCpsCrossHorizLine.p2().y());
+            pen.vertex(selectedCpsCrossVertLine.p1().x(), selectedCpsCrossVertLine.p1().y());
+            pen.vertex(selectedCpsCrossVertLine.p2().x(), selectedCpsCrossVertLine.p2().y());
         } else {
-            glVertex2f(std::max(selectedCpsCrossHorizLine.p1().x(), topLeft.x()), selectedCpsCrossHorizLine.p1().y());
-            glVertex2f(std::min(selectedCpsCrossHorizLine.p2().x(), btmRight.x()), selectedCpsCrossHorizLine.p2().y());
-            glVertex2f(selectedCpsCrossVertLine.p1().x(), std::max(selectedCpsCrossVertLine.p1().y(), btmRight.y()));
-            glVertex2f(selectedCpsCrossVertLine.p2().x(), std::min(selectedCpsCrossVertLine.p2().y(), topLeft.y()));
+            pen.vertex(std::max(selectedCpsCrossHorizLine.p1().x(), topLeft.x()), selectedCpsCrossHorizLine.p1().y());
+            pen.vertex(std::min(selectedCpsCrossHorizLine.p2().x(), btmRight.x()), selectedCpsCrossHorizLine.p2().y());
+            pen.vertex(selectedCpsCrossVertLine.p1().x(), std::max(selectedCpsCrossVertLine.p1().y(), btmRight.y()));
+            pen.vertex(selectedCpsCrossVertLine.p2().x(), std::min(selectedCpsCrossVertLine.p2().y(), topLeft.y()));
         }
-        glEnd();
+        pen.end();
         if (pivotMoved) {
             if (hoverState == eHoverStateBbox) {
-                glColor4f(0.9, 0.5, 0, 1.);
+                pen.color(0.9, 0.5, 0, 1.);
             } else {
-                glColor4f(0.8, 0.8, 0.8, 1.);
+                pen.color(0.8, 0.8, 0.8, 1.);
             }
         }
-
-        glCheckError();
 
         QPointF midTop((topLeft.x() + btmRight.x()) / 2., topLeft.y());
         QPointF midRight(btmRight.x(), (topLeft.y() + btmRight.y()) / 2.);
@@ -793,18 +812,18 @@ RotoCurveInteract::drawSelectedCpsBBOX()
         QPointF midLeft(topLeft.x(), (topLeft.y() + btmRight.y()) / 2.);
 
         /// draw the 4 corners points and the 4 mid points
-        glPointSize(5.f * screenPixelRatio);
-        glBegin(GL_POINTS);
-        glVertex2f(topLeft.x(), topLeft.y());
-        glVertex2f(btmRight.x(), topLeft.y());
-        glVertex2f(btmRight.x(), btmRight.y());
-        glVertex2f(topLeft.x(), btmRight.y());
+        pen.pointSize(5.);
+        pen.begin(OverlayDrawListPen::eModePoints);
+        pen.vertex(topLeft.x(), topLeft.y());
+        pen.vertex(btmRight.x(), topLeft.y());
+        pen.vertex(btmRight.x(), btmRight.y());
+        pen.vertex(topLeft.x(), btmRight.y());
 
-        glVertex2f(midTop.x(), midTop.y());
-        glVertex2f(midRight.x(), midRight.y());
-        glVertex2f(midBtm.x(), midBtm.y());
-        glVertex2f(midLeft.x(), midLeft.y());
-        glEnd();
+        pen.vertex(midTop.x(), midTop.y());
+        pen.vertex(midRight.x(), midRight.y());
+        pen.vertex(midBtm.x(), midBtm.y());
+        pen.vertex(midLeft.x(), midLeft.y());
+        pen.end();
 
         /// now draw the handles to indicate the user he/she can transform the selection rectangle
         /// draw it only if it is not dragged
@@ -816,42 +835,42 @@ RotoCurveInteract::drawSelectedCpsBBOX()
             double halfOffset = offset / 2.;
             if (transformMode == eSelectedCpsTransformModeTranslateAndScale) {
                 /// draw mid top arrow vertical
-                drawArrow(midTop.x(), midTop.y() + offset, 0., hoverState == eHoverStateBboxMidTop, pixelScale);
+                buildArrow(pen, midTop.x(), midTop.y() + offset, 0., hoverState == eHoverStateBboxMidTop, pixelScale);
                 /// draw mid right arrow horizontal
-                drawArrow(midRight.x() + offset, midRight.y(), 90., hoverState == eHoverStateBboxMidRight, pixelScale);
+                buildArrow(pen, midRight.x() + offset, midRight.y(), 90., hoverState == eHoverStateBboxMidRight, pixelScale);
                 /// draw mid btm arrow vertical
-                drawArrow(midBtm.x(), midBtm.y() - offset, 0., hoverState == eHoverStateBboxMidBtm, pixelScale);
+                buildArrow(pen, midBtm.x(), midBtm.y() - offset, 0., hoverState == eHoverStateBboxMidBtm, pixelScale);
                 /// draw mid left arrow horizontal
-                drawArrow(midLeft.x() - offset, midLeft.y(), 90., hoverState == eHoverStateBboxMidLeft, pixelScale);
+                buildArrow(pen, midLeft.x() - offset, midLeft.y(), 90., hoverState == eHoverStateBboxMidLeft, pixelScale);
                 /// draw top left arrow rotated
-                drawArrow(topLeft.x() - offset, topLeft.y() + offset, 45., hoverState == eHoverStateBboxTopLeft, pixelScale);
+                buildArrow(pen, topLeft.x() - offset, topLeft.y() + offset, 45., hoverState == eHoverStateBboxTopLeft, pixelScale);
                 /// draw top right arrow rotated
-                drawArrow(btmRight.x() + offset, topLeft.y() + offset, -45., hoverState == eHoverStateBboxTopRight, pixelScale);
+                buildArrow(pen, btmRight.x() + offset, topLeft.y() + offset, -45., hoverState == eHoverStateBboxTopRight, pixelScale);
                 /// draw btm right arrow rotated
-                drawArrow(btmRight.x() + offset, btmRight.y() - offset, 45., hoverState == eHoverStateBboxBtmRight, pixelScale);
+                buildArrow(pen, btmRight.x() + offset, btmRight.y() - offset, 45., hoverState == eHoverStateBboxBtmRight, pixelScale);
                 /// draw btm left arrow rotated
-                drawArrow(topLeft.x() - offset, btmRight.y() - offset, -45., hoverState == eHoverStateBboxBtmLeft, pixelScale);
+                buildArrow(pen, topLeft.x() - offset, btmRight.y() - offset, -45., hoverState == eHoverStateBboxBtmLeft, pixelScale);
             } else {
                 /// draw mid top arrow horizontal
-                drawArrow(midTop.x(), midTop.y() + offset, 90., hoverState == eHoverStateBboxMidTop, pixelScale);
+                buildArrow(pen, midTop.x(), midTop.y() + offset, 90., hoverState == eHoverStateBboxMidTop, pixelScale);
                 /// draw mid right arrow vertical
-                drawArrow(midRight.x() + offset, midRight.y(), 0., hoverState == eHoverStateBboxMidRight, pixelScale);
+                buildArrow(pen, midRight.x() + offset, midRight.y(), 0., hoverState == eHoverStateBboxMidRight, pixelScale);
                 /// draw mid btm arrow horizontal
-                drawArrow(midBtm.x(), midBtm.y() - offset, 90., hoverState == eHoverStateBboxMidBtm, pixelScale);
+                buildArrow(pen, midBtm.x(), midBtm.y() - offset, 90., hoverState == eHoverStateBboxMidBtm, pixelScale);
                 /// draw mid left arrow vertical
-                drawArrow(midLeft.x() - offset, midLeft.y(), 0., hoverState == eHoverStateBboxMidLeft, pixelScale);
+                buildArrow(pen, midLeft.x() - offset, midLeft.y(), 0., hoverState == eHoverStateBboxMidLeft, pixelScale);
                 /// draw the top left bended
-                drawBendedArrow(topLeft.x() - halfOffset, topLeft.y() + halfOffset, 0., hoverState == eHoverStateBboxTopLeft, pixelScale);
+                buildBendedArrow(pen, topLeft.x() - halfOffset, topLeft.y() + halfOffset, 0., hoverState == eHoverStateBboxTopLeft, pixelScale);
                 /// draw the top right bended
-                drawBendedArrow(btmRight.x() + halfOffset, topLeft.y() + halfOffset, -90, hoverState == eHoverStateBboxTopRight, pixelScale);
+                buildBendedArrow(pen, btmRight.x() + halfOffset, topLeft.y() + halfOffset, -90, hoverState == eHoverStateBboxTopRight, pixelScale);
                 /// draw the btm right bended
-                drawBendedArrow(btmRight.x() + halfOffset, btmRight.y() - halfOffset, -180, hoverState == eHoverStateBboxBtmRight, pixelScale);
+                buildBendedArrow(pen, btmRight.x() + halfOffset, btmRight.y() - halfOffset, -180, hoverState == eHoverStateBboxBtmRight, pixelScale);
                 /// draw the btm left bended
-                drawBendedArrow(topLeft.x() - halfOffset, btmRight.y() - halfOffset, 90, hoverState == eHoverStateBboxBtmLeft, pixelScale);
+                buildBendedArrow(pen, topLeft.x() - halfOffset, btmRight.y() - halfOffset, 90, hoverState == eHoverStateBboxBtmLeft, pixelScale);
             }
         }
-    } // GLProtectAttrib a(GL_HINT_BIT | GL_ENABLE_BIT | GL_LINE_BIT | GL_POINT_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT);
-} // drawSelectedCpsBBOX
+    }
+} // buildSelectedCpsBBOX
 
 void
 RotoCurveInteract::clearSelection()
@@ -874,6 +893,8 @@ RotoCurveInteract::clearCPSSelection()
     transformMode = eSelectedCpsTransformModeTranslateAndScale;
     selectedCpsBbox.setTopLeft(QPointF(0, 0));
     selectedCpsBbox.setTopRight(QPointF(0, 0));
+    _selectedCpsBoxKey.valid = false;
+    _selectedCpsBoxPassCurrent = false;
 }
 
 void
@@ -892,7 +913,7 @@ RotoCurveInteract::removeItemFromSelection(const RotoDrawableItemPtr& b)
     RotoCurveContextPtr ctx = getCurveContext();
 
     assert(ctx);
-    for (SelectedItems::iterator fb = selectedItems.begin(); fb != selectedItems.end(); ++fb) {
+    for (SelectedItems::const_iterator fb = selectedItems.begin(); fb != selectedItems.end(); ++fb) {
         if (fb->get() == b.get()) {
             ctx->deselect(*fb, RotoItem::eSelectionReasonOverlayInteract);
             selectedItems.erase(fb);
@@ -1031,6 +1052,8 @@ RotoCurveInteract::onRoleChangedInternal(const KnobGroupPtr& roleGroup)
     transformMode = eSelectedCpsTransformModeTranslateAndScale;
     selectedCpsBbox.setTopLeft(QPointF(0, 0));
     selectedCpsBbox.setTopRight(QPointF(0, 0));
+    _selectedCpsBoxKey.valid = false;
+    _selectedCpsBoxPassCurrent = false;
 
     // Roto action bar
     bool isPaintRole = (role == eRotoRolePaintBrush) || (role == eRotoRoleCloneBrush) || (role == eRotoRoleMergeBrush) || (role == eRotoRoleEffectBrush);
@@ -1919,7 +1942,7 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
     } else if ((k == rippleRangeStartSpinBox.lock().get()) || (k == rippleRangeEndSpinBox.lock().get())) {
         ctx->setRippleEditRange(rippleRangeStartSpinBox.lock()->getValue(), rippleRangeEndSpinBox.lock()->getValue());
     } else if (k == addKeyframeButton.lock().get()) {
-        for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+        for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
             Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
             if (!isBezier) {
                 continue;
@@ -1928,7 +1951,7 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
         }
         getCurveContext()->evaluateChange();
     } else if (k == removeKeyframeButton.lock().get()) {
-        for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+        for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
             Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
             if (!isBezier) {
                 continue;
@@ -1939,9 +1962,9 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
     } else if (k == removeItemsMenuAction.lock().get()) {
         /// if control points are selected, delete them, otherwise delete the selected beziers
         if (!selectedCps.empty()) {
-            pushUndoCommand(new RemovePointUndoCommand(shared_from_this(), selectedCps));
+            pushUndoCommand(new RemovePointUndoCommand(shared_from_this(), selectedCps.list()));
         } else if (!selectedItems.empty()) {
-            pushUndoCommand(new RemoveCurveUndoCommand(shared_from_this(), selectedItems));
+            pushUndoCommand(new RemoveCurveUndoCommand(shared_from_this(), selectedItems.list()));
         }
     } else if (k == smoothItemMenuAction.lock().get()) {
         if (!smoothSelectedCurve()) {
@@ -2007,7 +2030,7 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
         } else {
             /// select all the control points of all selected beziers
             selectedCps.clear();
-            for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+            for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                 Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
                 if (!isBezier) {
                     continue;
@@ -2037,7 +2060,7 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
     } else if ((k == showInCurveEditorMenuAction.lock().get()) || (k == removeFromCurveEditorMenuAction.lock().get())) {
         const bool show = (k == showInCurveEditorMenuAction.lock().get());
         std::map<BezierPtr, std::list<BezierCPPtr>> pointsPerShape;
-        for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+        for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
             // A selected feather point stands for its control point.
             const BezierCPPtr& cp = (it->first && it->first->isFeatherPoint()) ? it->second : it->first;
             BezierPtr shape = cp ? cp->getBezier() : BezierPtr();
@@ -2109,6 +2132,10 @@ RotoCurveInteract::computeSelectedCpsBBOX()
     if (!n || !n->isActivated()) {
         return;
     }
+    ++_selectedCpsBoxComputes;
+    // Every caller but drawOverlay() computes after changing what the box is computed from.
+    _selectedCpsBoxKey.valid = false;
+    _selectedCpsBoxPassCurrent = false;
 
     double time = _host->getCurrentTime();
 
@@ -2117,7 +2144,7 @@ RotoCurveInteract::computeSelectedCpsBBOX()
     // The box is drawn and dragged where the points are drawn, through their shape's transform.
     const Bezier* lastCurve = 0;
     Transform::Matrix3x3 transform;
-    for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
         const BezierPtr curve = it->first->getBezier();
         if (curve.get() != lastCurve) {
             curve->getTransformAtTime(time, &transform);
@@ -2139,7 +2166,7 @@ RotoCurveInteract::computeSelectedCpsBBOX()
 QPointF
 RotoCurveInteract::getSelectedCpsBBOXCenter()
 {
-    if (cpsPivotSet && (cpsPivotSelection != selectedCps)) {
+    if (cpsPivotSet && (cpsPivotSelection != selectedCps.list())) {
         cpsPivotSet = false;
         cpsPivotSelection.clear();
     }
@@ -2150,7 +2177,7 @@ RotoCurveInteract::getSelectedCpsBBOXCenter()
 QPointF
 RotoCurveInteract::getSelectedCpsPivot() const
 {
-    if (cpsPivotSet && (cpsPivotSelection == selectedCps)) {
+    if (cpsPivotSet && (cpsPivotSelection == selectedCps.list())) {
         return cpsPivot;
     }
 
@@ -2169,7 +2196,7 @@ RotoCurveInteract::handleItemSelection(const RotoDrawableItemPtr& curve)
     /// find out if the bezier is already selected.
     bool found = false;
 
-    for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+    for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
         if (it->get() == curve.get()) {
             found = true;
             break;
@@ -2194,9 +2221,9 @@ RotoCurveInteract::handleControlPointSelection(const std::pair<BezierCPPtr,
                                                                BezierCPPtr>& p)
 {
     /// find out if the cp is already selected.
-    SelectedCPs::iterator foundCP = selectedCps.end();
+    SelectedCPs::const_iterator foundCP = selectedCps.end();
 
-    for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
         if (p.first == it->first) {
             foundCP = it;
             break;
@@ -2650,7 +2677,8 @@ RotoCurveInteract::isNearbySelectedCpsBoundingBox(const QPointF& pos,
 std::pair<BezierCPPtr, BezierCPPtr>
 RotoCurveInteract::isNearbyFeatherBar(double time,
                                       const std::pair<double, double>& pixelScale,
-                                      const QPointF& pos) const
+                                      const QPointF& pos,
+                                      OverlayHitLookups* lookups) const
 {
     double distFeatherX = 20. * pixelScale.first;
     double acceptance = 10 * pixelScale.second;
@@ -2672,8 +2700,13 @@ RotoCurveInteract::isNearbyFeatherBar(double time,
            hence in this loop we compute the polygon for each bezier.
          */
 
+        // A bar runs from its control point to at most distFeatherX past the feather point, or
+        // past the control point when they coincide, and is hit within acceptance of that.
         Transform::Matrix3x3 transform;
-        isBezier->getTransformAtTime(time, &transform);
+        RectD bbox;
+        if (isBezier->getCachedOverlayBBox(time, &transform, &bbox, lookups) && Bezier::overlayBBoxMisses(bbox, pos.x(), pos.y(), distFeatherX + acceptance)) {
+            continue;
+        }
 
         const std::list<BezierCPPtr>& fps = isBezier->getFeatherPoints();
         const std::list<BezierCPPtr>& cps = isBezier->getControlPoints();
@@ -2792,7 +2825,7 @@ RotoCurveInteract::setSelection(const std::list<RotoDrawableItemPtr>& drawables,
             selectedCps.push_back(*it);
         }
     }
-    getCurveContext()->select(selectedItems, RotoItem::eSelectionReasonOverlayInteract);
+    getCurveContext()->select(selectedItems.list(), RotoItem::eSelectionReasonOverlayInteract);
     computeSelectedCpsBBOX();
 }
 
@@ -2818,8 +2851,8 @@ void
 RotoCurveInteract::getSelection(std::list<RotoDrawableItemPtr>* beziers,
                                 std::list<std::pair<BezierCPPtr, BezierCPPtr>>* points)
 {
-    *beziers = selectedItems;
-    *points = selectedCps;
+    *beziers = selectedItems.list();
+    *points = selectedCps.list();
 }
 
 void
@@ -3078,7 +3111,7 @@ RotoCurveInteract::removeFeatherForSelectedCurve()
 bool
 RotoCurveInteract::increaseFeatherForSelection(bool keepTangents)
 {
-    std::list<std::pair<BezierCPPtr, BezierCPPtr>> points = selectedCps;
+    std::list<std::pair<BezierCPPtr, BezierCPPtr>> points = selectedCps.list();
     if (points.empty()) {
         for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
             BezierPtr bezier = std::dynamic_pointer_cast<Bezier>(*it);
@@ -3121,7 +3154,7 @@ bool
 RotoCurveInteract::lockSelectedCurves()
 {
     /// Make a copy because setLocked will change the selection internally and invalidate the iterator
-    SelectedItems selection = selectedItems;
+    SelectedItems selection = selectedItems.list();
 
     if (selection.empty()) {
         return false;
@@ -3141,7 +3174,7 @@ RotoCurveInteract::moveSelectedCpsWithKeyArrows(int x,
     std::list<std::pair<BezierCPPtr, BezierCPPtr>> points;
 
     if (!selectedCps.empty()) {
-        points = selectedCps;
+        points = selectedCps.list();
     } else {
         for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
             BezierPtr bezier = std::dynamic_pointer_cast<Bezier>(*it);
@@ -3186,7 +3219,7 @@ RotoCurveInteract::onCurveLockedChangedRecursive(const RotoItemPtr& item,
 
     if (b) {
         if (item->isLockedRecursive()) {
-            for (SelectedItems::iterator fb = selectedItems.begin(); fb != selectedItems.end(); ++fb) {
+            for (SelectedItems::const_iterator fb = selectedItems.begin(); fb != selectedItems.end(); ++fb) {
                 if (fb->get() == b.get()) {
                     /// if the curve was selected, wipe the selection CP bbox
                     clearCPSSelection();
@@ -3198,7 +3231,7 @@ RotoCurveInteract::onCurveLockedChangedRecursive(const RotoItemPtr& item,
         } else {
             /// Explanation: This change has been made in result to a user click on the settings panel.
             /// We have to reselect the bezier overlay hence put a reason different of eSelectionReasonOverlayInteract
-            SelectedItems::iterator found = std::find(selectedItems.begin(), selectedItems.end(), b);
+            SelectedItems::const_iterator found = std::find(selectedItems.begin(), selectedItems.end(), b);
             if (found == selectedItems.end()) {
                 selectedItems.push_back(b);
                 getCurveContext()->select(b, RotoItem::eSelectionReasonSettingsPanel);
@@ -3224,520 +3257,841 @@ RotoCurveInteract::removeCurve(const RotoDrawableItemPtr& curve)
 
 namespace {
 
-// Whether rect, in the overlay's coordinates, falls wholly outside the view: all its corners lie
-// beyond the same clip plane once through the current model view and projection, so it holds
-// whatever transform the viewer draws this overlay under.
-bool
-isOutsideView(const RectD& rect,
-              const GLdouble* modelView,
-              const GLdouble* projection)
-{
-    if (!(rect.x1 <= rect.x2) || !(rect.y1 <= rect.y2)) {
-        return true;
-    }
-    const double corners[4][2] = { { rect.x1, rect.y1 }, { rect.x2, rect.y1 }, { rect.x2, rect.y2 }, { rect.x1, rect.y2 } };
-    int outside = 0xF;
-    for (int c = 0; c < 4; ++c) {
-        double eye[4], clip[4];
-        for (int j = 0; j < 4; ++j) {
-            eye[j] = modelView[j] * corners[c][0] + modelView[4 + j] * corners[c][1] + modelView[12 + j];
-        }
-        for (int j = 0; j < 4; ++j) {
-            clip[j] = projection[j] * eye[0] + projection[4 + j] * eye[1] + projection[8 + j] * eye[2] + projection[12 + j] * eye[3];
-        }
-        if (clip[3] <= 0.) {
-            return false;
-        }
-        int code = 0;
-        if (clip[0] < -clip[3]) {
-            code |= 0x1;
-        }
-        if (clip[0] > clip[3]) {
-            code |= 0x2;
-        }
-        if (clip[1] < -clip[3]) {
-            code |= 0x4;
-        }
-        if (clip[1] > clip[3]) {
-            code |= 0x8;
-        }
-        outside &= code;
-    }
-
-    return outside != 0;
-}
-
-// Leaves the client vertex array state, and any bound vertex array or array buffer, as the viewer
-// had them, so that the overlay can draw from client-side arrays.
-class OverlayVertexArrayScope {
-public:
-    OverlayVertexArrayScope()
-        : _vertexArray(0)
-        , _arrayBuffer(0)
-    {
-        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
-        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &_vertexArray);
-        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &_arrayBuffer);
-        if (_vertexArray) {
-            glBindVertexArray(0);
-        }
-        if (_arrayBuffer) {
-            glBindBuffer(GL_ARRAY_BUFFER, 0);
-        }
-    }
-
-    ~OverlayVertexArrayScope()
-    {
-        if (_arrayBuffer) {
-            glBindBuffer(GL_ARRAY_BUFFER, _arrayBuffer);
-        }
-        if (_vertexArray) {
-            glBindVertexArray(_vertexArray);
-        }
-        glPopClientAttrib();
-    }
-
-private:
-    GLint _vertexArray;
-    GLint _arrayBuffer;
-};
-
 void
-drawLineVertices(const std::vector<float>& vertices,
-                 GLenum mode)
+addCurveVertices(OverlayDrawListPen& pen,
+                 const std::vector<float>& vertices,
+                 bool loop)
 {
     if (vertices.empty()) {
         return;
     }
-    glEnableClientState(GL_VERTEX_ARRAY);
-    glVertexPointer(2, GL_FLOAT, 0, &vertices[0]);
-    glDrawArrays(mode, 0, (GLsizei)(vertices.size() / 2));
-    glDisableClientState(GL_VERTEX_ARRAY);
+    pen.begin(loop ? OverlayDrawListPen::eModeLineLoop : OverlayDrawListPen::eModeLineStrip);
+    for (std::size_t i = 0; i + 1 < vertices.size(); i += 2) {
+        pen.vertex(vertices[i], vertices[i + 1]);
+    }
+    pen.end();
+}
+
+const Bezier*
+bezierOf(const SelectedCP& points)
+{
+    const BezierCPPtr& point = points.first ? points.first : points.second;
+
+    return point ? point->getBezier().get() : nullptr;
+}
+
+// The finer axis, so neither axis gets fewer curve points than it needs.
+double
+overlayPixelSize(const std::pair<double, double>& pixelScale)
+{
+    return std::min(pixelScale.first, pixelScale.second);
+}
+
+void
+appendPointer(ContentHasher& hasher,
+              const void* p)
+{
+    hasher.appendU64((U64) reinterpret_cast<std::uintptr_t>(p));
 }
 
 } // anonymous namespace
 
-void
-RotoCurveInteract::drawOverlay(double time)
+const RotoCurveInteract::CurvesOverlaySelection&
+RotoCurveInteract::getCurvesOverlaySelection()
 {
-    std::list<RotoDrawableItemPtr> drawables = getCurveContext()->getCurvesByRenderOrder();
-    std::pair<double, double> pixelScale;
-    std::pair<double, double> viewportSize;
-    double screenPixelRatio = _host->getCurrentViewportForOverlays()->getScreenPixelRatio();
+    CurvesOverlaySelection& selection = _curvesOverlaySelection;
+    bool current = _curvesOverlaySelectionValid && (_curvesOverlaySelectionItemsGeneration == selectedItems.generation()) && (_curvesOverlaySelectionCpsGeneration == selectedCps.generation());
+    for (std::size_t i = 0; current && (i < _curvesOverlaySelectionShapes.size()); ++i) {
+        current = !_curvesOverlaySelectionShapes[i].expired();
+    }
+    if (!current) {
+        ++_curvesOverlaySelectionBuilds;
+        selection.items.clear();
+        selection.cps.clear();
+        _curvesOverlaySelectionShapes.clear();
+        for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+            selection.items.insert(it->get());
+        }
+        for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+            const BezierPtr first = it->first ? it->first->getBezier() : BezierPtr();
+            const BezierPtr second = it->second ? it->second->getBezier() : BezierPtr();
+            if (first) {
+                std::vector<const SelectedCP*>& cps = selection.cps[first.get()];
+                if (cps.empty()) {
+                    _curvesOverlaySelectionShapes.push_back(first);
+                }
+                cps.push_back(&*it);
+            }
+            if (second && (second != first)) {
+                std::vector<const SelectedCP*>& cps = selection.cps[second.get()];
+                if (cps.empty()) {
+                    _curvesOverlaySelectionShapes.push_back(second);
+                }
+                cps.push_back(&*it);
+            }
+        }
+        _curvesOverlaySelectionItemsGeneration = selectedItems.generation();
+        _curvesOverlaySelectionCpsGeneration = selectedCps.generation();
+        _curvesOverlaySelectionValid = true;
+    }
+    selection.hoveredFeatherBar = bezierOf(featherBarBeingHovered);
+    selection.draggedFeatherBar = bezierOf(featherBarBeingDragged);
+    selection.draggedTangent = tangentBeingDragged ? tangentBeingDragged->getBezier().get() : nullptr;
 
-    _host->getCurrentViewportForOverlays()->getPixelScale(pixelScale.first, pixelScale.second);
-    _host->getCurrentViewportForOverlays()->getViewportSize(viewportSize.first, viewportSize.second);
+    return selection;
+}
 
-    bool featherVisible = isFeatherVisible();
+void
+RotoCurveInteract::appendCurveItemSignature(double time,
+                                            bool featherVisible,
+                                            const RotoDrawableItemPtr& item,
+                                            const CurvesOverlaySelection& selection,
+                                            const std::pair<double, double>& pixelScale,
+                                            std::vector<BezierOverlayPolygonsConstPtr>* polygons,
+                                            std::unordered_map<const Bezier*, SelectedCpsWalkShape>* selectedCpsShapes,
+                                            ContentHasher* hasherOut) const
+{
+    ContentHasher& hasher = *hasherOut;
 
-    {
-        GLProtectAttrib a(GL_HINT_BIT | GL_ENABLE_BIT | GL_LINE_BIT | GL_COLOR_BUFFER_BIT | GL_POINT_BIT | GL_CURRENT_BIT);
+    appendPointer(hasher, item.get());
+    const bool active = item->isGloballyActivated();
+    hasher.appendBool(active);
+    if (!active) {
+        return;
+    }
+    const bool locked = item->isLockedRecursive();
+    hasher.appendBool(locked);
+    double curveColor[4];
+    getCurveOverlayColor(item, curveColor);
+    for (int c = 0; c < 4; ++c) {
+        hasher.appendDouble(curveColor[c]);
+    }
+    const bool selected = selection.isSelected(item.get());
+    hasher.appendBool(selected);
 
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glEnable(GL_LINE_SMOOTH);
-        glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
+    Bezier* isBezier = dynamic_cast<Bezier*>(item.get());
+    RotoStrokeItem* isStroke = isBezier ? nullptr : dynamic_cast<RotoStrokeItem*>(item.get());
+    if (isStroke) {
+        const bool drawn = (selectedTool == eRotoToolSelectAll) && selected;
+        hasher.appendBool(drawn);
+        if (drawn) {
+            // The stroke's points move only with its geometry generation; its knobs move them
+            // only through the transform.
+            hasher.appendU64(isStroke->getGeometryGeneration());
+            Transform::Matrix3x3 transform;
+            isStroke->getOverlayTransformAtTime(time, &transform);
+            const double m[9] = { transform.a, transform.b, transform.c, transform.d, transform.e, transform.f, transform.g, transform.h, transform.i };
+            for (int i = 0; i < 9; ++i) {
+                hasher.appendDouble(m[i]);
+            }
+        }
+    } else if (isBezier) {
+        const bool shown = isCurveShown(std::static_pointer_cast<Bezier>(item));
+        hasher.appendBool(shown);
+        if (!shown) {
+            return;
+        }
+        hasher.appendBool(isBezier->isOpenBezier());
+        hasher.appendBool(isBezier->isCurveFinished());
+        Transform::Matrix3x3 transform;
+        const U64 transformId = isBezier->getOverlayTransformAtTime(time, &transform);
+        bool trackLinked = false;
+        BezierOverlayPolygonsConstPtr p = isBezier->getOverlayPolygons(time, featherVisible, transform, &trackLinked, overlayPixelSize(pixelScale));
+        appendPointer(hasher, p.get());
+        polygons->push_back(p);
+        if (selection.cpsOf(isBezier)) {
+            SelectedCpsWalkShape& walked = (*selectedCpsShapes)[isBezier];
+            walked.polygons = p;
+            walked.transformId = transformId;
+        }
+        if (!locked && selected) {
+            // The interact state only shows on the selected shapes' points, tangents and feather bars.
+            // The feather hint lines are as long on screen as the canonical direction they follow.
+            hasher.appendI64(std::llround(1e6 * pixelScale.first / pixelScale.second));
+            hasher.appendI64((int)selectedTool);
+            const std::vector<const SelectedCP*>* ownCps = selection.cpsOf(isBezier);
+            hasher.appendU64(ownCps ? ownCps->size() : 0);
+            if (ownCps) {
+                for (std::vector<const SelectedCP*>::const_iterator it = ownCps->begin(); it != ownCps->end(); ++it) {
+                    appendPointer(hasher, (*it)->first.get());
+                    appendPointer(hasher, (*it)->second.get());
+                }
+            }
+            hasher.appendBool(ownCps && isDraggingOnePoint());
+            const bool tangentDragged = (selection.draggedTangent == isBezier) && ((state == eEventStateDraggingLeftTangent) || (state == eEventStateDraggingRightTangent));
+            hasher.appendBool(tangentDragged);
+            if (tangentDragged) {
+                hasher.appendI64((int)state);
+                appendPointer(hasher, tangentBeingDragged.get());
+            }
+            const bool hovered = (selection.hoveredFeatherBar == isBezier);
+            hasher.appendBool(hovered);
+            if (hovered) {
+                appendPointer(hasher, featherBarBeingHovered.first.get());
+                appendPointer(hasher, featherBarBeingHovered.second.get());
+            }
+            const bool featherBarDragged = (state == eEventStateDraggingFeatherBar) && (selection.draggedFeatherBar == isBezier);
+            hasher.appendBool(featherBarDragged);
+            if (featherBarDragged) {
+                appendPointer(hasher, featherBarBeingDragged.first.get());
+                appendPointer(hasher, featherBarBeingDragged.second.get());
+            }
+            const std::list<BezierCPPtr>& cps = isBezier->getControlPoints();
+            hasher.appendU64(cps.size());
+            for (std::list<BezierCPPtr>::const_iterator itCp = cps.begin(); itCp != cps.end(); ++itCp) {
+                appendPointer(hasher, itCp->get());
+                const bool linked = trackLinked && (*itCp)->isLinkedToTrack();
+                hasher.appendBool(linked);
+                if (linked) {
+                    hasher.appendBool((bool)(*itCp)->getResolvedTrack());
+                }
+            }
+        }
+    }
+} // RotoCurveInteract::appendCurveItemSignature
 
-        OverlayVertexArrayScope vertexArrays;
-        GLdouble modelView[16], projection[16];
-        glGetDoublev(GL_MODELVIEW_MATRIX, modelView);
-        glGetDoublev(GL_PROJECTION_MATRIX, projection);
-        // Lines are drawn wider than the polygon they come from.
-        const double cullMargin = 4. * screenPixelRatio * std::max(pixelScale.first, pixelScale.second);
+void
+RotoCurveInteract::buildCurveItemOverlay(double time,
+                                         bool featherVisible,
+                                         const RotoDrawableItemPtr& item,
+                                         const CurvesOverlaySelection& selection,
+                                         const std::pair<double, double>& pixelScale,
+                                         OverlayDrawListPen& pen)
+{
+    double cpWidth = kControlPointMidSize * 2;
+    if (!item->isGloballyActivated()) {
+        return;
+    }
 
-        double cpWidth = kControlPointMidSize * 2;
-        for (std::list<RotoDrawableItemPtr>::const_iterator it = drawables.begin(); it != drawables.end(); ++it) {
-            if (!(*it)->isGloballyActivated()) {
-                continue;
+    Bezier* isBezier = dynamic_cast<Bezier*>(item.get());
+    RotoStrokeItem* isStroke = dynamic_cast<RotoStrokeItem*>(item.get());
+    if (isStroke) {
+        if (selectedTool != eRotoToolSelectAll) {
+            return;
+        }
+        if (!selection.isSelected(isStroke)) {
+            return;
+        }
+
+        std::list<std::list<std::pair<Point, double>>> strokes;
+        isStroke->evaluateStroke(0, time, &strokes);
+        bool locked = item->isLockedRecursive();
+        double curveColor[4];
+        if (!locked) {
+            getCurveOverlayColor(item, curveColor);
+        } else {
+            curveColor[0] = 0.8;
+            curveColor[1] = 0.8;
+            curveColor[2] = 0.8;
+            curveColor[3] = 1.;
+        }
+        pen.color(curveColor[0], curveColor[1], curveColor[2], curveColor[3]);
+
+        for (std::list<std::list<std::pair<Point, double>>>::iterator itStroke = strokes.begin(); itStroke != strokes.end(); ++itStroke) {
+            pen.lineWidth(1.5);
+            pen.begin(OverlayDrawListPen::eModeLineStrip);
+            for (std::list<std::pair<Point, double>>::const_iterator it2 = itStroke->begin(); it2 != itStroke->end(); ++it2) {
+                pen.vertex(it2->first.x, it2->first.y);
+            }
+            pen.end();
+        }
+    } else if (isBezier) {
+        if (!isCurveShown(std::static_pointer_cast<Bezier>(item))) {
+            return;
+        }
+        // Is the Bezier a closed curve? Only if not an open Bezier, and it's finished.
+        const bool isLoop = !isBezier->isOpenBezier() && isBezier->isCurveFinished();
+
+        /// draw the control points if the bezier is selected
+        const bool selected = selection.isSelected(isBezier);
+
+        BezierOverlayPolygonsConstPtr polygons = isBezier->getOverlayPolygons(time, featherVisible, overlayPixelSize(pixelScale));
+
+        bool locked = item->isLockedRecursive();
+        double curveColor[4];
+        if (!locked) {
+            getCurveOverlayColor(item, curveColor);
+        } else {
+            curveColor[0] = 0.8;
+            curveColor[1] = 0.8;
+            curveColor[2] = 0.8;
+            curveColor[3] = 1.;
+        }
+        const OverlayColor curveOverlayColor = OverlayColor::fromRGBA((float)curveColor[0], (float)curveColor[1], (float)curveColor[2], (float)curveColor[3]);
+        pen.color(curveOverlayColor);
+        pen.lineWidth(1.5);
+        addCurveVertices(pen, polygons->curve, isLoop);
+
+        /// draw the feather points
+        bool clockWise = isBezier->isFeatherPolygonClockwiseOriented(true, time);
+
+        if (featherVisible && !polygons->feather.empty()) {
+            /// Draw feather only if visible (button is toggled in the user interface)
+            pen.setDash(2., 2.);
+            pen.lineWidth(1.5);
+            addCurveVertices(pen, polygons->feather, isLoop);
+            pen.setDash(0., 0.);
+        }
+
+        if (selected && !locked) {
+            Transform::Matrix3x3 transform;
+            isBezier->getTransformAtTime(time, &transform);
+
+            const std::list<BezierCPPtr>& cps = isBezier->getControlPoints();
+            const std::list<BezierCPPtr>& featherPts = isBezier->getFeatherPoints();
+            assert(cps.size() == featherPts.size());
+
+            if (cps.empty()) {
+                return;
             }
 
-            Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
-            RotoStrokeItem* isStroke = dynamic_cast<RotoStrokeItem*>(it->get());
-            if (isStroke) {
-                if (selectedTool != eRotoToolSelectAll) {
-                    continue;
+            pen.color(0.85, 0.67, 0.);
+
+            std::list<BezierCPPtr>::const_iterator itF = featherPts.begin();
+            std::list<BezierCPPtr>::const_iterator prevCp = cps.end();
+            if (prevCp != cps.begin()) {
+                --prevCp;
+            }
+            std::list<BezierCPPtr>::const_iterator nextCp = cps.begin();
+            if (nextCp != cps.end()) {
+                ++nextCp;
+            }
+            const bool draggingOnePoint = isDraggingOnePoint();
+            static const std::vector<const SelectedCP*> noCps;
+            const std::vector<const SelectedCP*>* ownCps = selection.cpsOf(isBezier);
+            const std::vector<const SelectedCP*>& shapeCps = ownCps ? *ownCps : noCps;
+            for (std::list<BezierCPPtr>::const_iterator it2 = cps.begin(); it2 != cps.end();
+                 ++it2) {
+                if (nextCp == cps.end()) {
+                    nextCp = cps.begin();
+                }
+                if (prevCp == cps.end()) {
+                    prevCp = cps.begin();
+                }
+                assert(itF != featherPts.end()); // because cps.size() == featherPts.size()
+                if (itF == featherPts.end()) {
+                    break;
+                }
+                double x, y;
+                Transform::Point3D p, pF;
+                (*it2)->getPositionAtTime(true, time, ViewIdx(0), &p.x, &p.y);
+                p.z = 1.;
+
+                double xF, yF;
+                (*itF)->getPositionAtTime(true, time, ViewIdx(0), &pF.x, &pF.y);
+                pF.z = 1.;
+
+                p = Transform::matApplyProjected(transform, p);
+                pF = Transform::matApplyProjected(transform, pF);
+
+                x = p.x;
+                y = p.y;
+                xF = pF.x;
+                yF = pF.y;
+
+                /// draw the feather point only if it is distinct from the associated point
+                bool drawFeather = featherVisible;
+                if (featherVisible) {
+                    drawFeather = !(*it2)->equalsAtTime(true, time, ViewIdx(0), **itF);
                 }
 
-                bool selected = false;
-                for (SelectedItems::const_iterator it2 = selectedItems.begin(); it2 != selectedItems.end(); ++it2) {
-                    if (it2->get() == isStroke) {
-                        selected = true;
-                        break;
-                    }
-                }
-                if (!selected) {
-                    continue;
+                /// if the control point is the only control point being dragged, color it to identify it to the user
+                bool colorChanged = false;
+                SelectedCPs::const_iterator firstSelectedCP = selectedCps.begin();
+                if (draggingOnePoint && ((firstSelectedCP->first == *it2) || (firstSelectedCP->second == *it2))) {
+                    pen.color(0., 1., 1.);
+                    colorChanged = true;
                 }
 
-                std::list<std::list<std::pair<Point, double>>> strokes;
-                isStroke->evaluateStroke(0, time, &strokes);
-                bool locked = (*it)->isLockedRecursive();
-                double curveColor[4];
-                if (!locked) {
-                    getCurveOverlayColor(*it, curveColor);
-                } else {
-                    curveColor[0] = 0.8;
-                    curveColor[1] = 0.8;
-                    curveColor[2] = 0.8;
-                    curveColor[3] = 1.;
-                }
-                glColor4dv(curveColor);
-
-                for (std::list<std::list<std::pair<Point, double>>>::iterator itStroke = strokes.begin(); itStroke != strokes.end(); ++itStroke) {
-                    glLineWidth(1.5 * screenPixelRatio);
-                    glBegin(GL_LINE_STRIP);
-                    for (std::list<std::pair<Point, double>>::const_iterator it2 = itStroke->begin(); it2 != itStroke->end(); ++it2) {
-                        glVertex2f(it2->first.x, it2->first.y);
-                    }
-                    glEnd();
-                }
-            } else if (isBezier) {
-                if (!isCurveShown(std::static_pointer_cast<Bezier>(*it))) {
-                    continue;
-                }
-                // Is the Bezier a closed curve? Only if not an open Bezier, and it's finished.
-                const bool isLoop = !isBezier->isOpenBezier() && isBezier->isCurveFinished();
-
-                /// draw the control points if the bezier is selected
-                bool selected = false;
-                for (SelectedItems::const_iterator it2 = selectedItems.begin(); it2 != selectedItems.end(); ++it2) {
-                    if (it2->get() == isBezier) {
-                        selected = true;
-                        break;
-                    }
-                }
-
-                BezierOverlayPolygonsConstPtr polygons = isBezier->getOverlayPolygons(time, featherVisible);
-
-                // A selected shape is always drawn: its tangent handles can reach past its polygons.
-                if (!selected) {
-                    RectD bbox = polygons->curveBBox;
-                    if (featherVisible && !polygons->feather.empty()) {
-                        bbox.x1 = std::min(bbox.x1, polygons->featherBBox.x1);
-                        bbox.y1 = std::min(bbox.y1, polygons->featherBBox.y1);
-                        bbox.x2 = std::max(bbox.x2, polygons->featherBBox.x2);
-                        bbox.y2 = std::max(bbox.y2, polygons->featherBBox.y2);
-                    }
-                    bbox.x1 -= cullMargin;
-                    bbox.y1 -= cullMargin;
-                    bbox.x2 += cullMargin;
-                    bbox.y2 += cullMargin;
-                    if (isOutsideView(bbox, modelView, projection)) {
-                        continue;
-                    }
-                }
-
-                bool locked = (*it)->isLockedRecursive();
-                double curveColor[4];
-                if (!locked) {
-                    getCurveOverlayColor(*it, curveColor);
-                } else {
-                    curveColor[0] = 0.8;
-                    curveColor[1] = 0.8;
-                    curveColor[2] = 0.8;
-                    curveColor[3] = 1.;
-                }
-                glColor4dv(curveColor);
-                glLineWidth(1.5 * screenPixelRatio);
-                drawLineVertices(polygons->curve, isLoop ? GL_LINE_LOOP : GL_LINE_STRIP);
-
-                /// draw the feather points
-                bool clockWise = isBezier->isFeatherPolygonClockwiseOriented(true, time);
-
-                if (featherVisible && !polygons->feather.empty()) {
-                    /// Draw feather only if visible (button is toggled in the user interface)
-                    glLineStipple(2, 0xAAAA);
-                    glEnable(GL_LINE_STIPPLE);
-                    glLineWidth(1.5 * screenPixelRatio);
-                    drawLineVertices(polygons->feather, isLoop ? GL_LINE_LOOP : GL_LINE_STRIP);
-                    glDisable(GL_LINE_STIPPLE);
-                }
-
-                if (selected && !locked) {
-                    Transform::Matrix3x3 transform;
-                    isBezier->getTransformAtTime(time, &transform);
-
-                    const std::list<BezierCPPtr>& cps = isBezier->getControlPoints();
-                    const std::list<BezierCPPtr>& featherPts = isBezier->getFeatherPoints();
-                    assert(cps.size() == featherPts.size());
-
-                    if (cps.empty()) {
-                        continue;
-                    }
-
-                    glColor3d(0.85, 0.67, 0.);
-
-                    std::list<BezierCPPtr>::const_iterator itF = featherPts.begin();
-                    int index = 0;
-                    std::list<BezierCPPtr>::const_iterator prevCp = cps.end();
-                    if (prevCp != cps.begin()) {
-                        --prevCp;
-                    }
-                    std::list<BezierCPPtr>::const_iterator nextCp = cps.begin();
-                    if (nextCp != cps.end()) {
-                        ++nextCp;
-                    }
-                    for (std::list<BezierCPPtr>::const_iterator it2 = cps.begin(); it2 != cps.end();
-                         ++it2) {
-                        if (nextCp == cps.end()) {
-                            nextCp = cps.begin();
-                        }
-                        if (prevCp == cps.end()) {
-                            prevCp = cps.begin();
-                        }
-                        assert(itF != featherPts.end()); // because cps.size() == featherPts.size()
-                        if (itF == featherPts.end()) {
-                            break;
-                        }
-                        double x, y;
-                        Transform::Point3D p, pF;
-                        (*it2)->getPositionAtTime(true, time, ViewIdx(0), &p.x, &p.y);
-                        p.z = 1.;
-
-                        double xF, yF;
-                        (*itF)->getPositionAtTime(true, time, ViewIdx(0), &pF.x, &pF.y);
-                        pF.z = 1.;
-
-                        p = Transform::matApplyProjected(transform, p);
-                        pF = Transform::matApplyProjected(transform, pF);
-
-                        x = p.x;
-                        y = p.y;
-                        xF = pF.x;
-                        yF = pF.y;
-
-                        /// draw the feather point only if it is distinct from the associated point
-                        bool drawFeather = featherVisible;
-                        if (featherVisible) {
-                            drawFeather = !(*it2)->equalsAtTime(true, time, ViewIdx(0), **itF);
-                        }
-
-                        /// if the control point is the only control point being dragged, color it to identify it to the user
-                        bool colorChanged = false;
-                        SelectedCPs::const_iterator firstSelectedCP = selectedCps.begin();
-                        if ((firstSelectedCP != selectedCps.end()) && ((firstSelectedCP->first == *it2) || (firstSelectedCP->second == *it2)) && (selectedCps.size() == 1) && ((state == eEventStateDraggingSelectedControlPoints) || (state == eEventStateDraggingControlPoint))) {
-                            glColor3f(0., 1., 1.);
-                            colorChanged = true;
-                        }
-
-                        glEnable(GL_POINT_SMOOTH);
-                        glPointSize(cpWidth * screenPixelRatio);
-                        // code below draws GL_POINTS
-                        for (SelectedCPs::const_iterator cpIt = selectedCps.begin();
-                             cpIt != selectedCps.end();
-                             ++cpIt) {
-                            /// if the control point is selected, draw its tangent handles
-                            if (cpIt->first == *it2) {
-                                drawSelectedCp(time, cpIt->first, x, y, transform);
-                                if (drawFeather) {
-                                    drawSelectedCp(time, cpIt->second, xF, yF, transform);
-                                }
-                                glColor3f(0.2, 1., 0.);
-                                colorChanged = true;
-                                break;
-                            } else if (cpIt->second == *it2) {
-                                drawSelectedCp(time, cpIt->second, x, y, transform);
-                                if (drawFeather) {
-                                    drawSelectedCp(time, cpIt->first, xF, yF, transform);
-                                }
-                                glColor3f(0.2, 1., 0.);
-                                colorChanged = true;
-                                break;
-                            }
-                        } // for(cpIt)
-
-                        glBegin(GL_POINTS);
-                        glVertex2f(x, y);
-                        glEnd();
-
-                        // A point following a track gets a square around it: magenta while the
-                        // track resolves, red when it is lost.
-                        if ((*it2)->isLinkedToTrack()) {
-                            const double halfX = cpWidth * 1.5 * pixelScale.first;
-                            const double halfY = cpWidth * 1.5 * pixelScale.second;
-                            if ((*it2)->getResolvedTrack()) {
-                                glColor3f(1., 0.3, 1.);
-                            } else {
-                                glColor3f(1., 0.15, 0.15);
-                            }
-                            glLineWidth(1.5 * screenPixelRatio);
-                            glBegin(GL_LINE_LOOP);
-                            glVertex2f(x - halfX, y - halfY);
-                            glVertex2f(x + halfX, y - halfY);
-                            glVertex2f(x + halfX, y + halfY);
-                            glVertex2f(x - halfX, y + halfY);
-                            glEnd();
-                            colorChanged = true;
-                        }
-
-                        if (colorChanged) {
-                            glColor3d(0.85, 0.67, 0.);
-                        }
-
-                        if ((firstSelectedCP->first == *itF)
-                            && (selectedCps.size() == 1) && ((state == eEventStateDraggingSelectedControlPoints) || (state == eEventStateDraggingControlPoint))
-                            && !colorChanged) {
-                            glColor3f(0.2, 1., 0.);
-                            colorChanged = true;
-                        }
-
-                        double distFeatherX = 20. * pixelScale.first;
-                        double distFeatherY = 20. * pixelScale.second;
-                        bool isHovered = false;
-                        if (featherBarBeingHovered.first) {
-                            assert(featherBarBeingHovered.second);
-                            if (featherBarBeingHovered.first->isFeatherPoint()) {
-                                isHovered = featherBarBeingHovered.first == *itF;
-                            } else if (featherBarBeingHovered.second->isFeatherPoint()) {
-                                isHovered = featherBarBeingHovered.second == *itF;
-                            }
-                        }
-
+                pen.setSmoothPoints(true);
+                pen.pointSize(cpWidth);
+                for (std::vector<const SelectedCP*>::const_iterator itSel = shapeCps.begin(); itSel != shapeCps.end(); ++itSel) {
+                    const SelectedCP* cpIt = *itSel;
+                    /// if the control point is selected, draw its tangent handles
+                    if (cpIt->first == *it2) {
+                        buildSelectedCp(pen, time, cpIt->first, x, y, transform);
                         if (drawFeather) {
-                            glEnable(GL_POINT_SMOOTH);
-                            glPointSize(cpWidth * screenPixelRatio);
-                            glBegin(GL_POINTS);
-                            glVertex2f(xF, yF);
-                            glEnd();
+                            buildSelectedCp(pen, time, cpIt->second, xF, yF, transform);
+                        }
+                        pen.color(0.2, 1., 0.);
+                        colorChanged = true;
+                        break;
+                    } else if (cpIt->second == *it2) {
+                        buildSelectedCp(pen, time, cpIt->second, x, y, transform);
+                        if (drawFeather) {
+                            buildSelectedCp(pen, time, cpIt->first, xF, yF, transform);
+                        }
+                        pen.color(0.2, 1., 0.);
+                        colorChanged = true;
+                        break;
+                    }
+                } // for(cpIt)
+
+                pen.point(x, y);
+
+                // A point following a track gets a square around it: magenta while the
+                // track resolves, red when it is lost.
+                if ((*it2)->isLinkedToTrack()) {
+                    if ((*it2)->getResolvedTrack()) {
+                        pen.color(1., 0.3, 1.);
+                    } else {
+                        pen.color(1., 0.15, 0.15);
+                    }
+                    pen.lineWidth(1.5);
+                    pen.anchoredShape(x, y, OverlayDrawList::AnchoredShape::box(cpWidth * 1.5, cpWidth * 1.5));
+                    colorChanged = true;
+                }
+
+                if (colorChanged) {
+                    pen.color(0.85, 0.67, 0.);
+                }
+
+                if (draggingOnePoint && (firstSelectedCP->first == *itF) && !colorChanged) {
+                    pen.color(0.2, 1., 0.);
+                    colorChanged = true;
+                }
+
+                const double distFeather = 20.;
+                bool isHovered = false;
+                if (featherBarBeingHovered.first) {
+                    assert(featherBarBeingHovered.second);
+                    if (featherBarBeingHovered.first->isFeatherPoint()) {
+                        isHovered = featherBarBeingHovered.first == *itF;
+                    } else if (featherBarBeingHovered.second->isFeatherPoint()) {
+                        isHovered = featherBarBeingHovered.second == *itF;
+                    }
+                }
+
+                if (drawFeather) {
+                    pen.setSmoothPoints(true);
+                    pen.pointSize(cpWidth);
+                    pen.point(xF, yF);
+
+                    if (((state == eEventStateDraggingFeatherBar) && ((*itF == featherBarBeingDragged.first) || (*itF == featherBarBeingDragged.second))) || isHovered) {
+                        pen.color(0.2, 1., 0.);
+                        colorChanged = true;
+                    } else {
+                        pen.color(curveOverlayColor);
+                    }
+
+                    double dx = (xF - x);
+                    double dy = (yF - y);
+                    double dist = sqrt(dx * dx + dy * dy);
+
+                    /// draw a link between the feather point and the control point.
+                    /// Also extend that link of 20 pixels beyond the feather point.
+                    pen.lineWidth(1.5);
+                    pen.begin(OverlayDrawListPen::eModeLineStrip);
+                    pen.vertex(x, y);
+                    pen.vertex(xF, yF);
+                    pen.end();
+                    pen.beginGlyph(OverlayDrawListPen::eModeLines, xF, yF);
+                    pen.vertex(0., 0.);
+                    pen.vertex(dx * distFeather / dist, dy * distFeather / dist);
+                    pen.end();
+
+                    pen.color(0.85, 0.67, 0.);
+                } else if (featherVisible) {
+                    /// if the feather point is identical to the control point
+                    /// draw a small hint line that the user can drag to move the feather point
+                    if (!isBezier->isOpenBezier() && ((selectedTool == eRotoToolSelectAll) || (selectedTool == eRotoToolSelectFeatherPoints))) {
+                        int cpCount = (*it2)->getBezier()->getControlPointsCount();
+                        if (cpCount > 1) {
+                            Point controlPoint;
+                            controlPoint.x = x;
+                            controlPoint.y = y;
+                            Point featherPoint;
+                            featherPoint.x = xF;
+                            featherPoint.y = yF;
+
+                            // A unit direction, so that the hint keeps its length on screen
+                            // at any zoom: distFeather pixels, measured along x.
+                            Bezier::expandToFeatherDistance(true, controlPoint, &featherPoint, 1., time, clockWise, transform, prevCp, it2, nextCp);
 
                             if (((state == eEventStateDraggingFeatherBar) && ((*itF == featherBarBeingDragged.first) || (*itF == featherBarBeingDragged.second))) || isHovered) {
-                                glColor3f(0.2, 1., 0.);
+                                pen.color(0.2, 1., 0.);
                                 colorChanged = true;
                             } else {
-                                glColor4dv(curveColor);
+                                pen.color(curveOverlayColor);
                             }
 
-                            double beyondX, beyondY;
-                            double dx = (xF - x);
-                            double dy = (yF - y);
-                            double dist = sqrt(dx * dx + dy * dy);
-                            beyondX = (dx * (dist + distFeatherX)) / dist + x;
-                            beyondY = (dy * (dist + distFeatherY)) / dist + y;
+                            pen.lineWidth(1.5);
+                            pen.beginGlyph(OverlayDrawListPen::eModeLines, x, y);
+                            pen.vertex(0., 0.);
+                            pen.vertex(distFeather * (featherPoint.x - x), distFeather * (featherPoint.y - y) * pixelScale.first / pixelScale.second);
+                            pen.end();
 
-                            /// draw a link between the feather point and the control point.
-                            /// Also extend that link of 20 pixels beyond the feather point.
-
-                            glLineWidth(1.5 * screenPixelRatio);
-                            glBegin(GL_LINE_STRIP);
-                            glVertex2f(x, y);
-                            glVertex2f(xF, yF);
-                            glVertex2f(beyondX, beyondY);
-                            glEnd();
-
-                            glColor3d(0.85, 0.67, 0.);
-                        } else if (featherVisible) {
-                            /// if the feather point is identical to the control point
-                            /// draw a small hint line that the user can drag to move the feather point
-                            if (!isBezier->isOpenBezier() && ((selectedTool == eRotoToolSelectAll) || (selectedTool == eRotoToolSelectFeatherPoints))) {
-                                int cpCount = (*it2)->getBezier()->getControlPointsCount();
-                                if (cpCount > 1) {
-                                    Point controlPoint;
-                                    controlPoint.x = x;
-                                    controlPoint.y = y;
-                                    Point featherPoint;
-                                    featherPoint.x = xF;
-                                    featherPoint.y = yF;
-
-                                    Bezier::expandToFeatherDistance(true, controlPoint, &featherPoint, distFeatherX, time, clockWise, transform, prevCp, it2, nextCp);
-
-                                    if (((state == eEventStateDraggingFeatherBar) && ((*itF == featherBarBeingDragged.first) || (*itF == featherBarBeingDragged.second))) || isHovered) {
-                                        glColor3f(0.2, 1., 0.);
-                                        colorChanged = true;
-                                    } else {
-                                        glColor4dv(curveColor);
-                                    }
-
-                                    glLineWidth(1.5 * screenPixelRatio);
-                                    glBegin(GL_LINES);
-                                    glVertex2f(x, y);
-                                    glVertex2f(featherPoint.x, featherPoint.y);
-                                    glEnd();
-
-                                    glColor3d(0.85, 0.67, 0.);
-                                }
-                            }
-                        } // isFeatherVisible()
-
-                        if (colorChanged) {
-                            glColor3d(0.85, 0.67, 0.);
+                            pen.color(0.85, 0.67, 0.);
                         }
+                    }
+                } // isFeatherVisible()
 
-                        // increment for next iteration
-                        if (itF != featherPts.end()) {
-                            ++itF;
-                        }
-                        if (nextCp != cps.end()) {
-                            ++nextCp;
-                        }
-                        if (prevCp != cps.end()) {
-                            ++prevCp;
-                        }
-                        ++index;
-                    } // for(it2)
-                } // if ( ( selected != selectedBeziers.end() ) && !locked ) {
-            } // if (isBezier)
-            glCheckError();
-        } // for (std::list<RotoDrawableItemPtr>::const_iterator it = drawables.begin(); it != drawables.end(); ++it) {
+                if (colorChanged) {
+                    pen.color(0.85, 0.67, 0.);
+                }
 
-        drawOverlayExtras(time, screenPixelRatio, pixelScale);
+                // increment for next iteration
+                if (itF != featherPts.end()) {
+                    ++itF;
+                }
+                if (nextCp != cps.end()) {
+                    ++nextCp;
+                }
+                if (prevCp != cps.end()) {
+                    ++prevCp;
+                }
+            } // for(it2)
+        } // if ( ( selected != selectedBeziers.end() ) && !locked ) {
+    } // if (isBezier)
+} // RotoCurveInteract::buildCurveItemOverlay
 
-        if (!_host->isDrawingPassiveOverlay()) {
-            drawPaintToolOverlay(screenPixelRatio, viewportSize);
-            if (objectSelect && (selectedTool == eRotoToolObjectSelect)) {
-                objectSelect->draw(time);
-            }
+void
+RotoCurveInteract::buildToolsOverlay(const std::pair<double, double>& pixelScale,
+                                     OverlayDrawList* list,
+                                     OverlayDrawList* viewportList)
+{
+    OverlayDrawListPen pen(list);
+    OverlayDrawListPen viewportPen(viewportList);
+
+    pen.lineWidth(1.5);
+    pen.setDeformable(false);
+    viewportPen.setDeformable(false);
+    if (!_host->isDrawingPassiveOverlay()) {
+        buildPaintToolOverlay(pen, pixelScale);
+        if (objectSelect && (selectedTool == eRotoToolObjectSelect)) {
+            objectSelect->buildOverlay(pen, viewportPen);
+            pen.setDeformable(false);
         }
-    } // GLProtectAttrib a(GL_HINT_BIT | GL_ENABLE_BIT | GL_LINE_BIT | GL_COLOR_BUFFER_BIT | GL_POINT_BIT | GL_CURRENT_BIT);
-
-    // A follow, a transform knob or an expression moves the points without passing through the
-    // interact, so the box is taken from where they are drawn now.
-    if (!selectedCps.empty()) {
-        computeSelectedCpsBBOX();
     }
+
     if (showCpsBbox) {
-        drawSelectedCpsBBOX();
+        buildSelectedCpsBBOX(pen, pixelScale);
     }
     if ((state == eEventStateSketchingBezier) && !sketchSamples.empty()) {
-        GLProtectAttrib a(GL_ENABLE_BIT | GL_LINE_BIT | GL_CURRENT_BIT);
-        glLineWidth(1.5 * screenPixelRatio);
-        glColor3d(0.9, 0.5, 0.);
-        glBegin(GL_LINE_STRIP);
+        pen.setSmoothLines(true);
+        pen.lineWidth(1.5);
+        pen.color(0.9, 0.5, 0.);
+        pen.setDeformable(true);
+        pen.begin(OverlayDrawListPen::eModeLineStrip);
         for (std::list<std::pair<double, double>>::const_iterator it = sketchSamples.begin(); it != sketchSamples.end(); ++it) {
-            glVertex2d(it->first, it->second);
+            pen.vertex(it->first, it->second);
         }
-        glVertex2d(lastMousePos.x(), lastMousePos.y());
-        glEnd();
+        pen.vertex(lastMousePos.x(), lastMousePos.y());
+        pen.end();
+        pen.setDeformable(false);
     }
-    drawRippleEditBorder(screenPixelRatio, pixelScale);
-    glCheckError();
+    buildRippleEditBorder(viewportPen, pixelScale);
+} // RotoCurveInteract::buildToolsOverlay
+
+void
+RotoCurveInteract::appendToolsOverlaySignature(const std::pair<double, double>& pixelScale,
+                                               ContentHasher* hasher) const
+{
+    OverlaySupport* overlay = _host->getCurrentViewportForOverlays();
+    const bool passive = _host->isDrawingPassiveOverlay();
+    hasher->appendBool(passive);
+    hasher->appendDouble(pixelScale.first);
+    hasher->appendDouble(pixelScale.second);
+    hasher->appendI64((int)selectedRole);
+    hasher->appendI64((int)selectedTool);
+    hasher->appendI64((int)state);
+    if (!passive) {
+        appendPaintToolOverlaySignature(hasher);
+        const bool objectSelectShown = objectSelect && (selectedTool == eRotoToolObjectSelect);
+        hasher->appendBool(objectSelectShown);
+        if (objectSelectShown) {
+            objectSelect->appendOverlaySignature(hasher);
+        }
+    }
+
+    hasher->appendBool(showCpsBbox);
+    if (showCpsBbox) {
+        hasher->appendDouble(selectedCpsBbox.left());
+        hasher->appendDouble(selectedCpsBbox.top());
+        hasher->appendDouble(selectedCpsBbox.right());
+        hasher->appendDouble(selectedCpsBbox.bottom());
+        const QPointF pivot = getSelectedCpsPivot();
+        hasher->appendDouble(pivot.x());
+        hasher->appendDouble(pivot.y());
+        hasher->appendI64((int)hoverState);
+        hasher->appendI64((int)transformMode);
+    }
+
+    // Samples are only ever appended to, or all cleared.
+    const bool sketching = (state == eEventStateSketchingBezier) && !sketchSamples.empty();
+    hasher->appendBool(sketching);
+    if (sketching) {
+        hasher->appendU64(sketchSamples.size());
+        hasher->appendDouble(sketchSamples.front().first);
+        hasher->appendDouble(sketchSamples.front().second);
+        hasher->appendDouble(sketchSamples.back().first);
+        hasher->appendDouble(sketchSamples.back().second);
+        hasher->appendDouble(lastMousePos.x());
+        hasher->appendDouble(lastMousePos.y());
+    }
+
+    const bool rippleBorder = !passive && overlay && getCurveContext()->isRippleEditEnabled();
+    hasher->appendBool(rippleBorder);
+    if (rippleBorder) {
+        const RectD view = overlay->getViewportRect();
+        hasher->appendDouble(view.x1);
+        hasher->appendDouble(view.y1);
+        hasher->appendDouble(view.x2);
+        hasher->appendDouble(view.y2);
+        hasher->appendDouble(overlay->getScreenPixelRatio());
+    }
+} // RotoCurveInteract::appendToolsOverlaySignature
+
+void
+RotoCurveInteract::drawCurvesOverlayRun(double time,
+                                        bool featherVisible,
+                                        const CurvesOverlaySelection& selection,
+                                        const std::pair<double, double>& pixelScale,
+                                        std::list<RotoDrawableItemPtr>::const_iterator first,
+                                        std::list<RotoDrawableItemPtr>::const_iterator last,
+                                        OverlaySupport* overlay,
+                                        const OverlayDrawState& drawState)
+{
+    ContentHasher hasher;
+    std::vector<BezierOverlayPolygonsConstPtr> polygons;
+
+    hasher.appendDouble(time);
+    hasher.appendBool(featherVisible);
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double signatureStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    OverlayDrawListRunKey key;
+    key.first = first->get();
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = first; it != last; ++it) {
+        appendCurveItemSignature(time, featherVisible, *it, selection, pixelScale, &polygons, &_selectedCpsBoxWalkPolygons, &hasher);
+        key.last = it->get();
+        ++key.count;
+    }
+    if (drawProbe) {
+        drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartSignature, OverlayDrawProbe::nowMs() - signatureStartMs);
+    }
+
+    OverlayDrawListRunCaches<CurvesOverlayRunHold>::Entry& entry = _curvesOverlay.find(key);
+    OverlayDrawListCache& cache = entry.cache;
+    CurvesOverlayRunHold& hold = entry.hold;
+    for (std::vector<RotoDrawableItemWPtr>::const_iterator it = hold.items.begin(); it != hold.items.end(); ++it) {
+        if (it->expired()) {
+            cache.invalidate();
+            break;
+        }
+    }
+    if (OverlayDrawList* list = cache.rebuildFor(hasher.finalize())) {
+        ++_curvesOverlayRebuilds;
+        OverlayDrawListPen pen(list);
+        pen.setSmoothLines(true);
+        pen.setSmoothPoints(false);
+        hold.items.clear();
+        for (std::list<RotoDrawableItemPtr>::const_iterator it = first; it != last; ++it) {
+            hold.items.push_back(*it);
+            buildCurveItemOverlay(time, featherVisible, *it, selection, pixelScale, pen);
+        }
+        hold.polygons.swap(polygons);
+    }
+    if (!cache.list().empty()) {
+        overlay->drawOverlayDrawList(cache.list(), drawState);
+    }
+} // RotoCurveInteract::drawCurvesOverlayRun
+
+void
+RotoCurveInteract::keySelectedCpsBox(double time)
+{
+    _selectedCpsBoxPassKeyed = false;
+    _selectedCpsBoxPassCurrent = false;
+    _selectedCpsBoxPassPolygons.clear();
+    _selectedCpsBoxPassTransformIds.clear();
+    // computeSelectedCpsBBOX() reads the points at the host's time, the walk read them at time.
+    if (selectedCps.empty() || (_host->getCurrentTime() != time)) {
+        return;
+    }
+    const Bezier* lastCurve = nullptr;
+    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+        if (!it->first) {
+            return;
+        }
+        const BezierPtr curve = it->first->getBezier();
+        if (!curve) {
+            return;
+        }
+        if (curve.get() == lastCurve) {
+            continue;
+        }
+        lastCurve = curve.get();
+        // A shape the walk did not read (hidden or inactive) has no polygons to stand for its points.
+        std::unordered_map<const Bezier*, SelectedCpsWalkShape>::const_iterator found = _selectedCpsBoxWalkPolygons.find(lastCurve);
+        if ((found == _selectedCpsBoxWalkPolygons.end()) || !found->second.polygons) {
+            return;
+        }
+        _selectedCpsBoxPassPolygons.push_back(found->second.polygons);
+        _selectedCpsBoxPassTransformIds.push_back(found->second.transformId);
+    }
+    _selectedCpsBoxPassKeyed = true;
+    _selectedCpsBoxPassTime = time;
+    _selectedCpsBoxPassCurrent = _selectedCpsBoxKey.valid && (_selectedCpsBoxKey.time == time) && (_selectedCpsBoxKey.polygons == _selectedCpsBoxPassPolygons) && (_selectedCpsBoxKey.transformIds == _selectedCpsBoxPassTransformIds) && (_selectedCpsBoxKey.cpsGeneration == selectedCps.generation());
+} // RotoCurveInteract::keySelectedCpsBox
+
+void
+RotoCurveInteract::drawCurvesOverlay(double time)
+{
+    OverlaySupport* overlay = _host->getCurrentViewportForOverlays();
+    if (!overlay) {
+        return;
+    }
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double walkStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
+    if (drawProbe) {
+        drawProbe->noteGpuListsBegin();
+    }
+    std::pair<double, double> pixelScale(1., 1.);
+    overlay->getPixelScale(pixelScale.first, pixelScale.second);
+    const bool featherVisible = isFeatherVisible();
+    const std::list<RotoDrawableItemPtr> drawables = getCurveContext()->getCurvesByRenderOrder();
+
+    const OverlayDrawState drawState = _host->getOverlayDrawState();
+    const double selectStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const CurvesOverlaySelection& selection = getCurvesOverlaySelection();
+    if (drawProbe) {
+        drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartSelect, OverlayDrawProbe::nowMs() - selectStartMs);
+    }
+    _curvesOverlay.restart();
+    _selectedCpsBoxWalkPolygons.clear();
+    OverlayDrawListBatch batch(overlay);
+    std::list<RotoDrawableItemPtr>::const_iterator first = drawables.begin();
+    while (first != drawables.end()) {
+        std::list<RotoDrawableItemPtr>::const_iterator last = first;
+        ++last;
+        if (!selection.isSelected(first->get())) {
+            while ((last != drawables.end()) && !selection.isSelected(last->get())) {
+                ++last;
+            }
+        }
+        drawCurvesOverlayRun(time, featherVisible, selection, pixelScale, first, last, overlay, drawState);
+        first = last;
+    }
+    _curvesOverlay.trim();
+    const double keyStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    keySelectedCpsBox(time);
+    _selectedCpsBoxWalkPolygons.clear();
+
+    const double extrasStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double extrasRendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
+    if (drawProbe) {
+        drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartKey, extrasStartMs - keyStartMs);
+    }
+    ContentHasher extrasHasher;
+    extrasHasher.appendDouble(time);
+    appendOverlayExtrasSignature(time, &extrasHasher);
+    if (OverlayDrawList* list = _curvesExtrasOverlay.rebuildFor(extrasHasher.finalize())) {
+        OverlayDrawListPen pen(list);
+        pen.setSmoothLines(true);
+        pen.setSmoothPoints(false);
+        buildOverlayExtras(time, pen);
+    }
+    if (!_curvesExtrasOverlay.list().empty()) {
+        overlay->drawOverlayDrawList(_curvesExtrasOverlay.list(), drawState);
+    }
+    batch.end();
+    if (drawProbe) {
+        drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartExtras, OverlayDrawProbe::nowMs() - extrasStartMs - (drawProbe->rendererMs() - extrasRendererBeforeMs));
+        drawProbe->noteWalk(OverlayDrawProbe::nowMs() - walkStartMs - (drawProbe->rendererMs() - rendererBeforeMs));
+        drawProbe->noteGpuListsEnd();
+    }
+} // RotoCurveInteract::drawCurvesOverlay
+
+void
+RotoCurveInteract::drawOverlay(double /*time*/)
+{
+    OverlaySupport* overlay = _host->getCurrentViewportForOverlays();
+    if (!overlay) {
+        return;
+    }
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double toolsStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
+    double bboxMs = 0.;
+    std::pair<double, double> pixelScale;
+
+    overlay->getPixelScale(pixelScale.first, pixelScale.second);
+
+    if (!_host->isDrawingPassiveOverlay()) {
+        drawPaintToolPreview();
+    }
+
+    // A follow, a transform knob or an expression moves the points without passing through the
+    // interact, so the box is taken from where they are drawn now, before the signature reads it.
+    // It is computed again only when the curve walk just before found a change in what it reads.
+    const bool boxCurrent = _selectedCpsBoxPassCurrent;
+    const bool boxKeyed = _selectedCpsBoxPassKeyed;
+    _selectedCpsBoxPassCurrent = false;
+    _selectedCpsBoxPassKeyed = false;
+    if (!selectedCps.empty() && !boxCurrent) {
+        const double bboxStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+        const unsigned long long computesBefore = _selectedCpsBoxComputes;
+        computeSelectedCpsBBOX();
+        if (boxKeyed && (_selectedCpsBoxComputes != computesBefore)) {
+            _selectedCpsBoxKey.valid = true;
+            _selectedCpsBoxKey.time = _selectedCpsBoxPassTime;
+            _selectedCpsBoxKey.cpsGeneration = selectedCps.generation();
+            _selectedCpsBoxKey.polygons.swap(_selectedCpsBoxPassPolygons);
+            _selectedCpsBoxKey.transformIds.swap(_selectedCpsBoxPassTransformIds);
+        }
+        if (drawProbe) {
+            bboxMs = OverlayDrawProbe::nowMs() - bboxStartMs;
+        }
+    }
+
+    ContentHasher signature;
+    appendToolsOverlaySignature(pixelScale, &signature);
+    const U64 toolsSignature = signature.finalize();
+    // Both lists are built from the one signature, so they are rebuilt together.
+    OverlayDrawList* list = _toolsOverlay.rebuildFor(toolsSignature);
+    OverlayDrawList* viewportList = _toolsViewportOverlay.rebuildFor(toolsSignature);
+    if (list && viewportList) {
+        buildToolsOverlay(pixelScale, list, viewportList);
+    }
+    if (!_toolsOverlay.list().empty()) {
+        overlay->drawOverlayDrawList(_toolsOverlay.list(), OverlayDrawState());
+    }
+    if (!_toolsViewportOverlay.list().empty()) {
+        overlay->drawInViewportSpace([&]() {
+            overlay->drawOverlayDrawList(_toolsViewportOverlay.list(), OverlayDrawState());
+        });
+    }
+    if (drawProbe) {
+        drawProbe->noteBBox(bboxMs);
+        drawProbe->noteTools(OverlayDrawProbe::nowMs() - toolsStartMs - bboxMs - (drawProbe->rendererMs() - rendererBeforeMs));
+    }
 } // drawOverlay
 
 void
-RotoCurveInteract::drawRippleEditBorder(double screenPixelRatio,
-                                        const std::pair<double, double>& pixelScale)
+RotoCurveInteract::buildRippleEditBorder(OverlayDrawListPen& pen,
+                                         const std::pair<double, double>& pixelScale)
 {
     bool isPaintRole = (selectedRole == eRotoRolePaintBrush) || (selectedRole == eRotoRoleCloneBrush) || (selectedRole == eRotoRoleMergeBrush) || (selectedRole == eRotoRoleEffectBrush);
     if (isPaintRole || _host->isDrawingPassiveOverlay() || !getCurveContext()->isRippleEditEnabled()) {
         return;
     }
     RectD view = _host->getCurrentViewportForOverlays()->getViewportRect();
+    double screenPixelRatio = _host->getCurrentViewportForOverlays()->getScreenPixelRatio();
     // Inset by half the line width so the whole line stays inside the viewport.
-    const double lineWidth = 3. * screenPixelRatio;
-    double insetX = 0.5 * lineWidth * pixelScale.first;
-    double insetY = 0.5 * lineWidth * pixelScale.second;
+    const double lineWidth = 3.;
+    double insetX = 0.5 * lineWidth * screenPixelRatio * pixelScale.first;
+    double insetY = 0.5 * lineWidth * screenPixelRatio * pixelScale.second;
 
-    _host->getCurrentViewportForOverlays()->drawInViewportSpace([&]() {
-        GLProtectAttrib a(GL_ENABLE_BIT | GL_LINE_BIT | GL_CURRENT_BIT);
-        glDisable(GL_LINE_SMOOTH);
-        glLineWidth(lineWidth);
-        glColor3d(0.9, 0.1, 0.1);
-        glBegin(GL_LINE_LOOP);
-        glVertex2d(view.x1 + insetX, view.y1 + insetY);
-        glVertex2d(view.x2 - insetX, view.y1 + insetY);
-        glVertex2d(view.x2 - insetX, view.y2 - insetY);
-        glVertex2d(view.x1 + insetX, view.y2 - insetY);
-        glEnd();
-    });
+    pen.setSmoothLines(false);
+    pen.lineWidth(lineWidth);
+    pen.color(0.9, 0.1, 0.1);
+    pen.begin(OverlayDrawListPen::eModeLineLoop);
+    pen.vertex(view.x1 + insetX, view.y1 + insetY);
+    pen.vertex(view.x2 - insetX, view.y1 + insetY);
+    pen.vertex(view.x2 - insetX, view.y2 - insetY);
+    pen.vertex(view.x1 + insetX, view.y2 - insetY);
+    pen.end();
+    pen.setSmoothLines(true);
 }
 
 void
@@ -3799,7 +4153,7 @@ RotoCurveInteract::onViewportSelectionUpdated(const RectD& rectangle,
                     if (!featherVisible && ptIt->first->isFeatherPoint()) {
                         continue;
                     }
-                    SelectedCPs::iterator foundCP = std::find(selectedCps.begin(), selectedCps.end(), *ptIt);
+                    SelectedCPs::const_iterator foundCP = std::find(selectedCps.begin(), selectedCps.end(), *ptIt);
                     if (foundCP == selectedCps.end()) {
                         if (!shiftDown || !ctrlDown) {
                             selectedCps.push_back(*ptIt);
@@ -3818,7 +4172,7 @@ RotoCurveInteract::onViewportSelectionUpdated(const RectD& rectangle,
     }
 
     if (!selectedItems.empty()) {
-        ctx->select(selectedItems, RotoItem::eSelectionReasonOverlayInteract);
+        ctx->select(selectedItems.list(), RotoItem::eSelectionReasonOverlayInteract);
     } else if (!stickySel && !shiftDown) {
         ctx->clearSelection(RotoItem::eSelectionReasonOverlayInteract);
     }
@@ -4011,7 +4365,7 @@ RotoCurveInteract::onOverlayPenDown(double time,
     /// in all cases except cusp/smooth if a control point is selected, check if the user clicked on a tangent handle
     /// in which case we go into eEventStateDraggingTangent mode
     if (!nearbyCP.first && (selectedTool != eRotoToolCuspPoints) && (selectedTool != eRotoToolSmoothPoints) && (selectedTool != eRotoToolSelectCurves)) {
-        for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+        for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
             if ((selectedTool == eRotoToolSelectAll) || (selectedTool == eRotoToolDrawBezier)) {
                 int ret = it->first->isNearbyTangent(true, time, ViewIdx(0), pos.x(), pos.y(), tangentSelectionTol);
                 if (ret >= 0) {
@@ -4126,7 +4480,7 @@ RotoCurveInteract::onOverlayPenDown(double time,
                 didSomething = true;
             } else {
                 bool found = false;
-                for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+                for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                     if (it->get() == nearbyBezier.get()) {
                         found = true;
                         break;
@@ -4173,7 +4527,7 @@ RotoCurveInteract::onOverlayPenDown(double time,
         if (nearbyBezier) {
             /// If the bezier is already selected and we re-click on it, change the transform mode
             bool found = false;
-            for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+            for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                 if (it->get() == nearbyBezier.get()) {
                     found = true;
                     break;
@@ -4204,7 +4558,7 @@ RotoCurveInteract::onOverlayPenDown(double time,
         /// splitting up the targeted segment
         if (nearbyBezier) {
             bool found = false;
-            for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+            for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                 if (it->get() == nearbyBezier.get()) {
                     found = true;
                     break;
@@ -4364,6 +4718,13 @@ RotoCurveInteract::onOverlayPenDown(double time,
     return didSomething;
 } // penDown
 
+void
+RotoCurveInteract::setHoverCursor(CursorEnum cursor)
+{
+    _hoverCursor = cursor;
+    _host->setCurrentCursor(cursor);
+}
+
 bool
 RotoCurveInteract::onOverlayPenMotion(double time,
                                       const QPointF& pos,
@@ -4421,14 +4782,17 @@ RotoCurveInteract::onOverlayPenMotion(double time,
     const bool featherVisible = isFeatherVisible();
 
     if ((state == eEventStateNone) && (hoverState == eHoverStateNothing)) {
+        // Nothing below edits a shape or its transform, so each shape is looked up once for all
+        // the hit tests.
+        OverlayHitLookups lookups;
         if ((state != eEventStateDraggingControlPoint) && (state != eEventStateDraggingSelectedControlPoints)) {
             for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                 int index = -1;
                 Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
                 if (isBezier) {
-                    std::pair<BezierCPPtr, BezierCPPtr> nb = isBezier->isNearbyControlPoint(pos.x(), pos.y(), cpTol, Bezier::eControlPointSelectionPrefWhateverFirst, &index);
+                    std::pair<BezierCPPtr, BezierCPPtr> nb = isBezier->isNearbyControlPoint(pos.x(), pos.y(), cpTol, Bezier::eControlPointSelectionPrefWhateverFirst, &index, &lookups);
                     if ((index != -1) && ((!nb.first->isFeatherPoint() && !featherVisible) || featherVisible)) {
-                        _host->setCurrentCursor(eCursorCross);
+                        setHoverCursor(eCursorCross);
                         cursorSet = true;
                         break;
                     }
@@ -4437,11 +4801,23 @@ RotoCurveInteract::onOverlayPenMotion(double time,
         }
         if (!cursorSet && (state != eEventStateDraggingLeftTangent) && (state != eEventStateDraggingRightTangent)) {
             /// find a nearby tangent
-            for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
-                if (it->first->isNearbyTangent(true, time, ViewIdx(0), pos.x(), pos.y(), cpTol) != -1) {
-                    _host->setCurrentCursor(eCursorCross);
-                    cursorSet = true;
-                    break;
+            // A hit only sets the cursor, so the points can be visited shape by shape. Every
+            // point is listed under the shape of its first, the one tested; one listed under
+            // another shape as well is tested there too, to the same result.
+            const CurvesOverlaySelection& selection = getCurvesOverlaySelection();
+            for (std::unordered_map<const Bezier*, std::vector<const SelectedCP*>>::const_iterator shape = selection.cps.begin(); !cursorSet && (shape != selection.cps.end()); ++shape) {
+                Transform::Matrix3x3 transform;
+                RectD handles;
+                if (shape->first->getCachedOverlayHandleBBox(time, &transform, &handles, &lookups) && Bezier::overlayBBoxMisses(handles, pos.x(), pos.y(), cpTol)) {
+                    continue;
+                }
+                for (std::vector<const SelectedCP*>::const_iterator it = shape->second.begin(); it != shape->second.end(); ++it) {
+                    ++_hoverTangentTests;
+                    if ((*it)->first->isNearbyTangent(true, time, ViewIdx(0), pos.x(), pos.y(), cpTol) != -1) {
+                        setHoverCursor(eCursorCross);
+                        cursorSet = true;
+                        break;
+                    }
                 }
             }
         }
@@ -4450,12 +4826,12 @@ RotoCurveInteract::onOverlayPenMotion(double time,
             double nearbyBezierT;
             int nearbyBezierCPIndex;
             bool isFeather;
-            BezierPtr nearbyBezier = nearbyShownBezier(pos, bezierSelectionTolerance, &nearbyBezierCPIndex, &nearbyBezierT, &isFeather);
+            BezierPtr nearbyBezier = nearbyShownBezier(pos, bezierSelectionTolerance, &nearbyBezierCPIndex, &nearbyBezierT, &isFeather, &lookups);
             if (isFeather && !featherVisible) {
                 nearbyBezier.reset();
             }
             if (nearbyBezier) {
-                _host->setCurrentCursor(eCursorPointingHand);
+                setHoverCursor(eCursorPointingHand);
                 cursorSet = true;
             }
         }
@@ -4464,14 +4840,14 @@ RotoCurveInteract::onOverlayPenMotion(double time,
 
         if (!cursorSet && (selectedCps.size() > 1)) {
             if ((clickAnywhere && isWithinSelectedCpsBBox(pos)) || (!clickAnywhere && isNearbySelectedCpsCrossHair(pos))) {
-                _host->setCurrentCursor(eCursorSizeAll);
+                setHoverCursor(eCursorSizeAll);
                 cursorSet = true;
             }
         }
 
         SelectedCP nearbyFeatherBar;
         if (!cursorSet && featherVisible) {
-            nearbyFeatherBar = isNearbyFeatherBar(time, pixelScale, pos);
+            nearbyFeatherBar = isNearbyFeatherBar(time, pixelScale, pos, &lookups);
             if (nearbyFeatherBar.first && nearbyFeatherBar.second) {
                 featherBarBeingHovered = nearbyFeatherBar;
                 redraw = true;
@@ -4489,7 +4865,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
             redraw = true;
         }
         if (!cursorSet) {
-            _host->setCurrentCursor(eCursorDefault);
+            setHoverCursor(eCursorDefault);
         }
     }
 
@@ -4523,9 +4899,9 @@ RotoCurveInteract::onOverlayPenMotion(double time,
             }
             pushDragCommand(std::make_shared<MoveControlPointsUndoCommand>(shared_from_this(), cps, dx, dy, time));
         } else {
-            pushDragCommand(std::make_shared<MoveControlPointsUndoCommand>(shared_from_this(), selectedCps, dx, dy, time));
+            pushDragCommand(std::make_shared<MoveControlPointsUndoCommand>(shared_from_this(), selectedCps.list(), dx, dy, time));
         }
-        if (cpsPivotSet && (cpsPivotSelection == selectedCps)) {
+        if (cpsPivotSet && (cpsPivotSelection == selectedCps.list())) {
             cpsPivot += QPointF(dx, dy);
         }
         evaluateOnPenUp = true;
@@ -4536,7 +4912,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
     case eEventStateDraggingCpsPivot: {
         cpsPivot = getSelectedCpsPivot() + QPointF(dx, dy);
         cpsPivotSet = true;
-        cpsPivotSelection = selectedCps;
+        cpsPivotSelection = selectedCps.list();
         redraw = true;
         didSomething = true;
         break;
@@ -4624,7 +5000,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
         if (std::shared_ptr<MoveFeatherBarUndoCommand> open = getOpenDragCommand<MoveFeatherBarUndoCommand>(time)) {
             open->addDelta(dx, dy, featherBarKeepsTangents || (altDown != 0));
         } else {
-            pushDragCommand(std::make_shared<MoveFeatherBarUndoCommand>(shared_from_this(), dx, dy, featherBarBeingDragged, selectedCps, time,
+            pushDragCommand(std::make_shared<MoveFeatherBarUndoCommand>(shared_from_this(), dx, dy, featherBarBeingDragged, selectedCps.list(), time,
                                                                         featherBarKeepsTangents || (altDown != 0)));
         }
         evaluateOnPenUp = true;

@@ -33,7 +33,9 @@
 #include <QString>
 
 #include "BaseTest.h"
+#include "NativeParity.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -42,9 +44,14 @@
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Time/FrameHold.h"
 #include "Engine/Nodes/Time/TimeOffset.h"
+#include "Engine/Nodes/Time/TimeRounding.h"
+#include "Engine/Nodes/Transform/LensDistortion.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/OverlayPath.h"
+#include "Engine/OverlayPointMap.h"
 #include "Engine/RenderScale.h"
+#include "Engine/RotoCurveContext.h"
+#include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
@@ -299,7 +306,7 @@ TEST_F(OverlayPathTest, TimeOffsetMapsTimeBothWays)
     EXPECT_DOUBLE_EQ(15., downstream.time);
 }
 
-TEST_F(OverlayPathTest, FrameHoldShowsOnlyOnTheHeldFrame)
+TEST_F(OverlayPathTest, FrameHoldShowsOnEveryFrameAtTheHeldFrame)
 {
     NodePtr read = constant();
     NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, read);
@@ -313,7 +320,10 @@ TEST_F(OverlayPathTest, FrameHoldShowsOnlyOnTheHeldFrame)
     EXPECT_EQ(OverlayPathRelation::eUpstream, onHeld.relation);
     EXPECT_TRUE(onHeld.visible);
     EXPECT_DOUBLE_EQ(10., onHeld.time);
-    EXPECT_FALSE(resolve(viewer, above, 12.).visible);
+    const OverlayPathResult offHeld = resolve(viewer, above, 12.);
+    EXPECT_TRUE(offHeld.visible);
+    EXPECT_DOUBLE_EQ(12., offHeld.time);
+    EXPECT_FALSE(offHeld.held);
 
     NodePtr below = roto(read);
     NodePtr belowHold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, below);
@@ -322,10 +332,110 @@ TEST_F(OverlayPathTest, FrameHoldShowsOnlyOnTheHeldFrame)
     NodePtr downstreamViewer = viewerOf(belowHold);
     ASSERT_TRUE(bool(downstreamViewer));
 
-    const OverlayPathResult downstreamHeld = resolve(downstreamViewer, below, 10.);
-    EXPECT_EQ(OverlayPathRelation::eDownstream, downstreamHeld.relation);
-    EXPECT_TRUE(downstreamHeld.visible);
-    EXPECT_FALSE(resolve(downstreamViewer, below, 3.).visible);
+    for (double viewerTime : { 10., 3., 20. }) {
+        const OverlayPathResult downstreamHeld = resolve(downstreamViewer, below, viewerTime);
+        EXPECT_EQ(OverlayPathRelation::eDownstream, downstreamHeld.relation) << viewerTime;
+        EXPECT_TRUE(downstreamHeld.visible) << viewerTime;
+        EXPECT_TRUE(downstreamHeld.held) << viewerTime;
+        EXPECT_DOUBLE_EQ(10., downstreamHeld.time) << viewerTime;
+    }
+}
+
+TEST_F(OverlayPathTest, EditThroughAFrameHoldKeysTheHeldFrame)
+{
+    NodePtr read = constant();
+    NodePtr transform = translate(read, 0.);
+    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, transform);
+    NodePtr viewer = viewerOf(hold);
+    ASSERT_TRUE(transform && hold && viewer);
+    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
+
+    KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(transform->getKnobByName(kTransformNodeParamTranslate));
+    ASSERT_TRUE(bool(knob));
+    knob->setValueAtTime(1., 0., ViewSpec::all(), 0);
+    getApp()->getTimeLine()->seekFrame(20, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    const OverlayPathResult placement = resolve(viewer, transform, 20.);
+    ASSERT_TRUE(placement.visible);
+    EXPECT_TRUE(placement.held);
+    EXPECT_DOUBLE_EQ(10., placement.time);
+
+    {
+        // What the viewer wraps an overlay event in, at the time the path maps the event to.
+        EffectInstance::ActionTimeViewScope timeView(transform->getEffectInstance().get(), placement.time, ViewIdx(0));
+        knob->setValue(5., ViewSpec::all(), 0);
+    }
+    EXPECT_GE(knob->getKeyFrameIndex(ViewIdx(0), 0, 10.), 0);
+    EXPECT_LT(knob->getKeyFrameIndex(ViewIdx(0), 0, 20.), 0);
+    EXPECT_DOUBLE_EQ(5., knob->getValueAtTime(10., 0));
+}
+
+TEST_F(OverlayPathTest, RotoThroughAFrameHoldWorksAtTheHeldFrame)
+{
+    NodePtr read = constant();
+    NodePtr rotoNode = roto(read);
+    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, rotoNode);
+    NodePtr viewer = viewerOf(hold);
+    ASSERT_TRUE(rotoNode && hold && viewer);
+    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
+    getApp()->getTimeLine()->seekFrame(20, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    const OverlayPathResult placement = resolve(viewer, rotoNode, 20.);
+    ASSERT_TRUE(placement.visible);
+    EXPECT_TRUE(placement.held);
+    EXPECT_DOUBLE_EQ(10., placement.time);
+
+    RotoCurveContextPtr context = rotoNode->getCurveContext();
+    ASSERT_TRUE(bool(context));
+    EXPECT_EQ(20, context->getTimelineCurrentTime());
+    {
+        EffectInstance::ActionTimeViewScope timeView(rotoNode->getEffectInstance().get(), placement.time, ViewIdx(0));
+        EXPECT_EQ(10, context->getTimelineCurrentTime());
+        EXPECT_DOUBLE_EQ(10., rotoNode->getEffectInstance()->getCurrentTime());
+    }
+    EXPECT_EQ(20, context->getTimelineCurrentTime());
+}
+
+TEST_F(OverlayPathTest, ARetimeHoldingAFractionalFrameKeepsTheLock)
+{
+    NodePtr read = constant();
+    NodePtr rotoNode = roto(read);
+    NodePtr offset = createOver(PLUGINID_NATRON_TIMEOFFSET, PLUGIN_MAJOR_NATRON_TIMEOFFSET, rotoNode);
+    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, offset);
+    NodePtr viewer = viewerOf(hold);
+    ASSERT_TRUE(rotoNode && offset && hold && viewer);
+    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
+
+    setDouble(offset, kTimeOffsetParamTimeOffset, 2., 0);
+    const OverlayPathResult whole = resolve(viewer, rotoNode, 20.);
+    EXPECT_TRUE(whole.visible);
+    EXPECT_TRUE(whole.held);
+    EXPECT_DOUBLE_EQ(8., whole.time);
+
+    KnobChoicePtr rounding = std::dynamic_pointer_cast<KnobChoice>(offset->getKnobByName(kTimeOffsetParamRoundingMode));
+    ASSERT_TRUE(bool(rounding));
+    rounding->setValue((int)TimeRounding::eFractional);
+    setDouble(offset, kTimeOffsetParamTimeOffset, -0.5, 0);
+    const OverlayPathResult fractional = resolve(viewer, rotoNode, 20.);
+    EXPECT_TRUE(fractional.visible);
+    EXPECT_FALSE(fractional.held);
+    EXPECT_DOUBLE_EQ(10.5, fractional.time);
+}
+
+TEST_F(OverlayPathTest, ASiblingOfAHeldBranchIsNotHeld)
+{
+    NodePtr read = constant();
+    NodePtr left = translate(read, 10.);
+    NodePtr rotoNode = roto(left);
+    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, read);
+    NodePtr viewer = viewerOf(hold);
+    ASSERT_TRUE(left && rotoNode && hold && viewer);
+    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
+
+    const OverlayPathResult sibling = resolve(viewer, rotoNode, 20.);
+    EXPECT_EQ(OverlayPathRelation::eSibling, sibling.relation);
+    EXPECT_DOUBLE_EQ(10., sibling.time);
+    EXPECT_FALSE(sibling.held);
 }
 
 TEST_F(OverlayPathTest, DisabledTransformIsIdentity)
@@ -530,6 +640,50 @@ TEST_F(OverlayPathTest, CacheFollowsKnobAndConnectionEdits)
 
     disconnectNodes(read, rotoNode, true);
     EXPECT_EQ(OverlayPathRelation::eUnrelated, cache.resolve(viewed, rotoNode, 1., ViewIdx(0), true).relation);
+}
+
+TEST_F(OverlayPathTest, UpstreamLensGivesAChainThroughItsInverse)
+{
+    NodePtr read = constant();
+    NodePtr lens = createOver(PLUGINID_NATRON_LENSDISTORTION, PLUGIN_MAJOR_NATRON_LENSDISTORTION, read);
+    NodePtr rotoNode = roto(lens);
+    NodePtr viewer = viewerOf(read);
+    ASSERT_TRUE(read && lens && rotoNode && viewer);
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamModel, std::string(kLensDistortionModelPFBarrel)));
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.1 }));
+
+    const OverlayPathResult result = resolve(viewer, rotoNode);
+    EXPECT_EQ(OverlayPathRelation::eUpstream, result.relation);
+    EXPECT_TRUE(result.visible);
+    ASSERT_EQ((std::size_t)1, result.chain.legs().size());
+    EXPECT_EQ(OverlayPointMap::eDirectionInverse, result.chain.legs().front().direction);
+
+    const EffectInstancePtr effect = lens->getEffectInstance();
+    bool moved = false;
+    for (const Point& p : { Point { 40., 30. }, Point { 200., 150. }, Point { 400., 300. } }) {
+        Point viaChain;
+        ASSERT_EQ(OverlayPointMap::eMapped, result.chain.mapPoint(1., ViewIdx(0), p, &viaChain)) << p.x << "," << p.y;
+        Point viaLens;
+        ASSERT_EQ(OverlayPointMap::eMapped, effect->mapOverlayPoint_public(1., ViewIdx(0), kLensDistortionInputSource, OverlayPointMap::eDirectionInverse, p, &viaLens));
+        EXPECT_NEAR(viaLens.x, viaChain.x, 1e-9);
+        EXPECT_NEAR(viaLens.y, viaChain.y, 1e-9);
+        moved = moved || (std::hypot(viaChain.x - p.x, viaChain.y - p.y) > 0.1);
+    }
+    EXPECT_TRUE(moved);
+}
+
+TEST_F(OverlayPathTest, MatrixPathGivesNoChain)
+{
+    NodePtr read = constant();
+    NodePtr transform = translate(read, 10.);
+    NodePtr rotoNode = roto(transform);
+    NodePtr viewer = viewerOf(read);
+    ASSERT_TRUE(read && transform && rotoNode && viewer);
+
+    const OverlayPathResult result = resolve(viewer, rotoNode);
+    EXPECT_EQ(OverlayPathRelation::eUpstream, result.relation);
+    EXPECT_TRUE(result.chain.empty());
+    expectTranslation(result, -10., 0.);
 }
 
 } // anonymous namespace

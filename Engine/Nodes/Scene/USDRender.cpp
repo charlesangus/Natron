@@ -78,7 +78,9 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneOverlayMaps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
+#include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -2862,6 +2864,87 @@ USDRender::readRenderSetup(double time,
 
     return readSetupCamera(&active, setup, error);
 } // USDRender::readRenderSetup
+
+bool
+USDRender::getOverlayCamera(double time,
+                            ViewIdx view,
+                            SceneRenderCamera* camera,
+                            std::string* error) const
+{
+    ActiveSettings active;
+    if (!readActiveSettings(time, view, eSettingsLoadEverything, &active, error)) {
+        return false;
+    }
+    // The format, camera and fit as readRenderSetup() reads them.
+    RectI format;
+    double par = 1.;
+    if (active.prim) {
+        const PXR_NS::GfVec2i& resolution = active.standard.resolution;
+        if ((resolution[0] <= 0) || (resolution[1] <= 0) || (active.standard.pixelAspectRatio <= 0.f)) {
+            *error = tr("The render settings prim asks for an empty image.").toStdString();
+
+            return false;
+        }
+        format = RectI(0, 0, resolution[0], resolution[1]);
+        par = active.standard.pixelAspectRatio;
+    } else {
+        Format projectFormat;
+        getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
+        format = projectFormat;
+        par = projectFormat.getPixelAspectRatio();
+    }
+    if (format.isNull()) {
+        *error = tr("The format is empty.").toStdString();
+
+        return false;
+    }
+    PXR_NS::SdfPath cameraPath = active.prim ? active.standard.camera : PXR_NS::SdfPath();
+    if (cameraPath.IsEmpty()) {
+        const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(active.stage);
+        if (cameras.empty()) {
+            *error = tr("The input scene has no camera to render through.").toStdString();
+
+            return false;
+        }
+        cameraPath = cameras.front();
+    }
+    HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
+    if (active.prim) {
+        (void)fitModeForPolicy(active.standard.aspectRatioConformPolicy, &fit);
+    }
+    const double aspect = (format.width() * par) / format.height();
+    if (!SceneProjectionCameras::computeProjector(active.stage, cameraPath, active.time, aspect, fit, &camera->worldToFrame, &camera->origin, error)) {
+        return false;
+    }
+    camera->scene = active.scene;
+    camera->loadSet = SceneLoadSet::everything();
+    camera->time = active.time;
+    camera->camera = cameraPath;
+    camera->format = Format(format, par).toCanonicalFormat();
+    // The meshes the render draws: instanced ones too, hidden ones and purposes turned off not.
+    camera->meshes.clear();
+    const unsigned purposes = primIdPurposesOf(_renderPurpose, _proxyPurpose, _guidePurpose);
+    const PXR_NS::UsdPrimRange range(active.stage->GetPseudoRoot(), PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate));
+    for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+        const PXR_NS::UsdGeomImageable imageable(*it);
+        PXR_NS::TfToken visibility;
+        if (imageable && imageable.GetVisibilityAttr().Get(&visibility, active.time) && (visibility == PXR_NS::UsdGeomTokens->invisible)) {
+            it.PruneChildren();
+            continue;
+        }
+        if (!it->IsA<PXR_NS::UsdGeomMesh>()) {
+            continue;
+        }
+        const PXR_NS::TfToken purpose = imageable.ComputePurpose();
+        if (((purpose == PXR_NS::UsdGeomTokens->render) && !(purposes & ePrimIdPurposeRender)) || ((purpose == PXR_NS::UsdGeomTokens->proxy) && !(purposes & ePrimIdPurposeProxy))
+            || ((purpose == PXR_NS::UsdGeomTokens->guide) && !(purposes & ePrimIdPurposeGuide))) {
+            continue;
+        }
+        camera->meshes.push_back(it->GetPath());
+    }
+
+    return true;
+} // USDRender::getOverlayCamera
 
 StatusEnum
 USDRender::render(const RenderActionArgs& args)

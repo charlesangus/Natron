@@ -31,15 +31,17 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring> // for std::memcpy, std::memset, std::strcmp, std::strchr
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
 #include "Global/GLIncludes.h" //!<must be included before QGlWidget because of gl.h and glew.h
 
-#include <QMenu>
-#include <QToolButton>
 #include <QApplication> // qApp
+#include <QMenu>
 #include <QScreen>
+#include <QTimer>
+#include <QToolButton>
 #include <QWindow>
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
@@ -64,6 +66,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Nodes/Color/ColorWarp/ColorWarp.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxOverlayInteract.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLatencyProbe.h"
 #include "Engine/Settings.h"
@@ -378,6 +381,7 @@ ViewerGL::paintGL()
         return;
     }
     glCheckError();
+    _imp->paintStartMs = OverlayDrawProbe::instance() ? OverlayDrawProbe::nowMs() : -1.;
 
 #ifdef NATRON_HAVE_GPU
     if (_imp->handoff) {
@@ -697,6 +701,22 @@ ViewerGL::canonicalToWidget() const
     return QVariantList { origin.x(), origin.y(), unit.x() - origin.x(), unit.y() - origin.y() };
 }
 
+QVariantList
+ViewerGL::surfaceOverlayAnchors() const
+{
+    QVariantList anchors;
+    for (const auto& entry : _imp->overlaySurfaceMappers) {
+        if (!entry.second.shown) {
+            continue;
+        }
+        for (const auto& anchor : entry.second.shown->viewAnchors) {
+            anchors.push_back(QVariantList { anchor.first.x, anchor.first.y, anchor.second.x, anchor.second.y });
+        }
+    }
+
+    return anchors;
+}
+
 void
 ViewerGL::clearColorBuffer(double r,
                            double g,
@@ -796,6 +816,10 @@ ViewerGL::centerWipe()
     }
 
     _imp->viewerTab->commitWipeControls(zoomPos, mixAmount, angle);
+}
+
+namespace {
+const int kOverlayNoteDurationMs = 8000;
 }
 
 void
@@ -930,7 +954,56 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
            Draw the overlays corresponding to the image displayed on the viewer, not the current timeline's time
          */
         double time = getCurrentlyDisplayedTime();
+        _imp->overlayRenderersDrawn.clear();
+        _imp->overlayMappersDrawn.clear();
+        _imp->overlaySurfaceMappersDrawn.clear();
+        _imp->overlayTexturesDrawn.clear();
+        _imp->overlayMappingPending = false;
+        _imp->overlayMapMs = -1.;
+        _imp->overlayMapIncomplete = false;
+        OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+        double drawStartMs = 0.;
+        if (drawProbe) {
+            // Finishing the GL queue on both sides charges the pass with the GPU work it queued,
+            // not just the time to issue it.
+            glFinish();
+            drawProbe->beginGpuPass(QOpenGLContext::currentContext());
+            drawStartMs = OverlayDrawProbe::nowMs();
+        }
         _imp->viewerTab->drawOverlays( time, RenderScale::fromMipmapLevel(mipmapLevel) );
+        closeOpenDrawListBatch();
+        releaseUndrawnOverlayRenderers();
+        if (drawProbe) {
+            drawProbe->endGpuPass();
+            const double finishStartMs = OverlayDrawProbe::nowMs();
+            glFinish();
+            const double endMs = OverlayDrawProbe::nowMs();
+            drawProbe->notePass(drawStartMs, endMs, _imp->overlayMapMs, _imp->overlayMapIncomplete, _imp->paintStartMs, endMs - finishStartMs);
+        }
+        if (_imp->overlayMappingPending) {
+            const QFont& f = font();
+            QFontMetrics fm(f);
+            QPointF pos;
+            {
+                QMutexLocker k(&_imp->zoomCtxMutex);
+                pos = _imp->zoomCtx.toZoomCoordinates(10, height() - 2 * fm.height());
+            }
+            renderText(pos.x(), pos.y(), tr("Overlay mapping pending"), QColor(200, 200, 0), f);
+        }
+        if (!_imp->overlayNote.isEmpty()) {
+            if (_imp->overlayNoteTimer.isValid() && (_imp->overlayNoteTimer.elapsed() < kOverlayNoteDurationMs)) {
+                const QFont& f = font();
+                QFontMetrics fm(f);
+                QPointF pos;
+                {
+                    QMutexLocker k(&_imp->zoomCtxMutex);
+                    pos = _imp->zoomCtx.toZoomCoordinates(10, height() - 3 * fm.height());
+                }
+                renderText(pos.x(), pos.y(), _imp->overlayNote, QColor(200, 200, 200), f);
+            } else {
+                _imp->overlayNote.clear();
+            }
+        }
 
         glCheckErrorIgnoreOSXBug();
 
@@ -2313,6 +2386,12 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
 
     _imp->viewerTab->onMousePressCalledInViewer();
 
+    // Another press ends a held one, then is handled as usual.
+    _imp->viewerTab->cancelHeldPenForPress();
+    if (_imp->ms == eMouseStateHeldForOverlayMap) {
+        _imp->ms = eMouseStateUndefined;
+    }
+
     if (isOverColorSpaceInset(e->position())) {
         _imp->colorSpaceViewCapture = true;
         _imp->colorSpaceView->mousePress(e);
@@ -2434,8 +2513,12 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
     if (!overlaysCaught &&
         (_imp->ms == eMouseStateUndefined) &&
         _imp->overlay) {
-        overlaysCaught = _imp->viewerTab->notifyOverlaysPenDown(RenderScale::fromMipmapLevel(getCurrentMipmapLevel()), _imp->pointerTypeOnPress, e->position(), zoomPos, _imp->pressureOnPress, currentTimeForEvent(e));
-        if (overlaysCaught) {
+        bool held = false;
+        overlaysCaught = _imp->viewerTab->notifyOverlaysPenDown(RenderScale::fromMipmapLevel(getCurrentMipmapLevel()), _imp->pointerTypeOnPress, e->position(), zoomPos, _imp->pressureOnPress, currentTimeForEvent(e), e->modifiers(), &held);
+        if (held) {
+            // The press waits for an overlay's pen map; it never falls through to the selection.
+            _imp->ms = eMouseStateHeldForOverlayMap;
+        } else if (overlaysCaught) {
             mustRedraw = true;
         }
     }
@@ -2630,6 +2713,25 @@ ViewerGL::mouseReleaseEvent(QMouseEvent* e)
 
     _imp->pressureOnPress = 1;
     _imp->pointerTypeOnPress = ePenTypeLMB;
+
+    if (_imp->ms == eMouseStateHeldForOverlayMap) {
+        QPointF zoomPos;
+        {
+            QMutexLocker l(&_imp->zoomCtxMutex);
+            zoomPos = _imp->zoomCtx.toZoomCoordinates(e->position().x(), e->position().y());
+        }
+        if (_imp->viewerTab->queueHeldPenEvent(true, e->position(), zoomPos, _imp->pressureOnRelease, currentTimeForEvent(e))) {
+            // The release ends the held gesture, which is replayed with it or was dropped. Until
+            // the replay, hover motions are swallowed so that none reaches the overlays first.
+            _imp->hasMovedSincePress = false;
+            if (!_imp->viewerTab->hasHeldOverlayPress()) {
+                _imp->ms = eMouseStateUndefined;
+            }
+
+            return;
+        }
+        _imp->ms = eMouseStateUndefined;
+    }
 
     if (_imp->ms == eMouseStateBuildingPickerRectangle) {
         updateRectangleColorPicker();
@@ -2830,6 +2932,18 @@ ViewerGL::penMotionInternal(int x,
                 (*it)->getViewer()->updateInfoWidgetColorPicker(texelPos, QPoint(x, y));
             }
         }
+    }
+
+    if (_imp->ms == eMouseStateHeldForOverlayMap) {
+        // While a press waits for its overlay's pen map, its motions are queued behind it, and
+        // after its release hover motions are swallowed. Once the gesture was replayed or
+        // dropped, they go to the overlays as usual.
+        if (_imp->viewerTab->queueHeldPenEvent(false, QPointF(x, y), zoomPos, pressure, timestamp)) {
+            _imp->lastMousePosition = QPoint(x, y);
+
+            return true;
+        }
+        _imp->ms = eMouseStateUndefined;
     }
 
     //update the cursor if it is hovering an overlay and we're not dragging the image
@@ -3167,6 +3281,11 @@ ViewerGL::penMotionInternal(int x,
 void
 ViewerGL::mouseDoubleClickEvent(QMouseEvent* e)
 {
+    // Qt sends the second press of a double click here: it ends a held press like any press.
+    _imp->viewerTab->cancelHeldPenForPress();
+    if (_imp->ms == eMouseStateHeldForOverlayMap) {
+        _imp->ms = eMouseStateUndefined;
+    }
     if (isOverColorSpaceInset(e->position())) {
         e->accept();
 
@@ -3854,6 +3973,7 @@ ViewerGL::focusOutEvent(QFocusEvent* e)
         return;
     }
 
+    _imp->viewerTab->cancelHeldPenForKey();
     if ( _imp->viewerTab->notifyOverlaysFocusLost(RenderScale::fromMipmapLevel(getCurrentMipmapLevel())) ) {
         update();
     }
@@ -3885,6 +4005,10 @@ ViewerGL::event(QEvent* e)
     const bool colorSpaceViewEvent = (type == QEvent::KeyRelease) || (type == QEvent::FocusOut) || (colorSpaceKeyDown && _imp && isColorSpaceInsetUnderPointer());
     if (colorSpaceViewEvent && _imp && _imp->colorSpaceView && _imp->colorSpaceView->event(e)) {
         return true;
+    }
+    if ((type == QEvent::ShortcutOverride) && _imp && _imp->viewerTab) {
+        // A key taken as a shortcut never reaches keyPressEvent, yet must drop a held press too.
+        _imp->viewerTab->cancelHeldPenForKeyEvent(static_cast<QKeyEvent*>(e));
     }
     const bool shortcutOverride = (type == QEvent::ShortcutOverride);
     const bool claimsKey = shortcutOverride && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e));
@@ -4067,6 +4191,14 @@ ViewerGL::renderViewportText(double x,
 void
 ViewerGL::drawInViewportSpace(const std::function<void()>& draw)
 {
+    if (_imp->collectingOverlays) {
+        // Viewport space has no place on a surface.
+        _imp->collectingViewportSpace = true;
+        draw();
+        _imp->collectingViewportSpace = false;
+
+        return;
+    }
     GLProtectMatrix p(GL_MODELVIEW);
     glLoadIdentity();
     draw();
@@ -4540,9 +4672,31 @@ ViewerGL::getPixelScale(double & xScale,
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
+    if (_imp->pixelScaleOverridden) {
+        xScale = _imp->pixelScaleOverrideX;
+        yScale = _imp->pixelScaleOverrideY;
+
+        return;
+    }
     QMutexLocker l(&_imp->zoomCtxMutex);
     xScale = _imp->zoomCtx.screenPixelWidth();
     yScale = _imp->zoomCtx.screenPixelHeight();
+}
+
+void
+ViewerGL::setPixelScaleOverride(double xScale,
+                                double yScale)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    _imp->pixelScaleOverridden = true;
+    _imp->pixelScaleOverrideX = xScale;
+    _imp->pixelScaleOverrideY = yScale;
+}
+
+void
+ViewerGL::clearPixelScaleOverride()
+{
+    _imp->pixelScaleOverridden = false;
 }
 
 #ifdef OFX_EXTENSIONS_NATRON
@@ -4553,6 +4707,85 @@ ViewerGL::getScreenPixelRatio() const
 }
 #endif
 
+namespace {
+// Screen pixels per canonical unit of the space the modelview maps into, along the larger axis.
+double
+overlayPixelsPerUnit(const GLdouble* projection,
+                     const GLdouble* m,
+                     const GLint* viewport)
+{
+    const double a00 = projection[0] * m[0] + projection[4] * m[1];
+    const double a01 = projection[0] * m[4] + projection[4] * m[5];
+    const double a10 = projection[1] * m[0] + projection[5] * m[1];
+    const double a11 = projection[1] * m[4] + projection[5] * m[5];
+    const double ppuX = 0.5 * viewport[2] * std::hypot(a00, a01);
+    const double ppuY = 0.5 * viewport[3] * std::hypot(a10, a11);
+
+    return std::max(ppuX, ppuY);
+}
+
+// c = a * b for column-major 4x4 matrices.
+void
+multiply4(const GLdouble* a,
+          const GLdouble* b,
+          GLdouble* c)
+{
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            double sum = 0.;
+            for (int k = 0; k < 4; ++k) {
+                sum += a[k * 4 + row] * b[col * 4 + k];
+            }
+            c[col * 4 + row] = sum;
+        }
+    }
+}
+
+void
+matrixToOpenGL(const Transform::Matrix3x3& mat,
+               GLdouble* oglMat)
+{
+    oglMat[0] = mat.a;
+    oglMat[4] = mat.b;
+    oglMat[8] = 0;
+    oglMat[12] = mat.c;
+    oglMat[1] = mat.d;
+    oglMat[5] = mat.e;
+    oglMat[9] = 0;
+    oglMat[13] = mat.f;
+    oglMat[2] = 0;
+    oglMat[6] = 0;
+    oglMat[10] = 1;
+    oglMat[14] = 0;
+    oglMat[3] = mat.g;
+    oglMat[7] = mat.h;
+    oglMat[11] = 0;
+    oglMat[15] = mat.i;
+}
+
+void
+drawWithProbe(NodeOverlayRenderer& renderer,
+              const OverlayDrawList& list,
+              const OverlayDrawState& state,
+              OverlaySupport* viewport,
+              const NodeOverlayRenderer::PassState* pass)
+{
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    if (!drawProbe) {
+        renderer.draw(list, state, viewport, pass);
+
+        return;
+    }
+    const unsigned long long uploadsBefore = renderer.uploadCount();
+    const unsigned long long verticesBefore = renderer.drawnVertices();
+    const unsigned long long callsBefore = renderer.drawCalls();
+    const double startMs = OverlayDrawProbe::nowMs();
+    renderer.draw(list, state, viewport, pass);
+    drawProbe->noteDrawList(OverlayDrawProbe::nowMs() - startMs, renderer.uploadCount() - uploadsBefore, renderer.drawnVertices() - verticesBefore, renderer.drawCalls() - callsBefore);
+}
+
+} // namespace
+
 void
 ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
                               const OverlayDrawState& state)
@@ -4561,10 +4794,530 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
     assert(qApp && qApp->thread() == QThread::currentThread());
     assert(QOpenGLContext::currentContext() == context());
 
-    if (!_imp->overlayRenderer) {
-        _imp->overlayRenderer.reset(new NodeOverlayRenderer());
+    if (_imp->collectingOverlays) {
+        if (!_imp->collectingViewportSpace) {
+            _imp->collectedOverlays.push_back(list);
+        }
+
+        return;
     }
-    _imp->overlayRenderer->draw(list, state, this);
+
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double dispatchStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
+    double mapUpdateMs = 0.;
+    // What the call costs outside the renderer's draw and the mapper's update.
+    auto noteDispatch = [&]() {
+        if (drawProbe) {
+            drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartDispatch, OverlayDrawProbe::nowMs() - dispatchStartMs - (drawProbe->rendererMs() - rendererBeforeMs) - mapUpdateMs);
+        }
+    };
+
+    const NodeOverlayRenderer::PassState* pass = (_imp->drawListBatchDepth > 0) ? &_imp->drawListPass : nullptr;
+    if (_imp->overlaySurfaceMapping.active) {
+        mapUpdateMs = drawOverlayDrawListOnSurfaces(list, state);
+        noteDispatch();
+
+        return;
+    }
+    if (!_imp->overlayMapping.active) {
+        std::unique_ptr<NodeOverlayRenderer>& renderer = _imp->overlayRenderers[&list];
+        if (!renderer) {
+            renderer.reset(new NodeOverlayRenderer());
+        }
+        _imp->overlayRenderersDrawn.insert(&list);
+        drawWithProbe(*renderer, list, state, this, pass);
+        noteDispatch();
+
+        return;
+    }
+
+    ViewerGL::Implementation::OverlayMapperEntry& entry = _imp->overlayMappers[&list];
+    entry.node = _imp->overlayMapping.node;
+    std::unique_ptr<OverlayDrawListMap::Mapper>& mapper = entry.mapper;
+    if (!mapper) {
+        mapper.reset(new OverlayDrawListMap::Mapper());
+        ViewerGL* viewer = this;
+        // Runs on a pool thread; the mapper, which this viewer outlives, disarms it when destroyed.
+        mapper->setLandedCallback([viewer]() {
+            QMetaObject::invokeMethod(viewer, "update", Qt::QueuedConnection);
+        });
+    }
+    _imp->overlayMappersDrawn.insert(&list);
+
+    const double updateStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const OverlayDrawList& mapped = mapper->update(list, _imp->overlayMapping.request);
+    if (drawProbe) {
+        drawProbe->noteMapperState("draw_list", mapper->pending(), mapper->complete());
+        mapUpdateMs = OverlayDrawProbe::nowMs() - updateStartMs;
+        _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + mapUpdateMs;
+        _imp->overlayMapIncomplete = _imp->overlayMapIncomplete || !mapper->complete() || mapper->pending();
+    }
+    if (mapper->pending()) {
+        _imp->overlayMappingPending = true;
+    }
+
+    std::unique_ptr<NodeOverlayRenderer>& renderer = _imp->overlayRenderers[&mapped];
+    if (!renderer) {
+        renderer.reset(new NodeOverlayRenderer());
+    }
+    _imp->overlayRenderersDrawn.insert(&mapped);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadMatrixd(_imp->overlayMapping.modelview);
+    drawWithProbe(*renderer, mapped, state, this, pass);
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    noteDispatch();
+}
+
+void
+ViewerGL::beginDrawListBatch()
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(QOpenGLContext::currentContext() == context());
+    if (_imp->drawListBatchDepth++ > 0) {
+        return;
+    }
+    NodeOverlayRenderer::beginPass(&_imp->drawListPass, this);
+}
+
+void
+ViewerGL::endDrawListBatch()
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(_imp->drawListBatchDepth > 0);
+    if (_imp->drawListBatchDepth <= 0) {
+        return;
+    }
+    if (--_imp->drawListBatchDepth > 0) {
+        return;
+    }
+    NodeOverlayRenderer::endPass(&_imp->drawListPass);
+}
+
+void
+ViewerGL::closeOpenDrawListBatch()
+{
+    assert(_imp->drawListBatchDepth == 0);
+    if (_imp->drawListBatchDepth <= 0) {
+        return;
+    }
+    _imp->drawListBatchDepth = 0;
+    NodeOverlayRenderer::endPass(&_imp->drawListPass);
+}
+
+void
+ViewerGL::setOverlayMapping(const OverlayPointMap::OverlayMapChain& chain,
+                            double time,
+                            ViewIdx view,
+                            const Node* node)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    _imp->overlayMapping.active = true;
+    _imp->overlayMapping.node = node;
+    OverlayDrawListMap::Mapper::Request& request = _imp->overlayMapping.request;
+    request.chain = chain;
+    request.chainHash = chain.hash();
+    request.time = time;
+    request.view = view;
+    glGetDoublev(GL_MODELVIEW_MATRIX, _imp->overlayMapping.modelview);
+    GLdouble projection[16];
+    GLint viewport[4];
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    request.pixelsPerUnit = overlayPixelsPerUnit(projection, _imp->overlayMapping.modelview, viewport);
+    connectOverlayMapChanged(chain);
+}
+
+double
+ViewerGL::drawOverlayDrawListOnSurfaces(const OverlayDrawList& list,
+                                        const OverlayDrawState& state)
+{
+    ViewerGL::Implementation::OverlaySurfaceMapperEntry& entry = _imp->overlaySurfaceMappers[&list];
+    entry.node = _imp->overlaySurfaceMapping.node;
+    if (!entry.mapper) {
+        entry.mapper.reset(new OverlaySurfaceDraw::Mapper());
+        ViewerGL* viewer = this;
+        // Runs on a pool thread; the mapper, which this viewer outlives, disarms it when destroyed.
+        entry.mapper->setLandedCallback([viewer]() {
+            QMetaObject::invokeMethod(viewer, "update", Qt::QueuedConnection);
+        });
+    }
+    _imp->overlaySurfaceMappersDrawn.insert(&list);
+
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double updateStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const OverlayPointMap::PreparedSurfacePathConstPtr& path = _imp->overlaySurfaceMapping.path;
+    OverlaySurfaceDraw::MappedConstPtr mapped = path ? entry.mapper->update(list, path, _imp->overlaySurfaceMapping.step) : entry.mapper->mapped();
+    double mapUpdateMs = 0.;
+    if (drawProbe) {
+        mapUpdateMs = OverlayDrawProbe::nowMs() - updateStartMs;
+        _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + mapUpdateMs;
+        _imp->overlayMapIncomplete = _imp->overlayMapIncomplete || !path || entry.mapper->pending();
+    }
+    if (!path || entry.mapper->pending()) {
+        _imp->overlayMappingPending = true;
+    }
+    entry.shown = mapped;
+    if (!mapped || mapped->view.empty()) {
+        return mapUpdateMs;
+    }
+
+    std::unique_ptr<NodeOverlayRenderer>& renderer = _imp->overlayRenderers[&mapped->view];
+    if (!renderer) {
+        renderer.reset(new NodeOverlayRenderer());
+    }
+    _imp->overlayRenderersDrawn.insert(&mapped->view);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadMatrixd(_imp->overlaySurfaceMapping.modelview);
+    // Only the modelview changes, which an open pass allows.
+    const NodeOverlayRenderer::PassState* pass = (_imp->drawListBatchDepth > 0) ? &_imp->drawListPass : nullptr;
+    drawWithProbe(*renderer, mapped->view, state, this, pass);
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+
+    return mapUpdateMs;
+}
+
+void
+ViewerGL::setOverlaySurfaceMapping(const OverlayPointMap::PreparedSurfacePathConstPtr& path,
+                                   const Node* node)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    // Screen pixels a mapped curve may stray from its true path between samples.
+    const double kSampleTolerancePx = 2.;
+
+    _imp->overlaySurfaceMapping.active = true;
+    _imp->overlaySurfaceMapping.path = path;
+    _imp->overlaySurfaceMapping.node = node;
+    glGetDoublev(GL_MODELVIEW_MATRIX, _imp->overlaySurfaceMapping.modelview);
+    GLdouble projection[16];
+    GLint viewport[4];
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    _imp->overlaySurfaceMapping.step = OverlaySurfaceDraw::stepFor(overlayPixelsPerUnit(projection, _imp->overlaySurfaceMapping.modelview, viewport), kSampleTolerancePx);
+}
+
+void
+ViewerGL::beginOverlayCollection()
+{
+    _imp->collectingOverlays = true;
+    _imp->collectingViewportSpace = false;
+    _imp->collectedOverlays.clear();
+}
+
+std::vector<OverlayDrawList>
+ViewerGL::takeCollectedOverlays()
+{
+    _imp->collectingOverlays = false;
+    std::vector<OverlayDrawList> lists;
+    lists.swap(_imp->collectedOverlays);
+
+    return lists;
+}
+
+void
+ViewerGL::connectOverlayMapChanged(const OverlayPointMap::OverlayMapChain& chain)
+{
+    for (const OverlayPointMap::Leg& leg : chain.legs()) {
+        EffectInstancePtr effect = leg.effect.lock();
+        NodePtr legNode = effect ? effect->getNode() : NodePtr();
+        if (legNode) {
+            QObject::connect(legNode.get(), SIGNAL(overlayMapChanged()), this, SLOT(onOverlayMapChanged()), Qt::UniqueConnection);
+        }
+    }
+}
+
+void
+ViewerGL::drawOverlayThroughTexture(const OverlayPointMap::OverlayMapChain& chain,
+                                    double time,
+                                    ViewIdx view,
+                                    const Transform::Matrix3x3& matrix,
+                                    const NodePtr& node,
+                                    const std::function<void()>& drawOverlay)
+{
+    // always running in the main thread
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(QOpenGLContext::currentContext() == context());
+
+    GLdouble oglMatrix[16];
+    matrixToOpenGL(matrix, oglMatrix);
+    const std::function<void()> drawDirect = [&oglMatrix, &drawOverlay]() {
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glMultMatrixd(oglMatrix);
+        drawOverlay();
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+    };
+
+    GLdouble projection[16], modelview[16];
+    GLint viewport[4];
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    glGetDoublev(GL_MODELVIEW_MATRIX, modelview);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    const int width = viewport[2];
+    const int height = viewport[3];
+
+    // The 3x3 of the source-to-clip transform acting on x, y and w, as source points have z = 0.
+    GLdouble viewMatrix[16], clip[16];
+    multiply4(projection, modelview, viewMatrix);
+    multiply4(viewMatrix, oglMatrix, clip);
+    const Transform::Matrix3x3 sourceToClip(clip[0], clip[4], clip[12],
+                                            clip[1], clip[5], clip[13],
+                                            clip[3], clip[7], clip[15]);
+    OverlayTextureGrid::GridMapper::Request request;
+    request.sourceFromTexel = Transform::Matrix3x3();
+    if ((width <= 0) || (height <= 0) || !OverlayTextureGrid::sourceFromTexel(sourceToClip, &request.sourceFromTexel)) {
+        drawDirect();
+
+        return;
+    }
+    connectOverlayMapChanged(chain);
+
+    Implementation::OverlayTextureEntry& entry = _imp->overlayTextures[node.get()];
+    _imp->overlayTexturesDrawn.insert(node.get());
+    if (!entry.mapper) {
+        entry.mapper.reset(new OverlayTextureGrid::GridMapper());
+        ViewerGL* viewer = this;
+        // Runs on a pool thread; the mapper, which this viewer outlives, disarms it when destroyed.
+        entry.mapper->setLandedCallback([viewer]() {
+            QMetaObject::invokeMethod(viewer, "update", Qt::QueuedConnection);
+        });
+    }
+    request.chain = chain;
+    request.time = time;
+    request.view = view;
+    request.width = width;
+    request.height = height;
+    request.pixelsPerUnit = overlayPixelsPerUnit(projection, modelview, viewport);
+    const OverlayTextureGrid::GridConstPtr grid = entry.mapper->update(request);
+    if (OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance()) {
+        drawProbe->noteMapperState("texture", false, entry.mapper->complete());
+    }
+    if (!entry.mapper->complete()) {
+        _imp->overlayMappingPending = true;
+    }
+    if (!grid || grid->quads.empty()) {
+        drawDirect();
+
+        return;
+    }
+
+    if ((entry.width != width) || (entry.height != height)) {
+        entry.releaseGL();
+    }
+    if (entry.failed) {
+        drawDirect();
+
+        return;
+    }
+    GLint previousFramebuffer = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+    if (!entry.framebuffer) {
+        GLint previousTexture = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
+        glGenTextures(1, &entry.texture);
+        glBindTexture(GL_TEXTURE_2D, entry.texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)previousTexture);
+        glGenFramebuffers(1, &entry.framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, entry.framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, entry.texture, 0);
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)previousFramebuffer);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            entry.releaseGL();
+            entry.failed = true;
+            entry.width = width;
+            entry.height = height;
+            drawDirect();
+
+            return;
+        }
+        entry.width = width;
+        entry.height = height;
+    }
+
+    {
+        GLProtectAttrib a(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT | GL_SCISSOR_BIT | GL_VIEWPORT_BIT | GL_CURRENT_BIT | GL_LINE_BIT);
+        glBindFramebuffer(GL_FRAMEBUFFER, entry.framebuffer);
+        glViewport(0, 0, width, height);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        // Colour comes out premultiplied, as the texture is composited over the viewer below.
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        drawDirect();
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)previousFramebuffer);
+    }
+
+    {
+        GLProtectAttrib a(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT | GL_CURRENT_BIT | GL_TEXTURE_BIT);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadMatrixd(modelview);
+        glActiveTexture(GL_TEXTURE0);
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, entry.texture);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(1.f, 1.f, 1.f, 1.f);
+        glBegin(GL_QUADS);
+        for (const OverlayTextureGrid::Quad& quad : grid->quads) {
+            for (int k = 0; k < 4; ++k) {
+                glTexCoord2d(quad.texel[k].x, quad.texel[k].y);
+                glVertex2d(quad.position[k].x, quad.position[k].y);
+            }
+        }
+        glEnd();
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+    }
+
+    for (auto it = _imp->overlayApproximationNoted.begin(); it != _imp->overlayApproximationNoted.end();) {
+        it = it->expired() ? _imp->overlayApproximationNoted.erase(it) : std::next(it);
+    }
+    if (_imp->overlayApproximationNoted.insert(node).second) {
+        const QString label = QString::fromStdString(node->getLabel_mt_safe());
+        _imp->overlayNote = tr("The overlay of %1 is approximated through the warp").arg(label);
+        _imp->overlayNoteTimer.start();
+        QTimer::singleShot(kOverlayNoteDurationMs + 100, this, [this]() { update(); });
+    }
+}
+
+void
+ViewerGL::clearOverlayMapping()
+{
+    _imp->overlayMapping.active = false;
+    _imp->overlayMapping.request = OverlayDrawListMap::Mapper::Request();
+    _imp->overlayMapping.node = nullptr;
+    _imp->overlaySurfaceMapping.active = false;
+    _imp->overlaySurfaceMapping.path.reset();
+    _imp->overlaySurfaceMapping.node = nullptr;
+}
+
+bool
+ViewerGL::isOverlayMappingPending() const
+{
+    return _imp->overlayMappingPending;
+}
+
+void
+ViewerGL::onOverlayMapChanged()
+{
+    for (auto& entry : _imp->overlayMappers) {
+        entry.second.mapper->invalidatePending();
+    }
+    for (auto& entry : _imp->overlayTextures) {
+        entry.second.mapper->invalidatePending();
+    }
+    for (auto& entry : _imp->overlaySurfaceMappers) {
+        entry.second.mapper->invalidatePending();
+    }
+    update();
+}
+
+bool
+ViewerGL::nearestMappedOverlayAnchor(const Node* node,
+                                     double x,
+                                     double y,
+                                     double radiusPx,
+                                     double* sourceX,
+                                     double* sourceY) const
+{
+    double pixelX = 1., pixelY = 1.;
+    {
+        QMutexLocker l(&_imp->zoomCtxMutex);
+        pixelX = _imp->zoomCtx.screenPixelWidth();
+        pixelY = _imp->zoomCtx.screenPixelHeight();
+    }
+    bool found = false;
+    double radius = radiusPx;
+    for (const auto& entry : _imp->overlayMappers) {
+        OverlayDrawList::Point source;
+        if ((entry.second.node == node) && entry.second.mapper->nearestAnchor(x, y, pixelX, pixelY, &radius, &source)) {
+            *sourceX = source.x;
+            *sourceY = source.y;
+            found = true;
+        }
+    }
+    for (const auto& entry : _imp->overlaySurfaceMappers) {
+        if ((entry.second.node != node) || !entry.second.shown || !(pixelX > 0.) || !(pixelY > 0.)) {
+            continue;
+        }
+        for (const auto& anchor : entry.second.shown->viewAnchors) {
+            const double d = std::hypot((anchor.first.x - x) / pixelX, (anchor.first.y - y) / pixelY);
+            if (d <= radius) {
+                radius = d;
+                *sourceX = anchor.second.x;
+                *sourceY = anchor.second.y;
+                found = true;
+            }
+        }
+    }
+
+    return found;
+}
+
+void
+ViewerGL::releaseUndrawnOverlayRenderers()
+{
+    for (auto it = _imp->overlayRenderers.begin(); it != _imp->overlayRenderers.end();) {
+        if (_imp->overlayRenderersDrawn.count(it->first)) {
+            ++it;
+            continue;
+        }
+        _imp->overlayUploadsReleased += it->second->uploadCount();
+        it->second->releaseGLResources();
+        it = _imp->overlayRenderers.erase(it);
+    }
+    for (auto it = _imp->overlayMappers.begin(); it != _imp->overlayMappers.end();) {
+        if (_imp->overlayMappersDrawn.count(it->first)) {
+            ++it;
+        } else {
+            it = _imp->overlayMappers.erase(it);
+        }
+    }
+    for (auto it = _imp->overlaySurfaceMappers.begin(); it != _imp->overlaySurfaceMappers.end();) {
+        if (_imp->overlaySurfaceMappersDrawn.count(it->first)) {
+            ++it;
+        } else {
+            it = _imp->overlaySurfaceMappers.erase(it);
+        }
+    }
+    for (auto it = _imp->overlayTextures.begin(); it != _imp->overlayTextures.end();) {
+        if (_imp->overlayTexturesDrawn.count(it->first)) {
+            ++it;
+        } else {
+            it->second.releaseGL();
+            it = _imp->overlayTextures.erase(it);
+        }
+    }
+    _imp->overlayRenderersDrawn.clear();
+    _imp->overlayMappersDrawn.clear();
+    _imp->overlaySurfaceMappersDrawn.clear();
+    _imp->overlayTexturesDrawn.clear();
+}
+
+qulonglong
+ViewerGL::overlayUploadCount() const
+{
+    unsigned long long count = _imp->overlayUploadsReleased;
+    for (const auto& entry : _imp->overlayRenderers) {
+        count += entry.second->uploadCount();
+    }
+
+    return count;
 }
 
 /**

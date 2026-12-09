@@ -43,6 +43,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeGuiI.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
 
@@ -810,7 +811,10 @@ Node::doDestroyNodeInternalEnd(bool autoReconnect)
 
     // A pointer that outlives the teardown must not keep a reloaded project's node off its saved ID.
     releaseOwnCacheID();
-
+    if (_imp->teardownApp) {
+        OverlayMapFetch::endAppTeardown(_imp->teardownApp);
+        _imp->teardownApp = nullptr;
+    }
 } // Node::doDestroyNodeInternalEnd
 
 
@@ -863,10 +867,16 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
     if (!_imp->effect) {
         return;
     }
+    // Compared only: the effect may be released below before the app's fetches are aborted.
+    const EffectInstance* const leaving = _imp->effect.get();
 
     {
         QMutexLocker k(&_imp->isBeingDestroyedMutex);
         _imp->isBeingDestroyed = true;
+    }
+    if (!_imp->teardownApp) {
+        _imp->teardownApp = _imp->effect->getApp().get();
+        OverlayMapFetch::beginAppTeardown(_imp->teardownApp);
     }
     if (QThread::currentThread() == qApp->thread()) {
         releaseStashedPythonObject();
@@ -889,6 +899,8 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         if (!allProcessingQuit) {
             quitAnyProcessing_blocking(false);
         }
+        // A fetch renders everything upstream of its input, so it may run through this node unseen by it.
+        OverlayMapFetch::abortAppFetches(_imp->teardownApp, true, leaving);
         doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
         NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );

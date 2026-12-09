@@ -29,13 +29,16 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QElapsedTimer>
 #include <QMutex>
+#include <QPointF>
 #include <QTimer>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -46,7 +49,9 @@ class QAction;
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Knob.h"
+#include "Engine/OverlayDrawList.h"
 #include "Engine/OverlayPath.h"
+#include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/UndoGesture.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
@@ -54,6 +59,7 @@ class QAction;
 
 #include "Gui/ComboBox.h"
 #include "Gui/GuiFwd.h"
+#include "Gui/HeldOverlayPress.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/ViewerStaleCueTiming.h"
 
@@ -68,6 +74,22 @@ class SceneDisplayBar;
 class SceneToolBar;
 class SceneTopBar;
 class SceneViewport;
+
+// A held overlay is drawn and edited at the held frame, so getCurrentTime(), which knob reads and
+// auto-keying use, must answer that frame during its draw and events. Any other overlay is left on
+// the timeline's time, whatever time its handlers are passed.
+class HeldOverlayTimeScope {
+public:
+    HeldOverlayTimeScope(EffectInstance* effect, bool held, double time, ViewIdx view);
+    ~HeldOverlayTimeScope();
+
+    HeldOverlayTimeScope(const HeldOverlayTimeScope&) = delete;
+    HeldOverlayTimeScope& operator=(const HeldOverlayTimeScope&) = delete;
+
+private:
+    struct Scope;
+    std::unique_ptr<Scope> _scope;
+};
 
 struct ViewerTabPrivate
 {
@@ -264,6 +286,124 @@ struct ViewerTabPrivate
 
     mutable OverlayPathCache overlayPathCache;
 
+    // A press held while the pen map of the overlay it is for prepares, with what it needs to be
+    // replayed: the node, the viewer frame and view it was made at, its pen type and modifiers.
+    // The timer re-checks the map while a press is held, as do the leg nodes' map signals.
+    HeldOverlayPress heldPress;
+    NodeWPtr heldPressNode;
+    double heldPressTime = 0.;
+    int heldPressView = 0;
+    PenType heldPressPen = ePenTypeLMB;
+    Qt::KeyboardModifiers heldPressModifiers;
+    QTimer* heldPressTimer = nullptr;
+    std::vector<QMetaObject::Connection> heldPressConnections;
+    OverlayPressPath lastPressPath = OverlayPressPath::None;
+
+    // Which pen map placed the pen in the last overlayTimeAndPosition() that succeeded; Direct
+    // when it needed none.
+    OverlayPressPath penPlacedBy = OverlayPressPath::Direct;
+
+    // Per overlay node placed through a non-linear chain, where the pen last mapped back to: the
+    // seeds and fold choice for the next event, the position held while a drag is unmappable, the
+    // pixel scale handed to key events, and the legs last prepared for the pen.
+    struct PenInverse {
+        // The last mapping, at time and view.
+        bool valid = false;
+        double time = 0.;
+        int view = 0;
+        Point position;
+        std::vector<Point> seeds;
+        bool hasPixelScale = false;
+        double pixelScaleX = 1.;
+        double pixelScaleY = 1.;
+        // The current drag mapped at least once, so its position stands in while the pen is unmappable.
+        bool dragMapped = false;
+        // The chain last asked to prepare for the pen, and the legs last found prepared.
+        OverlayPointMap::OverlayMapChain requested;
+        OverlayPointMap::OverlayMapChain preparedChain;
+        OverlayPointMap::PreparedOverlayMapChainConstPtr forward;
+        OverlayPointMap::PreparedOverlayMapChainConstPtr inverse;
+        double preparedTime = 0.;
+        int preparedView = 0;
+    };
+    std::map<NodeWPtr, PenInverse, std::owner_less<NodeWPtr>> penInverses;
+
+    // Per overlay node drawn through a scene, the last surface path found prepared, which stands in
+    // while the path of an edited node prepares, as each edit makes a new one.
+    struct HeldSurfacePath {
+        OverlayPointMap::PreparedSurfacePathConstPtr path;
+        EffectInstanceWPtr consumer;
+        EffectInstanceWPtr render;
+        double consumerTime = 0.;
+        double renderTime = 0.;
+        int view = 0;
+    };
+    mutable std::map<NodeWPtr, HeldSurfacePath, std::owner_less<NodeWPtr>> heldSurfacePaths;
+
+    // While the 3D view is shown, what is gathered of the overlays on its surfaces: one entry per
+    // draw list of a node, by the node and the list's place among those it drew.
+    QTimer* sceneOverlayTimer = nullptr;
+    struct SceneOverlayEntry {
+        NodeWPtr node;
+        std::unique_ptr<OverlaySurfaceDraw::Mapper> mapper;
+        OverlaySurfaceDraw::MappedConstPtr shown;
+        OverlayDrawState state;
+        bool used = false;
+        // What shown lacks is still being mapped.
+        bool pending = false;
+    };
+    std::map<std::pair<const Node*, int>, SceneOverlayEntry> sceneOverlays;
+    // What was last handed to the 3D view, so an unchanged gathering hands nothing.
+    std::vector<const void*> sceneOverlaysPosted;
+    std::vector<float> sceneOverlayColorsPosted;
+    bool sceneOverlaysPendingPosted = false;
+    // The node whose overlay took the 3D view's drag under way, with its placement and last position.
+    NodeWPtr scenePenNode;
+    OverlayPathResult scenePenPlacement;
+    QPointF scenePenPosition;
+    bool scenePenHasScale = false;
+    double scenePenScaleX = 1.;
+    double scenePenScaleY = 1.;
+
+    /**
+     * @brief The surface path of route for node's overlay as prepared, or the one held for node on
+     * the same nodes and times. Never prepares on this thread: a missing path is prepared on the
+     * pool, and null is returned until one is.
+     **/
+    OverlayPointMap::PreparedSurfacePathConstPtr surfacePathOf(const NodePtr& node,
+                                                               const OverlaySurfaceRoute& route,
+                                                               ViewIdx view) const;
+
+    /**
+     * @brief Maps pos, in the viewed node's canonical space, back across the surfaces of
+     * placement's route into node's overlay space, and sets the viewer's pixel scale override to
+     * the local scale there. As mapPenThroughChain(), time is the viewer's frame and a drag's last
+     * position stands in while pos is unmappable.
+     **/
+    bool mapPenThroughSurface(const NodePtr& node,
+                              const OverlayPathResult& placement,
+                              double time,
+                              ViewIdx view,
+                              const QPointF& pos,
+                              QPointF* overlayPos);
+
+    // Records a pen mapping of node at time and view, with its pixel scale when hasScale.
+    void notePenMapped(const NodePtr& node,
+                       double time,
+                       ViewIdx view,
+                       const Point& position,
+                       bool hasScale,
+                       double scaleX,
+                       double scaleY);
+
+    // The held state of node, or null.
+    const PenInverse* penInverseOf(const NodePtr& node) const;
+
+    // A pen press starts a gesture: no position of an earlier one is held into it.
+    void beginPenGesture();
+
+    void endPenGesture();
+
     ViewerTabPrivate(ViewerTab* publicInterface,
                      ViewerInstance* node);
 
@@ -301,6 +441,22 @@ struct ViewerTabPrivate
     OverlayPathResult resolveOverlay(double time,
                                      ViewIdx view,
                                      const NodePtr& node) const;
+
+    /**
+     * @brief Maps pos, in the viewed node's canonical space, back through placement's chain into
+     * node's overlay space, and sets the viewer's pixel scale override to the chain's local scale
+     * there. Never prepares the chain on this thread: legs not prepared yet are prepared on the
+     * pool, and the event is unmappable meanwhile. During a drag that mapped, the drag's last
+     * position stands in while pos is unmappable; otherwise false, with pending set when the
+     * reason is a map still preparing rather than pos lying outside it.
+     **/
+    bool mapPenThroughChain(const NodePtr& node,
+                            const OverlayPathResult& placement,
+                            double time,
+                            ViewIdx view,
+                            const QPointF& pos,
+                            QPointF* overlayPos,
+                            bool* pending = nullptr);
 
     void getComponentsAvailabel(double time, ViewIdx view, std::set<ImageLayerDesc>* comps) const;
 

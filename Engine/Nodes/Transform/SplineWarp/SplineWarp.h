@@ -30,6 +30,7 @@
 
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -155,6 +156,54 @@ public:
      * @brief The Source, so a transform upstream of it is applied in this node's resample.
      **/
     virtual bool getInputsHoldingTransform(std::list<int>* inputs) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool getCanInverseWarp() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual unsigned getInverseWarpGpuStep() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return InverseWarpChain::eGpuStepSplineWarp;
+    }
+
+    /**
+     * @brief Offers the field on the Source unless the output is masked, mixed, limited to some
+     * channels, produces the outputMask layer, or averages motion-blur sub-frames: a consumer
+     * sampling through the field alone would render none of those.
+     **/
+    virtual bool canOfferInverseWarp(double time,
+                                     ViewIdx view,
+                                     bool draftRender,
+                                     int* inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The field over window followed by the crop to the Source's format, as the render
+     * samples it.
+     **/
+    virtual InverseWarpMapConstPtr getInverseWarpMap(double time,
+                                                     ViewIdx view,
+                                                     const RenderScale& scale,
+                                                     bool draftRender,
+                                                     const RectD& window) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The Source, unless the render averages motion-blur sub-frames, whose fields a chain
+     * has no place for.
+     **/
+    virtual bool acceptsInverseWarpChain(int inputNb,
+                                         double time,
+                                         ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual double getInverseWarpChainFilterSupport(int inputNb,
+                                                    double time,
+                                                    ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The mode the field samples the Source under, so a chain through it samples the same.
+     **/
+    virtual std::optional<EdgeMode> getConcatenationEdgeMode(double time,
+                                                             ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief The outputMask layer, while a curve is an active cookie cutter and outputMask names
@@ -381,6 +430,23 @@ private:
 
     bool computeWarp(double time, ViewIdx view, const Settings& settings, Warp* warp);
 
+    // The field the render samples at full displacement for any mix above 0; the identity at 0.
+    virtual OverlayPointMap::Result mapOverlayPoint(double time,
+                                                    ViewIdx view,
+                                                    int inputNb,
+                                                    OverlayPointMap::Direction direction,
+                                                    const Point& in,
+                                                    Point* out) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // mapOverlayPoint's map with the warp solved once and, where it can be, one field over the
+    // warped region in place of a few pixels' field per point.
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual OverlayPointMap::Kind overlayMapKind(double time,
+                                                 ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     /**
      * @brief The cookie mask at time over the cookie cutters' pixels at the scale, inside the
      * Source's format when cropping; null without an active cookie cutter.
@@ -413,10 +479,13 @@ private:
     void growUnionRoD(const Warp& warp, const Settings& settings, const RectD& rod, RectD* extra, bool* any);
 
     // The field over window, from the sub-frame cache when the render averages several.
-    SplineWarpFieldConstPtr computeField(const Warp& warp, double time, const Settings& settings, const RectI& window, double scaleX, double scaleY, bool subFrame,
+    SplineWarpFieldConstPtr computeField(const Warp& warp, const Settings& settings, const RectI& window, double scaleX, double scaleY, bool subFrame,
                                          const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe());
 
     double getOutputPixelAspectRatio(double time, ViewIdx view) const;
+
+    // Whether the knobs ask for motion-blur sub-frames, whether or not the warp moves through them.
+    bool hasMotionBlur(double time, ViewIdx view) const;
 
     void updateFilterVisibility(double time, ViewIdx view);
 
@@ -480,6 +549,11 @@ private:
     SplineWarpFieldCache _fields;
     SplineWarpFieldCache _subFrameFields;
     SplineWarpLruCache<CookieKey, SplineWarpCookieMask> _cookieMasks;
+    // The overlay mapping's last field: an upstream edit or a change of another leg of the chain
+    // prepares this leg again from the same warp, and building the field is most of that.
+    std::mutex _overlayFieldMutex;
+    U64 _overlayFieldHash = 0;
+    SplineWarpFieldConstPtr _overlayField;
 };
 
 NATRON_NAMESPACE_EXIT

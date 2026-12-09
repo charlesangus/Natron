@@ -701,6 +701,31 @@ StagedImageEffect::getConcatenationEdgeMode(double time,
     return opResample(time, view, RenderScale::identity).settings.edgeMode;
 }
 
+bool
+StagedImageEffect::acceptsInverseWarpChain(int inputNb,
+                                           double time,
+                                           ViewIdx view) const
+{
+    if (!opHasMatrix() || (inputNb < 0) || (inputNb != getSourceInput())) {
+        return false;
+    }
+    const Resampler::BlurSettings& blur = opResample(time, view, RenderScale::identity).settings.blur;
+
+    return !blur.directionalBlur && ((blur.motionBlur == 0.) || (blur.shutter == 0.));
+}
+
+double
+StagedImageEffect::getInverseWarpChainFilterSupport(int /*inputNb*/,
+                                                    double time,
+                                                    ViewIdx view) const
+{
+    if (!opHasMatrix()) {
+        return 0.;
+    }
+
+    return Resampler::filterRoIExpansion(opResample(time, view, RenderScale::identity).settings.filter) + 0.5;
+}
+
 ResampleRegionStages
 StagedImageEffect::getResampleRegionStages(double time,
                                            ViewIdx view) const
@@ -763,7 +788,13 @@ StagedImageEffect::getTransform(double time,
         return NativeEffectBase::getTransform(time, renderScale, draftRender, view, inputToTransform, transform);
     }
 
-    return resampleTransform(*this, getSourceInput(), opResample(time, view, renderScale), time, view, renderScale, draftRender, inputToTransform, transform);
+    const ResampleRequest request = opResample(time, view, renderScale);
+    // Masked or mixed, the output is no single translation of the source.
+    if ((request.form == ResampleRequest::Form::Offset) && (isMaskApplied() || (getMixValue(time, view) != 1.))) {
+        return eStatusReplyDefault;
+    }
+
+    return resampleTransform(*this, getSourceInput(), request, time, view, renderScale, draftRender, inputToTransform, transform);
 }
 
 StatusEnum

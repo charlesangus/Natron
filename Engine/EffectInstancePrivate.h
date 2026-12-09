@@ -30,6 +30,7 @@
 
 #include "EffectInstance.h"
 
+#include <atomic>
 #include <list>
 #include <map>
 #include <string>
@@ -402,6 +403,20 @@ public:
     bool drawingPassiveOverlay; // only used on main thread
     // The draw list and the pen's hold on its handles; main thread only, never copied to clones.
     OverlayDrawList overlayDrawList;
+    OverlayDrawList overlayHoverDrawList;
+    std::atomic<unsigned long long> overlayContentVersion { 0 };
+    unsigned long long overlayBuildCount = 0;
+    bool overlayCacheValid = false;
+    unsigned long long overlayCachedVersion = 0;
+    double overlayCachedTime = 0.;
+    int overlayCachedView = 0;
+    unsigned int overlayCachedMipmapLevel = 0;
+    int overlayCachedZoomX = 0;
+    int overlayCachedZoomY = 0;
+    bool overlayCachedPassive = false;
+    U64 overlayCachedSignature = 0;
+    // The list holds anchored geometry placed for one viewer's pixel scale and viewport.
+    const OverlaySupport* overlayCachedViewport = nullptr;
     int overlayHoveredHandle = OverlayDrawList::kNoHandle;
     int overlayPressedHandle = OverlayDrawList::kNoHandle;
     QPointF overlayLastPenPos;
@@ -420,6 +435,10 @@ public:
     std::list<EffectInstancePtr> renderClonesPool;
     bool mustSyncPrivateData; //!< true if the effect's knobs were changed but instanceChanged could not be called (e.g. when loading a PyPlug), so that syncPrivateData should be called before the main-thread time-invariant derivation calls the clip preferences
     mutable QMutex mustSyncPrivateDataMutex; //!< protects mustSyncPrivateData
+
+    // Whether postWarpChainError() last posted an error, so a render without one clears it
+    // once rather than reading the node's message on every tile.
+    std::atomic<bool> warpChainErrorPosted { false };
 
 public:
     void runChangedParamCallback(KnobI* k, bool userEdited, const std::string & callback);

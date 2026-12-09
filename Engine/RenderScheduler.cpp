@@ -68,6 +68,7 @@
 #include "Engine/OSGLContext.h"
 #include "Engine/OpenMPThreads.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/PoolQueueWait.h"
 #include "Engine/RectD.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RenderScale.h"
@@ -278,11 +279,13 @@ public:
     explicit NodeTask(RenderScheduler* scheduler)
         : QRunnable()
         , _scheduler(scheduler)
+        , _enqueueStamp(PoolQueueWait::stamp())
     {
     }
 
     virtual void run() OVERRIDE FINAL
     {
+        PoolQueueWait::noteStarted(PoolQueueWait::eClassRenderTask, _enqueueStamp);
 #ifdef DEBUG
         // A pool thread inherits the floating-point environment of whichever thread spawned it,
         // so every task sets the one render threads use instead of depending on that.
@@ -293,6 +296,7 @@ public:
 
 private:
     RenderScheduler* _scheduler;
+    quint64 _enqueueStamp;
 };
 
 namespace {
@@ -2064,6 +2068,9 @@ RenderScheduler::probeRenderContinuation(const FramePtr& frame,
     const FrameGraph::Task& task = frame->graph.tasks[taskIndex];
     const FrameGraph::Task& probedTask = frame->graph.tasks[probedIndex];
     const EffectInstancePtr effect = probedTask.key.node->getEffectInstance();
+    if (!effect) {
+        return ProbeOutcome::Failed;
+    }
     AppTLS::FrameContextScope scope(frame->context.get(), budget, runnablePriorityOf(frame->priority), true);
     EffectInstance::RenderContinuation probed;
     bool hasContinuation = false;

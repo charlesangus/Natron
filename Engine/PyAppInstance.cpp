@@ -40,6 +40,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/OverlayWarpBench.h"
 #include "Engine/Project.h"
 #include "Engine/PyParameter.h"
 #include "Engine/PythonUndoCommands.h"
@@ -301,6 +302,18 @@ bool
 App::waitForReloads(int timeoutMs)
 {
     return SceneWriteBarrier::waitForAsyncWrites(timeoutMs);
+}
+
+bool
+App::runOverlayWarpBench(bool full)
+{
+    // The chains render their map inputs on other threads, which may need the Python lock.
+    PythonGILUnlocker pgl;
+    OverlayWarpBench::Options options;
+
+    options.full = full;
+
+    return OverlayWarpBench::run(getInternalApp(), options).empty();
 }
 
 int

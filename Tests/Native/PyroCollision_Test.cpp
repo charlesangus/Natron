@@ -25,19 +25,33 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Geo/Pyro/PyroCollision.h"
+#include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/GeoDetail.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Native/NativeGpuParity.h"
+
+#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#endif
 
 NATRON_NAMESPACE_USING
 
@@ -389,4 +403,450 @@ TEST(PyroCollisionTest, CacheReusesAFrame)
     ASSERT_TRUE(f1 != nullptr);
     EXPECT_TRUE(f1 == f2);
     EXPECT_EQ(first, second);
+}
+
+namespace {
+
+constexpr double kBuoyancy = 8.;
+
+// Calls body(i, j, k, world centre) for every voxel of the field's active tiles.
+void
+forEachVoxel(const SparseTileField& field,
+             const std::function<void(int, int, int, const SparseTileVec3d&)>& body)
+{
+    const std::vector<SparseTileCoord> coords = field.topology().coords();
+    for (const SparseTileCoord& t : coords) {
+        for (int x = 0; x < kSparseTileDim; ++x) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int z = 0; z < kSparseTileDim; ++z) {
+                    const int i = t.x * kSparseTileDim + x;
+                    const int j = t.y * kSparseTileDim + y;
+                    const int k = t.z * kSparseTileDim + z;
+                    body(i, j, k, field.indexToWorld({ (double)i, (double)j, (double)k }));
+                }
+            }
+        }
+    }
+}
+
+// A dense box of tiles -2..1 on every axis, the same box the step settings keep.
+SparseTileField
+stepField()
+{
+    SparseTileField field = pyroMakeField(kVoxel, 1.);
+    field.setActiveTiles(tileRange(-2, 1));
+
+    return field;
+}
+
+void
+fillBall(SparseTileField& field,
+         const SparseTileVec3d& centre,
+         double radius)
+{
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    forEachVoxel(field, [&](int i, int j, int k, const SparseTileVec3d& p) {
+        const double dx = p[0] - centre[0];
+        const double dy = p[1] - centre[1];
+        const double dz = p[2] - centre[2];
+        if (dx * dx + dy * dy + dz * dz <= radius * radius) {
+            (void)field.setScalarValue(density, i, j, k, 1.f);
+        }
+    });
+}
+
+PyroStepSettings
+stepSettings()
+{
+    PyroStepSettings s;
+    s.bounds.limitMaximumSize = true;
+    s.bounds.dense = true;
+    s.bounds.size = { 3.2, 3.2, 3.2 };
+    s.bounds.center = { 0., 0., 0. };
+    s.collision = geometrySettings();
+
+    return s;
+}
+
+// Every velocity y face gains strength * density * dt.
+std::function<void(SparseTileField&, const PyroSubstep&)>
+lift(double strength)
+{
+    return [strength](SparseTileField& field, const PyroSubstep& sub) {
+        const int density = field.scalarFieldIndex(kPyroDensityField);
+        float* vy = field.velocityData(1);
+        field.forEachVelocityTile([&](std::int32_t slot) {
+            const SparseTileCoord c = field.velocityTopology().coordOf(slot);
+            for (int x = 0; x < kSparseTileDim; ++x) {
+                for (int y = 0; y < kSparseTileDim; ++y) {
+                    for (int z = 0; z < kSparseTileDim; ++z) {
+                        const SparseTileVec3d world = field.velocityFaceToWorld(1, c.x * kSparseTileDim + x, c.y * kSparseTileDim + y, c.z * kSparseTileDim + z);
+                        const float d = field.sampleScalar(density, world);
+                        vy[(std::size_t)slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)] += (float)(strength * d * sub.dt);
+                    }
+                }
+            }
+        });
+    };
+}
+
+std::function<void(SparseTileField&, const PyroSubstep&)>
+rasterize(const PyroColliderFramePtr& frame,
+          const PyroCollisionSettings& settings)
+{
+    return [frame, settings](SparseTileField& field, const PyroSubstep&) {
+        pyroRasterizeCollision(field, { frame }, settings);
+    };
+}
+
+#ifdef NATRON_HAVE_GPU
+// The largest |a - b| / max(|a|, |b|, floor) over n floats.
+double
+worstRelative(const float* a,
+              const float* b,
+              std::size_t n,
+              double floor)
+{
+    double worst = 0.;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double scale = std::max({ std::abs((double)a[i]), std::abs((double)b[i]), floor });
+        worst = std::max(worst, std::abs((double)a[i] - (double)b[i]) / scale);
+    }
+
+    return worst;
+}
+#endif
+
+} // anonymous namespace
+
+TEST(PyroCollisionTest, GroundPlanesFoldIntoTheCollisionField)
+{
+    const PyroCollisionSettings settings = geometrySettings();
+    SparseTileField field = fieldOver(tileRange(0, 1));
+    pyroRasterizeCollision(field, {}, settings);
+    PyroGroundPlanes planes;
+    planes[0] = { PyroGroundPlaneMode::eClosedAbove, 1.27 };
+    planes[1] = { PyroGroundPlaneMode::eClosedBelow, 0.43 };
+    pyroApplyGroundPlanes(field, planes, settings);
+
+    const int d = field.scalarFieldIndex(kPyroCollisionField);
+    const int v = field.vectorFieldIndex(kPyroCollisionVelocityField);
+    const double band = settings.bandwidth * kVoxel;
+    forEachVoxel(field, [&](int i, int j, int k, const SparseTileVec3d& p) {
+        const double expected = std::clamp(std::min(p[1] - 0.43, 1.27 - p[0]), -band, band);
+        EXPECT_NEAR(field.scalarValue(d, i, j, k), expected, 1e-6) << i << " " << j << " " << k;
+        EXPECT_EQ(0.f, field.vectorValue(v, i, j, k)[0]);
+    });
+}
+
+TEST(PyroCollisionTest, StaticSphereTurnsRisingSmokeAside)
+{
+    const SparseTileVec3d centre = { 0., 0.5, 0. };
+    const double radius = 0.35;
+    PyroStepSettings settings = stepSettings();
+    settings.correctCollisions = true;
+    settings.correctFields = { kPyroDensityField };
+    const PyroColliderFramePtr frame = build(sphere(centre, radius), nullptr, settings.collision);
+    ASSERT_TRUE(frame != nullptr);
+
+    SparseTileField field = stepField();
+    fillBall(field, { 0., -0.2, 0. }, 0.3);
+    PyroStepper stepper(std::move(field));
+    PyroStepHooks hooks;
+    hooks.collision = rasterize(frame, settings.collision);
+    hooks.forces = lift(kBuoyancy);
+    for (int f = 1; f <= 6; ++f) {
+        std::string error;
+        ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
+    }
+    const SparseTileField& out = stepper.field();
+    const int collision = out.scalarFieldIndex(kPyroCollisionField);
+    const int density = out.scalarFieldIndex(kPyroDensityField);
+    ASSERT_GE(collision, 0);
+
+    int inside = 0;
+    float touching = 0.f;
+    double sideways = 0.;
+    forEachVoxel(out, [&](int i, int j, int k, const SparseTileVec3d& p) {
+        const float d = out.scalarValue(collision, i, j, k);
+        const float rho = out.scalarValue(density, i, j, k);
+        if (d < 0.f) {
+            EXPECT_EQ(0.f, rho) << i << " " << j << " " << k;
+            ++inside;
+        } else if ((d < 2. * kVoxel) && (p[1] < centre[1])) {
+            touching = std::max(touching, rho);
+            const SparseTileVec3f u = out.sampleVelocity(p);
+            sideways = std::max(sideways, std::hypot((double)u[0], (double)u[2]));
+        }
+    });
+    EXPECT_GT(inside, 0);
+    EXPECT_GT(touching, 0.01f);
+    EXPECT_GT(sideways, 1e-3);
+
+    // A face beside a voxel a full half voxel inside the still sphere is closed, and holds its velocity, 0.
+    int closed = 0;
+    forEachVoxel(out, [&](int i, int j, int k, const SparseTileVec3d&) {
+        for (int a = 0; a < 3; ++a) {
+            const int q[3] = { i - (a == 0 ? 1 : 0), j - (a == 1 ? 1 : 0), k - (a == 2 ? 1 : 0) };
+            const float d = std::min(out.scalarValue(collision, i, j, k), out.scalarValue(collision, q[0], q[1], q[2]));
+            if (d <= -0.6 * kVoxel) {
+                EXPECT_NEAR(0., out.velocityValue(a, i, j, k), 1e-6) << a << ": " << i << " " << j << " " << k;
+                ++closed;
+            }
+        }
+    });
+    EXPECT_GT(closed, 0);
+}
+
+TEST(PyroCollisionTest, MovingSpherePushesTheSmoke)
+{
+    const SparseTileVec3d centre = { 0., 0., 0. };
+    const SparseTileVec3d shift = { 0.05, 0., 0. };
+    const double speed = shift[0] / kStep;
+    PyroStepSettings settings = stepSettings();
+    const GeoDetail a = sphere(centre, kRadius);
+    const GeoDetail b = moved(a, shift);
+    const PyroColliderFramePtr frame = build(a, &b, settings.collision);
+    ASSERT_TRUE(frame != nullptr);
+    ASSERT_TRUE(frame->isMoving());
+
+    SparseTileField field = stepField();
+    fillBall(field, { kRadius + 0.3, 0., 0. }, 0.2);
+    PyroStepper stepper(std::move(field));
+    PyroStepHooks hooks;
+    hooks.collision = rasterize(frame, settings.collision);
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, settings, hooks, nullptr, &error)) << error;
+
+    // The fluid a voxel and a half off the leading and the trailing surface moves with the sphere.
+    const SparseTileField& out = stepper.field();
+    const double gap = kRadius + 1.5 * kVoxel;
+    const SparseTileVec3f ahead = out.sampleVelocity({ centre[0] + gap, centre[1], centre[2] });
+    const SparseTileVec3f behind = out.sampleVelocity({ centre[0] - gap, centre[1], centre[2] });
+    EXPECT_GT(ahead[0], 0.2 * speed);
+    EXPECT_LT(ahead[0], 1.2 * speed);
+    EXPECT_GT(behind[0], 0.2 * speed);
+    EXPECT_LT(behind[0], 1.2 * speed);
+}
+
+TEST(PyroCollisionTest, GroundPlaneClosedBelowKeepsSmokeAbove)
+{
+    const double floorY = -0.43;
+    PyroStepSettings settings = stepSettings();
+    settings.groundPlanes[1] = { PyroGroundPlaneMode::eClosedBelow, floorY };
+
+    SparseTileField field = stepField();
+    fillBall(field, { 0., -0.15, 0. }, 0.2);
+    PyroStepper stepper(std::move(field));
+    PyroStepHooks hooks;
+    hooks.forces = lift(-kBuoyancy);
+    for (int f = 1; f <= 6; ++f) {
+        std::string error;
+        ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
+    }
+    const SparseTileField& out = stepper.field();
+    const int density = out.scalarFieldIndex(kPyroDensityField);
+    float resting = 0.f;
+    forEachVoxel(out, [&](int i, int j, int k, const SparseTileVec3d& p) {
+        const float rho = out.scalarValue(density, i, j, k);
+        if (p[1] < floorY - 1.5 * kVoxel) {
+            EXPECT_LE(rho, 1e-4f) << i << " " << j << " " << k;
+        } else if (p[1] < floorY + 0.3) {
+            resting = std::max(resting, rho);
+        }
+    });
+    EXPECT_GT(resting, 0.01f);
+
+    int faces = 0;
+    for (const SparseTileCoord& c : out.velocityTopology().coords()) {
+        for (int x = 0; x < kSparseTileDim; ++x) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int z = 0; z < kSparseTileDim; ++z) {
+                    const int i = c.x * kSparseTileDim + x;
+                    const int j = c.y * kSparseTileDim + y;
+                    const int k = c.z * kSparseTileDim + z;
+                    const SparseTileVec3d p = out.velocityFaceToWorld(1, i, j, k);
+                    if ((p[1] <= floorY) && (p[1] > floorY - 0.5) && (std::abs(p[0]) < 1.) && (std::abs(p[2]) < 1.)) {
+                        EXPECT_NEAR(0., out.velocityValue(1, i, j, k), 1e-6) << i << " " << j << " " << k;
+                        ++faces;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(faces, 0);
+}
+
+TEST(PyroCollisionTest, CorrectCollisionsResetsInsideAndOffLeavesIt)
+{
+    const SparseTileVec3d centre = { 0., 0., 0. };
+    const SparseTileVec3f tintBackground = { 0.2f, 0.3f, 0.4f };
+    PyroStepSettings settings = stepSettings();
+    settings.correctFields = { kPyroDensityField, "tint" };
+    const PyroColliderFramePtr frame = build(sphere(centre, kRadius), nullptr, settings.collision);
+    ASSERT_TRUE(frame != nullptr);
+
+    const auto run = [&](bool correct) {
+        SparseTileField field = stepField();
+        const int density = field.scalarFieldIndex(kPyroDensityField);
+        const int tint = field.addVectorField("tint", tintBackground);
+        forEachVoxel(field, [&](int i, int j, int k, const SparseTileVec3d&) {
+            (void)field.setScalarValue(density, i, j, k, 1.f);
+            (void)field.setVectorValue(tint, i, j, k, { 1.f, 1.f, 1.f });
+        });
+        settings.correctCollisions = correct;
+        PyroStepper stepper(std::move(field));
+        PyroStepHooks hooks;
+        hooks.collision = rasterize(frame, settings.collision);
+        std::string error;
+        EXPECT_EQ(PyroStepResult::eOk, stepper.step(1, settings, hooks, nullptr, &error)) << error;
+
+        return stepper.field();
+    };
+
+    const SparseTileField on = run(true);
+    const int collision = on.scalarFieldIndex(kPyroCollisionField);
+    const int density = on.scalarFieldIndex(kPyroDensityField);
+    const int tint = on.vectorFieldIndex("tint");
+    int inside = 0;
+    forEachVoxel(on, [&](int i, int j, int k, const SparseTileVec3d&) {
+        const float d = on.scalarValue(collision, i, j, k);
+        if (d < 0.f) {
+            EXPECT_EQ(0.f, on.scalarValue(density, i, j, k)) << i << " " << j << " " << k;
+            const SparseTileVec3f t = on.vectorValue(tint, i, j, k);
+            for (std::size_t c = 0; c < 3; ++c) {
+                EXPECT_EQ(tintBackground[c], t[c]) << i << " " << j << " " << k;
+            }
+            ++inside;
+        } else if (d > 2. * kVoxel) {
+            EXPECT_GT(on.scalarValue(density, i, j, k), 0.5f) << i << " " << j << " " << k;
+            EXPECT_EQ(1.f, on.vectorValue(tint, i, j, k)[0]) << i << " " << j << " " << k;
+        }
+    });
+    EXPECT_GT(inside, 0);
+
+    const SparseTileField off = run(false);
+    const int offCollision = off.scalarFieldIndex(kPyroCollisionField);
+    const int offDensity = off.scalarFieldIndex(kPyroDensityField);
+    const int offTint = off.vectorFieldIndex("tint");
+    int kept = 0;
+    forEachVoxel(off, [&](int i, int j, int k, const SparseTileVec3d&) {
+        if (off.scalarValue(offCollision, i, j, k) < -kVoxel) {
+            EXPECT_GT(off.scalarValue(offDensity, i, j, k), 0.5f) << i << " " << j << " " << k;
+            EXPECT_EQ(1.f, off.vectorValue(offTint, i, j, k)[0]) << i << " " << j << " " << k;
+            ++kept;
+        }
+    });
+    EXPECT_GT(kept, 0);
+}
+
+TEST(PyroCollisionTest, CorrectionGpuMatchesCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    const std::vector<std::string> names = { kPyroDensityField, "tint" };
+    const auto make = []() {
+        SparseTileField field = stepField();
+        (void)pyroAddCollisionFields(field, geometrySettings());
+        const int collision = field.scalarFieldIndex(kPyroCollisionField);
+        const int density = field.scalarFieldIndex(kPyroDensityField);
+        const int tint = field.addVectorField("tint", { 0.2f, 0.3f, 0.4f });
+        forEachVoxel(field, [&](int i, int j, int k, const SparseTileVec3d& p) {
+            const double r = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            (void)field.setScalarValue(collision, i, j, k, (float)std::clamp(r - kRadius, -0.3, 0.3));
+            (void)field.setScalarValue(density, i, j, k, (float)(0.5 + 0.5 * std::cos(0.25 * i - 0.15 * j + 0.35 * k)));
+            (void)field.setVectorValue(tint, i, j, k, { (float)(0.1 * i), (float)(0.2 * j), (float)(0.3 * k) });
+        });
+
+        return field;
+    };
+    SparseTileField cpu = make();
+    SparseTileField gpu = make();
+    const SparseTileField before = cpu;
+    pyroCorrectCollisions(cpu, names);
+
+    gpu::GpuRuntime& vk = rt->runtime();
+    SparseTileFieldGpu device;
+    const gpu::GpuStatus uploaded = device.upload(vk, gpu);
+    ASSERT_TRUE(bool(uploaded)) << uploaded.message;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    const gpu::GpuStatus created = vk.newRecordContext(context);
+    ASSERT_TRUE(bool(created)) << created.message;
+    const gpu::GpuStatus recorded = pyroCorrectCollisionsGpu(*context, gpu, device, names);
+    ASSERT_TRUE(bool(recorded)) << recorded.message;
+    const gpu::GpuStatus submitted = context->submitAndWait();
+    ASSERT_TRUE(bool(submitted)) << submitted.message;
+    const gpu::GpuStatus downloaded = device.download(vk, gpu);
+    ASSERT_TRUE(bool(downloaded)) << downloaded.message;
+
+    const std::size_t voxels = cpu.tileCount() * (std::size_t)kSparseTileVoxels;
+    const int density = cpu.scalarFieldIndex(kPyroDensityField);
+    const int tint = cpu.vectorFieldIndex("tint");
+    EXPECT_LT(worstRelative(cpu.scalarData(density), gpu.scalarData(density), voxels, 1e-3), 1e-4);
+    EXPECT_LT(worstRelative(cpu.vectorData(tint), gpu.vectorData(tint), voxels * 3, 1e-3), 1e-4);
+    EXPECT_NE(0, std::memcmp(before.scalarData(density), cpu.scalarData(density), voxels * sizeof(float)));
+    EXPECT_NE(0, std::memcmp(before.vectorData(tint), cpu.vectorData(tint), voxels * 3 * sizeof(float)));
+    device.release();
+#endif
+}
+
+TEST(PyroCollisionTest, StepWithAColliderGpuMatchesCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    PyroStepSettings settings = stepSettings();
+    settings.maxSubsteps = 2;
+    settings.fixedSubsteps = true;
+    settings.groundPlanes[1] = { PyroGroundPlaneMode::eClosedBelow, -0.83 };
+    settings.correctCollisions = true;
+    settings.correctFields = { kPyroDensityField };
+    settings.project.pressure.tolerance = 1e-6;
+    settings.project.pressure.maxIterations = 200;
+    const PyroColliderFramePtr frame = build(sphere({ 0., 0.5, 0. }, 0.35), nullptr, settings.collision);
+    ASSERT_TRUE(frame != nullptr);
+    PyroStepHooks hooks;
+    hooks.collision = rasterize(frame, settings.collision);
+    hooks.forces = lift(kBuoyancy);
+
+    const auto make = []() {
+        SparseTileField field = stepField();
+        fillBall(field, { 0., -0.2, 0. }, 0.3);
+
+        return field;
+    };
+    PyroStepper cpu(make());
+    PyroStepper gpu(make());
+    gpu.setGpu(&rt->runtime());
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, cpu.step(1, settings, hooks, nullptr, &error)) << error;
+    ASSERT_EQ(PyroStepResult::eOk, gpu.step(1, settings, hooks, nullptr, &error)) << error;
+    ASSERT_TRUE(gpu.syncHost(&error)) << error;
+    EXPECT_TRUE(gpu.usesGpu());
+
+    const SparseTileField& a = cpu.field();
+    const SparseTileField& b = gpu.field();
+    ASSERT_EQ(a.tileCount(), b.tileCount());
+    ASSERT_EQ(a.velocityTileCount(), b.velocityTileCount());
+    ASSERT_TRUE(a.topology().coords() == b.topology().coords());
+    ASSERT_TRUE(a.velocityTopology().coords() == b.velocityTopology().coords());
+    const int density = a.scalarFieldIndex(kPyroDensityField);
+    const std::size_t voxels = a.tileCount() * (std::size_t)kSparseTileVoxels;
+    EXPECT_LT(worstRelative(a.scalarData(density), b.scalarData(density), voxels, 1e-3), 1e-4);
+
+    // The pressure solves stop at a tolerance, not at one answer, so the velocity's floor is a
+    // hundredth of its peak.
+    const double peak = pyroMaxSpeed(a);
+    ASSERT_GT(peak, 0.);
+    const std::size_t faces = a.velocityTileCount() * (std::size_t)kSparseTileVoxels;
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_LT(worstRelative(a.velocityData(axis), b.velocityData(axis), faces, 1e-2 * peak), 1e-4) << "axis " << axis;
+    }
+    gpu.releaseGpu();
+#endif
 }

@@ -45,6 +45,13 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/GeoVDBConvert.h"
 
+#ifdef NATRON_HAVE_GPU
+#include <type_traits>
+
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#endif
+
 NATRON_NAMESPACE_ENTER
 
 struct PyroColliderFrame::Impl {
@@ -641,6 +648,182 @@ pyroRasterizeCollision(SparseTileField& field,
         }
     });
 } // pyroRasterizeCollision
+
+bool
+pyroAnyGroundPlane(const PyroGroundPlanes& planes)
+{
+    for (const PyroGroundPlane& p : planes) {
+        if (p.mode != PyroGroundPlaneMode::eOpen) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+pyroValidateGroundPlanes(const PyroGroundPlanes& planes)
+{
+    for (const PyroGroundPlane& p : planes) {
+        if ((p.mode != PyroGroundPlaneMode::eOpen) && !std::isfinite(p.coordinate)) {
+            throw std::invalid_argument("A ground plane's coordinate must be finite.");
+        }
+    }
+}
+
+void
+pyroApplyGroundPlanes(SparseTileField& field,
+                      const PyroGroundPlanes& planes,
+                      const PyroCollisionSettings& settings)
+{
+    pyroValidateGroundPlanes(planes);
+    if (!pyroAnyGroundPlane(planes)) {
+        return;
+    }
+    const int collision = field.scalarFieldIndex(kPyroCollisionField);
+    const int collisionVelocity = field.vectorFieldIndex(kPyroCollisionVelocityField);
+    if ((collision < 0) || (collisionVelocity < 0)) {
+        throw std::invalid_argument("The ground planes need the collision fields.");
+    }
+    const double band = (double)pyroCollisionBackground(field, settings);
+
+    const SparseTileTopology& topology = field.topology();
+    field.forEachTile([&](std::int32_t slot) {
+        float* d = field.scalarData(collision) + (std::size_t)slot * kSparseTileVoxels;
+        float* v = field.vectorData(collisionVelocity) + (std::size_t)slot * kSparseTileVoxels * 3;
+        const SparseTileCoord t = topology.coordOf(slot);
+        for (int x = 0; x < kSparseTileDim; ++x) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int z = 0; z < kSparseTileDim; ++z) {
+                    const SparseTileVec3d p = field.indexToWorld({ (double)(t.x * kSparseTileDim + x), (double)(t.y * kSparseTileDim + y),
+                                                                   (double)(t.z * kSparseTileDim + z) });
+                    double plane = std::numeric_limits<double>::infinity();
+                    for (std::size_t a = 0; a < 3; ++a) {
+                        if (planes[a].mode == PyroGroundPlaneMode::eClosedBelow) {
+                            plane = std::min(plane, p[a] - planes[a].coordinate);
+                        } else if (planes[a].mode == PyroGroundPlaneMode::eClosedAbove) {
+                            plane = std::min(plane, planes[a].coordinate - p[a]);
+                        }
+                    }
+                    const float clamped = (float)std::clamp(plane, -band, band);
+                    const int voxel = sparseTileVoxelOffset(x, y, z);
+                    if (clamped < d[voxel]) {
+                        d[voxel] = clamped;
+                        float* vv = v + (std::size_t)voxel * 3;
+                        vv[0] = vv[1] = vv[2] = 0.f;
+                    }
+                }
+            }
+        }
+    });
+} // pyroApplyGroundPlanes
+
+void
+pyroCorrectCollisions(SparseTileField& field,
+                      const std::vector<std::string>& names)
+{
+    const int collision = field.scalarFieldIndex(kPyroCollisionField);
+    if (collision < 0) {
+        return;
+    }
+    const std::size_t voxels = field.tileCount() * (std::size_t)kSparseTileVoxels;
+    const float* d = field.scalarData(collision);
+    for (const std::string& name : names) {
+        const int scalar = field.scalarFieldIndex(name);
+        if ((scalar >= 0) && (scalar != collision)) {
+            const float background = field.scalarBackground(scalar);
+            float* data = field.scalarData(scalar);
+            for (std::size_t i = 0; i < voxels; ++i) {
+                if (d[i] < 0.f) {
+                    data[i] = background;
+                }
+            }
+        }
+        const int vector = field.vectorFieldIndex(name);
+        if (vector >= 0) {
+            const SparseTileVec3f background = field.vectorBackground(vector);
+            float* data = field.vectorData(vector);
+            for (std::size_t i = 0; i < voxels; ++i) {
+                if (d[i] < 0.f) {
+                    std::copy(background.begin(), background.end(), data + i * 3);
+                }
+            }
+        }
+    }
+}
+
+#ifdef NATRON_HAVE_GPU
+
+namespace {
+
+constexpr std::uint32_t kCorrectThreads = 256;
+constexpr std::uint64_t kMaxGroupsX = 65535;
+
+// Mirrors PyroCollisionCorrectParams in pyro_collision.slang.
+struct PyroCollisionCorrectParams {
+    std::uint32_t tiles = 0;
+    std::uint32_t groupsX = 0;
+    std::uint32_t stride = 1;
+    float backgroundX = 0.f;
+    float backgroundY = 0.f;
+    float backgroundZ = 0.f;
+};
+
+static_assert(std::is_trivially_copyable<PyroCollisionCorrectParams>::value, "pushed to the GPU");
+static_assert(sizeof(PyroCollisionCorrectParams) == 24, "must match pyro_collision.slang");
+
+} // anonymous namespace
+
+gpu::GpuStatus
+pyroCorrectCollisionsGpu(gpu::GpuRecordContext& ctx,
+                         const SparseTileField& field,
+                         SparseTileFieldGpu& device,
+                         const std::vector<std::string>& names)
+{
+    const int collision = field.scalarFieldIndex(kPyroCollisionField);
+    if ((collision < 0) || (device.tileCount() == 0)) {
+        return {};
+    }
+    PyroCollisionCorrectParams p;
+    p.tiles = device.tileCount();
+    const std::uint64_t groups = std::max<std::uint64_t>(((std::uint64_t)p.tiles * kSparseTileVoxels + kCorrectThreads - 1) / kCorrectThreads, 1);
+    const std::uint64_t groupsX = std::min(groups, kMaxGroupsX);
+    p.groupsX = (std::uint32_t)groupsX;
+    const std::array<std::uint32_t, 3> threads = { (std::uint32_t)groupsX * kCorrectThreads, (std::uint32_t)((groups + groupsX - 1) / groupsX), 1u };
+
+    bool any = false;
+    const auto correct = [&](const gpu::GpuBuffer& target, std::uint32_t stride, const SparseTileVec3f& background) {
+        p.stride = stride;
+        p.backgroundX = background[0];
+        p.backgroundY = background[1];
+        p.backgroundZ = background[2];
+        any = true;
+
+        return ctx.dispatch(gpu::GpuKernelId::pyro_collision_correct, { &device.scalarData(collision), &target }, p, threads);
+    };
+    for (const std::string& name : names) {
+        const int scalar = field.scalarFieldIndex(name);
+        if ((scalar >= 0) && (scalar != collision)) {
+            const float background = field.scalarBackground(scalar);
+            if (gpu::GpuStatus s = correct(device.scalarData(scalar), 1, { background, background, background }); !s) {
+                return s;
+            }
+        }
+        const int vector = field.vectorFieldIndex(name);
+        if (vector >= 0) {
+            if (gpu::GpuStatus s = correct(device.vectorData(vector), 3, field.vectorBackground(vector)); !s) {
+                return s;
+            }
+        }
+    }
+    if (any) {
+        ctx.computeBarrier();
+    }
+
+    return {};
+} // pyroCorrectCollisionsGpu
+
+#endif // NATRON_HAVE_GPU
 
 PyroColliderCache::PyroColliderCache(std::size_t capacity)
     : _capacity(std::max<std::size_t>(capacity, 1))

@@ -166,6 +166,7 @@ pyroValidateStepSettings(const PyroStepSettings& settings)
     pyroValidateProjectSettings(settings.project);
     pyroValidateFieldSettings(settings.fields);
     pyroValidateCombustionSettings(settings.combustion);
+    pyroValidateGroundPlanes(settings.groundPlanes);
 }
 
 SparseTileField
@@ -305,6 +306,13 @@ PyroStepper::deviceStage(std::string* error)
 }
 
 bool
+PyroStepper::collisionIsCurrent(const PyroStepSettings& settings) const
+{
+    return _planesCurrent && (_planes == settings.groundPlanes) && (_planesBackground == pyroCollisionBackground(_field, settings.collision))
+        && (_planesTopology == _field.topology().identity());
+}
+
+bool
 PyroStepper::substep(const PyroStepSettings& settings,
                      const PyroStepHooks& hooks,
                      const PyroSubstep& sub,
@@ -313,8 +321,13 @@ PyroStepper::substep(const PyroStepSettings& settings,
 {
     const bool resize = !(settings.staticBounds && _bounded);
     const bool expand = settings.combustion.addExpansion && !settings.sourceOnly;
+    const bool planes = pyroAnyGroundPlane(settings.groundPlanes);
+    const bool collide = hooks.collision || planes;
+    if (!collide) {
+        _planesCurrent = false;
+    }
     int expansion = -1;
-    if (hooks.source || hooks.forces || resize || expand) {
+    if (hooks.source || hooks.collision || hooks.forces || resize || expand || (planes && !collisionIsCurrent(settings))) {
         if (!hostStage(error)) {
             return false;
         }
@@ -331,6 +344,19 @@ PyroStepper::substep(const PyroStepSettings& settings,
                 if (resetEntered && resized) {
                     resetEnteredTiles(_field, settings.resetFields);
                 }
+            }
+            if (hooks.collision || (planes && !collisionIsCurrent(settings))) {
+                _planesCurrent = false;
+                if (hooks.collision) {
+                    hooks.collision(_field, sub);
+                } else {
+                    pyroRasterizeCollision(_field, std::vector<PyroColliderFramePtr>(), settings.collision);
+                }
+                pyroApplyGroundPlanes(_field, settings.groundPlanes, settings.collision);
+                _planesCurrent = !hooks.collision;
+                _planes = settings.groundPlanes;
+                _planesBackground = pyroCollisionBackground(_field, settings.collision);
+                _planesTopology = _field.topology().identity();
             }
             if (expand) {
                 expansion = pyroApplyExpansion(_field, settings.combustion);
@@ -355,6 +381,11 @@ PyroStepper::substep(const PyroStepSettings& settings,
     if (expansion >= 0) {
         project.pressure.goalDivergenceField = expansion;
     }
+    if (collide) {
+        project.pressure.solidDistanceField = _field.scalarFieldIndex(kPyroCollisionField);
+        project.pressure.solidVelocityField = _field.vectorFieldIndex(kPyroCollisionVelocityField);
+    }
+    const bool correct = collide && settings.correctCollisions && !settings.correctFields.empty();
     const bool speed = settings.fields.calculateSpeed;
 #ifdef NATRON_HAVE_GPU
     if (_runtime) {
@@ -382,6 +413,9 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
         if (s) {
             s = pyroAdvectFieldsGpu(*ctx, _field, _device, sub.dt, settings.advect, names);
+        }
+        if (s && correct) {
+            s = pyroCorrectCollisionsGpu(*ctx, _field, _device, settings.correctFields);
         }
         if (s) {
             s = ctx->submitAndWait();
@@ -414,6 +448,9 @@ PyroStepper::substep(const PyroStepSettings& settings,
     try {
         const PyroSolveStats diffused = _fields.apply(_field, sub.dt, settings.fields, settings.combustion);
         pyroAdvectFields(_field, sub.dt, settings.advect, names);
+        if (correct) {
+            pyroCorrectCollisions(_field, settings.correctFields);
+        }
         const PyroProjectStats projected = _project.step(_field, sub.dt, settings.advect, project);
         if (speed) {
             pyroCalculateSpeed(_field);
@@ -456,6 +493,22 @@ PyroStepper::step(int frame,
             (void)fail(error, e.what());
 
             return PyroStepResult::eFailed;
+        }
+    }
+    if (hooks.collision || pyroAnyGroundPlane(settings.groundPlanes)) {
+        try {
+            pyroValidateCollisionSettings(settings.collision);
+        } catch (const std::invalid_argument& e) {
+            (void)fail(error, e.what());
+
+            return PyroStepResult::eFailed;
+        }
+        if ((_field.scalarFieldIndex(kPyroCollisionField) < 0) || (_field.vectorFieldIndex(kPyroCollisionVelocityField) < 0)) {
+            if (!hostStage(error)) {
+                return PyroStepResult::eFailed;
+            }
+            (void)pyroAddCollisionFields(_field, settings.collision);
+            _planesCurrent = false;
         }
     }
 

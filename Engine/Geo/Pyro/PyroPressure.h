@@ -276,9 +276,11 @@ void pyroMultigridProlongTile(const PyroMultigridLevel& fine,
  * the field's velocity topology, slot for slot. A cell is in the domain when its box overlaps an
  * active scalar tile and, with walls, lies inside them; every other cell is vacuum at pressure 0.
  *
- * Solids come from a solid-fraction scalar field sampled at cell centres: a face's weight is
- * 1 - max of its two cells' fractions, so a voxel fully inside a solid closes all six of its
- * faces and a voxelized solid is watertight. A domain cell whose faces all have weight 0 is solid.
+ * Solids come from a solid-fraction scalar field, a solid distance field or both, sampled at cell
+ * centres: a distance d, negative inside, reads as the fraction clamp(0.5 - d / h) of a cell of size
+ * h, and a cell takes the larger of its two fractions. A face's weight is 1 - max of its two cells'
+ * fractions, so a voxel fully inside a solid closes all six of its faces and a voxelized solid is
+ * watertight. A domain cell whose faces all have weight 0 is solid.
  * After the projection a face of weight w holds w (u - grad p) + (1 - w) u_solid, so the divergence
  * of the stored velocity is the one that was solved for.
  */
@@ -292,6 +294,7 @@ struct PyroPressureSettings {
     double timeStep = 1.;
     /** @brief Scalar field indices into the field, or -1 for none. */
     int solidFractionField = -1;
+    int solidDistanceField = -1;
     int goalDivergenceField = -1;
     /** @brief Vector field index of the solid velocity, or -1 for static solids. */
     int solidVelocityField = -1;
@@ -320,8 +323,8 @@ struct PyroPressureStats {
 /**
  * @brief The level-0 tables of one projection, in the field's velocity topology: what
  * PyroPressureSolver::project() hands the multigrid and what it builds the right-hand side and the
- * velocity update from. Reads the field's topology, solid fraction, goal divergence and solid
- * velocity, never its velocity.
+ * velocity update from. Reads the field's topology, solid fraction and distance, goal divergence
+ * and solid velocity, never its velocity.
  **/
 struct PyroPressureSystem {
     std::vector<std::uint8_t> cellTypes;

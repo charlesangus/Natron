@@ -43,6 +43,10 @@
 #include "Engine/GeoDetail.h"
 #include "Global/GlobalDefines.h"
 
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Geo/Sparse/SparseTileFieldGpu.h"
+#endif
+
 NATRON_NAMESPACE_ENTER
 
 /*
@@ -181,6 +185,58 @@ PyroColliderFramePtr pyroBuildColliderFrame(const GeoDetail& collider,
 void pyroRasterizeCollision(SparseTileField& field,
                             const std::vector<PyroColliderFramePtr>& colliders,
                             const PyroCollisionSettings& settings);
+
+enum class PyroGroundPlaneMode {
+    eOpen = 0,
+    // Solid below the coordinate along the plane's axis.
+    eClosedBelow,
+    eClosedAbove,
+};
+
+struct PyroGroundPlane {
+    PyroGroundPlaneMode mode = PyroGroundPlaneMode::eOpen;
+    // World units along the plane's axis.
+    double coordinate = 0.;
+
+    bool operator==(const PyroGroundPlane& o) const { return mode == o.mode && coordinate == o.coordinate; }
+
+    bool operator!=(const PyroGroundPlane& o) const { return !(*this == o); }
+};
+
+/** @brief The X, Y and Z ground planes, each across the other two axes. */
+typedef std::array<PyroGroundPlane, 3> PyroGroundPlanes;
+
+bool pyroAnyGroundPlane(const PyroGroundPlanes& planes);
+
+/** @brief Throws std::invalid_argument for a closed plane at a coordinate that is not finite. */
+void pyroValidateGroundPlanes(const PyroGroundPlanes& planes);
+
+/**
+ * @brief Folds the closed ground planes into the collision fields over the active tiles of
+ * @p field, which must hold them: each voxel keeps the smaller of its distance and its signed
+ * distance to each plane's solid side, clamped to the Bandwidth like a collider's, and a voxel a
+ * plane is nearest to takes the plane's velocity, 0.
+ **/
+void pyroApplyGroundPlanes(SparseTileField& field,
+                           const PyroGroundPlanes& planes,
+                           const PyroCollisionSettings& settings);
+
+/**
+ * @brief Sets each scalar or vector field named in @p names to its background in every voxel
+ * whose collision distance is negative. The velocity, on its own lattice, is left to the pressure
+ * solve; names of no scalar or vector field are skipped, and without a collision field nothing
+ * changes.
+ **/
+void pyroCorrectCollisions(SparseTileField& field,
+                           const std::vector<std::string>& names);
+
+#ifdef NATRON_HAVE_GPU
+/** @brief pyroCorrectCollisions() on the device copy, recorded into @p ctx, one dispatch per field. */
+gpu::GpuStatus pyroCorrectCollisionsGpu(gpu::GpuRecordContext& ctx,
+                                        const SparseTileField& field,
+                                        SparseTileFieldGpu& device,
+                                        const std::vector<std::string>& names);
+#endif
 
 /**
  * @brief Collider frames by collider, other frame and build settings, each built once and the

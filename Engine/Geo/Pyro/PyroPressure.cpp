@@ -1362,6 +1362,7 @@ pyroPressureSystem(const SparseTileField& field,
                    const PyroPressureSettings& settings)
 {
     checkField(settings.solidFractionField, field.scalarFieldCount(), "solid fraction");
+    checkField(settings.solidDistanceField, field.scalarFieldCount(), "solid distance");
     checkField(settings.goalDivergenceField, field.scalarFieldCount(), "goal divergence");
     checkField(settings.solidVelocityField, field.vectorFieldCount(), "solid velocity");
 
@@ -1370,7 +1371,10 @@ pyroPressureSystem(const SparseTileField& field,
     const std::size_t cells = tiles * kVoxels;
     const PyroMultigridWalls& walls = settings.walls;
     const CellSampler fraction(field, settings.solidFractionField);
+    const CellSampler distance(field, settings.solidDistanceField);
     const CellSampler goal(field, settings.goalDivergenceField);
+    const float hv = static_cast<float>(field.velocityVoxelSize());
+    const auto distanceFraction = [hv](float d) { return clamp01(0.5f - d / hv); };
 
     std::vector<std::uint8_t> domain(cells, 0);
     std::vector<float> solid(cells, 0.f);
@@ -1394,6 +1398,14 @@ pyroPressureSystem(const SparseTileField& field,
             fraction.tile(t, solid.data() + slot * kVoxels);
             for (std::size_t i = slot * kVoxels; i < (slot + 1) * kVoxels; ++i) {
                 solid[i] = clamp01(solid[i]);
+            }
+        }
+        if (distance.enabled()) {
+            std::array<float, kVoxels> d;
+            distance.tile(t, d.data());
+            float* s = solid.data() + slot * kVoxels;
+            for (std::size_t i = 0; i < kVoxels; ++i) {
+                s[i] = std::max(s[i], distanceFraction(d[i]));
             }
         }
         if (goal.enabled()) {
@@ -1448,8 +1460,15 @@ pyroPressureSystem(const SparseTileField& field,
                             w = 0.f;
                         } else {
                             float fm = 0.f;
-                            if (fraction.enabled()) {
-                                fm = below >= 0 ? solid[static_cast<std::size_t>(below)] : clamp01(fraction.at(m[0], m[1], m[2]));
+                            if (below >= 0) {
+                                fm = solid[static_cast<std::size_t>(below)];
+                            } else {
+                                if (fraction.enabled()) {
+                                    fm = clamp01(fraction.at(m[0], m[1], m[2]));
+                                }
+                                if (distance.enabled()) {
+                                    fm = std::max(fm, distanceFraction(distance.at(m[0], m[1], m[2])));
+                                }
                             }
                             w = 1.f - std::max(solid[self], fm);
                             if (w < 1.f && settings.solidVelocityField >= 0) {

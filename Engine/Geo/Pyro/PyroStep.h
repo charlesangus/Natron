@@ -28,11 +28,13 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
 #include "Engine/Geo/Pyro/PyroAdvect.h"
+#include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroCombustion.h"
 #include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroProject.h"
@@ -54,11 +56,13 @@ NATRON_NAMESPACE_ENTER
  * One frame of a pyro simulation on a SparseTileField: Global Substeps equal parts, each split
  * into as many substeps as the CFL condition asks for, up to Max Substeps. Every substep runs
  *
- *   source -> resize (the Bounds) -> expansion -> forces -> field updates -> advect the fields ->
- *   project the velocity -> speed
+ *   source -> resize (the Bounds) -> collision -> expansion -> forces -> field updates ->
+ *   advect the fields -> correct collisions -> project the velocity -> speed
  *
- * where source and forces are hooks the caller fills, and the fields are advected by the velocity
- * as it stands before the projection step advects it. The expansion is written on the host, from
+ * where source, collision and forces are hooks the caller fills, and the fields are advected by the
+ * velocity as it stands before the projection step advects it. With a collision hook or a closed
+ * ground plane the collision fields (PyroCollision.h) are written on the host every substep that
+ * needs it, and the projection takes them as its solid distance and solid velocity. The expansion is written on the host, from
  * the flame as sourced, because the projection reads its goal divergence from the host copy. Times are in seconds: a frame lasts
  * timeScale / framesPerSecond.
  */
@@ -101,6 +105,14 @@ struct PyroStepSettings {
     PyroProjectSettings project;
     PyroFieldSettings fields;
     PyroCombustionSettings combustion;
+    // The Bandwidth of the collision fields; the collision hook rasterizes with the rest.
+    PyroCollisionSettings collision;
+    // Folded into the collision field after the collision hook.
+    PyroGroundPlanes groundPlanes;
+    // After advection, the scalar and vector fields named in correctFields go back to their
+    // background inside the colliders.
+    bool correctCollisions = false;
+    std::vector<std::string> correctFields;
 };
 
 /** @brief Throws std::invalid_argument for settings no step can run with. */
@@ -118,6 +130,9 @@ struct PyroSubstep {
 struct PyroStepHooks {
     // Each runs on the host copy of the field, at every substep, when set.
     std::function<void(SparseTileField&, const PyroSubstep&)> source;
+    // After the resize: writes the collision fields over the active tiles, with
+    // pyroRasterizeCollision(). Setting it makes every substep a host stage.
+    std::function<void(SparseTileField&, const PyroSubstep&)> collision;
     std::function<void(SparseTileField&, const PyroSubstep&)> forces;
 #ifdef NATRON_HAVE_GPU
     // On the GPU only, after forces: records more forces on the device copy, the host field being
@@ -195,6 +210,7 @@ public:
 private:
     bool hostStage(std::string* error);
     bool deviceStage(std::string* error);
+    bool collisionIsCurrent(const PyroStepSettings& settings) const;
     bool substep(const PyroStepSettings& settings,
                  const PyroStepHooks& hooks,
                  const PyroSubstep& sub,
@@ -206,6 +222,12 @@ private:
     bool _hostCurrent = true;
     bool _deviceCurrent = false;
     bool _bounded = false;
+    // Whether the collision fields hold just the ground planes below, at that background, over the
+    // current tiles: with no collision hook they are only rewritten when that changes.
+    bool _planesCurrent = false;
+    PyroGroundPlanes _planes;
+    float _planesBackground = 0.f;
+    std::uint64_t _planesTopology = 0;
     PyroProjectStepper _project;
     PyroFieldStepper _fields;
 #ifdef NATRON_HAVE_GPU

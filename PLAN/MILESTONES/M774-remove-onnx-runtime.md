@@ -18,19 +18,19 @@ Deletes ONNX Runtime from the tree once M772 - ncnn Inference Backend runs every
 
 ## Phase 774.1: Remove
 
-- [ ] M774.P1.T1 — Remove ORT from the engine and Preferences
+- [x] M774.P1.T1 — Remove ORT from the engine and Preferences
   - files: `Engine/Ai/OrtLoader.h`/`.cpp`, `Engine/Ai/OrtBackend.cpp`, `Engine/Ai/InferenceBackend.cpp`, `Engine/Ai/InferenceSession.cpp`, `Global/Enums.h`, `Engine/Settings.cpp`/`.h`, `Gui/AiModelsPage.cpp`, `Engine/CMakeLists.txt`
   - approach: delete the ORT backend and loader (OpenVINO has no ORT dependency). In `InferenceBackend.cpp`'s `forModel`, remove only the ORT interim branch; keep the `InferenceBackend` interface and whatever M773 - OpenVINO CPU Backend routes through it. Remove ORT-only enum values (CUDA, MIGraphX, ROCm) and their knob entries, but leave `eAiDeviceOpenvino` to M773, so the AI Device choices end as Auto, CPU, Vulkan; `resolveAiDevice` maps any unknown stored value to Auto. Remove `aiOrtLibraryPath`. `grep -rn -i "onnx\|\bort\b\|OrtLoader" Engine Gui Global` must then list nothing but comments that are wrong and get fixed.
   - verify: the grep; syntax-check on touched TUs.
   - size: M
 
-- [ ] M774.P1.T2 — Remove ORT from the build, bundle and CI caches
+- [x] M774.P1.T2 — Remove ORT from the build, bundle and CI caches
   - files: `tools/ci/local/fetch-assets.sh`, `CMakeLists.txt` (~143-152), `Tests/CMakeLists.txt` (~430), `tools/release/stage-bundle.sh` (~535-547), `.github/workflows/{ci,nightly,release,remote-build}.yml`, `tools/ai/install-ort-gpu.sh` (delete)
   - approach: delete the ORT pins, stamp, unpack block and `--check-pins` entry; delete the CMake root/target and test dir variable; delete the staging block; drop `build/assets/onnxruntime` from every cache `path:` list. If M775 - Build Download Mirror is on main, drop ORT's entry from its pins file too.
   - verify: `grep -rn -i onnxruntime tools CMakeLists.txt Tests/CMakeLists.txt .github` lists only `tools/ai/` conversion scripts; `bash -n` on the edited scripts.
   - size: M
 
-- [ ] M774.P1.T3 — Remove ORT tests, fixtures and docs
+- [x] M774.P1.T3 — Remove ORT tests, fixtures and docs
   - files: `Tests/OrtLoader_Test.cpp`, `Tests/OrtTelemetry_Test.cpp`, `Tests/CMakeLists.txt` (test list ~249-259), `Tests/AiTestSupport.h`, ORT-only `.dtmodel` fixtures, `tools/ai/make-test-models.py`, `Engine/Ai/README.md`, user docs mentioning ONNX Runtime (grep `Documentation/`)
   - approach: delete ORT-only tests and fixtures, but keep every `.onnx` fixture and `make-test-models.py`'s ONNX output (OpenVINO tests read them); drop only ORT-specific branches of `make-test-models.py`; rewrite README/doc sections to describe ncnn (devices, model packages), no history narration.
   - verify: `git ls-files Tests | grep -i -e ortloader -e orttelemetry` is empty and the `.onnx` fixtures are still tracked; doc build (if the docs CI job exists) passes at the gate.
@@ -41,3 +41,4 @@ Deletes ONNX Runtime from the tree once M772 - ncnn Inference Backend runs every
 ## Decisions
 
 - 2026-12-07 — Keep the `.onnx` fixtures and `make-test-models.py`'s ONNX output, leave `eAiDeviceOpenvino` to M773, reduce devices to Auto/CPU/Vulkan, and remove only the ORT interim branch in `forModel`: OpenVINO becomes the CPU engine reading `.onnx` directly and has no ORT dependency (inbox, /cat-plan drain).
+- 2026-12-09 — Implemented in ed4b73ad61 (verify greps pass; build pending). ONNX packages (SEA-RAFT flow, the segmentation decoder fallback) run on OpenVINO whatever the AI Device; AI Device = Auto, CPU, Vulkan, unknown → Auto. Tests retargeted to OpenVINO/ncnn; deleted: OrtLoader/OrtTelemetry tests, the CUDA-provider fallback test, and the two ORT mid-run abort / thread-share tests (OpenVINO tests already cover abort and CPU queueing). The no-network check now expects OpenVINO loaded (`check-no-network.sh --expect-ai`). Leftovers being removed: the unread AiGraphOptimization setting and the unused slow-loop.onnx fixture; ncnn and OpenVINO licence entries added.

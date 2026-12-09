@@ -50,8 +50,9 @@ Decoders, per model, into <out>/decoders/<id>/:
 Package, per model, from the encoders and decoders parts' outputs (both must have status ok):
   Writes <out>/packages/<id>.dtmodel, a zip of encoder.onnx, decoder.onnx, config.json,
   prompt_encoder.bin (SAM) and whatever LICENSE/README/COPYING files the shipped package carries,
-  with sorted members, fixed timestamps and permissions and one compression level, so the same inputs
-  give the same bytes (checked by building it twice unless --no-repeat). Also writes
+  all under <id>/, with sorted members, fixed timestamps and permissions and one compression level,
+  so the same inputs give the same bytes (checked by building it twice unless --no-repeat); see
+  reexport/package_zip.py, which repack-dtmodel.py shares. Also writes
   <out>/reexport-manifest.json in the source manifest's schema (2 only) with `url` a file:// path to
   the package, sha256 and size filled, which convert-ncnn-models.py --manifest and
   bench-inference.py --manifest take as they are. golden-prompts.json stays out of the package.
@@ -69,13 +70,11 @@ import json
 import os
 import re
 import shutil
-import stat
 import sys
 import time
 import urllib.parse
 import urllib.request
 import warnings
-import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -154,6 +153,7 @@ def load_file_module(name, path):
 convert = load_file_module("convert_ncnn_models", HERE / "convert-ncnn-models.py")
 bench = load_file_module("bench_inference", HERE / "bench-inference.py")
 rank4 = load_file_module("reexport_rank4", HERE / "reexport" / "rank4.py")
+package_zip = load_file_module("reexport_package_zip", HERE / "reexport" / "package_zip.py")
 
 
 def check_versions():
@@ -1401,31 +1401,7 @@ def write_decoder_report(out):
     return md
 
 
-ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 EXTRA_FILE_PREFIXES = ("LICENSE", "README", "COPYING")
-
-
-def write_zip(path, members):
-    """Writes members ({name: Path}) as a zip whose bytes depend only on the names and contents."""
-    with open(path, "wb") as raw, zipfile.ZipFile(raw, "w") as z:
-        for name in sorted(members):
-            info = zipfile.ZipInfo(name, date_time=ZIP_TIME)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.create_system = 3
-            info.external_attr = (stat.S_IFREG | 0o644) << 16
-            with open(members[name], "rb") as src, z.open(info, "w", force_zip64=True) as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
-
-
-def check_zip(path, members):
-    with zipfile.ZipFile(path) as z:
-        if z.testzip() is not None:
-            raise RuntimeError("%s fails its CRC check" % path.name)
-        if sorted(z.namelist()) != sorted(members):
-            raise RuntimeError("%s holds %s, want %s" % (path.name, z.namelist(), sorted(members)))
-        for name, src in members.items():
-            if hashlib.sha256(z.read(name)).hexdigest() != convert.sha256_file(src):
-                raise RuntimeError("%s: %s differs from its source" % (path.name, name))
 
 
 def stage_failures(args, model_id):
@@ -1463,12 +1439,12 @@ def run_package(model_id, args, upstreams, rep):
     pkg_dir = args.out / "packages"
     pkg_dir.mkdir(parents=True, exist_ok=True)
     target = pkg_dir / (model_id + ".dtmodel")
-    write_zip(target, members)
-    check_zip(target, members)
+    package_zip.write_package(target, model_id, members)
+    package_zip.check_package(target, model_id, members)
     digest = convert.sha256_file(target)
     if args.repeat:
         again = pkg_dir / (model_id + ".repeat.tmp")
-        write_zip(again, members)
+        package_zip.write_package(again, model_id, members)
         same = convert.sha256_file(again) == digest
         again.unlink()
         rep["deterministic"] = same

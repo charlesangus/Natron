@@ -123,6 +123,12 @@ isNcnnBinFile(const std::string& name)
     return hasSuffix(name, ".ncnn.bin");
 }
 
+bool
+isModelDataFile(const std::string& name)
+{
+    return hasSuffix(name, ".bin") && !isNcnnBinFile(name);
+}
+
 std::string
 modelFilesProblem(const std::vector<std::string>& files)
 {
@@ -140,8 +146,8 @@ modelFilesProblem(const std::vector<std::string>& files)
             if (found == files.begin() + static_cast<std::ptrdiff_t>(i)) {
                 return "\"" + file + "\" has no \"" + param + "\" before it";
             }
-        } else if (!isOnnxModelFile(file)) {
-            return "\"" + file + "\" is not an .onnx, .ncnn.param or .ncnn.bin file";
+        } else if (!isOnnxModelFile(file) && !isModelDataFile(file)) {
+            return "\"" + file + "\" is not an .onnx, .ncnn.param, .ncnn.bin or .bin data file";
         }
     }
 
@@ -296,6 +302,30 @@ sha256OfFile(const std::string& path)
     }
 
     return hash.result().toHex().toStdString();
+}
+
+void
+writeInstallRecord(const std::string& packageDirectory,
+                   const std::string& sha256)
+{
+    const std::filesystem::path path = std::filesystem::path(packageDirectory) / kInstallRecordName;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << sha256 << '\n';
+    out.close();
+    if (!out) {
+        throw ModelPackageError("cannot write " + path.string());
+    }
+}
+
+std::string
+readInstallRecord(const std::string& packageDirectory)
+{
+    QFile file(QString::fromStdString((std::filesystem::path(packageDirectory) / kInstallRecordName).string()));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return std::string();
+    }
+
+    return file.read(256).trimmed().toStdString();
 }
 
 NATRON_NAMESPACE_EXIT

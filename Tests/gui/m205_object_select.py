@@ -57,12 +57,14 @@ try:
     with open(os.path.join(gt.ROOT, "Engine", "Ai", "data", "ai_models.json")) as f:
         manifest = json.load(f)
 
+    fixture_sha256 = "0" * 64
+
     def fixture_entry(model_id, name):
         return {
             "id": model_id, "task": "mask-object", "name": name,
             "packages": {"onnx": {"package": model_id, "files": ["encoder.onnx", "decoder.onnx"],
                                   "url": "file://" + os.path.join(work, model_id + ".dtmodel"),
-                                  "sha256": "0" * 64, "size": 1}},
+                                  "sha256": fixture_sha256, "size": 1}},
             "weightsLicence": "MIT", "trainingDataLicence": "none",
             "osaid": "Open Source AI", "cardUrl": "https://example.invalid/card", "default": False,
         }
@@ -107,6 +109,8 @@ try:
         for part in ("encoder", "decoder"):
             shutil.copyfile(os.path.join(gt.FIXTURES, "ai", "%s-%s.onnx" % (prefix, part)),
                             os.path.join(folder, part + ".onnx"))
+        with open(os.path.join(folder, ".installed"), "w") as f:
+            f.write(fixture_sha256 + "\n")
         return folder
 
     def write_still(path):

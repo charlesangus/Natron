@@ -259,6 +259,8 @@ try:
         for part in ("encoder", "decoder"):
             shutil.copyfile(os.path.join(gt.FIXTURES, "ai", "seg-segnext-%s.onnx" % part),
                             os.path.join(folder, part + ".onnx"))
+        with open(os.path.join(folder, ".installed"), "w") as f:
+            f.write(PACKAGES[model_id]["onnx"]["sha256"] + "\n")
 
     def gui_widget():
         found = gt.widgets_of("Gui")

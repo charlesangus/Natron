@@ -106,8 +106,8 @@
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-tiny.dtmodel",
-      "sha256": "e8e44ff73deae6620916dd5e60424a5f6bf5228617cfdf578566260cc288a419",
-      "size": 143729624,
+      "sha256": "78ac12b0a0c7fb3b985d0e06f94c284faf9b3a99b4ae650f704509d597b8a288",
+      "size": 143729808,
       "weightsLicence": "Apache-2.0",
       "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
       "osaid": "Open Weights",
@@ -125,8 +125,8 @@
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-small.dtmodel",
-      "sha256": "61c0be79ce6e513d37e9b79539028f628695b9470252ff328a76631222f26cd4",
-      "size": 170076074,
+      "sha256": "8dde64a63eff137921641ee3a803758f962b79d5a44f90c96cb85a0c16d2d9c1",
+      "size": 170076266,
       "weightsLicence": "Apache-2.0",
       "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
       "osaid": "Open Weights",
@@ -144,8 +144,8 @@
         "prompt_encoder.bin"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-base-plus.dtmodel",
-      "sha256": "7ea93d87cf843a21271970ab35700327da5edd6e3da2a6de0baf0de7f76472ab",
-      "size": 303012411,
+      "sha256": "89ded35bf9cea8bf79ceebdb4ec9698536e1b5d11f962a080bb34dd5c5dd4d24",
+      "size": 303012635,
       "weightsLicence": "Apache-2.0",
       "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
       "osaid": "Open Weights",
@@ -162,8 +162,8 @@
         "decoder.onnx"
       ],
       "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-segnext-b2hq.dtmodel",
-      "sha256": "3eefe471c4d5b1170306d8f578fd0b0c9abc922b8b2b62cff46a6e9faedf6fcf",
-      "size": 422678578,
+      "sha256": "83ed61aeca956509eb1347d425171fb4baa71cd51a894a502a66de7ab8560dd7",
+      "size": 422678728,
       "weightsLicence": "MIT",
       "trainingDataLicence": "COCO: CC BY 4.0; LVIS: CC BY 4.0; HQSeg-44K: mixed (see datasets)",
       "osaid": "Open Source AI",

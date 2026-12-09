@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -53,6 +54,16 @@ touch(const std::filesystem::path& path)
 {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream(path) << "x";
+}
+
+// The record the downloader writes once it has unpacked a verified package; resolve() wants it.
+void
+recordInstall(const ModelRegistry& registry,
+              const AiModelEntry& entry,
+              AiModelFormat format)
+{
+    const AiModelPackageRef& package = *entry.package(format);
+    writeInstallRecord(registry.packageDirectory(package), package.sha256);
 }
 
 QJsonObject
@@ -154,15 +165,19 @@ TEST(AiModelRegistry, BuiltinManifestParses)
 
     EXPECT_EQ(registry.sourceTag(), "release-5.6.0");
     ASSERT_EQ(registry.models().size(), 13u);
+    // Only the NIND models still run darktable-ai's own ONNX package; every other model's comes re-exported.
+    const std::set<std::string> darktableOnnx { "denoise-nind", "rawdenoise-nind-bayer", "rawdenoise-nind-linear" };
+    const std::string natron = "https://github.com/charlesangus/natron-models/releases/download/";
     for (const AiModelEntry& entry : registry.models()) {
         SCOPED_TRACE(entry.id);
         EXPECT_TRUE(entry.package(AiModelFormat::eOnnx) != nullptr);
+        const bool fromDarktable = darktableOnnx.count(entry.id) == 1;
         for (const auto& ref : entry.packages) {
             const AiModelPackageRef& package = ref.second;
             SCOPED_TRACE(std::string(aiModelFormatName(ref.first)));
-            const std::string origin = (ref.first == AiModelFormat::eNcnn) ? "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/"
-                : (entry.task == AiModelTask::eOpticalFlow)                ? "https://github.com/charlesangus/natron-models/releases/download/ai-models-1/"
-                                                                           : "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/";
+            const std::string origin = (ref.first == AiModelFormat::eNcnn) ? natron + (fromDarktable ? "ncnn-models-1/" : "ncnn-models-2/")
+                : fromDarktable                                            ? "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/"
+                                                                           : natron + "ncnn-models-2/";
             EXPECT_EQ(package.url, origin + package.package + ".dtmodel");
             EXPECT_FALSE(package.files.empty());
             EXPECT_TRUE(modelFilesProblem(package.files).empty());
@@ -179,24 +194,45 @@ TEST(AiModelRegistry, PublishedModelsHaveNcnnPackagesAndAllHaveOnnx)
 {
     const ModelRegistry registry(ModelRegistry::builtinManifest(), "/nonexistent");
 
-    const std::set<std::string> ncnn { "denoise-nind", "rawdenoise-nind-bayer", "rawdenoise-nind-linear", "upscale-bsrgan-x4" };
     for (const AiModelEntry& entry : registry.models()) {
         SCOPED_TRACE(entry.id);
         const AiModelPackageRef* onnx = entry.package(AiModelFormat::eOnnx);
         ASSERT_TRUE(onnx != nullptr);
+        std::vector<std::string> onnxGraphs, onnxData;
         for (const std::string& file : onnx->files) {
-            EXPECT_TRUE(isOnnxModelFile(file));
+            EXPECT_TRUE(isOnnxModelFile(file) || isModelDataFile(file));
+            (isOnnxModelFile(file) ? onnxGraphs : onnxData).push_back(file);
         }
         const AiModelPackageRef* ncnnRef = entry.package(AiModelFormat::eNcnn);
-        EXPECT_EQ(ncnn.count(entry.id) == 1, ncnnRef != nullptr);
+        EXPECT_EQ(entry.task != AiModelTask::eOpticalFlow, ncnnRef != nullptr);
         if (ncnnRef) {
+            // Every ncnn graph has its ONNX counterpart at the same position, and both carry the same data files.
+            EXPECT_TRUE(modelFilesProblem(ncnnRef->files).empty());
+            std::vector<std::string> ncnnGraphs, ncnnData;
             for (const std::string& file : ncnnRef->files) {
                 EXPECT_FALSE(isOnnxModelFile(file));
+                if (isNcnnParamFile(file)) {
+                    ncnnGraphs.push_back(file.substr(0, file.size() - std::string(".ncnn.param").size()) + ".onnx");
+                } else if (isModelDataFile(file)) {
+                    ncnnData.push_back(file);
+                }
             }
-            EXPECT_FALSE(ncnnRef->fp16);
-            EXPECT_FALSE(ncnnRef->fp16Storage);
+            EXPECT_EQ(ncnnGraphs, onnxGraphs);
+            EXPECT_EQ(ncnnData, onnxData);
         }
     }
+    const AiModelEntry* nind = registry.find("denoise-nind");
+    ASSERT_TRUE(nind != nullptr);
+    EXPECT_FALSE(nind->package(AiModelFormat::eNcnn)->fp16);
+    EXPECT_FALSE(nind->package(AiModelFormat::eNcnn)->fp16Storage);
+    const AiModelEntry* realplksr = registry.find("upscale-realplksr-x2");
+    ASSERT_TRUE(realplksr != nullptr);
+    EXPECT_TRUE(realplksr->package(AiModelFormat::eNcnn)->fp16);
+    EXPECT_TRUE(realplksr->package(AiModelFormat::eNcnn)->fp16Storage);
+    const AiModelEntry* samTiny = registry.find("mask-object-sam21-tiny");
+    ASSERT_TRUE(samTiny != nullptr);
+    EXPECT_FALSE(samTiny->package(AiModelFormat::eNcnn)->fp16);
+    EXPECT_TRUE(samTiny->package(AiModelFormat::eNcnn)->fp16Storage);
     const AiModelEntry* bsrgan = registry.find("upscale-bsrgan-x4");
     ASSERT_TRUE(bsrgan != nullptr);
     ASSERT_TRUE(bsrgan->package(AiModelFormat::eNcnn) != nullptr);
@@ -206,6 +242,9 @@ TEST(AiModelRegistry, PublishedModelsHaveNcnnPackagesAndAllHaveOnnx)
     ASSERT_TRUE(bsrganX2 != nullptr);
     EXPECT_EQ(bsrgan->package(AiModelFormat::eOnnx)->package, bsrganX2->package(AiModelFormat::eOnnx)->package);
     EXPECT_NE(bsrgan->package(AiModelFormat::eNcnn)->package, bsrganX2->package(AiModelFormat::eOnnx)->package);
+    ASSERT_TRUE(bsrganX2->package(AiModelFormat::eNcnn) != nullptr);
+    EXPECT_EQ(bsrganX2->package(AiModelFormat::eNcnn)->package, bsrgan->package(AiModelFormat::eNcnn)->package);
+    EXPECT_EQ(bsrganX2->package(AiModelFormat::eNcnn)->files, (std::vector<std::string> { "model_x2.ncnn.param", "model_x2.ncnn.bin" }));
     EXPECT_EQ(bsrgan->downloadSize(), bsrgan->package(AiModelFormat::eOnnx)->size + bsrgan->package(AiModelFormat::eNcnn)->size);
 }
 
@@ -221,6 +260,7 @@ TEST(AiModelRegistry, NcnnResolutionOpensTheParamFile)
     const std::filesystem::path package(registry.packageDirectory(*entry->package(AiModelFormat::eNcnn)));
     touch(package / "config.json");
     touch(package / "model_bayer.ncnn.param");
+    recordInstall(registry, *entry, AiModelFormat::eNcnn);
 
     // The weights are absent.
     EXPECT_EQ(registry.resolve("rawdenoise-nind-bayer", AiModelFormat::eNcnn).status, AiModelStatus::eMissing);
@@ -237,6 +277,7 @@ TEST(AiModelRegistry, NcnnResolutionOpensTheParamFile)
     const std::filesystem::path onnx(registry.packageDirectory(*entry->package(AiModelFormat::eOnnx)));
     touch(onnx / "config.json");
     touch(onnx / "model_bayer.onnx");
+    recordInstall(registry, *entry, AiModelFormat::eOnnx);
     const AiModelResolution installed = registry.resolve("rawdenoise-nind-bayer");
     EXPECT_EQ(installed.status, AiModelStatus::eInstalled);
     // With AI disabled ncnn finds no GPU, so the model runs in its ONNX format.
@@ -271,6 +312,29 @@ TEST(AiModelRegistry, ByTask)
     EXPECT_EQ(registry.byTask(AiModelTask::eUpscale2x), (std::vector<std::string> { "upscale-realplksr-x2", "upscale-bsrgan-x2" }));
     EXPECT_EQ(registry.byTask(AiModelTask::eUpscale4x), (std::vector<std::string> { "upscale-realplksr-x4", "upscale-bsrgan-x4" }));
     EXPECT_EQ(registry.byTask(AiModelTask::eOpticalFlow), (std::vector<std::string> { "optical-flow-searaft-m" }));
+
+    // Every model offered for a task runs in both formats, except flow, which has no ncnn conversion yet.
+    for (AiModelTask task : { AiModelTask::eMaskObject, AiModelTask::eDenoise, AiModelTask::eDenoiseRawBayer,
+                              AiModelTask::eDenoiseLinear, AiModelTask::eUpscale2x, AiModelTask::eUpscale4x, AiModelTask::eOpticalFlow }) {
+        for (const std::string& id : registry.byTask(task)) {
+            SCOPED_TRACE(id);
+            const AiModelEntry* entry = registry.find(id);
+            ASSERT_TRUE(entry != nullptr);
+            EXPECT_TRUE(entry->package(AiModelFormat::eOnnx) != nullptr);
+            EXPECT_EQ(entry->package(AiModelFormat::eNcnn) != nullptr, task != AiModelTask::eOpticalFlow);
+        }
+    }
+    for (const std::string& id : registry.byTask(AiModelTask::eMaskObject)) {
+        SCOPED_TRACE(id);
+        const bool sam = id.find("sam21") != std::string::npos;
+        for (AiModelFormat format : { AiModelFormat::eOnnx, AiModelFormat::eNcnn }) {
+            const std::vector<std::string>& files = registry.find(id)->package(format)->files;
+            EXPECT_EQ(std::count(files.begin(), files.end(), std::string("prompt_encoder.bin")), sam ? 1 : 0);
+        }
+    }
+    const AiModelEntry* searaft = registry.find("optical-flow-searaft-m");
+    ASSERT_TRUE(searaft != nullptr);
+    EXPECT_EQ(searaft->package(AiModelFormat::eOnnx)->files, (std::vector<std::string> { "model_i2.onnx", "model_i4.onnx", "model_i8.onnx" }));
 
     const AiModelEntry* mask = registry.defaultFor(AiModelTask::eMaskObject);
     ASSERT_TRUE(mask != nullptr);
@@ -336,6 +400,7 @@ TEST(AiModelRegistry, ResolvesPerFormat)
     touch(models / "pa.ncnn" / "config.json");
     touch(models / "pa.ncnn" / "model.ncnn.param");
     touch(models / "pa.ncnn" / "model.ncnn.bin");
+    recordInstall(registry, *registry.find("a"), AiModelFormat::eNcnn);
 
     const AiModelResolution ncnn = registry.resolve("a", AiModelFormat::eNcnn);
     EXPECT_EQ(ncnn.status, AiModelStatus::eInstalled);
@@ -358,6 +423,7 @@ TEST(AiModelRegistry, ResolvesPerFormat)
 
     touch(models / "pa" / "config.json");
     touch(models / "pa" / "model.onnx");
+    recordInstall(registry, *registry.find("a"), AiModelFormat::eOnnx);
     EXPECT_EQ(registry.resolve("a").status, AiModelStatus::eInstalled);
     EXPECT_EQ(registry.resolve("a", AiModelFormat::eOnnx).status, AiModelStatus::eInstalled);
 
@@ -379,6 +445,7 @@ TEST(AiModelRegistry, ResolvesInstalledMissingAndUnknown)
     const std::filesystem::path package = models / "upscale-realplksr";
     touch(package / "config.json");
     touch(package / "model_x2.onnx");
+    recordInstall(registry, *registry.find("upscale-realplksr-x2"), AiModelFormat::eOnnx);
 
     const AiModelResolution installed = registry.resolve("upscale-realplksr-x2");
     EXPECT_EQ(installed.status, AiModelStatus::eInstalled);
@@ -402,10 +469,73 @@ TEST(AiModelRegistry, ResolvesInstalledMissingAndUnknown)
     EXPECT_TRUE(unknown.entry == nullptr);
 }
 
+TEST(AiModelRegistry, DataFilesCountTowardsInstalledButAreNotOpened)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path models(tmp.path().toStdString());
+    const ModelRegistry registry(ModelRegistry::builtinManifest(), models.string());
+    const AiModelEntry* entry = registry.find("mask-object-sam21-tiny");
+    ASSERT_TRUE(entry != nullptr);
+
+    const std::filesystem::path onnx(registry.packageDirectory(*entry->package(AiModelFormat::eOnnx)));
+    touch(onnx / "config.json");
+    touch(onnx / "encoder.onnx");
+    touch(onnx / "decoder.onnx");
+    recordInstall(registry, *entry, AiModelFormat::eOnnx);
+    EXPECT_EQ(registry.resolve("mask-object-sam21-tiny", AiModelFormat::eOnnx).status, AiModelStatus::eMissing);
+
+    touch(onnx / "prompt_encoder.bin");
+    const AiModelResolution resolved = registry.resolve("mask-object-sam21-tiny", AiModelFormat::eOnnx);
+    EXPECT_EQ(resolved.status, AiModelStatus::eInstalled);
+    EXPECT_EQ(resolved.files, (std::vector<std::string> { (onnx / "encoder.onnx").string(), (onnx / "decoder.onnx").string() }));
+
+    const std::filesystem::path ncnn(registry.packageDirectory(*entry->package(AiModelFormat::eNcnn)));
+    EXPECT_EQ(registry.resolve("mask-object-sam21-tiny", AiModelFormat::eNcnn).files,
+              (std::vector<std::string> { (ncnn / "encoder.ncnn.param").string(), (ncnn / "decoder.ncnn.param").string() }));
+    EXPECT_EQ(aiOnnxCounterpart(*entry, (ncnn / "decoder.ncnn.param").string()), (onnx / "decoder.onnx").string());
+    EXPECT_EQ(aiOnnxCounterpart(*entry, (ncnn / "prompt_encoder.bin").string()), std::string());
+}
+
+TEST(AiModelRegistry, InstalledNeedsARecordOfTheManifestsSha256)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path models(tmp.path().toStdString());
+    QJsonObject package = onnxPackage();
+    const std::string sha256(64, 'a');
+    package.insert(QStringLiteral("sha256"), QString::fromStdString(sha256));
+    const ModelRegistry registry(manifest(QJsonArray { validEntry("a", QJsonObject { { QStringLiteral("onnx"), package } }) }), models.string());
+
+    const std::filesystem::path directory = models / "pa";
+    touch(directory / "config.json");
+    touch(directory / "model.onnx");
+    EXPECT_EQ(readInstallRecord(directory.string()), std::string());
+    EXPECT_EQ(registry.resolve("a").status, AiModelStatus::eMissing) << "no record";
+    EXPECT_EQ(registry.status("a"), AiModelStatus::eMissing);
+
+    writeInstallRecord(directory.string(), std::string(64, 'b'));
+    EXPECT_EQ(registry.resolve("a").status, AiModelStatus::eMissing) << "another release's package";
+    EXPECT_EQ(registry.status("a"), AiModelStatus::eMissing);
+
+    writeInstallRecord(directory.string(), sha256);
+    EXPECT_EQ(readInstallRecord(directory.string()), sha256);
+    EXPECT_EQ(registry.resolve("a").status, AiModelStatus::eInstalled);
+    EXPECT_EQ(registry.status("a"), AiModelStatus::eInstalled);
+
+    std::ofstream(directory / kInstallRecordName) << "  " << sha256 << "\r\n";
+    EXPECT_EQ(registry.resolve("a").status, AiModelStatus::eInstalled) << "whitespace around the digest";
+
+    std::filesystem::remove(directory / kInstallRecordName);
+    EXPECT_EQ(registry.resolve("a").status, AiModelStatus::eMissing);
+}
+
 TEST(AiModelRegistry, RefusesMalformedManifests)
 {
     EXPECT_NO_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }), "/nonexistent"));
     EXPECT_NO_THROW(ModelRegistry(manifest(QJsonArray { validEntry("a", bothFormats()) }), "/nonexistent"));
+    EXPECT_NO_THROW(ModelRegistry(manifestWithPackage("onnx", "files", QJsonArray { QStringLiteral("model.onnx"), QStringLiteral("weights.bin") }), "/nonexistent"));
+    EXPECT_NO_THROW(ModelRegistry(manifestWithPackage("ncnn", "files", QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin"), QStringLiteral("weights.bin") }), "/nonexistent"));
     EXPECT_THROW(ModelRegistry("not json", "/nonexistent"), ModelRegistryError);
     EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 1), "/nonexistent"), ModelRegistryError);
     EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 2), "/nonexistent"), ModelRegistryError);

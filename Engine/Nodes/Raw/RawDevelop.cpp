@@ -73,10 +73,21 @@ namespace {
     const double kBackdropMargin = 30.;
     const double kBackdropHeader = 40.;
 
+    /**
+     * @brief How the chain's nodes are created: in the interface, as ordinary nodes the user sees
+     * at a place in the node graph, or headless, with no node interface and, with outOfProject,
+     * as internal nodes that are neither listed in the project's file nor saved.
+     **/
+    struct CreationMode {
+        bool headless = false;
+        bool outOfProject = false;
+    };
+
     NodePtr
     createChainNode(const AppInstancePtr& app,
                     const NodeCollectionPtr& group,
                     const char* pluginID,
+                    const CreationMode& mode,
                     double x,
                     double y)
     {
@@ -86,8 +97,13 @@ namespace {
         args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
         args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
         args.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
-        args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, x, 0);
-        args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, y, 1);
+        if (mode.headless) {
+            args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+            args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, mode.outOfProject);
+        } else {
+            args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, x, 0);
+            args.setProperty<double>(kCreateNodeArgsPropNodeInitialPosition, y, 1);
+        }
 
         return app->createNode(args);
     }
@@ -131,12 +147,57 @@ namespace {
 
         return PLUGINID_NATRON_RAWDEMOSAIC;
     }
+
+    struct ChainStep {
+        const char* pluginID;
+        NodePtr Chain::* member;
+    };
+
+    // The develop nodes for read, in the order they connect, with the demosaic and denoise the
+    // preferences ask for.
+    std::vector<ChainStep>
+    chainSteps(const NodePtr& read)
+    {
+        const char* demosaicID = demosaicPluginID(read);
+        std::vector<ChainStep> steps = {
+            { PLUGINID_NATRON_RAWPREPARE, &Chain::prepare },
+            { PLUGINID_NATRON_RAWTEMPERATURE, &Chain::temperature },
+            { PLUGINID_NATRON_RAWHIGHLIGHTS, &Chain::highlights },
+            { demosaicID, &Chain::demosaic },
+        };
+        // darktable's pipe runs denoise (profiled) on camera RGB, after demosaic and before colorin.
+        // RawNeuralDenoise already denoises, so a second denoise would only soften its result.
+        const bool neuralDemosaic = std::string(demosaicID) == PLUGINID_NATRON_RAWNEURALDENOISE;
+        if (!neuralDemosaic && appPTR->getCurrentSettings()->isDevelopRawDenoiseEnabled()) {
+            steps.push_back({ PLUGINID_NATRON_DENOISEPROFILED, &Chain::denoise });
+        }
+        steps.push_back({ PLUGINID_NATRON_RAWINPUTCOLOR, &Chain::inputColor });
+        steps.push_back({ PLUGINID_NATRON_RAWCOLORCALIBRATION, &Chain::colorCalibration });
+
+        return steps;
+    }
+
+    void
+    destroyChain(const Chain& chain)
+    {
+        for (NodePtr Chain::* member : { &Chain::prepare, &Chain::temperature, &Chain::highlights, &Chain::demosaic, &Chain::denoise, &Chain::inputColor, &Chain::colorCalibration, &Chain::backdrop }) {
+            if (chain.*member) {
+                (chain.*member)->destroyNode(false, false);
+            }
+        }
+    }
 } // namespace
+
+bool
+Chain::hasDevelopNodes() const
+{
+    return prepare && temperature && highlights && demosaic && inputColor && colorCalibration;
+}
 
 bool
 Chain::complete() const
 {
-    return prepare && temperature && highlights && demosaic && inputColor && colorCalibration && backdrop;
+    return hasDevelopNodes() && backdrop;
 }
 
 ChainLayout
@@ -183,29 +244,19 @@ buildChain(const NodePtr& read)
     read->getPosition(&readX, &readY);
     read->getSize(&readW, &readH);
 
-    const char* demosaicID = demosaicPluginID(read);
-    std::vector<const char*> ids = { PLUGINID_NATRON_RAWPREPARE, PLUGINID_NATRON_RAWTEMPERATURE, PLUGINID_NATRON_RAWHIGHLIGHTS, demosaicID };
-    std::vector<NodePtr*> slots = { &chain.prepare, &chain.temperature, &chain.highlights, &chain.demosaic };
-    // darktable's pipe runs denoise (profiled) on camera RGB, after demosaic and before colorin.
-    // RawNeuralDenoise already denoises, so a second denoise would only soften its result.
-    const bool neuralDemosaic = std::string(demosaicID) == PLUGINID_NATRON_RAWNEURALDENOISE;
-    if (!neuralDemosaic && appPTR->getCurrentSettings()->isDevelopRawDenoiseEnabled()) {
-        ids.push_back(PLUGINID_NATRON_DENOISEPROFILED);
-        slots.push_back(&chain.denoise);
-    }
-    ids.insert(ids.end(), { PLUGINID_NATRON_RAWINPUTCOLOR, PLUGINID_NATRON_RAWCOLORCALIBRATION });
-    slots.insert(slots.end(), { &chain.inputColor, &chain.colorCalibration });
-    const int count = (int)ids.size();
+    const std::vector<ChainStep> steps = chainSteps(read);
+    const int count = (int)steps.size();
+    const CreationMode mode {};
     // Each node's size is known once it exists, so the chain is created, then laid out.
     std::vector<NodeSize> sizes;
     bool ok = true;
     for (int i = 0; i < count; ++i) {
-        NodePtr node = createChainNode(app, group, ids[i], readX, readY + readH + kNodeGap + kBackdropHeader);
+        NodePtr node = createChainNode(app, group, steps[(std::size_t)i].pluginID, mode, readX, readY + readH + kNodeGap + kBackdropHeader);
         if (!node) {
             ok = false;
             break;
         }
-        *slots[i] = node;
+        chain.*steps[(std::size_t)i].member = node;
         NodeSize size;
         node->getSize(&size.width, &size.height);
         sizes.push_back(size);
@@ -215,13 +266,13 @@ buildChain(const NodePtr& read)
         const ChainLayout layout = layoutChain(readX, readY, readW, readH, sizes);
         NodePtr previous = read;
         for (int i = 0; (i < count) && ok; ++i) {
-            NodePtr node = *slots[i];
+            NodePtr node = chain.*steps[(std::size_t)i].member;
             node->setPosition(layout.nodes[(std::size_t)i].x, layout.nodes[(std::size_t)i].y);
             ok = app->getProject()->connectNodes(0, previous, node);
             previous = node;
         }
         if (ok) {
-            chain.backdrop = createChainNode(app, group, PLUGINID_NATRON_BACKDROP, layout.backdrop.x, layout.backdrop.y);
+            chain.backdrop = createChainNode(app, group, PLUGINID_NATRON_BACKDROP, mode, layout.backdrop.x, layout.backdrop.y);
             if (chain.backdrop) {
                 chain.backdrop->setLabel(kRawDevelopBackdropTitle);
                 chain.backdrop->setPosition(layout.backdrop.x, layout.backdrop.y);
@@ -231,11 +282,7 @@ buildChain(const NodePtr& read)
     }
 
     if (!chain.complete()) {
-        for (NodePtr* slot : { &chain.prepare, &chain.temperature, &chain.highlights, &chain.demosaic, &chain.denoise, &chain.inputColor, &chain.colorCalibration, &chain.backdrop }) {
-            if (*slot) {
-                (*slot)->destroyNode(false, false);
-            }
-        }
+        destroyChain(chain);
 
         return Chain();
     }
@@ -249,6 +296,48 @@ buildChain(const NodePtr& read)
 
     return chain;
 } // buildChain
+
+Chain
+buildHeadlessChain(const NodePtr& read,
+                   bool outOfProject)
+{
+    Chain chain;
+
+    if (!read) {
+        return chain;
+    }
+    AppInstancePtr app = read->getApp();
+    NodeCollectionPtr group = read->getGroup();
+    if (!app || !group) {
+        return chain;
+    }
+
+    CreationMode mode;
+    mode.headless = true;
+    mode.outOfProject = outOfProject;
+    bool ok = true;
+    NodePtr previous = read;
+    for (const ChainStep& step : chainSteps(read)) {
+        NodePtr node = createChainNode(app, group, step.pluginID, mode, 0., 0.);
+        if (!node) {
+            ok = false;
+            break;
+        }
+        chain.*step.member = node;
+        if (!NodeCollection::connectNodes(0, previous, node)) {
+            ok = false;
+            break;
+        }
+        previous = node;
+    }
+    if (!ok || !chain.hasDevelopNodes()) {
+        destroyChain(chain);
+
+        return Chain();
+    }
+
+    return chain;
+} // buildHeadlessChain
 
 bool
 isInteractiveArgs(const CreateNodeArgs& args)

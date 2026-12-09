@@ -1993,6 +1993,21 @@ ViewerTab::commitWipeControls(const QPointF& center,
 }
 
 void
+ViewerTab::setWipeControls(const QPointF& center,
+                           double mixAmount,
+                           double angle)
+{
+    {
+        ViewerKnobEdits edits(_imp->viewerNode ? _imp->viewerNode->getNode() : NodePtr());
+        _imp->setViewerValue<double>(kViewerParamWipeCenter, center.x(), 0);
+        _imp->setViewerValue<double>(kViewerParamWipeCenter, center.y(), 1);
+        _imp->setViewerValue<double>(kViewerParamWipeAmount, mixAmount);
+        _imp->setViewerValue<double>(kViewerParamWipeAngle, angle);
+    }
+    refreshWipeAndRoIFromKnobs();
+}
+
+void
 ViewerTab::commitUserRoI(const RectD& roi)
 {
     editViewerKnobs(tr("Region Of Interest"), [this, roi]() {

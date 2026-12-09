@@ -84,6 +84,12 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionSaveAndIncrVersion "saveAndIncr"
 #define kShortcutDescActionSaveAndIncrVersion "New Project Version"
 
+#define kShortcutIDActionVersionUpTake "versionUpTake"
+#define kShortcutDescActionVersionUpTake "Version Up"
+
+#define kShortcutIDActionSaveAsTake "saveAsTake"
+#define kShortcutDescActionSaveAsTake "Save As Take..."
+
 #define kShortcutIDActionExportProject "exportAsGroup"
 #define kShortcutDescActionExportProject "Export Project As Group"
 

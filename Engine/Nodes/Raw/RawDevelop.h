@@ -60,8 +60,12 @@ struct Chain {
     NodePtr denoise;
     NodePtr inputColor;
     NodePtr colorCalibration;
+    // Only in a chain buildChain() makes; buildHeadlessChain() makes none.
     NodePtr backdrop;
 
+    // Whether every develop node exists, the backdrop aside.
+    bool hasDevelopNodes() const;
+    // Whether every develop node and the backdrop exist.
     bool complete() const;
 };
 
@@ -99,6 +103,23 @@ ChainLayout layoutChain(double readX, double readY, double readWidth, double rea
  * Read's creation removes the chain and its backdrop with it.
  **/
 Chain buildChain(const NodePtr& read);
+
+/**
+ * @brief The default development of read with nothing for the user to see or undo: the chain
+ * buildChain() makes, with the same nodes at the same defaults, the same demosaic and denoise
+ * choice from the "Develop RAW Demosaic" and "developRawDenoise" preferences, connected read,
+ * prepare, ..., colorCalibration in read's group, but with no node interface, no position, no
+ * backdrop and no undo entry. Whether read's file is a camera raw file is the caller's to check.
+ *
+ * With outOfProject the nodes are internal, as a preview graph's are: out of the project's file,
+ * so a save never writes them. read is typically internal too, in a hidden Group of its own;
+ * destroying that Group destroys the chain with it.
+ *
+ * Returns the chain, whose colorCalibration is the developed picture; when a node cannot be
+ * created or connected, the nodes made so far are destroyed and an empty chain is returned.
+ * Main thread only.
+ **/
+Chain buildHeadlessChain(const NodePtr& read, bool outOfProject);
 
 /**
  * @brief Whether args are those of a node the user creates in the interface: not silent (as

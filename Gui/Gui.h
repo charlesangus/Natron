@@ -385,6 +385,12 @@ public:
 
     GeoSpreadsheetPanel* getGeoSpreadsheetPanel() const;
 
+    // The Library panel, "photoLibrary", which closing only hides.
+    PhotoLibraryPanel* getPhotoLibraryPanel() const;
+
+    // Shows the Library panel in the pane of the first viewer, or the first pane when there is none.
+    void ensurePhotoLibraryVisible();
+
     // A further Scene Graph panel following the active viewer, not yet in a pane. scriptName, a
     // layout's sceneGraph<N> with N >= 2, is used when no tab has it; otherwise the lowest free N is.
     SceneGraphPanel* addNewSceneGraphPanel(const std::string& scriptName = std::string());
@@ -578,8 +584,9 @@ public:
     /**
      * @brief Close project right away, without any user interaction.
      * @param quitApp If true, the application will exit, otherwise the main window will stay active.
+     * @param keepLayout If true, the panes stay as they are instead of going back to the default layout.
      **/
-    bool abortProject(bool quitApp, bool warnUserIfSaveNeeded, bool blocking);
+    bool abortProject(bool quitApp, bool warnUserIfSaveNeeded, bool blocking, bool keepLayout = false);
 
     void setGuiAboutToClose(bool about);
 
@@ -679,6 +686,8 @@ public Q_SLOTS:
     bool saveProjectAs();
     void exportProjectAsGroup();
     void saveAndIncrVersion();
+    void versionUpTake();
+    void saveAsTake();
 
     void autoSave();
 
@@ -736,6 +745,9 @@ public Q_SLOTS:
     void openRecentFile();
 
     void onProjectNameChanged(const QString & filePath, bool modified);
+
+    /// Shows Version Up and Save As Take, and the image, take and version in the window title, while the project is a photo take.
+    void updateTakeUi();
 
     void onNodeNameChanged(const QString & name);
 

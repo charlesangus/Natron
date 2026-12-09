@@ -18,13 +18,15 @@
 #   build/assets/lensfun/                  (lensfun, linked statically into
 #                                           Natron itself, with its lens
 #                                           database)
+#   build/assets/exiv2/                    (exiv2, linked statically into
+#                                           Natron itself, for photo metadata)
 #   build/assets/onnxruntime/              (the official ONNX Runtime CPU
 #                                           release: headers for the build,
 #                                           the library for the bundle)
 #
 # A second run does no network or compile work if the plugin bundles already look
-# complete and the plugin stamp matches the pins below, and rawspeed's and
-# lensfun's installs and the ONNX Runtime unpack are complete and their own
+# complete and the plugin stamp matches the pins below, and rawspeed's,
+# lensfun's and exiv2's installs and the ONNX Runtime unpack are complete and their own
 # stamps match their pins.
 #
 # --- Why the plugins are BUILT here, not downloaded -----------------------
@@ -267,6 +269,12 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 LENSFUN_REPO="https://github.com/lensfun/lensfun.git"
 LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
 
+# EXIV2_REF: Exiv2/exiv2 at the v0.28.9 tag (peeled commit), the latest 0.28
+# release. Linked statically like rawspeed, with its own stamp, into a directory
+# CI caches. Its dependencies, expat and zlib, are the image's shared libraries.
+EXIV2_REPO="https://github.com/Exiv2/exiv2.git"
+EXIV2_REF="b0859fc61fea5dedfc898aece6b15893ddf4314e"
+
 # ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
 # Linux x64 CPU build), downloaded prebuilt and checked against the sha256
 # below. Natron never links it: Engine/Ai includes onnxruntime_c_api.h and
@@ -299,6 +307,10 @@ LENSFUN_PREFIX="${ASSETS_DIR}/lensfun"
 LENSFUN_STAMP="${LENSFUN_PREFIX}/.natron-lensfun-pin"
 LENSFUN_WANT="lensfun=${LENSFUN_REF} recipe=1"
 
+EXIV2_PREFIX="${ASSETS_DIR}/exiv2"
+EXIV2_STAMP="${EXIV2_PREFIX}/.natron-exiv2-pin"
+EXIV2_WANT="exiv2=${EXIV2_REF} recipe=1"
+
 ONNXRUNTIME_PREFIX="${ASSETS_DIR}/onnxruntime"
 ONNXRUNTIME_STAMP="${ONNXRUNTIME_PREFIX}/.natron-onnxruntime-pin"
 ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256}"
@@ -321,6 +333,12 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
         echo "fetch-assets.sh: ${LENSFUN_PREFIX} was not built at the pinned ref." >&2
         echo "  built:  $(cat "${LENSFUN_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
         echo "  pinned: ${LENSFUN_WANT}" >&2
+        pins_ok=0
+    fi
+    if [ ! -f "${EXIV2_STAMP}" ] || [ "$(cat "${EXIV2_STAMP}")" != "${EXIV2_WANT}" ]; then
+        echo "fetch-assets.sh: ${EXIV2_PREFIX} was not built at the pinned ref." >&2
+        echo "  built:  $(cat "${EXIV2_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${EXIV2_WANT}" >&2
         pins_ok=0
     fi
     if [ ! -f "${ONNXRUNTIME_STAMP}" ] || [ "$(cat "${ONNXRUNTIME_STAMP}")" != "${ONNXRUNTIME_WANT}" ]; then
@@ -894,6 +912,87 @@ CONFIG
     rm -rf "${LENSFUN_PREFIX}"
     mv "${LENSFUN_STAGE}" "${LENSFUN_PREFIX}"
     echo "[lensfun] done -> ${LENSFUN_PREFIX}"
+fi
+
+# ---------------------------------------------------------------------------
+# exiv2 (built from source, linked statically into Natron's Engine)
+# ---------------------------------------------------------------------------
+#
+# Static for the same reason as rawspeed. Its dependencies, expat (XMP) and
+# zlib (PNG), are shared libraries the image has and Natron already links.
+#
+# Flags:
+#   BUILD_SHARED_LIBS=OFF            -- libexiv2.a plus the bundled XMP SDK
+#                                       static library it needs.
+#   EXIV2_ENABLE_BMFF=ON             -- HEIF/AVIF/CR3 containers.
+#   EXIV2_ENABLE_XMP=ON,
+#   EXIV2_ENABLE_EXTERNAL_XMP=OFF    -- the bundled xmpsdk, not Adobe's.
+#   EXIV2_ENABLE_INIH/BROTLI/NLS/
+#   WEBREADY/CURL/SSH=OFF            -- no optional libraries the image may lack,
+#                                       and nothing that reaches the network.
+#   EXIV2_BUILD_EXIV2_COMMAND/SAMPLES/
+#   UNIT_TESTS/DOC=OFF               -- only the library is needed.
+#   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the install layout is fixed.
+EXIV2_LIB="${EXIV2_PREFIX}/lib/libexiv2.a"
+EXIV2_CONFIG="${EXIV2_PREFIX}/lib/cmake/exiv2/exiv2Config.cmake"
+EXIV2_DEP_INCLUDE_DIR="/usr/local/include"
+EXIV2_DEP_ZLIB="/usr/local/lib/libz.so"
+
+if [ -f "${EXIV2_STAMP}" ] && [ "$(cat "${EXIV2_STAMP}")" = "${EXIV2_WANT}" ] \
+    && [ -f "${EXIV2_LIB}" ] && [ -f "${EXIV2_CONFIG}" ]; then
+    echo "[exiv2] already built at the pinned ref -- skipping."
+    echo "[exiv2]   ${EXIV2_WANT}"
+else
+    echo "[exiv2] building exiv2 from source..."
+    echo "[exiv2]   ${EXIV2_WANT}"
+
+    EXIV2_SRC="${PLUGINS_SRC_DIR}/exiv2"
+    EXIV2_BUILD="${PLUGINS_SRC_DIR}/exiv2-build"
+    EXIV2_STAGE="${EXIV2_PREFIX}.partial"
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    clone_at_ref "${EXIV2_REPO}" "${EXIV2_REF}" "${EXIV2_SRC}"
+
+    rm -rf "${EXIV2_BUILD}"
+    cmake -S "${EXIV2_SRC}" -B "${EXIV2_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_PREFIX_PATH=/usr/local \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DEXIV2_ENABLE_BMFF=ON \
+        -DEXIV2_ENABLE_XMP=ON \
+        -DEXIV2_ENABLE_EXTERNAL_XMP=OFF \
+        -DEXIV2_ENABLE_PNG=ON \
+        -DEXIV2_ENABLE_VIDEO=ON \
+        -DEXIV2_ENABLE_INIH=OFF \
+        -DEXIV2_ENABLE_BROTLI=OFF \
+        -DEXIV2_ENABLE_NLS=OFF \
+        -DEXIV2_ENABLE_WEBREADY=OFF \
+        -DEXIV2_ENABLE_CURL=OFF \
+        -DEXIV2_ENABLE_SSH=OFF \
+        -DEXIV2_BUILD_EXIV2_COMMAND=OFF \
+        -DEXIV2_BUILD_SAMPLES=OFF \
+        -DEXIV2_BUILD_UNIT_TESTS=OFF \
+        -DEXIV2_BUILD_DOC=OFF \
+        -DEXIV2_TEAM_WARNINGS_AS_ERRORS=OFF \
+        -DZLIB_INCLUDE_DIR="${EXIV2_DEP_INCLUDE_DIR}" \
+        -DZLIB_LIBRARY="${EXIV2_DEP_ZLIB}" \
+        > /dev/null
+    cmake --build "${EXIV2_BUILD}" -j "$(nproc)"
+
+    rm -rf "${EXIV2_STAGE}"
+    cmake --install "${EXIV2_BUILD}" --prefix "${EXIV2_STAGE}" > /dev/null
+    for installed in lib/libexiv2.a lib/cmake/exiv2/exiv2Config.cmake include/exiv2/exiv2.hpp; do
+        if [ ! -f "${EXIV2_STAGE}/${installed}" ]; then
+            echo "[exiv2] ERROR: the install produced no ${installed}" >&2
+            exit 1
+        fi
+    done
+
+    echo "${EXIV2_WANT}" > "${EXIV2_STAGE}/.natron-exiv2-pin"
+    rm -rf "${EXIV2_PREFIX}"
+    mv "${EXIV2_STAGE}" "${EXIV2_PREFIX}"
+    echo "[exiv2] done -> ${EXIV2_PREFIX}"
 fi
 
 # ---------------------------------------------------------------------------

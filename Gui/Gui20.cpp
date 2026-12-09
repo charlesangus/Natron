@@ -41,12 +41,14 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QInputDialog>
 
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Lut.h" // Color, floatToInt
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h" // NodeGroup, NodeCollection, NodesList
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/ViewerInstance.h"
@@ -1122,6 +1124,13 @@ Gui::saveProject()
             projectPath.append( QLatin1Char('/') );
         }
         if (ret) {
+            TakeName take;
+            if (getApp()->getCurrentTake(&take)) {
+                const std::string error = recordTakeSaved(getApp(), take);
+                if (!error.empty()) {
+                    Dialogs::warningDialog(NATRON_APPLICATION_NAME, error);
+                }
+            }
             QString file = projectPath + projectFilename;
             updateRecentFiles(file);
         }
@@ -1246,6 +1255,42 @@ Gui::saveAndIncrVersion()
     QString filename = path + QLatin1Char('/') + name;
     updateRecentFiles(filename);
 } // Gui::saveAndIncrVersion
+
+void
+Gui::versionUpTake()
+{
+    TakeName saved;
+    const std::string error = NATRON_NAMESPACE::versionUpTake(getApp(), &saved);
+
+    if (!error.empty()) {
+        Dialogs::errorDialog(NATRON_APPLICATION_NAME, error);
+
+        return;
+    }
+    updateRecentFiles(QString::fromStdString(saved.format()));
+    updateTakeUi();
+}
+
+void
+Gui::saveAsTake()
+{
+    QInputDialog dialog(this);
+
+    dialog.setObjectName(QString::fromUtf8("SaveAsTakeDialog"));
+    dialog.setWindowTitle(tr("Save As Take"));
+    dialog.setLabelText(tr("Take name (letters, digits, _ and -):"));
+    while (dialog.exec() == QDialog::Accepted) {
+        TakeName saved;
+        const std::string error = NATRON_NAMESPACE::saveAsTake(getApp(), dialog.textValue().trimmed().toStdString(), &saved);
+        if (error.empty()) {
+            updateRecentFiles(QString::fromStdString(saved.format()));
+            updateTakeUi();
+
+            return;
+        }
+        Dialogs::errorDialog(NATRON_APPLICATION_NAME, error);
+    }
+}
 
 void
 Gui::createNewViewer()

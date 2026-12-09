@@ -43,12 +43,15 @@
 #include <QAction>
 #include <QApplication> // qApp
 
+#include <filesystem>
+
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Image.h"
 #include "Engine/Lut.h" // floatToInt
 #include "Engine/Node.h"
 #include "Engine/OutputEffectInstance.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -64,6 +67,7 @@
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/PropertiesBinWrapper.h"
@@ -237,6 +241,29 @@ Gui::onProjectNameChanged(const QString & filePath,
     setWindowModified(modified);
     // http://doc.qt.io/qt-4.8/qwidget.html#windowFilePath-prop
     setWindowFilePath(filePath.isEmpty() ? QString::fromUtf8(NATRON_PROJECT_UNTITLED) : filePath);
+    updateTakeUi();
+}
+
+void
+Gui::updateTakeUi()
+{
+    if (!_imp->actionVersionUpTake || !_imp->actionSaveAsTake) {
+        return;
+    }
+    TakeName take;
+    const AppInstancePtr app = getApp();
+    const bool isTake = app && app->getCurrentTake(&take);
+    _imp->actionVersionUpTake->setVisible(isTake);
+    _imp->actionVersionUpTake->setEnabled(isTake);
+    _imp->actionSaveAsTake->setVisible(isTake);
+    _imp->actionSaveAsTake->setEnabled(isTake);
+    if (!isTake) {
+        setWindowTitle(QString());
+        return;
+    }
+    const QString image = QString::fromStdString(std::filesystem::path(take.imagePath).filename().string());
+    const QString takeLabel = take.take.empty() ? tr("main") : QString::fromStdString(take.take);
+    setWindowTitle(QString::fromUtf8("%1 - %2 - v%3[*]").arg(image).arg(takeLabel).arg(take.version, 3, 10, QLatin1Char('0')));
 }
 
 void
@@ -574,6 +601,55 @@ SceneGraphPanel*
 Gui::getSceneGraphPanel() const
 {
     return _imp->_sceneGraphPanel;
+}
+
+PhotoLibraryPanel*
+Gui::getPhotoLibraryPanel() const
+{
+    return _imp->_photoLibraryPanel;
+}
+
+void
+Gui::ensurePhotoLibraryVisible()
+{
+    TabWidget* pane = _imp->_photoLibraryPanel->getParentPane();
+
+    if (!pane) {
+        // The loupe drives the Viewer, so the grid goes beside it: the node graph's pane first, then
+        // any pane without a Viewer, and the Viewer's own pane only when it is the sole pane.
+        std::list<TabWidget*> viewerPanes;
+        {
+            QMutexLocker l(&_imp->_viewerTabsMutex);
+            for (ViewerTab* viewer : _imp->_viewerTabs) {
+                if (viewer->getParentPane()) {
+                    viewerPanes.push_back(viewer->getParentPane());
+                }
+            }
+        }
+        const auto holdsViewer = [&viewerPanes](TabWidget* candidate) {
+            return std::find(viewerPanes.begin(), viewerPanes.end(), candidate) != viewerPanes.end();
+        };
+        if (_imp->_nodeGraphArea) {
+            pane = _imp->_nodeGraphArea->getParentPane();
+        }
+        if (!pane) {
+            QMutexLocker k(&_imp->_panesMutex);
+            for (TabWidget* candidate : _imp->_panes) {
+                if (!holdsViewer(candidate)) {
+                    pane = candidate;
+                    break;
+                }
+            }
+            if (!pane && !_imp->_panes.empty()) {
+                pane = viewerPanes.empty() ? _imp->_panes.front() : viewerPanes.front();
+            }
+        }
+        if (!pane) {
+            return;
+        }
+        TabWidget::moveTab(_imp->_photoLibraryPanel, _imp->_photoLibraryPanel, pane);
+    }
+    pane->setCurrentWidget(_imp->_photoLibraryPanel);
 }
 
 GeoSpreadsheetPanel*

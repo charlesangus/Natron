@@ -53,6 +53,8 @@
 NATRON_NAMESPACE_ENTER
 
 struct AppInstancePrivate;
+struct TakeName;
+class PhotoCatalog;
 
 /**
  * @brief The Natron build that saved the project being loaded, -1 and empty strings for what
@@ -594,6 +596,10 @@ public:
     virtual void showStatusMessage(const QString& /*message*/) { }
 
     std::string getAppIDString() const;
+
+    /// Whether callbacks of this instance should rebind the global `app` to it first. Headless, `app` stays the
+    /// first instance, so a scratch or secondary instance never leaves it pointing at itself.
+    bool rebindsAppVariable() const;
     const std::list<NodePtr>& getNodesBeingCreated() const;
     virtual bool isDraftRenderEnabled() const { return false; }
 
@@ -630,8 +636,28 @@ public:
     virtual bool saveAs(const std::string& filename);
     virtual AppInstancePtr loadProject(const std::string& filename);
 
+    /**
+     * @brief Whether the open project is a photo take: the one openTake() or a take save set, as long as it
+     * still names the project's file, or else whatever the project's file name and the image beside it
+     * say (see parseTakeProjectFile()). Main thread only.
+     **/
+    bool getCurrentTake(TakeName* take) const;
+    void setCurrentTake(const TakeName& take);
+
+    /**
+     * @brief The open photo catalog that take saves keep in step, null when none is open. The Library
+     * panel of the window sets it when it opens a catalog; the app holds it weakly, so it turns null
+     * once the panel switches or closes it. Main thread only.
+     **/
+    std::shared_ptr<PhotoCatalog> getPhotoCatalog() const;
+    void setPhotoCatalog(const std::shared_ptr<PhotoCatalog>& catalog);
+
     ///Close the current project but keep the window
     virtual bool resetProject();
+
+    /// Like resetProject(), but the window's panes stay where they are rather than going back to
+    /// the default layout, for a project replaced from one of those panes.
+    virtual bool resetProjectKeepingLayout() { return resetProject(); }
 
     ///Reset + close window, quit if last window
     virtual bool closeProject();
@@ -724,7 +750,17 @@ protected:
     }
 
 private:
+    friend struct AppInstancePrivate;
+
     void startNextQueuedRender(OutputEffectInstance* finishedWriter, const ProcessHandler* finishedProcess);
+
+    /**
+     * @brief Ends writer's render run by process, if that handler still exists, which failed to
+     * start and so never finishes; starts the renders queued behind it and reports the failure:
+     * in a dialog for an app with a GUI, in the error log for a background app, whose caller
+     * reports its renders itself.
+     **/
+    void retireFailedRenderProcess(OutputEffectInstance* writer, const std::weak_ptr<ProcessHandler>& process, const QString& writerName);
 
     NodePtr createNodeInternal(CreateNodeArgs& args, CreateNodeStatusEnum* status = nullptr);
 

@@ -1,0 +1,574 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <signal.h>
+#include <sys/types.h>
+
+#include <gtest/gtest.h>
+
+#include <QByteArray>
+#include <QColor>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QImage>
+#include <QString>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include "BaseTest.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Color/Grade.h"
+#include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Photo/PhotoThumbnailRenderer.h"
+#include "Engine/Project.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+struct Outcome {
+    bool ready = false;
+    bool failed = false;
+    QByteArray jpeg;
+    QString error;
+};
+
+class ThumbnailRendererFixture : public BaseTest {
+protected:
+    struct Library {
+        std::shared_ptr<PhotoCatalog> catalog;
+        std::string catalogPath;
+        std::string image;
+        std::int64_t imageId = 0;
+    };
+
+    // The image is a flat grey, so any rendered difference comes from the take's graph.
+    void makeLibrary(const QTemporaryDir& dir, Library* library)
+    {
+        const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
+        library->image = folder + "/IMG_0001.png";
+        QImage image(16, 8, QImage::Format_RGB32);
+        image.fill(QColor(128, 128, 128));
+        ASSERT_TRUE(image.save(QString::fromStdString(library->image)));
+
+        library->catalogPath = folder + "/lib" + PhotoCatalog::extension();
+        library->catalog.reset(new PhotoCatalog);
+        ASSERT_EQ(std::string(), library->catalog->create(library->catalogPath));
+        {
+            PhotoCatalog::ImageWriter writer(*library->catalog);
+            ASSERT_EQ(std::string(), writer.error());
+            PhotoCatalog::ImageRecord record;
+            record.folder = folder;
+            record.filename = "IMG_0001.png";
+            bool inserted = false;
+            ASSERT_EQ(std::string(), writer.begin());
+            ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+            ASSERT_EQ(std::string(), writer.commit());
+            ASSERT_TRUE(inserted);
+        }
+        ASSERT_EQ(std::string(), library->catalog->imageIdForPath(library->image, &library->imageId));
+        ASSERT_TRUE(library->imageId != 0);
+        ASSERT_EQ(std::string(), createTake(*library->catalog, library->imageId, "", nullptr));
+    }
+
+    static Outcome renderOnce(PhotoThumbnailRenderer& renderer, std::int64_t imageId)
+    {
+        Outcome outcome;
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, &loop, [&](qlonglong, qlonglong, qlonglong, const QByteArray& jpeg) {
+            outcome.ready = true;
+            outcome.jpeg = jpeg;
+            loop.quit();
+        });
+        QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, &loop, [&](qlonglong, qlonglong, const QString& error) {
+            outcome.failed = true;
+            outcome.error = error;
+            loop.quit();
+        });
+        renderer.request(imageId, PhotoThumbnailRenderer::kDefaultTake);
+        timeout.start(120000);
+        loop.exec();
+        QObject::disconnect(&renderer, nullptr, &loop, nullptr);
+
+        return outcome;
+    }
+
+    // Runs the event loop until done() holds or timeoutMs passes; returns done().
+    static bool waitUntil(const std::function<bool()>& done, int timeoutMs)
+    {
+        if (done()) {
+            return true;
+        }
+        QEventLoop loop;
+        QTimer poll;
+        QTimer giveUp;
+        giveUp.setSingleShot(true);
+        QObject::connect(&poll, &QTimer::timeout, &loop, [&]() {
+            if (done()) {
+                loop.quit();
+            }
+        });
+        QObject::connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
+        poll.start(1);
+        giveUp.start(timeoutMs);
+        loop.exec();
+
+        return done();
+    }
+
+    static bool processExists(qint64 pid)
+    {
+        return QFileInfo::exists(QStringLiteral("/proc/%1").arg(pid));
+    }
+
+    static double meanLuma(const QByteArray& jpeg)
+    {
+        QImage image;
+        if (!image.loadFromData(jpeg)) {
+            return -1.;
+        }
+        double sum = 0.;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                sum += qGray(image.pixel(x, y));
+            }
+        }
+
+        return sum / (double)(image.width() * image.height());
+    }
+
+    // One line per node of the open take: plugin, script name, inputs, and a Grade's multiply, so a failed
+    // comparison shows whether the saved graph holds the Grade and where it sits.
+    static std::string describeTake(const AppInstancePtr& app)
+    {
+        NodesList nodes;
+        app->getProject()->getNodes_recursive(nodes, true);
+        std::string out;
+        for (const NodePtr& node : nodes) {
+            out += "[" + node->getPluginID() + " " + node->getScriptName_mt_safe() + " <-";
+            for (int i = 0; i < node->getNInputs(); ++i) {
+                const NodePtr input = node->getInput(i);
+                out += " " + (input ? input->getScriptName_mt_safe() : std::string("none"));
+            }
+            KnobColor* multiply = dynamic_cast<KnobColor*>(node->getKnobByName(kGradeParamMultiply).get());
+            if (multiply) {
+                out += " multiply=";
+                for (int d = 0; d < multiply->getDimension(); ++d) {
+                    out += std::to_string(multiply->getValue(d)) + (d + 1 < multiply->getDimension() ? "," : "");
+                }
+            }
+            out += "] ";
+        }
+
+        return out;
+    }
+
+    static std::string describeLibrary(const Library& library, const std::string& file)
+    {
+        std::string key;
+        std::string error;
+        PhotoThumbnailRenderer::sourceKeyOfFile(file, &key, &error);
+        std::vector<PhotoCatalog::TakeRow> takes;
+        library.catalog->takesOfImage(library.imageId, &takes);
+        std::string out = "take file " + file + " key " + (key.empty() ? error : key) + " catalog takes:";
+        for (const PhotoCatalog::TakeRow& take : takes) {
+            out += " (id " + std::to_string(take.id) + " name '" + take.name + "' latestVersion " + std::to_string(take.latestVersion) + ")";
+        }
+
+        return out;
+    }
+
+    // Puts a Grade that halves the image between the take's Read and its RenderOutput and saves the take.
+    void halveExposure(const Library& library)
+    {
+        TakeName mainTake;
+        ASSERT_TRUE(catalogTakeName(library.image, "", 1, &mainTake));
+        AppInstancePtr opened;
+        ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
+        ASSERT_TRUE(opened != nullptr);
+        const ProjectPtr project = opened->getProject();
+        NodesList nodes;
+        project->getNodes_recursive(nodes, true);
+        NodePtr output;
+        for (const NodePtr& node : nodes) {
+            if (node->getPluginID() == PLUGINID_NATRON_RENDEROUTPUT) {
+                output = node;
+            }
+        }
+        ASSERT_TRUE(output != nullptr);
+        NodePtr source = output->getInput(0);
+        ASSERT_TRUE(source != nullptr);
+
+        CreateNodeArgs args(PLUGINID_NATRON_GRADE, project);
+        NodePtr grade = opened->createNode(args);
+        ASSERT_TRUE(grade != nullptr);
+        KnobColor* multiply = dynamic_cast<KnobColor*>(grade->getKnobByName(kGradeParamMultiply).get());
+        ASSERT_TRUE(multiply != nullptr);
+        // Alpha stays at 1: a halved alpha would be divided back out when the premultiplied image is written without one.
+        multiply->setValues(0.5, 0.5, 0.5, 1., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+        ASSERT_TRUE(NodeCollection::connectNodes(0, grade, output, true));
+        ASSERT_EQ(std::string(), saveTake(opened));
+        savedGraph = describeTake(opened);
+    }
+
+    std::string savedGraph;
+};
+} // namespace
+
+TEST_F(ThumbnailRendererFixture, RendersTheTakeThroughItsGraphAndCachesIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    getApp()->setPhotoCatalog(library.catalog);
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    const std::string takeFile = library.image + ".v001.ntpz";
+    const Outcome plain = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(plain.ready) << plain.error.toStdString();
+    const std::string plainInfo = describeLibrary(library, takeFile);
+    EXPECT_EQ(1, renderer.renderCount());
+    const double plainLuma = meanLuma(plain.jpeg);
+    EXPECT_GT(plainLuma, 0.);
+
+    const Outcome again = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(again.ready);
+    EXPECT_EQ(1, renderer.renderCount()) << "an unchanged take is answered from the catalog";
+
+    halveExposure(library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    const Outcome graded = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(graded.ready) << graded.error.toStdString();
+    EXPECT_EQ(2, renderer.renderCount()) << "a re-saved take renders again";
+    const double gradedLuma = meanLuma(graded.jpeg);
+    EXPECT_GT(gradedLuma, 0.);
+    EXPECT_LT(gradedLuma, plainLuma - 10.)
+        << "source grey is 128; plain luma " << plainLuma << ", graded luma " << gradedLuma
+        << ", render count " << renderer.renderCount()
+        << "\nbefore the Grade: " << plainInfo
+        << "\nafter the Grade:  " << describeLibrary(library, takeFile)
+        << "\ngraph saved with the Grade: " << savedGraph
+        << "\nsame jpeg as plain: " << (graded.jpeg == plain.jpeg ? "yes" : "no");
+
+    renderer.setCatalog(nullptr);
+    ASSERT_EQ(std::string(), library.catalog->close());
+    ASSERT_EQ(std::string(), library.catalog->open(library.catalogPath));
+    renderer.setCatalog(library.catalog.get());
+    const Outcome reopened = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(reopened.ready);
+    EXPECT_EQ(2, renderer.renderCount()) << "a take unchanged across a catalog reopen is not rendered again";
+    EXPECT_EQ(graded.jpeg, reopened.jpeg);
+
+    renderer.setCatalog(nullptr);
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}
+
+TEST_F(ThumbnailRendererFixture, ATakeThatCannotLoadReportsItsErrorOncePerContent)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    {
+        std::ofstream broken(library.image + ".v001.ntpz", std::ios::binary | std::ios::trunc);
+        broken << "not a project";
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    const Outcome first = renderOnce(renderer, library.imageId);
+    EXPECT_TRUE(first.failed);
+    EXPECT_FALSE(first.ready);
+    EXPECT_FALSE(first.error.isEmpty());
+    const int startsAfterFirst = renderer.workerStartCount();
+    const int jobsAfterFirst = renderer.jobsSent();
+    EXPECT_GT(jobsAfterFirst, 0);
+
+    const Outcome second = renderOnce(renderer, library.imageId);
+    EXPECT_TRUE(second.failed);
+    EXPECT_EQ(first.error, second.error);
+    EXPECT_EQ(startsAfterFirst, renderer.workerStartCount()) << "a known error starts no worker";
+    EXPECT_EQ(jobsAfterFirst, renderer.jobsSent()) << "a known error sends no job";
+    EXPECT_EQ(0, renderer.renderCount());
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, NoWorkerExistsUntilAThumbnailIsQueuedAndNoneAfterTheIdleTimeout)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setIdleTimeoutMs(1500);
+    renderer.setCatalog(library.catalog.get());
+
+    {
+        QEventLoop loop;
+        QTimer::singleShot(300, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    EXPECT_FALSE(renderer.workerRunning());
+    EXPECT_EQ(0, renderer.workerStartCount());
+
+    const Outcome rendered = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(rendered.ready) << rendered.error.toStdString();
+    EXPECT_EQ(1, renderer.workerStartCount());
+    EXPECT_TRUE(renderer.workerRunning());
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+    EXPECT_TRUE(processExists(pid));
+
+    EXPECT_TRUE(waitUntil([&]() { return !renderer.workerRunning(); }, 30000)) << "the worker ends after the idle timeout";
+    EXPECT_EQ(1, renderer.workerStartCount());
+    EXPECT_TRUE(waitUntil([&]() { return !processExists(pid); }, 15000)) << "the child process " << pid << " is gone and reaped";
+
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, AHeldCatalogIsLeftAloneUntilReleased)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+    renderer.holdCatalog(true);
+    EXPECT_TRUE(renderer.catalogHeld());
+
+    bool ready = false;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { ready = true; });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) { failure = error; });
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    EXPECT_FALSE(waitUntil([&]() { return ready || !failure.isEmpty() || renderer.workerStartCount() > 0; }, 1000));
+    EXPECT_EQ(0, renderer.renderCount());
+
+    renderer.holdCatalog(false);
+    EXPECT_FALSE(renderer.catalogHeld());
+    EXPECT_TRUE(waitUntil([&]() { return ready || !failure.isEmpty(); }, 120000));
+    EXPECT_TRUE(ready) << failure.toStdString();
+    EXPECT_EQ(1, renderer.renderCount());
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, ARenderFinishedWhileTheCatalogIsHeldIsStoredOnRelease)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    std::string key;
+    std::string keyError;
+    ASSERT_TRUE(PhotoThumbnailRenderer::sourceKeyOfFile(library.image + ".v001.ntpz", &key, &keyError)) << keyError;
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));
+    ASSERT_EQ(1u, takes.size());
+    const std::int64_t takeId = takes[0].id;
+    const auto storedKey = [&]() {
+        PhotoCatalog::ThumbnailData stored;
+        bool found = false;
+        const std::string error = library.catalog->thumbnail(library.imageId, takeId, PhotoThumbnailRenderer::kLongEdge, &stored, &found);
+        return error.empty() && found ? stored.sourceKey : std::string();
+    };
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    Outcome outcome;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray& jpeg) {
+        outcome.ready = true;
+        outcome.jpeg = jpeg;
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) {
+        outcome.failed = true;
+        outcome.error = error;
+    });
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || outcome.ready || outcome.failed; }, 120000));
+    ASSERT_FALSE(outcome.ready) << "the take rendered before the catalog could be held";
+    ASSERT_FALSE(outcome.failed) << outcome.error.toStdString();
+    renderer.holdCatalog(true);
+
+    ASSERT_TRUE(waitUntil([&]() { return outcome.ready || outcome.failed; }, 120000));
+    ASSERT_TRUE(outcome.ready) << outcome.error.toStdString();
+    EXPECT_EQ(1, renderer.renderCount());
+    EXPECT_FALSE(waitUntil([&]() { return storedKey() == key; }, 1000)) << "the render is stored while the catalog is held";
+
+    renderer.holdCatalog(false);
+    EXPECT_TRUE(waitUntil([&]() { return storedKey() == key; }, 10000)) << "the held render is stored once the catalog is released";
+
+    const Outcome again = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(again.ready) << again.error.toStdString();
+    EXPECT_EQ(1, renderer.renderCount()) << "the stored render answers the next request";
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, AChildKilledMidRenderIsReplacedAndTheTakeRendered)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    Outcome outcome;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray& jpeg) {
+        outcome.ready = true;
+        outcome.jpeg = jpeg;
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) {
+        outcome.failed = true;
+        outcome.error = error;
+    });
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || outcome.ready || outcome.failed; }, 120000));
+    ASSERT_FALSE(outcome.ready) << "the take rendered before the child could be killed";
+    ASSERT_FALSE(outcome.failed) << outcome.error.toStdString();
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+    ASSERT_EQ(0, ::kill(static_cast<pid_t>(pid), SIGKILL));
+
+    EXPECT_TRUE(waitUntil([&]() { return outcome.ready || outcome.failed; }, 120000));
+    EXPECT_TRUE(outcome.ready) << outcome.error.toStdString();
+    EXPECT_FALSE(outcome.failed) << "one death is not held against the take";
+    EXPECT_EQ(2, renderer.workerStartCount());
+    EXPECT_EQ(2, renderer.jobsSent());
+    EXPECT_EQ(1, renderer.renderCount());
+    EXPECT_GT(meanLuma(outcome.jpeg), 0.);
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, ATakeResavedWhileItRendersIsRenderedAgain)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    getApp()->setPhotoCatalog(library.catalog);
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    std::vector<QByteArray> ready;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray& jpeg) {
+        ready.push_back(jpeg);
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) {
+        failure = error;
+    });
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || !ready.empty() || !failure.isEmpty(); }, 120000));
+    ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
+
+    halveExposure(library);
+    if (HasFatalFailure()) {
+        QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+        renderer.setCatalog(nullptr);
+        getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+
+        return;
+    }
+    // What the Library asks when a take's row changes; the first render may still be running.
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+
+    EXPECT_TRUE(waitUntil([&]() { return ready.size() >= 2 || !failure.isEmpty(); }, 240000));
+    EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+    ASSERT_EQ(2u, ready.size()) << "the request made during the render is served once it ends";
+    EXPECT_EQ(2, renderer.renderCount());
+    // The source is a flat 128 grey; the re-saved take halves it.
+    EXPECT_LT(meanLuma(ready.back()), 118.) << "graph saved with the Grade: " << savedGraph;
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}

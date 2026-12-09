@@ -100,6 +100,8 @@ public:
     ActionWithShortcut *actionSaveAs_project;
     ActionWithShortcut *actionExportAsGroup;
     ActionWithShortcut *actionSaveAndIncrementVersion;
+    ActionWithShortcut* actionVersionUpTake;
+    ActionWithShortcut* actionSaveAsTake;
     ActionWithShortcut *actionPreferences;
     ActionWithShortcut *actionExit;
     ActionWithShortcut *actionProject_settings;
@@ -188,6 +190,7 @@ public:
     ProgressPanel* _progressPanel;
     SceneGraphPanel* _sceneGraphPanel;
     GeoSpreadsheetPanel* _geoSpreadsheetPanel;
+    PhotoLibraryPanel* _photoLibraryPanel;
     std::list<SceneGraphPanel*> _extraSceneGraphPanels;
 
     // The dope sheet
@@ -343,6 +346,8 @@ public:
     void createSceneGraphPanelGui();
 
     void createGeoSpreadsheetPanelGui();
+
+    void createPhotoLibraryPanelGui();
 
     ///If there's only 1 non-floating pane in the main window, return it, otherwise returns NULL
     TabWidget* getOnly1NonFloatingPane(int & count) const;

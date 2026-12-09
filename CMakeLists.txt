@@ -217,6 +217,17 @@ if(NOT EXISTS "${NATRON_LENSFUN_ROOT}/lib/cmake/lensfun/lensfunConfig.cmake")
     message(FATAL_ERROR "lensfun is not installed at ${NATRON_LENSFUN_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
 endif()
 find_package(lensfun CONFIG REQUIRED PATHS "${NATRON_LENSFUN_ROOT}" NO_DEFAULT_PATH)
+
+# exiv2 is built and installed by tools/ci/local/fetch-assets.sh the same way, and found here for
+# the same reason. Its package config finds expat and zlib from the image.
+set(NATRON_EXIV2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/exiv2" CACHE PATH "The exiv2 install fetch-assets.sh produces")
+if(NOT EXISTS "${NATRON_EXIV2_ROOT}/lib/cmake/exiv2/exiv2Config.cmake")
+    message(FATAL_ERROR "exiv2 is not installed at ${NATRON_EXIV2_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
+endif()
+find_package(exiv2 CONFIG REQUIRED PATHS "${NATRON_EXIV2_ROOT}" NO_DEFAULT_PATH)
+
+# The photo catalog is a SQLite database; the system library is shared and stage-bundle.sh ships it.
+find_package(SQLite3 REQUIRED)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NATRON_LENSFUN_ROOT}/lib/cmake/lensfun/lensfunConfig.cmake")
 
 # ONNX Runtime is unpacked by tools/ci/local/fetch-assets.sh. Only its C API headers are used at

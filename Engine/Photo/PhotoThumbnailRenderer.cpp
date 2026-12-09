@@ -1,0 +1,959 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "PhotoThumbnailRenderer.h"
+
+#include <algorithm>
+#include <vector>
+
+#include <signal.h>
+#include <sys/types.h>
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDebug>
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#include <QtCore/QMetaObject>
+#include <QtCore/QPointer>
+#include <QtCore/QProcess>
+#include <QtCore/QProcessEnvironment>
+#include <QtCore/QRunnable>
+#include <QtCore/QStandardPaths>
+#include <QtCore/QStringList>
+#include <QtCore/QThread>
+#include <QtCore/QThreadPool>
+#include <QtCore/QUrl>
+#include <QtNetwork/QLocalServer>
+#include <QtNetwork/QLocalSocket>
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
+#include "Engine/Project.h"
+
+NATRON_NAMESPACE_ENTER
+
+struct PhotoThumbnailRenderer::Worker {
+    std::uint64_t serial = 0;
+    QProcess* process = nullptr;
+    QLocalServer* server = nullptr;
+    QLocalSocket* socket = nullptr;
+    QByteArray input;
+};
+
+namespace {
+constexpr int kMaxQueued = 512;
+constexpr int kMaxKeys = 4096;
+constexpr int kMaxPendingStores = 64;
+constexpr int kPumpBudgetMs = 6;
+constexpr int kBusyRetryMs = 1000;
+constexpr int kViewerRetryMs = 250;
+constexpr int kDestructorWaitMs = 100;
+constexpr qint64 kHashChunkBytes = 1024 * 1024;
+constexpr int kJobTimeoutMs = 5 * 60 * 1000;
+constexpr int kReapMs = 5000;
+
+bool
+anyViewerRendering()
+{
+    if (!appPTR) {
+        return false;
+    }
+    const AppInstanceVec& apps = appPTR->getAppInstances();
+    for (const AppInstancePtr& app : apps) {
+        if (!app || !app->getProject()) {
+            continue;
+        }
+        NodesList nodes;
+        app->getProject()->getNodes_recursive(nodes, true);
+        for (const NodePtr& node : nodes) {
+            if (node && node->isEffectViewer() && node->isNodeRendering()) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+QByteArray
+encode(const std::string& text)
+{
+    return QUrl::toPercentEncoding(QString::fromStdString(text));
+}
+
+std::string
+decode(const QByteArray& text)
+{
+    return QUrl::fromPercentEncoding(text).toStdString();
+}
+
+std::int64_t
+fileSize(const std::string& file)
+{
+    return QFileInfo(QString::fromStdString(file)).size();
+}
+} // namespace
+
+PhotoThumbnailRenderer::PhotoThumbnailRenderer(QObject* parent)
+    : QObject(parent)
+    , _busyCheck(anyViewerRendering)
+{
+    _pumpTimer.setSingleShot(true);
+    _idleTimer.setSingleShot(true);
+    _watchdogTimer.setSingleShot(true);
+    _viewerTimer.setInterval(kViewerRetryMs);
+    connect(&_pumpTimer, &QTimer::timeout, this, [this]() { pump(); });
+    connect(&_idleTimer, &QTimer::timeout, this, [this]() { onIdle(); });
+    connect(&_watchdogTimer, &QTimer::timeout, this, [this]() { onWatchdog(); });
+    connect(&_viewerTimer, &QTimer::timeout, this, [this]() { onViewerCheck(); });
+}
+
+PhotoThumbnailRenderer::~PhotoThumbnailRenderer()
+{
+    _hashCancel->store(true);
+    if (_worker) {
+        QProcess* process = _worker->process;
+        retireWorker(true);
+        // SIGKILL ends the throwaway child at once; the short wait only reaps it, so the GUI thread is not held.
+        if (process) {
+            process->waitForFinished(kDestructorWaitMs);
+        }
+    }
+}
+
+void
+PhotoThumbnailRenderer::setCatalog(PhotoCatalog* catalog)
+{
+    ++_generation;
+    _hashCancel->store(true);
+    _hashCancel = std::make_shared<std::atomic<bool>>(false);
+    _catalog = catalog;
+    _queue.clear();
+    _queued.clear();
+    _deferred.clear();
+    _activeRequestedAgain = false;
+    _errors.clear();
+    _pendingStores.clear();
+    _startFailures = 0;
+    _startFailureClock.invalidate();
+    _stage = eIdle;
+    _pumpTimer.stop();
+    _idleTimer.stop();
+    unwatchJob();
+    retireWorker(true);
+}
+
+void
+PhotoThumbnailRenderer::holdCatalog(bool held)
+{
+    if (held == _catalogHeld) {
+        return;
+    }
+    _catalogHeld = held;
+    if (!held) {
+        schedulePump(0);
+    }
+}
+
+void
+PhotoThumbnailRenderer::setBusyCheck(std::function<bool()> check)
+{
+    _busyCheck = check ? std::move(check) : std::function<bool()>(anyViewerRendering);
+}
+
+void
+PhotoThumbnailRenderer::request(std::int64_t imageId, std::int64_t takeId)
+{
+    if (!_catalog) {
+        return;
+    }
+    if (_stage != eIdle && _activeRequest.imageId == imageId && _activeRequest.takeId == takeId) {
+        _activeRequestedAgain = true;
+
+        return;
+    }
+    if (!_queued.insert(std::make_pair(imageId, takeId)).second) {
+        return;
+    }
+    Request r;
+    r.imageId = imageId;
+    r.takeId = takeId;
+    _queue.push_back(r);
+    if (static_cast<int>(_queue.size()) > kMaxQueued) {
+        _queued.erase(std::make_pair(_queue.front().imageId, _queue.front().takeId));
+        _queue.pop_front();
+    }
+    if (_stage == eIdle) {
+        schedulePump(0);
+    }
+}
+
+bool
+PhotoThumbnailRenderer::sourceKeyOfFile(const std::string& file, std::string* key, std::string* error, const std::atomic<bool>* cancel)
+{
+    QFile f(QString::fromStdString(file));
+    if (!f.open(QIODevice::ReadOnly)) {
+        *error = "Cannot read " + file;
+
+        return false;
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    while (!f.atEnd()) {
+        if (cancel && cancel->load()) {
+            *error = "Hashing " + file + " was cancelled";
+
+            return false;
+        }
+        const QByteArray chunk = f.read(kHashChunkBytes);
+        if (chunk.isEmpty() && f.error() != QFileDevice::NoError) {
+            *error = "Cannot read " + file;
+
+            return false;
+        }
+        hash.addData(chunk);
+    }
+    *key = "take:" + hash.result().toHex().toStdString();
+
+    return true;
+}
+
+void
+PhotoThumbnailRenderer::schedulePump(int delayMs)
+{
+    if (!_pumpTimer.isActive() || _pumpTimer.remainingTime() > delayMs) {
+        _pumpTimer.start(delayMs);
+    }
+}
+
+void
+PhotoThumbnailRenderer::requeue(const Request& request)
+{
+    retry(request, kBusyRetryMs);
+}
+
+void
+PhotoThumbnailRenderer::retry(const Request& request, int delayMs)
+{
+    _activeRequestedAgain = false;
+    if (_queued.insert(std::make_pair(request.imageId, request.takeId)).second) {
+        _queue.push_back(request);
+    }
+    _stage = eIdle;
+    unwatchJob();
+    schedulePump(delayMs);
+}
+
+// Sets the active request aside while a viewer renders, so the requests behind it that the catalog
+// answers are still served.
+void
+PhotoThumbnailRenderer::defer()
+{
+    _activeRequestedAgain = false;
+    if (_queued.insert(std::make_pair(_activeRequest.imageId, _activeRequest.takeId)).second) {
+        _deferred.push_back(_activeRequest);
+    }
+    _stage = eIdle;
+    schedulePump(_queue.empty() ? kViewerRetryMs : 0);
+}
+
+void
+PhotoThumbnailRenderer::noteStartFailure()
+{
+    ++_startFailures;
+    if (_startFailures >= kMaxStartFailures) {
+        _startFailureClock.start();
+    }
+}
+
+bool
+PhotoThumbnailRenderer::startsSuspended()
+{
+    if (_startFailures < kMaxStartFailures) {
+        return false;
+    }
+    if (_startFailureClock.isValid() && _startFailureClock.elapsed() < kStartRetryMs) {
+        return true;
+    }
+    // One more child may try; it failing suspends starts again.
+    _startFailures = kMaxStartFailures - 1;
+    _startFailureClock.invalidate();
+
+    return false;
+}
+
+std::string
+PhotoThumbnailRenderer::locate(const Request& request, Resolved* out)
+{
+    std::vector<PhotoCatalog::TakeRow> takes;
+    std::string error = _catalog->takesOfImage(request.imageId, &takes);
+    if (!error.empty()) {
+        return error;
+    }
+    const PhotoCatalog::TakeRow* chosen = nullptr;
+    if (request.takeId > 0) {
+        for (const PhotoCatalog::TakeRow& take : takes) {
+            if (take.id == request.takeId) {
+                chosen = &take;
+                break;
+            }
+        }
+    } else {
+        chosen = PhotoCatalog::defaultTake(takes);
+    }
+    if (!chosen) {
+        return "The image has no such take";
+    }
+    std::string imagePath;
+    error = _catalog->imagePath(request.imageId, &imagePath);
+    if (!error.empty()) {
+        return error;
+    }
+    if (imagePath.empty()) {
+        return "The image is not in the catalog";
+    }
+    TakeName name;
+    if (!catalogTakeName(imagePath, chosen->name, chosen->latestVersion, &name)) {
+        return "The take has no project file";
+    }
+    out->takeId = chosen->id;
+    out->file = name.format();
+
+    return std::string();
+}
+
+void
+PhotoThumbnailRenderer::pump()
+{
+    if (_catalogHeld) {
+        return;
+    }
+    flushStores();
+    if (!_catalog || _stage != eIdle) {
+        return;
+    }
+    if (_queue.empty()) {
+        if (_deferred.empty()) {
+            return;
+        }
+        if (_busyCheck && _busyCheck()) {
+            _pumpTimer.start(kViewerRetryMs);
+
+            return;
+        }
+        // Newest first, as they were set aside.
+        for (auto it = _deferred.rbegin(); it != _deferred.rend(); ++it) {
+            _queue.push_back(*it);
+        }
+        _deferred.clear();
+    }
+
+    QElapsedTimer budget;
+    budget.start();
+    while (_catalog && _stage == eIdle && !_queue.empty() && budget.elapsed() < kPumpBudgetMs) {
+        if (!serveNext()) {
+            return;
+        }
+    }
+    if (!_catalog || _stage != eIdle) {
+        return;
+    }
+    if (!_queue.empty()) {
+        schedulePump(0);
+    } else if (!_deferred.empty()) {
+        // Overrides an immediate pump asked for during the loop, which would only set the same requests aside again.
+        _pumpTimer.start(kViewerRetryMs);
+    }
+}
+
+// False when the catalog is busy and the request went back to the queue for a later turn.
+bool
+PhotoThumbnailRenderer::serveNext()
+{
+    const Request request = _queue.back();
+    _queue.pop_back();
+    _queued.erase(std::make_pair(request.imageId, request.takeId));
+    _activeRequest = request;
+    _activeResolved = Resolved();
+    _stage = eHashing;
+
+    std::string error = locate(request, &_activeResolved);
+    if (error == PhotoCatalog::busyError()) {
+        requeue(request);
+
+        return false;
+    }
+    if (!error.empty()) {
+        failActive(error, false);
+
+        return true;
+    }
+
+    const std::int64_t mtime = PhotoCatalog::modificationTime(_activeResolved.file);
+    if (mtime == 0) {
+        failActive("Cannot read " + _activeResolved.file, false);
+
+        return true;
+    }
+    const std::int64_t size = fileSize(_activeResolved.file);
+    const auto known = _keys.find(_activeResolved.file);
+    if (known != _keys.end() && known->second.mtime == mtime && known->second.size == size) {
+        _activeResolved.key = known->second.key;
+
+        return proceed();
+    }
+
+    const std::uint64_t generation = _generation;
+    const std::string file = _activeResolved.file;
+    const std::shared_ptr<std::atomic<bool>> cancel = _hashCancel;
+    QPointer<PhotoThumbnailRenderer> self(this);
+    QThreadPool::globalInstance()->start(QRunnable::create([self, generation, file, mtime, size, cancel]() {
+        std::string key;
+        std::string hashError;
+        if (!sourceKeyOfFile(file, &key, &hashError, cancel.get())) {
+            key.clear();
+        }
+        // The renderer may be deleted at any moment on the GUI thread, so the pointer is only
+        // tested there, from the application object, which outlives it.
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, file, mtime, size, key, hashError]() {
+            if (self) {
+                self->onKeyComputed(generation, file, mtime, size, key, hashError);
+            } }, Qt::QueuedConnection);
+    }));
+
+    return true;
+}
+
+void
+PhotoThumbnailRenderer::onKeyComputed(std::uint64_t generation, const std::string& file, std::int64_t mtime, std::int64_t size, const std::string& key, const std::string& error)
+{
+    if (generation != _generation || _stage != eHashing || file != _activeResolved.file) {
+        return;
+    }
+    if (key.empty()) {
+        failActive(error.empty() ? "Cannot read " + file : error, false);
+
+        return;
+    }
+    if (static_cast<int>(_keys.size()) >= kMaxKeys) {
+        _keys.clear();
+    }
+    KeyEntry entry;
+    entry.mtime = mtime;
+    entry.size = size;
+    entry.key = key;
+    _keys[file] = entry;
+    _activeResolved.key = key;
+    proceed();
+}
+
+// The active request has its file and key. False when the catalog is busy and the request was requeued.
+bool
+PhotoThumbnailRenderer::proceed()
+{
+    for (const PendingStore& pending : _pendingStores) {
+        if (pending.takeId == _activeResolved.takeId && pending.key == _activeResolved.key) {
+            deliver(_activeResolved, pending.jpeg);
+
+            return true;
+        }
+    }
+
+    const auto knownError = _errors.find(_activeResolved.takeId);
+    if (knownError != _errors.end() && knownError->second.key == _activeResolved.key) {
+        failActive(knownError->second.message, false);
+
+        return true;
+    }
+
+    if (_catalogHeld) {
+        requeue(_activeRequest);
+
+        return false;
+    }
+    PhotoCatalog::ThumbnailData stored;
+    bool found = false;
+    const std::string error = _catalog->thumbnail(_activeRequest.imageId, _activeResolved.takeId, kLongEdge, &stored, &found);
+    if (error == PhotoCatalog::busyError()) {
+        requeue(_activeRequest);
+
+        return false;
+    }
+    if (error.empty() && found && stored.sourceKey == _activeResolved.key) {
+        deliver(_activeResolved, stored.bytes);
+
+        return true;
+    }
+
+    return dispatch();
+}
+
+void
+PhotoThumbnailRenderer::deliver(const Resolved& resolved, const std::string& jpeg)
+{
+    const Request request = _activeRequest;
+    finishActive();
+    Q_EMIT thumbnailReady(request.imageId, request.takeId, resolved.takeId, QByteArray(jpeg.data(), static_cast<int>(jpeg.size())));
+}
+
+void
+PhotoThumbnailRenderer::failActive(const std::string& message, bool remember, bool retryable)
+{
+    const Request request = _activeRequest;
+    if (remember) {
+        _errors[_activeResolved.takeId] = KnownError { _activeResolved.key, message };
+    }
+    finishActive();
+    Q_EMIT thumbnailFailed(request.imageId, request.takeId, QString::fromStdString(message), retryable);
+}
+
+void
+PhotoThumbnailRenderer::finishActive()
+{
+    _stage = eIdle;
+    unwatchJob();
+    if (_activeRequestedAgain) {
+        _activeRequestedAgain = false;
+        Request again = _activeRequest;
+        again.workerDeaths = 0;
+        if (_queued.insert(std::make_pair(again.imageId, again.takeId)).second) {
+            _queue.push_back(again);
+        }
+    }
+    if (!_queue.empty()) {
+        schedulePump(0);
+    } else if (!_deferred.empty()) {
+        schedulePump(kViewerRetryMs);
+    } else if (_worker) {
+        _idleTimer.start(_idleMs);
+    }
+}
+
+void
+PhotoThumbnailRenderer::flushStores()
+{
+    if (_pendingStores.empty() || !_catalog) {
+        return;
+    }
+    std::vector<PendingStore> remaining;
+    for (PendingStore& pending : _pendingStores) {
+        const std::string error = _catalog->storeThumbnail(pending.imageId, pending.takeId, kLongEdge, pending.key, pending.jpeg);
+        if (error == PhotoCatalog::busyError()) {
+            remaining.push_back(std::move(pending));
+        } else if (!error.empty()) {
+            qWarning().noquote() << QString::fromStdString("Cannot store a thumbnail: " + error);
+        }
+    }
+    _pendingStores.swap(remaining);
+    if (!_pendingStores.empty()) {
+        schedulePump(kBusyRetryMs);
+    }
+}
+
+QString
+PhotoThumbnailRenderer::resolveExecutable() const
+{
+    if (!_executable.isEmpty()) {
+        return _executable;
+    }
+    const QString dir = QCoreApplication::applicationDirPath();
+    const QStringList candidates = { dir + QStringLiteral("/NatronRenderer"), dir + QStringLiteral("/../Renderer/NatronRenderer") };
+    for (const QString& candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (info.isFile() && info.isExecutable()) {
+            return info.absoluteFilePath();
+        }
+    }
+
+    return QString();
+}
+
+bool
+PhotoThumbnailRenderer::startWorker()
+{
+    const QString executable = resolveExecutable();
+    if (executable.isEmpty()) {
+        noteStartFailure();
+
+        return false;
+    }
+
+    std::unique_ptr<Worker> worker(new Worker);
+    worker->serial = ++_workerSerial;
+    worker->server = new QLocalServer(this);
+    worker->server->setSocketOptions(QLocalServer::UserAccessOption);
+    const QString serverName = QStringLiteral("natron-photo-thumbnails-%1-%2").arg(QCoreApplication::applicationPid()).arg(worker->serial);
+    QLocalServer::removeServer(serverName);
+    if (!worker->server->listen(serverName)) {
+        delete worker->server;
+        noteStartFailure();
+
+        return false;
+    }
+    const std::uint64_t serial = worker->serial;
+    connect(worker->server, &QLocalServer::newConnection, this, [this, serial]() { onWorkerConnection(serial); });
+
+    QStringList arguments;
+    QString program = executable;
+    const QString nice = QStandardPaths::findExecutable(QStringLiteral("nice"));
+    if (!nice.isEmpty()) {
+        program = nice;
+        arguments << QStringLiteral("-n") << QStringLiteral("19") << executable;
+    }
+    const int threads = std::max(1, QThread::idealThreadCount() - 1);
+    arguments << QStringLiteral("--") + QString::fromUtf8(kPhotoThumbnailWorkerSwitch) << serverName
+              << QStringLiteral("--setting") << QStringLiteral("noRenderThreads=%1").arg(threads)
+              << QStringLiteral("--setting") << QStringLiteral("gpuComputeMode=\"off\"");
+
+    worker->process = new QProcess(this);
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("NATRON_CACHE_DISK_TIER"), QStringLiteral("off"));
+    // The --setting above is applied after the GPU context has started probing devices; the
+    // environment is read before it.
+    environment.insert(QStringLiteral("NATRON_GPU"), QStringLiteral("off"));
+    worker->process->setProcessEnvironment(environment);
+    worker->process->setStandardOutputFile(QProcess::nullDevice());
+    worker->process->setStandardErrorFile(QProcess::nullDevice());
+    connect(worker->process, &QProcess::finished, this, [this, serial](int, QProcess::ExitStatus) {
+        onWorkerGone(serial, QStringLiteral("The thumbnail renderer stopped while rendering this take"));
+    });
+    connect(worker->process, &QProcess::errorOccurred, this, [this, serial](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            onWorkerGone(serial, QStringLiteral("Cannot start the thumbnail renderer"));
+        }
+    });
+    _worker = std::move(worker);
+    ++_workerStarts;
+    // A program that cannot start reports it from inside start(), which retires the worker.
+    _worker->process->start(program, arguments);
+
+    return _worker != nullptr;
+}
+
+void
+PhotoThumbnailRenderer::retireWorker(bool kill)
+{
+    _idleTimer.stop();
+    if (!_worker) {
+        return;
+    }
+    continueWorker();
+    std::unique_ptr<Worker> worker = std::move(_worker);
+    _outputDir.reset();
+
+    QObject::disconnect(worker->server, nullptr, this, nullptr);
+    if (worker->socket) {
+        QObject::disconnect(worker->socket, nullptr, this, nullptr);
+    }
+    QObject::disconnect(worker->process, nullptr, this, nullptr);
+
+    // The socket is a child of the server: deleting the server closes it, which is what ends an idle child.
+    worker->server->close();
+    worker->server->deleteLater();
+
+    QProcess* process = worker->process;
+    if (process->state() == QProcess::NotRunning) {
+        process->deleteLater();
+
+        return;
+    }
+    connect(process, &QProcess::finished, process, &QObject::deleteLater);
+    connect(process, &QProcess::errorOccurred, process, &QObject::deleteLater);
+    if (kill) {
+        process->kill();
+    } else {
+        QPointer<QProcess> guarded(process);
+        QTimer::singleShot(kReapMs, process, [guarded]() {
+            if (guarded && guarded->state() != QProcess::NotRunning) {
+                guarded->kill();
+            }
+        });
+    }
+}
+
+bool
+PhotoThumbnailRenderer::dispatch()
+{
+    if (_busyCheck && _busyCheck()) {
+        defer();
+
+        return true;
+    }
+    if (!_worker && startsSuspended()) {
+        failActive("The thumbnail renderer failed to start several times in a row", false, true);
+
+        return true;
+    }
+    if (!_worker && !startWorker()) {
+        failActive(resolveExecutable().isEmpty() ? "The thumbnail renderer program was not found" : "Cannot start the thumbnail renderer", false, true);
+
+        return true;
+    }
+    _idleTimer.stop();
+    if (!_outputDir) {
+        _outputDir.reset(new QTemporaryDir);
+        if (!_outputDir->isValid()) {
+            _outputDir.reset();
+            failActive("Cannot create a folder for the thumbnail", false, true);
+
+            return true;
+        }
+    }
+    _jobOutput = _outputDir->filePath(QStringLiteral("job%1.jpg").arg(++_jobId)).toStdString();
+    watchJob();
+    if (_worker->socket) {
+        _stage = eRendering;
+        sendJob();
+    } else {
+        _stage = eWaitingForWorker;
+    }
+
+    return true;
+}
+
+void
+PhotoThumbnailRenderer::sendJob()
+{
+    QByteArray line = "JOB\t" + QByteArray::number(static_cast<qulonglong>(_jobId)) + "\t" + encode(_activeResolved.file) + "\t" + encode(_jobOutput) + "\t" + QByteArray::number(kLongEdge) + "\n";
+    _worker->socket->write(line);
+    ++_jobsSent;
+}
+
+void
+PhotoThumbnailRenderer::onWorkerConnection(std::uint64_t serial)
+{
+    if (!_worker || _worker->serial != serial || _worker->socket) {
+        return;
+    }
+    _worker->socket = _worker->server->nextPendingConnection();
+    if (!_worker->socket) {
+        return;
+    }
+    _worker->server->close();
+    _startFailures = 0;
+    _startFailureClock.invalidate();
+    connect(_worker->socket, &QLocalSocket::readyRead, this, [this, serial]() { onWorkerData(serial); });
+    connect(_worker->socket, &QLocalSocket::disconnected, this, [this, serial]() {
+        onWorkerGone(serial, QStringLiteral("The thumbnail renderer stopped while rendering this take"));
+    });
+    if (_stage == eWaitingForWorker) {
+        _stage = eRendering;
+        sendJob();
+    }
+}
+
+void
+PhotoThumbnailRenderer::onWorkerData(std::uint64_t serial)
+{
+    if (!_worker || _worker->serial != serial || !_worker->socket) {
+        return;
+    }
+    _worker->input += _worker->socket->readAll();
+    for (;;) {
+        const int newline = _worker->input.indexOf('\n');
+        if (newline < 0) {
+            return;
+        }
+        const QByteArray line = _worker->input.left(newline);
+        _worker->input.remove(0, newline + 1);
+        const QList<QByteArray> fields = line.split('\t');
+        if (fields.size() < 2 || fields.at(1).toULongLong() != _jobId || _stage != eRendering) {
+            continue;
+        }
+        if (fields.at(0) == "OK") {
+            onJobResult(true, std::string());
+        } else {
+            onJobResult(false, decode(fields.value(2)));
+        }
+        if (!_worker || _worker->serial != serial) {
+            return;
+        }
+    }
+}
+
+void
+PhotoThumbnailRenderer::onJobResult(bool ok, const std::string& message)
+{
+    if (!ok) {
+        failActive(message.empty() ? std::string("The take did not render an image") : message, true);
+
+        return;
+    }
+    std::string jpeg;
+    {
+        QFile file(QString::fromStdString(_jobOutput));
+        if (file.open(QIODevice::ReadOnly)) {
+            const QByteArray bytes = file.readAll();
+            jpeg.assign(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+        }
+        file.remove();
+    }
+    if (jpeg.empty()) {
+        failActive("The take rendered an empty image", true);
+
+        return;
+    }
+    ++_renderCount;
+    _errors.erase(_activeResolved.takeId);
+
+    const std::string error = _catalogHeld ? std::string(PhotoCatalog::busyError())
+                                           : _catalog->storeThumbnail(_activeRequest.imageId, _activeResolved.takeId, kLongEdge, _activeResolved.key, jpeg);
+    if (error == PhotoCatalog::busyError()) {
+        if (static_cast<int>(_pendingStores.size()) >= kMaxPendingStores) {
+            _pendingStores.erase(_pendingStores.begin());
+        }
+        PendingStore pending;
+        pending.imageId = _activeRequest.imageId;
+        pending.takeId = _activeResolved.takeId;
+        pending.key = _activeResolved.key;
+        pending.jpeg = jpeg;
+        _pendingStores.push_back(std::move(pending));
+        schedulePump(kBusyRetryMs);
+    } else if (!error.empty()) {
+        qWarning().noquote() << QString::fromStdString("Cannot store a thumbnail: " + error);
+    }
+    deliver(_activeResolved, jpeg);
+}
+
+void
+PhotoThumbnailRenderer::onWorkerGone(std::uint64_t serial, const QString& reason)
+{
+    if (!_worker || _worker->serial != serial) {
+        return;
+    }
+    const bool hadJob = _stage == eWaitingForWorker || _stage == eRendering;
+    const bool connected = _worker->socket != nullptr;
+    retireWorker(true);
+    if (!connected) {
+        noteStartFailure();
+    }
+    if (!hadJob) {
+        return;
+    }
+    // A child that never took the job says nothing about the take. One that died on it may have
+    // been killed from outside, so only a second death is held against the take's content.
+    if (!connected) {
+        if (startsSuspended()) {
+            failActive(reason.toStdString(), false, true);
+        } else {
+            retry(_activeRequest, kBusyRetryMs);
+        }
+
+        return;
+    }
+    if (_activeRequest.workerDeaths < 1) {
+        Request again = _activeRequest;
+        ++again.workerDeaths;
+        retry(again, 0);
+
+        return;
+    }
+    failActive(reason.toStdString(), true);
+}
+
+qint64
+PhotoThumbnailRenderer::workerPid() const
+{
+    return (_worker && _worker->process) ? _worker->process->processId() : 0;
+}
+
+void
+PhotoThumbnailRenderer::onIdle()
+{
+    if (_stage == eIdle && _queue.empty()) {
+        retireWorker(false);
+    }
+}
+
+void
+PhotoThumbnailRenderer::onWatchdog()
+{
+    if (_stage != eWaitingForWorker && _stage != eRendering) {
+        return;
+    }
+    retireWorker(true);
+    failActive("The thumbnail renderer took too long on this take", true);
+}
+
+void
+PhotoThumbnailRenderer::watchJob()
+{
+    _watchdogTimer.start(kJobTimeoutMs);
+    _viewerTimer.start();
+}
+
+void
+PhotoThumbnailRenderer::unwatchJob()
+{
+    _watchdogTimer.stop();
+    _viewerTimer.stop();
+    continueWorker();
+}
+
+void
+PhotoThumbnailRenderer::onViewerCheck()
+{
+    if (!_worker || (_stage != eWaitingForWorker && _stage != eRendering)) {
+        unwatchJob();
+
+        return;
+    }
+    const bool busy = _busyCheck && _busyCheck();
+    if (busy && !_workerStopped) {
+        const qint64 pid = workerPid();
+        if (pid <= 0 || ::kill(static_cast<pid_t>(pid), SIGSTOP) != 0) {
+            return;
+        }
+        _workerStopped = true;
+        _watchdogRemainingMs = std::max(0, _watchdogTimer.remainingTime());
+        _watchdogTimer.stop();
+    } else if (!busy && _workerStopped) {
+        continueWorker();
+        _watchdogTimer.start(_watchdogRemainingMs);
+    }
+}
+
+// A stopped child neither exits when its socket closes nor answers, so every path that ends a job
+// or the child lets it run again first.
+void
+PhotoThumbnailRenderer::continueWorker()
+{
+    if (!_workerStopped) {
+        return;
+    }
+    _workerStopped = false;
+    const qint64 pid = workerPid();
+    if (pid > 0) {
+        ::kill(static_cast<pid_t>(pid), SIGCONT);
+    }
+}
+
+NATRON_NAMESPACE_EXIT

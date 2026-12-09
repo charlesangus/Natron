@@ -296,6 +296,11 @@ NodeCollection::restoreFromSerialization(const std::list<Serialization::NodeSeri
             args.setProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization, *it);
             args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
             args.setProperty<bool>(kCreateNodeArgsPropAllowNonUserCreatablePlugins, true); // also load deprecated plugins
+            // A group that is not part of the project has no graph to show its nodes in.
+            if (isNodeGroup && !isNodeGroup->getNode()->isPartOfProject()) {
+                args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+                args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+            }
             if (!(*it)->multiInstanceParentName.empty()) {
                 args.setProperty<std::string>(kCreateNodeArgsPropMultiInstanceParentName, (*it)->multiInstanceParentName);
             }

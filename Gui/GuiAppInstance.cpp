@@ -85,6 +85,7 @@
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/PythonUndoRecorder.h"
 #include "Gui/SceneGraphPanel.h"
@@ -1040,6 +1041,9 @@ GuiAppInstance::aboutToDestroyProjectNodes()
         if (GeoSpreadsheetPanel* geoPanel = _imp->_gui->getGeoSpreadsheetPanel()) {
             geoPanel->releaseNodes();
         }
+        if (PhotoLibraryPanel* library = _imp->_gui->getPhotoLibraryPanel()) {
+            library->closeLoupe();
+        }
     }
     SceneNodeStageSource::stopAll();
     SceneNodeStageSource::joinReaped();
@@ -1692,6 +1696,12 @@ bool
 GuiAppInstance::resetProject()
 {
     return _imp->_gui->abortProject(false, true, true);
+}
+
+bool
+GuiAppInstance::resetProjectKeepingLayout()
+{
+    return _imp->_gui->abortProject(false, true, true, true);
 }
 
 ///Reset + close window, quit if last window

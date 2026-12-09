@@ -47,6 +47,7 @@
 #include "Global/StrUtils.h"
 
 #include "Engine/AppManager.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -80,6 +81,7 @@ public:
     QString exportDocsPath;
     bool listModels;
     QString downloadModelId;
+    QString photoThumbnailWorker;
 
     CLArgsPrivate()
         : args()
@@ -104,6 +106,7 @@ public:
         , exportDocsPath()
         , listModels(false)
         , downloadModelId()
+        , photoThumbnailWorker()
     {
     }
 
@@ -264,6 +267,7 @@ CLArgs::operator=(const CLArgs& other)
     _imp->exportDocsPath = other._imp->exportDocsPath;
     _imp->listModels = other._imp->listModels;
     _imp->downloadModelId = other._imp->downloadModelId;
+    _imp->photoThumbnailWorker = other._imp->photoThumbnailWorker;
 }
 
 bool
@@ -589,6 +593,12 @@ CLArgs::getDownloadModelId() const
     return _imp->downloadModelId;
 }
 
+const QString&
+CLArgs::getPhotoThumbnailWorker() const
+{
+    return _imp->photoThumbnailWorker;
+}
+
 QStringList::iterator
 CLArgsPrivate::findFileNameWithExtension(const QString& extension)
 {
@@ -901,6 +911,22 @@ CLArgsPrivate::parse()
     }
 
     {
+        QStringList::iterator it = hasToken(QString::fromUtf8(kPhotoThumbnailWorkerSwitch), QString());
+        if (it != args.end()) {
+            it = args.erase(it);
+            if (it == args.end() || it->startsWith(QChar::fromLatin1('-'))) {
+                std::cout << tr("You must specify the name of the server to connect to").toStdString() << std::endl;
+                error = 1;
+
+                return;
+            }
+            photoThumbnailWorker = *it;
+            it = args.erase(it);
+            isBackground = true;
+        }
+    }
+
+    {
         QStringList::iterator it = hasToken( QString::fromUtf8("export-docs"), QString() );
         if ( it != args.end() ) {
             it = args.erase(it);
@@ -1200,7 +1226,7 @@ CLArgsPrivate::parse()
             it = findFileNameWithExtension( QString::fromUtf8("py") );
             if (it != args.end()) {
                 isPythonScript = true;
-            } else if (!isInterpreterMode && isBackground && !listModels && downloadModelId.isEmpty()) {
+            } else if (!isInterpreterMode && isBackground && !listModels && downloadModelId.isEmpty() && photoThumbnailWorker.isEmpty()) {
                 std::cout << tr("You must specify the filename of a script or %1 project. (.%2)").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).arg( QString::fromUtf8(NATRON_PROJECT_FILE_EXT) ).toStdString() << std::endl;
                 error = 1;
 
@@ -1241,6 +1267,7 @@ CLArgsPrivate::parse()
     qDebug() << "exportDocsPath:" << exportDocsPath;
     qDebug() << "listModels:" << listModels;
     qDebug() << "downloadModelId:" << downloadModelId;
+    qDebug() << "photoThumbnailWorker:" << photoThumbnailWorker;
     qDebug() << "ipcPipe:" << ipcPipe;
     qDebug() << "defaultOnProjectLoadedScript:" << defaultOnProjectLoadedScript;
     qDebug() << "settingCommands:";

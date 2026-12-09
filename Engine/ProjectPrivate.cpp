@@ -508,7 +508,7 @@ ProjectPrivate::runOnProjectSaveCallback(const std::string& filename,
             }
             std::string appID = _publicInterface->getApp()->getAppIDString();
             std::stringstream ss;
-            if (appID != "app") {
+            if (appID != "app" && _publicInterface->getApp()->rebindsAppVariable()) {
                 ss << "app = " << appID << "\n";
             }
             ss << "ret = " << onProjectSave << "(\"" << filename << "\"," << appID << ",";
@@ -590,7 +590,7 @@ ProjectPrivate::runOnProjectCloseCallback()
         }
         std::string appID = _publicInterface->getApp()->getAppIDString();
         std::string script;
-        if (appID != "app") {
+        if (appID != "app" && _publicInterface->getApp()->rebindsAppVariable()) {
             script = script +  "app = " + appID;
         }
         script = script + "\n" + onProjectClose + "(" + appID + ")\n";
@@ -641,7 +641,7 @@ ProjectPrivate::runOnProjectLoadCallback()
 
         std::string appID = _publicInterface->getApp()->getAppIDString();
         std::string script;
-        if (appID != "app") {
+        if (appID != "app" && _publicInterface->getApp()->rebindsAppVariable()) {
             script =  script + "app = " + appID;
         }
         script =  script + "\n" + cb + "(" + appID + ")\n";

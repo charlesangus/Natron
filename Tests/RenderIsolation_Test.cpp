@@ -43,6 +43,7 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QObject>
+#include <QProcess>
 #include <QString>
 #include <QTemporaryDir>
 #include <QThread>
@@ -987,4 +988,64 @@ TEST_F(RenderIsolation, BackgroundRestartWithoutProjectFileFails)
     const QString missing = tmp.path() + QString::fromUtf8("/missing.ntp");
     EXPECT_FALSE(getApp()->restartBackgroundRender(AppInstance::RenderWork(writerEffect, kFirstFrame, kLastFrame, 1, false), missing));
     EXPECT_FALSE(getApp()->isRenderActiveOrQueued(writerEffect));
+}
+
+// A render process that fails to start never finishes, so it must leave the queue for the render
+// queued behind it to start; a failure from a handler already retired leaves the later render alone.
+TEST_F(RenderIsolation, FailedRenderProcessStartStartsTheQueuedRender)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    buildGraph(tmp);
+    ASSERT_TRUE(bool(_writer));
+    OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(_writer->getEffectInstance().get());
+    ASSERT_TRUE(writerEffect != NULL);
+
+    QString savePath;
+    ASSERT_TRUE(getApp()->getProject()->saveForRenderProcess(&savePath));
+
+    struct QueueScope {
+        bool savedQueuing;
+
+        QueueScope()
+            : savedQueuing(appPTR->getCurrentSettings()->isRenderQueuingEnabled())
+        {
+            appPTR->getCurrentSettings()->setRenderQueuingEnabled(true);
+            // Without this the renders would launch the test executable as render processes.
+            ProcessHandler::setLaunchDisabledForTesting(true);
+        }
+
+        ~QueueScope()
+        {
+            ProcessHandler::setLaunchDisabledForTesting(false);
+            appPTR->getCurrentSettings()->setRenderQueuingEnabled(savedQueuing);
+        }
+    } queueScope;
+
+    const AppInstance::RenderWork work(writerEffect, kFirstFrame, kLastFrame, 1, false);
+    ASSERT_TRUE(getApp()->restartBackgroundRender(work, savePath));
+    const ProcessHandlerPtr first = getApp()->getRenderProcess(writerEffect);
+    ASSERT_TRUE(bool(first));
+    ASSERT_TRUE(getApp()->restartBackgroundRender(work, savePath));
+    ASSERT_EQ(first, getApp()->getRenderProcess(writerEffect)) << "a separate-process render waits for the running one";
+
+    first->onProcessError(QProcess::FailedToStart);
+    EXPECT_TRUE(first->failedToStart());
+    EXPECT_EQ(first, getApp()->getRenderProcess(writerEffect)) << "the handler still emitting must not be retired";
+
+    QCoreApplication::processEvents();
+    const ProcessHandlerPtr second = getApp()->getRenderProcess(writerEffect);
+    ASSERT_TRUE(bool(second));
+    EXPECT_NE(first, second);
+
+    first->onProcessError(QProcess::FailedToStart);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(second, getApp()->getRenderProcess(writerEffect)) << "a stale failure must not retire the later render";
+
+    // Only an active render is retired by its process finishing, so this also shows the queued
+    // render was started rather than left waiting.
+    Q_EMIT second->processFinished(0);
+    EXPECT_FALSE(getApp()->isRenderActiveOrQueued(writerEffect));
+
+    getApp()->releaseRenderSaveFile(savePath);
 }

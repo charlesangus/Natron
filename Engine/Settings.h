@@ -365,6 +365,9 @@ public:
 
     std::string getDefaultLayoutFile() const;
 
+    /// The project file new photo takes start from; empty when unset.
+    std::string getPhotoDefaultTemplate() const;
+
 #ifdef Q_OS_WIN
     bool getEnableConsoleWindow() const;
 #endif
@@ -747,6 +750,7 @@ private:
     KnobChoicePtr _colorTrackballFeedback;
     KnobChoicePtr _colorTrackballWheelWidth;
     KnobFilePtr _defaultLayoutFile;
+    KnobFilePtr _photoDefaultTemplate;
 #ifdef Q_OS_WIN
     KnobBoolPtr _enableConsoleWindow;
 #endif

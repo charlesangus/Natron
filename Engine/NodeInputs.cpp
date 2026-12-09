@@ -1787,7 +1787,8 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
     assert( _imp->inputs.size() == _imp->inputLabels.size() );
     for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
         NodePtr input = _imp->inputs[i].lock();
-        if (input) {
+        // A node outside the project is not in the file, so its name could never be resolved on load.
+        if (input && input->isPartOfProject()) {
             inputNames.insert( std::make_pair( _imp->inputLabels[i], input->getScriptName_mt_safe() ) );
         }
     }

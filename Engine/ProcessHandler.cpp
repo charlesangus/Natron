@@ -158,6 +158,7 @@ ProcessHandler::startProcess()
         return;
     }
     _process->start(QCoreApplication::applicationFilePath(), _processArgs);
+    _pid = _process->processId();
 }
 
 const QString &
@@ -277,7 +278,11 @@ void
 ProcessHandler::onProcessError(QProcess::ProcessError err)
 {
     if (err == QProcess::FailedToStart) {
-        Dialogs::errorDialog( _writer->getScriptName(), tr("The render process failed to start.").toStdString() );
+        _failedToStart = true;
+        _processLog.append(tr("The render process failed to start: %1\n").arg(_process->errorString()));
+        // The listeners report the failure: a dialog here would spin an event loop inside
+        // QProcess's signal, in which a retire can delete this handler and its QProcess.
+        Q_EMIT processFailedToStart();
     } else if (err == QProcess::Crashed) {
         //@TODO: find out a way to get the backtrace
     }

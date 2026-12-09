@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstring> // strlen
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <list>
@@ -89,6 +90,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
@@ -270,6 +272,11 @@ public:
     std::map<std::string, KnobIWPtr> pythonProjectParams;
 
     bool quitRequested = false; //< quit() or quitNow() has been called, main thread only
+
+    std::unique_ptr<TakeName> currentTake;
+    // Weak, so switching or closing the Library's catalog releases its file lock even while windows that
+    // opened a take from it stay open.
+    std::weak_ptr<PhotoCatalog> photoCatalog;
 
     AppInstancePrivate(int appID,
                        AppInstance* app)
@@ -2325,6 +2332,13 @@ AppInstancePrivate::makeRenderProcess(RenderQueueItem* item)
 {
     item->process = std::make_shared<ProcessHandler>(item->savePath, item->work.writer, item->work.firstFrame, item->work.lastFrame, item->work.frameStep);
     QObject::connect(item->process.get(), SIGNAL(processFinished(int)), _publicInterface, SLOT(onBackgroundRenderProcessFinished()));
+    // Queued because retiring can destroy the handler that is still emitting; the weak pointer
+    // keeps a later handler at the same address from being taken for this one.
+    const std::weak_ptr<ProcessHandler> weakProcess = item->process;
+    OutputEffectInstance* writer = item->work.writer;
+    const QString writerName = QString::fromUtf8(writer->getScriptName_mt_safe().c_str());
+    AppInstance* app = _publicInterface;
+    QObject::connect(item->process.get(), &ProcessHandler::processFailedToStart, _publicInterface, [weakProcess, writer, writerName, app]() { app->retireFailedRenderProcess(writer, weakProcess, writerName); }, Qt::QueuedConnection);
 }
 
 void
@@ -2646,6 +2660,26 @@ AppInstance::startNextQueuedRender(OutputEffectInstance* finishedWriter,
 }
 
 void
+AppInstance::retireFailedRenderProcess(OutputEffectInstance* writer,
+                                       const std::weak_ptr<ProcessHandler>& process,
+                                       const QString& writerName)
+{
+    {
+        const ProcessHandlerPtr handler = process.lock();
+        if (handler) {
+            startNextQueuedRender(writer, handler.get());
+        }
+    }
+    // Last, holding nothing: the dialog's event loop may end other renders or close this app.
+    const QString message = tr("The render process failed to start.");
+    if (isBackground()) {
+        appPTR->writeToErrorLog_mt_safe(writerName, QDateTime::currentDateTime(), message);
+    } else {
+        Dialogs::errorDialog(writerName.toStdString(), message.toStdString());
+    }
+}
+
+void
 AppInstance::onBackgroundRenderProcessFinished()
 {
     ProcessHandler* proc = qobject_cast<ProcessHandler*>( sender() );
@@ -2755,7 +2789,7 @@ AppInstance::declareCurrentAppVariable_Python()
     std::stringstream ss;
 
     ss << "app" << _imp->_appID + 1 << " = " << NATRON_ENGINE_PYTHON_MODULE_NAME << ".natron.getInstance(" << _imp->_appID << ") \n";
-    if (appPTR->isBackground()) {
+    if (appPTR->isBackground() && _imp->_appID == 0) {
         ss << "app = app1\n";
     }
     std::string script = ss.str();
@@ -2904,7 +2938,7 @@ AppInstance::execOnProjectCreatedCallback()
     }
     std::string appID = getAppIDString();
     std::string script;
-    if (appID != "app") {
+    if (appID != "app" && rebindsAppVariable()) {
         script = script + "app = " + appID;
     }
     script = script + "\n" + cb + "(" + appID + ")\n";
@@ -2919,10 +2953,16 @@ AppInstance::execOnProjectCreatedCallback()
     }
 } // AppInstance::execOnProjectCreatedCallback
 
+bool
+AppInstance::rebindsAppVariable() const
+{
+    return !isBackground();
+}
+
 std::string
 AppInstance::getAppIDString() const
 {
-    if ( appPTR->isBackground() ) {
+    if (appPTR->isBackground() && (getAppID() == 0)) {
         return "app";
     } else {
         QString appID =  QString( QString::fromUtf8("app%1") ).arg(getAppID() + 1);
@@ -3011,6 +3051,44 @@ AppInstance::loadProject(const std::string& filename)
     project->resetProject();
 
     return AppInstancePtr();
+}
+
+bool
+AppInstance::getCurrentTake(TakeName* take) const
+{
+    const ProjectPtr project = getProject();
+    if (!project) {
+        return false;
+    }
+    const std::string file = (project->getProjectPath() + project->getProjectFilename()).toStdString();
+    if (file.empty()) {
+        return false;
+    }
+    if (_imp->currentTake && std::filesystem::path(_imp->currentTake->format()).lexically_normal() == std::filesystem::path(file).lexically_normal()) {
+        *take = *_imp->currentTake;
+
+        return true;
+    }
+
+    return parseTakeProjectFile(file, take);
+}
+
+void
+AppInstance::setCurrentTake(const TakeName& take)
+{
+    _imp->currentTake.reset(new TakeName(take));
+}
+
+std::shared_ptr<PhotoCatalog>
+AppInstance::getPhotoCatalog() const
+{
+    return _imp->photoCatalog.lock();
+}
+
+void
+AppInstance::setPhotoCatalog(const std::shared_ptr<PhotoCatalog>& catalog)
+{
+    _imp->photoCatalog = catalog;
 }
 
 ///Close the current project but keep the window

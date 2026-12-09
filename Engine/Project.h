@@ -175,16 +175,26 @@ public:
     void unregisterNodeId(const Node* node);
     void onNodeIdChanged(const NodePtr& node, const std::string& previousId);
 
+    /// Thrown by writeProjectFileAtomically with noReplace when filePath already exists.
+    struct FileExistsError
+        : public std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+
     /**
      * @brief Writes a project file at filePath without ever leaving a partial one there:
      * writeArchive writes the whole archive to a new file in the same directory, beforeReplace
      * runs once it is complete and synced, then that file replaces filePath. When writeArchive
      * or the file system fails, filePath is left as it was and std::runtime_error is thrown
      * (or whatever writeArchive threw).
+     *
+     * With noReplace the file is published only if filePath does not exist at that moment, and
+     * FileExistsError is thrown when it does (or appears meanwhile); beforeReplace is not run.
      **/
     static void writeProjectFileAtomically(const QString& filePath,
                                            const std::function<void(Serialization::ZipOutput&)>& writeArchive,
-                                           const std::function<void()>& beforeReplace = std::function<void()>());
+                                           const std::function<void()>& beforeReplace = std::function<void()>(),
+                                           bool noReplace = false);
 
     /**
      * @brief Makes room for a save over filePath that keeps saveVersions versions: drops the
@@ -202,6 +212,13 @@ public:
     bool saveProject(const QString & path, const QString & name, QString* newFilePath);
 
     /**
+     * @brief Like saveProject() for a file that must not exist yet: never overwrites. When path + name
+     * exists, or is created by someone else during the save, nothing is written, *exists is set,
+     * no error dialog is shown and false is returned.
+     **/
+    bool saveNewProject(const QString& path, const QString& name, QString* newFilePath, bool* exists);
+
+    /**
      * @brief Saves the project. A periodic auto-save that finds another save running is skipped.
      * Any other save (by the user, a script, before closing or for a render process) that finds
      * a save running in another thread waits for it and then runs, so it is never dropped; on the
@@ -211,7 +228,7 @@ public:
      * is skipped once getSaveGeneration() has moved past it.
      **/
     bool saveProject_imp(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0,
-                         std::optional<U64> requestedAtSaveGeneration = std::nullopt);
+                         std::optional<U64> requestedAtSaveGeneration = std::nullopt, bool noReplace = false, bool* exists = 0);
 
     /**
      * @brief Moves whenever a user save, a project load or a reset leaves nothing for an auto-save
@@ -277,6 +294,21 @@ public:
      * @brief Same as autoSave() but the auto-save is run in a separate thread instead.
      **/
     void triggerAutoSave();
+
+    /**
+     * @brief While one exists, triggerAutoSave() does nothing, so edits made meanwhile that are not
+     * the user's leave the project saved and unmodified. Main thread only.
+     **/
+    class AutoSaveSuppressor {
+    public:
+        explicit AutoSaveSuppressor(const ProjectPtr& project);
+        ~AutoSaveSuppressor();
+        AutoSaveSuppressor(const AutoSaveSuppressor&) = delete;
+        AutoSaveSuppressor& operator=(const AutoSaveSuppressor&) = delete;
+
+    private:
+        ProjectPtr _project;
+    };
 
     /**
      * @brief Returns the path to where the auto save files are stored on disk.
@@ -743,6 +775,13 @@ public:
     void toSerialization(Serialization::ProjectSerialization* serialization) const;
 
     /**
+     * @brief Sets a function every save runs on the project's serialization before it is written,
+     * for state that is on loan to a live object and must not reach the file. It may run on the
+     * saving thread. An empty function removes it.
+     **/
+    void setSerializationFilter(const std::function<void(Serialization::ProjectSerialization*)>& filter);
+
+    /**
      * @brief Restores the project from serialization, as loading a project file does once it
      * is read. name and path are the project file's.
      **/
@@ -888,7 +927,7 @@ private:
     bool loadProjectInternal(const QString& path, const QString& name, const QString& source,
                              bool isAutoSave, bool isUntitledAutosave, bool* mustSave);
 
-    QString saveProjectInternal(const QString & path, const QString & name, bool autosave, bool updateProjectProperties);
+    QString saveProjectInternal(const QString& path, const QString& name, bool autosave, bool updateProjectProperties, bool noReplace = false);
 
     void reportLoadWarnings();
 

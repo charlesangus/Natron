@@ -315,6 +315,7 @@ public Q_SLOTS:
     void newSceneGraphHere();
 
     void moveGeoSpreadsheetHere();
+    void movePhotoLibraryHere();
 
     void onSplitHorizontally()
     {

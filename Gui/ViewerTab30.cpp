@@ -941,7 +941,7 @@ ViewerTab::getCompositingOperatorPrevious() const
 void
 ViewerTab::setInputA(int index)
 {
-    if (_imp->inputNamesMap.find(index) == _imp->inputNamesMap.end()) {
+    if (index != -1 && _imp->inputNamesMap.find(index) == _imp->inputNamesMap.end()) {
         return;
     }
     _imp->setViewerValue<int>(kViewerParamAInput, index);
@@ -950,7 +950,7 @@ ViewerTab::setInputA(int index)
 void
 ViewerTab::setInputB(int index)
 {
-    if (_imp->inputNamesMap.find(index) == _imp->inputNamesMap.end()) {
+    if (index != -1 && _imp->inputNamesMap.find(index) == _imp->inputNamesMap.end()) {
         return;
     }
     _imp->setViewerValue<int>(kViewerParamBInput, index);

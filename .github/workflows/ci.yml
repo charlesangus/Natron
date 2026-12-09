@@ -192,6 +192,16 @@ jobs:
             build/assets/lensfun
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-linux-
+
+      - name: Cache exiv2
+        uses: actions/cache@v6.1.0
+        with:
+          path: build/assets/exiv2
+          key: assets-exiv2-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-exiv2-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -337,6 +347,16 @@ jobs:
             build/assets/lensfun
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-linux-
+
+      - name: Cache exiv2
+        uses: actions/cache@v6.1.0
+        with:
+          path: build/assets/exiv2
+          key: assets-exiv2-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-exiv2-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -421,6 +441,16 @@ jobs:
             build/assets/lensfun
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-linux-
+
+      - name: Cache exiv2
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: build/assets/exiv2
+          key: assets-exiv2-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-exiv2-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh

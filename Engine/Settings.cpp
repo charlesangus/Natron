@@ -678,6 +678,13 @@ Settings::initializeKnobsProjectSetup()
                                           "denoise, which already denoises."));
     _projectsPage->addKnob(_developRawDenoise);
 
+    _photoDefaultTemplate = AppManager::createKnob<KnobFile>(this, tr("Photo Default Template"));
+    _photoDefaultTemplate->setName("photoDefaultTemplate");
+    _photoDefaultTemplate->setHintToolTip(tr("A saved project that every new photo take starts from. Its Read node whose file is empty or "
+                                             "{image} is pointed at the photo, or its only Read node when none is. When empty, a take "
+                                             "starts as Read, Render Output and Viewer."));
+    _projectsPage->addKnob(_photoDefaultTemplate);
+
     _autoPreviewEnabledForNewProjects = AppManager::createKnob<KnobBool>( this, tr("Auto-preview enabled by default for new projects") );
     _autoPreviewEnabledForNewProjects->setName("enableAutoPreviewNewProjects");
     _autoPreviewEnabledForNewProjects->setHintToolTip( tr("If checked, then when creating a new project, the Auto-preview option"
@@ -4228,6 +4235,12 @@ Settings::setRenderOnEditingFinishedOnly(bool render)
 {
     _renderOnEditingFinished->setValue(render);
     saveSetting(_renderOnEditingFinished.get());
+}
+
+std::string
+Settings::getPhotoDefaultTemplate() const
+{
+    return _photoDefaultTemplate->getValue();
 }
 
 std::string

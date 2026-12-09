@@ -25,7 +25,9 @@
 
 #include "PoolQueueWait.h"
 
+#include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <utility>
 
 #include <QThreadPool>
@@ -36,32 +38,29 @@ std::atomic<bool> PoolQueueWait::s_enabled { false };
 
 namespace {
 
+// The three fields are updated and read together under the mutex so a pass's mean is not skewed by a job
+// that lands between take()'s reads. The mutex is only taken while the recorder is on.
 struct Accumulator {
-    std::atomic<quint64> count { 0 };
-    std::atomic<quint64> sumUs { 0 };
-    std::atomic<quint64> maxUs { 0 };
+    std::mutex mutex;
+    quint64 count = 0;
+    quint64 sumUs = 0;
+    quint64 maxUs = 0;
 };
 
 Accumulator s_accumulators[PoolQueueWait::eClassCount];
+}
 
 quint64
-nowUs()
+PoolQueueWait::nowUs()
 {
     // Offset by one so that a valid stamp is never 0, which means "not recording".
     return (quint64)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + 1;
-}
 }
 
 void
 PoolQueueWait::enable(bool on)
 {
     s_enabled.store(on);
-}
-
-quint64
-PoolQueueWait::stamp()
-{
-    return enabled() ? nowUs() : 0;
 }
 
 void
@@ -74,11 +73,10 @@ PoolQueueWait::noteStarted(Class cls,
     const quint64 now = nowUs();
     const quint64 waitUs = now > enqueueStamp ? now - enqueueStamp : 0;
     Accumulator& a = s_accumulators[cls];
-    a.count.fetch_add(1);
-    a.sumUs.fetch_add(waitUs);
-    quint64 seen = a.maxUs.load();
-    while (waitUs > seen && !a.maxUs.compare_exchange_weak(seen, waitUs)) {
-    }
+    std::lock_guard<std::mutex> lock(a.mutex);
+    ++a.count;
+    a.sumUs += waitUs;
+    a.maxUs = std::max(a.maxUs, waitUs);
 }
 
 void
@@ -103,10 +101,14 @@ PoolQueueWait::Stats
 PoolQueueWait::take(Class cls)
 {
     Accumulator& a = s_accumulators[cls];
+    std::lock_guard<std::mutex> lock(a.mutex);
     Stats s;
-    s.count = a.count.exchange(0);
-    s.sumUs = a.sumUs.exchange(0);
-    s.maxUs = a.maxUs.exchange(0);
+    s.count = a.count;
+    s.sumUs = a.sumUs;
+    s.maxUs = a.maxUs;
+    a.count = 0;
+    a.sumUs = 0;
+    a.maxUs = 0;
 
     return s;
 }

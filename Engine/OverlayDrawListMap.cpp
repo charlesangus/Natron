@@ -519,7 +519,7 @@ namespace {
             }
             queue.draining = true;
         }
-        PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, []() {
+        QThreadPool::globalInstance()->start([]() {
             JobQueue& q = jobQueue();
             for (;;) {
                 std::vector<std::function<void()>> batch;
@@ -570,7 +570,7 @@ namespace {
             }
             queue.draining = true;
         }
-        PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, []() {
+        QThreadPool::globalInstance()->start([]() {
             RetireQueue& q = retireQueue();
             for (;;) {
                 std::vector<std::shared_ptr<const void>> batch;

@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <memory>
 
 #include <gtest/gtest.h>
 
@@ -33,18 +34,25 @@
 #include <QThread>
 #include <QThreadPool>
 
+#include "Engine/PoolParallelFor.h"
 #include "Engine/PoolQueueWait.h"
 
 NATRON_NAMESPACE_USING
 
 namespace {
 
+struct Gate {
+    QSemaphore started;
+    QSemaphore release;
+    std::atomic<bool> ran { false };
+};
+
 class Blocker : public QRunnable {
 public:
-    Blocker(QSemaphore* started,
-            QSemaphore* release)
-        : _started(started)
-        , _release(release)
+    Blocker(const std::shared_ptr<Gate>& gate,
+            quint64 stamp)
+        : _gate(gate)
+        , _stamp(stamp)
     {
         setAutoDelete(true);
     }
@@ -52,24 +60,23 @@ public:
     virtual void run() OVERRIDE FINAL
     {
         PoolQueueWait::noteStarted(PoolQueueWait::eClassRenderTask, _stamp);
-        _started->release();
-        _release->acquire();
-    }
-
-    void setStamp(quint64 stamp)
-    {
-        _stamp = stamp;
+        _gate->started.release();
+        _gate->release.acquire();
     }
 
 private:
-    QSemaphore* _started;
-    QSemaphore* _release;
-    quint64 _stamp = 0;
+    std::shared_ptr<Gate> _gate;
+    quint64 _stamp;
 };
 
+// Turns the recorder off and drains the pool on every exit, so a failed assertion cannot leave blockers
+// running or a recorded job outliving the test.
 class PoolQueueWaitEnabled {
 public:
-    PoolQueueWaitEnabled()
+    PoolQueueWaitEnabled(const std::shared_ptr<Gate>& gate = std::shared_ptr<Gate>(),
+                         int blockers = 0)
+        : _gate(gate)
+        , _blockers(blockers)
     {
         PoolQueueWait::enable(true);
         for (int c = 0; c < PoolQueueWait::eClassCount; ++c) {
@@ -79,37 +86,40 @@ public:
 
     ~PoolQueueWaitEnabled()
     {
+        if (_gate) {
+            _gate->release.release(_blockers);
+        }
+        QThreadPool::globalInstance()->waitForDone(10000);
         PoolQueueWait::enable(false);
     }
+
+private:
+    std::shared_ptr<Gate> _gate;
+    int _blockers;
 };
 }
 
-TEST(PoolQueueWait, OverlayJobWaitsBehindHigherPriorityRenderTasks)
+TEST(PoolQueueWait, OverlayJobWaitIsRecordedWhilePoolIsFull)
 {
     QThreadPool* pool = QThreadPool::globalInstance();
     const int threads = pool->maxThreadCount();
-    PoolQueueWaitEnabled enabled;
+    std::shared_ptr<Gate> gate = std::make_shared<Gate>();
+    PoolQueueWaitEnabled enabled(gate, threads);
 
-    QSemaphore started;
-    QSemaphore release;
-    // Priority 2 is the interactive render task priority. The pool starts the highest queued priority first, and
-    // these fill every thread (a pool already busy with other work only lengthens the overlay job's wait).
+    // These fill every pool thread, so the overlay job can only start once they are released.
     for (int i = 0; i < threads; ++i) {
-        Blocker* b = new Blocker(&started, &release);
-        b->setStamp(PoolQueueWait::stamp());
-        pool->start(b, 2);
+        pool->start(new Blocker(gate, PoolQueueWait::stamp()));
     }
-    ASSERT_TRUE(started.tryAcquire(threads, 10000));
+    ASSERT_TRUE(gate->started.tryAcquire(threads, 10000));
 
-    std::atomic<bool> ran(false);
-    PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, [&ran]() { ran.store(true); });
+    PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, [gate]() { gate->ran.store(true); });
     QThread::msleep(200);
-    EXPECT_FALSE(ran.load());
-    release.release(threads);
-    for (int i = 0; i < 1000 && !ran.load(); ++i) {
+    EXPECT_FALSE(gate->ran.load());
+    gate->release.release(threads);
+    for (int i = 0; i < 1000 && !gate->ran.load(); ++i) {
         QThread::msleep(5);
     }
-    ASSERT_TRUE(ran.load());
+    ASSERT_TRUE(gate->ran.load());
 
     const PoolQueueWait::Stats overlay = PoolQueueWait::take(PoolQueueWait::eClassOverlay);
     const PoolQueueWait::Stats render = PoolQueueWait::take(PoolQueueWait::eClassRenderTask);
@@ -117,7 +127,19 @@ TEST(PoolQueueWait, OverlayJobWaitsBehindHigherPriorityRenderTasks)
     EXPECT_GE(overlay.maxUs, 150000u);
     EXPECT_EQ((quint64)threads, render.count);
     EXPECT_GT(overlay.sumUs, 0u);
-    pool->waitForDone(10000);
+}
+
+TEST(PoolQueueWait, ParallelForRecordsOneWaitPerHelper)
+{
+    PoolQueueWaitEnabled enabled;
+
+    // Four items over at most three threads queue min(4, 3) - 1 = 2 helpers.
+    std::atomic<int> calls(0);
+    parallelForOnGlobalPool(4, 3, [&calls](int) { calls.fetch_add(1); });
+    QThreadPool::globalInstance()->waitForDone(10000);
+
+    EXPECT_EQ(4, calls.load());
+    EXPECT_EQ(2u, PoolQueueWait::take(PoolQueueWait::eClassParallelFor).count);
 }
 
 TEST(PoolQueueWait, OffRecordsNothing)
@@ -126,8 +148,9 @@ TEST(PoolQueueWait, OffRecordsNothing)
     for (int c = 0; c < PoolQueueWait::eClassCount; ++c) {
         PoolQueueWait::take((PoolQueueWait::Class)c);
     }
-    QSemaphore done;
-    PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, [&done]() { done.release(); });
-    ASSERT_TRUE(done.tryAcquire(1, 10000));
+    std::shared_ptr<QSemaphore> done = std::make_shared<QSemaphore>();
+    PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, [done]() { done->release(); });
+    ASSERT_TRUE(done->tryAcquire(1, 10000));
+    QThreadPool::globalInstance()->waitForDone(10000);
     EXPECT_EQ(0u, PoolQueueWait::take(PoolQueueWait::eClassOverlay).count);
 }

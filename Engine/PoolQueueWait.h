@@ -38,7 +38,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief Measures how long work waits in the global thread pool between start() and the moment a
  * thread picks it up, per class of work. Off unless enable() was called (the GUI bench probe does
- * it), and then costs one relaxed atomic load per enqueue while off.
+ * it). While off, an enqueue costs one inlined relaxed atomic load and no allocation.
  **/
 class PoolQueueWait {
 public:
@@ -64,10 +64,16 @@ public:
 
     static void enable(bool on);
 
+    // Microseconds on a steady clock, offset so that it is never 0.
+    static quint64 nowUs();
+
     /**
      * @brief The enqueue timestamp to hand to noteStarted(), 0 while the recorder is off.
      **/
-    static quint64 stamp();
+    static quint64 stamp()
+    {
+        return enabled() ? nowUs() : 0;
+    }
 
     /**
      * @brief Records the wait of one job that has just started; does nothing for a 0 stamp.

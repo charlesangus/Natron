@@ -620,7 +620,7 @@ last ended, `overlay_warp_remap_drawn_ms` is when the landing pass ended, and
 while it drew, so the land time can precede the last job's end.
 The same passes carry `queue_wait` records, how long thread pool jobs waited between `start()` and a thread picking them up, which the probe
 turns on with itself; `overlay_warp_remap_<class>_queue_wait_count`, `_max_ms` and `_mean_ms` summarise them for the
-classes `overlay` (Mapper prepare and remap jobs), `render_task` (viewer render tasks), `parallel_for` and `handoff`,
+classes `overlay` (Mapper prepare and remap jobs, not the queue drainers that dispatch them), `render_task` (viewer render tasks), `parallel_for` and `handoff`,
 e.g. `overlay_warp_remap_overlay_queue_wait_max_ms`.
 
 ## Utility driver

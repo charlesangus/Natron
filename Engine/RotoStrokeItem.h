@@ -129,8 +129,8 @@ public:
     /**
      * @brief bbox is in canonical coords. With settledOnly, the last point of the last stroke is
      * left out with the segment that reaches it: the next appendPoint() moves that point's tangent
-     * and so reshapes the segment, while everything before it keeps its shape. A last stroke that
-     * other strokes precede is left out too while a single point of it is settled.
+     * and so reshapes the segment, while everything before it keeps its shape. A last stroke of a
+     * single point keeps it: that press point is where the grown stroke lays its first dab.
      **/
     void evaluateStroke(unsigned int mipmapLevel, double time,
                         std::list<std::list<std::pair<Point, double>>>* strokes,

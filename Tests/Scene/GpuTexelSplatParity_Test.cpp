@@ -955,18 +955,20 @@ TEST_P(GpuTexelSplatParity, TwoUdimTiles)
 INSTANTIATE_TEST_CASE_P(Strokes, GpuTexelSplatParity, ::testing::ValuesIn(allCases()));
 
 // The scene's path in paint space, four points to a segment, then its mirror across y = 0 as a
-// second sub-stroke.
+// second sub-stroke and, with three lines, its mirror across x = 0 as a third.
 std::vector<RotoStrokeDabs::StrokePoints>
 denseLines(const Scene& scene,
-           const PaintView& view)
+           const PaintView& view,
+           int count = 2)
 {
     std::vector<RotoStrokeDabs::StrokePoints> lines;
 
-    for (int mirror = 0; mirror < 2; ++mirror) {
+    for (int mirror = 0; mirror < count; ++mirror) {
         std::vector<Point> projected;
         for (const GfVec3d& p : scene.path) {
+            const GfVec3d mirrored((mirror == 2) ? -p[0] : p[0], (mirror == 1) ? -p[1] : p[1], p[2]);
             Point point;
-            EXPECT_TRUE(view.project(mirror ? GfVec3d(p[0], -p[1], p[2]) : p, &point.x, &point.y));
+            EXPECT_TRUE(view.project(mirrored, &point.x, &point.y));
             projected.push_back(point);
         }
         RotoStrokeDabs::StrokePoints line;
@@ -1008,6 +1010,29 @@ growth(const std::vector<RotoStrokeDabs::StrokePoints>& lines)
     return stages;
 }
 
+// The stroke as the pen lays it: each line's press point alone, then two points and three more at a
+// time, the next line once the one before is whole.
+std::vector<RotoStrokeDabs::Strokes>
+pressedGrowth(const std::vector<RotoStrokeDabs::StrokePoints>& lines)
+{
+    std::vector<RotoStrokeDabs::Strokes> stages;
+    RotoStrokeDabs::Strokes done;
+
+    for (const RotoStrokeDabs::StrokePoints& line : lines) {
+        for (std::size_t n = 1;; n = std::min((n == 1) ? 2 : n + 3, line.size())) {
+            RotoStrokeDabs::Strokes stage = done;
+            stage.push_back(RotoStrokeDabs::StrokePoints(line.begin(), std::next(line.begin(), (std::ptrdiff_t)n)));
+            stages.push_back(stage);
+            if (n == line.size()) {
+                break;
+            }
+        }
+        done.push_back(line);
+    }
+
+    return stages;
+}
+
 // TexelSplat::LiveStroke on the application's GPU context, forced onto the CPU device when the
 // context refuses it.
 class GpuLiveStrokeParity : public gputest::SkippableTest {
@@ -1034,14 +1059,16 @@ protected:
     // Lays the case's stroke over the quad stage by stage with one LiveStroke, on the GPU when onGpu
     // is set. Before stage failAt the device fails at its next operation, before stage budgetAt the
     // paint atlases' budget drops to a byte, and stage cancelAt is first painted under cancels; -1
-    // leaves each out.
+    // leaves each out. With pressed, the stroke is three sub-strokes, each first painted as its lone
+    // press point.
     void layLive(const Case& c,
                  bool onGpu,
                  int failAt,
                  TexelPages* pages,
                  TexelSplat::LiveStroke* live,
                  int budgetAt = -1,
-                 int cancelAt = -1)
+                 int cancelAt = -1,
+                 bool pressed = false)
     {
         const Scene scene = quadScene();
         PaintMeshIndex index;
@@ -1049,7 +1076,7 @@ protected:
         ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
         const PaintView view = paintView(scene.camera);
         TexelSplat::Stroke stroke = makeStroke(scene, view, c);
-        const std::vector<RotoStrokeDabs::Strokes> stages = growth(denseLines(scene, view));
+        const std::vector<RotoStrokeDabs::Strokes> stages = pressed ? pressedGrowth(denseLines(scene, view, 3)) : growth(denseLines(scene, view));
         ASSERT_GT(stages.size(), 4u);
         ASSERT_TRUE(layPrior(pages, scene.tiles, &error)) << error;
 
@@ -1265,6 +1292,31 @@ GPU_TEST_F(GpuLiveStrokeParity, AGrowingStrokeMatchesTheCpu)
         }
         EXPECT_GT(painted, 500) << "the stroke should paint a fair part of the quad";
         EXPECT_EQ(0, differing);
+    }
+}
+
+// A stroke of three sub-strokes, each painted first as its lone press point, lays every press dab
+// at once on either device without a restart and ends within a half step of the CPU's.
+GPU_TEST_F(GpuLiveStrokeParity, PressDabsOfThreeSubStrokesMatchTheCpu)
+{
+    for (const Case& c : liveCases()) {
+        SCOPED_TRACE(caseName(c));
+        TexelPages cpuPages(kTileSize, greyBase());
+        TexelPages gpuPages(kTileSize, greyBase());
+        TexelSplat::LiveStroke cpuLive;
+        TexelSplat::LiveStroke gpuLive;
+        ASSERT_NO_FATAL_FAILURE(layLive(c, false, -1, &cpuPages, &cpuLive, -1, -1, true));
+        ASSERT_NO_FATAL_FAILURE(layLive(c, true, -1, &gpuPages, &gpuLive, -1, -1, true));
+        EXPECT_EQ(TexelSplat::eBackendCpu, cpuLive.backend());
+        EXPECT_EQ(TexelSplat::eBackendGpu, gpuLive.backend());
+        EXPECT_EQ(0, cpuLive.restarts());
+        EXPECT_EQ(0, gpuLive.restarts());
+
+        std::vector<Texel> cpu;
+        std::vector<Texel> gpu;
+        ASSERT_NO_FATAL_FAILURE(readQuad(cpuPages, &cpu));
+        ASSERT_NO_FATAL_FAILURE(readQuad(gpuPages, &gpu));
+        EXPECT_EQ(0, differing(cpu, gpu));
     }
 }
 

@@ -82,6 +82,7 @@ USDTexturePaint::USDTexturePaint(NodePtr node)
 
 USDTexturePaint::~USDTexturePaint()
 {
+    closePaintPrepare();
 }
 
 const NodeSpec*

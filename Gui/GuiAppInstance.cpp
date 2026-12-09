@@ -1744,10 +1744,12 @@ GuiAppInstance::updateLastPaintStrokeData(int newAge,
 {
     {
         QMutexLocker k(&_imp->rotoDataMutex);
+        // A new item or a new sub-stroke of it starts its dab spacing at its own first point.
+        const bool starting = (_imp->rotoData.lastStrokeIndex == -1) || (strokeIndex != _imp->rotoData.multiStrokeIndex);
         _imp->rotoData.lastStrokePoints = points;
         _imp->rotoData.lastStrokeMovementBbox = lastPointsBbox;
         _imp->rotoData.lastStrokeIndex = newAge;
-        _imp->rotoData.distToNextIn = _imp->rotoData.distToNextOut;
+        _imp->rotoData.distToNextIn = starting ? 0. : _imp->rotoData.distToNextOut;
         _imp->rotoData.multiStrokeIndex = strokeIndex;
     }
 }

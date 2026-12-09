@@ -171,6 +171,10 @@ walk(const Strokes& strokes,
     double spacing;
 
     for (Strokes::const_iterator strokeIt = strokes.begin(); strokeIt != strokes.end(); ++strokeIt) {
+        // Every sub-stroke after the first is a fresh pen-down, so its spacing starts at its own first point.
+        if (strokeIt != strokes.begin()) {
+            distToNext = 0.;
+        }
         int firstPoint = (int)std::floor((strokeIt->size() * writeOnStart));
         int endPoint = (int)std::ceil((strokeIt->size() * writeOnEnd));
         assert(firstPoint >= 0 && firstPoint < (int)strokeIt->size() && endPoint > firstPoint && endPoint <= (int)strokeIt->size());
@@ -184,16 +188,20 @@ walk(const Strokes& strokes,
             visiblePortion.push_back(*it);
         }
         if (visiblePortion.empty()) {
-            return distToNext;
+            continue;
         }
 
         StrokePoints::iterator it = visiblePortion.begin();
 
+        // A lone point follows the segment rule at distance zero, so its dabs and carry are the start of the grown stroke's.
         if (visiblePortion.size() == 1) {
-            getRenderDotParams(alpha, brushSizePixel, brushHardness, brushSpacing, it->second, pressureAffectsOpacity, pressureAffectsSize, pressureAffectsHardness, &dab.internalRadius, &dab.externalRadius, &spacing, &dab.opacityStops);
-            dab.center = it->first;
-            dab.pressure = it->second;
-            sink(dab);
+            if (distToNext <= 0.) {
+                getRenderDotParams(alpha, brushSizePixel, brushHardness, brushSpacing, it->second, pressureAffectsOpacity, pressureAffectsSize, pressureAffectsHardness, &dab.internalRadius, &dab.externalRadius, &spacing, &dab.opacityStops);
+                dab.center = it->first;
+                dab.pressure = it->second;
+                sink(dab);
+                distToNext += spacing;
+            }
             continue;
         }
 

@@ -997,8 +997,12 @@ LiveTextureStore::isFrozenTargetLocked(const Entry& entry) const
         return false;
     }
     const std::map<const Node*, Frozen>::const_iterator frozen = _frozen.find(entry.origin.node);
+    if ((frozen != _frozen.end()) && (frozen->second.contentHash == entry.origin.contentHash)) {
+        return true;
+    }
+    const std::map<const Node*, Frozen>::const_iterator pinned = _pins.find(entry.origin.node);
 
-    return (frozen != _frozen.end()) && (frozen->second.contentHash == entry.origin.contentHash);
+    return (pinned != _pins.end()) && (pinned->second.contentHash == entry.origin.contentHash);
 }
 
 void
@@ -1390,7 +1394,25 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         uris.insert(job.uri);
     }
     {
-        std::lock_guard<std::mutex> lock(_mutex);
+        std::unique_lock<std::mutex> lock(_mutex);
+        // A pinned texture still lacks the paint its node already renders.
+        const auto pinned = [this, &sources]() {
+            for (const LiveTextureSource& source : sources) {
+                const NodePtr node = source.node.lock();
+                const std::map<const Node*, Frozen>::const_iterator pin = node ? _pins.find(node.get()) : _pins.end();
+                if ((pin != _pins.end()) && (pin->second.contentHash == source.contentHash)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+        while (pinned()) {
+            if (aborted && aborted()) {
+                return 0;
+            }
+            _unpinned.wait_for(lock, std::chrono::milliseconds(10));
+        }
         for (const std::string& uri : uris) {
             ++_pinned[uri];
             _noRoom.erase(uri);
@@ -1714,6 +1736,56 @@ LiveTextureStore::thaw(const Node* node)
     return whole;
 }
 
+bool
+LiveTextureStore::thawPinned(const Node* node)
+{
+    std::lock_guard<std::mutex> rewriting(_rewriteMutex);
+    std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<const Node*, Frozen>::iterator found = _frozen.find(node);
+    if (found == _frozen.end()) {
+        return false;
+    }
+    const bool whole = !found->second.incomplete;
+    Frozen pinned = found->second;
+    pinned.incomplete = false;
+    _pins[node] = pinned;
+    ++_pinCounts[node];
+    _frozen.erase(found);
+
+    return whole;
+}
+
+bool
+LiveTextureStore::unpin(const Node* node)
+{
+    std::lock_guard<std::mutex> rewriting(_rewriteMutex);
+    std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<const Node*, int>::iterator count = _pinCounts.find(node);
+    if (count == _pinCounts.end()) {
+        return true;
+    }
+    const std::map<const Node*, Frozen>::iterator found = _pins.find(node);
+    const bool whole = (found == _pins.end()) || !found->second.incomplete;
+    if (--count->second > 0) {
+        return whole;
+    }
+    _pinCounts.erase(count);
+    if (found != _pins.end()) {
+        _pins.erase(found);
+    }
+    _unpinned.notify_all();
+
+    return whole;
+}
+
+bool
+LiveTextureStore::isPinned(const Node* node) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _pinCounts.find(node) != _pinCounts.end();
+}
+
 namespace {
 LiveTextureTarget
 targetOf(const std::string& uri,
@@ -1801,6 +1873,31 @@ LiveTextureStore::rewriteFrozen(const Node* node,
                                 const TexelRender& render,
                                 const Rewritten& rewritten)
 {
+    return rewriteLocked(&_frozen, node, frame, tile, untiled, rect, render, rewritten);
+}
+
+std::size_t
+LiveTextureStore::rewriteHeld(const Node* node,
+                              double frame,
+                              int tile,
+                              bool untiled,
+                              const RectI& rect,
+                              const TexelRender& render,
+                              const Rewritten& rewritten)
+{
+    return rewriteLocked(nullptr, node, frame, tile, untiled, rect, render, rewritten);
+}
+
+std::size_t
+LiveTextureStore::rewriteLocked(std::map<const Node*, Frozen>* held,
+                                const Node* node,
+                                double frame,
+                                int tile,
+                                bool untiled,
+                                const RectI& rect,
+                                const TexelRender& render,
+                                const Rewritten& rewritten)
+{
     std::size_t count = 0;
     bool grew = false;
 
@@ -1808,23 +1905,28 @@ LiveTextureStore::rewriteFrozen(const Node* node,
         return count;
     }
     std::lock_guard<std::mutex> rewriting(_rewriteMutex);
+    if (!held) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        held = (_frozen.find(node) != _frozen.end()) ? &_frozen : &_pins;
+    }
+    std::map<const Node*, Frozen>& states = *held;
     struct Target {
         std::string uri;
         LiveTextureOrigin origin;
         LiveTextureBufferConstPtr buffer;
     };
     std::vector<Target> targets;
-    const auto markIncomplete = [this, node]() {
+    const auto markIncomplete = [this, &states, node]() {
         std::lock_guard<std::mutex> lock(_mutex);
-        const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
-        if (frozen != _frozen.end()) {
+        const std::map<const Node*, Frozen>::iterator frozen = states.find(node);
+        if (frozen != states.end()) {
             frozen->second.incomplete = true;
         }
     };
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
-        if (frozen == _frozen.end()) {
+        const std::map<const Node*, Frozen>::iterator frozen = states.find(node);
+        if (frozen == states.end()) {
             return count;
         }
         for (const std::string& known : frozen->second.targets) {
@@ -1902,9 +2004,9 @@ LiveTextureStore::rewriteFrozen(const Node* node,
 
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
+            const std::map<const Node*, Frozen>::iterator frozen = states.find(node);
             const std::map<std::string, Entry>::iterator entry = _entries.find(target.uri);
-            if (frozen == _frozen.end()) {
+            if (frozen == states.end()) {
                 continue;
             }
             if (entry == _entries.end()) {
@@ -1962,7 +2064,7 @@ LiveTextureStore::rewriteFrozen(const Node* node,
     }
 
     return count;
-} // LiveTextureStore::rewriteFrozen
+} // LiveTextureStore::rewriteLocked
 
 namespace SceneCaches {
 void

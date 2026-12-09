@@ -119,6 +119,9 @@ bool texturesPending(const std::string& renderInstanceId);
 
 GpuTextureBudget& budget();
 
+// The scope texture paint's resident base tiles claim budget() under, apart from every scene index's.
+const std::uint64_t kPaintResidentScope = std::uint64_t(1) << 62;
+
 /**
  * @brief What Storm builds the HdStTextureIdentifier of a natron:// live texture from, as a
  * material it was handed reads it: the texture object it holds is the one under that identifier.

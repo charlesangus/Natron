@@ -137,6 +137,8 @@ public:
     virtual void redo() OVERRIDE FINAL;
 
 private:
+    // The items and the layers they are taken out of.
+    std::list<RotoItemPtr> changedItems() const;
 
     RotoPanel* _roto;
     std::list<RemovedItem> _items;
@@ -195,6 +197,8 @@ public:
     virtual void redo() OVERRIDE FINAL;
 
 private:
+    // The items and the layers they move between.
+    std::list<RotoItemPtr> changedItems() const;
 
     RotoPanel* _roto;
     std::list<Item > _items;
@@ -250,6 +254,8 @@ public:
     virtual void redo() OVERRIDE FINAL;
 
 private:
+    // The target and the copies pasted into it.
+    std::list<RotoItemPtr> changedItems() const;
 
     RotoPanel* _roto;
     PasteModeEnum _mode;
@@ -2744,9 +2750,22 @@ RemoveItemsUndoCommand::~RemoveItemsUndoCommand()
 {
 }
 
+std::list<RotoItemPtr>
+RemoveItemsUndoCommand::changedItems() const
+{
+    std::list<RotoItemPtr> items;
+    for (std::list<RemovedItem>::const_iterator it = _items.begin(); it != _items.end(); ++it) {
+        items.push_back(it->item);
+        items.push_back(it->parentLayer);
+    }
+
+    return items;
+}
+
 void
 RemoveItemsUndoCommand::undo()
 {
+    _roto->getContext()->notifyItemsAboutToChange(changedItems());
     for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
         if (it->parentTreeItem) {
             it->parentTreeItem->addChild(it->treeItem);
@@ -2768,6 +2787,7 @@ RemoveItemsUndoCommand::redo()
     if ( _items.empty() ) {
         return;
     }
+    _roto->getContext()->notifyItemsAboutToChange(changedItems());
     _hostState = _roto->getContext()->saveHostState();
     _roto->clearAndSelectPreviousItem(_items.back().item);
     for (std::list<RemovedItem>::iterator it = _items.begin(); it != _items.end(); ++it) {
@@ -2890,9 +2910,23 @@ createCustomWidgetRecursively(RotoPanel* panel,
     }
 }
 
+std::list<RotoItemPtr>
+DragItemsUndoCommand::changedItems() const
+{
+    std::list<RotoItemPtr> items;
+    for (std::list<Item>::const_iterator it = _items.begin(); it != _items.end(); ++it) {
+        items.push_back(it->dropped->droppedRotoItem);
+        items.push_back(it->dropped->newParentLayer);
+        items.push_back(it->oldParentLayer);
+    }
+
+    return items;
+}
+
 void
 DragItemsUndoCommand::undo()
 {
+    _roto->getContext()->notifyItemsAboutToChange(changedItems());
     for (std::list<Item>::iterator it = _items.begin(); it != _items.end(); ++it) {
         assert(it->dropped->newParentItem);
         it->dropped->newParentItem->removeChild(it->dropped->dropped);
@@ -2918,6 +2952,7 @@ DragItemsUndoCommand::undo()
 void
 DragItemsUndoCommand::redo()
 {
+    _roto->getContext()->notifyItemsAboutToChange(changedItems());
     for (std::list<Item>::iterator it = _items.begin(); it != _items.end(); ++it) {
         it->oldParentItem->removeChild(it->dropped->dropped);
         if (it->oldParentLayer) {
@@ -3044,9 +3079,21 @@ PasteItemUndoCommand::~PasteItemUndoCommand()
 {
 }
 
+std::list<RotoItemPtr>
+PasteItemUndoCommand::changedItems() const
+{
+    std::list<RotoItemPtr> items(1, _targetItem);
+    for (std::list<PastedItem>::const_iterator it = _pastedItems.begin(); it != _pastedItems.end(); ++it) {
+        items.push_back(it->itemCopy);
+    }
+
+    return items;
+}
+
 void
 PasteItemUndoCommand::undo()
 {
+    _roto->getContext()->notifyItemsAboutToChange(changedItems());
     if (_mode == ePasteModeCopyToItem) {
         assert(_oldTargetItem);
         _roto->getContext()->deselect(_targetItem, RotoItem::eSelectionReasonOther);
@@ -3070,6 +3117,7 @@ PasteItemUndoCommand::undo()
 void
 PasteItemUndoCommand::redo()
 {
+    _roto->getContext()->notifyItemsAboutToChange(changedItems());
     if (_mode == ePasteModeCopyToItem) {
         Bezier* isBezier = dynamic_cast<Bezier*>( _targetItem.get() );
         RotoStrokeItem* isStroke = dynamic_cast<RotoStrokeItem*>( _targetItem.get() );
@@ -3169,6 +3217,7 @@ DuplicateItemUndoCommand::~DuplicateItemUndoCommand()
 void
 DuplicateItemUndoCommand::undo()
 {
+    _roto->getContext()->notifyItemsAboutToChange(std::list<RotoItemPtr> { _item.duplicatedItem, _item.item->getParentLayer() });
     _roto->getContext()->removeItem(_item.duplicatedItem, RotoItem::eSelectionReasonOther);
     _roto->getContext()->evaluateChange();
     setText( tr("Duplicate item(s) of %2").arg( QString::fromUtf8( _roto->getNodeName().c_str() ) ) );
@@ -3177,6 +3226,7 @@ DuplicateItemUndoCommand::undo()
 void
 DuplicateItemUndoCommand::redo()
 {
+    _roto->getContext()->notifyItemsAboutToChange(std::list<RotoItemPtr> { _item.duplicatedItem, _item.item->getParentLayer() });
     _roto->getContext()->addItem(_item.item->getParentLayer(),
                                  0, _item.duplicatedItem, RotoItem::eSelectionReasonOther);
 

@@ -142,6 +142,7 @@ GeoTexturePaint::GeoTexturePaint(NodePtr node)
 
 GeoTexturePaint::~GeoTexturePaint()
 {
+    closePaintPrepare();
 }
 
 const NodeSpec*

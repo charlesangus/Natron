@@ -184,11 +184,17 @@ public:
 
     bool read(const PageKey& key, PageData* page, std::string* error) WARN_UNUSED_RETURN;
 
+    // Whether read() gives key's base: no page was written there, in memory or spilled.
+    bool isUnwritten(const PageKey& key) const WARN_UNUSED_RETURN;
+
     bool write(const PageKey& key, const PageData& page, std::string* error) WARN_UNUSED_RETURN;
 
     bool snapshot(const std::vector<PageKey>& keys, std::vector<Snapshot>* snapshots, std::string* error) WARN_UNUSED_RETURN;
 
     bool restore(const std::vector<Snapshot>& snapshots, std::string* error) WARN_UNUSED_RETURN;
+
+    // A snapshot of key holding page, to restore() later; the pages are not written.
+    bool snapshotOf(const PageKey& key, const PageData& page, Snapshot* snapshot, std::string* error) WARN_UNUSED_RETURN;
 
     /**
      * @brief Writes the painted pages of a tile's plane over rgba, size * size premultiplied RGBA
@@ -303,6 +309,16 @@ public:
     // Lets the coldest go until what is resident fits, or nothing more may go. A call made while
     // another balances returns at once, leaving it to that one.
     static bool balance(std::string* error = nullptr);
+
+    // What balance() has cost since the process started: time spent letting pages go, and the pages
+    // and versions it let go.
+    struct BalanceStats {
+        std::uint64_t ns = 0;
+        std::uint64_t pagesEvicted = 0;
+        std::uint64_t versionsDropped = 0;
+    };
+
+    static BalanceStats balanceStats();
 
 private:
     static bool balanceOnce(std::string* error);

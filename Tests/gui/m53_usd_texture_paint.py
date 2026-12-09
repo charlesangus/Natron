@@ -6,7 +6,9 @@ into a Write. Viewer 3D Navigation set to the Nuke preset (Ctrl+left tumbles). A
 stroke in pure red through the view camera. A Ctrl+left drag tumbles the camera, which closes the
 session and queues its bake; the node's hidden bakeGeneration knob counts the bakes that landed.
 Once it has, the node's output (UDIM tile 1001) is rendered through a Write to a PNG and read back:
-the stroke's texels are red (pure red survives any colour transform). Then Bake Output writes the
+the stroke's texels are red (pure red survives any colour transform). The Edit menu's Undo then takes the
+stroke off the tile and Redo puts it back, each rewriting the texture in place: the view's
+natronSceneSyncCount stays where it was. Then Bake Output writes the
 texture files and pushes an undo entry; the Edit menu's Undo takes it back, and the output tile still
 holds the stroke, rebuilt from the strokes now that their session is live again.
 
@@ -130,11 +132,18 @@ try:
                     return menu.actions()
         return []
 
-    def undo_action():
+    def edit_action(name):
         for a in edit_menu_actions():
-            if a.text().replace("&", "").startswith("Undo"):
+            if a.text().replace("&", "").startswith(name):
                 return a
         return None
+
+    def undo_action():
+        return edit_action("Undo")
+
+    def sync_count():
+        v = view()
+        return int(v.property("natronSceneSyncCount") or 0) if v is not None else -1
 
     def read_tile(name):
         """The output tile rendered through the Write, as (red texel count, image), or (-1, None)."""
@@ -206,6 +215,27 @@ try:
         require(image is not None, "the output tile rendered to " + tile_path)
         report("NOTE tile %dx%d, %d red texels" % (image.width(), image.height(), red))
         check(red >= MIN_RED_TEXELS, "tile 1001 holds the red stroke (%d texels, need %d)" % (red, MIN_RED_TEXELS))
+
+        section("Stroke undo and redo")
+        syncs = sync_count()
+        report("NOTE scene syncs before the stroke's undo: %d" % syncs)
+        for name in ("Undo", "Redo"):
+            action = edit_action(name)
+            report("NOTE %s action: %r" % (name.lower(), action.text() if action is not None else None))
+            require(action is not None and action.isEnabled(), "the Edit menu offers an enabled " + name)
+            action.trigger()
+            QApplication.processEvents()
+            ok = yield ("until", paint_idle, BAKE_TIMEOUT_S)
+            check(ok, "the stroke's %s finished" % name.lower())
+            yield ("sleep", SETTLE_MS)
+            check(sync_count() == syncs, "the stroke's %s rewrites the texture where it is, with no scene sync (%d, was %d)"
+                  % (name.lower(), sync_count(), syncs))
+            red, _ = read_tile("tile-stroke-%s.png" % name.lower())
+            if name == "Undo":
+                check(red == 0, "undoing the stroke takes it off tile 1001 (%d)" % red)
+            else:
+                check(red >= MIN_RED_TEXELS, "redoing the stroke puts it back on tile 1001 (%d, need %d)" % (red, MIN_RED_TEXELS))
+            shot("m53-paint-stroke-%s.png" % name.lower())
 
         section("Bake Output")
         baked_before = paint.getParam("bakedOutput").getValue()

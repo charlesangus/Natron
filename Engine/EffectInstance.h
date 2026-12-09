@@ -729,6 +729,14 @@ public:
     {
     }
 
+    /**
+     * @brief Called by the undo steps that add, take off or edit items of a curve context, before
+     * they change anything, with those items and the layers they go back into. Main thread.
+     **/
+    virtual void onCurveItemsAboutToChange(const std::list<RotoItemPtr>& /*items*/)
+    {
+    }
+
     virtual bool isPaintingOverItselfEnabled() const WARN_UNUSED_RETURN;
 
     /**

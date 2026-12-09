@@ -30,10 +30,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -419,6 +421,27 @@ public:
         return { file("seg-ncnn", "encoder.ncnn.param"), file("seg-ncnn", "decoder.ncnn.param") };
     }
 
+    // pnnx writes Input layers without their sizes, so ncnn reports such inputs fully dynamic.
+    void stripNcnnDecoderInputSizes() const
+    {
+        const std::string path = file("seg-ncnn", "decoder.ncnn.param");
+        std::ifstream in(path);
+        std::string out;
+        std::string line;
+        while (std::getline(in, line)) {
+            std::istringstream fields(line);
+            std::string type;
+            if ((fields >> type) && (type == "Input")) {
+                std::string name, bottoms, tops, top;
+                fields >> name >> bottoms >> tops >> top;
+                line = type + " " + name + " " + bottoms + " " + tops + " " + top;
+            }
+            out += line + "\n";
+        }
+        in.close();
+        std::ofstream(path, std::ios::trunc) << out;
+    }
+
     const std::filesystem::path root;
     AiModelEntry entry;
 
@@ -502,6 +525,25 @@ TEST_F(AiSegmentation, TheDecoderRunsInItsEncodersFormatOnTheCpu)
     EXPECT_EQ(onnx.encoderPath, seg.encoderSession()->modelPath());
     EXPECT_EQ(onnx.decoderPath, seg.decoderSession()->modelPath());
     EXPECT_EQ(seg.encoderSession()->backend().get(), seg.decoderSession()->backend().get());
+    expectSegNextMask(seg);
+}
+
+TEST_F(AiSegmentation, AnNcnnDecoderWithoutDeclaredInputSizesOpens)
+{
+    const AiTest::EnabledAi enabled;
+    const TwoFormatSegNext model;
+    model.stripNcnnDecoderInputSizes();
+    InferenceSession::clearCache();
+    const ModelConfig config = fakeConfig("segnext", ",\"click_radius\":5");
+
+    Segmenter::Graphs ncnn = Segmenter::route(model.entry, model.ncnnFiles());
+    ncnn.encoderOptions.device = eAiDeviceCpu;
+    ncnn.encoderOptions.cpuModelPath.clear();
+    for (const AiTensorInfo& input : InferenceSession::open(ncnn.decoderPath, ncnn.decoderOptions, InferenceBackend::ncnn())->inputs()) {
+        EXPECT_EQ((std::vector<int64_t> { -1, -1, -1, -1 }), input.shape) << input.name;
+    }
+    Segmenter seg(ncnn, config);
+    EXPECT_EQ(ncnn.decoderPath, seg.decoderSession()->modelPath());
     expectSegNextMask(seg);
 }
 

@@ -145,6 +145,13 @@ readFloats(const std::vector<uint8_t>& bytes,
     }
 }
 
+// ncnn graphs whose Input layers carry no sizes, as pnnx writes them, report every input fully dynamic.
+bool
+declaresShape(const std::vector<int64_t>& shape)
+{
+    return std::any_of(shape.begin(), shape.end(), [](int64_t dim) { return dim > 0; });
+}
+
 std::shared_ptr<InferenceSession>
 openSession(const std::string& path,
             const AiSessionOptions& options,
@@ -925,12 +932,12 @@ Segmenter::Segmenter(const Graphs& graphs,
                           + "\", which is not a file name beside the decoder.");
         }
         _promptWeights = SegmentationPrompts::readSamWeights((std::filesystem::path(decoderPath).parent_path() / weightsName).string());
-        if ((embeddings.shape.size() != 3) || (embeddings.shape[1] != _promptSlots) || (embeddings.shape[2] != _promptWeights.embedDim)) {
+        if (declaresShape(embeddings.shape) && ((embeddings.shape.size() != 3) || (embeddings.shape[1] != _promptSlots) || (embeddings.shape[2] != _promptWeights.embedDim))) {
             throw AiError(decoderPath + " takes " + embeddings.name + " shaped " + Tensor::shapeString(embeddings.shape) + " where [1, "
                           + std::to_string(_promptSlots) + ", " + std::to_string(_promptWeights.embedDim)
                           + "] was expected from prompt_points and the prompt-encoder weights.");
         }
-        if ((bias.shape.size() != 2) || (bias.shape[1] != _promptSlots)) {
+        if (declaresShape(bias.shape) && ((bias.shape.size() != 2) || (bias.shape[1] != _promptSlots))) {
             throw AiError(decoderPath + " takes " + bias.name + " shaped " + Tensor::shapeString(bias.shape) + " where [1, "
                           + std::to_string(_promptSlots) + "] was expected.");
         }
@@ -939,8 +946,7 @@ Segmenter::Segmenter(const Graphs& graphs,
         _clickMapsInput = clickMaps.name;
         _clickRadius = attributeInt(config, "click_radius", SegmentationPrompts::kSegNextDefaultClickRadius);
         const std::vector<int64_t>& shape = clickMaps.shape;
-        if ((shape.size() != 4) || (shape[1] != 2) || ((shape[2] > 0) && (shape[2] != _inputSize))
-            || ((shape[3] > 0) && (shape[3] != _inputSize))) {
+        if (declaresShape(shape) && ((shape.size() != 4) || (shape[1] != 2) || ((shape[2] > 0) && (shape[2] != _inputSize)) || ((shape[3] > 0) && (shape[3] != _inputSize)))) {
             throw AiError(decoderPath + " takes " + clickMaps.name + " shaped " + Tensor::shapeString(shape) + " where [1, 2, "
                           + std::to_string(_inputSize) + ", " + std::to_string(_inputSize) + "] was expected.");
         }

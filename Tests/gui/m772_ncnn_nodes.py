@@ -10,9 +10,11 @@ cannot be answered from the first one's cache.
 
 Which device ran a model is not visible from Python, so a Vulkan pass of an ncnn model checks the
 error log instead: no "No Vulkan device matches", no "<model> runs on the CPU instead of with
-Vulkan" and no new "retrying on the CPU". VectorGenerator's flow model and Object Select's
-segmentation models are ONNX: under AI Device = Vulkan they run on OpenVINO on the CPU, so
-their Vulkan pass only shows the node still works with that setting, and a NOTE says so.
+Vulkan" and no new "retrying on the CPU". Object Select's segmentation model ships both formats: under
+AI Device = CPU both halves run its ONNX graphs on OpenVINO, under Vulkan its ncnn encoder runs on
+Vulkan beside its ncnn decoder on the CPU. VectorGenerator's flow model is ONNX-only: under AI
+Device = Vulkan it runs on OpenVINO on the CPU, so its Vulkan pass only shows the node still works
+with that setting, and a NOTE says so.
 
 Models land under $M772_AI_DATA_HOME (default $NATRON_GUI_TEST_OUT/m772-ai/data), so a rerun with the
 same folder skips the downloads (about 730 MB in all, 422 MB of it SegNext).
@@ -62,6 +64,8 @@ TILE_RETRY_TEXT = "retrying on the CPU"
 IMAGE_W, IMAGE_H = 128, 96
 OBJECT = (24, 8, 104, 88)
 HOLE = (52, 36, 76, 60)
+# The tool's message is drawn 40 px below the viewport's top; its glyphs stay above this row.
+MESSAGE_BAND_PX = 52
 BRIGHT, DARK = 235, 20
 
 try:
@@ -521,13 +525,15 @@ try:
         return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
     def outline_pixels(gl, box, margin=12):
-        """Only the area around the still counts: the tool's messages use the same orange."""
+        """The preview outline's orange (1, 0.7, 0.1) around the still, below the message band. The
+        tool's message is a paler orange (1, 0.8, 0.3) and is drawn over the same area, so a model
+        that never ran only shows that message."""
         img = grab(gl)
         n = 0
-        for y in range(max(0, box[1] - margin), min(img.height(), box[3] + margin + 1), 2):
+        for y in range(max(MESSAGE_BAND_PX, box[1] - margin), min(img.height(), box[3] + margin + 1), 2):
             for x in range(max(0, box[0] - margin), min(img.width(), box[2] + margin + 1), 2):
                 c = img.pixelColor(x, y)
-                if c.red() > 200 and 120 < c.green() < 210 and c.blue() < 90:
+                if c.red() > 230 and 160 < c.green() < 195 and c.blue() < 55:
                     n += 1
         return n
 
@@ -582,9 +588,8 @@ try:
         roto = create("RotoPaint", 1400, 150, panel_open=True)
         pick(roto, "model", SEGMENT_MODEL)
         yield from download(roto, SEGMENT_MODEL)
-        report("NOTE %s is ONNX-only (%r): with AI Device Vulkan it runs on OpenVINO on the CPU, as its "
-               "decoder always does, so its Vulkan pass cannot show Vulkan use" % (
-                   SEGMENT_MODEL, MANIFEST[SEGMENT_MODEL]["files"]))
+        report("NOTE %s runs %s (%s) under AI Device Vulkan, and its ONNX graphs on OpenVINO under CPU" % (
+            SEGMENT_MODEL, "ncnn" if model_id_is_ncnn(SEGMENT_MODEL) else "ONNX", MANIFEST[SEGMENT_MODEL]["files"][0]))
         connect(roto, 0, read)
         connect(viewer, 0, roto)
         app.getProjectParam("frameRange").setValue(1, 0)
@@ -598,6 +603,7 @@ try:
         for device in DEVICES:
             label = "Object Select %s" % device
             set_device(device)
+            before_log = error_log()
             # The segmenter keeps its session while the tool stays picked; leaving the tool drops it, so
             # the next pick encodes the Source with the new device setting.
             leave = tool_action("SelectAllTool")
@@ -630,6 +636,8 @@ try:
                 label, before_shapes, len(shapes(roto))))
             check(not roto.getPersistentMessage(), "%s: the Roto node shows no error (%r)" % (
                 label, roto.getPersistentMessage()))
+            if device == "vulkan" and model_id_is_ncnn(SEGMENT_MODEL):
+                check_no_fallback(SEGMENT_MODEL, before_log, label)
 
     def steps():
         ok = yield ("until", lambda: gt.widgets_of("NodeGraph") != [], STARTUP_TIMEOUT_S)

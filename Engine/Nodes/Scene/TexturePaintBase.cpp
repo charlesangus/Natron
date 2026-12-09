@@ -1990,7 +1990,8 @@ TexturePaintBase::getTileCacheKey(double time,
                                   ViewIdx view,
                                   const std::vector<RotoLayerPtr>* only,
                                   bool* narrowed,
-                                  const RotoLayer* stopAt) const
+                                  const RotoLayer* stopAt,
+                                  bool readsUnderStopAtOnly) const
 {
     ContentHasher hasher;
     bool narrower = false;
@@ -2043,10 +2044,8 @@ TexturePaintBase::getTileCacheKey(double time,
         hasher.appendU64(baseHash);
     }
 
-    // A Bg input is read only by the strokes that name it as their Source, so only those tiles change
-    // with it; a pen-down's new session, from stopAt up, lays nothing under it, so a Reveal there
-    // keeps the key a preparation took before it was made.
-    for (const int inputNb : getPaintThroughInputsInUse(stopAt)) {
+    // A Bg input is read only by the strokes that name it as their Source, so only those tiles change with it.
+    for (const int inputNb : getPaintThroughInputsInUse(readsUnderStopAtOnly ? stopAt : nullptr)) {
         const NodePtr bg = getNode()->getInput(inputNb);
         hasher.appendI64(inputNb);
         hasher.appendU64(bg ? bg->getHashValue() : 0);
@@ -5400,7 +5399,9 @@ TexturePaintBase::getPreparedBelowKey(const RotoLayer* stopAt,
     const ImageLayerDesc painted = getPaintedPlane(textureTime, view);
     ContentHasher hasher;
 
-    hasher.appendU64(getTileCacheKey(textureTime, view, nullptr, nullptr, stopAt));
+    // A Direct paint's key holds the Bg inputs its own session reads, but the tiles under it do not
+    // depend on them, and a preparation took this before the session, and its Reveal, were made.
+    hasher.appendU64(getTileCacheKey(textureTime, view, nullptr, nullptr, stopAt, true));
     hasher.appendDouble(textureTime);
     hasher.appendI64(view.value());
     hasher.appendI64(getTileResolution());

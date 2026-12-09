@@ -1438,13 +1438,16 @@ private:
      * @brief What the tiles of view are cached under; changes with anything they depend on. In
      * Animated mode the frame is in the tile's file name instead, so the key is that of every frame.
      * With only or stopAt, the key of tiles laying getLaidSessions(only, stopAt) alone, *narrowed
-     * as it tells.
+     * as it tells. The Bg inputs any session reads are in it, unless readsUnderStopAtOnly, which
+     * keeps those the sessions under stopAt read alone, as a preparation saw them before the
+     * session at stopAt was made.
      **/
     U64 getTileCacheKey(double time,
                         ViewIdx view,
                         const std::vector<RotoLayerPtr>* only = nullptr,
                         bool* narrowed = nullptr,
-                        const RotoLayer* stopAt = nullptr) const WARN_UNUSED_RETURN;
+                        const RotoLayer* stopAt = nullptr,
+                        bool readsUnderStopAtOnly = false) const WARN_UNUSED_RETURN;
 
     void scheduleCameraMenuRefresh();
 

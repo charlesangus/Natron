@@ -292,6 +292,38 @@ TEST(PyroGuides, TurbulencePlaneIsZeroOutsideTheInfluenceRange)
     EXPECT_GT(inside, 0);
 }
 
+TEST(PyroGuides, ShreddingGuideWithoutItsThresholdFieldDrawsZero)
+{
+    const SparseTileField field = rampField();
+    ASSERT_LT(field.scalarFieldIndex(kPyroTemperatureField), 0);
+    PyroShapeSettings shape;
+    shape.shredding.amount = 3.;
+    shape.shredding.noise.scale = 0.5f;
+    shape.shredding.thresholdField = kPyroTemperatureField;
+    PyroShapeGuideSettings s;
+    s.guide = PyroShapeGuide::eShredding;
+    s.visualizeAs = PyroGuideVisualization::ePlane;
+    s.plane = PyroGuidePlane::eXY;
+    s.planePosition = { 0., 0., 0.3 };
+    s.range = { -1., 1. };
+    s.divisions = { 8, 8, 8 };
+    GeoDetailBuilder builder;
+    std::string note;
+    const bool drawn = pyroAppendShapeGuide(builder, field, s, shape, PyroHourglassSettings(), 0.5, &note);
+    ASSERT_TRUE(drawn) << note;
+    EXPECT_NE(std::string::npos, note.find(kPyroTemperatureField)) << note;
+    EXPECT_NE(std::string::npos, note.find("shredding is off")) << note;
+    const GeoDetail detail = builder.finish();
+    const GeoAttribute* value = detail.findAttribute(eGeoAttribClassPoint, kPyroGuideValueAttrib);
+    ASSERT_TRUE(value != nullptr);
+    int points = 0;
+    detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset pt) {
+        EXPECT_EQ(0.f, value->get<float>((std::size_t)pt));
+        ++points;
+    });
+    EXPECT_GT(points, 0);
+}
+
 TEST(PyroGuides, ThreeDPointsLieInActiveTiles)
 {
     const SparseTileField field = rampField();

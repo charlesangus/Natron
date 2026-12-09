@@ -769,8 +769,12 @@ pyroShapeGuideMissingNote(const SparseTileField& field,
                           PyroShapeGuide guide,
                           const PyroShapeSettings& shape)
 {
+    const std::vector<std::string> fields = shapeFieldsOf(guide, shape);
+    if ((guide == PyroShapeGuide::eShredding) && !fields.empty() && (field.scalarFieldIndex(fields[0]) < 0)) {
+        return "shredding is off, so the Shredding shape guide draws zero: the threshold field " + fields[0] + " is not in the simulation.";
+    }
     std::string missing;
-    for (const std::string& name : shapeFieldsOf(guide, shape)) {
+    for (const std::string& name : fields(guide, shape)) {
         if (field.scalarFieldIndex(name) < 0) {
             missing += (missing.empty() ? "" : ", ") + name;
         }

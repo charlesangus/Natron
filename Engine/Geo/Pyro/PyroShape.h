@@ -156,8 +156,8 @@ enum class PyroShapeForceKind {
  * same per-point terms pyroApplyShape() evaluates at a face: disturbance |amount * weight| * |n|
  * and turbulence |amount * weight| * |curl|, in world units per second squared, and shredding
  * |amount * f * (1 + m) * c|, per second, 0 where the threshold field has no gradient to act along.
- * A threshold or control field the field lacks leaves its weight at 1, shredding's f included, so
- * the force shows ungated where pyroApplyShape() would not shred at all.
+ * A threshold or control field the field lacks leaves its weight at 1, except that shredding is 0
+ * everywhere without its threshold field, as pyroApplyShape() does not shred then.
  **/
 class PyroShapeProbe {
 public:

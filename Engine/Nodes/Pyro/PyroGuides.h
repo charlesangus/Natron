@@ -163,7 +163,8 @@ bool pyroGuideComputeRange(const SparseTileField& field,
  * @brief Appends the shape guide @p settings asks for, drawn from @p field with the forces of
  * @p shape at @p time seconds and the filter @p hourglass, to @p builder, and returns true when it
  * drew anything. When it cannot draw, @p note says why, as for pyroAppendGuide(); when it draws a
- * force ungated because @p field lacks its threshold or control field, @p note says that.
+ * force ungated because @p field lacks its threshold or control field, or draws shredding as zero
+ * because @p field lacks its threshold field, @p note says that.
  **/
 bool pyroAppendShapeGuide(GeoDetailBuilder& builder,
                           const SparseTileField& field,
@@ -189,7 +190,8 @@ bool pyroShapeGuideComputeRange(const SparseTileField& field,
 
 /**
  * @brief Says which threshold and control fields of the force @p guide draws @p field lacks, so
- * that the guide draws it ungated; empty when it lacks none, or @p guide draws no shaping force.
+ * that the guide draws it ungated, or for shredding without its threshold field draws it as zero;
+ * empty when it lacks none, or @p guide draws no shaping force.
  **/
 std::string pyroShapeGuideMissingNote(const SparseTileField& field,
                                       PyroShapeGuide guide,

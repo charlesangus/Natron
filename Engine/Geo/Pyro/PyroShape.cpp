@@ -184,14 +184,11 @@ setForce(const SparseTileField& field,
     f->active = (f->amount != 0.f) ? 1u : 0u;
 }
 
-// With ungatedShredding, shredding stays active without its threshold field, weighed by its
-// control field alone.
 ShapeTerms
 shapeTerms(const SparseTileField& field,
            double dt,
            double time,
-           const PyroShapeSettings& s,
-           bool ungatedShredding = false)
+           const PyroShapeSettings& s)
 {
     ShapeTerms t;
     PyroShapeParams& p = t.params;
@@ -222,7 +219,7 @@ shapeTerms(const SparseTileField& field,
     }
     if (p.shredding.active != 0u) {
         setThreshold(field, s.shredding.thresholdField, s.shredding.thresholdRange, false, &p.shredding, &t.threshold[2]);
-        if ((t.threshold[2] < 0) && !ungatedShredding) {
+        if (t.threshold[2] < 0) {
             p.shredding.active = 0u;
         } else {
             setControl(field, s.shredding.control, ramps, &p.shredding, &t.control[2]);
@@ -611,7 +608,7 @@ PyroShapeProbe::PyroShapeProbe(const SparseTileField& field,
                                double time,
                                const PyroShapeSettings& settings)
     : _field(field)
-    , _terms(new Terms { shapeTerms(field, 0., time, settings, true) })
+    , _terms(new Terms { shapeTerms(field, 0., time, settings) })
 {
 }
 

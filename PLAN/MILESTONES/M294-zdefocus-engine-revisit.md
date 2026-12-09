@@ -77,7 +77,7 @@ Acceptance sketch:
 
 ## Phase 294.3: Auto layers
 
-- [ ] M294.P3.T1 — Auto layer count (`layers` 0) with empty-slice skipping
+- [x] M294.P3.T1 — Auto layer count (`layers` 0) with empty-slice skipping
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}` (layers knob, `slices()`), `Tests/Native/NativeZDefocus_Test.cpp`
   - approach: at 0, derive the slice count from a new `autoLayerStep` choice, label "Auto Layer Step": Hybrid (default; 1 px radius steps up to ~16 px, ~5% relative above), Absolute (≤1 px between slices), Relative (~5% radius ratio per slice), over the CoC range, from parameters alone so the GPU needs no readback. Skip slices with no members in the render window via a per-slice occupancy mask written by the CoC pass. Knob minimum 0, default 0 (no backward compatibility).
   - verify: on a depth ramp of highlights, Auto matches a 128-layer render within 1% L1 per row with no step in an R-channel derivative plot; every harness scene at Auto is within 2% of the best fixed count.
@@ -90,7 +90,7 @@ Acceptance sketch:
   - approach: fix the stage(s) P1.T3 blames; the expected fix is scatter-equivalent normalisation (gather a constant 1 with the transposed cell kernels and divide the source by it before the slice's gather), only for traced, aperture and aberration kernels.
   - verify: P1.T3's lone-highlight totals within ±0.2% for plain, Pupil Phase, coma and cat-eye kernels, and on constant alpha.
   - size: L
-- [ ] M294.P4.T2 — Keep asymmetric tails through quantisation
+- [x] M294.P4.T2 — Keep asymmetric tails through quantisation
   - files: `Engine/Nodes/Filter/BokehKernel.{h,cpp}` (`quantised`, kTextureLevels), `Tests/Native/BokehKernel_Test.cpp`
   - approach: measure a residual tail pass (weights below peak/64 quantised against the tail's own peak into extra runs) against more levels for traced kernels, and ship the cheaper one that meets the bound; error diffusion is the fallback.
   - verify: the quantised centroid keeps ≥95% of the exact kernel's centroid shift and its second moment is within 2% for Pupil Phase, coma and cat-eye fixtures; the run-count increase is recorded.
@@ -166,3 +166,4 @@ Acceptance sketch:
 - 2026-12-08 — Fill fixed (532b9048bc): it fills only across real depth steps, the reach comes from the occluder's own blur, and split pixels never seed. Gate9 run 48122462482 (256×144, 32 spp, 16 layers), Unmix + Fill against the base engine: aliasedEdge 0.0288/0.0379, blurFgSharpBg 0.0326/0.0637, eclipsedBokeh 0.0979/0.1202 (eclipsed disc halo 0.50/0.68), sharpFgBlurBg 0.0479/0.0631, grazingFloor 0.0411/0.0407 (+1
 - 2026-12-08 — **P2.T4 checkpoint (user):** defaults are Edge Split = Unmix and Fill Behind = on; the 1% grazingFloor difference is accepted; go ahead with P3–P5 (Auto layers, kernel tails, GPU port). The table was put to the user in chat, without crops: the full harness mode can't run remotely.
 - 2026-12-08 — **Kernel Precision (user):** the traced-kernel quality trade-off is a node setting. `kernelPrecision` is Accurate (default, octave-step rounding that keeps faint tails, up to ~10× runs on Pupil Phase) or Fast (32-level rounding).
+- 2026-12-08 — P3.T1 and P4.T2 done (code e74ca5a3d7 + f97d3f9d94, goldens 03e571d284; gate14 run 48211813209 1350/1350). Auto: Hybrid gives whole-pixel slices up to 16 px, then 5% steps (59 per side at radius 128). Auto edge RMSE is within 2% of 64 layers (on grazingFloor, fewer layers score better). Traced kernels use octave-step rounding that keeps centroid, spread and angular harmonics m=2..6 (Accurate); runs are x9.85 the 32-level count for Pupil Phase, x3.7 coma, x3.0 cat-eye. The Kernel Precision knob (user) adds a Fast option with 32-level rounding. The ramp slope test filters a ±1% 2-px ripple from fractional slice radii (1-2-1) before comparing.

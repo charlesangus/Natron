@@ -310,6 +310,103 @@ float pixelCircleOfConfusion(float raw)
     return clamp(uncapped, -largest, largest);
 }
 
+#if defined(ZDEFOCUS_FLOAT64)
+// After the slices' centres and the two parts of their rests, pixelCoc()'s model in double, two
+// uints each.
+static const uint kModelNear = 0;
+static const uint kModelFar = 1;
+static const uint kModelScale = 2;
+static const uint kModelMinDistance = 3;
+static const uint kModelMaxSize = 4;
+static const uint kModelNearGain = 5;
+static const uint kModelFarGain = 6;
+static const uint kModelCocScale = 7;
+static const uint kModelRadiusMaxSize = 8;
+static const uint kModelScaleX = 9;
+static const uint kModelScaleY = 10;
+static const uint kModelAspect = 11;
+static const uint kModelPixelAspect = 12;
+static const uint kModelMaxRadius = 13;
+
+double modelValue(uint i)
+{
+    const uint at = kMetaCentres + 3u * sliceCount() + 2u * i;
+    return asdouble(metaBuf[at], metaBuf[at + 1u]);
+}
+
+// ZDefocus::pixelCoc() in double as the CPU evaluates it, so that its float circle is the CPU's.
+float exactPixelCircleOfConfusion(float depth)
+{
+    const double infinity = asdouble(0u, 0x7ff00000u);
+    const double one = 1.0;
+    double distance = infinity;
+    if (isFiniteValue(depth) && depth > 0.0) {
+        distance = double(depth);
+        if ((params.flags & kInverseDistance) != 0u) {
+            precise const double inverse = one / double(depth);
+            distance = isinf(inverse) ? infinity : inverse;
+        }
+    }
+    const double nearEdge = modelValue(kModelNear);
+    const double farEdge = modelValue(kModelFar);
+    const double scale = modelValue(kModelScale);
+    double uncapped = 0.0;
+    if (!(scale <= 0.0)) {
+        if (distance < nearEdge) {
+            const double gain = modelValue(kModelNearGain);
+            if (!(gain <= 0.0)) {
+                if (distance < modelValue(kModelMinDistance) || isinf(scale)) {
+                    uncapped = -infinity;
+                } else {
+                    precise const double nearInverse = isinf(nearEdge) ? 0.0 : one / nearEdge;
+                    precise const double inverse = one / distance;
+                    precise const double difference = inverse - nearInverse;
+                    precise const double scaled = scale * difference;
+                    precise const double value = scaled * gain;
+                    uncapped = -value;
+                }
+            }
+        } else if (distance > farEdge) {
+            const double gain = modelValue(kModelFarGain);
+            if (!(gain <= 0.0)) {
+                if (isinf(scale)) {
+                    uncapped = infinity;
+                } else {
+                    precise const double farInverse = one / farEdge;
+                    precise const double inverse = isinf(distance) ? 0.0 : one / distance;
+                    precise const double difference = farInverse - inverse;
+                    precise const double scaled = scale * difference;
+                    uncapped = scaled * gain;
+                }
+            }
+        }
+    }
+    const double maxSize = modelValue(kModelMaxSize);
+    const double coc = (uncapped < -maxSize) ? -maxSize : ((maxSize < uncapped) ? maxSize : uncapped);
+    double size = abs(coc);
+    const double cocScale = modelValue(kModelCocScale);
+    if (cocScale != 1.0) {
+        precise const double scaled = size * cocScale;
+        const double radiusMaxSize = modelValue(kModelRadiusMaxSize);
+        size = (scaled < radiusMaxSize) ? scaled : radiusMaxSize;
+    }
+    const double maxRadius = modelValue(kModelMaxRadius);
+    precise const double sx = modelValue(kModelScaleX) * size;
+    precise const double ax = sx * modelValue(kModelAspect);
+    precise const double hx = ax / 2.0;
+    precise const double wx = hx / modelValue(kModelPixelAspect);
+    precise const double sy = modelValue(kModelScaleY) * size;
+    precise const double hy = sy / 2.0;
+    const double rx = (wx < maxRadius) ? wx : maxRadius;
+    const double ry = (hy < maxRadius) ? hy : maxRadius;
+    const bool blursX = !isinf(rx) && !isnan(rx) && rx >= 0.5;
+    const bool blursY = !isinf(ry) && !isnan(ry) && ry >= 0.5;
+    const double largest = asdouble(0xe0000000u, 0x47efffffu);
+    const double result = (uncapped < -largest) ? -largest : ((largest < uncapped) ? largest : uncapped);
+    return (blursX || blursY) ? float(result) : 0.0;
+}
+#endif
+
 // The source at (x, y), read past its pixels by its edge mode.
 float sourceValue(int x, int y, uint c)
 {
@@ -424,25 +521,75 @@ uint sampleAt(uint pixel)
     return params.sampleOffset + pixel * kSampleFloats;
 }
 
+// Slice k's circle of confusion, a double on the CPU: its nearest float and the two floats of the
+// rest, which hold it exactly.
+float3 sliceCentre(uint k)
+{
+    const uint count = sliceCount();
+    return float3(metaFloat(kMetaCentres + k), metaFloat(kMetaCentres + count + k), metaFloat(kMetaCentres + 2u * count + k));
+}
+
+// Whether centre c is at or below coc, compared exactly. A float on the other side of c's nearest
+// float is on that side of c, which lies within half a float of it.
+bool centreAtOrBelow(float3 c, float coc)
+{
+    return (c.x != coc) ? (c.x < coc) : (c.y <= 0.0);
+}
+
+// sum plus v, its rounding errors summed apart: a few floats summed so have the sign of their exact
+// sum unless it is within about 2^-48 of the largest of them.
+float2 accumulate(float2 sum, float v)
+{
+    const float2 d = exactDifference(sum.x, -v);
+    return float2(d.x, sum.y + d.y);
+}
+
 // The place lambda of renderOp(): the slice at or below coc and the weight of the next one, a tent
-// between the two, marking the slices it falls in used.
+// between the two, marking the slices it falls in used. The CPU rounds the double fraction to a
+// float, so it reaches 1 within 2^-25 of the span below the next slice; that and the slices used
+// are decided on the exact differences, the fraction itself being only a weight.
 float2 placeCoc(float coc)
 {
     const uint count = sliceCount();
     uint k = 0;
-    while (k < count && metaFloat(kMetaCentres + k) <= coc)
+    while (k < count && centreAtOrBelow(sliceCentre(k), coc))
         ++k;
     float t = 0.0;
+    bool low = true;
+    bool high = false;
     if (k >= count) {
         k = count - 1;
     } else if (k > 0) {
         --k;
-        const float lo = metaFloat(kMetaCentres + k);
-        t = (coc - lo) / (metaFloat(kMetaCentres + k + 1) - lo);
+        const float3 lo = sliceCentre(k);
+        const float3 hi = sliceCentre(k + 1);
+        high = (lo.x != coc) ? (lo.x < coc) : (lo.y < 0.0);
+        const float roundsToOne = 2.98023224e-8;
+        const float2 below = exactDifference(coc, lo.x);
+        const float2 above = exactDifference(hi.x, coc);
+        const float2 span = exactDifference(hi.x, lo.x);
+        float2 margin = exactDifference(above.x, span.x * roundsToOne);
+        margin = accumulate(margin, above.y);
+        margin = accumulate(margin, hi.y);
+        margin = accumulate(margin, hi.z);
+        margin = accumulate(margin, -span.y * roundsToOne);
+        margin = accumulate(margin, -hi.y * roundsToOne);
+        margin = accumulate(margin, -hi.z * roundsToOne);
+        margin = accumulate(margin, lo.y * roundsToOne);
+        margin = accumulate(margin, lo.z * roundsToOne);
+        low = margin.x + margin.y > 0.0;
+        const float width = span.x + (span.y + ((hi.y - lo.y) + (hi.z - lo.z)));
+        const float offset = below.x + (below.y - (lo.y + lo.z));
+        if (!high)
+            t = 0.0;
+        else if (!low)
+            t = 1.0;
+        else
+            t = clamp(offset / width, 1.17549435e-38, 0.99999994);
     }
-    if (t < 1.0)
+    if (low)
         workBuf[tableAt(k)] = 1.0;
-    if (t > 0.0 && k + 1 < count)
+    if (high && k + 1 < count)
         workBuf[tableAt(k + 1)] = 1.0;
     return float2(float(k), t);
 }
@@ -465,7 +612,11 @@ void zdefocus_load(uint3 tid : SV_DispatchThreadID)
         if (c < n)
             workBuf[slot + c] = boost(sourceValue(x, y, c));
     }
+#if defined(ZDEFOCUS_FLOAT64)
+    const float coc = exactPixelCircleOfConfusion(rawDepth(x, y));
+#else
     const float coc = pixelCircleOfConfusion(rawDepth(x, y));
+#endif
     const uint s = sampleAt(pixel);
     workBuf[s + kSampleCoc] = coc;
     workBuf[s + kSampleEdge] = 0.0;

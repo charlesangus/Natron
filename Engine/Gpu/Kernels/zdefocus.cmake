@@ -1,4 +1,5 @@
 slang_add_kernel(zdefocus_load Kernels/zdefocus.slang ENTRY zdefocus_load REGISTRY NatronGpu)
+slang_add_kernel(zdefocus_load_f64 Kernels/zdefocus.slang ENTRY zdefocus_load REGISTRY NatronGpu FLAGS -DZDEFOCUS_FLOAT64)
 slang_add_kernel(zdefocus_edges Kernels/zdefocus.slang ENTRY zdefocus_edges REGISTRY NatronGpu)
 slang_add_kernel(zdefocus_unmix Kernels/zdefocus.slang ENTRY zdefocus_unmix REGISTRY NatronGpu)
 slang_add_kernel(zdefocus_groups Kernels/zdefocus.slang ENTRY zdefocus_groups REGISTRY NatronGpu)

@@ -73,6 +73,7 @@
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBlur.h"
+#include "Engine/Gpu/GpuDevice.h"
 #include "Engine/Gpu/GpuRecord.h"
 #endif
 
@@ -3060,6 +3061,28 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     for (const ZDefocusSlice& slice : sliceList) {
         meta.push_back(floatBits(slice.shapeCoc()));
     }
+    // The place lambda compares a float circle against these in double, and a slice used or not
+    // there regroups the whole image, so the kernels compare against each float and its rest, two
+    // floats that hold it exactly.
+    std::vector<double> centreRests;
+    for (const ZDefocusSlice& slice : sliceList) {
+        const double centre = slice.shapeCoc();
+        const double nearest = (double)(float)centre;
+        centreRests.push_back(std::isfinite(nearest) ? centre - nearest : 0.);
+        meta.push_back(floatBits(centreRests.back()));
+    }
+    for (double rest : centreRests) {
+        meta.push_back(floatBits(rest - (double)(float)rest));
+    }
+    // pixelCoc()'s model in double, for the kernel that evaluates it as the CPU does; its circles
+    // decide the edge split's ties and the slices' placement, both of which a rounding flips.
+    const double par = (context.pixelAspectRatio > 0.) ? context.pixelAspectRatio : 1.;
+    for (double value : { dof.nearEdge(), dof.farEdge(), dof.scale(), dof.minDistance(), dof.maxSize(), dof.nearGain(), dof.farGain(), params.lens.maxScale(),
+                          std::max(0., params.dof.maxSize), rs.x, rs.y, params.aspectRatio, par, kMaxRadius }) {
+        const uint64_t bits = std::bit_cast<uint64_t>(value);
+        meta.push_back((uint32_t)bits);
+        meta.push_back((uint32_t)(bits >> 32));
+    }
     const bool snap = gathers && (params.edgeSplit == ZDefocusEdgeSplitMode::Snap);
     const bool unmix = gathers && (params.edgeSplit == ZDefocusEdgeSplitMode::Unmix);
     const bool fill = gathers && params.fillBehind;
@@ -3388,7 +3411,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     };
     // A slice's or fill's dispatches each read every pixel's samples; the composite gathers its runs.
     const uint64_t sliceWork = (uint64_t)base.outWidth * base.outHeight;
-    if (!pass(gpu::GpuKernelId::zdefocus_load, base, base.domWidth, base.domHeight)) {
+    const gpu::GpuKernelId load = ctx.device().info().shaderFloat64 ? gpu::GpuKernelId::zdefocus_load_f64 : gpu::GpuKernelId::zdefocus_load;
+    if (!pass(load, base, base.domWidth, base.domHeight)) {
         return eStatusFailed;
     }
     if ((snap || unmix) && !pass(gpu::GpuKernelId::zdefocus_edges, base, base.domWidth, base.domHeight)) {

@@ -281,6 +281,12 @@ public:
         return _inputSize;
     }
 
+    // The side of the square mask the decoder is fed back.
+    int prevMaskSize() const
+    {
+        return _prevMaskDim;
+    }
+
     // The sessions the graphs opened as, after any fallback to an ONNX counterpart.
     const std::shared_ptr<InferenceSession>& encoderSession() const
     {

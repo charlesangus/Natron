@@ -241,7 +241,7 @@ TEST(AiSettings, AnUnknownStoredDeviceReadsAsAuto)
             QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
             saved.setValue(QString::fromUtf8("aiDevice"), QString::fromUtf8(stored));
         }
-        device->setValue((int)eAiDeviceAuto);
+        device->setValue((int)eAiDeviceVulkan);
         settings->restoreKnobsFromSettings(std::vector<KnobI*> { device.get() });
         EXPECT_EQ(eAiDeviceAuto, settings->getAiDevice()) << stored;
 

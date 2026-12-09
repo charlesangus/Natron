@@ -67,7 +67,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 const int kDefaultInputSize = 1024;
-const int kDefaultPrevMaskSize = 256;
 
 // ImageNet normalisation, which SAM expects outside the graph; SegNext bakes it in.
 const float kImageMean[3] = { 123.675f, 116.28f, 103.53f };
@@ -957,7 +956,8 @@ Segmenter::Segmenter(const Graphs& graphs,
     if ((maskShape.size() == 4) && (maskShape[2] > 0)) {
         _prevMaskDim = (int)maskShape[2];
     } else if (sam) {
-        _prevMaskDim = attributeInt(config, "prev_mask_size", kDefaultPrevMaskSize);
+        // SAM's low-resolution mask grid is a quarter of its input size.
+        _prevMaskDim = attributeInt(config, "prev_mask_size", _inputSize / 4);
         if ((decOutputs.size() >= 3) && (decOutputs[2].shape.size() == 4) && (decOutputs[2].shape[2] > 0)) {
             _prevMaskDim = (int)decOutputs[2].shape[2];
         }

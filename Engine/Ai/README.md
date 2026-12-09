@@ -338,7 +338,8 @@ asserts the tree's Qt has a working OpenSSL backend.
 
 `InferenceSession::setFailureInjectorForTesting()` makes chosen runs fail with a given engine message.
 With it, the tests drive the out-of-memory and error paths without a device that actually fails.
-The timing-sensitive abort test is in the serial suite `AiAbortTiming`.
+The timing-sensitive abort tests run serially: `AiAbortTiming`, and `OpenVinoBackendTest`, whose
+`AnAbortStopsARunningModelWithinOneSecond` cancels a running `slow-chain.onnx` and bounds how long it takes to stop.
 
 ## ncnn conversion and bench
 

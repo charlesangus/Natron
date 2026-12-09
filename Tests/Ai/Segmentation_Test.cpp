@@ -424,6 +424,14 @@ public:
     // pnnx writes Input layers without their sizes, so ncnn reports such inputs fully dynamic.
     void stripNcnnDecoderInputSizes() const
     {
+        setNcnnDecoderInputSizes(std::string(), std::string());
+    }
+
+    // Replaces the sizes the decoder's Input layer named input declares (every Input layer's for
+    // an empty name) with sizes, in ncnn's "0=w 1=h 2=c" form.
+    void setNcnnDecoderInputSizes(const std::string& input,
+                                  const std::string& sizes) const
+    {
         const std::string path = file("seg-ncnn", "decoder.ncnn.param");
         std::ifstream in(path);
         std::string out;
@@ -434,7 +442,9 @@ public:
             if ((fields >> type) && (type == "Input")) {
                 std::string name, bottoms, tops, top;
                 fields >> name >> bottoms >> tops >> top;
-                line = type + " " + name + " " + bottoms + " " + tops + " " + top;
+                if (input.empty() || (name == input)) {
+                    line = type + " " + name + " " + bottoms + " " + tops + " " + top + (sizes.empty() ? "" : " " + sizes);
+                }
             }
             out += line + "\n";
         }
@@ -545,6 +555,23 @@ TEST_F(AiSegmentation, AnNcnnDecoderWithoutDeclaredInputSizesOpens)
     Segmenter seg(ncnn, config);
     EXPECT_EQ(ncnn.decoderPath, seg.decoderSession()->modelPath());
     expectSegNextMask(seg);
+}
+
+TEST_F(AiSegmentation, AnNcnnDecoderDeclaringTheWrongInputSizeIsRefused)
+{
+    const AiTest::EnabledAi enabled;
+    const TwoFormatSegNext model;
+    model.setNcnnDecoderInputSizes("click_maps", "0=32 1=32 2=2");
+    InferenceSession::clearCache();
+    const ModelConfig config = fakeConfig("segnext", ",\"click_radius\":5");
+
+    Segmenter::Graphs ncnn = Segmenter::route(model.entry, model.ncnnFiles());
+    ncnn.encoderOptions.device = eAiDeviceCpu;
+    ncnn.encoderOptions.cpuModelPath.clear();
+    const std::string error = aiErrorOf([&ncnn, &config] { Segmenter seg(ncnn, config); });
+    EXPECT_NE(std::string::npos, error.find("click_maps shaped [-1x2x32x32]")) << error;
+    EXPECT_NE(std::string::npos, error.find("[1, 2, 64, 64] was expected")) << error;
+    InferenceSession::clearCache();
 }
 
 TEST_F(AiSegmentation, NonSquareImagesAreCroppedBackFromThePadding)
@@ -803,6 +830,35 @@ TEST_F(AiSegmentation, SamRoutesEncoderOutputsAndPicksTheBestMask)
     box.x2 = 46.f;
     box.y2 = 42.f;
     mask = seg->segment({}, { box }, 0.5f);
+    EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
+}
+
+TEST_F(AiSegmentation, ASamDecoderWithoutDeclaredSizesUsesTheInputGrid)
+{
+    const std::shared_ptr<InferenceSession> decoder = InferenceSession::open(AiTest::modelPath("seg-sam-decoder-dynamic.onnx"), AiTest::cpuOptions(), AiTest::openVinoBackend());
+    ASSERT_TRUE(decoder != nullptr);
+    bool sawMaskInput = false;
+    for (const AiTensorInfo& input : decoder->inputs()) {
+        if (input.name == "mask_input") {
+            sawMaskInput = true;
+            EXPECT_EQ(-1, input.shape.at(2));
+            EXPECT_EQ(-1, input.shape.at(3));
+        }
+    }
+    EXPECT_TRUE(sawMaskInput);
+    ASSERT_EQ(3u, decoder->outputs().size());
+    EXPECT_EQ(-1, decoder->outputs()[2].shape.at(2));
+
+    std::unique_ptr<Segmenter> seg = fakeSam(kSamAttributes, "seg-sam-decoder-dynamic.onnx");
+    ASSERT_TRUE(bool(seg));
+    EXPECT_EQ(64 / 4, seg->prevMaskSize());
+
+    const Disc disc = { 30., 26., 14. };
+    const std::vector<uint8_t> image = discImage(64, 64, { disc });
+    seg->encode(image.data(), 64, 64, key(1));
+    std::vector<float> mask = seg->decode({ point(30.f, 26.f) });
+    EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
+    mask = seg->decode({ point(30.f, 26.f) });
     EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
 }
 

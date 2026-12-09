@@ -2731,6 +2731,9 @@ Settings::restoreKnobsFromSettings(const std::vector<KnobI*>& knobs)
 
                         if (found >= 0) {
                             isChoice->setValue(found, ViewSpec::all(), j);
+                        } else if (!_restoringSettings && knobs[i]->getIsPersistent()) {
+                            // A stored entry this version no longer offers reads as the default, like one never saved.
+                            knobs[i]->resetToDefaultValueWithoutSecretNessAndEnabledNess(j);
                         }
                     } else {
                         isInt->setValue(settings.value(qDimName).toInt(), ViewSpec::all(), j);

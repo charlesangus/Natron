@@ -221,9 +221,9 @@ def sam_encoder():
                   helper.make_tensor_value_info("image_embeddings", TensorProto.FLOAT, [1, 1, SEG_SIZE, SEG_SIZE])])
 
 
-def sam_masks(object_logits):
+def sam_masks(object_logits, dynamic=False):
     """Three logit masks, the inverse, the object and nothing, with an IoU head that always picks
-    the object, and their 4x4 max-pool as the low-resolution masks."""
+    the object, and their 4x4 max-pool as the low-resolution masks, whose size is symbolic when dynamic."""
     neg = helper.make_tensor("neg", TensorProto.FLOAT, [], [-SAM_IMAGE_GAIN])
     zero = helper.make_tensor("zero", TensorProto.FLOAT, [], [0.0])
     iou = helper.make_tensor("iou", TensorProto.FLOAT, [1, 3], [0.2, 0.9, 0.5])
@@ -234,7 +234,8 @@ def sam_masks(object_logits):
              helper.make_node("MaxPool", ["masks"], ["low_res_masks"], kernel_shape=[4, 4], strides=[4, 4])]
     outputs = [helper.make_tensor_value_info("masks", TensorProto.FLOAT, [1, 3, SEG_SIZE, SEG_SIZE]),
                helper.make_tensor_value_info("iou_predictions", TensorProto.FLOAT, [1, 3]),
-               helper.make_tensor_value_info("low_res_masks", TensorProto.FLOAT, [1, 3, SEG_LOW, SEG_LOW])]
+               helper.make_tensor_value_info("low_res_masks", TensorProto.FLOAT,
+                                              [1, 3, "low_h", "low_w"] if dynamic else [1, 3, SEG_LOW, SEG_LOW])]
     return nodes, outputs, [neg, zero, iou]
 
 
@@ -243,12 +244,15 @@ def sam_feature_inputs():
             image_value("high_res_feats_0", TensorProto.FLOAT, SEG_SIZE, SEG_SIZE)]
 
 
-def sam_feedback_inputs():
-    return [helper.make_tensor_value_info("mask_input", TensorProto.FLOAT, [1, 1, SEG_LOW, SEG_LOW]),
+def sam_feedback_inputs(dynamic=False):
+    return [helper.make_tensor_value_info("mask_input", TensorProto.FLOAT,
+                                          [1, 1, "mask_h", "mask_w"] if dynamic else [1, 1, SEG_LOW, SEG_LOW]),
             helper.make_tensor_value_info("has_mask_input", TensorProto.FLOAT, [1])]
 
 
-def sam_decoder():
+def sam_decoder(dynamic=False):
+    # With dynamic, every size of the prompt and mask inputs and of low_res_masks is symbolic, which
+    # OpenVINO reports as -1, as a decoder exported with dynamic axes does.
     # softmax(sparse_bias) weighs the slots as attention under the additive key mask does: live
     # slots equally, padding slots (bias -1e4) by an exact 0.
     image_gain = helper.make_tensor("image_gain", TensorProto.FLOAT, [], [SAM_IMAGE_GAIN])
@@ -266,14 +270,15 @@ def sam_decoder():
              helper.make_node("Mul", ["feedback_on", "feedback_gain"], ["feedback_logits"]),
              helper.make_node("Add", ["image_logits", "prompt_logits"], ["prompted"]),
              helper.make_node("Add", ["prompted", "feedback_logits"], ["object"])]
-    mask_nodes, outputs, mask_initializers = sam_masks("object")
-    return model("fake_sam_decoder",
+    mask_nodes, outputs, mask_initializers = sam_masks("object", dynamic)
+    embeddings_shape = ["batch", "slots", "embed"] if dynamic else [1, SEG_PROMPT_SLOTS, SEG_PROMPT_DIM]
+    bias_shape = ["batch", "slots"] if dynamic else [1, SEG_PROMPT_SLOTS]
+    return model("fake_sam_decoder_dynamic" if dynamic else "fake_sam_decoder",
                  nodes + mask_nodes,
                  sam_feature_inputs()
-                 + [helper.make_tensor_value_info("sparse_embeddings", TensorProto.FLOAT,
-                                                  [1, SEG_PROMPT_SLOTS, SEG_PROMPT_DIM]),
-                    helper.make_tensor_value_info("sparse_bias", TensorProto.FLOAT, [1, SEG_PROMPT_SLOTS])]
-                 + sam_feedback_inputs(),
+                 + [helper.make_tensor_value_info("sparse_embeddings", TensorProto.FLOAT, embeddings_shape),
+                    helper.make_tensor_value_info("sparse_bias", TensorProto.FLOAT, bias_shape)]
+                 + sam_feedback_inputs(dynamic),
                  outputs,
                  [image_gain, prompt_gain, feedback_gain, slot_axis] + mask_initializers)
 
@@ -444,6 +449,7 @@ MODELS = {
     "seg-segnext-decoder.onnx": segnext_decoder,
     "seg-sam-encoder.onnx": sam_encoder,
     "seg-sam-decoder.onnx": sam_decoder,
+    "seg-sam-decoder-dynamic.onnx": lambda: sam_decoder(True),
     "seg-sam-decoder-points.onnx": sam_decoder_points,
 }
 

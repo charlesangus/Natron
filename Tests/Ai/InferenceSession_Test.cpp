@@ -26,10 +26,12 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iostream>
 #include <map>
 #include <string>
 #include <thread>
@@ -339,6 +341,81 @@ TEST_F(AiInferenceSession, TwoThreadsSharingASessionGetIdenticalResults)
             ASSERT_EQ(expected.values(), r.values());
         }
     }
+}
+
+TEST_F(AiInferenceSession, CpuRunsShareTheCoresByEachSessionsThreadCount)
+{
+    typedef std::chrono::steady_clock Clock;
+    const int cores = (int)std::thread::hardware_concurrency();
+    if (cores < 2) {
+        std::cout << "skipped: needs two or more cores, this machine reports " << cores << std::endl;
+
+        return;
+    }
+    // Runs the model once, giving up after patience if it has not finished by then.
+    auto runFor = [](const std::shared_ptr<InferenceSession>& session,
+                     const Tensor& in,
+                     std::chrono::milliseconds patience) {
+        const Clock::time_point deadline = Clock::now() + patience;
+        try {
+            session->run(in, [deadline]() { return Clock::now() >= deadline; });
+        } catch (const AiAborted&) {
+            return std::string("aborted");
+        } catch (const std::exception& e) {
+            return std::string("failed: ") + e.what();
+        }
+
+        return std::string("finished");
+    };
+
+    // On one thread the chain runs far longer than this test, so it holds its core until released.
+    std::shared_ptr<InferenceSession> holder = openCpu("slow-chain.onnx", 1);
+    const Tensor chainIn(std::vector<int64_t> { 1024, 1024 });
+    std::atomic<bool> release(false);
+    std::atomic<int> polls(0);
+    std::future<std::string> held = std::async(std::launch::async, [&]() {
+        try {
+            holder->run(chainIn, [&release, &polls]() {
+                ++polls;
+
+                return release.load();
+            });
+        } catch (const AiAborted&) {
+            return std::string("aborted");
+        } catch (const std::exception& e) {
+            return std::string("failed: ") + e.what();
+        }
+
+        return std::string("finished");
+    });
+    // Destroyed before held, whose destructor would otherwise wait out the whole chain on a failed assertion.
+    struct ReleaseOnExit {
+        std::atomic<bool>& flag;
+        ~ReleaseOnExit() { flag = true; }
+    } releaseOnExit { release };
+    // The first poll comes before the run takes the gate; later ones come from the wait on the
+    // running request, so by the second the holder's core is reserved.
+    const Clock::time_point holdDeadline = Clock::now() + std::chrono::seconds(60);
+    while (polls < 2 && Clock::now() < holdDeadline && held.wait_for(std::chrono::milliseconds(10)) == std::future_status::timeout) {
+    }
+    ASSERT_EQ(std::future_status::timeout, held.wait_for(std::chrono::seconds(0))) << held.get();
+    ASSERT_GE(polls.load(), 2) << "the holder never started running";
+
+    const Tensor in = rampImage(4, 4);
+    EXPECT_EQ("finished", runFor(openCpu("identity.onnx", 1), in, std::chrono::milliseconds(10000)));
+    std::shared_ptr<InferenceSession> wide = openCpu("identity.onnx", 0);
+    EXPECT_EQ("aborted", runFor(wide, in, std::chrono::milliseconds(300)));
+    ASSERT_EQ(std::future_status::timeout, held.wait_for(std::chrono::seconds(0))) << held.get();
+
+    std::future<std::string> queued = std::async(std::launch::async, [&]() {
+        return runFor(wide, in, std::chrono::milliseconds(60000));
+    });
+    EXPECT_EQ(std::future_status::timeout, queued.wait_for(std::chrono::milliseconds(300))) << "the wide run did not wait for the holder";
+    release = true;
+    ASSERT_EQ(std::future_status::ready, held.wait_for(std::chrono::seconds(30)));
+    EXPECT_EQ("aborted", held.get());
+    ASSERT_EQ(std::future_status::ready, queued.wait_for(std::chrono::seconds(60)));
+    EXPECT_EQ("finished", queued.get());
 }
 
 TEST_F(AiInferenceSession, OutOfMemoryMessagesAreRecognised)

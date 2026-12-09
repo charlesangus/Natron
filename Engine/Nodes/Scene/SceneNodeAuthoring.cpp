@@ -2801,23 +2801,26 @@ getOwnLiveTextureSource(const EffectInstance& sourceEffect,
     source->consumer = consumer.getNode();
     source->nodeName = node->getFullyQualifiedName();
     source->layer = layer;
-    source->contentHash = input->getHash();
-    source->varying = input->isFrameVaryingOrAnimated_Recursive();
-    // A texture being painted keeps its URI until the stroke ends: the store patches it in place.
-    // Both enter the URI, and a new stroke can make the node vary over frames.
-    U64 frozenHash;
-    bool frozenVarying = false;
-    if (LiveTextureStore::instance().getFrozen(node.get(), &frozenHash, &frozenVarying)) {
-        source->contentHash = frozenHash;
-        source->varying = frozenVarying;
-    } else if (const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(input.get())) {
-        // Strokes committed into the stored textures leave them their address, so that painting
-        // reloads nothing.
-        U64 address;
-        if (paint->getLiveTextureAddress(&address)) {
-            source->contentHash = address;
+    const auto readAddress = [&node, &input, source]() {
+        source->contentHash = input->getHash();
+        source->varying = input->isFrameVaryingOrAnimated_Recursive();
+        // A texture being painted keeps its URI until the stroke ends: the store patches it in place.
+        // Both enter the URI, and a new stroke can make the node vary over frames.
+        U64 frozenHash;
+        bool frozenVarying = false;
+        if (LiveTextureStore::instance().getFrozen(node.get(), &frozenHash, &frozenVarying)) {
+            source->contentHash = frozenHash;
+            source->varying = frozenVarying;
+        } else if (const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(input.get())) {
+            // Strokes committed into the stored textures leave them their address, so that painting
+            // reloads nothing.
+            U64 address;
+            if (paint->getLiveTextureAddress(&address)) {
+                source->contentHash = address;
+            }
         }
-    }
+    };
+    readAddress();
     const AppInstancePtr app = consumer.getApp();
     if (app && app->getProject()) {
         app->getProject()->getFrameRange(&source->firstFrame, &source->lastFrame);
@@ -2832,6 +2835,11 @@ getOwnLiveTextureSource(const EffectInstance& sourceEffect,
         } else {
             readDeclaredTiles(input, source->getSourceFrame(time), &source->tiles, udimError);
         }
+        // Declaring the tiles derives the node's metadata, which can evaluate a scene file reader
+        // upstream for the first time. That evaluation walks the files the reader brings in and
+        // moves its hash off the unwalked digest it had (SceneFileSource::load()), so the address
+        // read before it would be one the node never renders at again.
+        readAddress();
     }
 
     return true;

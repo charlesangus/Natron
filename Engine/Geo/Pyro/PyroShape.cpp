@@ -51,7 +51,7 @@ constexpr std::uint32_t kThresholdAbove = 2;
 
 constexpr int kMaxBlockOctaves = 16;
 constexpr std::uint32_t kOctaveSeedStride = 0x632BE5ABu;
-constexpr float kMinSpeed = 1e-6f;
+constexpr float kMinGradient = 1e-6f;
 constexpr float kMinAmplitudeSum = 1e-6f;
 
 // pyro_shape.slang's PyroShapeForce: the per-force constants both paths evaluate.
@@ -219,7 +219,11 @@ shapeTerms(const SparseTileField& field,
     }
     if (p.shredding.active != 0u) {
         setThreshold(field, s.shredding.thresholdField, s.shredding.thresholdRange, false, &p.shredding, &t.threshold[2]);
-        setControl(field, s.shredding.control, ramps, &p.shredding, &t.control[2]);
+        if (t.threshold[2] < 0) {
+            p.shredding.active = 0u;
+        } else {
+            setControl(field, s.shredding.control, ramps, &p.shredding, &t.control[2]);
+        }
     }
     t.ramps = ramps.data();
     t.any = (p.disturbance.active != 0u) || (p.turbulence.active != 0u) || (p.shredding.active != 0u);
@@ -354,7 +358,7 @@ public:
         const float time = _p.time;
 
         float accel = 0.f;
-        float stretch = 0.f;
+        float shred = 0.f;
         if (_p.disturbance.active != 0u) {
             const PyroShapeForce& f = _p.disturbance;
             const float w = weight(f, 0, index);
@@ -372,21 +376,14 @@ public:
             }
         }
         if (_p.shredding.active != 0u) {
-            const PyroShapeForce& f = _p.shredding;
-            const float w = weight(f, 2, index);
-            if (w != 0.f) {
-                const float m = (f.noise.mode == kPyroNoiseBlockBased) ? blockLayers(f.noise, x, y, z, time).x : pyroNoiseScalar(f.noise, x, y, z, time);
-                if (m != 0.f) {
-                    stretch = v * stretchFactor(f, w, m, x, y, z);
-                }
-            }
+            shred = shredding(axis, index, x, y, z, time);
         }
         float out = v;
         if (accel != 0.f) {
             out = out + accel * _p.dt;
         }
-        if (stretch != 0.f) {
-            out = out + stretch;
+        if (shred != 0.f) {
+            out = out + shred;
         }
 
         return out;
@@ -416,29 +413,56 @@ private:
         return _field.sampleVelocity({ static_cast<double>(x), static_cast<double>(y), static_cast<double>(z) });
     }
 
-    float stretchFactor(const PyroShapeForce& f,
-                        float w,
-                        float m,
-                        float x,
-                        float y,
-                        float z) const
+    // The change shredding makes to the axis face at scalar index position index, world position
+    // (x, y, z); the threshold field is present whenever shredding is active.
+    float shredding(int axis,
+                    const SparseTileVec3d& index,
+                    float x,
+                    float y,
+                    float z,
+                    float time) const
     {
-        const SparseTileVec3f u = velocityAt(x, y, z);
-        const float s = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-        if (!(s > kMinSpeed)) {
+        const PyroShapeForce& f = _p.shredding;
+        const int threshold = _t.threshold[2];
+        const float t = thresholdWeight(f.thresholdMode, _field.sampleScalarIndex(threshold, index), f.thresholdLow, f.thresholdInvSpan);
+        const float factor = 1.f - 2.f * t;
+        if (factor == 0.f) {
             return 0.f;
         }
-        const float inv = 1.f / s;
-        const float dx = u[0] * inv;
-        const float dy = u[1] * inv;
-        const float dz = u[2] * inv;
-        const float h = _p.velocityVoxelSize;
-        const SparseTileVec3f up = velocityAt(x + dx * h, y + dy * h, z + dz * h);
-        const SparseTileVec3f um = velocityAt(x - dx * h, y - dy * h, z - dz * h);
-        const float along = dx * (up[0] - um[0]) + dy * (up[1] - um[1]) + dz * (up[2] - um[2]);
-        const float e = along / (2.f * h);
+        float w = 1.f;
+        if (f.useControl != 0u) {
+            const float c = _field.sampleScalarIndex(_t.control[2], index);
+            w = controlWeight(_t.ramps, c, f.controlLow, f.controlInvRange, f.controlStep != 0u, f.controlRamp);
+        }
+        if (w == 0.f) {
+            return 0.f;
+        }
+        const float m = (f.noise.mode == kPyroNoiseBlockBased) ? blockLayers(f.noise, x, y, z, time).x : pyroNoiseScalar(f.noise, x, y, z, time);
+        const float k = std::clamp(f.amount * factor * (1.f + m) * w * _p.dt, -1.f, 1.f);
+        if (k == 0.f) {
+            return 0.f;
+        }
+        float g[3];
+        for (int a = 0; a < 3; ++a) {
+            SparseTileVec3d hi = index;
+            SparseTileVec3d lo = index;
+            hi[static_cast<std::size_t>(a)] += 1.;
+            lo[static_cast<std::size_t>(a)] -= 1.;
+            g[a] = 0.5f * (_field.sampleScalarIndex(threshold, hi) - _field.sampleScalarIndex(threshold, lo));
+        }
+        const float len = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+        if (!(len > kMinGradient)) {
+            return 0.f;
+        }
+        const float inv = 1.f / len;
+        const float nx = g[0] * inv;
+        const float ny = g[1] * inv;
+        const float nz = g[2] * inv;
+        const SparseTileVec3f u = velocityAt(x, y, z);
+        const float un = u[0] * nx + u[1] * ny + u[2] * nz;
+        const float na = (axis == 0) ? nx : ((axis == 1) ? ny : nz);
 
-        return std::clamp(f.amount * w * m * std::abs(e) * _p.dt, -1.f, 1.f);
+        return k * un * na;
     }
 
     const SparseTileField& _field;
@@ -508,8 +532,8 @@ pyroApplyShape(SparseTileField& field,
         return;
     }
 
-    // Shredding samples neighbouring faces of every component, so every new value is computed
-    // from the velocity as it was before any is written.
+    // Shredding samples every component at the face, so every new value is computed from the
+    // velocity as it was before any is written.
     const std::size_t faces = field.velocityTileCount() * kSparseTileVoxels;
     std::array<std::vector<float>, 3> shaped;
     for (int a = 0; a < 3; ++a) {
@@ -594,8 +618,8 @@ pyroApplyShapeGpu(gpu::GpuRecordContext& ctx,
         }
     }
 
-    // Shredding samples neighbouring faces of every component, so it reads a copy of the velocity
-    // taken before any component is written.
+    // Shredding samples every component at the face, so it reads a copy of the velocity taken
+    // before any component is written.
     std::array<const gpu::GpuBuffer*, 3> copies = { empty, empty, empty };
     if (t.params.shredding.active != 0u) {
         const std::uint64_t planeBytes = static_cast<std::uint64_t>(device.velocityTileCount()) * kSparseTileVoxels * sizeof(float);

@@ -44,9 +44,9 @@ NATRON_NAMESPACE_ENTER
 
 /*
  * The shaping forces: disturbance, turbulence and shredding, applied face by face to the staggered
- * velocity over a substep. Each force is weighted per face by its threshold field and, when used,
- * its control field, both sampled trilinearly at the face; a field missing from the simulation
- * leaves that weight at 1. A threshold range [a, b] maps the field linearly from a to 0 and b to 1,
+ * velocity over a substep. Disturbance and turbulence are weighted per face by their threshold
+ * field and, when used, their control field, both sampled trilinearly at the face; a field missing
+ * from the simulation leaves that weight at 1. A threshold range [a, b] maps the field linearly from a to 0 and b to 1,
  * clamped, so a reversed range (a > b) weights low values; a == b is a step, 1 at or above a.
  *
  * The noise is a function of world position, time and settings (PyroNoise.h), and shredding reads
@@ -64,16 +64,24 @@ NATRON_NAMESPACE_ENTER
  * noise.scale (the Swirl Size). With useAsRange off, the weight from the threshold field is 1 where
  * the field exceeds influenceRange[0] and 0 elsewhere.
  *
- * Shredding stretches or squashes each face's velocity along the flow. With u the velocity sampled
- * at the face, s = |u| and d = u / s, the stretch rate along the flow is
+ * Shredding stretches or squashes the velocity across the threshold field T (temperature by
+ * default), along its gradient. At each face, with g the central-difference gradient of T (T sampled
+ * at the face index position plus and minus one scalar voxel along each axis), n = g / |g| and u the
+ * velocity sampled at the face, the face value v becomes
  *
- *     e = d . (u(x + h d) - u(x - h d)) / (2 h),  h the velocity voxel size,
+ *     v + k * (u . n) * n_axis,  k = clamp(amount * f * (1 + m) * c * dt, -1, 1),
  *
- * the component of the velocity gradient along the flow direction. The face value v becomes
- * v * (1 + k) with k = clamp(amount * weight * m * |e| * dt, -1, 1), m a scalar noise in [-1, 1]
+ * n_axis the face's component of n. f = 1 - 2 * clamp((T - a) / (b - a), 0, 1) for the threshold
+ * range [a, b] and T sampled at the face: 1 (stretch) at or below a, -1 (squash) at or above b,
+ * linear through 0 between them; a == b is a step, -1 at or above a. m is a scalar noise in [-1, 1]
  * (the first component of the block layers in block-based mode, fractal noise of base cell
- * noise.scale otherwise). Regions already stretching are torn further apart or compressed where
- * the noise says so; the clamp keeps a face from reversing or more than doubling in one substep.
+ * noise.scale otherwise), so 1 + m modulates the strength between 0 and twice the amount without
+ * turning a stretch into a squash. c is the control weight, 1 without a control field. The clamp
+ * keeps the velocity along n from reversing or more than doubling in one substep. The strength does
+ * not grow with |g|: a sharper field gives finer shredding because the stretch and squash zones
+ * narrow. Faces where |g| is at most 1e-6 field units per voxel are left alone, and so is the whole
+ * velocity when the threshold field is missing: with no gradient there is nothing to shred along,
+ * unlike the other forces, which a missing threshold field leaves ungated.
  */
 
 struct PyroDisturbanceSettings {
@@ -99,7 +107,8 @@ struct PyroTurbulenceSettings {
 };
 
 struct PyroShreddingSettings {
-    // Dimensionless: scales the stretch rate along the flow.
+    // Rate, per second: the fraction of the velocity along the threshold gradient added (stretch)
+    // or removed (squash) per second, before the noise and the control weight.
     double amount = 0.;
     // mode, octaves (Max Octaves), roughness, lacunarity, pulseLength; blockSize is the Base Block
     // Size and scale the base cell of the continuous noise.

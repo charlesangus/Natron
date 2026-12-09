@@ -5,7 +5,7 @@ import sparse_tiles;
 // Disturbance, turbulence and shredding on one velocity component: the twin of
 // Engine/Geo/Pyro/PyroShape.cpp's pyroApplyShape, which records one dispatch per axis and documents
 // the forces. One thread per face of the axis's velocity lattice, writing only its own face.
-// Shredding samples neighbouring faces of every component from shapeCopyX/Y/Z, copies taken before
+// Shredding samples every velocity component at the face from shapeCopyX/Y/Z, copies taken before
 // the first dispatch, so no thread reads a face another one writes. Divisions and roots go through
 // exactdivide so they round as on the CPU.
 //
@@ -16,7 +16,7 @@ static const uint kShapeThresholdStep = 1u;
 static const uint kShapeThresholdAbove = 2u;
 static const int kShapeMaxBlockOctaves = 16;
 static const uint kShapeOctaveSeedStride = 0x632BE5ABu;
-static const float kShapeMinSpeed = 1e-6f;
+static const float kShapeMinGradient = 1e-6f;
 static const float kShapeMinAmplitudeSum = 1e-6f;
 
 // PyroShapeForce in PyroShape.cpp (88 bytes).
@@ -166,23 +166,50 @@ float3 shapeVelocityAt(PyroShapeParams prm, float3 world)
                                     float3(prm.backgroundX, prm.backgroundY, prm.backgroundZ), world, false);
 }
 
-// stretchFactor in PyroShape.cpp.
-float shapeStretch(PyroShapeParams prm, PyroShapeForce f, float w, float m, float3 x)
+float shapeHalfDifference(SparseTileLattice lattice, SparseTileChannel channel, float3 index, float3 step)
 {
-    const float3 u = shapeVelocityAt(prm, x);
-    const float s = sqrtRounded(u.x * u.x + u.y * u.y + u.z * u.z);
-    if (!(s > kShapeMinSpeed))
+    return 0.5 * (sparseTileSample(lattice, channel, index + step, false) -
+                  sparseTileSample(lattice, channel, index - step, false));
+}
+
+// FaceShaper::shredding in PyroShape.cpp; shredding is only active with its threshold field bound.
+float shapeShred(PyroShapeParams prm, SparseTileLattice lattice, uint axis, float3 index, float3 x, float time)
+{
+    const PyroShapeForce f = prm.shredding;
+    const SparseTileChannel channel = { shapeShreddingThreshold, 1u, 0u, f.thresholdBackground };
+    const float t = shapeThreshold(f.thresholdMode, sparseTileSample(lattice, channel, index, false), f.thresholdLow,
+                                   f.thresholdInvSpan);
+    const float factor = 1.0 - 2.0 * t;
+    if (factor == 0.0)
         return 0.0;
-    const float inv = divideRounded(1.0, s);
-    const float dx = u.x * inv;
-    const float dy = u.y * inv;
-    const float dz = u.z * inv;
-    const float h = prm.velocityVoxelSize;
-    const float3 up = shapeVelocityAt(prm, float3(x.x + dx * h, x.y + dy * h, x.z + dz * h));
-    const float3 um = shapeVelocityAt(prm, float3(x.x - dx * h, x.y - dy * h, x.z - dz * h));
-    const float along = dx * (up.x - um.x) + dy * (up.y - um.y) + dz * (up.z - um.z);
-    const float e = divideRounded(along, 2.0 * h);
-    return clamp(f.amount * w * m * abs(e) * prm.dt, -1.0, 1.0);
+    float w = 1.0;
+    if (f.useControl != 0u) {
+        const SparseTileChannel control = { shapeShreddingControl, 1u, 0u, f.controlBackground };
+        const float c = sparseTileSample(lattice, control, index, false);
+        w = shapeRemap(c, f.controlLow, f.controlInvRange, f.controlStep != 0u, f.controlRamp);
+    }
+    if (w == 0.0)
+        return 0.0;
+    float m;
+    if (f.noise.mode == kPyroNoiseModeBlock)
+        m = shapeBlockLayers(f.noise, x, time).x;
+    else
+        m = pyroNoiseScalar(f.noise, x, time);
+    const float k = clamp(f.amount * factor * (1.0 + m) * w * prm.dt, -1.0, 1.0);
+    if (k == 0.0)
+        return 0.0;
+    // Unrolled: lavapipe crashes on variable-index fills inside loops.
+    const float3 g = float3(shapeHalfDifference(lattice, channel, index, float3(1.0, 0.0, 0.0)),
+                            shapeHalfDifference(lattice, channel, index, float3(0.0, 1.0, 0.0)),
+                            shapeHalfDifference(lattice, channel, index, float3(0.0, 0.0, 1.0)));
+    const float len = sqrtRounded(g.x * g.x + g.y * g.y + g.z * g.z);
+    if (!(len > kShapeMinGradient))
+        return 0.0;
+    const float inv = divideRounded(1.0, len);
+    const float3 n = float3(g.x * inv, g.y * inv, g.z * inv);
+    const float3 u = shapeVelocityAt(prm, x);
+    const float un = u.x * n.x + u.y * n.y + u.z * n.z;
+    return k * un * n[axis];
 }
 
 [shader("compute")]
@@ -212,7 +239,7 @@ void pyro_shape_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
 
     const float v = shapeVelocity[voxel];
     float accel = 0.0;
-    float stretch = 0.0;
+    float shred = 0.0;
     if (prm.disturbance.active != 0u) {
         const PyroShapeForce f = prm.disturbance;
         const float w = shapeWeight(f, lattice, shapeDisturbanceThreshold, shapeDisturbanceControl, index);
@@ -233,23 +260,12 @@ void pyro_shape_apply(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
             accel = accel + f.amount * w * c[axis];
         }
     }
-    if (prm.shredding.active != 0u) {
-        const PyroShapeForce f = prm.shredding;
-        const float w = shapeWeight(f, lattice, shapeShreddingThreshold, shapeShreddingControl, index);
-        if (w != 0.0) {
-            float m;
-            if (f.noise.mode == kPyroNoiseModeBlock)
-                m = shapeBlockLayers(f.noise, x, time).x;
-            else
-                m = pyroNoiseScalar(f.noise, x, time);
-            if (m != 0.0)
-                stretch = v * shapeStretch(prm, f, w, m, x);
-        }
-    }
+    if (prm.shredding.active != 0u)
+        shred = shapeShred(prm, lattice, axis, index, x, time);
     float out = v;
     if (accel != 0.0)
         out = out + accel * prm.dt;
-    if (stretch != 0.0)
-        out = out + stretch;
+    if (shred != 0.0)
+        out = out + shred;
     shapeVelocity[voxel] = out;
 }

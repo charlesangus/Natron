@@ -91,6 +91,26 @@ splitField(std::vector<SparseTileCoord> coords)
     return field;
 }
 
+// Temperature @p low + @p slope * i, rising along x; density 0.
+SparseTileField
+rampField(std::vector<SparseTileCoord> coords,
+          float low,
+          float slope)
+{
+    SparseTileField field = pyroMakeField(kVoxel, 1.);
+    field.setActiveTiles(std::move(coords));
+    const int temperature = field.scalarFieldIndex(kPyroTemperatureField);
+    for (int i = 0; i < kExtent; ++i) {
+        for (int j = 0; j < kExtent; ++j) {
+            for (int k = 0; k < kExtent; ++k) {
+                (void)field.setScalarValue(temperature, i, j, k, low + slope * (float)i);
+            }
+        }
+    }
+
+    return field;
+}
+
 void
 fillVelocity(SparseTileField& field)
 {
@@ -116,6 +136,43 @@ fillUniformVelocity(SparseTileField& field,
             }
         }
     }
+}
+
+void
+fillUniformAxis(SparseTileField& field,
+                int axis,
+                float value)
+{
+    for (int i = 0; i <= kExtent; ++i) {
+        for (int j = 0; j <= kExtent; ++j) {
+            for (int k = 0; k <= kExtent; ++k) {
+                (void)field.setVelocityValue(axis, i, j, k, value);
+            }
+        }
+    }
+}
+
+// Faces at least two voxels from the active tiles' boundary, where the threshold gradient and the
+// velocity samples read no background.
+bool
+interior(int i,
+         int j,
+         int k)
+{
+    const auto in = [](int c) { return (c >= 2) && (c < kExtent - 2); };
+
+    return in(i) && in(j) && in(k);
+}
+
+PyroShapeSettings
+shredding()
+{
+    PyroShapeSettings s;
+    s.shredding.amount = 4.;
+    s.shredding.noise.scale = 0.5f;
+    s.shredding.thresholdRange = { 0.3, 0.8 };
+
+    return s;
 }
 
 // The squared vorticity magnitude, summed over cells with i in [iLow, iHigh), from the face values.
@@ -223,16 +280,15 @@ TEST(PyroShape, TurbulenceRaisesVorticityOnlyInTheInfluenceRange)
 
 TEST(PyroShape, ShreddingIsTheSameForTwoTileLayouts)
 {
-    PyroShapeSettings s;
+    PyroShapeSettings s = shredding();
     s.shredding.amount = 40.;
-    s.shredding.noise.scale = 0.6f;
 
     std::vector<SparseTileCoord> reordered = tileBox(3);
     std::reverse(reordered.begin(), reordered.end());
     reordered.push_back({ 7, 7, 7 });
 
-    SparseTileField a = splitField(tileBox(3));
-    SparseTileField b = splitField(reordered);
+    SparseTileField a = rampField(tileBox(3), 0.f, 0.05f);
+    SparseTileField b = rampField(reordered, 0.f, 0.05f);
     fillVelocity(a);
     fillVelocity(b);
     const SparseTileField before = a;
@@ -254,6 +310,104 @@ TEST(PyroShape, ShreddingIsTheSameForTwoTileLayouts)
     }
     EXPECT_EQ(0, mismatched);
     EXPECT_GT(changed, 0);
+}
+
+TEST(PyroShape, ShreddingLeavesAUniformThresholdFieldAlone)
+{
+    SparseTileField field = rampField(tileBox(3), 0.5f, 0.f);
+    fillVelocity(field);
+    const SparseTileField before = field;
+    pyroApplyShape(field, kStep, kTime, shredding());
+
+    int changed = 0;
+    for (int i = 0; i < kExtent; ++i) {
+        for (int j = 0; j < kExtent; ++j) {
+            for (int k = 0; k < kExtent; ++k) {
+                if (!interior(i, j, k)) {
+                    continue;
+                }
+                for (int a = 0; a < 3; ++a) {
+                    changed += (field.velocityValue(a, i, j, k) != before.velocityValue(a, i, j, k)) ? 1 : 0;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0, changed);
+}
+
+TEST(PyroShape, ShreddingWithoutItsThresholdFieldLeavesTheVelocityIdentical)
+{
+    SparseTileField field = rampField(tileBox(3), 0.f, 0.05f);
+    fillVelocity(field);
+    const SparseTileField before = field;
+    PyroShapeSettings s = shredding();
+    s.shredding.thresholdField = "missing";
+    ASSERT_TRUE(pyroShapeActive(s));
+    pyroApplyShape(field, kStep, kTime, s);
+
+    const std::size_t bytes = field.velocityTileCount() * kSparseTileVoxels * sizeof(float);
+    for (int a = 0; a < 3; ++a) {
+        EXPECT_EQ(0, std::memcmp(before.velocityData(a), field.velocityData(a), bytes)) << "axis " << a;
+    }
+}
+
+TEST(PyroShape, ShreddingStretchesBelowTheRangeAndSquashesAboveIt)
+{
+    // Temperature 0.05 * i against the range [0.3, 0.8]: x faces of voxels up to 6 sit below it,
+    // those from 18 on above it.
+    SparseTileField field = rampField(tileBox(3), 0.f, 0.05f);
+    const float speed = 0.3f;
+    fillUniformAxis(field, 0, speed);
+    pyroApplyShape(field, kStep, kTime, shredding());
+
+    int stretched = 0;
+    int squashed = 0;
+    int wrong = 0;
+    for (int i = 0; i < kExtent; ++i) {
+        for (int j = 0; j < kExtent; ++j) {
+            for (int k = 0; k < kExtent; ++k) {
+                if (!interior(i, j, k)) {
+                    continue;
+                }
+                const float u = std::abs(field.velocityValue(0, i, j, k));
+                if (i <= 6) {
+                    stretched += (u > speed) ? 1 : 0;
+                    wrong += (u > speed) ? 0 : 1;
+                } else if (i >= 18) {
+                    squashed += (u < speed) ? 1 : 0;
+                    wrong += (u < speed) ? 0 : 1;
+                }
+                wrong += (field.velocityValue(1, i, j, k) != 0.f) ? 1 : 0;
+                wrong += (field.velocityValue(2, i, j, k) != 0.f) ? 1 : 0;
+            }
+        }
+    }
+    EXPECT_EQ(0, wrong);
+    EXPECT_GT(stretched, 0);
+    EXPECT_GT(squashed, 0);
+}
+
+TEST(PyroShape, ShreddingLeavesVelocityAcrossTheGradientAlone)
+{
+    SparseTileField field = rampField(tileBox(3), 0.f, 0.05f);
+    fillUniformAxis(field, 1, 0.3f);
+    const SparseTileField before = field;
+    pyroApplyShape(field, kStep, kTime, shredding());
+
+    int changed = 0;
+    for (int i = 0; i < kExtent; ++i) {
+        for (int j = 0; j < kExtent; ++j) {
+            for (int k = 0; k < kExtent; ++k) {
+                if (!interior(i, j, k)) {
+                    continue;
+                }
+                for (int a = 0; a < 3; ++a) {
+                    changed += (field.velocityValue(a, i, j, k) != before.velocityValue(a, i, j, k)) ? 1 : 0;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0, changed);
 }
 
 TEST(PyroShape, ABlockSizeBelowOneVoxelIsReportedAsClamped)
@@ -298,6 +452,10 @@ TEST(PyroShape, GpuMatchesCpu)
     s.shredding.amount = 4.;
     s.shredding.noise.scale = 0.5f;
     s.shredding.noise.pulseLength = 0.5f;
+    s.shredding.thresholdRange = { 0.3, 0.7 };
+    s.shredding.control.use = true;
+    s.shredding.control.field = kPyroDensityField;
+    s.shredding.control.remap.range = { 0.1, 0.9 };
 
     const auto make = []() {
         SparseTileField field = pyroMakeField(kVoxel, 1.);

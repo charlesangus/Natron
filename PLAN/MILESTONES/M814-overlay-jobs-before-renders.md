@@ -32,7 +32,7 @@ After a knob edit, the overlay remap and prepare jobs should start at once inste
   - verify: a local ctest of the probe on a synthetic chain render shows nonzero queue waits for priority-0 jobs behind priority-2 tasks; the probe fields appear in the bench output.
   - size: M
 
-- [ ] M814.P1.T2 — Run the all-30 bench, pick the mechanism and record it as a Decision
+- [x] M814.P1.T2 — Run the all-30 bench, pick the mechanism and record it as a Decision
   - files: `tools/bench/gui` (overlay_warp case), this file's `## Decisions`
   - approach: run the instrumented all-30 case on the cloud GPU VM (cloud-gpu skill, one VM at a time) with a candidate priority and with a dedicated-pool prototype if the numbers call for it. Weigh against priorities 0/2/3/8 and against modest-machine thread counts. Put a departure from the planned approach to the user.
   - verify: the Decision lists measured queue waits for each candidate and the chosen mechanism.
@@ -40,13 +40,13 @@ After a knob edit, the overlay remap and prepare jobs should start at once inste
 
 ## Phase 814.2: Implement and prove
 
-- [ ] M814.P2.T1 — Move overlay jobs to the chosen mechanism
+- [x] ~~M814.P2.T1 — Move overlay jobs to the chosen mechanism~~ (dropped: see Decisions, 2026-12-09)
   - files: the call sites in `Engine/OverlayPointMap.cpp`, `Engine/OverlayDrawListMap.cpp`, and `Engine/PoolParallelFor.{h,cpp}` if the helper needs a priority or pool argument
   - approach: implement the P1.T2 choice at one shared entry point so no overlay job calls `QThreadPool::globalInstance()->start()` directly. Keep abort checks in the jobs.
   - verify: `OverlayPointMap_Test` and the existing overlay tests pass; the P1.T1 probe shows overlay jobs starting within the target while a chain render runs.
   - size: M
 
-- [ ] M814.P2.T2 — Headless test: overlay job starts during an interactive chain render
+- [x] ~~M814.P2.T2 — Headless test: overlay job starts during an interactive chain render~~ (dropped: see Decisions, 2026-12-09)
   - files: `Tests/RenderScheduler_Test.cpp` or a new case in `Tests/OverlayPointMap_Test.cpp`
   - approach: run an interactive `RenderScheduler` chain render that occupies the pool, enqueue an overlay job through the real path, assert it starts within about 250 ms. Bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, `ASSERT_TRUE(ptr != nullptr)`.
   - verify: the test passes with the change and fails with the change reverted (run both and record).
@@ -61,3 +61,7 @@ After a knob edit, the overlay remap and prepare jobs should start at once inste
   - size: M
 
 **Verification gate:** the P2.T2 test under a 20x parallel repeat (and failing with the change reverted), the full ctest suite, `m435_overlays_through_warps.py` green, and the cloud GPU bench's all-30 knob-to-first-remap gap under 1 s on two runs.
+
+## Decisions
+
+- 2026-12-09 (user): no mechanism change; M814 closes with the recorder and the bench proof. The P1.T2 cloud bench (`.local/vast/runs/cloud-gpu-20261209T044808Z`, RTX 4060 Ti, EPYC 7713 x15, F25 at 838dce4d03 plus e65757b7d1) measured the all-30 knob-to-first-remap gap (`overlay_warp_remap_land_ms`) at 373 ms on all cores and 920 ms under `taskset -c 0-3`, against 6984 ms when this milestone was planned. Overlay job queue waits were 1.4 ms mean / 15.6 ms max (97 jobs) on all cores and 3.7 ms mean / 25.9 ms max (99 jobs) on 4 cores; render tasks waited 4.9 / 14.6 ms and 66 / 128 ms. Priority is no longer the bottleneck, so the priority and dedicated-pool candidates were not prototyped, and P2.T1 and P2.T2 are dropped. P3.T1 still runs for the two-run proof.

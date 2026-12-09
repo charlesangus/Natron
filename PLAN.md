@@ -873,7 +873,7 @@ future core work has solid ground to build on.
 | M811 | Cycles Volume Shutter Test Race | done | - | natron-executor-4 | E14 |  |  | [M811-cycles-volume-shutter-test-race.md](PLAN/MILESTONES/M811-cycles-volume-shutter-test-race.md) |
 | M812 | Roto Shape Insert Engine Cost | todo | M508, M766 |  | E6 |  |  | [M812-roto-shape-insert-engine-cost.md](PLAN/MILESTONES/M812-roto-shape-insert-engine-cost.md) |
 | M813 | LensFlare Multi-Planar Render | done | M469 | natron-executor-6 | E24 | F31 |  | [M813-lensflare-multi-planar-render.md](PLAN/MILESTONES/M813-lensflare-multi-planar-render.md) |
-| M814 | Overlay Jobs Before Renders | doing | M766 | natron-executor-5 | E23 | F25 |  | [M814-overlay-jobs-before-renders.md](PLAN/MILESTONES/M814-overlay-jobs-before-renders.md) |
+| M814 | Overlay Jobs Before Renders | done | M766 | natron-executor-5 | E23 | F25 |  | [M814-overlay-jobs-before-renders.md](PLAN/MILESTONES/M814-overlay-jobs-before-renders.md) |
 | M815 | Roto Selection Run Cache | done | M766 | natron-executor-5 | E23 | F25 |  | [M815-roto-selection-run-cache.md](PLAN/MILESTONES/M815-roto-selection-run-cache.md) |
 | M816 | Overlay Press Waits For Pen Map | done | M435 | natron-executor-5 | E23 | F25 |  | [M816-overlay-press-waits-for-pen-map.md](PLAN/MILESTONES/M816-overlay-press-waits-for-pen-map.md) |
 | M817 | PopCollide 2D Mode Collisions | done | M407, M412 | natron-executor-2 | E22 | F19 |  | [M817-popcollide-2d-mode-collisions.md](PLAN/MILESTONES/M817-popcollide-2d-mode-collisions.md) |

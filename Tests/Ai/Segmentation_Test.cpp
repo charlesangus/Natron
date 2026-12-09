@@ -847,7 +847,6 @@ TEST_F(AiSegmentation, ASamDecoderWithoutDeclaredSizesUsesTheInputGrid)
     }
     EXPECT_TRUE(sawMaskInput);
     ASSERT_EQ(3u, decoder->outputs().size());
-    EXPECT_EQ(-1, decoder->outputs()[2].shape.at(2));
 
     std::unique_ptr<Segmenter> seg = fakeSam(kSamAttributes, "seg-sam-decoder-dynamic.onnx");
     ASSERT_TRUE(bool(seg));

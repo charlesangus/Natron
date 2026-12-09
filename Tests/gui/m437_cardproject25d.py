@@ -18,11 +18,12 @@ Cases, each on a fresh graph:
                along the row through the square's middle, and the render moved that edge at least WARP_MIN_PX
                from where the Source has it, so the mapping is really exercised.
              - Frame Hold off changes the output, and puts the edge back where the Source has it.
-             - With Frame Hold back on, a drag of the square's bottom right control point, found where the
-               overlay draws it, keys the shape at the projection frame (frame 1) and not at PAN_FRAME, moves
-               that point at frame 1 the way it was dragged, and moves the drawn edge with it; one undo takes
-               it back.
-             - A click on the viewer toolbar's Add Keyframe button keys frame 1, not PAN_FRAME.
+             - With Frame Hold back on, a Select All tool drag of the square's bottom right control point,
+               found where the drawn right and bottom edges meet, keys the shape at the projection frame
+               (frame 1) and not at PAN_FRAME, moves that point at frame 1 the way it was dragged, and moves
+               the drawn edge with it; one undo takes it back.
+             - Clicks on the viewer toolbar's Remove Keyframe and Add Keyframe buttons take the key at frame 1
+               off and put it back, and key nothing at PAN_FRAME.
   gizmo      The CardProject25D panel is open, at frame 1, where the card fills the frame.
              - The gizmo is drawn once its camera arrives from the worker.
              - Two drags of the X axis handle raise Translate X; one undo takes back the second drag only and a
@@ -96,11 +97,11 @@ VALUE_TOL = 1e-6
 # The square's control point at canonical (SQUARE x + half, SQUARE y - half).
 EDIT_POINT = 1
 EDIT_DRAG_PX = (-40.0, 0.0)
-# Following the drawn edge row by row: how far either side of it to look, how many empty rows end it,
-# and how far past the unwarped corner's row it may run.
-WALK_HALF_WIDTH = 3
-WALK_GAP_ROWS = 4
-WALK_OVERSHOOT_ROWS = 40
+# The drawn control point is where the drawn right and bottom edges meet, each sampled at these fractions
+# of the side away from the corner: next to the corner the feather bar and tangent handles cross the edges.
+CORNER_SAMPLE_FRACTIONS = (0.5, 0.25)
+CORNER_MAX_PX = 80.0
+CORNER_POINT_PX = 3
 
 try:
     import NatronEngine
@@ -212,6 +213,41 @@ try:
                 continue
         return None
 
+    def viewer_tab():
+        w = held["gl"]
+        while w is not None and gt.class_name(w) != "ViewerTab":
+            w = w.parentWidget()
+        return w
+
+    def viewer_button(label):
+        """The viewer toolbar's button for the knob labelled label. Natron's Button declares no Q_OBJECT, so
+        its class name is QPushButton; an icon button's viewer tooltip starts with the bold label."""
+        tab = viewer_tab()
+        needle = "<b>%s</b>" % label
+        for w in gt.widgets_of("QPushButton"):
+            try:
+                if w.isVisible() and needle in (w.toolTip() or "") and (tab is None or tab.isAncestorOf(w)):
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def select_tool(tool_id):
+        """Triggers the viewer toolbar action of tool_id, whose data is [tool group, tool]. Not the tool's
+        shortcut: pressed again, a shortcut cycles to the group's next tool."""
+        for button in gt.widgets_of("ViewerToolButton"):
+            try:
+                actions = button.actions()
+            except RuntimeError:
+                continue
+            for action in actions:
+                data = action.data()
+                if data and len(data) == 2 and str(data[1]) == tool_id:
+                    action.trigger()
+                    QApplication.processEvents()
+                    return True
+        return False
+
     def choose(combo, text):
         items = [str(i) for i in (combo.property("natronItems") or [])]
         for index, item in enumerate(items):
@@ -302,29 +338,61 @@ try:
                 best = centre
         return best
 
-    def walk_edge(img, x, y_from, y_to):
-        """Follows the drawn line near column x from row y_from towards row y_to and returns the widget
-        point of its last overlay pixel: where an edge ends, at its control point."""
-        step = 1 if y_to > y_from else -1
-        limit = abs(y_to - y_from) + WALK_OVERSHOOT_ROWS
-        last = None
-        misses = 0
-        y = int(round(y_from))
-        while 0 <= y < img.height() and abs(y - y_from) <= limit and misses < WALK_GAP_ROWS:
-            lit = []
-            for i in range(max(0, int(x) - WALK_HALF_WIDTH), min(img.width(), int(x) + WALK_HALF_WIDTH + 1)):
-                w = overlay_weight(img.pixelColor(i, y))
-                if w > 30:
-                    lit.append((i + 0.5, float(w)))
-            if lit:
-                total = sum(w for _, w in lit)
-                x = sum(i * w for i, w in lit) / total
-                last = (x, y + 0.5)
-                misses = 0
-            else:
-                misses += 1
-            y += step
-        return last
+    def overlay_crossing_in_column(img, x, y_expected):
+        """Weighted centre in y of the overlay cluster nearest y_expected along column x, or None."""
+        y0 = max(0, int(y_expected) - EDGE_WINDOW)
+        y1 = min(img.height(), int(y_expected) + EDGE_WINDOW)
+        clusters = []
+        current = []
+        for y in range(y0, y1):
+            w = overlay_weight(img.pixelColor(x, y))
+            if w > 30:
+                current.append((y + 0.5, float(w)))
+            elif current:
+                clusters.append(current)
+                current = []
+        if current:
+            clusters.append(current)
+        best = None
+        for cl in clusters:
+            total = sum(w for _, w in cl)
+            centre = sum(y * w for y, w in cl) / total
+            if best is None or abs(centre - y_expected) < abs(best - y_expected):
+                best = centre
+        return best
+
+    def line_intersection(p1, p2, q1, q2):
+        """Where the line through p1 and p2 meets the line through q1 and q2, or None if they are parallel."""
+        d1 = (p2[0] - p1[0], p2[1] - p1[1])
+        d2 = (q2[0] - q1[0], q2[1] - q1[1])
+        den = d1[0] * d2[1] - d1[1] * d2[0]
+        if abs(den) < 1e-9:
+            return None
+        t = ((q1[0] - p1[0]) * d2[1] - (q1[1] - p1[1]) * d2[0]) / den
+        return (p1[0] + t * d1[0], p1[1] + t * d1[1])
+
+    def drawn_bottom_right(img, mid_row, right_x, unwarped):
+        """Widget point where the overlay draws the square's bottom right control point: the meeting point of
+        the drawn right edge, crossing row mid_row (half a side above the corner) at right_x, and the drawn
+        bottom edge. A held mapping is a homography, so the drawn edges stay straight. unwarped is the
+        corner's matrix-only widget point."""
+        side = 2.0 * SQUARE[2] * abs(mapping()[2])
+        near_row = int(round(unwarped[1] - CORNER_SAMPLE_FRACTIONS[1] * side))
+        near_x = overlay_crossing(img, near_row, right_x)
+        bottom_cols = [int(round(right_x - f * side)) for f in CORNER_SAMPLE_FRACTIONS]
+        bottom_ys = [overlay_crossing_in_column(img, c, unwarped[1]) for c in bottom_cols]
+        if near_x is None or None in bottom_ys:
+            return None
+        return line_intersection((right_x, mid_row + 0.5), (near_x, near_row + 0.5),
+                                 (bottom_cols[0] + 0.5, bottom_ys[0]), (bottom_cols[1] + 0.5, bottom_ys[1]))
+
+    def overlay_near(img, p, radius):
+        cx, cy = int(p[0]), int(p[1])
+        for y in range(max(0, cy - radius), min(img.height(), cy + radius + 1)):
+            for x in range(max(0, cx - radius), min(img.width(), cx + radius + 1)):
+                if overlay_weight(img.pixelColor(x, y)) > 30:
+                    return True
+        return False
 
     def shape_keys(shape):
         return sorted(float(k) for k in shape.getKeyframes())
@@ -482,15 +550,23 @@ try:
         toggle_overlays()
         yield from wait_cue_clear(label)
 
+        check(select_tool("SelectAllTool"), "%s: the Roto Select All tool is active for the drag" % label)
+        yield ("sleep", SETTLE_MS)
         before = grab()
         drawn_edge = overlay_crossing(before, row, source_edge[0])
         point = shape.getControlPointPosition(EDIT_POINT, 1)
-        corner_row = to_widget(point[0], point[1])[1]
-        corner = walk_edge(before, drawn_edge, row, corner_row) if drawn_edge is not None else None
-        if not check(corner is not None, "%s: found the drawn right edge (%r) and followed it to its bottom control point"
+        unwarped = to_widget(point[0], point[1])
+        corner = drawn_bottom_right(before, row, drawn_edge, unwarped) if drawn_edge is not None else None
+        if not check(corner is not None, "%s: found where the drawn right edge (%r) meets the drawn bottom edge"
                      % (label, drawn_edge)):
             return
-        report("NOTE %s: control point drawn at (%.1f, %.1f), unwarped row %.1f" % (label, corner[0], corner[1], corner_row))
+        report("NOTE %s: control point drawn at (%.1f, %.1f), unwarped at (%.1f, %.1f)"
+               % (label, corner[0], corner[1], unwarped[0], unwarped[1]))
+        offset = math.hypot(corner[0] - unwarped[0], corner[1] - unwarped[1])
+        check(offset <= CORNER_MAX_PX, "%s: the drawn control point is %.1f px from its unwarped place (at most %g)"
+              % (label, offset, CORNER_MAX_PX))
+        check(overlay_near(before, corner, CORNER_POINT_PX),
+              "%s: the overlay draws the control point at (%.1f, %.1f)" % (label, corner[0], corner[1]))
 
         keys_before = shape_keys(shape)
         report("NOTE %s: shape keys before the drag %r" % (label, keys_before))
@@ -522,19 +598,31 @@ try:
               "%s: one undo puts the point back at frame 1: (%.4f, %.4f), was (%.4f, %.4f)"
               % (label, restored[0], restored[1], point[0], point[1]))
 
-        gt.section("roto-hold-toolbar-key")
+        # The shape is keyed at frame 1 already, so an Add Keyframe click alone could not tell a key at the
+        # projection frame from no key at all: Remove Keyframe takes frame 1's key off first.
+        label = "roto-hold-toolbar-key"
+        gt.section(label)
         param(roto, "selectAllAction").trigger()
         QApplication.processEvents()
-        add_key = widget_with_tip("Button", "<b>Add Keyframe</b>")
-        if not check(add_key is not None, "roto-hold-toolbar-key: found the viewer toolbar's Add Keyframe button"):
+        remove_key = viewer_button("Remove Keyframe")
+        add_key = viewer_button("Add Keyframe")
+        if not check(remove_key is not None and add_key is not None,
+                     "%s: found the viewer toolbar's Remove Keyframe (%r) and Add Keyframe (%r) buttons" % (label, remove_key, add_key)):
             return
+        check(shape_keys(shape) == [1.0], "%s: the shape is keyed at frame 1 only before the clicks: %r" % (label, shape_keys(shape)))
+        activate()
+        QTest.mouseClick(remove_key, Qt.LeftButton)
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        keys = shape_keys(shape)
+        check(1.0 not in keys, "%s: the Remove Keyframe click at frame %d removed the projection frame 1's key: %r" % (label, PAN_FRAME, keys))
         activate()
         QTest.mouseClick(add_key, Qt.LeftButton)
         QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         keys = shape_keys(shape)
-        check(1.0 in keys, "roto-hold-toolbar-key: the click at frame %d keyed the projection frame 1: %r" % (PAN_FRAME, keys))
-        check(float(PAN_FRAME) not in keys, "roto-hold-toolbar-key: the click left frame %d unkeyed: %r" % (PAN_FRAME, keys))
+        check(1.0 in keys, "%s: the Add Keyframe click at frame %d keyed the projection frame 1: %r" % (label, PAN_FRAME, keys))
+        check(float(PAN_FRAME) not in keys, "%s: the Add Keyframe click left frame %d unkeyed: %r" % (label, PAN_FRAME, keys))
 
     # ---- the gizmo case ------------------------------------------------------------------------
 

@@ -43,6 +43,7 @@
 #include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroForces.h"
+#include "Engine/Geo/Pyro/PyroShape.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/GeoDetail.h"
@@ -184,6 +185,52 @@
 #define kPyroSolverParamCalculateSpeedField "calculateSpeedField"
 #define kPyroSolverParamViscosity "viscosity"
 #define kPyroSolverParamFieldsToExport "fieldsToExport"
+#define kPyroSolverParamDisturbance "disturbance"
+#define kPyroSolverParamDisturbanceMode "disturbanceMode"
+#define kPyroSolverParamDisturbanceReferenceScale "disturbanceReferenceScale"
+#define kPyroSolverParamDisturbanceBlockSize "disturbanceBlockSize"
+#define kPyroSolverParamDisturbanceRoughness "disturbanceRoughness"
+#define kPyroSolverParamDisturbancePulseLength "disturbancePulseLength"
+#define kPyroSolverParamDisturbanceMaxOctaves "disturbanceMaxOctaves"
+#define kPyroSolverParamDisturbanceLacunarity "disturbanceLacunarity"
+#define kPyroSolverParamDisturbanceThresholdField "disturbanceThresholdField"
+#define kPyroSolverParamDisturbanceThresholdRange "disturbanceThresholdRange"
+#define kPyroSolverParamDisturbanceUseControlField "disturbanceUseControlField"
+#define kPyroSolverParamDisturbanceControlField "disturbanceControlField"
+#define kPyroSolverParamDisturbanceControlRange "disturbanceControlRange"
+#define kPyroSolverParamDisturbanceComputeControlRange "disturbanceComputeControlRange"
+#define kPyroSolverParamDisturbanceRemapControlField "disturbanceRemapControlField"
+#define kPyroSolverParamDisturbanceControlRamp "disturbanceControlRamp"
+#define kPyroSolverParamTurbulence "turbulence"
+#define kPyroSolverParamTurbulenceSwirlSize "turbulenceSwirlSize"
+#define kPyroSolverParamTurbulenceRoughness "turbulenceRoughness"
+#define kPyroSolverParamTurbulencePulseLength "turbulencePulseLength"
+#define kPyroSolverParamTurbulenceMaxOctaves "turbulenceMaxOctaves"
+#define kPyroSolverParamTurbulenceSeed "turbulenceSeed"
+#define kPyroSolverParamTurbulenceThresholdField "turbulenceThresholdField"
+#define kPyroSolverParamTurbulenceInfluenceRange "turbulenceInfluenceRange"
+#define kPyroSolverParamTurbulenceUseAsRange "turbulenceUseAsRange"
+#define kPyroSolverParamTurbulenceUseControlField "turbulenceUseControlField"
+#define kPyroSolverParamTurbulenceControlField "turbulenceControlField"
+#define kPyroSolverParamTurbulenceControlRange "turbulenceControlRange"
+#define kPyroSolverParamTurbulenceComputeControlRange "turbulenceComputeControlRange"
+#define kPyroSolverParamTurbulenceRemapControlField "turbulenceRemapControlField"
+#define kPyroSolverParamTurbulenceControlRamp "turbulenceControlRamp"
+#define kPyroSolverParamShredding "shredding"
+#define kPyroSolverParamShreddingMode "shreddingMode"
+#define kPyroSolverParamShreddingBlockSize "shreddingBlockSize"
+#define kPyroSolverParamShreddingRoughness "shreddingRoughness"
+#define kPyroSolverParamShreddingPulseLength "shreddingPulseLength"
+#define kPyroSolverParamShreddingMaxOctaves "shreddingMaxOctaves"
+#define kPyroSolverParamShreddingLacunarity "shreddingLacunarity"
+#define kPyroSolverParamShreddingThresholdField "shreddingThresholdField"
+#define kPyroSolverParamShreddingThresholdRange "shreddingThresholdRange"
+#define kPyroSolverParamShreddingUseControlField "shreddingUseControlField"
+#define kPyroSolverParamShreddingControlField "shreddingControlField"
+#define kPyroSolverParamShreddingControlRange "shreddingControlRange"
+#define kPyroSolverParamShreddingComputeControlRange "shreddingComputeControlRange"
+#define kPyroSolverParamShreddingRemapControlField "shreddingRemapControlField"
+#define kPyroSolverParamShreddingControlRamp "shreddingControlRamp"
 #define kPyroSolverParamFieldGuide "fieldGuide"
 #define kPyroSolverParamVisualizeAs "visualizeAs"
 #define kPyroSolverParamPlaneOrientation "planeOrientation"
@@ -290,6 +337,9 @@ public:
 
     PyroForceSettings readForceSettings(double time) const WARN_UNUSED_RETURN;
 
+    /** @brief The Shape page at @p time. */
+    PyroShapeSettings readShapeSettings(double time) const WARN_UNUSED_RETURN;
+
     /** @brief The Export Fields entries turned on at @p time, in list order, each field once. */
     std::vector<PyroExportField> readExportFields(double time) const WARN_UNUSED_RETURN;
 
@@ -348,6 +398,26 @@ private:
         KnobParametricWPtr ramp;
     };
 
+    // The knobs of one shaping force; those the force does not have stay null.
+    struct ShapeForceKnobs {
+        KnobDoubleWPtr amount;
+        KnobChoiceWPtr mode;
+        KnobDoubleWPtr scale;
+        KnobDoubleWPtr blockSize;
+        KnobDoubleWPtr roughness;
+        KnobDoubleWPtr pulseLength;
+        KnobIntWPtr maxOctaves;
+        KnobDoubleWPtr lacunarity;
+        KnobIntWPtr seed;
+        KnobStringWPtr thresholdField;
+        KnobDoubleWPtr thresholdRange;
+        KnobBoolWPtr useAsRange;
+        KnobBoolWPtr useControlField;
+        KnobStringWPtr controlField;
+        RemapKnobs control;
+    };
+    struct ShapeForceSpec;
+
     // Leaves @p resident at its last solved frame by dropping the stepper whose field holds part of
     // the next one; a walk taking the resident rebuilds a stepper from its output.
     static void dropPartialFrame(Resident& resident);
@@ -389,6 +459,18 @@ private:
     void initializeFlameKnobs(const KnobPagePtr& page);
     void initializeColorKnobs(const KnobPagePtr& page);
     void initializeSpeedAndViscosityKnobs(const KnobPagePtr& page);
+    void initializeShapeKnobs(const KnobPagePtr& page);
+    void addShapeForceKnobs(const KnobPagePtr& page,
+                            ShapeForceKnobs& knobs,
+                            const ShapeForceSpec& spec);
+    // Reads @p knobs over @p noise, @p range and @p control, which hold the defaults.
+    void readShapeForce(const ShapeForceKnobs& knobs,
+                        double time,
+                        PyroNoiseSettings& noise,
+                        std::string& thresholdField,
+                        std::array<double, 2>& range,
+                        PyroControlSettings& control) const;
+    void enableShapeForceKnobs(const ShapeForceKnobs& knobs);
     void initializeGuideKnobs(const KnobPagePtr& page);
     // Adds the knobs of @p group that are named; a null name skips that knob.
     void addRemapKnobs(const KnobPagePtr& page,
@@ -558,6 +640,9 @@ private:
     KnobDoubleWPtr _sharpenThreshold;
     KnobBoolWPtr _calculateSpeedField;
     KnobDoubleWPtr _viscosity;
+    ShapeForceKnobs _disturbance;
+    ShapeForceKnobs _turbulence;
+    ShapeForceKnobs _shredding;
     KnobChoiceWPtr _fieldGuide;
     KnobChoiceWPtr _visualizeAs;
     KnobChoiceWPtr _planeOrientation;

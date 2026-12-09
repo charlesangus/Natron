@@ -888,7 +888,7 @@ future core work has solid ground to build on.
 | M827 | Edge Fill Follow-ups | todo | M595, M756 |  | E3 |  |  | [M827-edge-fill-follow-ups.md](PLAN/MILESTONES/M827-edge-fill-follow-ups.md) |
 | M828 | Lone Roto Bench Stalls | todo | M766 |  | E23 |  |  | [M828-lone-roto-bench-stalls.md](PLAN/MILESTONES/M828-lone-roto-bench-stalls.md) |
 | M829 | Overlay Curve Density Under Zoom | todo | M766 |  | E23 |  |  | [M829-overlay-curve-density-under-zoom.md](PLAN/MILESTONES/M829-overlay-curve-density-under-zoom.md) |
-| M830 | CardProject25D Follow-ups | doing | M437 | natron-executor-5 | E23 | F25 |  | [M830-cardproject25d-follow-ups.md](PLAN/MILESTONES/M830-cardproject25d-follow-ups.md) |
+| M830 | CardProject25D Follow-ups | done | M437 | natron-executor-5 | E23 | F25 |  | [M830-cardproject25d-follow-ups.md](PLAN/MILESTONES/M830-cardproject25d-follow-ups.md) |
 | M831 | GPU Pipeline Warm-up | todo | - |  | E5 |  |  | [M831-gpu-pipeline-warm-up.md](PLAN/MILESTONES/M831-gpu-pipeline-warm-up.md) |
 | M833 | Scene Layer Key Stale Hashes | todo | - |  | E14 |  |  | [M833-scene-layer-key-stale-hashes.md](PLAN/MILESTONES/M833-scene-layer-key-stale-hashes.md) |
 | M834 | Background Render Of Grouped Writes | todo | - |  | E14 |  |  | [M834-background-render-of-grouped-writes.md](PLAN/MILESTONES/M834-background-render-of-grouped-writes.md) |
@@ -990,7 +990,7 @@ future core work has solid ground to build on.
 | F22 | Native VDB | landed |  |  | feature/f22-native-vdb | An OpenVDB volume primitive in native geometry, bridged to USD, with conversion, SDF ops and a volume wrangle. |
 | F23 | Deep Nodes | landed | natron-executor-4 |  | feature/f23-deep-nodes | Native deep filtering, transform, inspection and tier-2 nodes on the existing deep transport: OpenDCX DeepBlur and DeepTransform, DeepSample and a chosen DeepC-style set. |
 | F24 | Deep Rendering | landed |  |  | feature/f24-deep-rendering | Render true deep images in process from Nucleon Utility, Cycles and MoonRay through one host-side deep render buffer, with DeepCompact. |
-| F25 | Overlay Flow | open | natron-executor-5 |  | feature/f25-overlay-flow | Overlays deform through every warp and onto projected geometry, with CardProject25D's 2.5D projection carrying them through. |
+| F25 | Overlay Flow | shipping | natron-executor-5 |  | feature/f25-overlay-flow | Overlays deform through every warp and onto projected geometry, with CardProject25D's 2.5D projection carrying them through. |
 | F26 | MaterialX Rendering | open | natron-executor-7 |  | feature/f26-materialx-rendering | Render MaterialX materials in Cycles and MoonRay through native translation, with .mtlx input and a USDOpenPBR lookdev node. |
 | F27 | USD Layer Authoring | landed | - |  | feature/f27-usd-layer-authoring | Control which USD layers an export writes: layer breaks for delta-only files, named and nested layer files from one USDWrite, and a live preview of what will be written. |
 | F28 | Colour Warp | landed | |  | feature/f28-colour-warp | A ColorWarp node: pick colours in the viewer and push them through colour space like warp pins, with a 3D colour-space view. |

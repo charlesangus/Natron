@@ -198,6 +198,9 @@ public:
      **/
     void onLayerCreated(const RotoLayerPtr& layer);
 
+    // Tells the node's effect, through EffectInstance::onCurveItemsAboutToChange(), that an undo step is about to change items.
+    void notifyItemsAboutToChange(const std::list<RotoItemPtr>& items);
+
     /**
      * @brief Registers a node knob that edits the per-item host knob of the same name: like the
      * Shape page knobs it shows the last-selected item's knob, and its edits reach every selected

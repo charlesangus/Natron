@@ -6,10 +6,12 @@
 
 #include <array>
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -33,9 +35,11 @@ class GpuRecordContext;
 // state from its upload until dropPages(); what it read before the stroke is kept, so that dabs
 // laid in later calls blend from it as TexelSplat's carried strokes do.
 //
-// Every call submits its work and waits for it, but a compose() told not to wait; layDabs() records
-// its whole batch, from the pages' upload to their read back, in one submit, past which a large read
-// back takes further submits. Methods are not thread-safe.
+// Every call submits its work and waits for it, but a compose() told not to wait and a deferred
+// layDabs(); layDabs() records its whole batch, from the pages' upload to their read back, in one
+// submit, past which a large read back takes further submits. A deferred layDabs() submits nothing:
+// its batch goes ahead of the next submit's own work, so that a compose() after it lays and composes
+// in one submit, and every other call but the getters submits it first. Methods are not thread-safe.
 //
 // The page and surface atlases grow only as far as the device's memory budget allows, and a call
 // that would pass it fails with VK_ERROR_OUT_OF_DEVICE_MEMORY before allocating. Atlases past a kept
@@ -232,6 +236,15 @@ public:
         std::vector<uint8_t>* laid = nullptr;
     };
 
+    // Pages layDabs() copies on the device in its submit, before its dabs, and reads into data and laid as
+    // readPages() would have read them then: an undo journal of pages only the device holds as they are.
+    // Every key must be held. The copies count against the budget, as the atlases do.
+    struct Journal {
+        std::span<const PageKey> keys;
+        std::vector<float>* data = nullptr;
+        std::vector<uint8_t>* laid = nullptr;
+    };
+
     // One rectangle compose() wrote, in the texels of its tile from the bottom-left: RGBA float rows
     // bottom-up, width * height texels, `offset` bytes into composed().
     struct ComposedRect {
@@ -291,13 +304,29 @@ public:
         uint64_t pagesRead = 0;
         uint64_t pagesUploaded = 0;
         uint64_t pagesReadBack = 0;
+        // Submits waited for to read pages back, layDabs()'s own read back included.
+        uint64_t readBacks = 0;
+        // Pages layDabs() copied for a Journal.
+        uint64_t pagesJournalled = 0;
         // The pages around the stroke read for compose(), by it or ahead of it by layDabs().
         uint64_t belowPagesRead = 0;
         // The painted pages copied on the device from the pages around a stroke read before, rather
         // than read again.
         uint64_t belowPagesReused = 0;
         uint64_t composes = 0;
+        // Pages laid on or read around a stroke that were expanded from a resident tile on the device
+        // rather than read on the host.
+        uint64_t pagesFromResident = 0;
+        // Deferred layDabs() batches, each submitted ahead of a later call's work.
+        uint64_t deferredLays = 0;
     };
+
+    /**
+     * Whether a page neither laid on nor held may be expanded from the resident tile of its tile and
+     * plane, and the identity that tile must have been uploaded with: true only while the page still
+     * holds that tile's base, as ReadPages would read it. Called by layDabs() and compose().
+     **/
+    typedef std::function<bool(const PageKey& key, uint64_t* identity)> ResidentRead;
 
     // Whether the device can draw the depth and surface maps.
     static bool supported(const GpuDevice& device);
@@ -344,7 +373,8 @@ public:
     // kPageTexels texels of a page prepareSurface() drew.
     GpuStatus readSurface(const PageKey& page, std::vector<SurfaceTexel>& texels);
 
-    // Starts each page's stroke from data, kPageFloats floats per page.
+    // Starts each page's stroke from data, kPageFloats floats per page. The pages count as changed, for
+    // the next compose().
     GpuStatus uploadPages(std::span<const PageKey> keys, std::span<const float> data);
     bool hasPage(const PageKey& key) const { return paintSlots_.count(key) != 0; }
 
@@ -353,19 +383,62 @@ public:
     // yet uploaded are read through readPages first. `reached`, when not empty, holds per dab the pages
     // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. The
     // smear mode lays each dab after the one before it, reading what that left. With readBack, its
-    // pages are read back in the same submit. The pages of `around` neither laid on nor held yet are
-    // read in the same readPages call and kept for compose() as compose.below would read them, so
-    // readPages must read those as it does.
+    // pages are read back in the same submit, and with journal its pages are copied in it. The pages
+    // of `around` neither laid on nor held yet are read in the same readPages call and kept for
+    // compose() as compose.below would read them, so readPages must read those as it does. With
+    // defer, and neither readBack nor journal, the batch is planned and staged but recorded only ahead
+    // of the next submit, which no stop cuts short; the pages count as laid at once. A failure of that
+    // submit drops the pages and the surface map, and the next flush() returns it.
     GpuStatus layDabs(const Brush& brush, std::span<const Dab> dabs, std::span<const PageKey> pages,
                       const ReadPages& readPages, std::span<const std::vector<PageKey>> reached = {},
-                      const ReadBack* readBack = nullptr, std::span<const PageKey> around = {});
+                      const ReadBack* readBack = nullptr, std::span<const PageKey> around = {},
+                      const Journal* journal = nullptr, bool defer = false);
+    // Submits a deferred layDabs() batch, if any, without waiting for it. Fails with the failure of the
+    // last submit that carried such a batch, once, if no call has returned it yet.
+    GpuStatus flush();
 
     // What each page holds as the stroke leaves it, kPageFloats floats per page rounded to half as
     // TexelPages stores them, and per page whether the stroke laid on it or grew its gutter into it.
     // A page never uploaded reads as zeros the stroke did not lay on.
     GpuStatus readPages(std::span<const PageKey> keys, std::vector<float>& data, std::vector<uint8_t>& laid);
 
-    // The pages layDabs() changed since the last compose(), sorted.
+    /**
+     * A copy of pages to the host that startDownload() submitted without waiting for it. Later work
+     * on the painter is ordered after the copy on the queue, so it may go on at once; the copy reads
+     * the pages as they were when it was started.
+     **/
+    class Download {
+    public:
+        ~Download();
+        Download(const Download&) = delete;
+        Download& operator=(const Download&) = delete;
+
+        // Waits for the copy up to timeoutNs, checking stop every few milliseconds. VK_TIMEOUT once
+        // timed out, an aborted VK_INCOMPLETE once stop returned true; either may be waited for again.
+        GpuStatus wait(uint64_t timeoutNs, const std::function<bool()>& stop);
+        // After wait() succeeded: each key's page as readPages() reads it.
+        void unpack(std::vector<float>& data, std::vector<uint8_t>& laid) const;
+        const std::vector<PageKey>& keys() const { return keys_; }
+
+    private:
+        friend class GpuTexelPaint;
+        explicit Download(GpuDevice& device);
+
+        GpuDevice& device_;
+        std::vector<PageKey> keys_;
+        // Per held page, its index in keys_.
+        std::vector<std::size_t> held_;
+        // One per kReadChunkPages pages held, shared with the device's retirement of the copy so that
+        // a Download dropped first does not free what the copy writes.
+        std::shared_ptr<std::vector<GpuBuffer>> staging_;
+        VkSemaphore timeline_ = VK_NULL_HANDLE;
+        bool reached_ = false;
+    };
+
+    // Starts copying keys' pages to the host. A key the painter does not hold reads as zeros it did not lay on.
+    GpuStatus startDownload(std::span<const PageKey> keys, std::shared_ptr<Download>& out);
+
+    // The pages layDabs() or uploadPages() changed since the last compose(), sorted.
     std::vector<PageKey> dirtyPages() const;
 
     // Composes the texels LiveTextureStore::rewriteFrozen() writes for each run of changed pages of a
@@ -392,13 +465,41 @@ public:
     void dropPages();
     void dropSurface();
 
+    // Ends the stroke but keeps every page for the next one, which starts from what this one left, as
+    // if it had been read back and uploaded again. A page the stroke laid on or grew its gutter into
+    // reads as laid until the pages are dropped. Runs without waiting for the device.
+    GpuStatus carryPages();
+
     // The pages the gutter around `pages` reaches in a tile of tileSize() texels, `pages` included.
     std::vector<PageKey> gutterTargets(std::span<const PageKey> pages) const;
 
     // How many pages the surface map holds.
     std::size_t surfacePages() const { return surfaceSlots_.size(); }
-    // The bytes the page and surface atlases, the view map and the compose buffers hold on the device.
+    // The bytes the page and surface atlases, the view map, the compose buffers and the resident tiles
+    // hold on the device.
     uint64_t atlasBytes() const;
+
+    // Every resident tile is a size * size tile of half RGBA, R, G, B and A per texel, rows bottom-up.
+    static uint64_t residentTileBytes(int size) { return uint64_t(size) * uint64_t(size) * 8u; }
+
+    /**
+     * Uploads `rows` rows of a resident tile from `firstRow` on, rows * size * 4 halves. Rows are
+     * uploaded in order, the first creating the tile; a tile of another identity or size is dropped
+     * first. A tile that would pass the device's budget or storage buffer range fails with
+     * VK_ERROR_OUT_OF_DEVICE_MEMORY before allocating, holding nothing. The tile is read from once
+     * its last row is uploaded.
+     **/
+    GpuStatus uploadResident(int tile, int plane, uint64_t identity, int size, int firstRow, int rows,
+                             std::span<const uint16_t> halves);
+    // Whether tile and plane's resident tile holds every row, uploaded with identity at tileSize().
+    bool residentReady(int tile, int plane, uint64_t identity) const;
+    void dropResident(int tile, int plane);
+    void dropResidents();
+    // The bytes the resident tiles hold on the device.
+    uint64_t residentBytes() const { return residentBytes_; }
+    // Which pages layDabs() and compose() expand from the resident tiles; null for none.
+    void setResidentRead(ResidentRead read);
+
     const Counters& counters() const { return counters_; }
 
 private:
@@ -437,9 +538,23 @@ private:
             VkBufferCopy region {};
         };
 
+        // Pages expanded from a resident tile, recorded after the device copies: count entries of
+        // fetchEntries from first on, each written to first and second alike.
+        struct Fetch {
+            const GpuBuffer* resident = nullptr;
+            const GpuBuffer* first = nullptr;
+            const GpuBuffer* second = nullptr;
+            uint32_t firstEntry = 0;
+            uint32_t count = 0;
+            uint32_t size = 0;
+        };
+
         std::vector<std::byte> bytes;
         std::vector<Copy> copies;
         std::vector<DeviceCopy> deviceCopies;
+        std::vector<Fetch> fetches;
+        // Per page fetched: its slot, column, row and a pad.
+        std::vector<int32_t> fetchEntries;
 
         // Zeroed room for `size` bytes, where the returned offset begins.
         VkDeviceSize reserve(std::size_t size);
@@ -454,9 +569,21 @@ private:
     };
 
     // Without wait, returns once submitted, the work reaching composeTimeline_ at composeSubmitted_.
+    // Records pendingLay_ ahead of `record`, which may be empty.
     GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record, bool wait = true);
-    GpuStatus stage(const Upload& upload);
-    GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload);
+    GpuStatus stage(const Upload& upload, GpuBuffer& staging);
+    GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload, const GpuBuffer& staging);
+    // Submits pendingLay_ alone, if set; a failure is kept in layFailure_.
+    GpuStatus submitLay();
+    // A submit that carried a deferred batch failed: the pages no longer follow what layDabs() was told.
+    void loseLay(const GpuStatus& s);
+    // Whether residentRead_ lets key be expanded from a resident tile that is ready.
+    bool fromResident(const PageKey& key) const;
+    // Adds fetches of keys from their resident tiles, each into its slot of first and second.
+    void addFetches(Upload& upload, std::span<const PageKey> keys, std::span<const uint32_t> slots,
+                    const GpuBuffer* first, const GpuBuffer* second);
+    // Stages the fetch entries; called once every fetch is added, before stage().
+    GpuStatus finishFetches(Upload& upload);
     GpuStatus ensureBuffer(GpuBuffer& buffer, VkDeviceSize bytes);
     // The bytes the atlases may still grow by, negative when the device is already past its budget.
     int64_t budgetRoom() const;
@@ -490,8 +617,12 @@ private:
     GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
     // Records the chunk of the read's pages that begins at `first`.
     GpuStatus recordRead(GpuRecordContext& ctx, const PendingRead& read, std::size_t first);
+    // Records copies of the slots' pages to staging, as a read lays them out.
+    GpuStatus recordSlotCopies(GpuRecordContext& ctx, std::span<const uint32_t> slots, const GpuBuffer& staging);
     // Unpacks the chunk recordRead() recorded into data and laid, which hold every key's page.
     void finishRead(const PendingRead& read, std::size_t first, std::vector<float>& data, std::vector<uint8_t>& laid);
+    // Unpacks a page copied as a read lays them out into kPageFloats floats at page, and whether it was laid.
+    static void unpackPage(const std::byte* from, float* page, uint8_t& laid);
     // Reads the chunks from `first` on, a submit each.
     GpuStatus readChunks(const PendingRead& read, std::size_t first, std::vector<float>& data, std::vector<uint8_t>& laid);
     int pagesPerSide() const;
@@ -514,11 +645,21 @@ private:
     uint64_t composeReached_ = 0;
     // The failedLater of the compose awaitCompose() waits for.
     std::function<void()> composeFailed_;
+    // Whether the work awaitCompose() waits for carries a deferred layDabs() batch.
+    bool layRetiring_ = false;
+    // Records the deferred layDabs() batch, against the buffers as they are when it is recorded.
+    std::function<GpuStatus(GpuRecordContext&)> pendingLay_;
+    std::optional<GpuStatus> layFailure_;
 
     // Reused by every submit; dropped after a failed one, which the device may still be running. The
     // read staging buffer holds one chunk of a read.
     GpuBuffer uploadStaging_;
     GpuBuffer readStaging_;
+    // Where layDabs() copies a Journal's pages.
+    GpuBuffer journalStaging_;
+    // A deferred layDabs() batch's bytes, which uploadStaging_ cannot hold as the submit's own work
+    // stages there before it is recorded.
+    GpuBuffer layStaging_;
 
     GpuBuffer depthPoints_;
     GpuBuffer depthTriangles_;
@@ -587,6 +728,8 @@ private:
     GpuBuffer mask_;
     GpuBuffer laid_;
     GpuBuffer filled_;
+    // One word per slot: 1 once carryPages() carried paint the stroke laid there.
+    GpuBuffer carried_;
     uint32_t paintCapacity_ = 0;
     std::map<PageKey, uint32_t> paintSlots_;
     // Per paint slot, the rgba of its page's base, for the pages in basePages_.
@@ -606,6 +749,17 @@ private:
     // Pages of the tile under the stroke, as compose.below reads them, kPageFloats floats per slot.
     GpuBuffer below_;
     uint32_t belowCapacity_ = 0;
+    struct Resident {
+        GpuBuffer buffer;
+        uint64_t identity = 0;
+        int size = 0;
+        int rowsDone = 0;
+    };
+    std::map<std::pair<int, int>, Resident> residents_;
+    uint64_t residentBytes_ = 0;
+    GpuBuffer residentStaging_;
+    GpuBuffer fetchEntries_;
+    ResidentRead residentRead_;
     std::map<PageKey, uint32_t> belowSlots_;
     GpuBuffer composeRects_;
     GpuBuffer composePages_;

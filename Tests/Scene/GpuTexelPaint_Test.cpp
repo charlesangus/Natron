@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -54,6 +55,8 @@
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/imaging/garch/glApi.h>
@@ -64,6 +67,8 @@
 #include "Engine/Nodes/Scene/PaintMeshIndex.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
+#include "Engine/Nodes/Scene/TexelSplat.h"
+#include "Engine/RotoStrokeDabs.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GlInterop.h"
@@ -74,6 +79,7 @@
 #include "Engine/Nodes/Scene/LivePaintFeed.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Gpu/GpuTestDevice.h"
+#include "GpuPaintContext.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -1069,7 +1075,8 @@ protected:
     // use of the device waits instead. A texture showing only window of the tile, when given, gets
     // the texels of the window, filled from within it.
     void checkCompose(bool premultiplied,
-                      const std::optional<RectI>& subWindow = std::nullopt)
+                      const std::optional<RectI>& subWindow = std::nullopt,
+                      bool exact = false)
     {
         const int size = 320;
         const RectI window = subWindow ? *subWindow : RectI(0, 0, size, size);
@@ -1266,6 +1273,15 @@ protected:
             const float* got = texels.data() + rect.offset / sizeof(float);
             for (std::size_t i = 0; i < count; ++i) {
                 const double want = written[i];
+                if (exact) {
+                    std::uint32_t gotBits = 0;
+                    std::uint32_t wantBits = 0;
+                    std::memcpy(&gotBits, got + i, sizeof(gotBits));
+                    std::memcpy(&wantBits, written.data() + i, sizeof(wantBits));
+                    EXPECT_EQ(wantBits, gotBits)
+                        << "rect " << r << " texel " << (i / 4) % std::size_t(rect.width) << ", " << (i / 4) / std::size_t(rect.width) << " channel "
+                        << i % 4 << ": " << got[i] << " against " << want;
+                }
                 EXPECT_LE(std::abs(double(got[i]) - want), halfUlp(want))
                     << "rect " << r << " texel " << (i / 4) % std::size_t(rect.width) << ", " << (i / 4) / std::size_t(rect.width) << " channel "
                     << i % 4 << ": " << got[i] << " against " << want;
@@ -1506,11 +1522,15 @@ protected:
     // Lays a dab over the middle pages of a 320-texel tile and composes them straight. The pages under
     // it are opaque and transparent stripes; variant shifts those of the pages around the middle ones.
     // With around, the pages around are read with the dabs. belowReads counts the pages compose()
-    // read itself.
+    // read itself. With defer, the dabs are laid deferred, and flushed before compose() with flush;
+    // submits counts the submits from the lay through compose().
     void layAndCompose(int variant,
                        bool around,
                        std::vector<float>* texels,
-                       int* belowReads)
+                       int* belowReads,
+                       bool defer = false,
+                       bool flush = false,
+                       uint64_t* submits = nullptr)
     {
         const int size = 320;
         _paint->setTileSize(size);
@@ -1557,14 +1577,22 @@ protected:
         dab.internalRadius = 60.;
         dab.externalRadius = 120.;
         dab.opacity = 0.6;
-        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring);
+        const uint64_t submitsBefore = _paint->counters().submits;
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring, nullptr, defer);
         ASSERT_TRUE(s.ok()) << s.message;
+        if (flush) {
+            s = _paint->flush();
+            ASSERT_TRUE(s.ok()) << s.message;
+        }
         Paint::Compose request;
         request.below = readBelow;
         std::vector<Paint::ComposedRect> rects;
         s = _paint->compose(request, rects);
         ASSERT_TRUE(s.ok()) << s.message;
         ASSERT_EQ(3u, rects.size());
+        if (submits) {
+            *submits = _paint->counters().submits - submitsBefore;
+        }
         s = _paint->readComposed(*texels);
         ASSERT_TRUE(s.ok()) << s.message;
         ASSERT_FALSE(texels->empty());
@@ -1682,6 +1710,28 @@ GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedSubTileWindowMatchesRewriteFro
     checkCompose(true, RectI(80, 70, 230, 250));
 }
 
+// The device composes every texel the host would write for the same pages bit for bit, the fill band
+// and a window cutting through pages included, so that a pen-up has no host texels left to publish.
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightBitExactWithHost)
+{
+    checkCompose(false, std::nullopt, true);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedBitExactWithHost)
+{
+    checkCompose(true, std::nullopt, true);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightSubTileWindowBitExactWithHost)
+{
+    checkCompose(false, RectI(80, 70, 230, 250), true);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedSubTileWindowBitExactWithHost)
+{
+    checkCompose(true, RectI(80, 70, 230, 250), true);
+}
+
 // Texels a later publishHost() delivers land after a device delivery made before them, though the
 // device one is taken from the composed buffer.
 GPU_TEST_F(GpuTexelPaintTest, LivePaintHostAfterDeviceInOrder)
@@ -1788,6 +1838,32 @@ GPU_TEST_F(GpuTexelPaintTest, ComposeAroundReadWithDabs)
     EXPECT_TRUE(composed == aroundFirst);
 }
 
+// A deferred lay goes in the submit of the compose after it, or of a flush(), and composes as a lay
+// submitted on its own does.
+GPU_TEST_F(GpuTexelPaintTest, DeferredLayComposesInOneSubmit)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> alone;
+    int belowReads = 0;
+    uint64_t submits = 0;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, true, &alone, &belowReads, false, false, &submits));
+    EXPECT_LE(2u, submits) << "a lay not deferred submits on its own";
+    _paint->dropPages();
+
+    const uint64_t deferredBefore = _paint->counters().deferredLays;
+    std::vector<float> deferred;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, true, &deferred, &belowReads, true, false, &submits));
+    EXPECT_EQ(1u, submits) << "the dabs are laid and composed in one submit";
+    EXPECT_EQ(1u, _paint->counters().deferredLays - deferredBefore);
+    EXPECT_TRUE(alone == deferred);
+    _paint->dropPages();
+
+    std::vector<float> flushed;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, true, &flushed, &belowReads, true, true, &submits));
+    EXPECT_EQ(2u, submits) << "flush() submits the dabs alone";
+    EXPECT_TRUE(alone == flushed);
+}
+
 // Pages that change with no paint on the device, after which the painter's pages are dropped as
 // every such change drops them, compose from what they hold now, not what was read before.
 GPU_TEST_F(GpuTexelPaintTest, ComposeAfterPagesChangeReadsThemAgain)
@@ -1878,6 +1954,219 @@ GPU_TEST_F(GpuTexelPaintTest, RingPageLaterPaintedIsNotReadAgain)
     EXPECT_EQ(1u, _paint->counters().belowPagesReused - before.belowPagesReused);
     EXPECT_EQ(9u, _paint->counters().pagesRead - before.pagesRead) << "the edge page was read once, around the stroke";
     EXPECT_TRUE(expected == got);
+}
+
+namespace {
+    // Caps every painter's atlases for the scope of a test.
+    struct BudgetForTest {
+        explicit BudgetForTest(uint64_t bytes)
+        {
+            Paint::setBudgetForTests(bytes);
+        }
+
+        ~BudgetForTest()
+        {
+            Paint::setBudgetForTests(0);
+        }
+    };
+
+    const int kResidentSize = 320;
+    const uint64_t kResidentIdentity = 7;
+
+    // A base tile whose values halves hold exactly, so that host pages and the resident tile agree bit for bit.
+    void residentBaseTexel(int x,
+                           int y,
+                           float* rgba)
+    {
+        const float alpha = (((x / 5 + y / 7) % 3) != 0) ? 0.5f : 0.f;
+        rgba[0] = alpha * float(x % 4) / 4.f;
+        rgba[1] = alpha * float(y % 8) / 8.f;
+        rgba[2] = alpha * 0.25f;
+        rgba[3] = alpha;
+    }
+
+    std::vector<uint16_t> residentBaseRows(int firstRow,
+                                           int rows)
+    {
+        std::vector<uint16_t> halves(std::size_t(rows) * kResidentSize * 4);
+        for (int y = 0; y < rows; ++y) {
+            for (int x = 0; x < kResidentSize; ++x) {
+                float rgba[4];
+                residentBaseTexel(x, firstRow + y, rgba);
+                for (int c = 0; c < 4; ++c) {
+                    halves[(std::size_t(y) * kResidentSize + x) * 4 + c] = GfHalf(rgba[c]).bits();
+                }
+            }
+        }
+
+        return halves;
+    }
+} // anonymous namespace
+
+/**
+ * @brief Lays layAndCompose()'s stroke over residentBaseTexel()'s tile and composes it, counting the
+ * pages read on the host, around the stroke or under it.
+ **/
+static void
+layOverResidentBase(Paint& paint,
+                    std::vector<float>* texels,
+                    int* hostReads)
+{
+    paint.setTileSize(kResidentSize);
+    *hostReads = 0;
+    const Paint::ReadPages readPages = [hostReads](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+            float* page = data + i * std::size_t(Paint::kPageFloats);
+            for (int t = 0; t < Paint::kPageTexels; ++t) {
+                residentBaseTexel(pageKeys[i].px * Paint::kPageSize + t % Paint::kPageSize,
+                                  pageKeys[i].py * Paint::kPageSize + t / Paint::kPageSize,
+                                  page + 4 * t);
+                page[4 * Paint::kPageTexels + t] = 0.f;
+            }
+        }
+        *hostReads += int(pageKeys.size());
+
+        return true;
+    };
+    std::vector<Paint::PageKey> middle;
+    for (int py = 1; py <= 3; ++py) {
+        for (int px = 1; px <= 3; ++px) {
+            middle.push_back(Paint::PageKey { 1001, 0, px, py });
+        }
+    }
+    const std::vector<Paint::PageKey> ring = paint.gutterTargets(middle);
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Dab dab;
+    dab.centerX = 520.;
+    dab.centerY = 480.;
+    dab.internalRadius = 60.;
+    dab.externalRadius = 120.;
+    dab.opacity = 0.6;
+    gpu::GpuStatus s = paint.layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring);
+    ASSERT_TRUE(s.ok()) << s.message;
+    Paint::Compose request;
+    request.below = readPages;
+    std::vector<Paint::ComposedRect> rects;
+    s = paint.compose(request, rects);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_FALSE(rects.empty());
+    s = paint.readComposed(*texels);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_FALSE(texels->empty());
+}
+
+static void
+readResidentAs(Paint& paint,
+               uint64_t identity)
+{
+    paint.setResidentRead([identity](const Paint::PageKey&, uint64_t* out) {
+        *out = identity;
+
+        return true;
+    });
+}
+
+// Pages expanded on the device from a resident tile compose bit for bit as the same pages read on the host.
+GPU_TEST_F(GpuTexelPaintTest, ResidentFetchMatchesHostUpload)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> expected;
+    int hostReads = 0;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &expected, &hostReads));
+    EXPECT_LT(0, hostReads);
+    _paint->dropPages();
+
+    for (int row = 0; row < kResidentSize; row += 64) {
+        const std::vector<uint16_t> halves = residentBaseRows(row, 64);
+        const gpu::GpuStatus s = _paint->uploadResident(1001, 0, kResidentIdentity, kResidentSize, row, 64, halves);
+        ASSERT_TRUE(s.ok()) << s.message;
+    }
+    ASSERT_TRUE(_paint->residentReady(1001, 0, kResidentIdentity));
+    EXPECT_EQ(Paint::residentTileBytes(kResidentSize), _paint->residentBytes());
+    readResidentAs(*_paint, kResidentIdentity);
+    const Paint::Counters before = _paint->counters();
+    std::vector<float> got;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &got, &hostReads));
+    EXPECT_EQ(0, hostReads);
+    EXPECT_EQ(0u, _paint->counters().pagesRead - before.pagesRead);
+    EXPECT_LT(0u, _paint->counters().pagesFromResident - before.pagesFromResident);
+    EXPECT_TRUE(expected == got);
+
+    _paint->setResidentRead(nullptr);
+    _paint->dropResidents();
+    EXPECT_EQ(0u, _paint->residentBytes());
+}
+
+// A resident tile past the budget is refused holding nothing, and its pages are read on the host.
+GPU_TEST_F(GpuTexelPaintTest, ResidentOverBudgetFallsBack)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> expected;
+    int hostReads = 0;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &expected, &hostReads));
+    const int expectedReads = hostReads;
+    _paint->dropPages();
+
+    {
+        const BudgetForTest budget(_paint->atlasBytes() + Paint::residentTileBytes(kResidentSize) - 1);
+        const std::vector<uint16_t> halves = residentBaseRows(0, 64);
+        const gpu::GpuStatus s = _paint->uploadResident(1001, 0, kResidentIdentity, kResidentSize, 0, 64, halves);
+        EXPECT_FALSE(s.ok());
+    }
+    EXPECT_EQ(0u, _paint->residentBytes());
+    EXPECT_FALSE(_paint->residentReady(1001, 0, kResidentIdentity));
+
+    readResidentAs(*_paint, kResidentIdentity);
+    const Paint::Counters before = _paint->counters();
+    std::vector<float> got;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &got, &hostReads));
+    EXPECT_EQ(expectedReads, hostReads);
+    EXPECT_EQ(0u, _paint->counters().pagesFromResident - before.pagesFromResident);
+    EXPECT_TRUE(expected == got);
+    _paint->setResidentRead(nullptr);
+}
+
+// A resident tile still uploading, or uploaded with another identity, is not read from.
+GPU_TEST_F(GpuTexelPaintTest, ResidentNotReadyFallsBackPerPage)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> expected;
+    int hostReads = 0;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &expected, &hostReads));
+    const int expectedReads = hostReads;
+    _paint->dropPages();
+
+    const std::vector<uint16_t> first = residentBaseRows(0, 64);
+    gpu::GpuStatus s = _paint->uploadResident(1001, 0, kResidentIdentity, kResidentSize, 0, 64, first);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_FALSE(_paint->residentReady(1001, 0, kResidentIdentity));
+    readResidentAs(*_paint, kResidentIdentity);
+    Paint::Counters before = _paint->counters();
+    std::vector<float> partial;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &partial, &hostReads));
+    EXPECT_EQ(expectedReads, hostReads);
+    EXPECT_EQ(0u, _paint->counters().pagesFromResident - before.pagesFromResident);
+    EXPECT_TRUE(expected == partial);
+    _paint->dropPages();
+
+    for (int row = 64; row < kResidentSize; row += 64) {
+        const std::vector<uint16_t> halves = residentBaseRows(row, 64);
+        s = _paint->uploadResident(1001, 0, kResidentIdentity, kResidentSize, row, 64, halves);
+        ASSERT_TRUE(s.ok()) << s.message;
+    }
+    ASSERT_TRUE(_paint->residentReady(1001, 0, kResidentIdentity));
+    readResidentAs(*_paint, kResidentIdentity + 1);
+    before = _paint->counters();
+    std::vector<float> stale;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &stale, &hostReads));
+    EXPECT_EQ(expectedReads, hostReads);
+    EXPECT_EQ(0u, _paint->counters().pagesFromResident - before.pagesFromResident);
+    EXPECT_TRUE(expected == stale);
+
+    _paint->setResidentRead(nullptr);
+    _paint->dropResidents();
 }
 
 namespace {
@@ -2014,6 +2303,135 @@ GPU_TEST_F(GpuTexelPaintTest, LivePaintComposesOncePerDelivery)
     EXPECT_TRUE(delivered[2] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 3, 3 } }));
     EXPECT_TRUE(delivered[3] == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 3 } }));
     feed.setDrain(node, nullptr);
+}
+
+// A stroke's last publish composes over a delivery not taken yet instead of deferring, and endStroke()
+// keeps it: the subscriber takes the stroke's final texels and only then forgets the node. A host
+// rewrite of the pages it took is not delivered to it again, while a subscriber that took nothing,
+// and pages it never took, still get theirs.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintStrokesLastDeliveryOutlivesEndStroke)
+{
+    if (!_device->info().externalMemoryFd) {
+        std::printf("[  SKIPPED ] the device exports no memory\n");
+
+        return;
+    }
+    const LaggingForTest lagging(std::chrono::hours(1));
+    const int size = 320;
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+
+    const std::string uri = "natron://live-paint-last-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    const auto wants = [uri](const std::string& wanted) { return wanted == uri; };
+    const Subscribed taker { feed.subscribe(wants, std::function<void()>()), node };
+    const Subscribed idle { feed.subscribe(wants, std::function<void()>()), node };
+    feed.setPath(taker.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+    feed.setPath(idle.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    const auto lay = [&](int px, int py) {
+        Paint::Dab dab;
+        dab.centerX = (double(px) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.centerY = (double(py) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.internalRadius = 20.;
+        dab.externalRadius = 40.;
+        dab.opacity = 0.6;
+        const Paint::PageKey page { 1001, 0, px, py };
+        return _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), std::span<const Paint::PageKey>(&page, 1), below);
+    };
+    struct Taken {
+        std::vector<Paint::PageKey> pages;
+        bool device = false;
+        bool last = false;
+    };
+    std::vector<std::string> events;
+    const auto consume = [&](int id, std::vector<Taken>* taken) {
+        feed.consume(id, [&](LivePaintFeed::Delivery& delivery) {
+            Taken entry;
+            entry.pages = delivery.pages;
+            entry.device = delivery.path.has_value();
+            entry.last = delivery.lastOfStroke;
+            taken->push_back(entry);
+            events.push_back("deliver");
+
+            return LivePaintFeed::Consumed(); }, [&](const Node* forgotten) {
+            if (forgotten == node) {
+                events.push_back("forget");
+            } });
+    };
+    Paint::Compose request;
+    request.below = below;
+
+    gpu::GpuStatus s = lay(1, 1);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(1u, _paint->counters().composes);
+    s = lay(3, 1);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr, true);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(2u, _paint->counters().composes) << "the last publish composes over the delivery not taken yet";
+    EXPECT_FALSE(feed.owes(node));
+
+    feed.endStroke(node);
+    EXPECT_TRUE(feed.pending(taker.id)) << "the stroke's last delivery outlives its end";
+    std::vector<Taken> taken;
+    consume(taker.id, &taken);
+    ASSERT_EQ(1u, taken.size());
+    EXPECT_TRUE(taken[0].device);
+    EXPECT_TRUE(taken[0].last);
+    EXPECT_TRUE(taken[0].pages == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 1 }, Paint::PageKey { 1001, 0, 3, 1 } }));
+    EXPECT_TRUE(events == std::vector<std::string>({ "deliver", "forget" })) << "the node is forgotten once its last delivery is taken";
+    EXPECT_FALSE(feed.pending(taker.id));
+
+    const auto pageRect = [](int px, int py) {
+        LivePaintFeed::ComposedRect rect;
+        rect.tile = 1001;
+        rect.plane = 0;
+        rect.x = px * Paint::kPageSize;
+        rect.y = py * Paint::kPageSize;
+        rect.width = Paint::kPageSize;
+        rect.height = Paint::kPageSize;
+        rect.painted = { rect.x, rect.y, rect.x + rect.width, rect.y + rect.height };
+        return rect;
+    };
+    const std::shared_ptr<const std::vector<float>> texels = std::make_shared<const std::vector<float>>(std::size_t(Paint::kPageTexels) * 4, 0.5f);
+    feed.publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, pageRect(1, 1)), texels, targets, true);
+    EXPECT_FALSE(feed.pending(taker.id)) << "the subscriber shows the page's last texels already";
+    feed.publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, pageRect(1, 3)), texels, targets, true);
+    EXPECT_TRUE(feed.pending(taker.id)) << "a page no device delivery carried";
+    taken.clear();
+    consume(taker.id, &taken);
+    ASSERT_EQ(1u, taken.size());
+    EXPECT_FALSE(taken[0].device);
+    feed.publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, pageRect(3, 1)), texels, targets);
+    EXPECT_TRUE(feed.pending(taker.id)) << "a rewrite without unlessShown is delivered";
+    consume(taker.id, &taken);
+
+    // The idle subscriber took nothing of the stroke, so every rewrite reaches it after its delivery.
+    taken.clear();
+    consume(idle.id, &taken);
+    ASSERT_EQ(4u, taken.size());
+    EXPECT_TRUE(taken[0].device && taken[0].last);
+    EXPECT_FALSE(taken[1].device || taken[2].device || taken[3].device);
 }
 
 // A subscriber that never takes its deliveries holds back no other: the one that takes them gets every
@@ -2351,6 +2769,390 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
 }
 
 INSTANTIATE_TEST_CASE_P(Formats, LivePaintMipTest, ::testing::Values(false, true));
+
+namespace {
+    // Two strokes over a quad facing an orthographic camera, its st the whole of tile 1001.
+    const int kCarryTileSize = 256;
+
+    struct CarryScene {
+        std::vector<SceneRaster::TriangulatedMesh> targets;
+        std::vector<SceneRaster::TriangulatedMesh> occluders;
+        SceneRaster::ExplicitCamera camera;
+    };
+
+    CarryScene
+    carryScene()
+    {
+        CarryScene scene;
+        SceneRaster::TriangulatedMesh mesh;
+        mesh.path = SdfPath("/Quad");
+        const GfVec3f p[4] = { GfVec3f(-1, -1, 0), GfVec3f(1, -1, 0), GfVec3f(1, 1, 0), GfVec3f(-1, 1, 0) };
+        const GfVec2f st[4] = { GfVec2f(0, 0), GfVec2f(1, 0), GfVec2f(1, 1), GfVec2f(0, 1) };
+        const GfVec3f normal(0, 0, 1);
+        for (const GfVec3f& point : p) {
+            mesh.worldPoints.push_back(point);
+        }
+        const int order[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+        for (const auto& triangle : order) {
+            mesh.triangles.push_back(GfVec3i(triangle[0], triangle[1], triangle[2]));
+            mesh.faceIndices.push_back(0);
+            mesh.normals.push_back(normal);
+            mesh.hasSt.push_back(1);
+            for (int k : triangle) {
+                mesh.st.push_back(st[k]);
+            }
+        }
+        scene.targets.push_back(mesh);
+        scene.camera.cameraToWorld[14] = 5.;
+        scene.camera.viewHeight = 2.4;
+        scene.camera.aspect = 1.;
+        scene.camera.orthographic = true;
+
+        return scene;
+    }
+
+    // The stroke through path as it grows, a few points at a time.
+    std::vector<TexelSplat::Stroke>
+    carryStages(const TexelSplat::PaintView& view,
+                const std::vector<GfVec3d>& path,
+                const float (&colour)[3])
+    {
+        std::vector<Point> projected;
+        for (const GfVec3d& p : path) {
+            Point point;
+            EXPECT_TRUE(view.project(p, &point.x, &point.y));
+            projected.push_back(point);
+        }
+        RotoStrokeDabs::StrokePoints line;
+        for (std::size_t i = 0; i + 1 < projected.size(); ++i) {
+            for (int k = 0; k < 4; ++k) {
+                const double t = k / 4.;
+                Point point;
+                point.x = projected[i].x + t * (projected[i + 1].x - projected[i].x);
+                point.y = projected[i].y + t * (projected[i + 1].y - projected[i].y);
+                line.push_back(std::make_pair(point, 1.));
+            }
+        }
+        line.push_back(std::make_pair(projected.back(), 1.));
+
+        TexelSplat::Stroke stroke;
+        stroke.type = eRotoStrokeTypeSolid;
+        stroke.brush.brushSizePixel = 0.5 / view.worldPerUnit(path.front());
+        stroke.brush.brushHardness = 0.5;
+        stroke.brush.brushSpacing = 0.1;
+        stroke.opacity = 0.8;
+        std::copy(colour, colour + 3, stroke.color);
+        std::vector<TexelSplat::Stroke> stages;
+        for (std::size_t n = 2;; n = std::min(n + 3, line.size())) {
+            stroke.points = RotoStrokeDabs::Strokes(1, RotoStrokeDabs::StrokePoints(line.begin(), std::next(line.begin(), (std::ptrdiff_t)n)));
+            stages.push_back(stroke);
+            if (n == line.size()) {
+                break;
+            }
+        }
+
+        return stages;
+    }
+
+    typedef std::vector<GfHalf> CarryTile;
+
+    // Every texel of the tile as the pages store it, rgba then touched.
+    void
+    readCarryTile(TexelPages& pages,
+                  CarryTile* tile)
+    {
+        tile->clear();
+        const int side = kCarryTileSize / TexelPages::kPageSize;
+        for (int py = 0; py < side; ++py) {
+            for (int px = 0; px < side; ++px) {
+                TexelPages::PageKey key;
+                key.px = px;
+                key.py = py;
+                TexelPages::PageData page;
+                std::string error;
+                ASSERT_TRUE(pages.read(key, &page, &error)) << error;
+                std::vector<GfHalf> halves;
+                TexelPages::pack(page, &halves);
+                tile->insert(tile->end(), halves.begin(), halves.end());
+            }
+        }
+    }
+
+    // Texels whose bits differ, the first few reported.
+    int
+    carryDiffers(const CarryTile& expected,
+                 const CarryTile& got,
+                 const char* what)
+    {
+        int count = 0;
+        EXPECT_EQ(expected.size(), got.size()) << what;
+        for (std::size_t i = 0; i < std::min(expected.size(), got.size()); ++i) {
+            if ((expected[i].bits() != got[i].bits()) && (count++ < 8)) {
+                ADD_FAILURE() << what << ": half " << i << " is " << float(got[i]) << ", not " << float(expected[i]);
+            }
+        }
+
+        return count;
+    }
+
+    struct HeldPenUp {
+        HeldPenUp() { TexelSplat::LiveStroke::holdPenUpReadbackForTests(true); }
+        ~HeldPenUp() { TexelSplat::LiveStroke::holdPenUpReadbackForTests(false); }
+    };
+} // anonymous namespace
+
+// LiveStroke on the application's GPU context, forced onto the CPU device when the context refuses it.
+class GpuPaintCarryTest : public gputest::SkippableTest {
+protected:
+    void SetUp() override
+    {
+        _context.reset(new GpuPaintContext());
+        if (!_context->active()) {
+            GPUTEST_SKIP_TEST() << "no GPU context that can draw float and visibility attachments";
+        }
+        std::string error;
+        ASSERT_TRUE(_index.build(_scene.targets, _scene.occluders, 1, &error)) << error;
+        ASSERT_TRUE(_view.init(_scene.camera, &error)) << error;
+        _coverage.reset(new TexelSplat::Coverage(_index, kCarryTileSize));
+    }
+
+    void TearDown() override
+    {
+        TexelSplat::LiveStroke::holdPenUpReadbackForTests(false);
+        _coverage.reset();
+        _context.reset();
+        _check.expectClean("the test");
+    }
+
+    std::unique_ptr<TexelPages> makePages()
+    {
+        const TexelPages::BaseFill grey = [](int, int, const RectI& texels, float* rgba, std::string*) {
+            std::fill_n(rgba, (std::size_t)texels.width() * (std::size_t)texels.height() * 4, 0.5f);
+
+            return true;
+        };
+
+        return std::unique_ptr<TexelPages>(new TexelPages(kCarryTileSize, grey, std::size_t(1) << 28));
+    }
+
+    // Lays stroke a (0) or b (1) stage by stage, every stage but the last held on the device, and takes
+    // its journal.
+    void lay(int which,
+             TexelPages* pages,
+             const std::shared_ptr<TexelSplat::DeviceCache>& cache,
+             std::vector<TexelPages::Snapshot>* journal,
+             TexelSplat::DeviceStats* stats,
+             bool penUp = false)
+    {
+        const float colours[2][3] = { { 0.9f, 0.35f, 0.15f }, { 0.1f, 0.6f, 0.95f } };
+        const std::vector<GfVec3d> paths[2] = {
+            { GfVec3d(-0.7, -0.5, 0.), GfVec3d(0., 0.3, 0.), GfVec3d(0.6, -0.2, 0.), GfVec3d(0.75, 0.6, 0.) },
+            { GfVec3d(-0.6, 0.6, 0.), GfVec3d(0., 0.3, 0.), GfVec3d(0.5, -0.6, 0.) },
+        };
+        const std::vector<TexelSplat::Stroke> stages = carryStages(_view, paths[which], colours[which]);
+        ASSERT_GT(stages.size(), 2u);
+        TexelSplat::Context context;
+        context.index = &_index;
+        context.coverage = _coverage.get();
+        context.camera = _scene.camera;
+        context.footprint = TexelSplat::eFootprintView;
+        context.pages = pages;
+        context.depthBias = 0.01;
+        context.threads = 4;
+        context.gpu = true;
+        context.device = cache;
+        TexelSplat::LiveStroke live;
+        std::string error;
+        for (std::size_t i = 0; i < stages.size(); ++i) {
+            context.holdOnDevice = penUp || (i + 1 < stages.size());
+            ASSERT_TRUE(live.paint(context, stages[i], &error)) << "stroke " << which << ", stage " << i << ": " << error;
+        }
+        EXPECT_EQ(TexelSplat::eBackendGpu, live.backend()) << live.fallbackReason();
+        if (penUp) {
+            // As a pen-up hands the stroke over: the pages take it when the sync lands, which stroke 0
+            // leaves to its journal and stroke 1 does here, as the sync worker would.
+            const TexelSplat::PageSyncPtr sync = live.syncHeld();
+            ASSERT_TRUE(sync != nullptr) << "stroke " << which << " hands its pages over";
+            EXPECT_FALSE(sync->copyStarted()) << "stroke " << which << "'s hand-over records no device work";
+            if (which == 1) {
+                EXPECT_TRUE(sync->land(nullptr)) << "stroke " << which << " lands";
+            }
+        }
+        *stats = live.deviceStats();
+        *journal = live.takeJournal();
+    }
+
+    CarryScene _scene = carryScene();
+    PaintMeshIndex _index;
+    TexelSplat::PaintView _view;
+    std::unique_ptr<TexelSplat::Coverage> _coverage;
+    gputest::ValidationCheck _check;
+
+private:
+    std::unique_ptr<GpuPaintContext> _context;
+};
+
+// Stroke A ends still held on a shared device; B then paints over A's pages there. Neither reads a page
+// back before its pen-up, B journals A's pages from the device as A left them, both land in the pages
+// exactly as when A is read back at its own pen-up, and undoing B then A puts every texel back.
+GPU_TEST_F(GpuPaintCarryTest, UndoCarriedStrokes)
+{
+    CarryTile initial;
+    CarryTile afterA;
+    CarryTile afterB;
+    {
+        std::unique_ptr<TexelPages> pages = makePages();
+        const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+        std::vector<TexelPages::Snapshot> journal;
+        TexelSplat::DeviceStats stats;
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &initial));
+        ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterA));
+        ASSERT_NO_FATAL_FAILURE(lay(1, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterB));
+    }
+    ASSERT_FALSE(std::equal(initial.begin(), initial.end(), afterA.begin(), afterA.end(),
+                            [](const GfHalf& a, const GfHalf& b) { return a.bits() == b.bits(); }))
+        << "stroke A paints";
+
+    std::unique_ptr<TexelPages> pages = makePages();
+    const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+    std::vector<TexelPages::Snapshot> journalA;
+    std::vector<TexelPages::Snapshot> journalB;
+    TexelSplat::DeviceStats statsA;
+    TexelSplat::DeviceStats statsB;
+    {
+        const HeldPenUp held;
+        ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journalA, &statsA));
+    }
+    CarryTile got;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(initial, got, "the pages while A is held on the device"));
+    ASSERT_NO_FATAL_FAILURE(lay(1, pages.get(), cache, &journalB, &statsB));
+    EXPECT_EQ(0u, statsA.readBacks);
+    EXPECT_EQ(0u, statsA.heldReadBacks);
+    EXPECT_EQ(0u, statsB.heldReadBacks);
+    EXPECT_GT(statsB.readBacks, 0u) << "B reads its pages back at its pen-up";
+    EXPECT_GT(statsB.pagesJournalled, 0u) << "B journals A's pages from the device";
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterB, got, "A and B"));
+
+    std::string error;
+    ASSERT_TRUE(pages->restore(journalB, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterA, got, "B undone"));
+    ASSERT_TRUE(pages->restore(journalA, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(initial, got, "A undone"));
+}
+
+// Stroke B is laid over A's pages right after A's pen-up, both handed to the pages by a sync that
+// journals them as it lands: both land as when each is read back at once, and undoing B then A puts
+// every texel back.
+GPU_TEST_F(GpuPaintCarryTest, UndoStrokeLaidRightAfterPenUp)
+{
+    CarryTile initial;
+    CarryTile afterA;
+    CarryTile afterB;
+    {
+        std::unique_ptr<TexelPages> pages = makePages();
+        const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+        std::vector<TexelPages::Snapshot> journal;
+        TexelSplat::DeviceStats stats;
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &initial));
+        ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterA));
+        ASSERT_NO_FATAL_FAILURE(lay(1, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterB));
+    }
+
+    std::unique_ptr<TexelPages> pages = makePages();
+    const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+    std::vector<TexelPages::Snapshot> journalA;
+    std::vector<TexelPages::Snapshot> journalB;
+    TexelSplat::DeviceStats stats;
+    ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journalA, &stats, true));
+    ASSERT_NO_FATAL_FAILURE(lay(1, pages.get(), cache, &journalB, &stats, true));
+    std::string error;
+    ASSERT_TRUE(TexelSplat::landSyncs(pages.get(), nullptr, &error)) << error;
+    EXPECT_FALSE(journalA.empty());
+    EXPECT_FALSE(journalB.empty());
+    CarryTile got;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterB, got, "A and B"));
+
+    ASSERT_TRUE(pages->restore(journalB, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterA, got, "B undone"));
+    ASSERT_TRUE(pages->restore(journalA, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(initial, got, "A undone"));
+}
+
+// A stroke handed over midway goes on on the device before its first sync's copy has started: the
+// next paint starts that copy before it lays, both syncs land as the stroke read back at once, and its
+// journal puts every texel back.
+GPU_TEST_F(GpuPaintCarryTest, StrokeGoesOnBeforeItsSyncStarts)
+{
+    CarryTile initial;
+    CarryTile afterA;
+    {
+        std::unique_ptr<TexelPages> pages = makePages();
+        const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+        std::vector<TexelPages::Snapshot> journal;
+        TexelSplat::DeviceStats stats;
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &initial));
+        ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterA));
+    }
+
+    const float colour[3] = { 0.9f, 0.35f, 0.15f };
+    const std::vector<GfVec3d> path = { GfVec3d(-0.7, -0.5, 0.), GfVec3d(0., 0.3, 0.), GfVec3d(0.6, -0.2, 0.), GfVec3d(0.75, 0.6, 0.) };
+    const std::vector<TexelSplat::Stroke> stages = carryStages(_view, path, colour);
+    ASSERT_GT(stages.size(), 2u);
+    std::unique_ptr<TexelPages> pages = makePages();
+    const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+    TexelSplat::Context context;
+    context.index = &_index;
+    context.coverage = _coverage.get();
+    context.camera = _scene.camera;
+    context.footprint = TexelSplat::eFootprintView;
+    context.pages = pages.get();
+    context.depthBias = 0.01;
+    context.threads = 4;
+    context.gpu = true;
+    context.device = cache;
+    context.holdOnDevice = true;
+    TexelSplat::LiveStroke live;
+    std::string error;
+    const std::size_t middle = stages.size() / 2;
+    for (std::size_t i = 0; i < middle; ++i) {
+        ASSERT_TRUE(live.paint(context, stages[i], &error)) << "stage " << i << ": " << error;
+    }
+    ASSERT_EQ(TexelSplat::eBackendGpu, live.backend()) << live.fallbackReason();
+    const TexelSplat::PageSyncPtr first = live.syncHeld();
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_FALSE(first->copyStarted()) << "the hand-over records no device work";
+    ASSERT_TRUE(live.paint(context, stages[middle], &error)) << error;
+    EXPECT_TRUE(first->copyStarted()) << "the next paint starts the copy before it lays";
+    for (std::size_t i = middle + 1; i < stages.size(); ++i) {
+        ASSERT_TRUE(live.paint(context, stages[i], &error)) << "stage " << i << ": " << error;
+    }
+    const TexelSplat::PageSyncPtr second = live.syncHeld();
+    ASSERT_TRUE(second != nullptr);
+    ASSERT_TRUE(TexelSplat::landSyncs(pages.get(), nullptr, &error)) << error;
+    EXPECT_TRUE(first->landed());
+    EXPECT_TRUE(second->landed());
+    CarryTile got;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterA, got, "the stroke handed over twice"));
+
+    const std::vector<TexelPages::Snapshot> journal = live.takeJournal();
+    EXPECT_FALSE(journal.empty());
+    ASSERT_TRUE(pages->restore(journal, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(initial, got, "the stroke undone"));
+}
 } // namespace
 
 #endif // NATRON_HAVE_GPU

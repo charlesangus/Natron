@@ -64,6 +64,8 @@
 #define kTexturePaintParamBakedOutput "bakedOutput"
 #define kTexturePaintParamBakeGeneration "bakeGeneration"
 #define kTexturePaintParamPaintIdle "paintIdle"
+#define kTexturePaintParamPaintSynced "paintSynced"
+#define kTexturePaintParamPaintPrepared "paintPrepared"
 #define kTexturePaintParamOutputTile "outputTile"
 #define kTexturePaintParamOutputMode "outputMode"
 
@@ -96,6 +98,9 @@ class USDTexturePaintBaker;
 struct USDTexturePaintFileStep;
 class USDTexturePaintInteract;
 struct USDTexturePaintDirect;
+struct TexturePaintPenUpSyncs;
+struct TexturePaintPrepare;
+struct TexturePaintPrepareRequest;
 class PaintMeshSource;
 
 namespace SceneRaster {
@@ -206,6 +211,13 @@ public:
     virtual bool isPaintTreeRoot(const RotoLayer& layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual void onCurveLayerCreated(const RotoLayerPtr& layer) OVERRIDE FINAL;
+
+    /**
+     * @brief Freezes the node as a pen stroke does before an undo step changes the strokes of a
+     * Direct session, so that the paint that follows is written into the live textures and they
+     * keep their address.
+     **/
+    virtual void onCurveItemsAboutToChange(const std::list<RotoItemPtr>& items) OVERRIDE FINAL;
 
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
 
@@ -330,7 +342,8 @@ public:
     /**
      * @brief The address, a hash the node had, that its live textures keep after strokes
      * committed in place; false when they take the node's hash. It holds until anything else
-     * changes: a stroke undone or redone, a knob, an input, the project. MT-safe.
+     * changes: a knob, an input, the project, or strokes changed other than by a pen or an undo
+     * step. MT-safe.
      **/
     bool getLiveTextureAddress(U64* contentHash) const WARN_UNUSED_RETURN;
 
@@ -360,6 +373,9 @@ public:
 
     // How many times a Direct session's texels were painted again from its strokes, journal lost.
     quint64 getDirectReplayCount() const WARN_UNUSED_RETURN;
+
+    // How many times strokes taken off a Direct session were handed to its frozen textures from the GPU.
+    quint64 getDirectDeviceUndoCount() const WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether the texels the baker last published for the Direct session at time and view
@@ -411,6 +427,8 @@ public:
         quint64 pagesResidentBytes = 0;
         quint64 pagesSpilledBytes = 0;
         quint64 coverageBytes = 0;
+        // The base tiles preparations laid resident on the GPU, getResidentBaseBytes() over the nodes.
+        quint64 preparedResidentBytes = 0;
     };
 
     // Main thread or any; never waits on the baker.
@@ -434,6 +452,9 @@ public:
         quint64 refusedIncompletePatch = 0;
         quint64 guardBrokenNonPaint = 0;
         quint64 guardBrokenStrokes = 0;
+        // Adopted, then given up by the pen-up sync: a sync that failed, or a rewrite it left incomplete.
+        quint64 syncLost = 0;
+        quint64 syncIncomplete = 0;
     };
 
     static LiveAdoptStats getLiveAdoptStats() WARN_UNUSED_RETURN;
@@ -458,14 +479,107 @@ public:
         quint64 gpuDabDeviceNs = 0;
         quint64 gpuDabHostNs = 0;
         quint64 gpuDabSubmits = 0;
+        // The paints that laid on the GPU, over which gpuDabSubmits are spread.
+        quint64 gpuDabLays = 0;
         quint64 bandDecodes = 0;
         quint64 pagesRead = 0;
         quint64 pagesUploaded = 0;
         quint64 pagesReadBack = 0;
         // The pages around the paint read to compose the texels handed to the viewports.
         quint64 composeAroundPagesRead = 0;
+        // The pages laid on or read around the paint that the GPU expanded from resident base tiles.
+        quint64 pagesFromResident = 0;
         quint64 surfaceChunks = 0;
+        /*
+         * The ...AtNs are the latest such moment, in steady-clock nanoseconds since its epoch, 0
+         * before the first. A first paint is the first after a pen-down: queued, started on the
+         * baker, and submitted, with how its hand-off reached the viewports as a HandOffReason. A
+         * final paint is a pen-up's, with the latest one's parts: evaluating and hashing the
+         * strokes, the dabs' host and device time, taking the stroke's pages off the GPU and
+         * composing for the viewports, its last hand-off, and when that one's delivery was published.
+         */
+        quint64 firstPaintQueuedAtNs = 0;
+        quint64 firstPaintStartedAtNs = 0;
+        quint64 firstPaintSubmittedAtNs = 0;
+        int firstHandOff = 0;
+        // What the first paint planned on the device: its dabs, those that found no triangle, those
+        // that reached no page, and its batches that reached none.
+        quint64 firstPaintDabs = 0;
+        quint64 firstPaintDabMisses = 0;
+        quint64 firstPaintDabsWithoutPages = 0;
+        quint64 firstPaintEmptyBatches = 0;
+        // The GPU submits the first paint made, its compose's included.
+        quint64 firstPaintSubmits = 0;
+        // The first paint's parts, as the final paint's below.
+        quint64 firstEvaluateNs = 0;
+        quint64 firstLayHostNs = 0;
+        quint64 firstLayDeviceNs = 0;
+        quint64 firstSyncHeldNs = 0;
+        quint64 firstComposeNs = 0;
+        quint64 finalPaintQueuedAtNs = 0;
+        quint64 finalPaintStartedAtNs = 0;
+        quint64 finalPaintEndedAtNs = 0;
+        // When the bake work that painted a stroke's last paint returned, and when its completion
+        // began and ended on the main thread.
+        quint64 finalWorkEndedAtNs = 0;
+        quint64 finalCompletionAtNs = 0;
+        quint64 finalCompletionEndedAtNs = 0;
+        quint64 finalEvaluateNs = 0;
+        quint64 finalLayHostNs = 0;
+        quint64 finalLayDeviceNs = 0;
+        quint64 finalSyncHeldNs = 0;
+        quint64 finalComposeNs = 0;
+        int finalHandOff = 0;
+        quint64 finalDeliveryPublishedAtNs = 0;
+        // The LivePaintFeed::Delivery::finalSequence of the last stroke's last delivery, or 0.
+        quint64 finalDeliverySequence = 0;
+        // When a hand-off other than a stroke's last last composed.
+        quint64 nonFinalHandOffAtNs = 0;
+        // The catch-up paints requested, and when one last was.
+        quint64 catchUpPaints = 0;
+        quint64 catchUpPaintAtNs = 0;
+        // A pen-up sync: started, its download landed, the textures rewritten, and, in total, the
+        // time handing the rewrites to the viewports.
+        quint64 syncStartedAtNs = 0;
+        quint64 syncLandedAtNs = 0;
+        quint64 syncRewrittenAtNs = 0;
+        quint64 syncPublishHostNs = 0;
+        // How long the last pen-up sync waited for a viewport to show the stroke's last hand-off.
+        quint64 syncShownHoldNs = 0;
+        // PaintMemory::balance() in total.
+        quint64 balanceNs = 0;
+        quint64 balancePagesEvicted = 0;
+        quint64 trimStartedAtNs = 0;
+        quint64 trimEndedAtNs = 0;
+        // When the Paint Idle knob was last set.
+        quint64 paintIdleAtNs = 0;
+        /*
+         * Each preparation that ran to its end by outcome: "resident" when every tile under the
+         * camera went resident on the GPU, otherwise the first reason one did not. Each pen-down
+         * with a preparation waiting by whether its paint took the preparation's tiles.
+         */
+        std::map<std::string, quint64> prepareOutcomes;
+        std::map<std::string, quint64> prepareAdoptions;
     };
+
+    // How a paint's device texels reached the viewports, or why they did not.
+    enum HandOffReason {
+        // No hand-off ran: nothing was laid on the device for a frozen colour plane.
+        eHandOffNotRun = 0,
+        eHandOffComposed,
+        // Every viewport composed for had yet to take its last delivery.
+        eHandOffDeferred,
+        // Every viewport that wants them is lagging.
+        eHandOffLagging,
+        eHandOffNoSubscriber,
+        // Nothing laid since the last hand-off, and nothing owed.
+        eHandOffNoDirtyPages,
+        // No frozen colour texture of the stroke's tiles to compose for.
+        eHandOffNoTargets,
+        eHandOffFailed,
+    };
+    // HandOffReason's names, in order, as the viewport publishes them.
+    static const char* handOffReasonName(int reason) WARN_UNUSED_RETURN;
 
     static PaintPhaseStats getPaintPhaseStats() WARN_UNUSED_RETURN;
     // The digest parts that differed at the last nonPaint refusal or guard break, comma-separated.
@@ -944,6 +1058,54 @@ public:
     bool isPaintIdle() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief isPaintIdle(), and the pages and stored textures hold every landed stroke: a stroke
+     * lands while its paint is still on the GPU, and a job then brings them up to date. The hidden
+     * paintSynced knob follows it, within a poll interval, for scripts. Main thread.
+     **/
+    bool isPaintSynced() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Readies, on the node's prepare thread, the Direct paint a pen-down through camera at
+     * time would start: the meshes' index, the bases and the tiles under the session (phase A,
+     * which a pen-down waits for), then the meshes and depth map on the GPU and the tiles under the
+     * session resident there as far as the GPU texture budget lets them (phase B, which a stroke
+     * never waits for). With depthOnly, only the depth map is drawn again for a moved camera. A
+     * request replaces the one before. The hidden paintPrepared knob turns on once both phases are
+     * done. Main thread.
+     **/
+    void requestPaintPrepare(const SceneRaster::ExplicitCamera& camera, double time, ViewIdx view, bool depthOnly = false);
+
+    /**
+     * @brief Stops the preparation running, if any; its resident tiles leave the GPU a few seconds
+     * later unless a request comes first. Main thread.
+     **/
+    void cancelPaintPrepare();
+
+    // Whether the last request's preparation is done. Any thread.
+    bool isPaintPrepared() const WARN_UNUSED_RETURN;
+
+    // The device bytes of the tiles the node's preparations hold resident. Any thread.
+    std::uint64_t getResidentBaseBytes() const WARN_UNUSED_RETURN;
+
+    // Holds each resident upload slice back for ms milliseconds or until its preparation stops; 0 for none. Any thread.
+    static void setResidentSliceDelayForTesting(int ms);
+
+    // How long a cancelled preparation's resident tiles stay; for tests. Any thread.
+    static void setResidentGraceForTesting(int ms);
+
+    // Stops the prepare thread and waits for it, as quitBackgroundWork() does, but keeps taking requests. Any thread.
+    void stopPaintPrepareForTesting();
+
+    // Holds each pen-up sync back for ms milliseconds before it starts; 0 for none. Any thread.
+    static void setPenUpSyncDelayForTesting(int ms);
+    // The longest a pen-up sync waits for a viewport to show the stroke's last hand-off: 0 for no
+    // wait, negative for the default. Any thread.
+    static void setPenUpSyncShownHoldForTesting(int ms);
+    // The pen-up sync threads, of every node, started and not yet joined: one per node with a sync
+    // since its last stop. Any thread.
+    static int getPenUpSyncJobCountForTesting() WARN_UNUSED_RETURN;
+
+    /**
      * @brief Runs hook on the baker at the start of every Direct paint's work, before it paints; a
      * false return fails the paint, with the error hook sets, if any. Null removes it.
      **/
@@ -1030,6 +1192,12 @@ public:
     std::shared_ptr<SceneMenuJob> refreshPaintThroughCameraMenu(int inputNb);
 
 protected:
+    /*
+     * Stops the prepare thread for good and waits for it. The derived destructor calls it, so that
+     * no preparation reaches the derived node's overrides once it is gone.
+     */
+    void closePaintPrepare();
+
     // Clears the paintIdle knob, then polls isPaintIdle() until it sets it again. Called before
     // every bake is queued. Main thread.
     void notePaintBusy();
@@ -1380,16 +1548,24 @@ private:
                      bool keepLive,
                      const std::function<bool()>& cancelled,
                      const U64* unlessPast,
-                     std::string* error);
+                     std::string* error,
+                     bool holdPenUp = false);
 
-    // Opens what direct paints with: the meshes' index, the bases, the pages. False with *error
-    // empty when cancelled, leaving direct unprepared.
+    /**
+     * @brief Opens what direct paints with: the meshes' index, the bases, the pages, then binds
+     * session's camera and footprint to it. A null session opens it alone, for a session that has
+     * none yet. False with *error empty when cancelled, leaving direct unprepared.
+     **/
     bool prepareDirectPaint(USDTexturePaintDirect& direct,
                             const RotoLayerPtr& session,
                             const std::function<bool()>& cancelled,
                             std::string* error);
 
-    // Lays the strokes of direct's session not laid yet, under direct's mutex.
+    /**
+     * @brief Lays the strokes of direct's session not laid yet, under direct's mutex. With
+     * holdPenUp, a frozen colour stroke's last paint stays on the GPU, and a download of it is
+     * left on direct's syncs for the pen-up sync to land.
+     **/
     bool reconcileDirectPaint(USDTexturePaintDirect& direct,
                               const RotoLayerPtr& session,
                               const std::vector<RotoLayerPtr>* only,
@@ -1397,7 +1573,8 @@ private:
                               const std::vector<U64>& hashes,
                               bool keepLive,
                               const std::function<bool()>& cancelled,
-                              std::string* error);
+                              std::string* error,
+                              bool holdPenUp = false);
 
     /**
      * @brief For a Reveal or Clone stroke of item whose Source is a paint-through input, the
@@ -1417,6 +1594,9 @@ private:
     // Has catchUpDirectPaint() run on the main thread, once for any number of calls before it. Any thread.
     void scheduleDirectCatchUp();
 
+    // The first Direct session whose texels at the current frame are stale, or null. Main thread.
+    RotoLayerPtr staleDirectSession(double* time) const WARN_UNUSED_RETURN;
+
     /**
      * @brief Requests a paint, as the pen does, of the first Direct session whose texels at the
      * current frame are stale, unless the pen or a request is painting; each landing schedules
@@ -1427,6 +1607,48 @@ private:
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
     void pollPaintIdle();
+    // Sets paintSynced once isPaintSynced(), polling until then. Main thread.
+    void pollPaintSynced();
+    // USDTexturePaintDirect::belowKey for a session at stopAt, or above every session with
+    // aboveAllSessions(). Any thread.
+    U64 getPreparedBelowKey(const RotoLayer* stopAt, double textureTime, ViewIdx view) const WARN_UNUSED_RETURN;
+    // Sets paintPrepared once isPaintPrepared(), polling until then. Main thread.
+    void pollPaintPrepared();
+    // The prepare thread's loop, until a stop. The prepare thread.
+    void runPaintPrepare();
+    // Phase A, then B, of one request, as requestPaintPrepare() tells. The prepare thread.
+    void preparePaint(const TexturePaintPrepareRequest& request, quint64 generation);
+    /*
+     * Lays the tiles under direct resident on its device, first come first, within the budget. The
+     * prepare thread. Returns "resident" when every tile is, otherwise why the first one is not.
+     */
+    const char* prepareResidentTiles(const std::shared_ptr<USDTexturePaintDirect>& direct,
+                                     const SceneRaster::ExplicitCamera& camera,
+                                     const std::function<bool()>& stopped);
+    /*
+     * Stops the prepare thread and waits for it, dropping what it prepared. With close, requests
+     * are refused until the node is activated again. Any thread.
+     */
+    void stopPaintPrepare(bool close);
+    // Takes requests again after a closing stop. Main thread.
+    void reopenPaintPrepare();
+    /**
+     * @brief Waits, polling aborted, until the pen-up syncs owed or running have landed, so that
+     * what reads the pages or the stored textures finds every landed stroke there. False when
+     * aborted. Returns at once on the main thread, which never waits on the GPU.
+     **/
+    bool awaitPaintSync(const std::function<bool()>& aborted) const WARN_UNUSED_RETURN;
+    /**
+     * @brief Queues a job that lands direct's pen-up syncs, publishes the pages they complete and
+     * rewrites the stored textures from them, frozen or, once commitStroke() thaws them, pinned.
+     * The node's one sync thread runs its jobs in order, and ends at the next stop. None is queued
+     * when a stop came after stops was read from _penUpSyncs. The node joins its sync thread once a
+     * stop ended it, at a blocking quitBackgroundWork() and when it is destroyed. The baker.
+     **/
+    void startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& direct, quint64 stops);
+    // After a pen-up sync landed: whether the pages lost the paint, and whether every rewrite of the
+    // stored textures was whole. Main thread.
+    void landedPenUpSync(bool lost, bool whole);
     // Sets paintIdle now when nothing is left, without waiting for the poll. Main thread.
     void settlePaintIdle();
     // The catch-up scheduleDirectCatchUp() posted, now rather than when it is delivered. Main thread.
@@ -1521,8 +1743,19 @@ private:
     KnobIntWPtr _bakeGeneration;
     KnobBoolWPtr _paintIdle;
     bool _paintIdlePollQueued = false;
+    // The baker's completions of this node's bakes running now, which the baker still counts as baking.
+    std::atomic<int> _bakeCompletions { 0 };
+    KnobBoolWPtr _paintSynced;
+    bool _paintSyncedPollQueued = false;
+    KnobBoolWPtr _paintPrepared;
+    bool _paintPreparedPollQueued = false;
+    const std::unique_ptr<TexturePaintPrepare> _prepare;
+    // Shared with the pen-up sync jobs and the bakes painting a pen-up.
+    const std::shared_ptr<TexturePaintPenUpSyncs> _penUpSyncs;
     // The stroke commits when memory was last trimmed. Main thread.
     quint64 _trimmedCommits = 0;
+    // A trim waits on a timer for the paint to stay idle. Main thread.
+    bool _trimQueued = false;
     KnobIntWPtr _outputTile;
     KnobChoiceWPtr _outputMode;
     PaintThrough::Knobs _paintThrough[kMaxPaintThroughInputs];
@@ -1554,7 +1787,11 @@ private:
     mutable std::mutex _directMutex;
     // The Direct sessions' painted texels, most recently used first.
     std::list<std::shared_ptr<USDTexturePaintDirect>> _directPaints;
+    // What a preparation opened for a session not made yet, which the next one on top takes when the
+    // tiles under it are the same.
+    std::shared_ptr<USDTexturePaintDirect> _preparedDirect;
     std::atomic<quint64> _directReplays { 0 };
+    std::atomic<quint64> _directDeviceUndos { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };
     std::atomic<quint64> _directLiveRestarts { 0 };
     std::atomic<quint64> _directDabsLaid { 0 };
@@ -1595,6 +1832,15 @@ private:
      */
     std::atomic<quint64> _directRepaintAsks { 0 };
     std::atomic<bool> _directRepaintClosed { false };
+    // The stroke's final request, which the running in-stroke paint takes up as it would a repaint.
+    std::atomic<bool> _directFinalAsk { false };
+    // Whether the queued paint is a final one; the final requests made, and how many were made when
+    // the last was asked of the running paint. Main thread.
+    bool _directQueuedFinal = false;
+    quint64 _directFinalRequests = 0;
+    quint64 _directFinalAskedAt = 0;
+    // A pen-down that the next queued paint is the first paint of. Main thread.
+    bool _directFirstPending = false;
     bool _directLandQueued = false;
     std::chrono::steady_clock::time_point _directLanded;
     // Between freezeStroke() and its commit, the node the store holds frozen, which the
@@ -1608,6 +1854,8 @@ private:
     // A frozen stroke painted what the viewports' textures were not rewritten with: a plane other
     // than colour.
     std::atomic<bool> _strokeUnpatched { false };
+    // The freeze is onCurveItemsAboutToChange()'s, not a pen's. Main thread.
+    bool _strokeFrozenByEdit = false;
     // getNonPaintDigest() when the stroke was frozen; main thread.
     bool _frozenNonPaintValid = false;
     U64 _frozenNonPaint = 0;

@@ -8,8 +8,12 @@ Navigation preset 0. PAINT_PERF_STROKES (default 40) short strokes of the brush 
 Reveal, Blur, Smear, Dodge or Burn) are dragged across the quad, one
 after the other. After each pen-up the script waits until the view is settled (the scene synced, the node's
 hidden paintIdle knob set, no open-stroke overlay and no "Updating scene" cue) and the stroke landed (the
-hidden bakeGeneration knob advanced). A stroke that settles without landing fails a check and the run
-goes on.
+hidden bakeGeneration knob advanced). It then waits for the hidden paintSynced knob, set once the
+stroke's pages are read back and written into the stored textures, before reading the row, so the
+file-backed counters hold the stroke; settle_ms leaves that wait out. A stroke that settles without
+landing fails a check and the run goes on. Before the first stroke the cursor hovers over the quad and the
+script waits for the hidden paintPrepared knob, set once the paint a pen-down there starts is readied; builds
+without the knob skip that wait.
 
 One JSON object per line goes to $NATRON_GUI_TEST_OUT/m819_paint_perf.jsonl: a header with the scene, texture,
 wiring and GL renderer, a baseline row (stroke -1) read before the first stroke, then one object per stroke
@@ -20,7 +24,32 @@ moves, 16 ms apart) so frames draw mid-stroke. Six properties time a stroke's ph
 and natronStrokePaintDirectAfterPenUpMs (time inside paintDirect before and after pen-up), natronStrokePenUpSyncMs
 (bringing the frozen textures up to date at pen-up), natronStrokeCommitMs (commitStroke), natronPenDownToFirstFrameMs (pen-down to the
 first frame carrying a live patch) and natronPenUpToFinalFrameMs (pen-up to the last such frame).
-natronStrokeMoveToFrameMs is the list of every move's wait for the next patch frame, in move order. Before each row the script calls
+natronPenUpToFinalDeviceFrameMs and natronPenUpToHostFrameMs split that last frame by how its paint came,
+composed on the device or in host memory; natronPenUpToIdleMs is pen-up to the paintIdle knob being set,
+which the summary gates on, settle_ms standing in for it on builds without it. The natronStrokeFirstPaint*,
+natronStrokeFinalPaint*, natronStrokeSync* and natronStrokeTrim* moments are ms after pen-down (first paint)
+or pen-up (the rest), null when that stroke had none; natronStrokeFinal*Ms split the final paint, and
+natronStrokeFirstHandOff says how the first paint reached the viewports (composed, deferred or lagging).
+natronStrokeMoveToFrameMs is the list of every move's wait for the next patch frame, in move order.
+natronPenUpFinalDeliverySeq numbers the stroke's last delivery; natronPenUpFinalDeliveryWrittenMs and
+natronPenUpFinalDeliveryFrameMs are when the view wrote it and drew the first frame showing it, ms after pen-up,
+null when that delivery was not the one written. natronPenUpNonFinalHandOffMs and natronPenUpCatchUpPaintMs are
+the last device hand-off other than a stroke's last, and the last catch-up paint request, ms after pen-up. The
+natronStrokeFirstPaintDabs, *DabMisses, *DabsWithoutPages and *EmptyBatches count the first paint's dabs, those
+whose ray missed the surface, those that reached no page, and its device batches that laid no page.
+natronStrokeFinalWorkEndedMs and natronStrokeFinalCompletionMs are when the bake work that painted the stroke's
+last paint returned and when its completion began on the main thread; natronPenUpLastArrivalTakenMs is when the
+main thread last took a live paint delivery's notice, and natronPenUpLastArrivalStartedFrame whether a frame
+started from it, ms after pen-up; natronStrokeFinalCompletionEndedMs is when that completion returned, and
+natronPenUpHandlerMs what the node's pen-up handler took. natronStrokeFirst{Evaluate,LayHost,LayDevice,SyncHeld,
+Compose}Ms split the first paint as the final ones split the last. natronStrokeMain* and natronPenUpMain* time
+the main thread's events from pen-down to pen-up and in the 300 ms after pen-up: how many, the busy ms, and the
+three longest as {at, ms, what}, at in ms since pen-down or pen-up (negative for the event running at pen-up),
+what the event type and receiver. natronStrokePaints, natronStrokePaintMaxMs, natronPenUpPaints,
+natronPenUpPaintMaxMs and natronPenUpPaintTotalMs count and time the view's paints in the stroke and after
+pen-up. settle_poll_max_ms and settle_poll_total_ms are what the script's own settle checks took on the main
+thread after pen-up; the header's widget_walk_ms is one walk of every widget, which the checks avoid by keeping
+the view they found. Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
 is how old the counters were before that call. Every row but the baseline has "delta", the change of each
 numeric field since the row before, and attributed_bytes, the sum of the ATTRIBUTED properties: what the
@@ -95,9 +124,33 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronLiveAdoptGuardBrokenNonPaint", "natronLiveAdoptGuardBrokenStrokes", "natronLiveAdoptLastChange",
               "natronLargeBufferMappedBytes", "natronLargeBufferMaps", "natronPaintBandBytes",
               "natronGpuDabStrokes", "natronGpuDabFallbacks", "natronGpuDabMs", "natronGpuDabDeviceMs",
-              "natronGpuDabHostMs", "natronGpuDabSubmits", "natronPaintBandDecodes", "natronGpuDabPagesRead",
+              "natronGpuDabHostMs", "natronGpuDabSubmits", "natronGpuDabLays", "natronPaintBandDecodes", "natronGpuDabPagesRead",
               "natronGpuDabPagesUploaded", "natronGpuDabPagesReadBack", "natronGpuDabSurfaceChunks",
-              "natronGpuComposeRingPagesRead")
+              "natronGpuComposeRingPagesRead", "natronGpuPagesFromResident",
+              "natronPenUpToFinalDeviceFrameMs", "natronPenUpToHostFrameMs", "natronPenUpToIdleMs",
+              "natronStrokeRefreshOverlaysMs", "natronStrokeFirstPaintQueuedMs", "natronStrokeFirstPaintStartedMs",
+              "natronStrokeFirstPaintSubmittedMs", "natronStrokeFirstHandOff", "natronStrokeFinalPaintQueuedMs",
+              "natronStrokeFinalPaintStartedMs", "natronStrokeFinalPaintEndedMs", "natronStrokeFinalEvaluateMs",
+              "natronStrokeFinalLayHostMs", "natronStrokeFinalLayDeviceMs", "natronStrokeFinalSyncHeldMs",
+              "natronStrokeFinalComposeMs", "natronStrokeSyncStartMs", "natronStrokeSyncLandedMs",
+              "natronStrokeSyncRewrittenMs", "natronStrokeSyncPublishHostMs", "natronStrokeBalanceMs",
+              "natronStrokeBalanceEvictedPages", "natronStrokeTrimStartMs", "natronStrokeTrimEndMs",
+              "natronStrokeFinalHandOff", "natronStrokeFinalDeliveryPublishedMs", "natronStrokeFinalDeliveryWrittenMs",
+              "natronPenUpHostTexelsChanged", "natronPenUpToChangedHostFrameMs", "natronPenUpToFinalPixelsFrameMs",
+              "natronPaintPreparedResidentBytes", "natronPaintPrepareOutcomes", "natronPaintPrepareAdoptions",
+              "natronPenUpFinalDeliverySeq", "natronPenUpFinalDeliveryWrittenMs", "natronPenUpFinalDeliveryFrameMs",
+              "natronPenUpNonFinalHandOffMs", "natronPenUpCatchUpPaintMs", "natronStrokeFirstPaintDabs",
+              "natronStrokeFirstPaintDabMisses", "natronStrokeFirstPaintDabsWithoutPages",
+              "natronStrokeFirstPaintEmptyBatches", "natronStrokeFirstPaintSubmits", "natronStrokeFinalWorkEndedMs", "natronStrokeFinalCompletionMs",
+              "natronPenUpLastArrivalTakenMs", "natronPenUpLastArrivalStartedFrame",
+              "natronStrokeFinalCompletionEndedMs", "natronPenUpHandlerMs", "natronStrokeFirstEvaluateMs",
+              "natronStrokeFirstLayHostMs", "natronStrokeFirstLayDeviceMs", "natronStrokeFirstSyncHeldMs",
+              "natronStrokeFirstComposeMs", "natronStrokeMainEvents", "natronStrokeMainBusyMs", "natronStrokeMainLongest",
+              "natronPenUpMainEvents", "natronPenUpMainBusyMs", "natronPenUpMainLongest", "natronStrokePaints",
+              "natronStrokePaintMaxMs", "natronPenUpPaints", "natronPenUpPaintMaxMs", "natronPenUpPaintTotalMs",
+              "natronPenDownPressToHandlerMs", "natronPenDownHandlerReturnedMs", "natronPenUpSyncShownHoldMs",
+              "natronStrokeArrivalsStarted", "natronStrokeArrivalsRunning", "natronStrokeArrivalsInFlight",
+              "natronStrokeArrivalsReady", "natronStrokeArrivalsRefused")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
@@ -149,9 +202,21 @@ try:
     paint.setPosition(0, 100)
     viewer.setPosition(0, 200)
 
+    found_view = [None]
+
     def view():
+        # Walking every widget takes tens of ms on the main thread with the panels open, so a settle
+        # check that did it would hold back the very completion and frame it waits for.
+        cached = found_view[0]
+        if cached is not None:
+            try:
+                if cached.isVisible():
+                    return cached
+            except RuntimeError:
+                pass
         views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
-        return views[0] if views else None
+        found_view[0] = views[0] if views else None
+        return found_view[0]
 
     def prop(name):
         v = view()
@@ -168,6 +233,22 @@ try:
     def paint_idle():
         knob = paint.getParam("paintIdle")
         return knob is not None and bool(knob.getValue())
+
+    def has_paint_synced():
+        # Builds before the background page sync have no paintSynced knob; the wait is skipped on them.
+        return paint.getParam("paintSynced") is not None
+
+    def paint_synced():
+        knob = paint.getParam("paintSynced")
+        return knob is None or bool(knob.getValue())
+
+    def has_paint_prepared():
+        # Builds before hover preparation have no paintPrepared knob; the hover wait is skipped on them.
+        return paint.getParam("paintPrepared") is not None
+
+    def paint_prepared():
+        knob = paint.getParam("paintPrepared")
+        return knob is None or bool(knob.getValue())
 
     def cue_text():
         return str(prop("natronSceneStaleCueText") or "")
@@ -368,9 +449,18 @@ try:
         require(ok, "the scene view shows the quad (%r)" % (v.property("natronSceneError") if v else None,))
         ok = yield ("until", settled, SETTLE_TIMEOUT_S)
         require(ok, "the view settles before the first stroke")
+        synced_available = has_paint_synced()
+        if synced_available:
+            ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)
+            require(ok, "the painted pages are synced before the first stroke")
+        else:
+            report("paintSynced knob unavailable on this build; the page-sync wait is skipped")
 
         renderer = gl_renderer()
         software_gl = any(name in (renderer or "").lower() for name in SOFTWARE_GL)
+        walk_started = time.time()
+        widgets_of("SceneViewport")
+        widget_walk_ms = (time.time() - walk_started) * 1000.
         out = open(jsonl_path, "w")
         prepaint_colours = [list(c) for c in PREPAINT_COLOURS] if BRUSH in PAINT_DEPENDENT else None
         out.write(json.dumps({
@@ -380,6 +470,8 @@ try:
             "gl_renderer": renderer, "software_gl": software_gl,
             "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
             "view_px": [v.width(), v.height()], "display": os.environ.get("DISPLAY"),
+            "gl_swap_interval": v.property("natronGlSwapInterval"),
+            "paint_synced_available": synced_available, "widget_walk_ms": round(widget_walk_ms, 2),
             "properties_present": [n for n in PROPERTIES if v.property(n) is not None],
         }) + "\n")
         out.flush()
@@ -406,6 +498,8 @@ try:
             out.flush()
             ok = yield ("until", settled, SETTLE_TIMEOUT_S)
             require(ok, "the view settles after the pre-paint")
+            ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)  # true at once without the knob
+            require(ok, "the pre-paint's pages sync within %d s" % SETTLE_TIMEOUT_S)
             pick_brush(BRUSH)
             v.activateWindow()
             v.setFocus()
@@ -418,7 +512,26 @@ try:
         baseline["attributed_bytes"] = attributed_bytes(baseline, software_gl)
         out.write(json.dumps(baseline) + "\n")
         out.flush()
-
+        # A user moves over the quad before the first pen-down, which readies the paint under it.
+        prepared_available = has_paint_prepared()
+        # Builds before the changed-texel count lack the method; it is left uninvoked there.
+        if v.metaObject().indexOfMethod("countHostTexelsChanged(bool)") >= 0:
+            QMetaObject.invokeMethod(v, "countHostTexelsChanged", Q_ARG(bool, True))
+        mouse(v, QEvent.MouseMove, QPoint(int(width * 0.4), int(height * 0.5)), Qt.NoButton, Qt.NoButton)
+        if prepared_available:
+            ok = yield ("until", paint_prepared, SETTLE_TIMEOUT_S)
+            require(ok, "hovering with the brush readies the paint before the first stroke")
+            refresh_counters(v)
+            resident = v.property("natronPaintPreparedResidentBytes")
+            report("NOTE m819 prepare outcomes %r, resident bytes %r" % (
+                jsonable(v.property("natronPaintPrepareOutcomes")), jsonable(resident)))
+            # Builds before the prepare outcomes do not publish the resident bytes.
+            # A run without a GPU that paints records why rather than laying tiles resident.
+            outcomes = dict(v.property("natronPaintPrepareOutcomes") or {})
+            if resident is not None and not set(outcomes) & {"no device", "no resident upload"}:
+                require(int(resident) > 0, "hovering laid the base tiles resident on the GPU (%r bytes)" % resident)
+        else:
+            report("paintPrepared knob unavailable on this build; the hover wait is skipped")
         rows = []
         previous = baseline
         loop_done = [False]
@@ -430,15 +543,17 @@ try:
         atexit.register(exited_early)
         for n in range(STROKES):
             generation = bake_generation()
-            # Strokes cycle over rows of the middle of the view so each one lands on fresh texels.
-            y = int(height * (0.3 + 0.4 * ((n % 8) / 7.)))
-            start = QPoint(int(width * 0.4), y)
+            # Strokes cycle over rows of the middle of the view so each one lands on fresh texels. Every
+            # press and move lies on the quad under the default camera, so the first paint lays the press dab.
+            y = int(height * (0.25 + 0.4 * ((n % 8) / 7.)))
+            start = QPoint(int(width * 0.415), y)
             delta = QPoint(int(width * 0.2), 0)
             yield from drag(v, start, delta)
             released = time.time()
             QApplication.processEvents()
             cue_seen_s = [0.]
             last_poll = [released]
+            poll_ms = []
 
             def done():
                 now = time.time()
@@ -448,17 +563,32 @@ try:
                 return settled()
 
             def done_and_landed():
-                return done() and bake_generation() > generation
+                started = time.time()
+                try:
+                    return done() and bake_generation() > generation
+                finally:
+                    poll_ms.append((time.time() - started) * 1000.)
 
             ok = yield ("until", done_and_landed, SETTLE_TIMEOUT_S)
             settle_ms = (time.time() - released) * 1000.
             require(ok or settled(), "stroke %d settles within %d s" % (n, SETTLE_TIMEOUT_S))
+            # The file-backed counters hold the stroke only once its pages are synced, which settle_ms leaves out.
+            ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)  # true at once without the knob
+            require(ok, "stroke %d's pages sync within %d s" % (n, SETTLE_TIMEOUT_S))
             row = read_row(v, {"stroke": n, "settle_ms": round(settle_ms, 1),
-                               "cue_ms": round(cue_seen_s[0] * 1000., 1), "bake_generation": bake_generation()})
+                               "cue_ms": round(cue_seen_s[0] * 1000., 1), "bake_generation": bake_generation(),
+                               "settle_poll_max_ms": round(max(poll_ms), 2) if poll_ms else None,
+                               "settle_poll_total_ms": round(sum(poll_ms), 2)})
             published = row.get("natronDirectPublishCount")
             published_before = previous.get("natronDirectPublishCount")
-            row["landed"] = bool(row["bake_generation"] > generation and isinstance(published, int)
-                                 and isinstance(published_before, int) and published > published_before)
+            if published is None and published_before is None:
+                # Builds without the publish counter: the bake generation alone says the stroke landed.
+                row["landed"] = bool(row["bake_generation"] > generation)
+            else:
+                row["landed"] = bool(row["bake_generation"] > generation and isinstance(published, int)
+                                     and isinstance(published_before, int) and published > published_before)
+            row["paint_synced_available"] = synced_available
+            row["paint_prepared_available"] = prepared_available
             if WIRING == "paint":
                 check(isinstance(row.get("natronPenDownToFirstFrameMs"), (int, float)),
                       "stroke %d produced a patch frame (natronPenDownToFirstFrameMs %r)" % (
@@ -501,6 +631,7 @@ try:
         report("NOTE m819 per-stroke frame interval p95: %s" % across("natronStrokeFrameIntervalP95Ms"))
         report("NOTE m819 per-stroke pen-move to frame p50: %s" % across("natronStrokeMoveToFrameP50Ms"))
         report("NOTE m819 per-stroke pen-move to frame p95: %s" % across("natronStrokeMoveToFrameP95Ms"))
+        report("NOTE m819 pen-up to paint idle: %s" % across("natronPenUpToIdleMs"))
         report("NOTE m819 patch frames per stroke %s, pen moves per stroke %s" % (
             [r.get("natronStrokeFrames") for r in rows[:8]], [r.get("natronStrokeMoves") for r in rows[:8]]))
         print("m819 p50 %.0f ms p95 %.0f ms rss growth %.1f MB max versions %s -> %s" % (

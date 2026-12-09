@@ -219,6 +219,12 @@ struct Context {
     std::function<void(gpu::GpuTexelPaint& paint)> laidOnDevice;
     // Called before the device paint that laidOnDevice was handed is released.
     std::function<void()> releasingDevice;
+    /**
+     * Whether a tile and plane's base is resident on the device, and with what identity, as
+     * uploadResident() put it there: the GPU then expands the base pages it reads from it instead of
+     * having them read and uploaded. Only consulted for pages nothing has written to.
+     **/
+    std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBase;
 };
 
 // What a stroke's paint()s cost on the GPU.
@@ -228,16 +234,32 @@ struct DeviceStats {
     // From each submit until the device finished it.
     std::uint64_t submitWaitNs = 0;
     std::uint64_t submits = 0;
+    // The paint()s that laid on the GPU, over which submits are spread.
+    std::uint64_t lays = 0;
     // The file bands decoded while the stroke read pages, other readers' meanwhile included.
     std::uint64_t bandDecodes = 0;
     std::uint64_t pagesRead = 0;
     std::uint64_t pagesUploaded = 0;
     std::uint64_t pagesReadBack = 0;
+    // Submits waited for to read pages back, and those of them while the stroke was held on the device,
+    // which should be none.
+    std::uint64_t readBacks = 0;
+    std::uint64_t heldReadBacks = 0;
+    // Pages another stroke left on the device that were copied there as the stroke first laid on them.
+    std::uint64_t pagesJournalled = 0;
     // The pages around those painted that the device read to compose the stroke's texels.
     std::uint64_t composeAroundPagesRead = 0;
+    // The pages laid on or read around the stroke that were expanded from resident base tiles.
+    std::uint64_t pagesFromResident = 0;
     std::uint64_t surfaceChunks = 0;
     std::uint64_t meshUploads = 0;
     std::uint64_t depthMaps = 0;
+    // The dabs planned for the device; of them, those whose centre or footprint found no triangle,
+    // and those with triangles that reached no page. The batches that reached no page at all.
+    std::uint64_t dabs = 0;
+    std::uint64_t dabMisses = 0;
+    std::uint64_t dabsWithoutPages = 0;
+    std::uint64_t emptyBatches = 0;
 };
 
 /**
@@ -338,6 +360,71 @@ extern const char* const kFallbackOutOfMemory;
 extern const char* const kFallbackTooLarge;
 
 /**
+ * @brief A copy to the pages of what a stroke held on the device laid, made by LiveStroke::syncHeld()
+ * without recording any device work: the copy off the device starts as it lands, or before anything
+ * else uses the device's painter. Until it lands, the pages lack it: whatever reads or writes them
+ * first calls landSyncs(), but for a stroke laid on the device, which takes the pages from there.
+ **/
+class PageSync {
+public:
+    ~PageSync();
+
+    PageSync(const PageSync&) = delete;
+    PageSync& operator=(const PageSync&) = delete;
+
+    /**
+     * Lands every sync of the same pages started before this one, then waits for the copy and writes
+     * the pages. Once landed or failed it returns at once. False when cancelled returned true first,
+     * which leaves it to a later call, or when it failed: the device was lost, and the pages lack the
+     * paint for good.
+     **/
+    bool land(const std::function<bool()>& cancelled);
+    bool landed() const;
+    bool failed() const;
+    // Whether the copy off the device has started; true for a sync with nothing on the device.
+    bool copyStarted() const;
+    const std::vector<TexelPages::PageKey>& keys() const;
+
+    struct Implementation;
+
+private:
+    friend class LiveStroke;
+    PageSync();
+
+    std::unique_ptr<Implementation> _imp;
+};
+typedef std::shared_ptr<PageSync> PageSyncPtr;
+
+// The buffers a PageSync::land() unpacks its download into.
+struct PageSyncBuffers {
+    std::vector<float> texels;
+    std::vector<std::uint8_t> laid;
+};
+
+// Lends buffers to every PageSync::land() on this thread while it lives, which then keep their
+// capacity from one land to the next.
+class PageSyncBuffersLent {
+public:
+    explicit PageSyncBuffersLent(PageSyncBuffers& buffers);
+    ~PageSyncBuffersLent();
+
+    PageSyncBuffersLent(const PageSyncBuffersLent&) = delete;
+    PageSyncBuffersLent& operator=(const PageSyncBuffersLent&) = delete;
+
+private:
+    PageSyncBuffers* _before;
+};
+
+/**
+ * @brief Lands every sync of pages still owed to them, as PageSync::land(). True when there was none
+ * or all landed.
+ **/
+bool landSyncs(TexelPages* pages, const std::function<bool()>& cancelled, std::string* error) WARN_UNUSED_RETURN;
+
+// After pages were cleared or dropped: the syncs owed to them are dropped unlanded.
+void forgetSyncs(const TexelPages* pages);
+
+/**
  * @brief One stroke laid into context.pages as it grows. Each paint() lays only the dabs added since
  * the one before, and leaves the pages exactly as paint() of the whole stroke would. When an earlier
  * dab, a setting or the context but for its callbacks changed, the pages the stroke wrote are put
@@ -360,8 +447,26 @@ public:
      **/
     bool paint(const Context& context, const Stroke& stroke, std::string* error) WARN_UNUSED_RETURN;
 
-    // The pages the stroke wrote, as they were before it; the stroke cannot be laid after this.
+    /**
+     * The pages the stroke wrote, as they were before it; the stroke cannot be laid after this. A stroke
+     * still held on a DeviceCache's device leaves its pages there for the next stroke laid with it, which
+     * takes them as they are; otherwise they are read back into the pages when another stroke needs the
+     * device.
+     **/
     std::vector<TexelPages::Snapshot> takeJournal();
+
+    /**
+     * After a paint() held on the device: makes a PageSync of the pages it changed there since the
+     * last call, journalling those it had not written yet as the pages hold them when it lands. The stroke goes
+     * on from them, and takeJournal() leaves them on the device for the next stroke. One already
+     * landed when the stroke holds nothing on the device; null when the device could not hand the
+     * pages over, which then lack what it laid there.
+     **/
+    PageSyncPtr syncHeld();
+
+    // While set, a paint() that is not held on the device is laid as if it were, so its pages are left
+    // on the device for takeJournal().
+    static void holdPenUpReadbackForTests(bool hold);
 
     // How many times the stroke was laid again from its start.
     int restarts() const;
@@ -396,6 +501,47 @@ private:
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
 };
+
+/**
+ * @brief After keys of context.pages were restored from a journal: the copies of them a settled stroke
+ * left on context.device's device are dropped, and its other pages read back, so that no stroke takes
+ * them up again. With context.laidOnDevice, keys are then uploaded and handed to it as a stroke's pages
+ * are; true when they were. Nothing happens while a stroke holds the device.
+ **/
+bool restoreOnDevice(const Context& context, const std::vector<TexelPages::PageKey>& keys, std::string* error);
+
+// After context.pages were cleared: what a settled stroke left of them on context.device's device is
+// dropped unread.
+void forgetDevicePages(const Context& context);
+
+/**
+ * @brief Readies context.device for strokes on context.index seen through context.camera: its painter on
+ * the application's GPU, the meshes and the depth map. Gives way to any stroke that waits for the device,
+ * which then does what was left. False, with error empty, without a GPU that paints, once stop returns
+ * true, or after giving way.
+ **/
+bool prepareDevice(const Context& context, const std::function<bool()>& stop, std::string* error);
+
+// The most bytes of a resident base to hand uploadResidentBase() at once on context.device's GPU; 0 without one.
+std::uint64_t residentSliceBytes(const Context& context);
+
+// The device bytes of a resident base of size texels on a side.
+std::uint64_t residentBaseBytes(int size);
+
+/**
+ * @brief Uploads rows of a tile and plane's base, as half RGBA bits, rows bottom-up, to context.device's
+ * GPU, where Context::residentBase can name it once all of its rows are there. Rows go in order from 0;
+ * an identity other than that of the rows already there starts the tile over. Waits for strokes that
+ * want the device first.
+ **/
+bool uploadResidentBase(const Context& context, int tile, int plane, std::uint64_t identity, int size, int firstRow,
+                        int rows, const std::uint16_t* halves, const std::function<bool()>& stop, std::string* error);
+
+void dropResidentBases(const Context& context, const std::vector<std::pair<int, int>>& tiles);
+
+// Called, under the device's lock, when context.device's GPU drops its resident bases as it is lost or
+// torn down.
+void setResidentBasesDropped(const Context& context, std::function<void()> dropped);
 } // namespace TexelSplat
 
 NATRON_NAMESPACE_EXIT

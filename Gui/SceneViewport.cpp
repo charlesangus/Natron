@@ -119,6 +119,7 @@
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/GpuTextureBudget.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/LivePaintFeed.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
@@ -215,6 +216,7 @@
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobUndoCommand.h"
+#include "Gui/MainThreadEventProbe.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeViewerContext.h"
 #include "Gui/PaintThroughHandles.h"
@@ -263,6 +265,9 @@ const int kMaxRenderPasses = 8;
 // A stage change usually reaches the screen sooner than this, and a status flashing over the old
 // image on every edit would be worse than the short wait.
 const int kComposingStatusDelayMs = 250;
+// The main-thread events a pen-up's timings report: those starting this soon after it, which covers
+// the final frame and the idle with room to spare, and leaves out a script's later waits.
+const double kPenUpProbeSpanMs = 300.;
 // A kind-scoped draw state edit's walk: how long a slice may run, how many prims it walks
 // between looks at the clock, and how long it waits when a load holds the stage.
 const int kScopedDrawSliceMs = 12;
@@ -1259,6 +1264,17 @@ struct SceneViewportRenderer::Implementation {
     // Set when live paint for the engine's held textures arrives, for the next frame to write.
     std::atomic<bool> livePatchesOwed { false };
     std::atomic<quint64> livePatchUploads { 0 };
+    // The live paint deliveries written, composed on the device and in host memory.
+    std::atomic<quint64> liveDeviceDeliveries { 0 };
+    std::atomic<quint64> liveHostDeliveries { 0 };
+    std::atomic<quint64> liveStrokeDeliveries { 0 };
+    std::atomic<quint64> liveLastDeliveryWrittenAtNs { 0 };
+    std::atomic<quint64> liveFinalSequence { 0 };
+    std::atomic<quint64> liveFinalWrittenAtNs { 0 };
+    std::atomic<quint64> liveLaidDeliveries { 0 };
+    std::atomic<quint64> liveLaidFromNs { 0 };
+    std::atomic<quint64> liveHostTexelsChanged { 0 };
+    std::atomic<quint64> liveHostTexelsChangedAtNs { 0 };
     // Writes live paint into the engine's textures in this context; made and dropped under stageMutex.
     std::unique_ptr<LivePaintGl> livePaint;
     // The passes the last Storm frame ran, and whether the fill was complete when it began.
@@ -2689,7 +2705,30 @@ struct SceneViewportRenderer::Implementation {
         }
         QOpenGLContext* context = QOpenGLContext::currentContext();
         if (context && livePaint->pending()) {
+            const quint64 device = livePaint->deviceDeliveries();
+            const quint64 host = livePaint->hostDeliveries();
+            const quint64 ofStroke = livePaint->strokeDeliveries();
+            const quint64 changed = livePaint->hostTexelsChanged();
+            const quint64 laid = livePaint->laidDeliveries();
             livePaint->consume(stormLiveTextures(engine->GetHgi(), engineInstanceId), [context](const char* name) { return (void*)context->getProcAddress(name); });
+            liveDeviceDeliveries.fetch_add(livePaint->deviceDeliveries() - device, std::memory_order_relaxed);
+            liveHostDeliveries.fetch_add(livePaint->hostDeliveries() - host, std::memory_order_relaxed);
+            liveStrokeDeliveries.fetch_add(livePaint->strokeDeliveries() - ofStroke, std::memory_order_relaxed);
+            liveHostTexelsChanged.fetch_add(livePaint->hostTexelsChanged() - changed, std::memory_order_relaxed);
+            liveLaidDeliveries.fetch_add(livePaint->laidDeliveries() - laid, std::memory_order_relaxed);
+            if (livePaint->laidFromNs() > liveLaidFromNs.load(std::memory_order_relaxed)) {
+                liveLaidFromNs.store(livePaint->laidFromNs(), std::memory_order_relaxed);
+            }
+            if (const quint64 at = livePaint->lastDeliveryWrittenAtNs()) {
+                liveLastDeliveryWrittenAtNs.store(at, std::memory_order_relaxed);
+            }
+            if (const quint64 at = livePaint->lastFinalWrittenAtNs()) {
+                liveFinalWrittenAtNs.store(at, std::memory_order_relaxed);
+                liveFinalSequence.store(livePaint->lastFinalSequence(), std::memory_order_relaxed);
+            }
+            if (const quint64 at = livePaint->hostTexelsChangedAtNs()) {
+                liveHostTexelsChangedAtNs.store(at, std::memory_order_relaxed);
+            }
             livePatchUploads.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -6678,6 +6717,76 @@ quint64
 SceneViewportRenderer::getLivePatchReadbacks() const
 {
     return _imp->livePaint ? _imp->livePaint->readbacks() : 0;
+}
+
+quint64
+SceneViewportRenderer::getLiveDeviceDeliveryCount() const
+{
+    return _imp->liveDeviceDeliveries.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveHostDeliveryCount() const
+{
+    return _imp->liveHostDeliveries.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveStrokeDeliveryCount() const
+{
+    return _imp->liveStrokeDeliveries.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveLastDeliveryWrittenAtNs() const
+{
+    return _imp->liveLastDeliveryWrittenAtNs.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveFinalSequence() const
+{
+    return _imp->liveFinalSequence.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveFinalWrittenAtNs() const
+{
+    return _imp->liveFinalWrittenAtNs.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveLaidDeliveryCount() const
+{
+    return _imp->liveLaidDeliveries.load(std::memory_order_relaxed);
+}
+
+SceneViewportRenderer::LiveStamp
+SceneViewportRenderer::getLiveStamp() const
+{
+    LiveStamp stamp;
+    stamp.uploads = _imp->livePatchUploads.load(std::memory_order_relaxed);
+    stamp.deviceDeliveries = _imp->liveDeviceDeliveries.load(std::memory_order_relaxed);
+    stamp.hostDeliveries = _imp->liveHostDeliveries.load(std::memory_order_relaxed);
+    stamp.strokeDeliveries = _imp->liveStrokeDeliveries.load(std::memory_order_relaxed);
+    stamp.hostTexelsChanged = _imp->liveHostTexelsChanged.load(std::memory_order_relaxed);
+    stamp.finalSequence = _imp->liveFinalSequence.load(std::memory_order_relaxed);
+    stamp.laidDeliveries = _imp->liveLaidDeliveries.load(std::memory_order_relaxed);
+    stamp.laidFromNs = _imp->liveLaidFromNs.load(std::memory_order_relaxed);
+
+    return stamp;
+}
+
+quint64
+SceneViewportRenderer::getLiveHostTexelsChanged() const
+{
+    return _imp->liveHostTexelsChanged.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveHostTexelsChangedAtNs() const
+{
+    return _imp->liveHostTexelsChangedAtNs.load(std::memory_order_relaxed);
 }
 
 void
@@ -12131,6 +12240,8 @@ struct SceneViewport::Implementation {
         Clock::time_point oldestMove;
         Clock::time_point lastFrame;
         quint64 seenUploads = 0;
+        // The view's LiveStamp::laidFromNs when the stroke began: a stroke that lays nothing leaves it there.
+        quint64 laidFromAtBegin = 0;
         // Unlike the frame samples, these outlive the stroke: pen-up to the last frame that carried
         // a patch, which is the final one once painting has gone idle.
         bool begun = false;
@@ -12138,9 +12249,56 @@ struct SceneViewport::Implementation {
         bool havePatchFrame = false;
         bool haveFirstFrame = false;
         Clock::time_point penDownAt;
+        // When the view took the press event, and when the node's pen-down returned.
+        Clock::time_point pressEventAt;
+        Clock::time_point strokePressAt;
+        Clock::time_point penDownReturnedAt;
         Clock::time_point firstPatchFrame;
         Clock::time_point penUpAt;
         Clock::time_point lastPatchFrame;
+        // After pen-up, the last frame that wrote a delivery composed on the device, and one in host
+        // memory.
+        quint64 seenDeviceDeliveries = 0;
+        quint64 seenHostDeliveries = 0;
+        bool haveDeviceFrame = false;
+        bool haveHostFrame = false;
+        Clock::time_point lastDeviceFrame;
+        Clock::time_point lastHostFrame;
+        // After pen-up, the frame that first showed a stroke's final delivery, its finalSequence, and
+        // the last frame that wrote a delivery bringing texels laid since the one before.
+        quint64 seenFinalSequence = 0;
+        quint64 shownFinalSequence = 0;
+        bool haveFinalFrame = false;
+        Clock::time_point finalFrame;
+        quint64 seenLaidDeliveries = 0;
+        bool haveLaidFrame = false;
+        Clock::time_point lastLaidFrame;
+        // After pen-up, when the main thread last took a live paint delivery's notice, and whether
+        // a frame started from it.
+        bool haveArrival = false;
+        bool arrivalStartedFrame = false;
+        Clock::time_point lastArrival;
+        // The deliveries carrying a stroke's paint as drawn, so that the first frame is one of this
+        // stroke's, not one that only brings an earlier stroke's pen-up texels.
+        quint64 seenStrokeDeliveries = 0;
+        // After pen-up, the last frame whose host deliveries changed texels the view held, and the
+        // count of those texels when pen-up came.
+        quint64 seenHostTexelsChanged = 0;
+        quint64 hostTexelsChangedAtPenUp = 0;
+        bool haveChangedHostFrame = false;
+        Clock::time_point lastChangedHostFrame;
+        // What refreshing the paint overlays took at pen-up, negative until then.
+        double refreshOverlaysMs = -1.;
+        // What the node's pen-up handler took, negative until then.
+        double penUpHandlerMs = -1.;
+        // The main thread's events from pen-down to pen-up; those after pen-up stay in the probe.
+        MainThreadEventProbe::Report mainDuringStroke;
+        // The view's paints in the stroke and after pen-up: how many, the longest and in total.
+        quint64 strokePaints = 0;
+        double strokePaintMaxMs = 0.;
+        quint64 penUpPaints = 0;
+        double penUpPaintMaxMs = 0.;
+        double penUpPaintTotalMs = 0.;
         TexturePaintBase::PaintPhaseStats phaseAtBegin;
         TexturePaintBase::PaintPhaseStats phaseAtPenUp;
 
@@ -12162,13 +12320,33 @@ struct SceneViewport::Implementation {
             }
         }
 
-        void begin(quint64 uploads)
+        // inputAt is when the pen-down came, before the node took it.
+        void begin(quint64 uploads,
+                   quint64 strokeDeliveries,
+                   quint64 laidFromNs,
+                   Clock::time_point inputAt)
         {
+            laidFromAtBegin = laidFromNs;
+            penDownReturnedAt = Clock::now();
+            strokePressAt = (pressEventAt <= inputAt) ? pressEventAt : inputAt;
             begun = true;
+            seenStrokeDeliveries = strokeDeliveries;
+            haveChangedHostFrame = false;
             penUp = false;
             haveFirstFrame = false;
-            penDownAt = Clock::now();
+            penDownAt = inputAt;
             havePatchFrame = false;
+            haveDeviceFrame = false;
+            haveHostFrame = false;
+            refreshOverlaysMs = -1.;
+            penUpHandlerMs = -1.;
+            mainDuringStroke = MainThreadEventProbe::Report();
+            arrivals.fill(0);
+            strokePaints = 0;
+            strokePaintMaxMs = 0.;
+            penUpPaints = 0;
+            penUpPaintMaxMs = 0.;
+            penUpPaintTotalMs = 0.;
             phaseAtBegin = TexturePaintBase::getPaintPhaseStats();
             intervals.clear();
             latencies.clear();
@@ -12184,34 +12362,144 @@ struct SceneViewport::Implementation {
             active = true;
         }
 
-        void notePenUp()
+        void notePenUp(quint64 hostTexelsChanged)
         {
             penUp = true;
             havePatchFrame = false;
+            haveDeviceFrame = false;
+            haveHostFrame = false;
+            haveChangedHostFrame = false;
+            haveFinalFrame = false;
+            shownFinalSequence = 0;
+            haveLaidFrame = false;
+            haveArrival = false;
+            arrivalStartedFrame = false;
+            hostTexelsChangedAtPenUp = hostTexelsChanged;
+            seenHostTexelsChanged = hostTexelsChanged;
             penUpAt = Clock::now();
             phaseAtPenUp = TexturePaintBase::getPaintPhaseStats();
         }
 
-        void noteMove()
+        void notePaint(double ms)
+        {
+            if (penUp) {
+                ++penUpPaints;
+                penUpPaintMaxMs = std::max(penUpPaintMaxMs, ms);
+                penUpPaintTotalMs += ms;
+            } else if (active) {
+                ++strokePaints;
+                strokePaintMaxMs = std::max(strokePaintMaxMs, ms);
+            }
+        }
+
+        /*
+         * What a live paint delivery's notice found on the main thread in the stroke: it started the
+         * frame, or a frame was rendering, on the GPU, finished and not yet shown, or startBackgroundFrame()
+         * refused for another reason.
+         */
+        enum ArrivalOutcome {
+            eArrivalStarted,
+            eArrivalRunning,
+            eArrivalInFlight,
+            eArrivalReady,
+            eArrivalRefused,
+            eArrivalOutcomes
+        };
+        std::array<quint64, eArrivalOutcomes> arrivals {};
+
+        void noteArrivalOutcome(ArrivalOutcome outcome)
+        {
+            if (active) {
+                ++arrivals[outcome];
+            }
+        }
+
+        void noteArrival(bool startedFrame)
+        {
+            if (!penUp) {
+                return;
+            }
+            lastArrival = Clock::now();
+            haveArrival = true;
+            arrivalStartedFrame = startedFrame;
+        }
+
+        // inputAt is when the move came, before the node took it.
+        void noteMove(Clock::time_point inputAt)
         {
             if (!active) {
                 return;
             }
             ++moves;
             if (pendingMoves.size() + moveLatencies.size() < kStrokeSamples) {
-                pendingMoves.push_back(Clock::now());
+                pendingMoves.push_back(inputAt);
             }
             if (!moveOwed) {
                 moveOwed = true;
-                oldestMove = Clock::now();
+                oldestMove = inputAt;
             }
         }
 
-        void noteFrame(quint64 uploads)
+        static quint64 nsOf(Clock::time_point at)
         {
+            return quint64(std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count());
+        }
+
+        // The live paint of the frame shown last, kept for paints that show no new frame.
+        SceneViewportRenderer::LiveStamp lastStamp;
+
+        /*
+         * A paint shows live, the live paint of the frame it shows. A move, and the pen-down, count
+         * as shown only by the first frame whose paint began reading the stroke after the input
+         * came: a frame bringing a paint laid from earlier input does not show them. Without any
+         * such moment, as when no delivery was laid on the device, a frame carrying patches shows
+         * every input before it.
+         */
+        void noteFrame(const SceneViewportRenderer::LiveStamp& live)
+        {
+            lastStamp = live;
+            const quint64 uploads = live.uploads;
+            const quint64 deviceDeliveries = live.deviceDeliveries;
+            const quint64 hostDeliveries = live.hostDeliveries;
+            const quint64 strokeDeliveries = live.strokeDeliveries;
+            const quint64 hostTexelsChanged = live.hostTexelsChanged;
+            const quint64 finalSequence = live.finalSequence;
+            const quint64 laidDeliveries = live.laidDeliveries;
+            if (penUp && (finalSequence != seenFinalSequence)) {
+                finalFrame = Clock::now();
+                shownFinalSequence = finalSequence;
+                haveFinalFrame = true;
+            }
+            seenFinalSequence = finalSequence;
+            if (penUp && (laidDeliveries != seenLaidDeliveries)) {
+                lastLaidFrame = Clock::now();
+                haveLaidFrame = true;
+            }
+            seenLaidDeliveries = laidDeliveries;
             const bool carried = (uploads != seenUploads);
             seenUploads = uploads;
-            if (begun && !haveFirstFrame && carried) {
+            const bool ofStroke = (strokeDeliveries != seenStrokeDeliveries);
+            seenStrokeDeliveries = strokeDeliveries;
+            if (penUp && (hostTexelsChanged != seenHostTexelsChanged)) {
+                lastChangedHostFrame = Clock::now();
+                haveChangedHostFrame = true;
+            }
+            seenHostTexelsChanged = hostTexelsChanged;
+            const bool device = (deviceDeliveries != seenDeviceDeliveries);
+            const bool host = (hostDeliveries != seenHostDeliveries);
+            seenDeviceDeliveries = deviceDeliveries;
+            seenHostDeliveries = hostDeliveries;
+            if (penUp && device) {
+                lastDeviceFrame = Clock::now();
+                haveDeviceFrame = true;
+            }
+            if (penUp && host) {
+                lastHostFrame = Clock::now();
+                haveHostFrame = true;
+            }
+            const quint64 laidFrom = (live.laidFromNs > laidFromAtBegin) ? live.laidFromNs : 0;
+            const auto shows = [laidFrom](Clock::time_point inputAt) { return !laidFrom || (nsOf(inputAt) <= laidFrom); };
+            if (begun && !haveFirstFrame && carried && ofStroke && shows(penDownAt)) {
                 firstPatchFrame = Clock::now();
                 haveFirstFrame = true;
             }
@@ -12227,16 +12515,23 @@ struct SceneViewport::Implementation {
             if (haveFrame) {
                 push(intervals, intervalNext, std::chrono::duration<double, std::milli>(now - lastFrame).count());
             }
-            for (const Clock::time_point& movedAt : pendingMoves) {
-                moveLatencies.push_back(std::chrono::duration<double, std::milli>(now - movedAt).count());
-            }
-            pendingMoves.clear();
-            if (moveOwed) {
-                push(latencies, latencyNext, std::chrono::duration<double, std::milli>(now - oldestMove).count());
-                moveOwed = false;
-            }
             lastFrame = now;
             haveFrame = true;
+            // In input order, so the moves shown are a prefix.
+            size_t shown = 0;
+            while ((shown < pendingMoves.size()) && shows(pendingMoves[shown])) {
+                moveLatencies.push_back(std::chrono::duration<double, std::milli>(now - pendingMoves[shown]).count());
+                ++shown;
+            }
+            pendingMoves.erase(pendingMoves.begin(), pendingMoves.begin() + shown);
+            if (moveOwed && shows(oldestMove)) {
+                push(latencies, latencyNext, std::chrono::duration<double, std::milli>(now - oldestMove).count());
+                moveOwed = false;
+                if (!pendingMoves.empty()) {
+                    moveOwed = true;
+                    oldestMove = pendingMoves.front();
+                }
+            }
         }
 
         // The p-th percentile (0..1, nearest rank) of the samples, or null when there are none.
@@ -12552,6 +12847,11 @@ struct SceneViewport::Implementation {
     NodeWPtr paintHostNode;
     std::vector<QMetaObject::Connection> paintConnections;
     QTimer* paintRefreshTimer = nullptr;
+    // What maybePreparePaint() last asked a node to ready, and the wait for a moved camera to stop.
+    NodeWPtr prepareNode;
+    int prepareTool = -1;
+    SceneRaster::ExplicitCamera prepareCamera;
+    QTimer* prepareCameraTimer = nullptr;
     QPointF cursorPos;
     bool cursorInside = false;
     double bakeFraction = 0.;
@@ -13482,6 +13782,8 @@ struct SceneViewport::Implementation {
         bool tookInLoad = false;
         // Prepared to render no pass, only to grade the last render again and tint it.
         bool tintOnly = false;
+        // The live paint the render wrote, read on the render thread right after it.
+        SceneViewportRenderer::LiveStamp live;
     };
     // Main thread, and the render thread while the main thread waits for it. Only the render
     // thread asks whether a fence has signalled.
@@ -14135,6 +14437,30 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->paintRefreshTimer->setSingleShot(true);
     _imp->paintRefreshTimer->setInterval(100);
     QObject::connect(_imp->paintRefreshTimer, &QTimer::timeout, this, [this]() { refreshPaintOverlays(); });
+    _imp->prepareCameraTimer = new QTimer(this);
+    _imp->prepareCameraTimer->setSingleShot(true);
+    _imp->prepareCameraTimer->setInterval(150);
+    QObject::connect(_imp->prepareCameraTimer, &QTimer::timeout, this, [this]() {
+        NodePtr node;
+        TexturePaintBase* effect = _imp->getPaintNode(&node);
+        if (!effect || (node != _imp->prepareNode.lock())) {
+            return;
+        }
+        const qreal dpr = devicePixelRatio();
+        SceneViewportRenderer::CameraPose pose;
+        if (!_imp->renderer.getViewPose(std::max(1, int(width() * dpr)), std::max(1, int(height() * dpr)), &pose)) {
+            return;
+        }
+        SceneRaster::ExplicitCamera camera;
+        std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, camera.cameraToWorld);
+        camera.viewHeight = pose.viewHeight;
+        camera.aspect = pose.aspect;
+        camera.orthographic = pose.orthographic;
+        camera.nearClip = pose.nearClip;
+        camera.farClip = pose.farClip;
+        _imp->prepareCamera = camera;
+        effect->requestPaintPrepare(camera, _imp->frame, ViewIdx(0), true);
+    });
     _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
     QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
         Implementation::PaintJob job = _imp->paintJobWatcher->result();
@@ -14241,7 +14567,31 @@ SceneViewport::SceneViewport(QWidget* parent)
     // Queued: these run on the render thread, under the loop's mutex.
     _imp->renderLoopIdle = [this, imp = _imp.get()]() { imp->postToView([this]() { refreshPaintHold(); }); };
     // Runs on a painting node's thread.
-    _imp->renderer.watchLivePaint([this, imp = _imp.get()]() { imp->postToView([this]() { update(); }); });
+    /*
+     * Runs on a painting node's thread. The frame that writes the delivery starts as soon as the main
+     * thread takes this, ahead of the widget's own update request, which Qt posts at a low priority
+     * and so runs only after whatever the painter queued meanwhile, a pen-up's commit included.
+     */
+    _imp->renderer.watchLivePaint([this, imp = _imp.get()]() { imp->postToView([this]() {
+        const bool running = _imp->backgroundFrameRunning;
+        const bool inFlight = _imp->presentPacer.inFlight();
+        const bool ready = _imp->presentPacer.pending() && !inFlight;
+        startBackgroundFrame();
+        const bool started = !running && _imp->backgroundFrameRunning;
+        _imp->strokeTiming.noteArrival(started);
+        using Timing = Implementation::StrokeTiming;
+        Timing::ArrivalOutcome outcome = Timing::eArrivalRefused;
+        if (started) {
+            outcome = Timing::eArrivalStarted;
+        } else if (running) {
+            outcome = Timing::eArrivalRunning;
+        } else if (inFlight) {
+            outcome = Timing::eArrivalInFlight;
+        } else if (ready) {
+            outcome = Timing::eArrivalReady;
+        }
+        _imp->strokeTiming.noteArrivalOutcome(outcome);
+        update(); }); });
     _imp->renderLoopSignalled = [this, imp = _imp.get()](GLsync fence) {
         imp->postToView([this, fence]() {
             _imp->signalledFence = fence;
@@ -14653,6 +15003,7 @@ SceneViewport::publishPaintAttribution()
     publish("natronDirectPagesResidentBytes", paint.pagesResidentBytes);
     publish("natronDirectPagesSpilledBytes", paint.pagesSpilledBytes);
     publish("natronDirectCoverageBytes", paint.coverageBytes);
+    publish("natronPaintPreparedResidentBytes", paint.preparedResidentBytes);
     publish("natronPaintPagesLimitBytes", TexelPages::sharedLimitBytes());
     publish("natronPaintBandBytes", TexelPages::bandCacheBytes());
 
@@ -14663,15 +15014,27 @@ SceneViewport::publishPaintAttribution()
         fallbacks.insert(QString::fromStdString(reason.first), QVariant::fromValue<qulonglong>(reason.second));
     }
     setProperty("natronGpuDabFallbacks", fallbacks);
+    const auto reasons = [](const std::map<std::string, quint64>& counts) {
+        QVariantMap map;
+        for (const std::pair<const std::string, quint64>& reason : counts) {
+            map.insert(QString::fromStdString(reason.first), QVariant::fromValue<qulonglong>(reason.second));
+        }
+
+        return map;
+    };
+    setProperty("natronPaintPrepareOutcomes", reasons(phase.prepareOutcomes));
+    setProperty("natronPaintPrepareAdoptions", reasons(phase.prepareAdoptions));
     setProperty("natronGpuDabMs", (double)phase.gpuDabNs / 1e6);
     setProperty("natronGpuDabDeviceMs", (double)phase.gpuDabDeviceNs / 1e6);
     setProperty("natronGpuDabHostMs", (double)phase.gpuDabHostNs / 1e6);
     publish("natronGpuDabSubmits", phase.gpuDabSubmits);
+    publish("natronGpuDabLays", phase.gpuDabLays);
     publish("natronPaintBandDecodes", phase.bandDecodes);
     publish("natronGpuDabPagesRead", phase.pagesRead);
     publish("natronGpuDabPagesUploaded", phase.pagesUploaded);
     publish("natronGpuDabPagesReadBack", phase.pagesReadBack);
     publish("natronGpuComposeRingPagesRead", phase.composeAroundPagesRead);
+    publish("natronGpuPagesFromResident", phase.pagesFromResident);
     publish("natronGpuDabSurfaceChunks", phase.surfaceChunks);
 
     const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
@@ -14773,6 +15136,239 @@ SceneViewport::publishStrokePhases()
     setProperty("natronStrokeCommitMs", commit);
     setProperty("natronPenUpToFinalFrameMs", penUpToFinal);
     setProperty("natronPenDownToFirstFrameMs", penDownToFirst);
+
+    using Clock = Implementation::StrokeTiming::Clock;
+    const TexturePaintBase::PaintPhaseStats now = TexturePaintBase::getPaintPhaseStats();
+    const auto since = [](Clock::time_point from, Clock::time_point to) {
+        return QVariant(std::chrono::duration<double, std::milli>(to - from).count());
+    };
+    // A moment the stats hold, relative to from, when it came after it: an earlier one is another
+    // stroke's.
+    const auto at = [](Clock::time_point from, quint64 atNs) {
+        const quint64 fromNs = (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(from.time_since_epoch()).count();
+
+        return (atNs >= fromNs) ? QVariant(static_cast<double>(atNs - fromNs) / 1e6) : QVariant();
+    };
+    QVariant firstQueued, firstStarted, firstSubmitted, firstHandOff;
+    QVariant finalQueued, finalStarted, finalEnded, finalEvaluate, finalLayHost, finalLayDevice, finalSyncHeld, finalCompose;
+    QVariant toDevice, toHost, toIdle, refreshOverlays;
+    QVariant syncStart, syncLanded, syncRewritten, syncPublishHost;
+    QVariant balance, balanceEvicted, trimStart, trimEnd;
+    QVariant finalHandOff, finalPublished, finalWritten, hostChanged, toChangedHost, toFinalPixels;
+    QVariant finalSequence, finalSequenceWritten, finalSequenceFrame, nonFinalHandOff, catchUpPaint;
+    QVariant firstDabs, firstDabMisses, firstDabsWithoutPages, firstEmptyBatches, firstSubmits;
+    QVariant finalWorkEnded, finalCompletion, arrivalTaken, arrivalStartedFrame;
+    QVariant pressToHandler, handlerReturned, syncShownHold;
+    QVariant firstEvaluate, firstLayHost, firstLayDevice, firstSyncHeld, firstCompose;
+    QVariant finalCompletionEnded, penUpHandler, strokePaints, strokePaintMax, penUpPaints, penUpPaintMax, penUpPaintTotal;
+    QVariant strokeMainEvents, strokeMainBusy, strokeMainLongest, penUpMainEvents, penUpMainBusy, penUpMainLongest;
+    // Each as {at, ms, what}, at in ms since the window opened.
+    const auto mainEvents = [](const MainThreadEventProbe::Report& report, QVariant* events, QVariant* busy, QVariant* longest) {
+        if (!report.valid) {
+            return;
+        }
+        *events = QVariant::fromValue<qulonglong>(report.events);
+        *busy = report.busyMs;
+        QVariantList list;
+        for (const MainThreadEventProbe::Event& event : report.longest) {
+            QVariantMap entry;
+            entry.insert(QString::fromUtf8("at"), event.startMs);
+            entry.insert(QString::fromUtf8("ms"), event.ms);
+            entry.insert(QString::fromUtf8("what"), event.what);
+            list.push_back(entry);
+        }
+        *longest = list;
+    };
+    if (timing.begun) {
+        const TexturePaintBase::PaintPhaseStats& begin = timing.phaseAtBegin;
+        firstQueued = at(timing.penDownAt, now.firstPaintQueuedAtNs);
+        pressToHandler = since(timing.strokePressAt, timing.penDownAt);
+        handlerReturned = since(timing.penDownAt, timing.penDownReturnedAt);
+        firstStarted = at(timing.penDownAt, now.firstPaintStartedAtNs);
+        firstSubmitted = at(timing.penDownAt, now.firstPaintSubmittedAtNs);
+        if (firstSubmitted.isValid()) {
+            firstHandOff = QString::fromUtf8(TexturePaintBase::handOffReasonName(now.firstHandOff));
+            firstDabs = QVariant::fromValue<qulonglong>(now.firstPaintDabs);
+            firstDabMisses = QVariant::fromValue<qulonglong>(now.firstPaintDabMisses);
+            firstDabsWithoutPages = QVariant::fromValue<qulonglong>(now.firstPaintDabsWithoutPages);
+            firstEmptyBatches = QVariant::fromValue<qulonglong>(now.firstPaintEmptyBatches);
+            firstSubmits = QVariant::fromValue<qulonglong>(now.firstPaintSubmits);
+            firstEvaluate = ms(now.firstEvaluateNs);
+            firstLayHost = ms(now.firstLayHostNs);
+            firstLayDevice = ms(now.firstLayDeviceNs);
+            firstSyncHeld = ms(now.firstSyncHeldNs);
+            firstCompose = ms(now.firstComposeNs);
+        }
+        strokePaints = QVariant::fromValue<qulonglong>(timing.strokePaints);
+        strokePaintMax = timing.strokePaintMaxMs;
+        balance = ms(now.balanceNs - begin.balanceNs);
+        balanceEvicted = QVariant::fromValue<qulonglong>(now.balancePagesEvicted - begin.balancePagesEvicted);
+        syncPublishHost = ms(now.syncPublishHostNs - begin.syncPublishHostNs);
+        if (timing.penUp) {
+            finalQueued = at(timing.penUpAt, now.finalPaintQueuedAtNs);
+            finalStarted = at(timing.penUpAt, now.finalPaintStartedAtNs);
+            finalEnded = at(timing.penUpAt, now.finalPaintEndedAtNs);
+            if (finalEnded.isValid()) {
+                finalEvaluate = ms(now.finalEvaluateNs);
+                finalLayHost = ms(now.finalLayHostNs);
+                finalLayDevice = ms(now.finalLayDeviceNs);
+                finalSyncHeld = ms(now.finalSyncHeldNs);
+                finalCompose = ms(now.finalComposeNs);
+                finalHandOff = QString::fromUtf8(TexturePaintBase::handOffReasonName(now.finalHandOff));
+            }
+            finalPublished = at(timing.penUpAt, now.finalDeliveryPublishedAtNs);
+            finalWorkEnded = at(timing.penUpAt, now.finalWorkEndedAtNs);
+            finalCompletion = at(timing.penUpAt, now.finalCompletionAtNs);
+            finalCompletionEnded = at(timing.penUpAt, now.finalCompletionEndedAtNs);
+            if (timing.penUpHandlerMs >= 0.) {
+                penUpHandler = timing.penUpHandlerMs;
+            }
+            penUpPaints = QVariant::fromValue<qulonglong>(timing.penUpPaints);
+            penUpPaintMax = timing.penUpPaintMaxMs;
+            penUpPaintTotal = timing.penUpPaintTotalMs;
+            mainEvents(timing.mainDuringStroke, &strokeMainEvents, &strokeMainBusy, &strokeMainLongest);
+            mainEvents(MainThreadEventProbe::report(), &penUpMainEvents, &penUpMainBusy, &penUpMainLongest);
+            if (timing.haveArrival) {
+                arrivalTaken = since(timing.penUpAt, timing.lastArrival);
+                arrivalStartedFrame = timing.arrivalStartedFrame;
+            }
+            finalWritten = at(timing.penUpAt, _imp->renderer.getLiveLastDeliveryWrittenAtNs());
+            nonFinalHandOff = at(timing.penUpAt, now.nonFinalHandOffAtNs);
+            catchUpPaint = at(timing.penUpAt, now.catchUpPaintAtNs);
+            // The stroke's final delivery, once published after pen-up: when it was written here and
+            // the frame that first showed it.
+            const bool finalOfStroke = (now.finalDeliverySequence != 0) && at(timing.penUpAt, now.finalDeliveryPublishedAtNs).isValid();
+            if (finalOfStroke) {
+                finalSequence = QVariant::fromValue<qulonglong>(now.finalDeliverySequence);
+                if (_imp->renderer.getLiveFinalSequence() == now.finalDeliverySequence) {
+                    finalSequenceWritten = at(timing.penUpAt, _imp->renderer.getLiveFinalWrittenAtNs());
+                }
+                if (timing.haveFinalFrame && (timing.shownFinalSequence == now.finalDeliverySequence)) {
+                    finalSequenceFrame = since(timing.penUpAt, timing.finalFrame);
+                }
+            }
+            /*
+             * The final frame shows the final delivery; a later frame counts only when it changed
+             * pixels: a delivery of texels laid since the one before, or host texels that differ
+             * from those the view held, known only while the views compare them.
+             */
+            const bool counting = LivePaintGl::countsHostTexelsChanged();
+            if (counting) {
+                hostChanged = QVariant::fromValue<qulonglong>(_imp->renderer.getLiveHostTexelsChanged() - timing.hostTexelsChangedAtPenUp);
+                if (timing.haveChangedHostFrame) {
+                    toChangedHost = since(timing.penUpAt, timing.lastChangedHostFrame);
+                }
+            }
+            std::optional<Clock::time_point> last;
+            const auto later = [&last](bool have, Clock::time_point frame) {
+                if (have && (!last || (frame > *last))) {
+                    last = frame;
+                }
+            };
+            later(finalSequenceFrame.isValid(), timing.finalFrame);
+            later(timing.haveLaidFrame, timing.lastLaidFrame);
+            later(counting ? timing.haveChangedHostFrame : timing.haveHostFrame, counting ? timing.lastChangedHostFrame : timing.lastHostFrame);
+            if (last) {
+                toFinalPixels = since(timing.penUpAt, *last);
+            }
+            if (timing.haveDeviceFrame) {
+                toDevice = since(timing.penUpAt, timing.lastDeviceFrame);
+            }
+            if (timing.haveHostFrame) {
+                toHost = since(timing.penUpAt, timing.lastHostFrame);
+            }
+            toIdle = at(timing.penUpAt, now.paintIdleAtNs);
+            if (timing.refreshOverlaysMs >= 0.) {
+                refreshOverlays = timing.refreshOverlaysMs;
+            }
+            syncStart = at(timing.penUpAt, now.syncStartedAtNs);
+            syncLanded = at(timing.penUpAt, now.syncLandedAtNs);
+            syncRewritten = at(timing.penUpAt, now.syncRewrittenAtNs);
+            trimStart = at(timing.penUpAt, now.trimStartedAtNs);
+            trimEnd = at(timing.penUpAt, now.trimEndedAtNs);
+            if (syncStart.isValid()) {
+                syncShownHold = ms(now.syncShownHoldNs);
+            }
+        }
+    }
+    {
+        static const char* const arrivalNames[] = { "natronStrokeArrivalsStarted", "natronStrokeArrivalsRunning", "natronStrokeArrivalsInFlight", "natronStrokeArrivalsReady", "natronStrokeArrivalsRefused" };
+        static_assert(sizeof(arrivalNames) / sizeof(arrivalNames[0]) == Implementation::StrokeTiming::eArrivalOutcomes, "a name per outcome");
+        for (int outcome = 0; outcome < Implementation::StrokeTiming::eArrivalOutcomes; ++outcome) {
+            setProperty(arrivalNames[outcome], timing.begun ? QVariant::fromValue<qulonglong>(timing.arrivals[outcome]) : QVariant());
+        }
+    }
+    setProperty("natronPenDownPressToHandlerMs", pressToHandler);
+    setProperty("natronPenDownHandlerReturnedMs", handlerReturned);
+    setProperty("natronPenUpSyncShownHoldMs", syncShownHold);
+    setProperty("natronStrokeFirstPaintQueuedMs", firstQueued);
+    setProperty("natronStrokeFirstPaintStartedMs", firstStarted);
+    setProperty("natronStrokeFirstPaintSubmittedMs", firstSubmitted);
+    setProperty("natronStrokeFirstHandOff", firstHandOff);
+    setProperty("natronStrokeFinalPaintQueuedMs", finalQueued);
+    setProperty("natronStrokeFinalPaintStartedMs", finalStarted);
+    setProperty("natronStrokeFinalPaintEndedMs", finalEnded);
+    setProperty("natronStrokeFinalEvaluateMs", finalEvaluate);
+    setProperty("natronStrokeFinalLayHostMs", finalLayHost);
+    setProperty("natronStrokeFinalLayDeviceMs", finalLayDevice);
+    setProperty("natronStrokeFinalSyncHeldMs", finalSyncHeld);
+    setProperty("natronStrokeFinalComposeMs", finalCompose);
+    setProperty("natronStrokeFinalHandOff", finalHandOff);
+    setProperty("natronStrokeFinalDeliveryPublishedMs", finalPublished);
+    setProperty("natronStrokeFinalDeliveryWrittenMs", finalWritten);
+    setProperty("natronPenUpFinalDeliverySeq", finalSequence);
+    setProperty("natronPenUpFinalDeliveryWrittenMs", finalSequenceWritten);
+    setProperty("natronPenUpFinalDeliveryFrameMs", finalSequenceFrame);
+    setProperty("natronPenUpNonFinalHandOffMs", nonFinalHandOff);
+    setProperty("natronPenUpCatchUpPaintMs", catchUpPaint);
+    setProperty("natronStrokeFinalWorkEndedMs", finalWorkEnded);
+    setProperty("natronStrokeFinalCompletionMs", finalCompletion);
+    setProperty("natronPenUpLastArrivalTakenMs", arrivalTaken);
+    setProperty("natronPenUpLastArrivalStartedFrame", arrivalStartedFrame);
+    setProperty("natronStrokeFirstPaintDabs", firstDabs);
+    setProperty("natronStrokeFirstPaintDabMisses", firstDabMisses);
+    setProperty("natronStrokeFirstPaintDabsWithoutPages", firstDabsWithoutPages);
+    setProperty("natronStrokeFirstPaintEmptyBatches", firstEmptyBatches);
+    setProperty("natronStrokeFirstPaintSubmits", firstSubmits);
+    setProperty("natronPenUpHostTexelsChanged", hostChanged);
+    setProperty("natronPenUpToChangedHostFrameMs", toChangedHost);
+    setProperty("natronPenUpToFinalPixelsFrameMs", toFinalPixels);
+    setProperty("natronPenUpToFinalDeviceFrameMs", toDevice);
+    setProperty("natronPenUpToHostFrameMs", toHost);
+    setProperty("natronPenUpToIdleMs", toIdle);
+    setProperty("natronStrokeRefreshOverlaysMs", refreshOverlays);
+    setProperty("natronStrokeSyncStartMs", syncStart);
+    setProperty("natronStrokeSyncLandedMs", syncLanded);
+    setProperty("natronStrokeSyncRewrittenMs", syncRewritten);
+    setProperty("natronStrokeSyncPublishHostMs", syncPublishHost);
+    setProperty("natronStrokeBalanceMs", balance);
+    setProperty("natronStrokeBalanceEvictedPages", balanceEvicted);
+    setProperty("natronStrokeTrimStartMs", trimStart);
+    setProperty("natronStrokeTrimEndMs", trimEnd);
+    setProperty("natronStrokeFirstEvaluateMs", firstEvaluate);
+    setProperty("natronStrokeFirstLayHostMs", firstLayHost);
+    setProperty("natronStrokeFirstLayDeviceMs", firstLayDevice);
+    setProperty("natronStrokeFirstSyncHeldMs", firstSyncHeld);
+    setProperty("natronStrokeFirstComposeMs", firstCompose);
+    setProperty("natronStrokeFinalCompletionEndedMs", finalCompletionEnded);
+    setProperty("natronPenUpHandlerMs", penUpHandler);
+    setProperty("natronStrokePaints", strokePaints);
+    setProperty("natronStrokePaintMaxMs", strokePaintMax);
+    setProperty("natronPenUpPaints", penUpPaints);
+    setProperty("natronPenUpPaintMaxMs", penUpPaintMax);
+    setProperty("natronPenUpPaintTotalMs", penUpPaintTotal);
+    setProperty("natronStrokeMainEvents", strokeMainEvents);
+    setProperty("natronStrokeMainBusyMs", strokeMainBusy);
+    setProperty("natronStrokeMainLongest", strokeMainLongest);
+    setProperty("natronPenUpMainEvents", penUpMainEvents);
+    setProperty("natronPenUpMainBusyMs", penUpMainBusy);
+    setProperty("natronPenUpMainLongest", penUpMainLongest);
+}
+
+void
+SceneViewport::countHostTexelsChanged(bool count)
+{
+    LivePaintGl::setCountHostTexelsChanged(count);
 }
 
 void
@@ -15081,6 +15677,7 @@ SceneViewport::startBackgroundFrame()
         const SceneViewportRenderer::DrawFilterStats finishedStats = imp->renderer.getDrawFilterStats();
         finished.absorbed = finishedStats.absorbed;
         finished.tookInLoad = (finishedStats.absorbedLoadEdits != loadEditsBefore);
+        finished.live = imp->renderer.getLiveStamp();
         const auto done = [this, rendered, converged, fence, generation, finished, startMs, costMs, passes, fillCompleteAtStart]() {
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
@@ -19417,6 +20014,7 @@ SceneViewport::initializeGL()
 {
     // How many contexts the widget was initialised in: a dock or split that recreates it adds one.
     setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
+    setProperty("natronGlSwapInterval", context()->format().swapInterval());
     GLContextLoss::watch(this, [this]() {
         _imp->releaseGLResources(context());
     });
@@ -19488,7 +20086,25 @@ SceneViewport::paintGL()
     // Every exit counts, as a frame with queued patches may leave early.
     struct StrokeFrameNote {
         SceneViewport::Implementation* imp;
-        ~StrokeFrameNote() { imp->strokeTiming.noteFrame(imp->renderer.getLivePatchUploadCount()); }
+        Implementation::StrokeTiming::Clock::time_point start = Implementation::StrokeTiming::Clock::now();
+        ~StrokeFrameNote()
+        {
+            imp->strokeTiming.notePaint(std::chrono::duration<double, std::milli>(Implementation::StrokeTiming::Clock::now() - start).count());
+            // A render-thread frame carries what its render wrote, which a later frame may already
+            // have added to; another renderer's frame is drawn in this paint.
+            const bool framed = imp->usesRenderThread && (imp->renderer.getActiveRendererId() == kRenderDelegateStormId);
+            SceneViewportRenderer::LiveStamp live = imp->strokeTiming.lastStamp;
+            if (!framed) {
+                live = imp->renderer.getLiveStamp();
+            } else if (imp->frontFrame) {
+                live = imp->frontFrame->live;
+            }
+            const quint64 finalBefore = imp->strokeTiming.lastStamp.finalSequence;
+            imp->strokeTiming.noteFrame(live);
+            if (live.finalSequence && (live.finalSequence != finalBefore)) {
+                LivePaintFeed::instance().noteFinalShown(live.finalSequence);
+            }
+        }
     } strokeFrameNote { _imp.get() };
     NodeCreationStageLog::Scope creationStage("sceneViewportPaint");
     _imp->refreshEditedPivot();
@@ -20833,6 +21449,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     if (_imp->button == Qt::NoButton) {
         highlightHandleAt(pos);
         hoverMoved(pos);
+        maybePreparePaint();
         QOpenGLWidget::mouseMoveEvent(e);
 
         return;
@@ -21036,16 +21653,64 @@ SceneViewport::beginPaint(const QPointF& pos,
     camera.farClip = pose.farClip;
     const double u = pos.x() / std::max(1, width());
     const double v = 1. - pos.y() / std::max(1, height());
+    const Implementation::StrokeTiming::Clock::time_point inputAt = Implementation::StrokeTiming::Clock::now();
+    MainThreadEventProbe::arm();
     if (!effect->getViewInteract()->penDown(camera, w, h, u, v, pressure, timestamp, _imp->frame)) {
         return false;
     }
     _imp->paintNode = node;
     _imp->painting = true;
-    _imp->strokeTiming.begin(_imp->renderer.getLivePatchUploadCount());
+    _imp->strokeTiming.begin(_imp->renderer.getLivePatchUploadCount(), _imp->renderer.getLiveStrokeDeliveryCount(),
+                             _imp->renderer.getLiveStamp().laidFromNs, inputAt);
     publishStrokeTiming(false);
     schedulePaintRefresh();
 
     return true;
+}
+
+void
+SceneViewport::maybePreparePaint()
+{
+    NodePtr node;
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    const RotoPaintInteractPtr paint = effect ? effect->getPaintInteract() : RotoPaintInteractPtr();
+    const NodePtr previous = _imp->prepareNode.lock();
+    const bool brush = paint && isPaintBrushTool(paint->selectedTool);
+    if (previous && ((previous != node) || !brush)) {
+        if (TexturePaintBase* last = dynamic_cast<TexturePaintBase*>(previous->getEffectInstance().get())) {
+            last->cancelPaintPrepare();
+        }
+        _imp->prepareNode.reset();
+        _imp->prepareTool = -1;
+        _imp->prepareCameraTimer->stop();
+    }
+    if (!brush || !_imp->cursorInside || _imp->painting || (effect->getPaintModel() != TexturePaintBase::ePaintModelDirect)) {
+        return;
+    }
+    const qreal dpr = devicePixelRatio();
+    SceneViewportRenderer::CameraPose pose;
+    if (!_imp->renderer.getViewPose(std::max(1, int(width() * dpr)), std::max(1, int(height() * dpr)), &pose)) {
+        return;
+    }
+    SceneRaster::ExplicitCamera camera;
+    std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, camera.cameraToWorld);
+    camera.viewHeight = pose.viewHeight;
+    camera.aspect = pose.aspect;
+    camera.orthographic = pose.orthographic;
+    camera.nearClip = pose.nearClip;
+    camera.farClip = pose.farClip;
+    const int tool = (int)paint->selectedTool;
+    if ((_imp->prepareNode.lock() == node) && (_imp->prepareTool == tool)) {
+        if (!USDTexturePaintInteract::sameCamera(camera, _imp->prepareCamera)) {
+            _imp->prepareCameraTimer->start();
+        }
+
+        return;
+    }
+    _imp->prepareNode = node;
+    _imp->prepareTool = tool;
+    _imp->prepareCamera = camera;
+    effect->requestPaintPrepare(camera, _imp->frame, ViewIdx(0));
 }
 
 void
@@ -21058,10 +21723,11 @@ SceneViewport::continuePaint(const QPointF& pos,
     if (!_imp->painting || !effect) {
         return;
     }
+    const Implementation::StrokeTiming::Clock::time_point inputAt = Implementation::StrokeTiming::Clock::now();
     const double u = pos.x() / std::max(1, width());
     const double v = 1. - pos.y() / std::max(1, height());
     (void)effect->getViewInteract()->penMotion(u, v, pressure, timestamp);
-    _imp->strokeTiming.noteMove();
+    _imp->strokeTiming.noteMove(inputAt);
     schedulePaintRefresh();
 }
 
@@ -21076,13 +21742,19 @@ SceneViewport::endPaint()
     _imp->tabletPainting = false;
     _imp->paintNode.reset();
     if (painting) {
+        _imp->strokeTiming.mainDuringStroke = MainThreadEventProbe::report();
+        MainThreadEventProbe::arm(kPenUpProbeSpanMs);
         _imp->strokeTiming.active = false;
-        _imp->strokeTiming.notePenUp();
+        _imp->strokeTiming.notePenUp(_imp->renderer.getLiveHostTexelsChanged());
         publishStrokeTiming(true);
     }
     if (painting && effect) {
+        const Implementation::StrokeTiming::Clock::time_point penUpAt = Implementation::StrokeTiming::Clock::now();
         (void)effect->getViewInteract()->penUp();
+        const Implementation::StrokeTiming::Clock::time_point refreshAt = Implementation::StrokeTiming::Clock::now();
+        _imp->strokeTiming.penUpHandlerMs = std::chrono::duration<double, std::milli>(refreshAt - penUpAt).count();
         refreshPaintOverlays();
+        _imp->strokeTiming.refreshOverlaysMs = std::chrono::duration<double, std::milli>(Implementation::StrokeTiming::Clock::now() - refreshAt).count();
     }
 }
 
@@ -21747,6 +22419,9 @@ SceneViewport::wheelEvent(QWheelEvent* e)
 bool
 SceneViewport::event(QEvent* e)
 {
+    if ((e->type() == QEvent::MouseButtonPress) || (e->type() == QEvent::TabletPress)) {
+        _imp->strokeTiming.pressEventAt = Implementation::StrokeTiming::Clock::now();
+    }
     if ((e->type() == QEvent::Move) && _imp->paintsHeld) {
         _imp->composeAreaOwed = true;
     }

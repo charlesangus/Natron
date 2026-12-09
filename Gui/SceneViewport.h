@@ -291,6 +291,36 @@ public:
     QString getLivePaintRung() const;
     // Texture levels read back to the host to rebuild mip levels under live paint.
     quint64 getLivePatchReadbacks() const;
+    // The live paint deliveries written so far: composed on the device, and in host memory.
+    quint64 getLiveDeviceDeliveryCount() const;
+    quint64 getLiveHostDeliveryCount() const;
+    // Of those, the ones that carried a stroke's paint as it was drawn, as LivePaintGl counts them.
+    quint64 getLiveStrokeDeliveryCount() const;
+    // steady_clock nanoseconds when a stroke's last publish was last written here, or 0.
+    quint64 getLiveLastDeliveryWrittenAtNs() const;
+    // The LivePaintFeed::Delivery::finalSequence last written here and when, or 0.
+    quint64 getLiveFinalSequence() const;
+    quint64 getLiveFinalWrittenAtNs() const;
+    // The deliveries written here that brought texels laid since the publish before them.
+    quint64 getLiveLaidDeliveryCount() const;
+    // The texels host deliveries changed while LivePaintGl counts them, and when one last did, or 0.
+    quint64 getLiveHostTexelsChanged() const;
+    quint64 getLiveHostTexelsChangedAtNs() const;
+
+    // The counters above that a frame carries, as of its render.
+    struct LiveStamp {
+        quint64 uploads = 0;
+        quint64 deviceDeliveries = 0;
+        quint64 hostDeliveries = 0;
+        quint64 strokeDeliveries = 0;
+        quint64 hostTexelsChanged = 0;
+        quint64 finalSequence = 0;
+        quint64 laidDeliveries = 0;
+        // The greatest LivePaintFeed::Delivery::laidFromNs written here, or 0: the frame shows every
+        // input the paint read before that steady_clock moment.
+        quint64 laidFromNs = 0;
+    };
+    LiveStamp getLiveStamp() const;
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
@@ -2063,6 +2093,13 @@ public:
     Q_INVOKABLE void refreshPaintCounters();
 
     /**
+     * @brief For paint benchmarks: whether the views compare the host texels live paint writes with
+     * what their textures held, for natronPenUpHostTexelsChanged. Each comparison reads the texture
+     * back and stalls the frame. Main thread.
+     **/
+    Q_INVOKABLE void countHostTexelsChanged(bool count);
+
+    /**
      * @brief Returns the process' VmRSS in kB before and after malloc_trim(0) as rssBeforeKb and
      * rssAfterKb, and publishes them as natronRssBeforeTrimKb and natronRssAfterTrimKb. Main thread.
      * For paint benchmarks only: the trim stalls the main thread, which the measure needs, since
@@ -2377,6 +2414,13 @@ private:
      * when no node is painted or its tool is not a brush.
      **/
     bool beginPaint(const QPointF& pos, double pressure, double timestamp);
+
+    /**
+     * @brief With a brush picked and the cursor over the view, asks the Direct painted node to ready
+     * a pen-down through the view's camera; once the camera stops moving, to draw its depth map again.
+     * Another painted node, or a tool that is no brush, cancels what was asked of the last one.
+     **/
+    void maybePreparePaint();
 
     void continuePaint(const QPointF& pos, double pressure, double timestamp);
 

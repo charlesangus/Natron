@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -718,6 +719,9 @@ struct PaintMemoryState {
     // and goes round again for those that came meanwhile.
     std::atomic<bool> balancing { false };
     std::atomic<bool> rebalance { false };
+    std::atomic<std::uint64_t> balanceNs { 0 };
+    std::atomic<std::uint64_t> pagesEvicted { 0 };
+    std::atomic<std::uint64_t> versionsDropped { 0 };
     std::mutex versionsMutex;
     std::shared_ptr<const PaintMemory::Versions> versions = std::make_shared<PaintMemory::Versions>();
 
@@ -813,7 +817,9 @@ PaintMemory::balance(std::string* error)
             return true;
         }
         state.rebalance.store(false);
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         const bool balanced = balanceOnce(error);
+        state.balanceNs.fetch_add((std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
         state.balancing.store(false);
         if (!balanced) {
             return false;
@@ -821,6 +827,18 @@ PaintMemory::balance(std::string* error)
     }
 
     return true;
+}
+
+PaintMemory::BalanceStats
+PaintMemory::balanceStats()
+{
+    const PaintMemoryState& state = paintMemory();
+    BalanceStats stats;
+    stats.ns = state.balanceNs.load(std::memory_order_relaxed);
+    stats.pagesEvicted = state.pagesEvicted.load(std::memory_order_relaxed);
+    stats.versionsDropped = state.versionsDropped.load(std::memory_order_relaxed);
+
+    return stats;
 }
 
 bool
@@ -841,12 +859,14 @@ PaintMemory::balanceOnce(std::string* error)
         const std::size_t excessPages = (resident - limit + TexelPages::kPageBytes - 1) / TexelPages::kPageBytes;
         const std::vector<TexelPages::PagePtr> victims = pages->takeColdest(excessPages, versionUsed);
         if (!victims.empty()) {
+            paintMemory().pagesEvicted.fetch_add(victims.size(), std::memory_order_relaxed);
             if (!TexelPages::Budget::evict(victims, error)) {
                 return false;
             }
             continue;
         }
         if (version && versions.dropColdest && versions.dropColdest()) {
+            paintMemory().versionsDropped.fetch_add(1, std::memory_order_relaxed);
             continue;
         }
 
@@ -970,6 +990,15 @@ TexelPages::read(const PageKey& key,
 } // TexelPages::read
 
 bool
+TexelPages::isUnwritten(const PageKey& key) const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    const std::map<PageKey, Implementation::Entry>::const_iterator it = _imp->entries.find(key);
+
+    return (it == _imp->entries.end()) || !it->second.painted;
+}
+
+bool
 TexelPages::write(const PageKey& key,
                   const PageData& page,
                   std::string* error)
@@ -1039,6 +1068,26 @@ TexelPages::restore(const std::vector<Snapshot>& snapshots,
             _imp->setPainted(snap.key, snap.page);
         }
     }
+
+    return _imp->budget->balance(error);
+}
+
+bool
+TexelPages::snapshotOf(const PageKey& key,
+                       const PageData& page,
+                       Snapshot* snapshot,
+                       std::string* error)
+{
+    if ((page.rgba.size() != (std::size_t)kPageTexels * 4) || (page.touched.size() != (std::size_t)kPageTexels)) {
+        return fail(error, "A paint page is malformed.");
+    }
+    if (_imp->texelsOf(key).isNull()) {
+        return fail(error, "A paint page lies outside its tile.");
+    }
+    std::vector<GfHalf> halves;
+    toHalves(page, &halves);
+    snapshot->key = key;
+    snapshot->page = makePage(_imp->budget, _imp->spill, false, std::move(halves));
 
     return _imp->budget->balance(error);
 }

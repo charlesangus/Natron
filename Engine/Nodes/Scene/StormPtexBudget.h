@@ -152,6 +152,35 @@ public:
     // The levels read back to the host to rebuild mip levels below them, which happens only where the
     // context cannot run the GPU pass. Any thread.
     uint64_t readbacks() const;
+    // The deliveries written without failing: those composed on the device, and those in host memory.
+    // Any thread.
+    uint64_t deviceDeliveries() const;
+    uint64_t hostDeliveries() const;
+    // Of those, the ones that carried a stroke's paint as it was drawn: neither a stroke's last
+    // delivery taken after it ended nor host texels published after it. Any thread.
+    uint64_t strokeDeliveries() const;
+    // steady_clock nanoseconds since its epoch when a stroke's last publish was last written, or 0.
+    // Any thread.
+    uint64_t lastDeliveryWrittenAtNs() const;
+    // The LivePaintFeed::Delivery::finalSequence last written, and steady_clock nanoseconds since
+    // its epoch when it was, or 0. Any thread.
+    uint64_t lastFinalSequence() const;
+    uint64_t lastFinalWrittenAtNs() const;
+    // The deliveries written that brought texels laid since the publish before them. Any thread.
+    uint64_t laidDeliveries() const;
+    // The greatest LivePaintFeed::Delivery::laidFromNs of those, or 0. Any thread.
+    uint64_t laidFromNs() const;
+
+    /**
+     * @brief Whether every context compares the host texels it writes with what the texture held,
+     * reading the texture back first, which stalls the context: for tests and benches only.
+     **/
+    static void setCountHostTexelsChanged(bool count);
+    static bool countsHostTexelsChanged();
+    // The texels host deliveries changed while counting, and steady_clock nanoseconds since its epoch
+    // when one last did, or 0. Any thread.
+    uint64_t hostTexelsChanged() const;
+    uint64_t hostTexelsChangedAtNs() const;
 
     struct Implementation;
 

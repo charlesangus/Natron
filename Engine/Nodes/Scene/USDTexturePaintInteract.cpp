@@ -172,9 +172,11 @@ nearlyEqual(double a,
     return std::abs(a - b) <= 1e-9 * std::max(1., std::max(std::abs(a), std::abs(b)));
 }
 
+} // anonymous namespace
+
 bool
-sameCamera(const SceneRaster::ExplicitCamera& a,
-           const SceneRaster::ExplicitCamera& b)
+USDTexturePaintInteract::sameCamera(const SceneRaster::ExplicitCamera& a,
+                                    const SceneRaster::ExplicitCamera& b)
 {
     for (int i = 0; i < 16; ++i) {
         if (!nearlyEqual(a.cameraToWorld[i], b.cameraToWorld[i])) {
@@ -185,7 +187,30 @@ sameCamera(const SceneRaster::ExplicitCamera& a,
     return nearlyEqual(a.viewHeight, b.viewHeight) && nearlyEqual(a.aspect, b.aspect) && (a.orthographic == b.orthographic)
         && nearlyEqual(a.nearClip, b.nearClip) && nearlyEqual(a.farClip, b.farClip);
 }
-} // anonymous namespace
+
+bool
+USDTexturePaintInteract::isPaintBrushTool(int tool)
+{
+    return isBrushTool((RotoToolEnum)tool);
+}
+
+RotoLayerPtr
+USDTexturePaintInteract::wouldReuseSession(const SceneRaster::ExplicitCamera& camera) const
+{
+    const RotoLayerPtr session = _session.lock();
+    const RotoPaintInteractPtr paint = _node->getPaintInteract();
+    if (!session || !paint) {
+        return RotoLayerPtr();
+    }
+    SceneRaster::ExplicitCamera sessionCamera;
+    const bool sameView = TexturePaintBase::getSessionCamera(session, &sessionCamera) && sameCamera(sessionCamera, camera);
+    const bool sameModel = TexturePaintBase::getSessionPaintModel(session) == _node->getPaintModel();
+    if (!sameView || !sameModel || ((int)paint->selectedTool != _sessionTool) || !acceptsStrokes(session)) {
+        return RotoLayerPtr();
+    }
+
+    return session;
+}
 
 USDTexturePaintInteract::USDTexturePaintInteract(TexturePaintBase* node)
     : _node(node)
@@ -271,15 +296,9 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
     // Before anything changes the node's hash, a new session included: the textures keep the
     // address renderers loaded.
     const bool froze = _node->freezeStroke();
-    RotoLayerPtr session = _session.lock();
-    if (session) {
-        SceneRaster::ExplicitCamera sessionCamera;
-        const bool sameView = TexturePaintBase::getSessionCamera(session, &sessionCamera) && sameCamera(sessionCamera, camera);
-        const bool sameModel = TexturePaintBase::getSessionPaintModel(session) == _node->getPaintModel();
-        if (!sameView || !sameModel || ((int)paint->selectedTool != _sessionTool) || !acceptsStrokes(session)) {
-            (void)closeSession(time);
-            session.reset();
-        }
+    RotoLayerPtr session = wouldReuseSession(camera);
+    if (!session && _session.lock()) {
+        (void)closeSession(time);
     }
     if (!session) {
         session = _node->addSession(camera);

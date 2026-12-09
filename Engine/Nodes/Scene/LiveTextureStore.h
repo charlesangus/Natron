@@ -458,6 +458,19 @@ public:
     bool thaw(const Node* node);
 
     /**
+     * @brief As thaw(), but the textures of the frozen hash stay held for rewriteHeld() and
+     * out of eviction until unpin(), and prepare() waits for unpin() before it serves them, as
+     * they lag the node's render until then. A node pinned again before unpin() keeps one pin
+     * per call, with what the latest one froze.
+     **/
+    bool thawPinned(const Node* node);
+    // Drops one pin of thawPinned(). Returns whether every rewrite of the pin was written in full;
+    // true when node holds no pin.
+    bool unpin(const Node* node);
+    // Whether node holds a pin.
+    bool isPinned(const Node* node) const;
+
+    /**
      * @brief The stored textures of node's frozen hash showing tile at frame, with untiled its
      * single textures too, that rewriteFrozen() would write; those in shared memory are left out.
      **/
@@ -500,6 +513,14 @@ public:
                               const RectI& rect,
                               const TexelRender& render,
                               const Rewritten& rewritten = Rewritten());
+    // As rewriteFrozen() while node is frozen, and for the textures its thawPinned() holds after.
+    std::size_t rewriteHeld(const Node* node,
+                            double frame,
+                            int tile,
+                            bool untiled,
+                            const RectI& rect,
+                            const TexelRender& render,
+                            const Rewritten& rewritten = Rewritten());
 
 private:
     LiveTextureStore();
@@ -577,6 +598,20 @@ private:
         std::set<std::string> targets;
     };
     std::map<const Node*, Frozen> _frozen;
+    // What thawPinned() kept of _frozen, and how many pins each holds.
+    std::map<const Node*, Frozen> _pins;
+    std::map<const Node*, int> _pinCounts;
+    // Signalled under _mutex when a pin goes.
+    std::condition_variable _unpinned;
+    // Rewrites in held, or with none in _frozen while node is frozen and in _pins after.
+    std::size_t rewriteLocked(std::map<const Node*, Frozen>* held,
+                              const Node* node,
+                              double frame,
+                              int tile,
+                              bool untiled,
+                              const RectI& rect,
+                              const TexelRender& render,
+                              const Rewritten& rewritten);
     // Held while rewriteFrozen() writes.
     mutable std::mutex _rewriteMutex;
 };

@@ -143,6 +143,17 @@ RotoCurveContext::onLayerCreated(const RotoLayerPtr& layer)
 }
 
 void
+RotoCurveContext::notifyItemsAboutToChange(const std::list<RotoItemPtr>& items)
+{
+    NodePtr node = getNode();
+    EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+
+    if (effect) {
+        effect->onCurveItemsAboutToChange(items);
+    }
+}
+
+void
 RotoCurveContext::addHostItemKnob(const KnobIPtr& knob)
 {
     if (knob) {

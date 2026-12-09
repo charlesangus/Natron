@@ -121,7 +121,10 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
   - Natron Utility, Cycles and MoonRay render deep data. With another renderer
     chosen, the node is an error that names it.
   - MoonRay records every surface and every stretch of volume along the
-    camera ray; a volume's samples run from Z to a ZBack behind it. Its deep
+    camera ray; a volume's samples run from Z to a ZBack behind it. MoonRay
+    first merges neighbouring volume stretches of similar density, merging
+    more at a lower Volume Compression Res (`moonrayVolumeCompressionRes`,
+    default 10). Its deep
     output is the final frame only, sent once the last pass is done, and it is
     never denoised. Natron first splits each volume sample at the depths of
     the surfaces inside it, then compacts each pixel's samples: surface

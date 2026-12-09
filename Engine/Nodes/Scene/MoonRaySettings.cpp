@@ -204,6 +204,7 @@ make()
         s.engineDefault = true;
         add("deep", s);
     }
+    add("deep", sceneVariable("deep_vol_compression_res", "volumeCompressionRes", "How finely a volume's deep samples are kept apart along each camera ray: a stretch of volume starts a new deep sample once its density has changed by more than the strongest density in the ray divided by this. Lower merges more volume samples and gives smaller deep images, with a coarser fall-off of density inside the volume; higher keeps more. 10 is MoonRay's own default. It changes deep output only.", VtValue(10), 1, 100));
     add("deep", hostSetting(kHydraDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; over this, the two neighbouring samples closest in depth merge until the pixel fits. 0 keeps as many as the pixel has.", VtValue(0), 0, 32));
     add("deep", hostSetting(kHydraDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f), 0, 1));
     add("deep", hostSetting(kHydraDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Once the samples in front, surfaces and volumes alike, have built up this much alpha, the samples of the deep output behind them are dropped. 1 drops none.", VtValue(1.f), 0, 1));

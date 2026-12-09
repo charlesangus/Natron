@@ -1630,6 +1630,126 @@ TEST_F(PasteFixture, EachPastedVersionBakesToItsOwnFile)
     }
 }
 
+TEST_F(PasteFixture, TheDefaultDevelopOfAnImageWithNoTakeReadsTheImage)
+{
+    const std::string source = writePng("src.png");
+    std::string file;
+    ASSERT_EQ(std::string(), writeDefaultDevelop(source, std::string(), &file));
+    ASSERT_TRUE(std::filesystem::exists(file)) << file;
+    EXPECT_NE(folder, std::filesystem::path(file).parent_path().string());
+    EXPECT_FALSE(std::filesystem::exists(source + ".v001.ntpz"));
+
+    ASSERT_TRUE(getApp()->loadProject(file) != nullptr);
+    EXPECT_EQ(std::vector<std::string>(1, source), readerFiles());
+    ASSERT_TRUE(getApp()->resetProject());
+    EXPECT_TRUE(std::filesystem::remove(file));
+}
+
+TEST_F(PasteFixture, TheDefaultDevelopPastesWithItsImageGiven)
+{
+    const std::string source = writePng("src.png");
+    const std::string elsewhere = writePng("elsewhere.png");
+    const std::string a = writePng("a.png");
+    const std::string b = writePng("b.png");
+    const std::int64_t sourceId = addImage("src.png");
+    const std::int64_t aId = addImage("a.png");
+    const std::int64_t bId = addImage("b.png");
+    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", std::string(), nullptr));
+
+    QTemporaryDir templateDir;
+    ASSERT_TRUE(templateDir.isValid());
+    const std::string templatePath = templateDir.path().toStdString() + "/baked.ntpz";
+    {
+        ProjectPtr project = getApp()->getProject();
+        CreateNodeArgs readArgs(PLUGINID_NATRON_READ, project);
+        NodePtr read = getApp()->createNode(readArgs);
+        CreateNodeArgs writeArgs(PLUGINID_NATRON_WRITE, project);
+        writeArgs.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+        writeArgs.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        NodePtr bake = getApp()->createNode(writeArgs);
+        CreateNodeArgs outArgs(PLUGINID_NATRON_RENDEROUTPUT, project);
+        NodePtr output = getApp()->createNode(outArgs);
+        ASSERT_TRUE(read && bake && output);
+        dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get())->setValue(elsewhere);
+        bake->setOutputFilesForWriter(elsewhere + ".v001.develop.exr");
+        KnobBool* readBack = dynamic_cast<KnobBool*>(bake->getKnobByName(kNatronWriteParamReadBack).get());
+        ASSERT_TRUE(readBack != nullptr);
+        readBack->setValue(true);
+        ASSERT_TRUE(bake->connectInput(read, 0));
+        ASSERT_TRUE(output->connectInput(bake, 0));
+        ASSERT_TRUE(isBakeWrite(bake));
+        QString saved;
+        ASSERT_TRUE(project->saveProject(templateDir.path() + QString::fromUtf8("/"), QString::fromUtf8("baked.ntpz"), &saved));
+        ASSERT_TRUE(getApp()->resetProject());
+    }
+
+    std::string file;
+    ASSERT_EQ(std::string(), writeDefaultDevelop(source, templatePath, &file));
+    ASSERT_TRUE(getApp()->loadProject(file) != nullptr);
+    EXPECT_EQ(std::vector<std::string>(1, source), readerFiles());
+    EXPECT_EQ(source + ".v001.develop.exr", bakeFileIn(getApp()));
+    ASSERT_TRUE(getApp()->resetProject());
+
+    std::vector<PasteDevelopTarget> targets;
+    targets.push_back(target(aId));
+    targets.push_back(target(bId));
+    PasteDevelopBatch batch;
+    ASSERT_EQ(std::string(), pasteDevelop(*catalog, file, targets, &batch, source));
+    EXPECT_TRUE(batch.skipped.empty());
+    ASSERT_EQ(2u, batch.versions.size());
+    EXPECT_EQ(a + ".v002.ntpz", batch.versions[0].take.format());
+    EXPECT_EQ(b + ".v001.ntpz", batch.versions[1].take.format());
+
+    const std::string images[] = { a, b };
+    const std::string bakes[] = { a + ".v002.develop.exr", b + ".v001.develop.exr" };
+    for (std::size_t i = 0; i < 2; ++i) {
+        const std::string take = batch.versions[i].take.format();
+        ASSERT_TRUE(getApp()->loadProject(take) != nullptr) << take;
+        EXPECT_EQ(std::vector<std::string>(1, images[i]), readerFiles()) << take;
+        EXPECT_EQ(bakes[i], bakeFileIn(getApp())) << take;
+    }
+    EXPECT_FALSE(std::filesystem::exists(source + ".v001.ntpz"));
+    bool hasRow = true;
+    latestVersion(sourceId, "", &hasRow);
+    EXPECT_FALSE(hasRow);
+
+    for (const std::string& bake : bakes) {
+        touch(bake);
+    }
+    ASSERT_TRUE(getApp()->resetProject());
+    std::vector<std::string> problems;
+    ASSERT_EQ(std::string(), undoPaste(*catalog, batch, &problems));
+    EXPECT_TRUE(problems.empty());
+    EXPECT_FALSE(std::filesystem::exists(a + ".v002.ntpz"));
+    EXPECT_FALSE(std::filesystem::exists(b + ".v001.ntpz"));
+    for (const std::string& bake : bakes) {
+        EXPECT_TRUE(std::filesystem::exists(bake)) << bake;
+    }
+    EXPECT_TRUE(std::filesystem::remove(file));
+}
+
+TEST_F(PasteFixture, ATemporaryDevelopWithoutItsImageIsRefused)
+{
+    const std::string source = writePng("src.png");
+    const std::string a = writePng("a.png");
+    addImage("src.png");
+    const std::int64_t aId = addImage("a.png");
+    std::string file;
+    ASSERT_EQ(std::string(), writeDefaultDevelop(source, std::string(), &file));
+
+    {
+        PhotoDevelopPaste paste(*catalog, file, std::vector<PasteDevelopTarget>(1, target(aId)));
+        EXPECT_NE(std::string::npos, paste.error().find("is not a take of an image beside it"));
+        EXPECT_FALSE(paste.step());
+        EXPECT_TRUE(paste.batch().versions.empty());
+    }
+    PasteDevelopBatch batch;
+    EXPECT_NE(std::string::npos, pasteDevelop(*catalog, file, std::vector<PasteDevelopTarget>(1, target(aId)), &batch).find("is not a take of an image beside it"));
+    EXPECT_TRUE(batch.versions.empty());
+    EXPECT_FALSE(std::filesystem::exists(a + ".v001.ntpz"));
+    EXPECT_TRUE(std::filesystem::remove(file));
+}
+
 TEST_F(PasteFixture, NeverReplacesAVersionAheadOfTheCatalog)
 {
     const std::string source = writePng("src.png");

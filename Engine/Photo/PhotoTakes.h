@@ -113,6 +113,14 @@ extern const char* const kPhotoTemplateImagePlaceholder;
 /// the Read's otherwise. Saves nothing. Call from the main thread.
 std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath);
 
+/// Writes the develop a take of imagePath would start from (buildTakeGraph with templatePath, empty
+/// for the built-in take) as a new project file in the temporary folder, for a develop copied from
+/// an image that has no take. The file is not beside the image, so it is pasted with the image
+/// given explicitly (PhotoDevelopPaste's sourceImage); the caller removes it. *outPath receives
+/// its path. Builds in a scratch app instance, so the user's open project is untouched. Call from
+/// the main thread.
+std::string writeDefaultDevelop(const std::string& imagePath, const std::string& templatePath, std::string* outPath);
+
 /// Creates the first version of a take of imagePath: the template project at templatePath (empty
 /// builds Read, RenderOutput with an empty purpose, and Viewer) with its Read nodes re-pointed at
 /// the image, saved as take.format() with version 1. The Read nodes re-pointed are those whose
@@ -225,7 +233,12 @@ struct PasteDevelopBatch {
 class PhotoDevelopPaste {
 public:
     /// Loads sourceTakeFile into a project of its own; the targets are read from catalog by step().
-    PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets);
+    /// An empty sourceImage takes the source image from sourceTakeFile's name, which must be a take
+    /// beside its image (parseTakeProjectFile). Otherwise sourceTakeFile may lie anywhere (as
+    /// writeDefaultDevelop's file does), its Reads of sourceImage are the ones re-pointed, and no
+    /// target is skipped as the source take.
+    PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets,
+                      const std::string& sourceImage = std::string());
     ~PhotoDevelopPaste();
     PhotoDevelopPaste(const PhotoDevelopPaste&) = delete;
     PhotoDevelopPaste& operator=(const PhotoDevelopPaste&) = delete;
@@ -258,9 +271,9 @@ std::string recordPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch);
 
 /// PhotoDevelopPaste over every target, then recordPaste() of what was written, even when the
 /// paste stopped early. Returns the paste's error, else the recording's. *batch receives what was
-/// written. Call from the main thread.
+/// written. sourceImage is PhotoDevelopPaste's. Call from the main thread.
 std::string pasteDevelop(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets,
-                         PasteDevelopBatch* batch);
+                         PasteDevelopBatch* batch, const std::string& sourceImage = std::string());
 
 /// Takes a paste back: deletes each take file it wrote, never a bake file, and returns its take's
 /// catalog row to the highest version left on disk, or to the row as it was when no file is left,

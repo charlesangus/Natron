@@ -38,6 +38,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QDebug>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
 #include <QtCore/QItemSelectionModel>
@@ -411,6 +412,9 @@ struct PhotoLibraryPanel::Implementation {
     QString copiedFrom;
     std::string copiedDevelop;
     QString copiedDevelopFrom;
+    // Set when copiedDevelop is a temporary file of the default develop of an image with no take:
+    // the image it reads, which the paste is given as it cannot find it from the file's name.
+    std::string copiedDevelopImage;
     // Project loads and saves need the main thread, so the files are written here one target per
     // event-loop turn; only the catalog writes go to the job worker.
     std::unique_ptr<PhotoDevelopPaste> paste;
@@ -530,6 +534,8 @@ struct PhotoLibraryPanel::Implementation {
     void syncWrittenMetadata();
     void copyDevelop();
     void copyWrittenDevelop();
+    /// Forgets the copied develop, removing its file when it is a temporary one.
+    void dropCopiedDevelop();
     /// The latest version of the tile's take, or of an image tile's default take, as the catalog
     /// records it. False after reporting a catalog error; *found tells whether there is a take.
     bool takeOfTile(PhotoCatalog::ItemKind kind, std::int64_t id, TakeName* take, bool* found);
@@ -2155,6 +2161,37 @@ PhotoLibraryPanel::Implementation::copyWrittenDevelop()
     if (!takeOfTile(kind, id, &latest, &found)) {
         return;
     }
+    if (!found && (kind == PhotoCatalog::ItemKind::eImage)) {
+        std::string imagePath;
+        if (!succeeded(catalog->imagePath(id, &imagePath))) {
+            return;
+        }
+        const std::string templatePath = appPTR->getCurrentSettings()->getPhotoDefaultTemplate();
+        QString templateName = tr("Built-in Take");
+        if (!templatePath.empty()) {
+            templateName = QFileInfo(fromStd(templatePath)).fileName();
+            for (const PhotoTemplate& t : listPhotoTemplates()) {
+                if (t.path == templatePath) {
+                    templateName = fromStd(t.name);
+                    break;
+                }
+            }
+        }
+        std::string file;
+        const std::string error = writeDefaultDevelop(imagePath, templatePath, &file);
+        if (!error.empty()) {
+            showMessage(tr("Cannot copy the default develop of %1: %2").arg(name, fromStd(error)));
+            return;
+        }
+        dropCopiedDevelop();
+        copiedDevelop = file;
+        copiedDevelopImage = imagePath;
+        copiedDevelopFrom = name;
+        panel->setProperty("natronPhotoLibraryCopiedDevelop", fromStd(file));
+        showMessage(tr("Copied the default develop (%1)").arg(templateName));
+        updateState();
+        return;
+    }
     std::string file;
     if (found && QFileInfo::exists(fromStd(latest.format()))) {
         file = latest.format();
@@ -2163,11 +2200,23 @@ PhotoLibraryPanel::Implementation::copyWrittenDevelop()
         showMessage(tr("%1 has no develop to copy.").arg(name));
         return;
     }
+    dropCopiedDevelop();
     copiedDevelop = file;
     copiedDevelopFrom = name;
     panel->setProperty("natronPhotoLibraryCopiedDevelop", fromStd(file));
     showMessage(tr("Copied the develop of %1").arg(name));
     updateState();
+}
+
+void
+PhotoLibraryPanel::Implementation::dropCopiedDevelop()
+{
+    if (!copiedDevelopImage.empty() && !copiedDevelop.empty()) {
+        QFile::remove(fromStd(copiedDevelop));
+    }
+    copiedDevelop.clear();
+    copiedDevelopImage.clear();
+    copiedDevelopFrom.clear();
 }
 
 bool
@@ -2387,7 +2436,7 @@ PhotoLibraryPanel::Implementation::startPaste(const std::vector<PasteDevelopTarg
         updateState();
         return;
     }
-    paste.reset(new PhotoDevelopPaste(*catalog, copiedDevelop, targets));
+    paste.reset(new PhotoDevelopPaste(*catalog, copiedDevelop, targets, copiedDevelopImage));
     if (!paste->error().empty()) {
         const QString error = fromStd(paste->error());
         paste.reset();
@@ -2640,6 +2689,7 @@ void
 PhotoLibraryPanel::notifyGuiClosing()
 {
     closeLoupe();
+    _imp->dropCopiedDevelop();
 }
 
 PhotoLibraryPanel::~PhotoLibraryPanel()
@@ -2664,6 +2714,7 @@ PhotoLibraryPanel::~PhotoLibraryPanel()
         }
         _imp->paste.reset();
     }
+    _imp->dropCopiedDevelop();
 }
 
 PhotoCatalog*

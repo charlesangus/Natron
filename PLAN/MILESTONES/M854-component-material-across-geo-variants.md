@@ -20,7 +20,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Tasks
 
-- [ ] M854.P1.T1 — Match and bind across every geo variant, with per-variant caching and warnings, tests and UAT steps
+- [x] M854.P1.T1 — Match and bind across every geo variant, with per-variant caching and warnings, tests and UAT steps
   - size: L
   - files: `Engine/Nodes/Scene/USDComponentMaterial.{h,cpp}`, `Engine/Nodes/Scene/SceneLook.{h,cpp}` (if matching helpers move), `Tests/Scene/USDComponentMaterial_Test.cpp`, `Tests/Scene/ComponentBuilder_Test.cpp`, `Engine/Nodes/Scene/docs/USDComponentMaterial.md`
   - verify: ctest `USDComponentMaterial*`, `ComponentBuilder*`, `USDComponentOutput*`; GUI `Tests/gui/m586_component_builder.py`.
@@ -28,3 +28,4 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 ## Decisions
 
 - 2026-12-08 — Bug (not user error). Fix by matching every geo variant and binding the union (consultant option a: no format change, renderer-agnostic, publish independent of the Working Variant). Workaround until then: same GeoToUSD Path Prefix for every geo variant.
+- 2026-12-09 — Gate 48246085001 green bar the Roto abort flake (passed rerun); review round 1 (8 fixed); PR CI green; merged into feature/f43-usd-asset-pipeline (#640).

@@ -698,6 +698,72 @@ TEST_F(NativeZDefocusGpuTest, SlicesOutputMatchesTheCpu)
     expectParity(zdefocus, "slices, chromatic aberration");
 }
 
+// The Edge Split output over an aliased slanted edge, whose split shares the GPU finds as the CPU
+// does, under each split, at full and half size and under each edge mode.
+TEST_F(NativeZDefocusGpuTest, EdgeSplitOutputMatchesTheCpu)
+{
+    NodePtr zdefocus = makeCellDepthZDefocus(slantedCardDepths());
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputEdgeSplit)));
+
+    for (const char* split : { kZDefocusParamEdgeSplitOff, kZDefocusParamEdgeSplitSnap, kZDefocusParamEdgeSplitUnmix }) {
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(split)));
+        for (unsigned level : { 0u, 1u }) {
+            expectParity(zdefocus, std::string("edge split output, ") + split + ", level " + std::to_string(level), NULL, level);
+        }
+        for (const char* mode : { "black", "stretch" }) {
+            ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string(mode)));
+            expectParity(zdefocus, std::string("edge split output, ") + split + ", edge mode " + mode);
+        }
+    }
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+    ASSERT_TRUE(setDepthChannel(zdefocus, std::string(kNatronColorViewRGBA) + ".A"));
+    expectParity(zdefocus, "edge split output, unmix, depth from rgba.A");
+}
+
+// The Defocus Error output over a depth step, with the fill on and off, at full and half size, and
+// with a Max Size below the blur on both sides of the focus, at its depth class steps too: the GPU
+// looks up the Max Size flag the CPU tabulates.
+TEST_F(NativeZDefocusGpuTest, DefocusErrorOutputMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(zdefocus));
+    setParitySourceCells(source, depthStepDepths());
+    ASSERT_TRUE(setDepthChannel(zdefocus, std::string(kNatronColorViewRGBA) + ".R"));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputDefocusError)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+
+    for (bool fill : { false, true }) {
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { fill ? 1. : 0. }));
+        for (unsigned level : { 0u, 1u }) {
+            expectParity(zdefocus, std::string("defocus error, depth step") + (fill ? ", fill" : "") + ", level " + std::to_string(level), NULL, level);
+        }
+    }
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 6. }));
+    std::vector<float> clamped;
+    expectParity(zdefocus, "defocus error, depth step, fill, max size 6", &clamped);
+    if (!clamped.empty()) {
+        std::size_t flagged = 0;
+        for (std::size_t i = 1; i < clamped.size(); i += 4) {
+            flagged += (clamped[i] == 1.f) ? 1 : 0;
+        }
+        EXPECT_GT(flagged, 0u) << "nothing was beyond Max Size";
+    }
+
+    ZDefocus* effect = effectOf(zdefocus);
+    ASSERT_TRUE(effect != NULL);
+    const DepthOfField dof(effect->getParams(kTime, ViewIdx(0)).dof);
+    const std::vector<float> depths = stepDepths(ZDefocus::maxSizeClasses(dof));
+    ASSERT_FALSE(depths.empty());
+    ASSERT_LE((int)depths.size(), kDepthCells);
+    setParitySourceCells(source, depths);
+    expectParity(zdefocus, "defocus error, max size class steps");
+}
+
 // On the GPU as on the CPU, a debug output with a mask and a mix of 0.5 is the output without
 // them, and Result with them differs from Result without.
 TEST_F(NativeZDefocusGpuTest, OnlyTheResultOutputHonoursMaskAndMix)
@@ -707,7 +773,7 @@ TEST_F(NativeZDefocusGpuTest, OnlyTheResultOutputHonoursMaskAndMix)
     NodePtr mask = makeConstant(RectI(0, 0, kWindow.width() / 2, kWindow.height()), { 1., 1., 1., 1. });
     ASSERT_TRUE(bool(source) && bool(zdefocus) && bool(mask));
 
-    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices, kZDefocusParamOutputResult }) {
+    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices, kZDefocusParamOutputEdgeSplit, kZDefocusParamOutputDefocusError, kZDefocusParamOutputResult }) {
         const std::string name(output);
         const bool debug = (name != kZDefocusParamOutputResult);
         ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, name));

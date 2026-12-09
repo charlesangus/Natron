@@ -1,19 +1,25 @@
-"""ZDefocus's four outputs in the app (M293 - ZDefocus Debug Outputs).
+"""ZDefocus's six outputs in the app (M293 - ZDefocus Debug Outputs).
 
 The source is Tests/fixtures/zdefocus-depth.exr, a CG frame (a checkered ground plane and red,
 green and blue spheres at distances 3, 6 and 12) with an inverse-distance depth.Z pass. ZDefocus
 reads depth.Z, focused on the green sphere (Focal Plane 1/6) with Size 20 and Max Size 20, so the
 near ground and the red sphere blur in front and the blue sphere and the sky behind; the ground
-nearest the camera passes Max Size. The Viewer is set to the Un-tone-mapped view.
+nearest the camera passes Max Size. Edge Split stays on its default, Unmix, and Fill Behind on its
+default, on, so that Defocus Error shows both the fill behind the blurred red sphere and the
+foreground ground limited by Max Size. The Viewer is set to the Un-tone-mapped view.
 
 Checks:
-  - the Output menu offers Result, Focal Plane, Blur Radius and Slices, labelled as their script names;
+  - the Output menu offers Result, Focal Plane, Blur Radius, Slices, Edge Split and Defocus Error,
+    labelled as their script names;
   - every output changes the viewer against the one before it;
   - Blur Radius, shown 5 stops down so that diameters up to 32 pixels read below 1, lights the frame;
-  - Slices shows white (the slice in focus) and at least three other hues.
+  - Slices shows white (the slice in focus) and at least three other hues;
+  - Edge Split lights the spheres' silhouettes and leaves most of the frame black;
+  - Defocus Error lights some of the frame red (filled) and some green (beyond Max Size).
+The image checks sample the viewer on a grid of every GRID_STRIDE pixels.
 Screenshots, one per output, each captioned in the log by a CAPTION line:
 m293-zdefocus-result.png, m293-zdefocus-focal-plane.png, m293-zdefocus-blur-radius.png,
-m293-zdefocus-slices.png.
+m293-zdefocus-slices.png, m294-zdefocus-edge-split.png, m294-zdefocus-defocus-error.png.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL/Xvfb setup; the harness must
 run Xvfb at 1920x1080):
@@ -39,6 +45,10 @@ LIT_LEVEL = 40
 LIT_PIXELS_MIN = 200
 HUE_PIXELS_MIN = 20
 BLUR_RADIUS_STOPS = -5.0
+EDGE_LIT_MIN = 20
+EDGE_LIT_MAX_SHARE = 0.25
+GRID_STRIDE = 2
+ERROR_CHANNEL_MIN = 20
 OUTPUTS = [
     # Script name, label, screenshot, caption.
     ("result", "Result", "m293-zdefocus-result.png",
@@ -53,6 +63,13 @@ OUTPUTS = [
     ("slices", "Slices", "m293-zdefocus-slices.png",
      "Slices: white for the slice in focus around the green sphere, the others in hues that cycle with "
      "their distance from it."),
+    ("edgeSplit", "Edge Split", "m294-zdefocus-edge-split.png",
+     "Edge Split (Unmix): grey levels on the anti-aliased silhouettes of the spheres against what lies "
+     "behind them, the share of each pixel placed at the nearer depth; black where nothing splits."),
+    ("defocusError", "Defocus Error", "m294-zdefocus-defocus-error.png",
+     "Defocus Error: red where Fill Behind made up what the blurred red sphere and near ground hide, "
+     "brighter the larger the made-up share; green on the ground nearest the camera, whose bokeh "
+     "Max Size limits; yellow where both; black elsewhere."),
 ]
 
 try:
@@ -144,7 +161,7 @@ try:
         return QGuiApplication.primaryScreen().grabWindow(0).toImage().copy(
             top_left.x(), top_left.y(), widget.width(), widget.height())
 
-    def changed_pixels(a, b, stride=2):
+    def changed_pixels(a, b, stride=GRID_STRIDE):
         if a is None or b is None or a.size() != b.size():
             return -1
         count = 0
@@ -155,7 +172,7 @@ try:
                     count += 1
         return count
 
-    def lit_pixels(image, stride=2):
+    def lit_pixels(image, stride=GRID_STRIDE):
         if image is None:
             return -1
         count = 0
@@ -166,7 +183,7 @@ try:
                     count += 1
         return count
 
-    def hue_counts(image, stride=2):
+    def hue_counts(image, stride=GRID_STRIDE):
         """Sampled pixels per saturated colour, keyed by each channel rounded to 0, half or full."""
         counts = {}
         if image is None:
@@ -188,6 +205,18 @@ try:
                 if key is not None and key != [0, 0, 0]:
                     counts[tuple(key)] = counts.get(tuple(key), 0) + 1
         return counts
+
+    def channel_lit(image, channel, stride=GRID_STRIDE):
+        """Sampled pixels whose channel (0 red, 1 green, 2 blue) is above LIT_LEVEL."""
+        if image is None:
+            return -1
+        count = 0
+        for y in range(0, image.height(), stride):
+            for x in range(0, image.width(), stride):
+                c = image.pixelColor(x, y)
+                if (c.red(), c.green(), c.blue())[channel] > LIT_LEVEL:
+                    count += 1
+        return count
 
     def option_names(choice):
         return [str(o) for o in choice.getOptions()]
@@ -256,6 +285,16 @@ try:
                 hues = [k for k, v in counts.items() if k != (2, 2, 2) and v >= HUE_PIXELS_MIN]
                 check(white >= HUE_PIXELS_MIN, "Slices shows the slice in focus white (%d sampled pixels)" % white)
                 check(len(hues) >= 3, "Slices shows at least three other hues (%r)" % (hues,))
+            if script == "edgeSplit" and image is not None:
+                lit = lit_pixels(image)
+                total = len(range(0, image.width(), GRID_STRIDE)) * len(range(0, image.height(), GRID_STRIDE))
+                check(lit >= EDGE_LIT_MIN, "Edge Split lights the depth edges (%d sampled pixels lit)" % lit)
+                check(lit <= EDGE_LIT_MAX_SHARE * total, "Edge Split leaves most of the frame black (%d of %d sampled pixels lit)" % (lit, total))
+            if script == "defocusError":
+                red = channel_lit(image, 0)
+                green = channel_lit(image, 1)
+                check(red >= ERROR_CHANNEL_MIN, "Defocus Error shows the filled share in red (%d sampled pixels)" % red)
+                check(green >= ERROR_CHANNEL_MIN, "Defocus Error shows the Max Size limit in green (%d sampled pixels)" % green)
             previous = image
         set_gain_stops(0.0)
 

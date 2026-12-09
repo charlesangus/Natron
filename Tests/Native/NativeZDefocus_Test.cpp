@@ -1006,7 +1006,7 @@ TEST_F(NativeZDefocusTest, OnlyTheResultOutputHonoursMaskAndMix)
     NodePtr mask = makeConstant(RectI(0, 0, maskWidth, kWindow.height()), { 1., 1., 1., 1. });
     ASSERT_TRUE(bool(mask));
 
-    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices }) {
+    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices, kZDefocusParamOutputEdgeSplit, kZDefocusParamOutputDefocusError }) {
         ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(output)));
         ASSERT_TRUE(setMaskMix(zdefocus, mask, false, 1.));
         RenderedPlane plain;
@@ -1049,6 +1049,191 @@ TEST_F(NativeZDefocusTest, OnlyTheResultOutputHonoursMaskAndMix)
     }
     EXPECT_GT(defocused, 0u);
     EXPECT_EQ(0u, wrong);
+}
+
+// The Edge Split output over an aliased edge between a near card and a far background, depth in
+// the red: the one-pixel column between them is half of each, colour and depth. Off splits
+// nothing; Unmix finds half of that column in front and the card's pixel beside it all in front;
+// Snap moves the card's edge pixel wholly to the front and the background's to the back.
+TEST_F(NativeZDefocusTest, EdgeSplitOutputIsTheFrontShareOfEachPixel)
+{
+    NodePtr background = makeConstant(kWindow, { 0.25, 0., 1., 1. });
+    NodePtr column = makeBoxOver(background, RectI(20, 0, 21, 48), { 0.625, 0.5, 0.5, 1. });
+    NodePtr source = makeBoxOver(column, RectI(0, 0, 20, 48), { 1., 1., 0., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputEdgeSplit)));
+    const int row = 24;
+
+    const auto expectInRange = [&](const RenderedPlane& plane, const char* split) {
+        std::size_t outside = 0;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const float v = pixelAt(plane, x, y, c);
+                    if (!(v >= 0.f) || !(v <= 1.f)) {
+                        ++outside;
+                    }
+                }
+                EXPECT_EQ(1.f, pixelAt(plane, x, y, 3)) << split << " alpha at " << x << "," << y;
+            }
+        }
+        EXPECT_EQ(0u, outside) << split;
+    };
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitOff)));
+    {
+        RenderedPlane off;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &off));
+        expectInRange(off, "off");
+        std::size_t nonZero = 0;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    nonZero += (pixelAt(off, x, y, c) != 0.f) ? 1 : 0;
+                }
+            }
+        }
+        EXPECT_EQ(0u, nonZero);
+    }
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+    {
+        RenderedPlane unmix;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &unmix));
+        expectInRange(unmix, "unmix");
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(0.5f, pixelAt(unmix, 20, row, c), 1e-4f) << "the mixed column, channel " << c;
+            EXPECT_EQ(1.f, pixelAt(unmix, 19, row, c)) << "the card's edge, channel " << c;
+            EXPECT_EQ(0.f, pixelAt(unmix, 10, row, c)) << "inside the card, channel " << c;
+            EXPECT_EQ(0.f, pixelAt(unmix, 40, row, c)) << "inside the background, channel " << c;
+        }
+
+        // Mask and Mix leave it as it is.
+        NodePtr mask = makeConstant(RectI(0, 0, kWindow.width() / 2, kWindow.height()), { 1., 1., 1., 1. });
+        ASSERT_TRUE(bool(mask));
+        ASSERT_TRUE(setMaskMix(zdefocus, mask, true, 0.5));
+        RenderedPlane masked;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &masked));
+        EXPECT_EQ(0u, countDiffering(unmix.pixels, masked.pixels));
+        ASSERT_TRUE(setMaskMix(zdefocus, mask, false, 1.));
+    }
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitSnap)));
+    {
+        RenderedPlane snap;
+        ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &snap));
+        expectInRange(snap, "snap");
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(1.f, pixelAt(snap, 19, row, c)) << "the card's edge, channel " << c;
+            EXPECT_EQ(0.f, pixelAt(snap, 21, row, c)) << "the background's edge, channel " << c;
+            EXPECT_EQ(0.f, pixelAt(snap, 10, row, c)) << "inside the card, channel " << c;
+            const float v = pixelAt(snap, 20, row, c);
+            EXPECT_TRUE((v == 0.f) || (v == 1.f)) << "the mixed column moves whole, channel " << c << ": " << v;
+        }
+    }
+
+    // A window of the image reads the depths and colours past it, as the whole image does.
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+    RenderedPlane full;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &full));
+    const RectI part(19, 20, 22, 23);
+    RenderedPlane window;
+    ASSERT_TRUE(renderRGBA(zdefocus, part, &window));
+    for (int y = part.y1; y < part.y2; ++y) {
+        for (int x = part.x1; x < part.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_EQ(pixelAt(full, x, y, c), pixelAt(window, x, y, c)) << x << "," << y << " channel " << c;
+            }
+        }
+    }
+}
+
+// The Defocus Error output over a sharp middle distance, a nearer card blurred over it and a far
+// background, depth in the red. Its red is the share of each pixel's coverage that Fill Behind
+// made up: 0 everywhere with the fill off, and above 0 where the card's blur reveals the middle
+// distance it hides with the fill on, never past 1. Its green flags exactly the pixels whose
+// depth's bokeh is larger than Max Size; its blue is 0 and its alpha 1.
+TEST_F(NativeZDefocusTest, DefocusErrorOutputIsTheFilledShareAndTheMaxSizeFlag)
+{
+    NodePtr background = makeConstant(kWindow, { 0.25, 0., 0., 1. });
+    NodePtr middle = makeBoxOver(background, RectI(21, 0, 42, 48), { 0.5, 0., 0., 1. });
+    NodePtr source = makeBoxOver(middle, RectI(0, 0, 21, 48), { 1., 0., 0., 1. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputDefocusError)));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    const auto depthAt = [](int x) {
+        return (x < 21) ? 1.f : ((x < 42) ? 0.5f : 0.25f);
+    };
+
+    const auto expectFlags = [&](const RenderedPlane& plane, const std::string& what) {
+        const DepthOfField dof(effect->getParams(kTime, ViewIdx(0)).dof);
+        std::size_t wrong = 0;
+        std::size_t flagged = 0;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+                const bool beyond = std::abs(dof.uncappedCoc(depthAt(x))) > dof.maxSize();
+                const float green = pixelAt(plane, x, y, 1);
+                wrong += (green != (beyond ? 1.f : 0.f)) ? 1 : 0;
+                flagged += beyond ? 1 : 0;
+                wrong += (pixelAt(plane, x, y, 2) != 0.f) ? 1 : 0;
+                wrong += (pixelAt(plane, x, y, 3) != 1.f) ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(0u, wrong) << what;
+
+        return flagged;
+    };
+
+    RenderedPlane off;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &off));
+    EXPECT_EQ(0u, expectFlags(off, "max size 50")) << "nothing is beyond Max Size 50";
+    std::size_t filled = 0;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            filled += (pixelAt(off, x, y, 0) != 0.f) ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(0u, filled) << "fill off";
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    RenderedPlane on;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &on));
+    expectFlags(on, "fill on");
+    float largest = 0.f;
+    std::size_t outside = 0;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            const float red = pixelAt(on, x, y, 0);
+            outside += (!(red >= 0.f) || !(red <= 1.f)) ? 1 : 0;
+            if (x < 21) {
+                largest = std::max(largest, red);
+            }
+        }
+    }
+    EXPECT_EQ(0u, outside);
+    EXPECT_GT(largest, 0.f) << "nothing was filled behind the card";
+
+    // Max Size 15 limits the card's 20 and leaves the background's 10.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 15. }));
+    RenderedPlane capped;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &capped));
+    EXPECT_EQ((std::size_t)21 * kWindow.height(), expectFlags(capped, "max size 15"));
+    EXPECT_EQ(1.f, pixelAt(capped, 10, 24, 1));
+    EXPECT_EQ(0.f, pixelAt(capped, 31, 24, 1));
+    EXPECT_EQ(0.f, pixelAt(capped, 52, 24, 1));
+
+    // Mask and Mix leave it as it is.
+    NodePtr mask = makeConstant(RectI(0, 0, kWindow.width() / 2, kWindow.height()), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(mask));
+    ASSERT_TRUE(setMaskMix(zdefocus, mask, true, 0.));
+    RenderedPlane masked;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &masked));
+    EXPECT_EQ(0u, countDiffering(capped.pixels, masked.pixels));
 }
 
 // A debug output's depth classes, which the GPU looks up rather than re-deriving them in float,
@@ -1244,13 +1429,20 @@ TEST_F(NativeZDefocusTest, DebugOutputsRequestNeitherMaskNorKernel)
     ASSERT_TRUE(rois.count(kernel->getEffectInstance()) == 1) << "result";
     EXPECT_LE(rois[kernel->getEffectInstance()].x1, 0.) << "result reads the whole Kernel";
 
-    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices }) {
+    for (const char* output : { kZDefocusParamOutputFocalPlane, kZDefocusParamOutputBlurRadius, kZDefocusParamOutputSlices, kZDefocusParamOutputEdgeSplit }) {
         ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(output)));
         rois = regions(zdefocus);
         EXPECT_TRUE(rois.count(source->getEffectInstance()) == 1) << output;
         EXPECT_TRUE(rois.count(mask->getEffectInstance()) == 0) << output;
         EXPECT_TRUE(rois.count(kernel->getEffectInstance()) == 0) << output;
     }
+
+    // Defocus Error gathers as Result does, through the Kernel, but leaves the Mask out.
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputDefocusError)));
+    rois = regions(zdefocus);
+    EXPECT_TRUE(rois.count(source->getEffectInstance()) == 1) << "defocus error";
+    EXPECT_TRUE(rois.count(mask->getEffectInstance()) == 0) << "defocus error";
+    EXPECT_TRUE(rois.count(kernel->getEffectInstance()) == 1) << "defocus error";
 
     // The Source as the Mask and the Kernel too.
     NodePtr shared = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 0.5, 9.);

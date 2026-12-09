@@ -117,6 +117,8 @@
 #define kZDefocusParamOutputFocalPlane "focalPlane"
 #define kZDefocusParamOutputBlurRadius "blurRadius"
 #define kZDefocusParamOutputSlices "slices"
+#define kZDefocusParamOutputEdgeSplit "edgeSplit"
+#define kZDefocusParamOutputDefocusError "defocusError"
 #define kZDefocusParamLensModelProcedural kTracedLensModelProcedural
 #define kZDefocusParamLensCharacter kTracedLensParamCharacter
 #define kZDefocusParamLensColour kTracedLensParamColour
@@ -141,7 +143,9 @@ enum class ZDefocusOutput {
     Result,
     FocalPlane,
     BlurRadius,
-    Slices
+    Slices,
+    EdgeSplit,
+    DefocusError
 };
 
 /**
@@ -176,10 +180,10 @@ struct ZDefocusParams {
     /// Whether a front filter reads the FrontFilter input: its image, read at render time, is the filter's.
     bool frontFilterImage = false;
 
-    /// Whether the output is the defocus; every other output is computed per pixel.
+    /// Whether the output runs the defocus's gather: Result, and Defocus Error, which reports on it.
     bool gathers() const
     {
-        return output == ZDefocusOutput::Result;
+        return (output == ZDefocusOutput::Result) || (output == ZDefocusOutput::DefocusError);
     }
 
     bool adjustsDepth() const
@@ -349,6 +353,9 @@ public:
 
     /// Each depth's ZDefocusCocClass under dof.
     static ZDefocusDepthClasses blurRadiusClasses(const DepthOfField& dof) WARN_UNUSED_RETURN;
+
+    /// 1 for each depth whose bokeh Max Size limits under dof, else 0.
+    static ZDefocusDepthClasses maxSizeClasses(const DepthOfField& dof) WARN_UNUSED_RETURN;
 
     /// Each depth's sliceOf() its pixelCoc() among slices at context's scale.
     static ZDefocusDepthClasses sliceClasses(const ZDefocusParams& params,
@@ -533,8 +540,14 @@ private:
                                       const PassContext& context) const WARN_UNUSED_RETURN;
 
     bool isImageKernel(double time, ViewIdx view) const WARN_UNUSED_RETURN;
-    /// Whether the Output is Result, the one output that gathers and so the one that reads the Kernel.
+    /// Whether the Output gathers, Result or Defocus Error, and so reads the Kernel.
     bool gathersAt(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+    /**
+     * @brief Whether params' output is Defocus Error with nothing to gather, no slice blurring or an
+     * Image kernel unconnected, so that it is computed per pixel, as the other views are.
+     **/
+    bool defocusErrorPerPixel(const ZDefocusParams& params,
+                              const PassContext& context) const WARN_UNUSED_RETURN;
     bool resolveKernelChannel(double time,
                               ViewIdx view,
                               ImageLayerDesc* layer,

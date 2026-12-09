@@ -13,3 +13,4 @@ slang_add_kernel(zdefocus_composite Kernels/zdefocus.slang ENTRY zdefocus_compos
 slang_add_kernel(zdefocus_finish Kernels/zdefocus.slang ENTRY zdefocus_finish REGISTRY NatronGpu)
 slang_add_kernel(zdefocus_focal Kernels/zdefocus.slang ENTRY zdefocus_focal REGISTRY NatronGpu)
 slang_add_kernel(zdefocus_debug Kernels/zdefocus.slang ENTRY zdefocus_debug REGISTRY NatronGpu)
+slang_add_kernel(zdefocus_edge_split Kernels/zdefocus.slang ENTRY zdefocus_edge_split REGISTRY NatronGpu)

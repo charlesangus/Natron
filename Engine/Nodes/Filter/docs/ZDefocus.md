@@ -50,6 +50,31 @@ Defocus's (see `Defocus.md`); the kernel library is `BokehKernel`.
    source reads as Edge Mode says: black, or its edge pixels extended outwards. The depth
    channel is a layer of the source, so it reads past the image the same way: 0 (infinitely far)
    under Black, its edge values under Stretch.
+5. **Edge split.** A pixel on the anti-aliased edge of a nearer object has one depth but a colour
+   that mixes the object with what lies behind it. A pixel is on a depth edge when the circles of
+   confusion of its 3x3 neighbourhood span more than 2 pixels. `edgeSplit` says how such a pixel
+   is defocused:
+   - **Off** defocuses it at its own depth.
+   - **Snap** moves it whole to the nearer or the farther end of its neighbourhood's range,
+     whichever its own circle is closer to, the nearer on a tie.
+   - **Unmix** (the default) looks for neighbours within 2 pixels that sit near each end of the
+     range, within a quarter of it, preferring those not on an edge themselves. Where it finds
+     both, it fits the pixel's colour as a share `a` of the nearer neighbours' mean colour plus
+     the rest of the farther ones', and places that share at the nearer depth and the rest at the
+     farther one. A share under 2% goes whole to the other side, a pixel over nothing (the
+     farther side black) stays whole in front, and colours too alike to tell apart, or not finite,
+     leave the pixel whole at its own depth. Without neighbours at both ends the pixel keeps its
+     own depth.
+   The split reads 3 pixels past each pixel under Unmix and 1 under Snap, so a part of the image
+   renders as the whole does. Each layer the node processes is split by its own colours.
+6. **Fill behind.** Neighbouring slices on the same side of the focus whose blur radii differ by
+   at most 3 full-size pixels form an occlusion group, composited together before the group is laid over those behind it. Where a nearer group
+   covers a farther one, the farther one has no colour of its own to show through the nearer
+   one's blurred edge, which would leave a dark or transparent ring. With `fillBehind` on (the
+   default) each hidden pixel takes the group's colour from the nearest pixel that shows it
+   clearly (covered by the group by half or more, with nothing nearer around it), found by a jump
+   flood that reaches twice the largest bokeh radius plus 2 pixels; only pixels the nearer blur
+   can reveal are filled.
 
 **Traced lens.** `lensModel` picks the lens the bokeh comes from. Procedural (the default) is
 the Kernel Type's shape, changed only by the Lens Aberrations group. Database (a lens of the
@@ -346,11 +371,29 @@ catalogue disperses as those two numbers give.
   bands over a wide range of blur and steps between them; raise `layers` until each such surface
   spans several narrow bands, and lower it while large areas stay in one band. With a lens
   aberration the slices follow the most scaled channel.
+- **Edge Split** writes how much of each pixel `edgeSplit` places at the front, nearer end of its
+  depth edge: under Unmix the share `a` of a split pixel, 1 for a pixel over nothing and 0 for one
+  left whole; under Snap 1 where a pixel on an edge takes the nearer depth and 0 where it takes the
+  farther; 0 everywhere off an edge, and everywhere when `edgeSplit` is Off. Under Unmix the share
+  is found from the colours of the layer being written, as Result finds it.
+- **Defocus Error** (`defocusError`) shows where the defocus makes up or limits what it shows. It
+  runs the whole Result defocus, with the same slices, edge split, fill and occlusion, but lays
+  over each other only the weight the fill adds instead of colours. Red is the filled fraction: the
+  share of the pixel's final coverage that comes from `fillBehind` filling behind nearer objects,
+  that weight laid over the layers behind it as Result lays colour, divided by the pixel's coverage
+  and kept within 0 to 1. It is 0 with `fillBehind` off and wherever nothing was filled, and nears
+  1 where a blurred foreground edge shows only made-up background. Green is 1 where the pixel's
+  depth asks for a bokeh larger than `maxSize`, so that its blur is limited, and 0 elsewhere. Blue
+  is 0 and the alpha 1. The highlight boost and a traced lens's image stages (distortion,
+  breathing, lateral CA and vignetting) are left out, as they change colours and positions rather
+  than coverage. Where nothing blurs, red is 0 and only green is computed.
 
-Blur Radius and Slices write the colour channels and set the alpha, or a lone channel, to 1; every
-layer the node processes gets the same values. Focal Plane, Blur Radius and Slices read no
-neighbours, so they render at any `maxSize` on the GPU. The Mask and Mix apply to Result only:
-Focal Plane, Blur Radius and Slices ignore them and always show the full, unmixed value, even at a
+Blur Radius, Slices, Edge Split and Defocus Error write the colour channels and set the alpha, or
+a lone channel, to 1; for Blur Radius and Slices every layer the node processes gets the same
+values. Focal Plane, Blur Radius and Slices read no neighbours; Edge Split reads as far as the
+split does. Those four do not gather, so they render at any `maxSize`; Defocus Error gathers as
+Result does and costs as much. The Mask and Mix apply to Result only: Focal Plane, Blur Radius,
+Slices, Edge Split and Defocus Error ignore them and always show the full, unmixed value, even at a
 Mix of 0. The unprocessed channels still pass the source through.
 
 The `focalPoint` overlay (a point in the image) sets `focalPlane` to the depth under it when the
@@ -379,9 +422,9 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `sceneUnit` | Scene Unit | Metres | Lens: the depth channel's unit (Millimetres, Centimetres, Metres, Inches, Feet) |
 | `focalPoint` | Focal Point | (0.5, 0.5) | Normalised image point; moving it sets Focal Plane to the depth there; a viewer overlay |
 | `layers` | Layers | 0 | Number of depth slices, 2 to 64, or 0 for Auto; more are smoother and slower |
-| `autoLayerStep` | Auto Layer Step | Hybrid | Auto: how far apart the slices sit in bokeh radius: Hybrid, Absolute or Relative |
-| `edgeSplit` | Edge Split | Unmix | A pixel on a depth edge: Off at its own depth, Snap to the nearer or farther depth, Unmix split between them by colour |
-| `fillBehind` | Fill Behind | On | Fills what nearer objects hide where their blur reveals it, from the nearest colour seen at that depth |
+| `autoLayerStep` | Auto Layer Step | Hybrid | With `layers` 0 (Auto): how far apart the slices sit in bokeh radius, at most 256 a side: Hybrid, Absolute or Relative |
+| `edgeSplit` | Edge Split | Unmix | A pixel on a depth edge: Off at its own depth, Snap to the nearer or farther depth, Unmix split between them by colour; the Edge Split output shows the share placed in front |
+| `fillBehind` | Fill Behind | On | Fills what nearer objects hide where their blur reveals it, from the nearest colour seen at that depth; it reaches twice the largest bokeh radius |
 | `aspectRatio` | Aspect Ratio | 1 | The bokeh's width over its height; 0.1 to 10 |
 | `kernelType` | Kernel Type | Disc | Disc, Blades or Image, each slice stretched over its own diameter |
 | `blades` | Blades | 6 | Blades kernel: 3 to 16 |
@@ -441,7 +484,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `highlightGamma` | Highlight Gamma | 1 | The power the highlights' excess over the threshold is raised to before the gain, 0.1 to 10 |
 | `highlightRolloff` | Highlight Rolloff | 0 | The value at which the boost has faded out, at least 0; 0 turns it off |
 | `edgeMode` | Edge Mode | Input | What the bokeh reads beyond the image: the Source's own mode (Input), black (Black) or its edge pixels (Stretch) |
-| `output` | Output | Result | Result, Focal Plane, Blur Radius or Slices |
+| `output` | Output | Result | Result, Focal Plane, Blur Radius, Slices, Edge Split or Defocus Error |
 
 The standard channel, mask, mix and unprocessed-channel knobs follow. The inputs are Source (with
 the depth), an optional Mask, an optional Kernel, an optional Aperture and an optional FrontFilter. An Image kernel is read as Defocus reads it
@@ -459,12 +502,16 @@ Notes:
   Plane output marks the regions in front of, in and behind the focus.
 - There is no deep input.
 
-GPU: the Focal Plane, Blur Radius and Slices outputs, and Disc and Blades kernels whose largest slice reaches at most 256
-pixels, run on the GPU in float, reading the depth as an extra layer input of the pass (the
-PassExecutor's GPU pass inputs carry extra layer inputs). A larger bokeh, an Image kernel and a
-buffer beyond the kernels' 32-bit indices render on the CPU. A traced lens runs on the GPU when
-its kernels, cut to the halo they are traced for, reach at most 256 pixels. The GPU holds the node's own CPU render
-(`Tests/Native/NativeZDefocusGpu_Test.cpp`).
+GPU: every output and every kernel (Disc, Blades and Image, the lens aberrations, the Aperture and
+FrontFilter inputs, and traced lenses at either Kernel Precision) runs on the GPU in float,
+reading the depth as an extra layer input of the pass (the PassExecutor's GPU pass inputs carry
+extra layer inputs). The whole defocus stays resident on the GPU: the circles of confusion, the
+edge split, the occlusion groups, the fill's jump flood and the composite run there one after
+another, with no read back between them, and a render can be stopped between composite bands.
+Neither the bokeh's size nor the number of slices limits it: the only limit is the VRAM pool,
+whose budget a render's buffers must fit; a region they do not fit evicts other images, splits
+into strips or, past what one buffer binding can reach, renders on the CPU. The GPU holds the
+node's own CPU render (`Tests/Native/NativeZDefocusGpu_Test.cpp`).
 
 Tolerance:
 

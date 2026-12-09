@@ -101,6 +101,11 @@ static const uint kDepthAdjust = 512;
 static const uint kSnap = 1024;
 static const uint kUnmix = 2048;
 static const uint kFill = 4096;
+// The Edge Split output: the split's ends are found but not placed in slices.
+static const uint kEdgeSplitOutput = 8192;
+// The Defocus Error output: the layers carry only the fill's weight, in the first channel, and the
+// classes at kMetaClasses are the Max Size flags.
+static const uint kDefocusErrorOutput = 16384;
 // Bits 16 to 23 of flags hold the depth image's component count, bits 24 to 31 the component read.
 static const uint kMetaDepthX1 = 0;
 static const uint kMetaDepthY1 = 1;
@@ -711,9 +716,11 @@ void zdefocus_edges(uint3 tid : SV_DispatchThreadID)
         const float2 above = exactDifference(eighth(range.y), eighth(own));
         coc = exactLessEqual(below, above) ? range.x : range.y;
     }
-    const float2 placed = placeCoc(coc);
-    workBuf[s + kSampleSlice] = placed.x;
-    workBuf[s + kSampleFrac] = placed.y;
+    if ((params.flags & kEdgeSplitOutput) == 0u) {
+        const float2 placed = placeCoc(coc);
+        workBuf[s + kSampleSlice] = placed.x;
+        workBuf[s + kSampleFrac] = placed.y;
+    }
     workBuf[s + kSampleEdge] = edge ? 1.0 : 0.0;
 }
 
@@ -774,12 +781,15 @@ void zdefocus_unmix(uint3 tid : SV_DispatchThreadID)
         }
     }
     if (frontMask != 0u && backMask != 0u) {
-        const float2 front = placeCoc(range.x);
-        const float2 back = placeCoc(range.y);
-        workBuf[s + kSampleFrontSlice] = front.x;
-        workBuf[s + kSampleFrontSlice + 1] = front.y;
-        workBuf[s + kSampleFrontSlice + 2] = back.x;
-        workBuf[s + kSampleFrontSlice + 3] = back.y;
+        const bool placed = (params.flags & kEdgeSplitOutput) == 0u;
+        if (placed) {
+            const float2 front = placeCoc(range.x);
+            const float2 back = placeCoc(range.y);
+            workBuf[s + kSampleFrontSlice] = front.x;
+            workBuf[s + kSampleFrontSlice + 1] = front.y;
+            workBuf[s + kSampleFrontSlice + 2] = back.x;
+            workBuf[s + kSampleFrontSlice + 3] = back.y;
+        }
 
         float4 frontSum = float4(0.0, 0.0, 0.0, 0.0);
         float4 backSum = float4(0.0, 0.0, 0.0, 0.0);
@@ -855,7 +865,7 @@ void zdefocus_unmix(uint3 tid : SV_DispatchThreadID)
         workBuf[s + kSampleSplit] = whole ? 0.0 : 1.0;
         workBuf[s + kSampleFrontWeight] = frontWeight;
         workBuf[s + kSampleFrontWeight + 1] = backWeight;
-        if (!whole) {
+        if (placed && !whole) {
             float4 frontColour = own;
             bool mixed = proportional;
             if (backWeight != 0.0) {
@@ -1064,15 +1074,23 @@ float sliceWeight(uint x, uint y)
 }
 
 // ZDefocusState::layerRow(): params.slice's weight times colour at domain pixel (x, y), every
-// channel, 0 where it is not finite.
+// channel, 0 where it is not finite; for Defocus Error, the fill's weight in the red alone.
 float4 sliceLayers(uint x, uint y)
 {
     const uint pixel = y * params.domWidth + x;
-    float4 v = sampleLayers(pixel, params.slice);
+    const bool error = (params.flags & kDefocusErrorOutput) != 0u;
+    float4 v = float4(0.0, 0.0, 0.0, 0.0);
+    if (!error)
+        v = sampleLayers(pixel, params.slice);
     if (sliceFills()) {
         const uint seed = workBits[fillSeedAt(pixel)];
-        if (seed != kNoSeed)
-            v += workBuf[fillScaleAt(pixel)] * sampleLayers(seed, params.slice);
+        if (seed != kNoSeed) {
+            const float scale = workBuf[fillScaleAt(pixel)];
+            if (!error)
+                v += scale * sampleLayers(seed, params.slice);
+            else if (params.channels > 1u)
+                v.x = scale * sampleWeight(seed, params.slice);
+        }
     }
     [ForceUnroll]
     for (uint c = 0; c < 4; ++c) {
@@ -1641,7 +1659,8 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
     }
 }
 
-// finishWorker(): the composite divided by its channel group's coverage, and unboosted.
+// finishWorker(): the composite divided by its channel group's coverage, and unboosted; for Defocus
+// Error, defocusErrorRow().
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void zdefocus_finish(uint3 tid : SV_DispatchThreadID)
@@ -1651,10 +1670,19 @@ void zdefocus_finish(uint3 tid : SV_DispatchThreadID)
     const uint n = params.channels;
     const uint acc = params.accOffset + (tid.y * params.outWidth + tid.x) * (n + groupCount());
     const uint dst = params.dstOffset + tid.y * params.dstStride + tid.x * n;
+    const bool error = (params.flags & kDefocusErrorOutput) != 0u;
+    const float maxSized = error ? float(depthClass(rawDepthBits(params.outX1 + int(tid.x), params.outY1 + int(tid.y)))) : 0.0;
     for (uint c = 0; c < n && c < 4; ++c) {
         const float coverage = workBuf[acc + n + groupOf(c)];
         const float v = (coverage > 0.0) ? workBuf[acc + c] / coverage : 0.0;
-        outBuf[dst + c] = unboost(v);
+        // defocusErrorRow().
+        const uint bit = (n == 1u) ? 3u : c;
+        float shown = (bit > 2u) ? 1.0 : 0.0;
+        if (bit == 0u)
+            shown = min(1.0, max(0.0, v));
+        else if (bit == 1u)
+            shown = maxSized;
+        outBuf[dst + c] = error ? shown : unboost(v);
     }
 }
 
@@ -1729,5 +1757,37 @@ void zdefocus_debug(uint3 tid : SV_DispatchThreadID)
     for (uint c = 0; c < n && c < 4; ++c) {
         const uint bit = (n == 1u) ? 3u : c;
         outBuf[dst + c] = (bit > 2u) ? 1.0 : rgb[bit];
+    }
+}
+
+// edgeSplitWorker(): the share of each pixel the edge split places at the front end of its depth
+// edge in the colour channels, the front weight of an Unmix split or 1 on a pixel Snap moves to
+// the front, 0 where nothing splits; 1 in the alpha or a lone channel.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_edge_split(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= params.outWidth || tid.y >= params.outHeight)
+        return;
+    const uint n = params.channels;
+    const uint dst = params.dstOffset + tid.y * params.dstStride + tid.x * n;
+    const int x = params.outX1 + int(tid.x) - params.domX1;
+    const int y = params.outY1 + int(tid.y) - params.domY1;
+    float front = 0.0;
+    if ((params.flags & (kSnap | kUnmix)) != 0u) {
+        const uint s = sampleAt(uint(y) * params.domWidth + uint(x));
+        if ((params.flags & kUnmix) != 0u) {
+            front = (workBuf[s + kSampleSplit] != 0.0) ? workBuf[s + kSampleFrontWeight] : 0.0;
+        } else if (workBuf[s + kSampleEdge] != 0.0) {
+            const float own = workBuf[s + kSampleCoc];
+            const float2 range = cocRange(x, y);
+            const float2 below = exactDifference(eighth(own), eighth(range.x));
+            const float2 above = exactDifference(eighth(range.y), eighth(own));
+            front = exactLessEqual(below, above) ? 1.0 : 0.0;
+        }
+    }
+    for (uint c = 0; c < n && c < 4; ++c) {
+        const uint bit = (n == 1u) ? 3u : c;
+        outBuf[dst + c] = (bit > 2u) ? 1.0 : front;
     }
 }

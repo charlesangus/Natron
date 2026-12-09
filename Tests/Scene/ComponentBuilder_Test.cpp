@@ -946,7 +946,10 @@ TEST_F(ComponentBuilderTest, MaterialsBindGeometryVariantsWithDifferentPrims)
             const std::string name = std::string("prims_") + geometryName + "_" + materialName;
             const PXR_NS::UsdStageRefPtr stage = loadShot(name.c_str(), geometryName, materialName);
             ASSERT_TRUE(bool(stage)) << name;
-            EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(std::string(kInstance) + _geoRelativeBy[other])).IsDefined()) << name;
+            // The material variant binds both variants' meshes, so the other variant's mesh may
+            // be left as an undefined over, or be absent altogether.
+            const PXR_NS::UsdPrim otherMesh = stage->GetPrimAtPath(PXR_NS::SdfPath(std::string(kInstance) + _geoRelativeBy[other]));
+            EXPECT_FALSE(otherMesh.IsValid() && otherMesh.IsDefined()) << name;
             std::size_t points = 0;
             expectCombination(stage, materialName, _geoRelativeBy[geometryName], &points);
         }

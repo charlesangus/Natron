@@ -11,7 +11,7 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 ## Inputs
 
 - **Volumes For Sourcing** holds the VDB primitives the **Source Volumes** list reads by name, and the force volumes of the External Forces page. A plain fog volume named `density` gives density; lift needs a volume for the temperature field too.
-- **Volumes Or Geometry For Collision** is not used yet.
+- **Volumes Or Geometry For Collision** holds the colliders: polygons, distance VDBs, or both, which the smoke flows around as the Collision page says.
 
 ## Parameters
 
@@ -73,6 +73,35 @@ The Bounds controls other than the box are used by Sparse only.
   - **Acceleration Strength**, **Deceleration Strength** and **Direction Strength** set how fast Pull moves the field toward a larger source, a smaller source, and a vector source's direction.
   - **Use Vector Length** makes Maximum and Minimum on vectors keep the longer or shorter vector. **Avoid Negatives** stops Subtract at 0.
   2 entries by default: `density` and `temperature` with Maximum. A third entry defaults to `vel` with Pull.
+
+### Collision
+
+Colliders are solids the smoke flows around: the geometry or volumes on Volumes Or Geometry For Collision, and the ground planes. They are one-way: they push the smoke, and the smoke never pushes them. The pressure solve treats each voxel as part solid, part open, by how far it lies inside a collider, and makes the velocity follow the colliders' surface exactly, so no smoke flows into them however few substeps there are. That is why there is no strength or iteration control for collisions.
+
+The colliders become two fields the simulation holds while it collides: `collision`, the distance to the nearest collider, negative inside, and `collisionvel`, that collider's velocity. They are not output unless Export Fields names them.
+
+- **Limit Collision Range** collides only with some frames of the input:
+  - **Collision Range Type** Static Frame collides every frame with the input at **Collision Frame**.
+  - **Collision Range Type** Frame Range collides with the input at the same frame within **Collision Frame Range**, and with nothing for the rest of each cycle of **Collision Cycle Length** frames.
+  Off by default; Frame Range, 1, 1 to 24, cycle 24.
+- **Collision Type** says how the input becomes a solid:
+  - **Collision Geometry** turns polygons into a solid at **Collision Voxel Size**, and uses a distance VDB on the input as it is. An open mesh collides as a thin shell around its surface.
+  - **Collision Source** collides with the input's distance VDB, the one named `surface` first. Its velocity comes from a vector VDB named `v`, or else from the nearest point with a `v` attribute that no primitive uses.
+  - **SDF + Volume Velocity** collides with the VDB named **Collision Sdf** and takes the velocity from the vector VDB named **Collision Velocity Volume**.
+  Collision Geometry by default; `collision` and `v`.
+- **Collision Voxel Size** is the voxel size polygons are turned into a solid at, in world units. 0 takes Voxel Size. Smaller keeps the thin parts of a collider; larger builds faster. 0 by default.
+- **Collision Offset** grows the colliders by that many world units, or shrinks them when negative. 0 by default.
+- **Collision Velocity Scale** multiplies the colliders' velocity: 0 treats moving colliders as still. 1 by default.
+- **Collision Deforming Geometry** reads the colliders again every frame, so they can move and change shape. Off, they are built once, from the first frame collided with, which is faster for a collider that never moves. On by default.
+- **Collision X Ground Plane**, **Collision Y Ground Plane** and **Collision Z Ground Plane** each put a flat wall across the simulation at their **Position** on that axis: **Closed Below** makes everything below it solid, **Closed Above** everything above it, and **Open** leaves no wall. They work with nothing connected to Volumes Or Geometry For Collision. Open at 0 by default.
+- **Build Collision Mask** builds the collision fields from Volumes Or Geometry For Collision. Off, that input is ignored and only the ground planes collide. On by default.
+- **Limit Collision Bandwidth** works out the collision fields only within **Collision Bandwidth** voxels of the colliders' surface; further out, a voxel only knows it is outside or inside. Off, every voxel takes its true distance, which is slower. On by default; 3 voxels.
+- **Use Point Velocity For Collisions** moves the colliders' surface with their points: their `v` attribute, or how far they move to the next or previous frame. Not used by SDF + Volume Velocity. On by default.
+- **Use Volume Velocity For Collisions** works a velocity out from how the colliders' surface moves between frames when they carry none. It only sees motion across the surface, so a collider sliding along itself reads as still. Off by default.
+- **Collide With Non Sdf** collides with fog VDBs too, their surface being where they cross 0.5. Off, they are left out with a note. Off by default.
+- **Correct Collisions** clears the **Fields To Correct** inside the colliders and on the solid side of closed ground planes after each step, so nothing the sources or the advection put there stays inside. The velocity is left to the pressure solve. On by default; `density temperature flame`.
+
+Notes about the colliders, such as a missing named VDB, an open mesh collided with as a shell, or a fog volume left out, join the frame's other notes.
 
 ### Buoyancy
 
@@ -157,7 +186,8 @@ A field guide is geometry the 3D view draws over the output, as a guide, while t
   - **Velocity** draws a line from each sample as far as the velocity carries it in one frame, coloured by speed.
   - **Speed** draws the `speed` field when Calculate Speed Field is on, and the length of the velocity otherwise.
   - **Divergence** draws the goal divergence of the flame expansion, and nothing while Add Expansion is off.
-  - **Pressure** and **Collision** draw a field named `pressure` or `collision`. Solved frames do not keep the pressure, and no collision field is simulated, so without a source of that name they draw nothing.
+  - **Pressure** draws a field named `pressure`. Solved frames do not keep the pressure, so without a source of that name it draws nothing.
+  - **Collision** draws the distance to the nearest collider or closed ground plane, negative inside. Without a collider on Volumes Or Geometry For Collision and Build Collision Mask on, or a closed ground plane, it draws nothing.
   - **Voxel Size** draws a box one voxel across at the low corner of the active tiles.
   - **Bounding Box** draws a box around every active tile.
   - **Active Region** draws a box around each active tile.

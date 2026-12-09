@@ -29,6 +29,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 #include "Engine/Geo/GeoOpenVDB.h"
@@ -54,6 +55,126 @@
 
 NATRON_NAMESPACE_ENTER
 
+// The velocities of points, each voxel taking the nearest one's, through a uniform grid of cells
+// holding about one point each.
+struct PyroPointVelocityLookup {
+    std::vector<SparseTileVec3d> positions;
+    std::vector<SparseTileVec3d> velocities;
+    SparseTileVec3d lo { 0., 0., 0. };
+    double cell = 1.;
+    std::array<int, 3> dims { 1, 1, 1 };
+    // The points of cell c are order[start[c]] to order[start[c + 1] - 1].
+    std::vector<std::size_t> start;
+    std::vector<std::size_t> order;
+
+    std::size_t cellIndex(int i,
+                          int j,
+                          int k) const
+    {
+        return ((std::size_t)k * (std::size_t)dims[1] + (std::size_t)j) * (std::size_t)dims[0] + (std::size_t)i;
+    }
+
+    int cellOf(double w,
+               std::size_t a) const
+    {
+        const double c = std::floor((w - lo[a]) / cell);
+        if (!(c > 0.)) {
+            return 0;
+        }
+
+        return (int)std::min(c, (double)(dims[a] - 1));
+    }
+
+    void build()
+    {
+        const std::size_t n = positions.size();
+        const double inf = std::numeric_limits<double>::infinity();
+        SparseTileVec3d hi { -inf, -inf, -inf };
+        lo = { inf, inf, inf };
+        for (const SparseTileVec3d& p : positions) {
+            for (std::size_t a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], p[a]);
+                hi[a] = std::max(hi[a], p[a]);
+            }
+        }
+        const double extent = std::max({ hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] });
+        cell = (extent > 0.) ? extent / std::cbrt((double)n) : 1.;
+        const std::size_t most = 2 * n + 8;
+        for (;;) {
+            std::size_t cells = 1;
+            for (std::size_t a = 0; a < 3; ++a) {
+                dims[a] = std::max(1, (int)std::ceil((hi[a] - lo[a]) / cell));
+                cells *= (std::size_t)dims[a];
+            }
+            if (cells <= most) {
+                break;
+            }
+            cell *= 2.;
+        }
+        const std::size_t cells = (std::size_t)dims[0] * (std::size_t)dims[1] * (std::size_t)dims[2];
+        std::vector<std::size_t> cellOfPoint(n);
+        start.assign(cells + 1, 0);
+        for (std::size_t p = 0; p < n; ++p) {
+            cellOfPoint[p] = cellIndex(cellOf(positions[p][0], 0), cellOf(positions[p][1], 1), cellOf(positions[p][2], 2));
+            ++start[cellOfPoint[p] + 1];
+        }
+        for (std::size_t c = 0; c < cells; ++c) {
+            start[c + 1] += start[c];
+        }
+        std::vector<std::size_t> fill(start.begin(), start.end() - 1);
+        order.resize(n);
+        for (std::size_t p = 0; p < n; ++p) {
+            order[fill[cellOfPoint[p]]++] = p;
+        }
+    }
+
+    // Searches rings of cells outwards until no cell further out can hold a nearer point.
+    SparseTileVec3d nearest(const SparseTileVec3d& world) const
+    {
+        const int c[3] = { cellOf(world[0], 0), cellOf(world[1], 1), cellOf(world[2], 2) };
+        const int reach = std::max({ c[0], dims[0] - 1 - c[0], c[1], dims[1] - 1 - c[1], c[2], dims[2] - 1 - c[2] });
+        double best = std::numeric_limits<double>::infinity();
+        std::size_t found = 0;
+        for (int r = 0; r <= reach; ++r) {
+            for (int k = std::max(0, c[2] - r); k <= std::min(dims[2] - 1, c[2] + r); ++k) {
+                for (int j = std::max(0, c[1] - r); j <= std::min(dims[1] - 1, c[1] + r); ++j) {
+                    for (int i = std::max(0, c[0] - r); i <= std::min(dims[0] - 1, c[0] + r); ++i) {
+                        if (std::max({ std::abs(i - c[0]), std::abs(j - c[1]), std::abs(k - c[2]) }) != r) {
+                            continue;
+                        }
+                        const std::size_t cellAt = cellIndex(i, j, k);
+                        for (std::size_t s = start[cellAt]; s < start[cellAt + 1]; ++s) {
+                            const SparseTileVec3d& p = positions[order[s]];
+                            const double dx = p[0] - world[0];
+                            const double dy = p[1] - world[1];
+                            const double dz = p[2] - world[2];
+                            const double d2 = dx * dx + dy * dy + dz * dz;
+                            if (d2 < best) {
+                                best = d2;
+                                found = order[s];
+                            }
+                        }
+                    }
+                }
+            }
+            double bound = std::numeric_limits<double>::infinity();
+            for (std::size_t a = 0; a < 3; ++a) {
+                if (c[a] - r > 0) {
+                    bound = std::min(bound, world[a] - (lo[a] + (double)(c[a] - r) * cell));
+                }
+                if (c[a] + r + 1 < dims[a]) {
+                    bound = std::min(bound, lo[a] + (double)(c[a] + r + 1) * cell - world[a]);
+                }
+            }
+            if ((bound > 0.) && (best <= bound * bound)) {
+                break;
+            }
+        }
+
+        return velocities[found];
+    }
+};
+
 struct PyroColliderFrame::Impl {
     // One of the two distance sources: a collider built by the particle collision helpers, or a
     // signed grid of its own.
@@ -69,6 +190,7 @@ struct PyroColliderFrame::Impl {
     // The first of these that is set gives the velocity.
     std::shared_ptr<const GeoSdfVelocity> sdfVelocity;
     openvdb::Vec3SGrid::ConstPtr velocityGrid;
+    std::shared_ptr<const PyroPointVelocityLookup> pointVelocity;
     std::shared_ptr<const Impl> volumeOther;
     double secondsToOther = 0.;
 
@@ -304,6 +426,42 @@ buildDistance(const GeoDetail& collider,
     return buildFromSdfField(collider, settings, impl, notes, error);
 }
 
+// The points of @p collider no primitive uses, with their velocities from @p pointVelocities (by
+// point offset); null without such points or when all of them are still.
+std::shared_ptr<const PyroPointVelocityLookup>
+barePointVelocities(const GeoDetail& collider,
+                    const std::vector<std::array<double, 3>>& pointVelocities)
+{
+    if (pointVelocities.empty()) {
+        return nullptr;
+    }
+    std::unordered_set<GeoOffset> used;
+    collider.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        const GeoVertexRange range = collider.primitiveVertices(prim);
+        for (GeoOffset v = 0; v < range.count; ++v) {
+            used.insert(collider.vertexPoint(range.start + v));
+        }
+    });
+    std::shared_ptr<PyroPointVelocityLookup> lookup = std::make_shared<PyroPointVelocityLookup>();
+    bool moving = false;
+    collider.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+        if (used.count(point) || ((std::size_t)point >= pointVelocities.size())) {
+            return;
+        }
+        const std::array<double, 3>& v = pointVelocities[(std::size_t)point];
+        const std::array<double, 3> p = collider.pointPosition(point);
+        lookup->positions.push_back({ p[0], p[1], p[2] });
+        lookup->velocities.push_back({ v[0], v[1], v[2] });
+        moving = moving || (v[0] != 0.) || (v[1] != 0.) || (v[2] != 0.);
+    });
+    if (!moving) {
+        return nullptr;
+    }
+    lookup->build();
+
+    return lookup;
+}
+
 // The velocity of @p impl. False only when aborted.
 bool
 buildVelocity(const GeoDetail& collider,
@@ -336,11 +494,14 @@ buildVelocity(const GeoDetail& collider,
 
             return false;
         }
+        if (!impl.sdfVelocity && (settings.type == PyroCollisionType::eSource)) {
+            impl.pointVelocity = barePointVelocities(collider, pointVelocities);
+        }
     } else if (const GeoVDBGridBaseConstPtr grid = geoFindVDB(collider, "v")) {
         impl.velocityGrid = vectorGridOf(grid);
     }
 
-    if (impl.sdfVelocity || impl.velocityGrid || !settings.useVolumeVelocity || !other || !(secondsToOther != 0.) || !std::isfinite(secondsToOther)) {
+    if (impl.sdfVelocity || impl.velocityGrid || impl.pointVelocity || !settings.useVolumeVelocity || !other || !(secondsToOther != 0.) || !std::isfinite(secondsToOther)) {
         return true;
     }
     if (const PyroColliderFramePtr there = otherFrame()) {
@@ -483,6 +644,9 @@ PyroColliderFrame::velocity(const SparseTileVec3d& world) const
 
         return { value[0], value[1], value[2] };
     }
+    if (_impl->pointVelocity) {
+        return _impl->pointVelocity->nearest(world);
+    }
     if (_impl->volumeOther) {
         return _impl->volumeVelocity(world);
     }
@@ -505,7 +669,7 @@ PyroColliderFrame::shell() const
 bool
 PyroColliderFrame::isMoving() const
 {
-    return _impl->sdfVelocity || _impl->velocityGrid || _impl->volumeOther;
+    return _impl->sdfVelocity || _impl->velocityGrid || _impl->pointVelocity || _impl->volumeOther;
 }
 
 bool

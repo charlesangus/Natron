@@ -40,6 +40,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -214,6 +215,56 @@ sourceDefaults(int block)
     }
 }
 
+// The settings a collider is built with; the rest only change how it is rasterized.
+typedef std::tuple<int, double, std::string, std::string, bool, bool, bool, bool> ColliderKey;
+
+ColliderKey
+colliderKeyOf(const PyroCollisionSettings& s)
+{
+    return ColliderKey((int)s.type, s.voxelSize, s.sdfName, s.velocityName, s.usePointVelocity, s.useVolumeVelocity, s.collideWithNonSdf,
+                       s.useDeformingGeometry);
+}
+
+// The input frame a collider without Use Deforming Geometry is built from: the one the first
+// simulated frame collides with, or the range's first.
+int
+firstColliderFrame(const PyroSourceRange& range,
+                   int startFrame)
+{
+    int first = startFrame;
+
+    return pyroSourceFrame(range, startFrame, &first) ? first : range.first;
+}
+
+// The neighbouring input frame the collider at @p frame takes its motion from: the frame before,
+// or the one after at the start of a limited range. False for a static frame or a range of one.
+bool
+otherColliderFrame(const PyroSourceRange& range,
+                   int frame,
+                   int* other)
+{
+    if (!range.limit) {
+        *other = frame - 1;
+
+        return true;
+    }
+    if (range.type == PyroSourceRangeType::eStaticFrame) {
+        return false;
+    }
+    if (frame > range.first) {
+        *other = frame - 1;
+
+        return true;
+    }
+    if (frame < range.last) {
+        *other = frame + 1;
+
+        return true;
+    }
+
+    return false;
+}
+
 } // anonymous namespace
 
 struct PyroSolver::Resident {
@@ -227,6 +278,13 @@ struct PyroSolver::Resident {
     std::map<int, std::shared_ptr<const std::vector<PyroPreparedSource>>> sources;
     std::map<int, std::shared_ptr<const PyroForceVolumes>> forceVolumes;
     std::map<int, std::vector<std::string>> missing;
+    // The collider of the last collision frame, kept while the frame and its build settings hold.
+    PyroColliderCache colliderCache;
+    bool colliderBuilt = false;
+    int colliderFrame = 0;
+    ColliderKey colliderKey;
+    PyroColliderFramePtr collider;
+    std::vector<std::string> colliderNotes;
 };
 
 struct PyroSolver::GpuChoice {
@@ -307,6 +365,9 @@ PyroSolver::initializeKnobs()
 
     KnobPagePtr sourcing = createKnob<KnobPage>(tr("Sourcing").toStdString());
     initializeSourcingKnobs(sourcing);
+
+    KnobPagePtr collision = createKnob<KnobPage>(tr("Collision").toStdString());
+    initializeCollisionKnobs(collision);
 
     KnobPagePtr buoyancy = createKnob<KnobPage>(tr("Buoyancy").toStdString());
     KnobPagePtr wind = createKnob<KnobPage>(tr("Wind").toStdString());
@@ -701,6 +762,231 @@ PyroSolver::initializeSourcingKnobs(const KnobPagePtr& page)
 
     (void)_sources.create(this, page);
 } // PyroSolver::initializeSourcingKnobs
+
+void
+PyroSolver::initializeCollisionKnobs(const KnobPagePtr& page)
+{
+    const PyroCollisionSettings defaults;
+    const auto addGroup = [this, &page](const char* name, const QString& label, bool open) {
+        KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, label.toStdString());
+        group->setName(name);
+        group->setDefaultValue(open);
+        page->addKnob(group);
+
+        return group;
+    };
+    // Negative values mean something here, so these have no hard minimum.
+    const auto addSignedDouble = [this, &page](const char* name, const QString& hint, double value, double displayMinimum, double displayMaximum) {
+        KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(this, labelOf(name));
+        knob->setName(name);
+        knob->setHintToolTip(hint.toStdString());
+        knob->setDefaultValue(value);
+        knob->setDisplayMinimum(displayMinimum);
+        knob->setDisplayMaximum(displayMaximum);
+        page->addKnob(knob);
+
+        return knob;
+    };
+
+    KnobGroupPtr range = addGroup("collisionRange", tr("Limit Collision Range"), false);
+    KnobBoolPtr limit = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamLimitCollisionRange), kPyroSolverParamLimitCollisionRange,
+                                       tr("Collides only with some frames of Volumes Or Geometry For Collision, as Collision "
+                                          "Range Type says. Off, every frame collides with the input at the same frame.")
+                                           .toStdString(),
+                                       false);
+    (void)range->addKnob(limit);
+    _limitCollisionRange = limit;
+
+    std::vector<ChoiceOption> rangeTypes;
+    rangeTypes.push_back(option("staticFrame", tr("Static Frame"), tr("Every frame collides with the input at Collision Frame.")));
+    rangeTypes.push_back(option("frameRange", tr("Frame Range"),
+                                tr("Frames collide with the input at the same frame within Collision Frame Range, and with "
+                                   "nothing for the rest of each cycle of Collision Cycle Length frames.")));
+    KnobChoicePtr rangeType = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamCollisionRangeType), kPyroSolverParamCollisionRangeType,
+                                               tr("Which input frames the colliders come from.").toStdString(), rangeTypes,
+                                               (int)PyroSourceRangeType::eFrameRange);
+    (void)range->addKnob(rangeType);
+    _collisionRangeType = rangeType;
+
+    KnobIntPtr frame = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamCollisionFrame), kPyroSolverParamCollisionFrame,
+                                           tr("The input frame every frame collides with.").toStdString());
+    frame->setDefaultValue(1);
+    (void)range->addKnob(frame);
+    _collisionFrame = frame;
+
+    KnobIntPtr frameRange = AppManager::createKnob<KnobInt>(this, labelOf(kPyroSolverParamCollisionFrameRange), 2);
+    frameRange->setName(kPyroSolverParamCollisionFrameRange);
+    frameRange->setHintToolTip(tr("The first and last input frames collided with in each cycle.").toStdString());
+    frameRange->setAnimationEnabled(false);
+    frameRange->setDefaultValue(1, 0);
+    frameRange->setDefaultValue(24, 1);
+    page->addKnob(frameRange);
+    (void)range->addKnob(frameRange);
+    _collisionFrameRange = frameRange;
+
+    KnobIntPtr cycle = geoAddKnob<KnobInt>(this, page, labelOf(kPyroSolverParamCollisionCycleLength), kPyroSolverParamCollisionCycleLength,
+                                           tr("The frames after which Collision Frame Range repeats, counted from its first frame. "
+                                              "Frames past the range's end in each cycle have no collider.")
+                                               .toStdString());
+    cycle->setDefaultValue(24);
+    cycle->setMinimum(1);
+    cycle->setDisplayMinimum(1);
+    cycle->setDisplayMaximum(240);
+    (void)range->addKnob(cycle);
+    _collisionCycleLength = cycle;
+
+    KnobGroupPtr source = addGroup("sourceCollision", tr("Source Collision"), true);
+    std::vector<ChoiceOption> types;
+    types.push_back(option("geometry", tr("Collision Geometry"),
+                           tr("Polygons are turned into a solid at Collision Voxel Size; a distance VDB on the input is "
+                              "used as it is. Open meshes collide as a thin shell around their surface.")));
+    types.push_back(option("source", tr("Collision Source"),
+                           tr("The input's distance VDB, the one named surface first, is the solid. Its velocity comes from "
+                              "a VDB named v, or else from the nearest point carrying v.")));
+    types.push_back(option("sdfVolumeVelocity", tr("SDF + Volume Velocity"),
+                           tr("The VDB named Collision Sdf is the solid and the VDB named Collision Velocity Volume its "
+                              "velocity.")));
+    KnobChoicePtr type = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamCollisionType), kPyroSolverParamCollisionType,
+                                          tr("How Volumes Or Geometry For Collision becomes a solid the smoke flows around.").toStdString(),
+                                          types, (int)defaults.type);
+    (void)source->addKnob(type);
+    _collisionType = type;
+
+    KnobDoublePtr voxelSize = geoAddDoubleKnob(this, page, labelOf(kPyroSolverParamCollisionVoxelSize), kPyroSolverParamCollisionVoxelSize,
+                                               tr("The voxel size polygons are turned into a solid at, in world units. 0 takes "
+                                                  "Voxel Size. Smaller keeps thin parts of the collider; larger is faster.")
+                                                   .toStdString(),
+                                               0., 0., 1.);
+    (void)source->addKnob(voxelSize);
+    _collisionVoxelSize = voxelSize;
+
+    KnobDoublePtr offset = addSignedDouble(kPyroSolverParamCollisionOffset,
+                                           tr("Grows the colliders by this distance in world units; negative values shrink them."),
+                                           defaults.offset, -1., 1.);
+    (void)source->addKnob(offset);
+    _collisionOffset = offset;
+
+    KnobDoublePtr velocityScale = addSignedDouble(kPyroSolverParamCollisionVelocityScale,
+                                                  tr("Multiplies the colliders' velocity: 0 treats moving colliders as still, "
+                                                     "higher values push the smoke harder."),
+                                                  defaults.velocityScale, 0., 2.);
+    (void)source->addKnob(velocityScale);
+    _collisionVelocityScale = velocityScale;
+
+    KnobStringPtr sdf = geoAddStringKnob(this, page, labelOf(kPyroSolverParamCollisionSdf), kPyroSolverParamCollisionSdf,
+                                         tr("The name of the distance VDB SDF + Volume Velocity collides with.").toStdString(), defaults.sdfName);
+    (void)source->addKnob(sdf);
+    _collisionSdf = sdf;
+
+    KnobStringPtr velocityVolume = geoAddStringKnob(this, page, labelOf(kPyroSolverParamCollisionVelocityVolume), kPyroSolverParamCollisionVelocityVolume,
+                                                    tr("The name of the vector VDB SDF + Volume Velocity takes the colliders' velocity "
+                                                       "from. Without it the colliders are still, unless Use Volume Velocity For "
+                                                       "Collisions is on.")
+                                                        .toStdString(),
+                                                    defaults.velocityName);
+    (void)source->addKnob(velocityVolume);
+    _collisionVelocityVolume = velocityVolume;
+
+    KnobBoolPtr deforming = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamCollisionDeformingGeometry), kPyroSolverParamCollisionDeformingGeometry,
+                                           tr("Reads the colliders again every frame, so they can move and change shape. Off, they "
+                                              "are built once, from the first frame collided with, which is faster for a "
+                                              "collider that never moves.")
+                                               .toStdString(),
+                                           defaults.useDeformingGeometry);
+    (void)source->addKnob(deforming);
+    _collisionDeformingGeometry = deforming;
+
+    KnobGroupPtr planes = addGroup("groundPlanes", tr("Ground Planes"), true);
+    std::vector<ChoiceOption> modes;
+    modes.push_back(option("open", tr("Open"), tr("No wall on this axis.")));
+    modes.push_back(option("closedBelow", tr("Closed Below"), tr("Everything below the position on this axis is solid.")));
+    modes.push_back(option("closedAbove", tr("Closed Above"), tr("Everything above the position on this axis is solid.")));
+    const char* const modeNames[3] = { kPyroSolverParamCollisionXGroundPlane, kPyroSolverParamCollisionYGroundPlane, kPyroSolverParamCollisionZGroundPlane };
+    const char* const positionNames[3] = { kPyroSolverParamCollisionXGroundPlanePosition, kPyroSolverParamCollisionYGroundPlanePosition,
+                                           kPyroSolverParamCollisionZGroundPlanePosition };
+    const char* const axes[3] = { "X", "Y", "Z" };
+    for (std::size_t a = 0; a < 3; ++a) {
+        KnobChoicePtr mode = geoAddChoiceKnob(this, page, labelOf(modeNames[a]), modeNames[a],
+                                              tr("A flat wall across the simulation at a %1 position, which the smoke cannot cross. "
+                                                 "Works without anything connected to Volumes Or Geometry For Collision.")
+                                                  .arg(QString::fromUtf8(axes[a]))
+                                                  .toStdString(),
+                                              modes, (int)PyroGroundPlaneMode::eOpen);
+        (void)planes->addKnob(mode);
+        _groundPlane[a] = mode;
+
+        KnobDoublePtr position = addSignedDouble(positionNames[a], tr("The %1 coordinate of the wall, in world units.").arg(QString::fromUtf8(axes[a])), 0., -10., 10.);
+        (void)planes->addKnob(position);
+        _groundPlanePosition[a] = position;
+    }
+
+    KnobGroupPtr mask = addGroup("advancedCollisionMask", tr("Advanced Collision Mask"), false);
+    KnobBoolPtr build = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamBuildCollisionMask), kPyroSolverParamBuildCollisionMask,
+                                       tr("Builds the collision field (the distance to the nearest collider, negative inside) and "
+                                          "the collisionvel field (the colliders' velocity) from Volumes Or Geometry For "
+                                          "Collision. Off, the input is ignored; the ground planes still apply.")
+                                           .toStdString(),
+                                       true);
+    (void)mask->addKnob(build);
+    _buildCollisionMask = build;
+
+    KnobBoolPtr limitBandwidth = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamLimitCollisionBandwidth), kPyroSolverParamLimitCollisionBandwidth,
+                                                tr("Works out the collision fields only within Collision Bandwidth of the colliders' "
+                                                   "surface. Off, every voxel takes its true distance, which is slower.")
+                                                    .toStdString(),
+                                                defaults.limitBandwidth);
+    (void)mask->addKnob(limitBandwidth);
+    _limitCollisionBandwidth = limitBandwidth;
+
+    KnobDoublePtr bandwidth = geoAddDoubleKnob(this, page, labelOf(kPyroSolverParamCollisionBandwidth), kPyroSolverParamCollisionBandwidth,
+                                               tr("How far from the colliders' surface the collision fields are worked out, in voxels.").toStdString(),
+                                               defaults.bandwidth, 1., 10.);
+    (void)mask->addKnob(bandwidth);
+    _collisionBandwidth = bandwidth;
+
+    KnobBoolPtr pointVelocity = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamUsePointVelocityForCollisions), kPyroSolverParamUsePointVelocityForCollisions,
+                                               tr("Moves the colliders' surface with the velocity of their points: their v attribute, "
+                                                  "or else how far they move from the frame before.")
+                                                   .toStdString(),
+                                               defaults.usePointVelocity);
+    (void)mask->addKnob(pointVelocity);
+    _usePointVelocityForCollisions = pointVelocity;
+
+    KnobBoolPtr volumeVelocity = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamUseVolumeVelocityForCollisions), kPyroSolverParamUseVolumeVelocityForCollisions,
+                                                tr("When the colliders carry no velocity, works one out from how their surface moves "
+                                                   "between frames. Only motion across the surface counts, so a spinning ball reads "
+                                                   "as still.")
+                                                    .toStdString(),
+                                                defaults.useVolumeVelocity);
+    (void)mask->addKnob(volumeVelocity);
+    _useVolumeVelocityForCollisions = volumeVelocity;
+
+    KnobBoolPtr nonSdf = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamCollideWithNonSdf), kPyroSolverParamCollideWithNonSdf,
+                                        tr("Collides with fog VDBs too, their surface being where they cross 0.5. Off, they are "
+                                           "left out.")
+                                            .toStdString(),
+                                        defaults.collideWithNonSdf);
+    (void)mask->addKnob(nonSdf);
+    _collideWithNonSdf = nonSdf;
+
+    KnobGroupPtr correction = addGroup("collisionCorrection", tr("Collision Correction"), false);
+    KnobBoolPtr correct = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamCorrectCollisions), kPyroSolverParamCorrectCollisions,
+                                         tr("After each step, clears the Fields To Correct inside the colliders and past closed "
+                                            "ground planes, so no smoke shows inside them. Off, they are left as they are; the "
+                                            "flow is kept out of the colliders either way.")
+                                             .toStdString(),
+                                         true);
+    (void)correction->addKnob(correct);
+    _correctCollisions = correct;
+
+    KnobStringPtr fields = geoAddStringKnob(this, page, labelOf(kPyroSolverParamFieldsToCorrect), kPyroSolverParamFieldsToCorrect,
+                                            tr("The fields, separated by spaces, Correct Collisions clears inside the colliders. "
+                                               "Names of fields the simulation lacks are skipped.")
+                                                .toStdString(),
+                                            std::string(kPyroDensityField) + " " + kPyroTemperatureField + " " + kPyroFlameField);
+    (void)correction->addKnob(fields);
+    _fieldsToCorrect = fields;
+} // PyroSolver::initializeCollisionKnobs
 
 void
 PyroSolver::initializeForceKnobs(const KnobPagePtr& buoyancy,
@@ -1543,7 +1829,8 @@ PyroSolver::initializeGuideKnobs(const KnobPagePtr& page)
     guides.push_back(option("speed", tr("Speed"), tr("The speed field when Calculate Speed Field is on, the length of the velocity otherwise.")));
     guides.push_back(option("divergence", tr("Divergence"), tr("The goal divergence of the flame expansion; draws nothing while Add Expansion is off.")));
     guides.push_back(option("pressure", tr("Pressure"), tr("A field named pressure. Solved frames do not keep the pressure solve's result, so without such a source this draws nothing.")));
-    guides.push_back(option("collision", tr("Collision"), tr("A field named collision. No collision field is simulated, so without such a source this draws nothing.")));
+    guides.push_back(option("collision", tr("Collision"), tr("The distance to the nearest collider or closed ground plane, negative inside. Needs something on "
+                                                             "Volumes Or Geometry For Collision with Build Collision Mask on, or a closed ground plane.")));
     guides.push_back(option("voxelSize", tr("Voxel Size"), tr("A box the size of one voxel, at the low corner of the active tiles.")));
     guides.push_back(option("boundingBox", tr("Bounding Box"), tr("A box around every active tile.")));
     guides.push_back(option("activeRegion", tr("Active Region"), tr("A box around each active tile.")));
@@ -1554,8 +1841,8 @@ PyroSolver::initializeGuideKnobs(const KnobPagePtr& page)
                                       "A frame not solved yet draws no guide until it is. A field guide colours values from "
                                       "blue at the low end of Guide Range to red at the high end. A guide for a field the "
                                       "simulation does not have draws nothing and the view says why: Flame needs Create Flame "
-                                      "Field, Divergence needs Add Expansion, and Pressure and Collision need a field of that "
-                                      "name.")
+                                      "Field, Divergence needs Add Expansion, Collision needs a collider or a closed ground "
+                                      "plane, and Pressure needs a field of that name.")
                                        .toStdString(),
                                    guides, (int)PyroFieldGuide::eNone);
 
@@ -1671,8 +1958,8 @@ PyroSolver::exportSpec()
     RepeatedKnobSpec field = repeatedString(kPyroSolverExportField, tr("Field"),
                                             tr("The scalar or vector field output, or vel for the velocity. Besides density and temperature "
                                                "the simulation holds flame with Create Flame Field, Cd and alpha with Create Cd And Alpha "
-                                               "Fields, speed with Calculate Speed Field, divergence with Add Expansion, and any field a "
-                                               "source creates."),
+                                               "Fields, speed with Calculate Speed Field, divergence with Add Expansion, collision and collisionvel with a "
+                                               "collider or a closed ground plane, and any field a source creates."),
                                             std::string());
     field.animates = false;
     field.configure = [](const KnobIPtr& knob, int block) {
@@ -1845,6 +2132,35 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_shapeGuideRange, shapeGuide);
     setKnobEnabled(_shapeGuideComputeRange, shapeGuide);
     setKnobEnabled(_shapeGuideDivisions, shapeGuide);
+
+    const bool colliders = on(_buildCollisionMask);
+    const bool collisionLimited = colliders && on(_limitCollisionRange);
+    const KnobChoicePtr collisionRangeType = _collisionRangeType.lock();
+    const bool collisionStatic = collisionRangeType && (collisionRangeType->getValue() == (int)PyroSourceRangeType::eStaticFrame);
+    setKnobEnabled(_limitCollisionRange, colliders);
+    setKnobEnabled(_collisionRangeType, collisionLimited);
+    setKnobEnabled(_collisionFrame, collisionLimited && collisionStatic);
+    setKnobEnabled(_collisionFrameRange, collisionLimited && !collisionStatic);
+    setKnobEnabled(_collisionCycleLength, collisionLimited && !collisionStatic);
+    const KnobChoicePtr collisionTypeKnob = _collisionType.lock();
+    const int collisionType = collisionTypeKnob ? collisionTypeKnob->getValue() : (int)PyroCollisionType::eGeometry;
+    const bool namedGrids = collisionType == (int)PyroCollisionType::eSdfVolumeVelocity;
+    setKnobEnabled(_collisionType, colliders);
+    setKnobEnabled(_collisionVoxelSize, colliders && (collisionType == (int)PyroCollisionType::eGeometry));
+    setKnobEnabled(_collisionOffset, colliders);
+    setKnobEnabled(_collisionVelocityScale, colliders);
+    setKnobEnabled(_collisionSdf, colliders && namedGrids);
+    setKnobEnabled(_collisionVelocityVolume, colliders && namedGrids);
+    setKnobEnabled(_collisionDeformingGeometry, colliders);
+    setKnobEnabled(_usePointVelocityForCollisions, colliders && !namedGrids);
+    setKnobEnabled(_useVolumeVelocityForCollisions, colliders);
+    setKnobEnabled(_collideWithNonSdf, colliders);
+    setKnobEnabled(_collisionBandwidth, on(_limitCollisionBandwidth));
+    for (std::size_t a = 0; a < 3; ++a) {
+        const KnobChoicePtr plane = _groundPlane[a].lock();
+        setKnobEnabled(_groundPlanePosition[a], plane && (plane->getValue() != (int)PyroGroundPlaneMode::eOpen));
+    }
+    setKnobEnabled(_fieldsToCorrect, on(_correctCollisions));
 } // PyroSolver::refreshEnabledKnobs
 
 void
@@ -2024,6 +2340,15 @@ PyroSolver::knobChanged(KnobI* k,
         _shredding.useControlField.lock(),
         _shredding.control.remap.lock(),
         _hourglassScaleByDivergence.lock(),
+        _limitCollisionRange.lock(),
+        _collisionRangeType.lock(),
+        _collisionType.lock(),
+        _groundPlane[0].lock(),
+        _groundPlane[1].lock(),
+        _groundPlane[2].lock(),
+        _buildCollisionMask.lock(),
+        _limitCollisionBandwidth.lock(),
+        _correctCollisions.lock(),
     };
     for (const KnobIPtr& knob : refreshing) {
         if (knob && (k == knob.get())) {
@@ -2365,6 +2690,49 @@ PyroSolver::readHourglassSettings(double time) const
     return h;
 }
 
+PyroSolver::CollisionSettings
+PyroSolver::readCollisionSettings(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    CollisionSettings c;
+    PyroSourceRange& r = c.range;
+    r.limit = geoKnobValueAt<bool>(_limitCollisionRange, r.limit, time, view);
+    const int rangeType = geoKnobValueAt<int>(_collisionRangeType, (int)r.type, time, view);
+    r.type = (rangeType == (int)PyroSourceRangeType::eStaticFrame) ? PyroSourceRangeType::eStaticFrame : PyroSourceRangeType::eFrameRange;
+    r.frame = geoKnobValueAt<int>(_collisionFrame, r.frame, time, view);
+    r.first = geoKnobValueAt<int>(_collisionFrameRange, r.first, time, view, 0);
+    r.last = geoKnobValueAt<int>(_collisionFrameRange, r.last, time, view, 1);
+    r.cycleLength = geoKnobValueAt<int>(_collisionCycleLength, r.cycleLength, time, view);
+
+    c.buildMask = geoKnobValueAt<bool>(_buildCollisionMask, c.buildMask, time, view);
+    PyroCollisionSettings& k = c.collider;
+    const int type = geoKnobValueAt<int>(_collisionType, (int)k.type, time, view);
+    k.type = (PyroCollisionType)std::clamp(type, 0, (int)PyroCollisionType::eSdfVolumeVelocity);
+    const double voxelSize = geoKnobValueAt<double>(_collisionVoxelSize, 0., time, view);
+    k.voxelSize = (voxelSize > 0.) ? voxelSize : readSettings().voxelSize;
+    k.offset = geoKnobValueAt<double>(_collisionOffset, k.offset, time, view);
+    k.velocityScale = geoKnobValueAt<double>(_collisionVelocityScale, k.velocityScale, time, view);
+    k.sdfName = geoKnobValueAt<std::string>(_collisionSdf, k.sdfName, time, view);
+    k.velocityName = geoKnobValueAt<std::string>(_collisionVelocityVolume, k.velocityName, time, view);
+    k.useDeformingGeometry = geoKnobValueAt<bool>(_collisionDeformingGeometry, k.useDeformingGeometry, time, view);
+    k.limitBandwidth = geoKnobValueAt<bool>(_limitCollisionBandwidth, k.limitBandwidth, time, view);
+    k.bandwidth = geoKnobValueAt<double>(_collisionBandwidth, k.bandwidth, time, view);
+    k.usePointVelocity = geoKnobValueAt<bool>(_usePointVelocityForCollisions, k.usePointVelocity, time, view);
+    k.useVolumeVelocity = geoKnobValueAt<bool>(_useVolumeVelocityForCollisions, k.useVolumeVelocity, time, view);
+    k.collideWithNonSdf = geoKnobValueAt<bool>(_collideWithNonSdf, k.collideWithNonSdf, time, view);
+
+    for (std::size_t a = 0; a < 3; ++a) {
+        const int mode = geoKnobValueAt<int>(_groundPlane[a], (int)PyroGroundPlaneMode::eOpen, time, view);
+        c.groundPlanes[a].mode = (PyroGroundPlaneMode)std::clamp(mode, 0, (int)PyroGroundPlaneMode::eClosedAbove);
+        c.groundPlanes[a].coordinate = geoKnobValueAt<double>(_groundPlanePosition[a], 0., time, view);
+    }
+
+    c.correctCollisions = geoKnobValueAt<bool>(_correctCollisions, c.correctCollisions, time, view);
+    c.correctFields = pyroSplitNames(geoKnobValueAt<std::string>(_fieldsToCorrect, std::string(), time, view));
+
+    return c;
+} // PyroSolver::readCollisionSettings
+
 PyroStepSettings
 PyroSolver::readStepSettings(double time) const
 {
@@ -2387,6 +2755,11 @@ PyroSolver::readStepSettings(double time) const
     p.project.hourglass = readHourglassSettings(time);
     p.fields = readFieldSettings(time);
     p.combustion = readCombustionSettings(time);
+    const CollisionSettings collision = readCollisionSettings(time);
+    p.collision = collision.collider;
+    p.groundPlanes = collision.groundPlanes;
+    p.correctCollisions = collision.correctCollisions;
+    p.correctFields = collision.correctFields;
 
     SparseTileResizeSettings& b = p.bounds;
     b.limitMaximumSize = geoKnobValueAt<bool>(_limitMaximumSize, b.limitMaximumSize, time, view);
@@ -2579,7 +2952,7 @@ PyroSolver::pullsInputInRender(int inputNb,
                                ViewIdx /*view*/,
                                const RenderContextPtr& /*context*/) const
 {
-    return inputNb == 0;
+    return (inputNb == 0) || (inputNb == 1);
 }
 
 void
@@ -2718,6 +3091,33 @@ PyroSolver::readVolumes(const GeoRenderActionArgs& args,
 
     return eStatusOK;
 } // PyroSolver::readVolumes
+
+StatusEnum
+PyroSolver::readCollisionInput(const GeoRenderActionArgs& args,
+                               int frame,
+                               GeoDetailConstPtr* detail,
+                               std::string* errorMessage)
+{
+    detail->reset();
+    const EffectInstancePtr input = getInput(1);
+    if (!input || !input->producesGeometryData()) {
+        return eStatusOK;
+    }
+    std::string inputError;
+    const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs((double)frame, args.view, args.byPassCache, getCurrentRenderContext()),
+                                                          detail, &inputError);
+    if (code != eRenderRoIRetCodeOk) {
+        detail->reset();
+        if ((code == eRenderRoIRetCodeAborted) || aborted()) {
+            return eStatusFailed;
+        }
+
+        return fail(tr("Volumes Or Geometry For Collision failed at frame %1: %2").arg(frame).arg(QString::fromUtf8(inputError.c_str())).toStdString(),
+                    errorMessage);
+    }
+
+    return eStatusOK;
+} // PyroSolver::readCollisionInput
 
 void
 PyroSolver::computeDensityRange()
@@ -3440,6 +3840,65 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
 #endif
 
+        const CollisionSettings collision = readCollisionSettings((double)h);
+        std::vector<std::string> colliderNotes;
+        hooks.collision = nullptr;
+        if (collision.buildMask && getInput(1)) {
+            std::vector<PyroColliderFramePtr> colliders;
+            const bool deforming = collision.collider.useDeformingGeometry;
+            int colliderFrame = h;
+            if (pyroSourceFrame(collision.range, h, &colliderFrame)) {
+                if (!deforming) {
+                    colliderFrame = firstColliderFrame(collision.range, s.startFrame);
+                }
+                const ColliderKey key = colliderKeyOf(collision.collider);
+                if (!state->colliderBuilt || (state->colliderFrame != colliderFrame) || (state->colliderKey != key)) {
+                    GeoDetailConstPtr collider;
+                    if (readCollisionInput(args, colliderFrame, &collider, errorMessage) != eStatusOK) {
+                        return stop(eStatusFailed);
+                    }
+                    PyroColliderFramePtr built;
+                    std::vector<std::string> builtNotes;
+                    if (collider) {
+                        GeoDetailConstPtr other;
+                        double secondsToOther = 0.;
+                        int otherFrame = colliderFrame;
+                        const bool needsMotion = deforming && (collision.collider.usePointVelocity || collision.collider.useVolumeVelocity);
+                        if (needsMotion && otherColliderFrame(collision.range, colliderFrame, &otherFrame)) {
+                            if (readCollisionInput(args, otherFrame, &other, errorMessage) != eStatusOK) {
+                                return stop(eStatusFailed);
+                            }
+                            secondsToOther = (double)(otherFrame - colliderFrame) * secondsPerFrame;
+                        }
+                        std::string buildError;
+                        built = state->colliderCache.get(*collider, other.get(), secondsToOther, collision.collider, &builtNotes, &buildError,
+                                                         [&]() { return running.editedSinceStart() || aborted(); });
+                        if (!buildError.empty()) {
+                            if (running.editedSinceStart() || aborted()) {
+                                return stop(eStatusFailed);
+                            }
+
+                            return stop(fail(tr("the collider at frame %1 could not be built: %2").arg(colliderFrame).arg(QString::fromUtf8(buildError.c_str())).toStdString(),
+                                             errorMessage));
+                        }
+                    }
+                    state->colliderBuilt = true;
+                    state->colliderFrame = colliderFrame;
+                    state->colliderKey = key;
+                    state->collider = built;
+                    state->colliderNotes = builtNotes;
+                }
+                colliders.push_back(state->collider);
+                colliderNotes = state->colliderNotes;
+            }
+            // Set for frames with no collider too, so their collision fields are cleared rather than left as they were.
+            const PyroCollisionSettings rasterized = collision.collider;
+            hooks.collision = [colliders, rasterized](SparseTileField& field,
+                                                      const PyroSubstep& /*sub*/) {
+                pyroRasterizeCollision(field, colliders, rasterized);
+            };
+        }
+
         std::vector<std::string> notes;
         if (!gpu.unavailable.empty()) {
             notes.push_back(getScriptName_mt_safe() + ": " + tr("the GPU is not available (%1): the CPU solves instead.").arg(QString::fromUtf8(gpu.unavailable.c_str())).toStdString());
@@ -3452,6 +3911,9 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         if (blockClamped) {
             notes.push_back(getScriptName_mt_safe() + ": " + tr("Block size below one voxel; using one voxel.").toStdString());
+        }
+        for (const std::string& note : colliderNotes) {
+            notes.push_back(getScriptName_mt_safe() + ": " + note);
         }
         postMessage(gpu.unavailable.empty() ? eMessageTypeInfo : eMessageTypeWarning, geoJoinNotes(notes));
 

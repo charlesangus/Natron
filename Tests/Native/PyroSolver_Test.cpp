@@ -52,6 +52,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
@@ -61,6 +62,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
@@ -1002,4 +1004,242 @@ TEST_F(PyroSolverShapeTest, ShapeLabelsAreTheirScriptNames)
         ASSERT_TRUE(knob != NULL) << e.name;
         EXPECT_EQ(std::string(e.label), knob->getLabel()) << e.name;
     }
+}
+
+class PyroSolverCollisionTest
+    : public PyroSolverTest {
+protected:
+    // Hot smoke rising from a sphere of radius 0.4 at the origin, in the Dense box.
+    NodePtr risingSmoke(const NodePtr& source)
+    {
+        NodePtr node = solverOn(source, 0.2, ePyroSimulationDense);
+        if (node) {
+            setString(node, NativeKnobRepeat::knobName(kPyroSolverSourceVolume, 2), kPyroDensityField);
+        }
+
+        return node;
+    }
+
+    // A polygon sphere of radius 0.35 around (0, 0.9, 0), in the smoke's way.
+    NodePtr sphereCollider()
+    {
+        NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
+        NodePtr moved = add(PLUGINID_NATRON_GEOTRANSFORM);
+        if (!sphere || !moved) {
+            return NodePtr();
+        }
+        setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
+        setDouble(sphere, kGeoPrimitiveParamSphereRadius, 0.35);
+        connectNodes(sphere, moved, 0, true);
+        setDouble(moved, kGeoTransformParamTranslate, 0.9, 1);
+
+        return moved;
+    }
+
+    SparseTileField fieldAt(const NodePtr& node,
+                            double time)
+    {
+        SparseTileField field = pyroMakeField(0.2, 1.);
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
+        EXPECT_TRUE(detail != NULL);
+        if (detail) {
+            EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
+        }
+
+        return field;
+    }
+
+    // The largest density among the voxels whose centre `where` accepts, and how many there are.
+    static float largestDensityWhere(const SparseTileField& field,
+                                     const std::function<bool(const SparseTileVec3d&)>& where,
+                                     int* count)
+    {
+        float largest = 0.f;
+        *count = 0;
+        const int density = field.scalarFieldIndex(kPyroDensityField);
+        if (density < 0) {
+            return largest;
+        }
+        const float* data = field.scalarData(density);
+        for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
+            const SparseTileCoord c = field.topology().coordOf(static_cast<std::int32_t>(slot));
+            for (int z = 0; z < kSparseTileDim; ++z) {
+                for (int y = 0; y < kSparseTileDim; ++y) {
+                    for (int x = 0; x < kSparseTileDim; ++x) {
+                        const SparseTileVec3d world = field.indexToWorld({ (double)(c.x * kSparseTileDim + x), (double)(c.y * kSparseTileDim + y),
+                                                                           (double)(c.z * kSparseTileDim + z) });
+                        if (!where(world)) {
+                            continue;
+                        }
+                        ++*count;
+                        largest = std::max(largest, data[slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)]);
+                    }
+                }
+            }
+        }
+
+        return largest;
+    }
+};
+
+TEST_F(PyroSolverCollisionTest, CollisionLabelsAreTheirScriptNames)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const struct {
+        const char* name;
+        const char* label;
+    } expected[] = {
+        { kPyroSolverParamLimitCollisionRange, "Limit Collision Range" },
+        { kPyroSolverParamCollisionRangeType, "Collision Range Type" },
+        { kPyroSolverParamCollisionFrame, "Collision Frame" },
+        { kPyroSolverParamCollisionFrameRange, "Collision Frame Range" },
+        { kPyroSolverParamCollisionCycleLength, "Collision Cycle Length" },
+        { kPyroSolverParamCollisionType, "Collision Type" },
+        { kPyroSolverParamCollisionVoxelSize, "Collision Voxel Size" },
+        { kPyroSolverParamCollisionOffset, "Collision Offset" },
+        { kPyroSolverParamCollisionVelocityScale, "Collision Velocity Scale" },
+        { kPyroSolverParamCollisionSdf, "Collision Sdf" },
+        { kPyroSolverParamCollisionVelocityVolume, "Collision Velocity Volume" },
+        { kPyroSolverParamCollisionDeformingGeometry, "Collision Deforming Geometry" },
+        { kPyroSolverParamCollisionXGroundPlane, "Collision X Ground Plane" },
+        { kPyroSolverParamCollisionXGroundPlanePosition, "Collision X Ground Plane Position" },
+        { kPyroSolverParamCollisionYGroundPlane, "Collision Y Ground Plane" },
+        { kPyroSolverParamCollisionYGroundPlanePosition, "Collision Y Ground Plane Position" },
+        { kPyroSolverParamCollisionZGroundPlane, "Collision Z Ground Plane" },
+        { kPyroSolverParamCollisionZGroundPlanePosition, "Collision Z Ground Plane Position" },
+        { kPyroSolverParamBuildCollisionMask, "Build Collision Mask" },
+        { kPyroSolverParamLimitCollisionBandwidth, "Limit Collision Bandwidth" },
+        { kPyroSolverParamCollisionBandwidth, "Collision Bandwidth" },
+        { kPyroSolverParamUsePointVelocityForCollisions, "Use Point Velocity For Collisions" },
+        { kPyroSolverParamUseVolumeVelocityForCollisions, "Use Volume Velocity For Collisions" },
+        { kPyroSolverParamCollideWithNonSdf, "Collide With Non Sdf" },
+        { kPyroSolverParamCorrectCollisions, "Correct Collisions" },
+        { kPyroSolverParamFieldsToCorrect, "Fields To Correct" },
+    };
+    for (const auto& e : expected) {
+        const KnobIPtr knob = node->getKnobByName(e.name);
+        ASSERT_TRUE(knob != NULL) << e.name;
+        EXPECT_EQ(std::string(e.label), knob->getLabel()) << e.name;
+    }
+}
+
+TEST_F(PyroSolverCollisionTest, NoColliderAndOpenPlanesChangeNothing)
+{
+    NodePtr source = sphereVolume(0.4, 0.2);
+    ASSERT_TRUE(source != NULL);
+    NodePtr plain = risingSmoke(source);
+    NodePtr tuned = risingSmoke(source);
+    ASSERT_TRUE(plain != NULL);
+    ASSERT_TRUE(tuned != NULL);
+    // With nothing on the collision input and every plane open, none of these apply.
+    setChoice(tuned, kPyroSolverParamCollisionType, (int)PyroCollisionType::eSdfVolumeVelocity);
+    setDouble(tuned, kPyroSolverParamCollisionOffset, 0.3);
+    setDouble(tuned, kPyroSolverParamCollisionBandwidth, 5.);
+    setBool(tuned, kPyroSolverParamUseVolumeVelocityForCollisions, true);
+    setDouble(tuned, kPyroSolverParamCollisionYGroundPlanePosition, 0.2);
+    setString(tuned, kPyroSolverParamFieldsToCorrect, kPyroDensityField);
+
+    const SparseTileField a = fieldAt(plain, 6.);
+    const SparseTileField b = fieldAt(tuned, 6.);
+    const std::vector<double> sa = densitySignature(a);
+    const std::vector<double> sb = densitySignature(b);
+    ASSERT_EQ(sa.size(), sb.size());
+    EXPECT_GT(sa[0], 0.);
+    for (std::size_t i = 0; i < sa.size(); ++i) {
+        EXPECT_NEAR(sa[i], sb[i], 1e-6 * (std::abs(sa[i]) + 1.)) << "moment " << i;
+    }
+}
+
+TEST_F(PyroSolverCollisionTest, ASphereColliderKeepsTheSmokeOut)
+{
+    NodePtr source = sphereVolume(0.4, 0.2);
+    ASSERT_TRUE(source != NULL);
+    NodePtr plain = risingSmoke(source);
+    NodePtr blocked = risingSmoke(source);
+    NodePtr collider = sphereCollider();
+    ASSERT_TRUE(plain != NULL);
+    ASSERT_TRUE(blocked != NULL);
+    ASSERT_TRUE(collider != NULL);
+    connectNodes(collider, blocked, 1, true);
+
+    const std::vector<double> a = densitySignature(fieldAt(plain, 8.));
+    const SparseTileField field = fieldAt(blocked, 8.);
+    const std::vector<double> b = densitySignature(field);
+    ASSERT_EQ(a.size(), b.size());
+    EXPECT_GT(b[0], 0.);
+    double largest = 0.;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        largest = std::max(largest, std::abs(a[i] - b[i]) / (std::abs(a[i]) + 1.));
+    }
+    EXPECT_GT(largest, 1e-3);
+
+    // A voxel's width inside the surface, clear of the polygon sphere's facets.
+    const auto deepInside = [](const SparseTileVec3d& p) {
+        const double dy = p[1] - 0.9;
+
+        return std::sqrt(p[0] * p[0] + dy * dy + p[2] * p[2]) < 0.35 - 0.2;
+    };
+    int inside = 0;
+    const float densest = largestDensityWhere(field, deepInside, &inside);
+    EXPECT_GT(inside, 0);
+    EXPECT_LT(densest, 1e-6f);
+}
+
+TEST_F(PyroSolverCollisionTest, AClosedGroundPlaneKeepsTheSmokeAbove)
+{
+    NodePtr source = sphereVolume(0.4, 0.2);
+    ASSERT_TRUE(source != NULL);
+    NodePtr open = risingSmoke(source);
+    NodePtr floored = risingSmoke(source);
+    ASSERT_TRUE(open != NULL);
+    ASSERT_TRUE(floored != NULL);
+    setChoice(floored, kPyroSolverParamCollisionYGroundPlane, (int)PyroGroundPlaneMode::eClosedBelow);
+
+    const auto below = [](const SparseTileVec3d& p) {
+        return p[1] < -0.1;
+    };
+    int count = 0;
+    EXPECT_GT(largestDensityWhere(fieldAt(open, 3.), below, &count), 1e-3f);
+    EXPECT_GT(count, 0);
+    const SparseTileField field = fieldAt(floored, 3.);
+    EXPECT_GT(densitySignature(field)[0], 0.);
+    EXPECT_LT(largestDensityWhere(field, below, &count), 1e-6f);
+    EXPECT_GT(count, 0);
+}
+
+TEST_F(PyroSolverCollisionTest, TheCollisionGuideDrawsTheCollider)
+{
+    NodePtr node = risingSmoke(sphereVolume(0.4, 0.2));
+    NodePtr collider = sphereCollider();
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(collider != NULL);
+    connectNodes(collider, node, 1, true);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    setChoice(node, kPyroSolverParamFieldGuide, (int)PyroFieldGuide::eCollision);
+    setChoice(node, kPyroSolverParamVisualizeAs, (int)PyroGuideVisualization::ePlane);
+    // The distance is negative inside, below the default range's low end of 0.
+    setDouble(node, kPyroSolverParamGuideRange, -1., 0);
+    setDouble(node, kPyroSolverParamGuideRange, 1., 1);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+
+    GeoDetailConstPtr guide;
+    std::string note;
+    ASSERT_TRUE(pyro->getGeoNodeGuides(2., nullptr, &guide, &note)) << note;
+    ASSERT_TRUE(guide != NULL);
+    const GeoAttribute* value = guide->findAttribute(eGeoAttribClassPoint, kPyroGuideValueAttrib);
+    ASSERT_TRUE(value != nullptr);
+    int insideCollider = 0;
+    guide->pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset pt) {
+        if (value->get<float>((std::size_t)pt) < 0.f) {
+            ++insideCollider;
+        }
+    });
+    EXPECT_GT(insideCollider, 0);
 }

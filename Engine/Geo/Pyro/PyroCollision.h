@@ -157,9 +157,9 @@ typedef std::shared_ptr<const PyroColliderFrame> PyroColliderFramePtr;
  * velocity is needed, it is built here.
  *
  * The velocity is the first that applies of: the velocity VDB (velocityName for
- * eSdfVolumeVelocity, v otherwise), the point velocity spread over the polygons, and the volume
- * velocity. Point velocities need polygons: a collider read from a VDB takes a velocity VDB or the
- * volume velocity.
+ * eSdfVolumeVelocity, v otherwise), the point velocity spread over the polygons, for eSource the
+ * velocity of the nearest point no primitive uses, and the volume velocity. Other than that, a
+ * collider read from a VDB takes a velocity VDB or the volume velocity.
  *
  * Null when there is nothing to collide with, with the reason in @p notes, or on failure, with
  * @p error set. @p notes also receive the voxel estimate of a polygon conversion, the shell an open

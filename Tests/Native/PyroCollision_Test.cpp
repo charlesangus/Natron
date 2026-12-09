@@ -40,6 +40,8 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -371,6 +373,68 @@ TEST(PyroCollisionTest, VolumeVelocityFollowsTheSurfaceNormal)
     const SparseTileVec3f top = field.vectorValue(v, 8, 12, 8);
     EXPECT_NEAR(top[0], 0., 0.15 * speed);
     EXPECT_NEAR(top[1], 0., 0.15 * speed);
+}
+
+TEST(PyroCollisionTest, SourceSdfTakesTheNearestBarePointVelocity)
+{
+    geoInitializeOpenVDB();
+    const openvdb::FloatGrid::Ptr sdf = openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(
+        (float)kRadius, openvdb::Vec3f((float)kCentre[0], (float)kCentre[1], (float)kCentre[2]), (float)kColliderVoxel);
+    const SparseTileVec3d positions[2] = { { kCentre[0] - 0.5, kCentre[1], kCentre[2] }, { kCentre[0] + 0.5, kCentre[1], kCentre[2] } };
+    const float velocities[2][3] = { { 1.f, 0.f, 0.f }, { 0.f, 2.f, -1.f } };
+    GeoDetailBuilder builder;
+    (void)geoAppendVDB(builder, GeoVDBGridBaseConstPtr(sdf), "surface");
+    const GeoOffset first = builder.appendPoints(2);
+    for (int p = 0; p < 2; ++p) {
+        builder.setPointPosition(first + p, positions[p][0], positions[p][1], positions[p][2]);
+    }
+    GeoAttributeDesc desc { "v", eGeoStorageFloat32, 3, eGeoTypeInfoVector, false };
+    GeoAttribute& v = builder.addAttribute(eGeoAttribClassPoint, desc);
+    for (int p = 0; p < 2; ++p) {
+        v.setTuple<float>((std::size_t)(first + p), std::span<const float>(velocities[p], 3));
+    }
+    const GeoDetail collider = builder.finish();
+
+    PyroCollisionSettings settings = geometrySettings();
+    settings.type = PyroCollisionType::eSource;
+    const PyroColliderFramePtr frame = build(collider, nullptr, settings);
+    ASSERT_TRUE(frame != nullptr);
+    ASSERT_TRUE(frame->isMoving());
+
+    SparseTileField field = fieldOver(tileRange(0, 1));
+    pyroRasterizeCollision(field, { frame }, settings);
+    const int d = field.scalarFieldIndex(kPyroCollisionField);
+    const int u = field.vectorFieldIndex(kPyroCollisionVelocityField);
+    const float band = (float)(settings.bandwidth * kVoxel);
+    int checked[2] = { 0, 0 };
+    for (int i = 0; i < kExtent; ++i) {
+        for (int j = 0; j < kExtent; ++j) {
+            for (int k = 0; k < kExtent; ++k) {
+                if (!(std::abs(field.scalarValue(d, i, j, k)) < band)) {
+                    continue;
+                }
+                const SparseTileVec3d world = field.indexToWorld({ (double)i, (double)j, (double)k });
+                double distance2[2];
+                for (int p = 0; p < 2; ++p) {
+                    distance2[p] = 0.;
+                    for (std::size_t a = 0; a < 3; ++a) {
+                        distance2[p] += (world[a] - positions[p][a]) * (world[a] - positions[p][a]);
+                    }
+                }
+                if (std::abs(distance2[0] - distance2[1]) < 1e-6) {
+                    continue;
+                }
+                const int nearest = (distance2[0] < distance2[1]) ? 0 : 1;
+                const SparseTileVec3f got = field.vectorValue(u, i, j, k);
+                for (int a = 0; a < 3; ++a) {
+                    EXPECT_FLOAT_EQ(velocities[nearest][a], got[(std::size_t)a]) << i << " " << j << " " << k;
+                }
+                ++checked[nearest];
+            }
+        }
+    }
+    EXPECT_GT(checked[0], 0);
+    EXPECT_GT(checked[1], 0);
 }
 
 TEST(PyroCollisionTest, MissingNamedGridIsANote)

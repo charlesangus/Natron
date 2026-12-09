@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/Pyro/PyroCollision.h"
 #include "Engine/Geo/Pyro/PyroCombustion.h"
 #include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroFields.h"
@@ -111,6 +112,32 @@
 #define kPyroSolverSourceDirectionStrength "directionStrength"
 #define kPyroSolverSourceUseVectorLength "useVectorLength"
 #define kPyroSolverSourceAvoidNegatives "avoidNegatives"
+#define kPyroSolverParamLimitCollisionRange "limitCollisionRange"
+#define kPyroSolverParamCollisionRangeType "collisionRangeType"
+#define kPyroSolverParamCollisionFrame "collisionFrame"
+#define kPyroSolverParamCollisionFrameRange "collisionFrameRange"
+#define kPyroSolverParamCollisionCycleLength "collisionCycleLength"
+#define kPyroSolverParamCollisionType "collisionType"
+#define kPyroSolverParamCollisionVoxelSize "collisionVoxelSize"
+#define kPyroSolverParamCollisionOffset "collisionOffset"
+#define kPyroSolverParamCollisionVelocityScale "collisionVelocityScale"
+#define kPyroSolverParamCollisionSdf "collisionSdf"
+#define kPyroSolverParamCollisionVelocityVolume "collisionVelocityVolume"
+#define kPyroSolverParamCollisionDeformingGeometry "collisionDeformingGeometry"
+#define kPyroSolverParamCollisionXGroundPlane "collisionXGroundPlane"
+#define kPyroSolverParamCollisionXGroundPlanePosition "collisionXGroundPlanePosition"
+#define kPyroSolverParamCollisionYGroundPlane "collisionYGroundPlane"
+#define kPyroSolverParamCollisionYGroundPlanePosition "collisionYGroundPlanePosition"
+#define kPyroSolverParamCollisionZGroundPlane "collisionZGroundPlane"
+#define kPyroSolverParamCollisionZGroundPlanePosition "collisionZGroundPlanePosition"
+#define kPyroSolverParamBuildCollisionMask "buildCollisionMask"
+#define kPyroSolverParamLimitCollisionBandwidth "limitCollisionBandwidth"
+#define kPyroSolverParamCollisionBandwidth "collisionBandwidth"
+#define kPyroSolverParamUsePointVelocityForCollisions "usePointVelocityForCollisions"
+#define kPyroSolverParamUseVolumeVelocityForCollisions "useVolumeVelocityForCollisions"
+#define kPyroSolverParamCollideWithNonSdf "collideWithNonSdf"
+#define kPyroSolverParamCorrectCollisions "correctCollisions"
+#define kPyroSolverParamFieldsToCorrect "fieldsToCorrect"
 #define kPyroSolverParamBuoyancyScale "buoyancyScale"
 #define kPyroSolverParamAmbientTemp "ambientTemp"
 #define kPyroSolverParamReferenceTemp "referenceTemp"
@@ -304,7 +331,8 @@ public:
                        "before: the Source Volumes list merges VDB primitives of Volumes For Sourcing into the fields "
                        "(by default density and temperature take the larger of their value and the source's), the "
                        "simulated region grows and shrinks with the smoke (Bounds), buoyancy, gravity, wind and force "
-                       "volumes push the velocity, density dissipates, temperature diffuses and cools, flame burns "
+                       "volumes push the velocity, colliders from Volumes Or Geometry For Collision and the "
+                       "ground planes keep the smoke out, density dissipates, temperature diffuses and cools, flame burns "
                        "away and can emit density, heat and expansion, and the fields are carried by a velocity kept "
                        "divergence-free. "
                        "Before Start Frame the output is empty; from it, one VDB primitive per field the Export Fields "
@@ -368,6 +396,20 @@ public:
 
     /** @brief The Shape page's Advanced group at @p time. */
     PyroHourglassSettings readHourglassSettings(double time) const WARN_UNUSED_RETURN;
+
+    struct CollisionSettings {
+        // The collision range, read like the source range but never limited by the simulation type.
+        PyroSourceRange range;
+        bool buildMask = true;
+        // The collision voxel size resolved: 0 on the knob takes Voxel Size.
+        PyroCollisionSettings collider;
+        PyroGroundPlanes groundPlanes;
+        bool correctCollisions = true;
+        std::vector<std::string> correctFields;
+    };
+
+    /** @brief The Collision page at @p time. */
+    CollisionSettings readCollisionSettings(double time) const WARN_UNUSED_RETURN;
 
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
@@ -467,6 +509,7 @@ private:
     void initializeSetupKnobs(const KnobPagePtr& page);
     void initializeBoundsKnobs(const KnobPagePtr& page);
     void initializeSourcingKnobs(const KnobPagePtr& page);
+    void initializeCollisionKnobs(const KnobPagePtr& page);
     void initializeForceKnobs(const KnobPagePtr& buoyancy,
                               const KnobPagePtr& wind,
                               const KnobPagePtr& external);
@@ -556,6 +599,12 @@ private:
                            std::vector<PyroSourceVolume>* volumes,
                            std::string* errorMessage);
 
+    // Volumes Or Geometry For Collision at @p frame; null when nothing is connected.
+    StatusEnum readCollisionInput(const GeoRenderActionArgs& args,
+                                  int frame,
+                                  GeoDetailConstPtr* detail,
+                                  std::string* errorMessage);
+
     GpuChoice chooseGpu(const Settings& s,
                         std::size_t activeVoxels);
 
@@ -602,6 +651,29 @@ private:
     KnobIntWPtr _sourceFrameRange;
     KnobIntWPtr _cycleLength;
     KnobBoolWPtr _sourceInstances;
+
+    KnobBoolWPtr _limitCollisionRange;
+    KnobChoiceWPtr _collisionRangeType;
+    KnobIntWPtr _collisionFrame;
+    KnobIntWPtr _collisionFrameRange;
+    KnobIntWPtr _collisionCycleLength;
+    KnobChoiceWPtr _collisionType;
+    KnobDoubleWPtr _collisionVoxelSize;
+    KnobDoubleWPtr _collisionOffset;
+    KnobDoubleWPtr _collisionVelocityScale;
+    KnobStringWPtr _collisionSdf;
+    KnobStringWPtr _collisionVelocityVolume;
+    KnobBoolWPtr _collisionDeformingGeometry;
+    std::array<KnobChoiceWPtr, 3> _groundPlane;
+    std::array<KnobDoubleWPtr, 3> _groundPlanePosition;
+    KnobBoolWPtr _buildCollisionMask;
+    KnobBoolWPtr _limitCollisionBandwidth;
+    KnobDoubleWPtr _collisionBandwidth;
+    KnobBoolWPtr _usePointVelocityForCollisions;
+    KnobBoolWPtr _useVolumeVelocityForCollisions;
+    KnobBoolWPtr _collideWithNonSdf;
+    KnobBoolWPtr _correctCollisions;
+    KnobStringWPtr _fieldsToCorrect;
     NativeKnobRepeat _sources;
     KnobDoubleWPtr _buoyancyScale;
     KnobDoubleWPtr _ambientTemp;

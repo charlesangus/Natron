@@ -1,0 +1,721 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "PyroCollision.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+#include "Engine/Geo/GeoOpenVDB.h"
+
+#pragma push_macro("foreach")
+#pragma push_macro("emit")
+#undef foreach
+#undef emit
+#include <openvdb/tools/Interpolation.h>
+#pragma pop_macro("emit")
+#pragma pop_macro("foreach")
+
+#include "Engine/Geo/GeoSdfCollide.h"
+#include "Engine/Geo/GeoVDB.h"
+#include "Engine/Geo/GeoVDBConvert.h"
+
+NATRON_NAMESPACE_ENTER
+
+struct PyroColliderFrame::Impl {
+    // One of the two distance sources: a collider built by the particle collision helpers, or a
+    // signed grid of its own.
+    std::shared_ptr<const GeoSdfField> sdf;
+    openvdb::FloatGrid::ConstPtr grid;
+    double shell = 0.;
+    double voxelSize = 0.;
+    bool unsignedDistance = false;
+    bool bounded = false;
+    SparseTileVec3d lo { 0., 0., 0. };
+    SparseTileVec3d hi { 0., 0., 0. };
+
+    // The first of these that is set gives the velocity.
+    std::shared_ptr<const GeoSdfVelocity> sdfVelocity;
+    openvdb::Vec3SGrid::ConstPtr velocityGrid;
+    std::shared_ptr<const Impl> volumeOther;
+    double secondsToOther = 0.;
+
+    double raw(const SparseTileVec3d& world) const
+    {
+        if (sdf) {
+            return geoSdfFieldDistance(*sdf, world);
+        }
+        openvdb::FloatGrid::ConstUnsafeAccessor accessor = grid->getConstUnsafeAccessor();
+        float value = 0.f;
+        openvdb::tools::BoxSampler::sample(accessor, grid->transform().worldToIndex(openvdb::Vec3d(world[0], world[1], world[2])), value);
+
+        return (double)value;
+    }
+
+    SparseTileVec3d volumeVelocity(const SparseTileVec3d& world) const
+    {
+        const double here = raw(world);
+        const double there = volumeOther->raw(world);
+        const double e = voxelSize;
+        SparseTileVec3d gradient;
+        double length2 = 0.;
+        for (std::size_t a = 0; a < 3; ++a) {
+            SparseTileVec3d up = world;
+            SparseTileVec3d down = world;
+            up[a] += e;
+            down[a] -= e;
+            gradient[a] = (raw(up) - raw(down)) / (2. * e);
+            length2 += gradient[a] * gradient[a];
+        }
+        // A flat gradient is the constant distance past the band, where the surface is not seen.
+        if (!(length2 > 1e-12)) {
+            return { 0., 0., 0. };
+        }
+        const double speed = -(there - here) / secondsToOther / std::sqrt(length2);
+
+        return { speed * gradient[0], speed * gradient[1], speed * gradient[2] };
+    }
+};
+
+namespace {
+
+// The collision distance outside every collider when the bandwidth is not limited. Finite, so
+// that interpolating it against nearby distances stays finite.
+constexpr float kFarDistance = 1e30f;
+
+const char* const kAbortedError = "aborted";
+
+typedef std::function<PyroColliderFramePtr()> OtherFrameFunc;
+
+bool
+isScalarGrid(const GeoVDBGridBaseConstPtr& grid)
+{
+    return grid && (grid->isType<openvdb::FloatGrid>() || grid->isType<openvdb::DoubleGrid>());
+}
+
+// The grid geoBuildSdfField() would read: the first float or double VDB, the one named surface first.
+GeoVDBGridBaseConstPtr
+distanceGridOf(const GeoDetail& detail)
+{
+    GeoVDBGridBaseConstPtr named;
+    GeoVDBGridBaseConstPtr first;
+
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (detail.primitiveType(prim) != eGeoPrimitiveVDB) {
+            return;
+        }
+        const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(detail, prim);
+        if (!isScalarGrid(grid)) {
+            return;
+        }
+        if (!named && (geoVDBName(detail, prim) == "surface")) {
+            named = grid;
+        }
+        if (!first) {
+            first = grid;
+        }
+    });
+
+    return named ? named : first;
+}
+
+openvdb::FloatGrid::ConstPtr
+floatGridOf(const GeoVDBGridBaseConstPtr& grid,
+            std::string* error)
+{
+    GeoVDBGridBaseConstPtr floats = grid;
+    if (!grid->isType<openvdb::FloatGrid>()) {
+        floats = geoVDBConvertValues(grid, eGeoVDBValueTypeFloat, eGeoVDBPrecision32, error);
+    }
+
+    return std::dynamic_pointer_cast<const openvdb::FloatGrid>(floats);
+}
+
+openvdb::Vec3SGrid::ConstPtr
+vectorGridOf(const GeoVDBGridBaseConstPtr& grid)
+{
+    GeoVDBGridBaseConstPtr vectors = grid;
+    if (!grid->isType<openvdb::Vec3SGrid>()) {
+        std::string ignored;
+        vectors = geoVDBConvertValues(grid, eGeoVDBValueTypeVector, eGeoVDBPrecision32, &ignored);
+    }
+
+    return std::dynamic_pointer_cast<const openvdb::Vec3SGrid>(vectors);
+}
+
+// The box outside which trilinear sampling reads only inactive voxels, which past the band of a
+// signed grid hold its background.
+void
+setGridBounds(PyroColliderFrame::Impl& impl)
+{
+    impl.bounded = impl.grid->background() > 0.f;
+    if (!impl.bounded) {
+        return;
+    }
+    const double inf = std::numeric_limits<double>::infinity();
+    impl.lo = { inf, inf, inf };
+    impl.hi = { -inf, -inf, -inf };
+    const openvdb::CoordBBox box = impl.grid->evalActiveVoxelBoundingBox();
+    if (box.empty()) {
+        return;
+    }
+    const openvdb::Vec3d lo(box.min().x() - 1, box.min().y() - 1, box.min().z() - 1);
+    const openvdb::Vec3d hi(box.max().x() + 1, box.max().y() + 1, box.max().z() + 1);
+    for (int corner = 0; corner < 8; ++corner) {
+        const openvdb::Vec3d index((corner & 1) ? hi[0] : lo[0], (corner & 2) ? hi[1] : lo[1], (corner & 4) ? hi[2] : lo[2]);
+        const openvdb::Vec3d world = impl.grid->transform().indexToWorld(index);
+        for (int c = 0; c < 3; ++c) {
+            impl.lo[(std::size_t)c] = std::min(impl.lo[(std::size_t)c], world[c]);
+            impl.hi[(std::size_t)c] = std::max(impl.hi[(std::size_t)c], world[c]);
+        }
+    }
+}
+
+// A signed distance grid from @p grid: as it is, or from the 0.5 level of a fog volume when the
+// settings allow. False when the fog volume is left out, with a note, or on failure.
+bool
+signedGridFrom(const GeoVDBGridBaseConstPtr& grid,
+               const PyroCollisionSettings& settings,
+               PyroColliderFrame::Impl& impl,
+               std::vector<std::string>* notes,
+               std::string* error)
+{
+    GeoVDBGridBaseConstPtr distances = grid;
+    if (grid->getGridClass() == openvdb::GRID_FOG_VOLUME) {
+        if (!settings.collideWithNonSdf) {
+            notes->push_back("The collision VDB " + grid->getName() + " is a fog volume and is left out: turn on Collide With Non-SDF to collide with its 0.5 level.");
+
+            return false;
+        }
+        distances = geoFogToSdf(*grid, 0.5, error);
+        if (!distances) {
+            return false;
+        }
+    }
+    impl.grid = floatGridOf(distances, error);
+    if (!impl.grid) {
+        return false;
+    }
+    impl.voxelSize = impl.grid->voxelSize()[0];
+    setGridBounds(impl);
+
+    return true;
+}
+
+bool
+buildFromSdfField(const GeoDetail& collider,
+                  const PyroCollisionSettings& settings,
+                  PyroColliderFrame::Impl& impl,
+                  std::vector<std::string>* notes,
+                  std::string* error)
+{
+    std::string info;
+    impl.sdf = geoBuildSdfField(collider, settings.voxelSize, &info, error);
+    if (!impl.sdf) {
+        if (!info.empty()) {
+            notes->push_back(info);
+        }
+
+        return false;
+    }
+    if (!geoSdfFieldNote(*impl.sdf).empty()) {
+        notes->push_back(geoSdfFieldNote(*impl.sdf));
+    }
+    impl.unsignedDistance = geoSdfFieldIsUnsigned(*impl.sdf);
+    if (impl.unsignedDistance) {
+        notes->push_back(geoSdfFieldFromGrid(*impl.sdf)
+                             ? std::string("The collision VDB is not a level set: it collides as a shell around its surface.")
+                             : std::string("The collision geometry is not closed: it collides as a shell around its surface."));
+    }
+    impl.shell = geoSdfFieldShell(*impl.sdf);
+    impl.voxelSize = geoSdfFieldVoxelSize(*impl.sdf);
+    impl.bounded = geoSdfFieldBounds(*impl.sdf, &impl.lo, &impl.hi);
+
+    return true;
+}
+
+// The distance of @p collider into @p impl. False when there is nothing to collide with or on
+// failure, told apart by @p error.
+bool
+buildDistance(const GeoDetail& collider,
+              const PyroCollisionSettings& settings,
+              PyroColliderFrame::Impl& impl,
+              std::vector<std::string>* notes,
+              std::string* error)
+{
+    if (settings.type == PyroCollisionType::eSdfVolumeVelocity) {
+        const GeoVDBGridBaseConstPtr grid = geoFindVDB(collider, settings.sdfName);
+        if (!grid) {
+            notes->push_back("The collision input has no VDB named " + settings.sdfName + ": nothing to collide with.");
+
+            return false;
+        }
+        if (!isScalarGrid(grid)) {
+            notes->push_back("The collision VDB " + settings.sdfName + " is not a scalar grid: nothing to collide with.");
+
+            return false;
+        }
+
+        return signedGridFrom(grid, settings, impl, notes, error);
+    }
+
+    const GeoVDBGridBaseConstPtr grid = distanceGridOf(collider);
+    if (grid && (grid->getGridClass() == openvdb::GRID_FOG_VOLUME)) {
+        return signedGridFrom(grid, settings, impl, notes, error);
+    }
+    if (!grid && (settings.type == PyroCollisionType::eSource)) {
+        notes->push_back("The collision input has no distance VDB: nothing to collide with.");
+
+        return false;
+    }
+
+    return buildFromSdfField(collider, settings, impl, notes, error);
+}
+
+// The velocity of @p impl. False only when aborted.
+bool
+buildVelocity(const GeoDetail& collider,
+              const GeoDetail* other,
+              double secondsToOther,
+              const PyroCollisionSettings& settings,
+              const OtherFrameFunc& otherFrame,
+              PyroColliderFrame::Impl& impl,
+              std::vector<std::string>* notes,
+              std::string* error,
+              const std::function<bool()>& aborted)
+{
+    if (settings.type == PyroCollisionType::eSdfVolumeVelocity) {
+        if (!settings.velocityName.empty()) {
+            if (const GeoVDBGridBaseConstPtr grid = geoFindVDB(collider, settings.velocityName)) {
+                impl.velocityGrid = vectorGridOf(grid);
+            }
+            if (!impl.velocityGrid) {
+                notes->push_back("The collision input has no vector VDB named " + settings.velocityName + ".");
+            }
+        }
+    } else if (impl.sdf) {
+        std::vector<std::array<double, 3>> pointVelocities;
+        if (settings.usePointVelocity) {
+            pointVelocities = geoColliderPointVelocities(collider, other, secondsToOther);
+        }
+        impl.sdfVelocity = geoBuildSdfVelocity(collider, *impl.sdf, pointVelocities, aborted);
+        if (!impl.sdfVelocity && aborted && aborted()) {
+            *error = kAbortedError;
+
+            return false;
+        }
+    } else if (const GeoVDBGridBaseConstPtr grid = geoFindVDB(collider, "v")) {
+        impl.velocityGrid = vectorGridOf(grid);
+    }
+
+    if (impl.sdfVelocity || impl.velocityGrid || !settings.useVolumeVelocity || !other || !(secondsToOther != 0.) || !std::isfinite(secondsToOther)) {
+        return true;
+    }
+    if (const PyroColliderFramePtr there = otherFrame()) {
+        impl.volumeOther = there->impl();
+        impl.secondsToOther = secondsToOther;
+    }
+
+    return true;
+}
+
+PyroColliderFramePtr
+buildFrame(const GeoDetail& collider,
+           const GeoDetail* other,
+           double secondsToOther,
+           const PyroCollisionSettings& settings,
+           const OtherFrameFunc& otherFrame,
+           std::vector<std::string>* notes,
+           std::string* error,
+           const std::function<bool()>& aborted)
+{
+    std::vector<std::string> ignoredNotes;
+    std::string ignoredError;
+    std::vector<std::string>* n = notes ? notes : &ignoredNotes;
+    std::string* e = error ? error : &ignoredError;
+
+    try {
+        pyroValidateCollisionSettings(settings);
+    } catch (const std::invalid_argument& ex) {
+        *e = ex.what();
+
+        return PyroColliderFramePtr();
+    }
+    geoInitializeOpenVDB();
+
+    std::shared_ptr<PyroColliderFrame::Impl> impl = std::make_shared<PyroColliderFrame::Impl>();
+    if (!buildDistance(collider, settings, *impl, n, e)) {
+        return PyroColliderFramePtr();
+    }
+    if (!buildVelocity(collider, other, secondsToOther, settings, otherFrame, *impl, n, e, aborted)) {
+        return PyroColliderFramePtr();
+    }
+
+    return std::make_shared<const PyroColliderFrame>(impl);
+}
+
+PyroCollisionSettings
+distanceOnly(const PyroCollisionSettings& settings)
+{
+    PyroCollisionSettings s = settings;
+    s.usePointVelocity = false;
+    s.useVolumeVelocity = false;
+
+    return s;
+}
+
+bool
+disjoint(const SparseTileVec3d& lo,
+         const SparseTileVec3d& hi,
+         const SparseTileVec3d& boxLo,
+         const SparseTileVec3d& boxHi)
+{
+    for (std::size_t c = 0; c < 3; ++c) {
+        if ((boxHi[c] < lo[c]) || (boxLo[c] > hi[c])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+} // anonymous namespace
+
+void
+pyroValidateCollisionSettings(const PyroCollisionSettings& settings)
+{
+    if (!(settings.voxelSize > 0.) || !std::isfinite(settings.voxelSize)) {
+        throw std::invalid_argument("The collision voxel size must be positive and finite.");
+    }
+    if (settings.limitBandwidth && (!(settings.bandwidth > 0.) || !std::isfinite(settings.bandwidth))) {
+        throw std::invalid_argument("The collision bandwidth must be positive and finite.");
+    }
+    if (!std::isfinite(settings.offset)) {
+        throw std::invalid_argument("The collision offset must be finite.");
+    }
+    if (!std::isfinite(settings.velocityScale)) {
+        throw std::invalid_argument("The collision velocity scale must be finite.");
+    }
+}
+
+float
+pyroCollisionBackground(const SparseTileField& field,
+                        const PyroCollisionSettings& settings)
+{
+    return settings.limitBandwidth ? (float)(settings.bandwidth * field.voxelSize()) : kFarDistance;
+}
+
+bool
+pyroAddCollisionFields(SparseTileField& field,
+                       const PyroCollisionSettings& settings)
+{
+    bool added = false;
+    const float background = pyroCollisionBackground(field, settings);
+    const int collision = field.scalarFieldIndex(kPyroCollisionField);
+
+    if (collision < 0) {
+        field.addScalarField(kPyroCollisionField, background);
+        added = true;
+    } else {
+        field.setScalarBackground(collision, background);
+    }
+    if (field.vectorFieldIndex(kPyroCollisionVelocityField) < 0) {
+        field.addVectorField(kPyroCollisionVelocityField, { 0.f, 0.f, 0.f });
+        added = true;
+    }
+
+    return added;
+}
+
+PyroColliderFrame::PyroColliderFrame(std::shared_ptr<const Impl> impl)
+    : _impl(std::move(impl))
+{
+}
+
+double
+PyroColliderFrame::distance(const SparseTileVec3d& world) const
+{
+    return _impl->raw(world) - _impl->shell;
+}
+
+SparseTileVec3d
+PyroColliderFrame::velocity(const SparseTileVec3d& world) const
+{
+    if (_impl->sdfVelocity) {
+        return geoSdfVelocityAt(*_impl->sdfVelocity, world);
+    }
+    if (_impl->velocityGrid) {
+        openvdb::Vec3SGrid::ConstUnsafeAccessor accessor = _impl->velocityGrid->getConstUnsafeAccessor();
+        openvdb::Vec3s value(0.f);
+        openvdb::tools::BoxSampler::sample(accessor, _impl->velocityGrid->transform().worldToIndex(openvdb::Vec3d(world[0], world[1], world[2])), value);
+
+        return { value[0], value[1], value[2] };
+    }
+    if (_impl->volumeOther) {
+        return _impl->volumeVelocity(world);
+    }
+
+    return { 0., 0., 0. };
+}
+
+bool
+PyroColliderFrame::isShell() const
+{
+    return _impl->unsignedDistance;
+}
+
+double
+PyroColliderFrame::shell() const
+{
+    return _impl->shell;
+}
+
+bool
+PyroColliderFrame::isMoving() const
+{
+    return _impl->sdfVelocity || _impl->velocityGrid || _impl->volumeOther;
+}
+
+bool
+PyroColliderFrame::bounds(SparseTileVec3d* lo,
+                          SparseTileVec3d* hi) const
+{
+    if (!_impl->bounded) {
+        return false;
+    }
+    *lo = _impl->lo;
+    *hi = _impl->hi;
+
+    return true;
+}
+
+PyroColliderFramePtr
+pyroBuildColliderFrame(const GeoDetail& collider,
+                       const GeoDetail* other,
+                       double secondsToOther,
+                       const PyroCollisionSettings& settings,
+                       const PyroColliderFramePtr& otherFrame,
+                       std::vector<std::string>* notes,
+                       std::string* error,
+                       const std::function<bool()>& aborted)
+{
+    const OtherFrameFunc there = [&]() {
+        if (otherFrame || !other) {
+            return otherFrame;
+        }
+
+        return buildFrame(*other, nullptr, 0., distanceOnly(settings), OtherFrameFunc(), nullptr, nullptr, aborted);
+    };
+
+    return buildFrame(collider, other, secondsToOther, settings, there, notes, error, aborted);
+}
+
+void
+pyroRasterizeCollision(SparseTileField& field,
+                       const std::vector<PyroColliderFramePtr>& colliders,
+                       const PyroCollisionSettings& settings)
+{
+    pyroValidateCollisionSettings(settings);
+    pyroAddCollisionFields(field, settings);
+
+    const int collision = field.scalarFieldIndex(kPyroCollisionField);
+    const int collisionVelocity = field.vectorFieldIndex(kPyroCollisionVelocityField);
+    const float background = pyroCollisionBackground(field, settings);
+    const double band = (double)background;
+    const double h = field.voxelSize();
+    const double scale = settings.velocityScale;
+
+    struct Collider {
+        const PyroColliderFrame* frame;
+        // A shell thinner than a simulation voxel can fall between voxel centres and leak, so
+        // this thickens it to one voxel.
+        double extra;
+        bool bounded;
+        SparseTileVec3d lo;
+        SparseTileVec3d hi;
+    };
+    std::vector<Collider> list;
+    for (const PyroColliderFramePtr& c : colliders) {
+        if (!c) {
+            continue;
+        }
+        Collider entry;
+        entry.frame = c.get();
+        entry.extra = c->isShell() ? c->shell() - std::max(c->shell(), h) : 0.;
+        entry.bounded = c->bounds(&entry.lo, &entry.hi);
+        list.push_back(entry);
+    }
+
+    const SparseTileTopology& topology = field.topology();
+    field.forEachTile([&](std::int32_t slot) {
+        float* d = field.scalarData(collision) + (std::size_t)slot * kSparseTileVoxels;
+        float* v = field.vectorData(collisionVelocity) + (std::size_t)slot * kSparseTileVoxels * 3;
+        const auto fill = [&]() {
+            std::fill(d, d + kSparseTileVoxels, background);
+            std::fill(v, v + (std::size_t)kSparseTileVoxels * 3, 0.f);
+        };
+        if (list.empty()) {
+            fill();
+
+            return;
+        }
+        const SparseTileCoord t = topology.coordOf(slot);
+        const int i0 = t.x * kSparseTileDim;
+        const int j0 = t.y * kSparseTileDim;
+        const int k0 = t.z * kSparseTileDim;
+        const SparseTileVec3d boxLo = field.indexToWorld({ (double)i0, (double)j0, (double)k0 });
+        const SparseTileVec3d boxHi = field.indexToWorld({ (double)(i0 + kSparseTileDim - 1), (double)(j0 + kSparseTileDim - 1), (double)(k0 + kSparseTileDim - 1) });
+
+        // Past a collider's bounds its distance is one constant, so a tile past every collider's
+        // bounds reads what each of its voxels would; it is filled at once when that is past the band.
+        if (settings.limitBandwidth) {
+            bool skip = true;
+            double nearest = std::numeric_limits<double>::infinity();
+            for (const Collider& c : list) {
+                if (!c.bounded || !disjoint(c.lo, c.hi, boxLo, boxHi)) {
+                    skip = false;
+                    break;
+                }
+                nearest = std::min(nearest, c.frame->distance(boxLo) + c.extra);
+            }
+            if (skip && (nearest - settings.offset > band)) {
+                fill();
+
+                return;
+            }
+        }
+
+        for (int x = 0; x < kSparseTileDim; ++x) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int z = 0; z < kSparseTileDim; ++z) {
+                    const SparseTileVec3d p = field.indexToWorld({ (double)(i0 + x), (double)(j0 + y), (double)(k0 + z) });
+                    const Collider* nearest = nullptr;
+                    double distance = std::numeric_limits<double>::infinity();
+                    for (const Collider& c : list) {
+                        const double dc = c.frame->distance(p) + c.extra;
+                        if (dc < distance) {
+                            distance = dc;
+                            nearest = &c;
+                        }
+                    }
+                    distance -= settings.offset;
+                    const int voxel = sparseTileVoxelOffset(x, y, z);
+                    float* vv = v + (std::size_t)voxel * 3;
+                    if (settings.limitBandwidth && (std::abs(distance) > band)) {
+                        d[voxel] = (distance > 0.) ? background : -background;
+                        vv[0] = vv[1] = vv[2] = 0.f;
+                        continue;
+                    }
+                    d[voxel] = (float)std::max(distance, -(double)kFarDistance);
+                    const SparseTileVec3d u = nearest ? nearest->frame->velocity(p) : SparseTileVec3d { 0., 0., 0. };
+                    for (std::size_t a = 0; a < 3; ++a) {
+                        vv[a] = (float)(u[a] * scale);
+                    }
+                }
+            }
+        }
+    });
+} // pyroRasterizeCollision
+
+PyroColliderCache::PyroColliderCache(std::size_t capacity)
+    : _capacity(std::max<std::size_t>(capacity, 1))
+{
+}
+
+PyroColliderFramePtr
+PyroColliderCache::get(const GeoDetail& collider,
+                       const GeoDetail* other,
+                       double secondsToOther,
+                       const PyroCollisionSettings& settings,
+                       std::vector<std::string>* notes,
+                       std::string* error,
+                       const std::function<bool()>& aborted)
+{
+    const Key key(collider.contentHash(),
+                  other ? other->contentHash() : 0,
+                  other ? secondsToOther : 0.,
+                  (int)settings.type,
+                  settings.voxelSize,
+                  settings.sdfName,
+                  settings.velocityName,
+                  settings.usePointVelocity,
+                  settings.useVolumeVelocity,
+                  settings.collideWithNonSdf);
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const auto found = _entries.find(key);
+        if (found != _entries.end()) {
+            found->second.lastUse = ++_clock;
+            if (notes) {
+                notes->insert(notes->end(), found->second.notes.begin(), found->second.notes.end());
+            }
+
+            return found->second.frame;
+        }
+    }
+
+    const OtherFrameFunc there = [&]() {
+        return other ? get(*other, nullptr, 0., distanceOnly(settings), nullptr, nullptr, aborted) : PyroColliderFramePtr();
+    };
+    std::vector<std::string> built;
+    std::string failure;
+    const PyroColliderFramePtr frame = buildFrame(collider, other, secondsToOther, settings, there, &built, &failure, aborted);
+    if (notes) {
+        notes->insert(notes->end(), built.begin(), built.end());
+    }
+    if (!failure.empty()) {
+        if (error) {
+            *error = failure;
+        }
+
+        return frame;
+    }
+
+    std::lock_guard<std::mutex> lock(_mutex);
+    _entries[key] = Entry { frame, built, ++_clock };
+    while (_entries.size() > _capacity) {
+        auto oldest = _entries.begin();
+        for (auto it = _entries.begin(); it != _entries.end(); ++it) {
+            if (it->second.lastUse < oldest->second.lastUse) {
+                oldest = it;
+            }
+        }
+        _entries.erase(oldest);
+    }
+
+    return frame;
+} // PyroColliderCache::get
+
+void
+PyroColliderCache::clear()
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _entries.clear();
+}
+
+NATRON_NAMESPACE_EXIT

@@ -1,0 +1,3 @@
+# M876 - Surface Overlay Handle Depth
+
+Stub. In the 3D scene view, a visible overlay handle on a slanted card comes out partly dimmed. Its square point sprite gets one flat depth while the card under it is tilted, so some of its pixels fail `GL_LEQUAL` even with the 1e-5 pull and draw with the faint "hidden" look (seen on corner 3 in the F25 - Overlay Flow main-merge gate, run 48336261178, `m436_scene_before.png`: `#0F7274` pixels inside a handle that should be `#33FF00`). Fix: decide each mark's visibility once at its centre (one depth test per handle, then draw it whole at full or faint alpha) rather than per pixel. Changes how handles look, so it is its own milestone (F25 code, `drawSurfaceOverlays` in `Gui/SceneViewport.cpp`).

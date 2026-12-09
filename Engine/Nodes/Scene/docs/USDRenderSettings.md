@@ -41,9 +41,10 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
   renderer. They are in frames relative to the frame rendered and are
   authored as an `over` of the camera's `shutter:open` and `shutter:close`
   (doubles) in this node's layer. The render camera is the Camera knob's
-  camera. If that is empty, it is the input scene's first camera, the one
-  USDRender renders through. If the input has no camera, nothing is
-  authored. A Shutter Close that is not after Shutter Open renders without
+  camera. If that is empty, it is the first camera of the input scene at this
+  node. A camera added after this node that comes first in the scene is the
+  one USDRender renders through, and it has no override from this node. If
+  the input has no camera, nothing is authored. A Shutter Close that is not after Shutter Open renders without
   motion blur, and the node shows a warning. A camera node placed after this
   node authors its own shutter, which wins. A viewer looking through another
   camera keeps that camera's shutter.
@@ -130,9 +131,9 @@ with no settings says only that.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives
   up, and Max Ray Depth (10), Reflection Depth (0) and Refraction Depth (0),
   how far rays go on past the first surface they meet.
-- Motion blur: Override Shutter, Shutter, Shutter Offset, Shutter Custom Offset
-  and Shutter Segments, and Camera Motion Blur, Transform Motion Blur and
-  Deformation Motion Blur to turn each kind of motion off.
+- Motion blur: Shutter Segments, and Camera Motion Blur, Transform Motion Blur
+  and Deformation Motion Blur to turn each kind of motion off. The shutter is
+  the render camera's (see Override Shutter above).
 - Subdivision: Subdiv Level (0, the cage as authored) and Max Subdiv
   Triangles, the most one mesh refines to.
 - Projection: Camera, Spherical, Cylindrical or UV Unwrap, and Overscan, the
@@ -184,7 +185,8 @@ with no settings says only that.
   through the first objects they meet.
 - World: whether the world shader is used, which rays see the background,
   and its light group.
-- Advanced: sampling pattern, minimum bounces, motion blur and pixel jitter.
+- Advanced: sampling pattern, minimum bounces and pixel jitter. Cycles blurs whenever the
+  render camera's shutter is open.
   - Sample Subset: rendering part of the sample sequence. Only Sample Offset
     has an effect.
 - Other Settings: every other setting Cycles declares.

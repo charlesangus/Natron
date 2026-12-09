@@ -179,6 +179,10 @@ USDRenderSettings::initializeKnobs()
                                     "motion blur."));
     shutterClose->setDefaultValue(0.25);
     shutterClose->setAnimationEnabled(false);
+    shutterOpen->setDisplayMinimum(-1.);
+    shutterOpen->setDisplayMaximum(1.);
+    shutterClose->setDisplayMinimum(-1.);
+    shutterClose->setDisplayMaximum(1.);
     page->addKnob(shutterClose);
     _shutterClose = shutterClose;
 
@@ -800,19 +804,38 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
     std::string inputCamera;
     const bool readsInputCamera = authorsShutter() && getChosenCameraPath().empty() && !upstream.isEmpty();
     if (readsInputCamera) {
-        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
-        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
-        if (!stage) {
-            if (errorMessage->empty()) {
-                *errorMessage = tr("USD could not compose the input scene.").toStdString();
+        const U64 contentHash = upstream.getContentHash();
+        bool remembered = false;
+        {
+            std::lock_guard<std::mutex> locker(_inputCameraMutex);
+            const SceneLoadSetPtr& known = _inputCamera.loadSet;
+            remembered = _inputCamera.valid && _inputCamera.contentHash == contentHash && (known ? (args.context.loadSet && *known == *args.context.loadSet) : !args.context.loadSet);
+            if (remembered) {
+                inputCamera = _inputCamera.path;
             }
-            setPersistentMessage(eMessageTypeError, *errorMessage);
-
-            return eStatusFailed;
         }
-        const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
-        if (!cameras.empty()) {
-            inputCamera = cameras.front().GetString();
+        if (!remembered) {
+            {
+                SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+                const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+                if (!stage) {
+                    if (errorMessage->empty()) {
+                        *errorMessage = tr("USD could not compose the input scene.").toStdString();
+                    }
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                    return eStatusFailed;
+                }
+                const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
+                if (!cameras.empty()) {
+                    inputCamera = cameras.front().GetString();
+                }
+            }
+            std::lock_guard<std::mutex> locker(_inputCameraMutex);
+            _inputCamera.valid = true;
+            _inputCamera.contentHash = contentHash;
+            _inputCamera.loadSet = args.context.loadSet;
+            _inputCamera.path = inputCamera;
         }
     }
     SceneLayerMemo::AuthorFunc author = [this, primPath, inputCamera](const SceneLayerEdit& edit,

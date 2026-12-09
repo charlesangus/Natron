@@ -31,6 +31,7 @@
 #include <atomic>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -201,6 +202,16 @@ private:
     std::atomic<bool> _cameraMenuRefreshPending;
     SceneMenuRefresh _cameraMenuRefresh;
     std::unique_ptr<RenderSettingsKnobs> _settings;
+    // The input's first camera, kept for the content hash and load set it was found on, so the
+    // stage is composed and walked only when one of them changes.
+    struct InputCameraMemo {
+        bool valid = false;
+        U64 contentHash = 0;
+        SceneLoadSetPtr loadSet;
+        std::string path;
+    };
+    mutable std::mutex _inputCameraMutex;
+    InputCameraMemo _inputCamera;
 };
 
 NATRON_NAMESPACE_EXIT

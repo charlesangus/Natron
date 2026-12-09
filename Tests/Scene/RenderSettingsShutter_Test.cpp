@@ -62,8 +62,8 @@ namespace {
 constexpr int kWidth = 64;
 constexpr int kHeight = 48;
 constexpr double kSpeed = 2.;
-// How far apart, in partly covered pixels, two delegates' blur of the same motion may be: their
-// sampling and filters differ.
+// How far apart, in partly covered pixels, two delegates' blur of the same motion may be over their
+// still renders: their sampling differs, which moves where each trail's faint tail crosses 5%.
 constexpr int kDelegateTolerance = 6;
 
 // The bundled gtest has no GTEST_SKIP, so the test returns early on false;
@@ -132,8 +132,6 @@ protected:
     // False after a gtest failure.
     bool measure(const std::string& renderer,
                  const std::map<std::string, VtValue>& settings,
-                 bool light,
-                 bool byAlpha,
                  Widths* widths)
     {
         NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
@@ -160,7 +158,7 @@ protected:
 
             return false;
         }
-        const std::string body = ShutterTestRender::movingCube(kSpeed, light);
+        const std::string body = ShutterTestRender::movingCube(kSpeed);
         const auto renderWidth = [&](int* width) {
             ScenePayload scene;
             if (!ShutterTestRender::evaluateNode(renderSettings, &scene)) {
@@ -170,7 +168,7 @@ protected:
             if (!ShutterTestRender::renderThroughCamera(scene, body, renderer, settings, kWidth, kHeight, &rgba)) {
                 return false;
             }
-            *width = ShutterTestRender::partlyCoveredAlongX(rgba, kWidth, kHeight, byAlpha);
+            *width = ShutterTestRender::partlyCoveredAlongX(rgba, kWidth, kHeight);
 
             return true;
         };
@@ -194,45 +192,49 @@ protected:
     }
 };
 
-// One shutter override on the render settings blurs a moving cube in Cycles, MoonRay and Natron
-// Utility by about the same width though the camera's own shutter is closed, and Disable Motion
-// Blur makes each sharp again. A delegate that is not installed is skipped.
+// One shutter override on the render settings widens a moving cube's blur over its still render by
+// about the same width in Cycles, MoonRay and Natron Utility though the camera's own shutter is
+// closed, and Disable Motion Blur makes each sharp again. A delegate that is not installed is
+// skipped.
 TEST_F(RenderSettingsShutterTest, OneOverrideBlursEveryDelegateTheSameWay)
 {
     std::map<std::string, int> blurred;
     {
         Widths widths;
-        ASSERT_TRUE(measure(kRenderDelegateUtilityId, ShutterTestRender::utilitySettings(16), false, true, &widths));
+        ASSERT_TRUE(measure(kRenderDelegateUtilityId, ShutterTestRender::utilitySettings(16), &widths));
         EXPECT_LE(widths.still, 2) << "Natron Utility blurs through the closed camera";
         EXPECT_GE(widths.overridden, widths.still + 4) << "Natron Utility does not follow the override";
         EXPECT_LE(widths.disabled, widths.still + 1) << "Natron Utility blurs with Disable Motion Blur on";
-        blurred[kRenderDelegateUtilityId] = widths.overridden;
+        blurred[kRenderDelegateUtilityId] = widths.overridden - widths.still;
     }
     if (CyclesTestUtils::cyclesOrSkip()) {
         const FixedRendererSettings sampling(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(16));
         Widths widths;
-        ASSERT_TRUE(measure(kRenderDelegateCyclesId, std::map<std::string, VtValue>(), false, true, &widths));
+        ASSERT_TRUE(measure(kRenderDelegateCyclesId, std::map<std::string, VtValue>(), &widths));
         EXPECT_LE(widths.still, 2) << "Cycles blurs through the closed camera";
         EXPECT_GE(widths.overridden, widths.still + 4) << "Cycles does not follow the override";
         EXPECT_LE(widths.disabled, widths.still + 1) << "Cycles blurs with Disable Motion Blur on";
-        blurred[kRenderDelegateCyclesId] = widths.overridden;
+        blurred[kRenderDelegateCyclesId] = widths.overridden - widths.still;
     }
     if (moonRayOrSkip()) {
         std::map<std::string, VtValue> settings;
         settings["moonray:sceneVariable:pixel_samples"] = VtValue(16);
+        // MoonRay's default cubic B-spline, three pixels wide, would spread each sharp edge of the
+        // still render over three pixels of partial alpha.
+        settings["moonray:sceneVariable:pixel_filter"] = VtValue(TfToken("box"));
+        settings["moonray:sceneVariable:pixel_filter_width"] = VtValue(1.f);
         const FixedRendererSettings sampling(kMoonRayRendererId, settings);
         Widths widths;
-        // Measured by the lit cube's brightness, as the other MoonRay blur checks are.
-        ASSERT_TRUE(measure(kMoonRayRendererId, std::map<std::string, VtValue>(), true, false, &widths));
+        ASSERT_TRUE(measure(kMoonRayRendererId, std::map<std::string, VtValue>(), &widths));
         EXPECT_LE(widths.still, 2) << "MoonRay blurs through the closed camera";
         EXPECT_GE(widths.overridden, widths.still + 4) << "MoonRay does not follow the override";
         EXPECT_LE(widths.disabled, widths.still + 1) << "MoonRay blurs with Disable Motion Blur on";
-        blurred[kMoonRayRendererId] = widths.overridden;
+        blurred[kMoonRayRendererId] = widths.overridden - widths.still;
     }
 
     for (std::map<std::string, int>::const_iterator a = blurred.begin(); a != blurred.end(); ++a) {
         for (std::map<std::string, int>::const_iterator b = a; b != blurred.end(); ++b) {
-            EXPECT_LE(std::abs(a->second - b->second), kDelegateTolerance) << a->first << " blurs " << a->second << " pixels, " << b->first << " " << b->second;
+            EXPECT_LE(std::abs(a->second - b->second), kDelegateTolerance) << a->first << " widens its blur by " << a->second << " pixels, " << b->first << " by " << b->second;
         }
     }
 }

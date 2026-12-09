@@ -24,7 +24,6 @@
 
 #include "Global/GlobalDefines.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -55,35 +54,26 @@ doubleKnob(const NATRON_NAMESPACE::NodePtr& node,
 }
 
 // A white two-unit mesh cube under /World at the origin on frame 1, moving speed units a frame
-// along +x, as a body for renderThroughCamera(). light adds a distant light shining down -z,
-// normalized so its intensity is the irradiance it gives.
+// along +x, as a body for renderThroughCamera().
 inline std::string
-movingCube(double speed,
-           bool light)
+movingCube(double speed)
 {
-    const std::string left = "(" + std::to_string(-speed) + ", 0, 0)";
-    const std::string right = "(" + std::to_string(speed) + ", 0, 0)";
+    const std::string left = std::to_string(-speed);
+    const std::string right = std::to_string(speed);
     std::string text = "over \"World\"\n"
-                       "{\n";
-    if (light) {
-        text += "    def DistantLight \"Sun\"\n"
-                "    {\n"
-                "        float inputs:intensity = 1\n"
-                "        bool inputs:normalize = 1\n"
-                "    }\n";
-    }
+                       "{\n"
+                       "    def Mesh \"Cube\"\n"
+                       "    {\n"
+                       "        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n"
+                       "        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]\n"
+                       "        point3f[] points = [(-1, -1, 1), (1, -1, 1), (-1, 1, 1), (1, 1, 1), (-1, 1, -1), (1, 1, -1), (-1, -1, -1), (1, -1, -1)]\n"
+                       "        color3f[] primvars:displayColor = [(1, 1, 1)]\n";
+    text += "        double3 xformOp:translate.timeSamples = { 0: (" + left + ", 0, 0), 1: (0, 0, 0), 2: (" + right + ", 0, 0) }\n";
+    text += "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+            "    }\n"
+            "}\n";
 
-    return text + "    def Mesh \"Cube\"\n"
-                  "    {\n"
-                  "        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n"
-                  "        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]\n"
-                  "        point3f[] points = [(-1, -1, 1), (1, -1, 1), (-1, 1, 1), (1, 1, 1), (-1, 1, -1), (1, 1, -1), (-1, -1, -1), (1, -1, -1)]\n"
-                  "        color3f[] primvars:displayColor = [(1, 1, 1)]\n"
-                  "        double3 xformOp:translate.timeSamples = { 0: "
-        + left + ", 1: (0, 0, 0), 2: " + right + " }\n"
-                                                 "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-                                                 "    }\n"
-                                                 "}\n";
+    return text;
 }
 
 // Natron Utility on the CPU tracing pixelSamples rays a pixel through a box filter a pixel wide,
@@ -219,33 +209,21 @@ renderThroughCamera(const NATRON_NAMESPACE::ScenePayload& cameraScene,
     return true;
 }
 
-// The pixels of the middle three rows' mean that the geometry only partly covers, by alpha, or by
-// the mean of red, green and blue against the brightest pixel where byAlpha is false: a lit cube
-// facing the light is evenly bright, so the fraction of it a pixel sees sets how bright it is.
+// The pixels of the middle three rows' mean that the geometry only partly covers, by alpha.
 inline int
 partlyCoveredAlongX(const std::vector<float>& rgba,
                     int width,
-                    int height,
-                    bool byAlpha)
+                    int height)
 {
     std::vector<double> profile((std::size_t)width, 0.);
     for (int y = height / 2 - 1; y <= height / 2 + 1; ++y) {
         for (int x = 0; x < width; ++x) {
-            const std::size_t i = ((std::size_t)y * (std::size_t)width + (std::size_t)x) * 4;
-            profile[(std::size_t)x] += (byAlpha ? rgba[i + 3] : (rgba[i] + rgba[i + 1] + rgba[i + 2]) / 3.) / 3.;
+            profile[(std::size_t)x] += rgba[((std::size_t)y * (std::size_t)width + (std::size_t)x) * 4 + 3] / 3.;
         }
-    }
-    double brightest = 0.;
-    for (double v : profile) {
-        brightest = std::max(brightest, v);
-    }
-    const double full = byAlpha ? 1. : brightest;
-    if (!(full > 0.)) {
-        return 0;
     }
     int partly = 0;
     for (double v : profile) {
-        if ((v > 0.05 * full) && (v < 0.95 * full)) {
+        if ((v > 0.05) && (v < 0.95)) {
             ++partly;
         }
     }

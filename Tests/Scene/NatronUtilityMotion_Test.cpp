@@ -1137,7 +1137,7 @@ TEST_F(NatronUtilityMotionCamera, TheCameraNodesShutterBlursAMovingCube)
     const int size = 64;
     NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
     ASSERT_TRUE(bool(camera));
-    const std::string body = ShutterTestRender::movingCube(1., false);
+    const std::string body = ShutterTestRender::movingCube(1.);
     const std::map<std::string, VtValue> settings = ShutterTestRender::utilitySettings(16);
 
     ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, 0., 0.));
@@ -1153,8 +1153,8 @@ TEST_F(NatronUtilityMotionCamera, TheCameraNodesShutterBlursAMovingCube)
     ASSERT_TRUE(ShutterTestRender::renderThroughCamera(openScene, body, kRenderDelegateUtilityId, settings, size, size, &blurred));
     HydraRender::releaseAllCpuEngines();
 
-    const int stillPartly = ShutterTestRender::partlyCoveredAlongX(still, size, size, true);
-    const int blurredPartly = ShutterTestRender::partlyCoveredAlongX(blurred, size, size, true);
+    const int stillPartly = ShutterTestRender::partlyCoveredAlongX(still, size, size);
+    const int blurredPartly = ShutterTestRender::partlyCoveredAlongX(blurred, size, size);
     EXPECT_LE(stillPartly, 2) << "the closed shutter blurs";
     EXPECT_GE(blurredPartly, stillPartly + 4) << "blurred " << blurredPartly << ", still " << stillPartly;
 }

@@ -1,9 +1,5 @@
 ## Pending
 
-### 2026-12-08T06:30:00Z — change-request
-- refs: none
-- New milestone "Geometry Drag Transform Preview" (E9; deps: F41 - Native Geometry Scene Index landed). While a GeoTransform handle (or another transform-only geo handle) is dragged, the Storm viewer moves the served native prims with a scene-index xform override at draw rate, until the cook for the written knob value syncs, mirroring the existing USD transform drag preview (`previewTransformDrag` / `clearTransformPreviewAfter` in Gui/SceneViewport.cpp). Exact only when the viewed node is that GeoTransform with an empty group; otherwise falls back to the normal cook path. The user accepted that the drag briefly shows a preview rather than the node's exact output (decision 2026-12-08-f41-uat-round-1-fixes). Motivation: F41 UAT round 1 — at 1M points every drag step re-cooks and re-uploads every point, so the handle can't follow the pointer. Acceptance: a 1M-point GeoTransform handle drag follows the pointer at draw rate on the N100; on release the viewer shows the cooked result with no jump; a non-eligible chain behaves as today. Also worth a separate node milestone: GeoScatter re-scatters on a Pscale-only change (cache sample positions keyed on the non-pscale knobs), and narrowing the scene sync's exclusive stage lock so `GeoSceneIndex::update` builds its snapshot outside it.
-
 ### 2026-12-08T05:00:00Z — change-request
 - refs: F45
 - Three new members for F45 - Photo Library (E29), from the user's UAT round 1 and decisions in DECISIONS/2026-12-08-f45-uat-round-1.md. Owner: natron-executor-7 holds F45 and will run them before F45's UAT round 2.

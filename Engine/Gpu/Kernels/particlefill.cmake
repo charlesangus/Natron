@@ -1,0 +1,1 @@
+slang_add_kernel(particles_fill Kernels/particlefill.slang ENTRY particles_fill REGISTRY NatronGpu)

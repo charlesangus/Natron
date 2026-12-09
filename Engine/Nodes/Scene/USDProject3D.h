@@ -112,7 +112,7 @@ public:
     };
 
     static constexpr InputSpec kInputs[] = {
-        InputSpec { .label = "Image", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Image", .kind = eDataKindImage, .optional = true, .time = InputTime::Any },
         InputSpec { .label = "Camera", .kind = eDataKindScene },
     };
 
@@ -132,9 +132,11 @@ public:
         .grouping = PLUGIN_GROUP_USD_CAMERAS,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDProject3D.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,
+        .disabledInput = kUSDProject3DInputCamera,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

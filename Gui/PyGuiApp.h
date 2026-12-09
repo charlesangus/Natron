@@ -203,6 +203,15 @@ public:
      * when the menu closes with no choice, ends a filtered launch without creating anything.
      **/
     void triggerTabMenuAction(QAction* action);
+
+    /**
+     * @brief Sets what the left toolbar's buttons offer and saves it in the settings: "universal",
+     * one button per node category, or "usd" or "geometry", one button per submenu of that
+     * category. Raises ValueError on any other name.
+     **/
+    void setToolbarMode(const QString& mode);
+
+    QString getToolbarMode() const;
 };
 
 NATRON_PYTHON_NAMESPACE_EXIT;

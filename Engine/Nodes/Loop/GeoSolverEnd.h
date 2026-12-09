@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -103,6 +104,7 @@ public:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSolverEnd.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -116,6 +118,7 @@ public:
     explicit GeoSolverEnd(NodePtr node);
     virtual ~GeoSolverEnd();
 
+    /** @brief Whether node is a GeoSolverEnd or a ParticleSolverEnd, which close the same kind of solver. */
     static bool isGeoSolverEnd(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /** @brief The one GeoSolverEnd begin opens a solver of, or null for none or several. */
@@ -174,9 +177,93 @@ public:
     virtual RenderContextPtr getBlockPreviewContext(const RenderContextPtr& base,
                                                     double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief When the series this node renders under base at view, with its current hash, kept
+     * the frame before the frame at time: base with the variables of the first substep of that
+     * frame, starting from the frame kept, so a Prev Frame begin outputs it and the body shows
+     * what that substep cooks. The frame kept is appended to held. Otherwise base, as with no
+     * solver around the body. Never solves anything.
+     **/
+    virtual RenderContextPtr getBlockStatePreviewContext(const RenderContextPtr& base,
+                                                         double time,
+                                                         ViewIdx view,
+                                                         std::vector<std::shared_ptr<const void>>* held) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool viewersOfTheBodyShowItsOutput() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+protected:
+    /** @brief A frame for solveFrameElsewhere() to solve. */
+    struct FrameSolve {
+        EffectInstancePtr body;
+        ViewIdx view;
+        bool byPassCache = false;
+        int frame = 0;
+        int substeps = 1;
+        // The result of the frame before.
+        GeoDetailConstPtr previous;
+        // The render context of a substep, as the body cooks under it.
+        std::function<RenderContextPtr(int substep)> context;
+        // Whether the solve must stop: an edit, an abort or a newer render. Asked on the render
+        // thread only.
+        std::function<bool()> stopped;
+
+        // The time a substep solves to.
+        double substepTime(int substep) const
+        {
+            return (double)(frame - 1) + (double)(substep + 1) / (double)substeps;
+        }
+    };
+
+    enum FrameSolveEnum {
+        // The frame is to be solved by cooking the body, substep by substep.
+        eFrameSolveDeclined = 0,
+        eFrameSolveDone,
+        // The solve stopped; the frame is dropped and nothing is reported.
+        eFrameSolveStopped,
+    };
+
+    /**
+     * @brief Solves solve.frame some other way than by cooking the body, into *result, or
+     * declines to. Declines by default.
+     **/
+    virtual FrameSolveEnum solveFrameElsewhere(const FrameSolve& solve,
+                                               GeoDetailConstPtr* result) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The message shown, in place of none, once a request this node renders succeeds;
+     * an empty message shows none.
+     **/
+    void setSolveNote(MessageTypeEnum type,
+                      const std::string& note);
+
+    virtual void appendExtraHashDependents(std::vector<NodePtr>* dependents) const OVERRIDE;
+
 private:
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
+
+    /** @brief Adds a subclass's knobs to page, below Substeps. */
+    virtual void initializeSolverKnobs(const KnobPagePtr& page);
+
+    /** @brief Called once resetSimulation() has forgotten every solved frame. */
+    virtual void onSimulationReset() { }
+
+    /** @brief Called on the render thread when cooking a frame's body fails or is aborted. */
+    virtual void onFrameCookFailed() { }
+
+    /**
+     * @brief The result of a substep from bodyOutput, the body's output for it, where frames is
+     * the part of a frame the substep covers. Passes it through by default. On failure returns
+     * eStatusFailed and fills *errorMessage.
+     **/
+    virtual StatusEnum finishSubstep(const GeoDetailConstPtr& bodyOutput,
+                                     double frames,
+                                     GeoDetailConstPtr* result,
+                                     std::string* errorMessage) WARN_UNUSED_RETURN;
+
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,
@@ -195,7 +282,6 @@ private:
                                     ViewIdx view,
                                     const RenderContextPtr& context) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
-    virtual void appendExtraHashDependents(std::vector<NodePtr>* dependents) const OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
     virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
@@ -204,6 +290,8 @@ private:
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
+    // Posts the note setSolveNote() last set.
+    void postSolveNote();
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
@@ -226,23 +314,21 @@ private:
     // Tells the timelines the frames kept changed.
     void notifyKeptFramesChanged(int frame) const;
 
+    // Re-renders, on the main thread, the viewers of the body's nodes, which show the frames kept.
+    void refreshViewersOfTheBody() const;
+
     void recordOutput(const GeoSimSeries& series,
                       int frame,
                       bool kept);
 
     class SolveProgress;
 
-    // Solves frame from previous, the result of the frame before, into *result.
-    StatusEnum solveFrame(const LoopEndCooks::Scope& running,
-                          const EffectInstancePtr& body,
-                          const GeoRenderActionArgs& args,
-                          const RenderContextPtr& base,
-                          const std::string& loopName,
-                          const Settings& s,
-                          int frame,
-                          const GeoDetailConstPtr& previous,
-                          GeoDetailConstPtr* result,
-                          std::string* errorMessage);
+    // Solves solve.frame from solve.previous by cooking the body substep by substep, into *result.
+    // contextOf gives a substep's render context from the result of the substep before it.
+    StatusEnum cookFrame(const FrameSolve& solve,
+                         const std::function<RenderContextPtr(int substep, const GeoDetailConstPtr& before)>& contextOf,
+                         GeoDetailConstPtr* result,
+                         std::string* errorMessage);
 
     std::shared_ptr<std::timed_mutex> walkMutex(const GeoSimSeries& series);
 
@@ -258,6 +344,8 @@ private:
 
     QMutex _messageMutex;
     std::string _posted;
+    MessageTypeEnum _noteType = eMessageTypeInfo;
+    std::string _note;
 
     std::unique_ptr<GeoSimCache> _simCache;
     std::atomic<U64> _resetGeneration { 0 };

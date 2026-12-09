@@ -420,26 +420,33 @@ TEST_F(USDRenderSettingsTest, NatronUtilityRenderModeChangesTheHashAndShowsRaste
     ASSERT_EQ(2u, entries.size());
     EXPECT_EQ(std::string("Ray"), entries[0].label);
     EXPECT_EQ(std::string("Raster"), entries[1].label);
-    EXPECT_EQ(std::string("ray"), mode->getActiveEntry().id);
+    EXPECT_EQ(std::string("raster"), mode->getActiveEntry().id);
     KnobInt* samplesInt = dynamic_cast<KnobInt*>(samples.get());
     ASSERT_TRUE(samplesInt != nullptr);
     EXPECT_EQ(32, samplesInt->getValue());
-    EXPECT_TRUE(samples->getIsSecret());
+    EXPECT_FALSE(samples->getIsSecret());
+
+    KnobInt* reflection = dynamic_cast<KnobInt*>(knobs->knob(kRenderDelegateUtilityId, kUtilitySettingReflectionDepth).get());
+    KnobInt* refraction = dynamic_cast<KnobInt*>(knobs->knob(kRenderDelegateUtilityId, kUtilitySettingRefractionDepth).get());
+    ASSERT_TRUE(reflection != nullptr);
+    ASSERT_TRUE(refraction != nullptr);
+    EXPECT_EQ(0, reflection->getValue());
+    EXPECT_EQ(0, refraction->getValue());
 
     U64 hash = render->getHashValue();
+    (void)mode->setValueFromID("ray", 0);
+    ASSERT_EQ(std::string("ray"), mode->getActiveEntry().id);
+    EXPECT_NE(hash, render->getHashValue()) << "switching to Ray left the hash";
+    EXPECT_TRUE(samples->getIsSecret());
+
+    hash = render->getHashValue();
     (void)mode->setValueFromID("raster", 0);
-    ASSERT_EQ(std::string("raster"), mode->getActiveEntry().id);
     EXPECT_NE(hash, render->getHashValue()) << "switching to Raster left the hash";
     EXPECT_FALSE(samples->getIsSecret());
 
     hash = render->getHashValue();
     samplesInt->setValue(33);
     EXPECT_NE(hash, render->getHashValue()) << "Raster Samples left the hash";
-
-    hash = render->getHashValue();
-    (void)mode->setValueFromID("ray", 0);
-    EXPECT_NE(hash, render->getHashValue()) << "switching to Ray left the hash";
-    EXPECT_TRUE(samples->getIsSecret());
 }
 
 // Storm declares few settings, each placed by its name: volumes, lights and performance, all open.

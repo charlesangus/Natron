@@ -805,3 +805,13 @@ TEST_F(GeoCopyToPointsNodeTest, ResetAttributesRestoresTheDefaultRule)
     rules->getTable(&table);
     EXPECT_EQ(defaults, table);
 }
+
+TEST_F(GeoCopyToPointsNodeTest, InputsAreLabelledPrototypeThenPoints)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOCOPYTOPOINTS));
+    ASSERT_TRUE(node != nullptr);
+
+    EXPECT_EQ(2, node->getNInputs());
+    EXPECT_EQ(std::string("Prototype"), node->getInputLabel(0));
+    EXPECT_EQ(std::string("Points"), node->getInputLabel(1));
+}

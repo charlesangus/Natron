@@ -60,6 +60,7 @@ set(Tests_SOURCES
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
+    DeepCompaction_Test.cpp
     DeepFlatten_Test.cpp
     DeepHueMatrixLookup_Test.cpp
     DeepHoldoutOutputs_Test.cpp
@@ -175,6 +176,7 @@ set(Tests_SOURCES
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
     Image_Test.cpp
+    KernelGpuCodegen_Test.cpp
     KernelParser_Test.cpp
     KnobChannelSet_Test.cpp
     KnobFile_Test.cpp
@@ -192,6 +194,7 @@ set(Tests_SOURCES
     KnobQueuedValueChange_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
+    NodeAutoConnect_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
     NodeConvert_Test.cpp
@@ -252,6 +255,7 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
+    Gpu/GeoWrangleGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp
@@ -286,6 +290,7 @@ set(Tests_SOURCES
     ViewerMarkerCategories_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
+    RefiningOutputCache_Test.cpp
     ProjectOCIODefaults_Test.cpp
     ProjectOCIOPlugins_Test.cpp
     ProjectOCIO_Test.cpp
@@ -515,6 +520,7 @@ set(GuiTests_SOURCES
     RotoLatencyProbe_Test.cpp
     RotoItemKnobKeyframes_Test.cpp
     ScaleSliderQWidget_Test.cpp
+    SceneDragWritePacer_Test.cpp
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp
@@ -525,6 +531,7 @@ set(GuiTests_SOURCES
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
     SceneViewport_Test.cpp
+    SceneViewportCamera_Test.cpp
     ShuffleMatrix_Test.cpp
     SpinBox_Test.cpp
     StallMonitor_Test.cpp
@@ -547,7 +554,7 @@ set(GuiTests_SOURCES
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp SceneViewportCamera_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui
@@ -640,6 +647,9 @@ if(Python3_Interpreter_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/bench/gui/compare.py --self-test)
     add_test(NAME TabTabTabPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/run_tabtabtab_tests.py)
+    add_test(NAME NodeIconCentring
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/icons/recentre_icons.py
+                     --check ${CMAKE_SOURCE_DIR}/Gui/Resources/Images/NativeNodes)
     add_test(NAME ShaderManifestPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/test_shader_manifest.py)
     add_test(NAME ShaderDocsPython

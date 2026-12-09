@@ -695,6 +695,15 @@ public:
     virtual bool isInputOptional(int inputNb) const WARN_UNUSED_RETURN = 0;
 
     /**
+     * @brief The input carrying the stream the node modifies, which it passes through while
+     * disabled (Node::getPreferredInput()), or -1 to leave that to the input labels.
+     **/
+    virtual int getMainInput() const WARN_UNUSED_RETURN
+    {
+        return -1;
+    }
+
+    /**
      * @brief Is inputNb a mask ? In which case the effect will have an additional mask parameter.
      **/
     virtual bool isInputMask(int /*inputNb*/) const WARN_UNUSED_RETURN
@@ -1252,6 +1261,14 @@ public:
      * innermost AppTLS::FrameContextScope's), else none. A lock-free walk of the chain; it creates no thread-local data.
      **/
     ParallelRenderArgsPtr getFrameArgs() const;
+
+    /**
+     * @brief The render request of the frame the calling thread renders this effect for when it lets
+     * a progressive renderer return a partial frame (AbortableRenderInfo::acceptsRefinement()), else
+     * null. An effect that returns one says so with markRefining(getNode().get()), which keeps its
+     * output, and the outputs downstream of it, out of the image cache.
+     **/
+    AbortableRenderInfoPtr getRefinementInfo() const WARN_UNUSED_RETURN;
 
     /**
      * @brief The hash of the frame args the calling thread renders this effect under that carry no

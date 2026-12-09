@@ -628,6 +628,52 @@ ViewerGL::paintGL()
             renderText(pos.x(), pos.y(), tr("Overlays off"), QColor(200, 0, 0), f);
         }
 
+        {
+            const QString& counter = _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0];
+            QRect counterRect;
+            QRect bannerRect;
+            const QFont& f = *_imp->_textFont;
+            QFontMetrics fm(f);
+            const double ratio = _imp->_screenPixelRatio;
+            const int bannerHeight = _imp->displayPersistentMessage ? (int)std::ceil(persistentMessageBannerHeight()) : 0;
+            if (bannerHeight > 0) {
+                bannerRect = QRect(0, 0, width(), bannerHeight);
+            }
+            if (!counter.isEmpty()) {
+                const int padding = 4;
+                const int textWidth = (int)std::ceil(fm.horizontalAdvance(counter) / ratio);
+                const int textHeight = (int)std::ceil(fm.height() / ratio);
+                counterRect = QRect(10 - padding, bannerHeight + 2, textWidth + 2 * padding, textHeight + 2 * padding);
+                QPointF topLeft, bottomRight, pos;
+                {
+                    QMutexLocker k(&_imp->zoomCtxMutex);
+                    topLeft = _imp->zoomCtx.toZoomCoordinates(counterRect.left(), counterRect.top());
+                    bottomRight = _imp->zoomCtx.toZoomCoordinates(counterRect.right() + 1, counterRect.bottom() + 1);
+                    pos = _imp->zoomCtx.toZoomCoordinates(10, counterRect.top() + padding + (int)std::ceil(fm.ascent() / ratio));
+                }
+                {
+                    // The backing keeps the text legible over bright images.
+                    GLProtectAttrib a(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);
+                    glEnable(GL_BLEND);
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                    glColor4f(0., 0., 0., 0.6);
+                    glBegin(GL_POLYGON);
+                    glVertex2f(topLeft.x(), topLeft.y());
+                    glVertex2f(topLeft.x(), bottomRight.y());
+                    glVertex2f(bottomRight.x(), bottomRight.y());
+                    glVertex2f(bottomRight.x(), topLeft.y());
+                    glEnd();
+                }
+                renderText(pos.x(), pos.y(), counter, _imp->textRenderingColor, f);
+            }
+            if (property("natronRefinementOverlayRect").toRect() != counterRect) {
+                setProperty("natronRefinementOverlayRect", counterRect);
+            }
+            if (property("natronPersistentMessageRect").toRect() != bannerRect) {
+                setProperty("natronPersistentMessageRect", bannerRect);
+            }
+        }
+
         if (_imp->ms == eMouseStateSelecting) {
             _imp->drawSelectionRectangle();
         }
@@ -1412,6 +1458,14 @@ wordWrap(const QFontMetrics& fm,
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+double
+ViewerGL::persistentMessageBannerHeight() const
+{
+    const int lineSpacing = 10;
+    const QFontMetrics fm(*_imp->_textFont);
+
+    return _imp->persistentMessages.size() * (fm.height() / _imp->_screenPixelRatio + lineSpacing);
+}
 
 void
 ViewerGL::drawPersistentMessage()
@@ -1429,7 +1483,7 @@ ViewerGL::drawPersistentMessage()
         double fmHeight = fm.height() / _imp->_screenPixelRatio;
         QMutexLocker l(&_imp->zoomCtxMutex);
         topLeft = _imp->zoomCtx.toZoomCoordinates(0, 0);
-        bottomRight = _imp->zoomCtx.toZoomCoordinates( _imp->zoomCtx.screenWidth(), _imp->persistentMessages.size() * (fmHeight + offset) );
+        bottomRight = _imp->zoomCtx.toZoomCoordinates(_imp->zoomCtx.screenWidth(), persistentMessageBannerHeight());
         offsetZoomCoord = _imp->zoomCtx.toZoomCoordinates(PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS, offset);
         fmHeightZoomCoord = topLeft.y() - _imp->zoomCtx.toZoomCoordinates( 0, fmHeight ).y();
     }
@@ -3780,6 +3834,35 @@ ViewerGL::getPAR(int texIndex) const
 }
 
 void
+ViewerGL::setRefinementOverlay(int textureIndex,
+                               int samples,
+                               int targetSamples,
+                               bool paused)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+    const bool shown = samples >= 0 && targetSamples > 0;
+    _imp->refinementSamples[textureIndex] = shown ? samples : -1;
+    _imp->refinementTarget[textureIndex] = shown ? targetSamples : -1;
+    const QString text = !shown ? QString() : (paused ? tr("%1 / %2 samples (paused)") : tr("%1 / %2 samples")).arg(samples).arg(targetSamples);
+    _imp->refinementOverlay[textureIndex] = text;
+    setProperty("natronRefinementOverlay", _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0]);
+}
+
+void
+ViewerGL::setRefinementPaused(int textureIndex,
+                              bool paused)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+    if (_imp->refinementSamples[textureIndex] < 0) {
+        return;
+    }
+    setRefinementOverlay(textureIndex, _imp->refinementSamples[textureIndex], _imp->refinementTarget[textureIndex], paused);
+    update();
+}
+
+void
 ViewerGL::setDisplayedEdgeMode(int textureIndex,
                                EdgeMode mode)
 {
@@ -3904,6 +3987,9 @@ ViewerGL::enterEvent(QEnterEvent* e)
     assert( qApp && qApp->thread() == QThread::currentThread() );
     _imp->infoViewer[0]->showMouseInfo();
     _imp->infoViewer[1]->showMouseInfo();
+    // The enter event of the tab is not repeated when the pointer comes in from one of its own
+    // child widgets, so the hover focus has to be claimed here as well.
+    _imp->viewerTab->enterEventBase();
     QOpenGLWidget::enterEvent(e);
 }
 
@@ -3924,7 +4010,22 @@ ViewerGL::event(QEvent* e)
         // A key taken as a shortcut never reaches keyPressEvent, yet must drop a held press too.
         _imp->viewerTab->cancelHeldPenForKeyEvent(static_cast<QKeyEvent*>(e));
     }
-    if ((e->type() == QEvent::ShortcutOverride) && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
+    const bool shortcutOverride = (type == QEvent::ShortcutOverride);
+    const bool claimsKey = shortcutOverride && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e));
+    if (claimsKey) {
+        return true;
+    }
+    // QWidget::event() spends Tab on moving the focus before keyPressEvent() sees it. A Tab an
+    // active interact has bound stays with that interact. With the pointer over another panel the
+    // key belongs to that panel, so it falls through to the normal routing.
+    if (_imp->viewerTab && (shortcutOverride || (type == QEvent::KeyPress)) && _imp->viewerTab->isTabMenuKey(static_cast<QKeyEvent*>(e))
+        && _imp->viewerTab->getGui() && (_imp->viewerTab->getGui()->getKeyRoutingPanel() == _imp->viewerTab)
+        && (shortcutOverride || !_imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e)))) {
+        if (type == QEvent::KeyPress) {
+            _imp->viewerTab->launchTabMenu();
+        }
+        e->accept();
+
         return true;
     }
     const bool handled = QOpenGLWidget::event(e);

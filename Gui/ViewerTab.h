@@ -194,6 +194,18 @@ public:
      **/
     bool claimShortcutOverride(QKeyEvent* e);
 
+    /**
+     * @brief Whether e is the key that opens the node-creation menu, which the viewer's image
+     * answers as the node graph does.
+     **/
+    bool isTabMenuKey(const QKeyEvent* e) const;
+
+    /**
+     * @brief Opens the node-creation menu at the pointer over the node graph that holds the viewer
+     * node, for the graph's selection, as Tab does in the node graph.
+     **/
+    void launchTabMenu();
+
 private:
     // The overlay node's frame and position for a pointer event at pos, and whether a hold sets
     // that frame; false when the event must not reach it.
@@ -581,6 +593,9 @@ public Q_SLOTS:
 
     void onViewerStaleChanged(bool stale);
     void onSceneOutOfDateChanged(bool outOfDate);
+    // A newer image reached the shown view while it stays stale: the cue's delay starts again.
+    void onViewerStaleProgressed();
+    void onSceneProgressed();
     // Feeds the timing the viewer's staleness, or'ed with the 3D view's while it is shown.
     void applyStaleCueInput();
 

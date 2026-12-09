@@ -456,7 +456,8 @@ public:
     /// False if roi could not be completed; retracted then tells whether a render was retracted from the cache.
     bool waitForImageBeingRenderedElsewhere(const RectI& roi, const ImagePtr& img, bool* retracted);
 
-    void unmarkImageAsBeingRendered(const ImagePtr& img, const std::list<RectI>& rects, bool renderFailed, bool retracted);
+    /// keepPixels leaves the rects marked rendered for the image's holders while waiters still see a failure.
+    void unmarkImageAsBeingRendered(const ImagePtr& img, const std::list<RectI>& rects, bool renderFailed, bool retracted, bool keepPixels);
 #endif
 
     /**

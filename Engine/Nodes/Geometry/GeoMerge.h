@@ -64,9 +64,10 @@ public:
                        "types are widened to a type holding both (integer to float, a longer "
                        "tuple); string against number keeps the first input's and warns. Groups "
                        "of one name are combined.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoMerge.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

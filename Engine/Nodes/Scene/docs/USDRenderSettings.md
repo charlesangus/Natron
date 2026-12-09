@@ -186,7 +186,7 @@ with no settings says only that.
   layers less than 1 apart. Lower keeps closer layers apart and gives more deep
   samples where a surface slopes away from the camera. It changes deep output
   only.
-  Volume Compression Res, from 1 to 100 and 10 by default as MoonRay's own,
+  Volume Compression Res, 1 or more and 10 by default as MoonRay's own,
   sets how finely a volume's deep samples are kept apart along each camera
   ray; lower merges more of them and gives smaller deep images, with a coarser
   fall-off of density inside the volume. It changes deep output only.

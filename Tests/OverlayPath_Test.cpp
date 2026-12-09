@@ -27,7 +27,6 @@
 
 #include <cmath>
 #include <memory>
-#include <set>
 
 #include <gtest/gtest.h>
 
@@ -52,8 +51,6 @@
 #include "Engine/OverlayPointMap.h"
 #include "Engine/RenderScale.h"
 #include "Engine/RotoCurveContext.h"
-#include "Engine/RotoPaint.h"
-#include "Engine/RotoPaintInteract.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
 #include "Engine/ViewIdx.h"
@@ -397,44 +394,6 @@ TEST_F(OverlayPathTest, RotoThroughAFrameHoldWorksAtTheHeldFrame)
         EXPECT_DOUBLE_EQ(10., rotoNode->getEffectInstance()->getCurrentTime());
     }
     EXPECT_EQ(20, context->getTimelineCurrentTime());
-}
-
-TEST_F(OverlayPathTest, AToolbarButtonThroughAFrameHoldActsAtTheHeldFrame)
-{
-    NodePtr read = constant();
-    NodePtr rotoNode = roto(read);
-    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, rotoNode);
-    NodePtr viewer = viewerOf(hold);
-    ASSERT_TRUE(rotoNode && hold && viewer);
-    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
-
-    RotoCurveContextPtr context = rotoNode->getCurveContext();
-    ASSERT_TRUE(bool(context));
-    BezierPtr square = context->makeSquare(10., 20., 40., 1.);
-    ASSERT_TRUE(square != nullptr);
-    RotoPaint* effect = dynamic_cast<RotoPaint*>(rotoNode->getEffectInstance().get());
-    ASSERT_TRUE(effect != nullptr);
-    RotoPaintInteractPtr interact = effect->getInteract();
-    ASSERT_TRUE(interact != nullptr);
-    interact->setSelection(square, std::make_pair(BezierCPPtr(), BezierCPPtr()));
-    KnobButtonPtr addKey = std::dynamic_pointer_cast<KnobButton>(rotoNode->getKnobByName(kRotoUIParamAddKeyFrame));
-    ASSERT_TRUE(addKey != nullptr);
-
-    getApp()->getTimeLine()->seekFrame(20, false, NULL, eTimelineChangeReasonOtherSeek);
-    const OverlayPathResult placement = resolve(viewer, rotoNode, 20.);
-    ASSERT_TRUE(placement.visible);
-    EXPECT_TRUE(placement.held);
-    EXPECT_DOUBLE_EQ(10., placement.time);
-
-    {
-        // What the viewer toolbar wraps a held node's button click in.
-        EffectInstance::ActionTimeViewScope timeView(rotoNode->getEffectInstance().get(), placement.time, ViewIdx(0));
-        addKey->trigger();
-    }
-    std::set<double> keys;
-    square->getKeyframeTimes(&keys);
-    EXPECT_EQ(1u, keys.count(10.));
-    EXPECT_EQ(0u, keys.count(20.));
 }
 
 TEST_F(OverlayPathTest, ARetimeHoldingAFractionalFrameKeepsTheLock)

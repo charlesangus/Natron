@@ -365,12 +365,15 @@ bool
 ViewerTab::heldOverlayTimeOf(const NodePtr& node,
                              double* time)
 {
-    double placed = 0.;
-    bool held = false;
-    if (!node || !overlayTime(node, true, &placed, &held) || !held) {
+    if (!node) {
         return false;
     }
-    *time = placed;
+    const double viewerTime = getGui()->getApp()->getTimeLine()->currentFrame();
+    const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, getCurrentView(), node);
+    if (!placement.visible || !placement.held) {
+        return false;
+    }
+    *time = placement.time;
 
     return true;
 }

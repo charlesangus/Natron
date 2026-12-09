@@ -180,7 +180,6 @@ public:
 
     void onToolActionTriggeredInternal(QAction* action, bool notifyNode);
 
-    // Run through runKnobEdit, so a held node's handlers act at the held frame.
     void notifyToolChanged(const QString& newRoleID, const QString& newToolID, const QString& oldRole, const QString& oldTool);
 
     void toggleToolsSelection(ViewerToolButton* selected)

@@ -104,7 +104,7 @@ Dragging an axis handle moves the card along that axis, and Ctrl-dragging it tur
 
 ## GPU
 
-The node renders on the GPU in full floating point, with the same results as the CPU within the resampling parity tolerance, including the lens maps and motion blur. When only one lens map is connected, its inverse is still solved on the CPU from the map's pixels, then sent to the GPU as the other map. It falls back to the CPU in two cases:
+The node renders on the GPU in full floating point, with the same results as the CPU within the resampling parity tolerance, including the lens maps and motion blur. When only one lens map is connected, its inverse is still solved on the CPU from the map's pixels before the GPU render starts, then sent to the GPU as the other map. The node then renders on the GPU apart from the nodes upstream of it, which may still render on the GPU themselves. It falls back to the CPU in two cases:
 - When only one lens map is connected and its inverse is too large for a single GPU buffer, which takes 8 bytes a map pixel.
 - When Hold Source reads the Source at a frame the GPU render was not given.
 

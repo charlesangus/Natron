@@ -126,6 +126,7 @@
 
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
@@ -5585,6 +5586,25 @@ collectViewer(std::list<ViewerInstance*>* viewers,
 
     return false;
 }
+
+void
+noteEndShownInItsBody(std::vector<const Node*>* ends,
+                      const Node* node)
+{
+    const LoopBlockEnd* block = dynamic_cast<const LoopBlockEnd*>(node->getEffectInstance().get());
+    if (block && block->viewersOfTheBodyShowItsOutput()) {
+        ends->push_back(node);
+    }
+}
+
+void
+appendViewersOfBodies(const std::vector<const Node*>& ends,
+                      std::list<ViewerInstance*>* viewers)
+{
+    for (const Node* end : ends) {
+        ViewerInstance::appendViewersShowingBodyOf(end, viewers);
+    }
+}
 } // anonymous namespace
 
 Node::RemovalBatch::RemovalBatch()
@@ -5898,10 +5918,14 @@ Node::hasViewersConnected(std::list<ViewerInstance* >* viewers) const
         return;
     }
     std::unordered_set<const Node*> visited;
+    std::vector<const Node*> ends;
 
-    walkDownstreamUntil(this, &visited, [viewers](const Node* node) {
+    walkDownstreamUntil(this, &visited, [viewers, &ends](const Node* node) {
+        noteEndShownInItsBody(&ends, node);
+
         return collectViewer(viewers, node);
     });
+    appendViewersOfBodies(ends, viewers);
 }
 
 bool
@@ -5987,15 +6011,19 @@ Node::getViewersDownstreamOf(const std::list<NodePtr>& nodes,
                              std::list<ViewerInstance*>* viewers)
 {
     std::unordered_set<const Node*> visited;
+    std::vector<const Node*> ends;
 
     for (const NodePtr& start : nodes) {
         if (!start->couldReachConnectedViewer()) {
             continue;
         }
-        walkDownstreamUntil(start.get(), &visited, [viewers](const Node* node) {
+        walkDownstreamUntil(start.get(), &visited, [viewers, &ends](const Node* node) {
+            noteEndShownInItsBody(&ends, node);
+
             return collectViewer(viewers, node);
         });
     }
+    appendViewersOfBodies(ends, viewers);
 }
 
 int
@@ -7306,6 +7334,11 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
         return true;
     }
     if (major == PLUGIN_GROUP_GEOMETRY_ROOT) {
+        *category = eNodeCategoryNative3D;
+
+        return true;
+    }
+    if (major == PLUGIN_GROUP_PARTICLES) {
         *category = eNodeCategoryNative3D;
 
         return true;

@@ -59,6 +59,7 @@ set(Tests_SOURCES
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
+    DeepCompaction_Test.cpp
     DeepFlatten_Test.cpp
     DeepHueMatrixLookup_Test.cpp
     DeepHoldoutOutputs_Test.cpp
@@ -174,6 +175,7 @@ set(Tests_SOURCES
     HashPluginSweep_Test.cpp
     IdentityHop_Test.cpp
     Image_Test.cpp
+    KernelGpuCodegen_Test.cpp
     KernelParser_Test.cpp
     KnobChannelSet_Test.cpp
     KnobFile_Test.cpp
@@ -249,6 +251,7 @@ set(Tests_SOURCES
     Gpu/GpuTvL1Flow_Test.cpp
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
+    Gpu/GeoWrangleGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     Ai/InferenceSession_Test.cpp
     Ai/NcnnBackend_Test.cpp
@@ -501,6 +504,7 @@ set(GuiTests_SOURCES
     RotoLatencyProbe_Test.cpp
     RotoItemKnobKeyframes_Test.cpp
     ScaleSliderQWidget_Test.cpp
+    SceneDragWritePacer_Test.cpp
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp

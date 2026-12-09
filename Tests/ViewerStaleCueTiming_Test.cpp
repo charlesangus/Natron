@@ -231,3 +231,68 @@ TEST(ViewerStaleCueTiming, SeparateInstancesKeepSeparateState)
     EXPECT_FALSE(a.visible());
     EXPECT_TRUE(b.visible());
 }
+
+TEST(ViewerStaleCueTiming, SteadyProgressNeverShowsWhileStale)
+{
+    ViewerStaleCueTiming t(kDelay, kHold);
+    t.setStale(true, 0);
+    const std::int64_t step = kDelay / 2 - 1;
+    for (std::int64_t now = step; now < 20 * kDelay; now += step) {
+        runUntil(t, now);
+        t.noteProgress(now);
+        EXPECT_TRUE(t.stale());
+        EXPECT_FALSE(t.visible());
+        ASSERT_TRUE(t.nextDeadlineMs().has_value());
+        EXPECT_EQ(now + kDelay, *t.nextDeadlineMs());
+    }
+}
+
+TEST(ViewerStaleCueTiming, StallAfterProgressShowsAfterTheDelay)
+{
+    ViewerStaleCueTiming t(kDelay, kHold);
+    t.setStale(true, 0);
+    const std::int64_t step = kDelay / 2 - 1;
+    std::int64_t last = 0;
+    for (std::int64_t now = step; now < 10 * kDelay; now += step) {
+        runUntil(t, now);
+        t.noteProgress(now);
+        last = now;
+    }
+    runUntil(t, last + kDelay - 1);
+    EXPECT_FALSE(t.visible());
+    runUntil(t, last + kDelay);
+    EXPECT_TRUE(t.visible());
+}
+
+TEST(ViewerStaleCueTiming, ProgressLeavesAShownCueToItsHold)
+{
+    ViewerStaleCueTiming t(kDelay, kHold);
+    t.setStale(true, 0);
+    runUntil(t, kDelay);
+    ASSERT_TRUE(t.visible());
+    t.noteProgress(kDelay + 10);
+    EXPECT_TRUE(t.visible());
+    t.setStale(false, kDelay + 20);
+    EXPECT_TRUE(t.visible());
+    ASSERT_TRUE(t.nextDeadlineMs().has_value());
+    EXPECT_EQ(kDelay + kHold, *t.nextDeadlineMs());
+    runUntil(t, kDelay + kHold);
+    EXPECT_FALSE(t.visible());
+}
+
+TEST(ViewerStaleCueTiming, ProgressWhileCurrentOrInPlaybackChangesNothing)
+{
+    ViewerStaleCueTiming t(kDelay, kHold);
+    t.noteProgress(100);
+    EXPECT_FALSE(t.visible());
+    EXPECT_FALSE(t.nextDeadlineMs().has_value());
+
+    t.setStale(true, 200);
+    t.setPlayback(true, 250);
+    t.noteProgress(300);
+    EXPECT_FALSE(t.visible());
+    EXPECT_FALSE(t.nextDeadlineMs().has_value());
+    t.setPlayback(false, 400);
+    ASSERT_TRUE(t.nextDeadlineMs().has_value());
+    EXPECT_EQ(400 + kDelay, *t.nextDeadlineMs());
+}

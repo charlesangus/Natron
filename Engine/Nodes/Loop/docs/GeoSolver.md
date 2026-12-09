@@ -30,8 +30,8 @@ on its second input. When several are set to Prev Frame, they all output the sam
 the simulation starts from the Source of the first by script name. A solver with no
 GeoSolverBegin set to Prev Frame is an error.
 
-Outside a cook of the solver, for example when a GeoSolverBegin is viewed on its own, it shows
-its Source.
+Outside a cook of the solver, for example in a script or a render of the GeoSolverBegin on its
+own, it shows its Source. In the viewer, see Viewing the body.
 
 ## GeoSolverEnd
 
@@ -73,6 +73,18 @@ solver changes from frame to frame even when nothing above it is animated.
 When two viewers ask for different frames of one simulation at once, one solves and the other
 waits for the frames it needs. A geometry cache writing frames below a solver writes them one at
 a time and in order, so each frame solves from the one before.
+
+## Viewing the body
+
+A viewer connected to a node of the body, the GeoSolverBegins included, shows the simulation at
+that node: at frame f, the first substep of frame f cooked from the solver's kept frame f - 1. It
+is what that node gave the solve of frame f. Viewing the body never solves: when frame f - 1 is
+not kept, or the simulation was edited or reset since it was, the GeoSolverBegin shows its Source
+instead, as at Start Frame. Play or show the GeoSolverEnd to solve the frames, then view the body.
+The viewer updates when the simulation is reset, when the solver keeps newly solved frames, and
+on an edit of any node of the body, above or below the viewed one: an edit below changes what the
+solver keeps, so until it solves again the GeoSolverBegin shows its Source. Inside a GeoForEach,
+the body shows the frames the solver kept as viewed on its own, not those of an iteration.
 
 The kept frames belong to one simulation each: a solver inside a GeoForEach loop keeps the
 frames of each iteration apart, so each iteration simulates on its own.

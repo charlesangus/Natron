@@ -935,7 +935,6 @@ void
 Gui::setToolbarMode(ToolbarModeEnum mode)
 {
     _imp->_toolbarMode = mode;
-    appPTR->getCurrentSettings()->setNodeToolbarMode(toolbarModeName(mode));
     _imp->refreshToolbarModeButton();
     _imp->rebuildNodesToolBox();
 }

@@ -90,6 +90,8 @@ public:
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,
+        // Source only supplies the referenced prim; Scene is the stage it composes into.
+        .mainInput = 0,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

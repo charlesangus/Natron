@@ -17,7 +17,11 @@ import ShadeHit;
 // of the AOVs in aovOut, the same at every bounce. aovLayout: the camera rays aovOut holds, which every
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
 // surfaces that show themselves go to, or kNoLightGroup; aovLayout.w, when not 0, shades Project3D plates as
-// a constant colour.
+// a constant colour. deep.x: nonzero for a deep frame, whose camera rays go on through the surfaces that do not
+// end them, each hit being a fragment DeepBins.slang records. deep.y: nonzero for a deep frame of opacity only,
+// whose camera rays sample no lights and bounce off nothing, going on only through the surfaces that do not end
+// them. deep.z: when nonzero, the primId and instanceId of each hit follow the light group planes, a float of
+// each per camera ray.
 struct ShadeParams
 {
     float4 projection;
@@ -30,6 +34,7 @@ struct ShadeParams
     uint4 pixels;
     uint4 bounce;
     uint4 aovLayout;
+    uint4 deep;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> rays;
@@ -117,7 +122,19 @@ uint bouncesOf(PathState path)
 
 uint lobeOf(PathState path)
 {
-    return path.counters.y >> 16;
+    return (path.counters.y >> 16) & kDeepLobeMask;
+}
+
+// Whether a ray is still on its camera ray of a deep frame, rather than bouncing off the surface that ended it.
+bool onDeepChain(PathState path)
+{
+    return params.deep.x != 0 && (path.counters.y >> kDeepSlotShift) == 0;
+}
+
+// Whether the frame is a deep one of opacity only, which needs nothing past where its camera rays stop.
+bool opacityOnly()
+{
+    return params.deep.x != 0 && params.deep.y != 0;
 }
 
 // Every bounce draws its own light samples and directions.
@@ -625,6 +642,25 @@ void continuePath(uint index, PathState path, PreviewSurfaceSample surface, floa
     liveBounces[params.bounce.x] = 1;
 }
 
+// Queues the ray a deep frame's camera ray goes on with through a surface that lets it through: straight on and
+// as strong as before, since each fragment along it is composited by whoever reads the deep image.
+void continueDeepChain(uint index, PathState path, float3 position, float3 direction, float3 geometric)
+{
+    if (!(bouncesOf(path) < params.bounce.y)) {
+        endPath(index, path);
+        return;
+    }
+
+    PathState continued = path;
+    const float3 scaled = abs(position);
+    const float offset = 1e-4 * max(1.0, max(scaled.x, max(scaled.y, scaled.z)));
+
+    continued.counters.y += 1;
+    continued.counters.y |= kDeepChainBit;
+    writeContinuation(index, position - offset * geometric, normalize(direction), kLightAtInfinity, continued);
+    liveBounces[params.bounce.x] = 1;
+}
+
 // A projection is premultiplied over what lies behind it, as Storm's translucent pass blends it, so the path
 // goes on straight with the share of the pixel its plate leaves uncovered.
 void continueThroughPlate(uint index, PathState path, float coverage, float3 position, float3 direction, float3 outward)
@@ -706,9 +742,14 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
                 writeBackground(id.x, path);
             return;
         }
-        if (writesContinuations() && (material.kind.z & kMaterialPlateTranslucent) != 0)
-            continueThroughPlate(id.x, path, hit.color.w, hit.position, direction, hit.outward);
-        else
+        if (writesContinuations() && (material.kind.z & kMaterialPlateTranslucent) != 0) {
+            if (!onDeepChain(path))
+                continueThroughPlate(id.x, path, hit.color.w, hit.position, direction, hit.outward);
+            else if (hit.color.w < 1.0)
+                continueDeepChain(id.x, path, hit.position, direction, hit.geometric);
+            else
+                endPath(id.x, path);
+        } else
             endPath(id.x, path);
     } else if (material.kind.x == kMaterialPreviewSurface) {
         if (!hit.shows) {
@@ -718,9 +759,19 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
             endPath(id.x, path);
             return;
         }
-        sampleLights(id.x, path, instance, hit.surface, hit.position, hit.geometric, -direction);
-        if (writesContinuations())
-            continuePath(id.x, path, hit.surface, hit.position, direction, hit.geometric, dot(hit.outward, direction) < 0.0);
+        if (opacityOnly())
+            writeNoShadows(id.x, path);
+        else
+            sampleLights(id.x, path, instance, hit.surface, hit.position, hit.geometric, -direction);
+        if (writesContinuations()) {
+            // A surface that is neither opaque nor bends light is one the camera ray goes on through.
+            if (onDeepChain(path) && saturate(hit.surface.opacity) < 1.0 && !refracts(hit.surface))
+                continueDeepChain(id.x, path, hit.position, direction, hit.geometric);
+            else if (opacityOnly())
+                endPath(id.x, path);
+            else
+                continuePath(id.x, path, hit.surface, hit.position, direction, hit.geometric, dot(hit.outward, direction) < 0.0);
+        }
     } else {
         writeNoShadows(id.x, path);
         endPath(id.x, path);
@@ -730,11 +781,22 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
         return;
     addColor(id.x, path, hit.color);
     addEmitted(path, hit.color.xyz, params.aovLayout.z);
-    if (params.bounce.x > 0)
+    if (params.bounce.x > 0 && !onDeepChain(path))
         return;
-    depthOut[id.x] = windowDepth(params.projection, params.viewZAtNear, params.viewZAtFar, hit.alongRay);
-    primIdOut[id.x] = geometry.primId;
-    instanceIdOut[id.x] = instanceIds[instance];
+    // A deep frame's camera ray writes at every hit, each of which DeepBins.slang takes as a fragment.
+    const uint pixel = path.counters.x;
+
+    if (params.bounce.x == 0) {
+        depthOut[id.x] = windowDepth(params.projection, params.viewZAtNear, params.viewZAtFar, hit.alongRay);
+        primIdOut[id.x] = geometry.primId;
+        instanceIdOut[id.x] = instanceIds[instance];
+    }
+    if (params.deep.z != 0) {
+        const uint at = lightGroupStart(params.aovs, params.aovLayout.y, params.aovLayout.x) + pixel;
+
+        aovOut[at] = asfloat(geometry.primId);
+        aovOut[at + params.aovLayout.x] = asfloat(instanceIds[instance]);
+    }
     if (params.aovs != 0)
-        writeDataAovs(id.x, geometry, instance, primitive, u, v, time, hit.frame, hit.position, hit.geometric, hit.hasShading, hit.shading, hit.albedo);
+        writeDataAovs(pixel, geometry, instance, primitive, u, v, time, hit.frame, hit.position, hit.geometric, hit.hasShading, hit.shading, hit.albedo);
 }

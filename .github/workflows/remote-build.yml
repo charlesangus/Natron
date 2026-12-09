@@ -543,13 +543,23 @@ jobs:
             "Result: ${JOB_STATUS:-unknown}" \
             "Artifacts: ${artifacts[*]:-none}"
 
+  # Two shards off one build tree keep each within its step bound. ctest -I's stride splits
+  # the suites in registration order, so neighbouring suites land in different shards; a recent
+  # 1347-suite gate ran about 5095 s and 5189 s. A ctest_regex run has one shard, so it does not
+  # hold a second runner slot.
   ctest:
-    name: Test
+    name: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
     needs: [dev-image, remote-build]
     if: >-
       !cancelled() && inputs.tests && !inputs.from_run
       && needs.remote-build.outputs.tree == 'success'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.ctest_regex != '' && '[1]' || '[1, 2]') }}
+    env:
+      SHARD: ${{ matrix.shard }}
     container:
       image: ${{ needs.dev-image.outputs.image }}
       # The live texture tests export through /dev/shm, which Docker sizes at 64m.
@@ -645,8 +655,10 @@ jobs:
 
       # Without the step bound, a suite that outlives ctest's own per-suite timeout holds the job
       # until GitHub's six-hour limit. A debug suite runs for about 50 minutes, as in PR CI.
+      # A ctest_regex run is not sharded: its one shard runs every match, so a regex that
+      # matches nothing still fails.
       - name: Run ctest suite
-        timeout-minutes: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 45 }}
+        timeout-minutes: ${{ inputs.shuffle_seeds != '' && 120 || inputs.preset == 'debug' && 75 || 60 }}
         env:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           GALLIUM_OVERRIDE_CPU_CAPS: avx
@@ -664,21 +676,24 @@ jobs:
               exit 1
             fi
           fi
+          if [[ -z "$NATRON_CTEST_REGEX" ]]; then
+            export NATRON_CTEST_SHARD="$SHARD/2"
+          fi
           grep -m1 'model name' /proc/cpuinfo; nproc; grep -o -w 'avx512f' /proc/cpuinfo | head -1 || true
           mkdir -p ctest-logs
           rc=0
-          tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee "ctest-logs/ctest.log" || rc=$?
+          tools/ci/local/test.sh ctest "$PRESET" 2>&1 | tee "ctest-logs/ctest-shard${SHARD}.log" || rc=$?
           # Every seed runs even after a failure, so one dispatch reports all of them; the leg
           # fails if any run did.
           for seed in ${SHUFFLE_SEEDS//,/ }; do
             echo "== shuffled ctest run, seed $seed =="
             GTEST_SHUFFLE=1 GTEST_RANDOM_SEED="$seed" tools/ci/local/test.sh ctest "$PRESET" 2>&1 \
-              | tee "ctest-logs/ctest-seed${seed}.log" || rc=$?
+              | tee "ctest-logs/ctest-shard${SHARD}-seed${seed}.log" || rc=$?
           done
           exit "$rc"
 
       - name: Repeat one ctest case
-        if: (success() || failure()) && inputs.repeat_test != ''
+        if: (success() || failure()) && inputs.repeat_test != '' && matrix.shard == 1
         timeout-minutes: 90
         env:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
@@ -700,14 +715,14 @@ jobs:
             | tee "ctest-logs/ctest-repeat.log"
 
       - name: Run Python bindings smoke test
-        if: success() || failure()
+        if: (success() || failure()) && matrix.shard == 1
         run: tools/ci/local/test.sh smoke "$PRESET"
 
       - name: Upload ctest log
         if: always()
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: ctest-log-${{ env.PRESET }}-${{ github.sha }}
+          name: ctest-log-${{ env.PRESET }}-${{ github.sha }}-shard${{ matrix.shard }}
           path: ctest-logs/*
           if-no-files-found: ignore
           retention-days: 1
@@ -715,7 +730,7 @@ jobs:
       # Every iteration's log and, for a hung one, its thread stacks: the repeat step's own log only holds the
       # first failure's output.
       - name: Upload repeat iteration logs
-        if: always() && inputs.repeat_test != ''
+        if: always() && inputs.repeat_test != '' && matrix.shard == 1
         uses: actions/upload-artifact@v7.0.1
         with:
           name: ctest-repeat-${{ env.PRESET }}-${{ github.sha }}
@@ -727,9 +742,11 @@ jobs:
         if: always()
         env:
           JOB_STATUS: ${{ job.status }}
-        run: tools/ci/summary.sh ctest "build/$PRESET" "ctest-log-$PRESET-$GITHUB_SHA"
+          SUMMARY_TITLE: Test · ${{ matrix.shard }} of ${{ inputs.ctest_regex != '' && 1 || 2 }}
+        run: tools/ci/summary.sh ctest "build/$PRESET" "ctest-log-$PRESET-$GITHUB_SHA-shard$SHARD"
 
-  # Gathers the test logs into the one artifact tools/ci/remote/build.sh downloads.
+  # Gathers the shards' test logs into the one artifact tools/ci/remote/build.sh downloads; each
+  # shard names its files after itself, so they merge without clobbering.
   results:
     name: Collect logs
     needs: [remote-build, ctest]
@@ -739,7 +756,7 @@ jobs:
       - name: Download ctest logs
         uses: actions/download-artifact@v7.0.0
         with:
-          pattern: ctest-log-${{ env.PRESET }}-${{ github.sha }}
+          pattern: ctest-log-${{ env.PRESET }}-${{ github.sha }}-shard*
           merge-multiple: true
           path: ctest-logs
 
@@ -751,6 +768,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # A matrix job's result is a failure when any of its shards failed.
       - name: Require the ctest job to pass
         env:
           RESULT: ${{ needs.ctest.result }}
@@ -778,7 +796,7 @@ jobs:
         run: |
           ci-src/tools/ci/summary.sh legs "Test results · $PRESET" \
             "Build · $PRESET=$BUILD_RESULT" \
-            "Test=$CTEST_RESULT" \
+            "Test · shards=$CTEST_RESULT" \
             "Log artifact=ctest-logs-$PRESET-$GITHUB_SHA"
 
   # Resolves what the GUI jobs run: the script matrix, the commit whose scripts and fixtures they

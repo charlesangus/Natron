@@ -692,6 +692,7 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     }
     vkGetPhysicalDeviceFeatures2(dev->physical_, &avail.f2);
     dev->info_.shaderFloat16 = avail.f12.shaderFloat16 == VK_TRUE;
+    dev->info_.shaderInt64 = avail.f2.features.shaderInt64 == VK_TRUE;
     // Every kernel other than the ray-traced ones runs without these, so a device lacking any of them stays on the
     // plain feature set and keeps allocations free of device-address flags.
     dev->info_.rayQuery = rayQueryExtensions && !envFlag("NATRON_GPU_NO_RAY_QUERY")
@@ -747,6 +748,7 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     want.f2.features.vertexPipelineStoresAndAtomics = avail.f2.features.vertexPipelineStoresAndAtomics;
     want.f2.features.fragmentStoresAndAtomics = avail.f2.features.fragmentStoresAndAtomics;
     want.f2.features.geometryShader = avail.f2.features.geometryShader;
+    want.f2.features.shaderInt64 = avail.f2.features.shaderInt64;
 
     const float prios[3] = { 1.0f, 1.0f, 1.0f };
     std::vector<VkDeviceQueueCreateInfo> qcis;

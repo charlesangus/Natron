@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -344,6 +345,14 @@ public:
      * When none has, no walk downstream of a node other than a viewer can reach a viewer.
      **/
     static bool isAnyViewerConnected() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Appends to viewers, once each, the viewers of the process with an input connected
+     * to a node of the body of the loop block end ends, whose output those viewers show
+     * (LoopBlockEnd::viewersOfTheBodyShowItsOutput()), though it is downstream of what they show.
+     **/
+    static void appendViewersShowingBodyOf(const Node* end,
+                                           std::list<ViewerInstance*>* viewers);
 
     OpenGLViewerI* getUiContext() const WARN_UNUSED_RETURN;
 
@@ -1041,6 +1050,9 @@ Q_SIGNALS:
     // Emitted queued, so it is safe for it to originate on a render thread. The argument is
     // the state the viewer entered.
     void staleChanged(bool stale);
+
+    // Emitted queued: a newer image went to the display while newer requests keep it stale.
+    void staleProgressed();
 
     void viewerRenderingStarted();
     void viewerRenderingEnded();

@@ -608,18 +608,17 @@ struct ToolbarModeDesc {
     const char* name;
     // The nodes menu grouping whose submenus get the buttons, null for the Universal buttons.
     const char* grouping;
+    // Further groupings the mode shows as one button each, after the grouping's own buttons.
+    const char* extraGroupings[2];
     const char* lucideIcon;
     const char* shortcutID;
     const char* shortcutDescription;
 };
 
 const ToolbarModeDesc toolbarModes[] = {
-    { eToolbarModeUniversal, "universal", nullptr, "layout-grid",
-      kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
-    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, "box",
-      kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
-    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, "shapes",
-      kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
+    { eToolbarModeUniversal, "universal", nullptr, { nullptr, nullptr }, "layout-grid", kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
+    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, { nullptr, nullptr }, "box", kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
+    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, { PLUGIN_GROUP_VDB, PLUGIN_GROUP_PARTICLES }, "shapes", kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
 };
 
 const ToolbarModeDesc&
@@ -678,9 +677,7 @@ Gui::toolbarModeFromName(const std::string& name,
 void
 GuiPrivate::createToolbarModeButton()
 {
-    if (!Gui::toolbarModeFromName(appPTR->getCurrentSettings()->getNodeToolbarMode(), &_toolbarMode)) {
-        _toolbarMode = eToolbarModeUniversal;
-    }
+    _toolbarMode = eToolbarModeUniversal;
 
     QToolButton* button = new AutoRaiseToolButton(_gui, _toolBox);
     button->setObjectName(QString::fromUtf8("toolbarModeButton"));
@@ -792,6 +789,18 @@ GuiPrivate::addToolbarModeToolButtons(QMenu* nodesMenu)
             menu->addAction(leaf);
         }
         button->setMenu(menu);
+    }
+    for (const char* extra : desc.extraGroupings) {
+        if (!extra) {
+            continue;
+        }
+        for (QAction* action : nodesMenu->actions()) {
+            if (action->menu() && action->property(kNodesMenuPropPluginOwned).toBool()
+                && action->property(kNodesMenuPropGrouping).toString() == QString::fromUtf8(extra)) {
+                addToolButton(action);
+                break;
+            }
+        }
     }
 
     return true;

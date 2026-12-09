@@ -449,8 +449,9 @@ public:
      * peak, and then the sum is normalised to 1 again: the rounding error is relative, so the faint
      * spread keeps its light, and the bright octaves keep the spot's shape. Of a few step counts and
      * floors, the one with the fewest runs that keeps the centroid within 2% of its shift (plus 0.02
-     * px) and the spread, the mean squared distance from the centroid, within 1.5% is used, or the
-     * weights unrounded when none does. Equal weights stay equal.
+     * px), the spread, the mean squared distance from the centroid, within 1.5%, and each angular
+     * harmonic m = 2 .. 6 about the centroid within 1% of the spot's m-th radial moment is used, or
+     * the weights unrounded when none does. Equal weights stay equal.
      **/
     BokehKernel tracedQuantised() const WARN_UNUSED_RETURN;
 

@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -1468,6 +1469,12 @@ namespace {
 constexpr double kTracedShiftKept = 0.02;
 constexpr double kTracedShiftFloorPx = 0.02;
 constexpr double kTracedSpreadKept = 0.015;
+// The grid's square steps round a round spot's contours into a fourfold pattern, and an elliptical
+// or lobed one's into others, that the centroid and spread cannot see: rounding is kept to 1% of
+// the m-fold pattern of light all on m spokes at the spot's reach, for each m up to the sixth, so
+// that the faint lobes of a pupil's terms keep their angle rather than turning to the grid's axes.
+constexpr int kTracedHarmonics = 6;
+constexpr double kTracedShapeKept = 0.01;
 
 // Splat noise in a faint spread crosses a fine step on nearly every pixel, so fewer steps can mean
 // fewer runs even where the floor must sit lower.
@@ -1508,6 +1515,54 @@ weightMoments(const std::vector<float>& weights,
     return m;
 }
 
+// The angular harmonics m = 2 .. kTracedHarmonics of weights about (cx, cy), of the weights
+// normalised to sum to 1: h[m] sums w z^m, reach[m] sums w |z|^m.
+struct WeightHarmonics {
+    std::complex<double> h[kTracedHarmonics + 1];
+    double reach[kTracedHarmonics + 1] = {};
+};
+
+WeightHarmonics
+weightHarmonics(const std::vector<float>& weights,
+                int haloX,
+                int haloY,
+                double cx,
+                double cy)
+{
+    const int w = 2 * haloX + 1;
+    WeightHarmonics out;
+    double sum = 0.;
+
+    for (int dy = -haloY; dy <= haloY; ++dy) {
+        const float* row = &weights[(std::size_t)(dy + haloY) * w];
+        for (int dx = -haloX; dx <= haloX; ++dx) {
+            const double v = row[dx + haloX];
+            if (v == 0.) {
+                continue;
+            }
+            sum += v;
+            const std::complex<double> z((double)dx - cx, (double)dy - cy);
+            const double r = std::abs(z);
+            std::complex<double> zm = z;
+            double rm = r;
+            for (int m = 2; m <= kTracedHarmonics; ++m) {
+                zm *= z;
+                rm *= r;
+                out.h[m] += v * zm;
+                out.reach[m] += v * rm;
+            }
+        }
+    }
+    if (sum > 0.) {
+        for (int m = 2; m <= kTracedHarmonics; ++m) {
+            out.h[m] /= sum;
+            out.reach[m] /= sum;
+        }
+    }
+
+    return out;
+}
+
 // The runs BokehKernel::runs() would give for weights in rows of width.
 std::size_t
 runCount(const std::vector<float>& weights,
@@ -1529,8 +1584,8 @@ runCount(const std::vector<float>& weights,
 
 // Each weight rounded to steps steps per octave below peak, the octave of weights more than octaves
 // octaves under it taking the steps of the last. No step is coarser than linear's: the moments the
-// choice checks are blind to a spot's shape, and a few steps across its bright octaves band a
-// lobed or elliptical spot into contours the grid squares off.
+// choice checks see a spot's shape only to its sixth harmonic, and a few steps across its bright
+// octaves band a lobed or elliptical spot into contours the grid squares off.
 std::vector<float>
 octaveRounded(const std::vector<float>& weights,
               float peak,
@@ -1572,6 +1627,17 @@ BokehKernel::tracedQuantised() const
     const WeightMoments exact = weightMoments(_weights, _haloX, _haloY);
     const double shiftTolerance = kTracedShiftKept * std::hypot(exact.x, exact.y) + kTracedShiftFloorPx;
     const double spreadTolerance = kTracedSpreadKept * exact.spread;
+    const WeightHarmonics exactShape = weightHarmonics(_weights, _haloX, _haloY, exact.x, exact.y);
+    const auto keepsShape = [this, &exact, &exactShape](const std::vector<float>& weights) {
+        const WeightHarmonics shape = weightHarmonics(weights, _haloX, _haloY, exact.x, exact.y);
+        for (int m = 2; m <= kTracedHarmonics; ++m) {
+            if (std::abs(shape.h[m] - exactShape.h[m]) > kTracedShapeKept * exactShape.reach[m]) {
+                return false;
+            }
+        }
+
+        return true;
+    };
     BokehKernel best = *this;
     std::size_t bestRuns = runCount(_weights, w);
     for (const int steps : kTracedStepsPerOctave) {
@@ -1581,7 +1647,7 @@ BokehKernel::tracedQuantised() const
                 continue;
             }
             const WeightMoments m = weightMoments(kernel._weights, _haloX, _haloY);
-            if ((std::hypot(m.x - exact.x, m.y - exact.y) > shiftTolerance) || (std::abs(m.spread - exact.spread) > spreadTolerance)) {
+            if ((std::hypot(m.x - exact.x, m.y - exact.y) > shiftTolerance) || (std::abs(m.spread - exact.spread) > spreadTolerance) || !keepsShape(kernel._weights)) {
                 continue;
             }
             const std::size_t runs = runCount(kernel._weights, w);

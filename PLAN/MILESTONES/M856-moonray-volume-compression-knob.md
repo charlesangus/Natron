@@ -20,7 +20,7 @@ Expose MoonRay's `deep_vol_compression_res` scene variable (scene_rdl2 `SceneVar
 
 ## Phase 856.1: Knob and test
 
-- [ ] M856.P1.T1 — Add the knob, docs and test
+- [x] M856.P1.T1 — Add the knob, docs and test
   - files: `Engine/Nodes/Scene/MoonRaySettings.cpp`, `docs/USDRender.md`, the MoonRay deep test file that already renders `veil-back-lit.usda` or a fog volume (find it under `Tests/`)
   - approach: add `sceneVariable("deep_vol_compression_res", "volumeCompressionRes", ..., VtValue(10), lo, hi)` to the deep group after Deep Z Tolerance, confirming the helper sends ints correctly (check an existing int scene variable). Pick the range from MoonRay's use of the value. Test: render the same fog deep at a low and a high value and assert the low one has fewer total deep samples, with the flat alpha within the existing tolerance.
   - verify: the new test passes in the remote gate and fails if the knob's key is misspelled (check by reading the test's sample count source, not by a second gate).

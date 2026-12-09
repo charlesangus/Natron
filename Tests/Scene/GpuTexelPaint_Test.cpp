@@ -2732,6 +2732,7 @@ protected:
             // leaves to its journal and stroke 1 does here, as the sync worker would.
             const TexelSplat::PageSyncPtr sync = live.syncHeld();
             ASSERT_TRUE(sync != nullptr) << "stroke " << which << " hands its pages over";
+            EXPECT_FALSE(sync->copyStarted()) << "stroke " << which << "'s hand-over records no device work";
             if (which == 1) {
                 EXPECT_TRUE(sync->land(nullptr)) << "stroke " << which << " lands";
             }
@@ -2845,6 +2846,71 @@ GPU_TEST_F(GpuPaintCarryTest, UndoStrokeLaidRightAfterPenUp)
     ASSERT_TRUE(pages->restore(journalA, &error)) << error;
     ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
     EXPECT_EQ(0, carryDiffers(initial, got, "A undone"));
+}
+
+// A stroke handed over midway goes on on the device before its first sync's copy has started: the
+// next paint starts that copy before it lays, both syncs land as the stroke read back at once, and its
+// journal puts every texel back.
+GPU_TEST_F(GpuPaintCarryTest, StrokeGoesOnBeforeItsSyncStarts)
+{
+    CarryTile initial;
+    CarryTile afterA;
+    {
+        std::unique_ptr<TexelPages> pages = makePages();
+        const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+        std::vector<TexelPages::Snapshot> journal;
+        TexelSplat::DeviceStats stats;
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &initial));
+        ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterA));
+    }
+
+    const float colour[3] = { 0.9f, 0.35f, 0.15f };
+    const std::vector<GfVec3d> path = { GfVec3d(-0.7, -0.5, 0.), GfVec3d(0., 0.3, 0.), GfVec3d(0.6, -0.2, 0.), GfVec3d(0.75, 0.6, 0.) };
+    const std::vector<TexelSplat::Stroke> stages = carryStages(_view, path, colour);
+    ASSERT_GT(stages.size(), 2u);
+    std::unique_ptr<TexelPages> pages = makePages();
+    const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+    TexelSplat::Context context;
+    context.index = &_index;
+    context.coverage = _coverage.get();
+    context.camera = _scene.camera;
+    context.footprint = TexelSplat::eFootprintView;
+    context.pages = pages.get();
+    context.depthBias = 0.01;
+    context.threads = 4;
+    context.gpu = true;
+    context.device = cache;
+    context.holdOnDevice = true;
+    TexelSplat::LiveStroke live;
+    std::string error;
+    const std::size_t middle = stages.size() / 2;
+    for (std::size_t i = 0; i < middle; ++i) {
+        ASSERT_TRUE(live.paint(context, stages[i], &error)) << "stage " << i << ": " << error;
+    }
+    ASSERT_EQ(TexelSplat::eBackendGpu, live.backend()) << live.fallbackReason();
+    const TexelSplat::PageSyncPtr first = live.syncHeld();
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_FALSE(first->copyStarted()) << "the hand-over records no device work";
+    ASSERT_TRUE(live.paint(context, stages[middle], &error)) << error;
+    EXPECT_TRUE(first->copyStarted()) << "the next paint starts the copy before it lays";
+    for (std::size_t i = middle + 1; i < stages.size(); ++i) {
+        ASSERT_TRUE(live.paint(context, stages[i], &error)) << "stage " << i << ": " << error;
+    }
+    const TexelSplat::PageSyncPtr second = live.syncHeld();
+    ASSERT_TRUE(second != nullptr);
+    ASSERT_TRUE(TexelSplat::landSyncs(pages.get(), nullptr, &error)) << error;
+    EXPECT_TRUE(first->landed());
+    EXPECT_TRUE(second->landed());
+    CarryTile got;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterA, got, "the stroke handed over twice"));
+
+    const std::vector<TexelPages::Snapshot> journal = live.takeJournal();
+    EXPECT_FALSE(journal.empty());
+    ASSERT_TRUE(pages->restore(journal, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(initial, got, "the stroke undone"));
 }
 } // namespace
 

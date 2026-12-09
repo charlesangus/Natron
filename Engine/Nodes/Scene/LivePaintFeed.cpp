@@ -379,6 +379,7 @@ struct LivePaintFeed::Implementation {
     mutable std::mutex mutex;
     int next = 1;
     uint64_t sequence = 0;
+    uint64_t finals = 0;
     std::map<int, Subscriber> subscribers;
     std::map<const Node*, std::shared_ptr<NodeState>> nodes;
     std::map<const Node*, std::function<void()>> drains;
@@ -526,11 +527,15 @@ LivePaintFeed::publish(const Node* node,
                        const Targets& targets,
                        std::vector<ComposedRect>* rects,
                        bool last,
-                       HandOff* handOff)
+                       HandOff* handOff,
+                       uint64_t* finalSequence)
 {
     HandOff ignored = HandOff::none;
     HandOff& outcome = handOff ? *handOff : ignored;
     outcome = HandOff::none;
+    if (finalSequence) {
+        *finalSequence = 0;
+    }
     std::shared_ptr<NodeState> state;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
@@ -638,6 +643,7 @@ LivePaintFeed::publish(const Node* node,
         }
     }
     std::vector<PageKey> pages = request.pages.empty() ? paint.dirtyPages() : std::vector<PageKey>(request.pages.begin(), request.pages.end());
+    const bool laid = !pages.empty();
     gpu::GpuTexelPaint::Compose compose = request;
     if (!extra.empty()) {
         pages.insert(pages.end(), extra.begin(), extra.end());
@@ -672,6 +678,7 @@ LivePaintFeed::publish(const Node* node,
     }
 
     std::vector<std::shared_ptr<Gate>> notify;
+    uint64_t finals = 0;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         // A compose that wrote, or may have, leaves nothing of the buffer's last texels: every device
@@ -761,10 +768,17 @@ LivePaintFeed::publish(const Node* node,
             delivery.uploads = uploadsFor(subscriber->second, composed, targets);
             delivery.pages = pages;
             delivery.last = last;
+            delivery.laid = laid;
             if (delivery.uploads.empty()) {
                 continue;
             }
             delivery.sequence = ++_imp->sequence;
+            if (last) {
+                if (!finals) {
+                    finals = ++_imp->finals;
+                }
+                delivery.finalSequence = finals;
+            }
             if (plan.path) {
                 delivery.buffer = &paint.composed();
                 delivery.generation = paint.composedGeneration();
@@ -782,6 +796,9 @@ LivePaintFeed::publish(const Node* node,
                 notify.push_back(subscriber->second.gate);
             }
         }
+    }
+    if (finalSequence) {
+        *finalSequence = finals;
     }
     callGates(notify);
 

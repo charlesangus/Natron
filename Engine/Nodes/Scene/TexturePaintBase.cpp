@@ -483,6 +483,10 @@ struct PaintPhaseCounters {
     std::atomic<quint64> composeAroundPagesRead { 0 };
     std::atomic<quint64> pagesFromResident { 0 };
     std::atomic<quint64> surfaceChunks { 0 };
+    std::atomic<quint64> dabsPlanned { 0 };
+    std::atomic<quint64> dabMisses { 0 };
+    std::atomic<quint64> dabsWithoutPages { 0 };
+    std::atomic<quint64> emptyBatches { 0 };
     std::atomic<quint64> evaluateNs { 0 };
     std::atomic<quint64> syncHeldNs { 0 };
     std::atomic<quint64> handOffNs { 0 };
@@ -490,6 +494,10 @@ struct PaintPhaseCounters {
     std::atomic<quint64> firstPaintStartedAtNs { 0 };
     std::atomic<quint64> firstPaintSubmittedAtNs { 0 };
     std::atomic<int> firstHandOff { 0 };
+    std::atomic<quint64> firstPaintDabs { 0 };
+    std::atomic<quint64> firstPaintDabMisses { 0 };
+    std::atomic<quint64> firstPaintDabsWithoutPages { 0 };
+    std::atomic<quint64> firstPaintEmptyBatches { 0 };
     std::atomic<quint64> finalPaintQueuedAtNs { 0 };
     std::atomic<quint64> finalPaintStartedAtNs { 0 };
     std::atomic<quint64> finalPaintEndedAtNs { 0 };
@@ -500,6 +508,10 @@ struct PaintPhaseCounters {
     std::atomic<quint64> finalComposeNs { 0 };
     std::atomic<int> finalHandOff { 0 };
     std::atomic<quint64> finalDeliveryPublishedAtNs { 0 };
+    std::atomic<quint64> finalDeliverySequence { 0 };
+    std::atomic<quint64> nonFinalHandOffAtNs { 0 };
+    std::atomic<quint64> catchUpPaints { 0 };
+    std::atomic<quint64> catchUpPaintAtNs { 0 };
     std::atomic<quint64> syncStartedAtNs { 0 };
     std::atomic<quint64> syncLandedAtNs { 0 };
     std::atomic<quint64> syncRewrittenAtNs { 0 };
@@ -590,6 +602,10 @@ TexturePaintBase::getPaintPhaseStats()
     stats.firstPaintStartedAtNs = counters.firstPaintStartedAtNs.load();
     stats.firstPaintSubmittedAtNs = counters.firstPaintSubmittedAtNs.load();
     stats.firstHandOff = counters.firstHandOff.load();
+    stats.firstPaintDabs = counters.firstPaintDabs.load();
+    stats.firstPaintDabMisses = counters.firstPaintDabMisses.load();
+    stats.firstPaintDabsWithoutPages = counters.firstPaintDabsWithoutPages.load();
+    stats.firstPaintEmptyBatches = counters.firstPaintEmptyBatches.load();
     stats.finalPaintQueuedAtNs = counters.finalPaintQueuedAtNs.load();
     stats.finalPaintStartedAtNs = counters.finalPaintStartedAtNs.load();
     stats.finalPaintEndedAtNs = counters.finalPaintEndedAtNs.load();
@@ -600,6 +616,10 @@ TexturePaintBase::getPaintPhaseStats()
     stats.finalComposeNs = counters.finalComposeNs.load();
     stats.finalHandOff = counters.finalHandOff.load();
     stats.finalDeliveryPublishedAtNs = counters.finalDeliveryPublishedAtNs.load();
+    stats.finalDeliverySequence = counters.finalDeliverySequence.load();
+    stats.nonFinalHandOffAtNs = counters.nonFinalHandOffAtNs.load();
+    stats.catchUpPaints = counters.catchUpPaints.load();
+    stats.catchUpPaintAtNs = counters.catchUpPaintAtNs.load();
     stats.syncStartedAtNs = counters.syncStartedAtNs.load();
     stats.syncLandedAtNs = counters.syncLandedAtNs.load();
     stats.syncRewrittenAtNs = counters.syncRewrittenAtNs.load();
@@ -4360,6 +4380,10 @@ struct USDTexturePaintDirect {
             counters.composeAroundPagesRead += (quint64)(device.composeAroundPagesRead - counted.device.composeAroundPagesRead);
             counters.pagesFromResident += (quint64)(device.pagesFromResident - counted.device.pagesFromResident);
             counters.surfaceChunks += (quint64)(device.surfaceChunks - counted.device.surfaceChunks);
+            counters.dabsPlanned += (quint64)(device.dabs - counted.device.dabs);
+            counters.dabMisses += (quint64)(device.dabMisses - counted.device.dabMisses);
+            counters.dabsWithoutPages += (quint64)(device.dabsWithoutPages - counted.device.dabsWithoutPages);
+            counters.emptyBatches += (quint64)(device.emptyBatches - counted.device.emptyBatches);
             counted.device = device;
             if (!strokes || (live->backend() == TexelSplat::eBackendNone)) {
                 return;
@@ -4802,7 +4826,8 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
     };
     // A failed hand-off leaves the pages owed to the viewports, and the pen-up sync rewrites them.
     LivePaintFeed::HandOff handOff = LivePaintFeed::HandOff::none;
-    const gpu::GpuStatus published = LivePaintFeed::instance().publish(node, paint, request, targets, nullptr, last, &handOff);
+    uint64_t finalSequence = 0;
+    const gpu::GpuStatus published = LivePaintFeed::instance().publish(node, paint, request, targets, nullptr, last, &handOff, &finalSequence);
     int reason = TexturePaintBase::eHandOffNoSubscriber;
     if (!published.ok()) {
         reason = TexturePaintBase::eHandOffFailed;
@@ -4816,6 +4841,11 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
     note(reason);
     if (last && (reason == TexturePaintBase::eHandOffComposed)) {
         paintPhaseCounters().finalDeliveryPublishedAtNs = steadyNowNs();
+        if (finalSequence) {
+            paintPhaseCounters().finalDeliverySequence = finalSequence;
+        }
+    } else if (!last && (reason == TexturePaintBase::eHandOffComposed)) {
+        paintPhaseCounters().nonFinalHandOffAtNs = steadyNowNs();
     }
 } // handOffDevicePaint
 #endif // NATRON_HAVE_GPU
@@ -5906,24 +5936,37 @@ TexturePaintBase::runPostedDirectCatchUp()
     }
 }
 
-void
-TexturePaintBase::catchUpDirectPaint()
+RotoLayerPtr
+TexturePaintBase::staleDirectSession(double* time) const
 {
     const NodePtr node = getNode();
-    if (!_directCatchUpEnabled.load() || _directPenDown.load() || _directPainting.load() || !node || !node->isActivated()) {
-        return;
+    if (!node || !node->isActivated()) {
+        return RotoLayerPtr();
     }
     const AppInstancePtr app = getApp();
-    const double time = (app && app->getTimeLine()) ? (double)app->getTimeLine()->currentFrame() : 1.;
-    const ViewIdx view(0);
+    *time = (app && app->getTimeLine()) ? (double)app->getTimeLine()->currentFrame() : 1.;
     // As getLaidSessions() skips them.
     const bool skipFrozen = hasBakedOutput();
     for (const RotoLayerPtr& session : getSessions()) {
-        if ((getSessionPaintModel(session) == ePaintModelDirect) && !(skipFrozen && isSessionFrozen(session)) && !isDirectSessionPublished(session, time, view)) {
-            requestDirectPaint(session, time, view, true);
-
-            return;
+        if ((getSessionPaintModel(session) == ePaintModelDirect) && !(skipFrozen && isSessionFrozen(session)) && !isDirectSessionPublished(session, *time, ViewIdx(0))) {
+            return session;
         }
+    }
+
+    return RotoLayerPtr();
+}
+
+void
+TexturePaintBase::catchUpDirectPaint()
+{
+    if (!_directCatchUpEnabled.load() || _directPenDown.load() || _directPainting.load()) {
+        return;
+    }
+    double time = 1.;
+    if (const RotoLayerPtr session = staleDirectSession(&time)) {
+        ++paintPhaseCounters().catchUpPaints;
+        paintPhaseCounters().catchUpPaintAtNs = steadyNowNs();
+        requestDirectPaint(session, time, ViewIdx(0), true);
     }
 }
 
@@ -6083,6 +6126,10 @@ TexturePaintBase::enqueueDirectPaint()
             const quint64 layDeviceNs = counters.gpuDabDeviceNs.load();
             const quint64 syncHeldNs = counters.syncHeldNs.load();
             const quint64 handOffNs = counters.handOffNs.load();
+            const quint64 dabsPlanned = counters.dabsPlanned.load();
+            const quint64 dabMisses = counters.dabMisses.load();
+            const quint64 dabsWithoutPages = counters.dabsWithoutPages.load();
+            const quint64 emptyBatches = counters.emptyBatches.load();
             if (painting) {
                 counters.finalPaintStartedAtNs = steadyNowNs();
                 counters.finalHandOff = TexturePaintBase::eHandOffNotRun;
@@ -6094,6 +6141,10 @@ TexturePaintBase::enqueueDirectPaint()
             if (firstPaint) {
                 counters.firstPaintSubmittedAtNs = steadyNowNs();
                 counters.firstHandOff = direct->handOff.load();
+                counters.firstPaintDabs = counters.dabsPlanned.load() - dabsPlanned;
+                counters.firstPaintDabMisses = counters.dabMisses.load() - dabMisses;
+                counters.firstPaintDabsWithoutPages = counters.dabsWithoutPages.load() - dabsWithoutPages;
+                counters.firstPaintEmptyBatches = counters.emptyBatches.load() - emptyBatches;
                 firstPaint = false;
             }
             self->rewriteFrozenTextures(*direct, painting);
@@ -6137,6 +6188,18 @@ TexturePaintBase::enqueueDirectPaint()
         if (!self) {
             return;
         }
+        // So that the idle settles here rather than once the baker has let the bake go.
+        struct Completing {
+            std::atomic<int>& count;
+
+            explicit Completing(std::atomic<int>& c)
+                : count(c)
+            {
+                ++count;
+            }
+
+            ~Completing() { --count; }
+        } const completing(self->_bakeCompletions);
         self->_directQueued = false;
         const bool tookUp = tookFinal->load();
         // A final request made after the one the work took up still paints.
@@ -6163,12 +6226,18 @@ TexturePaintBase::enqueueDirectPaint()
         }
         if (again) {
             self->enqueueDirectPaint();
-        } else if (ok || editedMeanwhile) {
-            // Edits made while it painted, or other sessions left stale, are caught up next.
+        } else if (editedMeanwhile) {
             self->scheduleDirectCatchUp();
+        } else if (ok) {
+            // Other sessions left stale are caught up next; with none, the idle settles below.
+            double time = 1.;
+            if (self->staleDirectSession(&time)) {
+                self->scheduleDirectCatchUp();
+            }
         }
         self->notePaintBusy();
-        if (ok && (final || tookUp) && !again) {
+        // A catch-up's paint settles here too, rather than on the next poll.
+        if (!again) {
             self->settlePaintIdle();
         }
     };
@@ -7983,7 +8052,9 @@ TexturePaintBase::isPaintWorkIdle() const
     if (_paintInteract && _paintInteract->isPaintStrokePending()) {
         return false;
     }
-    if (isBaking() || _directCatchUpPosted.load() || _directPenDown.load() || _directPainting.load()) {
+    // A bake whose completion runs now is done with.
+    const bool baking = _baker && (_baker->getPendingCount() > _bakeCompletions.load());
+    if (baking || _directCatchUpPosted.load() || _directPenDown.load() || _directPainting.load()) {
         return false;
     }
 

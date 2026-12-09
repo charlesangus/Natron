@@ -30,7 +30,13 @@ which the summary gates on, settle_ms standing in for it on builds without it. T
 natronStrokeFinalPaint*, natronStrokeSync* and natronStrokeTrim* moments are ms after pen-down (first paint)
 or pen-up (the rest), null when that stroke had none; natronStrokeFinal*Ms split the final paint, and
 natronStrokeFirstHandOff says how the first paint reached the viewports (composed, deferred or lagging).
-natronStrokeMoveToFrameMs is the list of every move's wait for the next patch frame, in move order. Before each row the script calls
+natronStrokeMoveToFrameMs is the list of every move's wait for the next patch frame, in move order.
+natronPenUpFinalDeliverySeq numbers the stroke's last delivery; natronPenUpFinalDeliveryWrittenMs and
+natronPenUpFinalDeliveryFrameMs are when the view wrote it and drew the first frame showing it, ms after pen-up,
+null when that delivery was not the one written. natronPenUpNonFinalHandOffMs and natronPenUpCatchUpPaintMs are
+the last device hand-off other than a stroke's last, and the last catch-up paint request, ms after pen-up. The
+natronStrokeFirstPaintDabs, *DabMisses, *DabsWithoutPages and *EmptyBatches count the first paint's dabs, those
+whose ray missed the surface, those that reached no page, and its device batches that laid no page. Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
 is how old the counters were before that call. Every row but the baseline has "delta", the change of each
 numeric field since the row before, and attributed_bytes, the sum of the ATTRIBUTED properties: what the
@@ -108,7 +114,11 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronStrokeBalanceEvictedPages", "natronStrokeTrimStartMs", "natronStrokeTrimEndMs",
               "natronStrokeFinalHandOff", "natronStrokeFinalDeliveryPublishedMs", "natronStrokeFinalDeliveryWrittenMs",
               "natronPenUpHostTexelsChanged", "natronPenUpToChangedHostFrameMs", "natronPenUpToFinalPixelsFrameMs",
-              "natronPaintPreparedResidentBytes", "natronPaintPrepareOutcomes", "natronPaintPrepareAdoptions")
+              "natronPaintPreparedResidentBytes", "natronPaintPrepareOutcomes", "natronPaintPrepareAdoptions",
+              "natronPenUpFinalDeliverySeq", "natronPenUpFinalDeliveryWrittenMs", "natronPenUpFinalDeliveryFrameMs",
+              "natronPenUpNonFinalHandOffMs", "natronPenUpCatchUpPaintMs", "natronStrokeFirstPaintDabs",
+              "natronStrokeFirstPaintDabMisses", "natronStrokeFirstPaintDabsWithoutPages",
+              "natronStrokeFirstPaintEmptyBatches")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page

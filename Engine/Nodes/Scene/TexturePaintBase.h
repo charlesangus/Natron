@@ -500,6 +500,12 @@ public:
         quint64 firstPaintStartedAtNs = 0;
         quint64 firstPaintSubmittedAtNs = 0;
         int firstHandOff = 0;
+        // What the first paint planned on the device: its dabs, those that found no triangle, those
+        // that reached no page, and its batches that reached none.
+        quint64 firstPaintDabs = 0;
+        quint64 firstPaintDabMisses = 0;
+        quint64 firstPaintDabsWithoutPages = 0;
+        quint64 firstPaintEmptyBatches = 0;
         quint64 finalPaintQueuedAtNs = 0;
         quint64 finalPaintStartedAtNs = 0;
         quint64 finalPaintEndedAtNs = 0;
@@ -510,6 +516,13 @@ public:
         quint64 finalComposeNs = 0;
         int finalHandOff = 0;
         quint64 finalDeliveryPublishedAtNs = 0;
+        // The LivePaintFeed::Delivery::finalSequence of the last stroke's last delivery, or 0.
+        quint64 finalDeliverySequence = 0;
+        // When a hand-off other than a stroke's last last composed.
+        quint64 nonFinalHandOffAtNs = 0;
+        // The catch-up paints requested, and when one last was.
+        quint64 catchUpPaints = 0;
+        quint64 catchUpPaintAtNs = 0;
         // A pen-up sync: started, its download landed, the textures rewritten, and, in total, the
         // time handing the rewrites to the viewports.
         quint64 syncStartedAtNs = 0;
@@ -1552,6 +1565,9 @@ private:
     // Has catchUpDirectPaint() run on the main thread, once for any number of calls before it. Any thread.
     void scheduleDirectCatchUp();
 
+    // The first Direct session whose texels at the current frame are stale, or null. Main thread.
+    RotoLayerPtr staleDirectSession(double* time) const WARN_UNUSED_RETURN;
+
     /**
      * @brief Requests a paint, as the pen does, of the first Direct session whose texels at the
      * current frame are stale, unless the pen or a request is painting; each landing schedules
@@ -1693,6 +1709,8 @@ private:
     KnobIntWPtr _bakeGeneration;
     KnobBoolWPtr _paintIdle;
     bool _paintIdlePollQueued = false;
+    // The baker's completions of this node's bakes running now, which the baker still counts as baking.
+    std::atomic<int> _bakeCompletions { 0 };
     KnobBoolWPtr _paintSynced;
     bool _paintSyncedPollQueued = false;
     KnobBoolWPtr _paintPrepared;

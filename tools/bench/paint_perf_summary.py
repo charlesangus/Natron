@@ -8,7 +8,8 @@ frame and pen-up to paint idle, then one PASS or FAIL line per target (p95 again
 the RSS steady-window line. Pen-up to final frame is natronPenUpToFinalPixelsFrameMs, the last frame after
 pen-up that changed pixels, or on builds without it natronPenUpToFinalFrameMs. Pen-up to paint idle is
 natronPenUpToIdleMs, or on builds without it settle_ms, the script's polled wait for the view to settle.
-The final frame's split by delivery, the final paint's phases, the hand-off reasons and the prepare
+The final frame's split by delivery, the final delivery's written time and frame by its sequence, the
+first paint's dab counters, the final paint's phases, the hand-off reasons and the prepare
 outcomes are printed for information. The window runs from the row
 of --from-stroke to the row of --to-stroke: RSS plus /dev/shm growth minus natronPaintPagesBytes growth
 must stay within 64 MB. Exits 0 whatever the verdicts; 2 for unreadable input.
@@ -32,6 +33,10 @@ DETAILS = (
     ("host texels changed", "natronPenUpHostTexelsChanged"),
     ("final delivery published", "natronStrokeFinalDeliveryPublishedMs"),
     ("final delivery written", "natronStrokeFinalDeliveryWrittenMs"),
+    ("final delivery (by sequence) written", "natronPenUpFinalDeliveryWrittenMs"),
+    ("final delivery (by sequence) frame", "natronPenUpFinalDeliveryFrameMs"),
+    ("non-final hand-off after pen-up", "natronPenUpNonFinalHandOffMs"),
+    ("catch-up paint after pen-up", "natronPenUpCatchUpPaintMs"),
     ("final paint queued", "natronStrokeFinalPaintQueuedMs"),
     ("final paint started", "natronStrokeFinalPaintStartedMs"),
     ("final paint ended", "natronStrokeFinalPaintEndedMs"),
@@ -43,6 +48,10 @@ DETAILS = (
     ("first paint queued", "natronStrokeFirstPaintQueuedMs"),
     ("first paint started", "natronStrokeFirstPaintStartedMs"),
     ("first paint submitted", "natronStrokeFirstPaintSubmittedMs"),
+    ("first paint dabs", "natronStrokeFirstPaintDabs"),
+    ("first paint dab misses", "natronStrokeFirstPaintDabMisses"),
+    ("first paint dabs without pages", "natronStrokeFirstPaintDabsWithoutPages"),
+    ("first paint empty batches", "natronStrokeFirstPaintEmptyBatches"),
     ("refresh overlays", "natronStrokeRefreshOverlaysMs"),
     ("sync start", "natronStrokeSyncStartMs"),
     ("sync landed", "natronStrokeSyncLandedMs"),
@@ -52,6 +61,9 @@ DETAILS = (
     ("trim start", "natronStrokeTrimStartMs"),
     ("trim end", "natronStrokeTrimEndMs"),
 )
+# DETAILS that are counts rather than times.
+COUNTS = ("host texels changed", "first paint dabs", "first paint dab misses", "first paint dabs without pages",
+          "first paint empty batches")
 STEADY_LIMIT_MB = 64.0
 
 
@@ -111,11 +123,11 @@ def counts(by_reason):
     return ", ".join("%s %s" % (k, by_reason[k]) for k in sorted(by_reason)) or "none"
 
 
-def describe(samples):
+def describe(samples, unit=" ms"):
     if not samples:
         return "no samples"
-    return "p50 %.1f ms, p95 %.1f ms, max %.1f ms over %d samples" % (
-        percentile(samples, 0.5), percentile(samples, 0.95), max(samples), len(samples))
+    return "p50 %.1f%s, p95 %.1f%s, max %.1f%s over %d samples" % (
+        percentile(samples, 0.5), unit, percentile(samples, 0.95), unit, max(samples), unit, len(samples))
 
 
 def combined_bytes(row):
@@ -160,7 +172,7 @@ def main(argv):
         print("%-24s %s" % (name, describe(series[name])))
     for name, _ in DETAILS:
         if series[name]:
-            print("  %-28s %s" % (name, describe(series[name])))
+            print("  %-28s %s" % (name, describe(series[name], "" if name in COUNTS else " ms")))
     for name in ("first hand-off", "final hand-off"):
         if reasons[name]:
             print("  %-28s %s" % (name, counts(reasons[name])))

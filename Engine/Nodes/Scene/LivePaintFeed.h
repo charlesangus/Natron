@@ -127,6 +127,10 @@ public:
         std::vector<PageKey> pages;
         // Made by a stroke's last publish().
         bool last = false;
+        // Shared by the deliveries of a stroke's last publish(), and unique to it; zero for any other.
+        uint64_t finalSequence = 0;
+        // Brings texels laid since the publish before, not only pages owed again.
+        bool laid = false;
         // Host texels published once their stroke ended: none of a later stroke's paint.
         bool afterStroke = false;
 #ifdef NATRON_HAVE_GPU
@@ -217,7 +221,8 @@ public:
      * hidden or no longer drawing, is skipped and owed the pages until it takes something again.
      * A stroke's last publish, last, never defers: it composes over a delivery not taken yet, which
      * it replaces, so that the stroke's final texels reach every subscriber not skipped without
-     * waiting for a frame. *rects receives what compose() wrote. The paint must outlive its
+     * waiting for a frame; *finalSequence receives its deliveries' finalSequence, or zero when it
+     * made none. *rects receives what compose() wrote. The paint must outlive its
      * deliveries: dropNode() before it goes.
      **/
     gpu::GpuStatus publish(const Node* node,
@@ -226,7 +231,8 @@ public:
                            const Targets& targets,
                            std::vector<ComposedRect>* rects,
                            bool last = false,
-                           HandOff* handOff = nullptr);
+                           HandOff* handOff = nullptr,
+                           uint64_t* finalSequence = nullptr);
 
     /**
      * @brief The node's compose that publish() did not wait for failed once submitted: its device

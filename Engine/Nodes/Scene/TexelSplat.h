@@ -251,6 +251,12 @@ struct DeviceStats {
     std::uint64_t surfaceChunks = 0;
     std::uint64_t meshUploads = 0;
     std::uint64_t depthMaps = 0;
+    // The dabs planned for the device; of them, those whose centre or footprint found no triangle,
+    // and those with triangles that reached no page. The batches that reached no page at all.
+    std::uint64_t dabs = 0;
+    std::uint64_t dabMisses = 0;
+    std::uint64_t dabsWithoutPages = 0;
+    std::uint64_t emptyBatches = 0;
 };
 
 /**
@@ -317,10 +323,10 @@ extern const char* const kFallbackDeviceError;
 extern const char* const kFallbackOutOfMemory;
 
 /**
- * @brief A copy to the pages of what a stroke held on the device laid, started by
- * LiveStroke::syncHeld() without waiting for the device. Until it lands, the pages lack it: whatever
- * reads or writes them first calls landSyncs(), but for a stroke laid on the device, which takes the
- * pages from there.
+ * @brief A copy to the pages of what a stroke held on the device laid, made by LiveStroke::syncHeld()
+ * without recording any device work: the copy off the device starts as it lands, or before anything
+ * else uses the device's painter. Until it lands, the pages lack it: whatever reads or writes them
+ * first calls landSyncs(), but for a stroke laid on the device, which takes the pages from there.
  **/
 class PageSync {
 public:
@@ -338,6 +344,8 @@ public:
     bool land(const std::function<bool()>& cancelled);
     bool landed() const;
     bool failed() const;
+    // Whether the copy off the device has started; true for a sync with nothing on the device.
+    bool copyStarted() const;
     const std::vector<TexelPages::PageKey>& keys() const;
 
     struct Implementation;
@@ -411,8 +419,8 @@ public:
     std::vector<TexelPages::Snapshot> takeJournal();
 
     /**
-     * After a paint() held on the device: starts a PageSync of the pages it changed there since the
-     * last call, journalling those it had not written yet as the pages hold them now. The stroke goes
+     * After a paint() held on the device: makes a PageSync of the pages it changed there since the
+     * last call, journalling those it had not written yet as the pages hold them when it lands. The stroke goes
      * on from them, and takeJournal() leaves them on the device for the next stroke. One already
      * landed when the stroke holds nothing on the device; null when the device could not hand the
      * pages over, which then lack what it laid there.

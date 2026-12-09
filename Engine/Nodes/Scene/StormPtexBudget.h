@@ -162,6 +162,12 @@ public:
     // steady_clock nanoseconds since its epoch when a stroke's last publish was last written, or 0.
     // Any thread.
     uint64_t lastDeliveryWrittenAtNs() const;
+    // The LivePaintFeed::Delivery::finalSequence last written, and steady_clock nanoseconds since
+    // its epoch when it was, or 0. Any thread.
+    uint64_t lastFinalSequence() const;
+    uint64_t lastFinalWrittenAtNs() const;
+    // The deliveries written that brought texels laid since the publish before them. Any thread.
+    uint64_t laidDeliveries() const;
 
     /**
      * @brief Whether every context compares the host texels it writes with what the texture held,

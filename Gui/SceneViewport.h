@@ -298,6 +298,11 @@ public:
     quint64 getLiveStrokeDeliveryCount() const;
     // steady_clock nanoseconds when a stroke's last publish was last written here, or 0.
     quint64 getLiveLastDeliveryWrittenAtNs() const;
+    // The LivePaintFeed::Delivery::finalSequence last written here and when, or 0.
+    quint64 getLiveFinalSequence() const;
+    quint64 getLiveFinalWrittenAtNs() const;
+    // The deliveries written here that brought texels laid since the publish before them.
+    quint64 getLiveLaidDeliveryCount() const;
     // The texels host deliveries changed while LivePaintGl counts them, and when one last did, or 0.
     quint64 getLiveHostTexelsChanged() const;
     quint64 getLiveHostTexelsChangedAtNs() const;

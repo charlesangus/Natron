@@ -2112,6 +2112,29 @@ namespace {
     std::atomic<bool> gHoldPenUpReadback { false };
 
     /**
+     * The copy of a PageSync's pages off the device, which its painter starts before anything else
+     * changes those pages there. started is set once the rest is final, and nothing writes it after.
+     **/
+    struct SyncStart {
+        std::vector<DevicePaint::PageKey> keys;
+        std::atomic<bool> started { false };
+        bool failed = false;
+        std::shared_ptr<DevicePaint::Download> download;
+        // Read at once instead, when the device had no room for a download.
+        bool readBack = false;
+        std::vector<float> data;
+        std::vector<std::uint8_t> laid;
+
+        ~SyncStart()
+        {
+            if (download) {
+                download.reset();
+                --gSyncDownloads;
+            }
+        }
+    };
+
+    /**
      * A painter on the application's device, a stroke's own or shared by a DeviceCache's. A stroke
      * stays alive between updates, so the runtime's loss and teardown let go of its painter rather
      * than wait for the stroke to settle.
@@ -2142,15 +2165,46 @@ namespace {
         std::atomic<int> strokesWaiting { 0 };
         // Called once release() drops resident tiles, as the device is lost or torn down.
         std::function<void()> residentsDropped;
+        // The syncs whose copy has yet to start, oldest first.
+        std::vector<std::weak_ptr<SyncStart>> unstarted;
 
         ~DevicePainter()
         {
             release();
         }
 
+        /*
+         * Under mutex, before anything that may change the pages on the device: a pen-up's copy is
+         * recorded off the paint that hands the stroke over, but must read the pages as it left them.
+         */
+        void startSyncs()
+        {
+            std::vector<std::weak_ptr<SyncStart>> owed;
+            owed.swap(unstarted);
+            for (const std::weak_ptr<SyncStart>& weak : owed) {
+                const std::shared_ptr<SyncStart> start = weak.lock();
+                if (!start) {
+                    continue;
+                }
+                if (!paint || !runtime || runtime->isLost()) {
+                    start->failed = true;
+                } else if (paint->startDownload(start->keys, start->download).ok()) {
+                    if (start->download) {
+                        ++gSyncDownloads;
+                    }
+                } else {
+                    start->download.reset();
+                    start->readBack = paint->readPages(start->keys, start->data, start->laid).ok();
+                    start->failed = !start->readBack;
+                }
+                start->started.store(true);
+            }
+        }
+
         // Under mutex.
         void release()
         {
+            startSyncs();
             if (paint && releasing) {
                 releasing();
             }
@@ -2443,6 +2497,7 @@ restoreOnDevice(const Context& context,
         }
     }
     std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    painter->startSyncs();
     DevicePainter& device = *painter;
     if (device.newerPages == context.pages) {
         for (const PageKey& key : keys) {
@@ -2509,6 +2564,7 @@ forgetDevicePages(const Context& context)
         return;
     }
     std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    painter->startSyncs();
     if (painter->newerPages != context.pages) {
         return;
     }
@@ -2579,6 +2635,7 @@ prepareDevice(const Context& context,
         return false;
     }
     std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    painter->startSyncs();
     if (!painter->paint) {
         return false;
     }
@@ -2654,6 +2711,7 @@ uploadResidentBase(const Context& context,
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    painter->startSyncs();
     if (!painter->paint) {
         return false;
     }
@@ -2692,6 +2750,7 @@ dropResidentBases(const Context& context,
         return;
     }
     std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    painter->startSyncs();
     if (!painter->paint) {
         return;
     }
@@ -2757,17 +2816,44 @@ struct PageSync::Implementation {
         return true;
     }
 #ifdef NATRON_HAVE_GPU
-    std::shared_ptr<gpu::GpuTexelPaint::Download> download;
+    std::shared_ptr<SyncStart> start;
+    std::weak_ptr<DevicePainter> painter;
     std::shared_ptr<void> hold;
+
+    /*
+     * Has the painter start the copy, unless something on it did already. False when stopped
+     * returned true first. Another thread holding the painter's mutex starts it as it takes the
+     * mutex, so waiting here while holding another painter's mutex cannot deadlock.
+     */
+    bool started(const std::function<bool()>& stopped)
+    {
+        while (!start->started.load()) {
+            if (stopped()) {
+                return false;
+            }
+            const std::shared_ptr<DevicePainter> owner = painter.lock();
+            if (!owner) {
+                // A painter being destroyed starts its syncs as it is released.
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            std::unique_lock<std::timed_mutex> lock(owner->mutex, std::defer_lock);
+            if (lock.try_lock_for(std::chrono::milliseconds(10))) {
+                owner->startSyncs();
+
+                return true;
+            }
+        }
+
+        return true;
+    }
 #endif
 
     void release()
     {
 #ifdef NATRON_HAVE_GPU
-        if (download) {
-            download.reset();
-            --gSyncDownloads;
-        }
+        start.reset();
+        painter.reset();
         hold.reset();
 #endif
         before.reset();
@@ -2786,14 +2872,16 @@ struct PageSync::Implementation {
     bool write()
     {
 #ifdef NATRON_HAVE_GPU
-        if (!download) {
+        if (!start) {
             return true;
         }
         PageSyncBuffers own;
         PageSyncBuffers& buffers = gLentSyncBuffers ? *gLentSyncBuffers : own;
-        std::vector<float>& data = buffers.texels;
-        std::vector<std::uint8_t>& laid = buffers.laid;
-        download->unpack(data, laid);
+        if (start->download) {
+            start->download->unpack(buffers.texels, buffers.laid);
+        }
+        const std::vector<float>& data = start->download ? buffers.texels : start->data;
+        const std::vector<std::uint8_t>& laid = start->download ? buffers.laid : start->laid;
         const int threads = appPTR ? std::max(1, appPTR->getNCPUsAvailableForEffect()) : 1;
         std::vector<std::uint8_t> failed(keys.size(), 0);
         parallelForOnGlobalPool((int)keys.size(), threads, [&](int i) {
@@ -2855,6 +2943,19 @@ PageSync::land(const std::function<bool()>& cancelled)
     if (st.state.load() != 0) {
         return st.state.load() == 1;
     }
+#ifdef NATRON_HAVE_GPU
+    // Started first, so that the device copies while the earlier syncs land.
+    if (st.start) {
+        if (!st.started(stopped)) {
+            return false;
+        }
+        if (!st.start->started.load() || st.start->failed) {
+            (void)st.takeDeferred();
+
+            return st.fail();
+        }
+    }
+#endif
     if (st.before) {
         if (!st.before->land(cancelled)) {
             if (!st.before->failed()) {
@@ -2871,8 +2972,8 @@ PageSync::land(const std::function<bool()>& cancelled)
         return st.fail();
     }
 #ifdef NATRON_HAVE_GPU
-    if (st.download) {
-        const gpu::GpuStatus status = st.download->wait(30'000'000'000ull, stopped);
+    if (st.start && st.start->download) {
+        const gpu::GpuStatus status = st.start->download->wait(30'000'000'000ull, stopped);
         if (status.aborted && !gSyncsStopping.load()) {
             return false;
         }
@@ -2900,6 +3001,18 @@ bool
 PageSync::failed() const
 {
     return _imp->state.load() == 2;
+}
+
+bool
+PageSync::copyStarted() const
+{
+#ifdef NATRON_HAVE_GPU
+    const std::shared_ptr<SyncStart>& start = _imp->start;
+
+    return (_imp->state.load() != 0) || !start || start->started.load();
+#else
+    return true;
+#endif
 }
 
 const std::vector<TexelPages::PageKey>&
@@ -3045,6 +3158,7 @@ struct LiveStroke::Implementation {
 #ifdef NATRON_HAVE_GPU
         if (device) {
             std::lock_guard<std::timed_mutex> lock(device->mutex);
+            device->startSyncs();
             dropOwnPages();
         }
         deviceDabs.clear();
@@ -3119,6 +3233,7 @@ struct LiveStroke::Implementation {
 #ifdef NATRON_HAVE_GPU
         if (device) {
             std::lock_guard<std::timed_mutex> lock(device->mutex);
+            device->startSyncs();
             if (sharedDevice) {
                 dropOwnPages();
             } else {
@@ -3304,6 +3419,7 @@ struct LiveStroke::Implementation {
     {
         ++device->strokesWaiting;
         std::unique_lock<std::timed_mutex> lock(device->mutex);
+        device->startSyncs();
         --device->strokesWaiting;
         DevicePaint* paint = device->paint.get();
         if (!paint) {
@@ -3488,6 +3604,17 @@ struct LiveStroke::Implementation {
             std::set<PageKey> pages;
             for (const std::vector<PageKey>& keys : reached) {
                 pages.insert(keys.begin(), keys.end());
+            }
+            deviceStats.dabs += (std::uint64_t)count;
+            for (int i = 0; i < count; ++i) {
+                if (!plans[i].valid) {
+                    ++deviceStats.dabMisses;
+                } else if (reached[i].empty()) {
+                    ++deviceStats.dabsWithoutPages;
+                }
+            }
+            if (pages.empty()) {
+                ++deviceStats.emptyBatches;
             }
             std::vector<DevicePaint::Dab> batch;
             batch.reserve(count);
@@ -3941,6 +4068,7 @@ LiveStroke::takeJournal()
     // those another stroke left there, and a DeviceCache's device keeps what it laid for the next stroke.
     if (st.device && (!st.pending.empty() || !st.synced.empty())) {
         std::lock_guard<std::timed_mutex> lock(st.device->mutex);
+        st.device->startSyncs();
         DevicePainter& painter = *st.device;
         if (painter.paint && (painter.pagesOwner == st.id)) {
             std::vector<PageKey> unwritten;
@@ -3994,6 +4122,7 @@ LiveStroke::syncHeld()
         return nothing;
     }
     std::lock_guard<std::timed_mutex> lock(st.device->mutex);
+    st.device->startSyncs();
     DevicePainter& painter = *st.device;
     if (!painter.paint || (painter.pagesOwner != st.id)) {
         return PageSyncPtr();
@@ -4042,33 +4171,11 @@ LiveStroke::syncHeld()
         }
         st.deferred.emplace_back(deferred, sync);
     }
-    if (!painter.paint->startDownload(deviceKeys, out.download).ok()) {
-        // Without room for a download of its own, the copy is read back here, still before the next stroke lays.
-        std::vector<float> data;
-        std::vector<std::uint8_t> laid;
-        if (!landSyncs(out.pages, nullptr, &error) || !out.takeDeferred() || !painter.paint->readPages(deviceKeys, data, laid).ok()) {
-            return PageSyncPtr();
-        }
-        for (std::size_t i = 0; i < out.keys.size(); ++i) {
-            std::string writeError;
-            if (laid[i]) {
-                PageData page;
-                TexelSplatDevice::fromFloats(data.data() + i * (std::size_t)DevicePaint::kPageFloats, &page);
-                (void)st.context.pages->write(out.keys[i], page, &writeError);
-            } else if (out.journals.count(out.keys[i])) {
-                (void)st.context.pages->restore(std::vector<TexelPages::Snapshot>(1, out.journals[out.keys[i]]), &writeError);
-            }
-        }
-        out.state = 1;
-        out.journals.clear();
-        st.synced.insert(st.pending.begin(), st.pending.end());
-        st.pending.clear();
-
-        return sync;
-    }
-    if (out.download) {
-        ++gSyncDownloads;
-    }
+    // The painter starts the copy as the sync lands, or before anything changes the pages on it.
+    out.start = std::make_shared<SyncStart>();
+    out.start->keys.swap(deviceKeys);
+    out.painter = st.device;
+    painter.unstarted.push_back(out.start);
     out.hold = painter.hold;
     {
         std::lock_guard<std::mutex> syncs(gSyncsMutex);

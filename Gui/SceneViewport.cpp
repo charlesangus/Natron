@@ -1264,6 +1264,9 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<quint64> liveHostDeliveries { 0 };
     std::atomic<quint64> liveStrokeDeliveries { 0 };
     std::atomic<quint64> liveLastDeliveryWrittenAtNs { 0 };
+    std::atomic<quint64> liveFinalSequence { 0 };
+    std::atomic<quint64> liveFinalWrittenAtNs { 0 };
+    std::atomic<quint64> liveLaidDeliveries { 0 };
     std::atomic<quint64> liveHostTexelsChanged { 0 };
     std::atomic<quint64> liveHostTexelsChangedAtNs { 0 };
     // Writes live paint into the engine's textures in this context; made and dropped under stageMutex.
@@ -2700,13 +2703,19 @@ struct SceneViewportRenderer::Implementation {
             const quint64 host = livePaint->hostDeliveries();
             const quint64 ofStroke = livePaint->strokeDeliveries();
             const quint64 changed = livePaint->hostTexelsChanged();
+            const quint64 laid = livePaint->laidDeliveries();
             livePaint->consume(stormLiveTextures(engine->GetHgi(), engineInstanceId), [context](const char* name) { return (void*)context->getProcAddress(name); });
             liveDeviceDeliveries.fetch_add(livePaint->deviceDeliveries() - device, std::memory_order_relaxed);
             liveHostDeliveries.fetch_add(livePaint->hostDeliveries() - host, std::memory_order_relaxed);
             liveStrokeDeliveries.fetch_add(livePaint->strokeDeliveries() - ofStroke, std::memory_order_relaxed);
             liveHostTexelsChanged.fetch_add(livePaint->hostTexelsChanged() - changed, std::memory_order_relaxed);
+            liveLaidDeliveries.fetch_add(livePaint->laidDeliveries() - laid, std::memory_order_relaxed);
             if (const quint64 at = livePaint->lastDeliveryWrittenAtNs()) {
                 liveLastDeliveryWrittenAtNs.store(at, std::memory_order_relaxed);
+            }
+            if (const quint64 at = livePaint->lastFinalWrittenAtNs()) {
+                liveFinalWrittenAtNs.store(at, std::memory_order_relaxed);
+                liveFinalSequence.store(livePaint->lastFinalSequence(), std::memory_order_relaxed);
             }
             if (const quint64 at = livePaint->hostTexelsChangedAtNs()) {
                 liveHostTexelsChangedAtNs.store(at, std::memory_order_relaxed);
@@ -6723,6 +6732,24 @@ quint64
 SceneViewportRenderer::getLiveLastDeliveryWrittenAtNs() const
 {
     return _imp->liveLastDeliveryWrittenAtNs.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveFinalSequence() const
+{
+    return _imp->liveFinalSequence.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveFinalWrittenAtNs() const
+{
+    return _imp->liveFinalWrittenAtNs.load(std::memory_order_relaxed);
+}
+
+quint64
+SceneViewportRenderer::getLiveLaidDeliveryCount() const
+{
+    return _imp->liveLaidDeliveries.load(std::memory_order_relaxed);
 }
 
 quint64
@@ -12206,6 +12233,15 @@ struct SceneViewport::Implementation {
         bool haveHostFrame = false;
         Clock::time_point lastDeviceFrame;
         Clock::time_point lastHostFrame;
+        // After pen-up, the frame that first showed a stroke's final delivery, its finalSequence, and
+        // the last frame that wrote a delivery bringing texels laid since the one before.
+        quint64 seenFinalSequence = 0;
+        quint64 shownFinalSequence = 0;
+        bool haveFinalFrame = false;
+        Clock::time_point finalFrame;
+        quint64 seenLaidDeliveries = 0;
+        bool haveLaidFrame = false;
+        Clock::time_point lastLaidFrame;
         // The deliveries carrying a stroke's paint as drawn, so that the first frame is one of this
         // stroke's, not one that only brings an earlier stroke's pen-up texels.
         quint64 seenStrokeDeliveries = 0;
@@ -12275,6 +12311,9 @@ struct SceneViewport::Implementation {
             haveDeviceFrame = false;
             haveHostFrame = false;
             haveChangedHostFrame = false;
+            haveFinalFrame = false;
+            shownFinalSequence = 0;
+            haveLaidFrame = false;
             hostTexelsChangedAtPenUp = hostTexelsChanged;
             seenHostTexelsChanged = hostTexelsChanged;
             penUpAt = Clock::now();
@@ -12300,8 +12339,21 @@ struct SceneViewport::Implementation {
                        quint64 deviceDeliveries,
                        quint64 hostDeliveries,
                        quint64 strokeDeliveries,
-                       quint64 hostTexelsChanged)
+                       quint64 hostTexelsChanged,
+                       quint64 finalSequence,
+                       quint64 laidDeliveries)
         {
+            if (penUp && (finalSequence != seenFinalSequence)) {
+                finalFrame = Clock::now();
+                shownFinalSequence = finalSequence;
+                haveFinalFrame = true;
+            }
+            seenFinalSequence = finalSequence;
+            if (penUp && (laidDeliveries != seenLaidDeliveries)) {
+                lastLaidFrame = Clock::now();
+                haveLaidFrame = true;
+            }
+            seenLaidDeliveries = laidDeliveries;
             const bool carried = (uploads != seenUploads);
             seenUploads = uploads;
             const bool ofStroke = (strokeDeliveries != seenStrokeDeliveries);
@@ -14952,6 +15004,8 @@ SceneViewport::publishStrokePhases()
     QVariant syncStart, syncLanded, syncRewritten, syncPublishHost;
     QVariant balance, balanceEvicted, trimStart, trimEnd;
     QVariant finalHandOff, finalPublished, finalWritten, hostChanged, toChangedHost, toFinalPixels;
+    QVariant finalSequence, finalSequenceWritten, finalSequenceFrame, nonFinalHandOff, catchUpPaint;
+    QVariant firstDabs, firstDabMisses, firstDabsWithoutPages, firstEmptyBatches;
     if (timing.begun) {
         const TexturePaintBase::PaintPhaseStats& begin = timing.phaseAtBegin;
         firstQueued = at(timing.penDownAt, now.firstPaintQueuedAtNs);
@@ -14959,6 +15013,10 @@ SceneViewport::publishStrokePhases()
         firstSubmitted = at(timing.penDownAt, now.firstPaintSubmittedAtNs);
         if (firstSubmitted.isValid()) {
             firstHandOff = QString::fromUtf8(TexturePaintBase::handOffReasonName(now.firstHandOff));
+            firstDabs = QVariant::fromValue<qulonglong>(now.firstPaintDabs);
+            firstDabMisses = QVariant::fromValue<qulonglong>(now.firstPaintDabMisses);
+            firstDabsWithoutPages = QVariant::fromValue<qulonglong>(now.firstPaintDabsWithoutPages);
+            firstEmptyBatches = QVariant::fromValue<qulonglong>(now.firstPaintEmptyBatches);
         }
         balance = ms(now.balanceNs - begin.balanceNs);
         balanceEvicted = QVariant::fromValue<qulonglong>(now.balancePagesEvicted - begin.balancePagesEvicted);
@@ -14977,18 +15035,43 @@ SceneViewport::publishStrokePhases()
             }
             finalPublished = at(timing.penUpAt, now.finalDeliveryPublishedAtNs);
             finalWritten = at(timing.penUpAt, _imp->renderer.getLiveLastDeliveryWrittenAtNs());
-            // Only while the views compare what host deliveries write is a host frame known to
-            // change nothing; the last frame that changed pixels is then the gate's final frame.
-            if (LivePaintGl::countsHostTexelsChanged()) {
+            nonFinalHandOff = at(timing.penUpAt, now.nonFinalHandOffAtNs);
+            catchUpPaint = at(timing.penUpAt, now.catchUpPaintAtNs);
+            // The stroke's final delivery, once published after pen-up: when it was written here and
+            // the frame that first showed it.
+            const bool finalOfStroke = (now.finalDeliverySequence != 0) && at(timing.penUpAt, now.finalDeliveryPublishedAtNs).isValid();
+            if (finalOfStroke) {
+                finalSequence = QVariant::fromValue<qulonglong>(now.finalDeliverySequence);
+                if (_imp->renderer.getLiveFinalSequence() == now.finalDeliverySequence) {
+                    finalSequenceWritten = at(timing.penUpAt, _imp->renderer.getLiveFinalWrittenAtNs());
+                }
+                if (timing.haveFinalFrame && (timing.shownFinalSequence == now.finalDeliverySequence)) {
+                    finalSequenceFrame = since(timing.penUpAt, timing.finalFrame);
+                }
+            }
+            /*
+             * The final frame shows the final delivery; a later frame counts only when it changed
+             * pixels: a delivery of texels laid since the one before, or host texels that differ
+             * from those the view held, known only while the views compare them.
+             */
+            const bool counting = LivePaintGl::countsHostTexelsChanged();
+            if (counting) {
                 hostChanged = QVariant::fromValue<qulonglong>(_imp->renderer.getLiveHostTexelsChanged() - timing.hostTexelsChangedAtPenUp);
                 if (timing.haveChangedHostFrame) {
                     toChangedHost = since(timing.penUpAt, timing.lastChangedHostFrame);
                 }
-                if (timing.haveChangedHostFrame || timing.haveDeviceFrame) {
-                    const Clock::time_point last = !timing.haveChangedHostFrame ? timing.lastDeviceFrame
-                                                                                : (!timing.haveDeviceFrame ? timing.lastChangedHostFrame : std::max(timing.lastDeviceFrame, timing.lastChangedHostFrame));
-                    toFinalPixels = since(timing.penUpAt, last);
+            }
+            std::optional<Clock::time_point> last;
+            const auto later = [&last](bool have, Clock::time_point frame) {
+                if (have && (!last || (frame > *last))) {
+                    last = frame;
                 }
+            };
+            later(finalSequenceFrame.isValid(), timing.finalFrame);
+            later(timing.haveLaidFrame, timing.lastLaidFrame);
+            later(counting ? timing.haveChangedHostFrame : timing.haveHostFrame, counting ? timing.lastChangedHostFrame : timing.lastHostFrame);
+            if (last) {
+                toFinalPixels = since(timing.penUpAt, *last);
             }
             if (timing.haveDeviceFrame) {
                 toDevice = since(timing.penUpAt, timing.lastDeviceFrame);
@@ -15022,6 +15105,15 @@ SceneViewport::publishStrokePhases()
     setProperty("natronStrokeFinalHandOff", finalHandOff);
     setProperty("natronStrokeFinalDeliveryPublishedMs", finalPublished);
     setProperty("natronStrokeFinalDeliveryWrittenMs", finalWritten);
+    setProperty("natronPenUpFinalDeliverySeq", finalSequence);
+    setProperty("natronPenUpFinalDeliveryWrittenMs", finalSequenceWritten);
+    setProperty("natronPenUpFinalDeliveryFrameMs", finalSequenceFrame);
+    setProperty("natronPenUpNonFinalHandOffMs", nonFinalHandOff);
+    setProperty("natronPenUpCatchUpPaintMs", catchUpPaint);
+    setProperty("natronStrokeFirstPaintDabs", firstDabs);
+    setProperty("natronStrokeFirstPaintDabMisses", firstDabMisses);
+    setProperty("natronStrokeFirstPaintDabsWithoutPages", firstDabsWithoutPages);
+    setProperty("natronStrokeFirstPaintEmptyBatches", firstEmptyBatches);
     setProperty("natronPenUpHostTexelsChanged", hostChanged);
     setProperty("natronPenUpToChangedHostFrameMs", toChangedHost);
     setProperty("natronPenUpToFinalPixelsFrameMs", toFinalPixels);
@@ -19758,7 +19850,7 @@ SceneViewport::paintGL()
     // Every exit counts, as a frame with queued patches may leave early.
     struct StrokeFrameNote {
         SceneViewport::Implementation* imp;
-        ~StrokeFrameNote() { imp->strokeTiming.noteFrame(imp->renderer.getLivePatchUploadCount(), imp->renderer.getLiveDeviceDeliveryCount(), imp->renderer.getLiveHostDeliveryCount(), imp->renderer.getLiveStrokeDeliveryCount(), imp->renderer.getLiveHostTexelsChanged()); }
+        ~StrokeFrameNote() { imp->strokeTiming.noteFrame(imp->renderer.getLivePatchUploadCount(), imp->renderer.getLiveDeviceDeliveryCount(), imp->renderer.getLiveHostDeliveryCount(), imp->renderer.getLiveStrokeDeliveryCount(), imp->renderer.getLiveHostTexelsChanged(), imp->renderer.getLiveFinalSequence(), imp->renderer.getLiveLaidDeliveryCount()); }
     } strokeFrameNote { _imp.get() };
     NodeCreationStageLog::Scope creationStage("sceneViewportPaint");
     _imp->refreshEditedPivot();

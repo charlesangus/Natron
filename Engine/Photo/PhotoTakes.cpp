@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -78,7 +79,6 @@ const char* const kPhotoBakeSuffix = ".develop.exr";
 namespace {
 const char kProjectExtension[] = ".ntpz";
 const std::size_t kMinVersionDigits = 3;
-const std::size_t kMaxVersionDigits = 9;
 
 bool
 isNameChar(char c)
@@ -92,22 +92,25 @@ allDigits(const std::string& s)
     return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
-// "v001" and longer; the number must not be zero or overflow.
+// Only the form TakeName::format writes: "v001" to "v999", then unpadded up to the int range, never zero.
 bool
 parseVersionToken(const std::string& token, int* version)
 {
-    if (token.size() < 1 + kMinVersionDigits || token.size() > 1 + kMaxVersionDigits || token[0] != 'v') {
+    if (token.size() < 1 + kMinVersionDigits || token[0] != 'v') {
         return false;
     }
     const std::string digits = token.substr(1);
-    if (!allDigits(digits)) {
+    if (!allDigits(digits) || digits.size() > static_cast<std::size_t>(std::numeric_limits<int>::digits10) + 1) {
         return false;
     }
-    const int value = std::stoi(digits);
-    if (value < 1) {
+    if (digits.size() > kMinVersionDigits && digits[0] == '0') {
         return false;
     }
-    *version = value;
+    const long long value = std::stoll(digits);
+    if (value < 1 || value > std::numeric_limits<int>::max()) {
+        return false;
+    }
+    *version = static_cast<int>(value);
     return true;
 }
 
@@ -926,6 +929,10 @@ versionUpTake(const AppInstancePtr& app, TakeName* saved)
     const TakeName current = name;
     name.version = latestOnDisk(name);
     for (;;) {
+        if (name.version == std::numeric_limits<int>::max()) {
+            repointBakeWrites(app->getProject(), current);
+            return "No version number is left after v" + std::to_string(name.version);
+        }
         ++name.version;
         repointBakeWrites(app->getProject(), name);
         bool exists = false;

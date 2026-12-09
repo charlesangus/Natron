@@ -245,7 +245,7 @@ TEST(PhotoTakesName, FormatsMainAndNamedTakes)
 
 TEST(PhotoTakesName, RoundTrips)
 {
-    const int versions[] = { 1, 7, 42, 999, 1000, 12345 };
+    const int versions[] = { 1, 7, 42, 999, 1000, 12345, 1000000000, 2147483647 };
     const char* takes[] = { "", "bw", "Print_2-final" };
     for (int v : versions) {
         for (const char* take : takes) {
@@ -298,6 +298,9 @@ TEST(PhotoTakesName, RejectsMalformedNames)
     EXPECT_FALSE(TakeName::parse("IMG.CR3.v001.v002.ntpz", names("IMG.CR3"), &out));
     EXPECT_FALSE(TakeName::parse("OTHER.CR3.v001.ntpz", names("IMG.CR3"), &out));
     EXPECT_FALSE(TakeName::parse("IMG.CR3.v0000000001.ntpz", names("IMG.CR3"), &out));
+    EXPECT_FALSE(TakeName::parse("IMG.CR3.v0001.ntpz", names("IMG.CR3"), &out));
+    EXPECT_FALSE(TakeName::parse("IMG.CR3.v2147483648.ntpz", names("IMG.CR3"), &out));
+    EXPECT_FALSE(TakeName::parse("IMG.CR3.v99999999999.ntpz", names("IMG.CR3"), &out));
 }
 
 TEST(PhotoTakesName, ValidatesTakeNames)
@@ -620,6 +623,11 @@ TEST(PhotoTakesName, RepointedBakeFileKeepsTheWritesOwnTag)
     EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.graded.develop.exr", repointedBakeFile("/template/graded.develop.exr", warm));
     EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.develop.exr", repointedBakeFile("/template/.develop.exr", warm));
     EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.develop.exr", repointedBakeFile("/old/plate.exr", warm));
+
+    const TakeName back = make("/new/IMG_0001.CR2", "", 1);
+    EXPECT_EQ("/new/IMG_0001.CR2.v001.develop.exr", repointedBakeFile("/new/IMG_0001.CR2.v1000000000.develop.exr", back));
+    EXPECT_EQ("/new/IMG_0001.CR2.v001.graded.develop.exr", repointedBakeFile("/new/IMG_0001.CR2.v1000000000.graded.develop.exr", back));
+    EXPECT_EQ("/new/IMG_0001.CR2.v1000000000.develop.exr", repointedBakeFile("/new/IMG_0001.CR2.v001.develop.exr", make("/new/IMG_0001.CR2", "", 1000000000)));
 }
 
 TEST_F(TakeFixture, TwoBakeWritesOfATakeKeepTheirOwnFiles)

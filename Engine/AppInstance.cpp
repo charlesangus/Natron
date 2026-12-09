@@ -1936,6 +1936,7 @@ AppInstance::exportDocs(const QString path)
         groups << QString::fromUtf8(PLUGIN_GROUP_3D);
         groups << QString::fromUtf8(PLUGIN_GROUP_USD);
         groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT);
+        groups << QString::fromUtf8(PLUGIN_GROUP_PARTICLES);
         groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
         groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
         groups << QString::fromUtf8(PLUGIN_GROUP_LOOP);

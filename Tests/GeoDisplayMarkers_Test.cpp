@@ -188,15 +188,16 @@ makeLevelSetCopies()
     return std::make_shared<const GeoDetail>(b.finish());
 }
 
-// @p n by @p n points a unit apart on the z = 0 plane, point i * n + j at (j, i).
+// @p n by @p n points @p spacing apart on the z = 0 plane, point i * n + j at (j, i) * spacing.
 GeoDetailConstPtr
-makeGrid(int n)
+makeGrid(int n,
+         double spacing = 1.)
 {
     GeoDetailBuilder b;
     const GeoOffset first = b.appendPoints(GeoIndex(n) * n);
     for (int i = 0; i < n; ++i) {
         for (int j = 0; j < n; ++j) {
-            b.setPointPosition(first + GeoOffset(i) * n + j, double(j), double(i), 0.);
+            b.setPointPosition(first + GeoOffset(i) * n + j, j * spacing, i * spacing, 0.);
         }
     }
 
@@ -501,6 +502,71 @@ TEST_F(GeoDisplayMarkersTest, SelectedCategoryOwnSizeSplitsThePointMarkers)
     EXPECT_FLOAT_EQ(guide("PointMarkersSelected").width, rest.width * 3.f);
     EXPECT_EQ(guide("PointMarkersSelected").version, picked.version);
     EXPECT_EQ(guide("PointMarkers").version, rest.version);
+}
+
+TEST_F(GeoDisplayMarkersTest, MarkerWidthFollowsViewScaleNotBounds)
+{
+    GeoDisplayOptions options;
+    options.markers.categories[eViewerMarkerCategoryDisplayed].shown[eViewerMarkerPointMarkers] = true;
+    _display.setOptions(options);
+    ASSERT_TRUE(_display.setViewScale(0.01));
+    serve(makeGrid(4));
+    sync();
+    const float expected = float(kViewerMarkerPointPixels * 0.01);
+    EXPECT_FLOAT_EQ(guide("PointMarkers").width, expected);
+    double pixels = 0.;
+    ASSERT_TRUE(_display.getMarkerPixels(&pixels));
+    EXPECT_NEAR(pixels, kViewerMarkerPointPixels, 1e-6);
+
+    // Ten times the extent, as a spreading particle cloud has, keeps the same width.
+    serve(makeGrid(4, 10.));
+    sync();
+    EXPECT_EQ(guide("PointMarkers").count, 16);
+    EXPECT_FLOAT_EQ(guide("PointMarkers").width, expected);
+    ASSERT_TRUE(_display.getMarkerPixels(&pixels));
+    EXPECT_NEAR(pixels, kViewerMarkerPointPixels, 1e-6);
+
+    // Twice the world size of a pixel, as an orthographic view twice as tall gives, doubles it.
+    ASSERT_TRUE(_display.setViewScale(0.02));
+    sync();
+    EXPECT_FLOAT_EQ(guide("PointMarkers").width, expected * 2.f);
+    ASSERT_TRUE(_display.getMarkerPixels(&pixels));
+    EXPECT_NEAR(pixels, kViewerMarkerPointPixels, 1e-6);
+}
+
+TEST_F(GeoDisplayMarkersTest, ViewScaleChangeResizesWithoutReauthoring)
+{
+    serve(makeQuad());
+    GeoDisplayOptions options;
+    ViewerMarkerSettings& displayed = options.markers.categories[eViewerMarkerCategoryDisplayed];
+    displayed.shown[eViewerMarkerPointMarkers] = true;
+    displayed.shown[eViewerMarkerHulls] = true;
+    _display.setOptions(options);
+    ASSERT_TRUE(_display.setViewScale(0.01));
+    sync();
+    const GeoGuideSummary points = guide("PointMarkers");
+    const GeoGuideSummary hulls = guide("Hulls");
+    ASSERT_EQ(points.count, 4);
+    ASSERT_GT(hulls.count, 0);
+    EXPECT_FLOAT_EQ(hulls.width, float(kViewerMarkerLinePixels * 0.01));
+
+    // A move within the tolerance leaves the widths and owes no edit.
+    EXPECT_FALSE(_display.setViewScale(0.0101));
+    EXPECT_FALSE(_display.hasPendingEdits());
+
+    // A dolly in halves the world size of a pixel: the widths follow, the points stay authored.
+    ASSERT_TRUE(_display.setViewScale(0.005));
+    EXPECT_TRUE(_display.hasPendingEdits());
+    sync();
+    EXPECT_FLOAT_EQ(guide("PointMarkers").width, points.width * 0.5f);
+    EXPECT_EQ(guide("PointMarkers").version, points.version);
+    EXPECT_EQ(guide("PointMarkers").count, points.count);
+    EXPECT_FLOAT_EQ(guide("Hulls").width, hulls.width * 0.5f);
+    EXPECT_EQ(guide("Hulls").version, hulls.version);
+    EXPECT_FALSE(_display.hasPendingEdits());
+    double pixels = 0.;
+    ASSERT_TRUE(_display.getMarkerPixels(&pixels));
+    EXPECT_NEAR(pixels, kViewerMarkerPointPixels, 1e-6);
 }
 
 TEST_F(GeoDisplayMarkersTest, EdgesModeDrawsEveryEdgeOnce)

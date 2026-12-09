@@ -171,8 +171,9 @@ expectExtent(const HdSceneIndexPrim& prim,
     EXPECT_EQ(typed<GfVec3d>(extent.GetMax()), hi) << path;
 }
 
-// Points and curves bound their positions padded by half their widest width, as
-// UsdGeomPoints and UsdGeomCurves compute extent; the sums stay in float as the export's do.
+// A points prim bounds each position padded by its own half width when it has one width per
+// point, as UsdGeomPoints computes extent; curves, and points with one width, pad every position
+// by half the widest, as UsdGeomCurves does. The sums stay in float as the export's do.
 void
 expectWidthPaddedExtent(const HdSceneIndexPrim& prim,
                         const VtVec3fArray& points,
@@ -181,21 +182,24 @@ expectWidthPaddedExtent(const HdSceneIndexPrim& prim,
     ASSERT_FALSE(points.empty()) << path;
     const VtValue widths = primvarValue(prim, HdPrimvarsSchemaTokens->widths);
     ASSERT_TRUE(widths.IsHolding<VtFloatArray>()) << path;
+    const VtFloatArray& w = widths.UncheckedGet<VtFloatArray>();
     float widest = 0.f;
-    for (const float width : widths.UncheckedGet<VtFloatArray>()) {
+    for (const float width : w) {
         widest = std::max(widest, width);
     }
     ASSERT_GT(widest, 0.f) << path;
-    GfVec3f lo = points[0];
-    GfVec3f hi = points[0];
-    for (const GfVec3f& p : points) {
+    const bool perPoint = (prim.primType == HdPrimTypeTokens->points) && (w.size() == points.size());
+    GfVec3f lo, hi;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const GfVec3f pad(0.5f * (perPoint ? w[i] : widest));
+        const GfVec3f a = points[i] - pad;
+        const GfVec3f b = points[i] + pad;
         for (int k = 0; k < 3; ++k) {
-            lo[k] = std::min(lo[k], p[k]);
-            hi[k] = std::max(hi[k], p[k]);
+            lo[k] = i ? std::min(lo[k], a[k]) : a[k];
+            hi[k] = i ? std::max(hi[k], b[k]) : b[k];
         }
     }
-    const GfVec3f pad(0.5f * widest);
-    expectExtent(prim, GfVec3d(lo - pad), GfVec3d(hi + pad), path);
+    expectExtent(prim, GfVec3d(lo), GfVec3d(hi), path);
 }
 
 void

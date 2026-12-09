@@ -175,7 +175,10 @@ public:
     // Where a camera is and what it sees, as Gf (row-vector) matrices in row-major order: its
     // camera-to-world and its parent's local-to-world transforms, the height of its view at unit
     // depth (perspective) or in scene units (orthographic), its width over its height, its clip
-    // distances, and the depth ahead of it that navigation turns about.
+    // distances, the depth ahead of it that navigation turns about, and the depth at which viewer
+    // markers are sized in pixels. That last depth never comes from the scene's bounds, so
+    // markers keep their size as geometry grows: it is the free camera's distance, or a stage
+    // camera's focus distance (the free camera's distance when none is authored).
     struct CameraPose {
         double cameraToWorld[16];
         double parentToWorld[16];
@@ -185,6 +188,7 @@ public:
         double nearClip = 0.1;
         double farClip = 10000.;
         double pivotDepth = 1.;
+        double markerDepth = 1.;
     };
 
     SceneViewportRenderer();

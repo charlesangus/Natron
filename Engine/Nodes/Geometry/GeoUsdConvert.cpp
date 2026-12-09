@@ -1584,6 +1584,16 @@ geoUsdWidthPadding(const VtValue& widths)
     return 0.5f * widest;
 }
 
+GeoUsdPointPadding::GeoUsdPointPadding(const VtValue& widths,
+                                       bool points,
+                                       std::size_t pointCount)
+    : _uniform(geoUsdWidthPadding(widths))
+{
+    if (points && (pointCount > 1) && widths.IsHolding<VtFloatArray>() && (widths.UncheckedGet<VtFloatArray>().size() == pointCount)) {
+        _widths = widths.UncheckedGet<VtFloatArray>();
+    }
+}
+
 GfMatrix4d
 geoUsdMatrix(const GeoMatrix4& m)
 {
@@ -3130,6 +3140,10 @@ GeoUsdConvert::planProperties(Partition& p)
                 continue;
             }
             if (!geoNameMatchesPattern(_options.attributes, name)) {
+                continue;
+            }
+            // Detail attributes named with a leading double underscore are solver bookkeeping, not scene data.
+            if (cls == eGeoAttribClassDetail && name.compare(0, 2, "__") == 0) {
                 continue;
             }
             if (a.isArray()) {
@@ -4836,7 +4850,7 @@ GeoUsdConvert::carryUnchangedValues(const GeoUsdConvert& previous,
             take(p.path.AppendChild(name).AppendProperty(UsdGeomTokens->indices));
         }
     }
-    // Points and curves pad their extent by their widest width.
+    // The extent of points and curves depends on their widths.
     bool sameWidths = true;
     if (p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind)) {
         for (const PropertyPlan& plan : p.properties) {
@@ -5049,7 +5063,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     const std::vector<std::size_t>* pointList = &pointElems;
     std::shared_ptr<const std::vector<std::size_t>> keptPoints;
     // Left empty when points and extent are carried: the carried extent is only kept with
-    // unchanged widths, so it is already padded.
+    // unchanged widths, so it already includes them.
     VtVec3fArray points;
     if (p.kind == eGeoUsdPrimOverride) {
         if (!p.unmoved) {
@@ -5435,27 +5449,34 @@ GeoUsdConvert::buildValues(const Partition& p,
         }
     }
 
-    if (!points.empty() && ((p.kind == eGeoUsdPrimPoints) || isCurveKind(p.kind))) {
-        float padding = 0.f;
-        for (const PropertyPlan& plan : p.properties) {
-            if (plan.name != UsdGeomTokens->widths) {
-                continue;
-            }
-            const VtValue* widths = &plan.staticDefault;
-            if (plan.source == eGeoUsdSourceAttribute) {
-                const auto authored = values.find(p.path.AppendProperty(plan.name));
-                widths = (authored != values.end()) ? &authored->second : nullptr;
-            }
-            if (widths) {
-                padding = std::max(padding, geoUsdWidthPadding(*widths));
+    if (p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind)) {
+        // The extent includes each point's own half width, exactly as USD computes it.
+        const auto widthsIt = values.find(p.path.AppendProperty(UsdGeomTokens->widths));
+        VtFloatArray widths;
+        bool haveWidths = false;
+        if (widthsIt != values.end() && widthsIt->second.IsHolding<VtFloatArray>()) {
+            widths = widthsIt->second.UncheckedGet<VtFloatArray>();
+            haveWidths = true;
+        } else {
+            // Without a widths attribute the static default width is what gets written.
+            for (const PropertyPlan& plan : p.properties) {
+                if (plan.name == UsdGeomTokens->widths && plan.source == eGeoUsdSourceStatic && plan.staticDefault.IsHolding<VtFloatArray>()) {
+                    widths = plan.staticDefault.UncheckedGet<VtFloatArray>();
+                    haveWidths = true;
+                    break;
+                }
             }
         }
-        if (padding > 0.f) {
-            VtVec3fArray extent = extentOf(points);
-            const GfVec3f pad(padding);
-            extent[0] -= pad;
-            extent[1] += pad;
-            values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
+        if (!points.empty() && haveWidths) {
+            if (widths.size() == 1 && points.size() > 1) {
+                widths = VtFloatArray(points.size(), widths[0]);
+            }
+            VtVec3fArray extent;
+            const bool ok = p.kind == eGeoUsdPrimPoints ? UsdGeomPoints::ComputeExtent(points, widths, &extent)
+                                                        : UsdGeomCurves::ComputeExtent(points, widths, &extent);
+            if (ok) {
+                values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
+            }
         }
     }
 

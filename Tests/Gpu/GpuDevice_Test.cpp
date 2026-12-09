@@ -1,15 +1,19 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "GpuBuffer.h"
 #include "GpuDevice.h"
+#include "GpuHarness.h"
 #include "GpuTestDevice.h"
+#include "int64_probe_spirv.h"
 
 using namespace gpu;
 
@@ -337,6 +341,73 @@ GPU_TEST_F(GpuDeviceTest, LostStateIsSticky)
     VkSemaphore sem = VK_NULL_HANDLE;
     EXPECT_EQ(dev->createTimelineSemaphore(0, sem).result, VK_ERROR_DEVICE_LOST);
     EXPECT_EQ(dev->waitIdle().result, VK_ERROR_DEVICE_LOST);
+}
+
+GPU_TEST_F(GpuDeviceTest, ReportsInt64)
+{
+    VkPhysicalDeviceFeatures features {};
+    vkGetPhysicalDeviceFeatures(dev->physicalDevice(), &features);
+    std::printf("shaderInt64: %d\n", int(dev->supportsInt64()));
+    EXPECT_EQ(dev->supportsInt64(), features.shaderInt64 == VK_TRUE);
+    EXPECT_EQ(dev->info().shaderInt64, dev->supportsInt64());
+    if (dev->info().name.find("llvmpipe") != std::string::npos) {
+        EXPECT_TRUE(dev->supportsInt64());
+    }
+}
+
+namespace {
+
+class GpuDeviceInt64Test : public gputest::GpuSuite {
+protected:
+    static std::uint64_t splitmix64(std::uint64_t z)
+    {
+        z += 0x9E3779B97F4A7C15ull;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    }
+};
+
+} // namespace
+
+GPU_TEST_F(GpuDeviceInt64Test, Uint64KernelRunsWhenSupported)
+{
+    if (!dev_->supportsInt64()) {
+        GPUTEST_SKIP() << "the device lacks shaderInt64";
+    }
+    constexpr size_t kValues = 256;
+    ASSERT_EQ(kValues % int64_probe_group_size[0], 0u);
+    std::vector<std::uint32_t> in(kValues * 2);
+    std::vector<std::uint64_t> values(kValues);
+    for (size_t i = 0; i < kValues; ++i) {
+        values[i] = splitmix64(0x1234567890ABCDEFull + i) ^ (std::uint64_t(i) << 40);
+        in[2 * i] = std::uint32_t(values[i]);
+        in[2 * i + 1] = std::uint32_t(values[i] >> 32);
+    }
+    values[0] = 0;
+    in[0] = in[1] = 0;
+    values[1] = ~std::uint64_t(0);
+    in[2] = in[3] = 0xFFFFFFFFu;
+
+    auto kernel = makeKernel(int64_probe_spirv, int64_probe_spirv_words, "main", int64_probe_storage_buffers,
+                             int64_probe_push_bytes, int64_probe_group_size);
+    auto transfer = makeTransfer();
+    ASSERT_TRUE(kernel != nullptr);
+    ASSERT_TRUE(transfer != nullptr);
+    std::vector<std::uint32_t> out(in.size(), 0u);
+    const std::vector<std::byte> push(int64_probe_push_bytes);
+    const TransferFrame frame { in.data(), out.data(), in.size() * sizeof(std::uint32_t) };
+    process(*transfer, *kernel, std::span(&frame, 1), 1,
+            [&](VkCommandBuffer cmd, const ComputeBinding& b, size_t) -> GpuStatus {
+                const VkBuffer bufs[] = { b.input, b.output };
+                return kernel->record(cmd, bufs, push, { uint32_t(kValues), 1, 1 });
+            });
+    size_t bad = 0;
+    for (size_t i = 0; i < kValues; ++i) {
+        const std::uint64_t got = (std::uint64_t(out[2 * i + 1]) << 32) | out[2 * i];
+        bad += got != splitmix64(values[i]);
+    }
+    EXPECT_EQ(bad, 0u);
 }
 
 TEST(GpuDeviceCpuSelection, RankedPickNeverReturnsCpuDeviceButExplicitSelectorDoes)

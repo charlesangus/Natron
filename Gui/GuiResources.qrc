@@ -289,6 +289,22 @@
         <file>Resources/Icons/natron/normals.svg</file>
         <file>Resources/Icons/natron/open-close-curve.svg</file>
         <file>Resources/Icons/natron/out-point.svg</file>
+        <file>Resources/Icons/natron/particle-attract.svg</file>
+        <file>Resources/Icons/natron/particle-axis-force.svg</file>
+        <file>Resources/Icons/natron/particle-collide.svg</file>
+        <file>Resources/Icons/natron/particle-drag.svg</file>
+        <file>Resources/Icons/natron/particle-emit.svg</file>
+        <file>Resources/Icons/natron/particle-emit-image.svg</file>
+        <file>Resources/Icons/natron/particle-force.svg</file>
+        <file>Resources/Icons/natron/particle-group.svg</file>
+        <file>Resources/Icons/natron/particle-interact.svg</file>
+        <file>Resources/Icons/natron/particle-kill.svg</file>
+        <file>Resources/Icons/natron/particle-solver.svg</file>
+        <file>Resources/Icons/natron/particle-noise.svg</file>
+        <file>Resources/Icons/natron/particle-render.svg</file>
+        <file>Resources/Icons/natron/particle-speed-limit.svg</file>
+        <file>Resources/Icons/natron/particle-wind.svg</file>
+        <file>Resources/Icons/natron/particle-wrangle.svg</file>
         <file>Resources/Icons/natron/pick-edges.svg</file>
         <file>Resources/Icons/natron/pick-points.svg</file>
         <file>Resources/Icons/natron/pick-primitives.svg</file>

@@ -1,0 +1,5 @@
+slang_add_kernel(particles_step Kernels/particles.slang ENTRY particles_step FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particles_scan_blocks Kernels/particles.slang ENTRY particles_scan_blocks REGISTRY NatronGpu)
+slang_add_kernel(particles_scan_sums Kernels/particles.slang ENTRY particles_scan_sums REGISTRY NatronGpu)
+slang_add_kernel(particles_scatter Kernels/particles.slang ENTRY particles_scatter REGISTRY NatronGpu)
+slang_add_kernel(particles_compact Kernels/particles.slang ENTRY particles_compact REGISTRY NatronGpu)

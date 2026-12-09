@@ -1211,22 +1211,25 @@ GeoSceneIndex::Snapshot::buildStandIn(const Prim& prim) const
             }
             const GfMatrix4d m = p.world * toRoot;
             const bool identity = m == GfMatrix4d(1.0);
-            float padding = 0.f;
+            float longest = 0.f;
+            VtValue widths;
             if (p.type != HdPrimTypeTokens->mesh) {
                 // A point's or a curve's round cross-section stays round under a uniform scale and
                 // grows no wider than the longest scaled axis under any other.
-                double longest = 1.;
+                longest = 1.f;
                 if (!identity) {
-                    longest = std::max({ m.GetRow3(0).GetLength(), m.GetRow3(1).GetLength(), m.GetRow3(2).GetLength() });
+                    longest = float(std::max({ m.GetRow3(0).GetLength(), m.GetRow3(1).GetLength(), m.GetRow3(2).GetLength() }));
                 }
-                padding = float(longest) * geoUsdWidthPadding(attributeValue(c, nullptr, p.source.AppendProperty(UsdGeomTokens->widths)));
+                widths = attributeValue(c, nullptr, p.source.AppendProperty(UsdGeomTokens->widths));
             }
-            for (const GfVec3f& q : own) {
-                const GfVec3f at = identity ? q : GfVec3f(m.Transform(GfVec3d(q)));
+            const GeoUsdPointPadding padding(widths, p.type == HdPrimTypeTokens->points, own.size());
+            for (std::size_t i = 0; i < own.size(); ++i) {
+                const GfVec3f at = identity ? own[i] : GfVec3f(m.Transform(GfVec3d(own[i])));
                 addPoint(at);
-                if (padding > 0.f) {
-                    addBound(at - GfVec3f(padding));
-                    addBound(at + GfVec3f(padding));
+                const float pad = longest * padding(i);
+                if (pad > 0.f) {
+                    addBound(at - GfVec3f(pad));
+                    addBound(at + GfVec3f(pad));
                 }
             }
         }

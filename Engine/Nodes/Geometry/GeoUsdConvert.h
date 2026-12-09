@@ -623,8 +623,8 @@ public:
     const std::vector<std::size_t>& partitionPoints(std::size_t partition) const;
 
     /**
-     * @brief How far a points or curves partition draws beyond its positions, by which its served
-     * extent is padded: geoUsdWidthPadding() of its widths. 0 for the other kinds and without
+     * @brief How far, at most, a points or curves partition draws beyond its positions, so that
+     * its served extent lies within its positions padded by it: geoUsdWidthPadding() of its widths. 0 for the other kinds and without
      * widths. Builds the partition's values when its widths come from the detail. Any thread.
      **/
     float partitionWidthPadding(std::size_t partition) const;
@@ -843,6 +843,43 @@ std::vector<PXR_NS::SdfPath> geoUsdRangeKeptValues(const std::vector<const GeoUs
  * reach beyond their positions, as UsdGeom's ComputeExtent pads them. 0 for anything else.
  **/
 float geoUsdWidthPadding(const PXR_NS::VtValue& widths);
+
+/**
+ * @brief How far each point of a points or curves prim reaches beyond its position, as
+ * UsdGeomPoints::ComputeExtent and UsdGeomCurves::ComputeExtent pad it: a points prim with one
+ * width per point pads each point by its own half width, anything else pads every point by
+ * geoUsdWidthPadding() of its widths. The served extent, the authored extent and the viewer's
+ * framing bounds all pad by it.
+ **/
+class GeoUsdPointPadding {
+public:
+    /** @brief For @p pointCount points of a points prim when @p points, of a curves prim otherwise, with @p widths, a float array. */
+    GeoUsdPointPadding(const PXR_NS::VtValue& widths,
+                       bool points,
+                       std::size_t pointCount);
+
+    /** @brief Whether every point pads by uniform(). */
+    bool isUniform() const
+    {
+        return _widths.empty();
+    }
+
+    /** @brief The padding of every point when isUniform(), else the widest. */
+    float uniform() const
+    {
+        return _uniform;
+    }
+
+    /** @brief The padding of point @p point, below the point count. */
+    float operator()(std::size_t point) const
+    {
+        return _widths.empty() ? _uniform : 0.5f * _widths[point];
+    }
+
+private:
+    PXR_NS::VtFloatArray _widths;
+    float _uniform;
+};
 
 /** @brief GeoMatrix4 (column vectors) as a GfMatrix4d (row vectors), and back. */
 PXR_NS::GfMatrix4d geoUsdMatrix(const GeoMatrix4& m);

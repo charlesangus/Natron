@@ -8246,6 +8246,8 @@ SceneViewportRenderer::getViewPose(int width,
             }
         }
         pose->pivotDepth = (depth > 1e-6) ? depth : 1.;
+        const double focusDistance = gfCamera.GetFocusDistance();
+        pose->markerDepth = (focusDistance > 1e-6) ? focusDistance : std::max(_imp->freeCamera.distance, 1e-9);
 
         return true;
     }
@@ -8257,6 +8259,7 @@ SceneViewportRenderer::getViewPose(int width,
     pose->viewHeight = pose->orthographic ? 2. * distance * tanHalf : 2. * tanHalf;
     _imp->freeClipRange(&pose->nearClip, &pose->farClip);
     pose->pivotDepth = distance;
+    pose->markerDepth = distance;
 
     return true;
 }
@@ -15268,6 +15271,8 @@ SceneViewport::publishGeoMarkers(const GeoLabelPaint& paint)
     }
     setProperty("natronGeoLabelKinds", kinds);
     setProperty("natronGeoLabelHeight", paint.height);
+    double markerPixels = 0.;
+    setProperty("natronGeoMarkerPixels", _imp->geoDisplay->getMarkerPixels(&markerPixels) ? QVariant(markerPixels) : QVariant());
     if (paint.keepLabels) {
         QVariantList labels;
         for (const GeoLabelPaint::Label& label : paint.labels) {
@@ -19365,8 +19370,19 @@ SceneViewport::paintGL()
         if (_imp->error.isEmpty() && rendererError.isEmpty() && !isComposing() && _imp->renderer.hasScene() && _imp->renderer.getDrawnView(viewProjection, nullptr, nullptr)) {
             _imp->geoDisplay->paintLabels(painter, viewProjection, width(), height(), &labelPaint);
         }
-        // Guides shown near the pointer follow it, rebuilt by at most one stage edit a frame.
-        if (_imp->geoDisplay->nearPointerEditOwed()) {
+        // Markers are sized in logical pixels, from what one spans at the pose's marker depth; a
+        // stage camera busy elsewhere keeps the last size.
+        bool viewScaleOwed = false;
+        {
+            SceneViewportRenderer::CameraPose pose;
+            if ((height() > 0) && _imp->renderer.getViewPose(int(width() * dpr), int(height() * dpr), &pose)) {
+                const double worldHeight = pose.orthographic ? pose.viewHeight : pose.viewHeight * pose.markerDepth;
+                viewScaleOwed = _imp->geoDisplay->setViewScale(worldHeight / height());
+            }
+        }
+        // Guides follow the view scale, and those shown near the pointer the pointer, rebuilt by at
+        // most one stage edit a frame.
+        if (viewScaleOwed || _imp->geoDisplay->nearPointerEditOwed()) {
             {
                 std::lock_guard<std::mutex> lock(_imp->queueMutex);
                 _imp->pendingStageEdit = true;

@@ -168,6 +168,19 @@ public:
                     double y);
 
     /**
+     * @brief The world size of one logical pixel of the view at the depth it turns about: the
+     * camera's distance to its pivot for a perspective view, the view's height for an
+     * orthographic one. Markers are sized in pixels from it. True if it moved enough that the
+     * guides' widths are owed a resize, which the next sync makes without authoring their points
+     * again.
+     **/
+    bool setViewScale(double worldPerPixel);
+
+    // The point markers' diameter in logical pixels at the view scale last set; false while no
+    // view scale is set or no point marker is drawn.
+    bool getMarkerPixels(double* pixels) const;
+
+    /**
      * @brief Whether the guides shown near the pointer are owed a rebuild for the pointer or view
      * the last paint saw, which the view's next sync makes.
      **/

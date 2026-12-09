@@ -366,17 +366,25 @@ GeoViewerLayer::partitionBounds(const GeoUsdConvert& convert,
     out.max = { -inf, -inf, -inf };
     bool any = false;
     const GeoIndexMap& points = detail.pointMap();
-    const auto addPoint = [&](GeoOffset point) {
+    const auto addPoint = [&](GeoOffset point, double pad) {
         if ((point < 0) || (point >= points.offsetSize()) || !points.isLive(point)) {
             return;
         }
         const std::array<double, 3> p = detail.pointPosition(point);
         for (int i = 0; i < 3; ++i) {
-            out.min[i] = std::min(out.min[i], p[i]);
-            out.max[i] = std::max(out.max[i], p[i]);
+            out.min[i] = std::min(out.min[i], p[i] - pad);
+            out.max[i] = std::max(out.max[i], p[i] + pad);
         }
         any = true;
     };
+    // The served extent of a points prim pads each point by its own half width, as
+    // UsdGeomPoints::ComputeExtent does, so one wide point does not widen the others.
+    const std::vector<std::size_t>& loosePoints = convert.partitionPoints(partition);
+    VtValue widths;
+    if (convert.partitionKind(partition) == eGeoUsdPrimPoints) {
+        convert.field(convert.partitionPath(partition).AppendProperty(UsdGeomTokens->widths), SdfFieldKeys->Default, &widths);
+    }
+    const GeoUsdPointPadding padding(widths, true, loosePoints.size());
     const GeoIndexMap& primitives = detail.primitiveMap();
     for (std::size_t offset : convert.partitionPrimitives(partition)) {
         const GeoOffset primitive = GeoOffset(offset);
@@ -392,19 +400,21 @@ GeoViewerLayer::partitionBounds(const GeoUsdConvert& convert,
         }
         const GeoVertexRange vertices = detail.primitiveVertices(primitive);
         for (GeoOffset vertex = vertices.start; vertex < vertices.start + vertices.count; ++vertex) {
-            addPoint(detail.vertexPoint(vertex));
+            addPoint(detail.vertexPoint(vertex), 0.);
         }
     }
-    for (std::size_t point : convert.partitionPoints(partition)) {
-        addPoint(GeoOffset(point));
+    for (std::size_t i = 0; i < loosePoints.size(); ++i) {
+        addPoint(GeoOffset(loosePoints[i]), padding.isUniform() ? 0. : double(padding(i)));
     }
     if (!any) {
         return false;
     }
-    const double pad = convert.partitionWidthPadding(partition);
-    for (int i = 0; i < 3; ++i) {
-        out.min[i] -= pad;
-        out.max[i] += pad;
+    if (padding.isUniform()) {
+        const double pad = convert.partitionWidthPadding(partition);
+        for (int i = 0; i < 3; ++i) {
+            out.min[i] -= pad;
+            out.max[i] += pad;
+        }
     }
     if (bounds) {
         *bounds = out;

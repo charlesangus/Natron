@@ -202,8 +202,8 @@ public:
 
     /**
      * @brief The world bounds of @p convert's partition @p partition: a packed primitive counts by
-     * its transformed bounds, the rest by the points it uses, which points and curves reach beyond
-     * by GeoUsdConvert::partitionWidthPadding() as their served extent does. False when that is
+     * its transformed bounds, the rest by the points it uses, padded as their served extent is:
+     * each point by its own half width, curves by GeoUsdConvert::partitionWidthPadding(). False when that is
      * nothing or there is no such partition. Any thread.
      **/
     static bool partitionBounds(const GeoUsdConvert& convert,

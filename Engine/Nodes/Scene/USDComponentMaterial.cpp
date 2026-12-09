@@ -36,6 +36,7 @@
 
 #include <QStringList>
 
+#include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/usdUtils/stitch.h>
 
 #include "Engine/ChoiceOption.h"

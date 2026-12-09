@@ -919,9 +919,9 @@ future core work has solid ground to build on.
 | M858 | Scene Camera Menu Helper | todo | M470 | | E24 |  | | [M858-scene-camera-menu-helper.md](PLAN/MILESTONES/M858-scene-camera-menu-helper.md) |
 | M859 | MaterialX Translation Cost | todo | M442 | | E9 | F26 | | [M859-materialx-translation-cost.md](PLAN/MILESTONES/M859-materialx-translation-cost.md) |
 | M860 | Geometry Drag Transform Preview | todo | - | | E9 |  | | [M860-geometry-drag-transform-preview.md](PLAN/MILESTONES/M860-geometry-drag-transform-preview.md) |
-| M861 | Photo Default Raw Take | doing | - | natron-executor-7 | E29 | F45 | | [M861-photo-default-raw-take.md](PLAN/MILESTONES/M861-photo-default-raw-take.md) |
-| M862 | Stills Crop Node | todo | M861 | | E29 | F45 | | [M862-stills-crop-node.md](PLAN/MILESTONES/M862-stills-crop-node.md) |
-| M863 | Photo Starter Templates | todo | M861 | | E29 | F45 | | [M863-photo-starter-templates.md](PLAN/MILESTONES/M863-photo-starter-templates.md) |
+| M861 | Photo Default Raw Take | done | - | natron-executor-7 | E29 | F45 | | [M861-photo-default-raw-take.md](PLAN/MILESTONES/M861-photo-default-raw-take.md) |
+| M862 | Stills Crop Node | doing | M861 | natron-executor-7 | E29 | F45 | | [M862-stills-crop-node.md](PLAN/MILESTONES/M862-stills-crop-node.md) |
+| M863 | Photo Starter Templates | doing | M861 | natron-executor-7 | E29 | F45 | | [M863-photo-starter-templates.md](PLAN/MILESTONES/M863-photo-starter-templates.md) |
 | M864 | USDEditTransform Handles After Rename | todo | - | | E9 |  | | [M864-usdedittransform-handles-after-rename.md](PLAN/MILESTONES/M864-usdedittransform-handles-after-rename.md) |
 | M865 | ncnn Vulkan Optical Flow | todo | M772, M773, M774, M804, M805, M806 | | E16 |  | | [M865-ncnn-vulkan-optical-flow.md](PLAN/MILESTONES/M865-ncnn-vulkan-optical-flow.md) |
 | M866 | Project User Pages In Graph Ops | todo | M247 | | E14 |  | | [M866-project-user-pages-in-graph-ops.md](PLAN/MILESTONES/M866-project-user-pages-in-graph-ops.md) |

@@ -10,3 +10,12 @@
 - The take's `.ntpz.lock` was never removed, so `Gui::abortProject` stalled before `Project::doResetEnd`. The main thread was in C++ (a nested event loop or a blocking wait), not in the script's prompt timer.
 - Suspects: a modal other than a "Save changes" box, or a blocking wait in project teardown (`aboutToDestroyProjectNodes`, the loupe release, `quitAnyProcessing_blocking`).
 - Next step: make the script run the reset from a `QTimer.singleShot` and report any active modal on timeout, so the next occurrence names the blocker.
+
+### 2026-12-10T00:30:00Z — change-request
+- refs: none
+- Flake (likely for M835 - Gate Flakes And Weak Checks): the NatronUtility suites fail under parallel load and pass on rerun. Four gates or PR CI runs have hit this on 2026-12-08/09:
+  - `NatronUtilityAovFilm` and `NatronUtilityCancelLatency` timed out at 300 s in F26 gate 48168001386.
+  - `NatronUtilityRasterPart4` and `NatronUtilityAovFilm` timed out at 300 s in M545 gate 48319779093.
+  - `NatronUtilityRasterPart4` timed out at 300 s in the F26 sync gate 48342902955.
+  - `NatronUtilityCancelLatency.AStopCutsTheFrameOfManyMeshesShortWithinTheBound/4` (RasterFilm, 68 s) failed in F26 PR CI 48392043841.
+- Raise these suites' timeouts, run them serially (`RUN_SERIAL`), or make the latency bound load-independent.

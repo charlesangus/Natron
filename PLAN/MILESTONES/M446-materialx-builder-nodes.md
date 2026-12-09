@@ -28,7 +28,7 @@ Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX netw
 
 ## Phase 446.1: Nodes
 
-- [ ] M446.P1.T1 — MaterialX node layouts at startup
+- [x] M446.P1.T1 — MaterialX node layouts at startup
   - files: new `Engine/Nodes/Scene/Shaders/MtlxManifest.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderManifest.{h,cpp}`, `Tests/Scene/MtlxManifest_Test.cpp`
   - approach:
     - Build the layouts at startup from `MtlxLibrary::standard().document()->getNodeDefs()` (`MtlxLibrary.cpp:56-84`, the library the translator resolves against). Group the nodedefs by node name, and keep stdlib, pbrlib and bxdf plus custom libraries on `PXR_MTLX_PLUGIN_SEARCH_PATHS`; drop targets, lights and mdl.
@@ -37,7 +37,7 @@ Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX netw
     - `uifolder` becomes the knob group, `doc` the hint, and uniform inputs become not linkable. Labels come from `shaderLabelFromScriptName`.
   - verify: gtest checks that `add` lists every type variant; that `open_pbr_surface` has every input of its nodedef; and that a library on a temporary `PXR_MTLX_PLUGIN_SEARCH_PATHS`, set before first use as `MtlxTranslator_Test.cpp:134` does, registers its node.
   - size: L
-- [ ] M446.P1.T2 — MtlxShaderNode with a Type knob
+- [x] M446.P1.T2 — MtlxShaderNode with a Type knob
   - files: `Engine/Nodes/Scene/Shaders/NetworkNode.{h,cpp}`, new `Engine/Nodes/Scene/Shaders/MtlxShaderNode.{h,cpp}`, `Tests/Scene/MtlxShaderNode_Test.cpp`
   - approach:
     - Add virtual hooks to `NetworkNode`: a per-node input `PortDescriptor` used by `checkConnection` (`:1113-1146`); an input-connected hook; a pre-load hook (the current `onKnobsAboutToBeLoaded`, `onInputChanged` and `onInputConnectionChanged` are `FINAL`, `NetworkNode.h:473-479`); and a virtual per-node shader id.
@@ -46,7 +46,7 @@ Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX netw
     - Changing the Type rebuilds the knobs, with the carry-over rules in Scope **Edge cases**, and cuts any link that no longer type-checks with a warning naming it.
   - verify: gtests check that connecting a color3 output to a new `add` sets color3; that switching to float carries the first channel; that an incompatible downstream link is cut with a warning naming it; and that a non-default Type survives save and load.
   - size: L
-- [ ] M446.P1.T3 — Author the mtlx terminals
+- [x] M446.P1.T3 — Author the mtlx terminals
   - files: `Engine/Nodes/Scene/Shaders/ShaderOutput.{h,cpp}`, `Engine/Nodes/Scene/Shaders/ShaderAuthoring.cpp`, `Tests/Scene/USDMaterialBuilderMtlx_Test.cpp`
   - approach:
     - Add `mtlx` surface, displacement and volume terminals to `ShaderOutput` (`:193-230`, `layout.targets` at `:224`), with the types `surfaceshader`, `displacementshader` and `volumeshader`.
@@ -54,12 +54,12 @@ Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX netw
     - Authoring matches what `USDOpenPBR` authors and what `MtlxSceneIndex` consumes (`MtlxSceneIndex.cpp:343`, `MtlxTranslator.cpp:569`).
   - verify: a gtest builds open_pbr_surface fed by noise3d through separate3. It checks the expected prims, ids and named-output connections; that the network round-trips save and load; and that `MtlxSceneIndex` translates it for Cycles with no fallback.
   - size: M
-- [ ] M446.P1.T4 — MaterialX in Parameters
+- [x] M446.P1.T4 — MaterialX in Parameters
   - files: `Engine/Nodes/Scene/Shaders/ShaderParameter.{h,cpp}`, `Tests/Scene/MtlxShaderNode_Test.cpp`
   - approach: `ShaderParameter` gains the `mtlx` target (`ShaderParameter.cpp:445`), with MaterialX types for its Type knob, so a material's promoted inputs work with MaterialX networks as with native ones. It authors as the material interface input connected to the nodes.
   - verify: gtest checks that a Parameter feeding an open_pbr_surface's base_color authors a material input and connection, and that the translator resolves it.
   - size: M
-- [ ] M446.P1.T5 — Add the MaterialX builder presets
+- [x] M446.P1.T5 — Add the MaterialX builder presets
   - files: `Gui/Resources/PyPlugs/initGui.py` (the `presets` list at `:120-125`), `Engine/Nodes/Scene/docs/USDMaterialBuilder.md`, `Tests/gui/material_builder_mtlx_presets.py`
   - approach:
     - Add `USDMaterialXOpenPBRBuilder` and `USDMaterialXStandardSurfaceBuilder` as entries beside the existing presets in the USD/Materials menu. Each creates a `USDMaterialBuilder` with the surface node wired to `mtlx_surface`.
@@ -67,7 +67,7 @@ Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX netw
     - Model the GUI script on `Tests/gui/material_builder_workflow.py`.
   - verify: the GUI script creates each preset under Xvfb at 1920x1080 and finds the wired network inside. One screenshot per preset is sent to the user.
   - size: M
-- [ ] M446.P1.T6 — A custom library missing at load
+- [x] M446.P1.T6 — A custom library missing at load
   - files: `Tests/Scene/MtlxShaderNode_Test.cpp`
   - approach: a project with a node from a custom library loads after the library's search path is removed. Loading goes through the generic `MissingPluginNode` path (`AppInstance.cpp:1846`), and no new code is expected.
   - verify: gtest checks that the node loads as `MissingPluginNode` and keeps its values and connections.
@@ -75,7 +75,7 @@ Bring MaterialX nodes into `USDMaterialBuilder`, so comprehensive MaterialX netw
 
 ## Phase 446.2: Proof
 
-- [ ] M446.P2.T1 — Render builder networks everywhere
+- [x] M446.P2.T1 — Render builder networks everywhere
   - files: `Tests/Scene/USDMaterialBuilderMtlxRender_Test.cpp`, reference crops (≤256 px, half-float, zip)
   - approach:
     - Build an OpenPBR network with a fractal3d into base colour, an image into roughness, and a displacement. Render it through `USDRender` in Cycles and MoonRay.

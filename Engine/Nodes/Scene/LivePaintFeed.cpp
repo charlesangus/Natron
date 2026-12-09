@@ -277,7 +277,62 @@ struct Lease {
     std::shared_ptr<Semaphores> semaphores;
 };
 
-// Whether the subscriber has every page rect covers settled, for each target of rect's tile it wants.
+// Whether the part of page key that the rectangle [x1, x2) x [y1, y2) covers lies within
+// kComposeFillBand of a settled page around it, so that the composes that settled those pages
+// carried it too: a straight target's compose fills the transparent texels around the pages it
+// writes, as a host rewrite of them does.
+bool
+bandSettled(const std::set<PageKey>& settled,
+            const PageKey& key,
+            int x1,
+            int y1,
+            int x2,
+            int y2)
+{
+    constexpr int page = gpu::GpuTexelPaint::kPageSize;
+    constexpr int band = gpu::GpuTexelPaint::kComposeFillBand;
+    const int edges[4] = { 0, band, page - band, page };
+    const int left = std::max(x1, key.px * page) - key.px * page;
+    const int right = std::min(x2, (key.px + 1) * page) - key.px * page;
+    const int bottom = std::max(y1, key.py * page) - key.py * page;
+    const int top = std::min(y2, (key.py + 1) * page) - key.py * page;
+    for (int j = 0; j < 3; ++j) {
+        if ((top <= edges[j]) || (bottom >= edges[j + 1])) {
+            continue;
+        }
+        for (int i = 0; i < 3; ++i) {
+            if ((right <= edges[i]) || (left >= edges[i + 1])) {
+                continue;
+            }
+            // A cell in column i reaches the page to its left only from i == 0, that to its right
+            // only from i == 2, and those above and below likewise from row j.
+            bool covered = false;
+            for (int dy = -1; (dy <= 1) && !covered; ++dy) {
+                if (((dy == -1) && (j != 0)) || ((dy == 1) && (j != 2))) {
+                    continue;
+                }
+                for (int dx = -1; (dx <= 1) && !covered; ++dx) {
+                    if (((dx == -1) && (i != 0)) || ((dx == 1) && (i != 2)) || ((dx == 0) && (dy == 0))) {
+                        continue;
+                    }
+                    PageKey around = key;
+                    around.px += dx;
+                    around.py += dy;
+                    covered = settled.count(around) != 0;
+                }
+            }
+            if (!covered) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// Whether the subscriber has every page rect covers settled, for each target of rect's tile it wants:
+// each page rect.painted covers, and of each page only its fill band covers, the texels within
+// kComposeFillBand of a settled one.
 bool
 settledFor(const Subscriber& subscriber,
            const Channel& channel,
@@ -306,7 +361,9 @@ settledFor(const Subscriber& subscriber,
                 key.plane = rect.plane;
                 key.px = px;
                 key.py = py;
-                if (!pages->second.count(key)) {
+                const bool paintedPage = (px * page < rect.painted[2]) && ((px + 1) * page > rect.painted[0]) && (py * page < rect.painted[3])
+                    && ((py + 1) * page > rect.painted[1]);
+                if (!pages->second.count(key) && (paintedPage || !bandSettled(pages->second, key, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))) {
                     return false;
                 }
             }
@@ -703,6 +760,7 @@ LivePaintFeed::publish(const Node* node,
             delivery.path = plan.path;
             delivery.uploads = uploadsFor(subscriber->second, composed, targets);
             delivery.pages = pages;
+            delivery.last = last;
             if (delivery.uploads.empty()) {
                 continue;
             }
@@ -794,7 +852,8 @@ LivePaintFeed::publishHost(const Node* node,
                            const std::vector<ComposedRect>& rects,
                            std::shared_ptr<const std::vector<float>> texels,
                            const Targets& targets,
-                           bool unlessShown)
+                           bool unlessShown,
+                           bool afterStroke)
 {
     if (!texels || rects.empty()) {
         return;
@@ -823,6 +882,7 @@ LivePaintFeed::publishHost(const Node* node,
             Delivery delivery;
             delivery.node = node;
             delivery.host = texels;
+            delivery.afterStroke = afterStroke;
             delivery.uploads = uploadsFor(subscriber, unshown.empty() ? rects : unshown, targets);
             if (delivery.uploads.empty()) {
                 continue;

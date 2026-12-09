@@ -156,6 +156,23 @@ public:
     // Any thread.
     uint64_t deviceDeliveries() const;
     uint64_t hostDeliveries() const;
+    // Of those, the ones that carried a stroke's paint as it was drawn: neither a stroke's last
+    // delivery taken after it ended nor host texels published after it. Any thread.
+    uint64_t strokeDeliveries() const;
+    // steady_clock nanoseconds since its epoch when a stroke's last publish was last written, or 0.
+    // Any thread.
+    uint64_t lastDeliveryWrittenAtNs() const;
+
+    /**
+     * @brief Whether every context compares the host texels it writes with what the texture held,
+     * reading the texture back first, which stalls the context: for tests and benches only.
+     **/
+    static void setCountHostTexelsChanged(bool count);
+    static bool countsHostTexelsChanged();
+    // The texels host deliveries changed while counting, and steady_clock nanoseconds since its epoch
+    // when one last did, or 0. Any thread.
+    uint64_t hostTexelsChanged() const;
+    uint64_t hostTexelsChangedAtNs() const;
 
     struct Implementation;
 

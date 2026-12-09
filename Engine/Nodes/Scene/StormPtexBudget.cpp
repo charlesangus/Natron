@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -475,6 +476,14 @@ heldTexture(const HdStTextureObjectSharedPtr& object,
     return texture ? texture->GetTexture() : HgiTextureHandle();
 }
 
+std::atomic<bool> gCountHostTexelsChanged { false };
+
+uint64_t
+steadyNs()
+{
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 #ifdef NATRON_HAVE_GPU
 std::mutex gForcedRungMutex;
 std::optional<gpu::GlHandoffPath> gForcedRung;
@@ -561,6 +570,10 @@ struct LivePaintGl::Implementation {
     std::atomic<uint64_t> readbacks { 0 };
     std::atomic<uint64_t> deviceDeliveries { 0 };
     std::atomic<uint64_t> hostDeliveries { 0 };
+    std::atomic<uint64_t> strokeDeliveries { 0 };
+    std::atomic<uint64_t> lastWrittenAtNs { 0 };
+    std::atomic<uint64_t> hostTexelsChanged { 0 };
+    std::atomic<uint64_t> hostChangedAtNs { 0 };
     mutable std::mutex rungMutex;
     std::string rung;
     std::string reason;
@@ -722,8 +735,45 @@ struct LivePaintGl::Implementation {
             }
         }
         const RectI written = writtenRect(texture, rect);
+        if (gCountHostTexelsChanged.load(std::memory_order_relaxed)) {
+            countChanged(texture, written, scratch);
+        }
         writeLevelFromHost(texture, 0, written, scratch.data(), halves);
         addMipRegion(mips, texture, written);
+    }
+
+    // Needs a PixelStoreState. Counts the texels of rect, bottom-up in the texture, that texels, as
+    // written to it, change.
+    void countChanged(const LiveGlTexture& texture,
+                      const RectI& rect,
+                      const std::vector<float>& texels)
+    {
+        const std::size_t count = std::size_t(rect.width()) * std::size_t(rect.height());
+        uint64_t changed = 0;
+        if (texture.half) {
+            std::vector<uint16_t> held(count * 4);
+            glGetTextureSubImage(texture.id, 0, rect.x1, rect.y1, texture.layered ? texture.layer : 0, rect.width(), rect.height(), 1, GL_RGBA, GL_HALF_FLOAT, GLsizei(held.size() * sizeof(uint16_t)), held.data());
+            for (std::size_t i = 0; i < count; ++i) {
+                for (std::size_t k = 0; k < 4; ++k) {
+                    if (held[i * 4 + k] != halfBits(texels[i * 4 + k])) {
+                        ++changed;
+                        break;
+                    }
+                }
+            }
+        } else {
+            std::vector<float> held(count * 4);
+            glGetTextureSubImage(texture.id, 0, rect.x1, rect.y1, texture.layered ? texture.layer : 0, rect.width(), rect.height(), 1, GL_RGBA, GL_FLOAT, GLsizei(held.size() * sizeof(float)), held.data());
+            for (std::size_t i = 0; i < count; ++i) {
+                if (std::memcmp(held.data() + i * 4, texels.data() + i * 4, 4 * sizeof(float)) != 0) {
+                    ++changed;
+                }
+            }
+        }
+        if (changed) {
+            hostTexelsChanged.fetch_add(changed, std::memory_order_relaxed);
+            hostChangedAtNs.store(steadyNs(), std::memory_order_relaxed);
+        }
     }
 
     /**
@@ -805,6 +855,20 @@ struct LivePaintGl::Implementation {
         rebuildMips(mips);
 
         return true;
+    }
+
+    void noteWritten(const LivePaintFeed::Delivery& delivery)
+    {
+        bool ofStroke = !delivery.afterStroke;
+#ifdef NATRON_HAVE_GPU
+        ofStroke = ofStroke && !delivery.lastOfStroke;
+#endif
+        if (ofStroke) {
+            strokeDeliveries.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (delivery.last) {
+            lastWrittenAtNs.store(steadyNs(), std::memory_order_relaxed);
+        }
     }
 
     void setRung(const std::string& name,
@@ -1065,6 +1129,7 @@ LivePaintGl::consume(const LiveGlTextures& textures,
             const LivePaintFeed::Consumed consumed = _imp->consumeOne(delivery, textures, loader);
             if (!consumed.failed) {
                 ++(onDevice ? _imp->deviceDeliveries : _imp->hostDeliveries);
+                _imp->noteWritten(delivery);
             }
 
             return consumed; },
@@ -1076,6 +1141,7 @@ LivePaintGl::consume(const LiveGlTextures& textures,
         consumed.failed = !_imp->writeHostDelivery(delivery, textures);
         if (!consumed.failed) {
             ++_imp->hostDeliveries;
+            _imp->noteWritten(delivery);
         }
 
         return consumed;
@@ -1155,6 +1221,42 @@ uint64_t
 LivePaintGl::hostDeliveries() const
 {
     return _imp->hostDeliveries.load(std::memory_order_relaxed);
+}
+
+uint64_t
+LivePaintGl::strokeDeliveries() const
+{
+    return _imp->strokeDeliveries.load(std::memory_order_relaxed);
+}
+
+uint64_t
+LivePaintGl::lastDeliveryWrittenAtNs() const
+{
+    return _imp->lastWrittenAtNs.load(std::memory_order_relaxed);
+}
+
+void
+LivePaintGl::setCountHostTexelsChanged(bool count)
+{
+    gCountHostTexelsChanged.store(count, std::memory_order_relaxed);
+}
+
+bool
+LivePaintGl::countsHostTexelsChanged()
+{
+    return gCountHostTexelsChanged.load(std::memory_order_relaxed);
+}
+
+uint64_t
+LivePaintGl::hostTexelsChanged() const
+{
+    return _imp->hostTexelsChanged.load(std::memory_order_relaxed);
+}
+
+uint64_t
+LivePaintGl::hostTexelsChangedAtNs() const
+{
+    return _imp->hostChangedAtNs.load(std::memory_order_relaxed);
 }
 
 NATRON_NAMESPACE_EXIT

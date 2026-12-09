@@ -427,6 +427,8 @@ public:
         quint64 pagesResidentBytes = 0;
         quint64 pagesSpilledBytes = 0;
         quint64 coverageBytes = 0;
+        // The base tiles preparations laid resident on the GPU, getResidentBaseBytes() over the nodes.
+        quint64 preparedResidentBytes = 0;
     };
 
     // Main thread or any; never waits on the baker.
@@ -489,10 +491,10 @@ public:
         /*
          * The ...AtNs are the latest such moment, in steady-clock nanoseconds since its epoch, 0
          * before the first. A first paint is the first after a pen-down: queued, started on the
-         * baker, and submitted, with how its hand-off reached the viewports as
-         * LivePaintFeed::HandOff counts it. A final paint is a pen-up's, with the latest one's parts:
-         * evaluating and hashing the strokes, the dabs' host and device time, taking the stroke's
-         * pages off the GPU and composing for the viewports.
+         * baker, and submitted, with how its hand-off reached the viewports as a HandOffReason. A
+         * final paint is a pen-up's, with the latest one's parts: evaluating and hashing the
+         * strokes, the dabs' host and device time, taking the stroke's pages off the GPU and
+         * composing for the viewports, its last hand-off, and when that one's delivery was published.
          */
         quint64 firstPaintQueuedAtNs = 0;
         quint64 firstPaintStartedAtNs = 0;
@@ -506,6 +508,8 @@ public:
         quint64 finalLayDeviceNs = 0;
         quint64 finalSyncHeldNs = 0;
         quint64 finalComposeNs = 0;
+        int finalHandOff = 0;
+        quint64 finalDeliveryPublishedAtNs = 0;
         // A pen-up sync: started, its download landed, the textures rewritten, and, in total, the
         // time handing the rewrites to the viewports.
         quint64 syncStartedAtNs = 0;
@@ -519,7 +523,33 @@ public:
         quint64 trimEndedAtNs = 0;
         // When the Paint Idle knob was last set.
         quint64 paintIdleAtNs = 0;
+        /*
+         * Each preparation that ran to its end by outcome: "resident" when every tile under the
+         * camera went resident on the GPU, otherwise the first reason one did not. Each pen-down
+         * with a preparation waiting by whether its paint took the preparation's tiles.
+         */
+        std::map<std::string, quint64> prepareOutcomes;
+        std::map<std::string, quint64> prepareAdoptions;
     };
+
+    // How a paint's device texels reached the viewports, or why they did not.
+    enum HandOffReason {
+        // No hand-off ran: nothing was laid on the device for a frozen colour plane.
+        eHandOffNotRun = 0,
+        eHandOffComposed,
+        // Every viewport composed for had yet to take its last delivery.
+        eHandOffDeferred,
+        // Every viewport that wants them is lagging.
+        eHandOffLagging,
+        eHandOffNoSubscriber,
+        // Nothing laid since the last hand-off, and nothing owed.
+        eHandOffNoDirtyPages,
+        // No frozen colour texture of the stroke's tiles to compose for.
+        eHandOffNoTargets,
+        eHandOffFailed,
+    };
+    // HandOffReason's names, in order, as the viewport publishes them.
+    static const char* handOffReasonName(int reason) WARN_UNUSED_RETURN;
 
     static PaintPhaseStats getPaintPhaseStats() WARN_UNUSED_RETURN;
     // The digest parts that differed at the last nonPaint refusal or guard break, comma-separated.
@@ -1543,10 +1573,13 @@ private:
     void runPaintPrepare();
     // Phase A, then B, of one request, as requestPaintPrepare() tells. The prepare thread.
     void preparePaint(const TexturePaintPrepareRequest& request, quint64 generation);
-    // Lays the tiles under direct resident on its device, first come first, within the budget. The prepare thread.
-    void prepareResidentTiles(const std::shared_ptr<USDTexturePaintDirect>& direct,
-                              const SceneRaster::ExplicitCamera& camera,
-                              const std::function<bool()>& stopped);
+    /*
+     * Lays the tiles under direct resident on its device, first come first, within the budget. The
+     * prepare thread. Returns "resident" when every tile is, otherwise why the first one is not.
+     */
+    const char* prepareResidentTiles(const std::shared_ptr<USDTexturePaintDirect>& direct,
+                                     const SceneRaster::ExplicitCamera& camera,
+                                     const std::function<bool()>& stopped);
     // Stops the prepare thread and waits for it, dropping what it prepared. Any thread.
     void stopPaintPrepare();
     /**

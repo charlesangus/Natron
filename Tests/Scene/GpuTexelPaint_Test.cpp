@@ -882,7 +882,8 @@ protected:
     // use of the device waits instead. A texture showing only window of the tile, when given, gets
     // the texels of the window, filled from within it.
     void checkCompose(bool premultiplied,
-                      const std::optional<RectI>& subWindow = std::nullopt)
+                      const std::optional<RectI>& subWindow = std::nullopt,
+                      bool exact = false)
     {
         const int size = 320;
         const RectI window = subWindow ? *subWindow : RectI(0, 0, size, size);
@@ -1079,6 +1080,15 @@ protected:
             const float* got = texels.data() + rect.offset / sizeof(float);
             for (std::size_t i = 0; i < count; ++i) {
                 const double want = written[i];
+                if (exact) {
+                    std::uint32_t gotBits = 0;
+                    std::uint32_t wantBits = 0;
+                    std::memcpy(&gotBits, got + i, sizeof(gotBits));
+                    std::memcpy(&wantBits, written.data() + i, sizeof(wantBits));
+                    EXPECT_EQ(wantBits, gotBits)
+                        << "rect " << r << " texel " << (i / 4) % std::size_t(rect.width) << ", " << (i / 4) / std::size_t(rect.width) << " channel "
+                        << i % 4 << ": " << got[i] << " against " << want;
+                }
                 EXPECT_LE(std::abs(double(got[i]) - want), halfUlp(want))
                     << "rect " << r << " texel " << (i / 4) % std::size_t(rect.width) << ", " << (i / 4) / std::size_t(rect.width) << " channel "
                     << i % 4 << ": " << got[i] << " against " << want;
@@ -1483,6 +1493,28 @@ GPU_TEST_F(GpuTexelPaintTest, ComposeStraightSubTileWindowMatchesRewriteFrozen)
 GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedSubTileWindowMatchesRewriteFrozen)
 {
     checkCompose(true, RectI(80, 70, 230, 250));
+}
+
+// The device composes every texel the host would write for the same pages bit for bit, the fill band
+// and a window cutting through pages included, so that a pen-up has no host texels left to publish.
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightBitExactWithHost)
+{
+    checkCompose(false, std::nullopt, true);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedBitExactWithHost)
+{
+    checkCompose(true, std::nullopt, true);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightSubTileWindowBitExactWithHost)
+{
+    checkCompose(false, RectI(80, 70, 230, 250), true);
+}
+
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedSubTileWindowBitExactWithHost)
+{
+    checkCompose(true, RectI(80, 70, 230, 250), true);
 }
 
 // Texels a later publishHost() delivers land after a device delivery made before them, though the
@@ -2668,7 +2700,8 @@ protected:
              TexelPages* pages,
              const std::shared_ptr<TexelSplat::DeviceCache>& cache,
              std::vector<TexelPages::Snapshot>* journal,
-             TexelSplat::DeviceStats* stats)
+             TexelSplat::DeviceStats* stats,
+             bool penUp = false)
     {
         const float colours[2][3] = { { 0.9f, 0.35f, 0.15f }, { 0.1f, 0.6f, 0.95f } };
         const std::vector<GfVec3d> paths[2] = {
@@ -2690,10 +2723,19 @@ protected:
         TexelSplat::LiveStroke live;
         std::string error;
         for (std::size_t i = 0; i < stages.size(); ++i) {
-            context.holdOnDevice = i + 1 < stages.size();
+            context.holdOnDevice = penUp || (i + 1 < stages.size());
             ASSERT_TRUE(live.paint(context, stages[i], &error)) << "stroke " << which << ", stage " << i << ": " << error;
         }
         EXPECT_EQ(TexelSplat::eBackendGpu, live.backend()) << live.fallbackReason();
+        if (penUp) {
+            // As a pen-up hands the stroke over: the pages take it when the sync lands, which stroke 0
+            // leaves to its journal and stroke 1 does here, as the sync worker would.
+            const TexelSplat::PageSyncPtr sync = live.syncHeld();
+            ASSERT_TRUE(sync != nullptr) << "stroke " << which << " hands its pages over";
+            if (which == 1) {
+                EXPECT_TRUE(sync->land(nullptr)) << "stroke " << which << " lands";
+            }
+        }
         *stats = live.deviceStats();
         *journal = live.takeJournal();
     }
@@ -2754,6 +2796,49 @@ GPU_TEST_F(GpuPaintCarryTest, UndoCarriedStrokes)
     EXPECT_EQ(0, carryDiffers(afterB, got, "A and B"));
 
     std::string error;
+    ASSERT_TRUE(pages->restore(journalB, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterA, got, "B undone"));
+    ASSERT_TRUE(pages->restore(journalA, &error)) << error;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(initial, got, "A undone"));
+}
+
+// Stroke B is laid over A's pages right after A's pen-up, both handed to the pages by a sync that
+// journals them as it lands: both land as when each is read back at once, and undoing B then A puts
+// every texel back.
+GPU_TEST_F(GpuPaintCarryTest, UndoStrokeLaidRightAfterPenUp)
+{
+    CarryTile initial;
+    CarryTile afterA;
+    CarryTile afterB;
+    {
+        std::unique_ptr<TexelPages> pages = makePages();
+        const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+        std::vector<TexelPages::Snapshot> journal;
+        TexelSplat::DeviceStats stats;
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &initial));
+        ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterA));
+        ASSERT_NO_FATAL_FAILURE(lay(1, pages.get(), cache, &journal, &stats));
+        ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &afterB));
+    }
+
+    std::unique_ptr<TexelPages> pages = makePages();
+    const std::shared_ptr<TexelSplat::DeviceCache> cache = std::make_shared<TexelSplat::DeviceCache>();
+    std::vector<TexelPages::Snapshot> journalA;
+    std::vector<TexelPages::Snapshot> journalB;
+    TexelSplat::DeviceStats stats;
+    ASSERT_NO_FATAL_FAILURE(lay(0, pages.get(), cache, &journalA, &stats, true));
+    ASSERT_NO_FATAL_FAILURE(lay(1, pages.get(), cache, &journalB, &stats, true));
+    std::string error;
+    ASSERT_TRUE(TexelSplat::landSyncs(pages.get(), nullptr, &error)) << error;
+    EXPECT_FALSE(journalA.empty());
+    EXPECT_FALSE(journalB.empty());
+    CarryTile got;
+    ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
+    EXPECT_EQ(0, carryDiffers(afterB, got, "A and B"));
+
     ASSERT_TRUE(pages->restore(journalB, &error)) << error;
     ASSERT_NO_FATAL_FAILURE(readCarryTile(*pages, &got));
     EXPECT_EQ(0, carryDiffers(afterA, got, "B undone"));

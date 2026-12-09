@@ -30,6 +30,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -941,6 +942,49 @@ namespace {
     struct Written {
         TexelPages::Snapshot journal;
         std::vector<GfHalf> base;
+    };
+
+    /*
+     * The journal of the pages a pen-up's PageSync writes that the stroke had not written yet, taken
+     * when the sync lands rather than when it starts, so that the base pages it reads are read off the
+     * pen-up's path. Landing is what writes those pages, and whatever else writes them lands the sync
+     * before it, so they still hold what the stroke found when the journal is taken.
+     */
+    struct DeferredJournal {
+        std::mutex mutex;
+        TexelPages* pages = nullptr;
+        std::vector<PageKey> keys;
+        // Under mutex: whether entries hold the journal.
+        bool taken = false;
+        std::map<PageKey, Written> entries;
+
+        // Under mutex: journals keys as the pages hold them now, once.
+        bool take(std::string* error)
+        {
+            if (taken) {
+                return true;
+            }
+            std::vector<TexelPages::Snapshot> snapshots;
+            if (!pages->snapshot(keys, &snapshots, error)) {
+                return false;
+            }
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                Written& entry = entries[keys[i]];
+                entry.journal = std::move(snapshots[i]);
+                if (!entry.journal.page) {
+                    PageData pre;
+                    if (!pages->read(keys[i], &pre, error)) {
+                        entries.clear();
+
+                        return false;
+                    }
+                    TexelPages::pack(pre, &entry.base);
+                }
+            }
+            taken = true;
+
+            return true;
+        }
     };
 
     // Pages as they were before the stroke, though it may have written some of them since; zero when null.
@@ -2692,6 +2736,26 @@ struct PageSync::Implementation {
     PageSyncPtr before;
     // What the stroke journalled of keys: a page it no longer lays on goes back to it.
     std::map<PageKey, TexelPages::Snapshot> journals;
+    // The rest of the journal of keys, taken as this lands.
+    std::shared_ptr<DeferredJournal> deferred;
+
+    // Takes deferred, adding it to journals; the pages it covers have yet to take this sync.
+    bool takeDeferred()
+    {
+        if (!deferred) {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(deferred->mutex);
+        std::string error;
+        if (!deferred->take(&error)) {
+            return false;
+        }
+        for (const std::pair<const PageKey, Written>& entry : deferred->entries) {
+            journals[entry.first] = entry.second.journal;
+        }
+
+        return true;
+    }
 #ifdef NATRON_HAVE_GPU
     std::shared_ptr<gpu::GpuTexelPaint::Download> download;
     std::shared_ptr<void> hold;
@@ -2793,9 +2857,18 @@ PageSync::land(const std::function<bool()>& cancelled)
     }
     if (st.before) {
         if (!st.before->land(cancelled)) {
-            return st.before->failed() ? st.fail() : false;
+            if (!st.before->failed()) {
+                return false;
+            }
+            (void)st.takeDeferred();
+
+            return st.fail();
         }
         st.before.reset();
+    }
+    // While the device copies, so that the pages give the journal what the earlier syncs left.
+    if (!st.takeDeferred()) {
+        return st.fail();
     }
 #ifdef NATRON_HAVE_GPU
     if (st.download) {
@@ -2898,9 +2971,47 @@ struct LiveStroke::Implementation {
         releaseDevice();
     }
 
+    /*
+     * Fills written from the journals pen-up syncs took, landing each sync first so that the pages
+     * hold what came before it. False when cancelled stopped a land, which leaves it to a later call.
+     */
+    bool resolveJournals(const std::function<bool()>& cancelled,
+                         std::string* error)
+    {
+        while (!deferred.empty()) {
+            const std::shared_ptr<DeferredJournal> journal = deferred.front().first;
+            if (const PageSyncPtr sync = deferred.front().second.lock()) {
+                if (!sync->land(cancelled) && !sync->failed()) {
+                    error->clear();
+
+                    return false;
+                }
+            }
+            std::lock_guard<std::mutex> lock(journal->mutex);
+            if (!journal->take(error)) {
+                // Not journalled, they leave the undo step rather than going back to nothing.
+                for (const PageKey& key : journal->keys) {
+                    written.erase(key);
+                }
+                deferred.erase(deferred.begin());
+
+                return false;
+            }
+            for (const std::pair<const PageKey, Written>& entry : journal->entries) {
+                written[entry.first] = entry.second;
+            }
+            deferred.erase(deferred.begin());
+        }
+
+        return true;
+    }
+
     // Puts back the pages the stroke wrote.
     bool putBack(std::string* error)
     {
+        if (!resolveJournals(nullptr, error)) {
+            return false;
+        }
         if (written.empty()) {
             return true;
         }
@@ -2928,6 +3039,7 @@ struct LiveStroke::Implementation {
         works.clear();
         grown.clear();
         written.clear();
+        deferred.clear();
         visibility.clear();
         subStrokes = 0;
 #ifdef NATRON_HAVE_GPU
@@ -3586,6 +3698,11 @@ struct LiveStroke::Implementation {
     // What the brush laid on each page it touched, the gutter aside.
     Works works;
     std::map<PageKey, Grown> grown;
+    /*
+     * written holds an empty entry for each page whose journal one of these takes, so that nothing
+     * journals it again, until resolveJournals() fills it. Each with the sync that takes it.
+     */
+    std::vector<std::pair<std::shared_ptr<DeferredJournal>, std::weak_ptr<PageSync>>> deferred;
     std::map<PageKey, Written> written;
     // The pages another stroke left on the device that this one reads back without having laid on them.
     std::set<PageKey> carriedOuts;
@@ -3701,7 +3818,7 @@ LiveStroke::paint(const Context& context,
     }
 #endif
 
-    if (!landSyncs(context.pages, context.cancelled, error)) {
+    if (!landSyncs(context.pages, context.cancelled, error) || !st.resolveJournals(context.cancelled, error)) {
         return false;
     }
     s.visibility = &st.visibility;
@@ -3811,6 +3928,10 @@ LiveStroke::takeJournal()
 {
     Implementation& st = *_imp;
     std::vector<TexelPages::Snapshot> journal;
+    std::string resolveError;
+    if (!st.resolveJournals(nullptr, &resolveError)) {
+        std::fprintf(stderr, "A stroke's undo step lacks pages it could not journal: %s\n", resolveError.c_str());
+    }
 
     for (std::pair<const PageKey, Written>& entry : st.written) {
         journal.push_back(std::move(entry.second.journal));
@@ -3877,33 +3998,36 @@ LiveStroke::syncHeld()
     if (!painter.paint || (painter.pagesOwner != st.id)) {
         return PageSyncPtr();
     }
+    std::string error;
+    if (!st.resolveJournals(nullptr, &error)) {
+        return PageSyncPtr();
+    }
     // Those another stroke left on the device are not this one's to journal, as takeJournal() leaves them.
-    std::vector<Out> outs;
-    for (const PageKey& key : st.pending) {
-        if (!st.written.count(key) && !painter.newer.count(key)) {
-            Out out;
-            out.key = key;
-            out.laid = true;
-            outs.push_back(std::move(out));
+    std::shared_ptr<DeferredJournal> deferred;
+    if (st.keepsJournal) {
+        deferred = std::make_shared<DeferredJournal>();
+        deferred->pages = st.context.pages;
+        for (const PageKey& key : st.pending) {
+            if (!st.written.count(key) && !painter.newer.count(key) && !st.carriedOuts.count(key)) {
+                deferred->keys.push_back(key);
+            }
+        }
+        if (deferred->keys.empty()) {
+            deferred.reset();
         }
     }
-    const PageSource before(st.context.pages, &st.written);
-    std::map<PageKey, Written> added;
-    std::string error;
-    if (!st.journalFirst(st.context, before, outs, &added, &error)) {
+    if (deferred && st.context.beforeWrite && !st.context.beforeWrite(deferred->keys, &error)) {
         return PageSyncPtr();
     }
     PageSyncPtr sync(new PageSync);
     PageSync::Implementation& out = *sync->_imp;
     out.keys.assign(st.pending.begin(), st.pending.end());
     out.pages = st.context.pages;
+    out.deferred = deferred;
     std::vector<DevicePaint::PageKey> deviceKeys;
     deviceKeys.reserve(out.keys.size());
     for (const PageKey& key : out.keys) {
         deviceKeys.push_back(TexelSplatDevice::pageKey(key));
-    }
-    for (std::pair<const PageKey, Written>& entry : added) {
-        st.written[entry.first] = std::move(entry.second);
     }
     for (const PageKey& key : out.keys) {
         const std::map<PageKey, Written>::const_iterator written = st.written.find(key);
@@ -3911,11 +4035,18 @@ LiveStroke::syncHeld()
             out.journals[key] = written->second.journal;
         }
     }
+    if (deferred) {
+        // Held empty, so that the stroke going on journals none of them again.
+        for (const PageKey& key : deferred->keys) {
+            st.written[key] = Written();
+        }
+        st.deferred.emplace_back(deferred, sync);
+    }
     if (!painter.paint->startDownload(deviceKeys, out.download).ok()) {
         // Without room for a download of its own, the copy is read back here, still before the next stroke lays.
         std::vector<float> data;
         std::vector<std::uint8_t> laid;
-        if (!landSyncs(out.pages, nullptr, &error) || !painter.paint->readPages(deviceKeys, data, laid).ok()) {
+        if (!landSyncs(out.pages, nullptr, &error) || !out.takeDeferred() || !painter.paint->readPages(deviceKeys, data, laid).ok()) {
             return PageSyncPtr();
         }
         for (std::size_t i = 0; i < out.keys.size(); ++i) {

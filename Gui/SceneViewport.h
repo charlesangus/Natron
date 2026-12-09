@@ -294,6 +294,13 @@ public:
     // The live paint deliveries written so far: composed on the device, and in host memory.
     quint64 getLiveDeviceDeliveryCount() const;
     quint64 getLiveHostDeliveryCount() const;
+    // Of those, the ones that carried a stroke's paint as it was drawn, as LivePaintGl counts them.
+    quint64 getLiveStrokeDeliveryCount() const;
+    // steady_clock nanoseconds when a stroke's last publish was last written here, or 0.
+    quint64 getLiveLastDeliveryWrittenAtNs() const;
+    // The texels host deliveries changed while LivePaintGl counts them, and when one last did, or 0.
+    quint64 getLiveHostTexelsChanged() const;
+    quint64 getLiveHostTexelsChangedAtNs() const;
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
@@ -2064,6 +2071,13 @@ public:
      * them, since syncs alone may never come. Main thread.
      **/
     Q_INVOKABLE void refreshPaintCounters();
+
+    /**
+     * @brief For paint benchmarks: whether the views compare the host texels live paint writes with
+     * what their textures held, for natronPenUpHostTexelsChanged. Each comparison reads the texture
+     * back and stalls the frame. Main thread.
+     **/
+    Q_INVOKABLE void countHostTexelsChanged(bool count);
 
     /**
      * @brief Returns the process' VmRSS in kB before and after malloc_trim(0) as rssBeforeKb and

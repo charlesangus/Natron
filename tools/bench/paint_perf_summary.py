@@ -5,9 +5,11 @@ Usage: python3 -I tools/bench/paint_perf_summary.py <m819_paint_perf.jsonl> [--f
 
 Prints p50 and p95 of pen-down to first frame, move to frame (every move of every stroke), pen-up to final
 frame and pen-up to paint idle, then one PASS or FAIL line per target (p95 against 33, 16, 50 and 50 ms) and
-the RSS steady-window line. Pen-up to paint idle is natronPenUpToIdleMs, or on builds without it settle_ms,
-the script's polled wait for the view to settle. The final frame's split by delivery and the final paint's
-phases are printed for information. The window runs from the row
+the RSS steady-window line. Pen-up to final frame is natronPenUpToFinalPixelsFrameMs, the last frame after
+pen-up that changed pixels, or on builds without it natronPenUpToFinalFrameMs. Pen-up to paint idle is
+natronPenUpToIdleMs, or on builds without it settle_ms, the script's polled wait for the view to settle.
+The final frame's split by delivery, the final paint's phases, the hand-off reasons and the prepare
+outcomes are printed for information. The window runs from the row
 of --from-stroke to the row of --to-stroke: RSS plus /dev/shm growth minus natronPaintPagesBytes growth
 must stay within 64 MB. Exits 0 whatever the verdicts; 2 for unreadable input.
 """
@@ -25,6 +27,11 @@ TARGETS = (
 DETAILS = (
     ("pen-up to device frame", "natronPenUpToFinalDeviceFrameMs"),
     ("pen-up to host frame", "natronPenUpToHostFrameMs"),
+    ("pen-up to changed host frame", "natronPenUpToChangedHostFrameMs"),
+    ("pen-up to any final frame", "natronPenUpToFinalFrameMs"),
+    ("host texels changed", "natronPenUpHostTexelsChanged"),
+    ("final delivery published", "natronStrokeFinalDeliveryPublishedMs"),
+    ("final delivery written", "natronStrokeFinalDeliveryWrittenMs"),
     ("final paint queued", "natronStrokeFinalPaintQueuedMs"),
     ("final paint started", "natronStrokeFinalPaintStartedMs"),
     ("final paint ended", "natronStrokeFinalPaintEndedMs"),
@@ -61,7 +68,7 @@ def percentile(samples, p):
 def collect(rows):
     series = {"pen-down to first frame": [], "move to frame": [], "pen-up to final frame": [], "pen-up to paint idle": []}
     series.update((name, []) for name, _ in DETAILS)
-    handoffs = {}
+    reasons = {"first hand-off": {}, "final hand-off": {}}
     for row in rows:
         if row.get("baseline") or row.get("header"):
             continue
@@ -71,7 +78,9 @@ def collect(rows):
         moves = row.get("natronStrokeMoveToFrameMs")
         if isinstance(moves, list):
             series["move to frame"].extend(float(m) for m in moves if number(m))
-        last = row.get("natronPenUpToFinalFrameMs")
+        last = row.get("natronPenUpToFinalPixelsFrameMs")
+        if not number(last) or last < 0:
+            last = row.get("natronPenUpToFinalFrameMs")
         if number(last):
             series["pen-up to final frame"].append(float(last))
         idle = row.get("natronPenUpToIdleMs")
@@ -80,12 +89,26 @@ def collect(rows):
         if number(idle):
             series["pen-up to paint idle"].append(float(idle))
         for name, field in DETAILS:
-            if number(row.get(field)):
+            if number(row.get(field)) and row[field] >= 0:
                 series[name].append(float(row[field]))
-        handoff = row.get("natronStrokeFirstHandOff")
-        if isinstance(handoff, str):
-            handoffs[handoff] = handoffs.get(handoff, 0) + 1
-    return series, handoffs
+        for name, field in (("first hand-off", "natronStrokeFirstHandOff"), ("final hand-off", "natronStrokeFinalHandOff")):
+            reason = row.get(field)
+            if isinstance(reason, str) and reason:
+                reasons[name][reason] = reasons[name].get(reason, 0) + 1
+    return series, reasons
+
+
+def last_counts(rows, field):
+    """The counts by reason of the last row holding field, which the build keeps as running totals."""
+    for row in reversed(rows):
+        value = row.get(field)
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def counts(by_reason):
+    return ", ".join("%s %s" % (k, by_reason[k]) for k in sorted(by_reason)) or "none"
 
 
 def describe(samples):
@@ -132,14 +155,22 @@ def main(argv):
     print("%s: %d strokes, brush %s, renderer %s" % (
         args.jsonl, sum(1 for r in rows if number(r.get("stroke")) and not r.get("baseline")),
         header.get("brush", "unknown"), header.get("gl_renderer")))
-    series, handoffs = collect(rows)
+    series, reasons = collect(rows)
     for name in ("pen-down to first frame", "move to frame", "pen-up to final frame", "pen-up to paint idle"):
         print("%-24s %s" % (name, describe(series[name])))
     for name, _ in DETAILS:
         if series[name]:
-            print("  %-22s %s" % (name, describe(series[name])))
-    if handoffs:
-        print("  first hand-off         %s" % ", ".join("%s %d" % (k, handoffs[k]) for k in sorted(handoffs)))
+            print("  %-28s %s" % (name, describe(series[name])))
+    for name in ("first hand-off", "final hand-off"):
+        if reasons[name]:
+            print("  %-28s %s" % (name, counts(reasons[name])))
+    for name, field in (("prepare outcomes", "natronPaintPrepareOutcomes"), ("prepare adoptions", "natronPaintPrepareAdoptions")):
+        by_reason = last_counts(rows, field)
+        if by_reason is not None:
+            print("  %-28s %s" % (name, counts(by_reason)))
+    resident = [r["natronPaintPreparedResidentBytes"] for r in rows if number(r.get("natronPaintPreparedResidentBytes"))]
+    if resident:
+        print("  %-28s %.1f MB at most, %.1f MB last" % ("prepared resident", max(resident) / 1048576.0, resident[-1] / 1048576.0))
     for name, target in TARGETS:
         samples = series[name]
         if not samples:

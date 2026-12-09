@@ -165,6 +165,13 @@ try:
         require(ok, "hovering the quad with the brush readies the paint")
 
         before = counters(v)
+        resident = v.property("natronPaintPreparedResidentBytes")
+        report("NOTE m844 prepare outcomes %r" % (v.property("natronPaintPrepareOutcomes"),))
+        # Builds before the prepare outcomes do not publish the resident bytes.
+        # A run without a GPU that paints records why rather than laying tiles resident.
+        outcomes = dict(v.property("natronPaintPrepareOutcomes") or {})
+        if resident is not None and not set(outcomes) & {"no device", "no resident upload"}:
+            require(int(resident) > 0, "hovering laid the base tiles resident on the GPU (%r bytes)" % (resident,))
         generation = bake_generation()
         yield from drag(v, QPoint(int(width * 0.4), int(height * 0.5)), QPoint(int(width * 0.2), 0))
         ok = yield ("until", lambda: settled() and bake_generation() > generation, SETTLE_TIMEOUT_S)
@@ -177,6 +184,7 @@ try:
             check(after["natronGpuDabPagesRead"] == before["natronGpuDabPagesRead"],
                   "no base page under the stroke was read from host memory (%r -> %r)" % (
                       before["natronGpuDabPagesRead"], after["natronGpuDabPagesRead"]))
+            report("NOTE m844 prepare adoptions %r" % (v.property("natronPaintPrepareAdoptions"),))
         else:
             report("NOTE m844 the stroke was not laid on the GPU; the resident-tile checks are skipped")
 

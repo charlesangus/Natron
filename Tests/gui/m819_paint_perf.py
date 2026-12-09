@@ -105,7 +105,10 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronStrokeFinalLayHostMs", "natronStrokeFinalLayDeviceMs", "natronStrokeFinalSyncHeldMs",
               "natronStrokeFinalComposeMs", "natronStrokeSyncStartMs", "natronStrokeSyncLandedMs",
               "natronStrokeSyncRewrittenMs", "natronStrokeSyncPublishHostMs", "natronStrokeBalanceMs",
-              "natronStrokeBalanceEvictedPages", "natronStrokeTrimStartMs", "natronStrokeTrimEndMs")
+              "natronStrokeBalanceEvictedPages", "natronStrokeTrimStartMs", "natronStrokeTrimEndMs",
+              "natronStrokeFinalHandOff", "natronStrokeFinalDeliveryPublishedMs", "natronStrokeFinalDeliveryWrittenMs",
+              "natronPenUpHostTexelsChanged", "natronPenUpToChangedHostFrameMs", "natronPenUpToFinalPixelsFrameMs",
+              "natronPaintPreparedResidentBytes", "natronPaintPrepareOutcomes", "natronPaintPrepareAdoptions")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
@@ -425,10 +428,22 @@ try:
         height = v.height()
         # A user moves over the quad before the first pen-down, which readies the paint under it.
         prepared_available = has_paint_prepared()
+        # Builds before the changed-texel count lack the method; it is left uninvoked there.
+        if v.metaObject().indexOfMethod("countHostTexelsChanged(bool)") >= 0:
+            QMetaObject.invokeMethod(v, "countHostTexelsChanged", Q_ARG(bool, True))
         mouse(v, QEvent.MouseMove, QPoint(int(width * 0.4), int(height * 0.5)), Qt.NoButton, Qt.NoButton)
         if prepared_available:
             ok = yield ("until", paint_prepared, SETTLE_TIMEOUT_S)
             require(ok, "hovering with the brush readies the paint before the first stroke")
+            refresh_counters(v)
+            resident = v.property("natronPaintPreparedResidentBytes")
+            report("NOTE m819 prepare outcomes %r, resident bytes %r" % (
+                jsonable(v.property("natronPaintPrepareOutcomes")), jsonable(resident)))
+            # Builds before the prepare outcomes do not publish the resident bytes.
+            # A run without a GPU that paints records why rather than laying tiles resident.
+            outcomes = dict(v.property("natronPaintPrepareOutcomes") or {})
+            if resident is not None and not set(outcomes) & {"no device", "no resident upload"}:
+                require(int(resident) > 0, "hovering laid the base tiles resident on the GPU (%r bytes)" % resident)
         else:
             report("paintPrepared knob unavailable on this build; the hover wait is skipped")
         rows = []

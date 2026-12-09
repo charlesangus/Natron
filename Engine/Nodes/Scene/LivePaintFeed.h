@@ -125,6 +125,10 @@ public:
         std::shared_ptr<const std::vector<float>> host;
         std::vector<Upload> uploads;
         std::vector<PageKey> pages;
+        // Made by a stroke's last publish().
+        bool last = false;
+        // Host texels published once their stroke ended: none of a later stroke's paint.
+        bool afterStroke = false;
 #ifdef NATRON_HAVE_GPU
         gpu::GpuDevice* device = nullptr;
         // The rung the texels were handed over for; empty when they are in host.
@@ -250,13 +254,16 @@ public:
      * @brief Delivers texels composed on the host, laid out as rects say, to every subscriber, as the
      * Readback rung does. With unlessShown, a rect is not delivered to a subscriber that took, without
      * failing, the device delivery of an ended stroke that last held each of its pages for each of
-     * the rect's targets: those texels are on its screen already.
+     * the rect's targets, or, of a page outside rect.painted, those within kComposeFillBand of the
+     * texels its fill band reaches: those texels are on its screen already. afterStroke marks the
+     * deliveries as Delivery::afterStroke.
      **/
     void publishHost(const Node* node,
                      const std::vector<ComposedRect>& rects,
                      std::shared_ptr<const std::vector<float>> texels,
                      const Targets& targets,
-                     bool unlessShown = false);
+                     bool unlessShown = false,
+                     bool afterStroke = false);
 
     /**
      * @brief The stroke is over: a later subscriber is not owed its pages, and every subscriber is

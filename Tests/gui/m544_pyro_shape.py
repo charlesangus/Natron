@@ -404,6 +404,13 @@ try:
         ok = yield ("until", lambda: view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view is up")
 
+        section("shape page")
+        opened = yield from open_panel(solver)
+        require(opened, "the PyroSolver's settings panel opens")
+        check_shape_page()
+        yield ("sleep", SETTLE_MS)
+        shot("m544_pyro_shape_page.png")
+
         section("unshaped")
         disturbance.setValue(0.0)
         turbulence.setValue(0.0)
@@ -413,13 +420,6 @@ try:
         unshaped_extent, unshaped_files = plume_stats(LAST_FRAME)
         report("NOTE unshaped extent at frame %d: %r" % (LAST_FRAME, unshaped_extent))
         check(solver_error() == "", "the unshaped solve leaves no error on the PyroSolver (%r)" % solver_error())
-
-        section("shape page")
-        opened = yield from open_panel(solver)
-        require(opened, "the PyroSolver's settings panel opens")
-        check_shape_page()
-        yield ("sleep", SETTLE_MS)
-        shot("m544_pyro_shape_page.png")
 
         section("shaped")
         disturbance_mode.setValue(MODE_BLOCK_BASED)

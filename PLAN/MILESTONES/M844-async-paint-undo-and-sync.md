@@ -29,13 +29,13 @@ Undo tiles are captured as each 64×64 page is first touched in a stroke. A page
 
 ## Phase 844.1: Undo tiles
 
-- [ ] M844.P1.T1 — Journal pages on first touch from the device
+- [x] M844.P1.T1 — Journal pages on first touch from the device
   - files: `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Nodes/Scene/TexelSplat.{h,cpp}` (`Context::beforeWrite`, `LiveStroke::takeJournal`), `Engine/Nodes/Scene/TexturePaintBase.cpp` (`DirectJournal` ~3834, `DirectJournals`)
   - approach: when the atlas first writes a page in a stroke, journal its prior content. If `TexelPages` holds the current copy (no sync pending for it), take a `TexelPages::Snapshot` with no device work. Otherwise copy the slot on the device into an undo slot, in the same submit, before the dab pass, and read it back with a non-blocking download that fills the snapshot when done. `takeJournal` returns snapshots that resolve on completion. `DirectJournal::take` waits only for its own pending tiles.
   - verify: a new gtest case in `Tests/Scene/GpuTexelPaint_Test.cpp` uses a test hook that holds A's pen-up readback, so A's pages stay device-newer. It paints strokes A and B over the same pages. Undo of B then A restores the pages bit-exactly against a CPU-only run. No synchronous readback runs during a stroke (a counter stays 0).
   - size: L
 
-- [ ] M844.P1.T2 — Apply undo and redo on the device
+- [x] M844.P1.T2 — Apply undo and redo on the device
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (Direct undo/redo paths, `reconcileDirectPaint` ~4828), `Engine/Nodes/Scene/USDTexturePaintUndo.{h,cpp}`, `Engine/Gpu/GpuTexelPaint.{h,cpp}`
   - approach: undo and redo of a Direct stroke upload the journalled pages into the atlas and hand the composed texels to Storm through M843 - Paint Into Storm UDIM Texture's hand-off, as a stroke does. The CPU pages and files follow through the P2 sync. Neither a new live-texture version nor a scene sync is made. Undo of a stroke whose journal the budget dropped replays as today.
   - verify: a gtest undoes and redoes 10 strokes and checks pages and the store buffer after each. The `m315_direct_texel_paint` and `m53_usd_texture_paint` GUI scripts pass with an undo/redo step added, and `natronSceneSyncCount` stays flat across it.
@@ -43,13 +43,13 @@ Undo tiles are captured as each 64×64 page is first touched in a stroke. A page
 
 ## Phase 844.2: Asynchronous sync
 
-- [ ] M844.P2.T1 — Background pen-up sync of pages and the store buffer
+- [x] M844.P2.T1 — Background pen-up sync of pages and the store buffer
   - files: `Engine/Nodes/Scene/TexturePaintBase.{h,cpp}` (`commitStroke` ~5550, `isPaintIdle`, `paintIdle` knob ~694, the idle poll ~6841), `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}`, `Engine/Nodes/Scene/TexelPages.{h,cpp}` (pinning)
   - approach: at pen-up, snapshot the stroke's dirty page set, commit and land at once, and set `paintIdle` as soon as the final frame is handed to Storm. A sync task, on the baker thread or a pool thread and never the main thread, then reads the snapshot pages back, writes them into `TexelPages` and rewrites the store's frozen buffer. Pages are pinned against `PaintMemory` eviction until synced. Add `isPaintSynced()` and a hidden, non-persistent `paintSynced` knob. Adoption in `commitStroke` relies on the GPU-composed texels already matching (M843), so it does not wait.
   - verify: a gtest paints, lands and immediately reads `isPaintIdle()` true and `isPaintSynced()` false. After the sync the pages and buffer equal a synchronous run's. A stroke started during the sync lays correctly.
   - size: L
 
-- [ ] M844.P2.T2 — Asynchronous tile-file writes behind a reader barrier
+- [x] M844.P2.T2 — Asynchronous tile-file writes behind a reader barrier
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (render and bake entry points, `BakeOutputRun` ~1946), `Engine/Nodes/Scene/USDTexturePaintBaker.{h,cpp}`, `Engine/Nodes/Scene/USDTexturePaintCache.{h,cpp}`, project save hooks
   - approach: tile files (EXR) are written by the sync task after P2.T1's page sync. Renders of the node, Write, Bake Output, save and close take a barrier that waits for the pending sync of that node, with abort polled so a cancelled render returns promptly. Node deletion cancels it. Nothing reads a tile file between the stroke's landing and its write.
   - verify: a gtest lands a stroke, then at once renders the node and saves the project. Both see the stroke, and the saved tile files equal a synchronous run's. An aborted render during a long sync returns within 1 s.
@@ -78,3 +78,4 @@ Undo tiles are captured as each 64×64 page is first touched in a stroke. A page
 - 2026-12-08 — P1.T2 blocker and PM decision: undo/redo can't keep the live texture address (no new version, no scene sync) because the roto undo commands change the strokes before the paint host hears of it, invalidating getLiveTextureGuard. Decision (PM): add a narrow "about to change strokes" notification to the roto stroke undo/redo commands, a no-op for hosts that don't override, so texture-paint hosts can freeze before the change; 2D RotoPaint unchanged.
 - 2026-12-08 — Spec correction (PM): a Direct pen-up writes no tile files (EXR) today and project save writes none either — Direct paint lives in TexelPages (spilled to files only by PaintMemory) and strokes are saved as roto items; tiles are written only by buildTiles when another session sits above a Direct one, and by Bake Output. P2.T2 therefore becomes the reader barrier only: render()/layDirectPaint, buildTiles, Bake Output (BakeOutputRun), Write and close wait for the node's pending sync (abort polled), node deletion and quitBackgroundWork cancel it. No new EXR-writing behaviour. Its verify becomes: a render and a Bake Output started right after land show the stroke; an aborted render during a long sync returns within 1 s.
 - 2026-12-08 — P2.T1 design (PM, from the implementer's proposal): pen-up lays its final batch held on the device (no readback), takeJournal snapshots the dirty set and carries those pages on the device (the carry path becomes the normal path), the final compose goes to Storm, then commitStroke/land and paintIdle at once. A sync job downloads the snapshot pages with a non-blocking device download (new GpuTexelPaint plumbing; the painter's mutex is held only to record the copy, so the next stroke's first dab never waits on it), then writes TexelPages, publishes, and rewrites the adopted store version through a new store API while that version is pinned against PaintMemory eviction; then paintSynced/isPaintSynced. Every reader of the store buffer rather than Storm's device texture (newly opened viewports, scene syncs, non-Storm renderers) takes the barrier. GPU-off: paintSynced at land.
+- 2026-12-08 — P1/P2 verified on targeted gates (last: run 48209659553, paint + material ctest 24/24, c9ce4d1840). Fixes found on the way: pen-up sync threads are now owned and joined (a detached thread freed device objects after the next project reset — heap corruption); a render's private replay of strokes no longer counts them twice in the GPU/fallback counters; the live-texture address is read after the tiles evaluate the input scene (it was taken from the USDRead's pre-walk placeholder digest on a cold load, so the stored texture sat at an address the node never renders at).

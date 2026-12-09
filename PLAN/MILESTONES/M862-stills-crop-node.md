@@ -67,7 +67,7 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
 
 ## Phase 862.1: Reference and geometry
 
-- [ ] M862.P1.T1 — Read darktable's crop, clipping and guides and record the mapping
+- [x] M862.P1.T1 — Read darktable's crop, clipping and guides and record the mapping
   - files: none in the tree; this file's `## Decisions` (append)
   - approach: read `src/iop/crop.c` (`dt_iop_crop_params_t`, `gui_init` aspect list, `_aspect_apply`, `_event_key_swap`, `gui_post_expose`), `src/iop/clipping.c` (`dt_iop_clipping_params_t`, `commit_params`, `modify_roi_out` auto crop, `mouse_moved`/`button_released` straightening) and `src/gui/guides.c` (guide drawing, flip, grid). Record in Decisions, one bullet per darktable parameter or control, which knob in the table above it maps to or which Out item owns it, plus the exact auto-crop and straighten formulas and the golden/harmonious guide constructions to port. If a darktable control is neither mapped nor Out, stop and report it; do not add knobs beyond the table without the user.
   - verify: the Decisions entry covers every field of both params structs, every crop and clipping GUI widget and every guide type.

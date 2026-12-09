@@ -445,16 +445,18 @@ try:
               % (LAST_FRAME, collided_extent, free_extent, len(collided_files), len(free_files)))
 
         section("collision guide")
-        require(solver.connectInput(1, collider), "connect the collider into the PyroSolver's input 1 again")
-        yield from show(1)
-        yield from play()
-        check(solver_error() == "", "the solve with the collider back completes with no error on the PyroSolver (%r)" % solver_error())
+        # The guide's knobs are set before the frames are stepped, as the other Pyro guide checks do,
+        # so the guide is built from the frame the solve has just finished and holds.
         guide_visualize_as.setValue(VISUALIZE_PLANE)
         guide_orientation.setValue(PLANE_XY)
         guide_position.set(0.0, 0.0, 0.0)
         # The collision field is negative inside a collider, so the range reaches below zero.
         guide_range.set(-1.0, 1.0)
         field_guide.setValue(GUIDE_COLLISION)
+        require(solver.connectInput(1, collider), "connect the collider into the PyroSolver's input 1 again")
+        yield from show(1)
+        yield from play()
+        check(solver_error() == "", "the solve with the collider back completes with no error on the PyroSolver (%r)" % solver_error())
         ok = yield ("until", lambda: guides_settled_at(LAST_FRAME) and (guide_entry() or [0])[0] > 0, POLL_TIMEOUT_S)
         check(ok, "the scene view draws the Collision guide at frame %d (%r)"
               % (LAST_FRAME, view().property("natronGeoNodeGuideNotes")))

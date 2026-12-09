@@ -638,7 +638,15 @@ buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const st
     if (!app->getProject()->loadProject(QString(), open.source)) {
         return "Cannot load the photo default template " + templatePath;
     }
-    return repointTemplateReads(app, imagePath);
+    const std::string error = repointTemplateReads(app, imagePath);
+    if (!error.empty()) {
+        return error;
+    }
+    TakeName mainTake;
+    mainTake.imagePath = imagePath;
+    mainTake.version = 1;
+    repointBakeWrites(app->getProject(), mainTake);
+    return std::string();
 }
 
 std::string

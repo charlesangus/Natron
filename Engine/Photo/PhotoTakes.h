@@ -102,7 +102,9 @@ void repointBakeWrites(const ProjectPtr& project, const TakeName& take);
 extern const char* const kPhotoTemplateImagePlaceholder;
 
 /// Builds in the empty project of app the graph a new take starts from: the template project at
-/// templatePath with its Read nodes re-pointed at imagePath, as createTake describes. An empty
+/// templatePath with its Read nodes re-pointed at imagePath, as createTake describes, and its bake
+/// Writes at the main take's version 1 (repointBakeWrites), so a template made from another
+/// image's take never names that image's bake file. An empty
 /// templatePath builds Read, RenderOutput with an empty purpose, and Viewer; for a camera raw image
 /// the Read goes through the Develop RAW chain with a Switch "denoise" (0: none, 1: DenoiseProfiled,
 /// 2: RawNeuralDenoise, left unconnected when it cannot be created) before RawInputColor, and a

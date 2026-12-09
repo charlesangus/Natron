@@ -223,6 +223,27 @@ protected:
         return rows;
     }
 
+    // Saves the raw take of image, in dir, as a template whose Read is the placeholder; its bake
+    // Write still names image's bake file. Empty on failure.
+    std::string saveRawTakeTemplate(const QTemporaryDir& dir, const std::string& image)
+    {
+        TakeName created;
+        if (!createTake(image, "", std::string(), &created).empty() || !getApp()->loadProject(created.format())) {
+            return std::string();
+        }
+        const NodesList reads = readers();
+        if ((reads.size() != 1) || (bakeFileIn(getApp()) != image + ".v001.develop.exr")) {
+            return std::string();
+        }
+        dynamic_cast<KnobFile*>(reads.front()->getKnobByName(kOfxImageEffectFileParamName).get())->setValue(kPhotoTemplateImagePlaceholder);
+        QString saved;
+        if (!getApp()->getProject()->saveProject(dir.path() + QString::fromUtf8("/"), QString::fromUtf8("baked.ntpz"), &saved)) {
+            return std::string();
+        }
+
+        return dir.path().toStdString() + "/baked.ntpz";
+    }
+
     std::string writeImage(const QTemporaryDir& dir) const
     {
         const std::string path = dir.path().toStdString() + "/IMG_0001.png";
@@ -699,6 +720,43 @@ TEST_F(TakeFixture, CreateTakeFromTemplateRepointsThePlaceholderRead)
     ASSERT_EQ(1u, outputs.size());
     EXPECT_EQ(std::string("web"), dynamic_cast<KnobString*>(outputs.front()->getKnobByName("purpose").get())->getValue());
     EXPECT_EQ(0u, nodesOf(PLUGINID_NATRON_VIEWER).size());
+}
+
+TEST_F(TakeFixture, CreateTakeFromABakedTakeTemplateRepointsItsBakeWrite)
+{
+    QTemporaryDir dirA;
+    QTemporaryDir dirB;
+    ASSERT_TRUE(dirA.isValid() && dirB.isValid());
+    const std::string imageA = copyRawFixture(dirA);
+    const std::string imageB = copyRawFixture(dirB);
+    const std::string templatePath = saveRawTakeTemplate(dirA, imageA);
+    ASSERT_NE(std::string(), templatePath);
+
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(imageB, "bw", templatePath, &created));
+    EXPECT_EQ(imageB + ".bw.v001.ntpz", created.format());
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+    const NodesList reads = readers();
+    ASSERT_EQ(1u, reads.size());
+    EXPECT_EQ(imageB, readerFile(reads.front()));
+    EXPECT_EQ(imageB + ".bw.v001.develop.exr", bakeFileIn(getApp()));
+}
+
+TEST_F(TakeFixture, TakeGraphFromABakedTakeTemplateNeverNamesTheTemplatesBake)
+{
+    QTemporaryDir dirA;
+    QTemporaryDir dirB;
+    ASSERT_TRUE(dirA.isValid() && dirB.isValid());
+    const std::string imageA = copyRawFixture(dirA);
+    const std::string imageB = copyRawFixture(dirB);
+    const std::string templatePath = saveRawTakeTemplate(dirA, imageA);
+    ASSERT_NE(std::string(), templatePath);
+
+    ASSERT_EQ(std::string(), buildTakeGraph(getApp(), imageB, templatePath));
+    const NodesList reads = readers();
+    ASSERT_EQ(1u, reads.size());
+    EXPECT_EQ(imageB, readerFile(reads.front()));
+    EXPECT_EQ(imageB + ".v001.develop.exr", bakeFileIn(getApp()));
 }
 
 TEST_F(TakeFixture, OpenVersionUpAndSaveAsTake)

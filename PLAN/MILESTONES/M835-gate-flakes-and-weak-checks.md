@@ -12,6 +12,7 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
 - `Tests/gui/m114_rebuild_undo.py`'s 9 of 40 failures.
 - `Tests/gui/m362_geometry_operators_ii.py`'s GeoToUSD false failure, by exposing the persistent message's type to Python.
 - `RotoPaintDirectCompositeTest` hanging in a remote gate (`Tests/RotoPaintDirectComposite_Test.cpp`), the lost logs, and the ctest timeout and stall-dump path that should have contained it.
+- `USDRenderViewerRefineTest` reading a refine pass at 61 of 64 samples (2026-12-09T14:45:00Z, found in M446 - MaterialX Builder Nodes' PR CI and gate).
 
 **Out:**
 - The MoonRay engine hangs (`VolumeRenderMoonRay.AnRgbEmissionFieldGlows`, `USDRenderMoonRaySubdivisionTest.ADicingCameraThatMissesTheMeshCoarsensIt`, `USDRenderMoonRayDeepTest.DeepMaxSamplesCapsEveryPixel`); they are a separate family and a separate milestone.
@@ -134,7 +135,23 @@ Seven gate failures and weak checks that surfaced on remote gates and in reviews
 
 **Phase 835.7 gate:** the repeats above on release and debug, zero FAILED lines and no ctest timeout; the stall-log check from T1 still passes.
 
-**Verification gate:** every phase's repeat or GUI gate green with zero `FAILED`/`FAIL` lines counted (not PASSED) and no `RotoPaintDirectCompositeTest` hang or timeout in the repeat, and a final full remote gate (`build.sh --tests --gui` with the changed GUI scripts) that stays green; PR CI (debug, release) green.
+## Phase 835.8: Viewer refine pass read short
+
+- [ ] M835.P8.T1 — Find why a refine pass is read before its last samples land
+  - files: `Tests/Scene/USDRender_Test.cpp` (`USDRenderViewerRefineTest`, `kRefineSamples` ~4607, `AViewerRequestTakesPartialPassesUntilTheFinalSamples` ~4756, `AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass` ~4794, the failing check ~4277 in the M446 run), the progressive refine path the test drives (find it from `refinementProgress()`)
+  - approach: from the 2026-12-09T14:45:00Z inbox entry. In M446 - MaterialX Builder Nodes' PR CI (run 48292561898, debug) `refinementProgress().samples` was 61 where `kRefineSamples` is 64; M446's gate 48238947548 failed `AViewerRequestTakesPartialPassesUntilTheFinalSamples`. Both passed when ctest reran them, and M446 does not touch progressive rendering, so the final pass seems to be reported or cached before its last samples land. Separate the candidates: the test reading progress before the final pass completes (a wait on the wrong signal), the product marking a pass final early, or a progress counter updated after the image is published. Check M846 - USDRender Refine Stale Owner Fix's file first in case it is the same race. Reproduce with `--repeat-test USDRenderViewerRefine:30` on the debug preset with the box loaded, logging per pass the samples reported and when the image is published. Record the cause, and whether the product or the test is wrong, in Decisions.
+  - verify: a Decisions entry names the cause with the evidence (repeat counts, the logged pass sequence of a failing iteration).
+  - size: L
+
+- [ ] M835.P8.T2 — Fix the early final-pass read
+  - files: as T1's finding: the refine path or `Tests/Scene/USDRender_Test.cpp`
+  - approach: fix the cause T1 found. If the product publishes a pass as final before its samples are all in, fix the product and add a regression check that a pass reported as final always carries `kRefineSamples`; if the test waits on the wrong signal, wait on the final pass's completion, never on a timeout or by relaxing the sample count.
+  - verify: `--repeat-test USDRenderViewerRefine:30` on the release and debug presets with the box loaded ends with zero `FAILED` lines.
+  - size: M
+
+**Phase 835.8 gate:** the repeats above, zero FAILED lines.
+
+**Verification gate:** every phase's repeat or GUI gate green with zero `FAILED`/`FAIL` lines counted (not PASSED) and no `RotoPaintDirectCompositeTest` hang or timeout in the repeat, `USDRenderViewerRefine` green on its repeats, and a final full remote gate (`build.sh --tests --gui` with the changed GUI scripts) that stays green; PR CI (debug, release) green.
 
 ## Decisions
 

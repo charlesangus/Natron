@@ -1776,3 +1776,11 @@ User decision in M806 - ncnn Flow Model Re-export: ship SEA-RAFT as ONNX only (O
 ### 2026-12-09T03:00:00Z — change-request
 - refs: M247
 - New milestone "Project User Pages In Graph Ops" (E14, Deps: M247). Project user knobs (M247 - Project User Knobs And Root) on pages other than the Variables page are invisible to the edit recorder and diff/replay ops: SnapshotDiff/ApplyOps only carry project variables, formats and layers, and `SetUserKnobsOp` is per node. A recorded edit that adds, removes, reorders or changes a project user page or its knobs does not replay. Add the op (or `SetUserKnobsOp` with an empty node id) across Serialization/Ops, its YAML, Engine/GraphEditRecorder and GraphOpApply, with a GraphEditReplay test that adds a project user page and knob.
+
+### 2026-12-09T14:45:00Z — change-request
+- refs: none
+- Flake (likely for M835 - Gate Flakes And Weak Checks): `USDRenderViewerRefineTest` stops a refine pass short. In M446 - MaterialX Builder Nodes' PR CI (run 48292561898, debug), `AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass` failed at `Tests/Scene/USDRender_Test.cpp:4277` (`refinementProgress().samples` 61 vs `kRefineSamples` 64). Earlier, M446's gate 48238947548 failed `AViewerRequestTakesPartialPassesUntilTheFinalSamples`. Both passed when ctest reran them, and M446 doesn't touch progressive rendering. The final pass seems to be read before its last samples land.
+
+### 2026-12-09T16:30:00Z — change-request
+- refs: none
+- `Tests/gui/m76_write.py` is broken on main. It fails at its first step, "[create-time save dialog] the Tab menu opens", against F26's gate AppImage (run 48168001386, main as of 2026-12-08; GUI run 48340572932) and against M861 - Photo Default Raw Take's build (48320354000; GUI runs 48339623254 and earlier). The script stops there, so none of its Write checks run. That includes the Render-button-under-Read-Back check, which M861 inverted to "enabled". Likely a Tab-menu or focus change in the harness or graph; fix the script so the Write checks run again.

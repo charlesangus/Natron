@@ -21,8 +21,8 @@ import guitest as gt
 from guitest import check
 import knob_edit_common as cm
 
-from PySide6.QtCore import QMetaObject, QPoint
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QTabWidget
+from PySide6.QtCore import QMetaObject, QPoint, QRect
+from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLabel, QLineEdit, QTabWidget
 import shiboken6
 
 PROJ = "project"
@@ -91,8 +91,38 @@ def parent_of(knob):
     return parent.getScriptName() if parent is not None else None
 
 
+def python_app():
+    # natron.getInstance() wraps the app in a new App each call; the project's parameters are
+    # declared as attributes of the app<N> object in the main module only.
+    import __main__
+    return getattr(__main__, "app%d" % (cm.natron_app().getAppID() + 1), None)
+
+
 def is_python_attribute(knob):
-    return getattr(cm.natron_app(), knob, None) is not None
+    app = python_app()
+    return app is not None and getattr(app, knob, None) is not None
+
+
+def variables_frame():
+    p = project_panel()
+    if p is None:
+        return None
+    frames = [f for f in p.findChildren(QFrame, "RFVGroupFrame") if shiboken6.isValid(f) and f.isVisible()]
+    return frames[0] if len(frames) == 1 else None
+
+
+def row_of(frame, knob):
+    """The rectangle, in the frame's parent's coordinates, of the row showing knob's label."""
+    k = project_param(PROJ, knob)
+    host = frame.parentWidget()
+    if k is None or host is None:
+        return None
+    text = k.getLabel()
+    for w in host.findChildren(QLabel) + host.findChildren(QAbstractButton):
+        if shiboken6.isValid(w) and w.isVisible() and cm.plain_text(w.text()) == text:
+            row = w.parentWidget() if w.parentWidget() is not host else w
+            return QRect(row.mapTo(host, QPoint(0, 0)), row.size())
+    return None
 
 
 def has_tab(text):
@@ -127,6 +157,8 @@ def steps():
     gt.shot("m247_project_edit_mode.png")
 
     gt.section("variables page")
+    gt.require(python_app() is not None, "the app object is a global of the main module")
+    check(not is_python_attribute("string1"), "app.string1 is not declared before the add")
     gt.require(show_tab(VARIABLES_TAB), "the Variables tab is shown")
     yield ("sleep", 300)
     check(cm.overlay(PROJ) is not None, "the Variables page is editable in edit mode")
@@ -167,6 +199,17 @@ def steps():
     check(cm.child_names(PROJ, VARIABLES_GROUP) == ["string1", "float1"],
           "the group holds the two variables (%r)" % cm.child_names(PROJ, VARIABLES_GROUP))
     yield ("sleep", 300)
+    frame = variables_frame()
+    check(frame is not None, "the Variables group is drawn as one framed section")
+    if frame is not None:
+        inside = row_of(frame, "string1")
+        check(inside is not None and frame.geometry().contains(inside.center()) and
+              frame.geometry().top() <= inside.top() and inside.bottom() <= frame.geometry().bottom(),
+              "the variable's row lies inside the frame (%r in %r)" % (inside, frame.geometry()))
+        for knob in ("button1", "bool1"):
+            outside = row_of(frame, knob)
+            check(outside is not None and not frame.geometry().intersects(outside),
+                  "the ordinary knob %s lies outside the frame (%r, frame %r)" % (knob, outside, frame.geometry()))
     gt.shot("m247_project_variables_page.png")
 
     for knob in ("bool1", "button1", "float1", "string1"):

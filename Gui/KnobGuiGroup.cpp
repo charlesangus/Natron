@@ -31,16 +31,20 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
+#include <QColorDialog>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHeaderView>
+#include <QPainter>
+#include <QPen>
+#include <QScrollArea>
 #include <QStyle>
-#include <QColorDialog>
+#include <QTimer>
 #include <QToolTip>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
-#include <QHeaderView>
-#include <QApplication>
-#include <QScrollArea>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QKeyEvent>
@@ -84,6 +88,119 @@ CLANG_DIAG_ON(uninitialized)
 NATRON_NAMESPACE_ENTER
 using std::make_pair;
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+void
+uniteRowWidgets(const KnobGui& gui,
+                const QWidget* host,
+                QRect* rows)
+{
+    const QWidget* widgets[] = { gui.getLabelContainer(), gui.getFieldContainer(), gui.getFullWidthRowWidget() };
+    for (std::size_t i = 0; i < sizeof(widgets) / sizeof(widgets[0]); ++i) {
+        if (widgets[i] && (widgets[i]->parentWidget() == host) && widgets[i]->isVisibleTo(host)) {
+            *rows |= widgets[i]->geometry();
+        }
+    }
+    const KnobGuiGroup* isGroup = dynamic_cast<const KnobGuiGroup*>(&gui);
+    if (!isGroup || !isGroup->isChecked()) {
+        return;
+    }
+    const std::list<KnobGuiWPtr>& children = isGroup->getChildren();
+    for (std::list<KnobGuiWPtr>::const_iterator it = children.begin(); it != children.end(); ++it) {
+        KnobGuiPtr child = it->lock();
+        if (child) {
+            uniteRowWidgets(*child, host, rows);
+        }
+    }
+}
+
+// A group's rows sit in the page's grid next to the page's other rows, so the frame that sets a
+// variables group apart is a widget behind them that follows their geometry.
+class RFVGroupFrame
+    : public QFrame {
+public:
+    RFVGroupFrame(const KnobGuiPtr& group,
+                  QWidget* host)
+        : QFrame(host)
+        , _group(group)
+        , _pending(false)
+    {
+        setObjectName(QString::fromUtf8("RFVGroupFrame"));
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFocusPolicy(Qt::NoFocus);
+        host->installEventFilter(this);
+        lower();
+        hide();
+        scheduleUpdate();
+    }
+
+private:
+    void scheduleUpdate()
+    {
+        if (_pending) {
+            return;
+        }
+        _pending = true;
+        QTimer::singleShot(0, this, [this]() {
+            _pending = false;
+            followRows();
+        });
+    }
+
+    void followRows()
+    {
+        QWidget* host = parentWidget();
+        KnobGuiPtr group = _group.lock();
+        QRect rows;
+        if (host && group) {
+            uniteRowWidgets(*group, host, &rows);
+        }
+        if (!rows.isValid()) {
+            if (!isHidden()) {
+                hide();
+            }
+
+            return;
+        }
+        const int inset = TO_DPIX(2);
+        setGeometry(QRect(inset, rows.top(), std::max(0, host->width() - 2 * inset), rows.height()));
+        if (isHidden()) {
+            show();
+        }
+        lower();
+    }
+
+    virtual bool eventFilter(QObject* watched,
+                             QEvent* event) OVERRIDE FINAL
+    {
+        if (watched == parentWidget()) {
+            const QEvent::Type type = event->type();
+            if ((type == QEvent::Resize) || (type == QEvent::LayoutRequest) || (type == QEvent::Show)) {
+                scheduleUpdate();
+            }
+        }
+
+        return false;
+    }
+
+    virtual void paintEvent(QPaintEvent* /*e*/) OVERRIDE FINAL
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        QColor border = palette().color(QPalette::Highlight);
+        QColor fill = border;
+        border.setAlpha(170);
+        fill.setAlpha(28);
+        p.setPen(QPen(border, 1));
+        p.setBrush(fill);
+        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+    }
+
+    KnobGuiWPtr _group;
+    bool _pending;
+};
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 //=============================GROUP_KNOB_GUI===================================
 
@@ -97,11 +214,15 @@ KnobGuiGroup::KnobGuiGroup(KnobIPtr knob,
     , _tabGroup(0)
     , _childrenEnableApplied(false)
     , _knob(std::dynamic_pointer_cast<KnobGroup>(knob))
+    , _sectionFrame()
 {
 }
 
 KnobGuiGroup::~KnobGuiGroup()
 {
+    if (_sectionFrame) {
+        _sectionFrame->deleteLater();
+    }
 }
 
 TabGroup*
@@ -128,6 +249,9 @@ KnobGuiGroup::removeSpecificGui()
 {
     if (_button) {
         _button->deleteLater();
+    }
+    if (_sectionFrame) {
+        _sectionFrame->deleteLater();
     }
 }
 
@@ -170,6 +294,11 @@ KnobGuiGroup::createWidget(QHBoxLayout* layout)
     _button->setChecked(_checked);
     QObject::connect( _button, SIGNAL(checked(bool)), this, SLOT(onCheckboxChecked(bool)) );
     layout->addWidget(_button);
+
+    QWidget* host = layout->parentWidget() ? layout->parentWidget()->parentWidget() : 0;
+    if (knob->isRFVGroup() && !knob->isTab() && host && !_sectionFrame) {
+        _sectionFrame = new RFVGroupFrame(shared_from_this(), host);
+    }
 }
 
 void

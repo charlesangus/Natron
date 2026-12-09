@@ -360,7 +360,14 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
     }
 
     userPagesToSerialization(&serialization->userPages);
-    serialization->pagesOrder = getKnobPagesOrder(*this);
+    // Every project has the Variables page and its group, so while they hold nothing the file
+    // leaves them out and keeps the built-in page order implicit.
+    serialization->userPages.remove_if([](const Serialization::GroupKnobSerialization& page) {
+        return (page.name == kProjectParamRFVPage) && (page.children.size() == 1) && page.children.front().isGroup && (page.children.front().group.name == kProjectParamRFVVariables) && page.children.front().group.children.empty();
+    });
+    if (!serialization->userPages.empty()) {
+        serialization->pagesOrder = getKnobPagesOrder(*this);
+    }
 
     serialization->timelineCurrentTime = currentFrame();
     serialization->creationDate = getProjectCreationTime();

@@ -426,8 +426,10 @@ private:
         if (selected == page) {
             paintSelectionFrame(p, rect(), false);
         }
+        // A pinned user knob, such as the variables group, keeps its look: only a plug-in's own
+        // rows are dimmed.
         for (std::size_t i = 0; i < rs.size(); ++i) {
-            if (!rs[i].knob->isUserKnob() || isPinnedKnob(rs[i].knob)) {
+            if (!rs[i].knob->isUserKnob()) {
                 p.fillRect(rs[i].rect, QColor(30, 30, 30, 140));
             }
         }

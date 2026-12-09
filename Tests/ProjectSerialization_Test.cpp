@@ -1395,3 +1395,59 @@ TEST_F(BaseTest, ProjectVariablesPageSavesItsVariablesAndOrdinaryKnobs)
     project->reset(false, true);
     EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
 }
+
+TEST_F(BaseTest, EmptyVariablesPageIsLeftOutOfTheSave)
+{
+    ProjectPtr project = getApp()->getProject();
+    KnobGroupPtr group = project->getRFVGroup();
+    ASSERT_TRUE(group != nullptr);
+    KnobPagePtr variablesPage = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName(kProjectParamRFVPage));
+    ASSERT_TRUE(variablesPage != nullptr);
+    ASSERT_TRUE(group->getChildren().empty());
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString emptyName = QString::fromUtf8("project-no-variables.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, emptyName, &savedFilePath));
+    {
+        const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
+        EXPECT_TRUE(saved.userPages.empty());
+        EXPECT_TRUE(saved.pagesOrder.empty());
+    }
+
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, emptyName));
+    EXPECT_TRUE(project->getRFVGroup() == group);
+    EXPECT_TRUE(project->getKnobByName(kProjectParamRFVPage) == variablesPage);
+    EXPECT_TRUE(group->getParentKnob() == variablesPage);
+    EXPECT_TRUE(group->getChildren().empty());
+
+    KnobStringPtr shot = project->createStringKnob("rfvShot", "Shot");
+    ASSERT_TRUE(shot != nullptr);
+    ASSERT_TRUE(group->addKnob(shot));
+    shot->setValue("sh010");
+    shot.reset();
+
+    const QString oneName = QString::fromUtf8("project-one-variable.ntpz");
+    ASSERT_TRUE(project->saveProject(dirPath, oneName, &savedFilePath));
+    {
+        const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
+        ASSERT_EQ((std::size_t)1, saved.userPages.size());
+        EXPECT_EQ(std::string(kProjectParamRFVPage), saved.userPages.front().name);
+        EXPECT_FALSE(saved.pagesOrder.empty());
+    }
+
+    project->reset(false, true);
+    EXPECT_FALSE(project->getKnobByName("rfvShot"));
+    ASSERT_TRUE(project->loadProject(dirPath, oneName));
+    EXPECT_TRUE(project->getRFVGroup() == group);
+    KnobString* shot2 = dynamic_cast<KnobString*>(project->getKnobByName("rfvShot").get());
+    ASSERT_TRUE(shot2 != NULL);
+    EXPECT_TRUE(shot2->getParentKnob() == group);
+    EXPECT_EQ(std::string("sh010"), shot2->getValue());
+
+    project->reset(false, true);
+    EXPECT_TRUE(group->getChildren().empty());
+}

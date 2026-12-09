@@ -33,7 +33,9 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QFrame>
 #include <QObject>
+#include <QPointer>
 #include <QStyledItemDelegate>
 #include <QTextEdit>
 CLANG_DIAG_ON(deprecated)
@@ -117,6 +119,7 @@ private:
     bool _childrenEnableApplied;
     //enabled too
     KnobGroupWPtr _knob;
+    QPointer<QFrame> _sectionFrame;
 };
 
 NATRON_NAMESPACE_EXIT

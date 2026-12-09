@@ -149,6 +149,15 @@ struct Channel {
     std::optional<std::chrono::steady_clock::time_point> waitingSince;
     // Composes skip the subscriber, owing it the pages instead, until it takes something again.
     bool lagging = false;
+    // The pages of the current stroke, per texture, that a device delivery taken without failing
+    // carried.
+    std::map<std::string, std::set<PageKey>> shown;
+    // The pages, per texture, whose ended stroke's last texels a device delivery taken without
+    // failing carried: a host rewrite of them would show nothing new.
+    std::map<std::string, std::set<PageKey>> settled;
+    // endStroke() kept onDevice, the stroke's last delivery: the subscriber forgets the node once it
+    // takes it.
+    bool forgetAfter = false;
 
     void forgetSemaphores()
     {
@@ -170,7 +179,7 @@ struct Channel {
     bool holdsDelivery() const
     {
 #ifdef NATRON_HAVE_GPU
-        if (onDevice || (lagging && !owed.empty())) {
+        if (onDevice || forgetAfter || (lagging && !owed.empty())) {
             return true;
         }
 #endif
@@ -267,6 +276,45 @@ struct Lease {
     std::shared_lock<std::shared_mutex> lock;
     std::shared_ptr<Semaphores> semaphores;
 };
+
+// Whether the subscriber has every page rect covers settled, for each target of rect's tile it wants.
+bool
+settledFor(const Subscriber& subscriber,
+           const Channel& channel,
+           const LivePaintFeed::ComposedRect& rect,
+           const LivePaintFeed::Targets& targets)
+{
+    const LivePaintFeed::Targets::const_iterator found = targets.find(std::make_pair(rect.tile, rect.plane));
+    if ((found == targets.end()) || (rect.x < 0) || (rect.y < 0) || (rect.width <= 0) || (rect.height <= 0)) {
+        return false;
+    }
+    constexpr int page = gpu::GpuTexelPaint::kPageSize;
+    bool any = false;
+    for (const LivePaintFeed::Target& target : found->second) {
+        if (!subscriber.wants(target.uri)) {
+            continue;
+        }
+        any = true;
+        const std::map<std::string, std::set<PageKey>>::const_iterator pages = channel.settled.find(target.uri);
+        if (pages == channel.settled.end()) {
+            return false;
+        }
+        for (int py = rect.y / page; py * page < rect.y + rect.height; ++py) {
+            for (int px = rect.x / page; px * page < rect.x + rect.width; ++px) {
+                PageKey key;
+                key.tile = rect.tile;
+                key.plane = rect.plane;
+                key.px = px;
+                key.py = py;
+                if (!pages->second.count(key)) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    return any;
+}
 #endif
 } // anonymous namespace
 
@@ -326,6 +374,11 @@ struct LivePaintFeed::Implementation {
             if (dropChannels) {
                 entry.second.channels.erase(channel);
             } else {
+#ifdef NATRON_HAVE_GPU
+                if (channel->second.forgetAfter) {
+                    continue;
+                }
+#endif
                 channel->second.owed.clear();
 #ifdef NATRON_HAVE_GPU
                 channel->second.onDevice.reset();
@@ -414,8 +467,13 @@ LivePaintFeed::publish(const Node* node,
                        gpu::GpuTexelPaint& paint,
                        const gpu::GpuTexelPaint::Compose& request,
                        const Targets& targets,
-                       std::vector<ComposedRect>* rects)
+                       std::vector<ComposedRect>* rects,
+                       bool last,
+                       HandOff* handOff)
 {
+    HandOff ignored = HandOff::none;
+    HandOff& outcome = handOff ? *handOff : ignored;
+    outcome = HandOff::none;
     std::shared_ptr<NodeState> state;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
@@ -490,7 +548,7 @@ LivePaintFeed::publish(const Node* node,
             }
             plans.push_back(plan);
         }
-        if (!rects && (plans.empty() || (behind && !ready))) {
+        if (!rects && (plans.empty() || (behind && !ready && !last))) {
             const std::vector<PageKey> pages = request.pages.empty() ? paint.dirtyPages() : std::vector<PageKey>(request.pages.begin(), request.pages.end());
             state->stroke.insert(pages.begin(), pages.end());
             for (const std::pair<int, Channel*>& entry : channels) {
@@ -502,6 +560,7 @@ LivePaintFeed::publish(const Node* node,
                 }
             }
             state->deferred = state->deferred || !plans.empty();
+            outcome = !plans.empty() ? HandOff::deferred : (skipped.empty() ? HandOff::none : HandOff::skipped);
 
             return {};
         }
@@ -544,6 +603,9 @@ LivePaintFeed::publish(const Node* node,
     std::vector<ComposedRect> local;
     std::vector<ComposedRect>& composed = rects ? *rects : local;
     const gpu::GpuStatus s = paint.compose(compose, composed);
+    if (s && !plans.empty()) {
+        outcome = HandOff::composed;
+    }
     std::shared_ptr<std::vector<float>> texels;
     if (s && host && !composed.empty()) {
         texels = std::make_shared<std::vector<float>>();
@@ -731,7 +793,8 @@ void
 LivePaintFeed::publishHost(const Node* node,
                            const std::vector<ComposedRect>& rects,
                            std::shared_ptr<const std::vector<float>> texels,
-                           const Targets& targets)
+                           const Targets& targets,
+                           bool unlessShown)
 {
     if (!texels || rects.empty()) {
         return;
@@ -742,10 +805,25 @@ LivePaintFeed::publishHost(const Node* node,
         const std::shared_ptr<NodeState> state = _imp->nodeState(node);
         for (const std::pair<int, Channel*>& entry : _imp->channelsFor(node, *state, targets)) {
             const Subscriber& subscriber = _imp->subscribers[entry.first];
+            std::vector<ComposedRect> unshown;
+#ifdef NATRON_HAVE_GPU
+            if (unlessShown) {
+                for (const ComposedRect& rect : rects) {
+                    if (!settledFor(subscriber, *entry.second, rect, targets)) {
+                        unshown.push_back(rect);
+                    }
+                }
+                if (unshown.empty()) {
+                    continue;
+                }
+            }
+#else
+            (void)unlessShown;
+#endif
             Delivery delivery;
             delivery.node = node;
             delivery.host = texels;
-            delivery.uploads = uploadsFor(subscriber, rects, targets);
+            delivery.uploads = uploadsFor(subscriber, unshown.empty() ? rects : unshown, targets);
             if (delivery.uploads.empty()) {
                 continue;
             }
@@ -771,7 +849,40 @@ LivePaintFeed::endStroke(const Node* node)
             state->second->deferred = false;
         }
         _imp->drains.erase(node);
-        notify = _imp->askToForget(node, false);
+#ifdef NATRON_HAVE_GPU
+        for (auto& subscriber : _imp->subscribers) {
+            const std::map<const Node*, Channel>::iterator found = subscriber.second.channels.find(node);
+            if (found == subscriber.second.channels.end()) {
+                continue;
+            }
+            Channel& channel = found->second;
+            // What it has yet to show of the stroke settles nothing, an earlier stroke's texels there
+            // included.
+            std::set<PageKey> unshown = channel.owed;
+            if (channel.onDevice) {
+                unshown.insert(channel.onDevice->pages.begin(), channel.onDevice->pages.end());
+            }
+            for (auto& pages : channel.shown) {
+                channel.settled[pages.first].insert(pages.second.begin(), pages.second.end());
+            }
+            channel.shown.clear();
+            for (auto& pages : channel.settled) {
+                for (const PageKey& key : unshown) {
+                    pages.second.erase(key);
+                }
+            }
+            if (channel.onDevice && !channel.lagging) {
+                channel.onDevice->lastOfStroke = true;
+                channel.forgetAfter = true;
+                channel.owed.clear();
+                if (subscriber.second.gate) {
+                    notify.push_back(subscriber.second.gate);
+                }
+            }
+        }
+#endif
+        const std::vector<std::shared_ptr<Gate>> forgetting = _imp->askToForget(node, false);
+        notify.insert(notify.end(), forgetting.begin(), forgetting.end());
     }
     // So that a viewport lets its imports go without waiting for its next frame.
     callGates(notify);
@@ -849,6 +960,8 @@ LivePaintFeed::consume(int subscriber,
     };
     std::vector<const Node*> nodes;
     std::set<const Node*> forgets;
+    // The nodes whose ended stroke's last delivery the subscriber took, forgotten after it.
+    std::vector<const Node*> forgetsAfter;
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         const std::map<int, Subscriber>::iterator found = _imp->subscribers.find(subscriber);
@@ -976,6 +1089,12 @@ LivePaintFeed::consume(int subscriber,
                 channel->second.owed.insert(delivery.pages.begin(), delivery.pages.end());
             }
 #ifdef NATRON_HAVE_GPU
+            if (delivery.path && !consumed.failed) {
+                std::map<std::string, std::set<PageKey>>& into = delivery.lastOfStroke ? channel->second.settled : channel->second.shown;
+                for (const Upload& upload : delivery.uploads) {
+                    into[upload.uri].insert(delivery.pages.begin(), delivery.pages.end());
+                }
+            }
             const bool sameSemaphores = semaphores && (channel->second.semaphores == semaphores);
             if (consumed.failed) {
                 if (sameSemaphores) {
@@ -990,6 +1109,23 @@ LivePaintFeed::consume(int subscriber,
                 }
             }
 #endif
+        }
+#ifdef NATRON_HAVE_GPU
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        const std::map<int, Subscriber>::iterator found = _imp->subscribers.find(subscriber);
+        if (found == _imp->subscribers.end()) {
+            return;
+        }
+        const std::map<const Node*, Channel>::iterator channel = found->second.channels.find(node);
+        if ((channel != found->second.channels.end()) && channel->second.forgetAfter && !channel->second.onDevice) {
+            channel->second.forgetAfter = false;
+            forgetsAfter.push_back(node);
+        }
+#endif
+    }
+    if (forget) {
+        for (const Node* node : forgetsAfter) {
+            forget(node);
         }
     }
 } // LivePaintFeed::consume

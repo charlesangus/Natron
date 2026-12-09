@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -43,6 +44,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -477,9 +479,38 @@ struct PaintPhaseCounters {
     std::atomic<quint64> pagesReadBack { 0 };
     std::atomic<quint64> composeAroundPagesRead { 0 };
     std::atomic<quint64> surfaceChunks { 0 };
+    std::atomic<quint64> evaluateNs { 0 };
+    std::atomic<quint64> syncHeldNs { 0 };
+    std::atomic<quint64> handOffNs { 0 };
+    std::atomic<quint64> firstPaintQueuedAtNs { 0 };
+    std::atomic<quint64> firstPaintStartedAtNs { 0 };
+    std::atomic<quint64> firstPaintSubmittedAtNs { 0 };
+    std::atomic<int> firstHandOff { 0 };
+    std::atomic<quint64> finalPaintQueuedAtNs { 0 };
+    std::atomic<quint64> finalPaintStartedAtNs { 0 };
+    std::atomic<quint64> finalPaintEndedAtNs { 0 };
+    std::atomic<quint64> finalEvaluateNs { 0 };
+    std::atomic<quint64> finalLayHostNs { 0 };
+    std::atomic<quint64> finalLayDeviceNs { 0 };
+    std::atomic<quint64> finalSyncHeldNs { 0 };
+    std::atomic<quint64> finalComposeNs { 0 };
+    std::atomic<quint64> syncStartedAtNs { 0 };
+    std::atomic<quint64> syncLandedAtNs { 0 };
+    std::atomic<quint64> syncRewrittenAtNs { 0 };
+    std::atomic<quint64> syncPublishHostNs { 0 };
+    std::atomic<quint64> trimStartedAtNs { 0 };
+    std::atomic<quint64> trimEndedAtNs { 0 };
+    std::atomic<quint64> paintIdleAtNs { 0 };
     std::mutex fallbacksMutex;
     std::map<std::string, quint64> gpuDabFallbacks;
 };
+
+// Now, in steady-clock nanoseconds since its epoch, as the viewports time strokes.
+quint64
+steadyNowNs()
+{
+    return (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 PaintPhaseCounters&
 paintPhaseCounters()
@@ -528,6 +559,28 @@ TexturePaintBase::getPaintPhaseStats()
     stats.pagesReadBack = counters.pagesReadBack.load();
     stats.composeAroundPagesRead = counters.composeAroundPagesRead.load();
     stats.surfaceChunks = counters.surfaceChunks.load();
+    stats.firstPaintQueuedAtNs = counters.firstPaintQueuedAtNs.load();
+    stats.firstPaintStartedAtNs = counters.firstPaintStartedAtNs.load();
+    stats.firstPaintSubmittedAtNs = counters.firstPaintSubmittedAtNs.load();
+    stats.firstHandOff = counters.firstHandOff.load();
+    stats.finalPaintQueuedAtNs = counters.finalPaintQueuedAtNs.load();
+    stats.finalPaintStartedAtNs = counters.finalPaintStartedAtNs.load();
+    stats.finalPaintEndedAtNs = counters.finalPaintEndedAtNs.load();
+    stats.finalEvaluateNs = counters.finalEvaluateNs.load();
+    stats.finalLayHostNs = counters.finalLayHostNs.load();
+    stats.finalLayDeviceNs = counters.finalLayDeviceNs.load();
+    stats.finalSyncHeldNs = counters.finalSyncHeldNs.load();
+    stats.finalComposeNs = counters.finalComposeNs.load();
+    stats.syncStartedAtNs = counters.syncStartedAtNs.load();
+    stats.syncLandedAtNs = counters.syncLandedAtNs.load();
+    stats.syncRewrittenAtNs = counters.syncRewrittenAtNs.load();
+    stats.syncPublishHostNs = counters.syncPublishHostNs.load();
+    const PaintMemory::BalanceStats balance = PaintMemory::balanceStats();
+    stats.balanceNs = balance.ns;
+    stats.balancePagesEvicted = balance.pagesEvicted;
+    stats.trimStartedAtNs = counters.trimStartedAtNs.load();
+    stats.trimEndedAtNs = counters.trimEndedAtNs.load();
+    stats.paintIdleAtNs = counters.paintIdleAtNs.load();
     {
         std::lock_guard<std::mutex> lock(counters.fallbacksMutex);
         stats.gpuDabFallbacks = counters.gpuDabFallbacks;
@@ -546,12 +599,24 @@ struct TexturePaintPenUpSyncs {
     // Bumped, under jobsMutex, by quitBackgroundWork() and the destructor, which stop the running jobs.
     std::atomic<quint64> stops { 0 };
 
+    struct Work {
+        std::shared_ptr<USDTexturePaintDirect> direct;
+        const Node* node = nullptr;
+        int untiledTile = 1001;
+        int delayMs = 0;
+    };
+    // A worker runs the syncs asked for under one stop count, in order, and ends with it.
     struct Job {
         std::thread thread;
-        // Set once the job has released all it holds; joining it then waits for nothing.
+        quint64 stops = 0;
+        // Under jobsMutex.
+        std::deque<std::unique_ptr<Work>> queue;
+        // Set, under jobsMutex, once the worker has released all it holds; joining it then waits
+        // for nothing.
         std::atomic<bool> done { false };
     };
     std::mutex jobsMutex;
+    std::condition_variable queued;
     std::list<Job> jobs;
 };
 
@@ -607,6 +672,7 @@ stopPenUpSyncJobs(TexturePaintPenUpSyncs& syncs)
 {
     std::lock_guard<std::mutex> lock(syncs.jobsMutex);
     ++syncs.stops;
+    syncs.queued.notify_all();
 }
 
 // Counts a pen-up's paint as a running sync, so that no render takes the pages it publishes
@@ -4226,6 +4292,8 @@ struct USDTexturePaintDirect {
     std::shared_ptr<TexelSplat::DeviceCache> device = std::make_shared<TexelSplat::DeviceCache>();
     // Whether the last hand-off composed a fill band, so read the pages around the paint.
     bool composeAround = true;
+    // The LivePaintFeed::HandOff of the last hand-off.
+    std::atomic<int> handOff { 0 };
     // The windows the last hand-off composed in, whose pages around are read.
     std::map<std::pair<int, int>, std::array<int, 4>> composeWindows;
     std::shared_ptr<const TexelSplat::Coverage> coverage;
@@ -4531,14 +4599,17 @@ feedTarget(const LiveTextureTarget& target)
  * Hands the colour texels the GPU laid into direct's pages since the last hand-off, composed on the
  * device as the node renders them, to the viewports showing node's frozen textures, and notes the
  * pages for the pen-up sync. The textures of a tile are composed alike: those not premultiplied as
- * the first is, or with another window, wait for the pen-up sync.
+ * the first is, or with another window, wait for the pen-up sync. The stroke's last hand-off, last,
+ * replaces a delivery a viewport has yet to take rather than waiting for it.
  **/
 void
 handOffDevicePaint(USDTexturePaintDirect& direct,
                    const Node* node,
                    int untiledTile,
-                   gpu::GpuTexelPaint& paint)
+                   gpu::GpuTexelPaint& paint,
+                   bool last)
 {
+    PhaseTimer phase(paintPhaseCounters().handOffNs);
     const std::vector<gpu::GpuTexelPaint::PageKey> dirty = paint.dirtyPages();
     // A publish the viewports deferred is owed to them even when nothing new was laid.
     if (dirty.empty() && !LivePaintFeed::instance().owes(node)) {
@@ -4595,7 +4666,9 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
         return TexelSplatDevice::readRows(keys, data, threads, nullptr, read, error);
     };
     // A failed hand-off leaves the pages owed to the viewports, and the pen-up sync rewrites them.
-    (void)LivePaintFeed::instance().publish(node, paint, request, targets, nullptr);
+    LivePaintFeed::HandOff handOff = LivePaintFeed::HandOff::none;
+    (void)LivePaintFeed::instance().publish(node, paint, request, targets, nullptr, last, &handOff);
+    direct.handOff = (int)handOff;
 } // handOffDevicePaint
 #endif // NATRON_HAVE_GPU
 
@@ -5146,7 +5219,11 @@ TexturePaintBase::paintDirect(USDTexturePaintDirect& direct,
     PhaseTimer phase(paintPhaseCounters().paintDirectNs);
     std::vector<RotoDrawableItemPtr> items;
     std::vector<U64> hashes;
-    const U64 strokes = getDirectStrokes(session, &items, &hashes);
+    U64 strokes = 0;
+    {
+        PhaseTimer evaluate(paintPhaseCounters().evaluateNs);
+        strokes = getDirectStrokes(session, &items, &hashes);
+    }
 
     std::lock_guard<std::mutex> lock(direct.mutex);
     if (!direct.prepared) {
@@ -5316,8 +5393,8 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         const KnobIntPtr outputTile = _outputTile.lock();
         const int untiledTile = outputTile ? outputTile->getValue() : 1001;
         USDTexturePaintDirect* const owner = &direct;
-        laidOnDevice = [owner, frozenNode, untiledTile](gpu::GpuTexelPaint& paint) {
-            handOffDevicePaint(*owner, frozenNode, untiledTile, paint);
+        laidOnDevice = [owner, frozenNode, untiledTile, holdPenUp](gpu::GpuTexelPaint& paint) {
+            handOffDevicePaint(*owner, frozenNode, untiledTile, paint, holdPenUp);
         };
         context.releasingDevice = [frozenNode]() {
             LivePaintFeed::instance().dropNode(frozenNode);
@@ -5335,7 +5412,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             const int untiledTile = outputTile ? outputTile->getValue() : 1001;
             USDTexturePaintDirect* const owner = &direct;
             undone.laidOnDevice = [owner, frozenNode, untiledTile](gpu::GpuTexelPaint& paint) {
-                handOffDevicePaint(*owner, frozenNode, untiledTile, paint);
+                handOffDevicePaint(*owner, frozenNode, untiledTile, paint, false);
             };
             undone.releasingDevice = [frozenNode]() {
                 LivePaintFeed::instance().dropNode(frozenNode);
@@ -5378,7 +5455,12 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         context.laidOnDevice = context.holdOnDevice ? laidOnDevice : nullptr;
 #endif
         TexelSplat::Stroke stroke;
-        if (directStrokeOf(*items[i], direct.time, channels, settledOnly, &stroke)) {
+        bool drawn = false;
+        {
+            PhaseTimer evaluate(paintPhaseCounters().evaluateNs);
+            drawn = directStrokeOf(*items[i], direct.time, channels, settledOnly, &stroke);
+        }
+        if (drawn) {
             if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, &entry.throughWarning, error)) {
                 return false;
             }
@@ -5464,7 +5546,11 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     }
 #ifdef NATRON_HAVE_GPU
     if (holdPenUp && handOff && !direct.laid.empty() && direct.laid.back().live) {
-        const TexelSplat::PageSyncPtr sync = direct.laid.back().live->syncHeld();
+        TexelSplat::PageSyncPtr sync;
+        {
+            PhaseTimer held(paintPhaseCounters().syncHeldNs);
+            sync = direct.laid.back().live->syncHeld();
+        }
         if (!sync) {
             // What the GPU could not hand over is laid again from the start, without it if it was lost.
             direct.replayOwed = true;
@@ -5665,10 +5751,23 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     if (_directQueued && (_directQueuedStops != _directStops.load())) {
         _directQueued = false;
     }
+    if (!final && !_directPenDown.load()) {
+        _directFirstPending = true;
+        paintPhaseCounters().firstPaintQueuedAtNs = steadyNowNs();
+    }
+    if (final) {
+        ++_directFinalRequests;
+        if (!_directFinal) {
+            paintPhaseCounters().finalPaintQueuedAtNs = steadyNowNs();
+        }
+    }
     if (_directQueued) {
-        const bool servable = !final && !_directFinal && _directRelease.expired() && (session.get() == _directQueuedSession) && (time == _directQueuedTime) && (view.value() == _directQueuedView);
-        if (servable) {
+        const bool same = _directRelease.expired() && (session.get() == _directQueuedSession) && (time == _directQueuedTime) && (view.value() == _directQueuedView);
+        if (!final && !_directFinal && same) {
             ++_directRepaintAsks;
+        } else if (final && !_directQueuedFinal && same && !_directRepaintClosed.load()) {
+            _directFinalAskedAt = _directFinalRequests;
+            _directFinalAsk = true;
         } else {
             _directRepaintClosed = true;
         }
@@ -5713,6 +5812,9 @@ TexturePaintBase::enqueueDirectPaint()
     }
     const bool final = _directFinal;
     _directFinal = false;
+    _directFinalAsk = false;
+    const bool first = _directFirstPending && !final;
+    _directFirstPending = false;
     // The closed session's last stroke settles in this paint or an earlier one, so that dropping
     // its samplers afterwards lays nothing again.
     const RotoLayerWPtr release = final ? _directRelease : RotoLayerWPtr();
@@ -5728,10 +5830,12 @@ TexturePaintBase::enqueueDirectPaint()
     USDTexturePaintBaker* const baker = getBaker();
     const quint64 stops = _directStops.load();
     const quint64 syncStops = _penUpSyncs->stops.load();
+    // Whether the work took up the stroke's final request.
+    const std::shared_ptr<std::atomic<bool>> tookFinal = std::make_shared<std::atomic<bool>>(false);
     USDTexturePaintBaker::Bake bake;
     bake.label = tr("Painting");
     bake.showsProgress = false;
-    bake.work = [weak, weakSession, time, view, failure, final, release, served, baker, stops, syncStops](USDTexturePaintBaker::Context& context) -> bool {
+    bake.work = [weak, weakSession, time, view, failure, final, first, release, served, tookFinal, baker, stops, syncStops](USDTexturePaintBaker::Context& context) -> bool {
         const std::shared_ptr<TexturePaintBase> self = weak.lock();
         if (!holdForBake(self, context)) {
             return false;
@@ -5753,22 +5857,63 @@ TexturePaintBase::enqueueDirectPaint()
             return false;
         }
         const std::shared_ptr<USDTexturePaintDirect> direct = self->findDirectPaint(layer, nullptr, self->getTextureTime(time), view);
-        const PenUpPainting penUp(final ? self->_penUpSyncs : std::shared_ptr<TexturePaintPenUpSyncs>());
+        std::optional<PenUpPainting> penUp;
+        if (final) {
+            penUp.emplace(self->_penUpSyncs);
+        }
+        PaintPhaseCounters& counters = paintPhaseCounters();
+        if (first) {
+            counters.firstPaintStartedAtNs = steadyNowNs();
+            direct->handOff = 0;
+        }
 
+        bool painting = final;
+        bool firstPaint = first;
         quint64 asked = self->_directRepaintAsks.load();
         for (;;) {
+            const quint64 evaluateNs = counters.evaluateNs.load();
+            const quint64 layHostNs = counters.gpuDabHostNs.load();
+            const quint64 layDeviceNs = counters.gpuDabDeviceNs.load();
+            const quint64 syncHeldNs = counters.syncHeldNs.load();
+            const quint64 handOffNs = counters.handOffNs.load();
+            if (painting) {
+                counters.finalPaintStartedAtNs = steadyNowNs();
+            }
             // Until the stroke ends, it stays open, so that the next paint lays only the dabs it gains.
-            if (!self->paintDirect(*direct, layer, nullptr, !final, cancelled, nullptr, failure.get(), final)) {
+            if (!self->paintDirect(*direct, layer, nullptr, !painting, cancelled, nullptr, failure.get(), painting)) {
                 return false;
             }
-            self->rewriteFrozenTextures(*direct, final);
-            if (final && direct->isSyncing()) {
+            if (firstPaint) {
+                counters.firstPaintSubmittedAtNs = steadyNowNs();
+                counters.firstHandOff = direct->handOff.load();
+                firstPaint = false;
+            }
+            self->rewriteFrozenTextures(*direct, painting);
+            if (painting && direct->isSyncing()) {
                 self->startPenUpSync(direct, syncStops);
+            }
+            if (painting) {
+                counters.finalEvaluateNs = counters.evaluateNs.load() - evaluateNs;
+                counters.finalLayHostNs = counters.gpuDabHostNs.load() - layHostNs;
+                counters.finalLayDeviceNs = counters.gpuDabDeviceNs.load() - layDeviceNs;
+                counters.finalSyncHeldNs = counters.syncHeldNs.load() - syncHeldNs;
+                counters.finalComposeNs = counters.handOffNs.load() - handOffNs;
+                counters.finalPaintEndedAtNs = steadyNowNs();
             }
             served->store(asked);
             // Another bake waiting on the baker, or a stroke that lands through the completion, ends the run.
+            const bool open = !painting && !self->_directRepaintClosed.load() && self->_strokeFrozen.load() && !context.cancelled() && (self->_directStops.load() == stops);
+            if (open && self->_directFinalAsk.exchange(false)) {
+                // Painted here, the pen-up's paint skips the completion's trip to the main thread
+                // and back.
+                tookFinal->store(true);
+                penUp.emplace(self->_penUpSyncs);
+                painting = true;
+                asked = self->_directRepaintAsks.load();
+                continue;
+            }
             const quint64 now = self->_directRepaintAsks.load();
-            if (final || (now == asked) || self->_directRepaintClosed.load() || !self->_strokeFrozen.load() || context.cancelled() || (self->_directStops.load() != stops) || (baker->getPendingCount() > 1)) {
+            if (!open || (now == asked) || (baker->getPendingCount() > 1)) {
                 break;
             }
             asked = now;
@@ -5779,12 +5924,18 @@ TexturePaintBase::enqueueDirectPaint()
 
         return true;
     };
-    bake.completion = [weak, failure, final, served](bool ok) {
+    bake.completion = [weak, failure, final, served, tookFinal](bool ok) {
         const std::shared_ptr<TexturePaintBase> self = weak.lock();
         if (!self) {
             return;
         }
         self->_directQueued = false;
+        const bool tookUp = tookFinal->load();
+        // A final request made after the one the work took up still paints.
+        if (ok && tookUp && (self->_directFinalRequests == self->_directFinalAskedAt)) {
+            self->_directFinal = false;
+        }
+        self->_directFinalAsk = false;
         // The paint took up every request made since it was queued.
         if (ok && !self->_directRepaintClosed.load() && (self->_directRepaintAsks.load() == served->load())) {
             self->_directDirty = false;
@@ -5800,7 +5951,7 @@ TexturePaintBase::enqueueDirectPaint()
             self->setPersistentMessage(eMessageTypeError, *failure);
         }
         if (ok) {
-            self->landDirectPaint(final);
+            self->landDirectPaint(final || tookUp);
         }
         if (again) {
             self->enqueueDirectPaint();
@@ -5809,8 +5960,12 @@ TexturePaintBase::enqueueDirectPaint()
             self->scheduleDirectCatchUp();
         }
         self->notePaintBusy();
+        if (ok && (final || tookUp) && !again) {
+            self->settlePaintIdle();
+        }
     };
     _directQueued = true;
+    _directQueuedFinal = final;
     _directQueuedStops = stops;
     _directQueuedSession = session.get();
     _directQueuedTime = time;
@@ -5869,8 +6024,9 @@ TexturePaintBase::landDirectPaint(bool final)
 namespace {
 /**
  * Rewrites the textures the store holds for node, frozen or pinned, where keys lie, from the pages
- * of after, handing the texels to the viewports showing them. False when stopped returned true
- * first; a null stopped never does.
+ * of after, handing the texels to the viewports showing them, with unlessShown only to those that
+ * have yet to show a stroke's last device delivery of them. False when stopped returned true first;
+ * a null stopped never does.
  **/
 bool
 rewriteHeldTextures(USDTexturePaintDirect& direct,
@@ -5878,7 +6034,8 @@ rewriteHeldTextures(USDTexturePaintDirect& direct,
                     const std::shared_ptr<const USDTexturePaintDirect::Published>& after,
                     const std::set<TexelPages::PageKey>& keys,
                     int untiledTile,
-                    const std::function<bool()>& stopped)
+                    const std::function<bool()>& stopped,
+                    bool unlessShown = false)
 {
     if (keys.empty()) {
         return true;
@@ -5926,7 +6083,8 @@ rewriteHeldTextures(USDTexturePaintDirect& direct,
         // The viewports showing a texture take what was written into it from host memory, as the
         // Readback rung does.
         const int at = tile.first;
-        const LiveTextureStore::Rewritten rewritten = [node, at](const LiveTextureTarget& target, const RectI& rect, const std::vector<float>& rgba) {
+        const LiveTextureStore::Rewritten rewritten = [node, at, unlessShown](const LiveTextureTarget& target, const RectI& rect, const std::vector<float>& rgba) {
+            PhaseTimer phase(paintPhaseCounters().syncPublishHostNs);
             LivePaintFeed::ComposedRect composed;
             composed.tile = at;
             composed.plane = 0;
@@ -5937,7 +6095,7 @@ rewriteHeldTextures(USDTexturePaintDirect& direct,
             composed.painted = { rect.x1, rect.y1, rect.x2, rect.y2 };
             LivePaintFeed::Targets targets;
             targets[std::make_pair(at, 0)].push_back(feedTarget(target));
-            LivePaintFeed::instance().publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, composed), std::make_shared<const std::vector<float>>(rgba), targets);
+            LivePaintFeed::instance().publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, composed), std::make_shared<const std::vector<float>>(rgba), targets, unlessShown);
         };
         for (const RectI& rect : tile.second) {
             if (stopped && stopped()) {
@@ -5978,6 +6136,7 @@ landPenUpSyncs(USDTexturePaintDirect& direct,
         direct.replayOwed = true;
         break;
     }
+    paintPhaseCounters().syncLandedAtNs = steadyNowNs();
     bool rewrite = false;
     TexelPages::Painted before;
     std::set<TexelPages::PageKey> handed;
@@ -6003,13 +6162,24 @@ landPenUpSyncs(USDTexturePaintDirect& direct,
     if (!rewrite || *lost || !node) {
         return true;
     }
-    std::set<TexelPages::PageKey> keys = changedPages(before, after->pages, direct.size);
+    // The viewports that took the stroke's last device delivery show its handed pages already.
+    std::set<TexelPages::PageKey> shown;
     for (const TexelPages::PageKey& key : handed) {
         if (isColourPage(key, direct.size)) {
+            shown.insert(key);
+        }
+    }
+    std::set<TexelPages::PageKey> keys;
+    for (const TexelPages::PageKey& key : changedPages(before, after->pages, direct.size)) {
+        if (!shown.count(key)) {
             keys.insert(key);
         }
     }
-    return rewriteHeldTextures(direct, node, after, keys, untiledTile, stopped);
+
+    const bool whole = rewriteHeldTextures(direct, node, after, shown, untiledTile, stopped, true) && rewriteHeldTextures(direct, node, after, keys, untiledTile, stopped);
+    paintPhaseCounters().syncRewrittenAtNs = steadyNowNs();
+
+    return whole;
 } // landPenUpSyncs
 } // namespace
 
@@ -7617,27 +7787,98 @@ TexturePaintBase::awaitPaintSync(const std::function<bool()>& aborted) const
     return true;
 }
 
+namespace {
+// A node's sync worker, until a stop. Each sync that landed is handed to onMain on the main thread:
+// whether the pages lost the paint and whether every rewrite was whole.
+void
+runPenUpSyncs(const std::shared_ptr<TexturePaintPenUpSyncs>& syncs,
+              TexturePaintPenUpSyncs::Job* job,
+              const std::function<void(bool lost, bool whole)>& onMain)
+{
+    // Kept from one sync to the next while they need about as much.
+    TexelSplat::PageSyncBuffers buffers;
+    const TexelSplat::PageSyncBuffersLent lent(buffers);
+    const quint64 at = job->stops;
+    const TexturePaintPenUpSyncs& counts = *syncs;
+    const std::function<bool()> stopped = [&counts, at]() -> bool {
+        return counts.stops.load() != at;
+    };
+    std::unique_lock<std::mutex> lock(syncs->jobsMutex);
+    for (;;) {
+        syncs->queued.wait(lock, [&]() { return !job->queue.empty() || stopped(); });
+        if (stopped()) {
+            break;
+        }
+        std::unique_ptr<TexturePaintPenUpSyncs::Work> work = std::move(job->queue.front());
+        job->queue.pop_front();
+        lock.unlock();
+        paintPhaseCounters().syncStartedAtNs = steadyNowNs();
+        const std::chrono::steady_clock::time_point until = std::chrono::steady_clock::now() + std::chrono::milliseconds(work->delayMs);
+        while (!stopped() && (std::chrono::steady_clock::now() < until)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        bool lost = false;
+        const bool landed = !stopped() && landPenUpSyncs(*work->direct, work->node, work->untiledTile, stopped, &lost);
+        // Released before the sync counts as ended, so that nothing waiting on it sees the paint
+        // still held.
+        work.reset();
+        const bool whole = endPenUpSync(*syncs);
+        if (buffers.texels.capacity() > 2 * buffers.texels.size()) {
+            std::vector<float>().swap(buffers.texels);
+            std::vector<std::uint8_t>().swap(buffers.laid);
+        }
+        QCoreApplication* qapp = QCoreApplication::instance();
+        if (qapp && landed) {
+            QMetaObject::invokeMethod(qapp, [onMain, lost, whole]() { onMain(lost, whole); }, Qt::QueuedConnection);
+        }
+        lock.lock();
+    }
+    std::deque<std::unique_ptr<TexturePaintPenUpSyncs::Work>> refused;
+    refused.swap(job->queue);
+    lock.unlock();
+    for (std::unique_ptr<TexturePaintPenUpSyncs::Work>& work : refused) {
+        work.reset();
+        (void)endPenUpSync(*syncs);
+    }
+    lock.lock();
+    job->done.store(true);
+}
+} // namespace
+
+void
+TexturePaintBase::landedPenUpSync(bool lost,
+                                  bool whole)
+{
+    // The stored textures lack what the pages lack, or what a rewrite skipped: the node moves to an
+    // address of its own.
+    if (lost || !whole) {
+        ++(lost ? liveAdoptCounters().syncLost : liveAdoptCounters().syncIncomplete);
+        forgetLiveTextureAddress();
+        incrHashAndEvaluate(true, false);
+    }
+    if (lost) {
+        scheduleDirectCatchUp();
+    }
+    pollPaintSynced();
+}
+
 void
 TexturePaintBase::startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& direct,
                                  quint64 stops)
 {
-    struct Work {
-        std::shared_ptr<TexturePaintPenUpSyncs> syncs;
-        std::shared_ptr<USDTexturePaintDirect> direct;
-        const Node* node = nullptr;
-        int untiledTile = 1001;
-        int delayMs = 0;
-        quint64 stops = 0;
-    };
     const KnobIntPtr outputTile = _outputTile.lock();
-    std::unique_ptr<Work> work(new Work);
-    work->syncs = _penUpSyncs;
+    std::unique_ptr<TexturePaintPenUpSyncs::Work> work(new TexturePaintPenUpSyncs::Work);
     work->direct = direct;
     work->node = _frozenNode.load();
     work->untiledTile = outputTile ? outputTile->getValue() : 1001;
     work->delayMs = gPenUpSyncDelayMs.load();
-    work->stops = stops;
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
+    const std::function<void(bool, bool)> onMain = [weak](bool lost, bool whole) {
+        if (const std::shared_ptr<TexturePaintBase> self = weak.lock()) {
+            self->landedPenUpSync(lost, whole);
+        }
+    };
+    const std::shared_ptr<TexturePaintPenUpSyncs> shared = _penUpSyncs;
     TexturePaintPenUpSyncs& syncs = *_penUpSyncs;
 
     joinPenUpSyncJobs(syncs, false);
@@ -7649,59 +7890,22 @@ TexturePaintBase::startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& d
         std::lock_guard<std::mutex> counting(syncs.mutex);
         ++syncs.running;
     }
-    syncs.jobs.emplace_back();
-    std::atomic<bool>* const done = &syncs.jobs.back().done;
-    try {
-        syncs.jobs.back().thread = std::thread([work = std::move(work), weak, done]() mutable {
-            const TexturePaintPenUpSyncs& counts = *work->syncs;
-            const quint64 at = work->stops;
-            const std::function<bool()> stopped = [&counts, at]() -> bool {
-                return counts.stops.load() != at;
-            };
-            const std::chrono::steady_clock::time_point until = std::chrono::steady_clock::now() + std::chrono::milliseconds(work->delayMs);
-            while (!stopped() && (std::chrono::steady_clock::now() < until)) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-            bool lost = false;
-            const bool landed = !stopped() && landPenUpSyncs(*work->direct, work->node, work->untiledTile, stopped, &lost);
-            // Released before the sync counts as ended, so that nothing waiting on it sees the
-            // paint still held.
-            work->direct.reset();
-            const bool whole = endPenUpSync(*work->syncs);
-            work.reset();
-            done->store(true);
-            QCoreApplication* qapp = QCoreApplication::instance();
-            if (!qapp) {
-                return;
-            }
-            QMetaObject::invokeMethod(qapp, [weak, landed, lost, whole]() {
-                const std::shared_ptr<TexturePaintBase> self = weak.lock();
-                if (!self) {
-                    return;
-                }
-                joinPenUpSyncJobs(*self->_penUpSyncs, false);
-                if (!landed) {
-                    return;
-                }
-                // The stored textures lack what the pages lack, or what a rewrite skipped: the node
-                // moves to an address of its own.
-                if (lost || !whole) {
-                    ++(lost ? liveAdoptCounters().syncLost : liveAdoptCounters().syncIncomplete);
-                    self->forgetLiveTextureAddress();
-                    self->incrHashAndEvaluate(true, false);
-                }
-                if (lost) {
-                    self->scheduleDirectCatchUp();
-                }
-                self->pollPaintSynced(); }, Qt::QueuedConnection);
-        });
-    } catch (const std::system_error&) {
-        syncs.jobs.pop_back();
-        (void)endPenUpSync(syncs);
+    if (syncs.jobs.empty() || (syncs.jobs.back().stops != stops) || syncs.jobs.back().done.load()) {
+        syncs.jobs.emplace_back();
+        TexturePaintPenUpSyncs::Job* const job = &syncs.jobs.back();
+        job->stops = stops;
+        try {
+            job->thread = std::thread([shared, job, onMain]() { runPenUpSyncs(shared, job, onMain); });
+        } catch (const std::system_error&) {
+            syncs.jobs.pop_back();
+            (void)endPenUpSync(syncs);
 
-        return;
+            return;
+        }
+        ++gPenUpSyncJobs;
     }
-    ++gPenUpSyncJobs;
+    syncs.jobs.back().queue.push_back(std::move(work));
+    syncs.queued.notify_all();
 }
 
 int
@@ -7804,6 +8008,7 @@ TexturePaintBase::pollPaintIdle()
     }
     if (KnobBoolPtr idle = _paintIdle.lock()) {
         if (!idle->getValue()) {
+            paintPhaseCounters().paintIdleAtNs = steadyNowNs();
             idle->setValue(true);
         }
     }
@@ -7813,7 +8018,11 @@ TexturePaintBase::pollPaintIdle()
     const quint64 commits = _strokeCommits.load();
     if (commits != _trimmedCommits) {
         _trimmedCommits = commits;
-        QThreadPool::globalInstance()->start([]() { (void)trimFreedMemory(); });
+        QThreadPool::globalInstance()->start([]() {
+            paintPhaseCounters().trimStartedAtNs = steadyNowNs();
+            (void)trimFreedMemory();
+            paintPhaseCounters().trimEndedAtNs = steadyNowNs();
+        });
     }
 }
 

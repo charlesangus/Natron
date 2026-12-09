@@ -125,16 +125,40 @@ RotoStrokeItem::appendGeometryContentHash(ContentHasher& h) const
     h.appendI64((int)_imp->type);
     h.appendBool(_imp->finished);
     h.appendU64(_imp->strokes.size());
-    for (std::vector<RotoStrokeItemPrivate::StrokeCurves>::const_iterator it = _imp->strokes.begin(); it != _imp->strokes.end(); ++it) {
-        const CurvePtr curves[3] = { it->xCurve, it->yCurve, it->pressureCurve };
+    // A growing stroke changes only its last curves: the others' hashes are kept.
+    QMutexLocker cached(&_imp->evaluatedMutex);
+    _imp->hashed.resize(_imp->strokes.size());
+    for (std::size_t s = 0; s < _imp->strokes.size(); ++s) {
+        const RotoStrokeItemPrivate::StrokeCurves& stroke = _imp->strokes[s];
+        RotoStrokeItemPrivate::HashedStroke& hashed = _imp->hashed[s];
+        const CurvePtr curves[3] = { stroke.xCurve, stroke.yCurve, stroke.pressureCurve };
         for (int i = 0; i < 3; ++i) {
             h.appendBool(bool(curves[i]));
-            if (curves[i]) {
-                curves[i]->appendContentHash(h);
+            if (!curves[i]) {
+                continue;
             }
+            RotoStrokeItemPrivate::CurveAt& at = hashed.curves[i];
+            if ((at.curve != curves[i]) || !at.current()) {
+                at.curve = curves[i];
+                // Read first, so that a change made while hashing leaves the hash stale, never wrong.
+                at.changes = curves[i]->getContentChanges();
+                ContentHasher curve;
+                curves[i]->appendContentHash(curve);
+                hashed.hashes[i] = curve.finalize();
+            }
+            h.appendU64(hashed.hashes[i]);
         }
     }
 }
+
+namespace {
+bool
+sameMatrix(const Transform::Matrix3x3& m,
+           const Transform::Matrix3x3& n)
+{
+    return (m.a == n.a) && (m.b == n.b) && (m.c == n.c) && (m.d == n.d) && (m.e == n.e) && (m.f == n.f) && (m.g == n.g) && (m.h == n.h) && (m.i == n.i);
+}
+} // namespace
 
 static void
 projectStrokePoint(const Transform::Matrix3x3& transform,
@@ -845,16 +869,56 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
     }
 
     bool bboxSet = false;
+    {
+        QMutexLocker cached(&_imp->evaluatedMutex);
+        _imp->evaluated.resize(curves.size());
+    }
     for (std::vector<RotoStrokeItemPrivate::StrokeCurves>::const_iterator it = curves.begin(); it != curves.end(); ++it) {
+        const std::size_t index = (std::size_t)(it - curves.begin());
+        const bool trimmed = settledOnly && (it + 1 == curves.end());
+        std::list<std::pair<Point, double>> points;
+        RectD strokeBbox;
+        bool found = false;
+        if (!trimmed) {
+            QMutexLocker cached(&_imp->evaluatedMutex);
+            if (index < _imp->evaluated.size()) {
+                const RotoStrokeItemPrivate::EvaluatedStroke& kept = _imp->evaluated[index];
+                if ((kept.x.curve == it->xCurve) && (kept.y.curve == it->yCurve) && (kept.pressure.curve == it->pressureCurve) && kept.x.current() && kept.y.current() && kept.pressure.current() && sameMatrix(kept.transform, transform) && (kept.mipmapLevel == mipmapLevel) && (kept.halfBrushSize == brushSize) && (kept.pressureAffectsSize == pressureAffectsSize)) {
+                    points = kept.points;
+                    strokeBbox = kept.bbox;
+                    found = true;
+                }
+            }
+        }
+        if (found) {
+            if (bbox) {
+                if (bboxSet) {
+                    bbox->merge(strokeBbox);
+                } else {
+                    *bbox = strokeBbox;
+                    bboxSet = true;
+                }
+            }
+            strokes->push_back(points);
+            continue;
+        }
+        RotoStrokeItemPrivate::EvaluatedStroke evaluated;
         KeyFrameSet xSet, ySet, pSet;
         {
             QMutexLocker k(&itemMutex);
+            // Read before the keyframes, so that a change made meanwhile leaves them stale, never wrong.
+            evaluated.x.curve = it->xCurve;
+            evaluated.x.changes = it->xCurve->getContentChanges();
+            evaluated.y.curve = it->yCurve;
+            evaluated.y.changes = it->yCurve->getContentChanges();
+            evaluated.pressure.curve = it->pressureCurve;
+            evaluated.pressure.changes = it->pressureCurve->getContentChanges();
             xSet = it->xCurve->getKeyFrames_mt_safe();
             ySet = it->yCurve->getKeyFrames_mt_safe();
             pSet = it->pressureCurve->getKeyFrames_mt_safe();
         }
         assert( xSet.size() == ySet.size() && xSet.size() == pSet.size() );
-        if (settledOnly && (it + 1 == curves.end())) {
+        if (trimmed) {
             if (xSet.empty() || (xSet.size() != ySet.size()) || (xSet.size() != pSet.size())) {
                 continue;
             }
@@ -869,10 +933,19 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
             }
         }
 
-        std::list<std::pair<Point, double> > points;
-        RectD strokeBbox;
-
         evaluateStrokeInternal(xSet, ySet, pSet, transform, mipmapLevel, brushSize, pressureAffectsSize, &points, &strokeBbox);
+        if (!trimmed) {
+            evaluated.transform = transform;
+            evaluated.mipmapLevel = mipmapLevel;
+            evaluated.halfBrushSize = brushSize;
+            evaluated.pressureAffectsSize = pressureAffectsSize;
+            evaluated.points = points;
+            evaluated.bbox = strokeBbox;
+            QMutexLocker cached(&_imp->evaluatedMutex);
+            if (index < _imp->evaluated.size()) {
+                _imp->evaluated[index] = std::move(evaluated);
+            }
+        }
         if (bbox) {
             if (bboxSet) {
                 bbox->merge(strokeBbox);

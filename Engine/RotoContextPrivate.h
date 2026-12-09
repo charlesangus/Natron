@@ -1537,6 +1537,37 @@ struct RotoStrokeItemPrivate
     mutable QMutex strokeDotPatternsMutex;
     std::vector<cairo_pattern_t*> strokeDotPatterns;
 
+    // A curve as it was at one change count, which it is again while the count stays.
+    struct CurveAt {
+        CurvePtr curve;
+        U64 changes = 0;
+
+        bool current() const
+        {
+            return curve && (curve->getContentChanges() == changes);
+        }
+    };
+
+    // What evaluateStroke() made of one sub-stroke, kept while its curves and the settings stay, so
+    // that a growing stroke evaluates only its last sub-stroke again.
+    struct EvaluatedStroke {
+        CurveAt x, y, pressure;
+        Transform::Matrix3x3 transform;
+        unsigned int mipmapLevel = 0;
+        double halfBrushSize = 0.;
+        bool pressureAffectsSize = false;
+        std::list<std::pair<Point, double>> points;
+        RectD bbox;
+    };
+    // Each sub-stroke's curves' content hashes, kept the same way.
+    struct HashedStroke {
+        CurveAt curves[3];
+        U64 hashes[3] = { 0, 0, 0 };
+    };
+    mutable QMutex evaluatedMutex;
+    mutable std::vector<EvaluatedStroke> evaluated;
+    mutable std::vector<HashedStroke> hashed;
+
     RotoStrokeItemPrivate(RotoStrokeType type)
         : type(type)
         , finished(false)
@@ -1547,6 +1578,9 @@ struct RotoStrokeItemPrivate
         , wholeStrokeBboxWhilePainting()
         , strokeDotPatternsMutex()
         , strokeDotPatterns()
+        , evaluatedMutex()
+        , evaluated()
+        , hashed()
     {
         bbox.x1 = std::numeric_limits<double>::infinity();
         bbox.x2 = -std::numeric_limits<double>::infinity();

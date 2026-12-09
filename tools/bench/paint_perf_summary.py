@@ -3,9 +3,11 @@
 
 Usage: python3 -I tools/bench/paint_perf_summary.py <m819_paint_perf.jsonl> [--from-stroke 8] [--to-stroke 39]
 
-Prints p50 and p95 of pen-down to first frame, move to frame (every move of every stroke) and pen-up to
-final frame, with the paint-idle settle time (pen-up to settled) as information, then one PASS or FAIL
-line per target (p95 against 33, 16 and 50 ms) and the RSS steady-window line. The window runs from the row
+Prints p50 and p95 of pen-down to first frame, move to frame (every move of every stroke), pen-up to final
+frame and pen-up to paint idle, then one PASS or FAIL line per target (p95 against 33, 16, 50 and 50 ms) and
+the RSS steady-window line. Pen-up to paint idle is natronPenUpToIdleMs, or on builds without it settle_ms,
+the script's polled wait for the view to settle. The final frame's split by delivery and the final paint's
+phases are printed for information. The window runs from the row
 of --from-stroke to the row of --to-stroke: RSS plus /dev/shm growth minus natronPaintPagesBytes growth
 must stay within 64 MB. Exits 0 whatever the verdicts; 2 for unreadable input.
 """
@@ -17,6 +19,31 @@ TARGETS = (
     ("pen-down to first frame", 33.0),
     ("move to frame", 16.0),
     ("pen-up to final frame", 50.0),
+    ("pen-up to paint idle", 50.0),
+)
+# Printed for information: name, then the row field.
+DETAILS = (
+    ("pen-up to device frame", "natronPenUpToFinalDeviceFrameMs"),
+    ("pen-up to host frame", "natronPenUpToHostFrameMs"),
+    ("final paint queued", "natronStrokeFinalPaintQueuedMs"),
+    ("final paint started", "natronStrokeFinalPaintStartedMs"),
+    ("final paint ended", "natronStrokeFinalPaintEndedMs"),
+    ("final evaluate", "natronStrokeFinalEvaluateMs"),
+    ("final lay host", "natronStrokeFinalLayHostMs"),
+    ("final lay device", "natronStrokeFinalLayDeviceMs"),
+    ("final sync held", "natronStrokeFinalSyncHeldMs"),
+    ("final compose", "natronStrokeFinalComposeMs"),
+    ("first paint queued", "natronStrokeFirstPaintQueuedMs"),
+    ("first paint started", "natronStrokeFirstPaintStartedMs"),
+    ("first paint submitted", "natronStrokeFirstPaintSubmittedMs"),
+    ("refresh overlays", "natronStrokeRefreshOverlaysMs"),
+    ("sync start", "natronStrokeSyncStartMs"),
+    ("sync landed", "natronStrokeSyncLandedMs"),
+    ("sync rewritten", "natronStrokeSyncRewrittenMs"),
+    ("sync publish host", "natronStrokeSyncPublishHostMs"),
+    ("balance", "natronStrokeBalanceMs"),
+    ("trim start", "natronStrokeTrimStartMs"),
+    ("trim end", "natronStrokeTrimEndMs"),
 )
 STEADY_LIMIT_MB = 64.0
 
@@ -32,7 +59,9 @@ def percentile(samples, p):
 
 
 def collect(rows):
-    series = {"pen-down to first frame": [], "move to frame": [], "pen-up to final frame": [], "paint idle": []}
+    series = {"pen-down to first frame": [], "move to frame": [], "pen-up to final frame": [], "pen-up to paint idle": []}
+    series.update((name, []) for name, _ in DETAILS)
+    handoffs = {}
     for row in rows:
         if row.get("baseline") or row.get("header"):
             continue
@@ -45,9 +74,18 @@ def collect(rows):
         last = row.get("natronPenUpToFinalFrameMs")
         if number(last):
             series["pen-up to final frame"].append(float(last))
-        if number(row.get("settle_ms")):
-            series["paint idle"].append(float(row["settle_ms"]))
-    return series
+        idle = row.get("natronPenUpToIdleMs")
+        if not number(idle):
+            idle = row.get("settle_ms")
+        if number(idle):
+            series["pen-up to paint idle"].append(float(idle))
+        for name, field in DETAILS:
+            if number(row.get(field)):
+                series[name].append(float(row[field]))
+        handoff = row.get("natronStrokeFirstHandOff")
+        if isinstance(handoff, str):
+            handoffs[handoff] = handoffs.get(handoff, 0) + 1
+    return series, handoffs
 
 
 def describe(samples):
@@ -94,9 +132,14 @@ def main(argv):
     print("%s: %d strokes, brush %s, renderer %s" % (
         args.jsonl, sum(1 for r in rows if number(r.get("stroke")) and not r.get("baseline")),
         header.get("brush", "unknown"), header.get("gl_renderer")))
-    series = collect(rows)
-    for name in ("pen-down to first frame", "move to frame", "pen-up to final frame", "paint idle"):
+    series, handoffs = collect(rows)
+    for name in ("pen-down to first frame", "move to frame", "pen-up to final frame", "pen-up to paint idle"):
         print("%-24s %s" % (name, describe(series[name])))
+    for name, _ in DETAILS:
+        if series[name]:
+            print("  %-22s %s" % (name, describe(series[name])))
+    if handoffs:
+        print("  first hand-off         %s" % ", ".join("%s %d" % (k, handoffs[k]) for k in sorted(handoffs)))
     for name, target in TARGETS:
         samples = series[name]
         if not samples:

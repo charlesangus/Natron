@@ -307,6 +307,16 @@ public:
     // another balances returns at once, leaving it to that one.
     static bool balance(std::string* error = nullptr);
 
+    // What balance() has cost since the process started: time spent letting pages go, and the pages
+    // and versions it let go.
+    struct BalanceStats {
+        std::uint64_t ns = 0;
+        std::uint64_t pagesEvicted = 0;
+        std::uint64_t versionsDropped = 0;
+    };
+
+    static BalanceStats balanceStats();
+
 private:
     static bool balanceOnce(std::string* error);
 };

@@ -2052,6 +2052,7 @@ namespace {
     std::atomic<int> gSyncDownloads { 0 };
     // Set while the runtime's teardown waits: a sync's wait stops and the sync fails.
     std::atomic<bool> gSyncsStopping { false };
+    thread_local PageSyncBuffers* gLentSyncBuffers = nullptr;
 
 #ifdef NATRON_HAVE_GPU
     typedef gpu::GpuTexelPaint DevicePaint;
@@ -2452,8 +2453,10 @@ struct PageSync::Implementation {
         if (!download) {
             return true;
         }
-        std::vector<float> data;
-        std::vector<std::uint8_t> laid;
+        PageSyncBuffers own;
+        PageSyncBuffers& buffers = gLentSyncBuffers ? *gLentSyncBuffers : own;
+        std::vector<float>& data = buffers.texels;
+        std::vector<std::uint8_t>& laid = buffers.laid;
         download->unpack(data, laid);
         const int threads = appPTR ? std::max(1, appPTR->getNCPUsAvailableForEffect()) : 1;
         std::vector<std::uint8_t> failed(keys.size(), 0);
@@ -2477,6 +2480,17 @@ struct PageSync::Implementation {
 #endif
     }
 };
+
+PageSyncBuffersLent::PageSyncBuffersLent(PageSyncBuffers& buffers)
+    : _before(gLentSyncBuffers)
+{
+    gLentSyncBuffers = &buffers;
+}
+
+PageSyncBuffersLent::~PageSyncBuffersLent()
+{
+    gLentSyncBuffers = _before;
+}
 
 PageSync::PageSync()
     : _imp(new Implementation)

@@ -559,6 +559,8 @@ struct LivePaintGl::Implementation {
     std::function<bool(const std::string&)> wants;
     std::function<void()> notify;
     std::atomic<uint64_t> readbacks { 0 };
+    std::atomic<uint64_t> deviceDeliveries { 0 };
+    std::atomic<uint64_t> hostDeliveries { 0 };
     mutable std::mutex rungMutex;
     std::string rung;
     std::string reason;
@@ -1058,13 +1060,23 @@ LivePaintGl::consume(const LiveGlTextures& textures,
 {
 #ifdef NATRON_HAVE_GPU
     LivePaintFeed::instance().consume(
-        _imp->subscriber, [this, &textures, &loader](LivePaintFeed::Delivery& delivery) { return _imp->consumeOne(delivery, textures, loader); },
+        _imp->subscriber, [this, &textures, &loader](LivePaintFeed::Delivery& delivery) {
+            const bool onDevice = bool(delivery.path);
+            const LivePaintFeed::Consumed consumed = _imp->consumeOne(delivery, textures, loader);
+            if (!consumed.failed) {
+                ++(onDevice ? _imp->deviceDeliveries : _imp->hostDeliveries);
+            }
+
+            return consumed; },
         [this](const Node* node) { _imp->forgetImport(node); });
 #else
     (void)loader;
     LivePaintFeed::instance().consume(_imp->subscriber, [this, &textures](const LivePaintFeed::Delivery& delivery) {
         LivePaintFeed::Consumed consumed;
         consumed.failed = !_imp->writeHostDelivery(delivery, textures);
+        if (!consumed.failed) {
+            ++_imp->hostDeliveries;
+        }
 
         return consumed;
     });
@@ -1131,6 +1143,18 @@ uint64_t
 LivePaintGl::readbacks() const
 {
     return _imp->readbacks.load(std::memory_order_relaxed);
+}
+
+uint64_t
+LivePaintGl::deviceDeliveries() const
+{
+    return _imp->deviceDeliveries.load(std::memory_order_relaxed);
+}
+
+uint64_t
+LivePaintGl::hostDeliveries() const
+{
+    return _imp->hostDeliveries.load(std::memory_order_relaxed);
 }
 
 NATRON_NAMESPACE_EXIT

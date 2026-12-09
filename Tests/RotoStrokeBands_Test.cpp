@@ -368,3 +368,113 @@ TEST_F(RotoStrokeBandsTest, AnAbortedRenderHandsOverNoBand)
         EXPECT_EQ(0, sinkCalls) << c.first << " bands";
     }
 }
+
+namespace {
+bool
+samePoints(const StrokePoints& a,
+           const StrokePoints& b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (StrokePoints::const_iterator s = a.begin(), t = b.begin(); s != a.end(); ++s, ++t) {
+        if (s->size() != t->size()) {
+            return false;
+        }
+        for (std::list<std::pair<Point, double>>::const_iterator p = s->begin(), q = t->begin(); p != s->end(); ++p, ++q) {
+            if ((p->first.x != q->first.x) || (p->first.y != q->first.y) || (p->second != q->second)) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+bool
+sameDabs(const RotoContextPrivate::StrokeDabs& a,
+         const RotoContextPrivate::StrokeDabs& b)
+{
+    if (a.dabs.size() != b.dabs.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.dabs.size(); ++i) {
+        const RotoContextPrivate::StrokeDab& p = a.dabs[i];
+        const RotoContextPrivate::StrokeDab& q = b.dabs[i];
+        if ((p.center.x != q.center.x) || (p.center.y != q.center.y) || (p.pressure != q.pressure) || (p.internalRadius != q.internalRadius) || (p.externalRadius != q.externalRadius)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+} // namespace
+
+// Evaluating a stroke as it grows keeps its earlier sub-strokes' points: they, and the dabs laid
+// from them, must be exactly those of a stroke evaluated for the first time.
+TEST_F(RotoStrokeBandsTest, AGrowingStrokeEvaluatesAsAFreshOne)
+{
+    const auto makeStroke = [this](const char* name) {
+        RotoStrokeItemPtr stroke(new RotoStrokeItem(eRotoStrokeTypeSolid, _context, name, RotoLayerPtr()));
+        stroke->createNodes();
+        _context->addItem(_context->getLayers().front(), 0, stroke, RotoItem::eSelectionReasonOther);
+
+        return stroke;
+    };
+    const RotoStrokeItemPtr growing = makeStroke("Growing");
+    growing->getBrushSizeKnob()->setValue(24., ViewSpec::all(), 0);
+    growing->getBrushSpacingKnob()->setValue(0.1, ViewSpec::all(), 0);
+    growing->getPressureSizeKnob()->setValue(true, ViewSpec::all(), 0);
+
+    const auto evaluateBoth = [&](StrokePoints* grown, StrokePoints* fresh) -> bool {
+        RectD grownBbox;
+        growing->evaluateStroke(0, kTime, grown, &grownBbox);
+        const RotoStrokeItemPtr first = makeStroke("Fresh");
+        first->clone(growing.get());
+        RectD freshBbox;
+        first->evaluateStroke(0, kTime, fresh, &freshBbox);
+        RotoContextPrivate::StrokeDabs grownDabs;
+        RotoContextPrivate::StrokeDabs freshDabs;
+        RotoContextPrivate::evaluateStrokeDabs(*grown, 0, growing.get(), growing->getOpacity(kTime), kTime, 0, &grownDabs);
+        RotoContextPrivate::evaluateStrokeDabs(*fresh, 0, first.get(), first->getOpacity(kTime), kTime, 0, &freshDabs);
+        _context->removeItem(first, RotoItem::eSelectionReasonOther);
+
+        return samePoints(*grown, *fresh) && sameDabs(grownDabs, freshDabs) && (grownBbox == freshBbox) && !grownDabs.dabs.empty();
+    };
+
+    int appended = 0;
+    for (int s = 0; s < 3; ++s) {
+        for (int i = 0; i < 24; ++i, ++appended) {
+            const double x = 40. + 9. * i;
+            const double y = 120. + 90. * s + 30. * std::sin(0.3 * i);
+            const double pressure = 0.3 + 0.6 * std::fabs(std::sin(0.2 * (i + s)));
+            growing->appendPoint(i == 0, RotoPoint(x, y, pressure, 1. + 0.01 * appended));
+            if ((i % 5 == 4) || (i == 23)) {
+                StrokePoints grown;
+                StrokePoints fresh;
+                EXPECT_TRUE(evaluateBoth(&grown, &fresh)) << "sub-stroke " << s << ", point " << i;
+                EXPECT_EQ((std::size_t)(s + 1), grown.size()) << "sub-stroke " << s << ", point " << i;
+            }
+        }
+    }
+
+    // An edit of an earlier sub-stroke is seen by its next evaluation and by the content hash.
+    StrokePoints before;
+    RectD beforeBbox;
+    growing->evaluateStroke(0, kTime, &before, &beforeBbox);
+    const U64 hashBefore = growing->getContentHash();
+    const std::list<CurvePtr> xCurves = growing->getXControlPoints();
+    ASSERT_FALSE(xCurves.empty());
+    KeyFrame key;
+    ASSERT_TRUE(xCurves.front()->getKeyFrameWithIndex(3, &key));
+    (void)xCurves.front()->setKeyFrameValueAndTime(key.getTime(), key.getValue() + 17., 3);
+    // A stroke's curves have no owner to tell, so the edit is announced as an item edit would.
+    growing->invalidateContentHash();
+    EXPECT_NE(hashBefore, growing->getContentHash());
+    StrokePoints grown;
+    StrokePoints fresh;
+    EXPECT_TRUE(evaluateBoth(&grown, &fresh)) << "after an edit of the first sub-stroke";
+    ASSERT_FALSE(grown.empty());
+    ASSERT_FALSE(before.empty());
+    EXPECT_FALSE(samePoints(StrokePoints(1, before.front()), StrokePoints(1, grown.front()))) << "the edited sub-stroke was evaluated again";
+}

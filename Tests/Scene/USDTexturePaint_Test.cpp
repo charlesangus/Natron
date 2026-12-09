@@ -8182,6 +8182,57 @@ TEST_F(USDTexturePaintSyncTest, ResettingTheProjectDuringAPenUpSyncIsClean)
     pumpFor(500);
 }
 
+// Paint idle is set when the final frame is drawn, not at the next poll, and every pen-up sync of a
+// node runs on the one worker, which outlives each sync until the node stops it.
+TEST_F(USDTexturePaintSyncTest, PenUpSyncsShareOneWorkerAndIdleFollowsTheFinalPaint)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+
+    const auto nowNs = []() {
+        return (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    int mostJobs = 0;
+    for (int i = 0; i < 3; ++i) {
+        const quint64 penUpNs = nowNs();
+        stroke(scene, i);
+        ASSERT_TRUE(pumpUntil([&]() {
+            mostJobs = std::max(mostJobs, TexturePaintBase::getPenUpSyncJobCountForTesting());
+
+            return landed(scene);
+        },
+                              30000))
+            << "stroke " << i;
+        const quint64 landedNs = nowNs();
+        const TexturePaintBase::PaintPhaseStats phase = TexturePaintBase::getPaintPhaseStats();
+        EXPECT_GE(phase.paintIdleAtNs, penUpNs) << "stroke " << i;
+        EXPECT_LE(phase.paintIdleAtNs, landedNs) << "stroke " << i;
+        EXPECT_GE(phase.paintIdleAtNs, phase.finalPaintEndedAtNs) << "idle follows the final paint, stroke " << i;
+        EXPECT_GE(phase.finalPaintEndedAtNs, penUpNs) << "stroke " << i;
+        ASSERT_TRUE(pumpUntil([&]() {
+            mostJobs = std::max(mostJobs, TexturePaintBase::getPenUpSyncJobCountForTesting());
+
+            return synced(scene);
+        },
+                              30000))
+            << "stroke " << i;
+        if (gpuActive()) {
+            EXPECT_EQ(1, TexturePaintBase::getPenUpSyncJobCountForTesting()) << "the worker waits for the next sync, stroke " << i;
+        }
+    }
+    EXPECT_LE(mostJobs, 1) << "one worker per node";
+
+    scene.material->destroyNode(false, false);
+    scene.paint->destroyNode(false, false);
+    scene.effect = nullptr;
+    scene.material.reset();
+    scene.paint.reset();
+    EXPECT_TRUE(pumpUntil([]() { return TexturePaintBase::getPenUpSyncJobCountForTesting() == 0; }, 5000)) << "the deletion joined the worker";
+}
+
 namespace {
 // Writes a kSmallTile square texture at path whose red and blue alternate texel by texel, with no
 // green: detail no buffer as coarse as the tile can carry.

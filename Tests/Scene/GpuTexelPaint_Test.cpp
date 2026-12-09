@@ -1819,6 +1819,135 @@ GPU_TEST_F(GpuTexelPaintTest, LivePaintComposesOncePerDelivery)
     feed.setDrain(node, nullptr);
 }
 
+// A stroke's last publish composes over a delivery not taken yet instead of deferring, and endStroke()
+// keeps it: the subscriber takes the stroke's final texels and only then forgets the node. A host
+// rewrite of the pages it took is not delivered to it again, while a subscriber that took nothing,
+// and pages it never took, still get theirs.
+GPU_TEST_F(GpuTexelPaintTest, LivePaintStrokesLastDeliveryOutlivesEndStroke)
+{
+    if (!_device->info().externalMemoryFd) {
+        std::printf("[  SKIPPED ] the device exports no memory\n");
+
+        return;
+    }
+    const LaggingForTest lagging(std::chrono::hours(1));
+    const int size = 320;
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    _paint->setTileSize(size);
+    const Paint::ReadPages below = [](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        std::fill(data, data + pageKeys.size() * std::size_t(Paint::kPageFloats), 0.f);
+        return true;
+    };
+
+    const std::string uri = "natron://live-paint-last-test/rgba";
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = 0;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    const auto wants = [uri](const std::string& wanted) { return wanted == uri; };
+    const Subscribed taker { feed.subscribe(wants, std::function<void()>()), node };
+    const Subscribed idle { feed.subscribe(wants, std::function<void()>()), node };
+    feed.setPath(taker.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+    feed.setPath(idle.id, gpu::GlHandoffPath::ZeroCopyHostSync);
+
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    const auto lay = [&](int px, int py) {
+        Paint::Dab dab;
+        dab.centerX = (double(px) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.centerY = (double(py) + 0.5) * Paint::kPageSize * kPaintSpace / size;
+        dab.internalRadius = 20.;
+        dab.externalRadius = 40.;
+        dab.opacity = 0.6;
+        const Paint::PageKey page { 1001, 0, px, py };
+        return _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), std::span<const Paint::PageKey>(&page, 1), below);
+    };
+    struct Taken {
+        std::vector<Paint::PageKey> pages;
+        bool device = false;
+        bool last = false;
+    };
+    std::vector<std::string> events;
+    const auto consume = [&](int id, std::vector<Taken>* taken) {
+        feed.consume(id, [&](LivePaintFeed::Delivery& delivery) {
+            Taken entry;
+            entry.pages = delivery.pages;
+            entry.device = delivery.path.has_value();
+            entry.last = delivery.lastOfStroke;
+            taken->push_back(entry);
+            events.push_back("deliver");
+
+            return LivePaintFeed::Consumed(); }, [&](const Node* forgotten) {
+            if (forgotten == node) {
+                events.push_back("forget");
+            } });
+    };
+    Paint::Compose request;
+    request.below = below;
+
+    gpu::GpuStatus s = lay(1, 1);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(1u, _paint->counters().composes);
+    s = lay(3, 1);
+    ASSERT_TRUE(s.ok()) << s.message;
+    s = feed.publish(node, *_paint, request, targets, nullptr, true);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(2u, _paint->counters().composes) << "the last publish composes over the delivery not taken yet";
+    EXPECT_FALSE(feed.owes(node));
+
+    feed.endStroke(node);
+    EXPECT_TRUE(feed.pending(taker.id)) << "the stroke's last delivery outlives its end";
+    std::vector<Taken> taken;
+    consume(taker.id, &taken);
+    ASSERT_EQ(1u, taken.size());
+    EXPECT_TRUE(taken[0].device);
+    EXPECT_TRUE(taken[0].last);
+    EXPECT_TRUE(taken[0].pages == std::vector<Paint::PageKey>({ Paint::PageKey { 1001, 0, 1, 1 }, Paint::PageKey { 1001, 0, 3, 1 } }));
+    EXPECT_TRUE(events == std::vector<std::string>({ "deliver", "forget" })) << "the node is forgotten once its last delivery is taken";
+    EXPECT_FALSE(feed.pending(taker.id));
+
+    const auto pageRect = [](int px, int py) {
+        LivePaintFeed::ComposedRect rect;
+        rect.tile = 1001;
+        rect.plane = 0;
+        rect.x = px * Paint::kPageSize;
+        rect.y = py * Paint::kPageSize;
+        rect.width = Paint::kPageSize;
+        rect.height = Paint::kPageSize;
+        rect.painted = { rect.x, rect.y, rect.x + rect.width, rect.y + rect.height };
+        return rect;
+    };
+    const std::shared_ptr<const std::vector<float>> texels = std::make_shared<const std::vector<float>>(std::size_t(Paint::kPageTexels) * 4, 0.5f);
+    feed.publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, pageRect(1, 1)), texels, targets, true);
+    EXPECT_FALSE(feed.pending(taker.id)) << "the subscriber shows the page's last texels already";
+    feed.publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, pageRect(1, 3)), texels, targets, true);
+    EXPECT_TRUE(feed.pending(taker.id)) << "a page no device delivery carried";
+    taken.clear();
+    consume(taker.id, &taken);
+    ASSERT_EQ(1u, taken.size());
+    EXPECT_FALSE(taken[0].device);
+    feed.publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, pageRect(3, 1)), texels, targets);
+    EXPECT_TRUE(feed.pending(taker.id)) << "a rewrite without unlessShown is delivered";
+    consume(taker.id, &taken);
+
+    // The idle subscriber took nothing of the stroke, so every rewrite reaches it after its delivery.
+    taken.clear();
+    consume(idle.id, &taken);
+    ASSERT_EQ(4u, taken.size());
+    EXPECT_TRUE(taken[0].device && taken[0].last);
+    EXPECT_FALSE(taken[1].device || taken[2].device || taken[3].device);
+}
+
 // A subscriber that never takes its deliveries holds back no other: the one that takes them gets every
 // publish, and once the first lags it no longer grows what each compose writes.
 GPU_TEST_F(GpuTexelPaintTest, LivePaintSlowSubscriberDoesNotBlock)

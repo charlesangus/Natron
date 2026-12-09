@@ -152,6 +152,10 @@ public:
     // The levels read back to the host to rebuild mip levels below them, which happens only where the
     // context cannot run the GPU pass. Any thread.
     uint64_t readbacks() const;
+    // The deliveries written without failing: those composed on the device, and those in host memory.
+    // Any thread.
+    uint64_t deviceDeliveries() const;
+    uint64_t hostDeliveries() const;
 
     struct Implementation;
 

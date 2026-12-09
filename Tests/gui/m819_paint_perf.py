@@ -22,6 +22,12 @@ moves, 16 ms apart) so frames draw mid-stroke. Six properties time a stroke's ph
 and natronStrokePaintDirectAfterPenUpMs (time inside paintDirect before and after pen-up), natronStrokePenUpSyncMs
 (bringing the frozen textures up to date at pen-up), natronStrokeCommitMs (commitStroke), natronPenDownToFirstFrameMs (pen-down to the
 first frame carrying a live patch) and natronPenUpToFinalFrameMs (pen-up to the last such frame).
+natronPenUpToFinalDeviceFrameMs and natronPenUpToHostFrameMs split that last frame by how its paint came,
+composed on the device or in host memory; natronPenUpToIdleMs is pen-up to the paintIdle knob being set,
+which the summary gates on, settle_ms standing in for it on builds without it. The natronStrokeFirstPaint*,
+natronStrokeFinalPaint*, natronStrokeSync* and natronStrokeTrim* moments are ms after pen-down (first paint)
+or pen-up (the rest), null when that stroke had none; natronStrokeFinal*Ms split the final paint, and
+natronStrokeFirstHandOff says how the first paint reached the viewports (composed, deferred or lagging).
 natronStrokeMoveToFrameMs is the list of every move's wait for the next patch frame, in move order. Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
 is how old the counters were before that call. Every row but the baseline has "delta", the change of each
@@ -89,7 +95,15 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronGpuDabStrokes", "natronGpuDabFallbacks", "natronGpuDabMs", "natronGpuDabDeviceMs",
               "natronGpuDabHostMs", "natronGpuDabSubmits", "natronPaintBandDecodes", "natronGpuDabPagesRead",
               "natronGpuDabPagesUploaded", "natronGpuDabPagesReadBack", "natronGpuDabSurfaceChunks",
-              "natronGpuComposeRingPagesRead")
+              "natronGpuComposeRingPagesRead",
+              "natronPenUpToFinalDeviceFrameMs", "natronPenUpToHostFrameMs", "natronPenUpToIdleMs",
+              "natronStrokeRefreshOverlaysMs", "natronStrokeFirstPaintQueuedMs", "natronStrokeFirstPaintStartedMs",
+              "natronStrokeFirstPaintSubmittedMs", "natronStrokeFirstHandOff", "natronStrokeFinalPaintQueuedMs",
+              "natronStrokeFinalPaintStartedMs", "natronStrokeFinalPaintEndedMs", "natronStrokeFinalEvaluateMs",
+              "natronStrokeFinalLayHostMs", "natronStrokeFinalLayDeviceMs", "natronStrokeFinalSyncHeldMs",
+              "natronStrokeFinalComposeMs", "natronStrokeSyncStartMs", "natronStrokeSyncLandedMs",
+              "natronStrokeSyncRewrittenMs", "natronStrokeSyncPublishHostMs", "natronStrokeBalanceMs",
+              "natronStrokeBalanceEvictedPages", "natronStrokeTrimStartMs", "natronStrokeTrimEndMs")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
@@ -474,6 +488,7 @@ try:
         report("NOTE m819 per-stroke frame interval p95: %s" % across("natronStrokeFrameIntervalP95Ms"))
         report("NOTE m819 per-stroke pen-move to frame p50: %s" % across("natronStrokeMoveToFrameP50Ms"))
         report("NOTE m819 per-stroke pen-move to frame p95: %s" % across("natronStrokeMoveToFrameP95Ms"))
+        report("NOTE m819 pen-up to paint idle: %s" % across("natronPenUpToIdleMs"))
         report("NOTE m819 patch frames per stroke %s, pen moves per stroke %s" % (
             [r.get("natronStrokeFrames") for r in rows[:8]], [r.get("natronStrokeMoves") for r in rows[:8]]))
         print("m819 p50 %.0f ms p95 %.0f ms rss growth %.1f MB max versions %s -> %s" % (

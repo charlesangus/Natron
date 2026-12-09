@@ -342,6 +342,26 @@ private:
 };
 typedef std::shared_ptr<PageSync> PageSyncPtr;
 
+// The buffers a PageSync::land() unpacks its download into.
+struct PageSyncBuffers {
+    std::vector<float> texels;
+    std::vector<std::uint8_t> laid;
+};
+
+// Lends buffers to every PageSync::land() on this thread while it lives, which then keep their
+// capacity from one land to the next.
+class PageSyncBuffersLent {
+public:
+    explicit PageSyncBuffersLent(PageSyncBuffers& buffers);
+    ~PageSyncBuffersLent();
+
+    PageSyncBuffersLent(const PageSyncBuffersLent&) = delete;
+    PageSyncBuffersLent& operator=(const PageSyncBuffersLent&) = delete;
+
+private:
+    PageSyncBuffers* _before;
+};
+
 /**
  * @brief Lands every sync of pages still owed to them, as PageSync::land(). True when there was none
  * or all landed.

@@ -147,6 +147,8 @@ public:
          * buffer after; consume() resets it when the job returns.
          **/
         std::shared_ptr<void> lease;
+        // The last delivery of a stroke endStroke() ended before it was taken.
+        bool lastOfStroke = false;
 #endif
     };
 
@@ -163,6 +165,17 @@ public:
     };
 
     using Wants = std::function<bool(const std::string& uri)>;
+
+    // What a publish did with the pages it was given.
+    enum class HandOff {
+        // No subscriber wants them.
+        none,
+        composed,
+        // Every subscriber composed for has yet to take its last delivery.
+        deferred,
+        // Every subscriber that wants them is lagging.
+        skipped,
+    };
 
     static LivePaintFeed& instance();
 
@@ -198,14 +211,18 @@ public:
      * them and calls the node's drain once one takes it, so that a paint composes at most once per
      * frame shown. A subscriber that leaves a device delivery untaken for longer than a few frames,
      * hidden or no longer drawing, is skipped and owed the pages until it takes something again.
-     * *rects receives what compose() wrote. The paint must outlive its deliveries: dropNode()
-     * before it goes.
+     * A stroke's last publish, last, never defers: it composes over a delivery not taken yet, which
+     * it replaces, so that the stroke's final texels reach every subscriber not skipped without
+     * waiting for a frame. *rects receives what compose() wrote. The paint must outlive its
+     * deliveries: dropNode() before it goes.
      **/
     gpu::GpuStatus publish(const Node* node,
                            gpu::GpuTexelPaint& paint,
                            const gpu::GpuTexelPaint::Compose& request,
                            const Targets& targets,
-                           std::vector<ComposedRect>* rects);
+                           std::vector<ComposedRect>* rects,
+                           bool last = false,
+                           HandOff* handOff = nullptr);
 
     /**
      * @brief The node's compose that publish() did not wait for failed once submitted: its device
@@ -229,15 +246,23 @@ public:
     // Whether a subscriber that is not skipped is owed pages of node.
     bool owes(const Node* node) const;
 
-    // Delivers texels composed on the host, laid out as rects say, to every subscriber, as the
-    // Readback rung does.
+    /**
+     * @brief Delivers texels composed on the host, laid out as rects say, to every subscriber, as the
+     * Readback rung does. With unlessShown, a rect is not delivered to a subscriber that took, without
+     * failing, the device delivery of an ended stroke that last held each of its pages for each of
+     * the rect's targets: those texels are on its screen already.
+     **/
     void publishHost(const Node* node,
                      const std::vector<ComposedRect>& rects,
                      std::shared_ptr<const std::vector<float>> texels,
-                     const Targets& targets);
+                     const Targets& targets,
+                     bool unlessShown = false);
 
-    // The stroke is over: a later subscriber is not owed its pages, a device delivery not taken yet
-    // is dropped, and every subscriber is asked to forget what it imported for the node.
+    /**
+     * @brief The stroke is over: a later subscriber is not owed its pages, and every subscriber is
+     * asked to forget what it imported for the node. A subscriber with a device delivery not taken
+     * yet, the stroke's last, keeps it and forgets once it takes it.
+     **/
     void endStroke(const Node* node);
     /**
      * @brief Drops the node's deliveries and asks every subscriber to forget what it imported for it,

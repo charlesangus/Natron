@@ -291,6 +291,9 @@ public:
     QString getLivePaintRung() const;
     // Texture levels read back to the host to rebuild mip levels under live paint.
     quint64 getLivePatchReadbacks() const;
+    // The live paint deliveries written so far: composed on the device, and in host memory.
+    quint64 getLiveDeviceDeliveryCount() const;
+    quint64 getLiveHostDeliveryCount() const;
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;

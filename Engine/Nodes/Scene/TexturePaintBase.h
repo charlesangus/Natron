@@ -481,6 +481,39 @@ public:
         // The pages around the paint read to compose the texels handed to the viewports.
         quint64 composeAroundPagesRead = 0;
         quint64 surfaceChunks = 0;
+        /*
+         * The ...AtNs are the latest such moment, in steady-clock nanoseconds since its epoch, 0
+         * before the first. A first paint is the first after a pen-down: queued, started on the
+         * baker, and submitted, with how its hand-off reached the viewports as
+         * LivePaintFeed::HandOff counts it. A final paint is a pen-up's, with the latest one's parts:
+         * evaluating and hashing the strokes, the dabs' host and device time, taking the stroke's
+         * pages off the GPU and composing for the viewports.
+         */
+        quint64 firstPaintQueuedAtNs = 0;
+        quint64 firstPaintStartedAtNs = 0;
+        quint64 firstPaintSubmittedAtNs = 0;
+        int firstHandOff = 0;
+        quint64 finalPaintQueuedAtNs = 0;
+        quint64 finalPaintStartedAtNs = 0;
+        quint64 finalPaintEndedAtNs = 0;
+        quint64 finalEvaluateNs = 0;
+        quint64 finalLayHostNs = 0;
+        quint64 finalLayDeviceNs = 0;
+        quint64 finalSyncHeldNs = 0;
+        quint64 finalComposeNs = 0;
+        // A pen-up sync: started, its download landed, the textures rewritten, and, in total, the
+        // time handing the rewrites to the viewports.
+        quint64 syncStartedAtNs = 0;
+        quint64 syncLandedAtNs = 0;
+        quint64 syncRewrittenAtNs = 0;
+        quint64 syncPublishHostNs = 0;
+        // PaintMemory::balance() in total.
+        quint64 balanceNs = 0;
+        quint64 balancePagesEvicted = 0;
+        quint64 trimStartedAtNs = 0;
+        quint64 trimEndedAtNs = 0;
+        // When the Paint Idle knob was last set.
+        quint64 paintIdleAtNs = 0;
     };
 
     static PaintPhaseStats getPaintPhaseStats() WARN_UNUSED_RETURN;
@@ -968,7 +1001,8 @@ public:
 
     // Holds each pen-up sync back for ms milliseconds before it starts; 0 for none. Any thread.
     static void setPenUpSyncDelayForTesting(int ms);
-    // The pen-up sync threads, of every node, started and not yet joined. Any thread.
+    // The pen-up sync threads, of every node, started and not yet joined: one per node with a sync
+    // since its last stop. Any thread.
     static int getPenUpSyncJobCountForTesting() WARN_UNUSED_RETURN;
 
     /**
@@ -1470,13 +1504,16 @@ private:
      **/
     bool awaitPaintSync(const std::function<bool()>& aborted) const WARN_UNUSED_RETURN;
     /**
-     * @brief Starts a job, on a thread of its own, that lands direct's pen-up syncs, publishes the
-     * pages they complete and rewrites the stored textures from them, frozen or, once
-     * commitStroke() thaws them, pinned. None starts when a stop came after stops was read from
-     * _penUpSyncs. The node joins its jobs when they are done, at a blocking quitBackgroundWork()
-     * and when it is destroyed. The baker.
+     * @brief Queues a job that lands direct's pen-up syncs, publishes the pages they complete and
+     * rewrites the stored textures from them, frozen or, once commitStroke() thaws them, pinned.
+     * The node's one sync thread runs its jobs in order, and ends at the next stop. None is queued
+     * when a stop came after stops was read from _penUpSyncs. The node joins its sync thread once a
+     * stop ended it, at a blocking quitBackgroundWork() and when it is destroyed. The baker.
      **/
     void startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& direct, quint64 stops);
+    // After a pen-up sync landed: whether the pages lost the paint, and whether every rewrite of the
+    // stored textures was whole. Main thread.
+    void landedPenUpSync(bool lost, bool whole);
     // Sets paintIdle now when nothing is left, without waiting for the poll. Main thread.
     void settlePaintIdle();
     // The catch-up scheduleDirectCatchUp() posted, now rather than when it is delivered. Main thread.
@@ -1650,6 +1687,15 @@ private:
      */
     std::atomic<quint64> _directRepaintAsks { 0 };
     std::atomic<bool> _directRepaintClosed { false };
+    // The stroke's final request, which the running in-stroke paint takes up as it would a repaint.
+    std::atomic<bool> _directFinalAsk { false };
+    // Whether the queued paint is a final one; the final requests made, and how many were made when
+    // the last was asked of the running paint. Main thread.
+    bool _directQueuedFinal = false;
+    quint64 _directFinalRequests = 0;
+    quint64 _directFinalAskedAt = 0;
+    // A pen-down that the next queued paint is the first paint of. Main thread.
+    bool _directFirstPending = false;
     bool _directLandQueued = false;
     std::chrono::steady_clock::time_point _directLanded;
     // Between freezeStroke() and its commit, the node the store holds frozen, which the

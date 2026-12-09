@@ -921,6 +921,7 @@ future core work has solid ground to build on.
 | M861 | Photo Default Raw Take | todo | - | | E29 | F45 | | [M861-photo-default-raw-take.md](PLAN/MILESTONES/M861-photo-default-raw-take.md) |
 | M862 | Stills Crop Node | todo | M861 | | E29 | F45 | | [M862-stills-crop-node.md](PLAN/MILESTONES/M862-stills-crop-node.md) |
 | M863 | Photo Starter Templates | todo | M861 | | E29 | F45 | | [M863-photo-starter-templates.md](PLAN/MILESTONES/M863-photo-starter-templates.md) |
+| M864 | USDEditTransform Handles After Rename | todo | - | | E9 |  | | [M864-usdedittransform-handles-after-rename.md](PLAN/MILESTONES/M864-usdedittransform-handles-after-rename.md) |
 | M867 | GeoScatter Pscale Cache | todo | - | | E9 |  | | [M867-geoscatter-pscale-cache.md](PLAN/MILESTONES/M867-geoscatter-pscale-cache.md) |
 | M868 | Scene Sync Lock Narrowing | todo | - | | E9 |  | | [M868-scene-sync-lock-narrowing.md](PLAN/MILESTONES/M868-scene-sync-lock-narrowing.md) |
 

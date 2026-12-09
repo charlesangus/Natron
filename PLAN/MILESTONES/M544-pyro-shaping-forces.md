@@ -64,3 +64,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - CPU/GPU parity uses the pyro tests' 1e-4 relative convention.
   - Shape guides draw alongside the field guide.
   - The hourglass knobs sit in an Advanced group on the Shape page (Scope says "Advanced Hourglass Filtering").
+- 2026-12-08 — **Shredding follows the temperature-gradient model (user):**
+  - The first implementation stretched velocity along its own direction. The user chose to rework it to the reference model: the velocity component along the gradient of the Threshold Field (temperature by default) is stretched where the field is below the Threshold Range and squashed above it, blended across the range.
+  - The noise (Mode, Block Size, Roughness, Pulse Length, octaves) modulates that strength.
+  - There are no extra knobs: Threshold Range is the stretch-to-squash blend.

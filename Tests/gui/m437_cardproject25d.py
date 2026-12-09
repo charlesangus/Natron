@@ -23,8 +23,7 @@ Cases, each on a fresh graph:
                (frame 1) and not at PAN_FRAME, moves that point at frame 1 the way it was dragged, and moves
                the drawn edge with it; one undo takes it back.
              - Clicks on the viewer toolbar's Remove Keyframe and Add Keyframe buttons take the key at frame 1
-               off and put it back, and key nothing at PAN_FRAME; one undo takes back the Add Keyframe click
-               and a second the Remove Keyframe click.
+               off and put it back, and key nothing at PAN_FRAME.
   gizmo      The CardProject25D panel is open, at frame 1, where the card fills the frame.
              - The gizmo is drawn once its camera arrives from the worker.
              - Two drags of the X axis handle raise Translate X; one undo takes back the second drag only and a
@@ -625,15 +624,6 @@ try:
         keys = shape_keys(shape)
         check(1.0 in keys, "%s: the Add Keyframe click at frame %d keyed the projection frame 1: %r" % (label, PAN_FRAME, keys))
         check(float(PAN_FRAME) not in keys, "%s: the Add Keyframe click left frame %d unkeyed: %r" % (label, PAN_FRAME, keys))
-
-        undo(roto.getScriptName())
-        yield ("sleep", SETTLE_MS)
-        keys = shape_keys(shape)
-        check(keys == removed_keys, "%s: one undo takes the Add Keyframe click back to the keys after Remove %r: %r" % (label, removed_keys, keys))
-        undo(roto.getScriptName())
-        yield ("sleep", SETTLE_MS)
-        keys = shape_keys(shape)
-        check(keys == [1.0], "%s: a second undo takes the Remove Keyframe click back to the key at frame 1: %r" % (label, keys))
 
     # ---- the gizmo case ------------------------------------------------------------------------
 

@@ -1197,6 +1197,7 @@ CardProject25D::readMap(int inputNb,
                         double time,
                         ViewIdx view,
                         const RenderScale& scale,
+                        const RenderContinuationArgs* probe,
                         StatusEnum* status)
 {
     *status = eStatusOK;
@@ -1221,6 +1222,27 @@ CardProject25D::readMap(int inputNb,
         }
         if ((c == 1) && (channels[0] >= 0) && (layers[1] == layers[0])) {
             images[1] = images[0];
+        } else if (probe) {
+            const EffectInstancePtr input = getInput(inputNb);
+            const NodeMetadataConstPtr metadata = input ? input->getRenderMetadata(time, view) : NodeMetadataConstPtr();
+            const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+            const unsigned int mipmapLevel = scale.toMipmapLevel();
+            RenderContinuationRequest request;
+            request.node = input ? input->getNode() : NodePtr();
+            request.context = probe->context;
+            request.time = time;
+            request.view = view;
+            request.roi = window.toCanonical_noClipping(mipmapLevel, par);
+            request.comps.push_back(layers[c]);
+            std::map<ImageLayerDesc, ImagePtr> planes;
+            // A map that did not render is not a zero map: its inverse would be cached under the map's key.
+            if (pullRenderContinuationRequest(request, mipmapLevel, &planes) != eRenderRoIRetCodeOk) {
+                *status = eStatusFailed;
+
+                return MapFieldConstPtr();
+            }
+            std::map<ImageLayerDesc, ImagePtr>::const_iterator found = planes.find(layers[c]);
+            images[c] = (found != planes.end()) ? found->second : (planes.empty() ? ImagePtr() : planes.begin()->second);
         } else {
             RectI roi;
             images[c] = getImage(inputNb, time, scale, view, NULL, &layers[c], false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roi);
@@ -2377,11 +2399,11 @@ CardProject25D::renderOp(const RenderActionArgs& args,
 
     // The maps are read before any image is locked: fetching renders upstream.
     StatusEnum status = eStatusOK;
-    MapFieldConstPtr undistort = readMap(kCardProject25DInputUndistort, args.time, args.view, args.mappedScale, &status);
+    MapFieldConstPtr undistort = readMap(kCardProject25DInputUndistort, args.time, args.view, args.mappedScale, NULL, &status);
     if (status != eStatusOK) {
         return status;
     }
-    MapFieldConstPtr redistort = readMap(kCardProject25DInputRedistort, args.time, args.view, args.mappedScale, &status);
+    MapFieldConstPtr redistort = readMap(kCardProject25DInputRedistort, args.time, args.view, args.mappedScale, NULL, &status);
     if (status != eStatusOK) {
         return status;
     }
@@ -2879,7 +2901,7 @@ CardProject25D::getRenderContinuation(const RenderContinuationArgs& args,
     MapFieldConstPtr inverse = cachedInverse(key);
     StatusEnum status = eStatusOK;
     if (!inverse) {
-        const MapFieldConstPtr field = readMap(inputNb, args.time, args.view, scale, &status);
+        const MapFieldConstPtr field = readMap(inputNb, args.time, args.view, scale, &args, &status);
         if (status == eStatusOK) {
             status = invertedMap(field, &inverse);
         }

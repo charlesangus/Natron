@@ -508,8 +508,11 @@ private:
     // False when inputNb is not connected or has no grid.
     bool mapGrid(int inputNb, double time, ViewIdx view, const RenderScale& scale, MapGrid* grid) const WARN_UNUSED_RETURN;
 
-    // The map of inputNb as given, null when it is not connected or cannot be read.
-    MapFieldConstPtr readMap(int inputNb, double time, ViewIdx view, const RenderScale& scale, StatusEnum* status);
+    // The map of inputNb as given, null when it is not connected or cannot be read. Read with
+    // getImage() in a render action, or under probe's context with pullRenderContinuationRequest()
+    // in getRenderContinuation(), whose thread has no render action for getImage().
+    MapFieldConstPtr readMap(int inputNb, double time, ViewIdx view, const RenderScale& scale,
+                             const RenderContinuationArgs* probe, StatusEnum* status);
 
     // The key readMap() gives the map of inputNb, without reading its pixels; false when readMap()
     // would give no map.

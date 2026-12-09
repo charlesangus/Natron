@@ -261,6 +261,40 @@ TEST_F(RawDevelopTest, TheHeadlessChainFollowsTheDenoisePreference)
     EXPECT_EQ(chain.denoise, chain.inputColor->getInput(0));
 }
 
+// A caller that wants the plain chain gets it whatever the preferences say.
+TEST_F(RawDevelopTest, TheHeadlessChainCanIgnoreThePreferences)
+{
+    KnobBoolPtr denoise = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("developRawDenoise");
+    ASSERT_TRUE(bool(denoise));
+    KnobChoicePtr demosaic = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobChoice>("developRawDemosaic");
+    ASSERT_TRUE(bool(demosaic));
+    denoise->setValue(true);
+    NodePtr plainRead = createRawRead();
+    NodePtr followRead = createRawRead();
+    RawDevelop::Chain plain;
+    RawDevelop::Chain follow;
+    if (plainRead && followRead) {
+        demosaic->setValue(1);
+        plain = RawDevelop::buildHeadlessChain(plainRead, false, false);
+        demosaic->setValue(0);
+        follow = RawDevelop::buildHeadlessChain(followRead, false, true);
+    }
+    demosaic->setValue(0);
+    denoise->setValue(false);
+    ASSERT_TRUE(bool(plainRead));
+    ASSERT_TRUE(bool(followRead));
+
+    ASSERT_TRUE(plain.hasDevelopNodes());
+    EXPECT_FALSE(bool(plain.denoise));
+    EXPECT_EQ(std::string(PLUGINID_NATRON_RAWDEMOSAIC), plain.demosaic->getPluginID());
+    EXPECT_EQ(plain.demosaic, plain.inputColor->getInput(0));
+
+    ASSERT_TRUE(follow.hasDevelopNodes());
+    ASSERT_TRUE(bool(follow.denoise));
+    EXPECT_EQ(std::string(PLUGINID_NATRON_DENOISEPROFILED), follow.denoise->getPluginID());
+    EXPECT_EQ(follow.denoise, follow.inputColor->getInput(0));
+}
+
 // A preview graph's chain: internal nodes, under an internal Read, that a save never writes.
 TEST_F(RawDevelopTest, AnOutOfProjectHeadlessChainIsNotSaved)
 {

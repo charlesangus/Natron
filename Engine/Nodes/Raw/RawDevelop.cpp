@@ -153,12 +153,13 @@ namespace {
         NodePtr Chain::* member;
     };
 
-    // The develop nodes for read, in the order they connect, with the demosaic and denoise the
-    // preferences ask for.
+    // The develop nodes for read, in the order they connect. With followPreferences, the demosaic
+    // and denoise the preferences ask for; without, the plain six nodes and no log entry.
     std::vector<ChainStep>
-    chainSteps(const NodePtr& read)
+    chainSteps(const NodePtr& read,
+               bool followPreferences)
     {
-        const char* demosaicID = demosaicPluginID(read);
+        const char* demosaicID = followPreferences ? demosaicPluginID(read) : PLUGINID_NATRON_RAWDEMOSAIC;
         std::vector<ChainStep> steps = {
             { PLUGINID_NATRON_RAWPREPARE, &Chain::prepare },
             { PLUGINID_NATRON_RAWTEMPERATURE, &Chain::temperature },
@@ -168,7 +169,7 @@ namespace {
         // darktable's pipe runs denoise (profiled) on camera RGB, after demosaic and before colorin.
         // RawNeuralDenoise already denoises, so a second denoise would only soften its result.
         const bool neuralDemosaic = std::string(demosaicID) == PLUGINID_NATRON_RAWNEURALDENOISE;
-        if (!neuralDemosaic && appPTR->getCurrentSettings()->isDevelopRawDenoiseEnabled()) {
+        if (followPreferences && !neuralDemosaic && appPTR->getCurrentSettings()->isDevelopRawDenoiseEnabled()) {
             steps.push_back({ PLUGINID_NATRON_DENOISEPROFILED, &Chain::denoise });
         }
         steps.push_back({ PLUGINID_NATRON_RAWINPUTCOLOR, &Chain::inputColor });
@@ -244,7 +245,7 @@ buildChain(const NodePtr& read)
     read->getPosition(&readX, &readY);
     read->getSize(&readW, &readH);
 
-    const std::vector<ChainStep> steps = chainSteps(read);
+    const std::vector<ChainStep> steps = chainSteps(read, true);
     const int count = (int)steps.size();
     const CreationMode mode {};
     // Each node's size is known once it exists, so the chain is created, then laid out.
@@ -299,7 +300,8 @@ buildChain(const NodePtr& read)
 
 Chain
 buildHeadlessChain(const NodePtr& read,
-                   bool outOfProject)
+                   bool outOfProject,
+                   bool followPreferences)
 {
     Chain chain;
 
@@ -317,7 +319,7 @@ buildHeadlessChain(const NodePtr& read,
     mode.outOfProject = outOfProject;
     bool ok = true;
     NodePtr previous = read;
-    for (const ChainStep& step : chainSteps(read)) {
+    for (const ChainStep& step : chainSteps(read, followPreferences)) {
         NodePtr node = createChainNode(app, group, step.pluginID, mode, 0., 0.);
         if (!node) {
             ok = false;

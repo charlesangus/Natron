@@ -104,7 +104,9 @@ bool readBrushParams(const RotoDrawableItem* item, double time, unsigned int mip
  * @brief Places the dabs of strokes along their points the way RotoPaint's stroke renderer draws them, without
  * drawing anything: sink gets every dab, in drawing order, and may rasterise it anywhere. Points are (position, pressure) in the pixels of the
  * level the params were read at. distToNext is the distance along the first stroke to its first dab, carried over
- * from a previous walk of the same stroke; the return value is the distance to carry into the next one.
+ * from a previous walk of the same stroke; every later stroke starts its spacing at its own first point. A lone point
+ * gets a dab only when distToNext is at most zero, so a one-point stroke's dabs and carry are the start of the grown
+ * stroke's. The return value is the distance to carry into the next walk of the last stroke.
  **/
 double walk(const Strokes& strokes, double distToNext, const BrushParams& params, bool buildUp, double opacity, const Sink& sink);
 

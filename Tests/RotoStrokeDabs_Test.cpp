@@ -265,13 +265,105 @@ TEST_F(RotoStrokeDabsTest, SinglePointStrokeDrawsOneDab)
     strokes.push_back(points);
 
     double carried = -1.;
-    std::vector<RotoStrokeDabs::Dab> dabs = collect(strokes, 2., stroke.get(), strokeTime(stroke), 0, &carried);
+    std::vector<RotoStrokeDabs::Dab> dabs = collect(strokes, 0., stroke.get(), strokeTime(stroke), 0, &carried);
 
     ASSERT_EQ(1u, dabs.size());
     EXPECT_DOUBLE_EQ(50., dabs[0].center.x);
     EXPECT_DOUBLE_EQ(60., dabs[0].center.y);
     EXPECT_DOUBLE_EQ(0.7, dabs[0].pressure);
+    EXPECT_DOUBLE_EQ(5., carried);
+
+    // A carried distance puts the next dab past the lone point, as it would on a segment.
+    dabs = collect(strokes, 2., stroke.get(), strokeTime(stroke), 0, &carried);
+    EXPECT_TRUE(dabs.empty());
     EXPECT_DOUBLE_EQ(2., carried);
+}
+
+TEST_F(RotoStrokeDabsTest, SubStrokesStartTheirOwnSpacing)
+{
+    RotoStrokeItemPtr stroke = makeStroke();
+    ASSERT_TRUE(bool(stroke));
+
+    RotoStrokeDabs::StrokePoints first;
+    first.push_back(strokePoint(10., 20., 1.));
+    first.push_back(strokePoint(22., 20., 1.));
+    RotoStrokeDabs::StrokePoints lone;
+    lone.push_back(strokePoint(50., 90., 1.));
+    RotoStrokeDabs::StrokePoints third;
+    third.push_back(strokePoint(10., 60., 1.));
+    third.push_back(strokePoint(21., 60., 1.));
+    RotoStrokeDabs::Strokes strokes;
+    strokes.push_back(first);
+    strokes.push_back(lone);
+    strokes.push_back(third);
+
+    double carried = -1.;
+    std::vector<RotoStrokeDabs::Dab> dabs = collect(strokes, 4., stroke.get(), strokeTime(stroke), 0, &carried);
+
+    // The first stroke keeps the carried distance; every later one lays its first dab on its first point.
+    ASSERT_EQ(6u, dabs.size());
+    EXPECT_DOUBLE_EQ(14., dabs[0].center.x);
+    EXPECT_DOUBLE_EQ(19., dabs[1].center.x);
+    EXPECT_DOUBLE_EQ(50., dabs[2].center.x);
+    EXPECT_DOUBLE_EQ(90., dabs[2].center.y);
+    EXPECT_DOUBLE_EQ(10., dabs[3].center.x);
+    EXPECT_DOUBLE_EQ(60., dabs[3].center.y);
+    EXPECT_DOUBLE_EQ(15., dabs[4].center.x);
+    EXPECT_DOUBLE_EQ(20., dabs[5].center.x);
+    EXPECT_DOUBLE_EQ(4., carried);
+}
+
+TEST_F(RotoStrokeDabsTest, LonePointIsAPrefixOfItsGrownStroke)
+{
+    RotoStrokeItemPtr stroke = makeStroke();
+    ASSERT_TRUE(bool(stroke));
+    stroke->getPressureSizeKnob()->setValue(true);
+    stroke->getPressureOpacityKnob()->setValue(true);
+
+    RotoStrokeDabs::StrokePoints before;
+    before.push_back(strokePoint(12., 14., 0.9));
+    before.push_back(strokePoint(31., 17., 0.6));
+    const RotoStrokeDabs::Strokes grownOnly = multiSegmentStroke();
+    RotoStrokeDabs::StrokePoints lone;
+    lone.push_back(grownOnly.front().front());
+
+    const double time = strokeTime(stroke);
+    RotoStrokeDabs::Strokes pressed;
+    pressed.push_back(before);
+    pressed.push_back(lone);
+    RotoStrokeDabs::Strokes grown;
+    grown.push_back(before);
+    grown.push_back(grownOnly.front());
+    for (double carry : { 0., 3.5 }) {
+        double pressedCarry = -1.;
+        const std::vector<RotoStrokeDabs::Dab> pressedDabs = collect(pressed, carry, stroke.get(), time, 0, &pressedCarry);
+        double grownCarry = -1.;
+        const std::vector<RotoStrokeDabs::Dab> grownDabs = collect(grown, carry, stroke.get(), time, 0, &grownCarry);
+        ASSERT_LT(pressedDabs.size(), grownDabs.size());
+        for (std::size_t i = 0; i < pressedDabs.size(); ++i) {
+            EXPECT_EQ(grownDabs[i].center.x, pressedDabs[i].center.x) << "dab " << i;
+            EXPECT_EQ(grownDabs[i].center.y, pressedDabs[i].center.y) << "dab " << i;
+            EXPECT_EQ(grownDabs[i].internalRadius, pressedDabs[i].internalRadius) << "dab " << i;
+            EXPECT_EQ(grownDabs[i].externalRadius, pressedDabs[i].externalRadius) << "dab " << i;
+            EXPECT_EQ(grownDabs[i].pressure, pressedDabs[i].pressure) << "dab " << i;
+            EXPECT_TRUE(grownDabs[i].opacityStops == pressedDabs[i].opacityStops) << "dab " << i;
+        }
+        EXPECT_EQ(lone.front().first.x, pressedDabs.back().center.x);
+        EXPECT_EQ(lone.front().first.y, pressedDabs.back().center.y);
+
+        // The carry the lone point hands over walks the rest of the grown stroke onto the same dabs.
+        RotoStrokeDabs::Strokes rest(1, grownOnly.front());
+        double restCarry = -1.;
+        const std::vector<RotoStrokeDabs::Dab> restDabs = collect(rest, pressedCarry, stroke.get(), time, 0, &restCarry);
+        ASSERT_EQ(grownDabs.size(), pressedDabs.size() + restDabs.size());
+        for (std::size_t i = 0; i < restDabs.size(); ++i) {
+            const RotoStrokeDabs::Dab& expected = grownDabs[pressedDabs.size() + i];
+            EXPECT_EQ(expected.center.x, restDabs[i].center.x) << "dab " << i;
+            EXPECT_EQ(expected.center.y, restDabs[i].center.y) << "dab " << i;
+            EXPECT_EQ(expected.externalRadius, restDabs[i].externalRadius) << "dab " << i;
+        }
+        EXPECT_EQ(grownCarry, restCarry);
+    }
 }
 
 TEST_F(RotoStrokeDabsTest, MipmapLevelHalvesTheBrush)

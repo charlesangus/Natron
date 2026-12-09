@@ -613,7 +613,9 @@ RotoStrokeItem::getMostRecentStrokeChangesSinceAge(double time,
     if ( xCurve.empty() ) {
         return false;
     }
-    if (lastAge == -1) {
+    // A stroke nothing of which was drawn yet hands over even its lone press point, which gets its dab at once.
+    const bool starting = lastAge == -1;
+    if (starting) {
         lastAge = 0;
     }
 
@@ -630,7 +632,7 @@ RotoStrokeItem::getMostRecentStrokeChangesSinceAge(double time,
     std::advance(pIt, lastAge);
     *newAge = (int)xCurve.size() - 1;
 
-    if ( lastAge != (int)(xCurve.size() - 1) ) {
+    if (starting || (lastAge != (int)(xCurve.size() - 1))) {
         for (; xIt != xCurve.end(); ++xIt, ++yIt, ++pIt) {
             realX.insert(*xIt);
             realY.insert(*yIt);
@@ -922,14 +924,12 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
             if (xSet.empty() || (xSet.size() != ySet.size()) || (xSet.size() != pSet.size())) {
                 continue;
             }
-            xSet.erase(std::prev(xSet.end()));
-            ySet.erase(std::prev(ySet.end()));
-            pSet.erase(std::prev(pSet.end()));
-            // A lone point is drawn as a dot on it, but once a second point comes the stroke's dabs
-            // carry on the spacing of the strokes before it and fall elsewhere; the first stroke
-            // starts its spacing at its first point, where the dot is.
-            if (xSet.empty() || ((xSet.size() == 1) && (it != curves.begin()))) {
-                continue;
+            // A lone press point is settled: every stroke starts its spacing at its first point, so the
+            // dab laid on it now is where the grown stroke lays its first one.
+            if (xSet.size() >= 2) {
+                xSet.erase(std::prev(xSet.end()));
+                ySet.erase(std::prev(ySet.end()));
+                pSet.erase(std::prev(pSet.end()));
             }
         }
 

@@ -8579,3 +8579,42 @@ TEST_F(USDTexturePaintTest, EachDirectPenStrokePaintedMidStrokeLaysOnlyItsOwnDab
     useSmallTiles(paint);
     expectEachPenStrokeLaysOnlyItsOwnDabs(paint, true);
 }
+
+// A pen-down lays its press dab at the first paint, before the pen moves: the next pen stroke of a
+// multi-stroke item starts its spacing at its own press point.
+TEST_F(USDTexturePaintTest, DirectPenDownLaysThePressDabOnTheFirstPaint)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect != nullptr);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    const std::size_t itemsBefore = allStrokes(paint).size();
+    const quint64 restarts = effect->getDirectLiveRestartCount();
+
+    const std::vector<quint64> first = paintPenStrokes(paint, effect, 1, true);
+    ASSERT_EQ(1u, first.size());
+    EXPECT_GT(first.front(), 0u);
+    const std::vector<float> before = tileTexels(renderTile(paint));
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const quint64 dabsBefore = effect->getDirectDabsLaidCount();
+    ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 100., time));
+    EXPECT_TRUE(pumpUntil([&]() { return effect->getDirectDabsLaidCount() > dabsBefore; }, 30000)) << "the press dab is laid with the pen still down";
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
+    EXPECT_GE(effect->getDirectDabsLaidCount(), dabsBefore + 1);
+    EXPECT_TRUE(view->penUp());
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+
+    EXPECT_EQ(itemsBefore + 1, allStrokes(paint).size()) << "Multi-Stroke keeps both pen strokes in one item";
+    EXPECT_EQ(restarts, effect->getDirectLiveRestartCount()) << "the press dab is the start of the pen stroke's dabs";
+    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u) << "the press dab changed the texels under it";
+}

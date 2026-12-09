@@ -105,6 +105,9 @@
 #define kZDefocusParamRotation "rotation"
 #define kZDefocusParamRoundness "roundness"
 #define kZDefocusParamKernelChannel "kernelChannel"
+#define kZDefocusParamKernelPrecision "kernelPrecision"
+#define kZDefocusParamKernelPrecisionAccurate "accurate"
+#define kZDefocusParamKernelPrecisionFast "fast"
 #define kZDefocusParamHighlightThreshold "highlightThreshold"
 #define kZDefocusParamHighlightGain "highlightGain"
 #define kZDefocusParamHighlightGamma "highlightGamma"
@@ -612,6 +615,7 @@ private:
     KnobBoolWPtr _fillBehind;
     KnobDoubleWPtr _aspectRatio;
     KnobChoiceWPtr _kernelType;
+    KnobChoiceWPtr _kernelPrecision;
     KnobIntWPtr _blades;
     KnobDoubleWPtr _rotation;
     KnobDoubleWPtr _roundness;

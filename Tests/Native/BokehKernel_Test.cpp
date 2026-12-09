@@ -1263,6 +1263,37 @@ TEST(BokehKernel, TracedSpotMeshKernelsSumToOne)
     }
 }
 
+TEST(BokehKernel, TracedRoundingDefaultsToAccurateAndFastIsPlainQuantising)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+    EXPECT_FALSE(BokehTracedParams().fastRounding);
+    for (const double u : { -1., 0.5 }) {
+        for (const double rho : { 0.3, 0.9 }) {
+            LensTrace::KernelLookup k = {};
+            table->lookup(u, rho, 1, &k);
+            const LensTrace::KernelLookup lens = copyLookup(k);
+            BokehTracedParams traced;
+            traced.fieldX = 0.6;
+            traced.fieldY = 0.8;
+            traced.beyondFocus = u > 0.;
+            traced.radiusAtInfinityX = 24.;
+            traced.radiusAtInfinityY = 24.;
+            const double r = std::abs(u) * 24.;
+            const BokehKernel exact = BokehKernel::fromTracedExact(lens, r, r, BokehShapeParams(), traced);
+            const BokehKernel accurate = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+            EXPECT_EQ(exact.tracedQuantised().weights(), accurate.weights()) << u << " " << rho;
+
+            traced.fastRounding = true;
+            const BokehKernel fast = BokehKernel::fromTraced(lens, r, r, BokehShapeParams(), traced);
+            const BokehKernel plain = exact.quantised(BokehKernel::kTextureLevels);
+            EXPECT_EQ(plain.haloX(), fast.haloX()) << u << " " << rho;
+            EXPECT_EQ(plain.haloY(), fast.haloY()) << u << " " << rho;
+            EXPECT_EQ(plain.weights(), fast.weights()) << u << " " << rho;
+        }
+    }
+}
+
 // The deepest notch in a kernel's footprint: of the empty taps inside the convex hull of its
 // non-zero taps, the largest distance to the hull's edge, in pixels.
 double

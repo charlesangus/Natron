@@ -1755,7 +1755,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
             return BokehKernel();
         }
 
-        return exact ? kernel : kernel.tracedQuantised();
+        return exact ? kernel : (traced.fastRounding ? kernel.quantised(kTextureLevels) : kernel.tracedQuantised());
     }
     // The lens's map relative to the ideal lens, whose stop image is the iris as drawn; the stop's
     // inversion through focus is folded into the sign of the rims' side, o.
@@ -1891,7 +1891,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
         return BokehKernel();
     }
 
-    return exact ? kernel : kernel.tracedQuantised();
+    return exact ? kernel : (traced.fastRounding ? kernel.quantised(kTextureLevels) : kernel.tracedQuantised());
 } // BokehKernel::buildTraced
 
 double

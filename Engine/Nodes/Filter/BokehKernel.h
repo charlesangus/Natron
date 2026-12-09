@@ -361,6 +361,9 @@ struct BokehTracedParams {
     // y up, pointing the way the position does: the filter's parallax shifts the patch against it.
     double chiefSlopeX = 0.;
     double chiefSlopeY = 0.;
+    // Rounds the weights by quantised(kTextureLevels) instead of tracedQuantised(): fewer gather
+    // runs on a caustic kernel, at the cost of part of its faint tails' shift and spread.
+    bool fastRounding = false;
 };
 
 /**

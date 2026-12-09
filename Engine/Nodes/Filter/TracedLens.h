@@ -97,6 +97,8 @@ struct TracedLensSettings {
     bool clampToLens = false;
     // Turns each traced kernel half a turn about its centre.
     bool flipInternals = false;
+    // Rounds each kernel's weights coarsely (BokehTracedParams::fastRounding) for fewer gather runs.
+    bool fastKernels = false;
     // The image stages' amounts, applied after the defocus.
     LensTrace::LensStageAmounts stages;
     // The filter in front of the lens, weighting each stop point of every kernel; its Image's pixels are read at render time.

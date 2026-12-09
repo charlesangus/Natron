@@ -276,7 +276,7 @@ unboosted value at the rolloff. Values at or above the rolloff are left as they 
   disconnected and the shape Off the result is the one without these knobs.
 
 **Which knobs apply.** Under Procedural the traced-lens knobs (`lensCharacter`, `lensColour`,
-`lensClipSoftness`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset`, `useAspheric` and
+`lensClipSoftness`, `clampToLens`, `lensQuality`, `kernelPrecision`, `glassVendor`, `abbeOffset`, `useAspheric` and
 the image stages) are disabled. Under Database or From File the procedural aberrations named
 above are disabled instead, while Kernel Type, Blades, Rotation, Roundness and the aperture knobs
 still draw the iris, and the highlight boost still applies. Kernel Type Image disables every lens knob, `lensModel`
@@ -435,6 +435,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `flipInternals` | Flip Internals | off | Traced lenses: turns each kernel half a turn about its centre; lobes keep their angle |
 | `lensVignettingMode` | Lens Vignetting Mode | Relative | Traced lenses: Relative or Absolute (with the light the iris and stopping down remove) |
 | `lensCoverage` | Lens Coverage | 1 | Lens Aberrations: scales each position's distance from the centre before the traced lens, cat-eye and vignetting read it, 0 to 2 |
+| `kernelPrecision` | Kernel Precision | Accurate | Traced lenses: Accurate keeps the faint tails of aberrated or Pupil Phase bokeh, at up to several times the gather time on the most irregular kernels; Fast rounds the weights more coarsely, which gathers faster but loses part of the kernel's asymmetric shift and spread |
 | `highlightThreshold` | Highlight Threshold | 1 | Values above it are highlights |
 | `highlightGain` | Highlight Gain | 1 | Factor on the highlights' excess over the threshold, 1 to 1000 |
 | `highlightGamma` | Highlight Gamma | 1 | The power the highlights' excess over the threshold is raised to before the gain, 0.1 to 10 |

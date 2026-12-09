@@ -2877,6 +2877,60 @@ TEST_F(NativeZDefocusTest, LensCoverageScalesTheFieldRadiusOfTheTracedKernels)
     EXPECT_TRUE(same(corner, runsAt(wide, aberration(2.), 3, 0), 1e-6));
 }
 
+TEST_F(NativeZDefocusTest, KernelPrecisionDefaultsToAccurateAndFastSetsTheTracedRounding)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    EXPECT_FALSE(effect->getParams(kTime, ViewIdx(0)).traced.fastKernels);
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(kZDefocusParamKernelPrecisionFast)));
+    EXPECT_TRUE(effect->getParams(kTime, ViewIdx(0)).traced.fastKernels);
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(kZDefocusParamKernelPrecisionAccurate)));
+    EXPECT_FALSE(effect->getParams(kTime, ViewIdx(0)).traced.fastKernels);
+}
+
+// Kernel Precision is part of a traced kernel's cache key: switching it builds the kernels afresh,
+// the two renders differ on an aberrated lens, and each is the same as it was when rendered again.
+TEST_F(NativeZDefocusTest, KernelPrecisionChangesTheTracedKernelsAndTheirCacheKey)
+{
+    setFormat(128, 96);
+    const RectI window(0, 0, 128, 96);
+    NodePtr points = makeConstant(window, { 0., 0., 0., 0.5 });
+    points = makeBoxOver(points, RectI(40, 30, 41, 31), { 1., 1., 1., 0. });
+    points = makeBoxOver(points, RectI(100, 70, 101, 71), { 1., 1., 1., 0. });
+    ASSERT_TRUE(bool(points));
+    NodePtr zdefocus = makeZDefocus(points, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeComa, { 0.04 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeAstigmatism, { 0.05 }));
+    const std::shared_ptr<BokehRunCache>& cache = BokehRunCache::shared();
+
+    RenderedPlane accurate;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &accurate));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    const std::size_t afterAccurate = cache->buildCount();
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(kZDefocusParamKernelPrecisionFast)));
+    RenderedPlane fast;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &fast));
+    EXPECT_GT(cache->buildCount(), afterAccurate) << "the kernels are rebuilt, not read from the other precision's";
+    EXPECT_GT(countDiffering(accurate.pixels, fast.pixels), 0u);
+
+    RenderedPlane fastAgain;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &fastAgain));
+    EXPECT_EQ(0u, countDiffering(fast.pixels, fastAgain.pixels));
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelPrecision, std::string(kZDefocusParamKernelPrecisionAccurate)));
+    RenderedPlane accurateAgain;
+    ASSERT_TRUE(renderRGBA(zdefocus, window, &accurateAgain));
+    EXPECT_EQ(0u, countDiffering(accurate.pixels, accurateAgain.pixels));
+}
+
 TEST_F(NativeZDefocusTest, CreativeKnobsDefaultToNeutralTerms)
 {
     NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
@@ -3065,7 +3119,8 @@ lobedTerms(double angle)
 // The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, at relative defocus u (in front
 // of the focus by default), for a Draft table baked with terms; group is the colour channel when the
 // table traces colour, and the table traces only green, as 0, when colour is false (its kernel is
-// the colour table's green). Cell (8, 0) lies past the frame's edge, at the corner's field radius.
+// the colour table's green), rounded as Kernel Precision Fast when fastKernels. Cell (8, 0) lies
+// past the frame's edge, at the corner's field radius.
 DenseKernel
 creativeKernel(const Optics::PupilTerms& terms,
                bool colour,
@@ -3073,7 +3128,8 @@ creativeKernel(const Optics::PupilTerms& terms,
                int group,
                int i,
                int j,
-               double u = -0.5)
+               double u = -0.5,
+               bool fastKernels = false)
 {
     const std::shared_ptr<const LensTrace::LensTable> table = creativeTable(terms, colour);
     if (!table) {
@@ -3088,6 +3144,7 @@ creativeKernel(const Optics::PupilTerms& terms,
     const LensAberration cells(params, format, 1., 1., 1.);
     TracedLensSettings settings {};
     settings.flipInternals = flipInternals;
+    settings.fastKernels = fastKernels;
     const BokehShapeParams shape {};
     BokehRunCache cache;
     const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, u, 8., 8., 16., 16., 40, 40, group, i, j);
@@ -3098,22 +3155,41 @@ creativeKernel(const Optics::PupilTerms& terms,
 
 // The direction (radians from +x, counterclockwise) a corner of kernel's m lobes points, from the
 // m-th angular harmonic of its weights less plain's, the same kernel without lobes; *strength takes
-// that harmonic's size relative to the kernel's mean radius to the m.
+// that harmonic's size relative to the kernel's mean radius to the m. Only the spot's body counts,
+// the cells at least a 64th of its peak: the harmonic weighs a cell by its radius to the m, so the
+// faint far halo of a spot in front of the focus would otherwise steer the angle with light that
+// is no part of the spot's visible shape.
 double
 lobeCorner(const DenseKernel& kernel,
            const DenseKernel& plain,
            int m,
            double* strength = nullptr)
 {
+    const auto bodyFloor = [](const DenseKernel& k) {
+        double peak = 0.;
+        for (const auto& entry : k) {
+            peak = std::max(peak, entry.second);
+        }
+
+        return peak / 64.;
+    };
+    const double kernelFloor = bodyFloor(kernel);
+    const double plainFloor = bodyFloor(plain);
     std::complex<double> harmonic(0., 0.);
     double reach = 0., total = 0.;
     for (const auto& entry : kernel) {
+        if (entry.second < kernelFloor) {
+            continue;
+        }
         const std::complex<double> z((double)entry.first.first, -(double)entry.first.second);
         harmonic += entry.second * std::pow(z, m);
         reach += entry.second * std::pow(std::abs(z), m);
         total += entry.second;
     }
     for (const auto& entry : plain) {
+        if (entry.second < plainFloor) {
+            continue;
+        }
         const std::complex<double> z((double)entry.first.first, -(double)entry.first.second);
         harmonic -= entry.second * std::pow(z, m);
     }
@@ -3347,6 +3423,8 @@ TEST_F(NativeZDefocusCreativeTest, CreativeEvenLobesTurnAndSwapThroughTheFocus)
     ASSERT_FALSE(behind.empty());
     EXPECT_LT(lobeGap(lobeCorner(behind, creativeKernel(none, false, false, 0, 0, 0, 0.5), 4), 0.3, 4), 0.03);
     EXPECT_LT(lobeGap(lobeCorner(front, creativeKernel(none, false, false, 0, 0, 0, -0.5), 4), 0.3 + pi / 4., 4), 0.03);
+    const DenseKernel frontFast = creativeKernel(four, false, false, 0, 0, 0, -0.5, true);
+    EXPECT_LT(lobeGap(lobeCorner(frontFast, creativeKernel(none, false, false, 0, 0, 0, -0.5, true), 4), 0.3 + pi / 4., 4), 0.03);
     // A half turn is a whole number of periods, so Flip Internals leaves the lobes where they were.
     EXPECT_LT(lobeGap(lobeCorner(creativeKernel(four, false, true, 0, 0, 0, 0.5), creativeKernel(none, false, false, 0, 0, 0, 0.5), 4), 0.3, 4), 0.03);
     Optics::PupilTerms turned = four;

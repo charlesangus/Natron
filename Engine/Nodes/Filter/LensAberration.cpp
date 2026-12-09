@@ -110,11 +110,11 @@ filterBits(const BokehShapeParams& s)
 }
 
 // A traced kernel's key besides its iris and radii, all 0 for any other kernel.
-std::array<uint64_t, 30>
+std::array<uint64_t, 31>
 tracedBits(bool traced,
            const BokehRunCache::TracedKey& k)
 {
-    std::array<uint64_t, 30> bits = {};
+    std::array<uint64_t, 31> bits = {};
     if (!traced) {
         return bits;
     }
@@ -144,7 +144,8 @@ tracedBits(bool traced,
              bitsOf(k.phaseStrength),
              bitsOf(k.phaseSize),
              k.phaseHash,
-             ((uint64_t)(uint32_t)k.phaseWidth << 32) | (uint32_t)k.phaseHeight };
+             ((uint64_t)(uint32_t)k.phaseWidth << 32) | (uint32_t)k.phaseHeight,
+             t.fastRounding ? 1u : 0u };
 
     return bits;
 }

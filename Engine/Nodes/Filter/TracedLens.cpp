@@ -677,6 +677,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     traced.maxHaloX = capX;
     traced.maxHaloY = capY;
     traced.flipInternals = settings.flipInternals;
+    traced.fastRounding = settings.fastKernels;
     traced.frontFilter = settings.frontFilter;
     if (traced.frontFilter.active()) {
         tracedChiefSlope(table, coverage, px, py, &traced.chiefSlopeX, &traced.chiefSlopeY);

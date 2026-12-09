@@ -1679,6 +1679,7 @@ ZDefocus::ZDefocus(NodePtr node)
     , _fillBehind()
     , _aspectRatio()
     , _kernelType()
+    , _kernelPrecision()
     , _blades()
     , _rotation()
     , _roundness()
@@ -2137,6 +2138,25 @@ ZDefocus::initializeKnobs()
     _frontFilterKnobs.addKnobs(this, page);
     refreshLensKnobs();
 
+    KnobChoicePtr precisionKnob = AppManager::createKnob<KnobChoice>(this, tr("Kernel Precision"));
+    precisionKnob->setName(kZDefocusParamKernelPrecision);
+    precisionKnob->setHintToolTip(tr("Traced lenses: trades the faint tails' share of the shift and spread of aberrated or Pupil Phase bokeh against gather time. "
+                                     "Accurate keeps those tails, at up to several times the gather time on the most irregular kernels. "
+                                     "Fast rounds the kernel's weights more coarsely, which gathers faster but loses part of that asymmetric shift and spread. "
+                                     "It only affects traced lens kernels."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kZDefocusParamKernelPrecisionAccurate, tr("Accurate").toStdString(),
+                                       tr("Keeps the faint tails of an asymmetric kernel; slower on the most irregular ones.").toStdString()));
+        options.push_back(ChoiceOption(kZDefocusParamKernelPrecisionFast, tr("Fast").toStdString(),
+                                       tr("Rounds the weights coarsely for a faster gather; loses part of the tails' shift and spread.").toStdString()));
+        precisionKnob->populateChoices(options);
+    }
+    precisionKnob->setDefaultValue(0);
+    precisionKnob->setAnimationEnabled(false);
+    page->addKnob(precisionKnob);
+    _kernelPrecision = precisionKnob;
+
     KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Threshold"));
     thresholdKnob->setName(kZDefocusParamHighlightThreshold);
     thresholdKnob->setHintToolTip(tr("Values above the threshold are highlights, which Highlight Gain boosts before the defocus."));
@@ -2313,6 +2333,7 @@ ZDefocus::getParams(double time,
     if ((params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader)) {
         _tracedLensKnobs.read(reader, &params.traced, pixelAspect);
         _creativeKnobs.apply(reader, &params.traced);
+        params.traced.fastKernels = (reader.value(_kernelPrecision) == 1);
         LensTrace::LensTableParams& table = params.traced.table;
         if (filmbackOffset) {
             table.focalLengthMm = dof.focalLength;
@@ -4419,6 +4440,10 @@ ZDefocus::refreshLensKnobs()
 
     const bool traced = _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
     _creativeKnobs.refresh(this, traced);
+    KnobChoicePtr precision = _kernelPrecision.lock();
+    if (precision) {
+        precision->setAllDimensionsEnabled(traced);
+    }
     _frontFilterKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image), traced);
 }
 

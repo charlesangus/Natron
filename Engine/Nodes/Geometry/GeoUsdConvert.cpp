@@ -3194,9 +3194,9 @@ GeoUsdConvert::planProperties(Partition& p)
                 plan.name = UsdGeomTokens->normals;
                 plan.typeName = n->Normal3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoNormal);
-            } else if (!plan.custom && !plan.firstOnly && name == "v" && cls == eGeoAttribClassPoint && (f32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 3) {
-                // Point-based velocities, which motion blur reads, carry no interpolation.
-                plan.name = UsdGeomTokens->velocities;
+            } else if (!plan.custom && !plan.firstOnly && (name == "v" || name == "accel") && cls == eGeoAttribClassPoint && (f32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 3) {
+                // Point-based velocities and accelerations, which motion blur reads, carry no interpolation.
+                plan.name = (name == "v") ? UsdGeomTokens->velocities : UsdGeomTokens->accelerations;
                 plan.typeName = n->Vector3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoVector);
                 plan.interpolation = TfToken();
@@ -7148,11 +7148,16 @@ geoUsdReadPrim(const UsdPrim& prim,
     for (const ConstantRead& c : collectConstants(prim, time, options, elementCounts)) {
         readConstant(c);
     }
-    const UsdAttribute velocities = pointBased.GetVelocitiesAttr();
-    if (velocities.HasAuthoredValue()) {
-        VtValue value;
-        velocities.Get(&value, time);
-        readValue(target, eGeoAttribClassPoint, "v", velocities.GetTypeName(), 1, value, pointOffsets);
+    const std::pair<UsdAttribute, const char*> motion[] = {
+        { pointBased.GetVelocitiesAttr(), "v" },
+        { pointBased.GetAccelerationsAttr(), "accel" },
+    };
+    for (const auto& [attribute, name] : motion) {
+        if (attribute.HasAuthoredValue()) {
+            VtValue value;
+            attribute.Get(&value, time);
+            readValue(target, eGeoAttribClassPoint, name, attribute.GetTypeName(), 1, value, pointOffsets);
+        }
     }
     if (worldTransform) {
         // The detail element is shared by every prim read, so only what this prim wrote to it moves.
@@ -7427,7 +7432,7 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
             }
         }
         for (const TfToken& name : { UsdGeomTokens->points, UsdGeomTokens->extent, UsdGeomTokens->normals, UsdGeomTokens->widths,
-                                     UsdGeomTokens->velocities, UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts,
+                                     UsdGeomTokens->velocities, UsdGeomTokens->accelerations, UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts,
                                      UsdGeomTokens->subdivisionScheme }) {
             const UsdAttribute attribute = prim.GetAttribute(name);
             VtValue value;

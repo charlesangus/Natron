@@ -35,7 +35,7 @@ The velocity is the change in position between two frames, divided by the frames
 
 **Velocity Attribute** names the vector point attribute the velocity is written to; it defaults to `v`, which motion blur reads once the geometry is in a scene, where it becomes the prim's velocities.
 
-**Compute Acceleration** also writes the acceleration, in units per second squared, to **Acceleration Attribute**. It is only non-zero with Central Difference.
+**Compute Acceleration** also writes the acceleration, in units per second squared, to **Acceleration Attribute**. It is only non-zero with Central Difference. The default, `accel`, becomes the prim's accelerations in a scene, which bend the motion blur along the velocity.
 
 **Compute Angular Velocity** also writes `w`, the rotation per second turning each point's `N` from one frame to the other, as its axis scaled by the angle in radians. Without an `N` point attribute it is zero and the node warns.
 

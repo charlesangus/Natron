@@ -968,3 +968,48 @@ TEST(GeoUsdConvert, Float64PointVBecomesFloat32Velocities)
     EXPECT_EQ(velocities[3][2], -1.f);
     EXPECT_FALSE(pointBased.GetPrim().HasProperty(TfToken("primvars:v")));
 }
+
+TEST(GeoUsdConvert, PointAccelBecomesAccelerationsAndReadsBack)
+{
+    GeoDetailBuilder b;
+    addQuad(b, 0.);
+    GeoAttributeDesc desc;
+    desc.name = "accel";
+    desc.storage = eGeoStorageFloat32;
+    desc.tupleSize = 3;
+    desc.typeInfo = eGeoTypeInfoVector;
+    GeoAttribute& accel = b.addAttribute(eGeoAttribClassPoint, desc);
+    for (GeoOffset p = 0; p < 4; ++p) {
+        const float value[3] = { float(p), -9.8f, 0.5f };
+        accel.setTuple<float>((std::size_t)p, std::span<const float>(value, 3));
+    }
+    const GeoDetailConstPtr detail = std::make_shared<const GeoDetail>(b.finish());
+
+    const UsdStageRefPtr stage = UsdStage::Open(authored(GeoUsdConvert(detail, GeoUsdConvertOptions())));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdGeomPointBased pointBased(stage->GetPrimAtPath(SdfPath("/geo/mesh_0")));
+    ASSERT_TRUE(static_cast<bool>(pointBased));
+    VtVec3fArray accelerations;
+    EXPECT_TRUE(pointBased.GetAccelerationsAttr().Get(&accelerations));
+    ASSERT_EQ(accelerations.size(), std::size_t(4));
+    EXPECT_EQ(accelerations[3][0], 3.f);
+    EXPECT_EQ(accelerations[3][1], -9.8f);
+    EXPECT_EQ(accelerations[3][2], 0.5f);
+    EXPECT_FALSE(pointBased.GetPrim().HasProperty(TfToken("primvars:accel")));
+    EXPECT_FALSE(pointBased.GetVelocitiesAttr().HasAuthoredValue());
+
+    const GeoDetail back = readBack(detail, { "/geo/mesh_0" }, nullptr);
+    const GeoAttribute* readAccel = back.findAttribute(eGeoAttribClassPoint, "accel");
+    ASSERT_NE(readAccel, nullptr);
+    EXPECT_EQ(readAccel->tupleSize(), 3);
+    EXPECT_EQ(readAccel->typeInfo(), eGeoTypeInfoVector);
+    std::multiset<float> xs;
+    for (std::size_t off : geoLiveOffsets(back.pointMap())) {
+        float value[3];
+        readAccel->getTuple<float>(off, std::span<float>(value, 3));
+        xs.insert(value[0]);
+        EXPECT_EQ(value[1], -9.8f);
+        EXPECT_EQ(value[2], 0.5f);
+    }
+    EXPECT_EQ(xs, (std::multiset<float> { 0.f, 1.f, 2.f, 3.f }));
+}

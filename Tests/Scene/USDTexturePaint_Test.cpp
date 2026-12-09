@@ -7599,6 +7599,8 @@ TEST_F(USDTexturePaintTest, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesIn
         const std::vector<RotoStrokeItemPtr> strokesBefore = allStrokes(paint);
         double u = kRedU + 0.01 * i;
         const double v = 0.45 + 0.01 * i;
+        // Multi-Stroke, on by default, would add this pen stroke to the last one's item.
+        effect->getPaintInteract()->onBreakMultiStrokeTriggered();
         ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, u, v, 1., 1., time)) << "stroke " << i;
         for (int motion = 0; motion < 3; ++motion) {
             u += 0.02;
@@ -7700,6 +7702,12 @@ protected:
         ASSERT_TRUE(bool(scene->material));
         ASSERT_TRUE(scene->material->connectInput(scene->paint, kUSDLayerTexturePaintInputPaint));
         scene->time = scene->paint->getRotoContext()->getTimelineCurrentTime();
+        storeTextures(scene);
+    }
+
+    // Has the store hold the painted texture at the node's address now, as a viewer would.
+    void storeTextures(Scene* scene)
+    {
         std::string error;
         ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*scene->material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", &scene->source, &error)) << error;
 
@@ -7711,6 +7719,7 @@ protected:
         preparer.join();
         ASSERT_EQ(0, failed.load());
 
+        scene->held.clear();
         if (scene->source.isUdim()) {
             for (int tile : scene->source.getTiles(scene->time)) {
                 scene->held.push_back(std::make_pair(tile, scene->source.getTileUri(scene->time, tile)));
@@ -7860,6 +7869,8 @@ TEST_F(USDTexturePaintSyncTest, PenUpLandsIdleBeforeItsPagesSync)
     ASSERT_FALSE(HasFatalFailure());
     Tiles before;
     readStored(scene, &before);
+    const TexturePaintBase::LiveAdoptStats adoptBefore = TexturePaintBase::getLiveAdoptStats();
+    const quint64 replays = scene.effect->getDirectReplayCount();
 
     TexturePaintBase::setPenUpSyncDelayForTesting(3000);
     stroke(scene, 0);
@@ -7872,6 +7883,15 @@ TEST_F(USDTexturePaintSyncTest, PenUpLandsIdleBeforeItsPagesSync)
 
     ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));
     EXPECT_TRUE(scene.effect->isPaintSynced());
+    const TexturePaintBase::LiveAdoptStats adoptAfter = TexturePaintBase::getLiveAdoptStats();
+    EXPECT_EQ(adoptBefore.adopted + 1, adoptAfter.adopted) << TexturePaintBase::getLiveAdoptLastChange();
+    EXPECT_EQ(adoptBefore.refusedNoFinalPaint, adoptAfter.refusedNoFinalPaint);
+    EXPECT_EQ(adoptBefore.refusedIncompletePatch, adoptAfter.refusedIncompletePatch);
+    EXPECT_EQ(replays, scene.effect->getDirectReplayCount()) << "the pen-up sync landed";
+    LiveTextureSource now;
+    std::string error;
+    ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*scene.material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", &now, &error)) << error;
+    EXPECT_EQ(scene.source.contentHash, now.contentHash) << "the stored texture keeps its address";
     Tiles stored;
     readStored(scene, &stored);
     EXPECT_GT(differences(before, stored), 0u) << "the sync wrote the stroke into the stored texture";
@@ -7974,6 +7994,9 @@ TEST_F(USDTexturePaintSyncTest, UndoWhileThePenUpSyncRunsRestoresTheTexture)
     Tiles rendered;
     renderStraight(scene, &rendered);
     EXPECT_EQ(0u, differences(before, rendered));
+    // The render cleared every cache, the store included.
+    storeTextures(&scene);
+    ASSERT_FALSE(HasFatalFailure());
 
     command.redo();
     ASSERT_TRUE(pumpUntil([&]() { return synced(scene); }, 30000));

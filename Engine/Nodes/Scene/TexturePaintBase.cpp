@@ -4114,9 +4114,10 @@ struct USDTexturePaintDirect {
         };
         Counted counted;
 
-        // Counts each pen stroke of the item once, by the backend that first laid it, and adds the GPU
-        // time live spent since the last count.
-        void countDevice(std::size_t subStrokes)
+        // Counts each pen stroke of the item once, by the backend that first laid it, unless strokes is
+        // false, and adds the GPU time live spent since the last count.
+        void countDevice(std::size_t subStrokes,
+                         bool strokes)
         {
             PaintPhaseCounters& counters = paintPhaseCounters();
             counters.gpuDabNs += (quint64)(live->deviceNs() - counted.deviceNs);
@@ -4132,7 +4133,7 @@ struct USDTexturePaintDirect {
             counters.composeAroundPagesRead += (quint64)(device.composeAroundPagesRead - counted.device.composeAroundPagesRead);
             counters.surfaceChunks += (quint64)(device.surfaceChunks - counted.device.surfaceChunks);
             counted.device = device;
-            if (live->backend() == TexelSplat::eBackendNone) {
+            if (!strokes || (live->backend() == TexelSplat::eBackendNone)) {
                 return;
             }
             const quint64 fresh = (subStrokes > counted.subStrokes) ? (quint64)(subStrokes - counted.subStrokes) : 0;
@@ -4199,6 +4200,8 @@ struct USDTexturePaintDirect {
     std::set<int> missing;
     std::vector<std::shared_ptr<void>> leases;
     std::vector<Laid> laid;
+    // False for a render's private replay, which lays again strokes the baker already counted.
+    bool countsStrokes = true;
     // The paint-through inputs read, by input hash and frame, and the samplers strokes read them
     // through: a stroke handed another sampler than the one it was laid with is laid again.
     std::map<std::pair<U64, double>, std::shared_ptr<const PaintThrough::Plate>> plates;
@@ -5344,7 +5347,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 std::string paintError;
                 // A stroke that fails keeps its hash stale, so that the next reconcile carries on with it.
                 const bool painted = entry.live->paint(context, stroke, &paintError);
-                entry.countDevice(stroke.points.size());
+                entry.countDevice(stroke.points.size(), direct.countsStrokes);
                 if (painted) {
                     break;
                 }
@@ -5509,6 +5512,7 @@ TexturePaintBase::layDirectPaint(const RotoLayerPtr& session,
                     alone.view = direct->view;
                     alone.size = direct->size;
                     alone.plane = direct->plane;
+                    alone.countsStrokes = false;
                     if (!paintDirect(alone, session, only, false, cancelled, nullptr, error)) {
                         return false;
                     }

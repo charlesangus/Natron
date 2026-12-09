@@ -28,8 +28,10 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <list>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -44,6 +46,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/MissingPluginNode.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -57,7 +60,9 @@
 
 #include "Scene/ShaderBuilderTestUtils.h"
 #include "Scene/ShaderManifestTestUtils.h"
+#include "Serialization/NodeSerialization.h"
 #include "Serialization/ProjectBundleTestHelpers.h"
+#include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_USING
 
@@ -117,6 +122,48 @@ warningOf(const NodePtr& node)
     node->getPersistentMessage(&message, &type, false);
 
     return (type == (int)eMessageTypeWarning) ? message.toStdString() : std::string();
+}
+
+// The node of pluginID in nodes or in the groups below them, null when there is none.
+Serialization::NodeSerializationPtr
+findNestedSerializedNode(const std::list<Serialization::NodeSerializationPtr>& nodes,
+                         const std::string& pluginID)
+{
+    for (const Serialization::NodeSerializationPtr& node : nodes) {
+        if (node->pluginID == pluginID) {
+            return node;
+        }
+        const Serialization::NodeSerializationPtr inner = findNestedSerializedNode(node->children, pluginID);
+        if (inner) {
+            return inner;
+        }
+    }
+
+    return Serialization::NodeSerializationPtr();
+}
+
+// The values of the knob called name, one per dimension, empty when the knob is absent or holds
+// no double.
+std::vector<double>
+serializedDoubles(const Serialization::NodeSerialization& node,
+                  const std::string& name)
+{
+    std::vector<double> values;
+
+    for (const Serialization::KnobSerialization& knob : node.knobs) {
+        if (knob.name != name) {
+            continue;
+        }
+        for (const Serialization::KnobDimensionSerialization& dimension : knob.dimensions) {
+            const double* value = dimension.value ? std::get_if<double>(&*dimension.value) : nullptr;
+            if (!value) {
+                return std::vector<double>();
+            }
+            values.push_back(*value);
+        }
+    }
+
+    return values;
 }
 
 // Keeps what is recorded inside an open step.
@@ -471,4 +518,74 @@ TEST_F(MtlxShaderNodeTest, UndoingTheConnectionThatTypedANodeLeavesItUntyped)
     // Untyped again, the node takes the next connection's type.
     ASSERT_TRUE(connectShaderPort(constant, add, "in1"));
     EXPECT_EQ(std::string("color3"), currentType(add));
+}
+
+TEST_F(MtlxShaderNodeTest, ANodeOfAnUnregisteredLibraryLoadsAsAPlaceholderThatKeepsItsValuesAndLinks)
+{
+    const std::string missingId = "mtlx_probe_missing";
+    NodePtr constant = createTyped("constant", "color3");
+    NodePtr add = createTyped("add", "color3");
+    ASSERT_TRUE(bool(constant));
+    ASSERT_TRUE(bool(add));
+    ASSERT_TRUE(connectShaderPort(constant, add, "in1"));
+    MtlxShaderNode* effect = mtlxEffect(add);
+    ASSERT_TRUE(effect != nullptr);
+    KnobColorPtr colour = std::dynamic_pointer_cast<KnobColor>(effect->getAttributeKnob("in2"));
+    ASSERT_TRUE(colour != nullptr);
+    colour->setValue(0.2, ViewSpec::all(), 0);
+    colour->setValue(0.3, ViewSpec::all(), 1);
+    colour->setValue(0.4, ViewSpec::all(), 2);
+    colour.reset();
+    effect = nullptr;
+
+    const std::string constantName = constant->getFullyQualifiedName();
+    const std::string addName = add->getFullyQualifiedName();
+    ProjectPtr project = getApp()->getProject();
+    Serialization::ProjectSerialization saved;
+    project->toSerialization(&saved);
+    const Serialization::NodeSerializationPtr serializedAdd = findNestedSerializedNode(saved.nodes.nodes, mtlxPluginId(std::string(), "add"));
+    ASSERT_TRUE(bool(serializedAdd));
+    ASSERT_EQ(1u, serializedAdd->inputs.size());
+    const std::string inputLabel = serializedAdd->inputs.begin()->first;
+    const std::string linkedName = serializedAdd->inputs.begin()->second;
+    ASSERT_EQ(3u, serializedDoubles(*serializedAdd, "in2").size());
+    // The serialization of the saved node stands in for a file written while the library was registered.
+    serializedAdd->pluginID = missingId;
+
+    constant.reset();
+    add.reset();
+    _graph.reset();
+    _builder.reset();
+    project->reset(false, true);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    ASSERT_TRUE(loadProjectBundle(project, tmp, QString::fromUtf8("mtlx-missing.ntpz"), saved));
+
+    NodePtr placeholder = project->getNodeByFullySpecifiedName(addName);
+    NodePtr loadedConstant = project->getNodeByFullySpecifiedName(constantName);
+    ASSERT_TRUE(bool(placeholder));
+    ASSERT_TRUE(bool(loadedConstant));
+    EXPECT_EQ(std::string(PLUGINID_NATRON_MISSING_PLUGIN), placeholder->getPluginID());
+    MissingPluginNode* missing = dynamic_cast<MissingPluginNode*>(placeholder->getEffectInstance().get());
+    ASSERT_TRUE(missing != nullptr);
+    const Serialization::NodeSerializationPtr stored = missing->getStoredSerialization();
+    ASSERT_TRUE(bool(stored));
+    EXPECT_EQ(missingId, stored->pluginID);
+    const std::vector<double> storedValues = serializedDoubles(*stored, "in2");
+    ASSERT_EQ(3u, storedValues.size());
+    EXPECT_DOUBLE_EQ(0.2, storedValues[0]);
+    EXPECT_DOUBLE_EQ(0.3, storedValues[1]);
+    EXPECT_DOUBLE_EQ(0.4, storedValues[2]);
+    EXPECT_EQ(inputLabel, placeholder->getInputLabel(0));
+    EXPECT_EQ(loadedConstant, placeholder->getInput(0));
+
+    Serialization::ProjectSerialization resaved;
+    project->toSerialization(&resaved);
+    const Serialization::NodeSerializationPtr again = findNestedSerializedNode(resaved.nodes.nodes, missingId);
+    ASSERT_TRUE(bool(again));
+    EXPECT_EQ(missingId, again->pluginID);
+    EXPECT_EQ(serializedDoubles(*serializedAdd, "in2"), serializedDoubles(*again, "in2"));
+    ASSERT_EQ(1u, again->inputs.size());
+    EXPECT_EQ(inputLabel, again->inputs.begin()->first);
+    EXPECT_EQ(linkedName, again->inputs.begin()->second);
 }

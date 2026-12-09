@@ -217,9 +217,13 @@ pins one release: its tag is under `source`, and each model has its task, a pack
 format under `packages` with the files it runs and the asset's URL, sha256 and size, its weight and
 training-data licences, darktable-ai's OSAID classification, and a link to its model card.
 `tools/ai/update-manifest.py` regenerates the whole manifest from a release tag: the darktable-ai
-entries' `onnx` packages, plus each `ncnn` package merged in from `tools/ai/ncnn-manifest-fragment.json`
-(its entries name their ONNX model in `sourceId`). It refuses a model whose weight licence is not
-GPL-3-compatible, and a fragment entry whose task, name, licences or default differ from its model's.
+entries' `onnx` packages, then the packages of the fragments in its `FRAGMENTS` list, read in order:
+`tools/ai/ncnn-manifest-fragment.json` and the three `tools/ai/ncnn-reexport-*-fragment.json`. A
+fragment entry naming its model in `sourceId` is that model's `ncnn` package; one without is a
+re-exported `onnx` package replacing the model's own; a later fragment's package supersedes an
+earlier one's. It refuses a model whose weight licence is not GPL-3-compatible, a fragment entry
+whose task, name, licences or default differ from its model's, a model without an `onnx` package,
+and an `ncnn` package whose graphs (in order) or data files differ from its `onnx` package's.
 `--check` exits non-zero when the committed file differs from what it would write.
 
 The manifest is `"schema": 3`; `ModelRegistry` refuses any other version. `packages` maps a format,
@@ -237,6 +241,10 @@ A package's `files` are of its format, and `modelFilesProblem()` refuses anythin
 - **ncnn**: `.ncnn.param` and `.ncnn.bin` pairs, run by `NcnnBackend`. Each `.ncnn.param` is listed
   before the `.ncnn.bin` of its stem, and a pair with either half missing is refused.
 
+Either format may also list data files, a `.bin` that is not an `.ncnn.bin` (`isModelDataFile()`):
+SAM's `prompt_encoder.bin`, which `config.json`'s `prompt_encoder` attribute names. They count
+towards installed, but no session opens them and `resolve()` does not return them.
+
 `InferenceBackend::forModel()` picks the backend from the path and the device, so the path a node
 passes to `InferenceSession::open` decides the engine family. `ModelRegistry::resolve()` returns, in `files`, only what is
 opened: each `.onnx`, and for an ncnn model its `.ncnn.param`; the `.bin` beside it is not listed
@@ -248,8 +256,13 @@ per-model attributes by the file stem with `.ncnn.param` or `.onnx` removed). It
 folder of its own, so an ONNX and an ncnn package of one model family never share files. An ncnn
 package may carry `"fp16"` and `"fp16Storage"`, booleans that default to false and say whether the model's
 output survives half-precision compute and half-precision weight storage; they are read into
-`AiModelPackageRef`. The published denoise, raw denoise and BSRGAN 4x models have ncnn packages from
-the charlesangus/natron-models `ncnn-models-1` release.
+`AiModelPackageRef`. NIND and RawNIND have ncnn packages from the charlesangus/natron-models
+`ncnn-models-1` release. SAM 2.1, SegNext, NAFNet, RealPLKSR and BSRGAN have re-exported ONNX
+packages and their ncnn conversions from `ncnn-models-2`, and SEA-RAFT M its unrolled ONNX package
+(no ncnn package yet). `tools/ai/reexport-segmentation.py` packs the segmentation ONNX packages
+under `<package>/` through `tools/ai/reexport/package_zip.py`; `tools/ai/repack-dtmodel.py`
+rewrites a `.dtmodel` whose members sit at the zip root into that layout with the same writer, so
+the result is the bytes the packager would give.
 
 darktable-ai ships no optical-flow model, so the `optical-flow` task's model, SEA-RAFT M
 (`optical-flow-searaft-m`, BSD-3-Clause), is a package of Natron's own, listed in the script's
@@ -258,17 +271,26 @@ published SEA-RAFT checkpoint and a SEA-RAFT checkout at the pinned commit: it e
 to ONNX with the image size and the refinement iteration count as run-time inputs, packs it with
 fixed timestamps so a second run with the same torch and onnx gives the same sha256, and with
 `--verify` checks it against SEA-RAFT's PyTorch forward and on a shifted 1024x576 pair under ONNX
-Runtime on the CPU.
+Runtime on the CPU. The manifest replaces that package with the unrolled one from
+`tools/ai/ncnn-reexport-flow-fragment.json`: `model_i2.onnx`, `model_i4.onnx` and `model_i8.onnx`,
+fixed at 2, 4 and 8 refinement steps, with each count under `attributes.model_i<K>.iterations` in
+its `config.json`, from which `opticalFlowModelFile()` picks the file for the Quality setting.
 
 A package can hold several models: RealPLKSR and BSRGAN each ship their 2x and 4x models in one,
 and RawNIND its Bayer and linear models. The manifest lists each model on its own, so a node picks
 by task, and the models of a package share its download and its install folder,
 `<user data dir>/models/<package>/`. `ModelRegistry::resolve()` reports a model installed when that
-folder holds `config.json` and every file of the model.
+folder holds `config.json`, every file of the model, and an install record, `.installed`, holding
+the sha256 the manifest gives the package. A folder of the same name left by another release of the
+package, whose record names another sha256, or one without a record counts as missing, so the
+model is offered for download again and the download replaces the folder. A test or script that
+lays a package out by hand writes the record too (`writeInstallRecord()`, or the manifest's sha256
+and a newline into `.installed`).
 
 Downloading a model fetches each of its packages that is not installed. `ModelDownloader` streams a
 package into `models/.tmp-<package>/`, checks its size and sha256,
-unpacks it, parses `config.json` for each model of the package, and renames the result into place.
+unpacks it, parses `config.json` for each model of the package, writes the install record, and
+renames the result into place.
 A failure at any step deletes the temporary folder and leaves what was installed untouched. A second
 request for a package being downloaded joins the first.
 

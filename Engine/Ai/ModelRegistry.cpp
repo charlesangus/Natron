@@ -140,7 +140,7 @@ parsePackage(const QJsonValue& value,
         if (!file.isString() || !isRelativeFileName(name)) {
             fail(where, "\"files\" must hold relative file names");
         }
-        if ((format == AiModelFormat::eOnnx) != isOnnxModelFile(name)) {
+        if (!isModelDataFile(name) && ((format == AiModelFormat::eOnnx) != isOnnxModelFile(name))) {
             fail(where, "\"files\": \"" + name + "\" is not an " + (format == AiModelFormat::eOnnx ? "onnx" : "ncnn") + " model file");
         }
         ref.files.push_back(name);
@@ -309,13 +309,13 @@ aiOnnxCounterpart(const AiModelEntry& entry,
     }
     std::vector<std::string> onnxFiles;
     for (const std::string& file : onnx->files) {
-        if (!isNcnnBinFile(file)) {
+        if (isOnnxModelFile(file)) {
             onnxFiles.push_back(file);
         }
     }
     std::size_t position = 0;
     for (const std::string& file : ncnn->files) {
-        if (isNcnnBinFile(file)) {
+        if (!isNcnnParamFile(file)) {
             continue;
         }
         const std::string tail = "/" + ncnn->package + "/" + file;
@@ -546,10 +546,10 @@ ModelRegistry::resolve(std::string_view id,
     const std::filesystem::path directory(packageDirectory(*resolution.package));
     resolution.directory = directory.string();
     std::error_code ec;
-    bool installed = std::filesystem::is_regular_file(directory / "config.json", ec);
+    bool installed = std::filesystem::is_regular_file(directory / "config.json", ec) && (readInstallRecord(resolution.directory) == resolution.package->sha256);
     for (const std::string& file : resolution.package->files) {
         const std::filesystem::path path = directory / file;
-        if (!isNcnnBinFile(file)) {
+        if (!isNcnnBinFile(file) && !isModelDataFile(file)) {
             resolution.files.push_back(path.string());
         }
         installed = installed && std::filesystem::is_regular_file(path, ec);

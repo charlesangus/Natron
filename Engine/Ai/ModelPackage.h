@@ -104,10 +104,14 @@ bool isNcnnParamFile(const std::string& name);
 // The weights of an ncnn model, which the .ncnn.param of the same stem names.
 bool isNcnnBinFile(const std::string& name);
 
+// A .bin that is not an .ncnn.bin: data the host reads beside a model, such as SAM's prompt encoder
+// weights. Packages of either format may list it; no session opens it.
+bool isModelDataFile(const std::string& name);
+
 /**
  * @brief What is wrong with the files one model of a package runs, empty when they are valid:
- * every file is an .onnx, a .ncnn.param or a .ncnn.bin, each .ncnn.param is listed before the
- * .ncnn.bin of its stem and each .ncnn.bin follows its .ncnn.param.
+ * every file is an .onnx, a .ncnn.param, a .ncnn.bin or a data file (isModelDataFile()), each
+ * .ncnn.param is listed before the .ncnn.bin of its stem and each .ncnn.bin follows its .ncnn.param.
  **/
 std::string modelFilesProblem(const std::vector<std::string>& files);
 
@@ -124,6 +128,21 @@ void unpackModelPackage(const std::string& archive, const std::string& package, 
  * cannot be read.
  **/
 std::string sha256OfFile(const std::string& path);
+
+// The file in an installed package folder holding the sha256 of the .dtmodel it was unpacked from.
+constexpr const char* kInstallRecordName = ".installed";
+
+/**
+ * @brief Writes <packageDirectory>/.installed holding sha256, replacing any. Throws
+ * ModelPackageError when it cannot be written.
+ **/
+void writeInstallRecord(const std::string& packageDirectory, const std::string& sha256);
+
+/**
+ * @brief The sha256 <packageDirectory>/.installed holds, surrounding whitespace dropped; empty when
+ * there is no record or it cannot be read.
+ **/
+std::string readInstallRecord(const std::string& packageDirectory);
 
 NATRON_NAMESPACE_EXIT
 

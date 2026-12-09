@@ -28,13 +28,19 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/OpticalFlow.h"
+#include "Engine/Flow/FlowEstimate.h"
 #include "Tests/Ai/AiTestSupport.h"
 
 NATRON_NAMESPACE_USING
@@ -330,6 +336,47 @@ TEST_F(AiOpticalFlow, TheSpecIterationsReachAModelThatTakesThem)
         expectField(pair.forward, 24, 16, 1.f * (float)iterations, 2.f * (float)iterations);
         expectField(pair.backward, 24, 16, 1.f * (float)iterations, 2.f * (float)iterations);
     }
+}
+
+TEST_F(AiOpticalFlow, FastAndFineOpenTheUnrolledModelsOfTheirIterationCounts)
+{
+    const std::filesystem::path package = std::filesystem::temp_directory_path() / ("natron-ai-flow-unrolled-" + std::to_string((long long)::getpid()));
+    std::filesystem::create_directories(package);
+    const std::string fast = (package / "model_i2.onnx").string();
+    const std::string fine = (package / "model_i8.onnx").string();
+    std::filesystem::copy_file(AiTest::modelPath("flow-i2.onnx"), fast, std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file(AiTest::modelPath("flow-i8.onnx"), fine, std::filesystem::copy_options::overwrite_existing);
+    std::ofstream(package / "config.json") << "{\"id\": \"test-flow-unrolled\", \"backend\": \"onnx\", \"task\": \"optical-flow\", "
+                                              "\"attributes\": {\"multiple_of\": 8, \"model_i2\": {\"iterations\": 2}, \"model_i8\": {\"iterations\": 8}}}\n";
+    const std::vector<std::string> files { fast, fine };
+    const std::vector<int> counts = opticalFlowFileIterations(package.string(), files);
+    ASSERT_EQ(2u, counts.size());
+    EXPECT_EQ(2, counts[0]);
+    EXPECT_EQ(8, counts[1]);
+
+    EXPECT_EQ(fast, opticalFlowModelFile(files, counts, neuralIterationsForQuality(eFlowQualityFast)));
+    EXPECT_EQ(fine, opticalFlowModelFile(files, counts, neuralIterationsForQuality(eFlowQualityFine)));
+    EXPECT_EQ(fine, opticalFlowModelFile(files, counts, neuralIterationsForQuality(eFlowQualityMedium))) << "no 4: the next count up";
+    EXPECT_EQ(fine, opticalFlowModelFile(files, counts, 16)) << "past every count: the largest";
+
+    const std::shared_ptr<InferenceSession> fastSession = InferenceSession::open(fast, AiTest::cpuOptions(), AiTest::backend());
+    const std::shared_ptr<InferenceSession> fineSession = InferenceSession::open(fine, AiTest::cpuOptions(), AiTest::backend());
+    EXPECT_NE(fastSession.get(), fineSession.get());
+    // The spec's count reaches no unrolled model: each runs the count it was exported with.
+    OpticalFlowSpec spec;
+    spec.iterations = 4;
+    const OpticalFlowPair fastPair = estimateOpticalFlowPair(fastSession, makeFrame(24, 16), makeFrame(24, 16), spec);
+    expectField(fastPair.forward, 24, 16, 2.f, 4.f);
+    const OpticalFlowPair finePair = estimateOpticalFlowPair(fineSession, makeFrame(24, 16), makeFrame(24, 16), spec);
+    expectField(finePair.forward, 24, 16, 8.f, 16.f);
+
+    // A model taking the count as an input lists no counts, and its first file runs every quality.
+    std::ofstream(package / "config.json", std::ios::trunc) << "{\"id\": \"test-flow-loop\", \"backend\": \"onnx\", \"attributes\": {\"multiple_of\": 8}}\n";
+    EXPECT_EQ(fast, opticalFlowModelFile(files, opticalFlowFileIterations(package.string(), files), neuralIterationsForQuality(eFlowQualityFine)));
+
+    std::error_code ec;
+    std::filesystem::remove_all(package, ec);
+    EXPECT_THROW(opticalFlowFileIterations(package.string(), files), AiError) << "no config.json";
 }
 
 TEST_F(AiOpticalFlow, FramesOfDifferentSizesAreRefused)

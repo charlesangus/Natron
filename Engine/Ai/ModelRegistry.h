@@ -77,7 +77,8 @@ std::optional<AiModelFormat> aiModelFormatFromName(std::string_view name);
  **/
 struct AiModelPackageRef {
     std::string package;
-    // Relative to the package folder: .onnx files, or each .ncnn.param followed by its .ncnn.bin.
+    // Relative to the package folder: .onnx files, or each .ncnn.param followed by its .ncnn.bin,
+    // then any data files (isModelDataFile()) the host reads beside them.
     std::vector<std::string> files;
     std::string url;
     // Lowercase hex digest of the package file.
@@ -129,14 +130,14 @@ struct AiModelResolution {
     // The package folder, which holds config.json and the model's files once installed.
     std::string directory;
     // What the model's code opens, as absolute paths in manifest order: each .onnx file, and the
-    // .ncnn.param of each ncnn model, whose .ncnn.bin sits beside it.
+    // .ncnn.param of each ncnn model, whose .ncnn.bin sits beside it. Data files are not listed.
     std::vector<std::string> files;
 };
 
 /**
  * @brief The ONNX file that runs instead of ncnnPath, a file of entry's ncnn package, when that
- * ncnn model cannot run on a GPU: the file at the same position among the non-weights files of
- * entry's ONNX package, in the ONNX package's folder beside the ncnn one. Empty when ncnnPath is no
+ * ncnn model cannot run on a GPU: the .onnx at the position ncnnPath has among the .ncnn.param
+ * files of entry's ncnn package, in the ONNX package's folder beside the ncnn one. Empty when ncnnPath is no
  * such file or entry has no ONNX package.
  **/
 std::string aiOnnxCounterpart(const AiModelEntry& entry,
@@ -220,7 +221,9 @@ public:
 
     /**
      * @brief The model in one format: installed when that format's package folder holds
-     * config.json and every file of the model, both halves of an ncnn pair included. Missing, with
+     * config.json, every file of the model, both halves of an ncnn pair included, and an install
+     * record (readInstallRecord()) naming the manifest's sha256 for the package, so a folder left
+     * by another release of the package, or laid out by hand without a record, is missing. Missing, with
      * a null package and no files, when the model does not come in format.
      **/
     AiModelResolution resolve(std::string_view id, AiModelFormat format) const;

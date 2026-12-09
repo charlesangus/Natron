@@ -4,6 +4,7 @@
 usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...] [--files <name.onnx>,...]
                                          [--tile-sizes 256,512] [--cache-dir <dir>]
                                          [--weights-fp16] [--timeout <seconds>] [--free-spatial]
+                                         [--keep-intermediates <dir>]
                                          [--fragment-out ncnn-manifest-fragment.json
                                           --release-base-url <url>]
        python3 -I convert-ncnn-models.py --self-test
@@ -23,9 +24,17 @@ unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .on
   <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx peak RSS,
                                           pnnx log tail on failure
   <fragment-out>                          manifest entries for the converted models, for the ncnn backend
+  <keep-intermediates>/<package>/<stem>/  with --keep-intermediates, for every attempted file whatever the
+                                          outcome: pnnx's full output (pnnx-output.log, stdout and stderr
+                                          interleaved), its .pnnx.param, _pnnx.py, .pnnx.onnx, .ncnn.param and
+                                          _ncnn.py as far as it wrote them, and pnnx-gdb.log, a backtrace from a
+                                          second run under gdb, when pnnx aborted on std::stoi and gdb is on PATH
 
 Models with a dynamic axis are traced at the first tile size (and two prompt points) and given the
-second tile size (and three points) as pnnx's inputshape2, so the converted network keeps a dynamic shape. Fixed-size models are
+second tile size (and three points) as pnnx's inputshape2, so the converted network keeps a dynamic shape.
+A tile size is an edge (256, square) or WIDTHxHEIGHT (384x256); a model whose height and width are
+different symbols should be traced at sizes whose sides differ, or pnnx may take one axis for the
+other. Fixed-size models are
 converted at their own size, unless --free-spatial is given: then the height and width of every 4D
 graph input and output are cleared and the graph's recorded intermediate shapes dropped before pnnx
 runs, so the model is traced at the tile sizes like a dynamic one. That is only right for a fully
@@ -38,11 +47,22 @@ inputshape and inputshape2 are printed and recorded.
 holds two). The manifest may be flat (package, files, url, sha256, size on each entry, as a re-export
 manifest) or per-format (those fields under packages.onnx, as Engine/Ai/data/ai_models.json).
 
+Each pnnx run's peak RSS is its own (wait4), recorded as pnnxPeakRssMiB.
+
 A manifest entry may carry "ncnnConvert": {"freeSpatial": bool, "tileSizes": [trace, inputshape2]};
 those settings apply to that entry's .onnx files in place of --free-spatial and --tile-sizes (any
 entry of the package counts, selected or not), so one package can hold a model traced at its own size
 beside one traced with free spatial axes. The report records each file's settings under "freeSpatial"
 and "tileSizes".
+
+ncnnConvert may also name, per file, a different ONNX graph to hand pnnx:
+  "ncnnConvert": {"sourcePackage": {"url", "sha256", "size"},
+                  "files": {"model_i2.onnx": {"source": "model_i2.ncnn-source.onnx"}}}
+The source package is downloaded, checked and unpacked like the package, and the named member is converted
+in place of the listed file, under the listed file's name, so the outputs keep its stem
+(model_i2.ncnn.param). That is for a model whose packaged graph runs best on ONNX Runtime and OpenVINO in a
+form pnnx cannot convert, beside an equivalent graph that it can. src/ keeps the packaged graph, which
+bench-inference.py compares the ncnn output against; the report records "source" and "sourceSha256".
 """
 
 import argparse
@@ -51,7 +71,6 @@ import http.client
 import importlib.metadata
 import json
 import os
-import resource
 import shutil
 import signal
 import stat
@@ -281,8 +300,26 @@ def free_spatial(src, dest):
     return fixed
 
 
+def tile_hw(size):
+    """(height, width) of a tile size: an edge (int or "256") or "WIDTHxHEIGHT"."""
+    if isinstance(size, (tuple, list)):
+        return int(size[0]), int(size[1])
+    text = str(size).strip().lower()
+    if "x" in text:
+        width, height = text.split("x", 1)
+        return int(height), int(width)
+    return int(text), int(text)
+
+
+def size_token(text):
+    """A --tile-sizes element as given: an int edge or a "WIDTHxHEIGHT" string; raises ValueError."""
+    tile_hw(text)
+    return int(text) if text.strip().isdigit() else text.strip().lower()
+
+
 def shapes_for(inputs, tile, other=2):
     """One shape per input. Dynamic axes: batch 1, channels 3, height and width the tile, others `other`."""
+    hw = tile_hw(tile)
     shapes = []
     for inp in inputs:
         dims = inp["dims"]
@@ -295,7 +332,7 @@ def shapes_for(inputs, tile, other=2):
             elif len(dims) == 4 and i == 1:
                 out.append(3)
             elif len(dims) == 4:
-                out.append(tile)
+                out.append(hw[i - 2])
             else:
                 out.append(other)
         shapes.append(out)
@@ -327,8 +364,9 @@ def unsupported_ops(param_path):
     return bad
 
 
-def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
-    """Convert one .onnx in a fresh directory; returns (ok, info, files)."""
+def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work, keep=None):
+    """Convert one .onnx in a fresh directory; returns (ok, info, files). With keep, copies pnnx's
+    intermediates and log there, and a gdb backtrace when pnnx aborted on std::stoi."""
     shapes = shapes_for(inputs, tiles[0])
     cmd = [str(pnnx), onnx_path.name, "inputshape=" + shape_arg(inputs, shapes), "fp16=%d" % int(weights_fp16)]
     info = {"inputs": inputs, "inputshape": shape_arg(inputs, shapes)}
@@ -338,18 +376,19 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
         info["inputshape2"] = shape_arg(inputs, shapes2)
     info["command"] = cmd[1:]
     shutil.copyfile(onnx_path, work / onnx_path.name)
-    rss_before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    try:
-        proc = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=timeout, env={"PATH": os.environ.get("PATH", ""), "HOME": str(work)})
-        log = proc.stdout.decode("utf-8", "replace")
-        code = proc.returncode
-    except subprocess.TimeoutExpired as e:
-        log = (e.stdout or b"").decode("utf-8", "replace")
-        code = "timeout"
+    log_path = work / "pnnx-output.log"
+    with open(log_path, "wb") as log_file:
+        proc = subprocess.Popen(cmd, cwd=work, stdout=log_file, stderr=subprocess.STDOUT,
+                                env={"PATH": os.environ.get("PATH", ""), "HOME": str(work)})
+        code, rss_kib = wait_with_rusage(proc, timeout)
+    log = log_path.read_bytes().decode("utf-8", "replace")
     info["pnnxExit"] = code
-    info.update(peak_rss(rss_before))
+    info["pnnxPeakRssMiB"] = round(rss_kib / 1024.0, 1)
     stem = onnx_path.stem
+    if keep is not None:
+        info["intermediates"] = keep_intermediates(work, onnx_path.name, keep)
+        if code == -signal.SIGABRT and "stoi" in log:
+            info["gdbLog"] = gdb_backtrace(cmd, work, timeout, keep / "pnnx-gdb.log")
     param = work / (stem + ".ncnn.param")
     binf = work / (stem + ".ncnn.bin")
     if code != 0 or not param.is_file() or not binf.is_file():
@@ -366,13 +405,54 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
     return True, info, [param, binf]
 
 
-def peak_rss(rss_before):
-    # RUSAGE_CHILDREN holds the largest peak of any child waited for so far, so it only names this
-    # child's peak when it grew; otherwise this child's peak is at most the earlier maximum.
-    rss_after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    if rss_after > rss_before:
-        return {"pnnxPeakRssMiB": round(rss_after / 1024.0, 1)}
-    return {"pnnxPeakRssAtMostMiB": round(rss_before / 1024.0, 1)}
+def keep_intermediates(work, onnx_name, keep):
+    """Copies what pnnx wrote in work, except the input and the weight .bin files, to keep; returns the names.
+    pnnx writes .pnnx.param, _pnnx.py and .pnnx.onnx before its ncnn pass, so they exist after a crash there."""
+    shutil.rmtree(keep, ignore_errors=True)
+    keep.mkdir(parents=True)
+    kept = []
+    for f in sorted(work.iterdir()):
+        if f.is_file() and f.name != onnx_name and not f.name.endswith(".bin"):
+            shutil.copyfile(f, keep / f.name)
+            kept.append(f.name)
+    return kept
+
+
+def gdb_backtrace(cmd, work, timeout, log_path):
+    """Runs cmd once more under gdb in batch mode and writes its output, ending in the backtrace of the abort,
+    to log_path; returns log_path's name, or why there is none."""
+    gdb = shutil.which("gdb")
+    if gdb is None:
+        return "no gdb on PATH"
+    with open(log_path, "wb") as log_file:
+        proc = subprocess.Popen([gdb, "-batch", "-ex", "run", "-ex", "bt", "--args"] + cmd, cwd=work,
+                                stdout=log_file, stderr=subprocess.STDOUT,
+                                env={"PATH": os.environ.get("PATH", ""), "HOME": str(work)})
+        code, _ = wait_with_rusage(proc, timeout)
+    return log_path.name if code != "timeout" else log_path.name + " (gdb timed out)"
+
+
+def wait_with_rusage(proc, timeout):
+    """(exit code, or "timeout" after a kill; peak RSS in KiB) of a child, from its own rusage.
+
+    getrusage(RUSAGE_CHILDREN) only holds the largest peak of every child so far, so a later, smaller
+    run could not be measured; wait4 reports the one child. Linux carries the parent's RSS at the fork
+    into the child's peak, so the figure is never below this script's own size."""
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    while True:
+        pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+        if pid:
+            break
+        if time.monotonic() > deadline:
+            proc.kill()
+            pid, status, usage = os.wait4(proc.pid, 0)
+            timed_out = True
+            break
+        time.sleep(0.2)
+    # Popen must not wait for a pid that is already reaped.
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    return ("timeout" if timed_out else proc.returncode), usage.ru_maxrss
 
 
 def failure_context(code):
@@ -401,19 +481,39 @@ def flat_entry(entry):
 
 
 def file_settings(entries, free_spatial, tiles):
-    """{onnx file name: {"freeSpatial", "tileSizes"}} for the files of entries that carry ncnnConvert."""
+    """({onnx file name: {"freeSpatial", "tileSizes"[, "source"]}} for the files of entries that carry
+    ncnnConvert, the source package {"url", "sha256", "size"} or None)."""
     out = {}
+    source_package = None
     for e in entries:
         opts = e.get("ncnnConvert")
         if not opts:
             continue
-        sizes = [int(t) for t in opts.get("tileSizes", tiles)]
+        sizes = [size_token(str(t)) for t in opts.get("tileSizes", tiles)]
         if len(sizes) != 2:
             raise ValueError("%s: ncnnConvert.tileSizes takes two sizes, not %s" % (e["id"], sizes))
-        for f in e["files"]:
-            if f.endswith(".onnx"):
-                out[Path(f).name] = {"freeSpatial": bool(opts.get("freeSpatial", free_spatial)), "tileSizes": sizes}
-    return out
+        per_file = opts.get("files", {})
+        onnx_names = {Path(f).name for f in e["files"] if f.endswith(".onnx")}
+        if set(per_file) - onnx_names:
+            raise ValueError("%s: ncnnConvert.files names %s, not among its .onnx files"
+                             % (e["id"], sorted(set(per_file) - onnx_names)))
+        for name in onnx_names:
+            out[name] = {"freeSpatial": bool(opts.get("freeSpatial", free_spatial)), "tileSizes": sizes}
+            source = per_file.get(name, {}).get("source")
+            if source is not None:
+                if Path(source).name != source or not source.endswith(".onnx"):
+                    raise ValueError("%s: ncnnConvert source %r is not a bare .onnx name" % (e["id"], source))
+                out[name]["source"] = source
+        pkg = opts.get("sourcePackage")
+        if pkg is not None:
+            if set(pkg) != {"url", "sha256", "size"}:
+                raise ValueError("%s: ncnnConvert.sourcePackage takes url, sha256 and size" % e["id"])
+            if source_package not in (None, pkg):
+                raise ValueError("%s: a second ncnnConvert.sourcePackage for the package" % e["id"])
+            source_package = pkg
+    if any("source" in v for v in out.values()) and source_package is None:
+        raise ValueError("ncnnConvert names a source but no sourcePackage")
+    return out, source_package
 
 
 def write_zip(path, package, files):
@@ -495,6 +595,42 @@ def self_test():
         else:
             raise AssertionError("%s was not refused" % op)
     print("self-test: fully convolutional graphs accepted, size-baking %s refused" % ", ".join(bad))
+
+    assert tile_hw(256) == (256, 256) and tile_hw("384x256") == (256, 384), tile_hw("384x256")
+    assert size_token("384X256") == "384x256" and size_token("64") == 64
+    flow_inputs = [{"name": "image1", "dtype": "f32", "dims": [None, 3, None, None]}]
+    assert shapes_for(flow_inputs, "256x192") == [[1, 3, 192, 256]], shapes_for(flow_inputs, "256x192")
+    proc = subprocess.Popen([sys.executable, "-c", "b = bytearray(96 << 20); b[::4096] = b'x' * len(b[::4096])"])
+    code, rss = wait_with_rusage(proc, 60)
+    assert code == 0 and rss >= 90 * 1024, (code, rss)
+    small = subprocess.Popen([sys.executable, "-c", "pass"])
+    code, small_rss = wait_with_rusage(small, 60)
+    assert code == 0 and small_rss < rss, (code, small_rss, rss)
+    slow = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    code, _ = wait_with_rusage(slow, 0.5)
+    assert code == "timeout", code
+    print("self-test: WIDTHxHEIGHT tile sizes, per-run peak RSS (%.0f then %.0f MiB) and the timeout kill"
+          % (rss / 1024.0, small_rss / 1024.0))
+
+    source_pkg = {"url": "file:///s.zip", "sha256": "0" * 64, "size": 1}
+    flow = {"id": "flow", "files": ["model_i2.onnx", "model_i4.onnx", "config.json"],
+            "ncnnConvert": {"tileSizes": ["256x192", "384x256"], "sourcePackage": source_pkg,
+                            "files": {"model_i2.onnx": {"source": "model_i2.ncnn-source.onnx"}}}}
+    settings, pkg = file_settings([flow], False, [256, 512])
+    assert pkg == source_pkg, pkg
+    assert settings == {"model_i2.onnx": {"freeSpatial": False, "tileSizes": ["256x192", "384x256"],
+                                          "source": "model_i2.ncnn-source.onnx"},
+                        "model_i4.onnx": {"freeSpatial": False, "tileSizes": ["256x192", "384x256"]}}, settings
+    for broken in ({"files": {"model_i8.onnx": {"source": "x.onnx"}}, "sourcePackage": source_pkg},
+                   {"files": {"model_i2.onnx": {"source": "x.onnx"}}},
+                   {"files": {"model_i2.onnx": {"source": "../x.onnx"}}, "sourcePackage": source_pkg},
+                   {"sourcePackage": {"url": "file:///s.zip"}}):
+        try:
+            file_settings([dict(flow, ncnnConvert=broken)], False, [256, 512])
+        except ValueError:
+            continue
+        raise AssertionError("ncnnConvert %s was not refused" % broken)
+    print("self-test: per-file ncnnConvert sources read, malformed ones refused")
     return 0
 
 
@@ -505,13 +641,16 @@ def main():
     ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
     ap.add_argument("--files", default="", help="comma list of .onnx file names to convert; default all in each package")
-    ap.add_argument("--tile-sizes", default="256,512", help="trace size and inputshape2 size for dynamic-shape models")
+    ap.add_argument("--tile-sizes", default="256,512",
+                    help="trace size and inputshape2 size for dynamic-shape models, each an edge or WIDTHxHEIGHT")
     ap.add_argument("--cache-dir", type=Path, help="keeps verified downloads, keyed by sha256, between runs")
     ap.add_argument("--pnnx", help="pnnx ELF binary; default is the one in the installed pnnx package")
     ap.add_argument("--weights-fp16", action="store_true", help="store weights as fp16 (pnnx's own default); halves the size, costs parity")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds allowed per pnnx run")
     ap.add_argument("--free-spatial", action="store_true",
                     help="trace fixed-size 4D models at --tile-sizes too (fully convolutional graphs only)")
+    ap.add_argument("--keep-intermediates", type=Path,
+                    help="copy pnnx's log, intermediate files and any stoi backtrace here, per package and file")
     ap.add_argument("--fragment-out", type=Path, help="write the manifest fragment here (needs --release-base-url)")
     ap.add_argument("--release-base-url", help="where the .ncnn.dtmodel assets will be published, no trailing slash")
     args = ap.parse_args()
@@ -520,7 +659,10 @@ def main():
     if args.out is None:
         ap.error("--out is required")
 
-    tiles = [int(t) for t in args.tile_sizes.split(",")]
+    try:
+        tiles = [size_token(t) for t in args.tile_sizes.split(",")]
+    except ValueError:
+        sys.exit("--tile-sizes takes two sizes, each an edge or WIDTHxHEIGHT")
     if len(tiles) != 2:
         sys.exit("--tile-sizes takes two sizes")
     if args.fragment_out and not args.release_base_url:
@@ -573,15 +715,49 @@ def main():
         finally:
             shutil.rmtree(dl_dir, ignore_errors=True)
 
+        try:
+            settings, source_package = file_settings([e for e in models if e["package"] == package],
+                                                     args.free_spatial, tiles)
+        except ValueError as exc:
+            prep["status"] = "failed"
+            prep["error"] = str(exc)
+            print("   %s" % exc, flush=True)
+            shutil.rmtree(ex_dir, ignore_errors=True)
+            continue
+        sources = {}
+        source_dir = None
+        if source_package is not None:
+            source_dl = fresh_dir(work_root, "dl-")
+            source_dir = fresh_dir(work_root, "unpack-")
+            try:
+                source_archive = download(source_package["url"], source_package["sha256"], source_package["size"],
+                                          source_dl, args.cache_dir)
+                sources = {p.name: p for p in unpack(source_archive, source_dir)}
+                missing = sorted({v["source"] for v in settings.values() if "source" in v} - set(sources))
+                if missing:
+                    raise RuntimeError("the source package holds none of %s" % missing)
+            except Exception as exc:
+                prep["status"] = "download-failed"
+                prep["error"] = "source package: %s" % exc
+                print("   source package download/unpack failed: %s" % exc, flush=True)
+                for d in (ex_dir, source_dir):
+                    shutil.rmtree(d, ignore_errors=True)
+                continue
+            finally:
+                shutil.rmtree(source_dl, ignore_errors=True)
+        source_names = {v["source"] for v in settings.values() if "source" in v}
+
         for d in (src_dir, ncnn_dir):
             d.mkdir(parents=True)
-        onnx_files = sorted(p for p in extracted if p.suffix == ".onnx"
+        onnx_files = sorted(p for p in extracted if p.suffix == ".onnx" and p.name not in source_names
                             and (not wanted_files or p.name in wanted_files))
         if not onnx_files:
             prep["status"] = "failed"
             prep["error"] = "none of %s in the package" % sorted(wanted_files)
             print("   %s" % prep["error"], flush=True)
-            shutil.rmtree(ex_dir, ignore_errors=True)
+            for d in (ex_dir, source_dir):
+                if d is not None:
+                    shutil.rmtree(d, ignore_errors=True)
             continue
         extra_names = {Path(f).name for e in members for f in e["files"] if not f.endswith(".onnx")}
         config_path = next((p for p in extracted if p.name == "config.json"), None)
@@ -597,14 +773,6 @@ def main():
         for p in onnx_files + [k for k in keep if k.name == "config.json" or k.name in extra_names]:
             shutil.copyfile(p, src_dir / p.name)
 
-        try:
-            settings = file_settings([e for e in models if e["package"] == package], args.free_spatial, tiles)
-        except ValueError as exc:
-            prep["status"] = "failed"
-            prep["error"] = str(exc)
-            print("   %s" % exc, flush=True)
-            shutil.rmtree(ex_dir, ignore_errors=True)
-            continue
         zip_members = []
         for onnx_path in onnx_files:
             print("   %s" % onnx_path.name, flush=True)
@@ -613,13 +781,25 @@ def main():
             entry = dict(setting)
             prep["models"][onnx_path.name] = entry
             traced = onnx_path
+            scratch = []
             try:
+                if "source" in setting:
+                    source = sources[setting["source"]]
+                    entry["sourceSha256"] = sha256_file(source)
+                    scratch.append(fresh_dir(work_root, "source-"))
+                    traced = scratch[-1] / onnx_path.name
+                    shutil.copyfile(source, traced)
+                    print("      converting %s in its place" % setting["source"], flush=True)
                 if setting["freeSpatial"]:
-                    traced = fresh_dir(work_root, "free-") / onnx_path.name
-                    entry["freedSpatial"] = free_spatial(onnx_path, traced)
+                    scratch.append(fresh_dir(work_root, "free-"))
+                    freed = scratch[-1] / onnx_path.name
+                    entry["freedSpatial"] = free_spatial(traced, freed)
+                    traced = freed
                 inputs = graph_inputs(traced)
             except Exception as exc:
                 entry.update(status="failed", error="reading the ONNX graph: %s" % exc)
+                for d in scratch:
+                    shutil.rmtree(d, ignore_errors=True)
                 continue
             work = fresh_dir(work_root, "pnnx-")
             try:
@@ -627,7 +807,10 @@ def main():
                     shape_arg(inputs, shapes_for(inputs, file_tiles[0])),
                     shape_arg(inputs, shapes_for(inputs, file_tiles[1], 3)) if has_dynamic_axes(inputs) else "-"),
                     flush=True)
-                ok, info, files = run_pnnx(pnnx, traced, inputs, file_tiles, args.weights_fp16, args.timeout, work)
+                keep_dir = (args.keep_intermediates.resolve() / package / onnx_path.stem
+                            if args.keep_intermediates else None)
+                ok, info, files = run_pnnx(pnnx, traced, inputs, file_tiles, args.weights_fp16, args.timeout, work,
+                                           keep_dir)
                 entry.update(info)
                 for f in files:
                     shutil.copyfile(f, ncnn_dir / f.name)
@@ -637,10 +820,12 @@ def main():
                 entry.update(status="failed", error="%s: %s" % (type(exc).__name__, exc))
             finally:
                 shutil.rmtree(work, ignore_errors=True)
-                if traced != onnx_path:
-                    shutil.rmtree(traced.parent, ignore_errors=True)
+                for d in scratch:
+                    shutil.rmtree(d, ignore_errors=True)
             print("      %s" % entry["status"], flush=True)
 
+        if source_dir is not None:
+            shutil.rmtree(source_dir, ignore_errors=True)
         if not zip_members:
             shutil.rmtree(ex_dir, ignore_errors=True)
             prep["status"] = "failed"

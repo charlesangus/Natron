@@ -44,8 +44,9 @@ NATRON_NAMESPACE_ENTER
  * @brief Downloads and installs the manifest's models. Downloading a model fetches the package of
  * each of its formats. A package streams into <models>/.tmp-<package>/, has its size and sha256
  * checked against the manifest, is unpacked, has every model of the package checked against its
- * config.json, and only then is renamed into <models>/<package>/. Any failure deletes the
- * temporary folder and leaves the installed packages as they were. A failed or cancelled download
+ * config.json, gets the install record (writeInstallRecord()) holding its sha256, and only then
+ * takes the place of <models>/<package>/. Any failure deletes the temporary folder and leaves the
+ * installed packages as they were. A failed or cancelled download
  * starts over from the beginning.
  *
  * Models sharing a package share its download: asking for a model whose package is already

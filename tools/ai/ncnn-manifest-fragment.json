@@ -62,27 +62,6 @@
       "default": true,
       "fp16": false,
       "fp16Storage": false
-    },
-    {
-      "id": "upscale-bsrgan-x4-ncnn",
-      "sourceId": "upscale-bsrgan-x4",
-      "task": "upscale-4x",
-      "name": "BSRGAN 4x",
-      "package": "upscale-bsrgan.ncnn",
-      "files": [
-        "model_x4.ncnn.param",
-        "model_x4.ncnn.bin"
-      ],
-      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/upscale-bsrgan.ncnn.dtmodel",
-      "sha256": "633014c2d73571de736e12a6c963edd5adb8f6244266809574bbade63911b4fd",
-      "size": 62052421,
-      "weightsLicence": "Apache-2.0",
-      "trainingDataLicence": "DIV2K: CC0; Flickr2K, WED, OST: no explicit open-source licenses",
-      "osaid": "Open Source AI",
-      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-bsrgan/README.md",
-      "default": false,
-      "fp16": false,
-      "fp16Storage": false
     }
   ]
 }

@@ -244,6 +244,7 @@ TEST(AiModelPackage, ValidatesModelFiles)
     EXPECT_TRUE(modelFilesProblem({ "encoder.onnx", "decoder.onnx" }).empty());
     EXPECT_TRUE(modelFilesProblem({ "model.ncnn.param", "model.ncnn.bin" }).empty());
     EXPECT_TRUE(modelFilesProblem({ "a.ncnn.param", "a.ncnn.bin", "b.ncnn.param", "b.ncnn.bin" }).empty());
+    EXPECT_TRUE(modelFilesProblem({ "encoder.onnx", "decoder.onnx", "prompt_encoder.bin" }).empty());
 
     EXPECT_FALSE(modelFilesProblem({ "model.ncnn.param" }).empty());
     EXPECT_FALSE(modelFilesProblem({ "model.ncnn.bin" }).empty());
@@ -316,6 +317,30 @@ TEST(AiModelDownloader, InstallsFixturePackage)
     // A second download replaces the install in place.
     ASSERT_TRUE(downloader.download(kFixturePackage, &error)) << error;
     EXPECT_EQ(downloader.registry()->resolve(kFixturePackage).status, AiModelStatus::eInstalled);
+    EXPECT_EQ(entries(models), (std::vector<std::string> { kFixturePackage }));
+    EXPECT_EQ(readInstallRecord(resolution.directory), kFixtureSha256);
+}
+
+TEST(AiModelDownloader, ReplacesAPackageFolderFromAnotherRelease)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path models = std::filesystem::path(tmp.path().toStdString()) / "models";
+    ModelDownloader downloader(fixtureRegistry(models.string(), fixturePath("identity.dtmodel")));
+    const std::filesystem::path stale = models / kFixturePackage;
+    std::filesystem::create_directories(stale);
+    std::ofstream(stale / "config.json") << "{}";
+    std::ofstream(stale / "model.onnx") << "old";
+    writeInstallRecord(stale.string(), std::string(64, '0'));
+    ASSERT_EQ(downloader.registry()->resolve(kFixturePackage).status, AiModelStatus::eMissing);
+
+    std::string error;
+    ASSERT_TRUE(downloader.download(kFixturePackage, &error)) << error;
+    const AiModelResolution resolution = downloader.registry()->resolve(kFixturePackage);
+    ASSERT_EQ(resolution.status, AiModelStatus::eInstalled);
+    ASSERT_EQ(resolution.files.size(), 1u);
+    EXPECT_EQ(readFile(resolution.files.front()), readFile(fixturePath("identity.onnx")));
+    EXPECT_EQ(readInstallRecord(resolution.directory), kFixtureSha256);
     EXPECT_EQ(entries(models), (std::vector<std::string> { kFixturePackage }));
 }
 

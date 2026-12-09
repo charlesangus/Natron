@@ -136,6 +136,7 @@ installPackage(const InstallRequest& request)
             }
             readModelConfig(unpacked.string(), model.second.front());
         }
+        writeInstallRecord(unpacked.string(), sha256);
         if (*request.cancelled) {
             return "model \"" + request.requestedId + "\": " + kCancelled;
         }

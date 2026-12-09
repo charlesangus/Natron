@@ -35,7 +35,10 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -44,9 +47,11 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/MaskTrace.h"
 #include "Engine/Ai/ModelPackage.h"
+#include "Engine/Ai/ModelRegistry.h"
 #include "Engine/Ai/Segmentation.h"
 #include "Tests/Ai/AiTestSupport.h"
 
@@ -358,6 +363,147 @@ TEST_F(AiSegmentation, SegNextMaskMatchesTheObject)
     const std::vector<float> mask = seg->segment({ point(30.f, 26.f) }, {}, 0.5f);
     ASSERT_EQ((size_t)64 * 64, mask.size());
     EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
+}
+
+namespace {
+
+// The SegNext fixtures installed as one model in both formats, under the package names its entry
+// gives them, so AiSessionOptions::forModel() finds each ncnn graph's ONNX counterpart.
+class TwoFormatSegNext {
+public:
+    TwoFormatSegNext()
+        : root(std::filesystem::temp_directory_path() / ("natron-ai-seg-formats-" + std::to_string((long long)::getpid())))
+    {
+        std::filesystem::create_directories(root / "seg-onnx");
+        std::filesystem::create_directories(root / "seg-ncnn");
+        for (const char* half : { "encoder", "decoder" }) {
+            const std::string fixture = std::string("seg-segnext-") + half;
+            install(fixture + ".onnx", root / "seg-onnx" / (std::string(half) + ".onnx"));
+            install(fixture + ".ncnn.param", root / "seg-ncnn" / (std::string(half) + ".ncnn.param"));
+            install(fixture + ".ncnn.bin", root / "seg-ncnn" / (std::string(half) + ".ncnn.bin"));
+        }
+        entry.id = "test-segnext";
+        AiModelPackageRef onnx;
+        onnx.package = "seg-onnx";
+        onnx.files = { "encoder.onnx", "decoder.onnx" };
+        entry.packages[AiModelFormat::eOnnx] = onnx;
+        AiModelPackageRef ncnn;
+        ncnn.package = "seg-ncnn";
+        ncnn.files = { "encoder.ncnn.param", "encoder.ncnn.bin", "decoder.ncnn.param", "decoder.ncnn.bin" };
+        entry.packages[AiModelFormat::eNcnn] = ncnn;
+    }
+
+    ~TwoFormatSegNext()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+
+    TwoFormatSegNext(const TwoFormatSegNext&) = delete;
+    TwoFormatSegNext& operator=(const TwoFormatSegNext&) = delete;
+
+    std::string file(const char* package,
+                     const char* name) const
+    {
+        return (root / package / name).string();
+    }
+
+    std::vector<std::string> onnxFiles() const
+    {
+        return { file("seg-onnx", "encoder.onnx"), file("seg-onnx", "decoder.onnx") };
+    }
+
+    // A resolution lists only the .ncnn.param of each ncnn graph.
+    std::vector<std::string> ncnnFiles() const
+    {
+        return { file("seg-ncnn", "encoder.ncnn.param"), file("seg-ncnn", "decoder.ncnn.param") };
+    }
+
+    const std::filesystem::path root;
+    AiModelEntry entry;
+
+private:
+    static void install(const std::string& fixture,
+                        const std::filesystem::path& to)
+    {
+        std::filesystem::copy_file(AiTest::modelPath(fixture.c_str()), to, std::filesystem::copy_options::overwrite_existing);
+    }
+};
+
+void
+expectSegNextMask(Segmenter& seg)
+{
+    const Disc disc = { 30., 26., 14. };
+    const std::vector<uint8_t> image = discImage(64, 64, { disc });
+    seg.encode(image.data(), 64, 64, key(1));
+    const std::vector<float> mask = seg.segment({ point(30.f, 26.f) }, {}, 0.5f);
+    ASSERT_EQ((size_t)64 * 64, mask.size());
+    EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
+}
+
+} // namespace
+
+TEST_F(AiSegmentation, TheDecoderRunsInItsEncodersFormatOnTheCpu)
+{
+    const AiTest::EnabledAi enabled;
+    ASSERT_TRUE(InferenceBackend::openvino()->available()) << InferenceBackend::openvino()->unavailableReason();
+    const TwoFormatSegNext model;
+    const ModelConfig config = fakeConfig("segnext", ",\"click_radius\":5");
+
+    const Segmenter::Graphs ncnn = Segmenter::route(model.entry, model.ncnnFiles());
+    EXPECT_EQ(model.file("seg-ncnn", "encoder.ncnn.param"), ncnn.encoderPath);
+    EXPECT_EQ(model.file("seg-ncnn", "decoder.ncnn.param"), ncnn.decoderPath);
+    EXPECT_EQ(model.file("seg-onnx", "encoder.onnx"), ncnn.encoderOptions.cpuModelPath);
+    EXPECT_EQ(model.file("seg-onnx", "decoder.onnx"), ncnn.decoderOnnxPath);
+    EXPECT_EQ(eAiDeviceCpu, ncnn.decoderOptions.device);
+    EXPECT_EQ(AiGraphOptimization::eDisabled, ncnn.decoderOptions.optimization);
+    EXPECT_EQ(std::string(), ncnn.decoderOptions.cpuModelPath);
+
+    // Without a GPU the ncnn encoder runs its ONNX counterpart, and the decoder follows it.
+    Segmenter::Graphs onnxRoute = ncnn;
+    onnxRoute.encoderOptions.device = eAiDeviceCpu;
+    {
+        Segmenter seg(onnxRoute, config);
+        EXPECT_EQ(model.file("seg-onnx", "encoder.onnx"), seg.encoderSession()->modelPath());
+        EXPECT_EQ(model.file("seg-onnx", "decoder.onnx"), seg.decoderSession()->modelPath());
+        EXPECT_EQ(InferenceBackend::openvino().get(), seg.decoderSession()->backend().get());
+        EXPECT_EQ(eAiDeviceCpu, seg.decoderSession()->device());
+        expectSegNextMask(seg);
+    }
+    onnxRoute.decoderOnnxPath.clear();
+    EXPECT_THROW(Segmenter thrown(onnxRoute, config), AiError) << "an ONNX encoder cannot feed an ncnn decoder";
+
+    Segmenter::Graphs ncnnRoute = ncnn;
+    ncnnRoute.encoderOptions.device = eAiDeviceCpu;
+    ncnnRoute.encoderOptions.cpuModelPath.clear();
+    {
+        Segmenter seg(ncnnRoute, config);
+        EXPECT_EQ(ncnn.encoderPath, seg.encoderSession()->modelPath());
+        EXPECT_EQ(ncnn.decoderPath, seg.decoderSession()->modelPath());
+        EXPECT_EQ(InferenceBackend::ncnn().get(), seg.decoderSession()->backend().get());
+        EXPECT_EQ(eAiDeviceCpu, seg.decoderSession()->device());
+        expectSegNextMask(seg);
+    }
+
+    if (AiTest::haveVulkan()) {
+        Segmenter::Graphs vulkan = ncnn;
+        vulkan.encoderOptions.device = eAiDeviceVulkan;
+        vulkan.encoderOptions.gpuIndex = 0;
+        Segmenter seg(vulkan, config);
+        EXPECT_EQ(ncnn.encoderPath, seg.encoderSession()->modelPath());
+        EXPECT_EQ(ncnn.decoderPath, seg.decoderSession()->modelPath());
+        EXPECT_EQ(eAiDeviceCpu, seg.decoderSession()->device()) << "the decoder stays on the CPU";
+        expectSegNextMask(seg);
+    }
+
+    Segmenter::Graphs onnx = Segmenter::route(model.entry, model.onnxFiles());
+    EXPECT_EQ(std::string(), onnx.decoderOnnxPath);
+    onnx.encoderOptions.device = eAiDeviceCpu;
+    Segmenter seg(onnx, config);
+    EXPECT_EQ(onnx.encoderPath, seg.encoderSession()->modelPath());
+    EXPECT_EQ(onnx.decoderPath, seg.decoderSession()->modelPath());
+    EXPECT_EQ(seg.encoderSession()->backend().get(), seg.decoderSession()->backend().get());
+    expectSegNextMask(seg);
 }
 
 TEST_F(AiSegmentation, NonSquareImagesAreCroppedBackFromThePadding)

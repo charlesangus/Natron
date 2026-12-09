@@ -16,9 +16,23 @@
             "encoder.onnx",
             "decoder.onnx"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/mask-object-segnext-b2hq.dtmodel",
-          "sha256": "87936f12f815e05c6f601be5e46d69ce2e52c788ae2c26ec7e3db39d33780857",
-          "size": 422711159
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-segnext-b2hq.dtmodel",
+          "sha256": "83ed61aeca956509eb1347d425171fb4baa71cd51a894a502a66de7ab8560dd7",
+          "size": 422678728
+        },
+        "ncnn": {
+          "package": "mask-object-segnext-b2hq.ncnn",
+          "files": [
+            "encoder.ncnn.param",
+            "encoder.ncnn.bin",
+            "decoder.ncnn.param",
+            "decoder.ncnn.bin"
+          ],
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-segnext-b2hq.ncnn.dtmodel",
+          "sha256": "72801360a1f054712f9bc806d647b86b88f2df3fb395ed82471d07b518c8cabc",
+          "size": 422628219,
+          "fp16": false,
+          "fp16Storage": true
         }
       },
       "weightsLicence": "MIT",
@@ -36,11 +50,27 @@
           "package": "mask-object-sam21-tiny",
           "files": [
             "encoder.onnx",
-            "decoder.onnx"
+            "decoder.onnx",
+            "prompt_encoder.bin"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/mask-object-sam21-tiny.dtmodel",
-          "sha256": "1e0887434f2c5a452ae5c37c543656d5ad3c478f35d0497baeb7f3e039e42c91",
-          "size": 143293697
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-tiny.dtmodel",
+          "sha256": "78ac12b0a0c7fb3b985d0e06f94c284faf9b3a99b4ae650f704509d597b8a288",
+          "size": 143729808
+        },
+        "ncnn": {
+          "package": "mask-object-sam21-tiny.ncnn",
+          "files": [
+            "encoder.ncnn.param",
+            "encoder.ncnn.bin",
+            "decoder.ncnn.param",
+            "decoder.ncnn.bin",
+            "prompt_encoder.bin"
+          ],
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-tiny.ncnn.dtmodel",
+          "sha256": "b9a2a90baa287bfb26d16a52dd29df53a7e11490184a7279e028e554dc48723e",
+          "size": 143684990,
+          "fp16": false,
+          "fp16Storage": true
         }
       },
       "weightsLicence": "Apache-2.0",
@@ -58,11 +88,27 @@
           "package": "mask-object-sam21-small",
           "files": [
             "encoder.onnx",
-            "decoder.onnx"
+            "decoder.onnx",
+            "prompt_encoder.bin"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/mask-object-sam21-small.dtmodel",
-          "sha256": "06a629ac1adf40daec47d2191cbdbdac609d93769584a05f65f4276bf784663f",
-          "size": 169639526
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-small.dtmodel",
+          "sha256": "8dde64a63eff137921641ee3a803758f962b79d5a44f90c96cb85a0c16d2d9c1",
+          "size": 170076266
+        },
+        "ncnn": {
+          "package": "mask-object-sam21-small.ncnn",
+          "files": [
+            "encoder.ncnn.param",
+            "encoder.ncnn.bin",
+            "decoder.ncnn.param",
+            "decoder.ncnn.bin",
+            "prompt_encoder.bin"
+          ],
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-small.ncnn.dtmodel",
+          "sha256": "44db01697d3798e3f39cab57569f7eafde98abb11238e56761dc98c9a375bd4c",
+          "size": 170034982,
+          "fp16": false,
+          "fp16Storage": true
         }
       },
       "weightsLicence": "Apache-2.0",
@@ -80,11 +126,27 @@
           "package": "mask-object-sam21-base-plus",
           "files": [
             "encoder.onnx",
-            "decoder.onnx"
+            "decoder.onnx",
+            "prompt_encoder.bin"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/mask-object-sam21-base-plus.dtmodel",
-          "sha256": "ee9a5d3c86cbc0ef4e4c550070c25af224a44ec80c8bade4419383b7aab890cb",
-          "size": 308511140
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-base-plus.dtmodel",
+          "sha256": "89ded35bf9cea8bf79ceebdb4ec9698536e1b5d11f962a080bb34dd5c5dd4d24",
+          "size": 303012635
+        },
+        "ncnn": {
+          "package": "mask-object-sam21-base-plus.ncnn",
+          "files": [
+            "encoder.ncnn.param",
+            "encoder.ncnn.bin",
+            "decoder.ncnn.param",
+            "decoder.ncnn.bin",
+            "prompt_encoder.bin"
+          ],
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-base-plus.ncnn.dtmodel",
+          "sha256": "4dbdb12f4c85fcb010d486338deab172a21bfeee49d09d79336bf159b2624778",
+          "size": 303196977,
+          "fp16": false,
+          "fp16Storage": false
         }
       },
       "weightsLicence": "Apache-2.0",
@@ -136,9 +198,21 @@
           "files": [
             "model.onnx"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/denoise-nafnet.dtmodel",
-          "sha256": "4b5c0b9c2650956eaab9a3fc6ffe3e11d4dc4f55b246b7f3a0d2d72161b6980c",
-          "size": 108413592
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/denoise-nafnet.dtmodel",
+          "sha256": "27eb8c95af4614db68f1e7cb0a111adef175ce3d7dab2bb4b2607f1b71ce2380",
+          "size": 108415040
+        },
+        "ncnn": {
+          "package": "denoise-nafnet.ncnn",
+          "files": [
+            "model.ncnn.param",
+            "model.ncnn.bin"
+          ],
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/denoise-nafnet.ncnn.dtmodel",
+          "sha256": "58c651a024e1f888d110c5734b80aa17bcb73a6c5edf12fdd934ed9f51646ef9",
+          "size": 108366500,
+          "fp16": false,
+          "fp16Storage": false
         }
       },
       "weightsLicence": "MIT",
@@ -223,9 +297,21 @@
           "files": [
             "model_x2.onnx"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/upscale-realplksr.dtmodel",
-          "sha256": "7f7b4942b2363691628f10c52bce66ff3ac67d07d4d55c3804d3f89fc9cd6ba7",
-          "size": 54935127
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-realplksr.dtmodel",
+          "sha256": "7e6f3a1221bc834e5ecfee94cef1988889cfcfc57f7fbadbf100c8ec2755a44f",
+          "size": 54935221
+        },
+        "ncnn": {
+          "package": "upscale-realplksr.ncnn",
+          "files": [
+            "model_x2.ncnn.param",
+            "model_x2.ncnn.bin"
+          ],
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-realplksr.ncnn.dtmodel",
+          "sha256": "1e6688c70b0e760ac3b8314eaf2c1f4b53af3152e92ccc918de27ca1f6491857",
+          "size": 54896512,
+          "fp16": true,
+          "fp16Storage": true
         }
       },
       "weightsLicence": "MIT",
@@ -244,9 +330,21 @@
           "files": [
             "model_x4.onnx"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/upscale-realplksr.dtmodel",
-          "sha256": "7f7b4942b2363691628f10c52bce66ff3ac67d07d4d55c3804d3f89fc9cd6ba7",
-          "size": 54935127
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-realplksr.dtmodel",
+          "sha256": "7e6f3a1221bc834e5ecfee94cef1988889cfcfc57f7fbadbf100c8ec2755a44f",
+          "size": 54935221
+        },
+        "ncnn": {
+          "package": "upscale-realplksr.ncnn",
+          "files": [
+            "model_x4.ncnn.param",
+            "model_x4.ncnn.bin"
+          ],
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-realplksr.ncnn.dtmodel",
+          "sha256": "1e6688c70b0e760ac3b8314eaf2c1f4b53af3152e92ccc918de27ca1f6491857",
+          "size": 54896512,
+          "fp16": false,
+          "fp16Storage": false
         }
       },
       "weightsLicence": "MIT",
@@ -265,9 +363,21 @@
           "files": [
             "model_x2.onnx"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/upscale-bsrgan.dtmodel",
-          "sha256": "e90621e12fea12098ad6abd701bf67f50cea6c633bad98a19a4ccebba94404a6",
-          "size": 124072128
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-bsrgan.dtmodel",
+          "sha256": "cbfaf179bf109064eddf2f09229d6f110a7d71899793f33125247a3740ed26fc",
+          "size": 124072188
+        },
+        "ncnn": {
+          "package": "upscale-bsrgan.ncnn",
+          "files": [
+            "model_x2.ncnn.param",
+            "model_x2.ncnn.bin"
+          ],
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-bsrgan.ncnn.dtmodel",
+          "sha256": "e18a8c2f7ef82f3efa45bc8a90a7d218742843d0040db952688d97372c5b0b4f",
+          "size": 123998378,
+          "fp16": false,
+          "fp16Storage": true
         }
       },
       "weightsLicence": "Apache-2.0",
@@ -286,9 +396,9 @@
           "files": [
             "model_x4.onnx"
           ],
-          "url": "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/upscale-bsrgan.dtmodel",
-          "sha256": "e90621e12fea12098ad6abd701bf67f50cea6c633bad98a19a4ccebba94404a6",
-          "size": 124072128
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-bsrgan.dtmodel",
+          "sha256": "cbfaf179bf109064eddf2f09229d6f110a7d71899793f33125247a3740ed26fc",
+          "size": 124072188
         },
         "ncnn": {
           "package": "upscale-bsrgan.ncnn",
@@ -296,11 +406,11 @@
             "model_x4.ncnn.param",
             "model_x4.ncnn.bin"
           ],
-          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/upscale-bsrgan.ncnn.dtmodel",
-          "sha256": "633014c2d73571de736e12a6c963edd5adb8f6244266809574bbade63911b4fd",
-          "size": 62052421,
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/upscale-bsrgan.ncnn.dtmodel",
+          "sha256": "e18a8c2f7ef82f3efa45bc8a90a7d218742843d0040db952688d97372c5b0b4f",
+          "size": 123998378,
           "fp16": false,
-          "fp16Storage": false
+          "fp16Storage": true
         }
       },
       "weightsLicence": "Apache-2.0",
@@ -317,11 +427,13 @@
         "onnx": {
           "package": "optical-flow-searaft-m",
           "files": [
-            "model.onnx"
+            "model_i2.onnx",
+            "model_i4.onnx",
+            "model_i8.onnx"
           ],
-          "url": "https://github.com/charlesangus/natron-models/releases/download/ai-models-1/optical-flow-searaft-m.dtmodel",
-          "sha256": "9518b14a1ddef48e874201f00cb0945f7fc58a8afe49216ebf877ecd08e50f13",
-          "size": 74374782
+          "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/optical-flow-searaft-m.dtmodel",
+          "sha256": "baacc0734fad7e3257ff4f8adf1fa07ee88e366b96f61d99a3c568405750e47b",
+          "size": 223167474
         }
       },
       "weightsLicence": "BSD-3-Clause",

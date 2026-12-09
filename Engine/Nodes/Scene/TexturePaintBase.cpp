@@ -8186,15 +8186,17 @@ TexturePaintBase::requestPaintPrepare(const SceneRaster::ExplicitCamera& camera,
                                       bool depthOnly)
 {
     const NodePtr node = getNode();
-    if (!node || !node->isActivated() || (getPaintModel() != ePaintModelDirect) || !_viewInteract) {
+    if (!node || !node->isActivated() || (getPaintModel() != ePaintModelDirect)) {
         return;
     }
+    // A hover may come before anything drew the brush and made the view interact.
+    USDTexturePaintInteract* const viewInteract = getViewInteract();
     TexturePaintPrepareRequest request;
     request.camera = camera;
     request.time = getTextureTime(time);
     request.view = view;
     request.depthOnly = depthOnly;
-    request.session = _viewInteract->wouldReuseSession(camera);
+    request.session = viewInteract->wouldReuseSession(camera);
     if (!request.session) {
         request.belowKey = getPreparedBelowKey(aboveAllSessions(), request.time, view);
     }

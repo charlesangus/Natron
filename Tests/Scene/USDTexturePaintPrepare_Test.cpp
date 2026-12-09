@@ -159,6 +159,9 @@ viewCamera()
 
 const double kRedU = 1. / 3.;
 
+// Each wait fails well inside the ctest timeout, which the whole suite shares.
+const int kWaitMs = 10000;
+
 bool
 pumpUntil(const std::function<bool()>& done,
           int timeoutMs)
@@ -301,7 +304,7 @@ protected:
         EXPECT_TRUE(view->penMotion(kRedU + 0.02, 0.5, 1., 2.));
         EXPECT_TRUE(view->penMotion(kRedU + 0.04, 0.5, 1., 3.));
         EXPECT_TRUE(view->penUp());
-        EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, 30000));
+        EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, kWaitMs));
     }
 
     // Waits until the budget holds no more than it did before the test.
@@ -313,7 +316,7 @@ protected:
     // Waits until a preparation's resident upload has claimed its first tile, where a device paints.
     bool uploadStarted() const
     {
-        return pumpUntil([this]() { return budgetUsed() > _budgetBefore; }, 30000);
+        return pumpUntil([this]() { return budgetUsed() > _budgetBefore; }, kWaitMs);
     }
 
     std::uint64_t _budgetBefore = 0;
@@ -333,7 +336,7 @@ TEST_F(USDTexturePaintPrepareTest, PrepareThenPenDownReadsNoBasePagesFromHost)
     EXPECT_FALSE(getKnob<KnobBool>(paint, kTexturePaintParamPaintPrepared)->getValue());
 
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000));
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
     EXPECT_TRUE(pumpUntil([&]() { return getKnob<KnobBool>(paint, kTexturePaintParamPaintPrepared)->getValue(); }, 5000));
     if (gpuActive()) {
         EXPECT_GT(effect->getResidentBaseBytes(), 0u);
@@ -370,14 +373,14 @@ TEST_F(USDTexturePaintPrepareTest, PenDownDuringPrepareDoesNotWait)
     }
     const Clock::time_point start = Clock::now();
     ASSERT_NO_FATAL_FAILURE(paintStroke(paint));
-    EXPECT_LT(millisSince(start), 60000) << "the stroke waited for the resident upload";
+    EXPECT_LT(millisSince(start), kWaitMs) << "the stroke waited for the resident upload";
     ASSERT_FALSE(effect->getSessions().empty());
     if (gpuActive()) {
         EXPECT_FALSE(effect->isPaintPrepared()) << "the resident upload is still held back";
     }
 
     effect->cancelPaintPrepare();
-    EXPECT_TRUE(budgetBack(10000));
+    EXPECT_TRUE(budgetBack(kWaitMs));
     EXPECT_EQ(0u, effect->getResidentBaseBytes());
 }
 
@@ -391,7 +394,7 @@ TEST_F(USDTexturePaintPrepareTest, ResidentTilesFollowTheInput)
     USDTexturePaint* effect = getUSDTexturePaint(paint);
 
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000));
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
     if (gpuActive()) {
         EXPECT_GT(effect->getResidentBaseBytes(), 0u);
     }
@@ -399,12 +402,12 @@ TEST_F(USDTexturePaintPrepareTest, ResidentTilesFollowTheInput)
     disconnectNodes(reader, paint, true);
     EXPECT_FALSE(effect->isPaintPrepared());
     EXPECT_EQ(0u, effect->getResidentBaseBytes()) << "the resident tiles held the input as it was";
-    EXPECT_TRUE(budgetBack(10000));
+    EXPECT_TRUE(budgetBack(kWaitMs));
 
     connectNodes(reader, paint, 0, true);
     EXPECT_FALSE(effect->isPaintPrepared()) << "a changed input readies nothing until asked";
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000));
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
     if (gpuActive()) {
         EXPECT_GT(effect->getResidentBaseBytes(), 0u);
     }
@@ -428,7 +431,7 @@ TEST_F(USDTexturePaintPrepareTest, DeleteDuringPrepareEndsClean)
     const Clock::time_point start = Clock::now();
     paint->destroyNode(false, false);
     paint.reset();
-    EXPECT_TRUE(budgetBack(10000));
+    EXPECT_TRUE(budgetBack(kWaitMs));
     EXPECT_LT(millisSince(start), 10000);
     EXPECT_EQ(_budgetBefore, budgetUsed());
 }
@@ -452,7 +455,7 @@ TEST_F(USDTexturePaintPrepareTest, ResetDuringPrepareEndsClean)
     paint.reset();
     reader.reset();
     getApp()->getProject()->reset(false, true);
-    EXPECT_TRUE(budgetBack(10000));
+    EXPECT_TRUE(budgetBack(kWaitMs));
     EXPECT_LT(millisSince(start), 10000);
     EXPECT_EQ(_budgetBefore, budgetUsed());
 }
@@ -478,7 +481,7 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchDuringPrepareEndsClean)
     pencil->trigger();
     EXPECT_FALSE(USDTexturePaintInteract::isPaintBrushTool((int)effect->getPaintInteract()->selectedTool));
     EXPECT_FALSE(effect->isPaintPrepared());
-    EXPECT_TRUE(budgetBack(10000)) << "a tool that is no brush lets the resident tiles go after the grace";
+    EXPECT_TRUE(budgetBack(kWaitMs)) << "a tool that is no brush lets the resident tiles go after the grace";
     EXPECT_EQ(0u, effect->getResidentBaseBytes());
 }
 
@@ -493,7 +496,7 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
     USDTexturePaint* effect = getUSDTexturePaint(paint);
 
     requestPrepare(paint);
-    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000));
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
     const std::uint64_t resident = effect->getResidentBaseBytes();
     if (gpuActive()) {
         EXPECT_GT(resident, 0u);
@@ -505,7 +508,7 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
     EXPECT_EQ(resident, effect->getResidentBaseBytes()) << "a quick switch back finds the tiles still resident";
     interact->brushAction.lock()->trigger();
     EXPECT_TRUE(USDTexturePaintInteract::isPaintBrushTool((int)interact->selectedTool));
-    EXPECT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000)) << "picking a brush readies the last camera again";
+    EXPECT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "picking a brush readies the last camera again";
     EXPECT_EQ(resident, effect->getResidentBaseBytes());
 }
 
@@ -529,7 +532,7 @@ TEST_F(USDTexturePaintPrepareTest, NoPrepareOnProjectLoad)
     paint.reset();
     reader.reset();
     project->reset(false, true);
-    ASSERT_TRUE(budgetBack(10000));
+    ASSERT_TRUE(budgetBack(kWaitMs));
     ASSERT_TRUE(project->loadProject(dirPath, fileName));
 
     NodePtr loaded = project->getNodeByName(name);

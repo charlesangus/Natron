@@ -691,6 +691,15 @@ public:
     virtual bool isInputOptional(int inputNb) const WARN_UNUSED_RETURN = 0;
 
     /**
+     * @brief The input carrying the stream the node modifies, which it passes through while
+     * disabled (Node::getPreferredInput()), or -1 to leave that to the input labels.
+     **/
+    virtual int getMainInput() const WARN_UNUSED_RETURN
+    {
+        return -1;
+    }
+
+    /**
      * @brief Is inputNb a mask ? In which case the effect will have an additional mask parameter.
      **/
     virtual bool isInputMask(int /*inputNb*/) const WARN_UNUSED_RETURN

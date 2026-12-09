@@ -129,6 +129,9 @@ struct GpuDeviceInfo {
     bool validationEnabled = false;
     bool debugMessenger = false;
     bool shaderFloat16 = false;
+    // The shaderInt64 feature, enabled whenever the device offers it. A device without it is still used; a kernel
+    // using 64-bit integers cannot be created on it.
+    bool shaderInt64 = false;
     bool externalMemoryFd = false;
     bool externalSemaphoreFd = false;
     bool externalMemoryHost = false;
@@ -263,6 +266,7 @@ public:
     // with device addresses. NATRON_GPU_NO_RAY_QUERY=1 forces false.
     bool supportsRayQuery() const { return info_.rayQuery; }
     bool supportsConditionalRendering() const { return info_.conditionalRendering; }
+    bool supportsInt64() const { return info_.shaderInt64; }
     PFN_vkCmdBeginConditionalRenderingEXT beginConditionalRenderingFn() const { return beginConditionalRendering_; }
     PFN_vkCmdEndConditionalRenderingEXT endConditionalRenderingFn() const { return endConditionalRendering_; }
 

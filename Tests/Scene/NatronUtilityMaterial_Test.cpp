@@ -27,9 +27,12 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -39,15 +42,18 @@
 #include <QTemporaryDir>
 
 #include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/half.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/gf/vec4h.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hio/image.h>
+#include <pxr/imaging/hio/types.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/path.h>
 
@@ -172,6 +178,25 @@ expectNear(const GfVec4f& expected,
     for (int c = 0; c < 4; ++c) {
         EXPECT_NEAR(expected[c], actual[c], tolerance) << where << " channel " << c;
     }
+}
+
+GfVec4h
+narrow(const GfVec4f& v)
+{
+    return GfVec4h(GfHalf(v[0]), GfHalf(v[1]), GfHalf(v[2]), GfHalf(v[3]));
+}
+
+GfVec4f
+widen(const GfVec4h& v)
+{
+    return GfVec4f(float(v[0]), float(v[1]), float(v[2]), float(v[3]));
+}
+
+// v as a texture that stores half holds it.
+GfVec4f
+halfRounded(const GfVec4f& v)
+{
+    return widen(narrow(v));
 }
 
 // A triangle whose texture coordinates equal its barycentrics, emitting the texture bound to it.
@@ -691,20 +716,31 @@ TEST(NatronUtilityMaterial, APngLoadsBottomRowFirstWithBoxMips)
     EXPECT_EQ(kTextureSize, image->width);
     EXPECT_EQ(kTextureSize, image->height);
     EXPECT_EQ(3, image->levels);
-    ASSERT_EQ(16u + 4u + 1u, image->texels.size());
+    EXPECT_FALSE(image->storesFloat);
+    ASSERT_EQ(16u, image->texelCount());
     for (int y = 0; y < kTextureSize; ++y) {
         for (int x = 0; x < kTextureSize; ++x) {
-            expectNear(writtenTexel(x, kTextureSize - 1 - y), image->texels[y * kTextureSize + x], 1e-6f, "texel " + std::to_string(x) + ", " + std::to_string(y));
+            expectNear(halfRounded(writtenTexel(x, kTextureSize - 1 - y)), image->texel(y * kTextureSize + x), 1e-6f, "texel " + std::to_string(x) + ", " + std::to_string(y));
         }
     }
 
-    GfVec4f mean(0.f);
+    const unsigned char* mips = image->mips();
 
-    for (int i = 0; i < 16; ++i) {
-        mean += image->texels[i] / 16.f;
+    ASSERT_TRUE(mips != nullptr);
+    EXPECT_EQ(mips, image->mips());
+
+    // Each 2x2 texel of the first mip is the half-rounded mean of the 2x2 block above it, and the 1x1 that of those.
+    GfVec4f firstMip[4];
+
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            const int i = 2 * y * kTextureSize + 2 * x;
+
+            firstMip[2 * y + x] = halfRounded((image->texel(i) + image->texel(i + 1) + image->texel(i + kTextureSize) + image->texel(i + kTextureSize + 1)) / 4.f);
+            expectNear(firstMip[2 * y + x], utilityTexelAt(mips, false, 2 * y + x), 0.f, "first mip " + std::to_string(x) + ", " + std::to_string(y));
+        }
     }
-    expectNear(mean, image->texels[20], 1e-5f, "last mip");
-    expectNear((image->texels[0] + image->texels[1] + image->texels[4] + image->texels[5]) / 4.f, image->texels[16], 1e-5f, "first mip");
+    expectNear(halfRounded((firstMip[0] + firstMip[1] + firstMip[2] + firstMip[3]) / 4.f), utilityTexelAt(mips, false, 4), 0.f, "last mip");
 }
 
 TEST(NatronUtilityMaterial, TheCpuKernelSamplesTexelCentresExactly)
@@ -720,14 +756,14 @@ TEST(NatronUtilityMaterial, TheCpuKernelSamplesTexelCentresExactly)
         for (int x = 0; x < kTextureSize; ++x) {
             const GfVec4f color = triangle.shade((x + 0.5f) / kTextureSize, (y + 0.5f) / kTextureSize);
 
-            expectNear(writtenTexel(x, kTextureSize - 1 - y), color, 1e-5f, "texel " + std::to_string(x) + ", " + std::to_string(y));
+            expectNear(halfRounded(writtenTexel(x, kTextureSize - 1 - y)), color, 1e-5f, "texel " + std::to_string(x) + ", " + std::to_string(y));
         }
     }
 
     // Halfway between two texels of a row is their mean.
     const GfVec4f between = triangle.shade(0.5f, 0.125f);
 
-    expectNear((writtenTexel(1, 3) + writtenTexel(2, 3)) / 2.f, between, 1e-5f, "between texels");
+    expectNear((halfRounded(writtenTexel(1, 3)) + halfRounded(writtenTexel(2, 3))) / 2.f, between, 1e-5f, "between texels");
     EXPECT_TRUE(triangle.scene.warnings().empty());
 }
 
@@ -739,6 +775,17 @@ TEST(NatronUtilityMaterial, APixelWiderThanTheTextureReadsTheCoarsestMip)
     ASSERT_TRUE(writeTexture(path));
 
     EmittedTexture triangle(path);
+    std::string error;
+    const UtilityTextureImageConstPtr image = UtilityTexturePool::loadImage(path, UtilityTextureRef::eColorSpaceRaw, &error);
+
+    ASSERT_TRUE(bool(image)) << error;
+
+    const unsigned char* mips = image->mips();
+
+    ASSERT_TRUE(mips != nullptr);
+
+    // The coarsest mip, the mean of every texel, as the chain of half-rounded means holds it.
+    const GfVec4f coarsest = utilityTexelAt(mips, false, 4);
     GfVec4f mean(0.f);
 
     for (int y = 0; y < kTextureSize; ++y) {
@@ -746,7 +793,8 @@ TEST(NatronUtilityMaterial, APixelWiderThanTheTextureReadsTheCoarsestMip)
             mean += writtenTexel(x, y) / float(kTextureSize * kTextureSize);
         }
     }
-    expectNear(mean, triangle.shade(0.25f, 0.25f, 1), 1e-5f, "coarsest mip");
+    expectNear(mean, coarsest, 1e-3f, "coarsest mip against the mean");
+    expectNear(coarsest, triangle.shade(0.25f, 0.25f, 1), 1e-5f, "coarsest mip");
 }
 
 // The texel table holds every level of every image whatever its size, as the GPU reads it through its address
@@ -764,13 +812,13 @@ TEST(NatronUtilityMaterial, TheTexelTableKeepsEveryLevelOfTheImage)
 
     const KernelShadeBuffers buffers = triangle.tables.buffers();
 
-    // The 4x4, 2x2 and 1x1 levels.
+    // The 4x4, 2x2 and 1x1 levels, half-float.
     ASSERT_EQ(1u, buffers.imageCount);
     EXPECT_EQ(4u, buffers.images[0]);
     EXPECT_EQ(4u, buffers.images[1]);
     EXPECT_EQ(3u, buffers.images[2]);
     EXPECT_EQ(0u, buffers.images[3]);
-    EXPECT_EQ(21u, buffers.texelCount);
+    EXPECT_EQ(21u * sizeof(GfVec4h), buffers.texelBytes);
 }
 
 TEST(NatronUtilityMaterial, AMissingFileReadsTheFallbackAndWarnsNamingIt)
@@ -785,6 +833,421 @@ TEST(NatronUtilityMaterial, AMissingFileReadsTheFallbackAndWarnsNamingIt)
     ASSERT_EQ(1u, warnings.size());
     EXPECT_NE(std::string::npos, warnings[0].find(missing)) << warnings[0];
     EXPECT_EQ(1u, triangle.scene.textures()->failures().size());
+}
+
+namespace {
+// The plain per-texel conversion, the reference the fast one must match bit for bit.
+float
+referenceSrgbToLinear(float v)
+{
+    return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+}
+
+float
+referenceComponentAt(const unsigned char* pixel,
+                     HioType type,
+                     int component)
+{
+    switch (type) {
+    case HioTypeUnsignedByte:
+    case HioTypeUnsignedByteSRGB:
+        return pixel[component] / 255.f;
+    case HioTypeUnsignedShort: {
+        std::uint16_t v;
+
+        std::memcpy(&v, pixel + 2 * component, sizeof(v));
+
+        return v / 65535.f;
+    }
+    case HioTypeHalfFloat: {
+        GfHalf v;
+
+        std::memcpy(&v, pixel + 2 * component, sizeof(v));
+
+        return static_cast<float>(v);
+    }
+    case HioTypeFloat: {
+        float v;
+
+        std::memcpy(&v, pixel + 4 * component, sizeof(v));
+
+        return v;
+    }
+    default:
+        return 0.f;
+    }
+}
+
+int
+referenceComponentSize(HioType type)
+{
+    if (type == HioTypeFloat) {
+        return 4;
+    }
+
+    return type == HioTypeUnsignedShort || type == HioTypeHalfFloat ? 2 : 1;
+}
+
+GfVec4f
+referenceExpand(const float* c,
+                int components)
+{
+    switch (components) {
+    case 1:
+        return GfVec4f(c[0], c[0], c[0], 1.f);
+    case 2:
+        return GfVec4f(c[0], c[0], c[0], c[1]);
+    case 3:
+        return GfVec4f(c[0], c[1], c[2], 1.f);
+    default:
+        return GfVec4f(c[0], c[1], c[2], c[3]);
+    }
+}
+
+std::vector<GfVec4f>
+referenceConvert(const std::vector<unsigned char>& bytes,
+                 std::size_t pixelCount,
+                 HioType type,
+                 int components,
+                 bool decode,
+                 bool* translucent)
+{
+    const std::size_t pixelBytes = static_cast<std::size_t>(referenceComponentSize(type)) * components;
+    std::vector<GfVec4f> texels(pixelCount);
+
+    *translucent = false;
+    for (std::size_t p = 0; p < pixelCount; ++p) {
+        float c[4] = { 0.f, 0.f, 0.f, 1.f };
+
+        for (int k = 0; k < components; ++k) {
+            c[k] = referenceComponentAt(bytes.data() + p * pixelBytes, type, k);
+        }
+
+        const int colorComponents = components == 2 ? 1 : std::min(components, 3);
+
+        if (decode) {
+            for (int k = 0; k < colorComponents; ++k) {
+                c[k] = referenceSrgbToLinear(c[k]);
+            }
+        }
+        texels[p] = referenceExpand(c, components);
+        *translucent = *translucent || texels[p][3] < 1.f;
+    }
+
+    return texels;
+}
+
+// Random bytes, except that floats stay finite and mostly in [0, 1] with some outside it, as images hold.
+std::vector<unsigned char>
+randomPixels(std::size_t pixelCount,
+             HioType type,
+             int components,
+             std::mt19937* random)
+{
+    const std::size_t values = pixelCount * components;
+    std::vector<unsigned char> bytes(values * referenceComponentSize(type));
+    std::uniform_real_distribution<float> unit(-0.25f, 1.25f);
+
+    for (std::size_t i = 0; i < values; ++i) {
+        if (type == HioTypeFloat) {
+            const float v = unit(*random);
+
+            std::memcpy(bytes.data() + 4 * i, &v, sizeof(v));
+        } else if (type == HioTypeHalfFloat) {
+            const GfHalf v(unit(*random));
+
+            std::memcpy(bytes.data() + 2 * i, &v, sizeof(v));
+        } else if (type == HioTypeUnsignedShort) {
+            const std::uint16_t v = static_cast<std::uint16_t>((*random)() & 0xffffu);
+
+            std::memcpy(bytes.data() + 2 * i, &v, sizeof(v));
+        } else {
+            bytes[i] = static_cast<unsigned char>((*random)() & 0xffu);
+        }
+    }
+
+    return bytes;
+}
+
+// A size by size texture whose texels are a function of seed, for telling textures apart.
+bool
+writeSeededTexture(const std::string& path,
+                   int size,
+                   int seed)
+{
+    std::vector<unsigned char> bytes;
+
+    for (int i = 0; i < size * size; ++i) {
+        for (int c = 0; c < 4; ++c) {
+            bytes.push_back(static_cast<unsigned char>((i * 37 + c * 61 + seed * 101) & 0xff));
+        }
+    }
+
+    HioImage::StorageSpec spec;
+
+    spec.width = size;
+    spec.height = size;
+    spec.depth = 1;
+    spec.format = HioFormatUNorm8Vec4;
+    spec.flipped = false;
+    spec.data = bytes.data();
+
+    const HioImageSharedPtr image = HioImage::OpenForWriting(path);
+
+    return image && image->Write(spec);
+}
+
+bool
+sameTexels(const std::vector<GfVec4f>& a,
+           const std::vector<GfVec4f>& b)
+{
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(GfVec4f)) == 0;
+}
+
+bool
+sameTexels(const std::vector<GfVec4h>& a,
+           const std::vector<GfVec4h>& b)
+{
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(GfVec4h)) == 0;
+}
+
+bool
+sameTexels(const UtilityTextureImage& a,
+           const UtilityTextureImage& b)
+{
+    return a.storesFloat == b.storesFloat && sameTexels(a.texels, b.texels) && sameTexels(a.halfTexels, b.halfTexels);
+}
+} // anon namespace
+
+// More pixels than one thread's share, so that several threads each convert part.
+TEST(NatronUtilityMaterial, FastConversionMatchesThePerTexelOneBitForBit)
+{
+    const std::size_t pixelCount = 700001;
+    const HioType types[] = { HioTypeUnsignedByte, HioTypeUnsignedByteSRGB, HioTypeUnsignedShort, HioTypeHalfFloat, HioTypeFloat };
+    std::mt19937 random(715);
+
+    for (HioType type : types) {
+        const bool integer = type != HioTypeHalfFloat && type != HioTypeFloat;
+
+        for (int components = 1; components <= 4; ++components) {
+            const std::vector<unsigned char> bytes = randomPixels(pixelCount, type, components, &random);
+
+            for (int decode = 0; decode < (integer ? 2 : 1); ++decode) {
+                const std::string where = "type " + std::to_string(static_cast<int>(type)) + ", " + std::to_string(components) + " components, decode " + std::to_string(decode);
+                bool floatTranslucent = false;
+                const std::vector<GfVec4f> reference = referenceConvert(bytes, pixelCount, type, components, decode != 0, &floatTranslucent);
+                std::vector<GfVec4h> expected(pixelCount);
+                bool expectedTranslucent = false;
+
+                // Every value is in half's range, so the texels store half, rounded once from the float.
+                for (std::size_t p = 0; p < pixelCount; ++p) {
+                    expected[p] = narrow(reference[p]);
+                    expectedTranslucent = expectedTranslucent || float(expected[p][3]) < 1.f;
+                }
+
+                UtilityTextureImage converted;
+
+                converted.translucent = !expectedTranslucent;
+                ASSERT_TRUE(utilityConvertTexels(bytes.data(), pixelCount, type, components, decode != 0, &converted, nullptr, 4)) << where;
+                EXPECT_FALSE(converted.storesFloat) << where;
+                EXPECT_TRUE(converted.texels.empty()) << where;
+                EXPECT_TRUE(sameTexels(expected, converted.halfTexels)) << where;
+                EXPECT_EQ(expectedTranslucent, converted.translucent) << where;
+            }
+        }
+    }
+}
+
+// One value past half's range stores the whole image float, every texel as the float conversion gives it.
+TEST(NatronUtilityMaterial, AFloatImagePastHalfRangeStoresFloat)
+{
+    const std::size_t pixelCount = 300001;
+    std::mt19937 random(71510);
+
+    for (int components = 1; components <= 4; ++components) {
+        std::vector<unsigned char> bytes = randomPixels(pixelCount, HioTypeFloat, components, &random);
+        const float past = components % 2 ? -70000.f : 70000.f;
+
+        std::memcpy(bytes.data() + (pixelCount / 2 * components) * sizeof(float), &past, sizeof(past));
+
+        const std::string where = std::to_string(components) + " components";
+        bool expectedTranslucent = false;
+        const std::vector<GfVec4f> expected = referenceConvert(bytes, pixelCount, HioTypeFloat, components, false, &expectedTranslucent);
+        UtilityTextureImage converted;
+
+        converted.translucent = !expectedTranslucent;
+        ASSERT_TRUE(utilityConvertTexels(bytes.data(), pixelCount, HioTypeFloat, components, false, &converted, nullptr, 4)) << where;
+        EXPECT_TRUE(converted.storesFloat) << where;
+        EXPECT_TRUE(converted.halfTexels.empty()) << where;
+        EXPECT_EQ(sizeof(GfVec4f), converted.texelBytes()) << where;
+        EXPECT_TRUE(sameTexels(expected, converted.texels)) << where;
+        EXPECT_EQ(past, converted.texel(pixelCount / 2)[0]) << where;
+        EXPECT_EQ(expectedTranslucent, converted.translucent) << where;
+    }
+}
+
+TEST(NatronUtilityMaterial, HalfHoldsItsRangeAndNaN)
+{
+    EXPECT_TRUE(utilityHalfHolds(65504.f));
+    EXPECT_TRUE(utilityHalfHolds(-65504.f));
+    EXPECT_TRUE(utilityHalfHolds(std::nanf("")));
+    EXPECT_FALSE(utilityHalfHolds(65505.f));
+    EXPECT_FALSE(utilityHalfHolds(-1e6f));
+    EXPECT_FALSE(utilityHalfHolds(INFINITY));
+}
+
+TEST(NatronUtilityMaterial, OpaqueTexelsConvertAsOpaque)
+{
+    const std::size_t pixelCount = 300000;
+    std::vector<unsigned char> bytes(pixelCount * 4, 0x80);
+
+    for (std::size_t p = 0; p < pixelCount; ++p) {
+        bytes[4 * p + 3] = 0xff;
+    }
+
+    UtilityTextureImage converted;
+
+    converted.translucent = true;
+    ASSERT_TRUE(utilityConvertTexels(bytes.data(), pixelCount, HioTypeUnsignedByte, 4, true, &converted, nullptr, 3));
+    EXPECT_FALSE(converted.translucent);
+    bytes[4 * (pixelCount - 1) + 3] = 0xfe;
+    ASSERT_TRUE(utilityConvertTexels(bytes.data(), pixelCount, HioTypeUnsignedByte, 4, true, &converted, nullptr, 3));
+    EXPECT_TRUE(converted.translucent);
+}
+
+TEST(NatronUtilityMaterial, AStoppedConversionSaysSo)
+{
+    const std::size_t pixelCount = 1000;
+    const std::vector<unsigned char> bytes(pixelCount * 4, 0x40);
+    UtilityTextureImage converted;
+    const std::atomic<bool> stop { true };
+
+    EXPECT_FALSE(utilityConvertTexels(bytes.data(), pixelCount, HioTypeUnsignedByte, 4, false, &converted, &stop, 2));
+}
+
+// Loading several at once holds the same entries, each with the same texels, as loading them one after another.
+TEST(NatronUtilityMaterial, TexturesLoadedTogetherMatchTexturesLoadedOneByOne)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    const int sizes[] = { 64, 8, 33, 1, 17 };
+    std::set<UtilityTexturePool::Key> keys;
+    std::vector<UtilityTexturePool::Key> order;
+
+    for (int i = 0; i < 5; ++i) {
+        const std::string path = dir.filePath(QString::fromUtf8("seeded%1.png").arg(i)).toStdString();
+
+        ASSERT_TRUE(writeSeededTexture(path, sizes[i], i));
+        for (UtilityTextureRef::ColorSpace colorSpace : { UtilityTextureRef::eColorSpaceRaw, UtilityTextureRef::eColorSpaceSRGB }) {
+            const UtilityTexturePool::Key key(path, static_cast<int>(colorSpace));
+
+            keys.insert(key);
+            order.push_back(key);
+        }
+    }
+    keys.insert(UtilityTexturePool::Key("/nonexistent/m715/missing.png", static_cast<int>(UtilityTextureRef::eColorSpaceRaw)));
+    order.push_back(UtilityTexturePool::Key("/nonexistent/m715/missing.png", static_cast<int>(UtilityTextureRef::eColorSpaceRaw)));
+
+    UtilityTexturePool serial;
+    UtilityTexturePool together;
+
+    ASSERT_TRUE(together.prefetch(keys, nullptr, 4));
+    EXPECT_EQ(keys.size(), together.size());
+    for (const UtilityTexturePool::Key& key : order) {
+        const UtilityTextureRef::ColorSpace colorSpace = static_cast<UtilityTextureRef::ColorSpace>(key.second);
+        const UtilityTextureAssetConstPtr one = serial.acquire(key.first, colorSpace, nullptr, 1);
+        const UtilityTextureAssetConstPtr held = together.acquire(key.first, colorSpace);
+
+        // The held entry is handed back, not loaded again.
+        EXPECT_EQ(held.get(), together.acquire(key.first, colorSpace).get()) << key.first;
+        ASSERT_EQ(bool(one), bool(held)) << key.first;
+        if (!one) {
+            continue;
+        }
+        ASSERT_EQ(1u, one->tiles.size());
+        ASSERT_EQ(1u, held->tiles.size());
+
+        const UtilityTextureImage& a = *one->tiles[0];
+        const UtilityTextureImage& b = *held->tiles[0];
+
+        EXPECT_EQ(a.width, b.width);
+        EXPECT_EQ(a.height, b.height);
+        EXPECT_EQ(a.levels, b.levels);
+        EXPECT_EQ(a.translucent, b.translucent);
+        EXPECT_TRUE(sameTexels(a, b)) << key.first;
+        EXPECT_NE(a.serial, b.serial) << key.first;
+
+        const std::size_t mipCount = utilityMipChainTexels(a.width, a.height) - a.texelCount();
+        const unsigned char* aMips = a.mips(nullptr, 1);
+        const unsigned char* bMips = b.mips(nullptr, 4);
+
+        ASSERT_TRUE(aMips && bMips) << key.first;
+        EXPECT_EQ(0, std::memcmp(aMips, bMips, mipCount * a.texelBytes())) << key.first;
+    }
+    EXPECT_EQ(serial.size(), together.size());
+    EXPECT_EQ(serial.failures(), together.failures());
+}
+
+TEST(NatronUtilityMaterial, AStoppedPrefetchKeepsNothing)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.filePath(QString::fromUtf8("seeded.png")).toStdString();
+    ASSERT_TRUE(writeSeededTexture(path, 16, 3));
+
+    UtilityTexturePool pool;
+    const std::atomic<bool> stop { true };
+
+    EXPECT_FALSE(pool.prefetch({ UtilityTexturePool::Key(path, static_cast<int>(UtilityTextureRef::eColorSpaceRaw)) }, &stop, 4));
+    EXPECT_EQ(0u, pool.size());
+}
+
+// The images keep the order the materials bind them in, however the loads that fill them finish.
+TEST(NatronUtilityMaterial, TheImageTableFollowsMaterialOrderWhenTexturesLoadTogether)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    const char* const names[] = { "/A", "/B", "/C" };
+    const int sizes[] = { 32, 2, 8 };
+    UtilityScene scene;
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/Triangle"), 3);
+
+    scene.setTopology(id,
+                      VtVec3fArray { GfVec3f(0.f, 0.f, 0.f), GfVec3f(1.f, 0.f, 0.f), GfVec3f(0.f, 1.f, 0.f) },
+                      VtVec3iArray { GfVec3i(0, 1, 2) });
+    scene.setInstances(id, { GfMatrix4d(1.) });
+    scene.setSt(id, true, UtilityScene::eColorBindingVertex, VtVec2fArray { GfVec2f(0.f, 0.f), GfVec2f(1.f, 0.f), GfVec2f(0.f, 1.f) });
+    for (int i = 0; i < 3; ++i) {
+        const std::string path = dir.filePath(QString::fromUtf8("plate%1.png").arg(i)).toStdString();
+
+        ASSERT_TRUE(writeSeededTexture(path, sizes[i], i));
+
+        UtilityTextureRef texture;
+
+        texture.asset = path;
+        texture.colorSpace = UtilityTextureRef::eColorSpaceRaw;
+
+        UtilityMaterialDesc material;
+
+        material.textureRefs.push_back(texture);
+        material.textures[UtilityMaterialDesc::eSlotDiffuseColor] = 0;
+        scene.setMaterial(SdfPath(names[i]), std::make_shared<const UtilityMaterialDesc>(material));
+    }
+    scene.setMaterialId(id, SdfPath("/A"));
+
+    WavefrontShadeTables tables;
+
+    ASSERT_TRUE(tables.update(scene.snapshot()));
+
+    const KernelShadeBuffers buffers = tables.buffers();
+
+    ASSERT_EQ(3u, buffers.imageCount);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(static_cast<std::uint32_t>(sizes[i]), buffers.images[4 * i]) << names[i];
+    }
+    EXPECT_EQ(3u, scene.textures()->size());
 }
 
 class NatronUtilityLiveTextureTest
@@ -820,7 +1283,7 @@ TEST_F(NatronUtilityLiveTextureTest, ANatronTextureFromTheLiveStoreLoads)
     EXPECT_EQ(3, image->height);
     for (int y = 0; y < 3; ++y) {
         for (int x = 0; x < 4; ++x) {
-            expectNear(GfVec4f(x / 3.f, y / 2.f, 0.25f, 1.f), image->texels[y * 4 + x], 1e-6f, "texel " + std::to_string(x) + ", " + std::to_string(y));
+            expectNear(halfRounded(GfVec4f(x / 3.f, y / 2.f, 0.25f, 1.f)), image->texel(y * 4 + x), 1e-6f, "texel " + std::to_string(x) + ", " + std::to_string(y));
         }
     }
     EXPECT_TRUE(pool.failures().empty());
@@ -861,4 +1324,106 @@ TEST_F(NatronUtilityLiveTextureTest, AnUnservedNatronTextureIsAFailure)
     EXPECT_FALSE(bool(pool.acquire(uri, UtilityTextureRef::eColorSpaceRaw)));
     ASSERT_EQ(1u, pool.failures().size());
     EXPECT_NE(std::string::npos, pool.failures()[0].find(uri)) << pool.failures()[0];
+}
+
+// A live texture is linear float RGBA, read straight in and stored half, each value rounded once, as every value is
+// in half's range.
+TEST_F(NatronUtilityLiveTextureTest, ALiveTextureIsTakenAsIsWithItsAlpha)
+{
+    std::string error;
+    ASSERT_TRUE(SceneCaches::registerLiveTextures(&error)) << error;
+
+    const int width = 700;
+    const int height = 500;
+    std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(width, height);
+    ASSERT_TRUE(bool(buffer));
+    for (int y = 0; y < height; ++y) {
+        float* row = buffer->getRow(y);
+        for (int x = 0; x < width; ++x) {
+            row[4 * x + 0] = x * 0.37f - 3.f;
+            row[4 * x + 1] = y / 7.f;
+            row[4 * x + 2] = 0.1f * (x ^ y);
+            row[4 * x + 3] = (x == width - 1 && y == height - 1) ? 0.5f : 1.f;
+        }
+    }
+    const std::string uri = LiveTextureSource::makeUri("Plate1", "rgba", 0x715ULL);
+    LiveTextureStore::instance().insert(uri, buffer);
+
+    const UtilityTextureImageConstPtr image = UtilityTexturePool::loadImage(uri, UtilityTextureRef::eColorSpaceRaw, &error, nullptr, 4);
+
+    ASSERT_TRUE(bool(image)) << error;
+    ASSERT_EQ(width, image->width);
+    ASSERT_EQ(height, image->height);
+    EXPECT_TRUE(image->translucent);
+    EXPECT_FALSE(image->storesFloat);
+    EXPECT_TRUE(image->texels.empty());
+    ASSERT_EQ(static_cast<std::size_t>(width) * height, image->halfTexels.size());
+    for (int y = 0; y < height; ++y) {
+        const GfVec4f* row = reinterpret_cast<const GfVec4f*>(buffer->getRow(y));
+        std::vector<GfVec4h> expected(width);
+
+        for (int x = 0; x < width; ++x) {
+            expected[x] = narrow(row[x]);
+        }
+        ASSERT_EQ(0, std::memcmp(expected.data(), image->halfTexels.data() + static_cast<std::size_t>(y) * width, width * sizeof(GfVec4h))) << "row " << y;
+    }
+
+    // The first mip is the mean of each two by two block, taken in float and stored half.
+    const GfVec4h* level = reinterpret_cast<const GfVec4h*>(image->mips());
+    const GfVec4h* full = image->halfTexels.data();
+
+    ASSERT_TRUE(level != nullptr);
+
+    for (int y = 0; y < height / 2; y += 37) {
+        for (int x = 0; x < width / 2; x += 41) {
+            const GfVec4f sum = widen(full[2 * y * width + 2 * x]) + widen(full[2 * y * width + 2 * x + 1]) + widen(full[(2 * y + 1) * width + 2 * x]) + widen(full[(2 * y + 1) * width + 2 * x + 1]);
+            const GfVec4h expected = narrow(0.25f * sum);
+
+            EXPECT_EQ(0, std::memcmp(&expected, &level[y * (width / 2) + x], sizeof(GfVec4h))) << x << ", " << y;
+        }
+    }
+}
+
+// A live plate with a value past half's range stores float, holding its values exactly, and so do its mips.
+TEST_F(NatronUtilityLiveTextureTest, ALivePlatePastHalfRangeKeepsFloat)
+{
+    std::string error;
+    ASSERT_TRUE(SceneCaches::registerLiveTextures(&error)) << error;
+
+    const int width = 300;
+    const int height = 200;
+    std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(width, height);
+    ASSERT_TRUE(bool(buffer));
+    for (int y = 0; y < height; ++y) {
+        float* row = buffer->getRow(y);
+        for (int x = 0; x < width; ++x) {
+            row[4 * x + 0] = x * 0.37f - 3.f;
+            row[4 * x + 1] = (x == 17 && y == 123) ? 1e5f : y / 7.f;
+            row[4 * x + 2] = 0.1f * (x ^ y);
+            row[4 * x + 3] = 1.f;
+        }
+    }
+    const std::string uri = LiveTextureSource::makeUri("Sun1", "rgba", 0x71511ULL);
+    LiveTextureStore::instance().insert(uri, buffer);
+
+    const UtilityTextureImageConstPtr image = UtilityTexturePool::loadImage(uri, UtilityTextureRef::eColorSpaceRaw, &error, nullptr, 4);
+
+    ASSERT_TRUE(bool(image)) << error;
+    EXPECT_FALSE(image->translucent);
+    EXPECT_TRUE(image->storesFloat);
+    EXPECT_TRUE(image->halfTexels.empty());
+    ASSERT_EQ(static_cast<std::size_t>(width) * height, image->texels.size());
+    for (int y = 0; y < height; ++y) {
+        ASSERT_EQ(0, std::memcmp(buffer->getRow(y), image->texels.data() + static_cast<std::size_t>(y) * width, width * sizeof(GfVec4f))) << "row " << y;
+    }
+
+    const GfVec4f* level = reinterpret_cast<const GfVec4f*>(image->mips());
+    const GfVec4f* full = image->texels.data();
+
+    ASSERT_TRUE(level != nullptr);
+
+    const GfVec4f expected = 0.25f * (full[122 * width + 16] + full[122 * width + 17] + full[123 * width + 16] + full[123 * width + 17]);
+
+    EXPECT_EQ(0, std::memcmp(&expected, &level[61 * (width / 2) + 8], sizeof(GfVec4f)));
+    EXPECT_GT(expected[1], 65504.f / 4.f);
 }

@@ -48,6 +48,7 @@
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
@@ -772,6 +773,12 @@ UtilityRenderDelegate::CreateBprim(const TfToken& typeId,
                                    const SdfPath& bprimId)
 {
     if (typeId == HdPrimTypeTokens->renderBuffer) {
+        // The task controller names the buffer of an AOV "aov_<name>", and its scene-index form names it "<name>".
+        const std::string& bufferName = bprimId.GetName();
+        if ((bufferName == "aov_deep") || (bufferName == "deep")) {
+            return new UtilityDeepBuffer(bprimId);
+        }
+
         UtilityRenderBuffer* buffer = new UtilityRenderBuffer(bprimId);
 
         _renderParam->addBuffer(buffer);
@@ -792,8 +799,12 @@ UtilityRenderDelegate::CreateFallbackBprim(const TfToken& typeId)
 void
 UtilityRenderDelegate::DestroyBprim(HdBprim* bprim)
 {
-    // Every Bprim this delegate makes is a render buffer.
-    _renderParam->removeBuffer(static_cast<UtilityRenderBuffer*>(bprim));
+    // Every Bprim this delegate makes is a render buffer, the deep AOV's being the one the frames do not track.
+    UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(bprim);
+
+    if (buffer) {
+        _renderParam->removeBuffer(buffer);
+    }
     delete bprim;
 }
 
@@ -880,9 +891,15 @@ utilityMotionShutter(const HdRenderDelegate& delegate,
 HdRenderSettingDescriptorList
 UtilityRenderDelegate::GetRenderSettingDescriptors() const
 {
+    return settingDescriptors();
+}
+
+HdRenderSettingDescriptorList
+UtilityRenderDelegate::settingDescriptors()
+{
     return {
         HdRenderSettingDescriptor { "Device", TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceAuto)) },
-        HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)) },
+        HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRaster)) },
         HdRenderSettingDescriptor { "Raster Samples", TfToken(kUtilitySettingRasterSamples), VtValue(int(kWavefrontDefaultRasterSamples)) },
         HdRenderSettingDescriptor { "Pixel Samples", TfToken(kUtilitySettingPixelSamples), VtValue(int(kUtilityDefaultPixelSamples)) },
         HdRenderSettingDescriptor { "Pixel Filter", TfToken(kUtilitySettingPixelFilter), VtValue(TfToken(kUtilityFilterBlackmanHarris)) },
@@ -902,6 +919,11 @@ UtilityRenderDelegate::GetRenderSettingDescriptors() const
         HdRenderSettingDescriptor { "Deformation Motion Blur", TfToken(kUtilitySettingDeformationMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Motion Vector Mode", TfToken(kUtilitySettingMotionVectorMode), VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) },
         HdRenderSettingDescriptor { "Cryptomatte Depth", TfToken(kUtilitySettingCryptomatteDepth), VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth)) },
+        HdRenderSettingDescriptor { "Deep Merge Distance", TfToken(kUtilitySettingDeepMergeDistance), VtValue(0.1f) },
+        HdRenderSettingDescriptor { "Deep Max Samples", TfToken(kUtilitySettingDeepMaxSamples), VtValue(0) },
+        HdRenderSettingDescriptor { "Deep Alpha Cull", TfToken(kUtilitySettingDeepAlphaCull), VtValue(0.f) },
+        HdRenderSettingDescriptor { "Deep Occlusion Cutoff", TfToken(kUtilitySettingDeepOcclusionCutoff), VtValue(1.f) },
+        HdRenderSettingDescriptor { "Deep Working Samples", TfToken(kUtilitySettingDeepWorkingSamples), VtValue(static_cast<int>(kWavefrontDefaultDeepSlots)) },
         HdRenderSettingDescriptor { "Subdivision Level", TfToken(kUtilitySettingSubdivLevel), VtValue(UtilitySubdivRefinement::kDefaultLevel) },
         HdRenderSettingDescriptor { "Max Subdivided Triangles", TfToken(kUtilitySettingMaxSubdivTriangles), VtValue(static_cast<int>(UtilitySubdivRefinement::kDefaultMaxTriangles)) },
         HdRenderSettingDescriptor { "Projection", TfToken(kUtilitySettingProjection), VtValue(TfToken(kUtilityProjectionCamera)) },

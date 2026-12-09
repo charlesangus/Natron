@@ -200,6 +200,54 @@ UtilityAovFilm::~UtilityAovFilm()
 {
 }
 
+UtilityDeepFilm::UtilityDeepFilm(UtilityDeepBuffer& buffer,
+                                 const WavefrontAovs& flatAovs,
+                                 const std::string& primvarName,
+                                 const UtilityDeepSettings& settings,
+                                 const std::atomic<bool>* cancel)
+    : _buffer(buffer)
+    , _aovs(settings.opacityOnly ? WavefrontAovs() : flatAovs)
+    , _cancel(cancel)
+{
+    _aovs.mask &= ~(utilityAovBit(UtilityAov::CryptoObject) | utilityAovBit(UtilityAov::CryptoMaterial) | utilityAovBit(UtilityAov::CryptoAsset));
+    _aovs.set(UtilityAov::Color, !settings.opacityOnly);
+    _aovs.set(UtilityAov::Deep, true);
+    _bins = _buffer.beginFrame(_aovs, primvarName, settings);
+}
+
+UtilityDeepFilm::~UtilityDeepFilm()
+{
+}
+
+void
+UtilityDeepFilm::writeTile(const WavefrontTile&)
+{
+}
+
+WavefrontAovs
+UtilityDeepFilm::aovs() const
+{
+    return _aovs;
+}
+
+const WavefrontDeepBins*
+UtilityDeepFilm::deepBins() const
+{
+    return _bins;
+}
+
+void
+UtilityDeepFilm::frameDrawn()
+{
+    _buffer.frameDrawn(_cancel);
+}
+
+void
+UtilityDeepFilm::restart()
+{
+    _buffer.restartFrame();
+}
+
 const std::vector<UtilityRenderBuffer*>&
 UtilityAovFilm::buffersOf(UtilityAov aov) const
 {
@@ -439,9 +487,12 @@ setBuffersConverged(const HdRenderPassAovBindingVector& bindings,
 {
     for (const HdRenderPassAovBinding& binding : bindings) {
         UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(binding.renderBuffer);
+        UtilityDeepBuffer* deep = dynamic_cast<UtilityDeepBuffer*>(binding.renderBuffer);
 
         if (buffer) {
             buffer->setConverged(converged);
+        } else if (deep) {
+            deep->setConverged(converged);
         }
     }
 }
@@ -454,10 +505,41 @@ clearBuffers(const HdRenderPassAovBindingVector& bindings,
     for (const HdRenderPassAovBinding& binding : bindings) {
         UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(binding.renderBuffer);
 
+        UtilityDeepBuffer* deep = dynamic_cast<UtilityDeepBuffer*>(binding.renderBuffer);
+
         if (buffer) {
             buffer->clear(binding.clearValue, deferHost);
+        } else if (deep) {
+            deep->clear();
         }
     }
+}
+
+UtilityDeepBuffer*
+boundDeepBuffer(const HdRenderPassAovBindingVector& bindings)
+{
+    for (const HdRenderPassAovBinding& binding : bindings) {
+        UtilityDeepBuffer* deep = dynamic_cast<UtilityDeepBuffer*>(binding.renderBuffer);
+
+        if (deep) {
+            return deep;
+        }
+    }
+
+    return nullptr;
+}
+
+// The binding of the deep AOV, or null when none is bound.
+const HdRenderPassAovBinding*
+deepBinding(const HdRenderPassAovBindingVector& bindings)
+{
+    for (const HdRenderPassAovBinding& binding : bindings) {
+        if (dynamic_cast<UtilityDeepBuffer*>(binding.renderBuffer)) {
+            return &binding;
+        }
+    }
+
+    return nullptr;
 }
 
 std::uint32_t
@@ -534,6 +616,20 @@ floatSetting(const VtValue& value,
     }
 
     return fallback;
+}
+
+UtilityDeepSettings
+deepSettings(const HdRenderDelegate& delegate)
+{
+    UtilityDeepSettings settings;
+
+    settings.compaction.mergeDistance = std::max(0.f, floatSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingDeepMergeDistance)), 0.1f));
+    settings.compaction.maxSamples = std::max(0, intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingDeepMaxSamples)), 0));
+    settings.compaction.alphaCull = std::max(0.f, floatSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingDeepAlphaCull)), 0.f));
+    settings.compaction.occlusionCutoff = floatSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingDeepOcclusionCutoff)), 1.f);
+    settings.workingSamples = static_cast<std::uint32_t>(std::max(1, intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingDeepWorkingSamples)), static_cast<int>(kWavefrontDefaultDeepSlots))));
+
+    return settings;
 }
 
 // Read wide so that a side too large for a pixel's int sample count is refused rather than wrapped.
@@ -617,7 +713,7 @@ mappingSetting(const VtValue& value)
 bool
 rasterSetting(const VtValue& value)
 {
-    const std::string mode = value.IsEmpty() ? std::string(kUtilityRenderModeRay) : deviceSettingText(value);
+    const std::string mode = value.IsEmpty() ? std::string(kUtilityRenderModeRaster) : deviceSettingText(value);
 
     if (mode == kUtilityRenderModeRay) {
         return false;
@@ -754,7 +850,7 @@ UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && domeCameraVisibility == other.domeCameraVisibility && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
-        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth
+        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -897,6 +993,12 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
     const WavefrontMotion motion = motionSettings(*GetRenderIndex()->GetRenderDelegate());
 
+    UtilityDeepBuffer* const deepBuffer = boundDeepBuffer(bindings);
+    UtilityDeepSettings deep = deepSettings(*GetRenderIndex()->GetRenderDelegate());
+    if (const HdRenderPassAovBinding* binding = deepBinding(bindings)) {
+        utilityDeepBindingSettings(binding->aovSettings, &deep);
+    }
+
     const bool hasCamera = renderPassState->GetCamera() != nullptr;
 
     if (hasCamera) {
@@ -919,6 +1021,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.motionVectors = frame.motionVectors;
     key.cryptomatteDepth = frame.cryptomatteDepth;
     key.unwrap = unwrap;
+    key.deep = deep;
     key.maxCutouts = frame.maxCutouts;
     key.maxRayDepth = frame.maxRayDepth;
     key.reflectionDepth = frame.reflectionDepth;
@@ -1000,13 +1103,22 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     const VtValue interactiveValue = GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kRenderDelegateUtilityInteractiveSetting));
     const bool interactive = interactiveValue.IsHolding<bool>() && interactiveValue.UncheckedGet<bool>();
 
-    (void)_renderParam->startFrame([this, snapshot, frame, motion, frameBindings, threads, device, progressive, interactive]() {
+    (void)_renderParam->startFrame([this, snapshot, frame, motion, frameBindings, threads, device, progressive, interactive, deepBuffer, deep]() {
         const std::atomic<bool>& cancel = _renderParam->cancelFlag();
         bool finished = false;
         std::string failure;
 
         try {
             UtilityAovFilm film(frameBindings, progressive, frame.cryptomatteDepth);
+            // The fragments are drawn in a pass of their own, after the flat AOVs', so that binding deep changes none of them.
+            const bool flatDrawn = (film.aovs().any() && !deep.flatUnread) || !deepBuffer;
+            std::unique_ptr<UtilityDeepFilm> deepFilm;
+
+            if (deepBuffer) {
+                const TfToken primvarSuffix = boundAovPrimvar(frameBindings);
+
+                deepFilm.reset(new UtilityDeepFilm(*deepBuffer, film.aovs(), primvarSuffix.IsEmpty() ? std::string() : "primvars:" + primvarSuffix.GetString(), deep, &cancel));
+            }
             WavefrontFrame drawn = frame;
 
             drawn.interactive = interactive;
@@ -1019,14 +1131,14 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                 }
             };
             std::string renderedOn = "CPU";
-            const auto drawSamples = [&](WavefrontExecutor& executor) {
+            const auto drawFilm = [&](WavefrontExecutor& executor, WavefrontFilm& drawnFilm, UtilityAovFilm* flat) {
                 const std::size_t wanted = static_cast<std::size_t>(drawn.raster ? drawn.rasterSamples : drawn.sampling.samplesPerPixel());
                 UtilityProfileFrame profile(drawn.raster ? "Raster" : "Ray", renderedOn, drawn.window.width, drawn.window.height, static_cast<int>(wanted));
 
                 _renderParam->setSampleProgress(0, wanted);
 
-                const bool drew = wavefrontDrawSamples(executor, *snapshot, drawn, motion, film, cancel, threads, [this, wanted, &film, progressive](std::size_t done) {
-                    _renderParam->setSampleProgress(film.shownPasses(done), wanted);
+                const bool drew = wavefrontDrawSamples(executor, *snapshot, drawn, motion, drawnFilm, cancel, threads, [this, wanted, flat, progressive](std::size_t done) {
+                    _renderParam->setSampleProgress(flat ? flat->shownPasses(done) : done, wanted);
                     // A caller waiting in waitForConverged() for the next pass shown sees it at once.
                     if (progressive) {
                         UtilityRenderBuffer::wakeConvergedWaiters();
@@ -1034,15 +1146,25 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                 });
 
                 if (drew) {
-                    _renderParam->setSampleProgress(film.shownPasses(wanted), wanted);
+                    _renderParam->setSampleProgress(flat ? flat->shownPasses(wanted) : wanted, wanted);
                 }
                 profile.setFinished(drew && !cancel.load());
 
                 return drew;
             };
+            const auto drawSamples = [&](WavefrontExecutor& executor) {
+                if (deepFilm) {
+                    deepFilm->restart();
+                }
+
+                return (!flatDrawn || drawFilm(executor, film, &film)) && (!deepFilm || drawFilm(executor, *deepFilm, nullptr));
+            };
             std::string warning;
             bool onCpu = device == Device::Cpu;
 
+            if (deepFilm) {
+                drawInRay("the deep AOV renders only in Ray mode");
+            }
             if (drawn.mapping != WavefrontMapping::Camera) {
                 drawInRay(std::string("the ") + projectionName(drawn.mapping) + " projection renders only in Ray mode");
             } else if (onCpu) {

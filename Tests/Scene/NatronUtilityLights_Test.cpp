@@ -186,6 +186,8 @@ public:
         // Direct lighting only, which the expected values are worked out for.
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(int(0)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingSubdivLevel), VtValue(0));
+        // Ray draws the pixels these tests read; Raster is the delegate's default.
+        _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)));
     }
 
     void setDevice(const char* device)
@@ -648,6 +650,7 @@ imageLitAt(int width,
     image.width = width;
     image.height = height;
     image.levels = 1;
+    image.storesFloat = true;
     image.texels.assign(static_cast<std::size_t>(width) * height, GfVec4f(0.f, 0.f, 0.f, 1.f));
     image.texels[static_cast<std::size_t>(y) * width + x] = GfVec4f(1.f, 1.f, 1.f, 1.f);
 

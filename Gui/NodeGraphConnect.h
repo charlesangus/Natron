@@ -23,6 +23,7 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "Gui/GuiFwd.h"
@@ -61,6 +62,17 @@ std::vector<ConnectPlanEntry> planFeedAnchor(ConnectNodeId anchorId,
                                              int anchorNonMaskInputCount,
                                              int anchorPreferredInput,
                                              const std::vector<ConnectNodeId>& sourcesInOrder);
+
+// Y / Shift+Y with a preference per source: each source, in the order given, takes
+// preferredInputFor(source, inputs taken by the sources before it) when that is one of
+// anchorFreeInputs not yet taken, otherwise the first input not yet taken among those
+// planFeedAnchor() would use, in its order. planFeedAnchor() is this with one preference for all.
+std::vector<ConnectPlanEntry> planFeedAnchorBySource(ConnectNodeId anchorId,
+                                                     const std::vector<int>& anchorFreeInputs,
+                                                     const std::vector<int>& anchorFreeMaskInputs,
+                                                     int anchorNonMaskInputCount,
+                                                     const std::function<int(ConnectNodeId, const std::vector<int>&)>& preferredInputFor,
+                                                     const std::vector<ConnectNodeId>& sourcesInOrder);
 
 // sourceId feeds the preferred input of every target. A target whose preferred input is -1
 // (none free) is left unplanned.

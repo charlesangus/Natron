@@ -52,6 +52,8 @@
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/DeepImage.h"
+#include "Engine/DeepLayers.h"
 #include "Engine/Format.h"
 #include "Engine/Hash64.h"
 #ifdef NATRON_HAVE_GPU
@@ -67,6 +69,7 @@
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/HydraHandoff.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -241,6 +244,41 @@ USDRender::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
+    KnobChoicePtr outputKind = createKnob<KnobChoice>(tr("Output"));
+    outputKind->setName(kUSDRenderParamOutputKind);
+    outputKind->setHintToolTip(tr("What the node outputs. Image is the flat render. Deep is every surface a camera ray meets, "
+                                  "as the samples of a deep image: the colour and alpha of each, with the selected AOVs as "
+                                  "per-sample layers named like the flat layers. Only a renderer that renders deep data "
+                                  "supports it; the node is an error naming the renderer that does not."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("image", tr("Image").toStdString(), tr("The flat render.").toStdString()));
+        options.push_back(ChoiceOption("deep", tr("Deep").toStdString(), tr("The render's samples, as a deep image.").toStdString()));
+        outputKind->populateChoices(options);
+        outputKind->setDefaultValue(0);
+    }
+    outputKind->setAnimationEnabled(false);
+    page->addKnob(outputKind);
+    _outputKind = outputKind;
+
+    KnobChoicePtr deepContent = createKnob<KnobChoice>(tr("Deep Content"));
+    deepContent->setName(kUSDRenderParamDeepContent);
+    deepContent->setHintToolTip(tr("What a deep output holds. Full has the colour and alpha of each sample and the selected AOVs. "
+                                   "Opacity Only has the alpha and depth of each sample and nothing else, which is all a "
+                                   "holdout or a deep merge of the render's coverage needs, and costs the renderer less "
+                                   "memory."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("full", tr("Full").toStdString(), tr("Colour, alpha, depth and the selected AOVs.").toStdString()));
+        options.push_back(ChoiceOption("opacity", tr("Opacity Only").toStdString(), tr("Alpha and depth only.").toStdString()));
+        deepContent->populateChoices(options);
+        deepContent->setDefaultValue(0);
+    }
+    deepContent->setAnimationEnabled(false);
+    deepContent->setSecret(true);
+    page->addKnob(deepContent);
+    _deepContent = deepContent;
+
     KnobChoicePtr settingsPrim = createKnob<KnobChoice>(tr("Settings Prim"));
     settingsPrim->setName(kUSDRenderParamSettingsPrim);
     settingsPrim->setHintToolTip(tr("The RenderSettings prim whose camera, resolution, aspect ratio conform policy, renderer "
@@ -370,6 +408,54 @@ USDRender::onKnobsLoaded()
     NativeEffectBase::onKnobsLoaded();
     keepLoadedRenderer();
     scheduleSettingsPrimMenuRefresh();
+    refreshOutputDataKind();
+    refreshDeepContentVisibility();
+}
+
+void
+USDRender::refreshDeepContentVisibility()
+{
+    const KnobChoicePtr deepContent = _deepContent.lock();
+
+    if (deepContent) {
+        deepContent->setSecret(!isDeepOutput());
+    }
+}
+
+bool
+USDRender::isOpacityOnlyOutput() const
+{
+    const KnobChoicePtr deepContent = _deepContent.lock();
+
+    return deepContent && (deepContent->getActiveEntry().id == "opacity");
+}
+
+bool
+USDRender::isDeepOutput() const
+{
+    const KnobChoicePtr outputKind = _outputKind.lock();
+
+    return outputKind && (outputKind->getActiveEntry().id == "deep");
+}
+
+DataKindEnum
+USDRender::resolveOutputDataKind(bool* isAmbiguous) const
+{
+    if (isAmbiguous) {
+        *isAmbiguous = false;
+    }
+
+    return isDeepOutput() ? eDataKindDeep : eDataKindImage;
+}
+
+void
+USDRender::refreshOutputDataKind()
+{
+    const NodePtr node = getNode();
+
+    if (node && (node->getEffectiveOutputDataKind() != resolveOutputDataKind(nullptr))) {
+        node->invalidateEffectiveOutputDataKindCache();
+    }
 }
 
 bool
@@ -381,6 +467,14 @@ USDRender::knobChanged(KnobI* k,
 {
     KnobChoicePtr renderer = _renderer.lock();
     KnobChoicePtr settingsPrim = _settingsPrim.lock();
+    KnobChoicePtr outputKind = _outputKind.lock();
+
+    if (outputKind && (k == outputKind.get())) {
+        refreshOutputDataKind();
+        refreshDeepContentVisibility();
+
+        return true;
+    }
 
     if (renderer && (k == renderer.get())) {
         updateRefinementKnobs();
@@ -1554,6 +1648,7 @@ USDRender::specAovs(double time,
         return given;
     }
     ++gSpecAovsComputations;
+    const utilityProfile::Span timed("spec_aovs");
     ActiveSettings read;
     if (!active) {
         ++gSpecAovsReads;
@@ -2172,6 +2267,7 @@ USDRender::deriveOutputMetadata(double time,
 
         return metadata;
     }
+    const utilityProfile::Span timed("prim_id_table");
     EffectInstancePtr input = getInput(0);
     ScenePayload scene;
     std::string error;
@@ -2987,6 +3083,209 @@ USDRender::render(const RenderActionArgs& args)
 
     return eStatusOK;
 } // USDRender::render
+
+void
+USDRender::deepChannelPlan(const SpecAovs* spec,
+                           bool opacityOnly,
+                           std::vector<std::pair<std::string, std::string>>* plan)
+{
+    plan->clear();
+    if (opacityOnly) {
+        plan->push_back(std::make_pair(std::string("A"), std::string("A")));
+
+        return;
+    }
+    for (const char* name : { "R", "G", "B", "A" }) {
+        plan->push_back(std::make_pair(std::string(name), std::string(name)));
+    }
+    const auto addLayer = [plan](const PXR_NS::TfToken& aovName, const ImageLayerDesc& layer) {
+        // The delegate names the deep channels of an AOV after the layer it gives the AOV itself.
+        const std::string ownPrefix = layer.getLayerID() + ".";
+        const std::string deepPrefix = AovLayers::layerName(aovName.GetString(), "") + ".";
+        for (int c = 0; c < layer.getNumComponents(); ++c) {
+            const std::string destination = DeepLayers::channelName(layer, c);
+            if (destination.empty()) {
+                continue;
+            }
+            bool present = false;
+            for (const std::pair<std::string, std::string>& have : *plan) {
+                present = present || (have.first == destination);
+            }
+            if (present) {
+                continue;
+            }
+            const std::string source = (destination.compare(0, ownPrefix.size(), ownPrefix) == 0) ? deepPrefix + destination.substr(ownPrefix.size()) : destination;
+            plan->push_back(std::make_pair(destination, source));
+        }
+    };
+    for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->aovs.size()); ++i) {
+        const SpecAovs::Entry& entry = spec->aovs[i];
+        if (entry.declared) {
+            addLayer(entry.aov.name, entry.layer);
+        }
+    }
+    // The AOVs every render has are not in aovs; colour and depth are the plan's own channels already.
+    for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->builtInAovs.size()); ++i) {
+        const PXR_NS::TfToken& aovName = spec->builtInAovs[i].name;
+        const std::map<PXR_NS::TfToken, std::string>::const_iterator layerId = spec->builtInLayers.find(aovName);
+        if (layerId == spec->builtInLayers.end()) {
+            continue;
+        }
+        if (layerId->second == primIdLayer().getLayerID()) {
+            addLayer(aovName, primIdLayer());
+        } else if (layerId->second == normalLayer().getLayerID()) {
+            addLayer(aovName, normalLayer());
+        }
+    }
+}
+
+void
+USDRender::getDeepLayers(double time,
+                         ViewIdx view,
+                         std::list<ImageLayerDesc>* layers)
+{
+    layers->clear();
+    const std::shared_ptr<const SpecAovs> spec = specAovs(time, view, nullptr);
+    std::vector<std::pair<std::string, std::string>> plan;
+    deepChannelPlan(spec.get(), isOpacityOnlyOutput(), &plan);
+    std::vector<std::string> names;
+    for (const std::pair<std::string, std::string>& channel : plan) {
+        names.push_back(channel.first);
+    }
+    DeepLayers::groupDeepChannels(names, layers);
+}
+
+StatusEnum
+USDRender::renderDeep(const DeepRenderActionArgs& args)
+{
+    auto fail = [this](const std::string& message) {
+        setPersistentMessage(eMessageTypeError, message);
+
+        return eStatusFailed;
+    };
+
+    RenderSetup setup;
+    std::string error;
+    if (!prepareRender(args.time, args.view, args.mipmapLevel, false, &setup, &error)) {
+        return fail(error);
+    }
+    HydraRender::Request& request = setup.request;
+    HydraRender::Aov deepAov;
+    deepAov.name = CyclesAovs::isCycles(request.renderer) ? CyclesAovs::deepAov() : PXR_NS::TfToken("deep");
+    const bool opacityOnly = isOpacityOnlyOutput();
+    if (opacityOnly) {
+        // No flat AOV is read for it, so none is drawn beside the deep pass.
+        request.aovs.clear();
+        deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
+    }
+    // The flat AOVs only name the per-sample ones: no pixel of theirs is read, so a delegate need not draw them.
+    deepAov.settings[kHydraDeepAovSettingFlatUnread] = PXR_NS::VtValue(true);
+    request.aovs.push_back(deepAov);
+    request.aovPixels = std::set<PXR_NS::TfToken>();
+    request.planes = 1u << HydraRender::ePlaneColor;
+    const std::vector<std::string> liveTextureUris = setup.liveTextureUris;
+    const auto noRoom = [liveTextureUris]() {
+        for (const std::string& uri : liveTextureUris) {
+            const std::string message = LiveTextureStore::instance().getNoRoom(uri);
+            if (!message.empty()) {
+                return message;
+            }
+        }
+
+        return std::string();
+    };
+    request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
+    request.interactive = rendersForViewer();
+    request.threads = appPTR->getStableNCPUsForEffect();
+
+    HydraRender::Result result;
+    const bool rendered = HydraRender::render(request, &result, &error);
+    const std::string noRoomMessage = noRoom();
+    if (!noRoomMessage.empty()) {
+        return fail(noRoomMessage);
+    }
+    if (!rendered) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
+        return fail(error);
+    }
+
+    const HydraDeepBuffer& deep = result.deep;
+    if (!deep.valid()) {
+        const std::string rendererId = setup.spec ? setup.spec->renderer : std::string();
+        std::string rendererName = rendererId;
+        for (const RenderDelegates::Delegate& delegate : RenderDelegates::list()) {
+            if (delegate.id == rendererId) {
+                rendererName = delegate.displayName;
+            }
+        }
+
+        if (result.deepLayoutVersion) {
+            return fail(tr("%1 hands out deep data in layout version %2, but Natron reads layout version %3: %1 was built against another HydraDeepBuffer.h.")
+                            .arg(QString::fromStdString(rendererName))
+                            .arg(*result.deepLayoutVersion)
+                            .arg(HydraDeepBuffer::kLayoutVersion)
+                            .toStdString());
+        }
+        QString message = tr("%1 does not render deep data; choose a renderer that does or set Output to Image.").arg(QString::fromStdString(rendererName));
+        if (!result.deepFailure.empty()) {
+            message += QString::fromUtf8(" (") + QString::fromStdString(result.deepFailure) + QString::fromUtf8(")");
+        }
+
+        return fail(message.toStdString());
+    }
+
+    std::vector<std::pair<std::string, std::string>> plan;
+    deepChannelPlan(setup.spec.get(), opacityOnly, &plan);
+    std::vector<std::string> channelNames;
+    std::vector<int> sources;
+    int alphaChannelIndex = 0;
+    for (std::size_t c = 0; c < plan.size(); ++c) {
+        channelNames.push_back(plan[c].first);
+        sources.push_back(deep.channelIndex(plan[c].second));
+        if (plan[c].first == "A") {
+            alphaChannelIndex = (int)c;
+        }
+    }
+    const int zIndex = deep.channelIndex("Z");
+    const int zBackIndex = deep.channelIndex("ZBack");
+    if ((zIndex < 0) || (sources[(std::size_t)alphaChannelIndex] < 0)) {
+        return fail(tr("The deep output of the renderer has no Z or alpha channel.").toStdString());
+    }
+
+    const RectI pixels = setup.pixels;
+    const auto inside = [&deep, &pixels](int x, int y) {
+        return (x >= pixels.x1) && (y >= pixels.y1) && ((x - pixels.x1) < (int)deep.width) && ((y - pixels.y1) < (int)deep.height);
+    };
+
+    clearPersistentMessage(false);
+
+    // The delegate gives a pixel's samples nearest first, which the output keeps; whether they
+    // overlap is the delegate's to say, so the result is not claimed tidy.
+    return renderDeepTwoPass(args, channelNames, alphaChannelIndex, [&deep, &inside, &pixels](int x, int y) -> U32 { return inside(x, y) ? (U32)deep.sampleCount((std::uint32_t)(x - pixels.x1), (std::uint32_t)(y - pixels.y1)) : 0u; }, [&](int x, int y, const MutableDeepPixelView& out) {
+        if (!inside(x, y)) {
+            return;
+        }
+        const std::uint32_t px = (std::uint32_t)(x - pixels.x1);
+        const std::uint32_t py = (std::uint32_t)(y - pixels.y1);
+        const float* z = deep.channel(zIndex, px, py);
+        const float* zback = (zBackIndex >= 0) ? deep.channel(zBackIndex, px, py) : z;
+        for (int s = 0; s < out.numSamples; ++s) {
+            out.z[s] = z[s];
+            out.zback[s] = zback[s];
+        }
+        for (int c = 0; c < out.numChannels; ++c) {
+            if (sources[(std::size_t)c] < 0) {
+                continue;
+            }
+            const float* values = deep.channel(sources[(std::size_t)c], px, py);
+            for (int s = 0; s < out.numSamples; ++s) {
+                out.channels[c][s] = values[s];
+            }
+        } });
+} // USDRender::renderDeep
 
 bool
 USDRender::progressive() const

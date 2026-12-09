@@ -25,6 +25,7 @@
 
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Scene/StormAddedPrimDedupe.h"
 
 #include <algorithm>
@@ -40,6 +41,7 @@
 #endif
 #include <pxr/imaging/hd/geomSubsetSchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
+#include <pxr/imaging/hd/mergingSceneIndex.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
@@ -72,10 +74,20 @@ appendFilter(const std::string& renderInstanceId,
              const HdSceneIndexBaseRefPtr& input,
              const HdContainerDataSourceHandle& /*inputArgs*/)
 {
-    if (!activeScope) {
-        return input;
+    HdSceneIndexBaseRefPtr scene = input;
+    // Merged here, ahead of the draw filter, so that the filter and every plugin after it see the
+    // native prims as they see the stage's.
+    if (const GeoSceneIndexRefPtr geometry = GeoSceneIndex::Arming::current()) {
+        HdMergingSceneIndexRefPtr merged = HdMergingSceneIndex::New();
+        merged->AddInputScene(input, SdfPath::AbsoluteRootPath());
+        merged->AddInputScene(geometry, geometry->prefix());
+        merged->AddInputScene(geometry->overlay(), SdfPath::AbsoluteRootPath());
+        scene = merged;
     }
-    TfRefPtr<SceneDrawFilter> filter = SceneDrawFilter::New(input);
+    if (!activeScope) {
+        return scene;
+    }
+    TfRefPtr<SceneDrawFilter> filter = SceneDrawFilter::New(scene);
     {
         std::lock_guard<std::mutex> lock(filtersMutex);
         filters[renderInstanceId] = SceneDrawFilter::WeakPtr(filter);

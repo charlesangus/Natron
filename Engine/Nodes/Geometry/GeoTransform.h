@@ -102,9 +102,10 @@ public:
                        "Attributes tagged as points, vectors, normals, quaternions or matrices "
                        "follow the transform; packed primitives have their transform multiplied "
                        "by it.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoTransform.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -124,14 +125,19 @@ public:
     /** @brief The transform the params describe, inverted when asked; nullopt when singular and inverted. */
     static std::optional<GeoMatrix4> matrix(const GeoTransformParams& params);
 
-    /** @brief False with @p error set for a malformed group pattern or a singular inverted transform. */
+    /**
+     * @brief False with @p error set for a malformed group pattern or a singular inverted
+     * transform, or with "aborted" once @p cancel reports an abort. Call on the thread that
+     * built @p cancel.
+     **/
     static bool apply(GeoDetailBuilder& builder,
                       const GeoTransformParams& params,
-                      std::string* error);
+                      std::string* error,
+                      RenderCancellation* cancel = nullptr);
 
     /**
      * @brief Applies @p transform to the selected elements. @p rotation is the transform's
-     * rotation alone, used for quaternions.
+     * rotation alone, used for quaternions. Fails as apply() does, including on an abort.
      **/
     static bool applyMatrix(GeoDetailBuilder& builder,
                             const GeoMatrix4& transform,
@@ -140,7 +146,8 @@ public:
                             GeoGroupTypeEnum groupType,
                             const std::string& attributes,
                             bool keepVectorLengths,
-                            std::string* error);
+                            std::string* error,
+                            RenderCancellation* cancel = nullptr);
 
     /** @brief One handle on the transform knobs; see makeGeoTransformHandle(). */
     virtual bool getGeoNodeHandles(double time,

@@ -124,7 +124,7 @@ run name, watches it, then downloads the artifacts (kept 7 days on GitHub):
 | Artifact | Contents |
 | --- | --- |
 | `natron-<preset>-<sha>` | the `.AppImage`, made executable (`--appimage`, `--gui` or `--debug-symbols` only) |
-| `ctest-logs-<preset>-<sha>` | the ctest logs, `ctest.log`, plus `ctest-seed<seed>.log` per shuffle seed (`--tests` only), uploaded even when the run fails |
+| `ctest-logs-<preset>-<sha>` | the two ctest shards' logs, `ctest-shard<i>.log` and `ctest-shard<i>-seed<seed>.log` per shuffle seed, which build.sh concatenates into `ctest.log` and `ctest-seed<seed>.log` (`--tests` only), uploaded even when the run fails |
 
 Both land in `build/remote/<preset>/`, which is wiped at the start of each
 download. The script prints the run URL, the `AppImage:` path and, with

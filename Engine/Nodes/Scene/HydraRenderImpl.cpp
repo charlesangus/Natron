@@ -100,11 +100,13 @@
 #define emit
 #endif
 
+#include "Engine/DeepCompaction.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HeadlessGLContext.h"
+#include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/HydraGLContext.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -1128,23 +1130,33 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingMaxCutouts,
         kUtilitySettingMotionVectorMode,
         kUtilitySettingCryptomatteDepth,
+        kUtilitySettingDeepMergeDistance,
+        kUtilitySettingDeepMaxSamples,
+        kUtilitySettingDeepAlphaCull,
+        kUtilitySettingDeepOcclusionCutoff,
+        kUtilitySettingDeepWorkingSamples,
         HdRenderSettingsTokens->domeLightCameraVisibility.GetText(),
     };
 
-    if (a.size() != b.size()) {
-        return false;
-    }
-    for (RendererSettings::const_iterator x = a.begin(), y = b.begin(); x != a.end(); ++x, ++y) {
-        if (x->first != y->first) {
-            return false;
-        }
-        if (x->second != y->second
-            && std::find_if(std::begin(frameSettings), std::end(frameSettings), [&x](const char* name) { return x->first == name; }) == std::end(frameSettings)) {
-            return false;
-        }
-    }
+    const auto isFrameSetting = [](const std::string& key) {
+        return std::find_if(std::begin(frameSettings), std::end(frameSettings), [&key](const char* name) { return key == name; }) != std::end(frameSettings);
+    };
+    // A setting at the delegate's default is left out of the map, so the first change of one adds its key and
+    // changing it back removes it.
+    const auto onlyFrameSettingsMissing = [&isFrameSetting](const RendererSettings& from,
+                                                            const RendererSettings& other) {
+        for (RendererSettings::const_iterator x = from.begin(); x != from.end(); ++x) {
+            const RendererSettings::const_iterator y = other.find(x->first);
 
-    return true;
+            if ((y == other.end() || y->second != x->second) && !isFrameSetting(x->first)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    return onlyFrameSettingsMissing(a, b) && onlyFrameSettingsMissing(b, a);
 }
 
 // Sets on engine each setting whose value differs from from to to, but those overrides holds, which the
@@ -1160,6 +1172,18 @@ applyChangedSettings(UsdImagingGLEngine* engine,
 
         if ((old == from.end() || old->second != setting.second) && !overrides.count(setting.first)) {
             engine->SetRendererSetting(TfToken(setting.first), setting.second);
+        }
+    }
+    // A setting dropped from the map is back at the delegate's default, which the engine holds only once told.
+    for (const std::pair<const std::string, VtValue>& setting : from) {
+        if (to.count(setting.first) || overrides.count(setting.first)) {
+            continue;
+        }
+        for (const HdRenderSettingDescriptor& descriptor : UtilityRenderDelegate::settingDescriptors()) {
+            if (descriptor.key.GetString() == setting.first) {
+                engine->SetRendererSetting(descriptor.key, descriptor.defaultValue);
+                break;
+            }
         }
     }
 }
@@ -1433,6 +1457,9 @@ struct EngineEntry {
     double timeLimitBase = 0.;
     // The render settings the engine was made with: the request's, setRendererSettings()'s on top.
     std::map<std::string, VtValue> settings;
+    // The last request's deep compaction for Cycles and MoonRay, whose deep frames the host compacts,
+    // kept out of settings so that changing it recompacts the frame rather than making the engine again.
+    DeepCompaction::Settings deepCompaction;
     // The stage's rate the engine was made at: the delegate reads the scene's globals only as it
     // populates, so a volume's velocity keeps the rate it was made with.
     double timeCodesPerSecond = 0.;
@@ -2136,11 +2163,12 @@ public:
 
     // The whole frame's planes of entry's render, as pack() gives them, or converted on the CPU
     // when the context cannot pack. cancel, when set, stops it between rows of the requested AOVs;
-    // aovPixels, when set, names the AOVs whose pixels are read.
+    // aovPixels, when set, names the AOVs whose pixels are read; deepFlat fills result->deepFlat.
     bool frame(EngineEntry& entry,
                unsigned int planes,
                const RenderCancel* cancel,
                const std::set<TfToken>* aovPixels,
+               bool deepFlat,
                HydraRender::Result* result,
                std::string* error);
 
@@ -2581,13 +2609,91 @@ saturatedHalvesF16c(const float* from,
 }
 #endif
 
+const TfToken kDeepAovName("deep");
+
+// Copies into *deep the HydraDeepBuffer the delegate's resource for AOV name holds; false, with *why
+// saying which step failed, when the delegate has no such buffer, its buffer is not a deep buffer,
+// or its resource is not a valid HydraDeepBuffer. *layoutVersion is set to the resource's layout
+// version when it is not the one this header has, and left as it is otherwise.
+bool
+readDeepResource(const EngineEntry& entry,
+                 const TfToken& name,
+                 HydraDeepBuffer* deep,
+                 std::string* why,
+                 std::optional<std::uint32_t>* layoutVersion)
+{
+    if (std::find(entry.refusedAovs.begin(), entry.refusedAovs.end(), name) != entry.refusedAovs.end()) {
+        *why = "the engine refused the AOV";
+
+        return false;
+    }
+    HdRenderBuffer* buffer = entry.engine->GetAovRenderBuffer(name);
+    if (!buffer) {
+        *why = "no render buffer is bound for the AOV";
+
+        return false;
+    }
+    buffer->Resolve();
+    const VtValue resource = buffer->GetResource(false);
+    // A deep buffer with no samples to hand out hands out why instead.
+    if (resource.IsHolding<std::string>() && !resource.UncheckedGet<std::string>().empty()) {
+        *why = resource.UncheckedGet<std::string>();
+
+        return false;
+    }
+    if (!resource.IsHolding<HydraDeepBuffer>()) {
+        *why = "the render buffer bound for the AOV holds no deep data (id " + buffer->GetId().GetString() + ")";
+
+        return false;
+    }
+    const HydraDeepBuffer& held = resource.UncheckedGet<HydraDeepBuffer>();
+    // Any other member of a buffer of another layout may lie elsewhere.
+    if (held.layoutVersion != HydraDeepBuffer::kLayoutVersion) {
+        *layoutVersion = held.layoutVersion;
+        *why = "the deep buffer's layout version is " + std::to_string(held.layoutVersion) + ", not " + std::to_string(HydraDeepBuffer::kLayoutVersion);
+
+        return false;
+    }
+    if (!held.valid()) {
+        *why = "the deep buffer's resource is not a valid layout (" + std::to_string(held.width) + "x" + std::to_string(held.height) + ", " + std::to_string(held.channelNames.size()) + " channels): " + held.invalidReason();
+
+        return false;
+    }
+    *deep = held;
+
+    return true;
+}
+
+// Utility's and Cycles' deep primId.id hold Hydra prim indices and their instanceId.id instance
+// indices, which mean nothing past this engine: primId.id becomes the hash of the prim's path, as the
+// flat primId holds. Both are decoded with the instance index as the delegate hands it out.
+bool
+decodeDeepIds(const EngineEntry& entry,
+              HydraDeepHost::IdEncoding encoding,
+              const RenderCancel* cancel,
+              HydraDeepBuffer* deep)
+{
+    UsdImagingGLEngine* engine = entry.engine.get();
+
+    return HydraDeepHost::decodeIds([engine](std::int32_t prim, std::int32_t instance) {
+        SdfPath path;
+        if (!engine->DecodeIntersection(prim, instance, &path) || path.IsEmpty()) {
+            return 0.f;
+        }
+
+        return HydraRender::hashToFloat(HydraRender::primPathHash(path.GetString()));
+    },
+                                    encoding, cancel ? cancel->requestedFlag() : nullptr, deep);
+}
+
 // The request's AOVs of entry's last render, the pixels of those in aovPixels (of all when it is
-// null), and the metadata its delegate's stats hold for them; false when cancel is set before
-// they are all read.
+// null), Cycles' flat deep pixels when deepFlat is set, and the metadata its delegate's stats hold
+// for them; false when cancel is set before they are all read.
 bool
 readAovs(const EngineEntry& entry,
          const RenderCancel* cancel,
          const std::set<TfToken>* aovPixels,
+         bool deepFlat,
          HydraRender::Result* result)
 {
     const int kRowsPerCancelCheck = 64;
@@ -2596,7 +2702,51 @@ readAovs(const EngineEntry& entry,
     result->aovs.clear();
     result->rejectedAovs.clear();
     result->aovMetadata.clear();
+    result->deep = HydraDeepBuffer();
+    result->deepFailure.clear();
+    result->deepLayoutVersion.reset();
+    result->deepFlat.clear();
     for (const HydraRender::Aov& aov : entry.aovs) {
+        if ((aov.name == kDeepAovName) || (aov.name == CyclesAovs::deepAov())) {
+            if (!readDeepResource(entry, aov.name, &result->deep, &result->deepFailure, &result->deepLayoutVersion)) {
+                result->rejectedAovs.push_back(aov.name);
+                continue;
+            }
+            if (MoonRayAovs::isMoonRay(entry.renderer)) {
+                if (!HydraDeepHost::tidyAndCompact(entry.deepCompaction, cancel ? cancel->requestedFlag() : nullptr, &result->deep)) {
+                    return false;
+                }
+                continue;
+            }
+            if (!CyclesAovs::isCycles(entry.renderer)) {
+                if (!decodeDeepIds(entry, HydraDeepHost::IdEncoding::eInt32Bits, cancel, &result->deep)) {
+                    return false;
+                }
+                continue;
+            }
+            if (deepFlat && (!aovPixels || aovPixels->count(aov.name))) {
+                std::string mapError;
+                MappedAov mapped(entry, aov.name, &mapError);
+                if (mapped.valid() && (HdGetComponentCount(mapped.format()) == 4)) {
+                    const HdFormat componentFormat = HdGetComponentFormat(mapped.format());
+                    const std::size_t componentSize = HdDataSizeOfFormat(componentFormat);
+                    result->deepFlat.resize(pixels * 4);
+                    for (std::size_t i = 0; i < pixels; ++i) {
+                        const unsigned char* at = mapped.pixel(i);
+                        for (std::size_t c = 0; c < 4; ++c) {
+                            result->deepFlat[i * 4 + c] = componentToFloat(componentFormat, at + c * componentSize);
+                        }
+                    }
+                }
+            }
+            if (!HydraDeepHost::tidyAndCompact(entry.deepCompaction, cancel ? cancel->requestedFlag() : nullptr, &result->deep)) {
+                return false;
+            }
+            if (!decodeDeepIds(entry, HydraDeepHost::IdEncoding::eValue, cancel, &result->deep)) {
+                return false;
+            }
+            continue;
+        }
         if (std::find(entry.refusedAovs.begin(), entry.refusedAovs.end(), aov.name) != entry.refusedAovs.end()) {
             result->rejectedAovs.push_back(aov.name);
             continue;
@@ -2849,6 +2999,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     for (const std::pair<const std::string, VtValue>& setting : rendererSettings(renderer)) {
         settings[setting.first] = setting.second;
     }
+    if (MoonRayAovs::isMoonRay(renderer)) {
+        entry.deepCompaction = MoonRayAovs::deepCompaction(settings);
+    } else if (CyclesAovs::isCycles(renderer)) {
+        entry.deepCompaction = CyclesAovs::deepCompaction(settings);
+    }
+    HydraDeepHost::eraseHostSettings(&settings);
     // The shutter decides which motion samples the delegate syncs, so a new one makes the engine
     // again, as its settings do; the camera's motion is only traced, so it is set on each render.
     if (renderer == kRenderDelegateUtilityId) {
@@ -3190,6 +3346,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.resetsRequested = countOf(stats, "resetsRequested");
                 entry.trace.resetsWritten = countOf(stats, "resetsWritten");
                 entry.trace.resetsConverged = countOf(stats, "resetsConverged");
+                entry.trace.deepBytes = countOf(stats, "deepBytes");
                 entry.trace.converged = converged;
                 entry.trace.memory = countOf(stats, "totalMemory");
                 entry.trace.loadSeconds = secondsOf(stats, "loadClockTime");
@@ -3872,6 +4029,7 @@ RenderThread::frame(EngineEntry& entry,
                     unsigned int planes,
                     const RenderCancel* cancel,
                     const std::set<TfToken>* aovPixels,
+                    bool deepFlat,
                     HydraRender::Result* result,
                     std::string* error)
 {
@@ -3910,7 +4068,7 @@ RenderThread::frame(EngineEntry& entry,
         result->warning = entry.warning;
         result->errors = entry.errors;
         result->trace = entry.trace;
-        if (!readAovs(entry, cancel, aovPixels, result)) {
+        if (!readAovs(entry, cancel, aovPixels, deepFlat, result)) {
             *error = "The " + entry.rendererName + " render was cancelled.";
 
             return false;
@@ -3940,7 +4098,7 @@ RenderThread::frame(EngineEntry& entry,
     result->warning = entry.warning;
     result->errors = entry.errors;
     result->trace = entry.trace;
-    if (!readAovs(entry, cancel, aovPixels, result)) {
+    if (!readAovs(entry, cancel, aovPixels, deepFlat, result)) {
         *error = "The " + entry.rendererName + " render was cancelled.";
 
         return false;
@@ -4607,7 +4765,7 @@ render(const Request& request,
 
         try {
             EngineEntry* entry = thread.renderEngine(request, &cancel, error);
-            ok = entry && thread.frame(*entry, request.planes, &cancel, request.aovPixels ? &*request.aovPixels : nullptr, result, error);
+            ok = entry && thread.frame(*entry, request.planes, &cancel, request.aovPixels ? &*request.aovPixels : nullptr, request.deepFlat, result, error);
             if (ok) {
                 result->partial = entry->partial;
                 result->samples = entry->samples;
@@ -7098,12 +7256,15 @@ ProgressiveRender::invalidate()
 void
 ProgressiveRender::setSettings(const std::map<std::string, VtValue>& settings)
 {
+    // The viewer renders no deep frame, so the host's compaction settings would only remake the engine.
+    std::map<std::string, VtValue> engineSettings = settings;
+    HydraDeepHost::eraseHostSettings(&engineSettings);
     std::lock_guard<std::mutex> l(_imp->mutex);
 
-    if (settings == _imp->settings) {
+    if (engineSettings == _imp->settings) {
         return;
     }
-    _imp->settings = settings;
+    _imp->settings = engineSettings;
     ++_imp->engineChanges;
     ++_imp->sceneEdits;
     _imp->edited();

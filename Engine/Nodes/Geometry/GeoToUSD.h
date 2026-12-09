@@ -163,9 +163,10 @@ public:
                        "is, without a copy, as a sublayer or as a reference or payload on the Path Prefix prim "
                        "(Load As Reference); Layer Style Copy Into Node Layer copies it into the node's layer "
                        "instead.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_USD,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoToUSD.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,

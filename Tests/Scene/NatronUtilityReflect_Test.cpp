@@ -267,6 +267,8 @@ makeFrame(int samplesPerSide)
     frame.sampling.filter = eKernelPixelFilterBox;
     frame.sampling.filterWidth = 1.f;
     frame.sampling.seed = 11;
+    frame.reflectionDepth = 1;
+    frame.refractionDepth = 2;
 
     return frame;
 }

@@ -41,6 +41,7 @@
 NATRON_NAMESPACE_ENTER
 
 class GeoUsdConvert;
+struct GeoBounds;
 
 /** @brief What a click in a 3D view showing geometry picks. */
 enum GeoComponentEnum {
@@ -72,14 +73,15 @@ struct GeoComponentSelection {
 };
 
 /**
- * @brief A viewer's own copy of the geometry it shows: one natrongeo layer opened for the viewer
- * as its consumer, with no time in its key, so it is the same layer at every frame and for every
- * geometry node viewed.
+ * @brief The geometry a viewer shows, which its scene payload carries. Storm draws the detail read
+ * from it through a scene index; the other delegates compose it as a natrongeo layer opened for
+ * the viewer as its consumer, with no time in its key, so it is the same layer at every frame and
+ * for every geometry node viewed.
  *
- * serve() and showFrame() only swap the detail the layer is served from. The layer itself is
- * edited when its owner calls refreshLayers() on the payload, with the lock it holds over the
- * stage composing the layer taken exclusively. No other stage composes the layer, so that lock is all a refresh needs:
- * the layers GeoToUSD serves to scene nodes are separate layers and never see these edits.
+ * serve() and showFrame() only swap the detail served. The layer, once open, is edited when its
+ * owner calls refreshLayer(), with the lock it holds over the stage composing the layer taken
+ * exclusively. No other stage composes the layer, so that lock is all a refresh needs: the layers
+ * GeoToUSD serves to scene nodes are separate layers and never see these edits.
  *
  * The layer is converted with the default GeoUsdConvertOptions, placeAtSource off, so it shows
  * the detail's positions exactly as they are, never placed back where geometry read from USD
@@ -99,64 +101,68 @@ public:
 
     const std::string& getIdentifier() const;
 
-    /**
-     * @brief Makes @p detail the one the layer is served from, and returns in *payload the stack
-     * holding the layer alone. The first call opens the layer on @p detail; later calls return the
-     * same stack, so syncing a stage to it edits nothing and the refresh applies the new detail in
-     * place. Drops the frames serveFrame() holds. Any thread.
-     **/
-    bool serve(const GeoDetailConstPtr& detail,
-               ScenePayload* payload,
-               std::string* errorMessage);
+    // Makes @p detail the one served, and drops the frames serveFrame() holds. Any thread.
+    void serve(const GeoDetailConstPtr& detail);
 
     /**
-     * @brief Holds @p detail, evaluated at @p frame, until showFrame() picks it, and returns the
-     * stack as serve() does. Playback evaluates frames ahead of the one shown, so a frame waits here
-     * until the timeline reaches it. An evaluation outside playback (@p sequential false) drops
-     * the frames held before it, which an edit may have outdated. Any thread.
+     * @brief Holds @p detail, evaluated at @p frame, until showFrame() picks it. Playback evaluates
+     * frames ahead of the one shown, so a frame waits here until the timeline reaches it. An
+     * evaluation outside playback (@p sequential false) drops the frames held before it, which an
+     * edit may have outdated. The first detail ever held is served at once, so the first sync
+     * shows it. Any thread.
      **/
-    bool serveFrame(const GeoDetailConstPtr& detail,
+    void serveFrame(const GeoDetailConstPtr& detail,
                     int frame,
                     bool sequential,
-                    ScenePayload* payload,
-                    std::string* errorMessage,
                     const NodeWPtr& sourceNode = NodeWPtr(),
                     U64 sourceHash = 0);
 
     /**
      * @brief Serves the detail held for @p frame from now on, letting go of it. True when that
-     * changed the detail served, so the layer needs a refresh; false when no detail is held for
+     * changed the detail served, so the viewer needs a sync; false when no detail is held for
      * @p frame. Any thread.
      **/
     bool showFrame(int frame);
 
     /**
-     * @brief The detail the layer is served from, and in *sourceNode and *sourceHash the node
-     * serveFrame() was told it was evaluated from and that node's hash then. Either pointer may be
-     * null.
+     * @brief The detail served, and in *sourceNode and *sourceHash the node serveFrame() was told
+     * it was evaluated from and that node's hash then. Either pointer may be null.
      **/
     GeoDetailConstPtr getDetail(NodeWPtr* sourceNode = nullptr,
                                 U64* sourceHash = nullptr) const;
 
     /**
-     * @brief The frame the detail last read from the viewer geometry layer @p identifier was
-     * evaluated at, by the opening of the layer or a refresh. False before showFrame() picked any,
-     * or for another layer.
+     * @brief The detail served, read for drawing: getServedFrame() reports its frame from now on,
+     * as it does for a read of the layer. Any thread.
      **/
-    static bool getServedFrame(const std::string& identifier,
-                               int* frame);
+    GeoDetailConstPtr readDetail();
 
     /**
-     * @brief Brings every viewer geometry layer of @p payload to the detail it is now served from.
-     * Must hold off every reader of the stage composing them. Sets *edited when any layer was
-     * edited.
+     * @brief The frame the detail last read, by readDetail() or by the layer, was evaluated at.
+     * False before showFrame() picked any.
      **/
-    static bool refreshLayers(const ScenePayload& payload,
-                              bool* edited,
-                              std::string* errorMessage);
+    bool getServedFrame(int* frame) const;
 
-    // The identifiers of the viewer geometry layers in @p payload, weakest first.
-    static std::vector<std::string> findLayers(const ScenePayload& payload);
+    /**
+     * @brief Returns in *payload the stack holding the layer alone, opening it on the detail
+     * served the first time. Later calls return the same stack, so syncing a stage to it edits
+     * nothing and refreshLayer() applies a new detail in place.
+     **/
+    bool openLayer(ScenePayload* payload,
+                   std::string* errorMessage);
+
+    // Lets go of the stack openLayer() returned; the next call opens the layer again.
+    void closeLayer();
+
+    /**
+     * @brief Brings the open layer to the detail served now. Must hold off every reader of the
+     * stage composing it. Sets *edited when the layer was edited; does nothing while it is closed.
+     **/
+    bool refreshLayer(bool* edited,
+                      std::string* errorMessage);
+
+    // The conversion the open layer holds, null while it is closed.
+    std::shared_ptr<const GeoUsdConvert> layerConvert() const;
 
     struct Pick {
         // The prim made of the primitives.
@@ -177,18 +183,32 @@ public:
     };
 
     /**
-     * @brief The conversion the open layer @p identifier holds, null for another layer. The layer
-     * must not be refreshed meanwhile; the conversion returned stays valid after a refresh.
-     **/
-    static std::shared_ptr<const GeoUsdConvert> layerConvert(const std::string& identifier);
-
-    /**
      * @brief Maps a prim @p convert authors, or a prim under it, back to the primitives it was
      * made from. False when the prim is none of its partitions'. Any thread.
      **/
     static bool pickPrimitives(const GeoUsdConvert& convert,
                                const std::string& primPath,
                                Pick* pick);
+
+    /**
+     * @brief The world bounds of what @p convert draws at @p primPath: the partitions at or below
+     * it, or for a prim inside a partition, that partition, as pickPrimitives() maps it. An
+     * override of packed USD counts only when @p primPath is its own path. False when that is
+     * nothing. Any thread.
+     **/
+    static bool primBounds(const GeoUsdConvert& convert,
+                           const std::string& primPath,
+                           GeoBounds* bounds);
+
+    /**
+     * @brief The world bounds of @p convert's partition @p partition: a packed primitive counts by
+     * its transformed bounds, the rest by the points it uses, padded as their served extent is:
+     * each point by its own half width, curves by GeoUsdConvert::partitionWidthPadding(). False when that is
+     * nothing or there is no such partition. Any thread.
+     **/
+    static bool partitionBounds(const GeoUsdConvert& convert,
+                                std::size_t partition,
+                                GeoBounds* bounds);
 
     /**
      * @brief Adds to @p selection the edges or primitives of @p convert's detail its type picks
@@ -219,9 +239,6 @@ private:
     const std::string _key;
     const std::string _consumer;
     const std::string _identifier;
-
-    bool openPayload(ScenePayload* payload,
-                     std::string* errorMessage);
 
     const std::shared_ptr<Slot> _slot;
     mutable std::mutex _mutex;

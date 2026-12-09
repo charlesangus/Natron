@@ -1,0 +1,152 @@
+"""Checks that Tab over a viewer opens the node-creation menu, in the graph that owns the viewer.
+
+Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
+    docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
+        NATRON_GUI_TEST_OUT=build/m733/out GUI_TEST_TIMEOUT=400 \
+        Tests/gui/run-gui-test.sh Tests/gui/m733_viewer_tab.py build/fast/App/Natron'
+
+Graph: CheckerBoard -> Blur -> Viewer1, with the CheckerBoard selected. The pointer is over the
+viewer, with no click, and Tab is sent to it; "Grade" is chosen from the menu.
+  - as Tab in the node graph, the Grade connects to the selected CheckerBoard, not to the Blur the
+    viewer shows.
+The 3D view keeps its own Tab binding, Create Node from Selection, and is not covered here.
+
+Keys are synthetic QKeyEvents sent to the viewer widget under the pointer.
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+STARTUP_TIMEOUT_S = 60.0
+WATCHDOG_S = 300
+SETTLE_MS = 400
+POLL_TIMEOUT_S = 15.0
+
+try:
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QCursor, QKeyEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QMainWindow
+
+    import guitest as gt
+    from guitest import check
+
+    import faulthandler
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    host = app
+
+    def main_window():
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and w.isVisible():
+                return w
+        return None
+
+    def first_visible(class_name):
+        found = [w for w in gt.widgets_of(class_name) if w.isVisible()]
+        return found[0] if found else None
+
+    def hover(widget):
+        QCursor.setPos(widget.mapToGlobal(widget.rect().center()))
+
+    def send_key(widget, key, text=""):
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, text))
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyRelease, key, Qt.NoModifier, text))
+        QApplication.processEvents()
+
+    def input_name(node, index=0):
+        source = node.getInput(index)
+        return source.getScriptName() if source is not None else None
+
+    def open_menu_over(widget, label):
+        """Hovers widget, presses Tab on it and returns the open popup's search field and list."""
+        hover(widget)
+        yield ("sleep", SETTLE_MS)
+        send_key(widget, Qt.Key_Tab)
+        ok = yield ("until", lambda: any(d.isVisible() for d in gt.widgets_of("TabTabTabWidget")), POLL_TIMEOUT_S)
+        if not check(ok, label + ": Tab over the viewer opens the node-creation menu"):
+            return None, None, None
+        popup = next(d for d in gt.widgets_of("TabTabTabWidget") if d.isVisible())
+        return popup, popup.findChildren(QLineEdit)[0], popup.findChildren(QListView)[0]
+
+    def create_through_menu(widget, text, label, shot_name=None):
+        """Opens the menu over widget, chooses the row named text, and returns the node it created."""
+        before = set(n.getScriptName() for n in host.getChildren())
+        popup, line_edit, view = yield from open_menu_over(widget, label)
+        if popup is None:
+            return None
+        line_edit.setText(text)
+        QApplication.processEvents()
+        model = view.model()
+        rows = [str(model.index(r, 0).data()).split("[")[0].strip() for r in range(model.rowCount())]
+        row = next((r for r, name in enumerate(rows) if name == text), -1)
+        if not check(row >= 0, "%s: the menu offers %s (got %r)" % (label, text, rows[:8])):
+            QTest.keyClick(popup, Qt.Key_Escape)
+            return None
+        view.setCurrentIndex(model.index(row, 0))
+        if shot_name:
+            gt.shot(shot_name)
+        QTest.keyClick(line_edit, Qt.Key_Return)
+        ok = yield ("until", lambda: len(host.getChildren()) > len(before), POLL_TIMEOUT_S)
+        if not check(ok, label + ": a node was created"):
+            return None
+        yield ("sleep", SETTLE_MS)
+
+        return next(n for n in host.getChildren() if n.getScriptName() not in before)
+
+    def steps():
+        ok = yield ("until", lambda: first_visible("NodeGraph") is not None, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the node graph is up")
+        win = main_window()
+        gt.require(win is not None, "found the main window")
+        win.activateWindow()
+        win.raise_()
+        ok = yield ("until", lambda: win.isActiveWindow(), 10.0)
+        gt.require(ok, "the main window is active", "an inactive window drops shortcuts and graph clicks")
+        gt.close_all_panels()
+
+        # The viewer widget only exists once a Viewer node does.
+        viewer = host.getNode("Viewer1") or host.createNode("Viewer")
+        gt.require(viewer is not None, "create Viewer")
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the viewer is up")
+        source = host.createNode("CheckerBoard")
+        gt.require(source is not None, "create CheckerBoard", gt.plugin_problem("CheckerBoard"))
+        blur = host.createNode("Blur")
+        gt.require(blur is not None, "create Blur", gt.plugin_problem("Blur"))
+        source.setPosition(0, 0)
+        blur.setPosition(0, 120)
+        viewer.setPosition(0, 240)
+        gt.require(blur.connectInput(0, source), "connect the Blur to the CheckerBoard")
+        gt.require(viewer.connectInput(0, blur), "connect the Viewer to the Blur")
+        yield ("sleep", SETTLE_MS)
+
+        # ---- 2D view ------------------------------------------------------------------------
+        gt.section("2d-graph-selection")
+        host.clearSelection()
+        host.selectNode(source, False)
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: first_visible("ViewerGL") is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "the 2D viewer is up")
+        grade = yield from create_through_menu(first_visible("ViewerGL"), "Grade", "2d-graph-selection",
+                                               "m733-viewer-tab-menu-2d-graph-selection.png")
+        if grade is not None:
+            check(input_name(grade) == source.getScriptName(),
+                  "the Grade connects to %s (got %r)" % (source.getScriptName(), input_name(grade)))
+            gt.shot("m733-viewer-tab-created-2d-graph-selection.png")
+            grade.destroy()
+            yield ("sleep", SETTLE_MS)
+
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.check(False, "setup error: " + traceback.format_exc())
+        gt.finish()
+    except NameError:
+        traceback.print_exc()
+        os._exit(1)

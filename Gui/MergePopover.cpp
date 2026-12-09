@@ -314,6 +314,11 @@ MergePopover::dismiss()
     _rows.clear();
     qApp->removeEventFilter(this);
     hide();
+    // Its buttons are bound to conflicts that may be resolved by the time the popover reopens.
+    if (_content) {
+        _content->deleteLater();
+        _content = 0;
+    }
     if (MergeConflictPreview* preview = _graph->getMergePreview()) {
         preview->clear();
     }

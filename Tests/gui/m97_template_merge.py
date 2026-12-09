@@ -158,7 +158,8 @@ try:
         return None
 
     def click(name):
-        b = widget(QPushButton, name)
+        # A popover rebuilt in this turn of the event loop still holds its old, hidden content.
+        b = shown_widget(QPushButton, name)
         if not check(b is not None and b.isEnabled(), "the %s button is enabled" % name):
             return False
         b.click()

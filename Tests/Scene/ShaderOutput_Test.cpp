@@ -104,6 +104,9 @@ TEST_F(ShaderOutputTest, HasOneTerminalPortPerRendererOutputAndNoOutputs)
         "moonray_surface",
         "moonray_displacement",
         "moonray_volume",
+        "mtlx_surface",
+        "mtlx_displacement",
+        "mtlx_volume",
         "preview_surface",
     };
     EXPECT_EQ(expected, output->getPorts());

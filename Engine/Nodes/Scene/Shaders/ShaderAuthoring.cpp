@@ -34,6 +34,8 @@
 #include <sstream>
 #include <utility>
 
+#include <pxr/base/gf/matrix3d.h>
+
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
@@ -137,6 +139,56 @@ tableValues(const std::string& text)
     return values;
 }
 
+// A MaterialX string array's items, one to a row.
+PXR_NS::VtStringArray
+tableLines(const std::string& text)
+{
+    PXR_NS::VtStringArray lines;
+    std::istringstream stream(text);
+    std::string line;
+
+    while (std::getline(stream, line)) {
+        if (!line.empty()) {
+            lines.push_back(line);
+        }
+    }
+
+    return lines;
+}
+
+// A MaterialX matrix from its rows, row-major as MaterialX writes it, with the identity's values
+// where the table is short.
+template <typename MATRIX>
+MATRIX
+tableMatrix(const std::vector<double>& values,
+            int size)
+{
+    MATRIX matrix(1.);
+
+    for (int i = 0; i < size * size && i < (int)values.size(); ++i) {
+        matrix[i / size][i % size] = values[i];
+    }
+
+    return matrix;
+}
+
+template <typename VEC, int SIZE>
+PXR_NS::VtArray<VEC>
+tableVectors(const std::vector<double>& values)
+{
+    PXR_NS::VtArray<VEC> array;
+
+    for (std::size_t i = 0; i + SIZE <= values.size(); i += SIZE) {
+        VEC item;
+        for (int j = 0; j < SIZE; ++j) {
+            item[j] = (float)values[i + j];
+        }
+        array.push_back(item);
+    }
+
+    return array;
+}
+
 PXR_NS::VtValue
 tableValue(const NetworkAttribute& attribute,
            const std::string& text)
@@ -144,7 +196,25 @@ tableValue(const NetworkAttribute& attribute,
     const std::vector<double> values = tableValues(text);
     const std::string& type = attribute.port.type;
 
-    if ((type == "array_int") || (type == "IntVector")) {
+    if ((type == "stringarray") || (type == "geomnamearray")) {
+        return PXR_NS::VtValue(tableLines(text));
+    }
+    if (type == "matrix33") {
+        return PXR_NS::VtValue(tableMatrix<PXR_NS::GfMatrix3d>(values, 3));
+    }
+    if (type == "matrix44") {
+        return PXR_NS::VtValue(tableMatrix<PXR_NS::GfMatrix4d>(values, 4));
+    }
+    if (type == "vector2array") {
+        return PXR_NS::VtValue(tableVectors<PXR_NS::GfVec2f, 2>(values));
+    }
+    if ((type == "color3array") || (type == "vector3array")) {
+        return PXR_NS::VtValue(tableVectors<PXR_NS::GfVec3f, 3>(values));
+    }
+    if ((type == "color4array") || (type == "vector4array")) {
+        return PXR_NS::VtValue(tableVectors<PXR_NS::GfVec4f, 4>(values));
+    }
+    if ((type == "array_int") || (type == "IntVector") || (type == "integerarray")) {
         PXR_NS::VtIntArray array;
         for (double value : values) {
             array.push_back((int)value);
@@ -467,7 +537,7 @@ private:
                 _stage->DefinePrim(scopePath, PXR_NS::TfToken("Scope"));
             }
             *shader = PXR_NS::UsdShadeShader::Define(_stage, scopePath.AppendChild(PXR_NS::TfToken(name)));
-            if (!*shader || !shader->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(network.layout().getShaderId())))) {
+            if (!*shader || !shader->CreateIdAttr(PXR_NS::VtValue(PXR_NS::TfToken(network.getShaderId())))) {
                 *errorMessage = "Could not author the shader " + name;
 
                 return false;
@@ -926,14 +996,24 @@ private:
                 return false;
             }
 
-            return author(usdAttribute, animated, [k, &choices](double frame) {
-                const int index = std::max(0, std::min((int)choices.size() - 1, k->getValueAtTime(frame, 0)));
+            const auto chosen = [k, &choices](double frame) -> const NetworkChoice& {
+                return choices[std::max(0, std::min((int)choices.size() - 1, k->getValueAtTime(frame, 0)))];
+            };
+            // MaterialX enums are integers or strings holding the choice's value.
+            if (type == PXR_NS::SdfValueTypeNames->Int) {
+                return author(usdAttribute, animated, [&chosen](double frame) { return std::atoi(chosen(frame).value.c_str()); });
+            }
+            if (type == PXR_NS::SdfValueTypeNames->String) {
+                return author(usdAttribute, animated, [&chosen](double frame) { return chosen(frame).value; });
+            }
 
-                return PXR_NS::TfToken(choices[index].id);
-            });
+            return author(usdAttribute, animated, [&chosen](double frame) { return PXR_NS::TfToken(chosen(frame).id); });
         }
         case NetworkKnobKind::Color: {
             const KnobColorPtr k = std::dynamic_pointer_cast<KnobColor>(knob);
+            if (k && (attribute.dimensions == 4)) {
+                return author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec4f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2), (float)k->getValueAtTime(frame, 3)); });
+            }
 
             return k && author(usdAttribute, animated, [k](double frame) { return PXR_NS::GfVec3f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2)); });
         }
@@ -1026,6 +1106,26 @@ portValueType(const std::string& type)
         { "normal3f", PXR_NS::SdfValueTypeNames->Normal3f },
         { "point3f", PXR_NS::SdfValueTypeNames->Point3f },
         { "asset", PXR_NS::SdfValueTypeNames->Asset },
+        // MaterialX's types, as UsdMtlx maps them.
+        { "integer", PXR_NS::SdfValueTypeNames->Int },
+        { "color3", PXR_NS::SdfValueTypeNames->Color3f },
+        { "color4", PXR_NS::SdfValueTypeNames->Color4f },
+        { "vector2", PXR_NS::SdfValueTypeNames->Float2 },
+        { "vector3", PXR_NS::SdfValueTypeNames->Float3 },
+        { "vector4", PXR_NS::SdfValueTypeNames->Float4 },
+        { "matrix33", PXR_NS::SdfValueTypeNames->Matrix3d },
+        { "matrix44", PXR_NS::SdfValueTypeNames->Matrix4d },
+        { "filename", PXR_NS::SdfValueTypeNames->Asset },
+        { "geomname", PXR_NS::SdfValueTypeNames->String },
+        { "floatarray", PXR_NS::SdfValueTypeNames->FloatArray },
+        { "integerarray", PXR_NS::SdfValueTypeNames->IntArray },
+        { "color3array", PXR_NS::SdfValueTypeNames->Color3fArray },
+        { "color4array", PXR_NS::SdfValueTypeNames->Color4fArray },
+        { "vector2array", PXR_NS::SdfValueTypeNames->Float2Array },
+        { "vector3array", PXR_NS::SdfValueTypeNames->Float3Array },
+        { "vector4array", PXR_NS::SdfValueTypeNames->Float4Array },
+        { "stringarray", PXR_NS::SdfValueTypeNames->StringArray },
+        { "geomnamearray", PXR_NS::SdfValueTypeNames->StringArray },
     };
     const std::map<std::string, PXR_NS::SdfValueTypeName>::const_iterator found = types.find(type);
 
@@ -1265,14 +1365,22 @@ inputValueType(const NetworkAttribute& attribute)
     case NetworkKnobKind::Bool:
         return PXR_NS::SdfValueTypeNames->Bool;
     case NetworkKnobKind::Choice:
-        return PXR_NS::SdfValueTypeNames->Token;
+        if (type == "integer") {
+            return PXR_NS::SdfValueTypeNames->Int;
+        }
+
+        return (type == "string") ? PXR_NS::SdfValueTypeNames->String : PXR_NS::SdfValueTypeNames->Token;
     case NetworkKnobKind::Color:
-        return PXR_NS::SdfValueTypeNames->Color3f;
+        return (attribute.dimensions == 4) ? PXR_NS::SdfValueTypeNames->Color4f : PXR_NS::SdfValueTypeNames->Color3f;
     case NetworkKnobKind::String:
         return PXR_NS::SdfValueTypeNames->String;
     case NetworkKnobKind::File:
         return PXR_NS::SdfValueTypeNames->Asset;
-    case NetworkKnobKind::Table:
+    case NetworkKnobKind::Table: {
+        const PXR_NS::SdfValueTypeName table = portValueType(type);
+        if (table.IsArray() || (table == PXR_NS::SdfValueTypeNames->Matrix3d) || (table == PXR_NS::SdfValueTypeNames->Matrix4d)) {
+            return table;
+        }
         if ((type == "array_int") || (type == "IntVector")) {
             return PXR_NS::SdfValueTypeNames->IntArray;
         }
@@ -1281,6 +1389,7 @@ inputValueType(const NetworkAttribute& attribute)
         }
 
         return PXR_NS::SdfValueTypeNames->FloatArray;
+    }
     case NetworkKnobKind::Parametric:
         if (!attribute.rampArray.empty()) {
             if (attribute.rampArray == "positions") {

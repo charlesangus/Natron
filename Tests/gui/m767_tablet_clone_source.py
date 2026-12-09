@@ -19,11 +19,14 @@ check passed.
 """
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 20.0
+CAMERA_POLL_MS = 100
+CAMERA_STABLE_READS = 5
 SETTLE_MS = 500
 STARTUP_TIMEOUT_S = 60.0
 CTRL_TUMBLE_PRESET = 0
@@ -128,6 +131,33 @@ try:
 
     def free_camera():
         return list(prop("natronSceneFreeCamera", []) or [])
+
+    def settled_camera():
+        """The published free camera once it has read the same on CAMERA_STABLE_READS reads in a row, after a
+        repaint is requested; the last read if it never settles within POLL_TIMEOUT_S."""
+        deadline = time.time() + POLL_TIMEOUT_S
+        last, same = None, 0
+        while True:
+            v = view()
+            if v is not None:
+                v.update()
+            yield ("sleep", CAMERA_POLL_MS)
+            now = free_camera()
+            same = same + 1 if (now == last and len(now) == 7) else 0
+            last = now
+            if same >= CAMERA_STABLE_READS or time.time() > deadline:
+                return last
+
+    def camera_holds(camera):
+        """Whether the published free camera still equals camera on each of CAMERA_STABLE_READS repaints."""
+        held = True
+        for _ in range(CAMERA_STABLE_READS):
+            v = view()
+            if v is not None:
+                v.update()
+            yield ("sleep", CAMERA_POLL_MS)
+            held = held and free_camera() == camera
+        return held
 
     def node_graph_view():
         views = [w for w in widgets_of("NodeGraph") if w.isVisible()]
@@ -247,25 +277,28 @@ try:
 
         section(name + ": Ctrl+pen with the Solid Paint Brush Tool")
         pick_tool(PAINT_TOOL)
-        camera = free_camera()
+        camera = yield from settled_camera()
         accepted = pen_drag(v, navigate, drag, Qt.ControlModifier)
         check(not accepted, "the view leaves the Ctrl+pen press to navigation")
+        yield ("until", lambda: len(free_camera()) == 7 and free_camera()[4:6] != camera[4:6], POLL_TIMEOUT_S)
         after = free_camera()
         report("NOTE free camera before %r after %r" % (camera, after))
         check(len(camera) == 7 and len(after) == 7 and camera[4:6] != after[4:6], "the Ctrl+pen drag tumbles")
         pick_tool(CLONE_TOOL)
         v.update()
         yield ("sleep", SETTLE_MS)
+        yield ("until", lambda: source_at(source), POLL_TIMEOUT_S)
         report("NOTE clone source back on the Clone Tool %r" % (clone_source(),))
         check(source_at(source), "the clone source is still the pen's first press")
 
         section(name + ": Shift+Ctrl+left click with the Clone Tool")
-        camera = free_camera()
+        camera = yield from settled_camera()
         mouse_click(v, clicked, CLONE_SOURCE_MODIFIERS)
         ok = yield ("until", lambda: source_at(clicked), POLL_TIMEOUT_S)
         report("NOTE clicked at %r, clone source %r" % ((clicked.x(), clicked.y()), clone_source()))
         check(ok, "a Shift+Ctrl+left click still moves the clone source")
-        check(free_camera() == camera, "the click did not move the camera")
+        held = yield from camera_holds(camera)
+        check(held, "the click did not move the camera")
 
     def steps():
         require(usd_paint.connectInput(0, usd), "connect USDTexturePaint to the USDRead")

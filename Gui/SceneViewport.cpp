@@ -19896,6 +19896,7 @@ SceneViewport::initializeGL()
 {
     // How many contexts the widget was initialised in: a dock or split that recreates it adds one.
     setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
+    setProperty("natronGlSwapInterval", context()->format().swapInterval());
     GLContextLoss::watch(this, [this]() {
         _imp->releaseGLResources(context());
     });

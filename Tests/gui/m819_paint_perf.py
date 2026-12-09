@@ -459,6 +459,7 @@ try:
             "gl_renderer": renderer, "software_gl": software_gl,
             "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
             "view_px": [v.width(), v.height()], "display": os.environ.get("DISPLAY"),
+            "gl_swap_interval": v.property("natronGlSwapInterval"),
             "paint_synced_available": synced_available, "widget_walk_ms": round(widget_walk_ms, 2),
             "properties_present": [n for n in PROPERTIES if v.property(n) is not None],
         }) + "\n")

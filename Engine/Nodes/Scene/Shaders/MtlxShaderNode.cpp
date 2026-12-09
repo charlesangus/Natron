@@ -438,13 +438,16 @@ MtlxShaderNode::knobChanged(KnobI* k,
 void
 MtlxShaderNode::onAboutToLoadKnobs(const Serialization::NodeSerializationPtr& serialization)
 {
-    if (!_variants) {
+    KnobChoicePtr type = _typeKnob.lock();
+    if (!_variants || !type) {
         return;
     }
-    for (const Serialization::KnobSerialization& knob : serialization->knobs) {
-        if (knob.name != kMtlxShaderNodeParamType) {
+    for (const Serialization::KnobSerialization& saved : serialization->knobs) {
+        if (saved.name != kMtlxShaderNodeParamType) {
             continue;
         }
+        // A project file saves the choice as its option ID in place of the index.
+        const Serialization::KnobSerialization knob = completeKnobSerializationForKnob(*type, saved);
         int index = -1;
         if (knob.choiceOptionID) {
             for (std::size_t i = 0; i < _variants->size(); ++i) {

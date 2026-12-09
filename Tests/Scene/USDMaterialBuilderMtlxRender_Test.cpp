@@ -312,7 +312,7 @@ protected:
     }
 };
 
-TEST_F(USDMaterialBuilderMtlxRenderCyclesTest, TheNetworkMatchesItsReferenceAndFollowsAnInnerEdit)
+TEST_F(USDMaterialBuilderMtlxRenderCyclesTest, GoldenBuilderNetworkFollowsAnInnerEdit)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -320,7 +320,7 @@ TEST_F(USDMaterialBuilderMtlxRenderCyclesTest, TheNetworkMatchesItsReferenceAndF
     expectReferenceAndInnerEdit();
 }
 
-TEST_F(USDMaterialBuilderMtlxRenderMoonRayTest, TheNetworkMatchesItsReferenceAndFollowsAnInnerEdit)
+TEST_F(USDMaterialBuilderMtlxRenderMoonRayTest, GoldenBuilderNetworkFollowsAnInnerEdit)
 {
     if (!MoonRayShaderTestUtils::moonRayOrSkip()) {
         return;

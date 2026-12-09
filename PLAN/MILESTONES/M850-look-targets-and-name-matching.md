@@ -23,7 +23,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Tasks
 
-- [ ] M850.P1.T1 — Target Pattern, material scope and Match By on both nodes, with tests and docs
+- [x] M850.P1.T1 — Target Pattern, material scope and Match By on both nodes, with tests and docs
   - size: L
   - files: `Engine/Nodes/Scene/USDComponentMaterial.cpp`, `Engine/Nodes/Scene/USDApplyLook.cpp`, `Engine/Nodes/Scene/SceneLook.{h,cpp}`, `Tests/Scene/USDComponentMaterial_Test.cpp`, `Tests/Scene/USDApplyLook_Test.cpp` (or the look test file), `Tests/Scene/ComponentBuilder_Test.cpp`, node docs.
   - verify: ctest `USDComponentMaterial*`, `*Look*`, `ComponentBuilder*`; GUI `Tests/gui/m586_component_builder.py`, `Tests/gui/m582_look_layers.py` (if present).
@@ -31,3 +31,4 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 ## Decisions
 
 - 2026-12-08 — (user) Looks reuse across differently shaped hierarchies via Target Pattern + opt-in name matching; expression-collection looks not now.
+- 2026-12-08 — Gate 48146055751 green; review round 1 (Claude, 8 fixed); PR CI failed only on unrelated retry-passing flakes (USDRenderViewerRefineTest, WarpChainAbortLatencyTest); merged into feature/f43-usd-asset-pipeline as 100f3d155f (#631).

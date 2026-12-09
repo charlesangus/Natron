@@ -3572,7 +3572,9 @@ struct LiveStroke::Implementation {
         const int pageSize = TexelPages::kPageSize;
         while (next < walked.size()) {
             if (s.cancelled()) {
-                return eDeviceStopped;
+                *status = paint->flush();
+
+                return status->ok() ? eDeviceStopped : failed();
             }
             const std::size_t end = std::min(walked.size(), next + kDeviceBatch);
             const int count = (int)(end - next);
@@ -3699,15 +3701,20 @@ struct LiveStroke::Implementation {
             if (!carriedFirst.empty()) {
                 paint->setStop([painter]() { return painter->yielding.load(); });
             }
+            // Deferred, a held batch goes in the submit of laidOnDevice's compose, or of the next batch.
             *status = paint->layDabs(brush, batch, keys, readPages, dabPages, last ? &readBack : nullptr, around,
-                                     carriedFirst.empty() ? nullptr : &journal);
+                                     carriedFirst.empty() ? nullptr : &journal, bool(now.laidOnDevice));
             paint->setStop(stop);
-            if (!readError.empty()) {
-                *error = readError;
+            if (!readError.empty() || readStopped) {
+                if (gpu::GpuStatus flushed = paint->flush(); !flushed.ok()) {
+                    *status = flushed;
 
-                return eDeviceStopped;
-            }
-            if (readStopped) {
+                    return failed();
+                }
+                if (!readError.empty()) {
+                    *error = readError;
+                }
+
                 return eDeviceStopped;
             }
             if (!status->ok()) {
@@ -3724,11 +3731,18 @@ struct LiveStroke::Implementation {
             next = end;
             readDone = last;
         }
+        // No batch is left deferred past the lock, so that its failure comes back to this stroke.
         if (s.cancelled()) {
-            return eDeviceStopped;
+            *status = paint->flush();
+
+            return status->ok() ? eDeviceStopped : failed();
         }
         if (now.laidOnDevice) {
             now.laidOnDevice(*paint);
+            *status = paint->flush();
+            if (!status->ok()) {
+                return failed();
+            }
         }
         if (hold) {
             return eDeviceLaid;
@@ -3786,6 +3800,7 @@ struct LiveStroke::Implementation {
         if (outcome != eDeviceLaid) {
             return outcome;
         }
+        ++deviceStats.lays;
         if (!held(now)) {
             if (!landSyncs(now.pages, [&s]() { return s.cancelled(); }, error)) {
                 return eDeviceStopped;

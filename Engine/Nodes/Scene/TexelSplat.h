@@ -233,6 +233,8 @@ struct DeviceStats {
     // From each submit until the device finished it.
     std::uint64_t submitWaitNs = 0;
     std::uint64_t submits = 0;
+    // The paint()s that laid on the GPU, over which submits are spread.
+    std::uint64_t lays = 0;
     // The file bands decoded while the stroke read pages, other readers' meanwhile included.
     std::uint64_t bandDecodes = 0;
     std::uint64_t pagesRead = 0;

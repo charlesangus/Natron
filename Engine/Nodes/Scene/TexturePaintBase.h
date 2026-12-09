@@ -479,6 +479,8 @@ public:
         quint64 gpuDabDeviceNs = 0;
         quint64 gpuDabHostNs = 0;
         quint64 gpuDabSubmits = 0;
+        // The paints that laid on the GPU, over which gpuDabSubmits are spread.
+        quint64 gpuDabLays = 0;
         quint64 bandDecodes = 0;
         quint64 pagesRead = 0;
         quint64 pagesUploaded = 0;
@@ -506,6 +508,8 @@ public:
         quint64 firstPaintDabMisses = 0;
         quint64 firstPaintDabsWithoutPages = 0;
         quint64 firstPaintEmptyBatches = 0;
+        // The GPU submits the first paint made, its compose's included.
+        quint64 firstPaintSubmits = 0;
         // The first paint's parts, as the final paint's below.
         quint64 firstEvaluateNs = 0;
         quint64 firstLayHostNs = 0;

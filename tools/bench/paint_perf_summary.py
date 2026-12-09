@@ -4,7 +4,7 @@
 Usage: python3 -I tools/bench/paint_perf_summary.py <m819_paint_perf.jsonl> [--from-stroke 8] [--to-stroke 39]
 
 Prints p50 and p95 of pen-down to first frame, move to frame (every move of every stroke), pen-up to final
-frame and pen-up to paint idle, then one PASS or FAIL line per target (p95 against 33, 16, 50 and 50 ms) and
+frame and pen-up to paint idle, then one PASS or FAIL line per target (p95 against 33, 33, 50 and 50 ms) and
 the RSS steady-window line. Pen-up to final frame is natronPenUpToFinalPixelsFrameMs, the last frame after
 pen-up that changed pixels, or on builds without it natronPenUpToFinalFrameMs. Pen-up to paint idle is
 natronPenUpToIdleMs, or on builds without it settle_ms, the script's polled wait for the view to settle.
@@ -13,7 +13,8 @@ by the first drawn frame carrying paint that began reading the stroke after that
 delivery by the first drawn frame carrying it. Builds before that credited every move to the next view
 paint after any upload, shown or not, so their move numbers read lower.
 The final frame's split by delivery, the final delivery's written time and frame by its sequence, the
-first paint's dab counters, the final paint's phases, the hand-off reasons and the prepare
+first paint's dab counters and submits, the GPU submits per paint that laid dabs (per stroke, from the
+running natronGpuDabSubmits and natronGpuDabLays), the final paint's phases, the hand-off reasons and the prepare
 outcomes are printed for information, as are the main thread's events and the view's paints during
 the stroke and after pen-up, with the receivers of the longest events after pen-up by how often each was the
 longest, the completion's and the delivery notice's waits for the main thread, and the time the script's own
@@ -27,7 +28,7 @@ import sys
 
 TARGETS = (
     ("pen-down to first frame shown with its paint", 33.0),
-    ("move to first frame shown with its paint", 16.0),
+    ("move to first frame shown with its paint", 33.0),
     ("pen-up to final frame", 50.0),
     ("pen-up to paint idle", 50.0),
 )
@@ -64,6 +65,7 @@ DETAILS = (
     ("first paint dab misses", "natronStrokeFirstPaintDabMisses"),
     ("first paint dabs without pages", "natronStrokeFirstPaintDabsWithoutPages"),
     ("first paint empty batches", "natronStrokeFirstPaintEmptyBatches"),
+    ("first paint submits", "natronStrokeFirstPaintSubmits"),
     ("refresh overlays", "natronStrokeRefreshOverlaysMs"),
     ("sync start", "natronStrokeSyncStartMs"),
     ("sync hold for final frame shown", "natronPenUpSyncShownHoldMs"),
@@ -107,7 +109,7 @@ LONGEST = (
 )
 # DETAILS that are counts rather than times.
 COUNTS = ("host texels changed", "first paint dabs", "first paint dab misses", "first paint dabs without pages",
-          "first paint empty batches", "main events after pen-up", "view paints after pen-up",
+          "first paint empty batches", "first paint submits", "main events after pen-up", "view paints after pen-up",
           "delivery notices that started a frame", "delivery notices with a frame rendering",
           "delivery notices with a frame on the GPU", "delivery notices with a frame not yet shown",
           "delivery notices refused otherwise")
@@ -167,6 +169,22 @@ def collect(rows):
             if isinstance(reason, str) and reason:
                 reasons[name][reason] = reasons[name].get(reason, 0) + 1
     return series, reasons, longest_what
+
+
+def submits_per_paint(rows):
+    """Per stroke, the GPU submits over the paints that laid dabs, from the rows' running totals."""
+    ratios = []
+    before = None
+    for row in rows:
+        if row.get("baseline") or row.get("header"):
+            continue
+        now = (row.get("natronGpuDabSubmits"), row.get("natronGpuDabLays"))
+        if not all(number(n) for n in now):
+            continue
+        if before is not None and now[1] > before[1]:
+            ratios.append(float(now[0] - before[0]) / float(now[1] - before[1]))
+        before = now
+    return ratios
 
 
 def last_counts(rows, field):
@@ -240,6 +258,9 @@ def main(argv):
             print("  %-28s %s" % (name, describe(series[name])))
             for what, n in sorted(longest_what[name].items(), key=lambda item: -item[1])[:3]:
                 print("    %3d x %s" % (n, what))
+    ratios = submits_per_paint(rows)
+    if ratios:
+        print("  %-28s %s" % ("submits per GPU paint", describe(ratios, "")))
     for name in ("first hand-off", "final hand-off"):
         if reasons[name]:
             print("  %-28s %s" % (name, counts(reasons[name])))

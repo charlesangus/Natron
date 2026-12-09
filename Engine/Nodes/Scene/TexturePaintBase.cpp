@@ -476,6 +476,7 @@ struct PaintPhaseCounters {
     std::atomic<quint64> gpuDabDeviceNs { 0 };
     std::atomic<quint64> gpuDabHostNs { 0 };
     std::atomic<quint64> gpuDabSubmits { 0 };
+    std::atomic<quint64> gpuDabLays { 0 };
     std::atomic<quint64> bandDecodes { 0 };
     std::atomic<quint64> pagesRead { 0 };
     std::atomic<quint64> pagesUploaded { 0 };
@@ -498,6 +499,7 @@ struct PaintPhaseCounters {
     std::atomic<quint64> firstPaintDabMisses { 0 };
     std::atomic<quint64> firstPaintDabsWithoutPages { 0 };
     std::atomic<quint64> firstPaintEmptyBatches { 0 };
+    std::atomic<quint64> firstPaintSubmits { 0 };
     std::atomic<quint64> firstEvaluateNs { 0 };
     std::atomic<quint64> firstLayHostNs { 0 };
     std::atomic<quint64> firstLayDeviceNs { 0 };
@@ -600,6 +602,7 @@ TexturePaintBase::getPaintPhaseStats()
     stats.gpuDabDeviceNs = counters.gpuDabDeviceNs.load();
     stats.gpuDabHostNs = counters.gpuDabHostNs.load();
     stats.gpuDabSubmits = counters.gpuDabSubmits.load();
+    stats.gpuDabLays = counters.gpuDabLays.load();
     stats.bandDecodes = counters.bandDecodes.load();
     stats.pagesRead = counters.pagesRead.load();
     stats.pagesUploaded = counters.pagesUploaded.load();
@@ -615,6 +618,7 @@ TexturePaintBase::getPaintPhaseStats()
     stats.firstPaintDabMisses = counters.firstPaintDabMisses.load();
     stats.firstPaintDabsWithoutPages = counters.firstPaintDabsWithoutPages.load();
     stats.firstPaintEmptyBatches = counters.firstPaintEmptyBatches.load();
+    stats.firstPaintSubmits = counters.firstPaintSubmits.load();
     stats.firstEvaluateNs = counters.firstEvaluateNs.load();
     stats.firstLayHostNs = counters.firstLayHostNs.load();
     stats.firstLayDeviceNs = counters.firstLayDeviceNs.load();
@@ -4404,6 +4408,7 @@ struct USDTexturePaintDirect {
             counters.gpuDabDeviceNs += (quint64)(device.submitWaitNs - counted.device.submitWaitNs);
             counters.gpuDabHostNs += (quint64)(device.hostNs - counted.device.hostNs);
             counters.gpuDabSubmits += (quint64)(device.submits - counted.device.submits);
+            counters.gpuDabLays += (quint64)(device.lays - counted.device.lays);
             counters.bandDecodes += (quint64)(device.bandDecodes - counted.device.bandDecodes);
             counters.pagesRead += (quint64)(device.pagesRead - counted.device.pagesRead);
             counters.pagesUploaded += (quint64)(device.pagesUploaded - counted.device.pagesUploaded);
@@ -6173,6 +6178,7 @@ TexturePaintBase::enqueueDirectPaint()
             const quint64 dabMisses = counters.dabMisses.load();
             const quint64 dabsWithoutPages = counters.dabsWithoutPages.load();
             const quint64 emptyBatches = counters.emptyBatches.load();
+            const quint64 submits = counters.gpuDabSubmits.load();
             if (painting) {
                 counters.finalPaintStartedAtNs = steadyNowNs();
                 counters.finalHandOff = TexturePaintBase::eHandOffNotRun;
@@ -6190,6 +6196,7 @@ TexturePaintBase::enqueueDirectPaint()
                 counters.firstPaintDabMisses = counters.dabMisses.load() - dabMisses;
                 counters.firstPaintDabsWithoutPages = counters.dabsWithoutPages.load() - dabsWithoutPages;
                 counters.firstPaintEmptyBatches = counters.emptyBatches.load() - emptyBatches;
+                counters.firstPaintSubmits = counters.gpuDabSubmits.load() - submits;
                 counters.firstEvaluateNs = counters.evaluateNs.load() - evaluateNs;
                 counters.firstLayHostNs = counters.gpuDabHostNs.load() - layHostNs;
                 counters.firstLayDeviceNs = counters.gpuDabDeviceNs.load() - layDeviceNs;

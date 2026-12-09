@@ -314,8 +314,9 @@ GpuTexelPaint::GpuTexelPaint(GpuKernelRegistry& registry,
 
 GpuTexelPaint::~GpuTexelPaint()
 {
-    // The work must be waited for whatever a stop says.
+    // The work must be waited for whatever a stop says. A deferred batch has nothing on the device yet.
     stop_ = nullptr;
+    pendingLay_ = nullptr;
     awaitCompose();
     if (composeTimeline_ != VK_NULL_HANDLE) {
         const VkDevice vk = device_.device();
@@ -352,6 +353,8 @@ GpuTexelPaint::awaitCompose()
     composeReached_ = composeSubmitted_;
     std::function<void()> failed = std::move(composeFailed_);
     composeFailed_ = nullptr;
+    const bool lay = layRetiring_;
+    layRetiring_ = false;
     if (!s.ok()) {
         if (s.result == VK_TIMEOUT) {
             device_.abandonInFlightWork("GpuTexelPaint::awaitCompose");
@@ -359,6 +362,10 @@ GpuTexelPaint::awaitCompose()
         }
         uploadStaging_.reset();
         readStaging_.reset();
+        layStaging_.reset();
+        if (lay) {
+            loseLay(s);
+        }
         if (failed) {
             failed();
         }
@@ -441,21 +448,32 @@ GpuStatus
 GpuTexelPaint::run(const std::function<GpuStatus(GpuRecordContext&)>& record,
                    bool wait)
 {
-    if (GpuStatus s = awaitCompose(); !s.ok()) {
+    std::function<GpuStatus(GpuRecordContext&)> lay = std::move(pendingLay_);
+    pendingLay_ = nullptr;
+    // layDabs() returned the deferred batch as laid, so no stop may cut it short; restored on return.
+    struct KeptStop {
+        std::function<bool()>& slot;
+        std::function<bool()> kept;
+        ~KeptStop() { slot = std::move(kept); }
+    } keptStop { stop_, lay ? std::exchange(stop_, nullptr) : stop_ };
+    GpuStatus s = awaitCompose();
+    if (!s.ok() && !lay) {
         return s;
     }
     std::unique_ptr<GpuRecordContext> ctx;
-    GpuStatus s = GpuRecordContext::createRaster(registry_, ctx, nullptr, pipelines_);
-    if (!s.ok()) {
-        return s;
+    if (s.ok()) {
+        s = GpuRecordContext::createRaster(registry_, ctx, nullptr, pipelines_);
     }
-    if (stop_) {
+    if (s.ok() && stop_) {
         ctx->setAbortCheck(stop_);
     }
     if (s.ok() && !wait && (composeTimeline_ == VK_NULL_HANDLE)) {
         s = device_.createTimelineSemaphore(0, composeTimeline_);
     }
-    if (s.ok()) {
+    if (s.ok() && lay) {
+        s = lay(*ctx);
+    }
+    if (s.ok() && record) {
         s = record(*ctx);
     }
     if (s.ok() && !wait) {
@@ -464,6 +482,7 @@ GpuTexelPaint::run(const std::function<GpuStatus(GpuRecordContext&)>& record,
         ++counters_.submits;
         if (submitted) {
             ++composeSubmitted_;
+            layRetiring_ = bool(lay);
         }
     } else if (s.ok()) {
         const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
@@ -475,9 +494,41 @@ GpuTexelPaint::run(const std::function<GpuStatus(GpuRecordContext&)>& record,
         uploadStaging_.reset();
         readStaging_.reset();
         journalStaging_.reset();
+        layStaging_.reset();
+        if (lay) {
+            loseLay(s);
+        }
     }
 
     return s;
+}
+
+GpuStatus
+GpuTexelPaint::submitLay()
+{
+    return pendingLay_ ? run({}, false) : GpuStatus();
+}
+
+GpuStatus
+GpuTexelPaint::flush()
+{
+    GpuStatus s = submitLay();
+    if (layFailure_) {
+        s = *layFailure_;
+        layFailure_.reset();
+    }
+
+    return s;
+}
+
+void
+GpuTexelPaint::loseLay(const GpuStatus& s)
+{
+    pendingLay_ = nullptr;
+    depthCurrent_ = false;
+    dropSurface();
+    dropPages();
+    layFailure_ = s;
 }
 
 GpuStatus
@@ -494,7 +545,8 @@ GpuTexelPaint::ensureBuffer(GpuBuffer& buffer,
 }
 
 GpuStatus
-GpuTexelPaint::stage(const Upload& upload)
+GpuTexelPaint::stage(const Upload& upload,
+                     GpuBuffer& staging)
 {
     if (upload.bytes.empty()) {
         return {};
@@ -502,21 +554,22 @@ GpuTexelPaint::stage(const Upload& upload)
     if (GpuStatus s = awaitCompose(); !s.ok()) {
         return s;
     }
-    if (uploadStaging_.size() < upload.bytes.size()) {
-        uploadStaging_.reset();
-        const GpuStatus s = GpuBuffer::createStaging(device_, stagingSize(upload.bytes.size()), kGpuBufferDefaultUsage, uploadStaging_);
+    if (staging.size() < upload.bytes.size()) {
+        staging.reset();
+        const GpuStatus s = GpuBuffer::createStaging(device_, stagingSize(upload.bytes.size()), kGpuBufferDefaultUsage, staging);
         if (!s.ok()) {
             return s;
         }
     }
-    std::memcpy(uploadStaging_.mapped(), upload.bytes.data(), upload.bytes.size());
+    std::memcpy(staging.mapped(), upload.bytes.data(), upload.bytes.size());
 
     return {};
 }
 
 GpuStatus
 GpuTexelPaint::recordUpload(GpuRecordContext& ctx,
-                            const Upload& upload)
+                            const Upload& upload,
+                            const GpuBuffer& staging)
 {
     // One copy per destination, so that its barriers are paid once.
     std::vector<const GpuBuffer*> order;
@@ -530,7 +583,7 @@ GpuTexelPaint::recordUpload(GpuRecordContext& ctx,
     }
     GpuStatus s;
     for (std::size_t i = 0; (i < order.size()) && s.ok(); ++i) {
-        s = ctx.copyBuffer(uploadStaging_, *order[i], regions[order[i]]);
+        s = ctx.copyBuffer(staging, *order[i], regions[order[i]]);
     }
     std::vector<std::pair<const GpuBuffer*, const GpuBuffer*>> pairs;
     std::map<std::pair<const GpuBuffer*, const GpuBuffer*>, std::vector<VkBufferCopy>> between;
@@ -610,6 +663,7 @@ GpuTexelPaint::uploadResident(int tile,
                               int rows,
                               std::span<const uint16_t> halves)
 {
+    (void)submitLay();
     if ((size <= 0) || (rows <= 0) || (firstRow < 0) || (firstRow + rows > size)
         || (halves.size() != std::size_t(rows) * std::size_t(size) * 4u)) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "the resident rows do not match the tile");
@@ -685,6 +739,7 @@ void
 GpuTexelPaint::dropResident(int tile,
                             int plane)
 {
+    (void)submitLay();
     const std::map<std::pair<int, int>, Resident>::iterator it = residents_.find(std::make_pair(tile, plane));
     if (it == residents_.end()) {
         return;
@@ -696,6 +751,7 @@ GpuTexelPaint::dropResident(int tile,
 void
 GpuTexelPaint::dropResidents()
 {
+    (void)submitLay();
     residents_.clear();
     residentBytes_ = 0;
     residentStaging_.reset();
@@ -764,6 +820,9 @@ GpuStatus
 GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
                          std::span<const Mesh> occluders)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     std::vector<float> points;
     std::vector<uint32_t> depthTriangles;
     std::vector<float> st;
@@ -851,10 +910,10 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     upload.copy(bytesOf(flags), targetFlags_);
     upload.copy(bytesOf(triangles), targetTriangles_);
     if (s.ok()) {
-        s = stage(upload);
+        s = stage(upload, uploadStaging_);
     }
     if (s.ok() && !upload.copies.empty()) {
-        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload); });
+        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload, uploadStaging_); });
     }
     if (!s.ok()) {
         return s;
@@ -870,6 +929,9 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
 GpuStatus
 GpuTexelPaint::setCamera(const Camera& camera)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     if (cameraSet_ && (camera == camera_)) {
         return {};
     }
@@ -903,10 +965,10 @@ GpuTexelPaint::setCamera(const Camera& camera)
     Upload upload;
     upload.copy(bytesOf(values), cameraBuffer_);
     if (s.ok()) {
-        s = stage(upload);
+        s = stage(upload, uploadStaging_);
     }
     if (s.ok()) {
-        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload); });
+        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload, uploadStaging_); });
     }
     if (s.ok()) {
         camera_ = camera;
@@ -919,6 +981,7 @@ GpuTexelPaint::setCamera(const Camera& camera)
 void
 GpuTexelPaint::setTileSize(int size)
 {
+    (void)submitLay();
     if (size != size_) {
         size_ = size;
         dropSurface();
@@ -968,6 +1031,9 @@ GpuTexelPaint::recordDepthMap(GpuRecordContext& ctx)
 GpuStatus
 GpuTexelPaint::buildDepthMap()
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     if (!meshesSet_ || !cameraSet_) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "the depth map needs meshes and a camera");
     }
@@ -986,6 +1052,9 @@ GpuTexelPaint::buildDepthMap()
 GpuStatus
 GpuTexelPaint::readDepthMap(std::vector<float>& depth)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     GpuStatus s = buildDepthMap();
     const VkDeviceSize bytes = VkDeviceSize(camera_.mapWidth) * camera_.mapHeight * sizeof(float);
     GpuBuffer staging;
@@ -1117,6 +1186,9 @@ GpuTexelPaint::recordSurface(GpuRecordContext& ctx,
 GpuStatus
 GpuTexelPaint::prepareSurface(std::span<const PageKey> pages)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     if (!meshesSet_ || (size_ <= 0)) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "the surface map needs meshes and a tile size");
     }
@@ -1129,11 +1201,11 @@ GpuTexelPaint::prepareSurface(std::span<const PageKey> pages)
         upload.copy(bytesOf(entries), storeEntries_);
     }
     if (s.ok() && !chunks.empty()) {
-        s = stage(upload);
+        s = stage(upload, uploadStaging_);
     }
     if (s.ok() && !chunks.empty()) {
         s = run([&](GpuRecordContext& ctx) {
-            GpuStatus r = recordUpload(ctx, upload);
+            GpuStatus r = recordUpload(ctx, upload, uploadStaging_);
             if (r.ok()) {
                 r = recordSurface(ctx, chunks);
             }
@@ -1151,6 +1223,9 @@ GpuStatus
 GpuTexelPaint::readSurface(const PageKey& page,
                            std::vector<SurfaceTexel>& texels)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     const std::map<SurfaceKey, uint32_t>::const_iterator it = surfaceSlots_.find(SurfaceKey { page.tile, page.px, page.py });
     if (it == surfaceSlots_.end()) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "the page's surface map was not drawn");
@@ -1230,6 +1305,9 @@ GpuStatus
 GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
                            std::span<const float> data)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     if (data.size() != keys.size() * std::size_t(kPageFloats)) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "the page data does not match the pages");
     }
@@ -1244,9 +1322,9 @@ GpuTexelPaint::uploadPages(std::span<const PageKey> keys,
         offsets[i] = at + i * kPageBytes;
     }
     addPageCopies(upload, keys, offsets);
-    s = stage(upload);
+    s = stage(upload, uploadStaging_);
     if (s.ok()) {
-        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload); });
+        s = run([this, &upload](GpuRecordContext& ctx) { return recordUpload(ctx, upload, uploadStaging_); });
     }
     if (s.ok()) {
         dirty_.insert(keys.begin(), keys.end());
@@ -1419,8 +1497,12 @@ GpuTexelPaint::layDabs(const Brush& brush,
                        std::span<const std::vector<PageKey>> reached,
                        const ReadBack* readBack,
                        std::span<const PageKey> around,
-                       const Journal* journal)
+                       const Journal* journal,
+                       bool defer)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     if (!meshesSet_ || !cameraSet_ || (size_ <= 0)) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "laying dabs needs meshes, a camera and a tile size");
     }
@@ -1594,8 +1676,10 @@ GpuTexelPaint::layDabs(const Brush& brush,
             }
         }
     }
+    defer = defer && !readBack && !journal;
+    GpuBuffer& staging = defer ? layStaging_ : uploadStaging_;
     if (s.ok()) {
-        s = stage(upload);
+        s = stage(upload, staging);
     }
     if (!s.ok()) {
         dropSurface();
@@ -1622,9 +1706,11 @@ GpuTexelPaint::layDabs(const Brush& brush,
                             0u };
     const GutterPush gutterPush { uint32_t(targets.size()), int32_t(size_), 0u, 0u };
     const bool drawDepth = !depthCurrent_;
-
-    s = run([&](GpuRecordContext& ctx) {
-        GpuStatus r = recordUpload(ctx, upload);
+    // Captures by value, as a deferred batch is recorded after this call returns.
+    std::function<GpuStatus(GpuRecordContext&)> lay = [this, upload = std::move(upload), from = &staging, journalSlots, drawDepth, chunks = std::move(chunks),
+                                                       dabPush, gutterPush, pageCount = uint32_t(candidates.size()),
+                                                       gutterCount = uint32_t(targets.size())](GpuRecordContext& ctx) {
+        GpuStatus r = recordUpload(ctx, upload, *from);
         // Before any dab, so that the journal holds the pages as they were.
         if (r.ok() && !journalSlots.empty()) {
             r = recordSlotCopies(ctx, journalSlots, journalStaging_);
@@ -1640,18 +1726,27 @@ GpuTexelPaint::layDabs(const Brush& brush,
             r = ctx.dispatch(GpuKernelId::paint_dabs,
                              { &dabEntries_, &surfaceAtlas_, &targetTriangles_, &targetFlags_, &cameraBuffer_, &depthMap_, &dabs_,
                                &stops_, &pre_, &out_, &mask_, &laid_, &dabBins_ },
-                             dabPush, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
+                             dabPush, { uint32_t(kPageTexels), pageCount, 1u });
         }
-        if (r.ok() && !targets.empty()) {
+        if (r.ok() && (gutterCount > 0)) {
             ctx.computeBarrier();
-            r = ctx.dispatch(GpuKernelId::paint_gutter, { &gutterEntries_, &surfaceAtlas_, &out_, &laid_, &fill_, &filled_ },
-                             gutterPush, { uint32_t(kPageTexels), uint32_t(targets.size()), 1u });
-        }
-        if (r.ok() && readBack) {
-            r = recordRead(ctx, read, 0);
+            r = ctx.dispatch(GpuKernelId::paint_gutter, { &gutterEntries_, &surfaceAtlas_, &out_, &laid_, &fill_, &filled_ }, gutterPush,
+                             { uint32_t(kPageTexels), gutterCount, 1u });
         }
         return r;
-    });
+    };
+    if (defer) {
+        pendingLay_ = std::move(lay);
+        ++counters_.deferredLays;
+    } else {
+        s = run([&](GpuRecordContext& ctx) {
+            GpuStatus r = lay(ctx);
+            if (r.ok() && readBack) {
+                r = recordRead(ctx, read, 0);
+            }
+            return r;
+        });
+    }
     if (!s.ok()) {
         depthCurrent_ = false;
         dropSurface();
@@ -1826,6 +1921,9 @@ GpuTexelPaint::readPages(std::span<const PageKey> keys,
                          std::vector<float>& data,
                          std::vector<uint8_t>& laid)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     PendingRead read;
     GpuStatus s = planRead(keys, read);
     if (!s.ok()) {
@@ -1906,6 +2004,9 @@ GpuStatus
 GpuTexelPaint::startDownload(std::span<const PageKey> keys,
                              std::shared_ptr<Download>& out)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     std::shared_ptr<Download> download(new Download(device_));
     download->keys_.assign(keys.begin(), keys.end());
     download->staging_ = std::make_shared<std::vector<GpuBuffer>>();
@@ -2231,7 +2332,7 @@ GpuTexelPaint::compose(const Compose& request,
         s = finishFetches(upload);
     }
     if (s.ok()) {
-        s = stage(upload);
+        s = stage(upload, uploadStaging_);
     }
     if (!s.ok()) {
         belowSlots_.clear();
@@ -2245,7 +2346,7 @@ GpuTexelPaint::compose(const Compose& request,
         for (VkSemaphore semaphore : request.waits) {
             ctx.waitExternalSemaphore(semaphore);
         }
-        GpuStatus r = recordUpload(ctx, upload);
+        GpuStatus r = recordUpload(ctx, upload, uploadStaging_);
         if (r.ok() && acquire) {
             r = ctx.acquireFromExternal(composed_, 0, composed_.size());
         }
@@ -2306,6 +2407,9 @@ GpuTexelPaint::compose(const Compose& request,
 GpuStatus
 GpuTexelPaint::readComposed(std::vector<float>& texels)
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     if (composedBytes_ == 0) {
         texels.clear();
 
@@ -2334,6 +2438,7 @@ GpuTexelPaint::readComposed(std::vector<float>& texels)
 void
 GpuTexelPaint::dropPages()
 {
+    (void)submitLay();
     paintSlots_.clear();
     dirty_.clear();
     belowSlots_.clear();
@@ -2346,6 +2451,9 @@ GpuTexelPaint::dropPages()
     }
     if (journalStaging_.size() > kKeptStagingBytes) {
         journalStaging_.reset();
+    }
+    if (layStaging_.size() > kKeptStagingBytes) {
+        layStaging_.reset();
     }
     if (composeScratch_.size() + composeDistance_.size() > kKeptAtlasBytes) {
         composeScratch_.reset();
@@ -2370,6 +2478,9 @@ GpuTexelPaint::dropPages()
 GpuStatus
 GpuTexelPaint::carryPages()
 {
+    if (GpuStatus flushed = flush(); !flushed.ok()) {
+        return flushed;
+    }
     const uint32_t slots = uint32_t(paintSlots_.size());
     if (slots == 0) {
         return {};
@@ -2391,6 +2502,7 @@ GpuTexelPaint::carryPages()
 void
 GpuTexelPaint::dropSurface()
 {
+    (void)submitLay();
     surfaceSlots_.clear();
     if (VkDeviceSize(surfaceCapacity_) * kSurfaceSlotBytes > kKeptAtlasBytes) {
         surfaceAtlas_.reset();

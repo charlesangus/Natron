@@ -1329,11 +1329,15 @@ protected:
     // Lays a dab over the middle pages of a 320-texel tile and composes them straight. The pages under
     // it are opaque and transparent stripes; variant shifts those of the pages around the middle ones.
     // With around, the pages around are read with the dabs. belowReads counts the pages compose()
-    // read itself.
+    // read itself. With defer, the dabs are laid deferred, and flushed before compose() with flush;
+    // submits counts the submits from the lay through compose().
     void layAndCompose(int variant,
                        bool around,
                        std::vector<float>* texels,
-                       int* belowReads)
+                       int* belowReads,
+                       bool defer = false,
+                       bool flush = false,
+                       uint64_t* submits = nullptr)
     {
         const int size = 320;
         _paint->setTileSize(size);
@@ -1380,14 +1384,22 @@ protected:
         dab.internalRadius = 60.;
         dab.externalRadius = 120.;
         dab.opacity = 0.6;
-        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring);
+        const uint64_t submitsBefore = _paint->counters().submits;
+        gpu::GpuStatus s = _paint->layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring, nullptr, defer);
         ASSERT_TRUE(s.ok()) << s.message;
+        if (flush) {
+            s = _paint->flush();
+            ASSERT_TRUE(s.ok()) << s.message;
+        }
         Paint::Compose request;
         request.below = readBelow;
         std::vector<Paint::ComposedRect> rects;
         s = _paint->compose(request, rects);
         ASSERT_TRUE(s.ok()) << s.message;
         ASSERT_EQ(3u, rects.size());
+        if (submits) {
+            *submits = _paint->counters().submits - submitsBefore;
+        }
         s = _paint->readComposed(*texels);
         ASSERT_TRUE(s.ok()) << s.message;
         ASSERT_FALSE(texels->empty());
@@ -1621,6 +1633,32 @@ GPU_TEST_F(GpuTexelPaintTest, ComposeAroundReadWithDabs)
     EXPECT_EQ(16u, _paint->counters().belowPagesRead - aroundBefore);
     EXPECT_EQ(9u, _paint->counters().pagesRead - readBefore);
     EXPECT_TRUE(composed == aroundFirst);
+}
+
+// A deferred lay goes in the submit of the compose after it, or of a flush(), and composes as a lay
+// submitted on its own does.
+GPU_TEST_F(GpuTexelPaintTest, DeferredLayComposesInOneSubmit)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> alone;
+    int belowReads = 0;
+    uint64_t submits = 0;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, true, &alone, &belowReads, false, false, &submits));
+    EXPECT_LE(2u, submits) << "a lay not deferred submits on its own";
+    _paint->dropPages();
+
+    const uint64_t deferredBefore = _paint->counters().deferredLays;
+    std::vector<float> deferred;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, true, &deferred, &belowReads, true, false, &submits));
+    EXPECT_EQ(1u, submits) << "the dabs are laid and composed in one submit";
+    EXPECT_EQ(1u, _paint->counters().deferredLays - deferredBefore);
+    EXPECT_TRUE(alone == deferred);
+    _paint->dropPages();
+
+    std::vector<float> flushed;
+    ASSERT_NO_FATAL_FAILURE(layAndCompose(0, true, &flushed, &belowReads, true, true, &submits));
+    EXPECT_EQ(2u, submits) << "flush() submits the dabs alone";
+    EXPECT_TRUE(alone == flushed);
 }
 
 // Pages that change with no paint on the device, after which the painter's pages are dropped as

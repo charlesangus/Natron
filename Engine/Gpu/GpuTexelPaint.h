@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -33,9 +34,11 @@ class GpuRecordContext;
 // state from its upload until dropPages(); what it read before the stroke is kept, so that dabs
 // laid in later calls blend from it as TexelSplat's carried strokes do.
 //
-// Every call submits its work and waits for it, but a compose() told not to wait; layDabs() records
-// its whole batch, from the pages' upload to their read back, in one submit, past which a large read
-// back takes further submits. Methods are not thread-safe.
+// Every call submits its work and waits for it, but a compose() told not to wait and a deferred
+// layDabs(); layDabs() records its whole batch, from the pages' upload to their read back, in one
+// submit, past which a large read back takes further submits. A deferred layDabs() submits nothing:
+// its batch goes ahead of the next submit's own work, so that a compose() after it lays and composes
+// in one submit, and every other call but the getters submits it first. Methods are not thread-safe.
 //
 // The page and surface atlases grow only as far as the device's memory budget allows, and a call
 // that would pass it fails with VK_ERROR_OUT_OF_DEVICE_MEMORY before allocating. Atlases past a kept
@@ -215,6 +218,8 @@ public:
         // Pages laid on or read around a stroke that were expanded from a resident tile on the device
         // rather than read on the host.
         uint64_t pagesFromResident = 0;
+        // Deferred layDabs() batches, each submitted ahead of a later call's work.
+        uint64_t deferredLays = 0;
     };
 
     /**
@@ -270,11 +275,17 @@ public:
     // it reaches, and a page takes only those dabs; otherwise every dab is tried on every page. With
     // readBack, its pages are read back in the same submit, and with journal its pages are copied in it. The pages of `around` neither laid on nor
     // held yet are read in the same readPages call and kept for compose() as compose.below would read
-    // them, so readPages must read those as it does.
+    // them, so readPages must read those as it does. With defer, and neither readBack nor journal, the
+    // batch is planned and staged but recorded only ahead of the next submit, which no stop cuts short;
+    // the pages count as laid at once. A failure of that submit drops the pages and the surface map,
+    // and the next flush() returns it.
     GpuStatus layDabs(const Brush& brush, std::span<const Dab> dabs, std::span<const PageKey> pages,
                       const ReadPages& readPages, std::span<const std::vector<PageKey>> reached = {},
                       const ReadBack* readBack = nullptr, std::span<const PageKey> around = {},
-                      const Journal* journal = nullptr);
+                      const Journal* journal = nullptr, bool defer = false);
+    // Submits a deferred layDabs() batch, if any, without waiting for it. Fails with the failure of the
+    // last submit that carried such a batch, once, if no call has returned it yet.
+    GpuStatus flush();
 
     // What each page holds as the stroke leaves it, kPageFloats floats per page rounded to half as
     // TexelPages stores them, and per page whether the stroke laid on it or grew its gutter into it.
@@ -447,9 +458,14 @@ private:
     };
 
     // Without wait, returns once submitted, the work reaching composeTimeline_ at composeSubmitted_.
+    // Records pendingLay_ ahead of `record`, which may be empty.
     GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record, bool wait = true);
-    GpuStatus stage(const Upload& upload);
-    GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload);
+    GpuStatus stage(const Upload& upload, GpuBuffer& staging);
+    GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload, const GpuBuffer& staging);
+    // Submits pendingLay_ alone, if set; a failure is kept in layFailure_.
+    GpuStatus submitLay();
+    // A submit that carried a deferred batch failed: the pages no longer follow what layDabs() was told.
+    void loseLay(const GpuStatus& s);
     // Whether residentRead_ lets key be expanded from a resident tile that is ready.
     bool fromResident(const PageKey& key) const;
     // Adds fetches of keys from their resident tiles, each into its slot of first and second.
@@ -502,6 +518,11 @@ private:
     uint64_t composeReached_ = 0;
     // The failedLater of the compose awaitCompose() waits for.
     std::function<void()> composeFailed_;
+    // Whether the work awaitCompose() waits for carries a deferred layDabs() batch.
+    bool layRetiring_ = false;
+    // Records the deferred layDabs() batch, against the buffers as they are when it is recorded.
+    std::function<GpuStatus(GpuRecordContext&)> pendingLay_;
+    std::optional<GpuStatus> layFailure_;
 
     // Reused by every submit; dropped after a failed one, which the device may still be running. The
     // read staging buffer holds one chunk of a read.
@@ -509,6 +530,9 @@ private:
     GpuBuffer readStaging_;
     // Where layDabs() copies a Journal's pages.
     GpuBuffer journalStaging_;
+    // A deferred layDabs() batch's bytes, which uploadStaging_ cannot hold as the submit's own work
+    // stages there before it is recorded.
+    GpuBuffer layStaging_;
 
     GpuBuffer depthPoints_;
     GpuBuffer depthTriangles_;

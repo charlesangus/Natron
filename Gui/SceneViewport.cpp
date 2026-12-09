@@ -15023,6 +15023,7 @@ SceneViewport::publishPaintAttribution()
     setProperty("natronGpuDabDeviceMs", (double)phase.gpuDabDeviceNs / 1e6);
     setProperty("natronGpuDabHostMs", (double)phase.gpuDabHostNs / 1e6);
     publish("natronGpuDabSubmits", phase.gpuDabSubmits);
+    publish("natronGpuDabLays", phase.gpuDabLays);
     publish("natronPaintBandDecodes", phase.bandDecodes);
     publish("natronGpuDabPagesRead", phase.pagesRead);
     publish("natronGpuDabPagesUploaded", phase.pagesUploaded);
@@ -15150,7 +15151,7 @@ SceneViewport::publishStrokePhases()
     QVariant balance, balanceEvicted, trimStart, trimEnd;
     QVariant finalHandOff, finalPublished, finalWritten, hostChanged, toChangedHost, toFinalPixels;
     QVariant finalSequence, finalSequenceWritten, finalSequenceFrame, nonFinalHandOff, catchUpPaint;
-    QVariant firstDabs, firstDabMisses, firstDabsWithoutPages, firstEmptyBatches;
+    QVariant firstDabs, firstDabMisses, firstDabsWithoutPages, firstEmptyBatches, firstSubmits;
     QVariant finalWorkEnded, finalCompletion, arrivalTaken, arrivalStartedFrame;
     QVariant pressToHandler, handlerReturned, syncShownHold;
     QVariant firstEvaluate, firstLayHost, firstLayDevice, firstSyncHeld, firstCompose;
@@ -15186,6 +15187,7 @@ SceneViewport::publishStrokePhases()
             firstDabMisses = QVariant::fromValue<qulonglong>(now.firstPaintDabMisses);
             firstDabsWithoutPages = QVariant::fromValue<qulonglong>(now.firstPaintDabsWithoutPages);
             firstEmptyBatches = QVariant::fromValue<qulonglong>(now.firstPaintEmptyBatches);
+            firstSubmits = QVariant::fromValue<qulonglong>(now.firstPaintSubmits);
             firstEvaluate = ms(now.firstEvaluateNs);
             firstLayHost = ms(now.firstLayHostNs);
             firstLayDevice = ms(now.firstLayDeviceNs);
@@ -15322,6 +15324,7 @@ SceneViewport::publishStrokePhases()
     setProperty("natronStrokeFirstPaintDabMisses", firstDabMisses);
     setProperty("natronStrokeFirstPaintDabsWithoutPages", firstDabsWithoutPages);
     setProperty("natronStrokeFirstPaintEmptyBatches", firstEmptyBatches);
+    setProperty("natronStrokeFirstPaintSubmits", firstSubmits);
     setProperty("natronPenUpHostTexelsChanged", hostChanged);
     setProperty("natronPenUpToChangedHostFrameMs", toChangedHost);
     setProperty("natronPenUpToFinalPixelsFrameMs", toFinalPixels);

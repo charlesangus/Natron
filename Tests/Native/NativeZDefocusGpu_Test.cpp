@@ -79,6 +79,11 @@ const ParityTolerance kZDefocusTolerance = ParityTolerance::make(1e-4, 1e-3);
 // Whether the Result output renders on the GPU; each case of it then expects no CPU fallback.
 const bool kResultOnGpu = true;
 
+// A Max Size whose bokeh, twice as wide as tall, reaches 300 px across.
+const double kWideHaloSize = 300.;
+// A halo the tests check the GPU gathers beyond.
+const int kWideHalo = 256;
+
 // The parity source cells that place exact depths.
 const int kDepthCells = (kParitySourceWidth / kParitySourceCellSize) * (kParitySourceHeight / kParitySourceCellSize);
 
@@ -401,10 +406,46 @@ protected:
 
         return setKnobValues(zdefocus, std::string(kEnableMaskKnobName) + "_Mask", { on ? 1. : 0. }) && setKnobValues(zdefocus, kOfxMixParamName, { on ? mix : 1. });
     }
+
+    // The widest thin-lens halo of zdefocus's slices at full size, which a traced lens's kernels
+    // are drawn at before their tails.
+    static int thinLensHalo(const NodePtr& zdefocus)
+    {
+        const ZDefocus* effect = effectOf(zdefocus);
+        if (!effect) {
+            return 0;
+        }
+        PassContext context;
+        context.scale = RenderScale::fromMipmapLevel(0);
+        const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+        ZDefocusParams thin = params;
+        thin.traced.enabled = false;
+        int haloX = 0;
+        int haloY = 0;
+        ZDefocus::halo(thin, context, ZDefocus::slices(params, context), nullptr, &haloX, &haloY);
+
+        return std::max(haloX, haloY);
+    }
+
+    // A ZDefocus of a card at the near depth over the far one, its bokeh twice as wide as tall
+    // and Max Size large enough that the widest is beyond 256 px, in a few layers so that the
+    // gathers stay short on a software device.
+    NodePtr makeWideHaloZDefocus()
+    {
+        NodePtr zdefocus = makeCellDepthZDefocus(slantedCardDepths());
+        if (!zdefocus) {
+            return zdefocus;
+        }
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamSize, { kWideHaloSize }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 2. }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 6. }));
+
+        return zdefocus;
+    }
 };
 
-// Every kernel runs on the GPU up to the halo cap, and the outputs other than Result at any size;
-// a halo beyond the cap stays on the CPU.
+// Every kernel and output runs on the GPU at any size.
 TEST_F(NativeZDefocusGpuTest, Eligibility)
 {
 #ifdef NATRON_HAVE_GPU
@@ -437,13 +478,12 @@ TEST_F(NativeZDefocusGpuTest, Eligibility)
     ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(kZDefocusParamKernelTypeBlades)));
     EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "blades";
 
-    // The largest Max Size, a radius of 250, is within the cap of 256.
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 500. }));
     EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "the largest size";
 
-    // Twice as wide, a horizontal radius of 500 passes the cap; the focal plane output has no halo.
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 2. }));
-    EXPECT_FALSE(effect->canRenderOnGpu(eligibleQuery())) << "beyond the halo cap";
+    EXPECT_GT(thinLensHalo(zdefocus), 2 * kWideHalo);
+    EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "a horizontal radius of 500";
     ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputFocalPlane)));
     EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "the focal plane output";
     ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputBlurRadius)));
@@ -873,6 +913,52 @@ TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesMatchTheCpu)
 
     expectParity(zdefocus, "traced, draft, Max Size 2");
 }
+
+// A traced lens whose kernels reach past 256 px gathers on the GPU, with the fill, as on the CPU.
+TEST_F(NativeZDefocusGpuTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu)
+{
+    NodePtr zdefocus = makeWideHaloZDefocus();
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    // Half a millimetre of film back across 64 px puts the near card's circle far past Max Size.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 0.5 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    ASSERT_GT(thinLensHalo(zdefocus), kWideHalo);
+
+    expectParity(zdefocus, "traced, draft, wide halo");
+}
+
+#ifdef NATRON_HAVE_GPU
+// An abort while the slices run stops the device within the command buffer it is in: a slice's
+// passes and its gather's bands of rows each end one, so nothing of a later slice runs.
+TEST_F(NativeZDefocusGpuTest, AnAbortMidRenderStopsBeforeTheNextSlice)
+{
+    // Above the largest single pass's charge, ten per pixel of the wide domain, so that a batch
+    // holding more than twice it means a pass was not charged as it was recorded.
+    const std::uint64_t kBatchWork = (std::uint64_t)1 << 23;
+    const int kBatchesBeforeAbort = 3;
+    NodePtr zdefocus = makeWideHaloZDefocus();
+    ASSERT_TRUE(bool(zdefocus));
+    // The fill's floods give every slice many batches of work.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    ASSERT_GT(thinLensHalo(zdefocus), kWideHalo);
+
+    const AbortedFrameResult result = renderAbortedFrame(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, kTime, kBatchWork, kBatchesBeforeAbort);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.error.empty()) << result.error;
+    EXPECT_TRUE(result.fired) << "the frame ended before the abort";
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, result.code);
+    EXPECT_FALSE(result.hasPlanes);
+    EXPECT_TRUE(result.fallbacks.empty()) << "the abort moved work to the CPU";
+    EXPECT_EQ(0, result.batchesAfterAbort) << "work ran after the abort";
+    EXPECT_LT(result.abortToEndMs, 2000.);
+    EXPECT_GT(result.largestBatchWork, 0u) << "the render charged no work";
+    EXPECT_LT(result.largestBatchWork, 2 * kBatchWork) << "a command buffer held a whole gather";
+    EXPECT_LE(result.liveAfter, result.liveBefore) << "the aborted render still holds pool buffers";
+}
+#endif // NATRON_HAVE_GPU
 
 // The side inputs are read by the probe before the frame, and the GPU renders with what it read.
 TEST_F(NativeZDefocusGpuTest, ApertureMapMatchesTheCpu)

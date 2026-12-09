@@ -316,6 +316,10 @@ class DefocusHarnessDiagnosisTest
     : public DefocusHarnessTest {
 };
 
+class DefocusHarnessBoundTest
+    : public DefocusHarnessTest {
+};
+
 std::string
 formatNumber(double v)
 {
@@ -611,11 +615,13 @@ TEST_F(DefocusHarnessDiagnosisTest, GroupedOcclusion)
 
 /**
  * ZDefocus at 16 layers with each Edge Split, with and without Fill Behind, and at Auto layers with
- * the node's defaults, on the grouped scenes and sharpFgBlurBg. It always runs, since the remote
- * gate cannot set the environment. The CSV and the tables go to standard output, as LayerCounts' do.
+ * the node's defaults, on the grouped scenes and sharpFgBlurBg, when NATRON_DEFOCUS_DIAGNOSIS=1. The CSV and the tables go to standard output, as LayerCounts' do.
  **/
 TEST_F(DefocusHarnessDiagnosisTest, EdgeSplitAndFill)
 {
+    if (!diagnosisRequested()) {
+        return;
+    }
     const int width = 256;
     const int height = 144;
     const int samples = 32;
@@ -643,10 +649,13 @@ TEST_F(DefocusHarnessDiagnosisTest, EdgeSplitAndFill)
  * densest: on a grazing floor the sparse counts put most pixels across two occlusion groups, and
  * the self-occlusion that brings happens to lie nearer the reference's partial occlusion than a
  * dense slicing does, so Auto is held to the dense slicing it stands in for and only loosely to a
- * sparse count's luck. It always runs, as EdgeSplitAndFill does, and prints its table the same way.
+ * sparse count's luck. With NATRON_DEFOCUS_DIAGNOSIS=1, and it prints its table as EdgeSplitAndFill does.
  **/
 TEST_F(DefocusHarnessDiagnosisTest, AutoLayersMatchTheBestFixedCount)
 {
+    if (!diagnosisRequested()) {
+        return;
+    }
     const int width = 256;
     const int height = 144;
     const int samples = 32;
@@ -683,4 +692,48 @@ TEST_F(DefocusHarnessDiagnosisTest, AutoLayersMatchTheBestFixedCount)
     writeCsv(csv, rows);
     std::cout << "----- BEGIN defocus-auto-layers results.csv -----\n"
               << csv.str() << "----- END defocus-auto-layers results.csv -----" << std::endl;
+}
+
+/**
+ * The node's defaults, Auto layers at Hybrid with Edge Split Unmix and Fill Behind on, keep each
+ * scene's edge RMSE within 5% of the value recorded when they were chosen, and below what the
+ * fixed 16-layer gather without Edge Split or Fill Behind scored. It runs always, so every
+ * gate checks the bound. It uses the 32 samples the recorded values were taken at, since another
+ * count would shift them.
+ **/
+TEST_F(DefocusHarnessBoundTest, ShippedDefaultsStayWithinRecordedEdgeError)
+{
+    const int width = 256;
+    const int height = 144;
+    const int samples = 32;
+    struct Bound {
+        const char* scene;
+        double recorded;
+        double baseline;
+    };
+    const Bound bounds[] = {
+        { "sharpFgBlurBg", 0.0479, 0.0631 },
+        { "blurFgSharpBg", 0.0326, 0.0637 },
+        { "aliasedEdge", 0.0287, 0.0379 },
+        { "grazingFloor", 0.0426, 0. },
+        { "highlightsBehindEdge", 0.1016, 0. },
+        { "eclipsedBokeh", 0.0969, 0.1202 },
+    };
+    const CandidateConfig config = autoConfig(kZDefocusParamAutoLayerStepHybrid);
+    const std::vector<HarnessRow> rows = run(width, height, samples, { config }, std::string());
+
+    EXPECT_EQ(fixtureSceneNames().size(), rows.size());
+    expectFinite(rows);
+    for (const Bound& b : bounds) {
+        const HarnessRow* r = findRow(rows, b.scene, config.name);
+        ASSERT_TRUE(r != nullptr) << b.scene;
+        EXPECT_LE(r->score.edgeRmse, 1.05 * b.recorded) << b.scene;
+        if (b.baseline > 0.) {
+            EXPECT_LT(r->score.edgeRmse, b.baseline) << b.scene << ": the fixed 16-layer gather";
+        }
+    }
+    std::ostringstream csv;
+    writeCsv(csv, rows);
+    std::cout << "----- BEGIN defocus-bound results.csv -----\n"
+              << csv.str() << "----- END defocus-bound results.csv -----" << std::endl;
 }

@@ -430,8 +430,8 @@ public:
 
     /**
      * @brief Whether the GPU records the passes, before any stages' pass: an output other than
-     * Result, or a kernel, a traced lens's with its table, whose halo is within the GPU kernels'
-     * cap.
+     * Result, or slices to gather, a traced lens's with its table. No halo is too wide: the
+     * recording fails only on what the device's buffers cannot hold.
      **/
     static bool fitsGpu(const ZDefocusParams& params,
                         const PassContext& context,

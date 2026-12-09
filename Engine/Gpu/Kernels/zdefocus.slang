@@ -15,12 +15,13 @@ import edgesample;
 //   of their weights;
 // - from kMetaFlood with Fill Behind, the jump flood's two buffers of seed indices, then from
 //   kMetaFill each pixel's seed and its scale, and from kMetaBox each row's first and last pixel
-//   the fill may reach, then the holes' bounds;
+//   the fill may reach, then the holes' bounds. The seed indices are uints read and written
+//   through workBits, kNoSeed for none;
 // - from localOffset, per channel and row, domWidth + 1 block prefixes of the current slice's
 //   layer, its weights being channel `channels`;
 // - from totalOffset, per channel and row, nBlocks block totals;
 // - from kMetaGroupAcc, per output pixel, the sums of the open occlusion group's slices.
-// Slice and pixel indices are held as floats, exact below 2^24.
+// Slice indices and the holes' rows and columns are held as floats, exact below 2^24.
 //
 // metaBuf holds, as uints, the depth image's valid bounds, the depth-of-field model, the channel
 // groups, the work buffer's offsets, the slices' circles of confusion and, from runOffset, every
@@ -44,6 +45,8 @@ StructuredBuffer<uint> metaBuf;
 RWStructuredBuffer<float> workBuf;
 // composite and finish: outWidth x outHeight pixels at (outX1, outY1), the first at dstOffset.
 RWStructuredBuffer<float> outBuf;
+// workBuf's buffer again, for the pixel indices a float holds exactly only below 2^24.
+RWStructuredBuffer<uint> workBits;
 
 struct ZDefocusParams
 {
@@ -76,6 +79,7 @@ struct ZDefocusParams
     int outY1;
     uint outWidth;
     uint outHeight;
+    // The composite's: the first output row of the band it gathers.
     uint dstOffset;
     uint dstStride;
     uint depthOffset;
@@ -164,6 +168,7 @@ static const float kEdgeThreshold = 2.0;
 static const float kMinShare = 0.02;
 static const float kSeedWeight = 0.5;
 static const float kMinHole = 1e-3;
+static const uint kNoSeed = 0xffffffffu;
 static const float kMinParallax = 2.0;
 static const float kSlackPixels = 2.0;
 
@@ -1051,9 +1056,9 @@ float sliceWeight(uint x, uint y)
     const uint pixel = y * params.domWidth + x;
     float w = sampleWeight(pixel, params.slice);
     if (sliceFills()) {
-        const float seed = workBuf[fillSeedAt(pixel)];
-        if (seed >= 0.0)
-            w += workBuf[fillScaleAt(pixel)] * sampleWeight(uint(seed), params.slice);
+        const uint seed = workBits[fillSeedAt(pixel)];
+        if (seed != kNoSeed)
+            w += workBuf[fillScaleAt(pixel)] * sampleWeight(seed, params.slice);
     }
     return w;
 }
@@ -1065,9 +1070,9 @@ float4 sliceLayers(uint x, uint y)
     const uint pixel = y * params.domWidth + x;
     float4 v = sampleLayers(pixel, params.slice);
     if (sliceFills()) {
-        const float seed = workBuf[fillSeedAt(pixel)];
-        if (seed >= 0.0)
-            v += workBuf[fillScaleAt(pixel)] * sampleLayers(uint(seed), params.slice);
+        const uint seed = workBits[fillSeedAt(pixel)];
+        if (seed != kNoSeed)
+            v += workBuf[fillScaleAt(pixel)] * sampleLayers(seed, params.slice);
     }
     [ForceUnroll]
     for (uint c = 0; c < 4; ++c) {
@@ -1253,16 +1258,39 @@ void zdefocus_seed(uint3 tid : SV_DispatchThreadID)
                 clear = !(groupCoverage(uint(ny) * params.domWidth + uint(nx)).seedHole > kMinHole);
         }
     }
-    workBuf[floodBuffer(0) + pixel] = clear ? float(pixel) : -1.0;
+    workBits[floodBuffer(0) + pixel] = clear ? pixel : kNoSeed;
 }
 
-// The squared distance from domain pixel (x, y) to the pixel at index seed; below 2^32 in the
-// domains a fill records.
-uint seedDistance(int x, int y, uint seed)
+// The square of v as a 64-bit (low, high) pair, which needs no shaderInt64.
+uint2 square64(uint v)
+{
+    const uint lo = v & 0xffffu;
+    const uint hi = v >> 16;
+    const uint cross = lo * hi;
+    const uint low = lo * lo;
+    const uint mid = cross << 17;
+    const uint sum = low + mid;
+    return uint2(sum, hi * hi + (cross >> 15) + (sum < low ? 1u : 0u));
+}
+
+uint2 add64(uint2 a, uint2 b)
+{
+    const uint lo = a.x + b.x;
+    return uint2(lo, a.y + b.y + (lo < a.x ? 1u : 0u));
+}
+
+bool less64(uint2 a, uint2 b)
+{
+    return a.y < b.y || (a.y == b.y && a.x < b.x);
+}
+
+// The squared distance from domain pixel (x, y) to the pixel at index seed, exact as distance2()'s
+// int64 on the CPU at any domain width.
+uint2 seedDistance(int x, int y, uint seed)
 {
     const int dx = int(seed % params.domWidth) - x;
     const int dy = int(seed / params.domWidth) - y;
-    return uint(dx * dx) + uint(dy * dy);
+    return add64(square64(uint(abs(dx))), square64(uint(abs(dy))));
 }
 
 // ZDefocusFill::floodRow() for the flood step at params.runOffset, within the reach of the holes
@@ -1281,17 +1309,17 @@ void zdefocus_flood(uint3 tid : SV_DispatchThreadID)
         return;
     const uint from = floodBuffer(i % 2);
     const uint pixel = tid.y * params.domWidth + tid.x;
-    float best = workBuf[from + pixel];
-    uint bestDistance = (best >= 0.0) ? seedDistance(x, y, uint(best)) : 0xffffffffu;
+    uint best = workBits[from + pixel];
+    uint2 bestDistance = (best != kNoSeed) ? seedDistance(x, y, best) : uint2(0xffffffffu, 0xffffffffu);
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
             const int nx = x + dx * step;
             const int ny = y + dy * step;
             if (nx >= 0 && ny >= 0 && nx < int(params.domWidth) && ny < int(params.domHeight)) {
-                const float seed = workBuf[from + uint(ny) * params.domWidth + uint(nx)];
-                if (seed >= 0.0) {
-                    const uint d = seedDistance(x, y, uint(seed));
-                    if (d < bestDistance || (d == bestDistance && seed < best)) {
+                const uint seed = workBits[from + uint(ny) * params.domWidth + uint(nx)];
+                if (seed != kNoSeed) {
+                    const uint2 d = seedDistance(x, y, seed);
+                    if (less64(d, bestDistance) || (all(d == bestDistance) && seed < best)) {
                         best = seed;
                         bestDistance = d;
                     }
@@ -1299,7 +1327,7 @@ void zdefocus_flood(uint3 tid : SV_DispatchThreadID)
             }
         }
     }
-    workBuf[floodBuffer((i + 1) % 2) + pixel] = best;
+    workBits[floodBuffer((i + 1) % 2) + pixel] = best;
 }
 
 // ZDefocusFill::occlusionReach().
@@ -1320,22 +1348,23 @@ void zdefocus_fill(uint3 tid : SV_DispatchThreadID)
     const int x = int(tid.x);
     const int y = int(tid.y);
     const uint pixel = tid.y * params.domWidth + tid.x;
-    float seed = -1.0;
+    uint seed = kNoSeed;
     float scale = 0.0;
     if (nearHoles(x, y, 0)) {
         const GroupCoverage cover = groupCoverage(pixel);
         const float amount = min(cover.hole, 1.0 - cover.weight);
-        const float s = workBuf[floodBuffer(floodStep(1) % 2) + pixel];
-        if (amount > kMinHole && s >= 0.0) {
-            const GroupCoverage at = groupCoverage(uint(s));
+        const uint s = workBits[floodBuffer(floodStep(1) % 2) + pixel];
+        if (amount > kMinHole && s != kNoSeed) {
+            const GroupCoverage at = groupCoverage(s);
             const float limit = occlusionReach(cover.reach, at.radius);
-            if (at.weight > 0.0 && limit >= 0.0 && float(seedDistance(x, y, uint(s))) <= limit * limit) {
+            const uint2 d = seedDistance(x, y, s);
+            if (at.weight > 0.0 && limit >= 0.0 && float(d.y) * 4294967296.0 + float(d.x) <= limit * limit) {
                 seed = s;
                 scale = amount / at.weight;
             }
         }
     }
-    workBuf[fillSeedAt(pixel)] = seed;
+    workBits[fillSeedAt(pixel)] = seed;
     workBuf[fillScaleAt(pixel)] = scale;
 }
 
@@ -1515,20 +1544,23 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
 // compositeWorker() and lensCompositeWorker(): the slice's defocused layer, and its coverage,
 // each channel group's on its own, added to its occlusion group; when the group closes, the group
 // laid over what the groups behind it left. With kSharp the layer is its weighted colours, as with
-// kLens is that of each group the slice leaves sharp. A slice no pixel falls in adds nothing.
+// kLens is that of each group the slice leaves sharp. A slice no pixel falls in adds nothing. It
+// runs over a band of output rows from dstOffset, so that a wide gather ends a command buffer
+// between bands.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.outWidth || tid.y >= params.outHeight || !sliceUsed(params.slice))
+    const uint oy = tid.y + params.dstOffset;
+    if (tid.x >= params.outWidth || oy >= params.outHeight || !sliceUsed(params.slice))
         return;
     const uint n = params.channels;
     const uint groups = groupCount();
-    const uint outPixel = (tid.y * params.outWidth + tid.x) * (n + groups);
+    const uint outPixel = (oy * params.outWidth + tid.x) * (n + groups);
     const uint acc = params.accOffset + outPixel;
     const uint sum = metaBuf[kMetaGroupAcc] + outPixel;
     const int x = params.outX1 + int(tid.x) - params.domX1;
-    const int y = params.outY1 + int(tid.y) - params.domY1;
+    const int y = params.outY1 + int(oy) - params.domY1;
     const int w = int(params.domWidth);
     const int h = int(params.domHeight);
     float4 colours = float4(0.0, 0.0, 0.0, 0.0);
@@ -1548,7 +1580,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
             const uint columns = metaBuf[kMetaCellColumns];
             const uint rows = metaBuf[kMetaCellRows];
             const uint col = (columns > 1u) ? metaBuf[metaBuf[kMetaColumnMap] + tid.x] : 0u;
-            const uint row = (rows > 1u) ? metaBuf[metaBuf[kMetaRowMap] + tid.y] : 0u;
+            const uint row = (rows > 1u) ? metaBuf[metaBuf[kMetaRowMap] + oy] : 0u;
             for (uint g = 0; g < 4; ++g) {
                 uint mask = 0u;
                 [ForceUnroll]
@@ -1560,7 +1592,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                 float partWeights = 0.0;
                 const bool blurs = g < groups && (sharp & (1u << g)) == 0u;
                 if (blurs && (params.flags & kBlend) != 0u) {
-                    blendGatherRuns(g, mask | (1u << n), tid.x, tid.y, x, y, partColours, partWeights);
+                    blendGatherRuns(g, mask | (1u << n), tid.x, oy, x, y, partColours, partWeights);
                 } else if (blurs) {
                     const uint entry = params.runOffset + 2 * ((g * rows + row) * columns + col);
                     gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, partColours, partWeights);

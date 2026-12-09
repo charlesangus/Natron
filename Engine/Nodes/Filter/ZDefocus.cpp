@@ -1522,12 +1522,6 @@ clampedKnob(double value,
 }
 
 #ifdef NATRON_HAVE_GPU
-// The largest halo, in pixels, the GPU records; a larger defocus stays on the CPU.
-const int kGpuMaxHalo = 256;
-// The fill holds pixel indices as floats, exact below 2^24, and squared distances as uints.
-const uint64_t kGpuMaxFillPixels = (uint64_t)1 << 24;
-const uint64_t kGpuMaxFillSide = 32768;
-
 // Mirror the constants of Kernels/zdefocus.slang.
 const uint32_t kGpuBlock = 256;
 const uint32_t kGpuBoost = 1;
@@ -1567,9 +1561,8 @@ const std::size_t kGpuMetaFloodSteps = 32;
 const std::size_t kGpuMetaCentres = 33;
 const uint64_t kGpuTableFloats = 4;
 const uint64_t kGpuSampleFloats = 11;
-// The most bytes of metadata, kernel runs and cell tables, the GPU uploads for a render with lens
-// aberrations; more stays on the CPU, which holds a band of cells' kernels at a time.
-const uint64_t kGpuMaxLensBytes = (uint64_t)256 << 20;
+// The composite's workgroup height, which its bands of rows are a multiple of.
+const uint64_t kGpuCompositeRows = 8;
 
 // Mirrors ZDefocusParams in Kernels/zdefocus.slang, which has no padding between members.
 struct ZDefocusGpuParams {
@@ -1629,7 +1622,7 @@ gpuFloatIndex(const gpu::GpuBlurImage& image,
     return true;
 }
 
-// Every kernel of Kernels/zdefocus.slang binds these, in this order.
+// Every kernel of Kernels/zdefocus.slang binds these, in this order, then work again as workBits.
 struct ZDefocusGpuBuffers {
     const gpu::GpuBuffer* source = nullptr;
     const gpu::GpuBuffer* depth = nullptr;
@@ -1650,7 +1643,7 @@ dispatchZDefocus(gpu::GpuRecordContext& ctx,
         return true;
     }
 
-    return (bool)ctx.dispatch(kernel, { b.source, b.depth, b.meta, b.work, b.out }, p, { width, height, 1 });
+    return (bool)ctx.dispatch(kernel, { b.source, b.depth, b.meta, b.work, b.out, b.work }, p, { width, height, 1 });
 }
 
 uint32_t
@@ -2890,15 +2883,8 @@ ZDefocus::fitsGpu(const ZDefocusParams& params,
     if (params.traced.enabled && !table) {
         return false;
     }
-    const std::vector<ZDefocusSlice> sliceList = slices(params, context);
-    if (sliceList.empty()) {
-        return false;
-    }
-    int haloX = 0;
-    int haloY = 0;
-    halo(params, context, sliceList, params.traced.enabled ? table : nullptr, &haloX, &haloY);
 
-    return (haloX <= kGpuMaxHalo) && (haloY <= kGpuMaxHalo);
+    return !slices(params, context).empty();
 #else
     Q_UNUSED(params);
     Q_UNUSED(context);
@@ -3165,7 +3151,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         // The metadata so far, every slice's cell table and the cell maps, then the runs as they
         // are built, so that an upload that cannot fit stops the build rather than waiting for all
         // of it.
-        const uint64_t limit = std::min<uint64_t>(kGpuMaxLensBytes, ctx.maxScratchBytes());
+        const uint64_t limit = ctx.maxScratchBytes();
         const uint64_t mapWords = traced ? 3 : 1;
         const uint64_t fixedWords = (uint64_t)meta.size() + (uint64_t)lensRunTableWords(cellKernels) * count + mapWords * ((uint64_t)io.output.width() + (uint64_t)io.output.height());
         LensRunTally tally(fixedWords * sizeof(uint32_t), limit);
@@ -3232,8 +3218,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         meta[kGpuMetaCellRows] = (uint32_t)cellKernels.heldRows(all);
         meta[kGpuMetaColumnMap] = (uint32_t)columnMap;
         meta[kGpuMetaRowMap] = (uint32_t)rowMap;
-        const uint64_t bytes = (uint64_t)meta.size() * sizeof(uint32_t);
-        if ((bytes > kGpuMaxLensBytes) || (bytes > ctx.maxScratchBytes())) {
+        if ((uint64_t)meta.size() * sizeof(uint32_t) > ctx.maxScratchBytes()) {
             return eStatusFailed;
         }
     }
@@ -3255,9 +3240,6 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const uint64_t pixels = width * height;
     const uint64_t nBlocks = (width + kGpuBlock - 1) / kGpuBlock;
     const uint64_t outPixels = (uint64_t)io.output.width() * (uint64_t)io.output.height();
-    if (fill && ((pixels > kGpuMaxFillPixels) || (width > kGpuMaxFillSide) || (height > kGpuMaxFillSide))) {
-        return eStatusFailed;
-    }
     // Work buffer floats, in order: the slice table, the composite, the open group's sums, the
     // boosted source, the samples, the unmixed colours, the flood, the fill, the holes' rows and
     // bounds, the block prefixes and the block totals.
@@ -3282,7 +3264,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     const uint64_t localOffset = boxOffset + boxFloats;
     const uint64_t totalOffset = localOffset + localFloats;
     const uint64_t workFloats = std::max<uint64_t>(1, totalOffset + totalFloats);
-    if ((workFloats > UINT32_MAX) || (meta.size() > UINT32_MAX)) {
+    // Past what one binding reaches the device cannot run the passes; below it, scratch() refuses
+    // what the pool's VRAM budget cannot hold, and the region evicts, splits into strips or falls back.
+    if ((workFloats > UINT32_MAX) || (meta.size() > UINT32_MAX) || (workFloats * sizeof(float) > ctx.maxScratchBytes()) || ((uint64_t)meta.size() * sizeof(uint32_t) > ctx.maxScratchBytes())) {
         return eStatusFailed;
     }
     meta[kGpuMetaSlot] = (uint32_t)slotOffset;
@@ -3409,19 +3393,22 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
 
         return true;
     };
-    // A slice's or fill's dispatches each read every pixel's samples; the composite gathers its runs.
-    const uint64_t sliceWork = (uint64_t)base.outWidth * base.outHeight;
+    // Each pass is charged as it is recorded, and the composite in bands of rows, so that the
+    // submits a stop falls between hold a bounded share of the work however wide the gather.
+    const auto charged = [&](gpu::GpuKernelId kernel, const ZDefocusGpuParams& p, uint32_t threadsX, uint32_t threadsY, uint64_t work) {
+        return pass(kernel, p, threadsX, threadsY) && (bool)ctx.chargeWork(work);
+    };
     const gpu::GpuKernelId load = ctx.device().info().shaderFloat64 ? gpu::GpuKernelId::zdefocus_load_f64 : gpu::GpuKernelId::zdefocus_load;
-    if (!pass(load, base, base.domWidth, base.domHeight)) {
+    if (!charged(load, base, base.domWidth, base.domHeight, pixels * 5)) {
         return eStatusFailed;
     }
-    if ((snap || unmix) && !pass(gpu::GpuKernelId::zdefocus_edges, base, base.domWidth, base.domHeight)) {
+    if ((snap || unmix) && !charged(gpu::GpuKernelId::zdefocus_edges, base, base.domWidth, base.domHeight, pixels * 10)) {
         return eStatusFailed;
     }
-    if (unmix && !pass(gpu::GpuKernelId::zdefocus_unmix, base, base.domWidth, base.domHeight)) {
+    if (unmix && !charged(gpu::GpuKernelId::zdefocus_unmix, base, base.domWidth, base.domHeight, pixels * 10)) {
         return eStatusFailed;
     }
-    if (!pass(gpu::GpuKernelId::zdefocus_groups, base, 1, 1) || !ctx.chargeWork(pixels * 25)) {
+    if (!pass(gpu::GpuKernelId::zdefocus_groups, base, 1, 1)) {
         return eStatusFailed;
     }
     // Back to front, each slice added to its occlusion group, the group laid over the farther ones
@@ -3433,17 +3420,17 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         p.runOffset = runOffsets[k];
         p.runCount = runCounts[k];
         if (fill) {
-            if (!pass(gpu::GpuKernelId::zdefocus_holes, p, p.domHeight, 1) || !pass(gpu::GpuKernelId::zdefocus_box, p, 1, 1) || !pass(gpu::GpuKernelId::zdefocus_seed, p, p.domWidth, p.domHeight)) {
+            if (!pass(gpu::GpuKernelId::zdefocus_holes, p, p.domHeight, 1) || !pass(gpu::GpuKernelId::zdefocus_box, p, 1, 1) || !charged(gpu::GpuKernelId::zdefocus_seed, p, p.domWidth, p.domHeight, pixels * 10)) {
                 return eStatusFailed;
             }
             for (std::size_t i = 0; i < floodSteps.size(); ++i) {
                 ZDefocusGpuParams step = p;
                 step.runOffset = (uint32_t)i;
-                if (!pass(gpu::GpuKernelId::zdefocus_flood, step, p.domWidth, p.domHeight)) {
+                if (!charged(gpu::GpuKernelId::zdefocus_flood, step, p.domWidth, p.domHeight, pixels * 9)) {
                     return eStatusFailed;
                 }
             }
-            if (!pass(gpu::GpuKernelId::zdefocus_fill, p, p.domWidth, p.domHeight) || !ctx.chargeWork(pixels * (9 * floodSteps.size() + 20))) {
+            if (!charged(gpu::GpuKernelId::zdefocus_fill, p, p.domWidth, p.domHeight, pixels * 10)) {
                 return eStatusFailed;
             }
         }
@@ -3451,13 +3438,20 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         if (sliceSharp[k]) {
             p.flags |= kGpuSharp;
         } else {
-            if (!pass(gpu::GpuKernelId::zdefocus_blocks, p, p.nBlocks, p.domHeight)) {
+            if (!charged(gpu::GpuKernelId::zdefocus_blocks, p, p.nBlocks, p.domHeight, pixels)) {
                 return eStatusFailed;
             }
-            taps = lensActive ? sliceTaps[k] : 2 * (uint64_t)runCounts[k];
+            taps = std::max<uint64_t>(1, lensActive ? sliceTaps[k] : 2 * (uint64_t)runCounts[k]);
         }
-        if (!pass(gpu::GpuKernelId::zdefocus_composite, p, p.outWidth, p.outHeight) || !ctx.chargeWork(pixels + sliceWork * std::max<uint64_t>(1, taps))) {
-            return eStatusFailed;
+        const uint64_t rowWork = (uint64_t)p.outWidth * taps;
+        const uint64_t bandRows = std::max<uint64_t>(kGpuCompositeRows, ctx.batchWork() / std::max<uint64_t>(1, rowWork) / kGpuCompositeRows * kGpuCompositeRows);
+        for (uint64_t row = 0; row < p.outHeight; row += bandRows) {
+            ZDefocusGpuParams band = p;
+            band.dstOffset = (uint32_t)row;
+            const uint64_t rows = std::min<uint64_t>(bandRows, p.outHeight - row);
+            if (!charged(gpu::GpuKernelId::zdefocus_composite, band, p.outWidth, (uint32_t)rows, rows * rowWork)) {
+                return eStatusFailed;
+            }
         }
     }
     if (!dispatchZDefocus(ctx, gpu::GpuKernelId::zdefocus_finish, buffers, base, base.outWidth, base.outHeight)) {

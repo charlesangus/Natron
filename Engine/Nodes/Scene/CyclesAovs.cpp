@@ -602,8 +602,8 @@ registerSceneIndices()
             0,
             HdSceneIndexPluginRegistry::InsertionOrderAtStart);
         // Cycles blurs only points sampled over the shutter, so velocities become such samples,
-        // scaled by the stage's timeCodesPerSecond, which this scene index reads from the scene
-        // globals rather than its arguments. Registered last at the start, it sits upstream of
+        // scaled by the stage's timeCodesPerSecond, which the pinned OpenUSD's scene index reads
+        // from the scene globals. Registered last at the start, it sits upstream of
         // the mesh shading, which then splits the sampled points per corner like still ones.
         HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
             kRenderDelegateCyclesDisplayName,

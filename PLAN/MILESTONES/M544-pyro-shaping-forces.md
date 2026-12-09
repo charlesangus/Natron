@@ -23,27 +23,44 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 ## Phase 544.1: Noise and forces
 
 - [ ] M544.P1.T1 — Shaping noise library on CPU and GPU
-  - files: `Engine/Geo/Pyro/PyroNoise.{h,cpp}`, `Engine/Gpu/Kernels/pyro_noise.slang`, `Engine/Gpu/Kernels/pyro_noise.cmake`, `Tests/Native/PyroNoise_Test.cpp`, `Tests/Gpu/PyroNoiseGpu_Test.cpp`
-  - approach: Fractal curl noise (octaves, roughness, lacunarity, pulse length as time evolution, seed) and block-based random vectors per block size; continuous and block modes evaluated per voxel from world position. Same integer hashing on CPU and Slang. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
-  - verify: `PyroNoise_Test`: curl noise is divergence-free within discretisation error; output is identical between tile layouts; GPU matches CPU within 1e-5 relative.
+  - files: `Engine/Geo/Pyro/PyroNoise.{h,cpp}`, `Engine/Gpu/Kernels/pyro_noise.slang` (an importable module with no entry points, so no `.cmake`), `Tests/Native/PyroNoise_Test.cpp`
+  - approach: build on the existing 4D noise (`Engine/Nodes/Generator/NoiseCore.h`, `libs/noise/Noise4D.h`; GPU mirror `Engine/Gpu/Kernels/noisecore.slang`), with w = time / pulse length and the seed through its params. Fractal octaves, roughness and lacunarity. Curl by finite differences as in `GeoAttribNoise.cpp:120-134`. Block mode hashes `floor(world / blockSize)`, with the block size clamped to one voxel. Noise time is (frame − 1 + fraction) × timeScale / fps, from `PyroSubstep` (`PyroStep.h:110`). Same order of operations on CPU and Slang; no fused multiply-add on the CPU side; kernels build with `-fp-mode precise`.
+  - verify: `PyroNoise_Test`: curl noise is divergence-free within discretisation error; values are identical for shifted or split tile layouts; a `GpuMatchesCpu` test in the same file matches within 1e-4 relative with a floor, as in `PyroForces_Test.cpp:240,317` (it returns early with no GPU runtime).
   - size: M
-- [ ] M544.P1.T2 — Disturbance, turbulence and shredding forces
-  - files: `Engine/Geo/Pyro/PyroShape.{h,cpp}`, `Engine/Gpu/Kernels/pyro_forces.slang`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroShape_Test.cpp`
-  - approach: Disturbance adds noise force gated by a threshold field range; turbulence adds curl noise scaled by influence range; shredding stretches velocity along its gradient in high-temperature regions; each weighted by M543's control-field helper. Wired into M542's force stage. Knob labels match script names.
-  - verify: `PyroShape_Test`: disturbance 0 leaves the sim identical to off; a threshold range excludes cells outside it; turbulence raises vorticity magnitude in the influence range only.
+- [ ] M544.P1.T2 — Disturbance, turbulence and shredding forces engine
+  - files: `Engine/Geo/Pyro/PyroShape.{h,cpp}`, `Engine/Gpu/Kernels/pyro_shape.slang`, `Engine/Gpu/Kernels/pyro_shape.cmake`, `Tests/Native/PyroShape_Test.cpp`
+  - approach: a `PyroShapeSettings` with the three forces, each with a `PyroRemapSettings` control field (`PyroControlField.h`) and its threshold field and range. Work per face on the staggered velocity like `forEachFace` (`PyroForces.cpp:154`). Disturbance adds noise force gated by the threshold range. Turbulence adds curl noise scaled by the influence range. Shredding stretches velocity along its gradient in high-temperature regions, reading a copy of the velocity so the result doesn't depend on update order or tile layout. Add `pyroApplyShape` (CPU) and `pyroApplyShapeGpu` in the `pyroApplyForcesGpu` style (`PyroForces.h:120`). On the GPU, the remap is copied into the kernel as `pyro_fields.slang:87` does.
+  - verify: `PyroShape_Test`: disturbance 0 leaves the velocity identical to off; a threshold range excludes cells outside it; turbulence raises vorticity magnitude in the influence range only; shredding is the same for two tile layouts; CPU/GPU parity at 1e-4 relative.
+  - size: L
+- [ ] M544.P1.T3 — Shape page and solver wiring
+  - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroSolver_Test.cpp`
+  - approach: a new Shape page after Speed And Viscosity (`initializeShapeKnobs`; pages are at `PyroSolver.cpp:294-315`), using `addRemapKnobs` (`:862`) and `labelOf` (`:130`). Script names are prefixed per force, so nothing clashes with existing knobs (`PyroSolver.h:140-191`): e.g. `turbulenceControlField` → "Turbulence Control Field", `disturbanceThresholdRange`. Add `readShapeSettings`, and compose the shape forces into the force hooks the solver builds (`PyroSolver.cpp:2742-2776`, both the CPU `forces` and the `forcesGpu` lambda), so the GPU path never round-trips to the host. Compute Range uses `startRangeJob`. The block-size clamp info joins the per-frame `postMessage` chain (`:2778-2788`) instead of replacing it.
+  - verify: `PyroSolver_Test`: all shape forces at 0 give the same result as the same scene without them; a non-zero turbulence changes the result; the knob labels match their script names.
   - size: M
 
 ## Phase 544.2: Guides and filter knobs
 
 - [ ] M544.P2.T1 — Hourglass Filtering knobs and Shape Guides
   - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Engine/Nodes/Pyro/PyroGuides.{h,cpp}`, `Tests/Native/PyroGuides_Test.cpp`, `Engine/Nodes/Pyro/docs/PyroSolver.md`
-  - approach: Wire the four hourglass knobs to M541's filter; Shape Guides draw the force magnitude of the chosen shape force through the guide builder. Docs for the Shape tab written fresh.
-  - verify: `PyroGuides_Test`: the Turbulence plane guide is zero outside the influence range.
+  - approach: the four hourglass knobs live in an Advanced group on the Shape page. They feed `p.project.hourglass` (`PyroHourglassSettings`, `PyroProject.h:76`) in `readStepSettings` (`PyroSolver.cpp:1794`), with knob ranges that keep the filter's validation (`PyroProject.cpp:438`) from throwing. Generalise `GuideSampler` (`PyroGuides.cpp:168`) to take a callable, and add `pyroAppendShapeGuide(..., PyroShapeSettings, time)` with its own prefixed knobs (`shapeGuide`, `shapeGuideVisualizeAs`, `shapeGuideRange`, …). The shape guide draws alongside the field guide, not instead of it. Where a threshold or control field it needs is missing from the solved frame, the guide draws the ungated force and says so in the node's info. Docs: a new "### Shape" section.
+  - verify: `PyroGuides_Test`: the Turbulence plane guide is zero outside the influence range; the hourglass knobs reach the step settings.
   - size: M
 - [ ] M544.P2.T2 — GUI check: shaped smoke
   - files: `Tests/gui/m544_pyro_shape.py`
-  - approach: M542's plume with disturbance (block-based), turbulence and shredding on, with the Turbulence shape guide.
+  - approach: based on `Tests/gui/m542_pyro_smoke.py`. M542's plume with disturbance (block-based), turbulence and shredding on, with the Turbulence shape guide.
   - verify: the script passes under Xvfb; screenshots sent with SendUserFile for the Feature's UAT.
   - size: M
 
-**Verification gate:** full ctest green including `PyroNoise_Test`, `PyroNoiseGpu_Test`, `PyroShape_Test` and `PyroGuides_Test`; `Tests/gui/m544_pyro_shape.py` passes under Xvfb.
+**Verification gate:** full ctest green including `PyroNoise_Test`, `PyroShape_Test`, `PyroSolver_Test` and `PyroGuides_Test`; `Tests/gui/m544_pyro_shape.py` passes under Xvfb.
+
+## Decisions
+
+- 2026-12-08 — **Freshness re-plan at claim (PM, from an opus consultant's check):**
+  - The hourglass filter already exists in `PyroProject` on CPU and GPU, so only its knobs are new.
+  - Noise builds on the existing NoiseCore/noisecore 4D noise.
+  - Shape forces get their own GPU kernel composed into `forcesGpu`, so the GPU path never downloads per substep.
+  - Shredding reads a velocity copy.
+  - Knob script names are prefixed per force to avoid clashes.
+  - CPU/GPU parity uses the pyro tests' 1e-4 relative convention.
+  - Shape guides draw alongside the field guide.
+  - The hourglass knobs sit in an Advanced group on the Shape page (Scope says "Advanced Hourglass Filtering").

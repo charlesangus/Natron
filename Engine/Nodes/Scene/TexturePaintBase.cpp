@@ -8348,6 +8348,7 @@ TexturePaintBase::preparePaint(const TexturePaintPrepareRequest& request,
         }
     }
     replaced.reset();
+    U64 belowKey = 0;
     {
         std::lock_guard<std::mutex> lock(direct->mutex);
         std::string error;
@@ -8355,6 +8356,15 @@ TexturePaintBase::preparePaint(const TexturePaintPrepareRequest& request,
             prepare.prepared = !stopped();
 
             return;
+        }
+        /*
+         * Opening the meshes can be the input's first evaluation, which moves its hash (a USDRead's
+         * digest takes the stamps of the files it walked), so the key the request was made with is
+         * taken again; before the tiles are built, so that an input changing meanwhile leaves the key
+         * older than the tiles and no pen-down adopts them.
+         */
+        if (!request.session) {
+            belowKey = getPreparedBelowKey(aboveAllSessions(), request.time, request.view);
         }
         if (!direct->residents) {
             direct->residents = std::make_shared<DirectResidents>();
@@ -8379,6 +8389,10 @@ TexturePaintBase::preparePaint(const TexturePaintPrepareRequest& request,
             direct->belowPaths[tile] = paths.front();
             direct->leases.push_back(lease);
         }
+    }
+    if (!request.session) {
+        std::lock_guard<std::mutex> lock(_directMutex);
+        direct->belowKey = belowKey;
     }
     std::shared_ptr<USDTexturePaintDirect> previous;
     {

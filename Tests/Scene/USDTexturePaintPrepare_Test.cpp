@@ -209,6 +209,35 @@ pickBrush(USDTexturePaint* effect)
     interact->onToolChangedInternal(brush);
 }
 
+/*
+ * Picks tool, of the paint brush role, with the knob changes the viewer's toolbar makes
+ * (NodeViewerContextPrivate::onToolActionTriggeredInternal()): those reach the node's knobChanged(),
+ * where the preparation follows the tool. A button's trigger() leaves a checkable tool unpicked.
+ */
+void
+pickPaintTool(USDTexturePaint* effect,
+              const KnobButtonPtr& tool)
+{
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    const KnobGroupPtr role = interact->paintBrushToolGroup.lock();
+    const KnobButtonPtr current = interact->selectedToolAction.lock();
+    const auto edit = [effect](const KnobBoolBasePtr& knob,
+                               bool value) {
+        if (knob->getValue() != value) {
+            (void)knob->onValueChanged(value, ViewSpec::all(), 0, eValueChangedReasonUserEdited, nullptr);
+        } else {
+            (void)effect->onKnobValueChanged_public(knob.get(), eValueChangedReasonUserEdited, effect->getCurrentTime(), ViewSpec(0), true);
+        }
+    };
+
+    edit(role, false);
+    edit(role, true);
+    if (current) {
+        edit(current, false);
+    }
+    edit(tool, true);
+}
+
 // Holds the preparation's resident uploads and its grace for the scope of a test.
 struct PrepareTimingForTest {
     PrepareTimingForTest(int sliceDelayMs,
@@ -478,7 +507,7 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchDuringPrepareEndsClean)
     }
     const KnobButtonPtr pencil = effect->getPaintInteract()->pencilAction.lock();
     ASSERT_TRUE(bool(pencil));
-    pencil->trigger();
+    pickPaintTool(effect, pencil);
     EXPECT_FALSE(USDTexturePaintInteract::isPaintBrushTool((int)effect->getPaintInteract()->selectedTool));
     EXPECT_FALSE(effect->isPaintPrepared());
     EXPECT_TRUE(budgetBack(kWaitMs)) << "a tool that is no brush lets the resident tiles go after the grace";
@@ -503,10 +532,11 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
     }
 
     const RotoPaintInteractPtr interact = effect->getPaintInteract();
-    interact->pencilAction.lock()->trigger();
+    pickPaintTool(effect, interact->pencilAction.lock());
+    EXPECT_FALSE(USDTexturePaintInteract::isPaintBrushTool((int)interact->selectedTool));
     pumpFor(200);
     EXPECT_EQ(resident, effect->getResidentBaseBytes()) << "a quick switch back finds the tiles still resident";
-    interact->brushAction.lock()->trigger();
+    pickPaintTool(effect, interact->brushAction.lock());
     EXPECT_TRUE(USDTexturePaintInteract::isPaintBrushTool((int)interact->selectedTool));
     EXPECT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "picking a brush readies the last camera again";
     EXPECT_EQ(resident, effect->getResidentBaseBytes());

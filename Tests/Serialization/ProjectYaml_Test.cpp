@@ -762,7 +762,7 @@ TEST(ProjectYaml, ViewerSceneViewRoundTripsAndIsLeftOutWhenEmpty)
     viewer->sceneView.drawStates["/World"] = "passThrough";
     viewer->sceneView.drawStates["/World/a"] = "geometry";
     viewer->sceneView.drawStates["/World/gone/from/the/scene"] = "hide";
-    viewer->sceneView.drawStates["/World/b"] = "loadAndDraw";
+    viewer->sceneView.drawStates["/World/b"] = "geometryLoad";
     viewer->sceneView.impliedPassThrough.push_back("/World");
     viewer->sceneView.loadRules["/World/b"] = "all";
     viewer->sceneView.loadRules["/World/b/c"] = "none";

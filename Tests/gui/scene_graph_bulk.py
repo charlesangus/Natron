@@ -4,11 +4,12 @@ the viewer's loadRows, unloadRows and setDrawStateOnRowsScoped.
 Opens Tests/fixtures/sceneKindPayloads/world.usda, whose island assembly holds payloads of
 components (two trees, a rock and a bush of the custom kind natronTestTree, which
 scene_graph_bulk.pxrplugins registers), each holding a subcomponent payload, and checks:
-  - the panel's three rows: the filter row holds the filter and Changed Here; the toolbar row the
-    scope combo, the Load section (Load, Unload), the Display section (the draw states, Clear Below,
-    Reset to Graph); the node row, between the tree and the prim inspector, Apply To Node and Bake to
-    Node on the left and Cancel Loads on the right; none overflows the docked panel, and each is
-    shot on its own;
+  - the panel's rows: the filter row holds the filter and Changed Here; the toolbar, its groups
+    wrapping onto further rows and holding the panel to at most TOOLBAR_BUDGET px, the scope combo,
+    the Load section (Load, Unload), the Display section (the draw states), Clear Below and Reset to
+    Graph, in reading order; the node row, between the tree and the prim inspector, Apply To Node and
+    Bake to Node on the left and Cancel Loads on the right; none overflows the docked panel, and each
+    is shot on its own;
   - the scope combo lists the built-in and custom kinds;
   - with no row selected every command is disabled; in Below scope Unload and Clear Below are;
   - BBox To Component on the unloaded island changes nothing and says it skipped the island's
@@ -32,7 +33,7 @@ scene_graph_bulk.pxrplugins registers), each holding a subcomponent payload, and
     closes their open rows;
   - Draw To walked a prim per slice runs on, says Esc stops, applies once done, and Esc stops a
     second one with nothing changed;
-  - Load + Draw Below sets Load + Draw on the island and clears the states below it, as one change;
+  - Geometry (Load Payloads) Below sets Geometry (Load Payloads) on the island and clears the states below it, as one change;
   - BBox To Component from the row menu, found by its object name;
   - with Scene Graph: Draw BBox To Component bound to J in the Shortcut Editor, J in the tree boxes
     the components, whatever the scope combo says;
@@ -50,6 +51,9 @@ import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
+# The most width the Scene Graph panel's toolbar may hold the panel to: its widest group, the Display
+# section, with room for font differences.
+TOOLBAR_BUDGET = 480
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 400
@@ -67,7 +71,7 @@ BERRIES = BUSH + "/Berries"
 CRATE = "/World/Props/Crate"
 COMPONENTS = [TREE_A, TREE_B, ROCK, BUSH]
 SUBCOMPONENTS = [LEAVES_A, LEAVES_B, MOSS, BERRIES]
-BUTTONS = ["load", "unload", "bbox", "passThrough", "geometry", "loadAndDraw", "hide", "clearBelow"]
+BUTTONS = ["load", "unload", "bbox", "passThrough", "geometry", "hide", "clearBelow"]
 
 STATE_NONE, STATE_UNLOADED, STATE_LOADING, STATE_LOADED, STATE_FAILED = range(5)
 DRAW_BBOX, DRAW_PASS_THROUGH, DRAW_GEOMETRY, DRAW_LOAD_AND_DRAW, DRAW_HIDE = range(5)
@@ -326,6 +330,44 @@ try:
             report("NOTE could not save screenshot " + path)
         return area
 
+    def check_toolbar(names):
+        """Checks that the toolbar, whose groups wrap onto further rows, holds the panel to at most
+        TOOLBAR_BUDGET px, and that its widgets named names show whole inside the panel in reading
+        order, left to right on a row and row after row; reports its extent and shoots it. Returns
+        its rectangle."""
+        bar = child(QWidget, "sceneGraphToolbar")
+        require(bar is not None, "the panel has the toolbar")
+        widgets = [child(QWidget, n) for n in names]
+        missing = [n for n, w in zip(names, widgets) if w is None]
+        require(not missing, "the toolbar has %r (missing %r)" % (names, missing))
+        width = panel().width()
+        need = bar.minimumSizeHint().width()
+        rects = [panel_rect(w) for w in widgets]
+        hidden = [n for n, w in zip(names, widgets) if not w.isVisible()]
+        out = [n for n, r in zip(names, rects) if r.left() < 0 or r.right() >= width]
+        squeezed = [n for n, w in zip(names, widgets) if w.width() < w.minimumSizeHint().width()]
+
+        def before(a, b):
+            if a.top() < b.bottom() and a.bottom() > b.top():
+                return a.right() < b.left()
+            return a.bottom() < b.top()
+
+        ordered = all(before(rects[i], rects[i + 1]) for i in range(len(rects) - 1))
+        area = panel_rect(bar)
+        report("NOTE toolbar: panel %d px wide, toolbar %dx%d, its minimumSizeHint %d px wide"
+               % (width, area.width(), area.height(), need))
+        check(need <= TOOLBAR_BUDGET,
+              "the toolbar holds the panel to at most %d px (its minimumSizeHint is %d px wide)" % (TOOLBAR_BUDGET, need))
+        check(not hidden and not out and not squeezed and ordered,
+              "the toolbar shows its widgets whole in the panel in reading order (hidden %r, past the edge %r, squeezed %r, ordered %r)"
+              % (hidden, out, squeezed, ordered))
+        path = os.path.join(OUT, "scene-graph-bulk-row-toolbar.png")
+        if panel().grab(area).save(path):
+            report("SHOT " + path)
+        else:
+            report("NOTE could not save screenshot " + path)
+        return area
+
     def ancestor_of_class(widget, name):
         w = widget
         while w is not None:
@@ -461,18 +503,18 @@ try:
         require(not missing, "the toolbar has every command's button (missing %r)" % (missing,))
         check(child(QLineEdit, "sceneGraphFilter") is not None, "the panel has the filter field")
         filter_row = check_row("filter", ["sceneGraphFilter", "sceneGraphChangedHere"])
-        toolbar_row = check_row("toolbar", ["sceneGraphBulkScope", "sceneGraphBulkLoadIcon", "sceneGraphBulk_load", "sceneGraphBulk_unload",
-                                            "sceneGraphBulkDisplayIcon", "sceneGraphBulk_bbox", "sceneGraphBulk_passThrough",
-                                            "sceneGraphBulk_geometry", "sceneGraphBulk_loadAndDraw", "sceneGraphBulk_hide",
-                                            "sceneGraphBulk_clearBelow", "sceneGraphResetDrawStates"])
+        toolbar_row = check_toolbar(["sceneGraphBulkScope", "sceneGraphBulkLoadIcon", "sceneGraphBulk_load", "sceneGraphBulk_unload",
+                                     "sceneGraphBulkDisplayIcon", "sceneGraphBulk_bbox", "sceneGraphBulk_passThrough",
+                                     "sceneGraphBulk_geometry", "sceneGraphBulk_hide",
+                                     "sceneGraphBulk_clearBelow", "sceneGraphResetDrawStates"])
         for header in ("sceneGraphBulkLoadIcon", "sceneGraphBulkDisplayIcon"):
             header_label = child(QLabel, header)
             header_pixmap = header_label.pixmap() if header_label is not None else None
             check(header_pixmap is not None and not header_pixmap.isNull(), "the %s section header shows an icon" % header)
         node_row = check_row("node", ["sceneGraphApplyToNode", "sceneGraphBakeDrawStates", "sceneGraphCancelLoads"])
         labels = [str(button(a).text()) for a in BUTTONS]
-        check(labels == ["Load", "Unload", "BBox", "Pass Through", "Geometry", "Load + Draw", "Hide", "Clear Below"],
-              "the toolbar buttons read Load, Unload, BBox, Pass Through, Geometry, Load + Draw, Hide, Clear Below (got %r)" % (labels,))
+        check(labels == ["Load", "Unload", "BBox", "Pass Through", "Geometry", "Hide", "Clear Below"],
+              "the toolbar buttons read Load, Unload, BBox, Pass Through, Geometry, Hide, Clear Below (got %r)" % (labels,))
         tree_rect = panel_rect(tree())
         tree_pane = child(QWidget, "sceneGraphTreePane")
         check(tree_pane is not None and tree_pane.isAncestorOf(child(QWidget, "sceneGraphApplyToNode")),
@@ -713,14 +755,14 @@ try:
         check(all(set_here(p, DRAW_GEOMETRY) for p in COMPONENTS), "a stopped walk changes nothing (got %r)" % ([draw(p) for p in COMPONENTS],))
         QMetaObject.invokeMethod(view(), "setScopedDrawSliceMs", Qt.DirectConnection, Q_ARG("int", 12))
 
-        # Load + Draw Below, by invokeMethod.
-        summary = invoke("setDrawStateOnRowsScoped", [ISLAND], "loadAndDraw", "below")
-        check(summary == "Load + Draw set on 1 row, states below cleared", "setDrawStateOnRowsScoped returns what it did (got %r)" % (summary,))
+        # Geometry (Load Payloads) Below, by invokeMethod.
+        summary = invoke("setDrawStateOnRowsScoped", [ISLAND], "geometryLoad", "below")
+        check(summary == "Geometry (Load Payloads) set on 1 row, states below cleared", "setDrawStateOnRowsScoped returns what it did (got %r)" % (summary,))
         ok = yield ("until", lambda: set_here(ISLAND, DRAW_LOAD_AND_DRAW) and all(draw(p) is not None and draw(p)[1] != ORIGIN_VIEWER for p in COMPONENTS + [GROVE]),
                     POLL_TIMEOUT_S)
-        check(ok, "Load + Draw Below sets the island and clears the states below it (got %r, %r)" % (draw(ISLAND), [draw(p) for p in COMPONENTS + [GROVE]]))
+        check(ok, "Geometry (Load Payloads) Below sets the island and clears the states below it (got %r, %r)" % (draw(ISLAND), [draw(p) for p in COMPONENTS + [GROVE]]))
         ok = yield ("until", all_loaded(SUBCOMPONENTS), POLL_TIMEOUT_S)
-        check(ok, "Load + Draw on the island loads the payloads below it (states %r)" % ([state(p) for p in SUBCOMPONENTS],))
+        check(ok, "Geometry (Load Payloads) on the island loads the payloads below it (states %r)" % ([state(p) for p in SUBCOMPONENTS],))
         shot("scene-graph-bulk-load-and-draw-below.png")
 
         # A bound bulk shortcut, pressed in the tree, runs in its own scope.

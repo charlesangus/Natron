@@ -122,9 +122,10 @@ public:
         .description = "Reorder the points and primitives of the geometry: by vertex order, "
                        "randomly, along a vector, by distance to a point, by an attribute, "
                        "reversed or shifted. Attributes and groups move with their elements.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSort.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

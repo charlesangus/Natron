@@ -26,6 +26,7 @@
 #include "AbortableRenderInfo.h"
 
 #include <atomic>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -52,7 +53,15 @@ struct AbortableRenderInfoPrivate {
     U64 sequence;
     std::atomic<bool> superseded;
     std::atomic<bool> acceptsRefinement;
+    std::atomic<bool> playbackFrame;
     std::atomic<bool> refining;
+    // Under refiningSourcesMutex: each source's sample counts, and per effect whether its output was found refining
+    // with the generation of refiningSources it was found under. A source only ever joins, so an answer of true holds
+    // for good and one of false until the generation moves.
+    mutable QMutex refiningSourcesMutex;
+    std::map<const Node*, std::pair<int, int>> refiningSources;
+    unsigned refiningGeneration;
+    mutable std::map<const EffectInstance*, std::pair<bool, unsigned>> refiningOutputs;
     mutable QMutex threadsMutex;
     ThreadSet threadsForThisRender;
     QMutex keptAliveMutex;
@@ -66,7 +75,12 @@ struct AbortableRenderInfoPrivate {
         , sequence(++s_latestRenderSequence)
         , superseded(false)
         , acceptsRefinement(false)
+        , playbackFrame(false)
         , refining(false)
+        , refiningSourcesMutex()
+        , refiningSources()
+        , refiningGeneration(0)
+        , refiningOutputs()
         , threadsMutex()
         , threadsForThisRender()
         , keptAliveMutex()
@@ -141,8 +155,31 @@ AbortableRenderInfo::acceptsRefinement() const
 }
 
 void
-AbortableRenderInfo::markRefining()
+AbortableRenderInfo::setPlaybackFrame()
 {
+    _imp->playbackFrame.store(true);
+}
+
+bool
+AbortableRenderInfo::isPlaybackFrame() const
+{
+    return _imp->playbackFrame.load();
+}
+
+void
+AbortableRenderInfo::markRefining(const Node* source,
+                                  int samples,
+                                  int targetSamples)
+{
+    if (source) {
+        QMutexLocker k(&_imp->refiningSourcesMutex);
+        const std::pair<std::map<const Node*, std::pair<int, int>>::iterator, bool> added = _imp->refiningSources.insert(std::make_pair(source, std::make_pair(samples, targetSamples)));
+        if (added.second) {
+            ++_imp->refiningGeneration;
+        } else {
+            added.first->second = std::make_pair(samples, targetSamples);
+        }
+    }
     _imp->refining.store(true);
 }
 
@@ -150,6 +187,97 @@ bool
 AbortableRenderInfo::isRefining() const
 {
     return _imp->refining.load();
+}
+
+bool
+AbortableRenderInfo::isRefiningSource(const Node* node) const
+{
+    if (!_imp->refining.load() || !node) {
+        return false;
+    }
+    QMutexLocker k(&_imp->refiningSourcesMutex);
+
+    return _imp->refiningSources.count(node) > 0;
+}
+
+bool
+AbortableRenderInfo::refiningSamples(const Node* node,
+                                     int* samples,
+                                     int* targetSamples) const
+{
+    if (!_imp->refining.load() || !node) {
+        return false;
+    }
+    QMutexLocker k(&_imp->refiningSourcesMutex);
+    const std::map<const Node*, std::pair<int, int>>::const_iterator found = _imp->refiningSources.find(node);
+    if (found == _imp->refiningSources.end()) {
+        return false;
+    }
+    *samples = found->second.first;
+    *targetSamples = found->second.second;
+
+    return true;
+}
+
+bool
+AbortableRenderInfo::isRefiningOutputOf(const EffectInstance* effect) const
+{
+    if (!_imp->refining.load() || !effect) {
+        return false;
+    }
+    // Each effect's renderRoI() asks once its inputs have asked, so the walk mostly stops at an input already answered
+    // rather than going over the whole graph upstream on every node of every pass. The mutex is not held across
+    // getInput(), which takes the node's own locks.
+    unsigned generation = 0;
+    {
+        QMutexLocker k(&_imp->refiningSourcesMutex);
+        generation = _imp->refiningGeneration;
+    }
+    const auto known = [this, generation](const EffectInstance* current, bool* refining) {
+        QMutexLocker k(&_imp->refiningSourcesMutex);
+        if (_imp->refiningSources.count(current->getNode().get())) {
+            *refining = true;
+
+            return true;
+        }
+        const std::map<const EffectInstance*, std::pair<bool, unsigned>>::const_iterator found = _imp->refiningOutputs.find(current);
+        if ((found == _imp->refiningOutputs.end()) || (!found->second.first && (found->second.second != generation))) {
+            return false;
+        }
+        *refining = found->second.first;
+
+        return true;
+    };
+    bool refining = false;
+    std::set<const EffectInstance*> visited;
+    std::vector<const EffectInstance*> pending(1, effect);
+    while (!pending.empty() && !refining) {
+        const EffectInstance* current = pending.back();
+        pending.pop_back();
+        if (!visited.insert(current).second) {
+            continue;
+        }
+        bool answer = false;
+        if (known(current, &answer)) {
+            refining = answer;
+            continue;
+        }
+        const int inputs = current->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            const EffectInstancePtr input = current->getInput(i);
+            if (input) {
+                pending.push_back(input.get());
+            }
+        }
+    }
+    {
+        QMutexLocker k(&_imp->refiningSourcesMutex);
+        if (refining || (generation == _imp->refiningGeneration)) {
+            _imp->refiningOutputs[effect] = std::make_pair(refining, generation);
+        }
+    }
+
+    return refining;
 }
 
 bool

@@ -148,9 +148,10 @@ public:
         .description = "Set or combine attributes with procedural noise sampled at each element's "
                        "position: Perlin, Simplex, Worley or Curl, optionally as a fractal sum of "
                        "octaves and animated over time.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoAttribNoise.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

@@ -65,6 +65,72 @@ public typealias FloatTable = DeviceTable<float, 4>;
 public typealias IntTable = DeviceTable<int, 4>;
 public typealias UintTable = DeviceTable<uint, 4>;
 public typealias GeometryTable = DeviceTable<GeometryRecord, 4>;
+// The texel table in 8-byte units: a half-float RGBA texel is one, packed r and g in x and b and a in y, and a float
+// RGBA texel two, its words in order. Units are read whole rather than as the float4 a float image's texel is,
+// which would need 16-byte alignment a float image after a half one does not have.
+public typealias TexelTable = DeviceTable<uint2, 8>;
+
+// The levels word of an image record: kImageFloatTexels for an image stored float, the levels in kImageLevels.
+// kKernelImageFloatTexels and kKernelImageLevels in UtilityKernels.h mirror these.
+public static const uint kImageFloatTexels = 0x80000000u;
+public static const uint kImageLevels = 0xffffu;
+
+// The half-float h as float, exactly. Done in integers rather than with f16tof32 so that every device and the C++
+// build agree on every half, subnormals included, which a device may flush.
+public float halfToFloat(uint h)
+{
+    const uint exponent = (h >> 10) & 0x1fu;
+    const uint mantissa = h & 0x3ffu;
+    // A subnormal half is mantissa times 2^-24, a normal float.
+    const float magnitude = exponent == 0u ? float(mantissa) * 5.9604644775390625e-8
+                                           : asfloat(((exponent == 31u ? 255u : exponent + 112u) << 23) | (mantissa << 13));
+
+    return asfloat(asuint(magnitude) | ((h & 0x8000u) << 16));
+}
+
+// v rounded to the nearest half-float, ties to even, bit for bit as the host's GfHalf rounds it, so that a mip built
+// on a device is the one built on the host.
+public uint floatToHalf(float v)
+{
+    const uint bits = asuint(v);
+    const uint sign = (bits >> 16) & 0x8000u;
+    int exponent = int((bits >> 23) & 0xffu) - 112;
+    uint mantissa = bits & 0x7fffffu;
+
+    if (exponent <= 0) {
+        if (exponent < -10)
+            return sign;
+        mantissa |= 0x800000u;
+        const uint shift = uint(14 - exponent);
+        const uint below = (1u << (shift - 1u)) - 1u;
+        const uint odd = (mantissa >> shift) & 1u;
+        return sign | ((mantissa + below + odd) >> shift);
+    }
+    if (exponent == 143) {
+        if (mantissa == 0u)
+            return sign | 0x7c00u;
+        mantissa >>= 13;
+        return sign | 0x7c00u | mantissa | (mantissa == 0u ? 1u : 0u);
+    }
+    mantissa = mantissa + 0xfffu + ((mantissa >> 13) & 1u);
+    if ((mantissa & 0x800000u) != 0u) {
+        mantissa = 0u;
+        exponent += 1;
+    }
+    if (exponent > 30)
+        return sign | 0x7c00u;
+    return sign | (uint(exponent) << 10) | (mantissa >> 13);
+}
+
+public float4 unpackHalfTexel(uint2 packed)
+{
+    return float4(halfToFloat(packed.x & 0xffffu), halfToFloat(packed.x >> 16), halfToFloat(packed.y & 0xffffu), halfToFloat(packed.y >> 16));
+}
+
+public uint2 packHalfTexel(float4 v)
+{
+    return uint2(floatToHalf(v.x) | (floatToHalf(v.y) << 16), floatToHalf(v.z) | (floatToHalf(v.w) << 16));
+}
 
 // The slots of the table address buffers ShadeSurface and ResolveHits bind; KernelTableSlot in
 // UtilityKernels.h mirrors these.

@@ -247,7 +247,7 @@ renderTile(const WavefrontFrame& frame,
 
     params.aovs = dataAovs;
     params.aovLayout[1] = lightGroups;
-    params.aovLayout[3] = deepIds ? 1u : 0u;
+    params.deep[2] = deepIds ? 1u : 0u;
     params.aovLayout[2] = groupPlanes.empty() ? kKernelNoLightGroup : groupPlanes.back();
     buffers.aovOut = aovOut.empty() ? nullptr : aovOut.data();
     buffers.cameraRows = cameraRows.data();

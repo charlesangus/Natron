@@ -271,7 +271,7 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
     // The tile's own scan of the continuations tells which paths go on, so the flags are not read.
     std::vector<std::uint32_t> liveBounces(continues ? params.bounce[1] : 0);
     const std::array<KernelTableAddress, eKernelTableCount> addresses = tableAddresses(buffers);
-    const std::size_t aovFloats = static_cast<std::size_t>(params.aovLayout[0]) * (kernelDataAovFloats(params.aovs) + 3 * params.aovLayout[1] + (params.aovLayout[3] != 0 ? 2 : 0));
+    const std::size_t aovFloats = static_cast<std::size_t>(params.aovLayout[0]) * (kernelDataAovFloats(params.aovs) + 3 * params.aovLayout[1] + (params.deep[2] != 0 ? 2 : 0));
     const bool splits = buffers.shadowLobes && ((params.aovs & kKernelLightingAovs) != 0 || params.aovLayout[1] != 0);
     ShadeSurfaceGlobals globals {
         { buffers.rays, count * kKernelRayArrays },

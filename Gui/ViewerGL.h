@@ -186,6 +186,8 @@ public:
                                             bool isFirstTile,
                                             TexturePtr* texture) OVERRIDE FINAL;
     virtual void setDisplayedEdgeMode(int textureIndex, EdgeMode mode) OVERRIDE FINAL;
+    virtual void setRefinementOverlay(int textureIndex, int samples, int targetSamples, bool paused) OVERRIDE FINAL;
+    virtual void setRefinementPaused(int textureIndex, bool paused) OVERRIDE FINAL;
     virtual void endTransferBufferFromRAMToGPU(int textureIndex,
                                                const TexturePtr& texture,
                                                const ImagePtr& image,
@@ -704,6 +706,9 @@ private:
      *@brief Draws the persistent message if it is on.
      **/
     void drawPersistentMessage();
+
+    // The height in widget pixels of the banner drawPersistentMessage() draws for the messages held.
+    double persistentMessageBannerHeight() const;
 
     bool isNearByUserRoITopEdge(const RectD & roi,
                                 const QPointF & zoomPos,

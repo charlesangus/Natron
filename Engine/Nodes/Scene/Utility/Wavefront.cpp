@@ -221,7 +221,7 @@ wavefrontAppendDomeCdf(const UtilityTextureImage& image,
                        std::uint32_t* width,
                        std::uint32_t* height)
 {
-    if (image.width <= 0 || image.height <= 0 || image.texels.size() < static_cast<std::size_t>(image.width) * image.height) {
+    if (image.width <= 0 || image.height <= 0 || image.texelCount() < static_cast<std::size_t>(image.width) * image.height) {
         return false;
     }
 
@@ -250,7 +250,7 @@ wavefrontAppendDomeCdf(const UtilityTextureImage& image,
 
             for (int ty = texelRows.first; ty < texelRows.second; ++ty) {
                 for (int tx = texelColumns.first; tx < texelColumns.second; ++tx) {
-                    const GfVec4f& t = image.texels[static_cast<std::size_t>(ty) * image.width + tx];
+                    const GfVec4f t = image.texel(static_cast<std::size_t>(ty) * image.width + tx);
 
                     luminance += 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
                 }
@@ -829,6 +829,32 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
 
     const auto halted = [stop]() { return stop && stop->load(std::memory_order_relaxed); };
 
+    // Loaded together up front, so the bindings below, made in table order, only look them up.
+    if (snapshot.textures) {
+        std::set<UtilityTexturePool::Key> wanted;
+        const auto want = [&wanted](const UtilityTextureRef& ref) {
+            if (!ref.asset.empty()) {
+                wanted.insert(UtilityTexturePool::Key(ref.asset, static_cast<int>(ref.colorSpace)));
+            }
+        };
+
+        for (const auto& entry : snapshot.materials) {
+            if (entry.second) {
+                for (const UtilityTextureRef& ref : entry.second->textureRefs) {
+                    want(ref);
+                }
+            }
+        }
+        for (const auto& entry : snapshot.lights) {
+            if (entry.second && entry.second->type == UtilityLightDesc::eTypeDome) {
+                want(entry.second->domeTexture);
+            }
+        }
+        if (!snapshot.textures->prefetch(wanted, stop)) {
+            return false;
+        }
+    }
+
     addMaterial(UtilityMaterialDesc::fallback());
     for (const auto& entry : snapshot.materials) {
         if (halted()) {
@@ -1165,8 +1191,8 @@ WavefrontShadeTables::buffers() const
     buffers.textureBindingCount = _textureBindings.size();
     buffers.images = _images.data();
     buffers.imageCount = _images.size() / 4;
-    buffers.texels = reinterpret_cast<const float*>(_texels.data());
-    buffers.texelCount = _texels.size();
+    buffers.texels = _texelsOnDevice ? nullptr : _texels.data();
+    buffers.texelBytes = _texelsOnDevice ? _texelTotal * kTexelUnitBytes : _texels.size();
     buffers.projections = _projections.data();
     buffers.projectionCount = _projections.size();
     buffers.points = reinterpret_cast<const float*>(_points.data());
@@ -1217,43 +1243,141 @@ WavefrontShadeTables::lightGroups() const
     return _lightGroups;
 }
 
+namespace {
+bool
+sameTexelSize(const WavefrontShadeTables::TexelSlot& a,
+              const WavefrontShadeTables::TexelSlot& b)
+{
+    if (!a.image || !b.image) {
+        return !a.image && !b.image;
+    }
+
+    return a.image->width == b.image->width && a.image->height == b.image->height && a.image->storesFloat == b.image->storesFloat && a.offset == b.offset;
+}
+
+// Copies count bytes to texels from offset, appending those past its end. Returns false when stop ended it.
+bool
+copyTexels(const unsigned char* from,
+           std::size_t count,
+           std::vector<unsigned char>* texels,
+           std::size_t offset,
+           const std::atomic<bool>* stop)
+{
+    const std::size_t chunkBytes = kCopyChunk * sizeof(GfVec4f);
+
+    for (std::size_t first = 0; first < count; first += chunkBytes) {
+        if (stop && stop->load(std::memory_order_relaxed)) {
+            return false;
+        }
+
+        const std::size_t chunk = std::min(chunkBytes, count - first);
+
+        if (offset + first == texels->size()) {
+            texels->insert(texels->end(), from + first, from + first + chunk);
+        } else {
+            std::memcpy(texels->data() + offset + first, from + first, chunk);
+        }
+    }
+
+    return true;
+}
+} // anon namespace
+
+const std::vector<WavefrontShadeTables::TexelSlot>&
+WavefrontShadeTables::texelSlots() const
+{
+    return _texelSlots;
+}
+
+void
+WavefrontShadeTables::setTexelsOnDevice(bool onDevice)
+{
+    if (onDevice != _texelsOnDevice) {
+        _texelsOnDevice = onDevice;
+        _texelsComplete = false;
+    }
+}
+
 // The texels go to the device as one table it reads through its address, so no binding limit bounds it and
 // every image keeps all of its levels.
 bool
 WavefrontShadeTables::buildTexels(const std::atomic<bool>* stop)
 {
+    const utilityProfile::Scope timed(utilityProfile::Stage::TexelPack);
+    std::vector<TexelSlot> slots;
     std::size_t total = 0;
 
     for (const UtilityTextureAssetConstPtr& asset : _textureAssets) {
         for (const UtilityTextureImageConstPtr& tile : asset->tiles) {
-            total += tile ? tile->texels.size() : 0;
+            TexelSlot slot;
+
+            slot.image = tile;
+            slot.offset = total;
+            slot.count = tile ? utilityMipChainTexels(tile->width, tile->height) * (tile->storesFloat ? 2 : 1) : 0;
+            total += slot.count;
+            slots.push_back(slot);
         }
     }
 
+    bool sameLayout = slots.size() == _texelSlots.size() && total == _texelTotal;
+
+    for (std::size_t i = 0; sameLayout && i < slots.size(); ++i) {
+        sameLayout = sameTexelSize(slots[i], _texelSlots[i]);
+    }
     _texelsComplete = false;
+    _texelSlots.swap(slots);
+    _texelTotal = total;
     _images.clear();
-    _texels.clear();
-    _texels.reserve(total);
-    for (const UtilityTextureAssetConstPtr& asset : _textureAssets) {
-        for (const UtilityTextureImageConstPtr& tile : asset->tiles) {
-            if (!tile) {
-                _images.insert(_images.end(), { 0u, 0u, 0u, 0u });
-                continue;
-            }
+    for (const TexelSlot& slot : _texelSlots) {
+        if (!slot.image) {
+            _images.insert(_images.end(), { 0u, 0u, 0u, 0u });
+        } else {
+            const std::uint32_t levels = static_cast<std::uint32_t>(utilityMipLevels(slot.image->width, slot.image->height)) | (slot.image->storesFloat ? kKernelImageFloatTexels : 0u);
 
-            const std::size_t count = tile->texels.size();
-
-            _images.insert(_images.end(), { static_cast<std::uint32_t>(tile->width), static_cast<std::uint32_t>(tile->height), static_cast<std::uint32_t>(tile->levels), static_cast<std::uint32_t>(_texels.size()) });
-            for (std::size_t first = 0; first < count; first += kCopyChunk) {
-                if (stop && stop->load(std::memory_order_relaxed)) {
-                    return false;
-                }
-
-                const auto from = tile->texels.begin() + static_cast<std::ptrdiff_t>(first);
-
-                _texels.insert(_texels.end(), from, from + static_cast<std::ptrdiff_t>(std::min(kCopyChunk, count - first)));
-            }
+            _images.insert(_images.end(), { static_cast<std::uint32_t>(slot.image->width), static_cast<std::uint32_t>(slot.image->height), levels, static_cast<std::uint32_t>(slot.offset) });
         }
+    }
+    if (_texelsOnDevice) {
+        std::vector<unsigned char>().swap(_texels);
+        _packedSerials.clear();
+        ++_texelVersion;
+        _texelsComplete = true;
+
+        return true;
+    }
+
+    // A slot keeps its texels while its image is the one they came from, so changing one texture recopies that
+    // texture alone; any change of size or of the set of images repacks the whole table.
+    const std::size_t totalBytes = total * kTexelUnitBytes;
+
+    if (!sameLayout || _texels.size() != totalBytes || _packedSerials.size() != _texelSlots.size()) {
+        _texels.clear();
+        _texels.reserve(totalBytes);
+        _packedSerials.assign(_texelSlots.size(), 0);
+    }
+
+    const bool repacking = _texels.size() != totalBytes;
+
+    for (std::size_t i = 0; i < _texelSlots.size(); ++i) {
+        const UtilityTextureImageConstPtr& image = _texelSlots[i].image;
+
+        if (!image || (!repacking && image->serial != 0 && image->serial == _packedSerials[i])) {
+            continue;
+        }
+
+        const std::size_t base = image->texelCount() * image->texelBytes();
+        const unsigned char* mips = image->mips(stop);
+
+        _packedSerials[i] = 0;
+        if (!mips) {
+            return false;
+        }
+        const std::size_t offset = _texelSlots[i].offset * kTexelUnitBytes;
+
+        if (!copyTexels(image->fullLevel(), base, &_texels, offset, stop) || !copyTexels(mips, _texelSlots[i].count * kTexelUnitBytes - base, &_texels, offset + base, stop)) {
+            return false;
+        }
+        _packedSerials[i] = image->serial;
     }
     ++_texelVersion;
     _texelsComplete = true;
@@ -1957,6 +2081,35 @@ WavefrontExecutor::shutterSnapshot(const UtilityScene::Snapshot& snapshot,
 }
 
 bool
+WavefrontExecutor::renderPasses(const UtilityScene::Snapshot& snapshot,
+                                const WavefrontFrame& frame,
+                                const WavefrontPasses& passes,
+                                WavefrontFilm& film,
+                                const std::atomic<bool>& stop,
+                                int threads)
+{
+    WavefrontFrame pass = frame;
+
+    for (int i = 0; i < passes.count; ++i) {
+        const utilityProfile::Pass timedPass;
+
+        passes.frameAt(i, pass);
+        {
+            const utilityProfile::Scope timed(utilityProfile::Stage::PassRender);
+
+            if (!render(snapshot, pass, film, stop, threads)) {
+                return false;
+            }
+        }
+        if (!passes.drawn(i)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 wavefrontDrawSamples(WavefrontExecutor& executor,
                      const UtilityScene::Snapshot& snapshot,
                      const WavefrontFrame& frame,
@@ -1983,16 +2136,25 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
 
     drawn.motionCameras = wavefrontMotionCameras(frame, motion);
     // The film is shown only what the device has finished.
-    const auto passDrawn = [&executor, &film, &stop](bool last) -> bool {
-        if ((film.showsNextPass() || last) && !executor.finishPasses(stop)) {
-            return false;
+    const auto passDrawn = [&executor, &film, &stop, &progress](int i, int count) -> bool {
+        {
+            const utilityProfile::Scope timed(utilityProfile::Stage::PassDrawn);
+
+            if ((film.showsNextPass() || (i + 1 == count)) && !executor.finishPasses(stop)) {
+                return false;
+            }
+            film.passDrawn();
         }
-        film.passDrawn();
+        if (progress) {
+            progress(static_cast<std::size_t>(i) + 1);
+        }
 
         return true;
     };
 
     drawn.passesMayRun = true;
+
+    WavefrontPasses passes;
 
     if (unwrapping) {
         std::string error;
@@ -2006,47 +2168,35 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
         }
         drawn.unwrap = unwrap;
     } else if (frame.raster) {
-        const int passes = std::max(1, frame.rasterSamples);
-
-        for (int i = 0; i < passes; ++i) {
-            const utilityProfile::Pass timedPass;
-            WavefrontRasterPass pass = wavefrontRasterPass(frame.sampling, i, passes);
+        passes.count = std::max(1, frame.rasterSamples);
+        passes.frameAt = [&frame, &drawn, &motion, count = passes.count](int i, WavefrontFrame& atPass) {
+            const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
+            WavefrontRasterPass pass = wavefrontRasterPass(frame.sampling, i, count);
 
             if (!motion.isOpen()) {
                 pass.time = 0.5f;
             }
-
-            WavefrontFrame atPass = motion.isOpen() ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
-
+            atPass = motion.isOpen() ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
             atPass.rasterPass = pass;
             atPass.cameraSteps.clear();
             atPass.passesMayRun = true;
-            if (!executor.render(scene, atPass, film, stop, threads) || !passDrawn(i + 1 == passes)) {
-                return false;
-            }
-            if (progress) {
-                progress(static_cast<std::size_t>(i) + 1);
-            }
-        }
-        film.frameDrawn();
-
-        return true;
+        };
     } else {
+        const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
+
         drawn.cameraSteps = wavefrontCameraSteps(frame, motion);
     }
-
-    const int samples = std::max(1, frame.sampling.samplesPerPixel());
-
-    for (int i = 0; i < samples; ++i) {
-        const utilityProfile::Pass timedPass;
-
-        drawn.sampling.sampleIndex = i;
-        if (!executor.render(scene, drawn, film, stop, threads) || !passDrawn(i + 1 == samples)) {
-            return false;
-        }
-        if (progress) {
-            progress(static_cast<std::size_t>(i) + 1);
-        }
+    if (!passes.frameAt) {
+        passes.count = std::max(1, frame.sampling.samplesPerPixel());
+        passes.frameAt = [](int i, WavefrontFrame& pass) {
+            pass.sampling.sampleIndex = i;
+        };
+    }
+    passes.drawn = [&passDrawn, count = passes.count](int i) -> bool {
+        return passDrawn(i, count);
+    };
+    if (!executor.renderPasses(scene, drawn, passes, film, stop, threads)) {
+        return false;
     }
     film.frameDrawn();
 

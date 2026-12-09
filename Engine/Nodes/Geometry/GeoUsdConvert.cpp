@@ -87,8 +87,6 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
 
-typedef std::unordered_map<SdfPath, VtValue, SdfPath::Hash> GeoUsdValueMap;
-
 namespace {
 
 struct Tokens {
@@ -1054,6 +1052,99 @@ hashPages(Hash64& h,
     }
 }
 
+// Exact byte equality, so that a value built from either page is the same to the bit.
+bool
+samePageContent(const GeoPageConstPtr& a,
+                const GeoPageConstPtr& b)
+{
+    if (a == b) {
+        return true;
+    }
+    if (!a || !b || (a->elementBytes() != b->elementBytes())) {
+        return false;
+    }
+    if (a->isConstant() == b->isConstant()) {
+        return std::memcmp(a->data(), b->data(), a->storedBytes()) == 0;
+    }
+    const GeoPage& constant = a->isConstant() ? *a : *b;
+    const GeoPage& dense = a->isConstant() ? *b : *a;
+    for (std::size_t i = 0; i < kGeoPageSize; ++i) {
+        if (std::memcmp(dense.element(i), constant.data(), constant.elementBytes()) != 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+samePagesAt(const GeoPagedColumn& a,
+            const GeoPagedColumn& b,
+            const std::vector<std::size_t>& pages)
+{
+    if (&a == &b) {
+        return true;
+    }
+    for (std::size_t p : pages) {
+        const bool inA = p < a.pageCount();
+        if (inA != (p < b.pageCount())) {
+            return false;
+        }
+        if (inA && !samePageContent(a.page(p), b.page(p))) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// What hashPages() hashes of @p a and @p b is equal, compared rather than hashed.
+bool
+samePagesAt(const GeoAttribute& a,
+            const GeoAttribute& b,
+            const std::vector<std::size_t>& pages)
+{
+    if (&a == &b) {
+        return true;
+    }
+    if ((a.storage() != b.storage()) || (a.tupleSize() != b.tupleSize()) || (a.typeInfo() != b.typeInfo()) || (a.isArray() != b.isArray())) {
+        return false;
+    }
+    if (a.storage() == eGeoStorageString || a.storage() == eGeoStorageDict || a.isArray()) {
+        return a.contentHash() == b.contentHash();
+    }
+
+    return samePagesAt(a.values(), b.values(), pages);
+}
+
+bool
+sameColumn(const GeoAttribute& a,
+           const GeoAttribute& b)
+{
+    if (&a == &b) {
+        return true;
+    }
+    const GeoPagedColumn& ca = a.values();
+    const GeoPagedColumn& cb = b.values();
+    if ((ca.size() != cb.size()) || (ca.pageCount() != cb.pageCount()) || (ca.elementBytes() != cb.elementBytes())) {
+        return false;
+    }
+    for (std::size_t p = 0; p < ca.pageCount(); ++p) {
+        if (!samePageContent(ca.page(p), cb.page(p))) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+sameGroup(const GeoElementGroup* a,
+          const GeoElementGroup* b)
+{
+    return (a == b) || (a && b && (a->contentHash() == b->contentHash()));
+}
+
 // Raw component storage for one attribute over @p offsets, 8-byte aligned.
 std::vector<std::uint64_t>
 gatherComponents(const GeoAttribute& a,
@@ -1480,6 +1571,19 @@ uniformDict(const GeoAttribute& a,
 
 } // namespace
 
+float
+geoUsdWidthPadding(const VtValue& widths)
+{
+    float widest = 0.f;
+    if (widths.IsHolding<VtFloatArray>()) {
+        for (const float width : widths.UncheckedGet<VtFloatArray>()) {
+            widest = std::max(widest, width);
+        }
+    }
+
+    return 0.5f * widest;
+}
+
 GfMatrix4d
 geoUsdMatrix(const GeoMatrix4& m)
 {
@@ -1496,7 +1600,7 @@ geoUsdMatrix(const GeoMatrix4& m)
 namespace {
 
 // The volume files of @p source and of the packed geometry inside it not in @p visited yet, grouped
-// into volumes as GeoUsdConvert groups them.
+// into volumes as GeoUsdConvert groups them; @p nested for packed geometry, as build() takes it.
 bool
 ensureVolumeFilesOf(const GeoDetail& source,
                     const GeoUsdConvertOptions& options,
@@ -1625,6 +1729,8 @@ struct GeoUsdConvert::PropertyPlan {
     const GeoUsdType* type = nullptr;
     bool toTexCoord2 = false;
     bool toFloat32 = false;
+    // pscale is a radius and widths a diameter.
+    bool radiusToWidth = false;
     bool dictJson = false;
     VtValue staticDefault;
     bool relationship = false;
@@ -1789,6 +1895,25 @@ struct GeoUsdConvert::Partition {
     mutable std::shared_ptr<const GeoUsdValueMap> values;
     mutable bool hasSignature = false;
     mutable U64 signature = 0;
+    mutable bool hasStructure = false;
+    mutable U64 structure = 0;
+    mutable std::shared_ptr<const PartitionPages> pages;
+    // A mesh's points in USD point order, kept so that a rebuild with the same topology skips the sort.
+    mutable std::shared_ptr<const std::vector<std::size_t>> meshPoints;
+    // Values of the predecessor that the next build takes instead of rebuilding them.
+    mutable std::shared_ptr<const GeoUsdValueMap> carried;
+};
+
+// The pages of each attribute class the partition reads.
+struct GeoUsdConvert::PartitionPages {
+    std::vector<std::size_t> primitives;
+    std::vector<std::size_t> vertices;
+    std::vector<std::size_t> points;
+
+    bool operator==(const PartitionPages& other) const
+    {
+        return primitives == other.primitives && vertices == other.vertices && points == other.points;
+    }
 };
 
 GeoUsdConvert::GeoUsdConvert(GeoDetailConstPtr detail,
@@ -1906,6 +2031,7 @@ GeoUsdConvert::build(bool nested)
     std::set<SdfPath> fromUsd;
     bool warnedBadUSDPath = false;
     const GeoAttribute* primitiveSource = usdSourceAttribute(d, eGeoAttribClassPrimitive);
+    bool warnedNestedUSD = false;
     const GeoAttribute* instancerPathAttribute = d.findAttribute(eGeoAttribClassPrimitive, kGeoUsdInstancerPathAttr);
     if (instancerPathAttribute && (instancerPathAttribute->storage() != eGeoStorageString || instancerPathAttribute->tupleSize() != 1 || instancerPathAttribute->isArray())) {
         instancerPathAttribute = nullptr;
@@ -1969,6 +2095,15 @@ GeoUsdConvert::build(bool nested)
                 if (!warnedBadUSDPath) {
                     _warnings.push_back("A packed USD primitive has no valid source path; it is not exported");
                     warnedBadUSDPath = true;
+                }
+
+                return;
+            }
+            // An over of an input prim has no place inside a prototype.
+            if (nested) {
+                if (!warnedNestedUSD) {
+                    _warnings.push_back("A packed USD primitive inside packed geometry is not exported");
+                    warnedNestedUSD = true;
                 }
 
                 return;
@@ -2582,6 +2717,14 @@ GeoUsdConvert::ensurePrim(const SdfPath& path,
 
         return e;
     }
+    // Only a prototype's top prim lacks a parent spec; walking up from a path outside it would
+    // never reach a spec and recurse without end. Such a spec would also sit outside the
+    // prototype, where the copy into the parent convert could land it on one of the parent's own.
+    if (!path.HasPrefix(_topPath)) {
+        _warnings.push_back("The prim " + path.GetString() + " lies outside " + _topPath.GetString() + ", so it is not exported");
+
+        return scratchSpec();
+    }
     const SdfPath parent = path.GetParentPath();
     SpecEntry& parentEntry = ensurePrim(parent, parentSpecifier(specifier, parent), TfToken());
     parentEntry.primChildren.push_back(path.GetNameToken());
@@ -2660,9 +2803,20 @@ GeoUsdConvert::authorKinds()
 }
 
 GeoUsdConvert::SpecEntry&
+GeoUsdConvert::scratchSpec()
+{
+    _scratch = std::make_unique<SpecEntry>();
+
+    return *_scratch;
+}
+
+GeoUsdConvert::SpecEntry&
 GeoUsdConvert::addProperty(const SdfPath& primPath,
                            const PropertyPlan& plan)
 {
+    if (!primPath.HasPrefix(_topPath)) {
+        return scratchSpec();
+    }
     _specs[primPath].properties.push_back(plan.name);
     SpecEntry e;
     if (plan.relationship) {
@@ -3057,11 +3211,10 @@ GeoUsdConvert::planProperties(Partition& p)
                 plan.typeName = n->Color3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoColour);
             } else if (!plan.custom && name == "pscale" && (f32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 1 && widthsAllowed) {
-                // Widths equal pscale with no factor of two, as common USD importers convert pscale.
                 plan.name = UsdGeomTokens->widths;
                 plan.typeName = n->FloatArray;
                 plan.type = findExportType(eGeoStorageFloat32, 1, eGeoTypeInfoNone);
-                plan.toFloat32 = !f32;
+                plan.radiusToWidth = true;
             } else {
                 plan.name = TfToken((plan.custom ? std::string() : std::string("primvars:")) + TfMakeValidIdentifier(name));
                 if (a.storage() == eGeoStorageDict) {
@@ -4302,6 +4455,33 @@ GeoUsdConvert::partitionPrimitives(std::size_t partition) const
     return _partitions.at(partition)->primitives;
 }
 
+const std::vector<std::size_t>&
+GeoUsdConvert::partitionPoints(std::size_t partition) const
+{
+    return _partitions.at(partition)->points;
+}
+
+const std::vector<std::shared_ptr<const GeoUsdConvert>>&
+GeoUsdConvert::partitionPrototypes(std::size_t partition) const
+{
+    return _partitions.at(partition)->prototypes;
+}
+
+float
+GeoUsdConvert::partitionWidthPadding(std::size_t partition) const
+{
+    const Partition& p = *_partitions.at(partition);
+    if ((p.kind != eGeoUsdPrimPoints) && !isCurveKind(p.kind)) {
+        return 0.f;
+    }
+    VtValue widths;
+    if (!field(p.path.AppendProperty(UsdGeomTokens->widths), SdfFieldKeys->Default, &widths)) {
+        return 0.f;
+    }
+
+    return geoUsdWidthPadding(widths);
+}
+
 GeoUsdPrimKindEnum
 GeoUsdConvert::partitionKind(std::size_t partition) const
 {
@@ -4341,44 +4521,118 @@ GeoUsdConvert::partitionSignature(std::size_t partition) const
     return s;
 }
 
+std::shared_ptr<const GeoUsdConvert::PartitionPages>
+GeoUsdConvert::partitionPages(const Partition& p) const
+{
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        if (p.pages) {
+            return p.pages;
+        }
+    }
+    const GeoDetail& d = *_detail;
+    std::vector<char> vertexMarks, pointMarks;
+    const auto mark = [](std::vector<char>& marks, std::size_t page) {
+        if (page >= marks.size()) {
+            marks.resize(page + 1, 0);
+        }
+        marks[page] = 1;
+    };
+    for (std::size_t off : p.points) {
+        mark(pointMarks, off >> kGeoPageBits);
+    }
+    for (std::size_t off : p.primitives) {
+        const GeoVertexRange r = d.primitiveVertices(GeoOffset(off));
+        if (r.count <= 0) {
+            continue;
+        }
+        const std::size_t last = std::size_t(r.start + r.count - 1) >> kGeoPageBits;
+        for (std::size_t page = std::size_t(r.start) >> kGeoPageBits; page <= last; ++page) {
+            mark(vertexMarks, page);
+        }
+        for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
+            mark(pointMarks, std::size_t(d.vertexPoint(v)) >> kGeoPageBits);
+        }
+    }
+    const auto marked = [](const std::vector<char>& marks) {
+        std::vector<std::size_t> out;
+        for (std::size_t i = 0; i < marks.size(); ++i) {
+            if (marks[i]) {
+                out.push_back(i);
+            }
+        }
+
+        return out;
+    };
+    auto pages = std::make_shared<PartitionPages>();
+    pages->primitives = pagesOf(p.primitives);
+    pages->vertices = marked(vertexMarks);
+    pages->points = marked(pointMarks);
+    std::lock_guard<std::mutex> lock(p.mutex);
+    if (!p.pages) {
+        p.pages = pages;
+    }
+
+    return p.pages;
+}
+
 U64
 GeoUsdConvert::computeSignature(const Partition& p) const
 {
+    const GeoDetail& d = *_detail;
+    const std::shared_ptr<const PartitionPages> pages = partitionPages(p);
+    Hash64 h;
+    h.append(structureSignature(p));
+    const GeoTopology& topo = d.topology();
+    hashPages(h, topo.primitiveTypeColumn(), pages->primitives);
+    hashPages(h, topo.primitiveVertexStartColumn(), pages->primitives);
+    hashPages(h, topo.primitiveVertexCountColumn(), pages->primitives);
+    hashPages(h, topo.vertexPointColumn(), pages->vertices);
+    const std::pair<GeoAttribClassEnum, const std::vector<std::size_t>*> classes[] = {
+        { eGeoAttribClassPoint, &pages->points },
+        { eGeoAttribClassVertex, &pages->vertices },
+        { eGeoAttribClassPrimitive, &pages->primitives },
+    };
+    for (const auto& [cls, classPages] : classes) {
+        for (std::size_t i = 0; i < d.attributeCount(cls); ++i) {
+            hashPages(h, d.attribute(cls, i), *classPages);
+        }
+        if (cls != eGeoAttribClassVertex) {
+            for (const std::string& g : d.groupNames(cls)) {
+                h.append(d.findGroup(cls, g)->contentHash());
+            }
+        }
+    }
+    for (std::size_t i = 0; i < d.attributeCount(eGeoAttribClassDetail); ++i) {
+        h.append(d.attribute(eGeoAttribClassDetail, i).contentHash());
+    }
+    h.computeHash();
+
+    return h.value();
+}
+
+U64
+GeoUsdConvert::structureSignature(const Partition& p) const
+{
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        if (p.hasStructure) {
+            return p.structure;
+        }
+    }
     const GeoDetail& d = *_detail;
     Hash64 h;
     h.append(U64(p.kind));
     h.append(U64(SdfPath::Hash()(p.path)));
     h.append(U64(p.primitives.size()));
     h.append(U64(p.points.size()));
-
-    std::vector<std::size_t> vertices;
-    std::vector<std::size_t> pointOffsets = p.points;
     for (std::size_t off : p.primitives) {
         h.append(U64(off));
-        const GeoVertexRange r = d.primitiveVertices(GeoOffset(off));
-        for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
-            vertices.push_back(std::size_t(v));
-            pointOffsets.push_back(std::size_t(d.vertexPoint(v)));
-        }
     }
     for (std::size_t off : p.points) {
         h.append(U64(off));
     }
-    const std::vector<std::size_t> primPages = pagesOf(p.primitives);
-    const std::vector<std::size_t> vertexPages = pagesOf(vertices);
-    const std::vector<std::size_t> pointPages = pagesOf(pointOffsets);
-
-    const GeoTopology& topo = d.topology();
-    hashPages(h, topo.primitiveTypeColumn(), primPages);
-    hashPages(h, topo.primitiveVertexStartColumn(), primPages);
-    hashPages(h, topo.primitiveVertexCountColumn(), primPages);
-    hashPages(h, topo.vertexPointColumn(), vertexPages);
-    const std::pair<GeoAttribClassEnum, const std::vector<std::size_t>*> classes[] = {
-        { eGeoAttribClassPoint, &pointPages },
-        { eGeoAttribClassVertex, &vertexPages },
-        { eGeoAttribClassPrimitive, &primPages },
-    };
-    for (const auto& [cls, pages] : classes) {
+    for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive }) {
         for (std::size_t i = 0; i < d.attributeCount(cls); ++i) {
             const GeoAttribute& a = d.attribute(cls, i);
             h.append(U64(std::hash<std::string>()(a.name())));
@@ -4386,22 +4640,13 @@ GeoUsdConvert::computeSignature(const Partition& p) const
             h.append(U64(a.tupleSize()));
             h.append(U64(a.typeInfo()));
             h.append(U64(a.isArray()));
-            hashPages(h, a, *pages);
         }
-        if (cls != eGeoAttribClassVertex) {
-            for (const std::string& g : d.groupNames(cls)) {
-                h.append(U64(std::hash<std::string>()(g)));
-                h.append(d.findGroup(cls, g)->contentHash());
-            }
+        for (const std::string& g : d.groupNames(cls)) {
+            h.append(U64(std::hash<std::string>()(g)));
         }
     }
     for (std::size_t i = 0; i < d.attributeCount(eGeoAttribClassDetail); ++i) {
-        const GeoAttribute& a = d.attribute(eGeoAttribClassDetail, i);
-        h.append(U64(std::hash<std::string>()(a.name())));
-        h.append(a.contentHash());
-    }
-    for (const std::string& g : d.groupNames(eGeoAttribClassVertex)) {
-        h.append(U64(std::hash<std::string>()(g)));
+        h.append(U64(std::hash<std::string>()(d.attribute(eGeoAttribClassDetail, i).name())));
     }
     for (const GeoDetailConstPtr& proto : p.prototypeDetails) {
         h.append(proto ? proto->contentHash() : U64(0));
@@ -4467,8 +4712,152 @@ GeoUsdConvert::computeSignature(const Partition& p) const
         h.append(U64(std::hash<std::string>()(name)));
     }
     h.computeHash();
+    std::lock_guard<std::mutex> lock(p.mutex);
+    p.structure = h.value();
+    p.hasStructure = true;
 
-    return h.value();
+    return p.structure;
+}
+
+bool
+GeoUsdConvert::samePagedInputs(const GeoUsdConvert& previous,
+                               const Partition& old,
+                               const Partition& p) const
+{
+    const GeoDetail& d = *_detail;
+    const GeoDetail& od = *previous._detail;
+    if (old.primitives != p.primitives || old.points != p.points) {
+        return false;
+    }
+    const std::shared_ptr<const PartitionPages> pages = partitionPages(p);
+    if (!(*previous.partitionPages(old) == *pages)) {
+        return false;
+    }
+    const GeoTopology& topo = d.topology();
+    const GeoTopology& oldTopo = od.topology();
+    if (!samePagesAt(oldTopo.primitiveTypeColumn(), topo.primitiveTypeColumn(), pages->primitives) || !samePagesAt(oldTopo.primitiveVertexStartColumn(), topo.primitiveVertexStartColumn(), pages->primitives) || !samePagesAt(oldTopo.primitiveVertexCountColumn(), topo.primitiveVertexCountColumn(), pages->primitives) || !samePagesAt(oldTopo.vertexPointColumn(), topo.vertexPointColumn(), pages->vertices)) {
+        return false;
+    }
+    const std::vector<std::size_t> detailPages { 0 };
+    const std::pair<GeoAttribClassEnum, const std::vector<std::size_t>*> classes[] = {
+        { eGeoAttribClassPoint, &pages->points },
+        { eGeoAttribClassVertex, &pages->vertices },
+        { eGeoAttribClassPrimitive, &pages->primitives },
+        { eGeoAttribClassDetail, &detailPages },
+    };
+    for (const auto& [cls, classPages] : classes) {
+        if (od.attributeCount(cls) != d.attributeCount(cls)) {
+            return false;
+        }
+        for (std::size_t i = 0; i < d.attributeCount(cls); ++i) {
+            if (!samePagesAt(od.attribute(cls, i), d.attribute(cls, i), *classPages)) {
+                return false;
+            }
+        }
+        if (cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) {
+            for (const std::string& g : d.groupNames(cls)) {
+                if (!sameGroup(od.findGroup(cls, g), d.findGroup(cls, g))) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+void
+GeoUsdConvert::carryUnchangedValues(const GeoUsdConvert& previous,
+                                    const Partition& old,
+                                    const GeoUsdValueMap& oldValues,
+                                    const Partition& p) const
+{
+    const GeoDetail& d = *_detail;
+    const GeoDetail& od = *previous._detail;
+    const std::shared_ptr<const PartitionPages> pages = partitionPages(p);
+    auto carried = std::make_shared<GeoUsdValueMap>();
+    const auto take = [&](const SdfPath& path) {
+        const auto it = oldValues.find(path);
+        if (it != oldValues.end()) {
+            carried->emplace(path, it->second);
+        }
+    };
+    take(p.path.AppendProperty(UsdGeomTokens->faceVertexIndices));
+    take(p.path.AppendProperty(UsdGeomTokens->faceVertexCounts));
+    take(p.path.AppendProperty(UsdGeomTokens->curveVertexCounts));
+    const bool samePositions = samePagesAt(od.position(), d.position(), pages->points);
+    if (samePositions) {
+        take(p.path.AppendProperty(UsdGeomTokens->points));
+    }
+    const std::vector<std::size_t> detailPages { 0 };
+    const auto pagesOfClass = [&](GeoAttribClassEnum cls) -> const std::vector<std::size_t>& {
+        switch (cls) {
+        case eGeoAttribClassPoint:
+            return pages->points;
+        case eGeoAttribClassVertex:
+            return pages->vertices;
+        case eGeoAttribClassPrimitive:
+            return pages->primitives;
+        case eGeoAttribClassDetail:
+            break;
+        }
+
+        return detailPages;
+    };
+    const auto samePlan = [](const PropertyPlan& a, const PropertyPlan& b) {
+        return a.typeName == b.typeName && a.variability == b.variability && a.interpolation == b.interpolation && a.elementSize == b.elementSize && a.source == b.source && a.cls == b.cls && a.attribute == b.attribute && a.type == b.type && a.toTexCoord2 == b.toTexCoord2 && a.toFloat32 == b.toFloat32 && a.radiusToWidth == b.radiusToWidth && a.dictJson == b.dictJson && a.staticDefault == b.staticDefault && a.relationship == b.relationship && a.targets == b.targets && a.asset == b.asset && a.boolean == b.boolean && a.indexed == b.indexed && a.isIndices == b.isIndices && a.defaultOnly == b.defaultOnly && a.firstOnly == b.firstOnly && a.singleValue == b.singleValue && a.custom == b.custom;
+    };
+    for (const PropertyPlan& plan : p.properties) {
+        const auto before = std::find_if(old.properties.begin(), old.properties.end(), [&](const PropertyPlan& o) {
+            return o.name == plan.name;
+        });
+        if (before == old.properties.end() || !samePlan(*before, plan)) {
+            continue;
+        }
+        const SdfPath path = p.path.AppendProperty(plan.name);
+        if (plan.source == eGeoUsdSourceGroup) {
+            if (sameGroup(od.findGroup(plan.cls, plan.attribute), d.findGroup(plan.cls, plan.attribute))) {
+                take(path);
+            }
+            continue;
+        }
+        if (plan.source != eGeoUsdSourceAttribute || plan.relationship || plan.isIndices) {
+            continue;
+        }
+        const GeoAttribute* a = od.findAttribute(plan.cls, plan.attribute);
+        const GeoAttribute* b = d.findAttribute(plan.cls, plan.attribute);
+        if (a && b && samePagesAt(*a, *b, pagesOfClass(plan.cls))) {
+            take(path);
+            take(p.path.AppendProperty(TfToken(plan.name.GetString() + ":indices")));
+        }
+    }
+    for (const auto& [name, groupName] : p.subsets) {
+        if (sameGroup(od.findGroup(eGeoAttribClassPrimitive, groupName), d.findGroup(eGeoAttribClassPrimitive, groupName))) {
+            take(p.path.AppendChild(name).AppendProperty(UsdGeomTokens->indices));
+        }
+    }
+    // Points and curves pad their extent by their widest width.
+    bool sameWidths = true;
+    if (p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind)) {
+        for (const PropertyPlan& plan : p.properties) {
+            if (plan.name == UsdGeomTokens->widths && plan.source == eGeoUsdSourceAttribute && !carried->count(p.path.AppendProperty(plan.name))) {
+                sameWidths = false;
+            }
+        }
+    }
+    if (samePositions && sameWidths) {
+        take(p.path.AppendProperty(UsdGeomTokens->extent));
+    }
+    std::shared_ptr<const std::vector<std::size_t>> meshPoints;
+    {
+        std::lock_guard<std::mutex> lock(old.mutex);
+        meshPoints = old.meshPoints;
+    }
+    std::lock_guard<std::mutex> lock(p.mutex);
+    p.carried = carried;
+    if (!p.meshPoints) {
+        p.meshPoints = meshPoints;
+    }
 }
 
 std::size_t
@@ -4477,6 +4866,16 @@ GeoUsdConvert::adoptUnchangedPartitions(const GeoUsdConvert& previous)
     std::map<SdfPath, std::size_t> before;
     for (std::size_t i = 0; i < previous._partitions.size(); ++i) {
         before.emplace(previous._partitions[i]->path, i);
+    }
+    // Compared once for all partitions: with the same topology, a partition over the same
+    // primitives and points reads the same pages and USD points as its predecessor.
+    bool sameTopology = true;
+    {
+        const std::array<const GeoAttribute*, 5> now = _detail->topology().columns();
+        const std::array<const GeoAttribute*, 5> then = previous._detail->topology().columns();
+        for (std::size_t k = 0; k < now.size() && sameTopology; ++k) {
+            sameTopology = sameColumn(*then[k], *now[k]);
+        }
     }
     std::size_t adopted = 0;
     for (std::size_t i = 0; i < _partitions.size(); ++i) {
@@ -4494,13 +4893,43 @@ GeoUsdConvert::adoptUnchangedPartitions(const GeoUsdConvert& previous)
             std::lock_guard<std::mutex> lock(old.mutex);
             values = old.values;
         }
-        if (!values || previous.partitionSignature(it->second) != partitionSignature(i)) {
+        if (!values || previous.structureSignature(old) != structureSignature(p)) {
             continue;
         }
-        std::lock_guard<std::mutex> lock(p.mutex);
-        p.values = values;
-        p.prototypes = old.prototypes;
-        ++adopted;
+        const bool sameElements = sameTopology && old.primitives == p.primitives && old.points == p.points;
+        if (sameElements) {
+            const std::shared_ptr<const PartitionPages> pages = previous.partitionPages(old);
+            std::lock_guard<std::mutex> lock(p.mutex);
+            if (!p.pages) {
+                p.pages = pages;
+            }
+        }
+        if (samePagedInputs(previous, old, p)) {
+            std::shared_ptr<const std::vector<std::size_t>> meshPoints;
+            bool hasSignature = false;
+            U64 signature = 0;
+            {
+                std::lock_guard<std::mutex> lock(old.mutex);
+                meshPoints = old.meshPoints;
+                hasSignature = old.hasSignature;
+                signature = old.signature;
+            }
+            std::lock_guard<std::mutex> lock(p.mutex);
+            p.values = values;
+            p.prototypes = old.prototypes;
+            p.meshPoints = meshPoints;
+            if (hasSignature) {
+                p.signature = signature;
+                p.hasSignature = true;
+            }
+            ++adopted;
+            continue;
+        }
+        // Placed at its source, a value also depends on per-element frames read from other attributes.
+        const bool bulk = p.kind == eGeoUsdPrimMesh || p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind);
+        if (sameElements && bulk && !p.transformOnly && !_options.placeAtSource) {
+            carryUnchangedValues(previous, old, *values, p);
+        }
     }
 
     return adopted;
@@ -4515,6 +4944,7 @@ GeoUsdConvert::partitionValues(std::size_t partition) const
         auto values = std::make_shared<GeoUsdValueMap>();
         buildValues(p, *values);
         p.values = values;
+        p.carried.reset();
     }
 
     return p.values;
@@ -4603,6 +5033,24 @@ GeoUsdConvert::buildValues(const Partition& p,
 
         return std::uint32_t(frames.size() - 1);
     };
+    const GeoUsdValueMap* carried = magnitudes ? nullptr : p.carried.get();
+    const auto carry = [&](const SdfPath& path) {
+        if (!carried) {
+            return false;
+        }
+        const auto it = carried->find(path);
+        if (it == carried->end()) {
+            return false;
+        }
+        values[path] = it->second;
+
+        return true;
+    };
+    const std::vector<std::size_t>* pointList = &pointElems;
+    std::shared_ptr<const std::vector<std::size_t>> keptPoints;
+    // Left empty when points and extent are carried: the carried extent is only kept with
+    // unchanged widths, so it is already padded.
+    VtVec3fArray points;
     if (p.kind == eGeoUsdPrimOverride) {
         if (!p.unmoved) {
             setTransformValues(values, p.path, ownTransform(p), p.commonTransform);
@@ -4618,19 +5066,31 @@ GeoUsdConvert::buildValues(const Partition& p,
         if (placesOwnSource(p)) {
             setTransformValues(values, p.path, ownTransform(p), false);
         }
+        const SdfPath indicesPath = p.path.AppendProperty(UsdGeomTokens->faceVertexIndices);
+        const SdfPath countsPath = p.path.AppendProperty(p.kind == eGeoUsdPrimMesh ? UsdGeomTokens->faceVertexCounts : UsdGeomTokens->curveVertexCounts);
+        const std::vector<std::size_t>* meshPoints = (carried && p.kind == eGeoUsdPrimMesh && carried->count(indicesPath)) ? p.meshPoints.get() : nullptr;
+        // The per-vertex walk is skipped when everything it feeds is carried over.
+        bool needVertices = !carried || isCurveKind(p.kind) || (p.kind == eGeoUsdPrimMesh && (!meshPoints || !carried->count(countsPath)));
+        for (std::size_t i = 0; i < p.properties.size() && !needVertices; ++i) {
+            const PropertyPlan& plan = p.properties[i];
+            const bool built = plan.source == eGeoUsdSourceGroup || (plan.source == eGeoUsdSourceAttribute && !plan.relationship && !plan.isIndices);
+            needVertices = built && plan.cls == eGeoAttribClassVertex && !carried->count(p.path.AppendProperty(plan.name));
+        }
         VtIntArray counts;
         const bool reverse = _options.reversePolygons && p.kind == eGeoUsdPrimMesh;
-        primitiveFrame.reserve(p.primitives.size());
-        for (std::size_t off : p.primitives) {
-            const GeoVertexRange r = d.primitiveVertices(GeoOffset(off));
-            counts.push_back(int(r.count));
-            primitiveFrame.push_back(frameIndex(toPrimSpace(p, eGeoAttribClassPrimitive, off)));
-            vertexFrame.insert(vertexFrame.end(), std::size_t(r.count), primitiveFrame.back());
-            for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
-                vertices.push_back(std::size_t(v));
-            }
-            if (reverse) {
-                std::reverse(vertices.end() - std::ptrdiff_t(r.count), vertices.end());
+        if (needVertices) {
+            primitiveFrame.reserve(p.primitives.size());
+            for (std::size_t off : p.primitives) {
+                const GeoVertexRange r = d.primitiveVertices(GeoOffset(off));
+                counts.push_back(int(r.count));
+                primitiveFrame.push_back(frameIndex(toPrimSpace(p, eGeoAttribClassPrimitive, off)));
+                vertexFrame.insert(vertexFrame.end(), std::size_t(r.count), primitiveFrame.back());
+                for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
+                    vertices.push_back(std::size_t(v));
+                }
+                if (reverse) {
+                    std::reverse(vertices.end() - std::ptrdiff_t(r.count), vertices.end());
+                }
             }
         }
 
@@ -4646,6 +5106,9 @@ GeoUsdConvert::buildValues(const Partition& p,
                 pointElems.push_back(std::size_t(d.vertexPoint(GeoOffset(v))));
             }
             pointFrame = vertexFrame;
+        } else if (meshPoints) {
+            pointList = meshPoints;
+            carry(indicesPath);
         } else {
             pointElems.reserve(vertices.size());
             for (std::size_t v : vertices) {
@@ -4664,39 +5127,46 @@ GeoUsdConvert::buildValues(const Partition& p,
                     owner = vertexFrame[i];
                 }
             }
-            values[p.path.AppendProperty(UsdGeomTokens->faceVertexIndices)] = VtValue(indices);
+            values[indicesPath] = VtValue(indices);
+            if (!magnitudes) {
+                keptPoints = std::make_shared<const std::vector<std::size_t>>(std::move(pointElems));
+                p.meshPoints = keptPoints;
+                pointList = keptPoints.get();
+            }
         }
         if ((frames.size() == 1) && (frames.front() == GfMatrix4d(1.))) {
             frames.clear();
         }
 
-        VtVec3fArray points;
-        if (frames.empty() && !magnitudes) {
-            points = gatherPositions(d, pointElems);
-        } else {
-            points.resize(pointElems.size());
-            std::vector<double>* lengths = magnitudes ? &(*magnitudes)[UsdGeomTokens->points] : nullptr;
-            if (lengths) {
-                lengths->resize(pointElems.size());
-            }
-            const std::vector<GfVec3d> detailPoints = gatherPositionsDouble(d, pointElems);
-            for (std::size_t i = 0; i < pointElems.size(); ++i) {
-                GfVec3d q = detailPoints[i];
+        const SdfPath pointsPath = p.path.AppendProperty(UsdGeomTokens->points);
+        const SdfPath extentPath = p.path.AppendProperty(UsdGeomTokens->extent);
+        if (!(carry(pointsPath) && carry(extentPath))) {
+            const std::vector<std::size_t>& elems = *pointList;
+            if (frames.empty() && !magnitudes) {
+                points = gatherPositions(d, elems);
+            } else {
+                points.resize(elems.size());
+                std::vector<double>* lengths = magnitudes ? &(*magnitudes)[UsdGeomTokens->points] : nullptr;
                 if (lengths) {
-                    (*lengths)[i] = q.GetLength();
+                    lengths->resize(elems.size());
                 }
-                if (!frames.empty()) {
-                    q = frames[pointFrame[i]].Transform(q);
+                const std::vector<GfVec3d> detailPoints = gatherPositionsDouble(d, elems);
+                for (std::size_t i = 0; i < elems.size(); ++i) {
+                    GfVec3d q = detailPoints[i];
+                    if (lengths) {
+                        (*lengths)[i] = q.GetLength();
+                    }
+                    if (!frames.empty()) {
+                        q = frames[pointFrame[i]].Transform(q);
+                    }
+                    points[i] = GfVec3f(q);
                 }
-                points[i] = GfVec3f(q);
             }
+            values[pointsPath] = VtValue(points);
+            values[extentPath] = VtValue(extentOf(points));
         }
-        values[p.path.AppendProperty(UsdGeomTokens->points)] = VtValue(points);
-        values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extentOf(points));
-        if (p.kind == eGeoUsdPrimMesh) {
-            values[p.path.AppendProperty(UsdGeomTokens->faceVertexCounts)] = VtValue(counts);
-        } else if (isCurveKind(p.kind)) {
-            values[p.path.AppendProperty(UsdGeomTokens->curveVertexCounts)] = VtValue(counts);
+        if ((p.kind == eGeoUsdPrimMesh || isCurveKind(p.kind)) && !carry(countsPath)) {
+            values[countsPath] = VtValue(counts);
         }
     }
 
@@ -4704,7 +5174,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     auto elementsOf = [&](GeoAttribClassEnum cls, const TfToken& interpolation) -> const std::vector<std::size_t>& {
         switch (cls) {
         case eGeoAttribClassPoint:
-            return pointElems;
+            return *pointList;
         case eGeoAttribClassVertex:
             // Curves carry vertex attributes per USD point, which is per vertex.
             (void)interpolation;
@@ -4720,6 +5190,10 @@ GeoUsdConvert::buildValues(const Partition& p,
 
     for (const PropertyPlan& plan : p.properties) {
         const SdfPath path = p.path.AppendProperty(plan.name);
+        if (carry(path)) {
+            carry(p.path.AppendProperty(TfToken(plan.name.GetString() + ":indices")));
+            continue;
+        }
         if (plan.source == eGeoUsdSourceGroup) {
             const GeoElementGroup* group = d.findGroup(plan.cls, plan.attribute);
             const std::vector<std::size_t>& elems = elementsOf(plan.cls, plan.interpolation);
@@ -4801,6 +5275,22 @@ GeoUsdConvert::buildValues(const Partition& p,
         }
         std::vector<std::uint64_t> flat = gatherComponents(*a, elems);
         const std::size_t tuple = std::size_t(a->tupleSize());
+        if (plan.radiusToWidth) {
+            VtFloatArray widths(elems.size());
+            if (a->storage() == eGeoStorageFloat64) {
+                const double* src = reinterpret_cast<const double*>(flat.data());
+                for (std::size_t i = 0; i < elems.size(); ++i) {
+                    widths[i] = float(2. * src[i]);
+                }
+            } else {
+                const float* src = reinterpret_cast<const float*>(flat.data());
+                for (std::size_t i = 0; i < elems.size(); ++i) {
+                    widths[i] = 2.f * src[i];
+                }
+            }
+            values[path] = VtValue(widths);
+            continue;
+        }
         // The distinct blocks among the elements, in the order they first appear, and each
         // element's block; the blocks replace flat.
         const auto indexBlocks = [&](std::size_t blockBytes) {
@@ -4945,7 +5435,35 @@ GeoUsdConvert::buildValues(const Partition& p,
         }
     }
 
+    if (!points.empty() && ((p.kind == eGeoUsdPrimPoints) || isCurveKind(p.kind))) {
+        float padding = 0.f;
+        for (const PropertyPlan& plan : p.properties) {
+            if (plan.name != UsdGeomTokens->widths) {
+                continue;
+            }
+            const VtValue* widths = &plan.staticDefault;
+            if (plan.source == eGeoUsdSourceAttribute) {
+                const auto authored = values.find(p.path.AppendProperty(plan.name));
+                widths = (authored != values.end()) ? &authored->second : nullptr;
+            }
+            if (widths) {
+                padding = std::max(padding, geoUsdWidthPadding(*widths));
+            }
+        }
+        if (padding > 0.f) {
+            VtVec3fArray extent = extentOf(points);
+            const GfVec3f pad(padding);
+            extent[0] -= pad;
+            extent[1] += pad;
+            values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
+        }
+    }
+
     for (const auto& [name, groupName] : p.subsets) {
+        const SdfPath subsetPath = p.path.AppendChild(name).AppendProperty(UsdGeomTokens->indices);
+        if (carry(subsetPath)) {
+            continue;
+        }
         const GeoElementGroup* group = d.findGroup(eGeoAttribClassPrimitive, groupName);
         VtIntArray indices;
         for (std::size_t i = 0; i < p.primitives.size(); ++i) {
@@ -4953,7 +5471,7 @@ GeoUsdConvert::buildValues(const Partition& p,
                 indices.push_back(int(i));
             }
         }
-        values[p.path.AppendChild(name).AppendProperty(UsdGeomTokens->indices)] = VtValue(indices);
+        values[subsetPath] = VtValue(indices);
     }
 }
 
@@ -4963,6 +5481,17 @@ GeoUsdConvert::specPartition(const SdfPath& path) const
     const SpecEntry* e = findEntry(path);
 
     return e ? int(e->partition) : -1;
+}
+
+const GeoUsdConvert*
+GeoUsdConvert::specOwner(const SdfPath& path) const
+{
+    const SpecEntry* e = findEntry(path);
+    if (!e) {
+        return nullptr;
+    }
+
+    return e->prototype >= 0 ? delegateFor(*e)->specOwner(path) : this;
 }
 
 bool
@@ -6134,6 +6663,32 @@ customAttributeClass(const VtValue& value,
     return eGeoAttribClassDetail;
 }
 
+// Halves widths into pscale radii, keeping double widths double so they read as a double
+// pscale; returns the type the halved value holds.
+SdfValueTypeName
+widthsToRadii(VtValue* value)
+{
+    if (value->IsHolding<VtDoubleArray>()) {
+        VtDoubleArray radii = value->UncheckedGet<VtDoubleArray>();
+        for (std::size_t i = 0; i < radii.size(); ++i) {
+            radii[i] *= 0.5;
+        }
+        *value = VtValue(radii);
+
+        return SdfValueTypeNames->DoubleArray;
+    }
+    *value = VtValue::Cast<VtFloatArray>(*value);
+    if (value->IsHolding<VtFloatArray>()) {
+        VtFloatArray radii = value->UncheckedGet<VtFloatArray>();
+        for (std::size_t i = 0; i < radii.size(); ++i) {
+            radii[i] *= 0.5f;
+        }
+        *value = VtValue(radii);
+    }
+
+    return SdfValueTypeNames->FloatArray;
+}
+
 struct ConstantRead {
     std::string name;
     SdfValueTypeName typeName;
@@ -6203,7 +6758,7 @@ collectConstants(const UsdPrim& prim,
         ConstantRead c;
         if (widths.HasAuthoredValue() && interpolation == UsdGeomTokens->constant && widths.Get(&c.value, time)) {
             c.name = "pscale";
-            c.typeName = widths.GetTypeName();
+            c.typeName = widthsToRadii(&c.value);
             constants.push_back(std::move(c));
         }
     }
@@ -6647,9 +7202,10 @@ geoUsdReadPrim(const UsdPrim& prim,
         if (widths.HasAuthoredValue() && interpolation != UsdGeomTokens->constant) {
             VtValue value;
             widths.Get(&value, time);
+            const SdfValueTypeName widthsType = widthsToRadii(&value);
             GeoAttribClassEnum cls = eGeoAttribClassPoint;
             if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {
-                readValue(target, cls, "pscale", widths.GetTypeName(), 1, value, *offsets);
+                readValue(target, cls, "pscale", widthsType, 1, value, *offsets);
             }
         }
     }

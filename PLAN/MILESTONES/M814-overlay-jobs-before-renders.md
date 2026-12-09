@@ -54,7 +54,7 @@ After a knob edit, the overlay remap and prepare jobs should start at once inste
 
 ## Phase 814.3: Bench
 
-- [ ] M814.P3.T1 — Cloud bench the knob-to-first-remap gap
+- [x] M814.P3.T1 — Cloud bench the knob-to-first-remap gap
   - files: `tools/bench/gui` overlay_warp case, `Tests/gui/m435_overlays_through_warps.py`
   - approach: run the all-30 case on the cloud GPU VM twice in one sitting, before and after if no earlier baseline applies, and read the knob-to-first-remap gap from the probe fields.
   - verify: the gap is under 1 s on both runs (was about 6.9 s); the viewer render time is no worse than the baseline.
@@ -65,3 +65,4 @@ After a knob edit, the overlay remap and prepare jobs should start at once inste
 ## Decisions
 
 - 2026-12-09 (user): no mechanism change; M814 closes with the recorder and the bench proof. The P1.T2 cloud bench (`.local/vast/runs/cloud-gpu-20261209T044808Z`, RTX 4060 Ti, EPYC 7713 x15, F25 at 838dce4d03 plus e65757b7d1) measured the all-30 knob-to-first-remap gap (`overlay_warp_remap_land_ms`) at 373 ms on all cores and 920 ms under `taskset -c 0-3`, against 6984 ms when this milestone was planned. Overlay job queue waits were 1.4 ms mean / 15.6 ms max (97 jobs) on all cores and 3.7 ms mean / 25.9 ms max (99 jobs) on 4 cores; render tasks waited 4.9 / 14.6 ms and 66 / 128 ms. Priority is no longer the bottleneck, so the priority and dedicated-pool candidates were not prototyped, and P2.T1 and P2.T2 are dropped. P3.T1 still runs for the two-run proof.
+- 2026-12-09: P3.T1 passed (`.local/vast/runs/cloud-gpu-20261209T053510Z`, RTX 4060 Ti, one sitting): all-30 knob-to-first-remap gap 767 ms and 319 ms; overlay queue wait max 16.0 / 14.9 ms; viewer rep median 533.6 / 533.2 ms against 601.5 ms in the planning baseline (`cloud-gpu-20261204T203640Z`).

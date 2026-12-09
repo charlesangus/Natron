@@ -2017,11 +2017,23 @@ BokehKernel::tracedExtent(double radius,
                           double lensReach,
                           double character)
 {
-    // fromTraced() blends each point between the ideal lens's, over the stop's square on a mesh,
-    // and the lens's, so it lands within the same blend of their reaches; its thin-line fix widens
-    // the map by up to kTracedMinThickness.
+    // A stop point s, |s| <= 1, lands at (1 - ch) r s plus ch times its lens offset. A map's offset
+    // is within lensReach for every s. A mesh's is not: below full character the rims cut less, and
+    // the vignetted rays they let through can land far out, so the lens's reach only holds its
+    // offsets at ch to within lensReach (1 - (1 - ch) / sqrt(2)) / ch (see meshEnergyReach()).
+    // That factor is above 1 below full character, so the blend of the two reaches is no bound
+    // there. The thin-line fix widens a map by up to kTracedMinThickness.
     const double ch = clamp01(character, 1.);
-    const double reach = (1. - ch) * std::sqrt(2.) * std::abs(finiteOr(radius, 0.)) + ch * std::abs(finiteOr(lensReach, kMaxRadius));
+    const double r = std::abs(finiteOr(radius, 0.));
+    const double lens = std::abs(finiteOr(lensReach, kMaxRadius));
+    double reach;
+    if (ch <= 0.) {
+        reach = std::sqrt(2.) * r;
+    } else if (ch >= 1.) {
+        reach = lens;
+    } else {
+        reach = (1. - ch) * r + (1. - (1. - ch) / std::sqrt(2.)) * lens;
+    }
 
     return (int)std::ceil(std::min(kMaxRadius, reach) + kTracedMinThickness);
 }

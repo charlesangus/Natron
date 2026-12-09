@@ -1147,7 +1147,8 @@ namespace LensTrace {
         // A spot mesh's reach in mm from the chief ray, rInfMm to the thin-lens radius at infinity:
         // within it, at every lens character, the kernel keeps all but the fraction tail of the light
         // through the round stop inside k's rim outline, which at character ch cuts stop point s where
-        // it cuts ch s. The kernel's halo is at least sqrt(2) times the thin-lens radius r, and a stop
+        // it cuts ch s. Below full character the kernel's halo is (1 - ch) r plus the reach times
+        // (1 - (1 - ch) / sqrt(2)), r the thin-lens radius (BokehKernel::tracedExtent()), and a stop
         // point lands within (1 - ch) r + ch |m| of the centre, m its mesh offset in thin-lens radii at
         // infinity, so at ch the halo cuts only points whose |m| passes the reach times
         // (1 - (1 - ch) / sqrt(2)) / ch, whatever r. The cut leaves the least light at ch = 1, so the

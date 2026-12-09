@@ -57,7 +57,7 @@ mapPoint(const TransformMath::Mat3& m,
 }
 
 Params
-withOrientation(OrientationEnum orientation)
+withOrientation(CropOrientationEnum orientation)
 {
     Params p;
 
@@ -169,7 +169,7 @@ TEST(StillsCropGeometry, AspectsAndOrientationsOnLandscapeAndPortrait)
     struct Case {
         RectI source;
         AspectEnum aspect;
-        OrientationEnum orientation;
+        CropOrientationEnum orientation;
         int width;
         int height;
     };
@@ -241,11 +241,11 @@ TEST(StillsCropGeometry, PresetsGiveExactPixelRatios)
     const AspectEnum aspects[] = { eAspect1x1, eAspect4x5, eAspect3x2, eAspect16x9 };
     const int longs[] = { 1, 5, 3, 16 };
     const int shorts[] = { 1, 4, 2, 9 };
-    const OrientationEnum orientations[] = { eOrientationAuto, eOrientationLandscape, eOrientationPortrait };
+    const CropOrientationEnum orientations[] = { eOrientationAuto, eOrientationLandscape, eOrientationPortrait };
 
     for (const RectI& source : sources) {
         for (int a = 0; a < 4; ++a) {
-            for (OrientationEnum o : orientations) {
+            for (CropOrientationEnum o : orientations) {
                 Params p;
                 p.aspect = aspects[a];
                 p.orientation = o;

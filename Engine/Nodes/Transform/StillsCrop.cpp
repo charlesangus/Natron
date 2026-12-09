@@ -63,8 +63,8 @@ NATRON_NAMESPACE_ENTER
 
 using StillsCropGeometry::AspectEnum;
 using StillsCropGeometry::Box;
+using StillsCropGeometry::CropOrientationEnum;
 using StillsCropGeometry::GuideEnum;
-using StillsCropGeometry::OrientationEnum;
 
 namespace {
 RectD
@@ -405,7 +405,7 @@ StillsCropOp::bake(const KnobReader& reader) const
     p.geometry.aspect = (AspectEnum)reader.value(aspect);
     p.geometry.customAspectWidth = reader.value(customAspect, 0);
     p.geometry.customAspectHeight = reader.value(customAspect, 1);
-    p.geometry.orientation = (OrientationEnum)reader.value(orientation);
+    p.geometry.orientation = (CropOrientationEnum)reader.value(orientation);
     p.geometry.marginLeft = reader.value(marginLeft);
     p.geometry.marginRight = reader.value(marginRight);
     p.geometry.marginTop = reader.value(marginTop);
@@ -845,7 +845,7 @@ StillsCrop::getGeometryParams(double time,
     p.aspect = (AspectEnum)choice(o.aspect, (int)p.aspect);
     p.customAspectWidth = value(o.customAspect, p.customAspectWidth, 0);
     p.customAspectHeight = value(o.customAspect, p.customAspectHeight, 1);
-    p.orientation = (OrientationEnum)choice(o.orientation, (int)p.orientation);
+    p.orientation = (CropOrientationEnum)choice(o.orientation, (int)p.orientation);
     p.marginLeft = value(o.marginLeft, 0., 0);
     p.marginRight = value(o.marginRight, 0., 0);
     p.marginTop = value(o.marginTop, 0., 0);
@@ -900,7 +900,7 @@ StillsCrop::swapOrientation(double time,
     RectI format;
     double par = 1.;
     getSourceFormat(time, view, &format, &par);
-    const OrientationEnum swapped = StillsCropGeometry::swappedOrientation(getGeometryParams(time, view), format, par);
+    const CropOrientationEnum swapped = StillsCropGeometry::swappedOrientation(getGeometryParams(time, view), format, par);
 
     const bool opened = beginUndoStep();
     setPluginValue(orientation, (int)swapped, time);

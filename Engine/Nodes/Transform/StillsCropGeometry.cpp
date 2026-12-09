@@ -427,7 +427,7 @@ resolveLandscape(const Params& params,
     }
 }
 
-OrientationEnum
+CropOrientationEnum
 swappedOrientation(const Params& params,
                    const RectI& source,
                    double par)

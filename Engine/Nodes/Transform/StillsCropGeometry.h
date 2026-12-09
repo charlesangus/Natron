@@ -55,7 +55,7 @@ enum AspectEnum {
     eAspectCustom,
 };
 
-enum OrientationEnum {
+enum CropOrientationEnum {
     eOrientationAuto = 0,
     eOrientationLandscape,
     eOrientationPortrait,
@@ -91,7 +91,7 @@ struct Params {
     AspectEnum aspect = eAspectOriginal;
     double customAspectWidth = 3.;
     double customAspectHeight = 2.;
-    OrientationEnum orientation = eOrientationAuto;
+    CropOrientationEnum orientation = eOrientationAuto;
     double marginLeft = 0.;
     double marginRight = 0.;
     double marginTop = 0.;
@@ -153,7 +153,7 @@ double autoCropScale(double width, double height, double rotationDegrees, bool* 
 bool resolveLandscape(const Params& params, const RectI& source, double par);
 
 /// The orientation the swap button sets: the opposite of the resolved one.
-OrientationEnum swappedOrientation(const Params& params, const RectI& source, double par);
+CropOrientationEnum swappedOrientation(const Params& params, const RectI& source, double par);
 
 /**
  * @brief The forced width / height in canonical units, or 0 for Free. Original is the source's

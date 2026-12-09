@@ -25,15 +25,12 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
+#include <iostream>
 #include <set>
 #include <string>
-#include <system_error>
 #include <vector>
-
-#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -46,47 +43,6 @@
 NATRON_NAMESPACE_USING
 
 namespace {
-
-const char* const kProbeLibrary = R"(<?xml version="1.0"?>
-<materialx version="1.39">
-  <nodedef name="ND_natron_manifest_probe_float" node="natron_manifest_probe" nodegroup="procedural" doc="Splits a value in two.">
-    <input name="amount" type="float" value="0.25" uifolder="Shape" doc="How far the probe reaches." />
-    <input name="mode" type="string" value="far" enum="near,far" uniform="true" />
-    <output name="low" type="float" />
-    <output name="high" type="float" />
-  </nodedef>
-  <nodedef name="ND_natron_manifest_probe_color3" node="natron_manifest_probe" nodegroup="procedural">
-    <input name="amount" type="color3" value="0.25, 0.5, 0.75" uifolder="Shape" />
-    <input name="mode" type="string" value="far" enum="near,far" uniform="true" />
-    <output name="low" type="color3" />
-    <output name="high" type="color3" />
-  </nodedef>
-</materialx>
-)";
-
-// USD reads the search path variable once per process and the plug-ins are registered when the
-// application loads, so the library is put on the path during static initialisation.
-struct ProbeLibraryDir {
-    std::filesystem::path path;
-
-    ProbeLibraryDir()
-        : path(std::filesystem::temp_directory_path() / ("natron_mtlx_manifest_" + std::to_string(::getpid())))
-    {
-        std::filesystem::create_directories(path);
-        std::ofstream(path / "natron_manifest_probe.mtlx") << kProbeLibrary;
-        const char* const others = ::getenv("PXR_MTLX_PLUGIN_SEARCH_PATHS");
-        const std::string value = (others && *others) ? (path.string() + ":" + others) : path.string();
-        ::setenv("PXR_MTLX_PLUGIN_SEARCH_PATHS", value.c_str(), 1);
-    }
-
-    ~ProbeLibraryDir()
-    {
-        std::error_code ignored;
-        std::filesystem::remove_all(path, ignored);
-    }
-};
-
-const ProbeLibraryDir g_probeLibraryDir;
 
 const NetworkAttribute*
 attributeNamed(const NetworkNodeLayout& layout,
@@ -216,6 +172,11 @@ TEST(MtlxManifest, AMultiOutputNodeHasEveryOutput)
 
 TEST(MtlxManifest, ACustomLibraryOnTheSearchPathRegistersItsNode)
 {
+    const char* const searchPaths = ::getenv("PXR_MTLX_PLUGIN_SEARCH_PATHS");
+    if (!searchPaths || std::string(searchPaths).find("manifest-probe") == std::string::npos) {
+        std::cout << "Skipped: the probe library is not on PXR_MTLX_PLUGIN_SEARCH_PATHS; run through ctest -R MtlxManifest.\n";
+        return;
+    }
     (void)registerBuiltinShaderPlugins();
     const std::string pluginId = mtlxPluginId(std::string(), "natron_manifest_probe");
     const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId);

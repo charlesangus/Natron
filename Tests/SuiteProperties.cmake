@@ -178,6 +178,16 @@ if(NOT "USDRenderSingleSampleTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
 endif()
 set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_SAMPLE_COUNT=1")
 
+# The MtlxManifest suite registers a probe MaterialX library from a fixture directory of its own.
+# USD reads the search path once per process, before any test runs, and the probe's nodedefs must
+# not reach the other suites of the shared binary, so only this suite's process gets the directory.
+if(NOT "MtlxManifest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxManifest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(MtlxManifest PROPERTIES ENVIRONMENT_MODIFICATION
+    "NATRON_TEST_CTEST_TIMEOUT_S=set:${NATRON_TEST_DEFAULT_TIMEOUT_S};PXR_MTLX_PLUGIN_SEARCH_PATHS=path_list_prepend:${CMAKE_CURRENT_LIST_DIR}/fixtures/mtlx/manifest-probe")
+
 # The MaterialX parity suite checks render output through a GL context and would otherwise pass by skipping.
 if(NOT "MtlxParity" IN_LIST NATRON_GTEST_SUITE_TESTS)
     message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParity' is not a registered test; "

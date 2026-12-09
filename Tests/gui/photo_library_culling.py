@@ -19,6 +19,7 @@ Shot: photo-library-culling.png (the stack expanded, three tiles rated).
 """
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -26,6 +27,8 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 WATCHDOG_S = 240
+RESET_TIMEOUT_S = 60.0
+RESET_SAMPLE_MS = 200
 IMAGE_COUNT = 6
 
 ROLE_BASE = 0x0100 + 1
@@ -254,6 +257,150 @@ try:
         def title():
             return gui.windowTitle()
 
+        def safe(read):
+            try:
+                return read()
+            except Exception as e:
+                return "<%s>" % type(e).__name__
+
+        def describe(w, with_text=False):
+            if w is None:
+                return "none"
+            parts = [str(safe(lambda: gt.class_name(w))), "name %s" % safe(lambda: repr(w.objectName())),
+                     "title %s" % safe(lambda: repr(w.windowTitle()))]
+            if with_text and callable(getattr(w, "text", None)):
+                parts.append("text %s" % safe(lambda: repr(w.text())))
+            if with_text and isinstance(w, QMessageBox):
+                parts.append("buttons %s" % safe(lambda: repr([b.text() for b in w.buttons()])))
+            return " ".join(parts)
+
+        def visible_top_levels():
+            found = []
+            for w in QApplication.topLevelWidgets():
+                try:
+                    if not w.isVisible():
+                        continue
+                except Exception:
+                    continue
+                found.append(describe(w))
+            return tuple(sorted(found))
+
+        def new_take_dialog_state():
+            found = []
+            for top in QApplication.topLevelWidgets():
+                try:
+                    if top.objectName() == "PhotoNewTakeDialog":
+                        found.append(("top-level", top))
+                    child = top.findChild(QDialog, "PhotoNewTakeDialog")
+                    if child is not None:
+                        found.append(("child of %s %r" % (gt.class_name(top), top.objectName()), child))
+                except Exception:
+                    continue
+            if not found:
+                return "not found"
+            return "; ".join("alive as %s: %s, visible %s" % (where, describe(w), safe(lambda: w.isVisible()))
+                             for where, w in found)
+
+        def reset_project_watched():
+            """Generator: resets the project from a timer, as gt.run_modal runs its trigger, sampling the active
+            modal and popup and the visible top-level windows every RESET_SAMPLE_MS until it returns. A reset
+            that does not return within RESET_TIMEOUT_S fails with those samples, a screenshot and the modal
+            closed, and ends the run."""
+            state = {"start": time.time()}
+            modal_runs, popup_runs, top_changes, tick_errors = [], [], [], []
+
+            def now():
+                return time.time() - state["start"]
+
+            def sample(runs, what, desc, t):
+                if runs and runs[-1][0] == desc:
+                    runs[-1][2] = t
+                    runs[-1][3] += 1
+                    return
+                runs.append([desc, t, t, 1])
+                report("NOTE reset %.1fs: active %s: %s" % (t, what, desc))
+
+            def tick():
+                try:
+                    t = now()
+                    sample(modal_runs, "modal", describe(QApplication.activeModalWidget(), True), t)
+                    sample(popup_runs, "popup", describe(QApplication.activePopupWidget(), True), t)
+                    tops = visible_top_levels()
+                    if not top_changes or top_changes[-1][1] != tops:
+                        top_changes.append((t, tops))
+                        report("NOTE reset %.1fs: visible top-levels: %s" % (t, ", ".join(tops) or "none"))
+                    discard_save_prompt()
+                except Exception:
+                    if len(tick_errors) < 3:
+                        tick_errors.append(traceback.format_exc(limit=2))
+
+            def records():
+                def runs_text(runs):
+                    return "; ".join("%.1f-%.1fs x%d %s" % (a, b, n, d) for d, a, b, n in runs) or "no samples"
+                text = ("returned %r, result %r; New Take dialog at the reset point: %s; active modal: %s; "
+                        "active popup: %s; visible top-levels: %s" % (
+                            state.get("returned", False), state.get("result"), state["new_take_dialog"],
+                            runs_text(modal_runs), runs_text(popup_runs),
+                            "; ".join("%.1fs [%s]" % (t, ", ".join(tops)) for t, tops in top_changes) or "no samples"))
+                if "error" in state:
+                    text += "; resetProject raised: " + state["error"]
+                if tick_errors:
+                    text += "; sampling errors: " + " | ".join(tick_errors)
+                return text
+
+            def reset():
+                try:
+                    state["result"] = app.resetProject()
+                except Exception:
+                    state["error"] = traceback.format_exc()
+                finally:
+                    state["returned_at"] = now()
+                    state["returned"] = True
+
+            state["new_take_dialog"] = new_take_dialog_state()
+            report("NOTE New Take dialog at the reset point: " + state["new_take_dialog"])
+            discard_timer.stop()
+            tick()
+            sampler = QTimer()
+            sampler.timeout.connect(tick)
+            sampler.start(RESET_SAMPLE_MS)
+            QTimer.singleShot(0, reset)
+            returned = yield ("until", lambda: state.get("returned", False), RESET_TIMEOUT_S)
+            sampler.stop()
+            if returned:
+                report("NOTE resetProject returned %r after %.2fs" % (state.get("result"), state["returned_at"]))
+                discard_timer.start(200)
+                require(bool(state.get("result")) and "error" not in state,
+                        "reset the project so the take is opened afresh", records())
+                return
+            check(False, "reset the project so the take is opened afresh: resetProject did not return within %ds (%s)"
+                  % (RESET_TIMEOUT_S, records()))
+            gt.shot("culling-reset-hang.png")
+            for _ in range(5):
+                closed = False
+                for get in (QApplication.activePopupWidget, QApplication.activeModalWidget):
+                    w = get()
+                    if w is None:
+                        continue
+                    desc = describe(w)
+                    try:
+                        if isinstance(w, QDialog):
+                            w.done(QDialog.Rejected)
+                        else:
+                            w.close()
+                        report("NOTE closed %s" % desc)
+                    except Exception as e:
+                        report("NOTE could not close %s: %s" % (desc, e))
+                    closed = True
+                if not closed:
+                    break
+                yield ("sleep", RESET_SAMPLE_MS)
+            after = yield ("until", lambda: state.get("returned", False), 5.0)
+            report("NOTE after closing the modal, resetProject %s" % (
+                "returned %r at %.1fs" % (state.get("result"), state["returned_at"]) if after else "has still not returned"))
+            faulthandler.cancel_dump_traceback_later()
+            gt.finish()
+
         new_take = action_named(gui, "New Take...")
         open_take = action_named(gui, "Open Take")
         require(new_take is not None and open_take is not None, "the Library menu has New Take and Open Take")
@@ -282,7 +429,7 @@ try:
                           lambda: value(take_row, TAKE_VERSION))
 
         open(os.path.join(photos, "img_002.jpg.v003.ntpz"), "w").close()
-        require(app.resetProject(), "reset the project so the take is opened afresh")
+        yield from reset_project_watched()
         yield from expect(lambda: "img_002.jpg" not in title(), "the reset project is no take", title)
         select([take_row])
         yield ("sleep", SETTLE_MS)

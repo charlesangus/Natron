@@ -3,6 +3,10 @@
 
 Usage: python3 -I tools/bench/paint_perf_summary.py <m819_paint_perf.jsonl> [--from-stroke 8] [--to-stroke 39]
 
+The window runs from the row of --from-stroke to the row of --to-stroke, both included; every latency series,
+the details and the verdicts take only its strokes. Within it, the fresh-row strokes (the first stroke to touch
+its view row, the script's fresh_row) and the repeat-row strokes are also printed apart. Stroke 0, the cold
+first stroke after the hover prepare, is printed on its own line whatever the window.
 Prints p50 and p95 of pen-down to first frame, move to frame (every move of every stroke), pen-up to final
 frame and pen-up to paint idle, then one PASS or FAIL line per target (p95 against 33, 33, 50 and 50 ms) and
 the RSS steady-window line. Pen-up to final frame is natronPenUpToFinalPixelsFrameMs, the last frame after
@@ -18,8 +22,7 @@ running natronGpuDabSubmits and natronGpuDabLays), the final paint's phases, the
 outcomes are printed for information, as are the main thread's events and the view's paints during
 the stroke and after pen-up, with the receivers of the longest events after pen-up by how often each was the
 longest, the completion's and the delivery notice's waits for the main thread, and the time the script's own
-settle checks held it. The window runs from the row
-of --from-stroke to the row of --to-stroke: RSS plus /dev/shm growth minus natronPaintPagesBytes growth
+settle checks held it. Over the window, RSS plus /dev/shm growth minus natronPaintPagesBytes growth
 must stay within 64 MB. Exits 0 whatever the verdicts; 2 for unreadable input.
 """
 import argparse
@@ -171,8 +174,8 @@ def collect(rows):
     return series, reasons, longest_what
 
 
-def submits_per_paint(rows):
-    """Per stroke, the GPU submits over the paints that laid dabs, from the rows' running totals."""
+def submits_per_paint(rows, strokes):
+    """Per stroke in strokes, the GPU submits over the paints that laid dabs, from the rows' running totals."""
     ratios = []
     before = None
     for row in rows:
@@ -181,7 +184,7 @@ def submits_per_paint(rows):
         now = (row.get("natronGpuDabSubmits"), row.get("natronGpuDabLays"))
         if not all(number(n) for n in now):
             continue
-        if before is not None and now[1] > before[1]:
+        if before is not None and now[1] > before[1] and row.get("stroke") in strokes:
             ratios.append(float(now[0] - before[0]) / float(now[1] - before[1]))
         before = now
     return ratios
@@ -227,6 +230,28 @@ def steady_window(rows, first, last):
     return rss_mb - pages_mb, "strokes %d-%d: RSS+shm %+.1f MB, paint pages %+.1f MB" % (first, last, rss_mb, pages_mb)
 
 
+def in_window(rows, first, last):
+    """The stroke rows from stroke first to stroke last, both included."""
+    return [r for r in rows if number(r.get("stroke")) and not r.get("baseline") and first <= r["stroke"] <= last]
+
+
+def fresh_rows(rows):
+    """Per stroke, whether it is the first to touch its view row: the script's fresh_row, or on files without it
+    the first stroke of each of the 8 rows the script cycles over."""
+    fresh = {}
+    seen = set()
+    for row in rows:
+        if not number(row.get("stroke")) or row.get("baseline"):
+            continue
+        if isinstance(row.get("fresh_row"), bool):
+            fresh[row["stroke"]] = row["fresh_row"]
+            continue
+        lane = row["stroke"] % 8
+        fresh[row["stroke"]] = lane not in seen
+        seen.add(lane)
+    return fresh
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("jsonl")
@@ -244,9 +269,22 @@ def main(argv):
     print("%s: %d strokes, brush %s, renderer %s" % (
         args.jsonl, sum(1 for r in rows if number(r.get("stroke")) and not r.get("baseline")),
         header.get("brush", "unknown"), header.get("gl_renderer")))
-    series, reasons, longest_what = collect(rows)
-    for name in ("pen-down to first frame shown with its paint", "move to first frame shown with its paint", "pen-up to final frame", "pen-up to paint idle"):
+    windowed = in_window(rows, args.from_stroke, args.to_stroke)
+    print("latency window: strokes %d-%d (%d strokes)" % (args.from_stroke, args.to_stroke, len(windowed)))
+    series, reasons, longest_what = collect(windowed)
+    for name, _ in TARGETS:
         print("%-24s %s" % (name, describe(series[name])))
+    fresh = fresh_rows(rows)
+    for label, wanted in (("fresh-row strokes", True), ("repeat-row strokes", False)):
+        part = collect([r for r in windowed if fresh.get(r["stroke"]) is wanted])[0]
+        print("%s:" % label)
+        for name, _ in TARGETS:
+            print("  %-22s %s" % (name, describe(part[name])))
+    first = [r for r in rows if r.get("stroke") == 0 and not r.get("baseline")]
+    if first:
+        cold = collect(first)[0]
+        print("stroke 0 (first after prepare): " + "; ".join(
+            "%s %s" % (name, describe(cold[name])) for name, _ in TARGETS))
     for name, _ in DETAILS:
         if series[name]:
             print("  %-28s %s" % (name, describe(series[name], "" if name in COUNTS else " ms")))
@@ -258,7 +296,7 @@ def main(argv):
             print("  %-28s %s" % (name, describe(series[name])))
             for what, n in sorted(longest_what[name].items(), key=lambda item: -item[1])[:3]:
                 print("    %3d x %s" % (n, what))
-    ratios = submits_per_paint(rows)
+    ratios = submits_per_paint(rows, set(r["stroke"] for r in windowed))
     if ratios:
         print("  %-28s %s" % ("submits per GPU paint", describe(ratios, "")))
     for name in ("first hand-off", "final hand-off"):
@@ -271,12 +309,20 @@ def main(argv):
     resident = [r["natronPaintPreparedResidentBytes"] for r in rows if number(r.get("natronPaintPreparedResidentBytes"))]
     if resident:
         print("  %-28s %.1f MB at most, %.1f MB last" % ("prepared resident", max(resident) / 1048576.0, resident[-1] / 1048576.0))
+    info_only = header.get("brush") == "Smear"
     for name, target in TARGETS:
         samples = series[name]
+        exempt = info_only and name == TARGETS[0][0]
         if not samples:
+            if exempt:
+                print("%s: no samples (info only: Smear press changes no pixels)" % name)
+                continue
             print("FAIL %s p95 <= %.0f ms: no samples" % (name, target))
             continue
         p95 = percentile(samples, 0.95)
+        if exempt:
+            print("%s p95 %.1f ms (info only: Smear press changes no pixels)" % (name, p95))
+            continue
         print("%s %s p95 %.1f ms <= %.0f ms" % ("PASS" if p95 <= target else "FAIL", name, p95, target))
     growth, detail = steady_window(rows, args.from_stroke, args.to_stroke)
     if growth is None:

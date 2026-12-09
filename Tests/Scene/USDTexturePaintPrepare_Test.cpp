@@ -399,6 +399,39 @@ TEST_F(USDTexturePaintPrepareTest, PrepareThenPenDownReadsNoBasePagesFromHost)
     }
 }
 
+// A Reveal stroke names a Bg input as its Source; its new session lays nothing under it, so its
+// pen-down adopts the paint the hover readied as any other brush's does.
+TEST_F(USDTexturePaintPrepareTest, RevealAfterPrepareAdoptsIt)
+{
+    noteGpuGated();
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    pickPaintTool(effect, interact->revealAction.lock());
+    ASSERT_EQ(eRotoToolReveal, interact->selectedTool);
+
+    requestPrepare(paint);
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
+
+    const TexturePaintBase::PaintPhaseStats before = TexturePaintBase::getPaintPhaseStats();
+    ASSERT_NO_FATAL_FAILURE(paintStroke(paint));
+    const TexturePaintBase::PaintPhaseStats after = TexturePaintBase::getPaintPhaseStats();
+    const auto count = [](const TexturePaintBase::PaintPhaseStats& stats,
+                          const char* reason) {
+        const std::map<std::string, quint64>::const_iterator it = stats.prepareAdoptions.find(reason);
+        return (it != stats.prepareAdoptions.end()) ? it->second : quint64(0);
+    };
+    EXPECT_EQ(count(before, "adopted") + 1, count(after, "adopted"));
+    EXPECT_EQ(count(before, "key differs"), count(after, "key differs"));
+    if (gpuActive()) {
+        EXPECT_GT(after.pagesFromResident, before.pagesFromResident) << "the paint under the stroke came from the resident tiles";
+    }
+}
+
 TEST_F(USDTexturePaintPrepareTest, PenDownDuringPrepareDoesNotWait)
 {
     noteGpuGated();

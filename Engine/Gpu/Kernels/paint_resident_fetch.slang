@@ -1,6 +1,7 @@
 // Expands pages of a tile's base held on the device as half RGBA into page slots, as a page of
 // TexelPages reads before anything is written to it: each texel's colour as the halves hold it, its
-// touched value 0, and the texels past the tile's edge transparent black.
+// touched value 0, and the texels past the tile's edge transparent black. With baseSlots it fills
+// base slots instead, the colour alone, as a brush's base is read.
 
 // The tile, two halves to a word, R and G then B and A of texel x + y * size.
 [[vk::binding(0, 0)]] StructuredBuffer<uint> paintFetchResident;
@@ -15,7 +16,7 @@ struct PaintFetchParams
     uint firstEntry;
     uint entryCount;
     uint tileSize;
-    uint pad0;
+    uint baseSlots;
 };
 [[vk::push_constant]] ConstantBuffer<PaintFetchParams> paintFetch;
 
@@ -63,16 +64,19 @@ void paint_resident_fetch(uint3 tid : SV_DispatchThreadID)
     const float g = paintFetchHalfToFloat(rg >> 16);
     const float b = paintFetchHalfToFloat(ba & 0xffffu);
     const float a = paintFetchHalfToFloat(ba >> 16);
-    const uint rgba = slot * 20480u + 4u * local;
-    const uint touched = slot * 20480u + 16384u + local;
+    const bool base = paintFetch.baseSlots != 0u;
+    const uint rgba = slot * (base ? 16384u : 20480u) + 4u * local;
     paintFetchFirst[rgba] = r;
     paintFetchFirst[rgba + 1u] = g;
     paintFetchFirst[rgba + 2u] = b;
     paintFetchFirst[rgba + 3u] = a;
-    paintFetchFirst[touched] = 0.0;
     paintFetchSecond[rgba] = r;
     paintFetchSecond[rgba + 1u] = g;
     paintFetchSecond[rgba + 2u] = b;
     paintFetchSecond[rgba + 3u] = a;
-    paintFetchSecond[touched] = 0.0;
+    if (!base) {
+        const uint touched = slot * 20480u + 16384u + local;
+        paintFetchFirst[touched] = 0.0;
+        paintFetchSecond[touched] = 0.0;
+    }
 }

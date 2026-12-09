@@ -48,6 +48,7 @@
 
 #include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/half.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
@@ -715,6 +716,24 @@ rampBase()
     };
 }
 
+// rampBase() held at half precision, as a base read from a half file is: what a resident tile's
+// halves expand to on the device.
+TexelPages::BaseFill
+halfRampBase()
+{
+    return [](int tile, int plane, const RectI& texels, float* rgba, std::string* error) {
+        if (!rampBase()(tile, plane, texels, rgba, error)) {
+            return false;
+        }
+        const std::size_t count = (std::size_t)texels.width() * (std::size_t)texels.height() * 4;
+        for (std::size_t i = 0; i < count; ++i) {
+            rgba[i] = float(PXR_NS::GfHalf(rgba[i]));
+        }
+
+        return true;
+    };
+}
+
 // Paint laid before the stroke, the same in both page sets. A touched value of 0 would leave the
 // brush's rim, where the mask falls to 0, comparing float against double rounding in absolute
 // terms far below the smallest half step, so every texel starts touched.
@@ -1009,15 +1028,63 @@ protected:
         EXPECT_LE(tally.coverageDiffs, (int)(0.005 * tally.covered)) << "of " << tally.covered << " covered texels";
     }
 
+    // The base pages of the eraser, reveal and cloneBase modes expanded from resident tiles lay the
+    // stroke bit for bit as the same pages read on the host.
+    void checkBaseFromResident(const Scene& scene)
+    {
+        if (!_available) {
+            return;
+        }
+        const Case c = GetParam();
+        const Paint::Mode mode = deviceMode(c);
+        if ((mode != Paint::Mode::eraser) && (mode != Paint::Mode::reveal) && (mode != Paint::Mode::cloneBase)) {
+            return;
+        }
+        PaintMeshIndex index;
+        std::string error;
+        ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+        const PaintView view = paintView(scene.camera);
+        const TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+
+        TexelPages hostPages(kTileSize, greyBase());
+        TexelPages residentPages(kTileSize, greyBase());
+        TexelPages basePages(kTileSize, halfRampBase());
+        ASSERT_TRUE(layPrior(&hostPages, scene.tiles, &error)) << error;
+        ASSERT_TRUE(layPrior(&residentPages, scene.tiles, &error)) << error;
+
+        const Paint::Counters before = _paint->counters();
+        ASSERT_NO_FATAL_FAILURE(layOnDevice(index, view, stroke, c, scene.tiles, &hostPages, &basePages));
+        const Paint::Counters host = _paint->counters();
+        EXPECT_EQ(0u, host.basePagesFromResident - before.basePagesFromResident);
+        EXPECT_LT(0u, host.pagesRead - before.pagesRead);
+        ASSERT_NO_FATAL_FAILURE(layOnDevice(index, view, stroke, c, scene.tiles, &residentPages, &basePages, true));
+        const Paint::Counters resident = _paint->counters();
+        EXPECT_LT(0u, resident.basePagesFromResident - host.basePagesFromResident);
+
+        int differing = 0;
+        for (int tile : scene.tiles) {
+            std::vector<Texel> fromHost;
+            std::vector<Texel> fromResident;
+            ASSERT_TRUE(readTile(hostPages, tile, &fromHost, &error)) << error;
+            ASSERT_TRUE(readTile(residentPages, tile, &fromResident, &error)) << error;
+            for (std::size_t i = 0; i < fromHost.size(); ++i) {
+                differing += (fromHost[i] != fromResident[i]) ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(0, differing) << scene.name << "/" << caseName(c);
+    }
+
     // As TexelSplat::paint() lays the stroke, in two calls, with the pages read from and written back
-    // to pages.
+    // to pages. With baseFromResident, base's tiles are first uploaded as resident tiles and the
+    // brush's base pages are expanded from them.
     void layOnDevice(const PaintMeshIndex& index,
                      const PaintView& view,
                      const TexelSplat::Stroke& stroke,
                      const Case& c,
                      const std::vector<int>& tiles,
                      TexelPages* pages,
-                     TexelPages* base)
+                     TexelPages* base,
+                     bool baseFromResident = false)
     {
         std::vector<TexelSplatDevice::Mesh> targets;
         std::vector<TexelSplatDevice::Mesh> occluders;
@@ -1077,6 +1144,35 @@ protected:
         };
         const Paint::ReadPages readPages = reader(pages);
         brush.readBase = reader(base);
+        // Any identity the test names serves, so long as the upload and the brush agree on it.
+        const auto residentIdentity = [](int tile) { return uint64_t(7000 + tile); };
+        if (baseFromResident) {
+            for (int tile : tiles) {
+                std::vector<float> rgba((std::size_t)kTileSize * kTileSize * 4);
+                std::string error;
+                for (const Paint::PageKey& key : tilePages(tile)) {
+                    TexelPages::PageData page;
+                    ASSERT_TRUE(base->read(TexelSplatDevice::pageKey(key), &page, &error)) << error;
+                    for (int local = 0; local < Paint::kPageTexels; ++local) {
+                        const int x = key.px * Paint::kPageSize + local % Paint::kPageSize;
+                        const int y = key.py * Paint::kPageSize + local / Paint::kPageSize;
+                        std::copy_n(page.rgba.begin() + 4 * local, 4, rgba.begin() + 4 * ((std::size_t)x + (std::size_t)y * kTileSize));
+                    }
+                }
+                std::vector<uint16_t> halves(rgba.size());
+                for (std::size_t i = 0; i < rgba.size(); ++i) {
+                    halves[i] = PXR_NS::GfHalf(rgba[i]).bits();
+                }
+                const gpu::GpuStatus uploaded = _paint->uploadResident(tile, 0, residentIdentity(tile), kTileSize, 0, kTileSize, halves);
+                ASSERT_TRUE(uploaded.ok()) << uploaded.message;
+                ASSERT_TRUE(_paint->residentReady(tile, 0, residentIdentity(tile)));
+            }
+            brush.baseResident = [residentIdentity](const Paint::PageKey& key, uint64_t* identity) {
+                *identity = residentIdentity(key.tile);
+
+                return key.plane == 0;
+            };
+        }
 
         const std::vector<Paint::Dab> dabs = (c.type == eRotoStrokeTypeSmear) ? smearDeviceDabs(stroke, index, view, c.surface) : deviceDabs(stroke, index, view, c.surface);
         ASSERT_GT(dabs.size(), 2u);
@@ -1106,6 +1202,9 @@ protected:
             ASSERT_TRUE(pages->write(TexelSplatDevice::pageKey(uploaded[i]), page, &error)) << error;
         }
         _paint->dropPages();
+        if (baseFromResident) {
+            _paint->dropResidents();
+        }
     }
 
     // Every texel of the tile: equal within a half step or within maskTolerance(), or explained by a
@@ -1328,6 +1427,16 @@ TEST_P(GpuTexelSplatParity, SeamedCube)
 TEST_P(GpuTexelSplatParity, TwoUdimTiles)
 {
     checkParity(twoTileScene());
+}
+
+TEST_P(GpuTexelSplatParity, BaseFromResidentMatchesHostReadQuad)
+{
+    checkBaseFromResident(quadScene());
+}
+
+TEST_P(GpuTexelSplatParity, BaseFromResidentMatchesHostReadTwoUdimTiles)
+{
+    checkBaseFromResident(twoTileScene());
 }
 
 INSTANTIATE_TEST_CASE_P(Strokes, GpuTexelSplatParity, ::testing::ValuesIn(parityCases()));

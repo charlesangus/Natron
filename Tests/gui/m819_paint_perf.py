@@ -16,10 +16,12 @@ script waits for the hidden paintPrepared knob, set once the paint a pen-down th
 without the knob skip that wait.
 
 One JSON object per line goes to $NATRON_GUI_TEST_OUT/m819_paint_perf.jsonl: a header with the scene, texture,
-wiring and GL renderer, a baseline row (stroke -1) read before the first stroke, then one object per stroke
+wiring and GL renderer, a baseline row (stroke -1) read before the hover, a second baseline row with "prepared"
+read once the hover readied the paint, against which stroke 0's delta is taken, then one object per stroke
 with settle_ms (pen-up to settled), cue_ms (how long the stale cue was seen, sampled at the 50 ms poll),
 landed, bake_generation, the process's VmRSS and RssShmem in kB, shm_bytes (everything under /dev/shm) and
-the view's properties in PROPERTIES, null where the view does not set one. The drag is paced in real time (30
+the view's properties in PROPERTIES, null where the view does not set one. Strokes cycle over VIEW_ROWS rows of
+the view: view_row is the stroke's row and fresh_row whether it is the first stroke on that row. The drag is paced in real time (30
 moves, 16 ms apart) so frames draw mid-stroke. Six properties time a stroke's phases: natronStrokePaintDirectInStrokeMs
 and natronStrokePaintDirectAfterPenUpMs (time inside paintDirect before and after pen-up), natronStrokePenUpSyncMs
 (bringing the frozen textures up to date at pen-up), natronStrokeCommitMs (commitStroke), natronPenDownToFirstFrameMs (pen-down to the
@@ -51,7 +53,7 @@ pen-up. settle_poll_max_ms and settle_poll_total_ms are what the script's own se
 thread after pen-up; the header's widget_walk_ms is one walk of every widget, which the checks avoid by keeping
 the view they found. Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
-is how old the counters were before that call. Every row but the baseline has "delta", the change of each
+is how old the counters were before that call. Every row but the first baseline has "delta", the change of each
 numeric field since the row before, and attributed_bytes, the sum of the ATTRIBUTED properties: what the
 live textures, paint pages, coverage, image cache and allocator's free lists hold, plus Storm's textures on
 a software GL renderer, where they live in process memory. Bytes are bytes, *_kb fields kB, *_ms fields ms.
@@ -90,6 +92,7 @@ BRUSH_TOOLS = {"Solid": "PaintSolidTool", "Eraser": "EraserTool", "Clone": "Clon
 PAINT_DEPENDENT = ("Eraser", "Clone", "Reveal", "Blur", "Smear", "Dodge", "Burn")
 PREPAINT_COLOURS = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.), (1., 1., 0.))
 PREPAINT_X = (0.42, 0.47, 0.52, 0.57)
+VIEW_ROWS = 8
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_TIMEOUT_S = 60.0
@@ -534,6 +537,14 @@ try:
             report("paintPrepared knob unavailable on this build; the hover wait is skipped")
         rows = []
         previous = baseline
+        if prepared_available:
+            # Stroke 0's delta then holds the pen-down's work alone, not the prepare's.
+            prepared = read_row(v, {"stroke": -1, "baseline": True, "prepared": True})
+            prepared["attributed_bytes"] = attributed_bytes(prepared, software_gl)
+            prepared["delta"] = deltas(prepared, baseline)
+            out.write(json.dumps(prepared) + "\n")
+            out.flush()
+            previous = prepared
         loop_done = [False]
 
         def exited_early():
@@ -541,11 +552,16 @@ try:
                 check(False, "Natron exited before the stroke loop finished (%d of %d strokes recorded)" % (
                     len(rows), STROKES))
         atexit.register(exited_early)
+        touched_rows = set()
         for n in range(STROKES):
             generation = bake_generation()
-            # Strokes cycle over rows of the middle of the view so each one lands on fresh texels. Every
-            # press and move lies on the quad under the default camera, so the first paint lays the press dab.
-            y = int(height * (0.25 + 0.4 * ((n % 8) / 7.)))
+            # Strokes cycle over rows of the middle of the view, so the first eight each touch a fresh row and
+            # later ones repaint a row. Every press and move lies on the quad under the default camera, so the
+            # first paint lays the press dab.
+            view_row = n % VIEW_ROWS
+            fresh_row = view_row not in touched_rows
+            touched_rows.add(view_row)
+            y = int(height * (0.25 + 0.4 * (view_row / float(VIEW_ROWS - 1))))
             start = QPoint(int(width * 0.415), y)
             delta = QPoint(int(width * 0.2), 0)
             yield from drag(v, start, delta)
@@ -575,7 +591,8 @@ try:
             # The file-backed counters hold the stroke only once its pages are synced, which settle_ms leaves out.
             ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)  # true at once without the knob
             require(ok, "stroke %d's pages sync within %d s" % (n, SETTLE_TIMEOUT_S))
-            row = read_row(v, {"stroke": n, "settle_ms": round(settle_ms, 1),
+            row = read_row(v, {"stroke": n, "view_row": view_row, "fresh_row": fresh_row,
+                               "settle_ms": round(settle_ms, 1),
                                "cue_ms": round(cue_seen_s[0] * 1000., 1), "bake_generation": bake_generation(),
                                "settle_poll_max_ms": round(max(poll_ms), 2) if poll_ms else None,
                                "settle_poll_total_ms": round(sum(poll_ms), 2)})

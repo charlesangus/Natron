@@ -107,7 +107,8 @@ int paintBlurSourceEntry(int tile, int x, int y)
 void paintBlurMark(int tile, int x, int y)
 {
     const int entry = paintBlurSourceEntry(tile, x, y);
-    if (entry >= 0) {
+    // Neighbouring texels mark the same few pages, so a page already marked is not stored again.
+    if ((entry >= 0) && (paintBlurSources[uint(entry)] == 0u)) {
         paintBlurSources[uint(entry)] = 1u;
     }
 }

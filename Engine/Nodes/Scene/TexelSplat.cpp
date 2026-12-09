@@ -2589,6 +2589,10 @@ prepareDevice(const Context& context,
     if (status.ok()) {
         status = painter->paint->buildDepthMap();
     }
+    // Only the first preparation of a process builds them.
+    if (status.ok()) {
+        status = painter->paint->warmPipelines();
+    }
     if (!status.ok() && (status.result != VK_INCOMPLETE)) {
         *error = status.message;
     }
@@ -3572,6 +3576,11 @@ struct LiveStroke::Implementation {
                              std::string* message) {
             return readFrom(base, keys, data, message);
         };
+        if (now.residentBaseOfBase) {
+            brush.baseResident = [&now](const DevicePaint::PageKey& key, std::uint64_t* identity) {
+                return now.residentBaseOfBase(key.tile, key.plane, identity);
+            };
+        }
 
         std::vector<PageKey> readKeys;
         std::vector<DevicePaint::PageKey> readDeviceKeys;

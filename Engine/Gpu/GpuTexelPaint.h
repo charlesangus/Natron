@@ -181,6 +181,10 @@ public:
         // Where the eraser and reveal modes read the base, as readPages reads the paint; each page's
         // base is read once, beside its paint, and kept until dropPages().
         ReadPages readBase;
+        // Whether a base page may be expanded from the resident tile of its tile and plane instead, and
+        // the identity that tile must have been uploaded with, as a ResidentRead answers for the paint:
+        // true only where readBase would read that tile's base. Null reads every base with readBase.
+        std::function<bool(const PageKey& key, uint64_t* identity)> baseResident;
         bool surfaceFootprint = false;
         bool buildUp = false;
         std::array<float, 3> color {};
@@ -317,6 +321,9 @@ public:
         // Pages laid on or read around a stroke that were expanded from a resident tile on the device
         // rather than read on the host.
         uint64_t pagesFromResident = 0;
+        // The bases of the eraser, reveal and cloneBase modes expanded from a resident tile rather than
+        // read with Brush::readBase.
+        uint64_t basePagesFromResident = 0;
         // Deferred layDabs() batches, each submitted ahead of a later call's work.
         uint64_t deferredLays = 0;
     };
@@ -355,6 +362,10 @@ public:
 
     // Draws the depth map if the meshes or camera changed since it was last drawn.
     GpuStatus buildDepthMap();
+
+    // Creates the pipelines of every kernel and raster the brushes and the compose run, so that the
+    // first stroke does not wait for the driver to compile them.
+    GpuStatus warmPipelines();
     // The view depth of the nearest surface per pixel, rows bottom-up; infinity where there is none.
     GpuStatus readDepthMap(std::vector<float>& depth);
 
@@ -539,7 +550,8 @@ private:
         };
 
         // Pages expanded from a resident tile, recorded after the device copies: count entries of
-        // fetchEntries from first on, each written to first and second alike.
+        // fetchEntries from first on, each written to first and second alike, as a page or, with
+        // base, as a base slot.
         struct Fetch {
             const GpuBuffer* resident = nullptr;
             const GpuBuffer* first = nullptr;
@@ -547,6 +559,7 @@ private:
             uint32_t firstEntry = 0;
             uint32_t count = 0;
             uint32_t size = 0;
+            bool base = false;
         };
 
         std::vector<std::byte> bytes;
@@ -555,6 +568,8 @@ private:
         std::vector<Fetch> fetches;
         // Per page fetched: its slot, column, row and a pad.
         std::vector<int32_t> fetchEntries;
+        // The fetch entries finishFetches() has staged.
+        std::size_t fetchEntriesStaged = 0;
 
         // Zeroed room for `size` bytes, where the returned offset begins.
         VkDeviceSize reserve(std::size_t size);
@@ -579,10 +594,11 @@ private:
     void loseLay(const GpuStatus& s);
     // Whether residentRead_ lets key be expanded from a resident tile that is ready.
     bool fromResident(const PageKey& key) const;
-    // Adds fetches of keys from their resident tiles, each into its slot of first and second.
+    // Adds fetches of keys from their resident tiles, each into its slot of first and second, or with
+    // base into its slot of base_.
     void addFetches(Upload& upload, std::span<const PageKey> keys, std::span<const uint32_t> slots,
-                    const GpuBuffer* first, const GpuBuffer* second);
-    // Stages the fetch entries; called once every fetch is added, before stage().
+                    const GpuBuffer* first, const GpuBuffer* second, bool base = false);
+    // Stages the fetch entries added since it last ran; called after the fetches are added, before stage().
     GpuStatus finishFetches(Upload& upload);
     GpuStatus ensureBuffer(GpuBuffer& buffer, VkDeviceSize bytes);
     // The bytes the atlases may still grow by, negative when the device is already past its budget.
@@ -608,11 +624,14 @@ private:
     void addPageCopies(Upload& upload, std::span<const PageKey> keys, std::span<const VkDeviceSize> offsets);
     GpuStatus planPages(std::span<const PageKey> keys, const ReadPages& readPages, Upload& upload,
                         std::span<const PageKey> around);
-    // Reads the base of each key's page that has none on the device yet into the upload; slots are
-    // taken by finishBase() once the paint's are.
-    GpuStatus planBase(std::span<const PageKey> keys, const ReadPages& readBase, Upload& upload, std::vector<PageKey>& read, VkDeviceSize& at);
-    // Grows the base atlas to the paint slots and copies the bases planBase() read to theirs.
-    GpuStatus finishBase(Upload& upload, std::span<const PageKey> read, VkDeviceSize at);
+    // Reads the base of each key's page that has none on the device yet into the upload, or with
+    // brush.baseResident lists it in fetched when its resident tile is ready; slots are taken by
+    // finishBase() once the paint's are.
+    GpuStatus planBase(std::span<const PageKey> keys, const Brush& brush, Upload& upload, std::vector<PageKey>& read, VkDeviceSize& at,
+                       std::vector<PageKey>& fetched);
+    // Grows the base atlas to the paint slots, copies the bases planBase() read to theirs and expands
+    // those it fetched there.
+    GpuStatus finishBase(Upload& upload, std::span<const PageKey> read, VkDeviceSize at, std::span<const PageKey> fetched);
     // Sizes the read staging buffer for one chunk of the read.
     GpuStatus planRead(std::span<const PageKey> keys, PendingRead& read);
     // Records the chunk of the read's pages that begins at `first`.

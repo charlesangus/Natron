@@ -1644,12 +1644,20 @@ TexturePaintBase::getUncomposedSession(const std::vector<RotoLayerPtr>* only) co
 }
 
 std::vector<int>
-TexturePaintBase::getPaintThroughInputsInUse() const
+TexturePaintBase::getPaintThroughInputsInUse(const RotoLayer* stopAt) const
 {
+    std::set<const RotoLayer*> under;
+    for (const RotoLayerPtr& session : (stopAt ? getSessions() : std::list<RotoLayerPtr>())) {
+        if (session.get() == stopAt) {
+            break;
+        }
+        under.insert(session.get());
+    }
     std::set<int> inputs;
-
     for (const std::pair<const RotoLayer*, int>& read : getPaintThroughReads()) {
-        inputs.insert(read.second);
+        if (!stopAt || under.count(read.first)) {
+            inputs.insert(read.second);
+        }
     }
 
     return std::vector<int>(inputs.begin(), inputs.end());
@@ -2035,8 +2043,10 @@ TexturePaintBase::getTileCacheKey(double time,
         hasher.appendU64(baseHash);
     }
 
-    // A Bg input is read only by the strokes that name it as their Source, so only those tiles change with it.
-    for (const int inputNb : getPaintThroughInputsInUse()) {
+    // A Bg input is read only by the strokes that name it as their Source, so only those tiles change
+    // with it; a pen-down's new session, from stopAt up, lays nothing under it, so a Reveal there
+    // keeps the key a preparation took before it was made.
+    for (const int inputNb : getPaintThroughInputsInUse(stopAt)) {
         const NodePtr bg = getNode()->getInput(inputNb);
         hasher.appendI64(inputNb);
         hasher.appendU64(bg ? bg->getHashValue() : 0);
@@ -5755,6 +5765,8 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 return false;
             }
             context.base = (stroke.type == eRotoStrokeTypeEraser) ? direct.below.get() : direct.base.get();
+            // The resident tiles are uploaded from belowPaths, which below reads and base does not.
+            context.residentBaseOfBase = (context.base == direct.below.get()) ? context.residentBase : nullptr;
             const std::size_t dabsBefore = entry.live->dabCount();
             const int restartsBefore = entry.live->restarts();
             for (std::size_t attempt = 0;; ++attempt) {

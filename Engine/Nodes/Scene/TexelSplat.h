@@ -225,6 +225,11 @@ struct Context {
      * having them read and uploaded. Only consulted for pages nothing has written to.
      **/
     std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBase;
+    /**
+     * As residentBase, for base: set only where base reads the very tiles the resident uploads were
+     * read from, so that the GPU expands the base pages Eraser, Reveal and Clone read from them.
+     **/
+    std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBaseOfBase;
 };
 
 // What a stroke's paint()s cost on the GPU.

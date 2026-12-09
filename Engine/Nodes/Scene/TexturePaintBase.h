@@ -1133,9 +1133,10 @@ public:
 
     /**
      * @brief The inputs, as numbers of getInput(), that a stroke of a session not frozen reads
-     * as its Source, in increasing order.
+     * as its Source, in increasing order. With stopAt, only the strokes of the sessions under it,
+     * as getTileCacheKey() lays them.
      **/
-    std::vector<int> getPaintThroughInputsInUse() const WARN_UNUSED_RETURN;
+    std::vector<int> getPaintThroughInputsInUse(const RotoLayer* stopAt = nullptr) const WARN_UNUSED_RETURN;
 
     /**
      * @brief The Bg input, one of paintThroughInputs(), that the selected Reveal or Clone tool's Source names; -1 for

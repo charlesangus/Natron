@@ -2,6 +2,7 @@
 
 #include "GlInterop.h"
 #include "GpuKernelRegistry.h"
+#include "GpuPipelineCache.h"
 #include "GpuRaster.h"
 #include "GpuRecord.h"
 
@@ -276,7 +277,8 @@ namespace {
         uint32_t firstEntry;
         uint32_t entryCount;
         uint32_t tileSize;
-        uint32_t pad0;
+        // 1 writes base slots, RGBA alone, rather than pages.
+        uint32_t baseSlots;
     };
     static_assert(sizeof(FetchPush) == 16);
 
@@ -838,7 +840,7 @@ GpuTexelPaint::recordUpload(GpuRecordContext& ctx,
     }
     for (std::size_t i = 0; (i < upload.fetches.size()) && s.ok(); ++i) {
         const Upload::Fetch& fetch = upload.fetches[i];
-        const FetchPush push { fetch.firstEntry, fetch.count, fetch.size, 0u };
+        const FetchPush push { fetch.firstEntry, fetch.count, fetch.size, fetch.base ? 1u : 0u };
         s = ctx.dispatch(GpuKernelId::paint_resident_fetch, { fetch.resident, &fetchEntries_, fetch.first, fetch.second }, push,
                          { uint32_t(kPageTexels), fetch.count, 1u });
     }
@@ -862,32 +864,36 @@ GpuTexelPaint::addFetches(Upload& upload,
                           std::span<const PageKey> keys,
                           std::span<const uint32_t> slots,
                           const GpuBuffer* first,
-                          const GpuBuffer* second)
+                          const GpuBuffer* second,
+                          bool base)
 {
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const Resident& resident = residents_.find(std::make_pair(keys[i].tile, keys[i].plane))->second;
         const uint32_t entry = uint32_t(upload.fetchEntries.size() / 4);
         upload.fetchEntries.insert(upload.fetchEntries.end(), { int32_t(slots[i]), keys[i].px, keys[i].py, 0 });
         Upload::Fetch* last = upload.fetches.empty() ? nullptr : &upload.fetches.back();
-        if (last && (last->resident == &resident.buffer) && (last->first == first) && (last->second == second)
+        if (last && (last->resident == &resident.buffer) && (last->first == first) && (last->second == second) && (last->base == base)
             && (last->firstEntry + last->count == entry)) {
             ++last->count;
         } else {
-            upload.fetches.push_back(Upload::Fetch { &resident.buffer, first, second, entry, 1u, uint32_t(resident.size) });
+            upload.fetches.push_back(Upload::Fetch { &resident.buffer, first, second, entry, 1u, uint32_t(resident.size), base });
         }
     }
-    counters_.pagesFromResident += keys.size();
+    (base ? counters_.basePagesFromResident : counters_.pagesFromResident) += keys.size();
 }
 
 GpuStatus
 GpuTexelPaint::finishFetches(Upload& upload)
 {
-    if (upload.fetchEntries.empty()) {
+    const std::size_t staged = upload.fetchEntriesStaged;
+    if (upload.fetchEntries.size() == staged) {
         return {};
     }
+    // Only the entries added since the last call, so that no two copies write the same bytes.
     const GpuStatus s = ensureBuffer(fetchEntries_, upload.fetchEntries.size() * sizeof(int32_t));
     if (s.ok()) {
-        upload.copy(bytesOf(upload.fetchEntries), fetchEntries_);
+        upload.copy(std::as_bytes(std::span<const int32_t>(upload.fetchEntries).subspan(staged)), fetchEntries_, VkDeviceSize(staged) * sizeof(int32_t));
+        upload.fetchEntriesStaged = upload.fetchEntries.size();
     }
 
     return s;
@@ -1381,6 +1387,43 @@ GpuTexelPaint::buildDepthMap()
     depthCurrent_ = s.ok();
     if (s.ok()) {
         ++counters_.depthMaps;
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::warmPipelines()
+{
+    const GpuKernelId kernels[] = {
+        GpuKernelId::paint_dabs,
+        GpuKernelId::paint_blur,
+        GpuKernelId::paint_smear,
+        GpuKernelId::paint_gutter,
+        GpuKernelId::paint_compose,
+        GpuKernelId::paint_carry,
+        GpuKernelId::paint_surface_store,
+        GpuKernelId::paint_view_probe,
+        GpuKernelId::paint_resident_fetch,
+    };
+    GpuStatus s;
+    for (const GpuKernelId id : kernels) {
+        GpuKernel* kernel = nullptr;
+        if (s.ok()) {
+            s = registry_.get(id, kernel);
+        }
+    }
+    // A raster pipeline is kept per attachment format only in the shared cache; without one each run
+    // builds its own.
+    if (pipelines_) {
+        std::shared_ptr<GpuRasterPipeline> raster;
+        if (s.ok()) {
+            s = pipelines_->raster(registry_, GpuRasterId::paint_surface, VK_FORMAT_R32G32B32A32_UINT, GpuRasterBlend::Replace, raster);
+        }
+        if (s.ok()) {
+            s = pipelines_->raster(registry_, GpuRasterId::paint_view, VK_FORMAT_R32G32B32A32_UINT, GpuRasterBlend::Replace, raster,
+                                   GpuRasterDepth::Less);
+        }
     }
 
     return s;
@@ -2165,20 +2208,26 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
 
 GpuStatus
 GpuTexelPaint::planBase(std::span<const PageKey> keys,
-                        const ReadPages& readBase,
+                        const Brush& brush,
                         Upload& upload,
                         std::vector<PageKey>& read,
-                        VkDeviceSize& at)
+                        VkDeviceSize& at,
+                        std::vector<PageKey>& fetched)
 {
     read.clear();
+    fetched.clear();
     for (const PageKey& key : keys) {
-        if (!basePages_.count(key)) {
-            read.push_back(key);
+        if (basePages_.count(key)) {
+            continue;
         }
+        uint64_t identity = 0;
+        const bool resident = brush.baseResident && brush.baseResident(key, &identity) && residentReady(key.tile, key.plane, identity);
+        (resident ? fetched : read).push_back(key);
     }
     if (read.empty()) {
         return {};
     }
+    const ReadPages& readBase = brush.readBase;
     if (!readBase) {
         return failure(VK_ERROR_INITIALIZATION_FAILED, "the brush reads the base but has no way to read it");
     }
@@ -2199,9 +2248,10 @@ GpuTexelPaint::planBase(std::span<const PageKey> keys,
 GpuStatus
 GpuTexelPaint::finishBase(Upload& upload,
                           std::span<const PageKey> read,
-                          VkDeviceSize at)
+                          VkDeviceSize at,
+                          std::span<const PageKey> fetched)
 {
-    if (read.empty()) {
+    if (read.empty() && fetched.empty()) {
         return {};
     }
     const GpuStatus s = growAtlases({ { &base_, kBaseSlotBytes } }, baseCapacity_, uint32_t(paintSlots_.size()));
@@ -2214,8 +2264,18 @@ GpuTexelPaint::finishBase(Upload& upload,
         basePages_.insert(read[i]);
     }
     counters_.pagesUploaded += read.size();
+    if (fetched.empty()) {
+        return s;
+    }
+    std::vector<uint32_t> slots;
+    slots.reserve(fetched.size());
+    for (const PageKey& key : fetched) {
+        slots.push_back(paintSlots_.find(key)->second);
+        basePages_.insert(key);
+    }
+    addFetches(upload, fetched, slots, &base_, &base_, true);
 
-    return s;
+    return finishFetches(upload);
 }
 
 std::vector<GpuTexelPaint::PageKey>
@@ -2316,8 +2376,9 @@ GpuTexelPaint::layDabs(const Brush& brush,
     }
     // Pages are read before any slot is taken, so that a stopped read leaves the painter as it was.
     std::vector<PageKey> baseRead;
+    std::vector<PageKey> baseFetched;
     VkDeviceSize baseAt = 0;
-    s = readsBase ? planBase(candidates, brush.readBase, upload, baseRead, baseAt) : GpuStatus();
+    s = readsBase ? planBase(candidates, brush, upload, baseRead, baseAt, baseFetched) : GpuStatus();
     if (s.ok()) {
         s = planPages(paintKeys, readPages, upload, around);
     }
@@ -2328,7 +2389,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
     }
     std::vector<SurfaceChunk> chunks;
     std::vector<int32_t> storeEntries;
-    s = finishBase(upload, baseRead, baseAt);
+    s = finishBase(upload, baseRead, baseAt, baseFetched);
     if (s.ok()) {
         s = planSurface(surfaceKeys, chunks, storeEntries);
     }
@@ -2750,13 +2811,14 @@ GpuTexelPaint::layDabs(const Brush& brush,
         const std::vector<PageKey> sourceKeys = markedSources(plane);
         Upload second;
         std::vector<PageKey> sourceBase;
+        std::vector<PageKey> sourceBaseFetched;
         VkDeviceSize sourceBaseAt = 0;
-        s = (brush.mode == Mode::cloneBase) ? planBase(sourceKeys, brush.readBase, second, sourceBase, sourceBaseAt) : GpuStatus();
+        s = (brush.mode == Mode::cloneBase) ? planBase(sourceKeys, brush, second, sourceBase, sourceBaseAt, sourceBaseFetched) : GpuStatus();
         if (s.ok()) {
             s = planPages(sourceKeys, readPages, second, {});
         }
         if (s.ok()) {
-            s = finishBase(second, sourceBase, sourceBaseAt);
+            s = finishBase(second, sourceBase, sourceBaseAt, sourceBaseFetched);
         }
         std::vector<uint32_t> table(sourceEntries, 0u);
         const uint32_t* marked = static_cast<const uint32_t*>(sourcesStaging_.mapped());

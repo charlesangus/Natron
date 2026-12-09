@@ -33,6 +33,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -50,6 +51,7 @@
 
 #include "BaseTest.h"
 #include "ImageFileTestUtils.h"
+#include "Native/RawFixtures.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
@@ -96,6 +98,41 @@ protected:
         }
         ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/" + filename, imageId));
         ASSERT_TRUE(*imageId != 0);
+    }
+
+    // A copy of the Bayer raw fixture in the catalog.
+    void addRawImage(const std::string& filename, std::int64_t* imageId)
+    {
+        std::error_code ec;
+        ASSERT_TRUE(std::filesystem::copy_file(bayerFixture().path(), folder + "/" + filename, ec)) << ec.message();
+        {
+            PhotoCatalog::ImageWriter writer(*catalog);
+            ASSERT_EQ(std::string(), writer.error());
+            PhotoCatalog::ImageRecord record;
+            record.folder = folder;
+            record.filename = filename;
+            bool inserted = false;
+            ASSERT_EQ(std::string(), writer.begin());
+            ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+            ASSERT_EQ(std::string(), writer.commit());
+        }
+        ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/" + filename, imageId));
+        ASSERT_TRUE(*imageId != 0);
+    }
+
+    static std::vector<std::string> bakeFilesUnder(const std::string& root)
+    {
+        std::vector<std::string> found;
+        const std::string suffix = kPhotoBakeSuffix;
+        std::error_code ec;
+        for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                found.push_back(it->path().string());
+            }
+        }
+
+        return found;
     }
 
     static KnobChoice* choice(const NodePtr& node, const char* name)
@@ -690,4 +727,41 @@ TEST_F(PhotoExportFixture, CancelStopsPendingItems)
     EXPECT_FALSE(exists(out + "/I3.jpg"));
     EXPECT_TRUE(job.errors().empty()) << describe(job);
     EXPECT_EQ(job.itemCount(), job.itemsDone());
+}
+
+TEST_F(PhotoExportFixture, ExportingARawImageNeverWritesItsBake)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t taken = 0, bare = 0;
+    addRawImage("taken.cr2", &taken);
+    addRawImage("bare.cr2", &bare);
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(folder + "/taken.cr2", "", "", &created));
+    ASSERT_EQ(std::string(), catalog->setTakeLatestVersion(taken, "", created.version));
+
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    std::vector<std::int64_t> imageIds;
+    imageIds.push_back(taken);
+    imageIds.push_back(bare);
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, imageIds, std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)2, items.size());
+    EXPECT_FALSE(items[0].takeFile.empty());
+    EXPECT_TRUE(items[1].takeFile.empty()) << "the take-less image goes through buildTakeGraph";
+
+    PhotoExportPreset preset = allPurposes(folder + "/out", PhotoExportPreset::eConflictUniqueName);
+    preset.fileType = "jpg";
+    preset.resize = kRenderOutputResizeLongEdge;
+    preset.resizeValue = 64;
+    PhotoExportJob job(items, preset);
+    runJob(job);
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_TRUE(job.errors().empty()) << describe(job);
+    ASSERT_EQ((std::size_t)2, job.files().size()) << describe(job);
+    for (const std::string& file : job.files()) {
+        EXPECT_TRUE(exists(file)) << file;
+    }
+    EXPECT_EQ(std::vector<std::string>(), bakeFilesUnder(folder));
 }

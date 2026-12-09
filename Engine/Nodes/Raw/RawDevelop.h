@@ -115,11 +115,15 @@ Chain buildChain(const NodePtr& read);
  * so a save never writes them. read is typically internal too, in a hidden Group of its own;
  * destroying that Group destroys the chain with it.
  *
+ * With followPreferences false the demosaic and denoise preferences are ignored: the chain is
+ * always prepare, temperature, highlights, RawDemosaic, inputColor, colorCalibration, with
+ * nothing written to the error log.
+ *
  * Returns the chain, whose colorCalibration is the developed picture; when a node cannot be
  * created or connected, the nodes made so far are destroyed and an empty chain is returned.
  * Main thread only.
  **/
-Chain buildHeadlessChain(const NodePtr& read, bool outOfProject);
+Chain buildHeadlessChain(const NodePtr& read, bool outOfProject, bool followPreferences = true);
 
 /**
  * @brief Whether args are those of a node the user creates in the interface: not silent (as

@@ -74,13 +74,41 @@ std::map<std::string, std::vector<TakeVersions>> groupTakeFiles(const std::vecto
 /// unreadable or missing folder gives an empty list.
 std::vector<TakeVersions> listTakes(const std::string& imagePath);
 
+/// What a take's develop bake file name ends with, in place of the project file's ".ntpz".
+extern const char* const kPhotoBakeSuffix;
+
+/// The EXR a take's bake Write renders its develop to: take.format() with ".ntpz" replaced by
+/// kPhotoBakeSuffix, so "<image>.v001.develop.exr" for the main take.
+std::string bakeFileFor(const TakeName& take);
+
+/// The file a bake Write whose file is currentFile renders to for take. The last version token
+/// (".v" and 3 to 9 digits) of currentFile's name ends the take file's stem; what follows it,
+/// before kPhotoBakeSuffix, is the Write's own tag and is kept: "<old stem>.graded.develop.exr"
+/// becomes "<take stem>.graded.develop.exr". A name without a version token is all tag. No tag,
+/// or a currentFile not ending in kPhotoBakeSuffix, gives bakeFileFor(take).
+std::string repointedBakeFile(const std::string& currentFile, const TakeName& take);
+
+/// Whether node is a take's bake Write: a native Write whose file ends in kPhotoBakeSuffix,
+/// whether Read Back is on or not.
+bool isBakeWrite(const NodePtr& node);
+
+/// Points every bake Write of project (isBakeWrite), in groups too, at repointedBakeFile for
+/// take, for a take file about to be written under take's name, so the Writes of one take keep
+/// distinct files.
+void repointBakeWrites(const ProjectPtr& project, const TakeName& take);
+
 /// The placeholder file name that marks the Read of a take template that is re-pointed at the
 /// image, besides an empty name.
 extern const char* const kPhotoTemplateImagePlaceholder;
 
 /// Builds in the empty project of app the graph a new take starts from: the template project at
-/// templatePath (empty builds Read, RenderOutput with an empty purpose, and Viewer) with its Read
-/// nodes re-pointed at imagePath, as createTake describes. Saves nothing. Call from the main thread.
+/// templatePath with its Read nodes re-pointed at imagePath, as createTake describes. An empty
+/// templatePath builds Read, RenderOutput with an empty purpose, and Viewer; for a camera raw image
+/// the Read goes through the Develop RAW chain with a Switch "denoise" (0: none, 1: DenoiseProfiled,
+/// 2: RawNeuralDenoise, left unconnected when it cannot be created) before RawInputColor, and a
+/// bake Write "developBake" (bakeFileFor the main take's version 1) feeds the RenderOutput. That
+/// project is frames 1-1 with Lock Range on, at RawPrepare's output format for a raw image and
+/// the Read's otherwise. Saves nothing. Call from the main thread.
 std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath);
 
 /// Creates the first version of a take of imagePath: the template project at templatePath (empty
@@ -88,7 +116,8 @@ std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePa
 /// the image, saved as take.format() with version 1. The Read nodes re-pointed are those whose
 /// file is empty or kPhotoTemplateImagePlaceholder; a template without any takes its only Read;
 /// a template with none, or with several and no placeholder, is refused. An empty takeName makes
-/// the main take. Refused when the take already has a file beside the image.
+/// the main take. Refused when the take already has a file beside the image. Its bake Writes
+/// (isBakeWrite) are re-pointed at the take created (repointBakeWrites).
 ///
 /// The project is built in a scratch app instance that is discarded afterwards, so the user's
 /// open project is untouched. Call from the main thread.
@@ -125,11 +154,15 @@ const std::string& openTakeCancelled();
 std::string saveTake(const AppInstancePtr& app);
 
 /// Writes the open take's project to the next version number that has no file, skipping numbers
-/// that exist, makes that version current and records it. *saved receives the new name.
+/// that exist, makes that version current and records it. *saved receives the new name. The open
+/// project's bake Writes are re-pointed at the new version (repointBakeWrites), and back when no
+/// file is written; a file written whose catalog record fails keeps them on the new version.
 std::string versionUpTake(const AppInstancePtr& app, TakeName* saved = nullptr);
 
 /// Starts the named take of the open take's image at version 1 from the open project, which then
-/// becomes that take. takeName must be a valid take name and the take must not exist yet.
+/// becomes that take. takeName must be a valid take name and the take must not exist yet. The open
+/// project's bake Writes are re-pointed at the new take (repointBakeWrites), and back when no file
+/// is written; a file written whose catalog record fails keeps them on the new take.
 std::string saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* saved = nullptr);
 
 /// Keeps the catalog app holds in step with a save of take: sets the take's latest_version to the
@@ -173,9 +206,10 @@ struct PasteDevelopBatch {
  * the whole source project as the next version of its take, numbered past the catalog's latest
  * version and every version on disk, never replacing a file. The Read nodes whose file is the
  * source image are re-pointed at the target's image; a source with no such Read is refused, as
- * every version would read the source image. Every other file parameter keeps naming the same
- * file: a path relative to the source's folder, bare or through [Project] or a variable resting
- * on it, is written absolute. A target whose image is missing, or that is the source take
+ * every version would read the source image. The bake Writes (isBakeWrite) are re-pointed at
+ * the version written (repointBakeWrites), so each version bakes to its own file. Every other file
+ * parameter keeps naming the same file: a path relative to the source's folder, bare or through
+ * [Project] or a variable resting on it, is written absolute. A target whose image is missing, or that is the source take
  * itself, is skipped and described; one naming the same take as an earlier target is left out.
  * A target that is the take open in a window is written all the same and marked open: the window
  * is not reloaded.
@@ -224,10 +258,10 @@ std::string recordPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch);
 std::string pasteDevelop(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets,
                          PasteDevelopBatch* batch);
 
-/// Takes a paste back: deletes each file it wrote and returns its take's catalog row to the
-/// highest version left on disk, or to the row as it was when no file is left, removing a row
-/// the paste added. A file modified since the paste is kept, its row untouched, and described in
-/// *problems, as is a file that cannot be deleted. Catalog calls go through runQueuedWrite, as
+/// Takes a paste back: deletes each take file it wrote, never a bake file, and returns its take's
+/// catalog row to the highest version left on disk, or to the row as it was when no file is left,
+/// removing a row the paste added. A file modified since the paste is kept, its row untouched, and
+/// described in *problems, as is a file that cannot be deleted. Catalog calls go through runQueuedWrite, as
 /// recordPaste's do. Returns the first catalog error. A batch made in another catalog is refused
 /// before any file is touched.
 std::string undoPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch, std::vector<std::string>* problems = nullptr);

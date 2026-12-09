@@ -1573,7 +1573,6 @@ NativeWrite::refreshReadBackState()
 {
     const KnobBoolPtr readBack = _readBack.lock();
     const KnobButtonPtr reload = _reload.lock();
-    const KnobIPtr button = getKnobByName(kNatronWriteParamStartRender);
     const bool available = readBackAvailable();
     const bool on = available && readBack && readBack->getValue();
 
@@ -1581,9 +1580,6 @@ NativeWrite::refreshReadBackState()
     if (reload) {
         reload->setSecret(!available);
         reload->setAllDimensionsEnabled(on);
-    }
-    if (button) {
-        button->setAllDimensionsEnabled(!on);
     }
 }
 

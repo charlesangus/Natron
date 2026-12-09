@@ -159,7 +159,7 @@ float3 latLongDirection(float2 uv)
     return float3(sin(lon) * cos(lat), sin(lat), cos(lon) * cos(lat));
 }
 
-float3 domeRadiance(LightRecord light, StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, Float4Table texels, float2 uv)
+float3 domeRadiance(LightRecord light, StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, TexelTable texels, float2 uv)
 {
     const int binding = asint(light.kind.z);
 
@@ -169,7 +169,7 @@ float3 domeRadiance(LightRecord light, StructuredBuffer<TextureBinding> bindings
 }
 
 // What a dome shows along a world direction, black for any other light.
-public float3 domeBackground(LightRecord light, StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, Float4Table texels, float3 direction)
+public float3 domeBackground(LightRecord light, StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, TexelTable texels, float3 direction)
 {
     if (light.kind.x != kLightDome)
         return float3(0.0);
@@ -216,7 +216,7 @@ LightSample areaSample(LightRecord light, FloatTable data, float3 position, floa
  * two random numbers u.
  **/
 public LightSample sampleLight(LightRecord light, FloatTable data, StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images,
-                               Float4Table texels, float3 position, float3 normal, float2 u)
+                               TexelTable texels, float3 position, float3 normal, float2 u)
 {
     const uint type = light.kind.x;
     const uint flags = light.kind.y;

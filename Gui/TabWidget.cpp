@@ -2158,7 +2158,7 @@ TabWidget::enterEvent(QEnterEvent* e)
     if (_imp->gui) {
         _imp->gui->setLastEnteredTabWidget(this);
     }
-    QFrame::leaveEvent(e);
+    QFrame::enterEvent(e);
 }
 
 void

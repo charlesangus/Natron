@@ -33,6 +33,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring> // for std::memcpy
+#include <deque>
 #include <iterator> // size
 #include <limits>
 #include <list>
@@ -81,9 +82,11 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OpenGLViewerI.h"
@@ -366,6 +369,9 @@ ViewerInstance::ViewerInstance(NodePtr node)
     _imp->staleNotifier = [this](bool stale) {
         QMetaObject::invokeMethod(this, [this, stale]() { Q_EMIT staleChanged(stale); }, Qt::QueuedConnection);
     };
+    _imp->progressNotifier = [this]() {
+        QMetaObject::invokeMethod(this, [this]() { Q_EMIT staleProgressed(); }, Qt::QueuedConnection);
+    };
     _imp->gpuPlacementPlanner = std::make_shared<GpuPlacementPlanner>(this);
 
     QObject::connect( this, SIGNAL(disconnectTextureRequest(int,bool)), this, SLOT(executeDisconnectTextureRequestOnMainThread(int,bool)) );
@@ -442,12 +448,81 @@ ViewerInstance::isAnyViewerConnected()
     return false;
 }
 
+void
+ViewerInstance::appendViewersShowingBodyOf(const Node* end,
+                                           std::list<ViewerInstance*>* viewers)
+{
+    if (!end || !viewers) {
+        return;
+    }
+    std::vector<NodePtr> nodes;
+    {
+        QMutexLocker l(&liveViewersMutex);
+        nodes.reserve(liveViewers.size());
+        for (ViewerInstance* viewer : liveViewers) {
+            NodePtr node = viewer->getNode();
+            if (node) {
+                nodes.push_back(std::move(node));
+            }
+        }
+    }
+    for (const NodePtr& node : nodes) {
+        ViewerInstance* viewer = node->isEffectViewer();
+        if (!viewer || (std::find(viewers->begin(), viewers->end(), viewer) != viewers->end())) {
+            continue;
+        }
+        const int inputs = node->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            const NodePtr input = node->getInput(i);
+            if (!input) {
+                continue;
+            }
+            const std::vector<NodePtr> ends = LoopBlocks::enclosingEnds(input);
+            const bool inBody = std::any_of(ends.begin(), ends.end(), [end](const NodePtr& e) {
+                return e.get() == end;
+            });
+            if (inBody) {
+                viewers->push_back(viewer);
+                break;
+            }
+        }
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+const int kRefineAfterPlaybackIntervalMs = 20;
+// A scheduler still winding down after this many retries, a second in all, is taken to have started playing again.
+const int kRefineAfterPlaybackAttempts = 1000 / kRefineAfterPlaybackIntervalMs;
+
+// Whether an upstream USDRender of either active input of viewer may give a further pass.
+bool
+activeInputsWantRefinement(ViewerInstance* viewer)
+{
+    int active[2] = { -1, -1 };
+    viewer->getActiveInputs(active[0], active[1]);
+    for (int i = 0; i < 2; ++i) {
+        if ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(viewer->getInput(active[i]), AbortableRenderInfoPtr())) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 RenderEngine*
 ViewerInstance::createRenderEngine()
 {
     ViewerInstancePtr thisShared = std::dynamic_pointer_cast<ViewerInstance>( shared_from_this() );
+    ViewerRenderEngine* engine = new ViewerRenderEngine(thisShared);
+    ViewerInstancePrivate* imp = _imp.get();
 
-    return new ViewerRenderEngine(thisShared);
+    // Emitted on the scheduler's thread; queued to the main thread, where the viewer's requests are made.
+    QObject::connect(engine, &RenderEngine::renderFinished, imp, [imp](int) { imp->refineAfterPlayback(kRefineAfterPlaybackAttempts); });
+
+    return engine;
 }
 
 void
@@ -4348,6 +4423,123 @@ ViewerInstance::getRoDAndLookupCache(const bool useOnlyRoDCache,
     return eViewerRenderRetCodeRender;
 } // ViewerInstance::getRoDAndLookupCache
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// Whether effect gives back its last pass rather than the next one, so asking it again shows nothing new.
+bool
+holdsRefinement(const EffectInstance* effect)
+{
+    const USDRender* render = dynamic_cast<const USDRender*>(effect);
+
+    return render && render->refinementPaused();
+}
+
+// The first node of input and the nodes upstream of it, nearest first, for which found returns true.
+template <typename Found>
+EffectInstancePtr
+findUpstream(const EffectInstancePtr& input,
+             Found found)
+{
+    std::set<const EffectInstance*> visited;
+    std::deque<EffectInstancePtr> pending;
+    if (input) {
+        pending.push_back(input);
+    }
+    while (!pending.empty()) {
+        const EffectInstancePtr current = pending.front();
+        pending.pop_front();
+        if (!visited.insert(current.get()).second) {
+            continue;
+        }
+        if (found(current)) {
+            return current;
+        }
+        const int inputs = current->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            const EffectInstancePtr upstream = current->getInput(i);
+            if (upstream) {
+                pending.push_back(upstream);
+            }
+        }
+    }
+
+    return EffectInstancePtr();
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+EffectInstancePtr
+ViewerInstance::getRefinementSource(const EffectInstancePtr& input,
+                                    const AbortableRenderInfoPtr& info)
+{
+    if (!info || !info->isRefining()) {
+        return EffectInstancePtr();
+    }
+
+    return findUpstream(input, [&info](const EffectInstancePtr& effect) { return info->isRefiningSource(effect->getNode().get()); });
+}
+
+bool
+ViewerInstance::wantsRefinementFollowUp(const EffectInstancePtr& input,
+                                        const AbortableRenderInfoPtr& info)
+{
+    if (info) {
+        return bool(findUpstream(input, [&info](const EffectInstancePtr& effect) {
+            return info->isRefiningSource(effect->getNode().get()) && !holdsRefinement(effect.get());
+        }));
+    }
+
+    return bool(findUpstream(input, [](const EffectInstancePtr& effect) {
+        const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+
+        return render && render->mayRefine();
+    }));
+}
+
+void
+ViewerInstance::noteRefinementProgress(const EffectInstancePtr& source,
+                                       UpdateViewerParams* params)
+{
+    params->refineSamples = -1;
+    params->refineTargetSamples = -1;
+    params->refinePaused = false;
+    const USDRender* render = dynamic_cast<const USDRender*>(source.get());
+    if (!render || !params->refining || !params->abortInfo) {
+        return;
+    }
+    int samples = -1;
+    int targetSamples = -1;
+    if (!params->abortInfo->refiningSamples(render->getNode().get(), &samples, &targetSamples) || (samples < 0) || (targetSamples <= 1)) {
+        return;
+    }
+    params->refineSamples = samples;
+    params->refineTargetSamples = targetSamples;
+    params->refinePaused = render->refinementPaused();
+}
+
+void
+ViewerInstance::noteRefinementPauseChanged(const EffectInstancePtr& source,
+                                           bool paused)
+{
+    if (!source || (QThread::currentThread() != qApp->thread())) {
+        return;
+    }
+    const NodePtr node = source->getNode();
+    std::list<ViewerInstance*> viewers;
+    node->hasViewersConnected(&viewers);
+    for (ViewerInstance* viewer : viewers) {
+        OpenGLViewerI* ui = viewer->getUiContext();
+        if (!ui) {
+            continue;
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (viewer->_imp->refinementCounterShown[i] && (viewer->_imp->refinementCounterSource[i].lock() == node)) {
+                ui->setRefinementPaused(i, paused);
+            }
+        }
+    }
+}
+
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
                                                  bool isSequential,
@@ -4551,7 +4743,11 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
     GeoDetailConstPtr detail;
     EffectInstance::RenderRoIRetCode code;
     try {
-        code = inArgs.activeInputToRender->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view), &detail, error);
+        // A node inside a loop block is shown as the block's preview iteration cooks it, from the
+        // state the block kept, rather than as a stream with no loop around it.
+        std::vector<std::shared_ptr<const void>> held;
+        const RenderContextPtr preview = sourceNode ? LoopBlocks::stateContextOf(sourceNode, inArgs.params->time, inArgs.params->view, &held) : RenderContextPtr();
+        code = inArgs.activeInputToRender->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view, false, preview), &detail, error);
     } catch (const std::exception& e) {
         code = EffectInstance::eRenderRoIRetCodeFailed;
         *error = e.what();
@@ -4577,7 +4773,10 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash);
+    layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, sourceNode, sourceHash);
+    *scene = ScenePayload().withGeometry(layer);
+
+    return true;
 } // ViewerInstance::evaluateGeometryInput
 
 bool
@@ -5124,6 +5323,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 inArgs.params->colorImage = colorImage;
             }
             inArgs.params->refining = inArgs.params->abortInfo && inArgs.params->abortInfo->isRefining();
+            noteRefinementProgress(getRefinementSource(inArgs.activeInputToRender, inArgs.params->abortInfo), inArgs.params.get());
             if (!colorImage && !hasDeviceColor) {
                 if (retCode == EffectInstance::eRenderRoIRetCodeFailed) {
                     return eViewerRenderRetCodeFail;
@@ -5557,11 +5757,16 @@ ViewerInstance::preparePlaybackFrame(PlaybackFrame* frame)
         eViewerRenderRetCodeFail, eViewerRenderRetCodeFail
     };
     bool clearTexture[2] = { false, false };
+    bool failedByAbort = false;
     for (int i = 0; i < 2; ++i) {
         args[i] = std::make_shared<ViewerArgs>();
         status[i] = getRenderViewerArgsAndCheckCache_public(time, true, view, i, frame->viewerHash, true, NodePtr(), stats, args[i].get());
         clearTexture[i] = (status[i] == eViewerRenderRetCodeFail) || (status[i] == eViewerRenderRetCodeBlack);
         if (status[i] == eViewerRenderRetCodeFail) {
+            // A request superseded mid-setup fails its reads; that is a dropped frame, not a broken graph.
+            if (args[i]->params && args[i]->params->abortInfo && args[i]->params->abortInfo->isAborted()) {
+                failedByAbort = true;
+            }
             args[i]->params.reset();
             args[i].reset();
         } else if (status[i] == eViewerRenderRetCodeBlack) {
@@ -5575,7 +5780,9 @@ ViewerInstance::preparePlaybackFrame(PlaybackFrame* frame)
     }
 
     if ((status[0] == eViewerRenderRetCodeFail) && (status[1] == eViewerRenderRetCodeFail)) {
-        disconnectViewer();
+        if (!failedByAbort) {
+            disconnectViewer();
+        }
 
         return ePlaybackFrameStageDone;
     }
@@ -6915,6 +7122,7 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
 
     if (!params->isPartialRect) {
         viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
+        showRefinementOverlay(*params);
     }
     viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
 
@@ -6935,7 +7143,17 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
 void
 ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParamsPtr& params)
 {
+    if (params->refining && params->isSequential && !params->isPartialRect) {
+        playbackShowedPartial = true;
+
+        return;
+    }
     if (!params->refining || params->isPartialRect || params->isSequential || !params->abortInfo || params->abortInfo->isSuperseded()) {
+        return;
+    }
+    // A pass in flight when the node is paused is shown, and no pass follows it; nor does one follow a pass of
+    // a node no longer upstream of the input.
+    if (!ViewerInstance::wantsRefinementFollowUp(currentRefinementInput(params->textureIndex), params->abortInfo)) {
         return;
     }
     if (!refinement.note(params->textureIndex, params->abortInfo)) {
@@ -6949,8 +7167,98 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
         if (!wanted || viewer->isDoingSequentialRender()) {
             return;
         }
+        // Pause can turn on after the pass was shown and before this runs.
+        if (!activeInputsWantRefinement(viewer)) {
+            return;
+        }
         viewer->renderCurrentFrame(true);
     });
+}
+
+EffectInstancePtr
+ViewerInstance::ViewerInstancePrivate::currentRefinementInput(int textureIndex) const
+{
+    int active[2] = { -1, -1 };
+    instance->getActiveInputs(active[0], active[1]);
+    const int input = active[(textureIndex == 0) ? 0 : 1];
+
+    return (input >= 0) ? instance->getInput(input) : EffectInstancePtr();
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerParams& params)
+{
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
+    const int index = params.textureIndex;
+    int samples = params.refineSamples;
+    int targetSamples = params.refineTargetSamples;
+    bool paused = params.refinePaused;
+    EffectInstancePtr source;
+    if (samples >= 0) {
+        source = ViewerInstance::getRefinementSource(currentRefinementInput(index), params.abortInfo);
+        if (source) {
+            // Read here rather than when the pass rendered: Pause Refinement may have turned on or off since.
+            paused = holdsRefinement(source.get());
+        } else {
+            samples = -1;
+            targetSamples = -1;
+            paused = false;
+        }
+    }
+    refinementCounterShown[index] = bool(source);
+    refinementCounterSource[index] = source ? source->getNode() : NodePtr();
+    viewer->setRefinementOverlay(index, samples, targetSamples, paused);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::clearStaleRefinementOverlays()
+{
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer || (QThread::currentThread() != qApp->thread())) {
+        return;
+    }
+    bool cleared = false;
+    for (int i = 0; i < 2; ++i) {
+        if (!refinementCounterShown[i]) {
+            continue;
+        }
+        const NodePtr counted = refinementCounterSource[i].lock();
+        if (counted && findUpstream(currentRefinementInput(i), [&counted](const EffectInstancePtr& effect) { return effect->getNode() == counted; })) {
+            continue;
+        }
+        refinementCounterShown[i] = false;
+        refinementCounterSource[i].reset();
+        viewer->setRefinementOverlay(i, -1, -1, false);
+        cleared = true;
+    }
+    if (cleared) {
+        viewer->redraw();
+    }
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::refineAfterPlayback(int attempts)
+{
+    if (!playbackShowedPartial) {
+        return;
+    }
+    ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
+    // The scheduler reports the end of playback before it reads idle, and a request made while it reads busy would
+    // start playing again.
+    if (viewer->isDoingSequentialRender()) {
+        if (attempts > 0) {
+            QTimer::singleShot(kRefineAfterPlaybackIntervalMs, this, [this, attempts]() { refineAfterPlayback(attempts - 1); });
+        }
+
+        return;
+    }
+    playbackShowedPartial = false;
+    if (activeInputsWantRefinement(viewer)) {
+        viewer->renderCurrentFrame(true);
+    }
 }
 
 bool
@@ -7616,6 +7924,7 @@ ViewerInstance::isViewerPaused(int texIndex) const
 void
 ViewerInstance::onInputChanged(int /*inputNb*/)
 {
+    _imp->clearStaleRefinementOverlays();
     refreshResolvedLayers();
     refreshActiveInputDataKind();
     Q_EMIT clipPreferencesChanged();
@@ -7732,7 +8041,7 @@ ViewerInstance::getShownGeometry(int textureIndex,
     std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
     const std::shared_ptr<GeoViewerLayer>& layer = _imp->geometryLayers[textureIndex];
     int served = 0;
-    if (!layer || !GeoViewerLayer::getServedFrame(layer->getIdentifier(), &served)) {
+    if (!layer || !layer->getServedFrame(&served)) {
         return false;
     }
     NodeWPtr source;

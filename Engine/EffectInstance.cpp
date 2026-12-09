@@ -601,6 +601,15 @@ EffectInstance::getFrameArgs() const
     return FrameArgsOverlay::lookup(getTLSHolder());
 }
 
+AbortableRenderInfoPtr
+EffectInstance::getRefinementInfo() const
+{
+    const ParallelRenderArgsPtr args = getFrameArgs();
+    const AbortableRenderInfoPtr info = args ? args->abortInfo.lock() : AbortableRenderInfoPtr();
+
+    return (info && info->acceptsRefinement()) ? info : AbortableRenderInfoPtr();
+}
+
 bool
 EffectInstance::isRenderingTLS() const
 {
@@ -5726,7 +5735,7 @@ EffectInstance::isIdentity_public(bool useIdentityCache, // only set to true whe
     RotoDrawableItemPtr rotoItem = getNode()->getAttachedRotoItem();
     if ((rotoItem && !rotoItem->isActivated(time)) || getNode()->isNodeDisabled(time)) {
         ret = true;
-        *inputNb = getNode()->getPreferredInput();
+        *inputNb = getNode()->getDisabledInput();
         *inputTime = time;
         *inputView = view;
     } else if (processesNoChannel(time, view)) {
@@ -5811,7 +5820,7 @@ EffectInstance::isRegionOfDefinitionInfinite(double time,
         return false;
     }
     if (getNode()->isNodeDisabled(time)) {
-        NodePtr preferredInput = getNode()->getPreferredInputNode();
+        NodePtr preferredInput = getNode()->getDisabledInputNode();
 
         return preferredInput && preferredInput->getEffectInstance()->isRegionOfDefinitionInfinite(time, view);
     }
@@ -5908,7 +5917,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
         }
 
         if (getNode()->isNodeDisabled(time)) {
-            NodePtr preferredInput = getNode()->getPreferredInputNode();
+            NodePtr preferredInput = getNode()->getDisabledInputNode();
             if (!preferredInput) {
                 return eStatusFailed;
             }
@@ -6394,7 +6403,7 @@ EffectInstance::getLayersPassThroughInput(double time,
                                           ViewIdx* inputView,
                                           bool* isIdentity)
 {
-    *inputNb = getNode()->getPreferredInput();
+    *inputNb = getNode()->isNodeDisabled(time) ? getNode()->getDisabledInput() : getNode()->getPreferredInput();
     *inputTime = time;
     *inputView = view;
     if (isIdentity) {
@@ -7493,7 +7502,18 @@ EffectInstance::getNearestNonDisabled(double time) const
 
     if (!node->isNodeDisabled(time)) {
         return node->getEffectInstance();
+    } else if (node->getDeclaredDisabledInput() != -1) {
+        const EffectInstancePtr passThrough = getInput(node->getDeclaredDisabledInput());
+        const EffectInstancePtr inputRet = passThrough ? passThrough->getNearestNonDisabled(time) : EffectInstancePtr();
+
+        return inputRet ? inputRet : node->getEffectInstance();
     } else {
+        const int mainInput = getMainInput();
+        if (mainInput >= 0) {
+            const EffectInstancePtr input = getInput(mainInput);
+
+            return input ? input->getNearestNonDisabled(time) : node->getEffectInstance();
+        }
         ///Test all inputs recursively, going from last to first, preferring non optional inputs.
         std::list<EffectInstancePtr> nonOptionalInputs;
         std::list<EffectInstancePtr> optionalInputs;
@@ -7578,6 +7598,20 @@ EffectInstancePtr
 EffectInstance::getNearestNonDisabledPrevious(double time, int* inputNb)
 {
     assert(getNode()->isNodeDisabled(time));
+
+    const int declaredInput = getNode()->getDeclaredDisabledInput();
+    if (declaredInput != -1) {
+        const EffectInstancePtr passThrough = getInput(declaredInput);
+        if (passThrough && passThrough->getNode()->isNodeDisabled(time)) {
+            const EffectInstancePtr inputRet = passThrough->getNearestNonDisabledPrevious(time, inputNb);
+            if (inputRet) {
+                return inputRet;
+            }
+        }
+        *inputNb = declaredInput;
+
+        return shared_from_this();
+    }
 
     ///Test all inputs recursively, going from last to first, preferring non optional inputs.
     std::list<EffectInstancePtr> nonOptionalInputs;
@@ -7962,7 +7996,8 @@ isFrameVaryingOrAnimated_impl(const EffectInstance* root,
         // Inserted as false before walking the inputs so a node reached again while its inputs are still being walked does not loop.
         Memo::iterator slot = memo.insert(std::make_pair(node, false)).first;
         const bool own = isFrameVaryingOrAnimatedOwn(node);
-        stack.push_back(Frame { node, holder, slot, 0, own ? 0 : node->getNInputs(), own });
+        const bool walkInputs = !own && !node->isOutputTimeInvariantWhateverInputs();
+        stack.push_back(Frame { node, holder, slot, 0, walkInputs ? node->getNInputs() : 0, own });
     };
 
     push(root, EffectInstancePtr());

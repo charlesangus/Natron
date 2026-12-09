@@ -81,9 +81,10 @@ public:
         .label = "GeoConvert",
         .description = "Convert Bezier curves to polylines of points on the curve, by segments per span or by "
                        "segment length. Attributes are kept and interpolated.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoConvert.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

@@ -12,7 +12,7 @@
 # Usage:
 #   tools/ci/local/test.sh <ctest|smoke|startup> [debug|release|fast] [--gdb]
 #   [NATRON_REPEAT_TIMEOUT=<s>] tools/ci/local/test.sh repeat <ctest-name-or-regex> <N> [--parallel P] [--timeout S] [--gdb] [debug|release|fast]
-#   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] tools/ci/local/test.sh ctest ...
+#   [NATRON_CTEST_JOBS=<n>] [NATRON_CTEST_REGEX=<re>] [NATRON_CTEST_SHARD=<i>/<n>] tools/ci/local/test.sh ctest ...
 #   [GTEST_SHUFFLE=1] [GTEST_RANDOM_SEED=<n>] [GTEST_REPEAT=<n>] tools/ci/local/test.sh ctest ...
 #
 #   NATRON_CTEST_JOBS       -> ctest only: how many cases run at once, all as
@@ -35,6 +35,13 @@
 #                              suite, e.g. '^NativeBlurTest$'); a regex that
 #                              matches nothing fails the run instead of passing
 #                              it empty. Forwarded into the container when set.
+#   NATRON_CTEST_SHARD      -> ctest only: run shard <i> of <n>, every n-th
+#                              ctest entry starting at the i-th (`ctest -I
+#                              i,,n`), so n jobs on the same build tree run
+#                              the whole suite between them. Numbering is the
+#                              tree's full test list, so with NATRON_CTEST_REGEX
+#                              a shard runs only the matches that fall in it.
+#                              Forwarded into the container when set.
 #   GTEST_SHUFFLE,
 #   GTEST_RANDOM_SEED,
 #   GTEST_REPEAT            -> ctest only: gtest reads these itself, and ctest
@@ -220,7 +227,7 @@ if ! in_container; then
     # long-lived container, so variables that steer the run are re-applied
     # through env(1) on the container side.
     forwarded_env=()
-    for var in NATRON_CTEST_JOBS NATRON_CTEST_REGEX GTEST_SHUFFLE GTEST_RANDOM_SEED GTEST_REPEAT; do
+    for var in NATRON_CTEST_JOBS NATRON_CTEST_REGEX NATRON_CTEST_SHARD GTEST_SHUFFLE GTEST_RANDOM_SEED GTEST_REPEAT; do
         if [[ -n "${!var:-}" ]]; then
             forwarded_env+=("${var}=${!var}")
         fi
@@ -293,6 +300,14 @@ case "${SUBCOMMAND}" in
         CTEST_FILTER=()
         if [[ -n "${NATRON_CTEST_REGEX:-}" ]]; then
             CTEST_FILTER=(-R "${NATRON_CTEST_REGEX}" --no-tests=error)
+        fi
+        if [[ -n "${NATRON_CTEST_SHARD:-}" ]]; then
+            if [[ ! "${NATRON_CTEST_SHARD}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] \
+                || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
+                echo "test.sh: ERROR: NATRON_CTEST_SHARD must be <i>/<n> with 1 <= i <= n, got '${NATRON_CTEST_SHARD}'" >&2
+                exit 1
+            fi
+            CTEST_FILTER+=(-I "${BASH_REMATCH[1]},,${BASH_REMATCH[2]}")
         fi
         cd "${BUILD_DIR}"
         echo "+ cd ${BUILD_DIR}"

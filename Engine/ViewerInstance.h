@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -346,6 +347,14 @@ public:
      **/
     static bool isAnyViewerConnected() WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Appends to viewers, once each, the viewers of the process with an input connected
+     * to a node of the body of the loop block end ends, whose output those viewers show
+     * (LoopBlockEnd::viewersOfTheBodyShowItsOutput()), though it is downstream of what they show.
+     **/
+    static void appendViewersShowingBodyOf(const Node* end,
+                                           std::list<ViewerInstance*>* viewers);
+
     OpenGLViewerI* getUiContext() const WARN_UNUSED_RETURN;
 
     /**
@@ -431,6 +440,33 @@ public:
      * and reason is not null, *reason names the first cause.
      **/
     static bool isFrameEligibleForScheduler(const SchedulerEligibility& eligibility, const char** reason);
+
+    /**
+     * @brief The node nearest to input, input included, among input and the nodes upstream of it, that returned
+     * a partial pass in the request of info. Null when none did.
+     **/
+    static EffectInstancePtr getRefinementSource(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
+
+    /**
+     * @brief Whether the viewer asks for the pass after the one it shows from input: true when a node upstream of
+     * input, input included, returned a partial pass in the request of info and does not hold it under Pause
+     * Refinement. With info null, true when an upstream USDRender may give a further pass (USDRender::mayRefine()).
+     * Main thread only when info is null.
+     **/
+    static bool wantsRefinementFollowUp(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
+
+    /**
+     * @brief Sets the sample counts and paused state of params from source, the node getRefinementSource()
+     * gave, when params is a refining pass of a USDRender: the counts source gave params->abortInfo, not those
+     * of another request rendering it. Clears them otherwise.
+     **/
+    static void noteRefinementProgress(const EffectInstancePtr& source, UpdateViewerParams* params);
+
+    /**
+     * @brief Sets the paused mark of the counter on each viewer texture whose counter counts source, without
+     * rendering. Does nothing off the main thread.
+     **/
+    static void noteRefinementPauseChanged(const EffectInstancePtr& source, bool paused);
 
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;
@@ -1020,6 +1056,9 @@ Q_SIGNALS:
     // Emitted queued, so it is safe for it to originate on a render thread. The argument is
     // the state the viewer entered.
     void staleChanged(bool stale);
+
+    // Emitted queued: a newer image went to the display while newer requests keep it stale.
+    void staleProgressed();
 
     void viewerRenderingStarted();
     void viewerRenderingEnded();

@@ -259,6 +259,9 @@ public Q_SLOTS:
 
     FloatingWidget* floatPanel();
 
+    // Opens the panel through the regular open path, unminimized and floating, without docking it.
+    FloatingWidget* openFloating();
+
     void onColorButtonClicked();
 
     void onOverlayButtonClicked();
@@ -341,6 +344,7 @@ private:
 
     void setClosedInternal(bool c);
 
+    void attachFloatingWindow();
     void releaseFloatingWindow();
 
     bool isPageVisible(const KnobPagePtr& page) const;

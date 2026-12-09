@@ -1844,7 +1844,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 setGroupLabelIDAndVersion(node, modulePath, moduleName);
             }
             onGroupCreationFinished(node, serialization, autoConnect);
-        } else if ( createInitialNodes && !serialization  && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP) ) {
+        } else if (createInitialNodes && !serialization && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP)) {
             //if the node is a group and we're not loading the project, create one input and one output
             NodePtr input, output;
 
@@ -2007,7 +2007,8 @@ AppInstance::exportDocs(const QString path)
         groups << QString::fromUtf8(PLUGIN_GROUP_TRANSFORM);
         groups << QString::fromUtf8(PLUGIN_GROUP_3D);
         groups << QString::fromUtf8(PLUGIN_GROUP_USD);
-        groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY);
+        groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT);
+        groups << QString::fromUtf8(PLUGIN_GROUP_PARTICLES);
         groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
         groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
         groups << QString::fromUtf8(PLUGIN_GROUP_LOOP);

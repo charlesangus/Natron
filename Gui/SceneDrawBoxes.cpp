@@ -29,11 +29,17 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
+#include "Engine/Geo/GeoPacked.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 
 #ifdef emit
@@ -44,6 +50,8 @@
 #include <pxr/base/gf/matrix3d.h>
 #include <pxr/base/gf/range3d.h>
 #include <pxr/base/gf/vec4d.h>
+#include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/boundable.h>
@@ -311,6 +319,23 @@ enum UnitStepEnum {
     eUnitStepUnitPrune
 };
 
+typedef std::unordered_map<SdfPath, bool, SdfPath::Hash> ForcedPaths;
+
+// Whether the nearest row at or above path in forced is forced.
+bool
+unitForced(const ForcedPaths& forced,
+           const SdfPath& path)
+{
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        const ForcedPaths::const_iterator found = forced.find(at);
+        if (found != forced.end()) {
+            return found->second;
+        }
+    }
+
+    return false;
+}
+
 // What the units pass does at a prim whose ancestors the rules draw. A rule of the prim's own
 // decides it; without one, a Children parent makes it a box.
 UnitStepEnum
@@ -343,16 +368,349 @@ unitStep(const SceneDrawFilter::Rules& rules,
 
     return eUnitStepWalk;
 }
+
+// Whether the units pass would reach a prim at path, as unitStep() decides at it and each of its
+// ancestors.
+bool
+nativeCounted(const SceneDrawFilter::Rules& rules,
+              const SdfPath& path)
+{
+    if (rules.empty()) {
+        return true;
+    }
+    for (SdfPath at = path; !at.IsEmpty() && !at.IsAbsoluteRootPath(); at = at.GetParentPath()) {
+        const SceneDrawFilter::Rules::const_iterator found = rules.find(at);
+        if (found != rules.end()) {
+            if ((found->second == SceneDrawFilter::eRuleHide) || (found->second == SceneDrawFilter::eRuleHidden)) {
+                return false;
+            }
+            continue;
+        }
+        const SceneDrawFilter::Rules::const_iterator parent = rules.find(at.GetParentPath());
+        if ((parent != rules.end()) && (parent->second == SceneDrawFilter::eRulePassThrough)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+using DetailFaces = std::unordered_map<const GeoDetail*, U64>;
+
+U64 detailFaces(const GeoDetail& detail, int depth, DetailFaces* known);
+
+U64
+primitiveFaces(const GeoDetail& detail,
+               GeoOffset primitive,
+               int depth,
+               DetailFaces* known)
+{
+    switch (detail.primitiveType(primitive)) {
+    case eGeoPrimitivePolygon:
+        return 1;
+    case eGeoPrimitivePolyline:
+        return U64((std::max)(detail.primitiveVertices(primitive).count - 1, GeoOffset(0)));
+    case eGeoPrimitivePackedGeometry: {
+        if (depth >= kMaxInstancerNesting) {
+            return 0;
+        }
+        const GeoDetailConstPtr packed = geoPackedDetail(detail, primitive);
+
+        return packed ? detailFaces(*packed, depth + 1, known) : 0;
+    }
+    case eGeoPrimitivePackedUSD:
+        // It moves a stage prim, which the stage's units count.
+        return 0;
+    }
+
+    return 0;
+}
+
+U64
+detailFaces(const GeoDetail& detail,
+            int depth,
+            DetailFaces* known)
+{
+    const DetailFaces::const_iterator found = known->find(&detail);
+    if (found != known->end()) {
+        return found->second;
+    }
+    U64 total = 0;
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    for (GeoOffset primitive = 0; primitive < primitives.offsetSize(); ++primitive) {
+        if (primitives.isLive(primitive)) {
+            total += primitiveFaces(detail, primitive, depth, known);
+        }
+    }
+    known->emplace(&detail, total);
+
+    return total;
+}
+
+// The points a points stand-in of @p detail draws: its gprims' points, with packed copies
+// flattened. A packed copy's own point is its pivot, which no gprim draws.
+U64
+detailPoints(const GeoDetail& detail,
+             int depth,
+             DetailFaces* known)
+{
+    const DetailFaces::const_iterator found = known->find(&detail);
+    if (found != known->end()) {
+        return found->second;
+    }
+    U64 total = U64(detail.pointCount());
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    for (GeoOffset primitive = 0; primitive < primitives.offsetSize(); ++primitive) {
+        if (!primitives.isLive(primitive) || (detail.primitiveType(primitive) != eGeoPrimitivePackedGeometry)) {
+            continue;
+        }
+        total -= (std::min)(total, U64(1));
+        if (depth < kMaxInstancerNesting) {
+            if (const GeoDetailConstPtr packed = geoPackedDetail(detail, primitive)) {
+                total += detailPoints(*packed, depth + 1, known);
+            }
+        }
+    }
+    known->emplace(&detail, total);
+
+    return total;
+}
+
+// What GeoSceneIndex serves each copy at in the viewport: a hidden copy does not draw, and a copy
+// drawn by a stand-in counts at the stand-in's cost, through a prototype of its own appended after
+// the instancer's, bounded as the full prototype is.
+void
+servedAtViewportLod(const std::vector<GeoSceneIndex::ViewportLodEnum>& lods,
+                    const std::vector<GeoDetailConstPtr>& packedOf,
+                    DetailFaces* knownPoints,
+                    SceneViewBudget::Instances* instances)
+{
+    const std::size_t prototypeCount = instances->prototypes.size();
+    std::map<std::pair<int, int>, int> standIns;
+    for (std::size_t index = 0; index < lods.size(); ++index) {
+        const int k = instances->protoIndices[index];
+        const GeoSceneIndex::ViewportLodEnum lod = lods[index];
+        if ((k < 0) || (std::size_t(k) >= prototypeCount) || (lod == GeoSceneIndex::eViewportLodFull)) {
+            continue;
+        }
+        if (lod == GeoSceneIndex::eViewportLodHidden) {
+            if (instances->mask.empty()) {
+                instances->mask.assign(lods.size(), true);
+            }
+            instances->mask[index] = false;
+            continue;
+        }
+        const auto made = standIns.emplace(std::make_pair(k, int(lod)), int(instances->prototypes.size()));
+        if (made.second) {
+            SceneViewBudget::Prototype standIn = instances->prototypes[std::size_t(k)];
+            if (lod == GeoSceneIndex::eViewportLodBox) {
+                // Twelve two-point curves, each counted as one segment.
+                standIn.faces = 12;
+            } else if (lod == GeoSceneIndex::eViewportLodCentroid) {
+                standIn.faces = 1;
+            } else {
+                standIn.faces = packedOf[std::size_t(k)] ? detailPoints(*packedOf[std::size_t(k)], 1, knownPoints) : 0;
+            }
+            instances->prototypes.push_back(standIn);
+        }
+        instances->protoIndices[index] = made.first->second;
+    }
+}
+
+void
+addInstances(const SceneViewBudget::Instances& instances,
+             std::size_t begin,
+             std::size_t end,
+             GfRange3d* range,
+             U64* faces)
+{
+    for (std::size_t index = begin; index < end; ++index) {
+        if (!instances.draws(index)) {
+            continue;
+        }
+        const SceneViewBudget::Prototype& prototype = instances.prototypes[std::size_t(instances.protoIndices[index])];
+        *faces += prototype.faces;
+        const GfMatrix4d toWorld = instances.instanceTransform(index);
+        if (prototype.bounded) {
+            range->UnionWith(GfBBox3d(GfRange3d(GfVec3d(prototype.min), GfVec3d(prototype.max)), toWorld).ComputeAlignedRange());
+        } else {
+            range->UnionWith(toWorld.Transform(GfVec3d(0.)));
+        }
+    }
+}
+
+void
+setInstancesBound(const SceneViewBudget::Instances& instances,
+                  const GfRange3d& range,
+                  U64 faces,
+                  SceneViewBudget::Unit* unit)
+{
+    unit->faces = faces;
+    if (range.IsEmpty()) {
+        const GfVec3f origin(instances.toWorld.ExtractTranslation());
+        unit->min = origin;
+        unit->max = origin;
+        unit->bounded = false;
+    } else {
+        unit->min = GfVec3f(range.GetMin());
+        unit->max = GfVec3f(range.GetMax());
+        unit->bounded = true;
+    }
+}
+
+template <typename T>
+void
+partitionValue(const GeoUsdValueMap& values,
+               const SdfPath& attribute,
+               T* out)
+{
+    const GeoUsdValueMap::const_iterator found = values.find(attribute);
+    if ((found != values.end()) && found->second.IsHolding<T>()) {
+        *out = found->second.UncheckedGet<T>();
+    }
+}
+
+// The arrays GeoSceneIndex serves the instancer partition with, shared rather than copied, placed
+// by the instancer's world transform. Each prototype is counted and bounded from the packed detail
+// its first instance embeds, which its prototype root draws untransformed.
+std::shared_ptr<SceneViewBudget::Instances>
+nativeInstances(const GeoUsdConvert& convert,
+                std::size_t partition,
+                const SdfPath& prefix,
+                DetailFaces* known)
+{
+    const SdfPath& path = convert.partitionPath(partition);
+    std::shared_ptr<SceneViewBudget::Instances> instances = std::make_shared<SceneViewBudget::Instances>();
+    instances->toWorld = GeoSceneIndex::convertWorld(convert, path);
+    if (const std::shared_ptr<const GeoUsdValueMap> values = convert.partitionValues(partition)) {
+        partitionValue(*values, path.AppendProperty(UsdGeomTokens->protoIndices), &instances->protoIndices);
+        partitionValue(*values, path.AppendProperty(UsdGeomTokens->positions), &instances->positions);
+        partitionValue(*values, path.AppendProperty(UsdGeomTokens->orientations), &instances->orientations);
+        partitionValue(*values, path.AppendProperty(UsdGeomTokens->scales), &instances->scales);
+    }
+    VtValue targets;
+    SdfPathVector roots;
+    if (convert.field(path.AppendProperty(UsdGeomTokens->prototypes), SdfFieldKeys->TargetPaths, &targets) && targets.IsHolding<SdfPathListOp>()) {
+        roots = targets.UncheckedGet<SdfPathListOp>().GetExplicitItems();
+    }
+    instances->prototypes.resize(roots.size());
+    std::vector<bool> found(roots.size(), false);
+    std::vector<GeoDetailConstPtr> packedOf(roots.size());
+    std::size_t remaining = roots.size();
+    const GeoDetail& detail = *convert.detail();
+    const std::vector<std::size_t>& primitives = convert.partitionPrimitives(partition);
+    const std::size_t count = (std::min)(primitives.size(), instances->protoIndices.size());
+    for (std::size_t index = 0; (index < count) && (remaining != 0); ++index) {
+        const int k = instances->protoIndices[index];
+        if ((k < 0) || (std::size_t(k) >= roots.size()) || found[std::size_t(k)]) {
+            continue;
+        }
+        found[std::size_t(k)] = true;
+        --remaining;
+        const GeoOffset primitive = GeoOffset(primitives[index]);
+        const GeoDetailConstPtr packed = geoPackedDetail(detail, primitive);
+        if (!packed) {
+            continue;
+        }
+        packedOf[std::size_t(k)] = packed;
+        SceneViewBudget::Prototype& prototype = instances->prototypes[std::size_t(k)];
+        prototype.faces = detailFaces(*packed, 1, known);
+        if (!packed->pointMap().empty() || !packed->primitiveMap().empty()) {
+            const GeoBounds bounds = geoPackedLocalBounds(detail, primitive);
+            prototype.min = GfVec3f(float(bounds.min[0]), float(bounds.min[1]), float(bounds.min[2]));
+            prototype.max = GfVec3f(float(bounds.max[0]), float(bounds.max[1]), float(bounds.max[2]));
+            prototype.bounded = true;
+        }
+    }
+    for (std::size_t k = 0; k < roots.size(); ++k) {
+        instances->prototypes[k].path = roots[k].ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix);
+    }
+    const std::vector<GeoSceneIndex::ViewportLodEnum> lods = GeoSceneIndex::instanceViewportLods(convert, partition);
+    if (lods.size() == instances->protoIndices.size()) {
+        DetailFaces knownPoints;
+        servedAtViewportLod(lods, packedOf, &knownPoints, instances.get());
+    }
+
+    return instances;
+}
 } // anon namespace
+
+bool
+SceneDrawBoxes::nativeUnits(const GeoUsdConvert& convert,
+                            const SdfPath& prefix,
+                            const SceneDrawFilter::Rules& rules,
+                            const std::function<bool()>& cancelled,
+                            std::vector<Unit>* units)
+{
+    units->clear();
+    if (!convert.detail()) {
+        return true;
+    }
+    const GeoDetail& detail = *convert.detail();
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    DetailFaces known;
+    for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+        if (cancelled && cancelled()) {
+            return false;
+        }
+        const GeoUsdPrimKindEnum kind = convert.partitionKind(partition);
+        if (kind == eGeoUsdPrimOverride) {
+            continue;
+        }
+        const SdfPath& convertPath = convert.partitionPath(partition);
+        Unit unit;
+        unit.path = convertPath.ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix);
+        if (!nativeCounted(rules, unit.path)) {
+            continue;
+        }
+        if (kind == eGeoUsdPrimInstancer) {
+            std::shared_ptr<Instances> instances = nativeInstances(convert, partition, prefix, &known);
+            GfRange3d range;
+            U64 faces = 0;
+            for (std::size_t begin = 0; begin < instances->size(); begin += kInstanceChunk) {
+                if (cancelled && cancelled()) {
+                    return false;
+                }
+                addInstances(*instances, begin, (std::min)(begin + kInstanceChunk, instances->size()), &range, &faces);
+            }
+            setInstancesBound(*instances, range, faces, &unit);
+            unit.instances = std::move(instances);
+            units->push_back(std::move(unit));
+            continue;
+        }
+        GeoBounds bounds;
+        if (GeoViewerLayer::partitionBounds(convert, partition, &bounds)) {
+            unit.min = GfVec3f(float(bounds.min[0]), float(bounds.min[1]), float(bounds.min[2]));
+            unit.max = GfVec3f(float(bounds.max[0]), float(bounds.max[1]), float(bounds.max[2]));
+            unit.bounded = true;
+        }
+        if (kind == eGeoUsdPrimPoints) {
+            unit.faces = convert.partitionPoints(partition).size();
+        } else {
+            for (const std::size_t offset : convert.partitionPrimitives(partition)) {
+                const GeoOffset primitive = GeoOffset(offset);
+                if ((primitive < primitives.offsetSize()) && primitives.isLive(primitive)) {
+                    unit.faces += primitiveFaces(detail, primitive, 0, &known);
+                }
+            }
+        }
+        unit.mesh = (kind == eGeoUsdPrimMesh);
+        units->push_back(std::move(unit));
+    }
+
+    return true;
+} // SceneDrawBoxes::nativeUnits
 
 SceneDrawBoxes::SceneDrawBoxes(const StageReader& reader,
                                const std::function<bool()>& shouldYield,
                                const std::function<void()>& published,
-                               const RowLister& lister)
+                               const RowLister& lister,
+                               const NativeReader& native)
     : _reader(reader)
     , _shouldYield(shouldYield)
     , _published(published)
     , _lister(lister)
+    , _native(native)
 {
     _thread = std::thread([this]() { run(); });
 }
@@ -381,6 +739,27 @@ SceneDrawBoxes::setRules(const SceneDrawFilter::Rules& rules)
         ++_drawnGeneration;
         ++_contentGeneration;
         ++_editGeneration;
+    }
+    _changed.notify_all();
+}
+
+void
+SceneDrawBoxes::setForcedRows(const ForcedRowsPtr& forced)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const bool wasEmpty = !_forced || _forced->empty();
+        const bool isEmpty = !forced || forced->empty();
+        if ((wasEmpty && isEmpty) || (!wasEmpty && !isEmpty && (*_forced == *forced))) {
+            return;
+        }
+        _forced = forced;
+        ++_forcedGeneration;
+        // Boxes and units do not depend on forcing: only the solve does.
+        if (_budgetLive) {
+            ++_budgetSerial;
+            _budgetPending = true;
+        }
     }
     _changed.notify_all();
 }
@@ -537,6 +916,7 @@ SceneDrawBoxes::solveBudget()
 {
     std::shared_ptr<Budget> budget = std::make_shared<Budget>();
     BudgetPtr previous;
+    ForcedRowsPtr forced;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if (!budgetDue()) {
@@ -548,11 +928,14 @@ SceneDrawBoxes::solveBudget()
         budget->settings = _budgetSettings;
         budget->units = _units;
         budget->requestedAt = _budgetRequestedAt;
+        budget->forcedGeneration = _forcedGeneration;
+        forced = _forced;
         previous = _budget;
     }
     // Hysteresis holds only against a result for the same settings and draw states: a unit a draw
     // state or load brings back has no decision of its own in the previous result to hold.
     const bool comparable = previous && previous->units && (previous->units->contentGeneration == budget->units->contentGeneration)
+        && (previous->forcedGeneration == budget->forcedGeneration)
         && (previous->settings.limit == budget->settings.limit)
         && (previous->settings.countWholeScene == budget->settings.countWholeScene)
         && (previous->settings.cullDistance == budget->settings.cullDistance)
@@ -560,7 +943,8 @@ SceneDrawBoxes::solveBudget()
         && (previous->settings.fractionPercent == budget->settings.fractionPercent);
     const std::chrono::steady_clock::time_point solveStart = std::chrono::steady_clock::now();
     budget->solveStartedAt = solveStart;
-    budget->result = SceneViewBudget::solve(budget->units->units, budget->camera, budget->settings,
+    const std::vector<Unit>& solved = exemptUnits(budget->units, forced, budget->forcedGeneration);
+    budget->result = SceneViewBudget::solve(solved, budget->camera, budget->settings,
                                             comparable ? previous->result : SceneViewBudget::Result());
     budget->filter = SceneDrawFilter::budgetFrom(budget->result, budget->units->units);
     const std::chrono::steady_clock::time_point boxesStart = std::chrono::steady_clock::now();
@@ -595,6 +979,38 @@ SceneDrawBoxes::solveBudget()
         _published();
     }
 } // SceneDrawBoxes::solveBudget
+
+const std::vector<SceneDrawBoxes::Unit>&
+SceneDrawBoxes::exemptUnits(const UnitsPtr& units,
+                            const ForcedRowsPtr& forced,
+                            U64 forcedGeneration)
+{
+    if (!forced || forced->empty()) {
+        _exemptSource.reset();
+        std::vector<Unit>().swap(_exemptUnits);
+        _forcedPaths.clear();
+        _forcedPathsGeneration = 0;
+
+        return units->units;
+    }
+    if (forcedGeneration != _forcedPathsGeneration) {
+        _forcedPaths.clear();
+        for (const SceneDrawStates::ForcedRows::value_type& row : *forced) {
+            _forcedPaths.emplace(SdfPath(row.first), row.second);
+        }
+        _forcedPathsGeneration = forcedGeneration;
+        _exemptSource.reset();
+    }
+    if (_exemptSource != units) {
+        _exemptUnits = units->units;
+        for (Unit& unit : _exemptUnits) {
+            unit.exempt = unitForced(_forcedPaths, unit.path);
+        }
+        _exemptSource = units;
+    }
+
+    return _exemptUnits;
+}
 
 void
 SceneDrawBoxes::relist()
@@ -1586,9 +2002,10 @@ SceneDrawBoxes::run()
                 lock.unlock();
                 // The destructor joins this thread on the main thread, and freeing what a large
                 // stage filled these with takes seconds.
-                SceneTeardown::release(std::make_tuple(std::move(_entries), std::move(_unitEntries), std::move(_bboxCache)));
+                SceneTeardown::release(std::make_tuple(std::move(_entries), std::move(_unitEntries), std::move(_bboxCache), std::move(_exemptUnits)));
                 _entries.clear();
                 _unitEntries.clear();
+                _exemptUnits.clear();
                 _bboxCache.reset();
 
                 return;
@@ -1882,6 +2299,7 @@ SceneDrawBoxes::countUnits(const Request& taken)
     const void* passStage = nullptr;
     U64 passVersion = 0;
     U64 passLoadVersion = 0;
+    NativeGeometry native;
     bool started = false;
     bool done = false;
     bool dropped = false;
@@ -1894,6 +2312,9 @@ SceneDrawBoxes::countUnits(const Request& taken)
         _reader([&](const UsdStageRefPtr& stage, U64 version, U64 loadVersion) {
             if (!stage) {
                 units.clear();
+                if (_native) {
+                    native = _native();
+                }
                 done = true;
 
                 return;
@@ -1944,6 +2365,9 @@ SceneDrawBoxes::countUnits(const Request& taken)
                     return;
                 }
             }
+            if (_native) {
+                native = _native();
+            }
             done = true;
         });
         readMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count();
@@ -1979,7 +2403,26 @@ SceneDrawBoxes::countUnits(const Request& taken)
         found->second.settle = false;
         unit = found->second.unit;
     }
-    publishUnits(request, std::move(units), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count(), readMs);
+    if (native.convert) {
+        if ((_nativeConvert.lock() != native.convert) || (_nativePrefix != native.prefix) || (_nativeRules != request.rules)) {
+            _nativeConvert.reset();
+            const std::function<bool()> cancelled = [this, &request]() { return _quit || (_editGeneration != request.editGeneration); };
+            if (!nativeUnits(*native.convert, native.prefix, request.rules, cancelled, &_nativeUnits)) {
+                _nativeUnits.clear();
+                if (!_quit) {
+                    ++_countsDiscarded;
+                }
+
+                return false;
+            }
+            _nativeConvert = native.convert;
+            _nativePrefix = native.prefix;
+            _nativeRules = request.rules;
+        }
+        units.insert(units.end(), _nativeUnits.begin(), _nativeUnits.end());
+    }
+    const std::size_t nativeCount = native.convert ? _nativeUnits.size() : 0;
+    publishUnits(request, std::move(units), nativeCount, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count(), readMs);
 
     return true;
 } // SceneDrawBoxes::countUnits
@@ -2091,32 +2534,9 @@ SceneDrawBoxes::settleInstances(const Request& request,
             return false;
         }
         solveBudget();
-        const std::size_t end = (std::min)(begin + kInstanceChunk, size);
-        for (std::size_t index = begin; index < end; ++index) {
-            if (!instances.draws(index)) {
-                continue;
-            }
-            const Prototype& prototype = instances.prototypes[std::size_t(instances.protoIndices[index])];
-            faces += prototype.faces;
-            const GfMatrix4d toWorld = instances.instanceTransform(index);
-            if (prototype.bounded) {
-                range.UnionWith(GfBBox3d(GfRange3d(GfVec3d(prototype.min), GfVec3d(prototype.max)), toWorld).ComputeAlignedRange());
-            } else {
-                range.UnionWith(toWorld.Transform(GfVec3d(0.)));
-            }
-        }
+        addInstances(instances, begin, (std::min)(begin + kInstanceChunk, size), &range, &faces);
     }
-    unit->faces = faces;
-    if (range.IsEmpty()) {
-        const GfVec3f origin(instances.toWorld.ExtractTranslation());
-        unit->min = origin;
-        unit->max = origin;
-        unit->bounded = false;
-    } else {
-        unit->min = GfVec3f(range.GetMin());
-        unit->max = GfVec3f(range.GetMax());
-        unit->bounded = true;
-    }
+    setInstancesBound(instances, range, faces, unit);
 
     return true;
 } // SceneDrawBoxes::settleInstances
@@ -2175,6 +2595,7 @@ SceneDrawBoxes::publish(const Request& request,
 void
 SceneDrawBoxes::publishUnits(const Request& request,
                              std::vector<Unit>&& units,
+                             std::size_t nativeCount,
                              double countMs,
                              double countReadMs)
 {
@@ -2191,6 +2612,7 @@ SceneDrawBoxes::publishUnits(const Request& request,
         published->drawnGeneration = request.drawnGeneration;
         published->time = request.time;
         published->units = std::move(units);
+        published->nativeCount = nativeCount;
         published->countMs = countMs;
         published->countReadMs = countReadMs;
         _units = published;

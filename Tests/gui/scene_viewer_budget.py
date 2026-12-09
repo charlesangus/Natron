@@ -69,6 +69,9 @@ DEFAULT_LOAD_LIMIT = 200000000
 STOP_FRAMES = 10
 # Every unit is a 2 x 2 plane; its bounds reach this far from its centre.
 UNIT_RADIUS = math.sqrt(2.0)
+# Within this fraction of the demotion distance a unit keeps its previous decision, so after a camera
+# move a demoted unit may sit this much nearer than the distance and a kept one this much farther.
+BUDGET_BAND = 0.05
 INSTANCER = "/World/Inst"
 PROTOTYPE = "/World/Inst/Protos/Tile"
 BUDGET_BOXES = [("box-wire", 0), ("box-shaded", 1), ("marker", 2), ("off", 3)]
@@ -467,8 +470,8 @@ try:
             return
         nearest_demoted = min(distance(p, e) for p in demoted)
         farthest_kept = max(distance(p, e) for p in kept)
-        check(nearest_demoted + 2 * UNIT_RADIUS >= farthest_kept,
-              "%s: no kept unit is farther than a demoted one (nearest demoted %.2f, farthest kept %.2f)" %
+        check((nearest_demoted + 2 * UNIT_RADIUS) * (1.0 + BUDGET_BAND) / (1.0 - BUDGET_BAND) >= farthest_kept,
+              "%s: no kept unit is farther than a demoted one beyond the band (nearest demoted %.2f, farthest kept %.2f)" %
               (label, nearest_demoted, farthest_kept))
 
     def steps():
@@ -599,7 +602,7 @@ try:
 
             # The USDRead draws /World in full and the scene has no payload, so Load All changes no unit
             # and needs no new solve; the budget on screen must still answer the latest request.
-            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World"), Q_ARG("QString", "loadAndDraw"))
+            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World"), Q_ARG("QString", "geometryLoad"))
             yield settle()
             ok = yield ("until", solved, POLL_TIMEOUT_S)
             check(ok, "Load All on /World: the applied budget answers the latest request (%r)" % budget().get("serial"))
@@ -846,7 +849,7 @@ try:
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows %s" % instance_scene_path)
         yield from draw_edit("Load All on /World/Island", "setDrawState", Q_ARG("QString", "/World/Island"),
-                             Q_ARG("QString", "loadAndDraw"))
+                             Q_ARG("QString", "geometryLoad"))
         ok = yield ("until", lambda: scene_drawn() and int(view().property("natronSceneLoadsPending") or 0) == 0,
                     POLL_TIMEOUT_S)
         check(ok, "Load All on /World/Island loads the mountain's payload")
@@ -903,7 +906,7 @@ try:
             require(ok, "the scene view shows %s" % town_scene_path)
 
         def load_town():
-            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Town"), Q_ARG("QString", "loadAndDraw"))
+            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Town"), Q_ARG("QString", "geometryLoad"))
 
         all_faces = TOWN_HOUSES * HOUSE_FACES
         prune.getParam("primPattern").setValue("/World/Nothing")
@@ -1079,7 +1082,7 @@ try:
               (faces_before, city_faces))
         before = churn()
         blank_before = blank_paints()
-        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City"), Q_ARG("QString", "loadAndDraw"))
+        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City"), Q_ARG("QString", "geometryLoad"))
         # Sampled between load chunks: a paint that clears the view to the background while the loads
         # run is the grey flash, however soon the next frame covers it.
         flashes = []
@@ -1172,7 +1175,7 @@ try:
         yield settle()
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows %s" % sea_scene_path)
-        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Sea"), Q_ARG("QString", "loadAndDraw"))
+        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Sea"), Q_ARG("QString", "geometryLoad"))
         sea_faces = SEA_INSTANCES * WATER_FACES
         ok = yield ("until", lambda: not loads_pending() and loaded_faces() == sea_faces, POLL_TIMEOUT_S)
         check(ok, "Load All loads the water inside every instance (%d of %d faces)" % (loaded_faces(), sea_faces))

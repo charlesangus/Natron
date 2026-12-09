@@ -126,6 +126,7 @@
 
 #include "Engine/Nodes/IO/NativeWrite.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
@@ -2957,6 +2958,13 @@ inputAcceptsViaAdapter(const EffectInstancePtr& effect,
     return (isRegisteredAdapter(from, required) || isViewerOnlyAdapter(effect, from, required)) && effect->inputAcceptsDataKindViaAdapter(inputNb, from);
 }
 
+bool
+Node::inputAcceptsKindViaAdapter(int inputNb,
+                                 DataKindEnum kind) const
+{
+    return inputAcceptsViaAdapter(_imp->effect, inputNb, kind, _imp->effect->getInputDataKind(inputNb));
+}
+
 // The node whose consumers receive what node delivers. A GroupOutput has none inside its group:
 // what reaches it leaves through the group node, so the group node's consumers are the ones.
 static NodePtr
@@ -5478,6 +5486,21 @@ Node::getEffectInstance() const
     return _imp->effect;
 }
 
+std::optional<DataKindEnum>
+Node::getOutputDataKindIfKnown() const
+{
+    if (!_imp->effect) {
+        return std::nullopt;
+    }
+    bool ambiguous = false;
+    const DataKindEnum kind = getEffectiveOutputDataKind(&ambiguous);
+    if (ambiguous) {
+        return std::nullopt;
+    }
+
+    return kind;
+}
+
 namespace {
 std::atomic<U64> downstreamWalkVisits { 0 };
 
@@ -5569,6 +5592,25 @@ collectViewer(std::list<ViewerInstance*>* viewers,
     }
 
     return false;
+}
+
+void
+noteEndShownInItsBody(std::vector<const Node*>* ends,
+                      const Node* node)
+{
+    const LoopBlockEnd* block = dynamic_cast<const LoopBlockEnd*>(node->getEffectInstance().get());
+    if (block && block->viewersOfTheBodyShowItsOutput()) {
+        ends->push_back(node);
+    }
+}
+
+void
+appendViewersOfBodies(const std::vector<const Node*>& ends,
+                      std::list<ViewerInstance*>* viewers)
+{
+    for (const Node* end : ends) {
+        ViewerInstance::appendViewersShowingBodyOf(end, viewers);
+    }
 }
 } // anonymous namespace
 
@@ -5883,10 +5925,14 @@ Node::hasViewersConnected(std::list<ViewerInstance* >* viewers) const
         return;
     }
     std::unordered_set<const Node*> visited;
+    std::vector<const Node*> ends;
 
-    walkDownstreamUntil(this, &visited, [viewers](const Node* node) {
+    walkDownstreamUntil(this, &visited, [viewers, &ends](const Node* node) {
+        noteEndShownInItsBody(&ends, node);
+
         return collectViewer(viewers, node);
     });
+    appendViewersOfBodies(ends, viewers);
 }
 
 bool
@@ -5972,15 +6018,19 @@ Node::getViewersDownstreamOf(const std::list<NodePtr>& nodes,
                              std::list<ViewerInstance*>* viewers)
 {
     std::unordered_set<const Node*> visited;
+    std::vector<const Node*> ends;
 
     for (const NodePtr& start : nodes) {
         if (!start->couldReachConnectedViewer()) {
             continue;
         }
-        walkDownstreamUntil(start.get(), &visited, [viewers](const Node* node) {
+        walkDownstreamUntil(start.get(), &visited, [viewers, &ends](const Node* node) {
+            noteEndShownInItsBody(&ends, node);
+
             return collectViewer(viewers, node);
         });
     }
+    appendViewersOfBodies(ends, viewers);
 }
 
 int
@@ -7290,7 +7340,12 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
-    if (major == PLUGIN_GROUP_GEOMETRY) {
+    if (major == PLUGIN_GROUP_GEOMETRY_ROOT) {
+        *category = eNodeCategoryNative3D;
+
+        return true;
+    }
+    if (major == PLUGIN_GROUP_PARTICLES) {
         *category = eNodeCategoryNative3D;
 
         return true;

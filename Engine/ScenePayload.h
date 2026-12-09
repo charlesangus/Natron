@@ -42,7 +42,10 @@ enum SceneDrawStateEnum {
     eSceneDrawStatePassThrough,
     eSceneDrawStateFull,
     eSceneDrawStateLoadAll,
-    eSceneDrawStateHidden
+    eSceneDrawStateHidden,
+    // As Full and LoadAll, and the viewer's polygon budget leaves what they draw alone.
+    eSceneDrawStateFullForced,
+    eSceneDrawStateLoadAllForced
 };
 
 /**
@@ -123,6 +126,7 @@ struct SceneMetadata {
 };
 
 struct ScenePayloadImpl;
+class GeoViewerLayer;
 
 /**
  * @brief What a scene-kind edge carries: an ordered stack of USD layers, strongest last, each one
@@ -135,6 +139,9 @@ struct ScenePayloadImpl;
  *
  * Beside the stack it carries the graph's draw rules, which no layer holds: they leave the stack
  * hash and isSameStack() as they are, so changing them never authors or composes anything.
+ *
+ * A viewer showing native geometry carries the geometry it serves instead of layers: Storm draws
+ * it from a scene index, and only the other delegates compose it, as a layer of the viewer's own.
  * EffectInstance::evaluateScene() gathers them along the edges.
  *
  * USD types never appear here. Code that needs the layers or the composed stage goes through
@@ -150,7 +157,7 @@ public:
 
     ~ScenePayload();
 
-    // True when the stack holds no layer, even with regions open on it.
+    // True when the stack holds no layer, even with regions open on it, and no native geometry.
     bool isEmpty() const;
 
     std::size_t getNumLayers() const;
@@ -178,7 +185,8 @@ public:
     const SceneMetadata& getMetadata() const;
 
     /**
-     * @brief True if both hold the same layers, by identity, in the same order.
+     * @brief True if both hold the same layers, by identity, in the same order, and the same
+     * native geometry.
      **/
     bool isSameStack(const ScenePayload& other) const;
 
@@ -186,6 +194,15 @@ public:
 
     // The same stack with rules in place of this payload's draw rules.
     ScenePayload withDrawRules(const SceneDrawRules& rules) const;
+
+    // The same stack and rules, carrying @p geometry, null for none.
+    ScenePayload withGeometry(const std::shared_ptr<GeoViewerLayer>& geometry) const;
+
+    // The native geometry a viewer serves, null for none.
+    const std::shared_ptr<GeoViewerLayer>& getGeometry() const
+    {
+        return _geometry;
+    }
 
     // For Engine/Nodes/Scene/ only; null for the empty stack with no region open.
     const std::shared_ptr<const ScenePayloadImpl>& getImpl() const
@@ -197,6 +214,7 @@ private:
     std::shared_ptr<const ScenePayloadImpl> _imp;
     // Null when there are none.
     std::shared_ptr<const SceneDrawRules> _drawRules;
+    std::shared_ptr<GeoViewerLayer> _geometry;
 };
 
 NATRON_NAMESPACE_EXIT

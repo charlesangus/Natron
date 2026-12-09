@@ -55,7 +55,7 @@ make()
     renderMode.key = kUtilitySettingRenderMode;
     renderMode.name = "renderMode";
     renderMode.tooltip = "How the camera finds what each pixel sees. Ray traces a ray through every sample. Raster draws the frame Raster Samples times on the GPU, each pass at one sub-pixel offset and one moment of the shutter, and traces only the shading, shadows, reflections and refractions from there; it is faster on simple scenes, most of all with motion blur. Raster needs the GPU and the Camera projection: on the CPU, on a GPU that cannot draw it, or with another projection the frame renders as Ray, with a warning.";
-    renderMode.defaultValue = VtValue(TfToken(kUtilityRenderModeRay));
+    renderMode.defaultValue = VtValue(TfToken(kUtilityRenderModeRaster));
     renderMode.choices = { { "ray", "Ray", VtValue(TfToken(kUtilityRenderModeRay)) }, { "raster", "Raster", VtValue(TfToken(kUtilityRenderModeRaster)) } };
     c.settings.push_back(renderMode);
 
@@ -274,6 +274,61 @@ make()
     cryptomatteDepth.minimum = 1;
     cryptomatteDepth.displayMaximum = 16;
     c.settings.push_back(cryptomatteDepth);
+
+    RenderSettingsKnobs::CuratedSetting deepMergeDistance;
+
+    deepMergeDistance.key = kUtilitySettingDeepMergeDistance;
+    deepMergeDistance.name = "deepMergeDistance";
+    deepMergeDistance.tooltip = "How far apart in depth two samples of a pixel of the deep AOV may lie and still merge into one. 0 merges none.";
+    deepMergeDistance.defaultValue = VtValue(0.1f);
+    deepMergeDistance.hasRange = true;
+    deepMergeDistance.minimum = 0;
+    deepMergeDistance.displayMaximum = 1;
+    c.settings.push_back(deepMergeDistance);
+
+    RenderSettingsKnobs::CuratedSetting deepMaxSamples;
+
+    deepMaxSamples.key = kUtilitySettingDeepMaxSamples;
+    deepMaxSamples.name = "deepMaxSamples";
+    deepMaxSamples.tooltip = "The most samples a pixel of the deep AOV keeps; the nearest are kept and the closest in depth merge to get there. 0 keeps as many as the pixel has.";
+    deepMaxSamples.defaultValue = VtValue(0);
+    deepMaxSamples.hasRange = true;
+    deepMaxSamples.minimum = 0;
+    deepMaxSamples.displayMaximum = 32;
+    c.settings.push_back(deepMaxSamples);
+
+    RenderSettingsKnobs::CuratedSetting deepAlphaCull;
+
+    deepAlphaCull.key = kUtilitySettingDeepAlphaCull;
+    deepAlphaCull.name = "deepAlphaCull";
+    deepAlphaCull.tooltip = "Samples of the deep AOV whose alpha is below this are dropped.";
+    deepAlphaCull.defaultValue = VtValue(0.f);
+    deepAlphaCull.hasRange = true;
+    deepAlphaCull.minimum = 0;
+    deepAlphaCull.displayMaximum = 1;
+    c.settings.push_back(deepAlphaCull);
+
+    RenderSettingsKnobs::CuratedSetting deepOcclusionCutoff;
+
+    deepOcclusionCutoff.key = kUtilitySettingDeepOcclusionCutoff;
+    deepOcclusionCutoff.name = "deepOcclusionCutoff";
+    deepOcclusionCutoff.tooltip = "Samples of the deep AOV behind surfaces that cover this much of their pixel are dropped. 1 drops none.";
+    deepOcclusionCutoff.defaultValue = VtValue(1.f);
+    deepOcclusionCutoff.hasRange = true;
+    deepOcclusionCutoff.minimum = 0;
+    deepOcclusionCutoff.displayMaximum = 1;
+    c.settings.push_back(deepOcclusionCutoff);
+
+    RenderSettingsKnobs::CuratedSetting deepWorkingSamples;
+
+    deepWorkingSamples.key = kUtilitySettingDeepWorkingSamples;
+    deepWorkingSamples.name = "deepWorkingSamples";
+    deepWorkingSamples.tooltip = "The fragments each pixel holds while the deep AOV renders, before it is compacted. Where more surfaces meet in a pixel, the nearest fragments merge. Memory grows in step with it, for every pixel of the frame.";
+    deepWorkingSamples.defaultValue = VtValue(static_cast<int>(kWavefrontDefaultDeepSlots));
+    deepWorkingSamples.hasRange = true;
+    deepWorkingSamples.minimum = 1;
+    deepWorkingSamples.displayMaximum = 64;
+    c.settings.push_back(deepWorkingSamples);
 
     RenderSettingsKnobs::CuratedSetting projection;
 

@@ -413,6 +413,14 @@ try:
             samples.set(SAMPLES)
         else:
             report("NOTE no Pixel Samples parameter found")
+        for suffix, entry in (("RenderMode", "Ray"),):
+            knob = utility_knob(settings, suffix)
+            require(knob is not None, "the Natron Utility settings have a %s parameter" % suffix)
+            require(choose(knob, entry), "%s is %s" % (suffix, entry))
+        for suffix, depth in (("ReflectionDepth", 1), ("RefractionDepth", 2)):
+            knob = utility_knob(settings, suffix)
+            require(knob is not None, "the Natron Utility settings have a %s parameter" % suffix)
+            knob.set(depth)
         custom = settings.getParam("customAovs")
         require(custom is not None, "the settings node has a Custom AOVs parameter")
         rows = [[aov, "raw", "", ""] for aov, _ in AOV_LAYERS]

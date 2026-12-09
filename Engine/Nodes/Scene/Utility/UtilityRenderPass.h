@@ -46,6 +46,7 @@
 #include "Global/Macros.h"
 
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
+#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 
@@ -113,6 +114,44 @@ private:
 };
 
 /**
+ * @brief The film of the deep AOV: it draws the frame's fragments into the bins of a UtilityDeepBuffer and no
+ * pixels, in a pass of its own after the flat AOVs', so that binding deep never changes what they hold. It asks the
+ * executor for the colour and the flat film's per-sample AOVs but the Cryptomatte ones, the colour being the
+ * fragments' own.
+ **/
+class UtilityDeepFilm : public WavefrontFilm {
+public:
+    /**
+     * @brief Sizes and zeroes buffer's bins for a frame of flatAovs and the deep AOV. primvarName is the full name the
+     * bound primvar AOV was bound by, or empty. cancel, when not null, is the frame's cancel, which cuts short the
+     * build of the samples once the frame is drawn.
+     **/
+    UtilityDeepFilm(UtilityDeepBuffer& buffer,
+                    const WavefrontAovs& flatAovs,
+                    const std::string& primvarName,
+                    const UtilityDeepSettings& settings,
+                    const std::atomic<bool>* cancel = nullptr);
+    virtual ~UtilityDeepFilm();
+
+    UtilityDeepFilm(const UtilityDeepFilm&) = delete;
+    UtilityDeepFilm& operator=(const UtilityDeepFilm&) = delete;
+
+    virtual void writeTile(const WavefrontTile& tile) OVERRIDE;
+    virtual WavefrontAovs aovs() const OVERRIDE;
+    virtual const WavefrontDeepBins* deepBins() const OVERRIDE;
+    virtual void frameDrawn() OVERRIDE;
+
+    // Before the frame starts over on another executor: what the first drew is not kept.
+    void restart();
+
+private:
+    UtilityDeepBuffer& _buffer;
+    WavefrontAovs _aovs;
+    const WavefrontDeepBins* _bins;
+    const std::atomic<bool>* _cancel;
+};
+
+/**
  * @brief Clears the bound AOVs and has the delegate's executor for the device setting draw the scene
  * into them, on the delegate's frame thread, returning at once. Auto draws on the GPU when it can trace
  * rays, and on the CPU when it cannot or when the GPU runs out of memory or is lost mid-frame. A frame is drawn one sample per pixel at a time,
@@ -152,6 +191,7 @@ private:
         int rasterSamples = 0;
         WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
         std::uint32_t cryptomatteDepth = 0;
+        UtilityDeepSettings deep;
         UtilityUnwrapTarget unwrap;
         WavefrontSampling sampling;
         WavefrontMotion motion;

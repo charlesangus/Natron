@@ -139,7 +139,8 @@ public:
 
     // How the free camera looks at its pivot: in perspective, or orthographic along an axis of
     // the stage. Front looks along -Z on a Y-up stage and along +Y on a Z-up one, Right along -X,
-    // and Top down the up axis.
+    // and Top down the up axis. Orthographic looks along the perspective view's angles, as an
+    // orthographic camera looked through does, and stays orthographic when tumbled.
     enum ViewModeEnum {
         eViewModePerspective = 0,
         eViewModeFront,
@@ -147,7 +148,8 @@ public:
         eViewModeRight,
         eViewModeLeft,
         eViewModeTop,
-        eViewModeBottom
+        eViewModeBottom,
+        eViewModeOrthographic
     };
 
     // The camera that is not a prim of the stage: it orbits pivot at distance, azimuth and
@@ -173,7 +175,10 @@ public:
     // Where a camera is and what it sees, as Gf (row-vector) matrices in row-major order: its
     // camera-to-world and its parent's local-to-world transforms, the height of its view at unit
     // depth (perspective) or in scene units (orthographic), its width over its height, its clip
-    // distances, and the depth ahead of it that navigation turns about.
+    // distances, the depth ahead of it that navigation turns about, and the depth at which viewer
+    // markers are sized in pixels. That last depth never comes from the scene's bounds, so
+    // markers keep their size as geometry grows: it is the free camera's distance, or a stage
+    // camera's focus distance (the free camera's distance when none is authored).
     struct CameraPose {
         double cameraToWorld[16];
         double parentToWorld[16];
@@ -183,6 +188,7 @@ public:
         double nearClip = 0.1;
         double farClip = 10000.;
         double pivotDepth = 1.;
+        double markerDepth = 1.;
     };
 
     SceneViewportRenderer();
@@ -774,6 +780,27 @@ public:
      **/
     bool getViewPose(int width, int height, CameraPose* pose, bool* busy = nullptr) const;
 
+    // The free camera's camera-to-world (a Gf row-major matrix), before an orthographic view
+    // backs its eye off, on a stage whose up axis is Z when zUp is set, else Y.
+    static void freeCameraToWorld(const FreeCamera& camera, bool zUp, double cameraToWorld[16]);
+
+    /**
+     * @brief The free camera that sees what pose sees, turning about the point pivotDepth ahead
+     * of it. It has no roll or film-back offset, so a rolled pose loses its roll and an offset
+     * one its offset. Its elevation is held within the free camera's limits; looking straight up
+     * or down, its heading comes from the pose's up. An orthographic pose keeps orthographicFovY
+     * as the field of view, which Perspective then uses, and sets the distance to match its
+     * view height.
+     **/
+    static FreeCamera freeCameraFromPose(const CameraPose& pose, bool zUp, double orthographicFovY);
+
+    /**
+     * @brief Moves the free camera to the pose of the camera looked through, and stops looking
+     * through that camera. Changes nothing and returns false when the stage is busy. A camera
+     * that cannot be read leaves the free camera where it was.
+     **/
+    bool adoptLookThrough();
+
     // What a framing frames, worked out apart from moving the camera.
     struct FrameBounds {
         double min[3] = { 0., 0., 0. };
@@ -802,7 +829,8 @@ public:
      **/
     void frameSelection();
 
-    // Turns the free camera by degrees, in perspective.
+    // Turns the free camera by degrees, in perspective unless the view is Orthographic. Looking
+    // through a camera, this and pan() and dolly() start from its pose.
     void tumble(double azimuthDegrees, double elevationDegrees);
 
     // Slides the free camera's pivot in the view plane by a pixel delta of a view height pixels high.
@@ -918,6 +946,12 @@ public:
 
     // Whether the drag under way is of a geometry node's handle.
     bool isGeoTransformDrag() const;
+
+    /**
+     * @brief Whether the view shows geometry, where the selection gets no transform widget: its
+     * prims are a display of the geometry, which only the geometry's own handles edit.
+     **/
+    void setGeometryContext(bool geometry);
 
     /**
      * @brief The transform widget's tool, frame and origin (SceneTransform::ToolEnum, SpaceEnum
@@ -1273,6 +1307,18 @@ public:
     // The renderer chosen: a delegate's id, or kRenderDelegateSceneDefaultId.
     std::string getRendererId() const;
 
+    // GeoSceneIndex::removedNoticeCount() and addedNoticeCount() of the Storm engine's native geometry.
+    void getGeometryNoticeCounts(U64* removed,
+                                 U64* added) const;
+
+    // GeoSceneIndex::dirtyCounts() of the Storm engine's native geometry, as points only, points and
+    // extent, xform only, topology and other.
+    std::array<U64, 5> getGeometryDirtyCounts() const;
+
+    // The segments of the hovered prim's bounds box as resolved for the hover now; empty when
+    // there is none. For scripts, through natronSceneHoverBox.
+    std::vector<std::array<double, 3>> getHoverBoxSegments() const;
+
     // The delegate rendering: the one chosen, or for Scene Default the one the prim names as of
     // the last render.
     std::string getActiveRendererId() const;
@@ -1355,6 +1401,9 @@ public:
         unsigned long long limit = 0;
         unsigned long long demoted = 0;
         unsigned long long culled = 0;
+        // The units a forced draw state keeps from the budget, an instance being one, and their faces.
+        unsigned long long exempt = 0;
+        unsigned long long exemptFaces = 0;
         // The unit too heavy to draw within the limit on its own, empty for none.
         std::string aloneOverLimit;
         long long aloneOverLimitInstance = -1;
@@ -1394,6 +1443,8 @@ public:
         double countMs = 0.;
         double countReadMs = 0.;
         unsigned long long unitsComputed = 0;
+        // Of the latest units, those for the native geometry's partitions.
+        unsigned long long nativeUnits = 0;
         // Of the latest budget the worker solved: its solve, and the building of its boxes.
         double solveMs = 0.;
         double boxesMs = 0.;
@@ -1593,8 +1644,6 @@ public:
     void setGeoDisplayOptions(const GeoDisplayOptions& options);
 
     void setLookThroughCamera(const QString& path);
-
-    void frameScene();
 
     void frameSelection();
 
@@ -2012,6 +2061,10 @@ public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
+    // A slot, so that scripts reach it through the meta object; natronSceneFramedBounds then
+    // holds the bounds it framed.
+    void frameScene();
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -2021,8 +2074,8 @@ public Q_SLOTS:
     void cancelPendingLoads();
 
     /**
-     * @brief This viewer's draw state on a prim path, by script name: bbox, expand, geometry, loadAndDraw
-     * or hide. False if the path or the name is not one. Never edits a stage or waits on Hydra.
+     * @brief This viewer's draw state on a prim path, by script name: bbox, passThrough, geometry,
+     * geometryLoad, geometryForced, geometryLoadForced or hide. False if the path or the name is not one. Never edits a stage or waits on Hydra.
      **/
     bool setDrawState(const QString& path, const QString& state);
     void clearDrawState(const QString& path);
@@ -2136,6 +2189,10 @@ Q_SIGNALS:
     // isOutOfDate() changed (main thread).
     void outOfDateChanged(bool outOfDate);
 
+    // A sync landed, so the view has taken in newer scene content, possibly while still out of
+    // date for later requests (main thread).
+    void sceneProgressed();
+
     // What a kind-scoped draw state edit's walk has done, after each slice and when it ends or
     // stops (main thread).
     void scopedDrawProgress(const QString& text, bool running);
@@ -2155,6 +2212,7 @@ protected:
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
     void focusOutEvent(QFocusEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
     void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:
@@ -2271,6 +2329,10 @@ private:
 
     // Remembers the handle and the knobs it binds as they are when its drag starts.
     void beginGeoDrag();
+
+    // Writes the component or geometry handle drag's latest move as a live preview once the
+    // scene has synced the last such write, else arms the write timer for when it may.
+    void writeLiveDrag();
 
     /**
      * @brief Writes the geometry handle drag under way, moved by change, to the knobs it binds,
@@ -2423,6 +2485,7 @@ private:
     // Draws the composing status over what the framebuffer has, or the background if it has no scene.
     void paintComposingStatus();
     void noteBlankPaint();
+    void notePresent(const char* branch);
 
     // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
     enum StaleWorkEnum {
@@ -2472,6 +2535,9 @@ private:
      * paintGL(): the render row it shows or hides resizes this widget.
      **/
     void publishActiveRenderer();
+
+    // Syncs the payload again when the delegate rendering now draws native geometry another way.
+    void restageGeometry();
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

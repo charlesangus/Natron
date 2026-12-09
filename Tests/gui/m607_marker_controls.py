@@ -5,6 +5,7 @@ Graph: GeoPrimitive (sphere) -> Viewer1, then GeoPrimitive (grid of about a mill
 Viewer1.
 
 Checks:
+  - the point markers are drawn MARKER_PIXELS wide on screen (natronGeoMarkerPixels);
   - Point Size 3 draws the point markers three times as wide without re-collecting their points
     (natronGeoGuides keeps the guide's points version);
   - Label Size changes the painted labels' height (natronGeoLabelHeight);
@@ -39,7 +40,13 @@ STARTUP_TIMEOUT_S = 60.0
 NEAR_POINTER_RADIUS = 60.
 # A step of Point Size on the million-point grid must be drawn within this long.
 HEAVY_STEP_S = 5.0
+# Wheel steps that move the camera in to the grid, each to 0.85 of its distance: most of the million points
+# fall outside the view, so a step is not dominated by a software draw of overlapping markers.
+HEAVY_DOLLY_STEPS = 20
 GRID_SEGMENTS = 999
+# The point markers' diameter in logical pixels at Point Size 1, and how far off it may be read.
+MARKER_PIXELS = 4.
+MARKER_PIXELS_TOLERANCE = 0.5
 VISIBILITY_ALWAYS, VISIBILITY_SELECTED, VISIBILITY_NEAR = 0, 1, 2
 # Per marker toggle: the guide prim it adds, or None for the label kind of the same name.
 MARKERS = (("pointMarkers", "PointMarkers"), ("pointNumbers", None), ("normals", "Normals"),
@@ -49,7 +56,7 @@ MARKERS = (("pointMarkers", "PointMarkers"), ("pointNumbers", None), ("normals",
 
 try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QMouseEvent, QWheelEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
@@ -168,9 +175,25 @@ try:
             numbers.update(range(first, last + 1, int(m.group(3)) if m.group(3) else 1))
         return numbers
 
+    def marker_pixels_are(size):
+        """Whether the point markers are drawn at Point Size size for the view as it stands: their
+        widths follow the view a sync after it moves, so a width read before that is not the base."""
+        pixels = prop("natronGeoMarkerPixels")
+        return pixels is not None and abs(pixels - MARKER_PIXELS * size) <= MARKER_PIXELS_TOLERANCE
+
     def width_scaled(base, factor):
         g = guide("PointMarkers")
         return g is not None and abs(g[1] - base * factor) <= 1e-4 * max(1., abs(base * factor))
+
+    def dolly(steps):
+        """Wheels the viewport in (steps > 0) or out (steps < 0) about its centre."""
+        v = view()
+        pos = QPointF(v.width() / 2.0, v.height() / 2.0)
+        for _ in range(abs(steps)):
+            QApplication.sendEvent(v, QWheelEvent(pos, QPointF(v.mapToGlobal(pos.toPoint())), QPoint(0, 0),
+                                                  QPoint(0, 120 if steps > 0 else -120), Qt.NoButton, Qt.NoModifier,
+                                                  Qt.NoScrollPhase, False))
+        QApplication.processEvents()
 
     def steps():
         require(viewer.connectInput(0, sphere), "connect the Viewer to the sphere")
@@ -186,6 +209,8 @@ try:
         set_knob("pointMarkers", True)
         ok = yield ("until", lambda: guide("PointMarkers") is not None, POLL_TIMEOUT_S)
         require(ok, "Point Markers authors the PointMarkers guide")
+        ok = yield ("until", lambda: marker_pixels_are(1.), POLL_TIMEOUT_S)
+        check(ok, "the point markers are %g pixels wide (%r)" % (MARKER_PIXELS, prop("natronGeoMarkerPixels")))
         count, width, version = guide("PointMarkers")
         set_knob("pointSize", 3.)
         ok = yield ("until", lambda: width_scaled(width, 3.), POLL_TIMEOUT_S)
@@ -323,6 +348,14 @@ try:
         ok = yield ("until", lambda: scene_drawn() and guide("PointMarkers") is not None
                     and guide("PointMarkers")[0] >= (GRID_SEGMENTS + 1) ** 2, 4 * POLL_TIMEOUT_S)
         require(ok, "the grid's point markers are authored (%r)" % (guide("PointMarkers"),))
+        ok = yield ("until", lambda: marker_pixels_are(1.), POLL_TIMEOUT_S)
+        check(ok, "the grid's point markers are %g pixels wide (%r)" % (MARKER_PIXELS, prop("natronGeoMarkerPixels")))
+        dolly(HEAVY_DOLLY_STEPS)
+        yield settle()
+        ok = yield ("until", lambda: marker_pixels_are(1.), POLL_TIMEOUT_S)
+        check(ok, "the grid's point markers are still %g pixels wide close up (%r)" % (MARKER_PIXELS, prop("natronGeoMarkerPixels")))
+        check(guide("PointMarkers")[0] >= (GRID_SEGMENTS + 1) ** 2,
+              "the grid's guide still holds every point close up (%r)" % (guide("PointMarkers"),))
         base = guide("PointMarkers")[1]
         slowest = 0.
         for size in (1.5, 2., 2.5, 3., 3.5, 4.):
@@ -336,6 +369,8 @@ try:
         check(slowest <= HEAVY_STEP_S, "each Point Size step on the grid is drawn within %g s (%.2f s)" % (HEAVY_STEP_S, slowest))
         shot("m607-grid-point-size.png")
         set_knob("pointSize", 1.)
+        dolly(-HEAVY_DOLLY_STEPS)
+        yield settle()
         markers_off()
 
     run(steps())

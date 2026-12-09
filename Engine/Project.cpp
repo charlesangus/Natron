@@ -4044,6 +4044,34 @@ Project::setOrAddProjectFormat(const Format & frmt,
     }
 }
 
+void
+Project::setProjectFormat(const Format& frmt)
+{
+    if (frmt.isNull()) {
+        return;
+    }
+    Format named = frmt;
+    const Format known = appPTR->findExistingFormat(named.width(), named.height(), named.getPixelAspectRatio());
+    if (!known.isNull()) {
+        named.setName(known.getName());
+    }
+    int index = -1;
+    {
+        QMutexLocker l(&_imp->formatMutex);
+        _imp->autoSetProjectFormat = false;
+        bool existed = false;
+        index = tryAddProjectFormat(named, &existed);
+    }
+    if (index < 0) {
+        return;
+    }
+    // Outside the lock: the knob change refreshes every node's format choices, which read the
+    // project format.
+    if (_imp->formatKnob->getValue() != index) {
+        _imp->formatKnob->setValue(index);
+    }
+}
+
 bool
 Project::tryLock() const
 {

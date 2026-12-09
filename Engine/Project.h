@@ -420,6 +420,13 @@ public:
 
     void setOrAddProjectFormat(const Format & frmt, bool skipAdd = false);
 
+    /**
+     * @brief Makes frmt the project format, adding it to the format list when it is new, and turns
+     * off the automatic setting of the format from the first Read. frmt takes the name of a known
+     * format of the same size and pixel aspect ratio. Main thread only.
+     **/
+    void setProjectFormat(const Format& frmt);
+
     bool isAutoSetProjectFormatEnabled() const;
 
     void setAutoSetProjectFormatEnabled(bool enabled);

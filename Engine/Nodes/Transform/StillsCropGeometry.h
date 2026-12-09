@@ -146,13 +146,19 @@ struct Result {
  **/
 double autoCropScale(double width, double height, double rotationDegrees, bool* flip);
 
-/// The box orientation: Auto resolves to the source's (landscape when width >= height).
-bool resolveLandscape(OrientationEnum orientation, const RectI& source, double par);
+/**
+ * @brief The box orientation: Auto resolves to the straightened frame's (landscape when its width
+ * >= its height), so a quarter turn of a landscape picture gives a portrait box.
+ **/
+bool resolveLandscape(const Params& params, const RectI& source, double par);
 
 /// The orientation the swap button sets: the opposite of the resolved one.
-OrientationEnum swappedOrientation(OrientationEnum orientation, const RectI& source, double par);
+OrientationEnum swappedOrientation(const Params& params, const RectI& source, double par);
 
-/// The forced width / height in canonical units, or 0 for Free.
+/**
+ * @brief The forced width / height in canonical units, or 0 for Free. Original is the source's
+ * ratio in the resolved orientation.
+ **/
 double resolveAspect(const Params& params, const RectI& source, double par);
 
 Result compute(const RectI& source, double par, const Params& params);

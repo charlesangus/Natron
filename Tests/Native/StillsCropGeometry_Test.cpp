@@ -57,6 +57,16 @@ mapPoint(const TransformMath::Mat3& m,
 }
 
 Params
+withOrientation(OrientationEnum orientation)
+{
+    Params p;
+
+    p.orientation = orientation;
+
+    return p;
+}
+
+Params
 withRotation(double degrees)
 {
     Params p;
@@ -245,7 +255,7 @@ TEST(StillsCropGeometry, PresetsGiveExactPixelRatios)
                 const int w = r.output.width();
                 const int h = r.output.height();
                 SCOPED_TRACE(testing::Message() << source.width() << "x" << source.height() << " aspect " << aspects[a] << " orientation " << o << " -> " << w << "x" << h);
-                if (resolveLandscape(o, source, 1.)) {
+                if (resolveLandscape(p, source, 1.)) {
                     EXPECT_EQ(w * shorts[a], h * longs[a]);
                 } else {
                     EXPECT_EQ(w * longs[a], h * shorts[a]);
@@ -263,13 +273,21 @@ TEST(StillsCropGeometry, PresetsGiveExactPixelRatios)
 
 TEST(StillsCropGeometry, SwapOrientation)
 {
-    EXPECT_EQ(eOrientationPortrait, swappedOrientation(eOrientationAuto, kLandscape, 1.));
-    EXPECT_EQ(eOrientationLandscape, swappedOrientation(eOrientationAuto, kPortrait, 1.));
-    EXPECT_EQ(eOrientationPortrait, swappedOrientation(eOrientationLandscape, kPortrait, 1.));
-    EXPECT_EQ(eOrientationLandscape, swappedOrientation(eOrientationPortrait, kLandscape, 1.));
-    EXPECT_EQ(eOrientationPortrait, swappedOrientation(eOrientationAuto, RectI(0, 0, 100, 100), 1.));
+    EXPECT_EQ(eOrientationPortrait, swappedOrientation(withOrientation(eOrientationAuto), kLandscape, 1.));
+    EXPECT_EQ(eOrientationLandscape, swappedOrientation(withOrientation(eOrientationAuto), kPortrait, 1.));
+    EXPECT_EQ(eOrientationPortrait, swappedOrientation(withOrientation(eOrientationLandscape), kPortrait, 1.));
+    EXPECT_EQ(eOrientationLandscape, swappedOrientation(withOrientation(eOrientationPortrait), kLandscape, 1.));
+    EXPECT_EQ(eOrientationPortrait, swappedOrientation(withOrientation(eOrientationAuto), RectI(0, 0, 100, 100), 1.));
     // Square pixels 600 wide at a pixel aspect ratio of 2 are a landscape picture.
-    EXPECT_EQ(eOrientationPortrait, swappedOrientation(eOrientationAuto, RectI(0, 0, 600, 1000), 2.));
+    EXPECT_EQ(eOrientationPortrait, swappedOrientation(withOrientation(eOrientationAuto), RectI(0, 0, 600, 1000), 2.));
+
+    // Auto follows the straightened frame: a quarter turn makes a landscape picture portrait.
+    Params turned = withRotation(90.);
+    EXPECT_FALSE(resolveLandscape(turned, kLandscape, 1.));
+    EXPECT_EQ(eOrientationLandscape, swappedOrientation(turned, kLandscape, 1.));
+    turned.autoCrop = false;
+    EXPECT_FALSE(resolveLandscape(turned, kLandscape, 1.));
+    EXPECT_TRUE(resolveLandscape(withRotation(30.), kLandscape, 1.));
 }
 
 TEST(StillsCropGeometry, PixelAspectRatio)
@@ -484,9 +502,16 @@ TEST(StillsCropGeometry, QuarterTurnMapsWidthToHeight)
         EXPECT_NEAR(6000., y, kTol);
     }
 
-    Params portrait = withRotation(90.);
-    portrait.orientation = eOrientationPortrait;
-    expectSize(compute(kLandscape, 1., portrait), 4000, 6000);
+    // At the defaults Original and Auto follow the turned frame, so the output is portrait.
+    for (int autoCrop = 0; autoCrop < 2; ++autoCrop) {
+        Params defaults = withRotation(90.);
+        defaults.autoCrop = autoCrop != 0;
+        const Result r = compute(kLandscape, 1., defaults);
+        expectSize(r, 4000, 6000);
+        EXPECT_FALSE(r.landscape);
+        EXPECT_NEAR(4000. / 6000., r.aspect, 1e-12);
+        expectCornersInsideSource(r);
+    }
 
     Params half = withRotation(180.);
     half.aspect = eAspectFree;

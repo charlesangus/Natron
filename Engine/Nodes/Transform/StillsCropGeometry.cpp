@@ -362,28 +362,77 @@ autoCropScale(double width,
     return flipped ? scale1 : scale0;
 }
 
+namespace {
+
+    // The straightened frame's canonical size: the source scaled by the automatic crop (its width
+    // from the source height in the near-90 degree case), or the rotated source's bounding box.
+    void
+    straightenedFrame(const RectI& source,
+                      double par,
+                      const Params& params,
+                      double* width,
+                      double* height,
+                      double* scale,
+                      bool* flip)
+    {
+        const double W = source.width() * par;
+        const double H = source.height();
+
+        *scale = 1.;
+        *flip = false;
+        if (params.autoCrop) {
+            *scale = autoCropScale(W, H, params.rotation, flip);
+            *width = (*flip ? H : W) * *scale;
+            *height = (*flip ? W : H) * *scale;
+
+            return;
+        }
+        double c;
+        double s;
+        cosSin(params.rotation, &c, &s);
+        *width = W * std::abs(c) + H * std::abs(s);
+        *height = W * std::abs(s) + H * std::abs(c);
+    }
+
+    bool
+    frameIsLandscape(const Params& params,
+                     const RectI& source,
+                     double par)
+    {
+        double w;
+        double h;
+        double scale;
+        bool flip;
+
+        straightenedFrame(source, par, params, &w, &h, &scale, &flip);
+
+        return w >= h;
+    }
+
+} // namespace
+
 bool
-resolveLandscape(OrientationEnum orientation,
+resolveLandscape(const Params& params,
                  const RectI& source,
                  double par)
 {
-    switch (orientation) {
+    switch (params.orientation) {
     case eOrientationLandscape:
         return true;
     case eOrientationPortrait:
         return false;
     case eOrientationAuto:
     default:
-        return source.width() * par >= source.height();
+        return frameIsLandscape(params, source, par > 0. ? par : 1.);
     }
 }
 
 OrientationEnum
-swappedOrientation(OrientationEnum orientation,
+swappedOrientation(const Params& params,
                    const RectI& source,
                    double par)
 {
-    return resolveLandscape(orientation, source, par) ? eOrientationPortrait : eOrientationLandscape;
+    return resolveLandscape(params, source, par) ? eOrientationPortrait : eOrientationLandscape;
 }
 
 double
@@ -391,13 +440,18 @@ resolveAspect(const Params& params,
               const RectI& source,
               double par)
 {
+    if (!(par > 0.)) {
+        par = 1.;
+    }
     const double w = source.width() * par;
     const double h = source.height();
 
     if (params.aspect == eAspectFree || w <= 0. || h <= 0.) {
         return 0.;
     }
-    if (params.aspect == eAspectOriginal && params.orientation == eOrientationAuto) {
+    const bool landscape = resolveLandscape(params, source, par);
+    // The exact source ratio when it already has the wanted orientation, so the defaults stay identity.
+    if (params.aspect == eAspectOriginal && landscape == (w >= h)) {
         return w / h;
     }
     double a;
@@ -421,7 +475,7 @@ resolveAspect(const Params& params,
     }
     const double ratio = std::max(a, b) / std::min(a, b);
 
-    return resolveLandscape(params.orientation, source, par) ? ratio : 1. / ratio;
+    return landscape ? ratio : 1. / ratio;
 }
 
 Result
@@ -453,21 +507,14 @@ compute(const RectI& source,
 
     double frameW;
     double frameH;
-    if (params.autoCrop) {
-        r.autoCropScale = autoCropScale(W, H, params.rotation, &r.autoCropFlip);
-        frameW = (r.autoCropFlip ? H : W) * r.autoCropScale;
-        frameH = (r.autoCropFlip ? W : H) * r.autoCropScale;
-    } else {
-        frameW = W * std::abs(c) + H * std::abs(s);
-        frameH = W * std::abs(s) + H * std::abs(c);
-    }
+    straightenedFrame(source, par, params, &frameW, &frameH, &r.autoCropScale, &r.autoCropFlip);
     r.frame = centredBox(cx, cy, frameW, frameH);
 
     marginAxis(r.frame.x1, r.frame.x2, params.marginLeft / 100., params.marginRight / 100., std::min(par, frameW), &r.marginBox.x1, &r.marginBox.x2);
     marginAxis(r.frame.y1, r.frame.y2, params.marginBottom / 100., params.marginTop / 100., std::min(1., frameH), &r.marginBox.y1, &r.marginBox.y2);
 
     r.aspect = resolveAspect(params, source, par);
-    r.landscape = resolveLandscape(params.orientation, source, par);
+    r.landscape = resolveLandscape(params, source, par);
     r.aspectBox = r.marginBox;
     if (r.aspect > 0.) {
         const double mw = r.marginBox.width();

@@ -2867,9 +2867,29 @@ ZDefocus::blurRadiusClasses(const DepthOfField& dof)
 ZDefocusDepthClasses
 ZDefocus::maxSizeClasses(const DepthOfField& dof)
 {
-    return depthClasses([&dof](float depth) -> uint32_t {
-        return (std::abs(dof.uncappedCoc(depth)) > dof.maxSize()) ? 1u : 0u;
+    // Max Size binds on both sides of the focus, so the flag alone is 1, 0, 1 over the depths,
+    // which bisection cannot step through: tabulate the side first, then fold it into the flag.
+    constexpr uint32_t kBeyondBehind = 0u;
+    constexpr uint32_t kWithin = 1u;
+    constexpr uint32_t kBeyondFront = 2u;
+    ZDefocusDepthClasses table = depthClasses([&dof](float depth) -> uint32_t {
+        const double coc = dof.uncappedCoc(depth);
+        if (coc > dof.maxSize()) {
+            return kBeyondBehind;
+        }
+
+        return (coc < -dof.maxSize()) ? kBeyondFront : kWithin;
     });
+    const auto flag = [](uint32_t side) -> uint32_t {
+        return (side == kWithin) ? 0u : 1u;
+    };
+    table.invalid = flag(table.invalid);
+    table.first = flag(table.first);
+    for (uint32_t& value : table.values) {
+        value = flag(value);
+    }
+
+    return table;
 }
 
 ZDefocusDepthClasses

@@ -367,6 +367,34 @@ NetworkNode::registeredPlugins()
     return registry.registered;
 }
 
+std::vector<const NetworkNodeLayout*>
+NetworkNode::layoutsTakingOutput(const NetworkNodeLayout& layout,
+                                 const std::string& attribute,
+                                 const std::vector<std::string>& outputTargets,
+                                 const OutputPortDescriptor& output)
+{
+    const std::vector<const NetworkNodeLayout*> candidates = layout.variantLayouts ? layout.variantLayouts(layout.pluginId) : std::vector<const NetworkNodeLayout*> { &layout };
+    std::vector<const NetworkNodeLayout*> ret;
+
+    for (const NetworkNodeLayout* candidate : candidates) {
+        if (!candidate) {
+            continue;
+        }
+        for (const NetworkAttribute& port : candidate->attributes) {
+            if ((port.name != attribute) || !canShowPort(port) || port.image) {
+                continue;
+            }
+            const std::vector<std::string>& inputTargets = port.targets.empty() ? candidate->targets : port.targets;
+            if (canConnectPorts(outputTargets, output, inputTargets, port.port)) {
+                ret.push_back(candidate);
+            }
+            break;
+        }
+    }
+
+    return ret;
+}
+
 EffectInstance*
 NetworkNode::BuildEffect(NodePtr node)
 {

@@ -35,17 +35,45 @@
 #include <QThread>
 #include <QTimer>
 
+#include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
+#include "Engine/UndoCommand.h"
 
 #include "Serialization/KnobSerialization.h"
 #include "Serialization/NodeSerialization.h"
 
 NATRON_NAMESPACE_ENTER
+
+struct MtlxShaderNode::TypeState {
+    struct Input {
+        std::string label;
+        // The node the input is connected to, a Dot or the source.
+        NodeWPtr node;
+        std::string output;
+    };
+
+    struct Output {
+        NodeWPtr downstream;
+        std::string label;
+        // What the downstream input is connected to: this node, or a Dot leading to it.
+        NodeWPtr node;
+        std::string output;
+    };
+
+    int variant = 0;
+    bool typeSet = false;
+    std::vector<std::string> ports;
+    // By attribute name.
+    std::vector<std::pair<std::string, Serialization::KnobSerialization>> knobs;
+    std::vector<Input> inputs;
+    std::vector<Output> outputs;
+    std::string warning;
+};
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
@@ -150,6 +178,64 @@ networkNodeOf(const NodePtr& node)
     return node ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
 }
 
+NetworkNode*
+mutableNetworkNodeOf(const NodePtr& node)
+{
+    return node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+}
+
+int
+portIndex(const std::vector<std::string>& ports,
+          const std::string& label)
+{
+    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), label);
+
+    return (it == ports.end()) ? -1 : (int)(it - ports.begin());
+}
+
+/**
+ * @brief Undoes and redoes a change of a MaterialX node's Type, applying the node's states from
+ * before and after it.
+ **/
+class MtlxShaderNodeTypeCommand
+    : public UndoCommand {
+public:
+    MtlxShaderNodeTypeCommand(const NodePtr& node,
+                              const MtlxShaderNode::TypeState& before,
+                              const MtlxShaderNode::TypeState& after,
+                              const std::string& text)
+        : UndoCommand(text)
+        , _node(node)
+        , _before(before)
+        , _after(after)
+    {
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        apply(_after);
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        apply(_before);
+    }
+
+private:
+    void apply(const MtlxShaderNode::TypeState& state)
+    {
+        NodePtr node = _node.lock();
+        MtlxShaderNode* effect = node ? dynamic_cast<MtlxShaderNode*>(node->getEffectInstance().get()) : nullptr;
+        if (effect) {
+            effect->applyTypeState(state);
+        }
+    }
+
+    NodeWPtr _node;
+    MtlxShaderNode::TypeState _before;
+    MtlxShaderNode::TypeState _after;
+};
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 EffectInstance*
@@ -165,6 +251,7 @@ MtlxShaderNode::MtlxShaderNode(NodePtr node)
     , _typeKnob()
     , _typeSetKnob()
     , _settingType(false)
+    , _applyingTypeState(false)
     , _guiRefreshPending(false)
 {
     _variants = findMtlxNodeVariants(layout().pluginId);
@@ -284,6 +371,11 @@ void
 MtlxShaderNode::setTypeInternally(int index)
 {
     KnobChoicePtr type = _typeKnob.lock();
+    const UndoRecorderPtr recorder = recordingUndoRecorder();
+    TypeState before;
+    if (recorder) {
+        before = captureTypeState();
+    }
 
     _settingType = true;
     if (type && (type->getValue() != index)) {
@@ -292,6 +384,9 @@ MtlxShaderNode::setTypeInternally(int index)
     _settingType = false;
     // Setting the knob switches already, unless its change is not reported.
     switchVariant(index, true);
+    if (recorder) {
+        recordTypeChange(recorder, before);
+    }
 }
 
 bool
@@ -311,9 +406,18 @@ MtlxShaderNode::knobChanged(KnobI* k,
     if (QThread::currentThread() != qApp->thread()) {
         return false;
     }
+    if (_applyingTypeState) {
+        return true;
+    }
     NodePtr node = getNode();
     const bool loading = node && node->isRestoringKnobs();
     const int index = type->getValue();
+    // setTypeInternally() records its own change.
+    const UndoRecorderPtr recorder = (loading || _settingType) ? UndoRecorderPtr() : recordingUndoRecorder();
+    TypeState before;
+    if (recorder) {
+        before = captureTypeState();
+    }
     KnobBoolPtr typeSet = _typeSetKnob.lock();
     if (!loading && !_settingType && typeSet) {
         // Restoring the default makes the node untyped again, so that a connection types it.
@@ -324,6 +428,9 @@ MtlxShaderNode::knobChanged(KnobI* k,
         }
     }
     switchVariant(index, !loading);
+    if (recorder) {
+        recordTypeChange(recorder, before);
+    }
 
     return true;
 }
@@ -361,7 +468,7 @@ MtlxShaderNode::onAboutToLoadKnobs(const Serialization::NodeSerializationPtr& se
 void
 MtlxShaderNode::onPortConnected(int inputNb)
 {
-    if (_settingType || !_variants || (_variants->size() < 2) || isTypeSet()) {
+    if (_settingType || _applyingTypeState || !_variants || (_variants->size() < 2) || isTypeSet()) {
         return;
     }
     NodePtr node = getNode();
@@ -607,6 +714,193 @@ MtlxShaderNode::switchVariant(int index,
         scheduleGuiRefresh();
     }
     Q_EMIT node->outputsChanged();
+}
+
+UndoRecorderPtr
+MtlxShaderNode::recordingUndoRecorder() const
+{
+    AppInstancePtr app = getApp();
+
+    return app ? app->getRecordingUndoRecorder() : UndoRecorderPtr();
+}
+
+MtlxShaderNode::TypeState
+MtlxShaderNode::captureTypeState() const
+{
+    TypeState state;
+    NodePtr node = getNode();
+
+    state.variant = getVariantIndex();
+    state.typeSet = isTypeSet();
+    state.ports = getPorts();
+    if (!node) {
+        return state;
+    }
+    std::set<KnobI*> seen;
+    for (const NetworkAttribute& attribute : layout().attributes) {
+        KnobIPtr knob = getAttributeKnob(attribute.name);
+        if (!knob || !seen.insert(knob.get()).second) {
+            continue;
+        }
+        Serialization::KnobSerialization serialization;
+        knob->toSerialization(&serialization);
+        state.knobs.emplace_back(attribute.name, serialization);
+    }
+    for (std::size_t i = 0; i < state.ports.size(); ++i) {
+        NodePtr input = node->getInput((int)i);
+        if (input) {
+            TypeState::Input link;
+            link.label = state.ports[i];
+            link.node = input;
+            link.output = getOutputForInput(state.ports[i]);
+            state.inputs.push_back(link);
+        }
+    }
+    std::vector<Link> inputs;
+    std::vector<Link> outputs;
+    collectLinks(&inputs, &outputs);
+    for (const Link& link : outputs) {
+        NodePtr downstream = link.downstream.lock();
+        const NetworkNode* network = networkNodeOf(downstream);
+        const int inputNb = network ? portIndex(network->getPorts(), link.input) : -1;
+        if (inputNb < 0) {
+            continue;
+        }
+        TypeState::Output saved;
+        saved.downstream = downstream;
+        saved.label = link.input;
+        saved.node = downstream->getInput(inputNb);
+        saved.output = link.output;
+        state.outputs.push_back(saved);
+    }
+    if (node->hasPersistentMessage()) {
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+        if (type == (int)eMessageTypeWarning) {
+            state.warning = message.toStdString();
+        }
+    }
+
+    return state;
+}
+
+void
+MtlxShaderNode::applyTypeState(const TypeState& state)
+{
+    NodePtr node = getNode();
+    KnobChoicePtr type = _typeKnob.lock();
+    KnobBoolPtr typeSet = _typeSetKnob.lock();
+    if (!node || !type || !typeSet || !_variants || (state.variant < 0) || (state.variant >= (int)_variants->size())) {
+        return;
+    }
+    const bool wasApplying = _applyingTypeState;
+    _applyingTypeState = true;
+
+    if (type->getValue() != state.variant) {
+        type->setValue(state.variant);
+    }
+    switchVariant(state.variant, false);
+    if (typeSet->getValue() != state.typeSet) {
+        typeSet->setValue(state.typeSet);
+    }
+    setPorts(state.ports);
+
+    for (const std::pair<std::string, Serialization::KnobSerialization>& saved : state.knobs) {
+        KnobIPtr knob = getAttributeKnob(saved.first);
+        if (!knob) {
+            continue;
+        }
+        knob->beginChanges();
+        for (int i = 0; i < knob->getDimension(); ++i) {
+            knob->clearExpression(i, true);
+            knob->resetToDefaultValueWithoutSecretNessAndEnabledNess(i);
+        }
+        knob->fromSerialization(saved.second);
+        knob->restoreExpressionsFromSerialization(saved.second, std::map<std::string, std::string>());
+        knob->endChanges();
+    }
+
+    const std::vector<std::string> ports = getPorts();
+    for (std::size_t i = 0; i < ports.size(); ++i) {
+        const TypeState::Input* wanted = nullptr;
+        for (const TypeState::Input& link : state.inputs) {
+            if (link.label == ports[i]) {
+                wanted = &link;
+                break;
+            }
+        }
+        NodePtr want = wanted ? wanted->node.lock() : NodePtr();
+        if (node->getInput((int)i) != want) {
+            if (node->getInput((int)i)) {
+                (void)node->disconnectInput((int)i);
+            }
+            if (want) {
+                (void)node->connectInput(want, (int)i);
+            }
+        }
+        if (want && (getOutputForInput(ports[i]) != wanted->output)) {
+            setOutputForInput(ports[i], wanted->output);
+        }
+    }
+
+    std::vector<Link> inputs;
+    std::vector<Link> outputs;
+    collectLinks(&inputs, &outputs);
+    for (const Link& link : outputs) {
+        NodePtr downstream = link.downstream.lock();
+        const bool kept = std::any_of(state.outputs.begin(), state.outputs.end(), [&](const TypeState::Output& saved) {
+            return (saved.downstream.lock() == downstream) && (saved.label == link.input);
+        });
+        const NetworkNode* network = networkNodeOf(downstream);
+        const int inputNb = network ? portIndex(network->getPorts(), link.input) : -1;
+        if (!kept && (inputNb >= 0)) {
+            (void)downstream->disconnectInput(inputNb);
+        }
+    }
+    for (const TypeState::Output& saved : state.outputs) {
+        NodePtr downstream = saved.downstream.lock();
+        NodePtr want = saved.node.lock();
+        NetworkNode* network = mutableNetworkNodeOf(downstream);
+        const int inputNb = network ? portIndex(network->getPorts(), saved.label) : -1;
+        if (!want || (inputNb < 0)) {
+            continue;
+        }
+        if (downstream->getInput(inputNb) != want) {
+            if (downstream->getInput(inputNb)) {
+                (void)downstream->disconnectInput(inputNb);
+            }
+            (void)downstream->connectInput(want, inputNb);
+        }
+        if (network->getOutputForInput(saved.label) != saved.output) {
+            network->setOutputForInput(saved.label, saved.output);
+        }
+    }
+
+    if (state.warning.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, state.warning);
+    }
+    _applyingTypeState = wasApplying;
+}
+
+void
+MtlxShaderNode::recordTypeChange(const UndoRecorderPtr& recorder,
+                                 const TypeState& before)
+{
+    NodePtr node = getNode();
+    if (!recorder || !node) {
+        return;
+    }
+    TypeState after = captureTypeState();
+    if ((after.variant == before.variant) && (after.typeSet == before.typeSet)) {
+        return;
+    }
+    KnobChoicePtr type = _typeKnob.lock();
+    UndoTouched touched;
+    touched.nodes.push_back(node);
+    recorder->record(std::make_shared<MtlxShaderNodeTypeCommand>(node, before, after, type ? type->getLabel() : std::string()), touched);
 }
 
 void

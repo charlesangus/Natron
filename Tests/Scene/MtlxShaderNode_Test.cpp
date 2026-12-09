@@ -27,6 +27,8 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -43,11 +45,14 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
+#include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
 
 #include "Scene/ShaderBuilderTestUtils.h"
@@ -114,6 +119,53 @@ warningOf(const NodePtr& node)
     return (type == (int)eMessageTypeWarning) ? message.toStdString() : std::string();
 }
 
+// Keeps what is recorded inside an open step.
+class StepRecorder
+    : public UndoRecorderI {
+public:
+    StepRecorder()
+        : UndoRecorderI()
+        , depth(0)
+        , serial(0)
+        , commands()
+    {
+    }
+
+    virtual void openStep(const std::string& /*text*/) OVERRIDE FINAL
+    {
+        if (depth++ == 0) {
+            ++serial;
+        }
+    }
+
+    virtual void closeStep() OVERRIDE FINAL
+    {
+        if (depth > 0) {
+            --depth;
+        }
+    }
+
+    virtual bool isCapturing() const OVERRIDE FINAL
+    {
+        return depth > 0;
+    }
+
+    virtual std::uint64_t getCaptureSerial() const OVERRIDE FINAL
+    {
+        return serial;
+    }
+
+    virtual void record(const UndoCommandPtr& command,
+                        const UndoTouched& /*touched*/) OVERRIDE FINAL
+    {
+        commands.push_back(command);
+    }
+
+    int depth;
+    std::uint64_t serial;
+    std::vector<UndoCommandPtr> commands;
+};
+
 class MtlxShaderNodeTest
     : public BaseTest {
 protected:
@@ -127,6 +179,11 @@ protected:
 
     virtual void TearDown() OVERRIDE
     {
+        if (_recorder) {
+            _recorder->commands.clear();
+            getApp()->setUndoRecorder(UndoRecorderPtr());
+            _recorder.reset();
+        }
         _graph.reset();
         _builder.reset();
         getApp()->getProject()->reset(false, true);
@@ -154,6 +211,30 @@ protected:
         return created;
     }
 
+    void startRecording()
+    {
+        _recorder = std::make_shared<StepRecorder>();
+        getApp()->setUndoRecorder(_recorder);
+    }
+
+    // Undoes what was recorded, newest first, as the undo history undoes one entry.
+    void undoRecorded()
+    {
+        UndoReplayGuard replaying(getApp());
+        for (std::vector<UndoCommandPtr>::reverse_iterator it = _recorder->commands.rbegin(); it != _recorder->commands.rend(); ++it) {
+            (*it)->undo();
+        }
+    }
+
+    void redoRecorded()
+    {
+        UndoReplayGuard replaying(getApp());
+        for (const UndoCommandPtr& command : _recorder->commands) {
+            command->redo();
+        }
+    }
+
+    std::shared_ptr<StepRecorder> _recorder;
     NodePtr _builder;
     NodeCollectionPtr _graph;
 };
@@ -277,4 +358,117 @@ TEST_F(MtlxShaderNodeTest, ANonDefaultTypeSurvivesSaveAndLoad)
     KnobColorPtr in2 = std::dynamic_pointer_cast<KnobColor>(reloaded->getAttributeKnob("in2"));
     ASSERT_TRUE(in2 != nullptr);
     EXPECT_DOUBLE_EQ(0.3, in2->getValue(1));
+}
+
+TEST_F(MtlxShaderNodeTest, APipeFromAColor3OutputIsTakenByTheColor3VariantOfAdd)
+{
+    NodePtr constant = createTyped("constant", "color3");
+    ASSERT_TRUE(bool(constant));
+    MtlxShaderNode* effect = mtlxEffect(constant);
+    ASSERT_TRUE(effect != nullptr);
+    const OutputPortDescriptor* output = effect->findOutput(std::string());
+    ASSERT_TRUE(output != nullptr);
+    const NetworkNodeLayout* add = NetworkNode::findLayout(mtlxPluginId(std::string(), "add"));
+    ASSERT_TRUE(add != nullptr);
+    const NetworkAttribute* in1 = nullptr;
+    for (const NetworkAttribute& attribute : add->attributes) {
+        if (attribute.name == "in1") {
+            in1 = &attribute;
+        }
+    }
+    ASSERT_TRUE(in1 != nullptr);
+    // The plug-in's own layout, its first variant, does not take the pipe: only another variant does.
+    EXPECT_FALSE(canConnectPorts(effect->layout().targets, *output, add->targets, in1->port));
+
+    const std::vector<const NetworkNodeLayout*> taking = NetworkNode::layoutsTakingOutput(*add, "in1", effect->layout().targets, *output);
+    ASSERT_FALSE(taking.empty());
+    EXPECT_EQ(std::string("ND_add_color3"), taking.front()->getShaderId());
+    EXPECT_TRUE(NetworkNode::layoutsTakingOutput(*add, "nonexistent", effect->layout().targets, *output).empty());
+}
+
+TEST_F(MtlxShaderNodeTest, UndoingATypeChangeRestoresTheTypeValuesAndCutLinks)
+{
+    NodePtr constant = createTyped("constant", "color3");
+    NodePtr add = createTyped("add", "color3");
+    NodePtr downstream = createTyped("add", "color3");
+    ASSERT_TRUE(bool(constant));
+    ASSERT_TRUE(bool(add));
+    ASSERT_TRUE(bool(downstream));
+    ASSERT_TRUE(connectShaderPort(constant, add, "in1"));
+    ASSERT_TRUE(connectShaderPort(add, downstream, "in1"));
+    MtlxShaderNode* effect = mtlxEffect(add);
+    ASSERT_TRUE(effect != nullptr);
+    KnobColorPtr colour = std::dynamic_pointer_cast<KnobColor>(effect->getAttributeKnob("in2"));
+    ASSERT_TRUE(colour != nullptr);
+    colour->setValue(0.2, ViewSpec::all(), 0);
+    colour->setValue(0.4, ViewSpec::all(), 1);
+    colour->setValue(0.6, ViewSpec::all(), 2);
+    colour.reset();
+    KnobChoicePtr typeKnob = typeKnobOf(add);
+    ASSERT_TRUE(typeKnob != nullptr);
+
+    startRecording();
+    {
+        UndoStepGuard step(getApp(), "type");
+        typeKnob->setValue(variantIndex(add, "float"));
+    }
+    ASSERT_FALSE(_recorder->commands.empty());
+    EXPECT_EQ(std::string("float"), currentType(add));
+    EXPECT_FALSE(bool(add->getInput(0)));
+    EXPECT_FALSE(bool(downstream->getInput(0)));
+    EXPECT_FALSE(warningOf(add).empty());
+
+    undoRecorded();
+    EXPECT_EQ(std::string("color3"), currentType(add));
+    EXPECT_EQ(variantIndex(add, "color3"), typeKnob->getValue());
+    EXPECT_TRUE(effect->isTypeSet());
+    KnobColorPtr restored = std::dynamic_pointer_cast<KnobColor>(effect->getAttributeKnob("in2"));
+    ASSERT_TRUE(restored != nullptr);
+    EXPECT_DOUBLE_EQ(0.2, restored->getValue(0));
+    EXPECT_DOUBLE_EQ(0.4, restored->getValue(1));
+    EXPECT_DOUBLE_EQ(0.6, restored->getValue(2));
+    EXPECT_EQ(constant, add->getInput(0));
+    EXPECT_EQ(add, downstream->getInput(0));
+    EXPECT_TRUE(warningOf(add).empty());
+
+    redoRecorded();
+    EXPECT_EQ(std::string("float"), currentType(add));
+    EXPECT_EQ(variantIndex(add, "float"), typeKnob->getValue());
+    EXPECT_FALSE(bool(add->getInput(0)));
+    EXPECT_FALSE(bool(downstream->getInput(0)));
+    KnobDoublePtr scalar = std::dynamic_pointer_cast<KnobDouble>(effect->getAttributeKnob("in2"));
+    ASSERT_TRUE(scalar != nullptr);
+    EXPECT_DOUBLE_EQ(0.2, scalar->getValue());
+}
+
+TEST_F(MtlxShaderNodeTest, UndoingTheConnectionThatTypedANodeLeavesItUntyped)
+{
+    NodePtr constant = createTyped("constant", "color3");
+    NodePtr add = create("add");
+    ASSERT_TRUE(bool(constant));
+    ASSERT_TRUE(bool(add));
+    MtlxShaderNode* effect = mtlxEffect(add);
+    ASSERT_TRUE(effect != nullptr);
+    KnobChoicePtr typeKnob = typeKnobOf(add);
+    ASSERT_TRUE(typeKnob != nullptr);
+
+    startRecording();
+    {
+        UndoStepGuard step(getApp(), "connect");
+        ASSERT_TRUE(connectShaderPort(constant, add, "in1"));
+    }
+    EXPECT_EQ(std::string("color3"), currentType(add));
+    ASSERT_FALSE(_recorder->commands.empty());
+
+    undoRecorded();
+    // The connection itself is undone by the command that made it, which the history holds.
+    (void)add->disconnectInput(0);
+    EXPECT_EQ(0, effect->getVariantIndex());
+    EXPECT_EQ(0, typeKnob->getValue());
+    EXPECT_FALSE(effect->isTypeSet());
+    EXPECT_FALSE(bool(std::dynamic_pointer_cast<KnobColor>(effect->getAttributeKnob("in1"))));
+
+    // Untyped again, the node takes the next connection's type.
+    ASSERT_TRUE(connectShaderPort(constant, add, "in1"));
+    EXPECT_EQ(std::string("color3"), currentType(add));
 }

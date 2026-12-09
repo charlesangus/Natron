@@ -174,6 +174,11 @@ struct NetworkNodeLayout {
     // For nodes whose outputs follow their knobs (NetworkNode::hasVaryingOutputs()): every output
     // one can have, which offering the plug-in for a dragged pipe considers. Empty means outputs.
     std::vector<OutputPortDescriptor> possibleOutputs;
+    // For nodes that take another layout from their first connection (see
+    // NetworkNode::acceptedInputPorts()): every layout a new node of pluginId can take, its own
+    // included, which offering the plug-in for a pipe held by its output end considers. Null
+    // means the layout alone. The layouts live as long as the process.
+    std::vector<const NetworkNodeLayout*> (*variantLayouts)(const std::string& pluginId) = nullptr;
     std::vector<std::string> defaultPorts;
     // Lowercase words the Tab menu matches like the label, so that a type name finds the node.
     std::vector<std::string> searchAliases;
@@ -251,6 +256,16 @@ public:
 
     // The plug-in ID and targets of every plug-in registerPlugin() registered, in its order.
     static std::vector<std::pair<std::string, std::vector<std::string>>> registeredPlugins();
+
+    /**
+     * @brief The layouts a new node of layout can have (see NetworkNodeLayout::variantLayouts), in
+     * their order, whose attribute named attribute is a port taking output, of a node built for
+     * outputTargets.
+     **/
+    static std::vector<const NetworkNodeLayout*> layoutsTakingOutput(const NetworkNodeLayout& layout,
+                                                                     const std::string& attribute,
+                                                                     const std::vector<std::string>& outputTargets,
+                                                                     const OutputPortDescriptor& output);
 
     /**
      * @brief The layout the node has now: its plug-in's, unless a subclass replaced it. Any thread;

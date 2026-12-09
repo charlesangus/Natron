@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/UndoRecorder.h"
 
 // The choice of nodedef. Not "type": some MaterialX nodes have an input of that name.
 #define kMtlxShaderNodeParamType "nodeType"
@@ -82,6 +83,14 @@ public:
 
     virtual std::vector<PortDescriptor> acceptedInputPorts(const NetworkAttribute& attribute) const OVERRIDE;
 
+    // What a Type change can change: the Type, the attribute knobs' values and the links.
+    struct TypeState;
+
+    TypeState captureTypeState() const;
+
+    // Main thread.
+    void applyTypeState(const TypeState& state);
+
 protected:
     virtual void initializeKnobs() OVERRIDE;
 
@@ -111,6 +120,16 @@ private:
     void setTypeInternally(int index);
 
     /**
+     * @brief Records the change from before to the node's state now in the undo step open on the
+     * application's recorder, so that undoing the edit that changed the Type, or the connection
+     * that typed the node, also restores the values and links the change reset or cut.
+     **/
+    void recordTypeChange(const UndoRecorderPtr& recorder,
+                          const TypeState& before);
+
+    UndoRecorderPtr recordingUndoRecorder() const;
+
+    /**
      * @brief Makes variant index the node's layout. With adapt, the values carry over and the
      * links that no longer type-check are cut, with a warning; a load does neither.
      **/
@@ -133,6 +152,7 @@ private:
     KnobChoiceWPtr _typeKnob;
     KnobBoolWPtr _typeSetKnob;
     bool _settingType;
+    bool _applyingTypeState;
     std::atomic<bool> _guiRefreshPending;
 };
 

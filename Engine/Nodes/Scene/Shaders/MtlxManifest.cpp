@@ -393,6 +393,19 @@ setIdentity(const std::string& pluginId,
     layout->targets = { kShaderTargetMaterialX };
 }
 
+std::vector<const NetworkNodeLayout*>
+variantLayoutsOf(const std::string& pluginId)
+{
+    std::vector<const NetworkNodeLayout*> ret;
+    const std::vector<MtlxNodeVariant>* variants = findMtlxNodeVariants(pluginId);
+
+    for (std::size_t i = 0; variants && (i < variants->size()); ++i) {
+        ret.push_back(&(*variants)[i].layout);
+    }
+
+    return ret;
+}
+
 MtlxNodeVariant
 variantOf(const std::string& pluginId,
           const MtlxNodeEntry& entry,
@@ -432,6 +445,7 @@ variantOf(const std::string& pluginId,
         }
     }
     layout.buildEffect = &MtlxShaderNode::BuildEffect;
+    layout.variantLayouts = &variantLayoutsOf;
 
     return variant;
 }

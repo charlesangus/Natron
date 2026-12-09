@@ -339,6 +339,10 @@ private:
     // The model, colourspace and flow-channels controls follow whether the method is Neural.
     void refreshMethodKnobs();
 
+    // The iteration counts of the model's files, read from config.json once per package.
+    std::vector<int> fileIterations(const std::string& directory,
+                                    const std::vector<std::string>& files);
+
     // The session of the model at path, kept while the path and the Preferences' session options stay the same. Null with message set
     // when it cannot be opened.
     std::shared_ptr<InferenceSession> neuralSession(const std::string& path,
@@ -358,6 +362,10 @@ private:
     ModelDownloader* _downloader = nullptr;
     std::unique_ptr<ModelKnob> _model;
     ModelColourspaceKnobs _colourspace;
+    std::mutex _iterationsMutex;
+    std::string _iterationsDirectory;
+    std::vector<std::string> _iterationsFiles;
+    std::vector<int> _fileIterations;
     std::mutex _sessionMutex;
     std::shared_ptr<InferenceSession> _session;
     std::string _sessionPath;

@@ -308,14 +308,10 @@ estimateOpticalFlow(const std::shared_ptr<InferenceSession>& session,
     return runDirection(*session, packFrame(from, geo, spec), packFrame(to, geo, spec), from.width(), from.height(), geo, spec.iterations, abort);
 }
 
-std::string
-opticalFlowModelFile(const std::string& packageDirectory,
-                     const std::vector<std::string>& files,
-                     int iterations)
+std::vector<int>
+opticalFlowFileIterations(const std::string& packageDirectory,
+                          const std::vector<std::string>& files)
 {
-    if (files.empty()) {
-        throw AiError("The flow model lists no file.");
-    }
     const std::string configPath = (std::filesystem::path(packageDirectory) / "config.json").string();
     std::ifstream in(configPath, std::ios::binary);
     if (!in) {
@@ -323,20 +319,41 @@ opticalFlowModelFile(const std::string& packageDirectory,
     }
     const std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
-    int exact = -1, above = -1, largest = -1;
-    int aboveCount = INT_MAX, largestCount = INT_MIN;
-    for (std::size_t i = 0; i < files.size(); ++i) {
+    std::vector<int> counts;
+    counts.reserve(files.size());
+    for (const std::string& file : files) {
         ModelConfig config;
         try {
-            config = parseModelConfig(json, std::filesystem::path(files[i]).filename().string());
+            config = parseModelConfig(json, std::filesystem::path(file).filename().string());
         } catch (const ModelPackageError& e) {
             throw AiError(configPath + ": " + e.what());
         }
         const QJsonValue value = QJsonDocument::fromJson(QByteArray::fromStdString(config.attributesJson)).object().value(QStringLiteral(kOpticalFlowIterationsAttribute));
-        if (!value.isDouble()) {
+        counts.push_back(value.isDouble() ? value.toInt() : kOpticalFlowNoIterations);
+    }
+
+    return counts;
+}
+
+std::string
+opticalFlowModelFile(const std::vector<std::string>& files,
+                     const std::vector<int>& fileIterations,
+                     int iterations)
+{
+    if (files.empty()) {
+        throw AiError("The flow model lists no file.");
+    }
+    if (fileIterations.size() != files.size()) {
+        throw AiError("The flow model's iteration counts do not match its files.");
+    }
+
+    int exact = -1, above = -1, largest = -1;
+    int aboveCount = INT_MAX, largestCount = INT_MIN;
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const int count = fileIterations[i];
+        if (count == kOpticalFlowNoIterations) {
             continue;
         }
-        const int count = value.toInt();
         if ((count == iterations) && (exact < 0)) {
             exact = (int)i;
         }

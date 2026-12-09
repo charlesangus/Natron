@@ -623,6 +623,20 @@ VectorGenerator::purgeCaches()
     _sessionOptions = AiSessionOptions();
 }
 
+std::vector<int>
+VectorGenerator::fileIterations(const std::string& directory,
+                                const std::vector<std::string>& files)
+{
+    std::lock_guard<std::mutex> locker(_iterationsMutex);
+    if (_iterationsDirectory != directory || _iterationsFiles != files) {
+        _fileIterations = opticalFlowFileIterations(directory, files);
+        _iterationsDirectory = directory;
+        _iterationsFiles = files;
+    }
+
+    return _fileIterations;
+}
+
 std::shared_ptr<InferenceSession>
 VectorGenerator::neuralSession(const std::string& path,
                                const AiModelEntry& entry,
@@ -1083,7 +1097,7 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
             }
             std::string modelFile;
             try {
-                modelFile = opticalFlowModelFile(resolved->directory, resolved->files, neuralIterationsForQuality(params.quality));
+                modelFile = opticalFlowModelFile(resolved->files, fileIterations(resolved->directory, resolved->files), neuralIterationsForQuality(params.quality));
             } catch (const AiError& e) {
                 updateFormatMessage(e.what());
 

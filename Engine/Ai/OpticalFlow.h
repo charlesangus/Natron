@@ -58,17 +58,27 @@ struct OpticalFlowSpec {
 // The config.json attribute giving the refinement iterations a fixed-count flow model runs.
 #define kOpticalFlowIterationsAttribute "iterations"
 
+// What opticalFlowFileIterations() gives a file whose config.json entry has no iteration count.
+#define kOpticalFlowNoIterations (-1)
+
 /**
- * @brief Which of a flow model's files, a package's resolved files in manifest order, to open for
- * iterations refinement steps. A package of fixed-count models, unrolled at export, keys each
- * file's count by its stem in config.json (attributes.model_i4.iterations for model_i4.onnx and
- * model_i4.ncnn.param), read from packageDirectory: the file of that count is picked, else the one
- * with the smallest count above it, else the one with the largest count. When no file has a count,
- * the model takes kOpticalFlowIterationsInput and the first file is picked. Throws AiError when
- * files is empty or config.json cannot be read.
+ * @brief The refinement iterations each of a package's files runs, in files order, or
+ * kOpticalFlowNoIterations. A package of fixed-count models, unrolled at export, keys each file's
+ * count by its stem in config.json (attributes.model_i4.iterations for model_i4.onnx and
+ * model_i4.ncnn.param), read from packageDirectory. Throws AiError when config.json cannot be read.
  **/
-std::string opticalFlowModelFile(const std::string& packageDirectory,
-                                 const std::vector<std::string>& files,
+std::vector<int> opticalFlowFileIterations(const std::string& packageDirectory,
+                                           const std::vector<std::string>& files);
+
+/**
+ * @brief Which of a flow model's files to open for iterations refinement steps, given the counts
+ * from opticalFlowFileIterations(): the file of that count is picked, else the one with the
+ * smallest count above it, else the one with the largest count. When no file has a count, the model
+ * takes kOpticalFlowIterationsInput and the first file is picked. Throws AiError when files is
+ * empty or fileIterations does not match it.
+ **/
+std::string opticalFlowModelFile(const std::vector<std::string>& files,
+                                 const std::vector<int>& fileIterations,
                                  int iterations);
 
 /**

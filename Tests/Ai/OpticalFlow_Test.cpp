@@ -349,11 +349,15 @@ TEST_F(AiOpticalFlow, FastAndFineOpenTheUnrolledModelsOfTheirIterationCounts)
     std::ofstream(package / "config.json") << "{\"id\": \"test-flow-unrolled\", \"backend\": \"onnx\", \"task\": \"optical-flow\", "
                                               "\"attributes\": {\"multiple_of\": 8, \"model_i2\": {\"iterations\": 2}, \"model_i8\": {\"iterations\": 8}}}\n";
     const std::vector<std::string> files { fast, fine };
+    const std::vector<int> counts = opticalFlowFileIterations(package.string(), files);
+    ASSERT_EQ(2u, counts.size());
+    EXPECT_EQ(2, counts[0]);
+    EXPECT_EQ(8, counts[1]);
 
-    EXPECT_EQ(fast, opticalFlowModelFile(package.string(), files, neuralIterationsForQuality(eFlowQualityFast)));
-    EXPECT_EQ(fine, opticalFlowModelFile(package.string(), files, neuralIterationsForQuality(eFlowQualityFine)));
-    EXPECT_EQ(fine, opticalFlowModelFile(package.string(), files, neuralIterationsForQuality(eFlowQualityMedium))) << "no 4: the next count up";
-    EXPECT_EQ(fine, opticalFlowModelFile(package.string(), files, 16)) << "past every count: the largest";
+    EXPECT_EQ(fast, opticalFlowModelFile(files, counts, neuralIterationsForQuality(eFlowQualityFast)));
+    EXPECT_EQ(fine, opticalFlowModelFile(files, counts, neuralIterationsForQuality(eFlowQualityFine)));
+    EXPECT_EQ(fine, opticalFlowModelFile(files, counts, neuralIterationsForQuality(eFlowQualityMedium))) << "no 4: the next count up";
+    EXPECT_EQ(fine, opticalFlowModelFile(files, counts, 16)) << "past every count: the largest";
 
     const std::shared_ptr<InferenceSession> fastSession = InferenceSession::open(fast, AiTest::cpuOptions(), AiTest::backend());
     const std::shared_ptr<InferenceSession> fineSession = InferenceSession::open(fine, AiTest::cpuOptions(), AiTest::backend());
@@ -368,11 +372,11 @@ TEST_F(AiOpticalFlow, FastAndFineOpenTheUnrolledModelsOfTheirIterationCounts)
 
     // A model taking the count as an input lists no counts, and its first file runs every quality.
     std::ofstream(package / "config.json", std::ios::trunc) << "{\"id\": \"test-flow-loop\", \"backend\": \"onnx\", \"attributes\": {\"multiple_of\": 8}}\n";
-    EXPECT_EQ(fast, opticalFlowModelFile(package.string(), files, neuralIterationsForQuality(eFlowQualityFine)));
+    EXPECT_EQ(fast, opticalFlowModelFile(files, opticalFlowFileIterations(package.string(), files), neuralIterationsForQuality(eFlowQualityFine)));
 
     std::error_code ec;
     std::filesystem::remove_all(package, ec);
-    EXPECT_THROW(opticalFlowModelFile(package.string(), files, 2), AiError) << "no config.json";
+    EXPECT_THROW(opticalFlowFileIterations(package.string(), files), AiError) << "no config.json";
 }
 
 TEST_F(AiOpticalFlow, FramesOfDifferentSizesAreRefused)

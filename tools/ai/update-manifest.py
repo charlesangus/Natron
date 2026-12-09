@@ -219,6 +219,7 @@ def osaid(tag, package):
 
 def add_fragment_packages(models):
     by_id = {m["id"]: m for m in models}
+    set_by = {}
     for path in FRAGMENTS:
         with open(path, encoding="utf-8") as f:
             fragment = json.load(f)["models"]
@@ -232,6 +233,10 @@ def add_fragment_packages(models):
             if (target_id, fmt) in merged:
                 sys.exit("%s: %s gives %s a second %s package" % (entry["id"], os.path.basename(path), target_id, fmt))
             merged.add((target_id, fmt))
+            earlier = set_by.get((target_id, fmt))
+            if earlier is not None:
+                sys.exit("%s: %s replaces the %s package %s already gave %s" % (entry["id"], os.path.basename(path), fmt, earlier, target_id))
+            set_by[(target_id, fmt)] = os.path.basename(path)
             for key in SHARED_KEYS:
                 if entry[key] != target[key]:
                     sys.exit("%s: %s differs from %s's" % (entry["id"], key, target_id))

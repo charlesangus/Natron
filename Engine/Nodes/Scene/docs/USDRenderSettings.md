@@ -188,6 +188,10 @@ with no settings says only that.
   layers less than 1 apart. Lower keeps closer layers apart and gives more deep
   samples where a surface slopes away from the camera. It changes deep output
   only.
+  Volume Compression Res, 1 or more and 10 by default as MoonRay's own,
+  sets how finely a volume's deep samples are kept apart along each camera
+  ray; lower merges more of them and gives smaller deep images, with a coarser
+  fall-off of density inside the volume. It changes deep output only.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
   MoonRay renders every mesh from both sides. Cull Backfaces, off by default,
   shows meshes not authored double-sided from the front only, for every ray,

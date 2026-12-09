@@ -354,6 +354,7 @@ target_link_libraries(NatronEngine
         ${XDG_LIBS}
         ceres
         hoedown
+        nanovdb
         mv
         openMVG
         tess

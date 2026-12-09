@@ -98,6 +98,9 @@
 #define kNodesMenuPropGrouping "natronGrouping"
 #define kNodesMenuPropToolButtonIcon "natronToolButtonIcon"
 
+// On the node menus themselves, so the stylesheet can size their icons and tighten their text gap.
+#define kNodesMenuPropNodeMenu "natronNodeMenu"
+
 NATRON_NAMESPACE_ENTER
 
 struct PythonUserCommand

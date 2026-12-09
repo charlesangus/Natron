@@ -40,6 +40,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderTimeline.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
@@ -261,6 +262,10 @@ struct Request {
     // their channel count and no pixels: converting each pass of a large frame costs time and memory
     // a render asked for a few of its layers does not need.
     std::optional<std::set<PXR_NS::TfToken>> aovPixels;
+    // Whether the result carries deepFlat, which costs a copy of the deep AOV's pixels. No node asks for it: it is how
+    // a test holds Cycles' samples to the pixels Cycles composited from them, as the engine's buffers are not
+    // reachable past HydraRender.
+    bool deepFlat = false;
     // The camera's shutter:open and shutter:close, in frames relative to time.
     double shutterOpen = 0.;
     double shutterClose = 0.;
@@ -277,13 +282,22 @@ struct Request {
     // Whether someone waits to see the render, as a viewer does: Natron Utility then keeps its GPU submissions
     // short rather than sized for throughput.
     bool interactive = false;
-    // Whether the caller takes a frame Natron Utility has not finished and asks again for the rest, as the viewer
-    // does for the frame on screen: recordDeviceWindow() then returns after the next pass the delegate shows rather
-    // than at convergence. Only with interactive.
+    // Whether the caller takes a frame the delegate has not finished and asks again for the rest, as the viewer
+    // does for the frame on screen: Natron Utility then returns after the next pass it shows, and Cycles and MoonRay
+    // once their sample count passes the count last returned, rather than at convergence. Only with interactive.
     bool refine = false;
+    // With refine, whether a frame left refining is returned as it stands, at the samples or passes it was last
+    // returned at, rather than taken to its next pass, whatever the sequence. A frame not refining renders as without.
+    // A delegate that can pause, as Cycles and MoonRay do, is paused on the frame held until a request renders again;
+    // Natron Utility cannot, and its frame goes on drawing to convergence on its own thread.
+    bool hold = false;
     // The render request the caller renders for (AbortableRenderInfo::getRenderSequence()), 0 for none. Every window
     // of one request copies the same pass of a refining frame, and only a later request advances it.
     std::uint64_t sequence = 0;
+    // What the caller refines, as its render hash, frame and render scale: a refining Cycles or MoonRay render of the
+    // key its last partial result was for, whose engine had to be made again, reports Result::engineLost. An
+    // interactive Cycles or MoonRay request that sets it reports its sample counts in Result even without refine.
+    std::uint64_t refineKey = 0;
 };
 
 // How a path tracer's render ended: what its delegate reported when the render stopped waiting on
@@ -294,10 +308,14 @@ struct RenderTrace {
     bool watched = false; // the render waited on the delegate's reset counts
     int passes = 0;
     int remakes = 0; // engines made again after no restart showed
+    int mismatches = 0; // engines made again after Cycles converged on less than was asked
     int samples = -1;
     std::int64_t resetsRequested = -1;
     std::int64_t resetsWritten = -1;
     std::int64_t resetsConverged = -1;
+    // The bytes Cycles' deep buffers hold while it renders, which only its delegate's stats report. Only tests read it,
+    // to hold those buffers to the Deep Working Samples bound, as nothing else past HydraRender reaches them.
+    std::int64_t deepBytes = -1;
     bool converged = false;
     // The delegate's own figures at the last pass: Cycles' device memory in use, which holds a
     // volume's grids, and its seconds spent loading the scene and in all.
@@ -345,12 +363,34 @@ struct Result {
     std::vector<AovPlane> aovs;
     // The request's aovs it gave no buffer for.
     std::vector<PXR_NS::TfToken> rejectedAovs;
+    // The per-sample buffer the resource of the delegate's deep AOV ("deep", Cycles' "cycles:deep")
+    // holds; invalid when the request did not ask for that AOV or the delegate gave none. That AOV is
+    // not in `aovs`. Cycles' and MoonRay's are tidied and compacted by their deep settings here;
+    // Natron Utility's arrive compacted. Utility's and Cycles' primId.id hold the hash the flat primId
+    // holds, as MoonRay's do.
+    HydraDeepBuffer deep;
+    // Why `deep` is invalid when the request asked for the deep AOV; empty otherwise.
+    std::string deepFailure;
+    // The layout version of the deep buffer the delegate handed out when it is not
+    // HydraDeepBuffer::kLayoutVersion, which leaves `deep` invalid; unset otherwise.
+    std::optional<std::uint32_t> deepLayoutVersion;
+    // 4 per pixel: Cycles' front-to-back composite of `deep`'s samples before their compaction, the
+    // pixels of its deep AOV; empty for another delegate or a request whose deepFlat is false. Only
+    // tests read it (see Request::deepFlat).
+    std::vector<float> deepFlat;
     // The dictionary the delegate's render stats hold for an AOV under "aovMetadata:<aov>", by AOV.
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;
     // The device the delegate says it rendered on; empty for a delegate that does not say.
     std::string device;
-    // Set by recordDeviceWindow() for a request that refines when the frame copied has not converged yet.
+    // Set for a request that refines when the frame copied has not converged yet.
     bool partial = false;
+    // The samples per pixel the frame copied holds and the delegate's settings ask for, -1 where unknown: set for a
+    // Cycles or MoonRay request that refines or has a refineKey, and for a partial Natron Utility frame, in passes.
+    int samples = -1;
+    int targetSamples = -1;
+    // Whether a Cycles or MoonRay request that refines found the engine its last partial result came from gone, so
+    // that the frame began again. Reported once per loss: other windows copying the same pass report none.
+    bool engineLost = false;
 };
 
 /**
@@ -537,6 +577,16 @@ void setMoonRaySceneLoadingForTests(bool loading);
 
 // Drops owner's stage and engine, whichever delegate it is of, without waiting.
 void release(const void* owner);
+
+/**
+ * @brief Pauses the delegate of owner's Cycles or MoonRay frame left refining, as a request that holds it would,
+ * without waiting: the frame keeps its samples and draws no further until a request renders it again. A pass in
+ * flight returns first. Nothing for a frame that converged, a delegate that cannot pause, or Storm.
+ **/
+void pauseRefining(const void* owner);
+
+// Whether owner's engine is paused, waiting for its thread's queue to drain. For tests.
+bool enginePaused(const void* owner) WARN_UNUSED_RETURN;
 
 // Drops every owner's stage and Storm engine, and has every Natron Utility engine give back what it
 // keeps on the GPU, on the render threads, without waiting.
@@ -735,6 +785,8 @@ public:
         std::uint64_t unseenRemakes = 0;
         // Of those, the ones made again because a MoonRay session's progress held still.
         std::uint64_t stallRemakes = 0;
+        // Of those, the ones made again because a Cycles frame converged on less than was asked.
+        std::uint64_t mismatchRemakes = 0;
         std::uint64_t frames = 0;
         // Whether the view of the last pass asked for a light at the camera (View::headlight), and
         // whether the engine has one: MoonRay without a distant light renders the stage's lights instead.

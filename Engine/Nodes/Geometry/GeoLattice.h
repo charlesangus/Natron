@@ -139,9 +139,10 @@ public:
                        "to the Deformed Lattice is interpolated linearly, as a Bezier volume or as a NURBS "
                        "volume over the points inside, or, in Points mode, blended from the rest points whose "
                        "radius reaches each point. Weights are captured once from the rest lattice.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoLattice.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

@@ -1042,7 +1042,7 @@ InsertNodeCommand::redo()
 
     _connectedEntryInput = -1;
     if (oldSrcInternal && !alreadyConnected) {
-        int prefInput = (_entryInput != -1) ? _entryInput : entryNodeInternal->getPreferredInputForConnection();
+        int prefInput = (_entryInput != -1) ? _entryInput : entryNodeInternal->getPreferredInputForConnection(oldSrcInternal->getOutputDataKindIfKnown());
         Edge* entryEdge = (prefInput != -1) ? entryNode->getInputArrow(prefInput) : 0;
         if (entryEdge) {
             doConnect(entryEdge->getSource(), oldSrc, entryNode, prefInput);

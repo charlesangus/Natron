@@ -122,9 +122,10 @@ public:
                        "on the vertices. The card stands in the XY plane facing +Z and the grid "
                        "lies in the XZ plane facing +Y; the others are centred on the origin "
                        "with Y up.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_CREATE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPrimitive.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
     };

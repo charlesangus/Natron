@@ -31,6 +31,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -150,6 +151,18 @@
 // Cryptomatte Depth, an int of at least 1: how many (id, coverage) ranks each pixel of a Cryptomatte level keeps,
 // kWavefrontDefaultCryptomatteDepth by default. The ids past it with the least coverage are dropped.
 #define kUtilitySettingCryptomatteDepth "cryptomatteDepth"
+
+// The settings of a frame that binds the deep AOV. Deep Merge Distance, a float: how far apart in depth two samples of
+// a pixel may lie and still merge, 0.1 by default, 0 to merge none. Deep Max Samples, an int: the most samples a pixel
+// keeps, 0 for any number. Deep Alpha Cull, a float: samples with an alpha at or below it are dropped. Deep Occlusion
+// Cutoff, a float: samples behind surfaces that cover this much of the pixel are dropped, 1 to drop none. Deep Working
+// Samples, an int of at least 1: the fragments each pixel holds while the frame renders, before the compaction; a pixel
+// where more surfaces meet merges the nearest fragments, which costs memory in step with it.
+#define kUtilitySettingDeepMergeDistance "deepMergeDistance"
+#define kUtilitySettingDeepMaxSamples "deepMaxSamples"
+#define kUtilitySettingDeepAlphaCull "deepAlphaCull"
+#define kUtilitySettingDeepOcclusionCutoff "deepOcclusionCutoff"
+#define kUtilitySettingDeepWorkingSamples "deepWorkingSamples"
 
 // How pixels map to rays: Projection, a TfToken, one of the four values below. Overscan, an int, is how
 // many pixels the frame grows by on every side, for each projection but uvUnwrap. A uvUnwrap render
@@ -380,6 +393,9 @@ public:
 
     // How many delegates exist right now, for the tests' leak checks. MT-safe.
     static int liveCount();
+
+    // The declared settings, each at the default a delegate holds until one is set.
+    static PXR_NS::HdRenderSettingDescriptorList settingDescriptors();
 
     virtual PXR_NS::HdRenderParam* GetRenderParam() const OVERRIDE;
     virtual const PXR_NS::TfTokenVector& GetSupportedRprimTypes() const OVERRIDE;

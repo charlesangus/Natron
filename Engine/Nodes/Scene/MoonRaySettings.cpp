@@ -25,12 +25,15 @@
 
 #include "MoonRaySettings.h"
 
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
-// Its default is MoonRay's own (scene_rdl2's SceneVariables), which a value equal to it leaves alone.
+// Its default is MoonRay's own (scene_rdl2's SceneVariables), which a value equal to it leaves alone,
+// unless the caller makes it an engine default.
 RenderSettingsKnobs::CuratedSetting
 sceneVariable(const char* variable,
               const char* name,
@@ -42,6 +45,28 @@ sceneVariable(const char* variable,
     RenderSettingsKnobs::CuratedSetting s;
 
     s.key = std::string("moonray:sceneVariable:") + variable;
+    s.name = name;
+    s.tooltip = tooltip;
+    s.defaultValue = defaultValue;
+    s.hasRange = true;
+    s.minimum = minimum;
+    s.displayMaximum = displayMaximum;
+
+    return s;
+}
+
+// A setting Natron applies itself, which hdMoonray neither declares nor reads.
+RenderSettingsKnobs::CuratedSetting
+hostSetting(const char* key,
+            const char* name,
+            const char* tooltip,
+            const VtValue& defaultValue,
+            double minimum,
+            double displayMaximum)
+{
+    RenderSettingsKnobs::CuratedSetting s;
+
+    s.key = key;
     s.name = name;
     s.tooltip = tooltip;
     s.defaultValue = defaultValue;
@@ -120,6 +145,7 @@ make()
     c.groups.push_back(groupSpec("depth", "", true, "How many times light may bounce. Lower is faster, but less light reaches the image."));
     c.groups.push_back(groupSpec("filtering", "", true, "How samples blend into pixels, trading sharpness against softness."));
     c.groups.push_back(groupSpec("denoise", "", true, "Asks MoonRay to remove noise from the image. In this build the denoiser it asks for is missing, so expect the image to stay noisy."));
+    c.groups.push_back(groupSpec("deep", "", false, "How the deep image keeps surfaces apart. It changes deep output only, never the flat image."));
     c.groups.push_back(groupSpec("sceneToggles", "", false, "Switches that change how the scene is read, mostly to speed up a render or track down a problem."));
     c.groups.push_back(groupSpec("prune", "sceneToggles", false, "Removes kinds of geometry from the render. Mostly useful for scenes that use MoonRay's studio geometry types."));
     c.groups.push_back(groupSpec("subdivision", "", false, "Renders meshes as smooth subdivision surfaces, by the subdivision scheme each mesh authors, tessellated finer where they cover more of the image."));
@@ -170,6 +196,17 @@ make()
         add("denoise", s);
     }
     add("denoise", declared("denoiseNormalGuiding", "Guides the denoiser with the surface normals, which keeps shape detail at some cost in time. It needs a render output marked as the normal input, which nothing sets up today, so expect no effect.", VtValue(false)));
+
+    {
+        // MoonRay's own default, 2, merges presence layers less than 1 apart, such as cards stacked
+        // a little behind one another, so Natron sends its own to every engine.
+        RenderSettingsKnobs::CuratedSetting s = sceneVariable("deep_z_tolerance", "deepZTolerance", "How far apart in depth, in scene units, two surface samples of a pixel may be and still merge into one deep sample; Natron merges them within half this distance and keeps volume samples apart. Lower keeps close layers, such as cards a little behind one another, apart, and gives more deep samples where a surface slopes away from the camera; higher gives smaller deep images. 0.1 keeps layers more than 0.05 apart; MoonRay's own default is 2. It changes deep output only.", VtValue(0.1f), 0, 2);
+        s.engineDefault = true;
+        add("deep", s);
+    }
+    add("deep", hostSetting(kHydraDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; over this, the two neighbouring samples closest in depth merge until the pixel fits. 0 keeps as many as the pixel has.", VtValue(0), 0, 32));
+    add("deep", hostSetting(kHydraDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f), 0, 1));
+    add("deep", hostSetting(kHydraDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Once the samples in front, surfaces and volumes alike, have built up this much alpha, the samples of the deep output behind them are dropped. 1 drops none.", VtValue(1.f), 0, 1));
 
     add("sceneToggles", declared("enableMotionBlur", "Blurs what moves while the camera's shutter is open; the camera's shutter close must be later than its open. It takes more time and memory. Leave it on for finals and turn it off for faster previews.", VtValue(true)));
     add("sceneToggles", declared("disableLighting", "Sets every light to zero, so only glowing surfaces show. Use it to check emission or to rule out lights while tracking down a problem; leave it off otherwise.", VtValue(false)));

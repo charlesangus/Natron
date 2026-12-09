@@ -829,7 +829,7 @@ NodeCollection::connectNodes(int inputNumber,
             return false;
         }
         if ( input && (input->getNInputs() > 0) ) {
-            ok = connectNodes(input->getPreferredInputForConnection(), existingInput, input);
+            ok = connectNodes(input->getPreferredInputForConnection(existingInput->getOutputDataKindIfKnown()), existingInput, input);
             if (!ok) {
                 return false;
             }
@@ -970,7 +970,7 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
     bool ret = false;
     if (connectAsInput) {
         ///connect it to the first input
-        int selectedInput = selected->getPreferredInputForConnection();
+        int selectedInput = selected->getPreferredInputForConnection(created->getOutputDataKindIfKnown());
         if (selectedInput != -1) {
             bool ok = connectNodes(selectedInput, created, selected, true);
             assert(ok);
@@ -997,7 +997,7 @@ NodeCollection::autoConnectNodes(const NodePtr& selected,
             }
         }
         ///finally we connect the created node to the selected node
-        int createdInput = created->getPreferredInputForConnection();
+        int createdInput = created->getPreferredInputForConnection(selected->getOutputDataKindIfKnown());
         if (createdInput != -1) {
             bool ok = connectNodes(createdInput, selected, created);
             assert(ok);

@@ -112,6 +112,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_CAMERAS,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDProjectUV.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
         .inputs = kInputs,

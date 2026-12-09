@@ -198,9 +198,10 @@ public:
         .label = "GeoTrail",
         .description = "Compute point velocities from neighbouring frames, keep copies of earlier frames as a "
                        "trail, or connect each point's positions over earlier frames into a polyline.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoTrail.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

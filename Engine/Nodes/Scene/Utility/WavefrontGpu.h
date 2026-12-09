@@ -33,7 +33,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "Global/Macros.h"
 
@@ -114,6 +116,15 @@ public:
                         const std::atomic<bool>& stop,
                         int threads) OVERRIDE;
 
+    // Checks the scene, uploads its tables and updates its tracer once, from the first pass's frame, then records
+    // every pass the way render() records one.
+    virtual bool renderPasses(const UtilityScene::Snapshot& snapshot,
+                              const WavefrontFrame& frame,
+                              const WavefrontPasses& passes,
+                              WavefrontFilm& film,
+                              const std::atomic<bool>& stop,
+                              int threads) OVERRIDE;
+
     // Waits for the passes render() left running; false when stop ended the wait or the device failed.
     virtual bool finishPasses(const std::atomic<bool>& stop) OVERRIDE;
 
@@ -142,6 +153,13 @@ public:
     // bounces anyway, as any other frame does, so that tests compare the two.
     void alwaysTraceRasterFrames(bool on);
 
+    // Makes Raster frames draw their visibility buffers in submissions of their own, as on a device whose graphics
+    // and compute queues differ, even where one queue does both, so that tests compare the two.
+    void drawVisibilityApartForTesting(bool on);
+
+    // Whether Raster frames draw their visibility buffers in the submissions of the work that reads them.
+    bool drawsVisibilityInComputeSubmissions() const;
+
     // Takes every pass left running to have kept the device busy `nsPerWork` nanoseconds per kernel thread instead
     // of reading its timestamps, so that tests decide how passes batch whatever else loads the device. 0 goes
     // back to timing them.
@@ -167,10 +185,66 @@ public:
     std::size_t shadeTablesUploaded() const;
     // The scenes since the executor was made whose shading tables were all as before, so that none went up.
     std::size_t shadeTableSetsKept() const;
+    // The bytes of texels copied from the host since the executor was made; the device builds the mips.
+    std::uint64_t texelBytesUploaded() const;
+    // For tests: the texel table on the device, mips included, as the last frame drew it; false with no table
+    // or when it cannot be read back. Call it with no frame drawing.
+    bool texelsForTesting(std::vector<unsigned char>* texels) const;
     // The batches since the executor was made recorded into the submission of the batches before them.
     std::size_t batchesJoined() const;
 
+    // The device bytes a ray of a batch of frame takes in the film's AOVs and deep bins, which sizes the batches of a
+    // frame that does not fit the device's memory at once.
+    std::uint64_t batchBytesPerRay(const WavefrontFrame& frame,
+                                   const WavefrontFilm& film) const;
+
+    // The times since the executor was made that it checked the scene, its tables and its tracer before drawing:
+    // once a render(), and once for all the passes of a renderPasses().
+    std::size_t framesPrepared() const;
+
+    // Makes renderPasses() call render() for each pass, as an executor without its own renderPasses() does, so
+    // that tests compare the two.
+    void renderPassesOneByOne(bool on);
+
+    // Shades Project3D plates as one constant colour rather than reading them, so that a bench tells the shading's
+    // maths from its memory traffic. The executor starts with it on when NATRON_UTILITY_CONSTANT_PROJECT3D is 1.
+    void setConstantProject3D(bool on);
+    bool constantProject3D() const;
+
+    // Shades each pass of a Raster frame that only its camera hits decide, drawn to a film on the device with no AOV
+    // the host takes, straight from its visibility buffer into the film, rather than through the batch's hits and
+    // colours. On unless NATRON_UTILITY_UNFUSED_RASTER is 1 when the executor is made, so that a bench or a test
+    // compares the two.
+    void setFusedRasterShading(bool on);
+    // The batches since the executor was made shaded straight into the film.
+    std::size_t fusedRasterBatches() const;
+
+    // Lowers the most passes of a Raster frame shaded straight into the film that one batch draws and shades
+    // together, so that tests compare them with one at a time; 0 removes the limit, below the kernel's own.
+    void limitRasterLayers(std::uint32_t passes);
+    // Caps the device memory the passes drawn together may take, as if that were all the budget left, so that a
+    // test sees them fall back to one at a time; 0 lifts the cap.
+    void setRasterLayerBudgetForTests(std::uint64_t bytes);
+    // Caps the work, in kernel threads, any one submission is given, as if the device had been timed that slow, so
+    // that a test sees fewer passes drawn together; 0 lifts the cap.
+    void setSubmitWorkForTests(std::uint64_t work);
+    // The most passes one batch of the last renderPasses() drew and shaded together.
+    std::uint32_t rasterLayersDrawn() const;
+
 private:
+    // render()'s work up to its first batch: the scene, its tables, the tracer and the frame's uploads.
+    bool prepareFrame(const UtilityScene::Snapshot& snapshot,
+                      const WavefrontFrame& frame,
+                      const WavefrontFilm& film,
+                      const std::atomic<bool>& stop,
+                      int threads);
+
+    // render()'s work from its first batch on: one pass of the frame prepareFrame() was given, or several in pass
+    // order drawn and shaded together, which only a pass shaded straight into the film allows.
+    bool recordPass(std::span<const WavefrontFrame> frames,
+                    WavefrontFilm& film,
+                    const std::atomic<bool>& stop);
+
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
 };

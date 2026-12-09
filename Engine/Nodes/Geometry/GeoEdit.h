@@ -180,9 +180,10 @@ public:
                        "View this node, pick points, edges or primitives, and drag the handles. "
                        "Edits follow element numbers, so they are skipped with a warning when "
                        "the input's point or primitive count changes.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoEdit.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

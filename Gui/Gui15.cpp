@@ -38,6 +38,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCursor>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
@@ -51,6 +54,7 @@
 #include "Engine/ViewIdx.h"
 
 #include "Gui/DockablePanel.h"
+#include "Gui/FloatingWidget.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/Histogram.h"
 #include "Gui/Menu.h"
@@ -578,10 +582,28 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
     if (!node) {
         return;
     }
-    node->ensurePanelCreated();
+    bool wasShowingFloating = false;
+    if (getPropertiesPaneState() == eNotInLayout) {
+        if (DockablePanel* prior = node->getSettingPanel()) {
+            FloatingWidget* w = prior->getFloatingWindow();
+            wasShowingFloating = w && w->isVisible() && !w->isMinimized();
+        }
+        node->ensurePanelCreatedFloating();
+    } else {
+        node->ensurePanelCreated();
+    }
     const NodeGuiPtr multiInstance = node->getParentMultiInstance();
     DockablePanel* panel = multiInstance ? multiInstance->getSettingPanel() : node->getSettingPanel();
     if (!panel || !node->isVisible()) {
+        return;
+    }
+    if (getPropertiesPaneState() == eNotInLayout) {
+        showPanelFloating(node->getSettingPanel(), QPoint(), !wasShowingFloating);
+        if (!node->wasBeginEditCalled()) {
+            node->beginEditKnobs();
+        }
+        getApp()->redrawAllViewers();
+
         return;
     }
     if (!node->isSettingsPanelVisible()) {
@@ -591,7 +613,75 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
         node->beginEditKnobs();
     }
     putSettingsPanelFirst(node->getSettingPanel());
+    if (getPropertiesPaneState() == eHiddenTab) {
+        revealPropertiesPane();
+    }
     getApp()->redrawAllViewers();
+}
+
+void
+Gui::showPanelFloating(DockablePanel* panel,
+                       const QPoint& anchorGlobalPos,
+                       bool forcePlacement,
+                       const QRect& avoidGlobalRect)
+{
+    if (!panel) {
+        return;
+    }
+    FloatingWidget* existing = panel->getFloatingWindow();
+    const bool alreadyShowing = !forcePlacement && existing && existing->isVisible() && !existing->isMinimized();
+    FloatingWidget* floating = panel->openFloating();
+    if (floating) {
+        QPoint target;
+        bool placed = false;
+        if (!alreadyShowing) {
+            const QPoint anchor = anchorGlobalPos.isNull() ? QCursor::pos() : anchorGlobalPos;
+            QScreen* screen = QGuiApplication::screenAt(anchor);
+            if (!screen) {
+                screen = QGuiApplication::primaryScreen();
+            }
+            if (screen) {
+                const QRect avail = screen->availableGeometry();
+                const int gap = 24;
+                const int nodeMargin = 8;
+                // The frame is only known once the window has been shown; until then borrow the main window's.
+                QSize frame(0, 0);
+                if (floating->isVisible()) {
+                    frame = floating->frameGeometry().size() - floating->geometry().size();
+                } else if (isVisible()) {
+                    frame = frameGeometry().size() - geometry().size();
+                }
+                frame = frame.expandedTo(QSize(0, 0));
+                if (floating->layout()) {
+                    floating->layout()->activate();
+                }
+                QSize outer = floating->size() + frame;
+                outer = outer.boundedTo(avail.size());
+                const bool beside = !avoidGlobalRect.isNull();
+                const int rightStart = beside ? avoidGlobalRect.right() + 1 + nodeMargin : anchor.x() + gap;
+                int x = rightStart;
+                if (x + outer.width() > avail.right() + 1) {
+                    x = (beside ? avoidGlobalRect.left() - nodeMargin : anchor.x() - gap) - outer.width();
+                }
+                x = std::max(avail.left(), std::min(x, avail.right() + 1 - outer.width()));
+                int y = std::max(avail.top(), std::min(anchor.y(), avail.bottom() + 1 - outer.height()));
+                target = QPoint(x + frame.width() / 2, y + frame.height() - frame.width() / 2);
+                floating->move(target);
+                placed = true;
+            }
+        }
+        if (floating->isMinimized()) {
+            floating->setWindowState(floating->windowState() & ~Qt::WindowMinimized);
+            floating->showNormal();
+        } else {
+            floating->show();
+        }
+        if (placed && floating->pos() != target) {
+            floating->move(target);
+        }
+        floating->raise();
+        floating->activateWindow();
+    }
 }
 
 void
@@ -655,7 +745,7 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
 
     assert(panel);
     int maxPanels = appPTR->getCurrentSettings()->getMaxPanelsOpened();
-    while ( (nbDockedPanels >= maxPanels) && (maxPanels != 0) ) {
+    while (!panel->isFloating() && (nbDockedPanels >= maxPanels) && (maxPanels != 0)) {
         DockablePanel* first = 0;
         {
             QMutexLocker k(&_imp->openedPanelsMutex);
@@ -685,7 +775,6 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
             }
         }
     }
-
 
     if (found) {
         putSettingsPanelFirst(panel);

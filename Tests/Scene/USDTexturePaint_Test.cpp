@@ -43,6 +43,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -7680,6 +7681,50 @@ protected:
     // The stored textures, or rendered tiles, of each held tile.
     typedef std::vector<std::vector<float>> Tiles;
 
+    // What the paint node's hash is made of, to tell which part moved.
+    struct HashProbe {
+        U64 hash = 0;
+        U64 input = 0;
+        U64 strokes = 0;
+        int bakeGeneration = 0;
+        quint64 strokeCommits = 0;
+        bool frozen = false;
+        U64 liveAddress = 0;
+        double firstFrame = 0.;
+        double lastFrame = 0.;
+    };
+
+    static HashProbe probe(const NodePtr& paint,
+                           const USDTexturePaint* effect)
+    {
+        HashProbe p;
+        p.hash = paint->getEffectInstance()->getHash();
+        const EffectInstancePtr input = paint->getEffectInstance()->getInput(0);
+        p.input = input ? input->getHash() : 0;
+        const RotoCurveContextPtr strokes = paint->getCurveContext();
+        p.strokes = strokes ? strokes->getContentHash() : 0;
+        const KnobIntPtr generation = getKnob<KnobInt>(paint, kUSDTexturePaintParamBakeGeneration);
+        p.bakeGeneration = generation ? generation->getValue() : -1;
+        p.strokeCommits = TexturePaintBase::getPaintMemoryStats().strokeCommits;
+        p.frozen = effect->isStrokeFrozen();
+        if (!effect->getLiveTextureAddress(&p.liveAddress)) {
+            p.liveAddress = 0;
+        }
+        paint->getApp()->getProject()->getFrameRange(&p.firstFrame, &p.lastFrame);
+
+        return p;
+    }
+
+    static std::string describe(const HashProbe& p)
+    {
+        std::ostringstream s;
+        s << "hash " << p.hash << " input " << p.input << " strokes " << p.strokes << " bakeGeneration " << p.bakeGeneration
+          << " strokeCommits " << p.strokeCommits << " frozen " << p.frozen << " liveAddress " << p.liveAddress
+          << " frameRange " << p.firstFrame << "-" << p.lastFrame;
+
+        return s.str();
+    }
+
     struct Scene {
         NodePtr paint;
         NodePtr material;
@@ -7688,6 +7733,8 @@ protected:
         LiveTextureSource source;
         // Each tile with the texture showing it, 0 for a single texture.
         std::vector<std::pair<int, std::string>> held;
+        HashProbe atStore;
+        HashProbe afterPrepare;
     };
 
     // A direct-painting scene in dir whose painted texture a viewer has stored.
@@ -7715,6 +7762,7 @@ protected:
     void storeTextures(Scene* scene)
     {
         std::string error;
+        scene->atStore = probe(scene->paint, scene->effect);
         ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*scene->material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", &scene->source, &error)) << error;
 
         std::atomic<int> failed(-1);
@@ -7724,6 +7772,7 @@ protected:
         EXPECT_TRUE(pumpUntil([&]() { return failed.load() != -1; }, 60000));
         preparer.join();
         ASSERT_EQ(0, failed.load());
+        scene->afterPrepare = probe(scene->paint, scene->effect);
 
         scene->held.clear();
         if (scene->source.isUdim()) {
@@ -7878,7 +7927,8 @@ TEST_F(USDTexturePaintSyncTest, PenUpLandsIdleBeforeItsPagesSync)
     const TexturePaintBase::LiveAdoptStats adoptBefore = TexturePaintBase::getLiveAdoptStats();
     const quint64 replays = scene.effect->getDirectReplayCount();
     const U64 addressAtPenDown = scene.paint->getEffectInstance()->getHash();
-    EXPECT_EQ(scene.source.contentHash, addressAtPenDown) << "the node is at the stored address when the pen goes down";
+    EXPECT_EQ(scene.source.contentHash, addressAtPenDown) << "the node is at the stored address when the pen goes down\n  at store:      " << describe(scene.atStore)
+                                                          << "\n  after prepare: " << describe(scene.afterPrepare) << "\n  at pen-down:   " << describe(probe(scene.paint, scene.effect));
 
     TexturePaintBase::setPenUpSyncDelayForTesting(3000);
     stroke(scene, 0);

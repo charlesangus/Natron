@@ -548,6 +548,14 @@ public:
     void getPythonGroupsSearchPaths(std::list<std::string>* templates) const;
     void appendPythonGroupsPath(const std::string& path);
 
+    // The Asset Gallery's library folders, as entered.
+    void getAssetGalleryPaths(std::list<std::string>* paths) const;
+    // False when the folder, compared by canonical path, is already listed.
+    bool appendAssetGalleryPath(const std::string& path);
+    // Removes every entry naming the folder; false when none does.
+    bool removeAssetGalleryPath(const std::string& path);
+    KnobPathPtr getAssetGalleryPathsKnob() const;
+
     std::string getOnProjectCreatedCB();
     std::string getDefaultOnProjectLoadedCB();
     std::string getDefaultOnProjectSaveCB();
@@ -855,6 +863,7 @@ private:
     KnobPathPtr _extraPluginPaths;
     KnobBoolPtr _useStdOFXPluginsLocation;
     KnobPathPtr _templatesPluginPaths;
+    KnobPathPtr _assetGalleryPaths;
     KnobBoolPtr _preferBundledPlugins;
     KnobBoolPtr _loadBundledPlugins;
 

@@ -75,6 +75,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AssetGalleryCreate.h"
+#include "Gui/AssetGalleryModel.h"
 #include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/ComboBox.h"
@@ -1269,26 +1271,33 @@ Gui::fileSequencesFromUrls(const QList<QUrl>& urls,
 void
 Gui::dragEnterEvent(QDragEnterEvent* e)
 {
-
-    if ( !e->mimeData()->hasUrls() ) {
+    if (!e->mimeData()->hasFormat(AssetGalleryModel::assetsMimeType()) && !e->mimeData()->hasUrls()) {
         return;
     }
 
     e->acceptProposedAction();
-
 }
+
+static NodeGraph* isNodeGraphChild(QWidget* w);
 
 void
 Gui::dragMoveEvent(QDragMoveEvent* e)
 {
+    if (e->mimeData()->hasFormat(AssetGalleryModel::assetsMimeType())) {
+        // Only a node graph takes a gallery drop, so the cursor must not promise one anywhere else.
+        if (isNodeGraphChild(QApplication::widgetAt(mapToGlobal(e->position().toPoint())))) {
+            e->acceptProposedAction();
+        } else {
+            e->ignore();
+        }
 
-    if ( !e->mimeData()->hasUrls() ) {
+        return;
+    }
+    if (!e->mimeData()->hasUrls()) {
         return;
     }
 
-
     e->acceptProposedAction();
-
 }
 
 void
@@ -1400,6 +1409,23 @@ Gui::handleOpenFilesFromUrls(const QList<QUrl>& urls,
 void
 Gui::dropEvent(QDropEvent* e)
 {
+    // A gallery drag also carries its files as URLs, which would open them as images.
+    const QStringList assetPaths = AssetGalleryModel::pathsFromMimeData(e->mimeData());
+    if (!assetPaths.isEmpty()) {
+        const QPoint globalPos = mapToGlobal(e->position().toPoint());
+        NodeGraph* graph = isNodeGraphChild(QApplication::widgetAt(globalPos));
+        // Dropped on the gallery or any other panel, the drag is not meant for the graph.
+        if (!graph) {
+            e->ignore();
+
+            return;
+        }
+        e->acceptProposedAction();
+        AssetGalleryCreate::createReferences(this, assetPaths, graph, graph->mapToScene(graph->mapFromGlobal(globalPos)));
+
+        return;
+    }
+
     if ( !e->mimeData()->hasUrls() ) {
         return;
     }

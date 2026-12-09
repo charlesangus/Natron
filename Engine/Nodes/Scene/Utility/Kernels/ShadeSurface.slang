@@ -16,12 +16,11 @@ import ShadeHit;
 // a path takes by reflection and by refraction. aovs: the bits, at the kAov indices of AovData.slang,
 // of the AOVs in aovOut, the same at every bounce. aovLayout: the camera rays aovOut holds, which every
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
-// surfaces that show themselves go to, or kNoLightGroup; aovLayout.w, when not 0, shades Project3D plates as
-// a constant colour. deep.x: nonzero for a deep frame, whose camera rays go on through the surfaces that do not
-// end them, each hit being a fragment DeepBins.slang records. deep.y: nonzero for a deep frame of opacity only,
-// whose camera rays sample no lights and bounce off nothing, going on only through the surfaces that do not end
-// them. deep.z: when nonzero, the primId and instanceId of each hit follow the light group planes, a float of
-// each per camera ray.
+// surfaces that show themselves go to, or kNoLightGroup; aovLayout.w, the kShade flags. deep.x: nonzero for a
+// deep frame, whose camera rays go on through the surfaces that do not end them, each hit being a fragment
+// DeepBins.slang records. deep.y: nonzero for a deep frame of opacity only, whose camera rays sample no lights and
+// bounce off nothing, going on only through the surfaces that do not end them. deep.z: when nonzero, the primId and
+// instanceId of each hit follow the light group planes, a float of each per camera ray.
 struct ShadeParams
 {
     float4 projection;
@@ -36,6 +35,11 @@ struct ShadeParams
     uint4 aovLayout;
     uint4 deep;
 };
+
+// The bits of ShadeParams::aovLayout.w: shade Project3D plates as a constant colour; hide the domes from the
+// misses of paths that have only gone straight on from the camera.
+static const uint kShadeConstantProject3D = 1;
+static const uint kShadeHideDomes = 2;
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> rays;
 [[vk::binding(1, 0)]] StructuredBuffer<float> hitSurface;
@@ -495,7 +499,8 @@ void writeDataAovs(uint index, GeometryRecord geometry, uint instance, uint prim
         writeAov(kAovPrimvar, index, surfacePrimvar(primvars, triangles, geometry, primitive, u, v));
 }
 
-// A miss sees every dome light behind the scene, opaque as Storm's sky dome draws it.
+// A miss sees every dome light behind the scene, opaque as Storm's sky dome draws it, unless the domes are
+// hidden from the camera and the path has only gone straight on from it.
 void writeBackground(uint index, PathState path)
 {
     const uint count = params.count;
@@ -505,10 +510,12 @@ void writeBackground(uint index, PathState path)
 
     if (params.bounce.x == 0)
         writeNothing(index);
+    const bool hidden = (params.aovLayout.w & kShadeHideDomes) != 0 && lobeOf(path) == kPathDirect;
+
     for (uint l = 0; l < params.lighting.w; ++l) {
         const LightRecord light = lights[l];
 
-        if (light.kind.x == kLightDome) {
+        if (!hidden && light.kind.x == kLightDome) {
             const float3 seen = domeBackground(light, textureBindings, images, texels, direction);
 
             dome = true;
@@ -732,7 +739,7 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
     const float2 footprint = params.bounce.x == 0 ? params.pixelFootprint.xy : float2(0.0);
     const ShadedHit hit = shadeHit<true>(shadingTables(tableAddresses), textureBindings, images, projections, geometry, material, instance, primitive,
                                    hitSurface[kHitT * count + id.x], u, v, origin, direction, rays[kRayTMax * count + id.x], time, footprint,
-                                   params.aovLayout.w != 0);
+                                   (params.aovLayout.w & kShadeConstantProject3D) != 0);
 
     if (material.kind.x == kMaterialProject3D) {
         writeNoShadows(id.x, path);

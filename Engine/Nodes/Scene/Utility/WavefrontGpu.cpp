@@ -3669,7 +3669,7 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     shadeParams.aovs = dataAovs;
     shadeParams.aovLayout[1] = lightGroups;
     shadeParams.aovLayout[2] = lightGroups > 0 ? groupPlaneValues.back() : kKernelNoLightGroup;
-    shadeParams.aovLayout[3] = constantProject3D ? 1u : 0u;
+    shadeParams.aovLayout[3] |= constantProject3D ? kKernelShadeConstantProject3D : 0u;
     shadeParams.deep[0] = deepBins ? 1u : 0u;
     shadeParams.deep[1] = opacityOnly ? 1u : 0u;
     shadeParams.deep[2] = deepIds ? 1u : 0u;

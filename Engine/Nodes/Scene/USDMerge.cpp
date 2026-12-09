@@ -130,6 +130,7 @@ USDMerge::mergeStacks(const std::vector<ScenePayload>& inputs,
     bool isPrefix = firstLayers.size() <= merged.size();
     for (std::size_t i = 0; isPrefix && i < firstLayers.size(); ++i) {
         isPrefix = (firstLayers[i].layer == merged[i].layer) && (firstLayers[i].context == merged[i].context)
+            && (firstLayers[i].componentPart == merged[i].componentPart)
             && (firstLayers[i].sealed == merged[i].sealed) && (firstLayers[i].mergeTop == merged[i].mergeTop);
     }
     if (isPrefix) {

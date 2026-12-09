@@ -165,8 +165,9 @@ USDRenderSettings::initializeKnobs()
     transparentBackground->setHintToolTip(tr("Hides the dome light and the world background from the camera, so the "
                                              "background renders with zero alpha; the dome still lights the scene. "
                                              "Authored as cycles:background:transparent for Cycles and "
-                                             "storm:domeLightCameraVisibility for Storm. Off authors neither, and each "
-                                             "renderer keeps its own default."));
+                                             "storm:domeLightCameraVisibility for Storm and "
+                                             "natronUtility:domeLightCameraVisibility for Natron Utility. Off authors none "
+                                             "of them, and each renderer keeps its own default."));
     transparentBackground->setDefaultValue(false);
     transparentBackground->setAnimationEnabled(false);
     page->addKnob(transparentBackground);
@@ -637,21 +638,15 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
     }
     // After the renderer pages, so that the switch wins over a Cycles page that authors the same attribute.
     if (transparentBackground->getValue()) {
-        const struct {
-            const char* rendererId;
-            std::string key;
-            bool value;
-        } hidden[] = {
-            { kRenderDelegateCyclesId, "cycles:background:transparent", true },
-            { kRenderDelegateStormId, PXR_NS::HdRenderSettingsTokens->domeLightCameraVisibility.GetString(), false },
-        };
-        for (const auto& h : hidden) {
-            const std::string name = RenderSettingsPrim::attributeName(h.rendererId, h.key);
-            const PXR_NS::UsdAttribute attribute = settings.GetPrim().CreateAttribute(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->Bool, true);
-            if (!attribute || !attribute.Set(h.value)) {
-                *errorMessage = tr("USD could not author %1 on %2.").arg(QString::fromStdString(name), QString::fromStdString(primPath)).toStdString();
+        for (const char* rendererId : { kRenderDelegateCyclesId, kRenderDelegateStormId, kRenderDelegateUtilityId }) {
+            for (const auto& hidden : RenderSettingsPrim::transparentBackground(rendererId)) {
+                const std::string name = RenderSettingsPrim::attributeName(rendererId, hidden.first);
+                const PXR_NS::UsdAttribute attribute = settings.GetPrim().CreateAttribute(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->Bool, true);
+                if (!attribute || !attribute.Set(hidden.second)) {
+                    *errorMessage = tr("USD could not author %1 on %2.").arg(QString::fromStdString(name), QString::fromStdString(primPath)).toStdString();
 
-                return false;
+                    return false;
+                }
             }
         }
     }

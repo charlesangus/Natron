@@ -677,9 +677,7 @@ Gui::toolbarModeFromName(const std::string& name,
 void
 GuiPrivate::createToolbarModeButton()
 {
-    if (!Gui::toolbarModeFromName(appPTR->getCurrentSettings()->getNodeToolbarMode(), &_toolbarMode)) {
-        _toolbarMode = eToolbarModeUniversal;
-    }
+    _toolbarMode = eToolbarModeUniversal;
 
     QToolButton* button = new AutoRaiseToolButton(_gui, _toolBox);
     button->setObjectName(QString::fromUtf8("toolbarModeButton"));

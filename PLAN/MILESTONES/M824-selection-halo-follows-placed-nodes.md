@@ -26,7 +26,7 @@ Cause, from a code diagnosis (not yet reproduced). M722 - Edges Draw Over Select
 
 ## Phase 824.1: Regression script
 
-- [ ] M824.P1.T1 — Halo placement GUI regression script
+- [x] M824.P1.T1 — Halo placement GUI regression script
   - files: new `Tests/gui/m824_halo_follows_placed_nodes.py`; `Tests/gui/guitest.py` (lift the halo pixel helpers out of `Tests/gui/m722_halo_stacking.py` if the script needs them: `grab_view`, `device_scale`, `to_device`, `pixel`, `is_white`)
   - approach: model the script on `Tests/gui/m722_halo_stacking.py` and `Tests/gui/m16_project_layout.py` (which saves, `resetProject()`s and `loadProject()`s). Build a small graph (a Grade, a Blur, a Viewer, plus a Group holding two nodes) with every node moved well away from the origin, save it under `$NATRON_GUI_TEST_OUT`, reset and reload it. Then, for each of these, select the node, frame the graph on it and read back the halo, which is white and sits `HALO_OFFSET` (5 scene units) outside the body: (1) a node of the reloaded project; (2) a node pasted at a position (copy and paste through the graph's own keys, as an interactive user would); (3) a node created by script and then moved, as a control that passes today; (4) a node inside the reloaded Group, in the group's own graph; (5) the Viewer node. For each the check is that the halo shows beside the body's left edge (the `halo_beside_rect_left` check of m722) and that no halo shows at the node's creation spot or near the group origin. Use the node's own `getPosition()`/`getSize()` for the expected rectangle, never a stored constant. Print the halo rectangle against the body rectangle in a NOTE line, and a screenshot per case through `gt.shot` for the user.
   - verify: run against the current main AppImage (via `build.sh --gui` or `Tests/gui/run-gui-test.sh`): cases (1), (2), (4) and (5) fail with the halo missing beside the body, case (3) passes. That is the reproduction of the diagnosis. If (1) passes too, stop and record in Decisions that the diagnosis is wrong before the fix task starts.
@@ -41,3 +41,7 @@ Cause, from a code diagnosis (not yet reproduced). M722 - Edges Draw Over Select
   - size: M
 
 **Verification gate:** a remote `build.sh --gui` run with `Tests/gui/m824_halo_follows_placed_nodes.py` and `Tests/gui/m722_halo_stacking.py` green, plus the full ctest suite green. The screenshots of the reloaded project and the Group's children go to the user, who confirms in the UAT build that the Viewer node's halo sits on the Viewer.
+
+## Decisions
+
+- **Reproduction (2026-12-09):** the script (286bd0abe9) run against main 64e5cb41a2's AppImage (run 48316292378) confirms the diagnosis. The reloaded Grade, the Viewer and both reloaded Group children leave the halo at their creation spot; the scripted-then-moved control passes. The pasted node passes on main as well (the paste path already moves the node after the flag is set); the case stays as a guard. The "right side 5 units outside" check was dropped: the real halo reaches about 15.5 units past the body's right edge (measured on the control), so it failed the control too.

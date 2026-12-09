@@ -380,6 +380,10 @@ struct LivePaintFeed::Implementation {
     int next = 1;
     uint64_t sequence = 0;
     uint64_t finals = 0;
+    // The greatest Delivery::finalSequence a frame showed; finals only rise.
+    mutable std::mutex shownMutex;
+    mutable std::condition_variable shownChanged;
+    uint64_t finalShown = 0;
     std::map<int, Subscriber> subscribers;
     std::map<const Node*, std::shared_ptr<NodeState>> nodes;
     std::map<const Node*, std::function<void()>> drains;
@@ -528,7 +532,8 @@ LivePaintFeed::publish(const Node* node,
                        std::vector<ComposedRect>* rects,
                        bool last,
                        HandOff* handOff,
-                       uint64_t* finalSequence)
+                       uint64_t* finalSequence,
+                       uint64_t laidFromNs)
 {
     HandOff ignored = HandOff::none;
     HandOff& outcome = handOff ? *handOff : ignored;
@@ -769,6 +774,7 @@ LivePaintFeed::publish(const Node* node,
             delivery.pages = pages;
             delivery.last = last;
             delivery.laid = laid;
+            delivery.laidFromNs = laidFromNs;
             if (delivery.uploads.empty()) {
                 continue;
             }
@@ -841,6 +847,37 @@ LivePaintFeed::setDrain(const Node* node,
     } else {
         _imp->drains.erase(node);
     }
+}
+
+void
+LivePaintFeed::noteFinalShown(uint64_t finalSequence)
+{
+    {
+        std::lock_guard<std::mutex> lock(_imp->shownMutex);
+        if (finalSequence <= _imp->finalShown) {
+            return;
+        }
+        _imp->finalShown = finalSequence;
+    }
+    _imp->shownChanged.notify_all();
+}
+
+bool
+LivePaintFeed::awaitFinalShown(uint64_t finalSequence,
+                               std::chrono::milliseconds limit,
+                               const std::function<bool()>& stop) const
+{
+    const std::chrono::steady_clock::time_point until = std::chrono::steady_clock::now() + limit;
+    std::unique_lock<std::mutex> lock(_imp->shownMutex);
+    // Woken every few ms for stop, which nothing notifies.
+    while (_imp->finalShown < finalSequence) {
+        if ((stop && stop()) || (std::chrono::steady_clock::now() >= until)) {
+            return false;
+        }
+        _imp->shownChanged.wait_until(lock, std::min(until, std::chrono::steady_clock::now() + std::chrono::milliseconds(5)));
+    }
+
+    return true;
 }
 
 bool

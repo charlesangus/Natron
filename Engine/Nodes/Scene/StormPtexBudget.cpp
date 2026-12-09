@@ -575,6 +575,7 @@ struct LivePaintGl::Implementation {
     std::atomic<uint64_t> finalSequence { 0 };
     std::atomic<uint64_t> finalWrittenAtNs { 0 };
     std::atomic<uint64_t> laidDeliveries { 0 };
+    std::atomic<uint64_t> laidFromNs { 0 };
     std::atomic<uint64_t> hostTexelsChanged { 0 };
     std::atomic<uint64_t> hostChangedAtNs { 0 };
     mutable std::mutex rungMutex;
@@ -878,6 +879,9 @@ struct LivePaintGl::Implementation {
         }
         if (delivery.laid) {
             laidDeliveries.fetch_add(1, std::memory_order_relaxed);
+            if (delivery.laidFromNs > laidFromNs.load(std::memory_order_relaxed)) {
+                laidFromNs.store(delivery.laidFromNs, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -1261,6 +1265,12 @@ uint64_t
 LivePaintGl::laidDeliveries() const
 {
     return _imp->laidDeliveries.load(std::memory_order_relaxed);
+}
+
+uint64_t
+LivePaintGl::laidFromNs() const
+{
+    return _imp->laidFromNs.load(std::memory_order_relaxed);
 }
 
 void

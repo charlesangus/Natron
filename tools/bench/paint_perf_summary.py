@@ -8,6 +8,10 @@ frame and pen-up to paint idle, then one PASS or FAIL line per target (p95 again
 the RSS steady-window line. Pen-up to final frame is natronPenUpToFinalPixelsFrameMs, the last frame after
 pen-up that changed pixels, or on builds without it natronPenUpToFinalFrameMs. Pen-up to paint idle is
 natronPenUpToIdleMs, or on builds without it settle_ms, the script's polled wait for the view to settle.
+A frame counts when the view draws it, with the live paint its render wrote: a move, and the pen-down, only
+by the first drawn frame carrying paint that began reading the stroke after that input came, and the final
+delivery by the first drawn frame carrying it. Builds before that credited every move to the next view
+paint after any upload, shown or not, so their move numbers read lower.
 The final frame's split by delivery, the final delivery's written time and frame by its sequence, the
 first paint's dab counters, the final paint's phases, the hand-off reasons and the prepare
 outcomes are printed for information, as are the main thread's events and the view's paints during
@@ -22,8 +26,8 @@ import json
 import sys
 
 TARGETS = (
-    ("pen-down to first frame", 33.0),
-    ("move to frame", 16.0),
+    ("pen-down to first frame shown with its paint", 33.0),
+    ("move to first frame shown with its paint", 16.0),
     ("pen-up to final frame", 50.0),
     ("pen-up to paint idle", 50.0),
 )
@@ -37,7 +41,7 @@ DETAILS = (
     ("final delivery published", "natronStrokeFinalDeliveryPublishedMs"),
     ("final delivery written", "natronStrokeFinalDeliveryWrittenMs"),
     ("final delivery (by sequence) written", "natronPenUpFinalDeliveryWrittenMs"),
-    ("final delivery (by sequence) frame", "natronPenUpFinalDeliveryFrameMs"),
+    ("final delivery (by sequence) first drawn frame", "natronPenUpFinalDeliveryFrameMs"),
     ("non-final hand-off after pen-up", "natronPenUpNonFinalHandOffMs"),
     ("catch-up paint after pen-up", "natronPenUpCatchUpPaintMs"),
     ("final paint queued", "natronStrokeFinalPaintQueuedMs"),
@@ -51,6 +55,8 @@ DETAILS = (
     ("final lay device", "natronStrokeFinalLayDeviceMs"),
     ("final sync held", "natronStrokeFinalSyncHeldMs"),
     ("final compose", "natronStrokeFinalComposeMs"),
+    ("press event to pen-down handler", "natronPenDownPressToHandlerMs"),
+    ("pen-down handler returned", "natronPenDownHandlerReturnedMs"),
     ("first paint queued", "natronStrokeFirstPaintQueuedMs"),
     ("first paint started", "natronStrokeFirstPaintStartedMs"),
     ("first paint submitted", "natronStrokeFirstPaintSubmittedMs"),
@@ -60,6 +66,7 @@ DETAILS = (
     ("first paint empty batches", "natronStrokeFirstPaintEmptyBatches"),
     ("refresh overlays", "natronStrokeRefreshOverlaysMs"),
     ("sync start", "natronStrokeSyncStartMs"),
+    ("sync hold for final frame shown", "natronPenUpSyncShownHoldMs"),
     ("sync landed", "natronStrokeSyncLandedMs"),
     ("sync rewritten", "natronStrokeSyncRewrittenMs"),
     ("sync publish host", "natronStrokeSyncPublishHostMs"),
@@ -80,6 +87,11 @@ DETAILS = (
     ("longest view paint in stroke", "natronStrokePaintMaxMs"),
     ("longest view paint after pen-up", "natronPenUpPaintMaxMs"),
     ("view paints after pen-up total", "natronPenUpPaintTotalMs"),
+    ("delivery notices that started a frame", "natronStrokeArrivalsStarted"),
+    ("delivery notices with a frame rendering", "natronStrokeArrivalsRunning"),
+    ("delivery notices with a frame on the GPU", "natronStrokeArrivalsInFlight"),
+    ("delivery notices with a frame not yet shown", "natronStrokeArrivalsReady"),
+    ("delivery notices refused otherwise", "natronStrokeArrivalsRefused"),
     ("script settle check longest", "settle_poll_max_ms"),
     ("script settle checks total", "settle_poll_total_ms"),
 )
@@ -95,7 +107,10 @@ LONGEST = (
 )
 # DETAILS that are counts rather than times.
 COUNTS = ("host texels changed", "first paint dabs", "first paint dab misses", "first paint dabs without pages",
-          "first paint empty batches", "main events after pen-up", "view paints after pen-up")
+          "first paint empty batches", "main events after pen-up", "view paints after pen-up",
+          "delivery notices that started a frame", "delivery notices with a frame rendering",
+          "delivery notices with a frame on the GPU", "delivery notices with a frame not yet shown",
+          "delivery notices refused otherwise")
 STEADY_LIMIT_MB = 64.0
 
 
@@ -110,7 +125,7 @@ def percentile(samples, p):
 
 
 def collect(rows):
-    series = {"pen-down to first frame": [], "move to frame": [], "pen-up to final frame": [], "pen-up to paint idle": []}
+    series = {"pen-down to first frame shown with its paint": [], "move to first frame shown with its paint": [], "pen-up to final frame": [], "pen-up to paint idle": []}
     series.update((name, []) for name, _ in DETAILS)
     series.update((name, []) for name, _, _ in WAITS)
     series.update((name, []) for name, _ in LONGEST)
@@ -121,10 +136,10 @@ def collect(rows):
             continue
         first = row.get("natronPenDownToFirstFrameMs")
         if number(first):
-            series["pen-down to first frame"].append(float(first))
+            series["pen-down to first frame shown with its paint"].append(float(first))
         moves = row.get("natronStrokeMoveToFrameMs")
         if isinstance(moves, list):
-            series["move to frame"].extend(float(m) for m in moves if number(m))
+            series["move to first frame shown with its paint"].extend(float(m) for m in moves if number(m))
         last = row.get("natronPenUpToFinalPixelsFrameMs")
         if not number(last) or last < 0:
             last = row.get("natronPenUpToFinalFrameMs")
@@ -212,7 +227,7 @@ def main(argv):
         args.jsonl, sum(1 for r in rows if number(r.get("stroke")) and not r.get("baseline")),
         header.get("brush", "unknown"), header.get("gl_renderer")))
     series, reasons, longest_what = collect(rows)
-    for name in ("pen-down to first frame", "move to frame", "pen-up to final frame", "pen-up to paint idle"):
+    for name in ("pen-down to first frame shown with its paint", "move to first frame shown with its paint", "pen-up to final frame", "pen-up to paint idle"):
         print("%-24s %s" % (name, describe(series[name])))
     for name, _ in DETAILS:
         if series[name]:

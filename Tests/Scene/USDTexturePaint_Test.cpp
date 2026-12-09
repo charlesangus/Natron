@@ -7671,6 +7671,7 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         TexturePaintBase::setPenUpSyncDelayForTesting(0);
+        TexturePaintBase::setPenUpSyncShownHoldForTesting(-1);
         if (AppInstancePtr app = getApp()) {
             app->getProject()->reset(false, true);
         }
@@ -8019,6 +8020,90 @@ TEST_F(USDTexturePaintSyncTest, StrokesLaidWhileThePenUpSyncRunsLayAsASynchronou
     Tiles rendered;
     renderStraight(scene, &rendered);
     EXPECT_EQ(0u, differences(expectedRendered, rendered));
+}
+
+// A pen-up sync waits for a viewport to show the stroke's last texels; a stroke started before any
+// viewport did lays on the pages as a synchronous run's and lands each stroke whole.
+TEST_F(USDTexturePaintSyncTest, PenDownBeforeTheFinalTexelsAreShownLaysAsASynchronousRun)
+{
+    const int kStrokes = 2;
+    Tiles expectedStored;
+    Tiles expectedRendered;
+    QTemporaryDir referenceDir;
+    paintSynchronously(referenceDir, kStrokes, &expectedStored, &expectedRendered);
+    ASSERT_FALSE(HasFatalFailure());
+    Tiles firstStored;
+    Tiles firstRendered;
+    QTemporaryDir firstDir;
+    paintSynchronously(firstDir, 1, &firstStored, &firstRendered);
+    ASSERT_FALSE(HasFatalFailure());
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+    // A viewport that takes every delivery and never shows one.
+    LivePaintFeed& feed = LivePaintFeed::instance();
+    struct Subscribed {
+        int id;
+        ~Subscribed() { LivePaintFeed::instance().unsubscribe(id); }
+    } const subscribed { feed.subscribe([](const std::string&) { return true; }, std::function<void()>()) };
+    const auto takeDeliveries = [&]() {
+        feed.consume(subscribed.id, [](LivePaintFeed::Delivery&) { return LivePaintFeed::Consumed(); });
+    };
+    const quint64 replays = scene.effect->getDirectReplayCount();
+    const TexturePaintBase::LiveAdoptStats adoptBefore = TexturePaintBase::getLiveAdoptStats();
+    TexturePaintBase::setPenUpSyncShownHoldForTesting(60000);
+    const quint64 finalBefore = TexturePaintBase::getPaintPhaseStats().finalDeliverySequence;
+    stroke(scene, 0);
+    ASSERT_TRUE(pumpUntil([&]() { takeDeliveries(); return landed(scene); }, 30000));
+    const quint64 finalSequence = TexturePaintBase::getPaintPhaseStats().finalDeliverySequence;
+    if (gpuActive() && (finalSequence != finalBefore)) {
+        EXPECT_FALSE(scene.effect->isPaintSynced()) << "the pen-up sync waits for the final texels to be shown";
+    }
+    RotoCurveInteractPtr interact = RotoCurveInteract::create(scene.effect);
+    ASSERT_TRUE(bool(interact));
+    const std::vector<RotoStrokeItemPtr> strokesBefore = allStrokes(scene.paint);
+    stroke(scene, 1);
+    ASSERT_TRUE(pumpUntil([&]() { takeDeliveries(); return landed(scene); }, 30000));
+    RotoStrokeItemPtr added;
+    for (const RotoStrokeItemPtr& candidate : allStrokes(scene.paint)) {
+        if (std::find(strokesBefore.begin(), strokesBefore.end(), candidate) == strokesBefore.end()) {
+            added = candidate;
+        }
+    }
+    ASSERT_TRUE(bool(added));
+    // From here the viewport shows what it takes.
+    const auto showDeliveries = [&]() {
+        takeDeliveries();
+        feed.noteFinalShown(TexturePaintBase::getPaintPhaseStats().finalDeliverySequence);
+    };
+    ASSERT_TRUE(pumpUntil([&]() { showDeliveries(); return synced(scene); }, 30000));
+    EXPECT_EQ(replays, scene.effect->getDirectReplayCount()) << "each stroke carried on from the pages held";
+    const TexturePaintBase::LiveAdoptStats adoptAfter = TexturePaintBase::getLiveAdoptStats();
+    EXPECT_EQ(adoptBefore.syncLost, adoptAfter.syncLost);
+    EXPECT_EQ(adoptBefore.syncIncomplete, adoptAfter.syncIncomplete);
+
+    Tiles stored;
+    readStored(scene, &stored);
+    EXPECT_EQ(0u, differences(expectedStored, stored));
+    Tiles rendered;
+    renderStraight(scene, &rendered);
+    EXPECT_EQ(0u, differences(expectedRendered, rendered));
+    // The render cleared every cache, the store included.
+    storeTextures(&scene);
+    ASSERT_FALSE(HasFatalFailure());
+
+    // The second stroke's undo journal holds the first stroke's texels as its before-state.
+    AddStrokeUndoCommand command(interact, added);
+    command.redo();
+    command.undo();
+    ASSERT_TRUE(pumpUntil([&]() { showDeliveries(); return synced(scene); }, 30000));
+    readStored(scene, &stored);
+    EXPECT_EQ(0u, differences(firstStored, stored)) << "the undo left the first stroke alone";
+    renderStraight(scene, &rendered);
+    EXPECT_EQ(0u, differences(firstRendered, rendered));
 }
 
 TEST_F(USDTexturePaintSyncTest, UndoWhileThePenUpSyncRunsRestoresTheTexture)

@@ -131,6 +131,9 @@ public:
         uint64_t finalSequence = 0;
         // Brings texels laid since the publish before, not only pages owed again.
         bool laid = false;
+        // steady_clock nanoseconds since its epoch when the newest paint whose texels it carries began
+        // reading its stroke: input before then is drawn in it. Zero when unknown.
+        uint64_t laidFromNs = 0;
         // Host texels published once their stroke ended: none of a later stroke's paint.
         bool afterStroke = false;
 #ifdef NATRON_HAVE_GPU
@@ -222,8 +225,8 @@ public:
      * A stroke's last publish, last, never defers: it composes over a delivery not taken yet, which
      * it replaces, so that the stroke's final texels reach every subscriber not skipped without
      * waiting for a frame; *finalSequence receives its deliveries' finalSequence, or zero when it
-     * made none. *rects receives what compose() wrote. The paint must outlive its
-     * deliveries: dropNode() before it goes.
+     * made none. *rects receives what compose() wrote. laidFromNs becomes the deliveries'
+     * Delivery::laidFromNs. The paint must outlive its deliveries: dropNode() before it goes.
      **/
     gpu::GpuStatus publish(const Node* node,
                            gpu::GpuTexelPaint& paint,
@@ -232,7 +235,8 @@ public:
                            std::vector<ComposedRect>* rects,
                            bool last = false,
                            HandOff* handOff = nullptr,
-                           uint64_t* finalSequence = nullptr);
+                           uint64_t* finalSequence = nullptr,
+                           uint64_t laidFromNs = 0);
 
     /**
      * @brief The node's compose that publish() did not wait for failed once submitted: its device
@@ -285,6 +289,16 @@ public:
 
     // Whether subscriber has a delivery to take.
     bool pending(int subscriber) const;
+
+    // A subscriber drew a frame showing the delivery with this Delivery::finalSequence. Any thread.
+    void noteFinalShown(uint64_t finalSequence);
+    /**
+     * @brief Waits until a frame showing finalSequence is drawn, for at most limit or until stop
+     * returns true. Whether it was drawn; true at once for zero.
+     **/
+    bool awaitFinalShown(uint64_t finalSequence,
+                         std::chrono::milliseconds limit,
+                         const std::function<bool()>& stop) const;
 
     /**
      * @brief Calls forget for each node endStroke() or dropNode() asked the subscriber to forget,

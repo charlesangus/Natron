@@ -137,7 +137,10 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronStrokeFirstLayHostMs", "natronStrokeFirstLayDeviceMs", "natronStrokeFirstSyncHeldMs",
               "natronStrokeFirstComposeMs", "natronStrokeMainEvents", "natronStrokeMainBusyMs", "natronStrokeMainLongest",
               "natronPenUpMainEvents", "natronPenUpMainBusyMs", "natronPenUpMainLongest", "natronStrokePaints",
-              "natronStrokePaintMaxMs", "natronPenUpPaints", "natronPenUpPaintMaxMs", "natronPenUpPaintTotalMs")
+              "natronStrokePaintMaxMs", "natronPenUpPaints", "natronPenUpPaintMaxMs", "natronPenUpPaintTotalMs",
+              "natronPenDownPressToHandlerMs", "natronPenDownHandlerReturnedMs", "natronPenUpSyncShownHoldMs",
+              "natronStrokeArrivalsStarted", "natronStrokeArrivalsRunning", "natronStrokeArrivalsInFlight",
+              "natronStrokeArrivalsReady", "natronStrokeArrivalsRefused")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page

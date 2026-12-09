@@ -307,6 +307,21 @@ public:
     quint64 getLiveHostTexelsChanged() const;
     quint64 getLiveHostTexelsChangedAtNs() const;
 
+    // The counters above that a frame carries, as of its render.
+    struct LiveStamp {
+        quint64 uploads = 0;
+        quint64 deviceDeliveries = 0;
+        quint64 hostDeliveries = 0;
+        quint64 strokeDeliveries = 0;
+        quint64 hostTexelsChanged = 0;
+        quint64 finalSequence = 0;
+        quint64 laidDeliveries = 0;
+        // The greatest LivePaintFeed::Delivery::laidFromNs written here, or 0: the frame shows every
+        // input the paint read before that steady_clock moment.
+        quint64 laidFromNs = 0;
+    };
+    LiveStamp getLiveStamp() const;
+
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
 

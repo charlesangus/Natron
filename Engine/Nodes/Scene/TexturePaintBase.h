@@ -540,6 +540,8 @@ public:
         quint64 syncLandedAtNs = 0;
         quint64 syncRewrittenAtNs = 0;
         quint64 syncPublishHostNs = 0;
+        // How long the last pen-up sync waited for a viewport to show the stroke's last hand-off.
+        quint64 syncShownHoldNs = 0;
         // PaintMemory::balance() in total.
         quint64 balanceNs = 0;
         quint64 balancePagesEvicted = 0;
@@ -1089,6 +1091,9 @@ public:
 
     // Holds each pen-up sync back for ms milliseconds before it starts; 0 for none. Any thread.
     static void setPenUpSyncDelayForTesting(int ms);
+    // The longest a pen-up sync waits for a viewport to show the stroke's last hand-off: 0 for no
+    // wait, negative for the default. Any thread.
+    static void setPenUpSyncShownHoldForTesting(int ms);
     // The pen-up sync threads, of every node, started and not yet joined: one per node with a sync
     // since its last stop. Any thread.
     static int getPenUpSyncJobCountForTesting() WARN_UNUSED_RETURN;
@@ -1731,6 +1736,8 @@ private:
     const std::shared_ptr<TexturePaintPenUpSyncs> _penUpSyncs;
     // The stroke commits when memory was last trimmed. Main thread.
     quint64 _trimmedCommits = 0;
+    // A trim waits on a timer for the paint to stay idle. Main thread.
+    bool _trimQueued = false;
     KnobIntWPtr _outputTile;
     KnobChoiceWPtr _outputMode;
     PaintThrough::Knobs _paintThrough[kMaxPaintThroughInputs];

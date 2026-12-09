@@ -524,6 +524,7 @@ struct PaintPhaseCounters {
     std::atomic<quint64> syncLandedAtNs { 0 };
     std::atomic<quint64> syncRewrittenAtNs { 0 };
     std::atomic<quint64> syncPublishHostNs { 0 };
+    std::atomic<quint64> syncShownHoldNs { 0 };
     std::atomic<quint64> trimStartedAtNs { 0 };
     std::atomic<quint64> trimEndedAtNs { 0 };
     std::atomic<quint64> paintIdleAtNs { 0 };
@@ -640,6 +641,7 @@ TexturePaintBase::getPaintPhaseStats()
     stats.syncLandedAtNs = counters.syncLandedAtNs.load();
     stats.syncRewrittenAtNs = counters.syncRewrittenAtNs.load();
     stats.syncPublishHostNs = counters.syncPublishHostNs.load();
+    stats.syncShownHoldNs = counters.syncShownHoldNs.load();
     const PaintMemory::BalanceStats balance = PaintMemory::balanceStats();
     stats.balanceNs = balance.ns;
     stats.balancePagesEvicted = balance.pagesEvicted;
@@ -665,12 +667,18 @@ struct TexturePaintPenUpSyncs {
     std::vector<const Node*> pinned;
     // Bumped, under jobsMutex, by quitBackgroundWork() and the destructor, which stop the running jobs.
     std::atomic<quint64> stops { 0 };
+    // The threads in awaitPaintSync(): a sync holding for its frame to be shown runs at once for them.
+    std::atomic<int> awaited { 0 };
 
     struct Work {
         std::shared_ptr<USDTexturePaintDirect> direct;
         const Node* node = nullptr;
         int untiledTile = 1001;
         int delayMs = 0;
+        // The LivePaintFeed finalSequence of the stroke's last hand-off, zero for none, and the
+        // USDTexturePaintDirect::paintFromNs of its paint.
+        uint64_t finalSequence = 0;
+        quint64 paintFromNs = 0;
     };
     // A worker runs the syncs asked for under one stop count, in order, and ends with it.
     struct Job {
@@ -689,6 +697,13 @@ struct TexturePaintPenUpSyncs {
 
 namespace {
 std::atomic<int> gPenUpSyncDelayMs { 0 };
+/*
+ * A pen-up sync's device copy and page writes would compete with the frame showing the stroke's
+ * last hand-off, so they wait for it, as long as this at most. The next stroke's first lay starts
+ * and lands the sync itself if it comes first, so the before-state its journal reads is kept.
+ */
+const int kPenUpSyncShownHoldMs = 50;
+std::atomic<int> gPenUpSyncShownHoldMs { kPenUpSyncShownHoldMs };
 // Pen-up sync threads started and not yet joined, in every node.
 std::atomic<int> gPenUpSyncJobs { 0 };
 // The thread painting a pen-up, which counts as a running sync until its job starts.
@@ -4459,6 +4474,12 @@ struct USDTexturePaintDirect {
     bool composeAround = true;
     // The LivePaintFeed::HandOff of the last hand-off.
     std::atomic<int> handOff { 0 };
+    // steady_clock ns when the paint laying now began reading its stroke, and of the last paint that
+    // handed its dabs off: the hand-off's LivePaintFeed::Delivery::laidFromNs.
+    std::atomic<quint64> paintFromNs { 0 };
+    std::atomic<quint64> laidFromNs { 0 };
+    // The LivePaintFeed finalSequence of the stroke's last hand-off, for its pen-up sync; zero for none.
+    std::atomic<uint64_t> finalSequence { 0 };
     // The windows the last hand-off composed in, whose pages around are read.
     std::map<std::pair<int, int>, std::array<int, 4>> composeWindows;
     std::shared_ptr<const TexelSplat::Coverage> coverage;
@@ -4843,7 +4864,10 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
     // A failed hand-off leaves the pages owed to the viewports, and the pen-up sync rewrites them.
     LivePaintFeed::HandOff handOff = LivePaintFeed::HandOff::none;
     uint64_t finalSequence = 0;
-    const gpu::GpuStatus published = LivePaintFeed::instance().publish(node, paint, request, targets, nullptr, last, &handOff, &finalSequence);
+    if (!dirty.empty()) {
+        direct.laidFromNs = direct.paintFromNs.load();
+    }
+    const gpu::GpuStatus published = LivePaintFeed::instance().publish(node, paint, request, targets, nullptr, last, &handOff, &finalSequence, direct.laidFromNs.load());
     int reason = TexturePaintBase::eHandOffNoSubscriber;
     if (!published.ok()) {
         reason = TexturePaintBase::eHandOffFailed;
@@ -4855,6 +4879,9 @@ handOffDevicePaint(USDTexturePaintDirect& direct,
         reason = TexturePaintBase::eHandOffLagging;
     }
     note(reason);
+    if (last) {
+        direct.finalSequence = (reason == TexturePaintBase::eHandOffComposed) ? finalSequence : 0;
+    }
     if (last && (reason == TexturePaintBase::eHandOffComposed)) {
         paintPhaseCounters().finalDeliveryPublishedAtNs = steadyNowNs();
         if (finalSequence) {
@@ -6149,7 +6176,9 @@ TexturePaintBase::enqueueDirectPaint()
             if (painting) {
                 counters.finalPaintStartedAtNs = steadyNowNs();
                 counters.finalHandOff = TexturePaintBase::eHandOffNotRun;
+                direct->finalSequence = 0;
             }
+            direct->paintFromNs = steadyNowNs();
             // Until the stroke ends, it stays open, so that the next paint lays only the dabs it gains.
             if (!self->paintDirect(*direct, layer, nullptr, !painting, cancelled, nullptr, failure.get(), painting)) {
                 return false;
@@ -8111,6 +8140,12 @@ TexturePaintBase::setPenUpSyncDelayForTesting(int ms)
     gPenUpSyncDelayMs = std::max(0, ms);
 }
 
+void
+TexturePaintBase::setPenUpSyncShownHoldForTesting(int ms)
+{
+    gPenUpSyncShownHoldMs = (ms < 0) ? kPenUpSyncShownHoldMs : ms;
+}
+
 bool
 TexturePaintBase::awaitPaintSync(const std::function<bool()>& aborted) const
 {
@@ -8118,6 +8153,15 @@ TexturePaintBase::awaitPaintSync(const std::function<bool()>& aborted) const
     if (gPaintingPenUp || (qapp && (QThread::currentThread() == qapp->thread()))) {
         return true;
     }
+    struct Awaiting {
+        std::atomic<int>& awaited;
+        explicit Awaiting(std::atomic<int>& count)
+            : awaited(count)
+        {
+            ++awaited;
+        }
+        ~Awaiting() { --awaited; }
+    } const awaiting(_penUpSyncs->awaited);
     std::unique_lock<std::mutex> lock(_penUpSyncs->mutex);
     while (_penUpSyncs->running > 0) {
         if (aborted && aborted()) {
@@ -8158,6 +8202,21 @@ runPenUpSyncs(const std::shared_ptr<TexturePaintPenUpSyncs>& syncs,
         const std::chrono::steady_clock::time_point until = std::chrono::steady_clock::now() + std::chrono::milliseconds(work->delayMs);
         while (!stopped() && (std::chrono::steady_clock::now() < until)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const int holdMs = gPenUpSyncShownHoldMs.load();
+        if (work->finalSequence && (holdMs > 0)) {
+            const quint64 heldFrom = steadyNowNs();
+            // A paint after the stroke's last is the next stroke's, which lands the sync itself, and
+            // a reader waiting on the sync would wait out the hold too.
+            const USDTexturePaintDirect& direct = *work->direct;
+            const quint64 paintFrom = work->paintFromNs;
+            const std::function<bool()> released = [&stopped, &direct, paintFrom, &counts]() -> bool {
+                return stopped() || (direct.paintFromNs.load() != paintFrom) || (counts.awaited.load() > 0);
+            };
+            (void)LivePaintFeed::instance().awaitFinalShown(work->finalSequence, std::chrono::milliseconds(holdMs), released);
+            paintPhaseCounters().syncShownHoldNs = steadyNowNs() - heldFrom;
+        } else {
+            paintPhaseCounters().syncShownHoldNs = 0;
         }
         bool lost = false;
         const bool landed = !stopped() && landPenUpSyncs(*work->direct, work->node, work->untiledTile, stopped, &lost);
@@ -8214,6 +8273,8 @@ TexturePaintBase::startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& d
     work->node = _frozenNode.load();
     work->untiledTile = outputTile ? outputTile->getValue() : 1001;
     work->delayMs = gPenUpSyncDelayMs.load();
+    work->finalSequence = direct->finalSequence.exchange(0);
+    work->paintFromNs = direct->paintFromNs.load();
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
     const std::function<void(bool, bool)> onMain = [weak](bool lost, bool whole) {
         if (const std::shared_ptr<TexturePaintBase> self = weak.lock()) {
@@ -8769,9 +8830,23 @@ TexturePaintBase::pollPaintSynced()
     });
 }
 
+namespace {
+/*
+ * malloc_trim locks every arena for tens of ms, stalling allocations on every thread, so it waits
+ * for this long idle after a stroke landed: past the frame showing the stroke's last paint, and
+ * short enough for a pause between strokes to fit it. Any node's paint restarts the wait.
+ */
+const int kTrimIdleMs = 300;
+// Strokes in quick succession would never leave that long idle, so this many untrimmed landed
+// strokes trim at the first idle.
+const quint64 kTrimForcedAfterCommits = 8;
+std::atomic<quint64> gPaintActivity { 0 };
+} // anon namespace
+
 void
 TexturePaintBase::notePaintBusy()
 {
+    ++gPaintActivity;
     if (KnobBoolPtr idle = _paintIdle.lock()) {
         if (idle->getValue()) {
             idle->setValue(false);
@@ -8837,14 +8912,34 @@ TexturePaintBase::pollPaintIdle()
     // A stroke's large temporaries are freed on many threads, leaving holes in their arenas that
     // glibc keeps; once per landed stroke, and only when idle, so that trimming never slows painting.
     const quint64 commits = _strokeCommits.load();
-    if (commits != _trimmedCommits) {
-        _trimmedCommits = commits;
+    if ((commits == _trimmedCommits) || _trimQueued) {
+        return;
+    }
+    _trimQueued = true;
+    const quint64 activity = gPaintActivity.load();
+    const std::weak_ptr<TexturePaintBase> weak = weakSelf();
+    QTimer::singleShot((commits - _trimmedCommits >= kTrimForcedAfterCommits) ? 0 : kTrimIdleMs, [weak, activity]() {
+        const std::shared_ptr<TexturePaintBase> self = weak.lock();
+        if (!self) {
+            return;
+        }
+        self->_trimQueued = false;
+        // Painting meanwhile waits for the idle after it. This node's polls its idle again by
+        // itself; another node's does not, so this one waits again from now.
+        if ((gPaintActivity.load() != activity) || !self->isPaintIdle() || self->_directPenDown.load()) {
+            if (self->isPaintIdle()) {
+                self->pollPaintIdle();
+            }
+
+            return;
+        }
+        self->_trimmedCommits = self->_strokeCommits.load();
         QThreadPool::globalInstance()->start([]() {
             paintPhaseCounters().trimStartedAtNs = steadyNowNs();
             (void)trimFreedMemory();
             paintPhaseCounters().trimEndedAtNs = steadyNowNs();
         });
-    }
+    });
 }
 
 void

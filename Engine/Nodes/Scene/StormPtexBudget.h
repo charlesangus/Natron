@@ -168,6 +168,8 @@ public:
     uint64_t lastFinalWrittenAtNs() const;
     // The deliveries written that brought texels laid since the publish before them. Any thread.
     uint64_t laidDeliveries() const;
+    // The greatest LivePaintFeed::Delivery::laidFromNs of those, or 0. Any thread.
+    uint64_t laidFromNs() const;
 
     /**
      * @brief Whether every context compares the host texels it writes with what the texture held,

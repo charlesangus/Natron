@@ -380,14 +380,11 @@ GeoViewerLayer::partitionBounds(const GeoUsdConvert& convert,
     // The served extent of a points prim pads each point by its own half width, as
     // UsdGeomPoints::ComputeExtent does, so one wide point does not widen the others.
     const std::vector<std::size_t>& loosePoints = convert.partitionPoints(partition);
-    VtFloatArray pointWidths;
-    if ((convert.partitionKind(partition) == eGeoUsdPrimPoints) && (loosePoints.size() > 1)) {
-        VtValue widths;
-        if (convert.field(convert.partitionPath(partition).AppendProperty(UsdGeomTokens->widths), SdfFieldKeys->Default, &widths)
-            && widths.IsHolding<VtFloatArray>() && (widths.UncheckedGet<VtFloatArray>().size() == loosePoints.size())) {
-            pointWidths = widths.UncheckedGet<VtFloatArray>();
-        }
+    VtValue widths;
+    if (convert.partitionKind(partition) == eGeoUsdPrimPoints) {
+        convert.field(convert.partitionPath(partition).AppendProperty(UsdGeomTokens->widths), SdfFieldKeys->Default, &widths);
     }
+    const GeoUsdPointPadding padding(widths, true, loosePoints.size());
     const GeoIndexMap& primitives = detail.primitiveMap();
     for (std::size_t offset : convert.partitionPrimitives(partition)) {
         const GeoOffset primitive = GeoOffset(offset);
@@ -407,12 +404,12 @@ GeoViewerLayer::partitionBounds(const GeoUsdConvert& convert,
         }
     }
     for (std::size_t i = 0; i < loosePoints.size(); ++i) {
-        addPoint(GeoOffset(loosePoints[i]), pointWidths.empty() ? 0. : 0.5 * double(pointWidths[i]));
+        addPoint(GeoOffset(loosePoints[i]), padding.isUniform() ? 0. : double(padding(i)));
     }
     if (!any) {
         return false;
     }
-    if (pointWidths.empty()) {
+    if (padding.isUniform()) {
         const double pad = convert.partitionWidthPadding(partition);
         for (int i = 0; i < 3; ++i) {
             out.min[i] -= pad;

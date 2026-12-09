@@ -1584,6 +1584,16 @@ geoUsdWidthPadding(const VtValue& widths)
     return 0.5f * widest;
 }
 
+GeoUsdPointPadding::GeoUsdPointPadding(const VtValue& widths,
+                                       bool points,
+                                       std::size_t pointCount)
+    : _uniform(geoUsdWidthPadding(widths))
+{
+    if (points && (pointCount > 1) && widths.IsHolding<VtFloatArray>() && (widths.UncheckedGet<VtFloatArray>().size() == pointCount)) {
+        _widths = widths.UncheckedGet<VtFloatArray>();
+    }
+}
+
 GfMatrix4d
 geoUsdMatrix(const GeoMatrix4& m)
 {

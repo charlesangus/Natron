@@ -531,6 +531,25 @@ try:
         ghost = app.getDiffGhostRect(0)
         ghost_at = (ghost.x1, ghost.y1)
         gt.shot("m646_update_preview_adds.png")
+        stepped = []
+        for _ in range(3):
+            win = main_window()
+            shown = [b for b in win.findChildren(QPushButton, "mergeBarNextChange") if b.isVisible()] if win is not None else []
+            if not check(len(shown) == 1, "the merge bar shows Next Change"):
+                break
+            shown[0].click()
+            shown = None
+            QApplication.processEvents()
+            yield ("sleep", SETTLE_MS)
+            rows = list(app.getMergePopoverRows())
+            stepped.append(rows[0] if rows else None)
+        report("NOTE Next Change opened %r" % stepped)
+        check(sorted(n for n in stepped if n) == ["Blur1", "Blur2", "Blur3"],
+              "Next Change steps through Blur1's change, Blur2's kept edit and Blur3's ghost, opening each popover (%r)" % stepped)
+        for popover in [w for w in QApplication.allWidgets() if w.objectName() == "MergePopover" and w.isVisible()]:
+            send_key(popover, Qt.Key_Escape)
+        popover = None
+        yield ("sleep", SETTLE_MS)
         app.getNode("Blur2").getParam(SIZE).set(PREVIEW_PICK_SIZE, PREVIEW_PICK_SIZE)
         yield ("sleep", SETTLE_MS)
         check(app.hasPendingTemplateUpdate(), "editing the graph keeps the update pending")

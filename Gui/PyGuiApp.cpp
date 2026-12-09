@@ -1085,6 +1085,17 @@ GuiApp::isLinkedNodeBadgeShown(Effect* effect) const
 }
 
 bool
+GuiApp::isChangeMarkerShown(Effect* effect) const
+{
+    if (!effect) {
+        return false;
+    }
+    NodeGuiPtr nodeUi = std::dynamic_pointer_cast<NodeGui>(effect->getInternalNode()->getNodeGui());
+
+    return nodeUi && nodeUi->isVisible() && nodeUi->isChangeMarkerShown();
+}
+
+bool
 GuiApp::compareWithFile(const QString& filePath)
 {
     ProjectMerge::ChangeSummary summary;
@@ -1179,6 +1190,17 @@ GuiApp::getDiffGhostRect(int index,
     NodeGraph* graph = diffGraphOf(getInternalGuiApp().get(), group);
     NodeGraphDiffOverlay* overlay = graph ? graph->getDiffOverlay() : 0;
     const QRectF rect = overlay ? overlay->ghostRect(index) : QRectF();
+
+    return RectD(rect.left(), rect.top(), rect.right(), rect.bottom());
+}
+
+RectD
+GuiApp::getDiffGhostBadgeRect(int index,
+                              Group* group) const
+{
+    NodeGraph* graph = diffGraphOf(getInternalGuiApp().get(), group);
+    NodeGraphDiffOverlay* overlay = graph ? graph->getDiffOverlay() : 0;
+    const QRectF rect = overlay ? overlay->ghostBadgeRect(index) : QRectF();
 
     return RectD(rect.left(), rect.top(), rect.right(), rect.bottom());
 }

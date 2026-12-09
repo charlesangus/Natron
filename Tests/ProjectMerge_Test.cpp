@@ -59,6 +59,7 @@
 #include "Engine/ProjectMerge.h"
 #include "Engine/ProjectTemplate.h"
 #include "Engine/RotoContext.h"
+#include "Engine/RotoContextPrivate.h"
 #include "Engine/RotoItem.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPoint.h"
@@ -2065,6 +2066,222 @@ TEST_F(ProjectMergeTest, ALiveRotoPaintStrokeMatchesTheFileItWasSavedTo)
     const ProjectMerge::NodeChange* change = changeAgainstFile(path, rotoPaint, &edited);
     ASSERT_NE(change, nullptr);
     EXPECT_TRUE(change->roto);
+}
+
+// Sets the item knobs an artist sets on a shape or stroke: an animated opacity, a feather, a
+// single-frame lifetime and a colour.
+static void
+setItemKnobs(const RotoDrawableItemPtr& item)
+{
+    KnobDoublePtr opacity = item->getOpacityKnob();
+    ASSERT_NE(opacity, nullptr);
+    opacity->setValueAtTime(1., 0.5, ViewSpec::all(), 0);
+    opacity->setValueAtTime(10., 0.8, ViewSpec::all(), 0);
+    KnobDoublePtr feather = item->getFeatherKnob();
+    ASSERT_NE(feather, nullptr);
+    feather->setValue(7.5, ViewSpec::all(), 0);
+    KnobChoicePtr lifeTime = std::dynamic_pointer_cast<KnobChoice>(item->getKnobByName(kRotoDrawableItemLifeTimeParam));
+    ASSERT_NE(lifeTime, nullptr);
+    lifeTime->setValue(int(eRotoPaintItemLifeTimeTypeSingle));
+    KnobIntPtr lifeTimeFrame = item->getLifeTimeFrameKnob();
+    ASSERT_NE(lifeTimeFrame, nullptr);
+    lifeTimeFrame->setValue(4, ViewSpec::all(), 0);
+    KnobColorPtr color = item->getColorKnob();
+    ASSERT_NE(color, nullptr);
+    color->setValue(0.2, ViewSpec::all(), 0);
+    color->setValue(0.4, ViewSpec::all(), 1);
+    color->setValue(0.6, ViewSpec::all(), 2);
+}
+
+// Roto1 holds a bezier keyed at frames 1 and 10 in a layer of its own, RotoPaint1 a paint stroke in
+// a layer, both with their item knobs set, and Blur1 sits beside them. Writes them as tpl.ntpz,
+// then as tpl_v2.ntpz with Blur1's size changed, and as tpl_v3.ntpz with the bezier's feather
+// changed too, and resets the project.
+static void
+saveRotoTemplate(const AppInstancePtr& app,
+                 const QTemporaryDir& dir,
+                 QString* v1,
+                 QString* v2,
+                 QString* v3)
+{
+    ProjectPtr project = app->getProject();
+    CreateNodeArgs rotoArgs(PLUGINID_NATRON_ROTO, project);
+    rotoArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    rotoArgs.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "Roto1");
+    NodePtr roto = app->createNode(rotoArgs);
+    ASSERT_NE(roto, nullptr);
+    RotoContextPtr rotoContext = roto->getRotoContext();
+    ASSERT_NE(rotoContext, nullptr);
+    RotoLayerPtr shapes = rotoContext->addLayer();
+    ASSERT_NE(shapes, nullptr);
+    BezierPtr shape = rotoContext->makeBezier(10., 10., "Bezier", 1., false);
+    ASSERT_NE(shape, nullptr);
+    shape->addControlPoint(90., 10., 1.);
+    shape->addControlPoint(90., 90., 1.);
+    shape->setCurveFinished(true);
+    shape->setKeyframe(10.);
+    shape->movePointByIndex(0, 10., 15., 5.);
+    setItemKnobs(shape);
+    ASSERT_EQ(shape->getParentLayer(), shapes);
+
+    CreateNodeArgs paintArgs(PLUGINID_NATRON_ROTOPAINT, project);
+    paintArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    paintArgs.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "RotoPaint1");
+    NodePtr rotoPaint = app->createNode(paintArgs);
+    ASSERT_NE(rotoPaint, nullptr);
+    RotoContextPtr paintContext = rotoPaint->getRotoContext();
+    ASSERT_NE(paintContext, nullptr);
+    RotoLayerPtr strokes = paintContext->addLayer();
+    ASSERT_NE(strokes, nullptr);
+    RotoStrokeItemPtr stroke(new RotoStrokeItem(eRotoStrokeTypeSolid, paintContext, "stroke", RotoLayerPtr()));
+    stroke->createNodes();
+    paintContext->addItem(strokes, 0, stroke, RotoItem::eSelectionReasonOther);
+    for (int i = 0; i < 20; ++i) {
+        stroke->appendPoint(i == 0, RotoPoint(10. + i, 10. + 2 * i, 1., i));
+    }
+    stroke->setStrokeFinished();
+    setItemKnobs(stroke);
+    // A wider brush grows the stroke's bounding box, so a centre worked out again on load would
+    // differ from the one saved.
+    KnobDoublePtr brushSize = stroke->getBrushSizeKnob();
+    ASSERT_NE(brushSize, nullptr);
+    brushSize->setValue(40., ViewSpec::all(), 0);
+
+    CreateNodeArgs blurArgs(PLUGINID_NATRON_BLUR, project);
+    blurArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    blurArgs.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, "Blur1");
+    NodePtr blur = app->createNode(blurArgs);
+    ASSERT_NE(blur, nullptr);
+
+    TemplateEdit edit;
+    ASSERT_TRUE(project->defineTemplate({ roto, rotoPaint, blur }, "tpl", NodeCollectionPtr(), &edit)) << edit.error.toStdString();
+    ASSERT_TRUE(project->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("tpl.ntpz"), v1));
+    KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(blur->getKnobByName(kBlurParamSize));
+    ASSERT_NE(size, nullptr);
+    size->setValue(4., ViewSpec::all(), 0);
+    size->setValue(4., ViewSpec::all(), 1);
+    ASSERT_TRUE(project->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("tpl_v2.ntpz"), v2));
+    shape->getFeatherKnob()->setValue(12., ViewSpec::all(), 0);
+    ASSERT_TRUE(project->saveProject(dir.path() + QLatin1Char('/'), QString::fromUtf8("tpl_v3.ntpz"), v3));
+    shape.reset();
+    stroke.reset();
+    project->reset(false, true);
+}
+
+// An imported Roto and RotoPaint the artist has not touched are no change against their base and
+// no local edit in an update, and stay so once the shot is saved and opened again.
+TEST_F(ProjectMergeTest, UntouchedRotoAndRotoPaintItemsAreNoChangeThroughImportAndReopen)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    QString v3;
+    saveRotoTemplate(getApp(), dir, &v1, &v2, &v3);
+    if (HasFatalFailure()) {
+        return;
+    }
+    QString error;
+    ASSERT_EQ(project()->importTemplate(v1, NodeCollectionPtr(), &error).size(), 3u) << error.toStdString();
+    ASSERT_EQ(project()->getTemplateImports().size(), 1u);
+
+    const auto expectUntouched = [&](const char* when) {
+        SCOPED_TRACE(when);
+        NodePtr roto = nodeNamed("Roto1");
+        NodePtr rotoPaint = nodeNamed("RotoPaint1");
+        ASSERT_NE(roto, nullptr);
+        ASSERT_NE(rotoPaint, nullptr);
+        const std::string key = project()->getTemplateImports().front().key;
+        const ProjectMerge::ChangeSummary summary = compareWithBase();
+        for (const ProjectMerge::NodeChange& change : summary.nodes) {
+            ADD_FAILURE() << change.scriptName << " differs from the template base (roto " << change.roto << ")";
+        }
+
+        const ProjectMerge::UpdatePreview same = ProjectMerge::previewUpdate(project(), key, v1);
+        EXPECT_EQ(same.status, ProjectMerge::UpdateStatus::eUpToDate) << same.error.toStdString();
+        EXPECT_TRUE(same.conflicts.empty());
+
+        const ProjectMerge::UpdatePreview other = ProjectMerge::previewUpdate(project(), key, v2);
+        ASSERT_EQ(other.status, ProjectMerge::UpdateStatus::eUpdated) << other.error.toStdString();
+        EXPECT_TRUE(other.conflicts.empty());
+        EXPECT_EQ(other.summary.find(roto->getNodeId()), nullptr);
+        EXPECT_EQ(other.summary.find(rotoPaint->getNodeId()), nullptr);
+        EXPECT_EQ(other.summary.findKept(roto->getNodeId()), nullptr);
+        EXPECT_EQ(other.summary.findKept(rotoPaint->getNodeId()), nullptr);
+
+        const ProjectMerge::UpdatePreview feathered = ProjectMerge::previewUpdate(project(), key, v3);
+        ASSERT_EQ(feathered.status, ProjectMerge::UpdateStatus::eUpdated) << feathered.error.toStdString();
+        for (const Serialization::MergeConflict& conflict : feathered.conflicts) {
+            ADD_FAILURE() << "conflict on " << conflict.nodeId << " " << conflict.knob << " " << conflict.item;
+        }
+        const ProjectMerge::NodeChange* change = feathered.summary.find(roto->getNodeId());
+        ASSERT_NE(change, nullptr);
+        EXPECT_TRUE(change->roto);
+        EXPECT_EQ(feathered.summary.findKept(roto->getNodeId()), nullptr);
+        EXPECT_EQ(feathered.summary.findKept(rotoPaint->getNodeId()), nullptr);
+    };
+    expectUntouched("imported");
+
+    const QString shotDir = dir.path() + QLatin1Char('/');
+    const QString shotName = QString::fromUtf8("shot.ntpz");
+    ASSERT_TRUE(project()->saveProject(shotDir, shotName, NULL));
+    project()->reset(false, true);
+    ASSERT_TRUE(project()->loadProject(shotDir, shotName));
+    ASSERT_EQ(project()->getTemplateImports().size(), 1u);
+    expectUntouched("reopened");
+}
+
+// A real edit to an imported shape or stroke still shows against the base, before and after the
+// shot is saved and opened again.
+TEST_F(ProjectMergeTest, AnEditedImportedRotoItemIsAChange)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    QString v3;
+    saveRotoTemplate(getApp(), dir, &v1, &v2, &v3);
+    if (HasFatalFailure()) {
+        return;
+    }
+    QString error;
+    ASSERT_EQ(project()->importTemplate(v1, NodeCollectionPtr(), &error).size(), 3u) << error.toStdString();
+
+    NodePtr rotoPaint = nodeNamed("RotoPaint1");
+    ASSERT_NE(rotoPaint, nullptr);
+    RotoContextPtr context = rotoPaint->getRotoContext();
+    ASSERT_NE(context, nullptr);
+    RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(context->getItemByName("stroke"));
+    ASSERT_NE(stroke, nullptr);
+    stroke->getOpacityKnob()->setValueAtTime(10., 0.1, ViewSpec::all(), 0);
+    stroke.reset();
+
+    const std::string id = rotoPaint->getNodeId();
+    const auto expectEdited = [&](const char* when) {
+        SCOPED_TRACE(when);
+        const ProjectMerge::ChangeSummary summary = compareWithBase();
+        const ProjectMerge::NodeChange* change = summary.find(id);
+        ASSERT_NE(change, nullptr);
+        EXPECT_TRUE(change->roto);
+        EXPECT_EQ(summary.find(nodeNamed("Roto1")->getNodeId()), nullptr);
+
+        const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), project()->getTemplateImports().front().key, v2);
+        ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
+        EXPECT_TRUE(preview.conflicts.empty());
+        const ProjectMerge::NodeChange* kept = preview.summary.findKept(id);
+        ASSERT_NE(kept, nullptr);
+        EXPECT_TRUE(kept->roto);
+    };
+    expectEdited("imported");
+
+    const QString shotDir = dir.path() + QLatin1Char('/');
+    const QString shotName = QString::fromUtf8("shot.ntpz");
+    ASSERT_TRUE(project()->saveProject(shotDir, shotName, NULL));
+    rotoPaint.reset();
+    context.reset();
+    project()->reset(false, true);
+    ASSERT_TRUE(project()->loadProject(shotDir, shotName));
+    expectEdited("reopened");
 }
 
 TEST_F(ProjectMergeTest, ATemplateRenameOntoALocalNodesNameTakesTheNextFreeName)

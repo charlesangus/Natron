@@ -36,6 +36,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QFont>
 #include <QGraphicsRectItem>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QTransform>
 #include <QtCore/QMetaObject>
@@ -61,6 +62,9 @@ const int kTintKey = 0;
 const char* const kTintName = "NodeDiffTint";
 // Above the edges and below the GPU region outlines.
 const double kGhostDepth = 13.;
+// NodeGui's change badge and the expression badge right of it, at 1x.
+const double kBadgeDiameter = 18.;
+const double kWarnDiameter = 10.;
 
 QGraphicsRectItem*
 tintItemOf(NodeGui* gui)
@@ -103,9 +107,32 @@ NodeDiffGhostItem::setGhostSelected(bool selected)
 }
 
 QRectF
+NodeDiffGhostItem::badgeRect() const
+{
+    // As NodeGui places its change badge: left of the expression badge at the top-right corner.
+    const double diameter = TO_DPIX(kBadgeDiameter);
+    const double offset = TO_DPIX(kWarnDiameter) / 2. + diameter / 2. + TO_DPIX(2);
+    const QPointF center(_rect.right() - offset, _rect.top());
+
+    return QRectF(center.x() - diameter / 2., center.y() - diameter / 2., diameter, diameter);
+}
+
+bool
+NodeDiffGhostItem::hits(const QPointF& local) const
+{
+    if (_rect.contains(local)) {
+        return true;
+    }
+    const QRectF badge = badgeRect();
+    const QPointF delta = local - badge.center();
+
+    return (delta.x() * delta.x() + delta.y() * delta.y()) <= (badge.width() * badge.width() / 4.);
+}
+
+QRectF
 NodeDiffGhostItem::boundingRect() const
 {
-    return _rect.adjusted(-4., -4., 4., 4.);
+    return _rect.adjusted(-4., -4., 4., 4.).united(badgeRect().adjusted(-1., -1., 1., 1.));
 }
 
 void
@@ -138,6 +165,20 @@ NodeDiffGhostItem::paint(QPainter* painter,
     painter->setFont(font);
     painter->setPen(_color.lighter(140));
     painter->drawText(_rect, Qt::AlignCenter, _label);
+
+    // The change badge a live node shows, in its colours, so a ghost opens its changes the same way.
+    const QRectF badge = badgeRect();
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(255, 176, 30));
+    painter->drawEllipse(badge);
+    const double rad = badge.width() / 2.;
+    QPainterPath delta;
+    delta.moveTo(0., -0.42 * rad);
+    delta.lineTo(0.42 * rad, 0.32 * rad);
+    delta.lineTo(-0.42 * rad, 0.32 * rad);
+    delta.closeSubpath();
+    painter->setBrush(QColor(30, 30, 30));
+    painter->drawPath(delta.translated(badge.center()));
     painter->restore();
 }
 
@@ -329,6 +370,16 @@ NodeGraphDiffOverlay::ghostRect(int index) const
     return _ghosts[index]->rect();
 }
 
+QRectF
+NodeGraphDiffOverlay::ghostBadgeRect(int index) const
+{
+    if ((index < 0) || (index >= ghostCount())) {
+        return QRectF();
+    }
+
+    return _ghosts[index]->badgeRect();
+}
+
 std::vector<std::string>
 NodeGraphDiffOverlay::ghostIds() const
 {
@@ -357,7 +408,7 @@ NodeGraphDiffOverlay::ghostIdAt(const QPointF& scenePos) const
 {
     const QPointF local = _nodeRoot->mapFromScene(scenePos);
     for (std::vector<NodeDiffGhostItem*>::const_reverse_iterator it = _ghosts.rbegin(); it != _ghosts.rend(); ++it) {
-        if ((*it)->rect().contains(local)) {
+        if ((*it)->hits(local)) {
             return (*it)->nodeId();
         }
     }
@@ -482,7 +533,7 @@ NodeGraphDiffOverlay::refresh()
         if (update && summary && (tint == eTintNone) && summary->findKept(id)) {
             tint = eTintLocal;
         }
-        node->setChangeMarkerShown((tint == eTintChanged) || (tint == eTintLocal));
+        node->setChangeMarkerShown(tint != eTintNone);
         node->refreshMergeConflictBadge();
         QGraphicsRectItem* item = tintItemOf(node.get());
         if (tint == eTintNone) {

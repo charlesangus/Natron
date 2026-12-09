@@ -49,6 +49,7 @@
 #include <QtCore/QThread>
 #include <QtCore/QThreadPool>
 
+#include "Engine/EffectInstance.h"
 #include "Engine/GraphOpApply.h"
 #include "Engine/Knob.h"
 #include "Engine/Node.h"
@@ -67,7 +68,10 @@
 #include "Serialization/Ops/SnapshotDiff.h"
 #include "Serialization/Sha256.h"
 #include "Serialization/TemplateNodeSerialization.h"
+#include "Serialization/Yaml/BlobSink.h"
 #include "Serialization/Yaml/KnobYaml.h"
+#include "Serialization/Yaml/RotoYaml.h"
+#include "Serialization/Yaml/TrackerYaml.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -326,25 +330,61 @@ namespace {
         toMergeKnobs(project->nodes.nodes);
     }
 
-    // Selecting a shape makes a Roto node's item knobs show that shape's knobs and enables them,
-    // records the selection in its roto context, and picking a viewer tool shows or hides its
-    // tool knobs. None of it changes what the node renders, so a comparison leaves it out.
+    // A live roto or tracker context holds every item knob and the slopes of every key, which a
+    // file leaves out when they are defaults or computed from the keys, so the merge would see
+    // an untouched shape or track as edited. Read through the file form, it holds what a file does.
     void
-    dropSelectionState(const ProjectPtr& project,
-                       const std::list<Serialization::NodeSerializationPtr>& nodes)
+    toSavedContexts(const std::list<Serialization::NodeSerializationPtr>& nodes)
     {
         for (const Serialization::NodeSerializationPtr& node : nodes) {
             if (!node) {
                 continue;
             }
-            node->rotoContext.selectedItems.clear();
+            try {
+                if (node->hasRotoContext) {
+                    Serialization::MemoryBlobStore blobs;
+                    node->rotoContext = Serialization::decodeRotoYaml(Serialization::encodeRotoYaml(node->rotoContext, node->id, blobs), blobs);
+                }
+                if (node->hasTrackerContext) {
+                    Serialization::MemoryBlobStore blobs;
+                    node->trackerContext = Serialization::decodeTrackerYaml(Serialization::encodeTrackerYaml(node->trackerContext, node->id, blobs), blobs);
+                }
+            } catch (const std::exception&) {
+            }
+            toSavedContexts(node->children);
+        }
+    }
+
+    // Selecting a shape makes a Roto node's item knobs show that shape's knobs and enables them,
+    // records the selection in its roto context, and picking a viewer tool shows or hides its
+    // tool knobs. The viewer's tool toggles (auto-key, feather link, ripple edit and the like) are
+    // kept both as knobs of the viewer's toolbar and in the roto context. None of it changes what
+    // the node renders, so a comparison leaves it out.
+    void
+    dropSelectionState(const ProjectPtr& project,
+                       const std::list<Serialization::NodeSerializationPtr>& nodes)
+    {
+        const Serialization::RotoContextSerialization toolDefaults;
+        for (const Serialization::NodeSerializationPtr& node : nodes) {
+            if (!node) {
+                continue;
+            }
+            Serialization::RotoContextSerialization& roto = node->rotoContext;
+            roto.selectedItems.clear();
+            roto.autoKeying = toolDefaults.autoKeying;
+            roto.rippleEdit = toolDefaults.rippleEdit;
+            roto.rippleEditMode = toolDefaults.rippleEditMode;
+            roto.rippleEditRangeFirst = toolDefaults.rippleEditRangeFirst;
+            roto.rippleEditRangeLast = toolDefaults.rippleEditRangeLast;
+            roto.featherLink = toolDefaults.featherLink;
             const NodePtr live = node->id.empty() ? NodePtr() : project->findNodeById(node->id);
             const RotoCurveContextPtr curves = live ? live->getCurveContext() : RotoCurveContextPtr();
+            const EffectInstancePtr effect = curves ? live->getEffectInstance() : EffectInstancePtr();
             if (curves) {
-                node->knobs.remove_if([&live, &curves](const Serialization::KnobSerialization& knob) {
+                node->knobs.remove_if([&live, &curves, &effect](const Serialization::KnobSerialization& knob) {
                     const KnobIPtr liveKnob = live->getKnobByName(knob.name);
 
-                    return curves->isItemProxyKnob(liveKnob);
+                    return liveKnob && (curves->isItemProxyKnob(liveKnob) || (effect && effect->isInViewerUIKnob(liveKnob)));
                 });
             }
             for (Serialization::KnobSerialization& knob : node->knobs) {
@@ -2120,6 +2160,7 @@ namespace {
         // even at its default (a channel set) compares equal to the file's copy instead of reading
         // as an edit, which would keep a node the version removes.
         toMergeKnobs(&mine);
+        toSavedContexts(mine.nodes.nodes);
         const Serialization::ProjectSerialization& base = *entry.base;
         const Serialization::MergePlan plan = Serialization::planMerge(base, mine, theirs, templateKey);
         Serialization::MergeResult merged = Serialization::threeWayMerge(base, mine, theirs, plan, options);

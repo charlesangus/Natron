@@ -83,6 +83,12 @@ public:
         return _selected;
     }
 
+    // The change badge on the top edge, where a live node's sits, in the parent's coordinates.
+    QRectF badgeRect() const;
+
+    // Whether local, in the parent's coordinates, is on the ghost or its badge.
+    bool hits(const QPointF& local) const;
+
     virtual QRectF boundingRect() const OVERRIDE FINAL;
     virtual void paint(QPainter* painter,
                        const QStyleOptionGraphicsItem* option,
@@ -176,6 +182,10 @@ public:
 
     // The rectangle of the ghost of nodeId, empty when it has none.
     QRectF ghostRectOf(const std::string& nodeId) const;
+
+    // The change badge of the ghost at index, in the coordinates of node positions, or an empty
+    // rectangle past the last.
+    QRectF ghostBadgeRect(int index) const;
 
     // The ghost under scenePos, topmost first; empty when there is none.
     std::string ghostIdAt(const QPointF& scenePos) const;

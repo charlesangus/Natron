@@ -236,6 +236,9 @@ public:
     // Whether effect's node shows the chain-link badge of a Linked Node.
     bool isLinkedNodeBadgeShown(Effect* effect) const;
 
+    // Whether effect's node shows the change badge of a node the comparison marks.
+    bool isChangeMarkerShown(Effect* effect) const;
+
     /**
      * @brief Shows over the node graphs how the project differs from the project file at filePath,
      * or from the stored base of the template import templateKey. False when it could not be read,
@@ -257,6 +260,9 @@ public:
     // The ghost at index in group's node graph, in the coordinates of node positions, or an empty
     // rectangle past the last.
     RectD getDiffGhostRect(int index, Group* group = 0) const;
+
+    // The change badge of the ghost at index, in the same coordinates as getDiffGhostRect().
+    RectD getDiffGhostBadgeRect(int index, Group* group = 0) const;
 
     /**
      * @brief Brings back the removed nodes the comparison draws as ghosts named in nodeNames (script

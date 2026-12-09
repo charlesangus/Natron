@@ -8,17 +8,17 @@ whole-knob conflict on Key's animated size and an input conflict on Rd.
 
 No dialog opens, the merge bar is in conflict mode and the graph frames the first conflicted node. Clicking Val's badge opens the popover with the choices the conflict lists;
 Theirs resolves it and closes the popover, Edit > Undo brings it back, and Theirs again resolves
-it. Key's one conflict offers Mine, Theirs and Base and no per-key choice, and Ours for All resolves it
-and is undone. Alt+Down and Alt+Up frame the conflicted nodes in turn and open their popovers. On
+it. Key's one conflict offers Mine, Theirs and Base and no per-key choice, and Mine resolves it and is
+undone; a popover with one conflict offers no Ours for All or Theirs for All. Alt+Down and Alt+Up frame the conflicted nodes in turn and open their popovers. On
 Rd's popover, hovering Theirs draws its preview wire in full, and clicking the end of that wire
 feeds Rd from Feed; Edit > Undo feeds it from Artist again.
 
 A comparison with a saved copy, after Val's size and Up's position change, hides the badges and
 puts the merge bar in comparison mode with the conflicts counted as waiting, and Alt+Down opens no
 popover; Alt+Shift+Down and Alt+Shift+Up frame and select Val, the one changed node, since Up only
-moved and a move is not a change. Val's popover lists its size, 7 here and 4 in the copy, with Use
-Ours active; Use Theirs gives it the saved value as one undo step, and Revert Local Changes does the
-same for the whole node. Up has no popover. Clearing the comparison brings the badges back. All Theirs on the merge bar resolves everything and is undone, and the project saved and
+moved and a move is not a change. Val's popover lists its size, 7 here and 4 in the copy, with the
+Ours value highlighted as the default and plain Use Ours and Use Theirs buttons; Use Theirs gives
+it the saved value as one undo step, and Revert Local Changes does the same for the whole node. Up has no popover. Clearing the comparison brings the badges back. All Theirs on the merge bar resolves everything and is undone, and the project saved and
 reopened opens no dialog and still draws Rd's structural preview.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m649_graph_conflicts.py
@@ -376,8 +376,8 @@ try:
         require(len(val_conflicts) == 1, "Val has one conflict (%r)" % (val_conflicts,))
         labels = [str(l) for l in val_conflicts[0]["choiceLabels"]]
         check(popover_buttons() == labels, "the popover offers the conflict's choices %r (got %r)" % (labels, popover_buttons()))
-        check(popover_has("mergePopoverOursForAll") and popover_has("mergePopoverTheirsForAll"),
-              "the popover offers Ours for All and Theirs for All")
+        check(not popover_has("mergePopoverOursForAll") and not popover_has("mergePopoverTheirsForAll"),
+              "a popover with one conflict offers no Ours for All or Theirs for All")
         check(QApplication.activeModalWidget() is None, "the popover is not modal")
         gt.shot("m649_merge_popover.png")
         for attempt in ("first", "again"):
@@ -414,17 +414,18 @@ try:
         labels = [str(l) for l in c["choiceLabels"]]
         check(texts == labels, "Key's popover offers the conflict's choices %r (got %r)" % (labels, texts))
         key_count = len(conflicts_on("Key"))
-        require(click_popover_named("mergePopoverOursForAll", "Ours for All on Key's popover"), "Ours for All on Key")
+        mine = labels[choices.index("mine")]
+        require(click_popover_choice(mine, "Mine on Key's popover"), "Mine on Key")
         yield ("sleep", SETTLE_MS)
-        check(len(conflicts_on("Key")) == 0, "Ours for All resolves every conflict of Key")
-        check(abs(key_at(key) - ARTIST_SIZE) < 1e-9, "Ours for All keeps the artist's key at frame %g (%r)" % (KEY_FRAME, key_at(key)))
+        check(len(conflicts_on("Key")) == 0, "Mine resolves Key's conflict")
+        check(abs(key_at(key) - ARTIST_SIZE) < 1e-9, "Mine keeps the artist's key at frame %g (%r)" % (KEY_FRAME, key_at(key)))
         ok = yield ("until", lambda: not app.isMergePopoverOpen(), POLL_TIMEOUT_S)
         check(ok, "the popover closes once Key has nothing left to choose")
-        if undo("Ours for All on Key"):
+        if undo("Mine on Key"):
             yield ("sleep", SETTLE_MS)
-            check(len(conflicts_on("Key")) == key_count, "undoing Ours for All brings Key's conflicts back")
+            check(len(conflicts_on("Key")) == key_count, "undoing Mine brings Key's conflict back")
             ok = yield ("until", lambda: bar_counts(count), POLL_TIMEOUT_S)
-            check(ok, "undoing Ours for All restores the merge bar's count (%r)" % bar_count_text())
+            check(ok, "undoing Mine restores the merge bar's count (%r)" % bar_count_text())
 
         gt.section("navigation")
         remaining = conflicted_names()
@@ -523,7 +524,11 @@ try:
         check(len(rows) == 2 and rows[1].split(" | ")[1:] == ["%g" % EDITED_SIZE, "%g" % SUPERVISOR_SIZE],
               "Val's popover lists one row, its size: %g here, %g in the copy (%r)" % (EDITED_SIZE, SUPERVISOR_SIZE, rows))
         ours = widget(QPushButton, "mergePopoverUseOurs_size", True)
-        check(ours is not None and ours.isChecked(), "Use Ours is the active choice on Val's size")
+        check(ours is not None and not ours.isCheckable(), "Use Ours on Val's size is a plain button")
+        ours_cell = widget(QLabel, "mergePopoverOurs_size", True)
+        theirs_cell = widget(QLabel, "mergePopoverTheirs_size", True)
+        check(ours_cell is not None and bool(ours_cell.property("mergeDefault")) and theirs_cell is not None and not theirs_cell.property("mergeDefault"),
+              "the Ours value of Val's size is highlighted as the one kept by default")
         revert = widget(QPushButton, "mergePopoverRevertNode", True)
         check(revert is not None and revert.text() == "Revert Local Changes", "Val's popover offers Revert Local Changes (%r)" % (revert.text() if revert else None))
         theirs = widget(QPushButton, "mergePopoverUseTheirs_size", True)

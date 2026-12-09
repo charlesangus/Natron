@@ -4,14 +4,21 @@ A base project holds Blur1 -> Blur2 -> Blur3 and a lone Blur4, with Blur1's size
 saved, Blur1's size goes to 5, Blur2 is deleted without reconnecting, Blur3's size gets keys at
 frames 1 and 10, and Blur5 is created. Comparing with the saved base tints Blur5 as added and
 Blur1 and Blur3 as changed, leaves Blur4 untinted and draws one ghost, for Blur2. Blur1's popover
-is a table: its size row reads "<label> | 5 | 3" (Ours, then Theirs) with Use Ours and Use Theirs,
-Blur3's lists its keys and their times and its input, which lost Blur2, and Blur5's that the node
-is present here and absent there. Clear Comparison on the merge bar closes the popover and removes
+is a table: its size row reads "<label> | 5 | 3" (Ours, then Theirs) with plain Use Ours and Use
+Theirs buttons, the Ours value highlighted as the default and, with one row, no Ours for All or
+Theirs for All. Blur3's lists its keys and their times and its input, which lost Blur2, and Blur5's
+that the node is present here and absent there, with Use Ours and Use Theirs. The changed and
+added nodes carry the change badge and Blur4 does not; clicking Blur5's badge opens its popover,
+and clicking the badge on Blur2's ghost opens the ghost's, whose node row offers Use Theirs to
+bring it back. Clear Comparison on the merge bar closes the popover and removes
 every tint and the ghost; so does clearing it from Python after comparing again.
 
 Then a second base is saved with Blur5 wired to Blur1 just below it. Moving every node by the same
 amount marks nothing, and so does moving Blur4 further on its own: no tint, no ghost and no
 popover. Deleting Blur5 draws its ghost beside Blur1's moved position.
+
+Last, N in the node graph opens the rename editor on the selected Blur1, starting from its script
+name; Return renames it, and Edit > Undo gives the old name back.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m104_diff_overlay.py
 """
@@ -26,9 +33,15 @@ SETTLE_MS = 400
 BLUR = "Blur"
 SIZE = "size"
 SEP = " | "
+# Where NodeGui puts the change badge's centre: left of the node's top-right corner by half the
+# warning ellipse, half the link badge and a 2 px gap.
+BADGE_OFFSET = 10.0 / 2.0 + 18.0 / 2.0 + 2.0
+RENAMED = "Renamed1"
 
 try:
-    from PySide6.QtWidgets import QApplication, QMainWindow, QPushButton
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QKeyEvent, QMouseEvent
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QPushButton
 
     import guitest as gt
     from guitest import check, report, require
@@ -39,14 +52,82 @@ try:
                 return w
         return None
 
-    def widget(cls, name):
+    _held = []
+
+    def hold(w):
+        """Keeps w's wrapper alive for the rest of the run, so the wrappers of its children stay valid."""
+        if w is not None:
+            _held.append(w)
+        return w
+
+    def widget(cls, name, shown=False):
+        """The widget of class cls called name, the visible one when shown: the popover deletes
+        its rows' widgets only once events run."""
         for w in QApplication.allWidgets():
             try:
-                if isinstance(w, cls) and w.objectName() == name:
+                if isinstance(w, cls) and w.objectName() == name and (w.isVisible() or not shown):
                     return w
             except RuntimeError:
                 continue
         return None
+
+    def edit_menu_action(prefix):
+        win = main_window()
+        if win is None or win.menuBar() is None:
+            return None
+        for act in win.menuBar().actions():
+            menu = gt.menu_of(act)
+            if menu is not None and act.text().lower().startswith("edit"):
+                for a in menu.actions():
+                    if a.text().lower().startswith(prefix):
+                        return a
+        return None
+
+    def undo(label):
+        a = edit_menu_action("undo")
+        if not check(a is not None and a.isEnabled(), "Edit > Undo is enabled to undo " + label):
+            return False
+        a.trigger()
+        QApplication.processEvents()
+        return True
+
+    def top_level_graph():
+        labels = set(n.getScriptName() for n in app.getChildren())
+        graphs = [g for g in gt.widgets_of("NodeGraph") if g.objectName() not in labels]
+        return hold(graphs[0]) if graphs else None
+
+    def look_at(graph, scene):
+        graph.resetTransform()
+        graph.centerOn(QPointF(scene[0], scene[1]))
+        QApplication.processEvents()
+
+    def click_at(graph, scene):
+        port = graph.viewport()
+        pos = QPointF(graph.mapFromScene(QPointF(scene[0], scene[1])))
+        glob = QPointF(port.mapToGlobal(pos))
+        QApplication.sendEvent(port, QMouseEvent(QEvent.MouseButtonPress, pos, glob, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        QApplication.processEvents()
+        QApplication.sendEvent(port, QMouseEvent(QEvent.MouseButtonRelease, pos, glob, Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
+        QApplication.processEvents()
+
+    def press(target, key):
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier))
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyRelease, key, Qt.NoModifier))
+        QApplication.processEvents()
+
+    def default_cell(name):
+        """Which of the row's value cells the popover highlights as kept by default: "ours",
+        "theirs", or a description of what it found."""
+        ours = widget(QLabel, "mergePopoverOurs_" + name, True)
+        theirs = widget(QLabel, "mergePopoverTheirs_" + name, True)
+        if ours is None or theirs is None:
+            return "missing"
+        marked = [side for side, cell in (("ours", ours), ("theirs", theirs)) if cell.property("mergeDefault")]
+        return marked[0] if len(marked) == 1 else repr(marked)
+
+    def rename_dialog():
+        found = [w for w in gt.widgets_of("EditNodeNameDialog") if w.isVisible()]
+        return hold(found[0]) if found else None
 
     def bar_compares():
         return str(app.mergeBarMode()) == "comparison"
@@ -131,15 +212,52 @@ try:
               "Blur1 lists one row, its size: 5 here, 3 in the base (%r)" % rows)
         check(widget(QPushButton, "mergePopoverUseOurs_size") is not None and widget(QPushButton, "mergePopoverUseTheirs_size") is not None,
               "Blur1's size row offers Use Ours and Use Theirs")
-        ours = widget(QPushButton, "mergePopoverUseOurs_size")
-        check(ours is not None and ours.isChecked(), "outside an update preview Use Ours is the active choice")
-        check(widget(QPushButton, "mergePopoverOursForAll") is not None and widget(QPushButton, "mergePopoverTheirsForAll") is not None,
-              "the popover offers Ours for All and Theirs for All")
+        ours = widget(QPushButton, "mergePopoverUseOurs_size", True)
+        theirs = widget(QPushButton, "mergePopoverUseTheirs_size", True)
+        check(ours is not None and theirs is not None and not ours.isCheckable() and not theirs.isCheckable()
+              and not ours.isDefault() and not ours.autoDefault() and not theirs.isDefault() and not theirs.autoDefault(),
+              "Use Ours and Use Theirs are plain buttons")
+        check(default_cell(SIZE) == "ours", "outside an update preview the Ours value is highlighted as the default (%s)" % default_cell(SIZE))
+        check(widget(QPushButton, "mergePopoverOursForAll", True) is None and widget(QPushButton, "mergePopoverTheirsForAll", True) is None,
+              "with one row the popover offers no Ours for All or Theirs for All")
 
         yield from rows_for(app.getNode("Blur5"))
         rows = popover_rows()
         report("NOTE Blur5 rows %r" % rows)
         check(rows == ["Blur5", "Node" + SEP + "present" + SEP + "absent"], "Blur5 lists that it is new (%r)" % rows)
+        check(widget(QPushButton, "mergePopoverUseOurs_node", True) is not None and widget(QPushButton, "mergePopoverUseTheirs_node", True) is not None,
+              "Blur5's node row offers Use Ours and Use Theirs")
+        check(default_cell("node") == "ours", "Blur5 stays by default (%s)" % default_cell("node"))
+        check(widget(QPushButton, "mergePopoverOursForAll", True) is None, "Blur5's one row offers no Ours for All")
+
+        gt.section("badges")
+        graph = top_level_graph()
+        require(graph is not None, "the node graph is up")
+        for name, shown in (("Blur1", True), ("Blur3", True), ("Blur5", True), ("Blur4", False)):
+            check(app.isChangeMarkerShown(app.getNode(name)) == shown,
+                  "%s %s the change badge" % (name, "carries" if shown else "does not carry"))
+        blur5 = app.getNode("Blur5")
+        x, y = blur5.getPosition()
+        w, _ = blur5.getSize()
+        look_at(graph, (x + w / 2.0, y))
+        click_at(graph, (x + w - BADGE_OFFSET, y))
+        ok = yield ("until", lambda: popover_rows()[:1] == ["Blur5"], POLL_TIMEOUT_S)
+        check(ok, "clicking the added Blur5's badge opens its popover (%r)" % popover_rows())
+        ghost = app.getDiffGhostRect(0)
+        badge = app.getDiffGhostBadgeRect(0)
+        report("NOTE ghost %r, badge %r" % ((ghost.x1, ghost.y1, ghost.x2, ghost.y2), (badge.x1, badge.y1, badge.x2, badge.y2)))
+        require(badge.x2 > badge.x1 and badge.y2 > badge.y1, "the ghost draws a change badge")
+        centre = ((badge.x1 + badge.x2) / 2.0, (badge.y1 + badge.y2) / 2.0)
+        check(ghost.x1 < centre[0] < ghost.x2 and abs(centre[1] - min(ghost.y1, ghost.y2)) < 1.0,
+              "the ghost's badge sits on its top edge, as a node's does")
+        look_at(graph, centre)
+        click_at(graph, centre)
+        ok = yield ("until", lambda: popover_rows()[:1] == ["Blur2"], POLL_TIMEOUT_S)
+        check(ok, "clicking the ghost's badge opens Blur2's popover (%r)" % popover_rows())
+        rows = popover_rows()
+        check(rows == ["Blur2", "Node" + SEP + "absent" + SEP + "present"], "Blur2's ghost lists that it is gone (%r)" % rows)
+        check(widget(QPushButton, "mergePopoverUseTheirs_node", True) is not None, "Blur2's ghost offers Use Theirs to bring it back")
+        check(default_cell("node") == "ours", "Blur2 stays gone by default (%s)" % default_cell("node"))
 
         yield from rows_for(app.getNode("Blur3"))
         rows = popover_rows()
@@ -222,6 +340,34 @@ try:
               "Blur5's ghost sits within a node width of Blur1's moved position")
         gt.shot("m104_diff_ghost_placed.png")
         app.clearGraphComparison()
+        QApplication.processEvents()
+
+        gt.section("rename")
+        graph = top_level_graph()
+        require(graph is not None, "the node graph is up")
+        win = main_window()
+        win.activateWindow()
+        win.raise_()
+        ok = yield ("until", lambda: win.isActiveWindow(), 10.0)
+        report("NOTE the main window is active: %r" % ok)
+        app.selectNode(blur1, True)
+        QApplication.processEvents()
+        graph.setFocus()
+        press(graph, Qt.Key_N)
+        ok = yield ("until", lambda: rename_dialog() is not None, POLL_TIMEOUT_S)
+        require(ok, "N in the node graph opens the rename editor")
+        dialog = rename_dialog()
+        fields = dialog.findChildren(QLineEdit)
+        require(len(fields) == 1, "the rename editor has one text field")
+        check(fields[0].text() == "Blur1", "the rename editor starts from the script name (%r)" % fields[0].text())
+        fields[0].setText(RENAMED)
+        press(dialog, Qt.Key_Return)
+        ok = yield ("until", lambda: blur1.getScriptName() == RENAMED, POLL_TIMEOUT_S)
+        check(ok, "Return renames Blur1 to %s (%r)" % (RENAMED, blur1.getScriptName()))
+        check(app.getNode(RENAMED) is not None and app.getNode("Blur1") is None, "the project finds the node by its new name")
+        if undo("the rename"):
+            ok = yield ("until", lambda: blur1.getScriptName() == "Blur1", POLL_TIMEOUT_S)
+            check(ok, "undoing the rename gives back Blur1 (%r)" % blur1.getScriptName())
 
     gt.run(steps())
 except Exception:

@@ -22,7 +22,8 @@ values and raises two conflicts. No dialog opens: the node graph's merge bar cou
 graph frames the first conflicted node. Next Conflict on the merge bar opens that node's popover,
 and its Theirs resolves the conflict. The project is saved with the other still unresolved, reset
 and reopened: the merge bar counts the one conflict again, Next Conflict opens the popover of its
-node, which keeps the badge and the artist's value, and All Theirs there clears the badge.
+node, which keeps the badge and the artist's value, and Theirs there clears the badge; with one
+conflict the popover offers no Theirs for All.
 
 Imported again beside a local Blur1, version 1's nodes are renamed to free names, and the node graph
 draws every node's script name on its first line.
@@ -532,11 +533,16 @@ try:
         check(not app.isMergeConflictBadgeShown(app.getNode(resolved[0])), "the reopened %s carries no badge" % resolved[0])
         check(size_of(app.getNode(left)) == (CONFLICT_ARTIST[left],) * 2, "the reopened %s keeps the artist's size" % left)
         check(size_of(app.getNode(resolved[0])) == (CONFLICT_V2[resolved[0]],) * 2, "the reopened %s keeps the resolved size" % resolved[0])
-        require(click("mergePopoverTheirsForAll"), "Theirs for All in the reopened conflict's popover")
+        check(popover_choice("Theirs") is not None and shown_widget(QPushButton, "mergePopoverTheirsForAll") is None,
+              "the reopened popover's one conflict offers Theirs and no Theirs for All")
+        theirs = popover_choice("Theirs")
+        require(theirs is not None, "Theirs in the reopened conflict's popover")
+        theirs.click()
+        QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
         check_conflicts(0, "after resolving the reopened conflict")
         check(not app.isMergeConflictBadgeShown(app.getNode(left)), "resolving clears the badge the load put on " + left)
-        check(size_of(app.getNode(left)) == (CONFLICT_V2[left],) * 2, "All Theirs gives %s the template's size" % left)
+        check(size_of(app.getNode(left)) == (CONFLICT_V2[left],) * 2, "Theirs gives %s the template's size" % left)
 
         gt.section("import name clash")
         require(app.saveProjectAs(shot), "save the resolved project so the reset has no unsaved changes")

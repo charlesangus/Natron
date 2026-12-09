@@ -236,7 +236,7 @@ NodeGraphMergeBar::NodeGraphMergeBar(NodeGraph* graph)
                                             tr("Next Change: frames the next changed node."), kShortcutIDActionGraphNextComparisonChange);
     addCaption(comparison, _comparisonButtons, tr("changes"));
     _revertSelected = addButton(comparison, _comparisonButtons, tr("Revert Local Changes"), "mergeBarRevertSelected", QString());
-    _revertSelected->setIcon(iconOf(NATRON_PIXMAP_PLAYER_REWIND_ENABLED));
+    _revertSelected->setIcon(iconOf(NATRON_PIXMAP_UNDO));
     _restoreSelected = addButton(comparison, _comparisonButtons, QString::fromUtf8("\xe2\x86\xba ") + tr("Restore"), "mergeBarRestoreSelected",
                                  tr("Restore: brings the selected removed nodes back."));
     _applyUpdate = addButton(comparison, _comparisonButtons, tr("Apply Update"), "mergeBarApplyUpdate",

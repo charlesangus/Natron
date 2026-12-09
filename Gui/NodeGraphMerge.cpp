@@ -27,6 +27,7 @@
 #include "NodeGraphPrivate.h"
 
 #include <algorithm>
+#include <set>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -278,12 +279,26 @@ NodeGraph::goToComparisonChange(int step)
     }
     const ProjectPtr project = gui->getApp()->getProject();
     std::vector<std::string> ids;
-    for (const ProjectMerge::NodeChange& change : summary->nodes) {
+    std::set<std::string> listed;
+    const auto addChange = [&](const ProjectMerge::NodeChange& change) {
+        if (listed.count(change.nodeId)) {
+            return;
+        }
         const NodeGuiPtr node = liveNodeGui(project, change.nodeId);
         const bool here = node ? (node->getDagGui() == this)
                                : (_imp->_diffOverlay && !_imp->_diffOverlay->ghostRectOf(change.nodeId).isEmpty());
         if (here) {
+            listed.insert(change.nodeId);
             ids.push_back(change.nodeId);
+        }
+    };
+    for (const ProjectMerge::NodeChange& change : summary->nodes) {
+        addChange(change);
+    }
+    // An update preview lists the local edits and deletions it keeps apart from its own changes.
+    if (gui->hasPendingTemplateUpdate()) {
+        for (const ProjectMerge::NodeChange& change : summary->kept) {
+            addChange(change);
         }
     }
     if (ids.empty()) {
@@ -303,7 +318,10 @@ NodeGraph::goToComparisonChange(int step)
         closeMergePopover();
         deselect();
         _imp->_diffOverlay->setGhostSelection(std::set<std::string> { id });
-        centerOn(_imp->_diffOverlay->ghostRectOf(id).center());
+        centerOn(_imp->_nodeRoot->mapRectToScene(_imp->_diffOverlay->ghostRectOf(id)).center());
+        if (!openGhostMergePopover(id)) {
+            closeMergePopover();
+        }
     }
 }
 

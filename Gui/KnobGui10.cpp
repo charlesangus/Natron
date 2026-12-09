@@ -1039,7 +1039,8 @@ KnobGui::getActualIndexInLayout() const
     if (!_imp->widgetCreated) {
         return _imp->deferredRowIndex;
     }
-    QWidget* parent = isLabelOnSameColumn() ? _imp->labelContainer->parentWidget() : _imp->field->parentWidget();
+    QWidget* anchor = (isLabelOnSameColumn() && _imp->labelContainer) ? _imp->labelContainer : _imp->field;
+    QWidget* parent = anchor ? anchor->parentWidget() : 0;
 
     if (!parent) {
         return -1;
@@ -1058,9 +1059,9 @@ KnobGui::getActualIndexInLayout() const
         if (rightItem) {
             widgets[1] = rightItem->widget();
         }
+        // An empty cell must not match a row that has no label container.
         for (int j = 0; j  < 2; ++j) {
-            if (widgets[j] == _imp->labelContainer ||
-                widgets[j] == _imp->field) {
+            if (widgets[j] && ((widgets[j] == _imp->labelContainer) || (widgets[j] == _imp->field))) {
                 return i;
             }
         }

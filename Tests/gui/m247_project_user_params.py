@@ -124,6 +124,29 @@ def divider_between(upper, lower):
     return None
 
 
+def check_variables_rows_in_model_order(rfv_header, pv_header):
+    """Each group's rows are drawn below its header and above the next divider or header, in the
+    order of the group's children."""
+    divider = divider_between(rfv_header, pv_header)
+    rows = [(VARIABLES_HEADER, rfv_header)]
+    for name in cm.child_names(PROJ, VARIABLES_GROUP):
+        knob = project_param(PROJ, name)
+        label = knob.getLabel() if knob is not None else name
+        rows.append((label, cm.label_widget(PROJ, label)))
+    rows.append(("the divider", divider))
+    rows.append((PROJECT_VARIABLES_HEADER, pv_header))
+    for name in cm.child_names(PROJ, PROJECT_VARIABLES_GROUP):
+        knob = project_param(PROJ, name)
+        label = knob.getLabel() if knob is not None else name
+        rows.append((label, cm.label_widget(PROJ, label)))
+    for label, widget in rows:
+        check(widget is not None, "the %s row is shown on the Variables tab" % label)
+    shown = [(label, global_top(widget)) for label, widget in rows if widget is not None]
+    for (upper, upper_top), (lower, lower_top) in zip(shown, shown[1:]):
+        check(upper_top < lower_top, "the %s row (y %d) is drawn above the %s row (y %d)" %
+              (upper, upper_top, lower, lower_top))
+
+
 def has_tab(text):
     p = project_panel()
     if p is None:
@@ -213,6 +236,7 @@ def steps():
         check(global_top(rfv_header) < global_top(pv_header),
               "the Reverse-Flow Variables header is above the Project Variables header")
         check(divider_between(rfv_header, pv_header) is not None, "a divider is drawn between the two headers")
+        check_variables_rows_in_model_order(rfv_header, pv_header)
     gt.shot("m247_project_variables_page.png")
 
     for knob in ("bool1", "button1", "float1", "string1"):

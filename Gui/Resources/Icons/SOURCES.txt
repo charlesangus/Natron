@@ -127,6 +127,7 @@ natron/deep-blur.svg | Natron custom ("deep-blur", Lucide droplet at 70% with th
 natron/deep-clamp.svg | Natron custom ("deep-clamp", Lucide chevrons-down-up at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
 natron/deep-color-lookup.svg | Natron custom ("deep-color-lookup", Lucide spline at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
 natron/deep-color-matrix.svg | Natron custom ("deep-color-matrix", Lucide grid-3x3 at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-compact.svg | Natron custom ("deep-compact", Lucide package at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
 natron/deep-constant.svg | Natron custom ("deep-constant", Lucide square at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
 natron/deep-copy-bbox.svg | Natron custom ("deep-copy-bbox", Lucide copy at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
 natron/deep-crop.svg | Natron custom ("deep-crop", Lucide crop at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later

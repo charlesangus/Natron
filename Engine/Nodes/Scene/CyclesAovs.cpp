@@ -671,6 +671,20 @@ support()
     return cycles;
 }
 
+const TfToken&
+deepAov()
+{
+    static const TfToken name("cycles:deep");
+
+    return name;
+}
+
+DeepCompaction::Settings
+deepCompaction(const std::map<std::string, VtValue>& settings)
+{
+    return HydraDeepHost::compaction(settings, (float)HydraDeepHost::numberSetting(settings, kCyclesDeepMergeDistanceKey, DeepCompaction::Settings().mergeDistance));
+}
+
 const std::vector<std::string>&
 catalogue()
 {

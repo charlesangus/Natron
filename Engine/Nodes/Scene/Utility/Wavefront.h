@@ -348,6 +348,106 @@ struct WavefrontTile {
     const std::int32_t* instanceId() const { return static_cast<const std::int32_t*>(plane(UtilityAov::InstanceId)); }
 };
 
+// The default for WavefrontDeepBins::slotCount, the Working Samples of a deep render.
+const std::uint32_t kWavefrontDefaultDeepSlots = 32;
+
+// The AOVs each fragment of a deep frame carries: the data and lighting AOVs aovs binds but the Cryptomatte ones, and
+// the ids. The light groups follow them in a bin.
+inline std::uint32_t
+wavefrontDeepAovs(const WavefrontAovs& aovs)
+{
+    std::uint32_t mask = wavefrontDataAovs(aovs) & ~kKernelCryptoAovs;
+
+    if (aovs.has(UtilityAov::PrimId)) {
+        mask |= 1u << kKernelAovPrimId;
+    }
+    if (aovs.has(UtilityAov::InstanceId)) {
+        mask |= 1u << kKernelAovInstanceId;
+    }
+
+    return mask;
+}
+
+// The floats of the AOVs of each bin of a deep frame, none for the opacity-only frame whose aovs bind none.
+inline std::uint32_t
+wavefrontDeepAovFloats(const WavefrontAovs& aovs)
+{
+    return static_cast<std::uint32_t>(kernelDataAovFloats(wavefrontDeepAovs(aovs)) + 3 * std::size_t(wavefrontLightGroupCount(aovs)));
+}
+
+// The AOVs of wavefrontDeepAovs() whose merged value is the heavier contributor's, not a weighted sum.
+inline std::uint32_t
+wavefrontDeepClosestAovs(const WavefrontAovs& aovs)
+{
+    const std::uint32_t deepAovs = wavefrontDeepAovs(aovs);
+    std::uint32_t closest = 0;
+
+    for (std::uint32_t index = 0; index < 32 && index < kUtilityAovCount; ++index) {
+        if (((deepAovs >> index) & 1u) && utilityAovTable()[index].kind == UtilityAovKind::Closest) {
+            closest |= 1u << index;
+        }
+    }
+
+    return closest;
+}
+
+/**
+ * @brief Where an executor accumulates a deep frame's fragments: for each pixel of a width by height film,
+ * kKernelDeepHeaderFloats floats, then slotCount bins of kKernelDeepBaseFloats + colorFloats + aovFloats floats, laid out as
+ * Kernels/DeepBins.slang describes. data holds every pixel's, zeroed before the frame's first pass, and stays
+ * the film's; the executor adds to it with each pass's samples, MT-safe for tiles that do not overlap.
+ **/
+struct WavefrontDeepBins {
+    float* data = nullptr;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t slotCount = kWavefrontDefaultDeepSlots;
+    // The floats of the AOVs of each bin, which wavefrontDeepAovFloats() gives for the film's aovs().
+    std::uint32_t aovFloats = 0;
+    // How far apart, in view depth, two fragments may lie and still share a bin.
+    float mergeDistance = 0.001f;
+    // The floats of colour each bin keeps: kKernelDeepColorFloats, or 0 for bins that hold opacity only.
+    std::uint32_t colorFloats = kKernelDeepColorFloats;
+
+    // Whether the bins hold opacity only, which the camera rays decide alone: an executor then samples no lights and
+    // follows no bounce, its rays going on only through the surfaces that let them.
+    bool opacityOnly() const
+    {
+        return colorFloats == 0;
+    }
+
+    // Where a bin's AOV floats start.
+    std::size_t baseFloats() const
+    {
+        return kKernelDeepBaseFloats + std::size_t(colorFloats);
+    }
+
+    std::size_t binFloats() const
+    {
+        return baseFloats() + std::size_t(aovFloats);
+    }
+
+    std::size_t pixelFloats() const
+    {
+        return kKernelDeepHeaderFloats + std::size_t(slotCount) * binFloats();
+    }
+
+    // Pixel (x, y)'s header, whose second float is how many of its bins are in use.
+    float* pixel(std::uint32_t x,
+                 std::uint32_t y) const
+    {
+        return data + (std::size_t(y) * width + x) * pixelFloats();
+    }
+
+    // The bin'th bin of pixel (x, y), front to back.
+    float* bin(std::uint32_t x,
+               std::uint32_t y,
+               std::uint32_t bin) const
+    {
+        return pixel(x, y) + kKernelDeepHeaderFloats + std::size_t(bin) * binFloats();
+    }
+};
+
 /**
  * @brief Receives what an executor renders.
  **/
@@ -395,6 +495,15 @@ public:
     virtual WavefrontAovs aovs() const
     {
         return wavefrontBaseAovs();
+    }
+
+    /**
+     * @brief Where a CPU executor keeps the fragments of a frame whose aovs() hold UtilityAov::Deep; null for a
+     * film that keeps none. The GPU executor ignores it.
+     **/
+    virtual const WavefrontDeepBins* deepBins() const
+    {
+        return nullptr;
     }
 
     // Whether the passDrawn() that follows the pass now drawing will show it to readers.
@@ -478,6 +587,12 @@ public:
         return _bouncesTraced.load(std::memory_order_relaxed);
     }
 
+    // The shadow rays the last render() traced, one per light sample.
+    std::uint64_t shadowRaysTraced() const
+    {
+        return _shadowRaysTraced.load(std::memory_order_relaxed);
+    }
+
     /**
      * @brief The scene at the ends of the shutter's segments, as UtilityScene::atShutter() takes it. The last
      * one is kept and given again for the same scene version and shutter, since taking it walks every moving
@@ -497,9 +612,16 @@ public:
     }
 
 protected:
-    void resetBouncesTraced()
+    // Starts bouncesTraced() and shadowRaysTraced() over for a render().
+    void resetTraceCounts()
     {
         _bouncesTraced.store(0, std::memory_order_relaxed);
+        _shadowRaysTraced.store(0, std::memory_order_relaxed);
+    }
+
+    void noteShadowRaysTraced(std::uint64_t count)
+    {
+        _shadowRaysTraced.fetch_add(count, std::memory_order_relaxed);
     }
 
     void noteBounceTraced(std::uint32_t bounce)
@@ -512,6 +634,7 @@ protected:
 
 private:
     std::atomic<std::uint32_t> _bouncesTraced { 0 };
+    std::atomic<std::uint64_t> _shadowRaysTraced { 0 };
     bool _shutterKept = false;
     std::uint64_t _shutterVersion = 0;
     double _shutterOpen = 0.;

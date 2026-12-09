@@ -59,6 +59,7 @@ set(Tests_SOURCES
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
+    DeepCompaction_Test.cpp
     DeepFlatten_Test.cpp
     DeepHueMatrixLookup_Test.cpp
     DeepHoldoutOutputs_Test.cpp

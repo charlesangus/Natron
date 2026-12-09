@@ -28,6 +28,8 @@
 #include <limits>
 #include <vector>
 
+#include "Engine/Nodes/Scene/CyclesAovs.h"
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
@@ -118,6 +120,7 @@ make()
     c.groups.push_back(groupSpec("lightContributions", "", false, "Switches kinds of light on and off to break down or debug an image. Leave them all on for a correct render."));
     c.groups.push_back(groupSpec("film", "", false, "How the image is exposed and filtered, and whether the background is transparent."));
     c.groups.push_back(groupSpec("passes", "", false, "Extra render passes: mist depth, Cryptomatte, and alpha handling."));
+    c.groups.push_back(groupSpec("deep", "", false, "How the deep output is rendered and how many samples each of its pixels keeps."));
     c.groups.push_back(groupSpec("world", "", false, "How the world background takes part in the render: whether it shines, which rays see it, and its light group."));
     c.groups.push_back(groupSpec("advanced", "", false, "Rarely needed controls of the sampling pattern, path lengths and camera rays. The defaults suit most renders."));
     c.groups.push_back(groupSpec("sampleSubset", "advanced", false, "Renders only part of the sample sequence, for example to split a render across runs. Only Sample Offset has any effect."));
@@ -235,6 +238,18 @@ make()
     add("passes", bounded(setting("cycles:film:cryptomatte_passes", "cryptomattePasses", "Which Cryptomatte ID passes are rendered, as the sum of Object 1, Material 2, Asset 4 and Accurate 8, for picking out objects, materials or assets afterwards. 0 renders none.", VtValue(0)), 0, 15));
     add("passes", setting("cycles:film:cryptomatte_depth", "cryptomatteDepth", "How many overlapping IDs a Cryptomatte pixel can hold. Each level adds one ID per pixel.", VtValue(0)));
     add("passes", setting("cycles:film:pass_alpha_threshold", "passAlphaThreshold", "The alpha above which a pixel counts as covered in the data passes, such as depth and normals. Lower includes more soft edges.", VtValue(0.5f)));
+
+    {
+        RenderSettingsKnobs::CuratedSetting s = ranged(setting(kCyclesDeepMergeDistanceKey, "deepMergeDistance", "How far apart in depth two samples of a pixel of the deep output may lie and still merge into one, in scene units. 0 merges none.", VtValue(0.1f)), 0, 1);
+        s.engineDefault = true;
+        add("deep", s);
+    }
+    add("deep", ranged(setting("cycles:film:deep_volume_compression", "volumeCompression", "How far a volume's deep samples may stray from its true opacity, front to back, before neighbouring ones merge into one. 0 keeps every piece Cycles traces, up to half of Deep Working Samples; each step up doubles the error allowed, and 10 makes each stretch of volume between surfaces one sample. Higher gives fewer samples and smaller deep images; a thin volume needs fewer samples than a deep, dense one at any value.", VtValue(4.0f)), 0, 10));
+    add("deep", ranged(setting(kHydraDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; the nearest are kept and the closest in depth merge to get there. 0 keeps as many as the pixel has.", VtValue(0)), 0, 32));
+    add("deep", ranged(setting(kHydraDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f)), 0, 1));
+    add("deep", ranged(setting(kHydraDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Samples of the deep output behind surfaces that cover this much of their pixel are dropped. 1 drops none.", VtValue(1.f)), 0, 1));
+    add("deep", ranged(setting("cycles:film:deep_max_samples", "deepWorkingSamples", "The samples each pixel holds while the deep output renders, before it is compacted. Where more surfaces meet in a pixel, a path joins the sample nearest in depth. Memory grows in step with it, for every pixel of the frame.", VtValue(16)), 1, 64));
+    add("deep", ranged(setting("cycles:film:deep_peel", "deepPeel", "Camera rays of the deep output pass through the first this many objects they meet, so it holds what lies behind them; those objects still cast shadows and show in reflections. 0 peels none.", VtValue(0)), 0, 8));
 
     add("world", setting("cycles:background:use_shader", "useShader", "Lets the world shader light the scene and show behind it. Off gives a black world.", VtValue(true)));
     add("world", setting("cycles:background:visibility", "visibility", "Which kinds of ray can see the world, as the sum of Camera 1, Transmission 2, Diffuse 4, Glossy 8, Volume Scatter 16 and Shadow 96. The default of 127 shows it to all of them.", VtValue(127u)));

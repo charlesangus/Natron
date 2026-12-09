@@ -169,3 +169,4 @@
 - 2026-12-08 — f45-uat-round-1: F45 UAT round 1 — Library panel menu, default raw take (denoise switches, manual EXR bake beside image), stills crop in the take, PhotoTemplates folder → DECISIONS/2026-12-08-f45-uat-round-1.md
 - 2026-12-08 — ctest-step-60-minutes: release ctest step limit 45→60 min so MaterialX parity sweeps fit (user) → DECISIONS/2026-12-08-ctest-step-60-minutes.md
 - 2026-12-08 — [F19/F43 UAT: toolbar modes, gallery node naming, USDReference File first](2026-12-08-f19-f43-uat-toolbar-modes-and-node-naming.md) — Particles+VDB in Geometry mode; gallery nodes named by class; File first.
+- 2026-12-08 — [F19 UAT round 4](2026-12-08-f19-uat-round-4.md) — ParticleSolver rename; open in Universal mode; no more UAT; M852/M853 filed.

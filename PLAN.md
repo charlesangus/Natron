@@ -909,6 +909,8 @@ future core work has solid ground to build on.
 | M849 | Photo Edition Build Split | blocked | - |  | E29 |  |  | [M849-photo-edition-build-split.md](PLAN/MILESTONES/M849-photo-edition-build-split.md) |
 | M850 | Look Targets And Name Matching | done | M586 | natron-executor-2 | E27 | F43 |  | [M850-look-targets-and-name-matching.md](PLAN/MILESTONES/M850-look-targets-and-name-matching.md) |
 | M851 | Gate Ctest Sharding | done | - | natron-executor-2 | E2 |  |  | [M851-gate-ctest-sharding.md](PLAN/MILESTONES/M851-gate-ctest-sharding.md) |
+| M852 | Utility Renderer Points | todo | - |  | E19 |  |  | [M852-utility-renderer-points.md](PLAN/MILESTONES/M852-utility-renderer-points.md) |
+| M853 | Camera Shutter And Render Settings Override | todo | - |  | E9 |  |  | [M853-camera-shutter-and-render-settings-override.md](PLAN/MILESTONES/M853-camera-shutter-and-render-settings-override.md) |
 
 # Epics
 

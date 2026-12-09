@@ -79,7 +79,9 @@ endif()
 # tessellates UsdGeom's Cube, Sphere and the like for a delegate such as Cycles that takes only
 # meshes; usdVol for the volumes GeoToUSD and USDToGeo write and read. hf, hd and hdsi also carry
 # the Natron Utility render delegate (Nodes/Scene/Utility/).
-set(NATRON_USD_ENGINE_LIBRARIES usdImagingGL usdImaging hdx hdSt hdsi hd hf hgi hgiGL glf garch hio cameraUtil usdUtils usd sdf usdGeom usdLux usdShade usdSkel usdRender usdVol sdr pcp ar kind plug vt gf tf work trace arch)
+# hdMtlx, usdMtlx and MaterialX's core and format libraries read MaterialX materials into the
+# networks other render delegates take (Nodes/Scene/Mtlx/).
+set(NATRON_USD_ENGINE_LIBRARIES usdImagingGL usdImaging hdx hdSt hdsi hdMtlx usdMtlx hd hf hgi hgiGL glf garch hio cameraUtil usdUtils usd sdf usdGeom usdLux usdShade usdSkel usdRender usdVol sdr pcp ar kind plug vt gf tf work trace arch materialx::MaterialXFormat materialx::MaterialXCore)
 
 # What the viewer's scene view (Gui/SceneViewport) links: the same Storm render as USDRender.
 set(NATRON_USD_GUI_LIBRARIES ${NATRON_USD_ENGINE_LIBRARIES})

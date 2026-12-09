@@ -1,7 +1,7 @@
 # USDRead
 
-Reads a USD file (`.usd`, `.usda`, `.usdc`, `.usdz`) or an Alembic file (`.abc`,
-through USD's Alembic file-format plug-in) as a scene. Its layer sublayers the
+Reads a USD file (`.usd`, `.usda`, `.usdc`, `.usdz`), a MaterialX file (`.mtlx`, its materials under `/MaterialX`; see [MaterialX](MaterialX.md)) or an Alembic file
+(`.abc`, through USD's Alembic file-format plug-in) as a scene. Its layer sublayers the
 file, so prims keep their paths, and carries the file's up axis, meters per unit,
 default prim and time codes per second. Nothing is converted unless a Match
 toggle below is on.

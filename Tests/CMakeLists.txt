@@ -378,6 +378,7 @@ list(APPEND Tests_SOURCES ${Tests_FLOW_SOURCES})
 file(GLOB Tests_SCENE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Scene/*_Test.cpp)
 # Authors the layers of SceneTestEffect.h's stubs, which wmain.cpp registers.
 list(APPEND Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/SceneTestAuthoring.cpp)
+list(APPEND Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/MtlxParity.cpp)
 list(APPEND Tests_SOURCES ${Tests_SCENE_SOURCES})
 # They include OpenUSD's headers, which need the full Python API (see Engine/CMakeLists.txt).
 set_source_files_properties(${Tests_SCENE_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
@@ -399,6 +400,20 @@ target_link_libraries(Tests
         # Its half-float grids need Imath, which the OpenVDB stand-in target does not carry.
         Imath::Imath
 )
+# Scene/MtlxParity.cpp renders MaterialX's own GLSL as the reference the render backends are held
+# to. MaterialX's own config names its targets <Lib>, a Conan build materialx::<Lib>.
+foreach(_natron_mtlx_lib MaterialXRenderGlsl MaterialXGenGlsl MaterialXRender MaterialXGenShader MaterialXFormat MaterialXCore)
+    if(TARGET materialx::${_natron_mtlx_lib})
+        target_link_libraries(Tests PRIVATE materialx::${_natron_mtlx_lib})
+    elseif(TARGET ${_natron_mtlx_lib})
+        target_link_libraries(Tests PRIVATE ${_natron_mtlx_lib})
+    else()
+        message(FATAL_ERROR "MaterialX target ${_natron_mtlx_lib} not found; Tests/Scene/MtlxParity.cpp needs it.")
+    endif()
+endforeach()
+unset(_natron_mtlx_lib)
+# MtlxParity.cpp probes the X display itself, since MaterialX exits the process without one.
+target_link_libraries(Tests PRIVATE ${X11_LIBRARIES})
 natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
 # executable only exports what a linked library happens to reference unless told to.

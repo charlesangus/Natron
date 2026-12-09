@@ -1692,7 +1692,30 @@ namespace {
         // modification times, sdf/layer.h). All of them in one call: ReloadLayers wraps the
         // reloads in one change block (OpenUSD v26.08 sdf/layer.cpp), so each stage recomposes
         // once.
-        const bool reloaded = PXR_NS::SdfLayer::ReloadLayers(fileLayers, false);
+        //
+        // SdfLayer::Reload opens its own change block too (sdf/layer.cpp, _Reload), and the usdMtlx
+        // format reads a file by composing it on an in-memory UsdStage: inside any change block that
+        // stage never sees the prims it defines, DefinePrim fails and the layer comes back empty. So
+        // the .mtlx layers are read into fresh anonymous layers outside every block, then their
+        // content is transferred in. That re-read is unconditional: no modification-time check.
+        std::set<PXR_NS::SdfLayerHandle> others;
+        bool reloaded = true;
+        for (const PXR_NS::SdfLayerHandle& layer : fileLayers) {
+            if (layer && layer->GetFileFormat() && (layer->GetFileFormat()->GetFormatId() == "mtlx")) {
+                layer->UpdateAssetInfo();
+                const PXR_NS::SdfLayerRefPtr fresh = PXR_NS::SdfLayer::OpenAsAnonymous(layer->GetResolvedPath().GetPathString());
+                if (fresh) {
+                    layer->TransferContent(fresh);
+                } else {
+                    reloaded = false;
+                }
+            } else {
+                others.insert(layer);
+            }
+        }
+        if (!others.empty()) {
+            reloaded = PXR_NS::SdfLayer::ReloadLayers(others, false) && reloaded;
+        }
         // Counted even when some layers failed: the others may have reloaded.
         fileLayerReloadCount.fetch_add(1);
 

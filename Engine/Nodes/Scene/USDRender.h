@@ -81,6 +81,7 @@
 
 NATRON_NAMESPACE_ENTER
 
+class MtlxColour;
 class SceneLoadSet;
 
 namespace HydraRender {
@@ -579,12 +580,18 @@ private:
 
     /**
      * @brief Shows what a render that stands left to say: the delegate's errors, else the setup's and
-     * the delegate's warnings, and the device it rendered on when it named one.
+     * the delegate's warnings, else what it rendered only approximately (info), with the device it
+     * rendered on when it named one.
      **/
     void showRenderMessages(const std::string& setupWarning,
                             const std::string& resultWarning,
+                            const std::string& info,
                             const std::string& errors,
                             const std::string& device);
+
+    // The colour the project's MaterialX constants are converted into: its OCIO config and working
+    // space.
+    std::shared_ptr<const MtlxColour> mtlxColour() const WARN_UNUSED_RETURN;
 
     // The Natron Utility device the active settings prim asks for at time and view, Auto without one.
     std::string utilityDevice(double time, ViewIdx view) const;

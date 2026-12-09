@@ -10542,6 +10542,12 @@ SceneViewportRenderer::getBackgroundColor(float rgb[3]) const
 }
 
 void
+SceneViewportRenderer::setMtlxColour(const std::shared_ptr<const MtlxColour>& colour)
+{
+    _imp->progressive->setMtlxColour(colour);
+}
+
+void
 SceneViewportRenderer::setMaxSamples(int samples)
 {
     _imp->maxSamples = std::max(0, samples);
@@ -19189,6 +19195,12 @@ SceneViewport::paintGL()
     _imp->renderer.setRecordDrawnGuides(property("natronSceneRecordGuides").toBool());
     _imp->renderer.setRecordDrawnBoxes(property("natronSceneRecordBoxes").toBool());
     _imp->renderer.setRecordBudget(property("natronSceneRecordBudget").toBool());
+    {
+        // Read at every paint: the project's colour can change without the scene changing.
+        const NodePtr viewed = _imp->sceneNode.lock();
+        const AppInstancePtr app = viewed ? viewed->getApp() : AppInstancePtr();
+        _imp->renderer.setMtlxColour(HydraRender::mtlxColourOf(app ? app->getProject().get() : nullptr));
+    }
     SceneViewportRenderer::RenderStatusEnum status = SceneViewportRenderer::eRenderStatusBusy;
     // Whether this paint shows a Storm frame no paint showed before.
     bool newStormFrame = false;

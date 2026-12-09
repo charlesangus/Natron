@@ -34,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+#include <QtCore/QDebug>
+
 #ifdef emit
 #define NATRON_LIVETEXTURESCENEINDEX_RESTORE_EMIT
 #undef emit
@@ -183,6 +185,22 @@ usdTextureType()
     return token;
 }
 
+// The value type of a MaterialX image node's output, which its id ends with, or empty when type is
+// no MaterialX image node.
+std::string
+materialXImageType(const TfToken& type)
+{
+    const std::string& id = type.GetString();
+    for (const char* prefix : { "ND_image_", "ND_tiledimage_" }) {
+        const std::size_t length = std::strlen(prefix);
+        if (id.compare(0, length, prefix) == 0) {
+            return id.substr(length);
+        }
+    }
+
+    return std::string();
+}
+
 // The parameter naming the file a node of type reads, null for a type that reads none.
 const TfToken*
 fileParameter(const TfToken& type)
@@ -191,16 +209,39 @@ fileParameter(const TfToken& type)
         { usdTextureType(), TfToken("file") },
         { TfToken("cycles_image_texture"), TfToken("filename") },
         { TfToken("cycles_environment_texture"), TfToken("filename") },
+        { TfToken("cycles_mx_hextiledimage"), TfToken("filename") },
+        { TfToken("cycles_mx_hextilednormalmap"), TfToken("filename") },
         { TfToken("ImageMap"), TfToken("texture") },
         { TfToken("ImageNormalMap"), TfToken("tangent_space_normal_texture") },
     };
     const std::map<TfToken, TfToken>::const_iterator found = files.find(type);
+    if (found != files.end()) {
+        return &found->second;
+    }
+    static const TfToken materialXFile("file");
+    if (!materialXImageType(type).empty()) {
+        return &materialXFile;
+    }
 
-    return (found == files.end()) ? nullptr : &found->second;
+    return nullptr;
+}
+
+// The Cycles image nodes whose colour space and alpha are their own sockets, not the
+// sourceColorSpace hdCycles maps from a UsdUVTexture.
+bool
+isCyclesTextureType(const TfToken& type)
+{
+    static const TfToken image("cycles_image_texture");
+    static const TfToken environment("cycles_environment_texture");
+    static const TfToken hexTiledImage("cycles_mx_hextiledimage");
+    static const TfToken hexTiledNormalMap("cycles_mx_hextilednormalmap");
+
+    return type == image || type == environment || type == hexTiledImage || type == hexTiledNormalMap;
 }
 
 VtValue
 missingOutput(const GfVec4f& colour,
+              const TfToken& textureType,
               const TfToken& output)
 {
     static const TfToken rgb("rgb");
@@ -209,6 +250,25 @@ missingOutput(const GfVec4f& colour,
     static const TfToken alpha("alpha");
     static const char* const channels = "rgba";
 
+    const std::string imageType = materialXImageType(textureType);
+    if (!imageType.empty()) {
+        if (output != out) {
+            return VtValue();
+        }
+        if (imageType == "float") {
+            return VtValue(colour[0]);
+        }
+        if (imageType == "vector2") {
+            return VtValue(GfVec2f(colour[0], colour[1]));
+        }
+        if ((imageType == "color4") || (imageType == "vector4")) {
+            return VtValue(colour);
+        }
+        if ((imageType == "color3") || (imageType == "vector3")) {
+            return VtValue(GfVec3f(colour[0], colour[1], colour[2]));
+        }
+        return VtValue();
+    }
     if ((output == rgb) || (output == color) || (output == out)) {
         return VtValue(GfVec3f(colour[0], colour[1], colour[2]));
     }
@@ -225,27 +285,55 @@ missingOutput(const GfVec4f& colour,
     return VtValue();
 }
 
+// Whether input is the encoded tangent-space colour a normal-map node of type decodes: MaterialX's
+// normalmap, Cycles' normal map node, or MoonRay's RgbToNormalMap.
+bool
+isNormalMapColour(const TfToken& type,
+                  const TfToken& input)
+{
+    static const TfToken cyclesNormalMap("cycles_normal_map");
+    static const TfToken rgbToNormalMap("RgbToNormalMap");
+    static const TfToken color("color");
+    static const TfToken rgb("input");
+    static const TfToken in("in");
+    static const std::string materialX("ND_normalmap_");
+
+    if (type == cyclesNormalMap) {
+        return input == color;
+    }
+    if (type == rgbToNormalMap) {
+        return input == rgb;
+    }
+
+    return (input == in) && (type.GetString().compare(0, materialX.size(), materialX) == 0);
+}
+
 void
 replaceWithMissingColour(HdMaterialNetworkInterface* network,
-                         const TfToken& texture)
+                         const TfToken& texture,
+                         bool cycles)
 {
     // A colour has no value meaning "unperturbed" for a normal, so with the texture gone it keeps
-    // the geometry's. An authored fallback on the texture loses to the colour: it signals an error.
+    // the geometry's; a normal map's encoded colour gets the one that decodes to it. An authored
+    // fallback on the texture loses to the colour: it signals an error.
     static const TfToken normalInput("normal");
 
     const GfVec4f colour(kLiveTextureMissingColour[0], kLiveTextureMissingColour[1], kLiveTextureMissingColour[2], kLiveTextureMissingColour[3]);
+    const GfVec4f neutralNormal(0.5f, 0.5f, 1.f, 1.f);
+    const TfToken textureType = network->GetNodeType(texture);
 
     for (const TfToken& node : network->GetNodeNames()) {
         if (node == texture) {
             continue;
         }
+        const TfToken nodeType = network->GetNodeType(node);
         for (const TfToken& input : network->GetNodeInputConnectionNames(node)) {
             const HdMaterialNetworkInterface::InputConnectionVector connections = network->GetNodeInputConnection(node, input);
             HdMaterialNetworkInterface::InputConnectionVector kept;
             VtValue value;
             for (const HdMaterialNetworkInterface::InputConnection& connection : connections) {
                 if (connection.upstreamNodeName == texture) {
-                    value = missingOutput(colour, connection.upstreamOutputName);
+                    value = missingOutput(isNormalMapColour(nodeType, input) ? neutralNormal : colour, textureType, connection.upstreamOutputName);
                 } else {
                     kept.push_back(connection);
                 }
@@ -268,7 +356,21 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
             network->DeleteTerminal(terminal);
         }
     }
-    network->DeleteNode(texture);
+    if (!cycles) {
+        network->DeleteNode(texture);
+
+        return;
+    }
+    // A deleted node stays among the names hdCycles iterates, with no type to create it from: it
+    // reports an error for each. An unconnected value node is one it creates and ignores.
+    static const TfToken valueType("cycles_value");
+    for (const TfToken& input : network->GetNodeInputConnectionNames(texture)) {
+        network->DeleteNodeInputConnection(texture, input);
+    }
+    for (const TfToken& parameter : network->GetAuthoredNodeParameterNames(texture)) {
+        network->DeleteNodeParameter(texture, parameter);
+    }
+    network->SetNodeType(texture, valueType);
 } // replaceWithMissingColour
 
 void
@@ -277,6 +379,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
               bool cycles)
 {
     static const TfToken sourceColorSpace("sourceColorSpace");
+    static const TfToken cyclesColourSpace("colorspace");
     static const TfToken raw("raw");
     // hdCycles hands parameters it does not map to the image node's sockets of the same name.
     static const TfToken alphaType("alpha_type");
@@ -290,6 +393,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
         if (!parameter) {
             continue;
         }
+        const bool native = isCyclesTextureType(type);
         const VtValue file = network->GetNodeParameterValue(node, *parameter);
         // A renderer's own image node can type its file as a string, which the renderer opens as
         // it is, so a string gets the file's path in place of the URI.
@@ -304,8 +408,22 @@ filterNetwork(HdMaterialNetworkInterface* network,
         }
         const LiveTextureBufferConstPtr buffer = holds.get(network->GetMaterialPrimPath(), node, uri);
         if (buffer) {
-            network->SetNodeParameterValue(node, *parameter, text ? VtValue(buffer->getFilePath()) : VtValue(SdfAssetPath(uri, buffer->getFilePath())));
-            if (cycles && (type == usdTextureType())) {
+            const VtValue path = text ? VtValue(buffer->getFilePath()) : VtValue(SdfAssetPath(uri, buffer->getFilePath()));
+            if (!materialXImageType(type).empty()) {
+                // The buffer already holds working-space values, so a colour space authored on the
+                // file would convert them a second time.
+                HdMaterialNetworkInterface::NodeParamData data = network->GetNodeParameterData(node, *parameter);
+                data.value = path;
+                data.colorSpace = TfToken();
+                network->DeleteNodeParameter(node, *parameter);
+                network->SetNodeParameterData(node, *parameter, data);
+            } else {
+                network->SetNodeParameterValue(node, *parameter, path);
+            }
+            if (native) {
+                network->SetNodeParameterValue(node, cyclesColourSpace, VtValue(std::string(raw.GetString())));
+                network->SetNodeParameterValue(node, alphaType, VtValue(std::string(channelPacked.GetString())));
+            } else if (cycles && (type == usdTextureType())) {
                 // Any other space converts from the one it names into Cycles' scene linear, which is
                 // the working space only while that is the configuration's scene_linear role.
                 network->SetNodeParameterValue(node, sourceColorSpace, VtValue(raw));
@@ -314,7 +432,17 @@ filterNetwork(HdMaterialNetworkInterface* network,
                 network->SetNodeParameterValue(node, alphaType, VtValue(channelPacked));
             }
         } else {
-            replaceWithMissingColour(network, node);
+            const LiveTextureStore& store = LiveTextureStore::instance();
+            std::string reason = store.getFailure(uri);
+            if (reason.empty()) {
+                reason = store.getNoRoom(uri);
+            }
+            if (reason.empty()) {
+                reason = store.contains(uri) ? "its image could not be exported to shared memory" : "no such image is in the store";
+            }
+            qWarning().noquote() << "Live texture" << QString::fromStdString(uri) << "read by node" << QString::fromStdString(node.GetString()) << "of material"
+                                 << QString::fromStdString(network->GetMaterialPrimPath().GetString()) << "is missing, so the missing colour is used:" << QString::fromStdString(reason);
+            replaceWithMissingColour(network, node, cycles);
         }
     }
 }

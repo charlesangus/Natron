@@ -50,8 +50,8 @@ struct ShaderTerminal {
 };
 
 /**
- * @brief The Output node's terminals, in port order: surface, displacement and volume for each
- * renderer, then the preview surface.
+ * @brief The Output node's terminals, in port order: surface, displacement and volume for Cycles,
+ * MoonRay and MaterialX, then the preview surface.
  **/
 const std::vector<ShaderTerminal>& shaderOutputTerminals();
 

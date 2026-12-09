@@ -446,6 +446,13 @@ TEST(AiModelRegistry, ResolvesInstalledMissingAndUnknown)
     touch(package / "config.json");
     touch(package / "model_x2.onnx");
     recordInstall(registry, *registry.find("upscale-realplksr-x2"), AiModelFormat::eOnnx);
+    // Installed means every format the model is published in.
+    EXPECT_EQ(registry.resolve("upscale-realplksr-x2").status, AiModelStatus::eMissing);
+    const std::filesystem::path ncnnPackage = models / "upscale-realplksr.ncnn";
+    touch(ncnnPackage / "config.json");
+    touch(ncnnPackage / "model_x2.ncnn.param");
+    touch(ncnnPackage / "model_x2.ncnn.bin");
+    recordInstall(registry, *registry.find("upscale-realplksr-x2"), AiModelFormat::eNcnn);
 
     const AiModelResolution installed = registry.resolve("upscale-realplksr-x2");
     EXPECT_EQ(installed.status, AiModelStatus::eInstalled);

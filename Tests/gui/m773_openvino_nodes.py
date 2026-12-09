@@ -62,6 +62,8 @@ FAILURE_WORDS = ("fail", "error", "cannot", "could not", "unable", "exception", 
 IMAGE_W, IMAGE_H = 128, 96
 OBJECT = (24, 8, 104, 88)
 HOLE = (52, 36, 76, 60)
+# The tool's message is drawn 40 px below the viewport's top; its glyphs stay above this row.
+MESSAGE_BAND_PX = 52
 BRIGHT, DARK = 235, 20
 
 try:
@@ -248,19 +250,21 @@ try:
         require(onnx_installed(model_id), "%s's ONNX package is on disk (%r)" % (model_id, PACKAGES[model_id]["onnx"]["files"]))
     def install_segnext_fixture(model_id):
         """Lays the tiny SegNext fixture out under the real model's id. The published package
-        predates the host-encoded prompt contract, so the segmentation host rejects its decoder."""
-        folder = os.path.join(models_dir(), model_id)
-        os.makedirs(folder, exist_ok=True)
-        config = {"id": model_id, "name": model_id, "task": "mask", "arch": "segnext", "backend": "onnx",
-                  "version": "1.0", "model_card": {"license": "MIT", "training_data_license": "none"},
-                  "attributes": {"input_size": 64, "click_radius": 5}}
-        with open(os.path.join(folder, "config.json"), "w") as f:
-            json.dump(config, f, indent=1)
-        for part in ("encoder", "decoder"):
-            shutil.copyfile(os.path.join(gt.FIXTURES, "ai", "seg-segnext-%s.onnx" % part),
-                            os.path.join(folder, part + ".onnx"))
-        with open(os.path.join(folder, ".installed"), "w") as f:
-            f.write(PACKAGES[model_id]["onnx"]["sha256"] + "\n")
+        predates the host-encoded prompt contract, so the segmentation host rejects its decoder.
+        Both formats are laid out: the model counts as installed only once every format it is
+        published in is."""
+        for fmt, package in PACKAGES[model_id].items():
+            folder = os.path.join(models_dir(), package["package"])
+            os.makedirs(folder, exist_ok=True)
+            config = {"id": model_id, "name": model_id, "task": "mask", "arch": "segnext", "backend": fmt,
+                      "version": "1.0", "model_card": {"license": "MIT", "training_data_license": "none"},
+                      "attributes": {"input_size": 64, "click_radius": 5}}
+            with open(os.path.join(folder, "config.json"), "w") as f:
+                json.dump(config, f, indent=1)
+            for name in package["files"]:
+                shutil.copyfile(os.path.join(gt.FIXTURES, "ai", "seg-segnext-%s" % name), os.path.join(folder, name))
+            with open(os.path.join(folder, ".installed"), "w") as f:
+                f.write(package["sha256"] + "\n")
 
     def gui_widget():
         found = gt.widgets_of("Gui")
@@ -490,13 +494,15 @@ try:
         return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
     def outline_pixels(gl, box, margin=12):
-        """Only the area around the still counts: the tool's messages use the same orange."""
+        """The preview outline's orange (1, 0.7, 0.1) around the still, below the message band. The
+        tool's message is a paler orange (1, 0.8, 0.3) and is drawn over the same area, so a model
+        that never ran only shows that message."""
         img = grab(gl)
         n = 0
-        for y in range(max(0, box[1] - margin), min(img.height(), box[3] + margin + 1), 2):
+        for y in range(max(MESSAGE_BAND_PX, box[1] - margin), min(img.height(), box[3] + margin + 1), 2):
             for x in range(max(0, box[0] - margin), min(img.width(), box[2] + margin + 1), 2):
                 c = img.pixelColor(x, y)
-                if c.red() > 200 and 120 < c.green() < 210 and c.blue() < 90:
+                if c.red() > 230 and 160 < c.green() < 195 and c.blue() < 55:
                     n += 1
         return n
 

@@ -38,7 +38,7 @@ try:
     from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QColor, QImage, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGraphicsView, QListView,
-                                   QListWidget, QMenu, QMessageBox, QWidget)
+                                   QLineEdit, QListWidget, QMenu, QMessageBox, QWidget)
 
     import guitest as gt
     from guitest import check, report, require
@@ -261,7 +261,8 @@ try:
         require(target >= 0 and value(target, TAKE_COUNT) == 0, "img_002 has no take yet")
         select([target])
         yield ("sleep", SETTLE_MS)
-        yield from gt.run_modal(new_take, "PhotoNewTakeDialog", lambda d: d.setTextValue(""))
+        yield from gt.run_modal(new_take, "PhotoNewTakeDialog",
+                                lambda d: d.findChild(QLineEdit, "PhotoNewTakeName").setText(""))
         yield from expect(lambda: "img_002.jpg - main - v001" in title(), "New Take opens the main take v001", title, 30.0)
         check(os.path.exists(os.path.join(photos, "img_002.jpg.v001.ntpz")), "the take's v001 is on disk")
 

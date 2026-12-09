@@ -108,7 +108,7 @@ protected:
         }
         ASSERT_EQ(std::string(), library->catalog->imageIdForPath(library->image, &library->imageId));
         ASSERT_TRUE(library->imageId != 0);
-        ASSERT_EQ(std::string(), createTake(*library->catalog, library->imageId, "", nullptr));
+        ASSERT_EQ(std::string(), createTake(*library->catalog, library->imageId, "", std::string(), nullptr));
     }
 
     static Outcome renderOnce(PhotoThumbnailRenderer& renderer, std::int64_t imageId)

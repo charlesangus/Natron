@@ -86,6 +86,8 @@
 #include "Engine/Photo/PhotoExport.h"
 #include "Engine/Photo/PhotoImport.h"
 #include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Photo/PhotoTemplates.h"
+#include "Engine/Settings.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/PhotoCatalogSubscription.h"
@@ -536,7 +538,7 @@ struct PhotoLibraryPanel::Implementation {
     void openTakeOfTile(const QModelIndex& index);
     void openWrittenTileTake(PhotoCatalog::ItemKind kind, std::int64_t id, const QString& name);
     void newTileTake();
-    void createWrittenTake(std::int64_t imageId, const std::string& takeName);
+    void createWrittenTake(std::int64_t imageId, const std::string& takeName, const std::string& templatePath);
     void openTakeFile(const TakeName& take);
     void pasteDevelop();
     void startPaste(const std::vector<PasteDevelopTarget>& targets);
@@ -2238,7 +2240,7 @@ PhotoLibraryPanel::Implementation::openWrittenTileTake(PhotoCatalog::ItemKind ki
     if (found) {
         openTakeFile(take);
     } else if (kind == PhotoCatalog::ItemKind::eImage) {
-        createWrittenTake(id, std::string());
+        createWrittenTake(id, std::string(), appPTR->getCurrentSettings()->getPhotoDefaultTemplate());
     } else {
         showMessage(tr("The take file of %1 cannot be found.").arg(name));
     }
@@ -2256,35 +2258,65 @@ PhotoLibraryPanel::Implementation::newTileTake()
         return;
     }
     const std::int64_t imageId = index.data(PhotoLibraryModel::ImageIdRole).toLongLong();
-    QInputDialog dialog(panel);
+    QDialog dialog(panel);
     dialog.setObjectName(QStringLiteral("PhotoNewTakeDialog"));
     dialog.setWindowTitle(tr("New Take"));
-    dialog.setLabelText(tr("Take name for %1 (letters, digits, _ and -; empty for the main take):").arg(index.data(PhotoLibraryModel::FileNameRole).toString()));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QLabel* label = new QLabel(tr("Take name for %1 (letters, digits, _ and -; empty for the main take):").arg(index.data(PhotoLibraryModel::FileNameRole).toString()), &dialog);
+    label->setWordWrap(true);
+    layout->addWidget(label);
+    QLineEdit* name = new QLineEdit(&dialog);
+    name->setObjectName(QStringLiteral("PhotoNewTakeName"));
+    layout->addWidget(name);
+    QFormLayout* form = new QFormLayout();
+    QComboBox* startFrom = new QComboBox(&dialog);
+    startFrom->setObjectName(QStringLiteral("PhotoNewTakeTemplate"));
+    startFrom->addItem(tr("Built-in Take"), QString());
+    startFrom->setItemData(0, tr("Camera raw files get the Develop RAW chain and a bake Write; other images are read as they are."), Qt::ToolTipRole);
+    const std::string preferred = appPTR->getCurrentSettings()->getPhotoDefaultTemplate();
+    for (const PhotoTemplate& t : listPhotoTemplates()) {
+        startFrom->addItem(fromStd(t.name), fromStd(t.path));
+        startFrom->setItemData(startFrom->count() - 1, fromStd(t.path), Qt::ToolTipRole);
+        if (!preferred.empty() && t.path == preferred) {
+            startFrom->setCurrentIndex(startFrom->count() - 1);
+        }
+    }
+    startFrom->setToolTip(tr("The project the take starts from: the built-in take, or one saved in %1. Photo Default Template in the "
+                             "Preferences picks the one preselected here.")
+                              .arg(fromStd(photoTemplatesFolder())));
+    form->addRow(tr("Start From:"), startFrom);
+    layout->addLayout(form);
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    name->setFocus();
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    const std::string takeName = dialog.textValue().trimmed().toStdString();
+    const std::string takeName = name->text().trimmed().toStdString();
+    const std::string templatePath = startFrom->currentData().toString().toStdString();
     // The image id only means something in the catalog it was read from, which can be swapped
     // out while pane edits are still being written.
     const std::weak_ptr<PhotoCatalog> origin = catalog;
-    metadata->whenWritten([this, origin, imageId, takeName]() {
+    metadata->whenWritten([this, origin, imageId, takeName, templatePath]() {
         if (!catalog || catalog != origin.lock()) {
             showMessage(tr("The catalog changed before the take was made; no take was created."));
             return;
         }
-        createWrittenTake(imageId, takeName);
+        createWrittenTake(imageId, takeName, templatePath);
     });
 }
 
 void
-PhotoLibraryPanel::Implementation::createWrittenTake(std::int64_t imageId, const std::string& takeName)
+PhotoLibraryPanel::Implementation::createWrittenTake(std::int64_t imageId, const std::string& takeName, const std::string& templatePath)
 {
     if (busy()) {
         succeeded(PhotoCatalog::busyError());
         return;
     }
     TakeName created;
-    if (!succeeded(createTake(*catalog, imageId, takeName, &created))) {
+    if (!succeeded(createTake(*catalog, imageId, takeName, templatePath, &created))) {
         return;
     }
     openTakeFile(created);

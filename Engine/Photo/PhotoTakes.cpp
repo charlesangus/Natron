@@ -705,14 +705,14 @@ createTake(const std::string& imagePath, const std::string& takeName, const std:
 }
 
 std::string
-createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, TakeName* created)
+createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, const std::string& templatePath, TakeName* created)
 {
     std::string imagePath;
     std::string error = catalog.imagePath(imageId, &imagePath);
     if (!error.empty()) {
         return error;
     }
-    error = createTake(imagePath, takeName, appPTR->getCurrentSettings()->getPhotoDefaultTemplate(), created);
+    error = createTake(imagePath, takeName, templatePath, created);
     if (!error.empty()) {
         return error;
     }

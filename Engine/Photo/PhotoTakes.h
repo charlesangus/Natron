@@ -125,10 +125,12 @@ std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePa
 /// open project is untouched. Call from the main thread.
 std::string createTake(const std::string& imagePath, const std::string& takeName, const std::string& templatePath, TakeName* created = nullptr);
 
-/// As above for a catalog image, starting from the Photo Default Template preference, and then
-/// records the take's row (the main take's has an empty name) with latest_version 1. The file stays on disk when the catalog
-/// refuses the row (a rescan finds it).
-std::string createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, TakeName* created = nullptr);
+/// As above for a catalog image, and then records the take's row (the main take's has an empty
+/// name) with latest_version 1. A take made without asking which template to start from passes
+/// Settings::getPhotoDefaultTemplate(). The file stays on disk when the catalog refuses the row
+/// (a rescan finds it).
+std::string createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, const std::string& templatePath,
+                       TakeName* created = nullptr);
 
 /// Whether path is a take's project file for an image that exists beside it: the file name must
 /// parse (TakeName::parse) against the files of its folder, longest image name first. Reads the

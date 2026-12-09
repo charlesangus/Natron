@@ -38,6 +38,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QByteArray>
 #include <QColor>
 #include <QDateTime>
 #include <QDir>
@@ -54,6 +55,7 @@
 #include "Native/RawFixtures.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -62,7 +64,9 @@
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoExport.h"
 #include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Photo/PhotoTemplates.h"
 #include "Engine/Project.h"
+#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_USING
 
@@ -202,14 +206,17 @@ protected:
         return preset;
     }
 
-    static void runJob(PhotoExportJob& job)
+    // usePreference keeps the template the job took from Photo Default Template when it was made.
+    static void runJob(PhotoExportJob& job, bool usePreference = false)
     {
         QEventLoop loop;
         QTimer giveUp;
         giveUp.setSingleShot(true);
         QObject::connect(&job, &PhotoExportJob::finished, &loop, &QEventLoop::quit);
         QObject::connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
-        job.setDefaultTemplate(std::string());
+        if (!usePreference) {
+            job.setDefaultTemplate(std::string());
+        }
         job.start();
         giveUp.start(120000);
         if (!job.isFinished()) {
@@ -764,4 +771,137 @@ TEST_F(PhotoExportFixture, ExportingARawImageNeverWritesItsBake)
         EXPECT_TRUE(exists(file)) << file;
     }
     EXPECT_EQ(std::vector<std::string>(), bakeFilesUnder(folder));
+}
+
+namespace {
+// Points HOME at home until destroyed, so the templates folder is never the user's own. The
+// folder itself outlives the override, for an export that reads a template after it.
+class HomeOverride {
+public:
+    explicit HomeOverride(const QString& home)
+        : _wasSet(qEnvironmentVariableIsSet("HOME"))
+        , _previous(qgetenv("HOME"))
+    {
+        qputenv("HOME", home.toUtf8());
+    }
+
+    ~HomeOverride()
+    {
+        if (_wasSet) {
+            qputenv("HOME", _previous);
+        } else {
+            qunsetenv("HOME");
+        }
+    }
+
+    HomeOverride(const HomeOverride&) = delete;
+    HomeOverride& operator=(const HomeOverride&) = delete;
+
+private:
+    bool _wasSet;
+    QByteArray _previous;
+};
+
+// Leaves the Photo Default Template preference on the built-in take, listed from the real home.
+class PhotoDefaultTemplateRestorer {
+public:
+    PhotoDefaultTemplateRestorer()
+        : _saveSettings(appPTR->getCurrentSettings()->getSaveSettings())
+    {
+        appPTR->getCurrentSettings()->setSaveSettings(false);
+    }
+
+    ~PhotoDefaultTemplateRestorer()
+    {
+        SettingsPtr settings = appPTR->getCurrentSettings();
+        settings->getKnobByNameAndType<KnobChoice>("photoDefaultTemplate")->setValue(0);
+        settings->refreshPhotoTemplates();
+        settings->setSaveSettings(_saveSettings);
+    }
+
+    PhotoDefaultTemplateRestorer(const PhotoDefaultTemplateRestorer&) = delete;
+    PhotoDefaultTemplateRestorer& operator=(const PhotoDefaultTemplateRestorer&) = delete;
+
+private:
+    bool _saveSettings;
+};
+} // namespace
+
+TEST_F(PhotoExportFixture, TakeLessImagesStartFromTheDefaultTemplateChosenNow)
+{
+    PhotoDefaultTemplateRestorer restorer;
+    QTemporaryDir home;
+    ASSERT_TRUE(home.isValid());
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+
+    // The template's only output is a web output 32 pixels on its long edge, where the built-in
+    // take writes one full-size image.
+    std::int64_t source = 0;
+    addImage("Source.png", &source);
+    TakeName sourceTake;
+    ASSERT_EQ(std::string(), createTake(folder + "/Source.png", "", "", &sourceTake));
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), sourceTake, &opened));
+    ASSERT_TRUE(opened != nullptr);
+    NodesList nodes;
+    opened->getProject()->getNodes_recursive(nodes, true);
+    NodePtr web;
+    for (const NodePtr& node : nodes) {
+        if (node->getPluginID() == PLUGINID_NATRON_RENDEROUTPUT) {
+            web = node;
+        }
+    }
+    ASSERT_TRUE(web != nullptr);
+    dynamic_cast<KnobString*>(web->getKnobByName(kRenderOutputParamPurpose).get())->setValue("web");
+    dynamic_cast<KnobBool*>(web->getKnobByName(kRenderOutputParamUseOutputSettings).get())->setValue(true);
+    choice(web, kRenderOutputParamFileType)->setValueFromID("jpg", 0);
+    choice(web, kRenderOutputParamResize)->setValueFromID(kRenderOutputResizeLongEdge, 0);
+    dynamic_cast<KnobInt*>(web->getKnobByName(kRenderOutputParamResizeValue).get())->setValue(32);
+    ASSERT_EQ(std::string(), saveTake(opened));
+
+    std::string templatesFolder;
+    {
+        HomeOverride override(home.path());
+        templatesFolder = photoTemplatesFolder();
+    }
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::copy_file(sourceTake.format(), templatesFolder + "/web.ntpz", ec)) << ec.message();
+
+    std::int64_t bare = 0;
+    addImage("C.png", &bare);
+    std::vector<PhotoExportItem> items;
+    items.push_back(templateItem(folder + "/C.png"));
+
+    SettingsPtr settings = appPTR->getCurrentSettings();
+    KnobChoicePtr knob = settings->getKnobByNameAndType<KnobChoice>("photoDefaultTemplate");
+    ASSERT_TRUE(knob != nullptr);
+
+    std::unique_ptr<PhotoExportJob> throughTemplate;
+    {
+        HomeOverride override(home.path());
+        settings->refreshPhotoTemplates();
+        const int entry = knob->findEntry("web.ntpz", nullptr);
+        ASSERT_TRUE(entry > 0);
+        knob->setValue(entry);
+        throughTemplate.reset(new PhotoExportJob(items, exportSubfolders()));
+    }
+    runJob(*throughTemplate, true);
+    ASSERT_TRUE(throughTemplate->isFinished()) << describe(*throughTemplate);
+    EXPECT_TRUE(throughTemplate->errors().empty()) << describe(*throughTemplate);
+    EXPECT_EQ(std::vector<std::string>(1, folder + "/export/web/C_web.jpg"), throughTemplate->files()) << describe(*throughTemplate);
+    expectImage(folder + "/export/web/C_web.jpg", "jpeg", 32, 16, 8);
+
+    std::unique_ptr<PhotoExportJob> builtIn;
+    {
+        HomeOverride override(home.path());
+        knob->setValue(0);
+        builtIn.reset(new PhotoExportJob(items, exportSubfolders()));
+    }
+    runJob(*builtIn, true);
+    ASSERT_TRUE(builtIn->isFinished()) << describe(*builtIn);
+    EXPECT_TRUE(builtIn->errors().empty()) << describe(*builtIn);
+    EXPECT_EQ(std::vector<std::string>(1, folder + "/export/C.jpg"), builtIn->files()) << describe(*builtIn);
+    expectImage(folder + "/export/C.jpg", "jpeg", 64, 32, 0);
 }

@@ -935,7 +935,7 @@ TEST_F(TakeFixture, ASavedTakeWhoseRecordFailsKeepsItsBakeWrite)
     std::int64_t imageId = 0;
     ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
     ASSERT_TRUE(imageId != 0);
-    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", std::string(), nullptr));
     ASSERT_EQ(std::string(), catalog->close());
     sqlExec(catalogPath, "CREATE TRIGGER refuseTakeInsert BEFORE INSERT ON takes BEGIN SELECT RAISE(ABORT, 'take records refused'); END");
     sqlExec(catalogPath, "CREATE TRIGGER refuseTakeUpdate BEFORE UPDATE ON takes BEGIN SELECT RAISE(ABORT, 'take records refused'); END");
@@ -1027,7 +1027,7 @@ TEST_F(TakeFixture, TakeSavesKeepTheCatalogInStep)
     ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
     ASSERT_TRUE(imageId != 0);
 
-    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", std::string(), nullptr));
     ASSERT_EQ(std::string(), catalog->close());
     sqlExec(catalogPath, "INSERT INTO thumbnails (image_id, take_id, long_edge, data) SELECT image_id, id, 256, x'00' FROM takes WHERE name = ''");
     ASSERT_EQ(std::string(), catalog->open(catalogPath));
@@ -1126,7 +1126,7 @@ TEST_F(TakeFixture, ATakeSavedWhileTheCatalogIsHeldIsRecordedOnceItIsFree)
     std::int64_t imageId = 0;
     ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
     ASSERT_TRUE(imageId != 0);
-    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", std::string(), nullptr));
 
     getApp()->setPhotoCatalog(catalog);
     TakeName mainTake;
@@ -1171,7 +1171,7 @@ TEST_F(TakeFixture, SavesQueuedBehindAHeldCatalogNeverMoveTheVersionBack)
     std::int64_t imageId = 0;
     ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
     ASSERT_TRUE(imageId != 0);
-    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", std::string(), nullptr));
 
     TakeName mainTake;
     ASSERT_TRUE(catalogTakeName(image, "", 1, &mainTake));
@@ -1365,7 +1365,7 @@ TEST_F(PasteFixture, PastesTheGraphAsNewVersionsAndUndoesTheBatch)
     const std::int64_t aId = addImage("a.png");
     const std::int64_t bId = addImage("b.png");
     const std::int64_t cId = addImage("c.png");
-    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", std::string(), nullptr));
     const std::string sourceTake = writeSource(source, overlay);
     ASSERT_TRUE(std::filesystem::exists(sourceTake));
 
@@ -1431,7 +1431,7 @@ TEST_F(PasteFixture, SkipsMissingImagesAndMarksTheOpenTake)
     const std::int64_t aId = addImage("a.png");
     const std::int64_t goneId = addImage("gone.png");
     ASSERT_TRUE(std::filesystem::remove(gone));
-    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", std::string(), nullptr));
     const std::string sourceTake = writeSource(source, overlay);
     ASSERT_EQ(std::string(), catalog->setTakeLatestVersion(sourceId, "", 1));
 
@@ -1571,7 +1571,7 @@ TEST_F(PasteFixture, EachPastedVersionBakesToItsOwnFile)
     addImage("src.png");
     const std::int64_t aId = addImage("a.png");
     const std::int64_t bId = addImage("b.png");
-    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", std::string(), nullptr));
 
     const std::string sourceBake = source + ".v001.develop.exr";
     {
@@ -1664,7 +1664,7 @@ TEST_F(PasteFixture, UndoKeepsAChangedFileAndRestoresTheHighestVersionLeft)
     addImage("src.png");
     const std::int64_t aId = addImage("a.png");
     const std::int64_t bId = addImage("b.png");
-    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", std::string(), nullptr));
     const std::string sourceTake = writeSource(source, overlay);
 
     std::vector<PasteDevelopTarget> targets;
@@ -1703,7 +1703,7 @@ TEST_F(PasteFixture, ATakeTargetAndItsImageArePastedOnce)
     const std::string a = writePng("a.png");
     addImage("src.png");
     const std::int64_t aId = addImage("a.png");
-    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", nullptr));
+    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", std::string(), nullptr));
     std::vector<PhotoCatalog::TakeRow> rows;
     ASSERT_EQ(std::string(), catalog->takesOfImage(aId, &rows));
     ASSERT_EQ(1u, rows.size());

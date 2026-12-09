@@ -914,6 +914,7 @@ future core work has solid ground to build on.
 | M854 | Component Material Across Geo Variants | done | M850 | natron-executor-2 | E27 | F43 |  | [M854-component-material-across-geo-variants.md](PLAN/MILESTONES/M854-component-material-across-geo-variants.md) |
 | M855 | Velocity Motion Blur In Cycles | done | - | natron-executor-2 | E9 |  |  | [M855-velocity-motion-blur-in-cycles.md](PLAN/MILESTONES/M855-velocity-motion-blur-in-cycles.md) |
 | M856 | MoonRay Volume Compression Knob | doing | - | natron-executor-5 | E8 |  |  | [M856-moonray-volume-compression-knob.md](PLAN/MILESTONES/M856-moonray-volume-compression-knob.md) |
+| M857 | MoonRay Deep Abort Timing Flake | todo | - | | E8 |  |  | [M857-moonray-deep-abort-timing-flake.md](PLAN/MILESTONES/M857-moonray-deep-abort-timing-flake.md) |
 
 # Epics
 

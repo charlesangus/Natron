@@ -7563,7 +7563,8 @@ TEST_F(USDTexturePaintTest, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesIn
     const auto expectStoredIsRender = [&](const Stored& stored, const std::string& step) {
         SCOPED_TRACE(step);
         ASSERT_EQ(held.size(), stored.size());
-        appPTR->clearAllCaches();
+        // Not clearAllCaches(), which empties the texture store the next step rewrites in place.
+        appPTR->clearNodeCache();
         const quint64 privateReplays = effect->getDirectPrivateReplayCount();
         for (std::size_t i = 0; i < held.size(); ++i) {
             const ImagePtr image = source.isUdim() ? renderUdimTile(paint, held[i].first) : renderTile(paint);
@@ -7871,6 +7872,8 @@ TEST_F(USDTexturePaintSyncTest, PenUpLandsIdleBeforeItsPagesSync)
     readStored(scene, &before);
     const TexturePaintBase::LiveAdoptStats adoptBefore = TexturePaintBase::getLiveAdoptStats();
     const quint64 replays = scene.effect->getDirectReplayCount();
+    const U64 addressAtPenDown = scene.paint->getEffectInstance()->getHash();
+    EXPECT_EQ(scene.source.contentHash, addressAtPenDown) << "the node is at the stored address when the pen goes down";
 
     TexturePaintBase::setPenUpSyncDelayForTesting(3000);
     stroke(scene, 0);
@@ -7888,10 +7891,14 @@ TEST_F(USDTexturePaintSyncTest, PenUpLandsIdleBeforeItsPagesSync)
     EXPECT_EQ(adoptBefore.refusedNoFinalPaint, adoptAfter.refusedNoFinalPaint);
     EXPECT_EQ(adoptBefore.refusedIncompletePatch, adoptAfter.refusedIncompletePatch);
     EXPECT_EQ(replays, scene.effect->getDirectReplayCount()) << "the pen-up sync landed";
+    EXPECT_EQ(adoptBefore.syncLost, adoptAfter.syncLost);
+    EXPECT_EQ(adoptBefore.syncIncomplete, adoptAfter.syncIncomplete);
+    EXPECT_EQ(adoptBefore.guardBrokenNonPaint, adoptAfter.guardBrokenNonPaint) << TexturePaintBase::getLiveAdoptLastChange();
+    EXPECT_EQ(adoptBefore.guardBrokenStrokes, adoptAfter.guardBrokenStrokes);
     LiveTextureSource now;
     std::string error;
     ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*scene.material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", &now, &error)) << error;
-    EXPECT_EQ(scene.source.contentHash, now.contentHash) << "the stored texture keeps its address";
+    EXPECT_EQ(scene.source.contentHash, now.contentHash) << "the stored texture keeps its address; at pen-down the node was at " << addressAtPenDown << ", it is now at " << scene.paint->getEffectInstance()->getHash();
     Tiles stored;
     readStored(scene, &stored);
     EXPECT_GT(differences(before, stored), 0u) << "the sync wrote the stroke into the stored texture";

@@ -6136,6 +6136,8 @@ struct LiveAdoptCounters {
     std::atomic<quint64> refusedIncompletePatch { 0 };
     std::atomic<quint64> guardBrokenNonPaint { 0 };
     std::atomic<quint64> guardBrokenStrokes { 0 };
+    std::atomic<quint64> syncLost { 0 };
+    std::atomic<quint64> syncIncomplete { 0 };
     std::mutex lastChangeMutex;
     std::string lastChange;
 };
@@ -6194,6 +6196,8 @@ TexturePaintBase::getLiveAdoptStats()
     stats.refusedIncompletePatch = counters.refusedIncompletePatch.load();
     stats.guardBrokenNonPaint = counters.guardBrokenNonPaint.load();
     stats.guardBrokenStrokes = counters.guardBrokenStrokes.load();
+    stats.syncLost = counters.syncLost.load();
+    stats.syncIncomplete = counters.syncIncomplete.load();
 
     return stats;
 }
@@ -7597,6 +7601,7 @@ TexturePaintBase::startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& d
             // The stored textures lack what the pages lack, or what a rewrite skipped: the node
             // moves to an address of its own.
             if (lost || !whole) {
+                ++(lost ? liveAdoptCounters().syncLost : liveAdoptCounters().syncIncomplete);
                 self->forgetLiveTextureAddress();
                 self->incrHashAndEvaluate(true, false);
             }

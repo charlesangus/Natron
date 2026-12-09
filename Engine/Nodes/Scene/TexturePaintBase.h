@@ -447,6 +447,9 @@ public:
         quint64 refusedIncompletePatch = 0;
         quint64 guardBrokenNonPaint = 0;
         quint64 guardBrokenStrokes = 0;
+        // Adopted, then given up by the pen-up sync: a sync that failed, or a rewrite it left incomplete.
+        quint64 syncLost = 0;
+        quint64 syncIncomplete = 0;
     };
 
     static LiveAdoptStats getLiveAdoptStats() WARN_UNUSED_RETURN;

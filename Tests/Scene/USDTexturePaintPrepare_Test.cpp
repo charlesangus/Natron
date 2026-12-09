@@ -48,6 +48,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/GpuTextureBudget.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/Nodes/Scene/USDRead.h"

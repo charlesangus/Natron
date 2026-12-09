@@ -26,7 +26,7 @@ After a knob edit, the overlay remap and prepare jobs should start at once inste
 
 ## Phase 814.1: Measure and choose
 
-- [ ] M814.P1.T1 — Instrument overlay job and render task enqueue-to-start times
+- [x] M814.P1.T1 — Instrument overlay job and render task enqueue-to-start times
   - files: `Engine/OverlayPointMap.cpp` (~1142, ~1251), `Engine/OverlayDrawListMap.cpp` (~522, ~536, ~573, ~801), `Engine/RenderScheduler.cpp` (~537, ~3268-3280), `Engine/PoolParallelFor.h` (~112-120), `Tests/gui/m435_overlays_through_warps.py` or the bench probe fields in `tools/bench/gui`
   - approach: record enqueue and start timestamps per overlay job and per viewer NodeTask, expose them through the existing bench probe fields (no always-on logging cost), and report queue wait by priority class. Instrumentation stays cheap and off unless the probe is enabled.
   - verify: a local ctest of the probe on a synthetic chain render shows nonzero queue waits for priority-0 jobs behind priority-2 tasks; the probe fields appear in the bench output.

@@ -274,6 +274,7 @@ set(Tests_SOURCES
     PluginIdentity_Test.cpp
     ImagePasteBands_Test.cpp
     PoolParallelFor_Test.cpp
+    PoolQueueWait_Test.cpp
     PoolSharing_Test.cpp
     FpTrapGuard_Test.cpp
     PremultAbsence_Test.cpp

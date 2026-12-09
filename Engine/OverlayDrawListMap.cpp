@@ -533,7 +533,7 @@ namespace {
                     batch.swap(q.jobs);
                 }
                 for (std::function<void()>& j : batch) {
-                    QThreadPool::globalInstance()->start(std::move(j));
+                    PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, std::move(j));
                 }
             }
         });

@@ -862,6 +862,18 @@ public:
                              bool keep);
 
     /**
+     * @brief Whether Apply Update turns down its change to the node the comparison shows as
+     * nodeId: a ghost of a node it adds stays out, a live node it removes stays. False when no
+     * update is pending.
+     **/
+    bool isNodeKeptInUpdate(const std::string& nodeId) const;
+
+    // Sets what isNodeKeptInUpdate() answers for the pending update; does nothing without one, or
+    // for a node the update neither adds nor removes.
+    void setNodeKeptInUpdate(const std::string& nodeId,
+                             bool keep);
+
+    /**
      * @brief The report of the last update applied, and the file it was appended to, empty when
      * the project was never saved.
      **/

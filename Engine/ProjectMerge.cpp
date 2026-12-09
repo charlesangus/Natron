@@ -2053,6 +2053,226 @@ namespace {
         });
     }
 
+    struct MergedNode {
+        Serialization::NodeSerialization* node = nullptr;
+        std::string parentId;
+    };
+
+    void
+    collectMerged(const std::list<Serialization::NodeSerializationPtr>& nodes,
+                  const std::string& parentId,
+                  std::map<std::string, MergedNode>* out)
+    {
+        for (const Serialization::NodeSerializationPtr& node : nodes) {
+            if (!node) {
+                continue;
+            }
+            if (!node->id.empty()) {
+                out->emplace(node->id, MergedNode { node.get(), parentId });
+            }
+            collectMerged(node->children, node->id, out);
+        }
+    }
+
+    Serialization::NodeSerializationPtr
+    copyNodeTree(const Serialization::NodeSerialization& node)
+    {
+        Serialization::NodeSerializationPtr copy = std::make_shared<Serialization::NodeSerialization>(node);
+        for (Serialization::NodeSerializationPtr& child : copy->children) {
+            if (child) {
+                child = copyNodeTree(*child);
+            }
+        }
+
+        return copy;
+    }
+
+    void
+    eraseNodes(std::list<Serialization::NodeSerializationPtr>* nodes,
+               const std::set<std::string>& ids)
+    {
+        nodes->remove_if([&ids](const Serialization::NodeSerializationPtr& node) {
+            return node && ids.count(node->id);
+        });
+        for (const Serialization::NodeSerializationPtr& node : *nodes) {
+            if (node) {
+                eraseNodes(&node->children, ids);
+            }
+        }
+    }
+
+    // The source of a node's only connected input, empty when it has none or more than one.
+    std::string
+    onlySource(const Serialization::NodeSerialization& node)
+    {
+        std::string source;
+        int connected = 0;
+        for (const std::pair<const std::string, std::string>& input : node.inputs) {
+            if (!input.second.empty()) {
+                ++connected;
+                source = input.second;
+            }
+        }
+
+        return (connected == 1) ? source : std::string();
+    }
+
+    std::string
+    nextFreeName(const std::set<std::string>& taken,
+                 const std::string& wanted)
+    {
+        std::string prefix = wanted;
+        while (!prefix.empty() && std::isdigit((unsigned char)prefix.back())) {
+            prefix.pop_back();
+        }
+        for (int n = 1;; ++n) {
+            const std::string name = prefix + std::to_string(n);
+            if (!taken.count(name)) {
+                return name;
+            }
+        }
+    }
+
+    // Turns down the node changes of merged that pins names, as NodePins describes.
+    void
+    applyNodePins(const FlatNodes& mineNodes,
+                  const std::string& templateKey,
+                  const NodePins& pins,
+                  Serialization::ProjectSerialization* merged)
+    {
+        if (pins.empty()) {
+            return;
+        }
+        typedef std::pair<std::string, std::string> GroupName;
+        std::map<std::string, MergedNode> nodes;
+        collectMerged(merged->nodes.nodes, std::string(), &nodes);
+
+        std::set<std::string> out;
+        std::map<GroupName, std::string> outByName;
+        for (const std::pair<const std::string, MergedNode>& entry : nodes) {
+            const Serialization::NodeSerialization& node = *entry.second.node;
+            if (!mineNodes.count(entry.first) && node.origin.isSet() && (node.origin.templateKey == templateKey) && pins.leaveOut.count(node.origin.nodeId)) {
+                out.insert(entry.first);
+                outByName[GroupName(entry.second.parentId, node.scriptName)] = entry.first;
+            }
+        }
+        if (!out.empty()) {
+            std::function<std::string(const std::string&, std::set<std::string>*)> bypass;
+            bypass = [&](const std::string& id, std::set<std::string>* seen) -> std::string {
+                if (!seen->insert(id).second) {
+                    return std::string();
+                }
+                const MergedNode& skipped = nodes[id];
+                const std::string source = onlySource(*skipped.node);
+                std::map<GroupName, std::string>::const_iterator further = outByName.find(GroupName(skipped.parentId, source));
+
+                return (source.empty() || (further == outByName.end())) ? source : bypass(further->second, seen);
+            };
+            for (const std::pair<const std::string, MergedNode>& entry : nodes) {
+                if (out.count(entry.first)) {
+                    continue;
+                }
+                std::map<std::string, std::string>& inputs = entry.second.node->inputs;
+                for (std::map<std::string, std::string>::iterator input = inputs.begin(); input != inputs.end();) {
+                    std::map<GroupName, std::string>::const_iterator found = outByName.find(GroupName(entry.second.parentId, input->second));
+                    if (found == outByName.end()) {
+                        ++input;
+                        continue;
+                    }
+                    std::set<std::string> seen;
+                    const std::string source = bypass(found->second, &seen);
+                    if (source.empty()) {
+                        input = inputs.erase(input);
+                    } else {
+                        input->second = source;
+                        ++input;
+                    }
+                }
+            }
+            eraseNodes(&merged->nodes.nodes, out);
+            for (const std::string& id : out) {
+                nodes.erase(id);
+            }
+        }
+
+        std::map<GroupName, std::string> mineByName;
+        for (const std::pair<const std::string, FlatNode>& entry : mineNodes) {
+            mineByName[GroupName(entry.second.parentId, entry.second.node->scriptName)] = entry.first;
+        }
+        struct Kept {
+            std::string id;
+            std::string parentId;
+            std::string liveName;
+            Serialization::NodeSerialization* node;
+        };
+        std::vector<Kept> kept;
+        // Every kept node goes in before any input is mapped, so kept nodes that read from each
+        // other find each other.
+        for (const std::string& id : pins.keep) {
+            FlatNodes::const_iterator mine = mineNodes.find(id);
+            if ((mine == mineNodes.end()) || nodes.count(id)) {
+                continue;
+            }
+            const std::string& parentId = mine->second.parentId;
+            std::list<Serialization::NodeSerializationPtr>* siblings = &merged->nodes.nodes;
+            if (!parentId.empty()) {
+                std::map<std::string, MergedNode>::const_iterator parent = nodes.find(parentId);
+                if (parent == nodes.end()) {
+                    continue;
+                }
+                siblings = &parent->second.node->children;
+            }
+            std::set<std::string> taken;
+            for (const std::pair<const std::string, MergedNode>& entry : nodes) {
+                if (entry.second.parentId == parentId) {
+                    taken.insert(entry.second.node->scriptName);
+                }
+            }
+            const Serialization::NodeSerializationPtr copy = copyNodeTree(*mine->second.node);
+            if (taken.count(copy->scriptName)) {
+                copy->scriptName = nextFreeName(taken, copy->scriptName);
+            }
+            siblings->push_back(copy);
+            nodes[id] = MergedNode { copy.get(), parentId };
+            kept.push_back(Kept { id, parentId, mine->second.node->scriptName, copy.get() });
+        }
+        std::set<std::string> keptIds;
+        for (const Kept& node : kept) {
+            keptIds.insert(node.id);
+            std::map<std::string, std::string>& inputs = node.node->inputs;
+            for (std::map<std::string, std::string>::iterator input = inputs.begin(); input != inputs.end();) {
+                std::map<GroupName, std::string>::const_iterator sourceId = mineByName.find(GroupName(node.parentId, input->second));
+                std::map<std::string, MergedNode>::const_iterator source = (sourceId == mineByName.end()) ? nodes.end() : nodes.find(sourceId->second);
+                if ((source == nodes.end()) || (source->second.parentId != node.parentId)) {
+                    input = inputs.erase(input);
+                } else {
+                    input->second = source->second.node->scriptName;
+                    ++input;
+                }
+            }
+        }
+        for (const Kept& node : kept) {
+            const std::string source = onlySource(*node.node);
+            for (const std::pair<const std::string, MergedNode>& entry : nodes) {
+                FlatNodes::const_iterator reader = mineNodes.find(entry.first);
+                if ((entry.second.parentId != node.parentId) || keptIds.count(entry.first) || (reader == mineNodes.end())) {
+                    continue;
+                }
+                std::map<std::string, std::string>& inputs = entry.second.node->inputs;
+                for (const std::pair<const std::string, std::string>& input : reader->second.node->inputs) {
+                    if (input.second != node.liveName) {
+                        continue;
+                    }
+                    std::map<std::string, std::string>::const_iterator now = inputs.find(input.first);
+                    const std::string current = (now == inputs.end()) ? std::string() : now->second;
+                    if (current.empty() || (!source.empty() && (current == source))) {
+                        inputs[input.first] = node.node->scriptName;
+                    }
+                }
+            }
+        }
+    } // applyNodePins
+
     // The merge of a template version with the live project, worked out but not applied.
     struct PreparedUpdate {
         UpdateStatus status = UpdateStatus::eError;
@@ -2082,7 +2302,8 @@ namespace {
                   const std::string& templateKey,
                   const QString& newPath,
                   bool allowMismatch,
-                  const KnobPins& keepMine = KnobPins())
+                  const KnobPins& keepMine = KnobPins(),
+                  const NodePins& nodePins = NodePins())
     {
         PreparedUpdate prepared;
         const std::list<Serialization::TemplateImportSerialization> imports = project->getTemplateImports();
@@ -2193,6 +2414,8 @@ namespace {
         keepMineDefaultKnobs(mineNodes, prepared.after.nodes.nodes);
         keepMineDefaultKnobs(prepared.before.projectKnobs, &prepared.after.projectKnobs);
         keepPinnedKnobs(mineNodes, keepMine, prepared.after.nodes.nodes);
+        // Before any placing, so no room is made for a node left out.
+        applyNodePins(mineNodes, templateKey, nodePins, &prepared.after);
         const Serialization::ProjectSerialization mapped = theirsAsMine(theirs, plan);
         placeAddedNodes(mapped, plan, mineNodes, &prepared.after);
         const RoomMade room = makeRoom(project, mapped, plan, mineNodes, &prepared.after);
@@ -2260,11 +2483,12 @@ updateFromTemplate(const ProjectPtr& project,
                    const QString& newPath,
                    const OpApplier& applier,
                    bool allowMismatch,
-                   const KnobPins& keepMine)
+                   const KnobPins& keepMine,
+                   const NodePins& nodePins)
 {
     assert(QThread::currentThread() == qApp->thread());
     UpdateResult result;
-    PreparedUpdate prepared = prepareUpdate(project, templateKey, newPath, allowMismatch, keepMine);
+    PreparedUpdate prepared = prepareUpdate(project, templateKey, newPath, allowMismatch, keepMine, nodePins);
     if (prepared.status != UpdateStatus::eUpdated) {
         result.status = prepared.status;
         result.error = prepared.error;
@@ -2346,6 +2570,39 @@ previewUpdate(const ProjectPtr& project,
     preview.conflicts = std::move(prepared.conflicts);
 
     return preview;
+}
+
+std::string
+leaveOutId(const ChangeSummary& summary,
+           const std::string& nodeId)
+{
+    const NodeChange* change = summary.find(nodeId);
+    if (!change || (change->kind != NodeChange::eRemoved) || summary.keptTemplateKey.empty()) {
+        return std::string();
+    }
+    const Serialization::NodeSerialization* node = summary.otherNode(nodeId);
+    if (!node || !node->origin.isSet() || (node->origin.templateKey != summary.keptTemplateKey)) {
+        return std::string();
+    }
+
+    return node->origin.nodeId;
+}
+
+bool
+isTurnedDown(const ChangeSummary& summary,
+             const NodePins& pins,
+             const std::string& nodeId)
+{
+    const NodeChange* change = summary.find(nodeId);
+    if (!change) {
+        return false;
+    }
+    if (change->kind == NodeChange::eAdded) {
+        return pins.keep.count(nodeId) > 0;
+    }
+    const std::string id = leaveOutId(summary, nodeId);
+
+    return !id.empty() && (pins.leaveOut.count(id) > 0);
 }
 
 std::vector<PublishedFile>

@@ -18,8 +18,13 @@ overlap, keeps the artist's Blur2 size, raises no conflict, and shows a report o
 project. The report's Undo Update undoes the update, and the push, in one step and takes its entry out of the
 report file; applying the update again and pressing OK closes the report. Running it again says the
 template is up to date. Update To Target on version 1 previews an update that would remove Blur3,
-tinted red, and clearing it changes nothing. With Blur2 and Blur3 deleted, the same preview draws
-Blur2 as a ghost of a local deletion the update keeps. Pointing the publish folder elsewhere does not rescan the
+tinted red and counted as removed; Use Ours on Blur3 moves it from the removed count to the kept
+one, and clearing the preview changes nothing. Before that, Use Ours on Blur3's ghost in a fresh
+Update to Latest preview fades the ghost, takes it out of the incoming count, and Apply Update
+leaves Blur3 out, which Undo Update reverses. During the first preview, after Escape closes the
+popover Next Change opened, N on the focused widget opens the rename editor on the template member
+Blur1. With Blur2 and Blur3 deleted, the same preview to version 1 draws Blur2 as a ghost of a
+local deletion the update keeps; Use Theirs on it brings Blur2 back and Apply Update keeps it. Pointing the publish folder elsewhere does not rescan the
 versions until Refresh is pressed. Update from File... with other's file warns that it is
 another template, and Cancel leaves the graph as it was. Remove from Template takes Blur3 out of the
 hull, and Add to Template puts it back. Mid, put between Blur1 and Blur2, is in the hull without an
@@ -294,6 +299,74 @@ try:
         yield ("sleep", SETTLE_MS)
         return selected_names()
 
+    def shown_widget(cls, name):
+        """The visible widget of class cls called name, or None: the popover deletes its rows'
+        widgets only once events run."""
+        for w in QApplication.allWidgets():
+            try:
+                if isinstance(w, cls) and w.objectName() == name and w.isVisible():
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def default_cell(name):
+        """Which of the popover row's value cells is highlighted as the pick: "ours", "theirs", or
+        a description of what was found."""
+        ours = shown_widget(QLabel, "mergePopoverOurs_" + name)
+        theirs = shown_widget(QLabel, "mergePopoverTheirs_" + name)
+        if ours is None or theirs is None:
+            return "missing"
+        marked = [side for side, cell in (("ours", ours), ("theirs", theirs)) if cell.property("mergeDefault")]
+        return marked[0] if len(marked) == 1 else repr(marked)
+
+    def open_ghost_popover(index, name, label):
+        """Clicks the change badge of the ghost at index and waits for name's popover."""
+        view = graph_view()
+        require(view is not None, label + ": the node graph is up")
+        badge = app.getDiffGhostBadgeRect(index)
+        require(badge.x2 > badge.x1 and badge.y2 > badge.y1, label + ": the ghost draws a change badge")
+        scene_click(view, QPointF((badge.x1 + badge.x2) / 2.0, (badge.y1 + badge.y2) / 2.0), Qt.LeftButton)
+        QApplication.processEvents()
+        ok = yield ("until", lambda: list(app.getMergePopoverRows())[:1] == [name], POLL_TIMEOUT_S)
+        require(ok, label + ": clicking the ghost's badge opens " + name + "'s popover",
+                "rows %r" % list(app.getMergePopoverRows()))
+
+    def rename_dialog():
+        found = [w for w in gt.widgets_of("EditNodeNameDialog") if w.isVisible()]
+        return hold(found[0]) if found else None
+
+    def rename_on_focus(label, name):
+        """Types N on the widget that has the keyboard focus, as the keyboard does, with name the
+        only selected node, and checks that the rename editor opens on it; Escape then closes it
+        without renaming."""
+        win = main_window()
+        win.activateWindow()
+        yield ("until", lambda: win.isActiveWindow(), 10.0)
+        win = None
+        focus = QApplication.focusWidget()
+        gt.report("NOTE %s: the focus is on %s %r" % (label, gt.class_name(focus) if focus is not None else None,
+                                                       focus.objectName() if focus is not None else None))
+        if not check(focus is not None, label + ": a widget has the keyboard focus"):
+            return
+        send_key(focus, Qt.Key_N)
+        focus = None
+        ok = yield ("until", lambda: rename_dialog() is not None, POLL_TIMEOUT_S)
+        if not check(ok, label + ": N opens the rename editor on " + name):
+            return
+        fields = rename_dialog().findChildren(QLineEdit)
+        check(len(fields) == 1 and fields[0].text() == name, label + ": the rename editor starts from %s (%r)"
+              % (name, [f.text() for f in fields]))
+        fields = None
+        send_key(rename_dialog(), Qt.Key_Escape)
+        ok = yield ("until", lambda: rename_dialog() is None, POLL_TIMEOUT_S)
+        check(ok, label + ": Escape closes the rename editor")
+        check(app.getNode(name) is not None, label + ": Escape leaves " + name + " named as it was")
+
+    def close_popovers():
+        for popover in [w for w in QApplication.allWidgets() if w.objectName() == "MergePopover" and w.isVisible()]:
+            send_key(popover, Qt.Key_Escape)
+
     def apply_update_button():
         """The merge bar's Apply Update button that is shown, or None. Looked up afresh each time
         so no wrapper outlives a yield."""
@@ -311,6 +384,11 @@ try:
         names = ("mergeBarIncomingCount", "mergeBarAddedCount", "mergeBarChangedCount", "mergeBarRemovedCount", "mergeBarKeptCount")
         shown = [label.text() for name in names for label in win.findChildren(QLabel, name) if label.isVisible()]
         return shown or None
+
+    def kept_count():
+        """The number the merge bar shows as kept, or None."""
+        found = [c for c in (merge_bar_counts() or []) if c.endswith(" kept")]
+        return int(found[0].split()[0]) if len(found) == 1 else None
 
     def report_text():
         """The text of the update report window when it is shown, else None."""
@@ -543,13 +621,17 @@ try:
             yield ("sleep", SETTLE_MS)
             rows = list(app.getMergePopoverRows())
             stepped.append(rows[0] if rows else None)
-        report("NOTE Next Change opened %r" % stepped)
+        gt.report("NOTE Next Change opened %r" % stepped)
         check(sorted(n for n in stepped if n) == ["Blur1", "Blur2", "Blur3"],
               "Next Change steps through Blur1's change, Blur2's kept edit and Blur3's ghost, opening each popover (%r)" % stepped)
         for popover in [w for w in QApplication.allWidgets() if w.objectName() == "MergePopover" and w.isVisible()]:
             send_key(popover, Qt.Key_Escape)
         popover = None
         yield ("sleep", SETTLE_MS)
+        app.setSelection([app.getNode("Blur1")])
+        QApplication.processEvents()
+        yield from rename_on_focus("the update preview, after Escape closes Next Change's popover", "Blur1")
+        check(app.hasPendingTemplateUpdate(), "opening and closing the rename editor keeps the update pending")
         app.getNode("Blur2").getParam(SIZE).set(PREVIEW_PICK_SIZE, PREVIEW_PICK_SIZE)
         yield ("sleep", SETTLE_MS)
         check(app.hasPendingTemplateUpdate(), "editing the graph keeps the update pending")
@@ -604,6 +686,49 @@ try:
         check(template_node().getParam("newerVersion").getValue() == v2, "after Undo Update, version 2 is newer again (%r)"
               % template_node().getParam("newerVersion").getValue())
 
+        gt.section("leave out an added node")
+        press("updateToLatest", "Update to Latest to leave Blur3 out")
+        ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
+        require(ok, "Update to Latest previews the update", "status %r" % status_message())
+        yield ("sleep", SETTLE_MS)
+        counts = merge_bar_counts()
+        check(counts is not None and "1 incoming" in counts, "the merge bar counts Blur3, which the update adds, as incoming (%r)" % counts)
+        yield from open_ghost_popover(0, "Blur3", "Blur3's ghost")
+        check(default_cell("node") == "theirs", "Blur3, which the update adds, comes in by default (%s)" % default_cell("node"))
+        button = shown_widget(QPushButton, "mergePopoverUseOurs_node")
+        require(button is not None and button.isEnabled(), "Blur3's ghost offers an enabled Use Ours")
+        button.click()
+        button = None
+        QApplication.processEvents()
+        ok = yield ("until", lambda: [bool(g["leftOut"]) for g in app.getComparisonGhosts()] == [True], POLL_TIMEOUT_S)
+        check(ok, "Use Ours leaves Blur3 out, its ghost drawn faded (%r)" % app.getComparisonGhosts())
+        ok = yield ("until", lambda: "0 incoming" in (merge_bar_counts() or []), POLL_TIMEOUT_S)
+        check(ok, "the merge bar no longer counts Blur3, left out, as incoming (%r)" % merge_bar_counts())
+        ok = yield ("until", lambda: default_cell("node") == "ours", POLL_TIMEOUT_S)
+        check(ok, "the popover highlights Ours as Blur3's pick (%s)" % default_cell("node"))
+        check(app.hasPendingTemplateUpdate(), "leaving Blur3 out keeps the update pending")
+        gt.shot("m646_update_preview_left_out.png")
+        close_popovers()
+        yield ("sleep", SETTLE_MS)
+        button = apply_update_button()
+        require(button is not None, "the merge bar shows Apply Update")
+        button.click()
+        button = None
+        ok = yield ("until", lambda: not app.hasPendingTemplateUpdate() and report_text() is not None, POLL_TIMEOUT_S)
+        require(ok, "Apply Update applies the update with Blur3 left out", "status %r" % status_message())
+        check(app.getNode("Blur3") is None, "Apply Update leaves Blur3 out")
+        check(size_of(app.getNode("Blur1")) == (V2_SIZE, V2_SIZE), "the update still takes version 2's Blur1 size (%r)" % (size_of(app.getNode("Blur1")),))
+        check(source_of(app.getNode("Blur2")) == "Blur1", "Blur2 is still fed by Blur1 (%r)" % source_of(app.getNode("Blur2")))
+        check(template_node().getParam("version").getValue() == 2, "the import is at version 2 (%r)" % template_node().getParam("version").getValue())
+        button = report_button("templateUpdateReportUndo")
+        require(button is not None and button.isEnabled(), "the report's Undo Update is enabled")
+        button.click()
+        button = None
+        ok = yield ("until", lambda: template_node().getParam("version").getValue() == 1 and report_text() is None, POLL_TIMEOUT_S)
+        check(ok, "Undo Update puts the import back at version 1 (%r)" % status_message())
+        check(size_of(app.getNode("Blur1")) != (V2_SIZE, V2_SIZE), "Undo Update gives Blur1 its own size back")
+        check(app.getNode("Blur3") is None, "Undo Update adds no Blur3")
+
         gt.section("update to latest again")
         press("updateToLatest", "Update to Latest after Undo Update")
         ok = yield ("until", lambda: app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
@@ -644,6 +769,23 @@ try:
             yield from explain_preview(("Blur3", LOCAL, "Blur1"))
         check(app.getDiffGhostCount() == 0, "the preview to version 1 adds no node (%d)" % app.getDiffGhostCount())
         gt.shot("m646_update_preview_removes.png")
+        counts = merge_bar_counts()
+        check(counts is not None and "1 removed" in counts, "the merge bar counts Blur3, which the update removes, as removed (%r)" % counts)
+        kept_before = kept_count()
+        require(app.openMergePopover(app.getNode("Blur3")), "open Blur3's merge popover")
+        ok = yield ("until", lambda: list(app.getMergePopoverRows())[:1] == ["Blur3"], POLL_TIMEOUT_S)
+        require(ok, "Blur3's merge popover lists Blur3", "rows %r" % list(app.getMergePopoverRows()))
+        button = shown_widget(QPushButton, "mergePopoverUseOurs_node")
+        require(button is not None and button.isEnabled(), "Blur3's popover offers an enabled Use Ours")
+        button.click()
+        button = None
+        QApplication.processEvents()
+        ok = yield ("until", lambda: "0 removed" in (merge_bar_counts() or []), POLL_TIMEOUT_S)
+        check(ok, "keeping Blur3 takes it out of the removed count (%r)" % merge_bar_counts())
+        check(kept_before is not None and kept_count() == kept_before + 1,
+              "the merge bar counts Blur3, kept, with what the update keeps (%r, was %r)" % (kept_count(), kept_before))
+        close_popovers()
+        yield ("sleep", SETTLE_MS)
         app.clearGraphComparison()
         yield ("sleep", SETTLE_MS)
         check(not app.hasPendingTemplateUpdate(), "clearing the comparison drops the pending update")
@@ -668,9 +810,38 @@ try:
                      "the preview draws Blur2, deleted here and kept deleted by the update, as a kept ghost (%r)" % ghosts):
             yield from explain_preview(("Blur1", LOCAL))
         gt.shot("m646_update_preview_kept_deletion.png")
-        app.clearGraphComparison()
+        gt.report("NOTE counts with Blur2's deletion kept: %r" % merge_bar_counts())
+        yield from open_ghost_popover(0, "Blur2", "Blur2's kept ghost")
+        check(default_cell("node") == "ours", "Blur2 stays deleted by default (%s)" % default_cell("node"))
+        button = shown_widget(QPushButton, "mergePopoverUseTheirs_node")
+        require(button is not None and button.isEnabled(), "Blur2's kept ghost offers an enabled Use Theirs")
+        button.click()
+        button = None
+        QApplication.processEvents()
+        ok = yield ("until", lambda: app.getNode("Blur2") is not None, POLL_TIMEOUT_S)
+        check(ok, "Use Theirs on the kept ghost brings Blur2 back")
+        check(app.hasPendingTemplateUpdate(), "bringing Blur2 back keeps the update pending")
+        ok = yield ("until", lambda: app.getDiffGhostCount() == 0, POLL_TIMEOUT_S)
+        check(ok, "the restored Blur2 is no longer drawn as a ghost (%d)" % app.getDiffGhostCount())
+        gt.report("NOTE counts with Blur2 brought back: %r" % merge_bar_counts())
+        close_popovers()
         yield ("sleep", SETTLE_MS)
-        require(app.saveProjectAs(os.path.join(gt.OUT, "m646_after_deletion.ntpz")), "save the project without Blur2 and Blur3")
+        button = apply_update_button()
+        require(button is not None, "the merge bar shows Apply Update for the target")
+        button.click()
+        button = None
+        ok = yield ("until", lambda: not app.hasPendingTemplateUpdate(), POLL_TIMEOUT_S)
+        require(ok, "Apply Update applies the update to version 1", "status %r" % status_message())
+        yield ("sleep", SETTLE_MS)
+        check(app.getNode("Blur2") is not None and source_of(app.getNode("Blur2")) == "Blur1",
+              "after the update Blur2 is back, fed by Blur1 (%r)" % (source_of(app.getNode("Blur2")) if app.getNode("Blur2") is not None else None))
+        check(app.getNode("Blur3") is None, "version 1 brings no Blur3 back")
+        button = report_button("templateUpdateReportOk")
+        if button is not None:
+            button.click()
+        button = None
+        QApplication.processEvents()
+        require(app.saveProjectAs(os.path.join(gt.OUT, "m646_after_deletion.ntpz")), "save the updated project")
         require(app.resetProject(), "reset the project")
         require(app.loadProject(kept_path) is not None, "reopen the project from before the deletion")
         ok = yield ("until", lambda: template_node() is not None and snapshot() == before, POLL_TIMEOUT_S)

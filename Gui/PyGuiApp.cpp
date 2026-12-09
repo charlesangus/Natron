@@ -1438,12 +1438,14 @@ GuiApp::getComparisonGhosts() const
         PyObject* group = PyUnicode_FromString(parent ? parent->getFullyQualifiedName().c_str() : "");
         PyObject* selected = PyBool_FromLong(ghosts[i].second->getDiffOverlay()->isGhostSelected(change.nodeId));
         PyObject* kept = PyBool_FromLong(getInternalGuiApp()->getGui()->getGraphComparison()->findKept(change.nodeId) == &change);
-        const bool ok = dict && name && nodeId && group && selected && kept && (PyDict_SetItemString(dict, "name", name) == 0) && (PyDict_SetItemString(dict, "nodeId", nodeId) == 0) && (PyDict_SetItemString(dict, "group", group) == 0) && (PyDict_SetItemString(dict, "selected", selected) == 0) && (PyDict_SetItemString(dict, "kept", kept) == 0);
+        PyObject* leftOut = PyBool_FromLong(ghosts[i].second->getDiffOverlay()->isGhostDimmed(change.nodeId));
+        const bool ok = dict && name && nodeId && group && selected && kept && leftOut && (PyDict_SetItemString(dict, "name", name) == 0) && (PyDict_SetItemString(dict, "nodeId", nodeId) == 0) && (PyDict_SetItemString(dict, "group", group) == 0) && (PyDict_SetItemString(dict, "selected", selected) == 0) && (PyDict_SetItemString(dict, "kept", kept) == 0) && (PyDict_SetItemString(dict, "leftOut", leftOut) == 0);
         Py_XDECREF(name);
         Py_XDECREF(nodeId);
         Py_XDECREF(group);
         Py_XDECREF(selected);
         Py_XDECREF(kept);
+        Py_XDECREF(leftOut);
         if (!ok) {
             Py_XDECREF(dict);
             Py_DECREF(list);

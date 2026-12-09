@@ -417,6 +417,20 @@ removeAdded(NodeGraph* graph,
 }
 
 void
+keepInUpdate(NodeGraph* graph,
+             const std::vector<std::string>& nodeIds,
+             bool keep)
+{
+    Gui* gui = graph ? graph->getGui() : 0;
+    if (!gui || !gui->hasPendingTemplateUpdate()) {
+        return;
+    }
+    for (const std::string& id : nodeIds) {
+        gui->setNodeKeptInUpdate(id, keep);
+    }
+}
+
+void
 addMenuActions(QMenu* menu,
                NodeGraph* graph)
 {

@@ -78,6 +78,14 @@ public:
 
     void setGhostSelected(bool selected);
 
+    // Draws the ghost faded, its badge excepted: a node an update adds that the user left out.
+    void setDimmed(bool dimmed);
+
+    bool isDimmed() const
+    {
+        return _dimmed;
+    }
+
     bool isGhostSelected() const
     {
         return _selected;
@@ -100,6 +108,7 @@ private:
     QString _label;
     QColor _color;
     bool _selected;
+    bool _dimmed;
 };
 
 /**
@@ -201,6 +210,9 @@ public:
     {
         return _selectedGhosts.count(nodeId) != 0;
     }
+
+    // Whether the ghost of nodeId is drawn faded; false when it has none.
+    bool isGhostDimmed(const std::string& nodeId) const;
 
     // Ignores IDs without a ghost.
     void setGhostSelection(const std::set<std::string>& nodeIds);

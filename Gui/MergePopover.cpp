@@ -371,6 +371,12 @@ MergePopover::dismiss()
     _nodeId.clear();
     _rows.clear();
     qApp->removeEventFilter(this);
+    // Before hide(): hiding the focus widget hands focus to the next widget in the window's tab
+    // chain, which leaves the graph's keys (N to rename, ...) going elsewhere. The window's own
+    // focus widget also counts while another window, such as the rename editor, is active.
+    if (isAncestorOf(QApplication::focusWidget()) || isAncestorOf(window()->focusWidget())) {
+        _graph->setFocus(Qt::OtherFocusReason);
+    }
     hide();
     // Its buttons are bound to conflicts that may be resolved by the time the popover reopens.
     if (_content) {
@@ -379,9 +385,6 @@ MergePopover::dismiss()
     }
     if (MergeConflictPreview* preview = _graph->getMergePreview()) {
         preview->clear();
-    }
-    if (hasFocus() || isAncestorOf(QApplication::focusWidget())) {
-        _graph->setFocus(Qt::OtherFocusReason);
     }
 }
 
@@ -560,21 +563,27 @@ MergePopover::rebuild()
             if (!row.knob.empty() && (change->kind == ProjectMerge::NodeChange::eChanged)) {
                 addKnobButtons(row, cells, false);
             } else if (change->kind == ProjectMerge::NodeChange::eAdded) {
-                // In an update preview the node is one the update removes; nothing can keep it yet.
+                // In an update preview the node is one the update removes.
                 ++resolvable;
                 cells.ours->setObjectName(QString::fromUtf8("mergePopoverOurs_node"));
                 cells.theirs->setObjectName(QString::fromUtf8("mergePopoverTheirs_node"));
-                markDefaultCell(update ? cells.theirs : cells.ours);
+                markDefaultCell((!update || gui->isNodeKeptInUpdate(nodeId)) ? cells.ours : cells.theirs);
                 QPushButton* ours = addRowButton(grid, cells.line, 3, _content, tr("Use Ours"), QString::fromUtf8("mergePopoverUseOurs_node"),
-                                                 update ? tr("The update removes this node; nothing can keep it yet.")
+                                                 update ? tr("Keep the node, as it is now, when the update is applied.")
                                                         : tr("Keep the node in this graph."));
-                ours->setEnabled(!update);
+                QObject::connect(ours, &QPushButton::clicked, this, [this, nodeId, update]() {
+                    if (update) {
+                        MergePicks::keepInUpdate(_graph, std::vector<std::string>(1, nodeId), true);
+                    }
+                });
                 QPushButton* theirs = addRowButton(grid, cells.line, 4, _content, tr("Use Theirs"), QString::fromUtf8("mergePopoverUseTheirs_node"),
                                                    update ? tr("Remove the node now, as the update would.")
                                                           : tr("Remove the node, which the compared version does not have."));
                 QObject::connect(theirs, &QPushButton::clicked, this, [this, nodeId]() {
+                    const std::vector<std::string> ids(1, nodeId);
+                    MergePicks::keepInUpdate(_graph, ids, false);
                     QString error;
-                    showError(MergePicks::removeAdded(_graph, std::vector<std::string>(1, nodeId), &error) ? QString() : error);
+                    showError(MergePicks::removeAdded(_graph, ids, &error) ? QString() : error);
                 });
             }
         }
@@ -641,19 +650,26 @@ MergePopover::rebuild()
                     }
                 }
             }
-            oursForAll->setEnabled(!pinnable.empty());
-            QObject::connect(oursForAll, &QPushButton::clicked, this, [this, nodeId, pinnable]() {
+            const bool added = change && (change->kind == ProjectMerge::NodeChange::eAdded);
+            const bool keepNode = update && added;
+            oursForAll->setEnabled(!pinnable.empty() || keepNode);
+            QObject::connect(oursForAll, &QPushButton::clicked, this, [this, nodeId, pinnable, keepNode]() {
                 for (const std::string& knobName : pinnable) {
                     _graph->getGui()->setKnobKeptInUpdate(nodeId, knobName, true);
                 }
+                if (keepNode) {
+                    MergePicks::keepInUpdate(_graph, std::vector<std::string>(1, nodeId), true);
+                }
                 rebuild();
             });
-            const bool added = change && (change->kind == ProjectMerge::NodeChange::eAdded);
             theirsForAll->setEnabled(added || changed);
             QObject::connect(theirsForAll, &QPushButton::clicked, this, [this, nodeId, knobNames, added]() {
                 const std::vector<std::string> ids(1, nodeId);
                 for (const std::string& knobName : knobNames) {
                     _graph->getGui()->setKnobKeptInUpdate(nodeId, knobName, false);
+                }
+                if (added) {
+                    MergePicks::keepInUpdate(_graph, ids, false);
                 }
                 QString error;
                 const bool done = added ? MergePicks::removeAdded(_graph, ids, &error) : MergePicks::revert(_graph, ids, &error);
@@ -714,16 +730,23 @@ MergePopover::rebuildGhost()
         QLabel* theirs = addCell(grid, 1, 2, _content, row.theirs, false);
         ours->setObjectName(QString::fromUtf8("mergePopoverOurs_node"));
         theirs->setObjectName(QString::fromUtf8("mergePopoverTheirs_node"));
-        markDefaultCell(incoming ? theirs : ours);
+        markDefaultCell((incoming && !gui->isNodeKeptInUpdate(_nodeId)) ? theirs : ours);
     }
     QPushButton* useOurs = addRowButton(grid, 1, 3, _content, tr("Use Ours"), QString::fromUtf8("mergePopoverUseOurs_node"),
-                                        incoming ? tr("The update adds this node; nothing can keep it out yet.")
+                                        incoming ? tr("Leave the node out when the update is applied.")
                                                  : tr("Leave the node out of this graph."));
-    useOurs->setEnabled(!incoming);
+    const std::vector<std::string> ids(1, _nodeId);
+    QObject::connect(useOurs, &QPushButton::clicked, this, [this, ids, incoming]() {
+        if (incoming) {
+            MergePicks::keepInUpdate(_graph, ids, true);
+        }
+    });
     QPushButton* useTheirs = addRowButton(grid, 1, 4, _content, tr("Use Theirs"), QString::fromUtf8("mergePopoverUseTheirs_node"),
                                           incoming ? tr("Add the node now, as the update would.") : tr("Bring the node back."));
-    const std::vector<std::string> ids(1, _nodeId);
-    QObject::connect(useTheirs, &QPushButton::clicked, this, [this, ids]() {
+    QObject::connect(useTheirs, &QPushButton::clicked, this, [this, ids, incoming]() {
+        if (incoming) {
+            MergePicks::keepInUpdate(_graph, ids, false);
+        }
         QString error;
         showError(MergePicks::restore(_graph, ids, ProjectMerge::SpliceMode::eAsk, &error) ? QString() : error);
     });

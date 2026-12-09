@@ -2739,6 +2739,143 @@ TEST_F(ProjectMergeTest, APreviewKeepsANodeTheArtistDeletedAndCanRestoreIt)
     });
 }
 
+TEST_F(ProjectMergeTest, LeavingOutANodeTheUpdateAddsKeepsItsReaderOnWhatItRead)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveInsertTemplate(dir, 1, &v1, &v2);
+    importChain(v1);
+    const std::string key = project()->getTemplateImports().front().key;
+
+    const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), key, v2);
+    ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
+    std::string ghostId;
+    for (const ProjectMerge::NodeChange& change : preview.summary.nodes) {
+        if ((change.kind == ProjectMerge::NodeChange::eRemoved) && (change.scriptName == "Insert1")) {
+            ghostId = change.nodeId;
+        }
+    }
+    ASSERT_FALSE(ghostId.empty());
+    ProjectMerge::NodePins pins;
+    const std::string leaveOut = ProjectMerge::leaveOutId(preview.summary, ghostId);
+    ASSERT_FALSE(leaveOut.empty());
+    EXPECT_FALSE(ProjectMerge::isTurnedDown(preview.summary, pins, ghostId));
+    pins.leaveOut.insert(leaveOut);
+    EXPECT_TRUE(ProjectMerge::isTurnedDown(preview.summary, pins, ghostId));
+
+    const Serialization::ProjectSerialization before = state();
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), key, v2, ProjectMerge::OpApplier(), false, ProjectMerge::KnobPins(), pins);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    EXPECT_EQ(nodeNamed("Insert1"), nullptr);
+    ASSERT_NE(nodeNamed("Blur2"), nullptr);
+    EXPECT_EQ(nodeNamed("Blur2")->getInput(0), nodeNamed("Blur1"));
+    EXPECT_EQ(nodeNamed("Blur3")->getInput(0), nodeNamed("Blur2"));
+    EXPECT_EQ(ProjectMerge::previewUpdate(project(), key, v2).status, ProjectMerge::UpdateStatus::eUpToDate);
+
+    const Serialization::ProjectSerialization after = state();
+    for (const Serialization::OpResult& undone : applyGraphOps(project(), Serialization::diffSnapshots(after, before))) {
+        EXPECT_TRUE(undone.applied()) << undone.message;
+    }
+    EXPECT_TRUE(Serialization::diffSnapshots(state(), before).empty());
+}
+
+TEST_F(ProjectMergeTest, KeepingANodeTheUpdateRemovesKeepsItWiredIn)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    const std::function<void()> removeBlur2 = [this] {
+        NodePtr blur2 = nodeNamed("Blur2");
+        ASSERT_NE(blur2, nullptr);
+        blur2->destroyNode(true, false);
+        ASSERT_TRUE(nodeNamed("Blur3")->replaceInput(nodeNamed("Blur1"), 0));
+    };
+    saveChainTemplate(dir, removeBlur2, &v1, &v2);
+    importChain(v1);
+    const std::string key = project()->getTemplateImports().front().key;
+    setSize(nodeNamed("Blur2"), 7.);
+    const std::string blur2Id = nodeNamed("Blur2")->getNodeId();
+
+    const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), key, v2);
+    ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
+    const ProjectMerge::NodeChange* removed = preview.summary.find(blur2Id);
+    ASSERT_NE(removed, nullptr);
+    EXPECT_EQ(removed->kind, ProjectMerge::NodeChange::eAdded);
+    ProjectMerge::NodePins pins;
+    EXPECT_FALSE(ProjectMerge::isTurnedDown(preview.summary, pins, blur2Id));
+    pins.keep.insert(blur2Id);
+    EXPECT_TRUE(ProjectMerge::isTurnedDown(preview.summary, pins, blur2Id));
+    EXPECT_TRUE(ProjectMerge::leaveOutId(preview.summary, blur2Id).empty());
+
+    const Serialization::ProjectSerialization before = state();
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), key, v2, ProjectMerge::OpApplier(), false, ProjectMerge::KnobPins(), pins);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    NodePtr blur2 = nodeNamed("Blur2");
+    ASSERT_NE(blur2, nullptr);
+    EXPECT_EQ(blur2->getNodeId(), blur2Id);
+    EXPECT_DOUBLE_EQ(blurSize(blur2)->getValue(0), 7.);
+    EXPECT_EQ(blur2->getInput(0), nodeNamed("Blur1"));
+    EXPECT_EQ(nodeNamed("Blur3")->getInput(0), blur2);
+    blur2.reset();
+
+    const Serialization::ProjectSerialization after = state();
+    for (const Serialization::OpResult& undone : applyGraphOps(project(), Serialization::diffSnapshots(after, before))) {
+        EXPECT_TRUE(undone.applied()) << undone.message;
+    }
+    EXPECT_TRUE(Serialization::diffSnapshots(state(), before).empty());
+}
+
+TEST_F(ProjectMergeTest, TakingTheUpdatesSideOfALocalDeletionBringsTheNodeBackThroughTheUpdate)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QString v1;
+    QString v2;
+    saveChainTemplate(dir, [this] { setSize(nodeNamed("Blur1"), 4.); }, &v1, &v2);
+    importChain(v1);
+    NodePtr blur3 = nodeNamed("Blur3");
+    ASSERT_NE(blur3, nullptr);
+    blur3->destroyNode(true, false);
+    blur3.reset();
+    const std::string key = project()->getTemplateImports().front().key;
+
+    const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), key, v2);
+    ASSERT_EQ(preview.status, ProjectMerge::UpdateStatus::eUpdated) << preview.error.toStdString();
+    std::string deletedId;
+    for (const ProjectMerge::NodeChange& change : preview.summary.kept) {
+        if ((change.kind == ProjectMerge::NodeChange::eRemoved) && (change.scriptName == "Blur3")) {
+            deletedId = change.nodeId;
+        }
+    }
+    ASSERT_FALSE(deletedId.empty()) << describeKept(preview.summary.kept);
+
+    std::vector<Serialization::GraphOp> ops;
+    std::vector<ProjectMerge::PendingSplice> pending;
+    QString error;
+    ASSERT_TRUE(ProjectMerge::restoreOperations(project(), preview.summary, std::vector<std::string>(1, deletedId), ProjectMerge::SpliceMode::eEverywhere, &ops, &pending, &error)) << error.toStdString();
+    bool restored = false;
+    for (const Serialization::OpResult& applied : ProjectMerge::applyAllOrNothing(project(), ops, &restored)) {
+        EXPECT_TRUE(applied.applied()) << applied.message;
+    }
+    EXPECT_EQ(ProjectMerge::recompare(project(), preview.summary).findKept(deletedId), nullptr);
+
+    const Serialization::ProjectSerialization before = state();
+    const ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project(), key, v2);
+    ASSERT_TRUE(result.ok) << result.error.toStdString();
+    EXPECT_DOUBLE_EQ(blurSize(nodeNamed("Blur1"))->getValue(0), 4.);
+    ASSERT_NE(nodeNamed("Blur3"), nullptr);
+    EXPECT_EQ(nodeNamed("Blur3")->getInput(0), nodeNamed("Blur2"));
+
+    const Serialization::ProjectSerialization after = state();
+    for (const Serialization::OpResult& undone : applyGraphOps(project(), Serialization::diffSnapshots(after, before))) {
+        EXPECT_TRUE(undone.applied()) << undone.message;
+    }
+    EXPECT_TRUE(Serialization::diffSnapshots(state(), before).empty());
+}
+
 namespace {
 // Whether node's box shares any area with backdrop's.
 bool

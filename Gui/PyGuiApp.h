@@ -294,8 +294,8 @@ public:
     /**
      * @brief The removed nodes the comparison draws as ghosts, as a list of dicts: "name" (the
      * script name the node had), "nodeId", "group" (the fully qualified name of the group whose
-     * graph draws it, empty for the top level), "selected" and "kept" (a local deletion an update
-     * preview keeps).
+     * graph draws it, empty for the top level), "selected", "kept" (a local deletion an update
+     * preview keeps) and "leftOut" (a node the update adds that the user chose to leave out).
      **/
     PyObject* getComparisonGhosts() const;
 

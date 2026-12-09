@@ -63,6 +63,28 @@ std::vector<Serialization::OpResult> applyAllOrNothing(const ProjectPtr& project
 // Knobs by node ID and knob name.
 typedef std::set<std::pair<std::string, std::string>> KnobPins;
 
+/**
+ * @brief Node changes of an update turned down. leaveOut names nodes the update would add by their
+ * ID in the template version, as their origin records it, since the merge gives each a fresh ID;
+ * keep names live nodes the update would remove.
+ *
+ * A node left out is treated as a local deletion: each node reading from it reads instead from
+ * what it read on its only connected input, followed through other nodes left out, and is left
+ * unconnected when it read from none or from more than one. A node kept stays with its live state;
+ * an input whose source the update removes is disconnected, and a node that read from it in the
+ * live graph reads from it again where the update rewired that input to the kept node's only
+ * source or left it unconnected. A kept node whose name an added node takes gets the next free one.
+ **/
+struct NodePins {
+    std::set<std::string> leaveOut;
+    std::set<std::string> keep;
+
+    bool empty() const
+    {
+        return leaveOut.empty() && keep.empty();
+    }
+};
+
 enum class UpdateStatus {
     // The merge changed the graph or raised conflicts.
     eUpdated,
@@ -100,14 +122,16 @@ struct UpdateResult {
  * (applyAllOrNothing() when it is empty). When one fails, the graph is put back as it was before
  * the update. When all of them apply, the import's base, path and version become theirs, and the
  * project's saved conflicts become the earlier ones still open plus this merge's; when merging the
- * same file again the graph does not change and the status is eUpToDate.
+ * same file again the graph does not change and the status is eUpToDate. The node changes
+ * nodePins names are turned down.
  **/
 UpdateResult updateFromTemplate(const ProjectPtr& project,
                                 const std::string& templateKey,
                                 const QString& newPath,
                                 const OpApplier& applier = OpApplier(),
                                 bool allowMismatch = false,
-                                const KnobPins& keepMine = KnobPins());
+                                const KnobPins& keepMine = KnobPins(),
+                                const NodePins& nodePins = NodePins());
 
 // A published version of a template. date (ISO 8601 UTC) and author are what the file's manifest
 // recorded when it was written, empty when it recorded nothing.
@@ -334,6 +358,21 @@ UpdatePreview previewUpdate(const ProjectPtr& project,
                             const std::string& templateKey,
                             const QString& newPath,
                             bool allowMismatch = false);
+
+/**
+ * @brief For a ghost of an update preview's summary that stands for a node the update adds, the
+ * ID NodePins::leaveOut names it by; empty for any other node.
+ **/
+std::string leaveOutId(const ChangeSummary& summary,
+                       const std::string& nodeId);
+
+/**
+ * @brief Whether pins turn down the change an update preview's summary shows for nodeId: a ghost
+ * of a node the update adds that stays out, or a live node the update removes that stays.
+ **/
+bool isTurnedDown(const ChangeSummary& summary,
+                  const NodePins& pins,
+                  const std::string& nodeId);
 
 /**
  * @brief A readable report of what changed from summary's other snapshot to its live one: the

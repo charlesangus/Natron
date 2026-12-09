@@ -91,6 +91,7 @@ NodeDiffGhostItem::NodeDiffGhostItem(QGraphicsItem* parent,
     , _label(label)
     , _color(color)
     , _selected(false)
+    , _dimmed(false)
 {
     setZValue(kGhostDepth);
     setAcceptedMouseButtons(Qt::NoButton);
@@ -102,6 +103,15 @@ NodeDiffGhostItem::setGhostSelected(bool selected)
 {
     if (_selected != selected) {
         _selected = selected;
+        update();
+    }
+}
+
+void
+NodeDiffGhostItem::setDimmed(bool dimmed)
+{
+    if (_dimmed != dimmed) {
+        _dimmed = dimmed;
         update();
     }
 }
@@ -142,6 +152,10 @@ NodeDiffGhostItem::paint(QPainter* painter,
 {
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
+    const qreal opacity = painter->opacity();
+    if (_dimmed) {
+        painter->setOpacity(opacity * 0.35);
+    }
     QColor fill = _color;
     fill.setAlphaF(0.25);
     QPen outline(_color);
@@ -165,6 +179,7 @@ NodeDiffGhostItem::paint(QPainter* painter,
     painter->setFont(font);
     painter->setPen(_color.lighter(140));
     painter->drawText(_rect, Qt::AlignCenter, _label);
+    painter->setOpacity(opacity);
 
     // The change badge a live node shows, in its colours, so a ghost opens its changes the same way.
     const QRectF badge = badgeRect();
@@ -492,6 +507,18 @@ NodeGraphDiffOverlay::fitTint(NodeGui* gui)
     }
 }
 
+bool
+NodeGraphDiffOverlay::isGhostDimmed(const std::string& nodeId) const
+{
+    for (const NodeDiffGhostItem* ghost : _ghosts) {
+        if (ghost->nodeId() == nodeId) {
+            return ghost->isDimmed();
+        }
+    }
+
+    return false;
+}
+
 void
 NodeGraphDiffOverlay::refresh()
 {
@@ -525,7 +552,12 @@ NodeGraphDiffOverlay::refresh()
         std::map<std::string, const ProjectMerge::NodeChange*>::const_iterator found = changes.find(id);
         if (found != changes.end()) {
             if (found->second->kind == ProjectMerge::NodeChange::eAdded) {
-                tint = update ? eTintRemoved : eTintAdded;
+                // A node the update removes that the user keeps reads as a local edit it keeps.
+                if (!update) {
+                    tint = eTintAdded;
+                } else {
+                    tint = gui->isNodeKeptInUpdate(id) ? eTintLocal : eTintRemoved;
+                }
             } else if (found->second->kind == ProjectMerge::NodeChange::eChanged) {
                 tint = eTintChanged;
             }
@@ -590,8 +622,14 @@ NodeGraphDiffOverlay::refresh()
         ghostRects[change.nodeId] = rect;
         NodeDiffGhostItem* ghost = new NodeDiffGhostItem(_nodeRoot, change.nodeId, rect, QString::fromStdString(change.scriptName), color);
         ghost->setObjectName(QString::fromUtf8("NodeDiffGhostItem"));
+        const bool dimmed = update && gui->isNodeKeptInUpdate(change.nodeId);
+        ghost->setDimmed(dimmed);
         _ghosts.push_back(ghost);
-        ghostChanges.push_back(std::make_pair(&change, color));
+        QColor wire = color;
+        if (dimmed) {
+            wire.setAlphaF(0.35);
+        }
+        ghostChanges.push_back(std::make_pair(&change, wire));
     };
     if (summary) {
         for (const ProjectMerge::NodeChange& change : summary->nodes) {

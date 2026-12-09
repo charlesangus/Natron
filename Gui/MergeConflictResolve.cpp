@@ -274,6 +274,7 @@ updateFromTemplate(Gui* gui,
                    const QString& path,
                    bool allowMismatch,
                    const ProjectMerge::KnobPins& keepMine,
+                   const ProjectMerge::NodePins& nodePins,
                    const QUndoCommand** pushed)
 {
     const ProjectPtr project = gui->getApp()->getProject();
@@ -291,7 +292,7 @@ updateFromTemplate(Gui* gui,
     const ProjectMerge::OpApplier applier = [graph, project, text, command](const std::vector<Serialization::GraphOp>& ops) {
         return ApplyGraphOpsCommand::applyAndRecord(graph, project, ops, text, command);
     };
-    ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project, templateKey, file, applier, allowMismatch, keepMine);
+    ProjectMerge::UpdateResult result = ProjectMerge::updateFromTemplate(project, templateKey, file, applier, allowMismatch, keepMine, nodePins);
     const QUndoCommand* entry = push(gui, command);
     if (pushed) {
         *pushed = entry;

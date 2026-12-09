@@ -300,7 +300,7 @@ Gui::previewTemplateUpdate(const std::string& templateKey,
     }
     switch (preview.status) {
     case ProjectMerge::UpdateStatus::eUpdated:
-        _imp->pendingTemplateUpdate = GuiPrivate::PendingTemplateUpdate { templateKey, path, allowMismatch, preview.summary.source, baseline, ProjectMerge::KnobPins() };
+        _imp->pendingTemplateUpdate = GuiPrivate::PendingTemplateUpdate { templateKey, path, allowMismatch, preview.summary.source, baseline, ProjectMerge::KnobPins(), ProjectMerge::NodePins() };
         setGraphComparison(preview.summary, tr("the update to %1").arg(name));
         if (preview.conflicts.empty()) {
             getApp()->showStatusMessage(tr("Review the update to %1, then Apply Update").arg(name));
@@ -388,6 +388,41 @@ Gui::setKnobKeptInUpdate(const std::string& nodeId,
 }
 
 bool
+Gui::isNodeKeptInUpdate(const std::string& nodeId) const
+{
+    const ProjectMerge::ChangeSummary* summary = getGraphComparison();
+
+    return _imp->pendingTemplateUpdate && summary && ProjectMerge::isTurnedDown(*summary, _imp->pendingTemplateUpdate->keepNodes, nodeId);
+}
+
+void
+Gui::setNodeKeptInUpdate(const std::string& nodeId,
+                         bool keep)
+{
+    const ProjectMerge::ChangeSummary* summary = getGraphComparison();
+    const ProjectMerge::NodeChange* change = summary ? summary->find(nodeId) : 0;
+    if (!_imp->pendingTemplateUpdate || !change) {
+        return;
+    }
+    std::set<std::string>* pins = 0;
+    std::string pin;
+    if (change->kind == ProjectMerge::NodeChange::eAdded) {
+        pins = &_imp->pendingTemplateUpdate->keepNodes.keep;
+        pin = nodeId;
+    } else if (change->kind == ProjectMerge::NodeChange::eRemoved) {
+        pins = &_imp->pendingTemplateUpdate->keepNodes.leaveOut;
+        pin = ProjectMerge::leaveOutId(*summary, nodeId);
+    }
+    if (!pins || pin.empty()) {
+        return;
+    }
+    const bool changed = keep ? pins->insert(pin).second : (pins->erase(pin) > 0);
+    if (changed) {
+        Q_EMIT graphComparisonChanged();
+    }
+}
+
+bool
 Gui::applyTemplateUpdate()
 {
     if (!_imp->pendingTemplateUpdate) {
@@ -407,7 +442,7 @@ Gui::applyTemplateUpdate()
     clearGraphComparison();
 
     const QUndoCommand* pushed = 0;
-    const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, pending.templateKey, pending.path, pending.allowMismatch, pending.keepOurs, &pushed);
+    const ProjectMerge::UpdateResult result = MergeConflictResolve::updateFromTemplate(this, pending.templateKey, pending.path, pending.allowMismatch, pending.keepOurs, pending.keepNodes, &pushed);
     switch (result.status) {
     case ProjectMerge::UpdateStatus::eUpdated:
         if (result.conflicts.empty()) {

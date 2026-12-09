@@ -18,7 +18,9 @@ amount marks nothing, and so does moving Blur4 further on its own: no tint, no g
 popover. Deleting Blur5 draws its ghost beside Blur1's moved position.
 
 Last, N in the node graph opens the rename editor on the selected Blur1, starting from its script
-name; Return renames it, and Edit > Undo gives the old name back.
+name; Return renames it, and Edit > Undo gives the old name back. N, typed on whichever widget has
+the keyboard focus, also opens the editor while a comparison is shown, while Blur1's merge popover
+is open, and after Escape has dismissed that popover, which hands the focus back to the graph.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m104_diff_overlay.py
 """
@@ -41,7 +43,7 @@ RENAMED = "Renamed1"
 try:
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QPushButton
+    from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLineEdit, QMainWindow, QPushButton
 
     import guitest as gt
     from guitest import check, report, require
@@ -128,6 +130,35 @@ try:
     def rename_dialog():
         found = [w for w in gt.widgets_of("EditNodeNameDialog") if w.isVisible()]
         return hold(found[0]) if found else None
+
+    def activate_main_window():
+        """Makes the main window active again once the rename editor, a window of its own, is gone."""
+        win = main_window()
+        win.activateWindow()
+        yield ("until", lambda: win.isActiveWindow() and rename_dialog() is None, 10.0)
+
+    def rename_on_focus(label, node, name):
+        """Types N on the widget that has the keyboard focus, as the keyboard does, and checks that
+        the rename editor opens on node; Escape then closes it without renaming."""
+        yield from activate_main_window()
+        focus = QApplication.focusWidget()
+        report("NOTE %s: the focus is on %s %r" % (label, gt.class_name(focus) if focus is not None else None,
+                                                    focus.objectName() if focus is not None else None))
+        if not check(focus is not None, label + ": a widget has the keyboard focus"):
+            return
+        press(focus, Qt.Key_N)
+        focus = None
+        ok = yield ("until", lambda: rename_dialog() is not None, POLL_TIMEOUT_S)
+        if not check(ok, label + ": N opens the rename editor"):
+            return
+        fields = rename_dialog().findChildren(QLineEdit)
+        check(len(fields) == 1 and fields[0].text() == name, label + ": the rename editor starts from %s (%r)"
+              % (name, [f.text() for f in fields]))
+        fields = None
+        press(rename_dialog(), Qt.Key_Escape)
+        ok = yield ("until", lambda: rename_dialog() is None, POLL_TIMEOUT_S)
+        check(ok, label + ": Escape closes the rename editor")
+        check(node.getScriptName() == name, label + ": Escape leaves the name as it was (%r)" % node.getScriptName())
 
     def bar_compares():
         return str(app.mergeBarMode()) == "comparison"
@@ -368,6 +399,31 @@ try:
         if undo("the rename"):
             ok = yield ("until", lambda: blur1.getScriptName() == "Blur1", POLL_TIMEOUT_S)
             check(ok, "undoing the rename gives back Blur1 (%r)" % blur1.getScriptName())
+
+        require(app.compareWithFile(base), "compare with the base to rename during a comparison")
+        ok = yield ("until", bar_compares, POLL_TIMEOUT_S)
+        require(ok, "the merge bar shows the comparison")
+        app.selectNode(blur1, True)
+        QApplication.processEvents()
+        graph.setFocus()
+        yield from rename_on_focus("during the comparison", blur1, "Blur1")
+        yield from rows_for(blur1)
+        require(popover_rows()[:1] == ["Blur1"], "Blur1's popover is open (%r)" % popover_rows())
+        yield from rename_on_focus("with Blur1's popover open", blur1, "Blur1")
+        yield from activate_main_window()
+        popover = widget(QFrame, "MergePopover", True)
+        require(popover is not None, "Blur1's popover is still shown")
+        press(popover, Qt.Key_Escape)
+        popover = None
+        ok = yield ("until", lambda: len(app.getMergePopoverRows()) == 0, POLL_TIMEOUT_S)
+        require(ok, "Escape dismisses the popover")
+        focus = QApplication.focusWidget()
+        check(focus is not None and gt.class_name(focus) == "NodeGraph",
+              "dismissing the popover gives the focus back to the node graph (%r)" % (gt.class_name(focus) if focus is not None else None))
+        focus = None
+        yield from rename_on_focus("after dismissing the popover", blur1, "Blur1")
+        app.clearGraphComparison()
+        QApplication.processEvents()
 
     gt.run(steps())
 except Exception:

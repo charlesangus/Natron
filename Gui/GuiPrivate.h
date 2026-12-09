@@ -209,6 +209,8 @@ public:
         std::shared_ptr<const Serialization::ProjectSerialization> baseline;
         // The knobs the user chose to keep as they are, whatever the update gives them.
         ProjectMerge::KnobPins keepOurs;
+        // The node changes the user turned down.
+        ProjectMerge::NodePins keepNodes;
     };
     std::optional<PendingTemplateUpdate> pendingTemplateUpdate;
     QPointer<QDialog> templateUpdateReportDialog;

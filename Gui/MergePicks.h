@@ -92,6 +92,15 @@ bool removeAdded(NodeGraph* graph,
                  QString* error);
 
 /**
+ * @brief While the comparison previews a template update, turns down (keep) or takes back the
+ * update's change to each node, which Apply Update then honours: a ghost of a node the update adds
+ * stays out of the graph, a live node it removes stays in it. Nothing changes in the graph now.
+ **/
+void keepInUpdate(NodeGraph* graph,
+                  const std::vector<std::string>& nodeIds,
+                  bool keep);
+
+/**
  * @brief Adds to menu the picks that apply to the selection of graph: Restore and its splice
  * variants for ghosts, kept local deletions included, revertLabel() for changed nodes and kept
  * local edits, and Remove for added nodes. Each acts on the part of the selection it applies to.

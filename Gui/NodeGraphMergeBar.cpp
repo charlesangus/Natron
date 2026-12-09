@@ -362,27 +362,34 @@ NodeGraphMergeBar::refresh()
     _conflictButtons->setVisible(mode == eModeConflicts);
     if (mode == eModeComparison) {
         const ProjectMerge::ChangeSummary* summary = gui->getGraphComparison();
+        // An update preview compares the graph with what the update would make of it, so its
+        // ghosts are what the update adds and its added nodes what the update removes.
+        const bool update = gui->hasPendingTemplateUpdate();
         int added = 0;
         int changed = 0;
         int removed = 0;
+        // Node picks: an incoming node left out is no longer incoming, and a node the update
+        // removes but is kept is drawn and counted with the local changes the update keeps.
+        int keptRemovals = 0;
+        int leftOut = 0;
         for (const ProjectMerge::NodeChange& change : summary->nodes) {
+            const bool turnedDown = update && gui->isNodeKeptInUpdate(change.nodeId);
             if (change.kind == ProjectMerge::NodeChange::eAdded) {
                 ++added;
+                keptRemovals += turnedDown ? 1 : 0;
             } else if (change.kind == ProjectMerge::NodeChange::eRemoved) {
                 ++removed;
+                leftOut += turnedDown ? 1 : 0;
             } else {
                 ++changed;
             }
         }
         const QString description = gui->getGraphComparisonDescription();
-        // An update preview compares the graph with what the update would make of it, so its
-        // ghosts are what the update adds and its added nodes what the update removes.
-        const bool update = gui->hasPendingTemplateUpdate();
         if (update) {
             _compared->setText(tr("Previewing %1").arg(description));
-            _incoming->setText(tr("%1 incoming").arg(removed));
-            _removed->setText(tr("%1 removed").arg(added));
-            _kept->setText(tr("%1 kept").arg(summary->kept.size()));
+            _incoming->setText(tr("%1 incoming").arg(removed - leftOut));
+            _removed->setText(tr("%1 removed").arg(added - keptRemovals));
+            _kept->setText(tr("%1 kept").arg(summary->kept.size() + keptRemovals));
         } else {
             _compared->setText(description.isEmpty() ? tr("Comparing") : tr("Comparing with %1").arg(description));
             _added->setText(tr("%1 added").arg(added));
@@ -390,13 +397,13 @@ NodeGraphMergeBar::refresh()
         }
         _changed->setText(tr("%1 changed").arg(changed));
         _incomingEntry->setVisible(update);
-        _incomingEntry->setToolTip(tr("Nodes the update adds, drawn as blue ghosts."));
+        _incomingEntry->setToolTip(tr("Nodes the update adds, drawn as blue ghosts, less those left out."));
         _addedEntry->setVisible(!update);
         _addedEntry->setToolTip(tr("Nodes added since the compared version, tinted green."));
         _removed->parentWidget()->setToolTip(update ? tr("Nodes the update removes, tinted red.") : tr("Nodes removed since the compared version, drawn as red ghosts."));
         _changed->parentWidget()->setToolTip(update ? tr("Nodes the update changes, tinted amber.") : tr("Nodes changed since the compared version, tinted amber."));
         _keptEntry->setVisible(update);
-        _keptEntry->setToolTip(tr("Local edits the update keeps: changed nodes tinted green, deleted ones drawn as green ghosts."));
+        _keptEntry->setToolTip(tr("Local edits the update keeps: changed nodes tinted green, deleted ones drawn as green ghosts, and nodes the update removes that are kept."));
         _compared->setToolTip(_compared->text());
         _applyUpdate->setVisible(update);
         const std::size_t waiting = gui->getApp()->getProject()->getMergeConflicts().size();

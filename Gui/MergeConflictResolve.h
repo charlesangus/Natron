@@ -96,7 +96,7 @@ std::string importTemplate(Gui* gui,
  * @brief ProjectMerge::updateFromTemplate() on the open project as one undo step, which also puts
  * the import's base and the saved conflicts back. An empty path is the file the import records.
  * A partly applied update is still recorded so it can be undone. The knobs in keepMine keep their
- * live state. When the update raised
+ * live state, and the node changes nodePins names are turned down. When the update raised
  * conflicts, the graph comparison is cleared and the first conflicted node framed. pushed, when
  * given, is set to the undo command recorded, or null when nothing changed.
  **/
@@ -105,6 +105,7 @@ ProjectMerge::UpdateResult updateFromTemplate(Gui* gui,
                                               const QString& path,
                                               bool allowMismatch = false,
                                               const ProjectMerge::KnobPins& keepMine = ProjectMerge::KnobPins(),
+                                              const ProjectMerge::NodePins& nodePins = ProjectMerge::NodePins(),
                                               const QUndoCommand** pushed = nullptr);
 
 /**

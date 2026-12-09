@@ -618,6 +618,10 @@ remap is decided from every probe record written since the wait began, not only 
 last ended, `overlay_warp_remap_drawn_ms` is when the landing pass ended, and
 `overlay_warp_remap_after_jobs_ms` is the drawn time less the jobs' end: a pass logs the jobs that ended
 while it drew, so the land time can precede the last job's end.
+The same passes carry `queue_wait` records, how long thread pool jobs waited between `start()` and a thread picking them up, which the probe
+turns on with itself; `overlay_warp_remap_<class>_queue_wait_count`, `_max_ms` and `_mean_ms` summarise them for the
+classes `overlay` (Mapper prepare and remap jobs), `render_task` (viewer render tasks), `parallel_for` and `handoff`,
+e.g. `overlay_warp_remap_overlay_queue_wait_max_ms`.
 
 ## Utility driver
 

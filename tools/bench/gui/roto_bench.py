@@ -1463,6 +1463,18 @@ try:
                                  for n, a in per_node.items()}
         return out
 
+    def queue_wait_summary(prefix, passes):
+        """How long thread pool jobs waited to start, from the probe's per-pass queue_wait records, per
+        class (overlay, render_task, parallel_for, handoff): <prefix><class>_queue_wait_{count,max_ms,mean_ms}."""
+        out = {}
+        for cls in ("overlay", "render_task", "parallel_for", "handoff"):
+            waits = [r["queue_wait"][cls] for r in passes if cls in r.get("queue_wait", {})]
+            count = sum(w["count"] for w in waits)
+            out[prefix + cls + "_queue_wait_count"] = count
+            out[prefix + cls + "_queue_wait_max_ms"] = round(max([w["max_ms"] for w in waits] or [0.0]), 3)
+            out[prefix + cls + "_queue_wait_mean_ms"] = round(sum(w["sum_ms"] for w in waits) / count, 3) if count else 0.0
+        return out
+
     def overlay_warp_op(sc, nudge):
         """Every shape and point selected; times the overlay passes' mapping on the GUI thread over a
         hover sweep and over unchanged redraws, and the unchanged redraw's frame time. The first mapping
@@ -1591,6 +1603,7 @@ try:
                 rec["overlay_warp_remap_unmapped_passes"] = sum(1 for r in remap if "map_ms" not in r)
                 spread(rec, "overlay_warp_remap_map", map_values(remap))
                 rec.update(job_summary("overlay_warp_remap", remap))
+                rec.update(queue_wait_summary("overlay_warp_remap_", remap))
                 knob.set(base)
                 yield from repaint_until_landed(WARP_LAND_TIMEOUT_S)
             st["record"] = rec

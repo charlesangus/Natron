@@ -42,6 +42,7 @@
 #include <QtGlobal>
 
 #include "Engine/OpenMPThreads.h"
+#include "Engine/PoolQueueWait.h"
 #include "Engine/RectI.h"
 #include "Engine/TLSHolder.h"
 
@@ -112,13 +113,12 @@ parallelForOnGlobalPool(int count,
     // sooner than starting another, but behind those of a more urgent frame.
     const int helperPriority = AppTLS::currentRunnablePriority() + 1;
     const int numHelpers = std::min(count, std::max(1, maxThreads)) - 1;
-    QThreadPool* pool = QThreadPool::globalInstance();
     const std::function<void()> helper = [state]() {
         OpenMPThreadsScope openMPThreads(1);
         PoolParallelForDetail::drain(*state);
     };
     for (int i = 0; i < numHelpers; ++i) {
-        pool->start(helper, helperPriority);
+        PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassParallelFor, helper, helperPriority);
     }
 
     if (numHelpers > 0) {

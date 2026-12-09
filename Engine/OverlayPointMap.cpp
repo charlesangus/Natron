@@ -37,6 +37,7 @@
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
+#include "Engine/PoolQueueWait.h"
 #include "Engine/Transform.h"
 
 NATRON_NAMESPACE_ENTER
@@ -1139,7 +1140,7 @@ OverlayMapChain::prepareInBackground(double time,
         cache.backgroundQueued = true;
     }
     const OverlayMapChain chain = *this;
-    QThreadPool::globalInstance()->start([chain, time, view]() {
+    PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, [chain, time, view]() {
         bool deferred = false;
         // A thread that claimed the chain meanwhile prepares it; nothing is left to do here then.
         (void)chain.prepareOrDefer(time, view, 0, [](const PreparedOverlayMapChainConstPtr&, bool) { }, &deferred);
@@ -1248,7 +1249,7 @@ OverlayMapChain::prepareImpl(double time,
             const bool same = (w.hash == hash) && (w.times == times) && (w.view == (int)view) && (w.orientation == orientation);
             const PreparedOverlayMapChainConstPtr given = same ? result : PreparedOverlayMapChainConstPtr();
             const PreparedFn continuation = std::move(w.then);
-            QThreadPool::globalInstance()->start([continuation, given, same]() { continuation(given, !same); });
+            PoolQueueWait::startOnGlobalPool(PoolQueueWait::eClassOverlay, [continuation, given, same]() { continuation(given, !same); });
         }
     };
     try {

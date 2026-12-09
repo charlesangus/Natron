@@ -34,6 +34,8 @@
 #include <QDebug>
 #include <QFile>
 
+#include "Engine/PoolQueueWait.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -97,6 +99,7 @@ OverlayDrawProbe::start(const QString& logPath)
         s_instance->_glSwitch = eGlSwitchNoDash;
     }
     s_jobsEnabled.store(true);
+    PoolQueueWait::enable(true);
 
     return true;
 }
@@ -106,6 +109,7 @@ OverlayDrawProbe::stop()
 {
     OverlayDrawProbe* probe = s_instance;
     s_jobsEnabled.store(false);
+    PoolQueueWait::enable(false);
     s_instance = nullptr;
 
     delete probe;
@@ -384,6 +388,14 @@ OverlayDrawProbe::notePass(double startMs,
     if (gpuDone) {
         std::fprintf(_log, ", \"gpu_lists_ms\": %.4f, \"gpu_other_ms\": %.4f, \"samples\": %llu", gpuListsMs, gpuOtherMs, gpuSamples);
     }
+    // The pool waits of the jobs that started since the previous pass.
+    std::fprintf(_log, ", \"queue_wait\": {");
+    for (int c = 0; c < PoolQueueWait::eClassCount; ++c) {
+        const PoolQueueWait::Stats w = PoolQueueWait::take((PoolQueueWait::Class)c);
+        std::fprintf(_log, "%s\"%s\": {\"count\": %llu, \"sum_ms\": %.3f, \"max_ms\": %.3f}",
+                     c ? ", " : "", PoolQueueWait::className((PoolQueueWait::Class)c), (unsigned long long)w.count, (double)w.sumUs / 1000., (double)w.maxUs / 1000.);
+    }
+    std::fprintf(_log, "}");
     std::fprintf(_log, ", \"overlays\": [");
     for (std::size_t i = 0; i < _overlays.size(); ++i) {
         const OverlayRecord& o = _overlays[i];

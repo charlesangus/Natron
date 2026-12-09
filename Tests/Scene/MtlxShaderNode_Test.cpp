@@ -213,6 +213,46 @@ public:
     std::vector<UndoCommandPtr> commands;
 };
 
+// Connects a port as the graph's connect command does, so that its undo runs after the undo of
+// what the connection recorded.
+class ConnectPortCommand
+    : public UndoCommand {
+public:
+    ConnectPortCommand(const NodePtr& upstream,
+                       const NodePtr& downstream,
+                       const std::string& port,
+                       int inputNb)
+        : UndoCommand("connect")
+        , _upstream(upstream)
+        , _downstream(downstream)
+        , _port(port)
+        , _inputNb(inputNb)
+    {
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        NodePtr upstream = _upstream.lock();
+        NodePtr downstream = _downstream.lock();
+        if (upstream && downstream) {
+            (void)connectShaderPort(upstream, downstream, _port);
+        }
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        if (NodePtr downstream = _downstream.lock()) {
+            (void)downstream->disconnectInput(_inputNb);
+        }
+    }
+
+private:
+    NodeWPtr _upstream;
+    NodeWPtr _downstream;
+    std::string _port;
+    int _inputNb;
+};
+
 class MtlxShaderNodeTest
     : public BaseTest {
 protected:
@@ -506,10 +546,18 @@ TEST_F(MtlxShaderNodeTest, UndoingTheConnectionThatTypedANodeLeavesItUntyped)
     }
     EXPECT_EQ(std::string("color3"), currentType(add));
     ASSERT_FALSE(_recorder->commands.empty());
+    _recorder->commands.insert(_recorder->commands.begin(), std::make_shared<ConnectPortCommand>(constant, add, "in1", 0));
 
-    undoRecorded();
-    // The connection itself is undone by the command that made it, which the history holds.
-    (void)add->disconnectInput(0);
+    {
+        UndoReplayGuard replaying(getApp());
+        for (std::vector<UndoCommandPtr>::reverse_iterator it = _recorder->commands.rbegin(); it != _recorder->commands.rend(); ++it) {
+            (*it)->undo();
+            if (add->getInput(0)) {
+                EXPECT_EQ(NetworkNode::eConnectionOk, checkShaderConnection(constant, add, "in1")) << "after undoing " << (*it)->getText();
+            }
+        }
+    }
+    EXPECT_FALSE(bool(add->getInput(0)));
     EXPECT_EQ(0, effect->getVariantIndex());
     EXPECT_EQ(0, typeKnob->getValue());
     EXPECT_FALSE(effect->isTypeSet());
@@ -518,6 +566,30 @@ TEST_F(MtlxShaderNodeTest, UndoingTheConnectionThatTypedANodeLeavesItUntyped)
     // Untyped again, the node takes the next connection's type.
     ASSERT_TRUE(connectShaderPort(constant, add, "in1"));
     EXPECT_EQ(std::string("color3"), currentType(add));
+}
+
+TEST_F(MtlxShaderNodeTest, PickingTheCurrentTypeByHandKeepsTheNextConnectionFromRetyping)
+{
+    NodePtr add = create("add");
+    NodePtr constant = createTyped("constant", "color3");
+    ASSERT_TRUE(bool(add));
+    ASSERT_TRUE(bool(constant));
+    MtlxShaderNode* effect = mtlxEffect(add);
+    ASSERT_TRUE(effect != nullptr);
+    KnobChoicePtr typeKnob = typeKnobOf(add);
+    ASSERT_TRUE(typeKnob != nullptr);
+    EXPECT_TRUE(typeKnob->getNotifiesOnReselect());
+    const std::string picked = currentType(add);
+    ASSERT_NE(std::string("color3"), picked);
+    ASSERT_FALSE(effect->isTypeSet());
+
+    // As the panel's menu reports picking the entry already selected.
+    ignore_result(typeKnob->setValue(typeKnob->getValue(), ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL, true));
+    EXPECT_TRUE(effect->isTypeSet());
+
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(constant, add, "in1"));
+    (void)connectShaderPort(constant, add, "in1");
+    EXPECT_EQ(picked, currentType(add));
 }
 
 TEST_F(MtlxShaderNodeTest, ANodeOfAnUnregisteredLibraryLoadsAsAPlaceholderThatKeepsItsValuesAndLinks)

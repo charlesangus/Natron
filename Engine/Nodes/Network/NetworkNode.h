@@ -366,6 +366,27 @@ public:
     KnobIPtr getAttributeKnob(const std::string& attribute) const;
 
     /**
+     * @brief A layout of the node and the attribute knobs made for it, which replaceLayout()
+     * replaces together. Never changed once published.
+     **/
+    struct AttributeKnobs {
+        const NetworkNodeLayout* layout = nullptr;
+        // Attributes of one ramp share a knob.
+        std::map<std::string, KnobIPtr> knobs;
+
+        KnobIPtr knob(const std::string& attribute) const;
+    };
+
+    typedef std::shared_ptr<const AttributeKnobs> AttributeKnobsPtr;
+
+    /**
+     * @brief The layout and its attribute knobs as one snapshot, for a reader on another thread
+     * that walks the attributes and reads their knobs: layout() and getAttributeKnob() read apart
+     * may straddle a layout change. Any thread.
+     **/
+    AttributeKnobsPtr getAttributeKnobs() const;
+
+    /**
      * @brief The fold a new node of layout starts in: Connected when it starts with more than
      * kNetworkNodeFoldPortCount ports, All otherwise. Saved nodes keep their fold whatever their
      * port count becomes.
@@ -553,8 +574,9 @@ private:
 
     void applyPorts(const std::vector<std::string>& ports);
 
-    // Creates the layout's pages that do not exist yet and its attribute knobs.
-    void createAttributeKnobs();
+    // Creates current's pages that do not exist yet and its attribute knobs, then makes current
+    // and the knobs the node's layout and attribute knobs.
+    void createAttributeKnobs(const NetworkNodeLayout& current);
 
     void refreshKnobsEnabled();
 
@@ -577,9 +599,8 @@ private:
     bool _applyingPorts;
     // The node each port was last connected to, not saved.
     std::map<std::string, NodeWPtr> _portUpstreams;
-    // Attributes of one ramp share a knob. Written on the main thread only.
-    std::map<std::string, KnobIWPtr> _attributeKnobs;
-    mutable std::mutex _attributeKnobsMutex;
+    // Written on the main thread only.
+    std::atomic<AttributeKnobsPtr> _attributeKnobs;
     std::vector<KnobIWPtr> _attributeGroups;
     KnobPageWPtr _firstPage;
     // The knobs disabled because a port of theirs is connected; only these are enabled again, so

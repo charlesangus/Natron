@@ -170,10 +170,21 @@ TEST(MtlxManifest, AMultiOutputNodeHasEveryOutput)
     EXPECT_EQ("float", colour->layout.outputs[0].type);
 }
 
+TEST(MtlxManifest, PluginIdsOfNamespacedNodesDoNotCollide)
+{
+    EXPECT_EQ("mtlx_add", mtlxPluginId(std::string(), "add"));
+    EXPECT_NE(mtlxPluginId("foo", "bar"), mtlxPluginId(std::string(), "foo_bar"));
+    EXPECT_NE(mtlxPluginId("foo", "bar_baz"), mtlxPluginId("foo_bar", "baz"));
+}
+
 TEST(MtlxManifest, ACustomLibraryOnTheSearchPathRegistersItsNode)
 {
     const char* const searchPaths = ::getenv("PXR_MTLX_PLUGIN_SEARCH_PATHS");
     if (!searchPaths || std::string(searchPaths).find("manifest-probe") == std::string::npos) {
+        // ctest puts the probe library on the path, so there its absence is a broken setup.
+        if (::getenv("NATRON_TEST_CTEST_TIMEOUT_S")) {
+            FAIL() << "The probe library is not on PXR_MTLX_PLUGIN_SEARCH_PATHS under ctest.";
+        }
         std::cout << "Skipped: the probe library is not on PXR_MTLX_PLUGIN_SEARCH_PATHS; run through ctest -R MtlxManifest.\n";
         return;
     }

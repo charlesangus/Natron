@@ -507,7 +507,9 @@ std::string
 mtlxPluginId(const std::string& nodeNamespace,
              const std::string& node)
 {
-    return std::string(kShaderTargetMaterialX) + "_" + (nodeNamespace.empty() ? std::string() : nodeNamespace + "_") + node;
+    // MaterialX names may hold '_' but never '.', so only '.' keeps a namespace apart from the
+    // node name.
+    return std::string(kShaderTargetMaterialX) + "_" + (nodeNamespace.empty() ? std::string() : nodeNamespace + ".") + node;
 }
 
 bool

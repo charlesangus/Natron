@@ -116,8 +116,13 @@ private:
 
     bool isUntyped() const;
 
-    // Sets the Type knob without marking it chosen by hand.
-    void setTypeInternally(int index);
+    /**
+     * @brief Sets the Type knob without marking it chosen by hand. newLink names the input whose
+     * connection asks for the type, if any: undoing the type change cuts that connection, which
+     * the type it returns to does not take.
+     **/
+    void setTypeInternally(int index,
+                           const std::string& newLink = std::string());
 
     /**
      * @brief Records the change from before to the node's state now in the undo step open on the

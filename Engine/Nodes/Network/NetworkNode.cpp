@@ -419,6 +419,7 @@ NetworkNode::NetworkNode(NodePtr node)
 
     const NetworkNodeLayout* found = plugin ? findLayout(plugin->getPluginID().toStdString()) : nullptr;
     _layout.store(found ? found : &emptyLayout(), std::memory_order_release);
+    _attributeKnobs.store(std::make_shared<const AttributeKnobs>(AttributeKnobs { &layout(), {} }), std::memory_order_release);
     _spec = NodeSpec {
         .id = layout().pluginId,
         .label = layout().label,
@@ -478,12 +479,23 @@ NetworkNode::knobNameOf(const std::string& attribute)
 }
 
 KnobIPtr
+NetworkNode::AttributeKnobs::knob(const std::string& attribute) const
+{
+    const std::map<std::string, KnobIPtr>::const_iterator it = knobs.find(attribute);
+
+    return (it == knobs.end()) ? KnobIPtr() : it->second;
+}
+
+KnobIPtr
 NetworkNode::getAttributeKnob(const std::string& attribute) const
 {
-    std::lock_guard<std::mutex> lock(_attributeKnobsMutex);
-    const std::map<std::string, KnobIWPtr>::const_iterator it = _attributeKnobs.find(attribute);
+    return getAttributeKnobs()->knob(attribute);
+}
 
-    return (it == _attributeKnobs.end()) ? KnobIPtr() : it->second.lock();
+NetworkNode::AttributeKnobsPtr
+NetworkNode::getAttributeKnobs() const
+{
+    return _attributeKnobs.load(std::memory_order_acquire);
 }
 
 NodePtr
@@ -493,9 +505,8 @@ NetworkNode::sourceThroughDots(const NodePtr& node)
 }
 
 void
-NetworkNode::createAttributeKnobs()
+NetworkNode::createAttributeKnobs(const NetworkNodeLayout& current)
 {
-    const NetworkNodeLayout& current = layout();
     std::map<std::string, KnobPagePtr> pages;
     std::map<std::pair<std::string, std::string>, KnobGroupPtr> groups;
     KnobPagePtr firstPage = _firstPage.lock();
@@ -555,16 +566,14 @@ NetworkNode::createAttributeKnobs()
         created[attribute.name] = knob;
     }
 
-    std::lock_guard<std::mutex> lock(_attributeKnobsMutex);
-    for (const auto& entry : created) {
-        _attributeKnobs[entry.first] = entry.second;
-    }
+    _layout.store(&current, std::memory_order_release);
+    _attributeKnobs.store(std::make_shared<const AttributeKnobs>(AttributeKnobs { &current, std::move(created) }), std::memory_order_release);
 }
 
 void
 NetworkNode::initializeKnobs()
 {
-    createAttributeKnobs();
+    createAttributeKnobs(layout());
     KnobPagePtr firstPage = _firstPage.lock();
 
     KnobStringPtr ports = createKnob<KnobString>(tr("Ports").toStdString());
@@ -875,17 +884,10 @@ NetworkNode::replaceLayout(const NetworkNodeLayout& next)
         }
     }
 
-    std::map<std::string, KnobIPtr> previous;
-    {
-        std::lock_guard<std::mutex> lock(_attributeKnobsMutex);
-        for (const auto& entry : _attributeKnobs) {
-            if (KnobIPtr knob = entry.second.lock()) {
-                previous[entry.first] = knob;
-            }
-        }
-        _attributeKnobs.clear();
-    }
-    // Children go first: deleting a group deletes its remaining children with their GUI at once.
+    // Readers keep the previous layout and its knobs, deleted or not, until next's are made.
+    std::map<std::string, KnobIPtr> previous = getAttributeKnobs()->knobs;
+    // Deleting a group also deletes the children it still has, with their GUI. The attribute
+    // knobs go first, without theirs, so that the groups are empty by then.
     std::set<KnobI*> deleted;
     for (const auto& entry : previous) {
         if (deleted.insert(entry.second.get()).second) {
@@ -900,8 +902,7 @@ NetworkNode::replaceLayout(const NetworkNodeLayout& next)
     }
     _attributeGroups.clear();
 
-    _layout.store(&next, std::memory_order_release);
-    createAttributeKnobs();
+    createAttributeKnobs(next);
 
     const std::vector<std::string> sanitized = sanitizePorts(ports);
     if (sanitized == oldPorts) {
@@ -989,8 +990,9 @@ NetworkNode::refreshKnobsEnabled()
     }
     std::map<KnobI*, KnobIPtr> knobs;
     std::set<KnobI*> driven;
-    for (const auto& entry : _attributeKnobs) {
-        KnobIPtr knob = entry.second.lock();
+    const AttributeKnobsPtr attributeKnobs = getAttributeKnobs();
+    for (const auto& entry : attributeKnobs->knobs) {
+        const KnobIPtr& knob = entry.second;
         if (!knob) {
             continue;
         }
@@ -1071,9 +1073,10 @@ NetworkNode::onKnobsLoaded()
     pruneInputOutputs();
     // The loader restores the saved enabled states, which only record which ports were connected
     // then; refreshKnobsEnabled() disables the knobs of the ports connected now.
-    for (const auto& entry : _attributeKnobs) {
-        if (KnobIPtr knob = entry.second.lock()) {
-            enableUnlinkedDimensions(knob.get());
+    const AttributeKnobsPtr attributeKnobs = getAttributeKnobs();
+    for (const auto& entry : attributeKnobs->knobs) {
+        if (entry.second) {
+            enableUnlinkedDimensions(entry.second.get());
         }
     }
     _disabledKnobs.clear();

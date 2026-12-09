@@ -289,6 +289,8 @@ MtlxShaderNode::initializeKnobs()
     (void)type->populateChoices(options);
     type->setDefaultValue(0);
     type->setAnimationEnabled(false);
+    // Re-picking the current type in the panel then reaches knobChanged, which marks it set.
+    type->setNotifiesOnReselect(true);
     type->setSecret(options.size() < 2);
     KnobPagePtr page = getFirstPage();
     if (page) {
@@ -368,13 +370,16 @@ MtlxShaderNode::followPipeInput(const PortDescriptor& input,
 }
 
 void
-MtlxShaderNode::setTypeInternally(int index)
+MtlxShaderNode::setTypeInternally(int index,
+                                  const std::string& newLink)
 {
     KnobChoicePtr type = _typeKnob.lock();
     const UndoRecorderPtr recorder = recordingUndoRecorder();
     TypeState before;
     if (recorder) {
         before = captureTypeState();
+        before.inputs.erase(std::remove_if(before.inputs.begin(), before.inputs.end(), [&newLink](const TypeState::Input& link) { return link.label == newLink; }),
+                            before.inputs.end());
     }
 
     _settingType = true;
@@ -423,7 +428,8 @@ MtlxShaderNode::knobChanged(KnobI* k,
         // Restoring the default makes the node untyped again, so that a connection types it.
         if (reason == eValueChangedReasonRestoreDefault) {
             typeSet->setValue(false);
-        } else if (index != getVariantIndex()) {
+        } else if ((reason == eValueChangedReasonUserEdited) || (index != getVariantIndex())) {
+            // Re-picking the current type by hand also keeps the next connection from retyping.
             typeSet->setValue(true);
         }
     }
@@ -515,7 +521,7 @@ MtlxShaderNode::onPortConnected(int inputNb)
         }
     }
     if (best >= 0) {
-        setTypeInternally(best);
+        setTypeInternally(best, label);
     }
 }
 

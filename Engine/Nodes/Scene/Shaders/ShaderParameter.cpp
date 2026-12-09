@@ -51,13 +51,15 @@ const int kTypeCount = (int)ShaderParameterType::Filename + 1;
 
 OutputPortDescriptor
 valueOutput(const char* type,
-            PortTypeClass typeClass)
+            PortTypeClass typeClass,
+            const std::vector<std::string>& targets = std::vector<std::string>())
 {
     OutputPortDescriptor output;
 
     output.name = "value";
     output.type = type;
     output.typeClass = typeClass;
+    output.targets = targets;
 
     return output;
 }
@@ -74,12 +76,13 @@ outputsOf(ShaderParameterType type)
         { valueOutput("vector", PortTypeClass::Vector3) },
         { valueOutput("color", PortTypeClass::Color) },
         { valueOutput("string", PortTypeClass::String) },
-        // MaterialX spells these types out, and has no conversions between them.
-        { valueOutput("boolean", PortTypeClass::Custom) },
-        { valueOutput("color4", PortTypeClass::Custom) },
-        { valueOutput("vector2", PortTypeClass::Custom) },
-        { valueOutput("vector4", PortTypeClass::Custom) },
-        { valueOutput("filename", PortTypeClass::String) },
+        // MaterialX spells these types out, and has no conversions between them. Other renderers
+        // may share a spelling, such as Cycles' boolean, but read these as their own types.
+        { valueOutput("boolean", PortTypeClass::Custom, { kShaderTargetMaterialX }) },
+        { valueOutput("color4", PortTypeClass::Custom, { kShaderTargetMaterialX }) },
+        { valueOutput("vector2", PortTypeClass::Custom, { kShaderTargetMaterialX }) },
+        { valueOutput("vector4", PortTypeClass::Custom, { kShaderTargetMaterialX }) },
+        { valueOutput("filename", PortTypeClass::String, { kShaderTargetMaterialX }) },
     };
 
     return outputs[std::max(0, std::min(kTypeCount - 1, (int)type))];

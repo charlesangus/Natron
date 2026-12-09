@@ -545,25 +545,28 @@ private:
         }
         _shaders[key] = *shader;
 
+        // One snapshot: a layout change on the main thread may replace the attributes and their knobs
+        // while this runs.
+        const NetworkNode::AttributeKnobsPtr knobs = network.getAttributeKnobs();
         // The attributes an image read sets, which their knobs then leave alone.
         std::set<std::string> settled;
-        for (const NetworkAttribute& attribute : network.layout().attributes) {
+        for (const NetworkAttribute& attribute : knobs->layout->attributes) {
             if (attribute.image && imageTexture(node, network, attribute, NULL)) {
                 for (const std::pair<std::string, std::string>& setting : attribute.imageSettings) {
                     settled.insert(setting.first);
                 }
             }
         }
-        for (const NetworkAttribute& attribute : network.layout().attributes) {
+        for (const NetworkAttribute& attribute : knobs->layout->attributes) {
             if (settled.count(attribute.name)) {
                 continue;
             }
             if (attribute.image) {
                 bool authored = false;
-                if (!authorImage(node, network, attribute, name, *shader, &authored, errorMessage)) {
+                if (!authorImage(node, network, *knobs, attribute, name, *shader, &authored, errorMessage)) {
                     return false;
                 }
-                if (!authored && !authorKnob(network, attribute, name, *shader, errorMessage)) {
+                if (!authored && !authorKnob(*knobs, attribute, name, *shader, errorMessage)) {
                     return false;
                 }
                 continue;
@@ -601,10 +604,10 @@ private:
                 }
             }
             bool promoted = false;
-            if (!authorPromoted(network, attribute, name, *shader, &promoted, errorMessage)) {
+            if (!authorPromoted(*knobs, attribute, name, *shader, &promoted, errorMessage)) {
                 return false;
             }
-            if (!promoted && !authorKnob(network, attribute, name, *shader, errorMessage)) {
+            if (!promoted && !authorKnob(*knobs, attribute, name, *shader, errorMessage)) {
                 return false;
             }
         }
@@ -649,6 +652,7 @@ private:
 
     bool authorImage(const NodePtr& node,
                      const NetworkNode& network,
+                     const NetworkNode::AttributeKnobs& knobs,
                      const NetworkAttribute& attribute,
                      const std::string& nodeName,
                      PXR_NS::UsdShadeShader shader,
@@ -677,7 +681,9 @@ private:
             return false;
         }
         for (const std::pair<std::string, std::string>& setting : attribute.imageSettings) {
-            const NetworkAttribute* settingAttribute = findAttribute(network, setting.first);
+            const std::vector<NetworkAttribute>& attributes = knobs.layout->attributes;
+            const std::vector<NetworkAttribute>::const_iterator found = std::find_if(attributes.begin(), attributes.end(), [&setting](const NetworkAttribute& a) { return a.name == setting.first; });
+            const NetworkAttribute* settingAttribute = (found == attributes.end()) ? nullptr : &*found;
             const PXR_NS::SdfValueTypeName type = settingAttribute ? ShaderAuthoring::inputValueType(*settingAttribute) : PXR_NS::SdfValueTypeName();
             const PXR_NS::VtValue value = settingAttribute ? settingValue(*settingAttribute, setting.second) : PXR_NS::VtValue();
             if (!type || value.IsEmpty() || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(inputToken(setting.first).GetString())) {
@@ -694,7 +700,7 @@ private:
         return true;
     } // authorImage
 
-    bool authorPromoted(const NetworkNode& network,
+    bool authorPromoted(const NetworkNode::AttributeKnobs& knobs,
                         const NetworkAttribute& attribute,
                         const std::string& nodeName,
                         PXR_NS::UsdShadeShader shader,
@@ -702,7 +708,7 @@ private:
                         std::string* errorMessage)
     {
         *promoted = false;
-        const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : network.getAttributeKnob(attribute.name);
+        const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : knobs.knob(attribute.name);
         const KnobIPtr parameter = knob ? knob->getAliasMaster() : KnobIPtr();
         if (!parameter || !_builder || (parameter->getHolder() != _builder)) {
             return true;
@@ -903,13 +909,13 @@ private:
         return false;
     }
 
-    bool authorKnob(const NetworkNode& network,
+    bool authorKnob(const NetworkNode::AttributeKnobs& knobs,
                     const NetworkAttribute& attribute,
                     const std::string& nodeName,
                     PXR_NS::UsdShadeShader shader,
                     std::string* errorMessage)
     {
-        const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : network.getAttributeKnob(attribute.name);
+        const KnobIPtr knob = (attribute.knob == NetworkKnobKind::None) ? KnobIPtr() : knobs.knob(attribute.name);
         if (!knob) {
             return true;
         }

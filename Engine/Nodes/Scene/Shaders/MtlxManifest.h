@@ -59,7 +59,8 @@ struct MtlxNodeVariant {
 const std::map<std::string, PortTypeClass>& mtlxPortTypeTable();
 
 /**
- * @brief The plug-in ID of a MaterialX node name, in nodeNamespace when it is not empty.
+ * @brief The plug-in ID of a MaterialX node name, in nodeNamespace when it is not empty:
+ * mtlx_<node>, or mtlx_<nodeNamespace>.<node>.
  **/
 std::string mtlxPluginId(const std::string& nodeNamespace,
                          const std::string& node);

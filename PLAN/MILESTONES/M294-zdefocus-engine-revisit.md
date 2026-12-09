@@ -98,17 +98,17 @@ Acceptance sketch:
 
 ## Phase 294.5: GPU residency
 
-- [ ] M294.P5.T1 — Edge split on the GPU
+- [x] M294.P5.T1 — Edge split on the GPU
   - files: `Engine/Gpu/Kernels/zdefocus.slang`, `Engine/Nodes/Filter/ZDefocus.cpp` (`recordPassesGpu`), `Tests/Native/NativeZDefocusGpu_Test.cpp`
   - approach: one classification compute pass writing the second sample, mirroring `ZDefocusEdgeSplit`.
   - verify: GPU/CPU parity on aliasedEdge and blurFgSharpBg at the existing ZDefocus GPU tolerance, with no CPU fallback logged.
   - size: L
-- [ ] M294.P5.T2 — Fill on the GPU by jump flooding
+- [x] M294.P5.T2 — Fill on the GPU by jump flooding
   - files: as P5.T1
   - approach: log2(size) jump-flood passes per slice with holes, limited to the holes' bounding box, then the alpha-weighted local gather; no readback.
   - verify: parity with P2.T2 on blurFgSharpBg and eclipsedBokeh.
   - size: L
-- [ ] M294.P5.T3 — Layer fix and occupancy skip on the GPU
+- [x] M294.P5.T3 — Layer fix and occupancy skip on the GPU
   - files: as P5.T1
   - approach: mirror P2.T3 and P3.T1's occupancy mask (empty slices exit early).
   - verify: parity on every harness scene and on the traced Pupil Phase fixture.
@@ -167,3 +167,4 @@ Acceptance sketch:
 - 2026-12-08 — **P2.T4 checkpoint (user):** defaults are Edge Split = Unmix and Fill Behind = on; the 1% grazingFloor difference is accepted; go ahead with P3–P5 (Auto layers, kernel tails, GPU port). The table was put to the user in chat, without crops: the full harness mode can't run remotely.
 - 2026-12-08 — **Kernel Precision (user):** the traced-kernel quality trade-off is a node setting. `kernelPrecision` is Accurate (default, octave-step rounding that keeps faint tails, up to ~10× runs on Pupil Phase) or Fast (32-level rounding).
 - 2026-12-08 — P3.T1 and P4.T2 done (code e74ca5a3d7 + f97d3f9d94, goldens 03e571d284; gate14 run 48211813209 1350/1350). Auto: Hybrid gives whole-pixel slices up to 16 px, then 5% steps (59 per side at radius 128). Auto edge RMSE is within 2% of 64 layers (on grazingFloor, fewer layers score better). Traced kernels use octave-step rounding that keeps centroid, spread and angular harmonics m=2..6 (Accurate); runs are x9.85 the 32-level count for Pupil Phase, x3.7 coma, x3.0 cat-eye. The Kernel Precision knob (user) adds a Fast option with 32-level rounding. The ramp slope test filters a ±1% 2-px ripple from fractional slice radii (1-2-1) before comparing.
+- 2026-12-09 — P5.T1–T3 done (485a395b1a + a249e77081; gate16 run 48242658858 1350/1350 on lavapipe). The Result output now runs resident on the GPU: edge split, jump-flood fill, grouped occlusion, occupancy skip. Parity needed exact slice placement against the CPU's double centres (one flipped used-slice regroups the whole image) and a double-precision CoC load kernel where shaderFloat64 exists (ties in edge split). On devices without float64 the float kernel can differ from the CPU in rare one-ulp ties.

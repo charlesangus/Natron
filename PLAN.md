@@ -653,6 +653,8 @@ future core work has solid ground to build on.
 | M574 | Render Catalogue | todo | M104 |  | E27 | F38 | | [M574-render-catalogue.md](PLAN/MILESTONES/M574-render-catalogue.md) |
 | M575 | USD Restructure And Graft | todo | M520, M567 |  | E27 | F38 | | [M575-usd-restructure-and-graft.md](PLAN/MILESTONES/M575-usd-restructure-and-graft.md) |
 | M576 | Point Instance Extract And Prune | todo | M520 |  | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
+| F51 | UI Polish Batch IV | open |  |  | feature/f51-ui-polish-batch-iv | Ship four user-feedback UI fixes on one build: crosshair hover and one-click selection in the node graph, viewer keys on a multi-selection, a clearer point normals icon, panels that shrink to their pane, and sliders and folding on user knobs. |
+| F52 | Geometry Groups And Cleanup | open |  |  | feature/f52-geometry-groups-and-cleanup | Re-solve the geometry solver when a body node is removed, add an attribute delete node, and make groups usable like attributes in the spreadsheet, wrangles, patterns and material assignment. |
 | M577 | USDConstraint Node | todo | M520 |  | E27 | F38 | | [M577-usdconstraint-node.md](PLAN/MILESTONES/M577-usdconstraint-node.md) |
 | M578 | Scene Diff Inspector And Writer | todo | M571, M520 |  | E27 | F38 | | [M578-scene-diff-inspector-and-writer.md](PLAN/MILESTONES/M578-scene-diff-inspector-and-writer.md) |
 | M579 | USD Value Clip Sequences | todo | - |  | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |
@@ -926,6 +928,13 @@ future core work has solid ground to build on.
 | M866 | Project User Pages In Graph Ops | todo | M247 | | E14 |  | | [M866-project-user-pages-in-graph-ops.md](PLAN/MILESTONES/M866-project-user-pages-in-graph-ops.md) |
 | M867 | GeoScatter Pscale Cache | todo | - | | E9 |  | | [M867-geoscatter-pscale-cache.md](PLAN/MILESTONES/M867-geoscatter-pscale-cache.md) |
 | M868 | Scene Sync Lock Narrowing | todo | - | | E9 |  | | [M868-scene-sync-lock-narrowing.md](PLAN/MILESTONES/M868-scene-sync-lock-narrowing.md) |
+| M869 | Node Graph Hover Click And Viewer Keys | todo | - | | E10 | F51 | | [M869-node-graph-hover-click-and-viewer-keys.md](PLAN/MILESTONES/M869-node-graph-hover-click-and-viewer-keys.md) |
+| M870 | Point Normals Icon | todo | - | | E28 | F51 | | [M870-point-normals-icon.md](PLAN/MILESTONES/M870-point-normals-icon.md) |
+| M871 | Panels Shrink To Their Pane | todo | - | | E10 | F51 | | [M871-panels-shrink-to-their-pane.md](PLAN/MILESTONES/M871-panels-shrink-to-their-pane.md) |
+| M872 | User Knob Sliders And Folding | todo | - | | E10 | F51 | | [M872-user-knob-sliders-and-folding.md](PLAN/MILESTONES/M872-user-knob-sliders-and-folding.md) |
+| M873 | Solver Re-Solve On Node Delete | todo | - | | E22 | F52 | | [M873-solver-re-solve-on-node-delete.md](PLAN/MILESTONES/M873-solver-re-solve-on-node-delete.md) |
+| M874 | GeoAttribDelete Node | todo | - | | E9 | F52 | | [M874-geoattribdelete-node.md](PLAN/MILESTONES/M874-geoattribdelete-node.md) |
+| M875 | Groups As Attributes | todo | - | | E9 | F52 | | [M875-groups-as-attributes.md](PLAN/MILESTONES/M875-groups-as-attributes.md) |
 
 # Epics
 

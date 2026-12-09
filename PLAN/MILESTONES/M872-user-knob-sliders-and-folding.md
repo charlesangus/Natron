@@ -1,0 +1,37 @@
+# M872 - User Knob Sliders And Folding
+
+A Float knob added through the user knob editor has no slider, and a 3-dimension one has no fold button (user, 2026-12-09). The cause: the editor creates Int and Float knobs with no display range, so the display range stays at the type's lowest/max, and `KnobGuiValue` hides the slider when the span is not finite (`shouldSliderBeVisible`, `Gui/KnobGui.h:385-389`). The fold button is created only when the slider is visible (`hasDimensionSwitch = (nDims > 1) && hasSlider && sliderVisible`, `Gui/KnobGuiValue.cpp:599`). New user Float knobs get a 0–1 display range and Int knobs 0–100, and the fold button shows on every multi-dimension value knob, with or without a slider (user, 2026-12-09).
+
+## Scope
+
+**In:**
+- A default display range for user Int (0–100) and Float (0–1) knobs, set at creation and when a knob changes type to Int or Float without a range.
+- The fold button on every multi-dimension `KnobGuiValue` knob, built-in knobs included.
+
+**Out:**
+- A default value range (min/max): only the display range changes; values stay unbounded.
+- Colour knobs, which have their own GUI class.
+- Knobs with more than 3 dimensions and rectangle parameters, which already disable the slider on purpose; they keep their current controls.
+
+**Edge cases:**
+- A knob whose display range was set explicitly (by a plugin, a script or the Display Min/Max fields) keeps it.
+- Folding a knob with no slider shows one spin box that sets every dimension, the same as folding a sliderless knob would; unfolding shows all spin boxes.
+- A saved project with user knobs that have no display range: no backward compatibility, but loading it must still work; it just shows no slider.
+
+## Phase 872.1: Default display range
+
+- [ ] M872.P1.T1 — Give new user Int and Float knobs a default display range
+  - files: `Engine/UserKnobEdit.cpp`/`.h` (`createUserKnob` ~1382, `serializationFromSpec` ~389, `changeUserKnobType` ~1543), `Gui/KnobEditMode.cpp` (`KnobEditMode::addKnob` ~1305-1360, the spec ~1317-1334), `Gui/KnobEditPalette.cpp` (`knobEditTypeEntries` ~70-90), `Engine/KnobSerializationConvert.cpp` (`applyUserKnobRange<double>` ~469-496), `Tests/UserKnobEdit_Test.cpp`
+  - approach: add an Engine helper returning the default `Serialization::KnobValueRangeSerialization` display range for a user knob type (Int 0–100, Double 0–1, none for other types), with the value min/max left unbounded. `KnobEditMode::addKnob` puts it in `spec.extra` for Int and Float entries, per dimension. `changeUserKnobType` applies it when the new type is Int or Double and the old knob had no finite display range; an explicit range carries over as today.
+  - verify: new cases in `Tests/UserKnobEdit_Test.cpp` create a Float with 3 dimensions and an Int through the same spec `addKnob` builds and check every dimension's display min/max (0/1, 0/100) and that the value min/max stay unbounded; change a String knob to Float and check the default applies; change a Float with display 2–5 to Int and check 2–5 stays; a save/load round trip keeps the range.
+  - size: M
+
+## Phase 872.2: Fold button without a slider
+
+- [ ] M872.P2.T1 — Show the fold button on every multi-dimension value knob
+  - files: `Gui/KnobGuiValue.cpp` (`hasSlider` ~564, slider range ~566-598, `hasDimensionSwitch` ~599, the button ~754-784, fold state restore ~621, `getAllDimensionsVisible` ~1379, `expandAllDimensions` ~1535, `foldAllDimensions` ~1568), `Gui/KnobGuiValue.h`
+  - approach: make `hasDimensionSwitch` depend on `nDims > 1` and not on the slider, keeping the existing exclusions (rectangle parameters, the knobs whose slider is disabled because they have 4 or more dimensions). Check `foldAllDimensions` and `expandAllDimensions` with no slider: they must hide or show the extra spin boxes without touching a slider that does not exist, and the folded spin box must set every dimension. Keep the fold state persistence (`hasDimensionsFoldState`).
+  - verify: a GUI test in the style of the existing knob GUI tests (find one with `git grep -l KnobGuiValue Tests/`; else an Xvfb script under `Tests/gui/` using `knob_edit_common.py`) checks that a 3D user Float with a slider and a 2D double with no display range both show the fold button, that folding the sliderless one and typing 4 sets both dimensions to 4, and that unfolding shows both spin boxes; screenshots of a Transform node's panel and of a 3D user Float knob, folded and unfolded, are shared with the user (`SendUserFile`, one file each).
+  - size: M
+
+**Verification gate:** `UserKnobEdit*` and the knob GUI tests green on release and debug; the screenshots approved by the user; PR CI green.

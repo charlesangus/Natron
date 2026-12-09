@@ -25,12 +25,14 @@
 
 #include "MtlxManifest.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <mutex>
 #include <set>
 #include <utility>
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 
 namespace mx = MaterialX;
@@ -419,6 +421,17 @@ variantOf(const std::string& pluginId,
         layout.pages.push_back(kControlsPage);
     }
     layout.outputs = outputsOf(nodeDef);
+    for (const mx::NodeDefPtr& other : entry.nodeDefs) {
+        for (const OutputPortDescriptor& output : outputsOf(other)) {
+            const bool known = std::any_of(layout.possibleOutputs.begin(), layout.possibleOutputs.end(), [&output](const OutputPortDescriptor& possible) {
+                return (possible.name == output.name) && (possible.type == output.type);
+            });
+            if (!known) {
+                layout.possibleOutputs.push_back(output);
+            }
+        }
+    }
+    layout.buildEffect = &MtlxShaderNode::BuildEffect;
 
     return variant;
 }

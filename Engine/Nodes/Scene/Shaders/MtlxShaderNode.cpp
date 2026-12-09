@@ -1,0 +1,625 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "MtlxShaderNode.h"
+
+#include <algorithm>
+#include <list>
+#include <set>
+#include <stdexcept>
+#include <variant>
+
+#include <QCoreApplication>
+#include <QThread>
+#include <QTimer>
+
+#include "Engine/ChoiceOption.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Network/PortTypes.h"
+#include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
+
+#include "Serialization/KnobSerialization.h"
+#include "Serialization/NodeSerialization.h"
+
+NATRON_NAMESPACE_ENTER
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+const NetworkAttribute*
+attributeIn(const NetworkNodeLayout& layout,
+            const std::string& name)
+{
+    for (const NetworkAttribute& attribute : layout.attributes) {
+        if (attribute.name == name) {
+            return &attribute;
+        }
+    }
+
+    return nullptr;
+}
+
+const OutputPortDescriptor*
+outputIn(const NetworkNodeLayout& layout,
+         const std::string& name)
+{
+    if (name.empty()) {
+        return layout.outputs.empty() ? nullptr : &layout.outputs.front();
+    }
+    for (const OutputPortDescriptor& output : layout.outputs) {
+        if (output.name == name) {
+            return &output;
+        }
+    }
+
+    return nullptr;
+}
+
+bool
+holdsReals(NetworkKnobKind kind)
+{
+    return (kind == NetworkKnobKind::Double) || (kind == NetworkKnobKind::Color);
+}
+
+bool
+sameChoices(const NetworkAttribute& a,
+            const NetworkAttribute& b)
+{
+    if (a.choices.size() != b.choices.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.choices.size(); ++i) {
+        if (a.choices[i].id != b.choices[i].id) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Whether input label of a node with layout takes output outputName of upstream.
+bool
+variantTakes(const NetworkNodeLayout& layout,
+             const std::string& label,
+             const NetworkNode& upstream,
+             const std::string& outputName)
+{
+    const NetworkAttribute* attribute = attributeIn(layout, label);
+    const OutputPortDescriptor* output = upstream.findOutput(outputName);
+
+    if (!attribute || !attribute->linkable || attribute->image || !output) {
+        return false;
+    }
+    const std::vector<std::string>& targets = attribute->targets.empty() ? layout.targets : attribute->targets;
+
+    return portTargetsShared(upstream.layout().targets, targets) && canConnectPorts(upstream.layout().targets, *output, targets, attribute->port);
+}
+
+// Whether output outputName of a node with layout feeds input label of downstream.
+bool
+variantFeeds(const NetworkNodeLayout& layout,
+             const std::string& outputName,
+             const NetworkNode& downstream,
+             const std::string& label)
+{
+    const OutputPortDescriptor* output = outputIn(layout, outputName);
+    const NetworkAttribute* attribute = downstream.findAttribute(label);
+
+    if (!output || !attribute || attribute->image) {
+        return false;
+    }
+    const std::vector<std::string>& targets = attribute->targets.empty() ? downstream.layout().targets : attribute->targets;
+    if (!portTargetsShared(layout.targets, targets)) {
+        return false;
+    }
+    for (const PortDescriptor& port : downstream.acceptedInputPorts(*attribute)) {
+        if (canConnectPorts(layout.targets, *output, targets, port)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+const NetworkNode*
+networkNodeOf(const NodePtr& node)
+{
+    return node ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+EffectInstance*
+MtlxShaderNode::BuildEffect(NodePtr node)
+{
+    return new MtlxShaderNode(node);
+}
+
+MtlxShaderNode::MtlxShaderNode(NodePtr node)
+    : NetworkNode(node)
+    , _variants(nullptr)
+    , _variant(0)
+    , _typeKnob()
+    , _typeSetKnob()
+    , _settingType(false)
+    , _guiRefreshPending(false)
+{
+    _variants = findMtlxNodeVariants(layout().pluginId);
+}
+
+MtlxShaderNode::~MtlxShaderNode()
+{
+}
+
+bool
+MtlxShaderNode::isTypeSet() const
+{
+    KnobBoolPtr typeSet = _typeSetKnob.lock();
+
+    return typeSet && typeSet->getValue();
+}
+
+void
+MtlxShaderNode::initializeKnobs()
+{
+    NetworkNode::initializeKnobs();
+
+    KnobChoicePtr type = createKnob<KnobChoice>(tr("Node Type").toStdString());
+    type->setName(kMtlxShaderNodeParamType);
+    type->setHintToolTip(tr("The MaterialX nodedef the node is: its inputs' and outputs' types. Until it is set, the "
+                            "first connection to the node sets it. Changing it cuts the connections that no longer "
+                            "type-check.")
+                             .toStdString());
+    std::vector<ChoiceOption> options;
+    if (_variants) {
+        for (const MtlxNodeVariant& variant : *_variants) {
+            options.push_back(ChoiceOption(variant.type, variant.type, variant.layout.getShaderId()));
+        }
+    }
+    (void)type->populateChoices(options);
+    type->setDefaultValue(0);
+    type->setAnimationEnabled(false);
+    type->setSecret(options.size() < 2);
+    KnobPagePtr page = getFirstPage();
+    if (page) {
+        (void)page->insertKnob(0, type);
+    }
+    _typeKnob = type;
+
+    KnobBoolPtr typeSet = createKnob<KnobBool>(tr("Node Type Set").toStdString());
+    typeSet->setName(kMtlxShaderNodeParamTypeSet);
+    typeSet->setDefaultValue(false);
+    typeSet->setAnimationEnabled(false);
+    typeSet->setEvaluateOnChange(false);
+    typeSet->setSecret(true);
+    if (page) {
+        page->addKnob(typeSet);
+    }
+    _typeSetKnob = typeSet;
+}
+
+bool
+MtlxShaderNode::isUntyped() const
+{
+    if ((getVariantIndex() != 0) || isTypeSet()) {
+        return false;
+    }
+    NodePtr node = getNode();
+    const int inputs = (int)getPorts().size();
+    for (int i = 0; node && (i < inputs); ++i) {
+        if (node->getInput(i)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+std::vector<PortDescriptor>
+MtlxShaderNode::acceptedInputPorts(const NetworkAttribute& attribute) const
+{
+    std::vector<PortDescriptor> ret = NetworkNode::acceptedInputPorts(attribute);
+
+    if (!_variants || (_variants->size() < 2) || !isUntyped()) {
+        return ret;
+    }
+    for (const MtlxNodeVariant& variant : *_variants) {
+        const NetworkAttribute* other = attributeIn(variant.layout, attribute.name);
+        if (other && other->linkable && !other->image) {
+            ret.push_back(other->port);
+        }
+    }
+
+    return ret;
+}
+
+void
+MtlxShaderNode::followPipeInput(const PortDescriptor& input,
+                                const std::vector<std::string>& inputTargets)
+{
+    if (!_variants) {
+        return;
+    }
+    for (const OutputPortDescriptor& output : layout().outputs) {
+        if (canConnectPorts(layout().targets, output, inputTargets, input)) {
+            return;
+        }
+    }
+    for (std::size_t i = 0; i < _variants->size(); ++i) {
+        const NetworkNodeLayout& candidate = (*_variants)[i].layout;
+        for (const OutputPortDescriptor& output : candidate.outputs) {
+            if (canConnectPorts(candidate.targets, output, inputTargets, input)) {
+                setTypeInternally((int)i);
+
+                return;
+            }
+        }
+    }
+}
+
+void
+MtlxShaderNode::setTypeInternally(int index)
+{
+    KnobChoicePtr type = _typeKnob.lock();
+
+    _settingType = true;
+    if (type && (type->getValue() != index)) {
+        type->setValue(index);
+    }
+    _settingType = false;
+    // Setting the knob switches already, unless its change is not reported.
+    switchVariant(index, true);
+}
+
+bool
+MtlxShaderNode::knobChanged(KnobI* k,
+                            ValueChangedReasonEnum reason,
+                            ViewSpec view,
+                            double time,
+                            bool originatedFromMainThread)
+{
+    if (NetworkNode::knobChanged(k, reason, view, time, originatedFromMainThread)) {
+        return true;
+    }
+    KnobChoicePtr type = _typeKnob.lock();
+    if (!type || (k != type.get())) {
+        return false;
+    }
+    if (QThread::currentThread() != qApp->thread()) {
+        return false;
+    }
+    NodePtr node = getNode();
+    const bool loading = node && node->isRestoringKnobs();
+    const int index = type->getValue();
+    KnobBoolPtr typeSet = _typeSetKnob.lock();
+    if (!loading && !_settingType && typeSet) {
+        // Restoring the default makes the node untyped again, so that a connection types it.
+        if (reason == eValueChangedReasonRestoreDefault) {
+            typeSet->setValue(false);
+        } else if (index != getVariantIndex()) {
+            typeSet->setValue(true);
+        }
+    }
+    switchVariant(index, !loading);
+
+    return true;
+}
+
+void
+MtlxShaderNode::onAboutToLoadKnobs(const Serialization::NodeSerializationPtr& serialization)
+{
+    if (!_variants) {
+        return;
+    }
+    for (const Serialization::KnobSerialization& knob : serialization->knobs) {
+        if (knob.name != kMtlxShaderNodeParamType) {
+            continue;
+        }
+        int index = -1;
+        if (knob.choiceOptionID) {
+            for (std::size_t i = 0; i < _variants->size(); ++i) {
+                if ((*_variants)[i].type == *knob.choiceOptionID) {
+                    index = (int)i;
+                    break;
+                }
+            }
+        }
+        if ((index < 0) && !knob.dimensions.empty() && knob.dimensions[0].value) {
+            if (const int* saved = std::get_if<int>(&*knob.dimensions[0].value)) {
+                index = *saved;
+            }
+        }
+        if ((index >= 0) && (index < (int)_variants->size())) {
+            switchVariant(index, false);
+        }
+    }
+}
+
+void
+MtlxShaderNode::onPortConnected(int inputNb)
+{
+    if (_settingType || !_variants || (_variants->size() < 2) || isTypeSet()) {
+        return;
+    }
+    NodePtr node = getNode();
+    const std::vector<std::string> ports = getPorts();
+    if (!node || (inputNb < 0) || (inputNb >= (int)ports.size())) {
+        return;
+    }
+    const NetworkNode* from = networkNodeOf(sourceThroughDots(node->getInput(inputNb)));
+    const std::string& label = ports[inputNb];
+    const std::string output = getOutputForInput(label);
+    if (!from || (checkConnection(*from, output, *this, label) == eConnectionOk)) {
+        return;
+    }
+    std::vector<Link> inputs;
+    std::vector<Link> outputs;
+    collectLinks(&inputs, &outputs);
+    // Of the types taking the new link, the one keeping the most other links, the first on a tie.
+    int best = -1;
+    int bestKept = -1;
+    for (std::size_t i = 0; i < _variants->size(); ++i) {
+        const NetworkNodeLayout& candidate = (*_variants)[i].layout;
+        if (!variantTakes(candidate, label, *from, output)) {
+            continue;
+        }
+        int kept = 0;
+        for (const Link& link : inputs) {
+            const NetworkNode* upstream = networkNodeOf(link.upstream.lock());
+            if ((link.input != label) && upstream && variantTakes(candidate, link.input, *upstream, link.output)) {
+                ++kept;
+            }
+        }
+        for (const Link& link : outputs) {
+            const NetworkNode* downstream = networkNodeOf(link.downstream.lock());
+            if (downstream && variantFeeds(candidate, link.output, *downstream, link.input)) {
+                ++kept;
+            }
+        }
+        if (kept > bestKept) {
+            best = (int)i;
+            bestKept = kept;
+        }
+    }
+    if (best >= 0) {
+        setTypeInternally(best);
+    }
+}
+
+void
+MtlxShaderNode::collectLinks(std::vector<Link>* inputs,
+                             std::vector<Link>* outputs) const
+{
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const std::string nodeName = node->getScriptName_mt_safe();
+    const std::vector<std::string> ports = getPorts();
+    for (std::size_t i = 0; i < ports.size(); ++i) {
+        NodePtr source = sourceThroughDots(node->getInput((int)i));
+        if (!source) {
+            continue;
+        }
+        Link link;
+        link.downstream = node;
+        link.input = ports[i];
+        link.upstream = source;
+        link.output = getOutputForInput(ports[i]);
+        std::string shownOutput = link.output;
+        const NetworkNode* upstream = networkNodeOf(source);
+        if (shownOutput.empty() && upstream && upstream->findOutput(std::string())) {
+            shownOutput = upstream->findOutput(std::string())->name;
+        }
+        link.description = source->getScriptName_mt_safe() + (shownOutput.empty() ? std::string() : "." + shownOutput) + " -> " + nodeName + "." + ports[i];
+        inputs->push_back(link);
+    }
+
+    const OutputPortDescriptor* first = findOutput(std::string());
+    std::list<NodePtr> pending;
+    NodesWList direct;
+    node->getOutputs_mt_safe(direct);
+    for (const NodeWPtr& output : direct) {
+        if (NodePtr o = output.lock()) {
+            pending.push_back(o);
+        }
+    }
+    std::set<Node*> seen;
+    while (!pending.empty()) {
+        NodePtr o = pending.front();
+        pending.pop_front();
+        if (!seen.insert(o.get()).second) {
+            continue;
+        }
+        if (o->getPluginID() == PLUGINID_NATRON_DOT) {
+            NodesWList further;
+            o->getOutputs_mt_safe(further);
+            for (const NodeWPtr& output : further) {
+                if (NodePtr next = output.lock()) {
+                    pending.push_back(next);
+                }
+            }
+            continue;
+        }
+        const NetworkNode* downstream = networkNodeOf(o);
+        if (!downstream) {
+            continue;
+        }
+        const std::vector<std::string> downstreamPorts = downstream->getPorts();
+        for (std::size_t j = 0; j < downstreamPorts.size(); ++j) {
+            if (sourceThroughDots(o->getInput((int)j)) != node) {
+                continue;
+            }
+            Link link;
+            link.downstream = o;
+            link.input = downstreamPorts[j];
+            link.upstream = node;
+            link.output = downstream->getOutputForInput(downstreamPorts[j]);
+            const std::string shownOutput = (link.output.empty() && first) ? first->name : link.output;
+            link.description = nodeName + (shownOutput.empty() ? std::string() : "." + shownOutput) + " -> " + o->getScriptName_mt_safe() + "." + downstreamPorts[j];
+            outputs->push_back(link);
+        }
+    }
+}
+
+void
+MtlxShaderNode::carryValues(const NetworkNodeLayout& before,
+                            const std::map<std::string, KnobIPtr>& previous)
+{
+    std::set<KnobI*> done;
+
+    for (const NetworkAttribute& attribute : layout().attributes) {
+        const std::map<std::string, KnobIPtr>::const_iterator old = previous.find(attribute.name);
+        const NetworkAttribute* oldAttribute = attributeIn(before, attribute.name);
+        KnobIPtr knob = getAttributeKnob(attribute.name);
+        if ((old == previous.end()) || !old->second || !oldAttribute || !knob || !done.insert(knob.get()).second) {
+            continue;
+        }
+        KnobI* from = old->second.get();
+        const int dimensions = knob->getDimension();
+        const bool same = (oldAttribute->knob == attribute.knob) && (from->getDimension() == dimensions)
+            && ((attribute.knob != NetworkKnobKind::Choice) || sameChoices(*oldAttribute, attribute));
+        const bool fromScalar = (oldAttribute->knob == NetworkKnobKind::Double) && (from->getDimension() == 1);
+        const bool toScalar = (attribute.knob == NetworkKnobKind::Double) && (dimensions == 1);
+        if (same) {
+            knob->clone(from);
+        } else if (fromScalar && holdsReals(attribute.knob)) {
+            for (int d = 0; d < dimensions; ++d) {
+                knob->clone(from, d, 0);
+            }
+        } else if (toScalar && holdsReals(oldAttribute->knob)) {
+            knob->clone(from, 0, 0);
+        }
+    }
+}
+
+std::vector<std::string>
+MtlxShaderNode::cutBrokenLinks(const std::vector<Link>& inputs,
+                               const std::vector<Link>& outputs)
+{
+    std::vector<std::string> cut;
+    NodePtr node = getNode();
+    if (!node) {
+        return cut;
+    }
+
+    for (const Link& link : inputs) {
+        const std::vector<std::string> ports = getPorts();
+        const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), link.input);
+        const int inputNb = (it == ports.end()) ? -1 : (int)(it - ports.begin());
+        NodePtr input = (inputNb >= 0) ? node->getInput(inputNb) : NodePtr();
+        if (!input) {
+            cut.push_back(link.description);
+        } else if (checkInputConnection(input, *node, inputNb) != eConnectionOk) {
+            (void)node->disconnectInput(inputNb);
+            cut.push_back(link.description);
+        }
+    }
+    for (const Link& link : outputs) {
+        NodePtr o = link.downstream.lock();
+        const NetworkNode* downstream = networkNodeOf(o);
+        if (!downstream) {
+            continue;
+        }
+        const std::vector<std::string> ports = downstream->getPorts();
+        const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), link.input);
+        if (it == ports.end()) {
+            continue;
+        }
+        const int inputNb = (int)(it - ports.begin());
+        if (sourceThroughDots(o->getInput(inputNb)) != node) {
+            continue;
+        }
+        if (checkConnection(*this, link.output, *downstream, link.input) != eConnectionOk) {
+            (void)o->disconnectInput(inputNb);
+            cut.push_back(link.description);
+        }
+    }
+
+    return cut;
+}
+
+void
+MtlxShaderNode::switchVariant(int index,
+                              bool adapt)
+{
+    if (!_variants || (index < 0) || (index >= (int)_variants->size()) || (index == getVariantIndex())) {
+        return;
+    }
+    NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    const NetworkNodeLayout& before = layout();
+    std::vector<Link> inputs;
+    std::vector<Link> outputs;
+    if (adapt) {
+        collectLinks(&inputs, &outputs);
+    }
+    const std::map<std::string, KnobIPtr> previous = replaceLayout((*_variants)[index].layout);
+    _variant.store(index, std::memory_order_release);
+    if (adapt) {
+        carryValues(before, previous);
+        const std::vector<std::string> cut = cutBrokenLinks(inputs, outputs);
+        if (cut.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            std::string links;
+            for (const std::string& description : cut) {
+                links += (links.empty() ? std::string() : std::string(", ")) + description;
+            }
+            setPersistentMessage(eMessageTypeWarning,
+                                 tr("Type %1 cut the connections that no longer type-check: %2")
+                                     .arg(QString::fromUtf8((*_variants)[index].type.c_str()))
+                                     .arg(QString::fromUtf8(links.c_str()))
+                                     .toStdString());
+        }
+    }
+    if (node->isNodeCreated()) {
+        try {
+            node->declarePythonFields();
+        } catch (const std::logic_error&) {
+            // The node is not in Python yet: adding it there declares every knob.
+        }
+        scheduleGuiRefresh();
+    }
+    Q_EMIT node->outputsChanged();
+}
+
+void
+MtlxShaderNode::scheduleGuiRefresh()
+{
+    if (_guiRefreshPending.exchange(true)) {
+        return;
+    }
+    // Deferred: the Type's own widget, which may be the one being edited, is rebuilt too.
+    QTimer::singleShot(0, this, [this]() {
+        _guiRefreshPending.store(false);
+        recreateKnobs(true);
+    });
+}
+
+NATRON_NAMESPACE_EXIT

@@ -37,7 +37,7 @@ namespace {
 constexpr int kStreamStride = 1013;
 constexpr float kTiny = 1e-6f;
 constexpr float kCellLimit = 1e9f;
-constexpr float kHashScale = 1.f / 8388608.f;
+constexpr float kHashScale = 1.f / 16777216.f;
 
 float
 positive(float v)

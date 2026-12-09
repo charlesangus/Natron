@@ -13,7 +13,7 @@ static const int kPyroNoiseStreamStride = 1013;
 static const float kPyroNoiseCurlStep = 0.01f;
 static const float kPyroNoiseTiny = 1e-6f;
 static const float kPyroNoiseCellLimit = 1e9f;
-static const float kPyroNoiseHashScale = asfloat(0x34000000u); // 2^-23
+static const float kPyroNoiseHashScale = asfloat(0x33800000u); // 2^-24
 
 // PyroNoiseSettings in PyroNoise.h, field for field (36 bytes).
 struct PyroNoiseParams {

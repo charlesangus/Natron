@@ -34,7 +34,7 @@ Cause, from a code diagnosis (not yet reproduced). M722 - Edges Draw Over Select
 
 ## Phase 824.2: Fix
 
-- [ ] M824.P2.T1 — Sync the halo when initialisation ends and after every placement
+- [x] M824.P2.T1 — Sync the halo when initialisation ends and after every placement
   - files: `Gui/NodeGui.cpp` (`NodeGui::initialize`, right after `setFlag(QGraphicsItem::ItemSendsGeometryChanges)` ~584; `NodeGui::refreshPositionEnd` ~1691), `Gui/NodeGui.h` if a small private helper is cleaner
   - approach: right after the `setFlag` call add `if (isStateIndicatorSibling()) { syncStateIndicatorTransform(); }`, which also sets the position (`_stateIndicator->setPos(pos())`). Also call it at the end of `refreshPositionEnd` after `setPos(x, y)`, so a position set while the flag was off, or a position set to the value the node already has, still lands. It is cheap: it runs only for a sibling halo, and `setPos` to an unchanged value is a no-op in Qt. Do not move the `setFlag` call, and do not call `syncStateIndicatorTransform` where `_stateIndicator` may be null (guard with `isStateIndicatorSibling()`, which tests it). Check the multi-instance branch (~594) and the backdrop branch (halo stays a child, so no sync) and say in the commit message that both were read and need nothing more.
   - verify: `Tests/gui/m824_halo_follows_placed_nodes.py` passes every case on the new AppImage, `Tests/gui/m722_halo_stacking.py` and `Tests/gui/m278_selection_highlight.py` still pass, and `NodeGui`-related ctest targets build and pass. A screenshot per script case goes to the user.

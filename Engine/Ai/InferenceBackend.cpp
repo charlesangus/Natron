@@ -34,7 +34,6 @@
 
 #include "Engine/Ai/NcnnBackend.h"
 #include "Engine/Ai/OpenVinoBackend.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppManager.h"
 #include "Engine/Settings.h"
 
@@ -179,36 +178,9 @@ InferenceBackend::throwFailure(const std::string& context,
 }
 
 std::shared_ptr<const InferenceBackend>
-InferenceBackend::process()
-{
-    const SettingsPtr settings = enabledSettings();
-    if (!settings) {
-        static const std::shared_ptr<const InferenceBackend> disabled = OrtLoader::backend(std::shared_ptr<const OrtLoader>(), disabledReason());
-
-        return disabled;
-    }
-
-    static std::mutex mutex;
-    // Never destroyed, like the loader it wraps. The backend holds its loader, so a loader address
-    // is never reused while it is the one remembered here.
-    static std::shared_ptr<const InferenceBackend>* current = new std::shared_ptr<const InferenceBackend>();
-    static const OrtLoader* currentLoader = nullptr;
-    // The loader is fetched under the same lock as the swap, so a thread holding a loader that has
-    // since been replaced cannot swap it back in and make the session cache reopen every model.
-    std::lock_guard<std::mutex> lock(mutex);
-    const std::shared_ptr<const OrtLoader> loader = OrtLoader::process(settings->getAiOrtLibraryPath());
-    if (!*current || (currentLoader != loader.get())) {
-        *current = OrtLoader::backend(loader);
-        currentLoader = loader.get();
-    }
-
-    return *current;
-}
-
-std::shared_ptr<const InferenceBackend>
 InferenceBackend::ncnn()
 {
-    // Never destroyed, like process()'s backend, for the sessions the cache keeps until exit.
+    // Never destroyed, for the sessions the cache keeps until exit.
     static const std::shared_ptr<const InferenceBackend>* const disabled = new std::shared_ptr<const InferenceBackend>(std::make_shared<NcnnBackend>(disabledReason()));
     static const std::shared_ptr<const InferenceBackend>* const enabled = new std::shared_ptr<const InferenceBackend>(std::make_shared<NcnnBackend>());
 
@@ -234,24 +206,9 @@ InferenceBackend::shutdown()
 }
 
 std::shared_ptr<const InferenceBackend>
-InferenceBackend::forModel(const std::string& modelPath,
-                           const AiSessionOptions& options)
+InferenceBackend::forModel(const std::string& modelPath)
 {
-    if (NcnnBackend::isModelPath(modelPath)) {
-        return ncnn();
-    }
-    switch (options.device) {
-    case eAiDeviceCuda:
-    case eAiDeviceMigraphx:
-    case eAiDeviceRocm:
-        return process();
-    case eAiDeviceAuto:
-    case eAiDeviceCpu:
-    case eAiDeviceVulkan:
-        break;
-    }
-
-    return openvino();
+    return NcnnBackend::isModelPath(modelPath) ? ncnn() : openvino();
 }
 
 NATRON_NAMESPACE_EXIT

@@ -76,8 +76,8 @@ inline constexpr InputSpec kNeuralDenoiseInputs[] = {
 inline constexpr NodeSpec kNeuralDenoiseNodeSpec = {
     .id = PLUGINID_NATRON_NEURALDENOISE,
     .label = "NeuralDenoise",
-    .description = "Removes noise with a neural network, darktable's neural restore denoise models run through ONNX "
-                   "Runtime.\n"
+    .description = "Removes noise with a neural network, darktable's neural restore denoise models, run with "
+                   "ncnn on a Vulkan GPU or with OpenVINO on the CPU (Preferences > AI > AI Device).\n"
                    "The image is converted from the working space into Model Colourspace, the model runs over it in "
                    "overlapping tiles, and its output is converted back. Pick the space the model was trained in: "
                    "sRGB Encoded Rec.709 for the sRGB models (NIND UNet, NAFNet-SIDD), Linear Rec.2020 for RawNIND "

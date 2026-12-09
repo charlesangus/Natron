@@ -47,7 +47,7 @@
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/NcnnBackend.h"
-#include "Engine/Ai/OrtLoader.h"
+#include "Engine/Ai/OpenVinoBackend.h"
 #include "Engine/AppManager.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Settings.h"
@@ -72,32 +72,16 @@ fixtureBytes(const char* name)
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
-// The directory fetch-assets.sh unpacks the pinned ONNX Runtime release into.
-inline std::string
-ortDir()
-{
-    return NATRON_TESTS_ONNXRUNTIME_DIR;
-}
-
 /**
- * @brief The build tree's ONNX Runtime, loaded once for the whole process, independently of the
- * Preferences "AI Enabled" switch that InferenceBackend::process() obeys.
+ * @brief An OpenVINO backend, created once, independently of the Preferences "AI Enabled" switch
+ * that InferenceBackend::openvino() obeys, so sessions opened through it share the cache.
  **/
-inline const std::shared_ptr<const OrtLoader>&
-loader()
-{
-    static const std::shared_ptr<const OrtLoader> loaded = OrtLoader::load({ OrtLoader::Candidate { ortDir(), true } });
-
-    return loaded;
-}
-
-// The inference backend on loader(), created once so that sessions opened through it share the cache.
 inline const std::shared_ptr<const InferenceBackend>&
-backend()
+openVinoBackend()
 {
-    static const std::shared_ptr<const InferenceBackend> wrapped = OrtLoader::backend(loader());
+    static const std::shared_ptr<const InferenceBackend> created = std::make_shared<const OpenVinoBackend>();
 
-    return wrapped;
+    return created;
 }
 
 /**

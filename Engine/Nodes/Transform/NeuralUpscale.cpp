@@ -794,7 +794,7 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
         try {
             session = InferenceSession::open(resolved->files.front(), options);
         } catch (const AiError& e) {
-            const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front(), options);
+            const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front());
             postError((backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what()));
 
             return false;

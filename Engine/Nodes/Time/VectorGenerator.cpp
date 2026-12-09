@@ -655,7 +655,7 @@ VectorGenerator::neuralSession(const std::string& path,
         _session.reset();
         _sessionPath.clear();
         _sessionOptions = AiSessionOptions();
-        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(path, options);
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(path);
         *message = (backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what());
     }
 

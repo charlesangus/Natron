@@ -46,9 +46,8 @@ NATRON_NAMESPACE_ENTER
  * back with the batch dimension prepended to ncnn's own: [N, W], [N, H, W], [N, C, H, W] or
  * [N, C, D, H, W].
  *
- * A model runs with Vulkan when a GPU is asked for, on the CPU otherwise. Every GPU choice, CUDA,
- * MIGraphX and ROCm included, is a Vulkan device here: eAiDeviceAuto takes the GPU named by
- * AiSessionOptions::gpuUuid when it is a hardware one, else the CPU; an explicit choice
+ * A model runs with Vulkan when a GPU is asked for, on the CPU otherwise: eAiDeviceAuto takes the
+ * GPU named by AiSessionOptions::gpuUuid when it is a hardware one, else the CPU; eAiDeviceVulkan
  * takes the Vulkan device AiSessionOptions::gpuIndex counts to, software devices such as lavapipe
  * included. Devices are matched to ncnn's own by their Vulkan UUID. A model whose
  * AiSessionOptions::cpuModelPath is set never opens on the CPU here: openSession() throws

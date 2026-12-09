@@ -329,7 +329,6 @@ target_link_libraries(NatronEngine
         Freetype::Freetype
         OpenColorIO::OpenColorIO
         $<$<BOOL:${NATRON_GPU}>:NatronGpu>
-        onnxruntime::headers
         CDT
         predicates
         # Public: Geo/GeoVDB.h names openvdb's types, and the tests and the GUI include it.

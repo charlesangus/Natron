@@ -72,33 +72,21 @@ public:
 class InferenceBackend {
 public:
     /**
-     * @brief ONNX Runtime, loaded from the library Preferences names. While "AI Enabled" is off in
-     * Preferences it loads nothing, is unavailable and its reason is disabledReason(). The same
-     * instance is returned for as long as the underlying engine stays loaded, so sessions cached
-     * against it are reused.
-     **/
-    static std::shared_ptr<const InferenceBackend> process();
-
-    /**
-     * @brief The ncnn backend, which runs <name>.ncnn.param models. It obeys "AI Enabled" exactly
-     * like process(), and returns one instance per state so sessions cached against it are reused.
+     * @brief The ncnn backend, which runs <name>.ncnn.param models. While "AI Enabled" is off in
+     * Preferences it loads nothing, is unavailable and its reason is disabledReason(). It returns
+     * one instance per state, so sessions cached against it are reused.
      **/
     static std::shared_ptr<const InferenceBackend> ncnn();
 
     /**
      * @brief The OpenVINO backend, which runs <name>.onnx models on the CPU. It obeys "AI Enabled"
-     * exactly like process(), and returns one instance per state so sessions cached against it are
+     * exactly like ncnn(), and returns one instance per state so sessions cached against it are
      * reused.
      **/
     static std::shared_ptr<const InferenceBackend> openvino();
 
-    /**
-     * @brief The backend that runs modelPath under options: ncnn() for an ncnn network
-     * description; for an ONNX model, process() when options name CUDA, MIGraphX or ROCm, which
-     * only ONNX Runtime drives, and openvino() otherwise.
-     **/
-    static std::shared_ptr<const InferenceBackend> forModel(const std::string& modelPath,
-                                                            const AiSessionOptions& options);
+    // The backend that runs modelPath: ncnn() for an ncnn network description, openvino() otherwise.
+    static std::shared_ptr<const InferenceBackend> forModel(const std::string& modelPath);
 
     /**
      * @brief Releases every cached session, then the GPU instance ncnn holds and OpenVINO's core,
@@ -107,7 +95,7 @@ public:
      **/
     static void shutdown();
 
-    // The reason process(), ncnn() and openvino() give while AI is disabled in Preferences.
+    // The reason ncnn() and openvino() give while AI is disabled in Preferences.
     static const char* disabledReason();
 
     /**
@@ -148,7 +136,7 @@ public:
 
     virtual std::string unavailableReason() const = 0;
 
-    // The engine and its version, for example "ONNX Runtime 1.31.1". Empty while unavailable.
+    // The engine and its version, for example "OpenVINO 2026.5.0". Empty while unavailable.
     virtual std::string name() const = 0;
 
     // The devices this backend can run models on, always including the CPU while available.
@@ -156,15 +144,15 @@ public:
 
     /**
      * @brief Everything the engine reports it can run on, by the engine's own names, for
-     * Preferences. Unlike devices() it includes what no AiDeviceEnum names, for example
-     * AzureExecutionProvider. Empty while unavailable.
+     * Preferences. Unlike devices() it includes what no AiDeviceEnum names, for example each
+     * Vulkan device by name. Empty while unavailable.
      **/
     virtual std::vector<std::string> detectedProviders() const = 0;
 
     /**
-     * @brief The physical device a run on device and gpuIndex occupies, for example "amd:0" for
-     * both MIGraphX and ROCm on the first AMD GPU. Runs whose keys match share one DeviceLock gate,
-     * and every CPU run shares one key. Answered whether or not the backend is available.
+     * @brief The physical device a run on device and gpuIndex occupies. Runs whose keys match
+     * share one DeviceLock gate, and every CPU run shares one key. Answered whether or not the
+     * backend is available.
      **/
     virtual std::string deviceGateKey(AiDeviceEnum device, int gpuIndex) const = 0;
 

@@ -179,9 +179,6 @@ jobs:
       #
       # build/assets/lensfun is the same for lensfun (static library,
       # header, lens database).
-      #
-      # build/assets/onnxruntime is the unpacked ONNX Runtime CPU package
-      # whose headers the build includes and whose library the bundle ships.
       - name: Cache test assets
         uses: actions/cache@v6.1.0
         with:
@@ -193,7 +190,6 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-            build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
       - name: Fetch test assets
@@ -341,7 +337,6 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-            build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
       - name: Fetch test assets
@@ -428,7 +423,6 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-            build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
       - name: Fetch test assets

@@ -56,7 +56,7 @@ typedef std::vector<std::vector<int64_t>> Shapes;
 std::shared_ptr<InferenceSession>
 openFlow(const char* name = "flow-constant.onnx")
 {
-    return InferenceSession::open(AiTest::modelPath(name), AiTest::cpuOptions(), AiTest::backend());
+    return InferenceSession::open(AiTest::modelPath(name), AiTest::cpuOptions(), AiTest::openVinoBackend());
 }
 
 OpticalFlowFrame
@@ -152,7 +152,7 @@ class AiOpticalFlow
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE(AiTest::backend()->available()) << AiTest::backend()->unavailableReason();
+        ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     }
 };
 
@@ -359,8 +359,8 @@ TEST_F(AiOpticalFlow, FastAndFineOpenTheUnrolledModelsOfTheirIterationCounts)
     EXPECT_EQ(fine, opticalFlowModelFile(files, counts, neuralIterationsForQuality(eFlowQualityMedium))) << "no 4: the next count up";
     EXPECT_EQ(fine, opticalFlowModelFile(files, counts, 16)) << "past every count: the largest";
 
-    const std::shared_ptr<InferenceSession> fastSession = InferenceSession::open(fast, AiTest::cpuOptions(), AiTest::backend());
-    const std::shared_ptr<InferenceSession> fineSession = InferenceSession::open(fine, AiTest::cpuOptions(), AiTest::backend());
+    const std::shared_ptr<InferenceSession> fastSession = InferenceSession::open(fast, AiTest::cpuOptions(), AiTest::openVinoBackend());
+    const std::shared_ptr<InferenceSession> fineSession = InferenceSession::open(fine, AiTest::cpuOptions(), AiTest::openVinoBackend());
     EXPECT_NE(fastSession.get(), fineSession.get());
     // The spec's count reaches no unrolled model: each runs the count it was exported with.
     OpticalFlowSpec spec;

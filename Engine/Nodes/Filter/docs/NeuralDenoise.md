@@ -1,8 +1,9 @@
 # NeuralDenoise
 
-Removes noise with a learned model, run through ONNX Runtime on the CPU. The models are darktable
-5.6's neural restore denoise models, installed through the AI model manager (Preferences > AI
-Models, or the node's Download Model button).
+Removes noise with a learned model, run with ncnn on a Vulkan GPU or with OpenVINO on the CPU
+(Preferences > AI > AI Device). The models are darktable 5.6's neural restore denoise models,
+installed through the AI model manager (Preferences > AI Models, or the node's Download Model
+button).
 
 Tolerance:
 

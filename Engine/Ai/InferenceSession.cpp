@@ -260,8 +260,8 @@ InferenceSession::isOutOfMemoryMessage(const std::string& message)
     for (char& c : lower) {
         c = (char)std::tolower((unsigned char)c);
     }
-    // CUDA and HIP runtime errors, cuDNN/cuBLAS/MIOpen allocation statuses, ONNX Runtime's arena
-    // and std::bad_alloc caught inside the library.
+    // GPU driver and runtime errors, allocation statuses of the inference libraries and
+    // std::bad_alloc caught inside them.
     static const char* const markers[] = {
         "out of memory",
         "outofmemory",
@@ -291,7 +291,7 @@ std::shared_ptr<InferenceSession>
 InferenceSession::open(const std::string& modelPath,
                        const AiSessionOptions& options)
 {
-    return open(modelPath, options, InferenceBackend::forModel(modelPath, options));
+    return open(modelPath, options, InferenceBackend::forModel(modelPath));
 }
 
 std::shared_ptr<InferenceSession>

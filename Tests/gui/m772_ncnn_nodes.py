@@ -11,7 +11,7 @@ cannot be answered from the first one's cache.
 Which device ran a model is not visible from Python, so a Vulkan pass of an ncnn model checks the
 error log instead: no "No Vulkan device matches", no "<model> runs on the CPU instead of with
 Vulkan" and no new "retrying on the CPU". VectorGenerator's flow model and Object Select's
-segmentation models are ONNX: under AI Device = Vulkan they run on ONNX Runtime as under Auto, so
+segmentation models are ONNX: under AI Device = Vulkan they run on OpenVINO on the CPU, so
 their Vulkan pass only shows the node still works with that setting, and a NOTE says so.
 
 Models land under $M772_AI_DATA_HOME (default $NATRON_GUI_TEST_OUT/m772-ai/data), so a rerun with the
@@ -342,7 +342,7 @@ try:
         gt.shot("m772-prefs-ai.png")
         providers = settings.getParam("aiDetectedProviders")
         if providers is not None:
-            report("NOTE AI Detected Providers (ONNX Runtime only; ncnn's devices are not listed): %r" % (
+            report("NOTE AI Detected Providers: %r" % (
                 providers.getValue(),))
 
         discard = [b for b in prefs.findChildren(QAbstractButton) if b.isVisible() and b.text() == "Discard"]
@@ -443,7 +443,7 @@ try:
         pick(node, "method", "neural")
         pick(node, "model", FLOW_MODEL)
         yield from download(node, FLOW_MODEL)
-        report("NOTE %s is ONNX-only (%r): with AI Device Vulkan it runs on ONNX Runtime as under Auto, "
+        report("NOTE %s is ONNX-only (%r): with AI Device Vulkan it runs on OpenVINO on the CPU, "
                "not on ncnn's Vulkan, so its Vulkan pass cannot show Vulkan use" % (FLOW_MODEL, MANIFEST[FLOW_MODEL]["files"]))
         shuffle = create("Shuffle", x, 250)
         connect(shuffle, 0, node)
@@ -582,8 +582,8 @@ try:
         roto = create("RotoPaint", 1400, 150, panel_open=True)
         pick(roto, "model", SEGMENT_MODEL)
         yield from download(roto, SEGMENT_MODEL)
-        report("NOTE %s is ONNX-only (%r): with AI Device Vulkan it runs on ONNX Runtime as under Auto, and its "
-               "decoder always on the CPU, so its Vulkan pass cannot show Vulkan use" % (
+        report("NOTE %s is ONNX-only (%r): with AI Device Vulkan it runs on OpenVINO on the CPU, as its "
+               "decoder always does, so its Vulkan pass cannot show Vulkan use" % (
                    SEGMENT_MODEL, MANIFEST[SEGMENT_MODEL]["files"]))
         connect(roto, 0, read)
         connect(viewer, 0, roto)

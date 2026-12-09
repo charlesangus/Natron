@@ -189,19 +189,3 @@ if(NATRON_CYCLES_BUNDLED)
         set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_CYCLES=1")
     endforeach()
 endif()
-
-# ONNX Runtime never starts its telemetry client when it sees one of these variables, which is how
-# CI runners and the natron-dev container (CI=True) are detected. Left set, AiOrtTelemetry would
-# pass without testing anything. They have to be gone before the process starts: unsetting one
-# from the test would race threads that are already reading the environment.
-if(NOT "AiOrtTelemetry" IN_LIST NATRON_GTEST_SUITE_TESTS)
-    message(FATAL_ERROR "SuiteProperties.cmake: 'AiOrtTelemetry' is not a registered test; "
-                        "update the suite name or it would silently lose its properties.")
-endif()
-set(_natron_ort_env_unset "")
-foreach(_var CI TF_BUILD GITHUB_ACTIONS GITLAB_CI CIRCLECI TRAVIS JENKINS_URL CODEBUILD_BUILD_ID
-        BUILDKITE TEAMCITY_VERSION APPVEYOR BITBUCKET_BUILD_NUMBER SYSTEM_TEAMFOUNDATIONCOLLECTIONURI
-        ORT_RUNNING_UNIT_TESTS)
-    list(APPEND _natron_ort_env_unset "${_var}=unset:")
-endforeach()
-_natron_set_timeout_and_env(AiOrtTelemetry ${NATRON_TEST_DEFAULT_TIMEOUT_S} ${_natron_ort_env_unset})

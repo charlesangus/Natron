@@ -153,8 +153,7 @@ openSession(const std::string& path,
     return backend ? InferenceSession::open(path, options, backend) : InferenceSession::open(path, options);
 }
 
-// The decoder is light enough that a GPU costs more than it saves, and some decoder graphs
-// (SegNext's Concat->Reshape) break under ONNX Runtime's graph optimisation.
+// The decoder is light enough that a GPU costs more than it saves.
 AiSessionOptions
 decoderOptionsFrom(const AiSessionOptions& options)
 {

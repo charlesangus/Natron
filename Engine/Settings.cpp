@@ -536,7 +536,7 @@ Settings::setGpuStatus(const std::string& status)
 
 namespace {
 // Indexed by AiDeviceEnum.
-const char* const kAiDeviceIDs[] = { "auto", "cpu", "cuda", "migraphx", "rocm", "vulkan" };
+const char* const kAiDeviceIDs[] = { "auto", "cpu", "vulkan" };
 }
 
 void
@@ -563,21 +563,6 @@ Settings::initializeKnobsAi()
                                            .toStdString()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(),
                                        tr("Every model runs on the CPU with OpenVINO.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCuda], tr("CUDA").toStdString(),
-                                       tr("NVIDIA GPUs. A model in the ncnn format runs with Vulkan on the NVIDIA GPU AI GPU "
-                                          "Index counts to; every other model runs with ONNX Runtime's CUDA provider, which needs "
-                                          "an ONNX Runtime CUDA build.")
-                                           .toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceMigraphx], tr("MIGraphX").toStdString(),
-                                       tr("AMD GPUs. A model in the ncnn format runs with Vulkan on the AMD GPU AI GPU Index "
-                                          "counts to; every other model runs with ONNX Runtime's MIGraphX provider, which needs an "
-                                          "ONNX Runtime MIGraphX build.")
-                                           .toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceRocm], tr("ROCm").toStdString(),
-                                       tr("AMD GPUs. A model in the ncnn format runs with Vulkan on the AMD GPU AI GPU Index "
-                                          "counts to; every other model runs with ONNX Runtime's ROCm provider, which needs an "
-                                          "ONNX Runtime ROCm build.")
-                                           .toStdString()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceVulkan], tr("Vulkan").toStdString(),
                                        tr("Any Vulkan GPU, software devices such as lavapipe included. A model in the ncnn format "
                                           "runs with ncnn on the GPU AI GPU Index counts to; every other model runs on the CPU "
@@ -587,20 +572,16 @@ Settings::initializeKnobsAi()
         _aiDevice->populateChoices(entries);
     }
     _aiDevice->setHintToolTip(tr("The device the AI nodes run on. A model in the ncnn format runs with ncnn and Vulkan when "
-                                 "the choice finds a Vulkan GPU, and in the ONNX format otherwise: with ONNX Runtime under "
-                                 "CUDA, MIGraphX and ROCm, falling back to the CPU when the loaded ONNX Runtime lacks the "
-                                 "provider, and on the CPU with OpenVINO under every other choice. A model that fails to open "
-                                 "with Vulkan, or runs out of GPU memory, runs on the CPU with OpenVINO. The NATRON_AI_DEVICE "
-                                 "environment variable (auto, cpu, cuda, migraphx, rocm or vulkan) takes precedence over this "
-                                 "setting."));
+                                 "the choice finds a Vulkan GPU, and in the ONNX format on the CPU with OpenVINO otherwise. A "
+                                 "model that fails to open with Vulkan, or runs out of GPU memory, runs on the CPU with "
+                                 "OpenVINO. The NATRON_AI_DEVICE environment variable (auto, cpu or vulkan) takes precedence "
+                                 "over this setting."));
     _aiPage->addKnob(_aiDevice);
 
     _aiGpuIndex = AppManager::createKnob<KnobInt>(this, tr("AI GPU Index"));
     _aiGpuIndex->setName("aiGpuIndex");
-    _aiGpuIndex->setHintToolTip(tr("The index, as the GPU's own driver counts them, of the GPU the AI nodes run on. For "
-                                   "Vulkan it counts every Vulkan device, in the order of the GPU device menu; for an ncnn "
-                                   "model given CUDA, it counts the NVIDIA Vulkan devices, and given MIGraphX or ROCm, the AMD "
-                                   "ones. Auto ignores it for ncnn models."));
+    _aiGpuIndex->setHintToolTip(tr("The Vulkan device the AI nodes run on under Vulkan, counting every Vulkan device in the "
+                                   "order of the GPU device menu. Auto ignores it."));
     _aiGpuIndex->setMinimum(0);
     _aiGpuIndex->disableSlider();
     _aiPage->addKnob(_aiGpuIndex);
@@ -613,22 +594,10 @@ Settings::initializeKnobsAi()
     _aiThreads->disableSlider();
     _aiPage->addKnob(_aiThreads);
 
-    _aiOrtLibraryPath = AppManager::createKnob<KnobPath>(this, tr("AI ORT Library Path"));
-    _aiOrtLibraryPath->setName("aiOrtLibraryPath");
-    _aiOrtLibraryPath->setMultiPath(false);
-    _aiOrtLibraryPath->setHintToolTip(tr("An ONNX Runtime library to use instead of the one %1 finds itself: the library file, or "
-                                         "the directory of an unpacked ONNX Runtime release. When empty, %1 uses the one installed "
-                                         "in %2, then the one it ships with. A library that has loaded stays in use until %1 is "
-                                         "restarted.")
-                                          .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
-                                          .arg(StandardPaths::writableLocation(StandardPaths::eStandardLocationData) + QString::fromUtf8("/onnxruntime")));
-    _aiPage->addKnob(_aiOrtLibraryPath);
-
     _aiDetectedProviders = AppManager::createKnob<KnobString>(this, tr("AI Detected Providers"));
     _aiDetectedProviders->setName("aiDetectedProviders");
-    _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, then ncnn and the "
-                                            "devices it runs on, then OpenVINO and the devices it reports, or why each cannot "
-                                            "run."));
+    _aiDetectedProviders->setHintToolTip(tr("ncnn and the devices it runs on, then OpenVINO and the devices it reports, or why "
+                                            "each cannot run."));
     _aiDetectedProviders->setIsPersistent(false);
     _aiDetectedProviders->setAsLabel();
     _aiPage->addKnob(_aiDetectedProviders);
@@ -646,7 +615,7 @@ Settings::refreshAiDetectedProviders()
     std::string text;
     std::vector<std::string> lines;
 
-    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::process(), InferenceBackend::ncnn(), InferenceBackend::openvino() }) {
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::ncnn(), InferenceBackend::openvino() }) {
         std::string line;
         if (backend->available()) {
             line = backend->name() + ": ";
@@ -2949,7 +2918,7 @@ Settings::onKnobValueChanged(KnobI* k,
         QString path = QString::fromUtf8(_diskCachePath->getValue().c_str());
         qputenv(NATRON_DISK_CACHE_PATH_ENV_VAR, path.toUtf8());
         appPTR->refreshDiskCacheLocation();
-    } else if ((k == _aiEnabled.get()) || (k == _aiOrtLibraryPath.get())) {
+    } else if (k == _aiEnabled.get()) {
         if (!_restoringSettings) {
             InferenceSession::prepareFormatChoice();
             refreshAiDetectedProviders();
@@ -4385,8 +4354,14 @@ Settings::resolveAiDevice(AiDeviceEnum setting,
             }
         }
     }
+    switch (setting) {
+    case eAiDeviceAuto:
+    case eAiDeviceCpu:
+    case eAiDeviceVulkan:
+        return setting;
+    }
 
-    return setting;
+    return eAiDeviceAuto;
 }
 
 AiDeviceEnum
@@ -4405,12 +4380,6 @@ int
 Settings::getAiThreads() const
 {
     return std::max(0, _aiThreads->getValue());
-}
-
-std::string
-Settings::getAiOrtLibraryPath() const
-{
-    return _aiOrtLibraryPath->getValue();
 }
 
 std::string

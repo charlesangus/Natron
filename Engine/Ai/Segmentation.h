@@ -338,7 +338,7 @@ public:
 
     void resetRefinement();
 
-    // Runs one throwaway decode so that ONNX Runtime's first-run costs land on the calling thread.
+    // Runs one throwaway decode so that the engine's first-run costs land on the calling thread.
     void warmUpDecoder();
 
     // Counters for tests and diagnostics.

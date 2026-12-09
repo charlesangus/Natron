@@ -144,7 +144,7 @@ fakeSegNext()
 {
     return std::unique_ptr<Segmenter>(new Segmenter(AiTest::modelPath("seg-segnext-encoder.onnx"),
                                                     AiTest::modelPath("seg-segnext-decoder.onnx"),
-                                                    fakeConfig("segnext", ",\"click_radius\":5"), AiTest::cpuOptions(), AiTest::backend()));
+                                                    fakeConfig("segnext", ",\"click_radius\":5"), AiTest::cpuOptions(), AiTest::openVinoBackend()));
 }
 
 std::unique_ptr<Segmenter>
@@ -153,7 +153,7 @@ fakeSam(const std::string& attributes = kSamAttributes,
 {
     return std::unique_ptr<Segmenter>(new Segmenter(AiTest::modelPath("seg-sam-encoder.onnx"),
                                                     AiTest::modelPath(decoder),
-                                                    fakeConfig("sam2", attributes), AiTest::cpuOptions(), AiTest::backend()));
+                                                    fakeConfig("sam2", attributes), AiTest::cpuOptions(), AiTest::openVinoBackend()));
 }
 
 // What the call throws as AiError, or an empty string when it does not.
@@ -333,7 +333,7 @@ class AiSegmentation
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE(AiTest::backend()->available()) << AiTest::backend()->unavailableReason();
+        ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     }
 };
 
@@ -883,7 +883,7 @@ TEST(AiSegmentationPrompts, SegNextClickMapsMatchTheReference)
  */
 TEST_F(AiSegmentation, SamPaddingSlotsLeaveTheMaskAsTheLiveSlotsMakeIt)
 {
-    const std::shared_ptr<InferenceSession> decoder = InferenceSession::open(AiTest::modelPath("seg-sam-decoder.onnx"), AiTest::cpuOptions(), AiTest::backend());
+    const std::shared_ptr<InferenceSession> decoder = InferenceSession::open(AiTest::modelPath("seg-sam-decoder.onnx"), AiTest::cpuOptions(), AiTest::openVinoBackend());
     ASSERT_TRUE(decoder != nullptr);
     const SamPromptWeights weights = SegmentationPrompts::readSamWeights(AiTest::modelPath(kSamWeights));
     const int slotCount = SegmentationPrompts::kSamDefaultSlots;
@@ -1098,7 +1098,7 @@ TEST_F(AiSegmentation, RealSegNextSegmentsABrightSquare)
 
         return;
     }
-    Segmenter seg(encoder, (std::filesystem::path(dir) / "decoder.onnx").string(), config, AiTest::cpuOptions(), AiTest::backend());
+    Segmenter seg(encoder, (std::filesystem::path(dir) / "decoder.onnx").string(), config, AiTest::cpuOptions(), AiTest::openVinoBackend());
 
     // A positive click in the middle of a bright square on a dark ground.
     const int w = 320, h = 240;

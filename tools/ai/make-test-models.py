@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the tiny ONNX models Tests/Ai runs against the real ONNX Runtime.
+"""Write the tiny ONNX models Tests/Ai runs against the real OpenVINO.
 
 usage: make-test-models.py [--out <dir>] [--check]
 
@@ -10,8 +10,8 @@ writes nothing and exits non-zero when a committed model differs from what
 the script would write.
 
 Every image model takes one NCHW input, 'image', and returns one output,
-'output'. They use opset 17 and IR version 8, which every ONNX Runtime the
-loader accepts can read.
+'output'. They use opset 17 and IR version 8, which OpenVINO's ONNX frontend
+reads.
 """
 import argparse
 import importlib.util
@@ -88,8 +88,8 @@ def upscale_nearest(factor):
 
 
 def slow_loop():
-    # A Loop that, in practice, never ends: each iteration is one cheap node, so ONNX Runtime
-    # checks its terminate flag often and an abort must be what stops the run.
+    # A Loop that, in practice, never ends: only an abort can stop a run of it, and only an engine
+    # that checks for one inside a Loop node, which OpenVINO does not.
     body = helper.make_graph(
         [helper.make_node("Identity", ["cond_in"], ["cond_out"]),
          helper.make_node("Identity", ["value_in"], ["value_out"])],

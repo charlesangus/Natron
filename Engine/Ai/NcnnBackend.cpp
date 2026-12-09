@@ -77,9 +77,6 @@ throwIfAborted(const AiAbortPredicate& abort)
     }
 }
 
-const uint32_t kVendorNvidia = 0x10de;
-const uint32_t kVendorAmd = 0x1002;
-
 void
 warnOnce(const std::string& message)
 {
@@ -102,12 +99,6 @@ deviceLabel(AiDeviceEnum device)
         return "Auto";
     case eAiDeviceCpu:
         return "CPU";
-    case eAiDeviceCuda:
-        return "CUDA";
-    case eAiDeviceMigraphx:
-        return "MIGraphX";
-    case eAiDeviceRocm:
-        return "ROCm";
     case eAiDeviceVulkan:
         return "Vulkan";
     }
@@ -115,33 +106,11 @@ deviceLabel(AiDeviceEnum device)
     return "Unknown";
 }
 
-// The vendor whose GPUs a CUDA, MIGraphX or ROCm choice means, 0 for any vendor.
-uint32_t
-vendorOf(AiDeviceEnum device)
-{
-    switch (device) {
-    case eAiDeviceCuda:
-        return kVendorNvidia;
-    case eAiDeviceMigraphx:
-    case eAiDeviceRocm:
-        return kVendorAmd;
-    case eAiDeviceAuto:
-    case eAiDeviceCpu:
-    case eAiDeviceVulkan:
-        break;
-    }
-
-    return 0;
-}
-
 bool
 wantsGpu(AiDeviceEnum device)
 {
     switch (device) {
     case eAiDeviceAuto:
-    case eAiDeviceCuda:
-    case eAiDeviceMigraphx:
-    case eAiDeviceRocm:
     case eAiDeviceVulkan:
         return true;
     case eAiDeviceCpu:
@@ -156,7 +125,6 @@ struct VulkanGpu {
     int index = -1;
     // GpuInfo::type(): 0 discrete, 1 integrated, 2 virtual, 3 CPU, -1 anything else.
     int type = -1;
-    uint32_t vendor = 0;
     std::string name;
     // uuidHex() of its VkPhysicalDeviceIDProperties::deviceUUID, empty when the driver cannot tell.
     std::string uuid;
@@ -229,7 +197,6 @@ public:
                     VulkanGpu gpu;
                     gpu.index = i;
                     gpu.type = info.type();
-                    gpu.vendor = info.vendor_id();
                     gpu.name = info.device_name() ? info.device_name() : "";
                     gpu.uuid = deviceUuid(info);
                     _gpus.push_back(gpu);
@@ -351,52 +318,29 @@ natronGpus()
     return devices;
 }
 
-/**
- * @brief The device an explicit GPU choice names among Natron's Vulkan devices: the gpuIndex-th
- * of them, or of the NVIDIA ones for CUDA and of the AMD ones for MIGraphX and ROCm. Null when
- * there is no such device.
- **/
+// The gpuIndex-th of Natron's Vulkan devices, which the Vulkan choice names. Null when there is none.
 const GpuDeviceSummary*
-natronGpuFor(AiDeviceEnum device,
-             int gpuIndex)
+natronGpuFor(int gpuIndex)
 {
-    const uint32_t vendor = vendorOf(device);
-    int counted = 0;
+    const std::vector<GpuDeviceSummary>& summaries = natronGpus();
 
-    for (const GpuDeviceSummary& summary : natronGpus()) {
-        if ((vendor != 0) && (summary.vendorID != vendor)) {
-            continue;
-        }
-        if (counted++ == gpuIndex) {
-            return &summary;
-        }
-    }
-
-    return nullptr;
+    return ((gpuIndex >= 0) && (gpuIndex < (int)summaries.size())) ? &summaries[gpuIndex] : nullptr;
 }
 
 std::optional<VulkanGpu>
 explicitGpu(const std::vector<VulkanGpu>& gpus,
-            AiDeviceEnum device,
             int gpuIndex)
 {
     // Without Natron's own list the choice counts ncnn's devices, enumerated by the same loader.
     if (natronGpus().empty()) {
-        const uint32_t vendor = vendorOf(device);
-        int counted = 0;
-        for (const VulkanGpu& gpu : gpus) {
-            if ((vendor != 0) && (gpu.vendor != vendor)) {
-                continue;
-            }
-            if (counted++ == gpuIndex) {
-                return gpu;
-            }
+        if ((gpuIndex >= 0) && (gpuIndex < (int)gpus.size())) {
+            return gpus[gpuIndex];
         }
 
         return std::nullopt;
     }
 
-    const GpuDeviceSummary* summary = natronGpuFor(device, gpuIndex);
+    const GpuDeviceSummary* summary = natronGpuFor(gpuIndex);
     if (!summary) {
         return std::nullopt;
     }
@@ -445,7 +389,7 @@ runGpu(const AiSessionOptions& options)
     if (options.device == eAiDeviceAuto) {
         return autoGpu(gpus, options.gpuUuid);
     }
-    std::optional<VulkanGpu> gpu = explicitGpu(gpus, options.device, options.gpuIndex);
+    std::optional<VulkanGpu> gpu = explicitGpu(gpus, options.gpuIndex);
     if (!gpu) {
         warnOnce(std::string("No Vulkan device matches AI Device ") + deviceLabel(options.device) + " with AI GPU Index " + std::to_string(options.gpuIndex) + "; models run in their ONNX format instead of with ncnn");
     }
@@ -945,7 +889,7 @@ NcnnBackend::deviceGateKey(AiDeviceEnum device,
     if (!wantsGpu(device) || (device == eAiDeviceAuto)) {
         return "cpu";
     }
-    const GpuDeviceSummary* summary = natronGpuFor(device, gpuIndex);
+    const GpuDeviceSummary* summary = natronGpuFor(gpuIndex);
     if (summary) {
         return "vulkan:" + uuidHex(summary->uuid);
     }

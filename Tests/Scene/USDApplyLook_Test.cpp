@@ -43,6 +43,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneLook.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDApplyLook.h"
@@ -115,6 +116,30 @@ setMode(const NodePtr& node,
 
     ASSERT_TRUE(knob != NULL);
     knob->setValue((int)mode);
+}
+
+void
+setMatchBy(const NodePtr& node,
+           LookMatchEnum matchBy)
+{
+    KnobChoice* knob = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDApplyLookParamMatchBy).get());
+
+    ASSERT_TRUE(knob != NULL);
+    knob->setValue((int)matchBy);
+}
+
+// A stool under /set/chairs whose seat sits inside legs, and inside each of the more Xforms too.
+QString
+stool(const char* name,
+      const std::vector<const char*>& more = std::vector<const char*>())
+{
+    const QString seat = QString::fromUtf8("                def Mesh \"seat\"\n                {\n                }\n");
+    QString body = QString::fromUtf8("            def Xform \"legs\"\n            {\n") + seat + QString::fromUtf8("            }\n");
+    for (const char* parent : more) {
+        body += QString::fromUtf8("            def Xform \"%1\"\n            {\n").arg(QString::fromUtf8(parent)) + seat + QString::fromUtf8("            }\n");
+    }
+
+    return QString::fromUtf8("        def Xform \"%1\"\n        {\n").arg(QString::fromUtf8(name)) + body + QString::fromUtf8("        }\n");
 }
 
 std::string
@@ -576,4 +601,83 @@ TEST_F(USDApplyLookTest, CollectionsOutsideTheSourceRoot)
     PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(layered));
     ASSERT_TRUE(bool(stage));
     EXPECT_TRUE(message(layered).contains(QString::fromUtf8("/group.collection:chairs"))) << message(layered).toStdString();
+}
+
+// By name the chair's look binds a stool whose seat sits inside its legs.
+TEST_F(USDApplyLookTest, NameModeBindsAnotherShape)
+{
+    NodePtr shot = read("shot.usda", shotUsda(stool("stool_01")));
+    NodePtr node = apply(shot, bakedLook(), "/set/chairs/stool_01");
+    ASSERT_TRUE(bool(node));
+    setMatchBy(node, eLookMatchName);
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(node));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(movedTo(_seatMaterial, "/set/chairs/stool_01"), boundMaterial(stage, "/set/chairs/stool_01/legs/seat"));
+    EXPECT_EQ(movedTo(_legsMaterial, "/set/chairs/stool_01"), boundMaterial(stage, "/set/chairs/stool_01/legs"));
+    EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath("/set/chairs/stool_01/seat")).IsValid());
+    EXPECT_TRUE(message(node).isEmpty()) << message(node).toStdString();
+}
+
+// By path the same look misses the stool's seat, and the warning says where it looked and how.
+TEST_F(USDApplyLookTest, PathModeMissNamesPatternAndMatchMode)
+{
+    NodePtr shot = read("shot.usda", shotUsda(stool("stool_01")));
+    NodePtr node = apply(shot, bakedLook(), "/set/chairs/stool_01");
+    ASSERT_TRUE(bool(node));
+
+    evaluate(node);
+    const QString text = message(node);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/set/chairs/stool_01/seat"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("by path"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("Prim Pattern /set/chairs/stool_01"))) << text.toStdString();
+}
+
+TEST_F(USDApplyLookTest, NameModeAmbiguityWarnsAndBindsAll)
+{
+    std::vector<const char*> more;
+    more.push_back("back");
+    NodePtr shot = read("shot.usda", shotUsda(stool("stool_01", more)));
+    NodePtr node = apply(shot, bakedLook(), "/set/chairs/stool_01");
+    ASSERT_TRUE(bool(node));
+    setMatchBy(node, eLookMatchName);
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(node));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(movedTo(_seatMaterial, "/set/chairs/stool_01"), boundMaterial(stage, "/set/chairs/stool_01/legs/seat"));
+    EXPECT_EQ(movedTo(_seatMaterial, "/set/chairs/stool_01"), boundMaterial(stage, "/set/chairs/stool_01/back/seat"));
+    const QString text = message(node);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/set/chairs/stool_01/legs/seat"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/set/chairs/stool_01/back/seat"))) << text.toStdString();
+}
+
+TEST_F(USDApplyLookTest, NameModeUnmatchedBindingWarns)
+{
+    NodePtr shot = read("shot.usda", shotUsda(QString::fromUtf8("        def Xform \"stool_01\"\n        {\n"
+                                                                "            def Mesh \"seat\"\n            {\n            }\n"
+                                                                "        }\n")));
+    NodePtr node = apply(shot, bakedLook(), "/set/chairs/stool_01");
+    ASSERT_TRUE(bool(node));
+    setMatchBy(node, eLookMatchName);
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(node));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(movedTo(_seatMaterial, "/set/chairs/stool_01"), boundMaterial(stage, "/set/chairs/stool_01/seat"));
+    const QString text = message(node);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/chair/legs"))) << text.toStdString();
+}
+
+// Each match gets its own materials, wherever its prims sit.
+TEST_F(USDApplyLookTest, NameModeAppliesToEveryMatch)
+{
+    NodePtr shot = read("shot.usda", shotUsda(stool("stool_01") + chair("chair_01")));
+    NodePtr node = apply(shot, bakedLook(), "/set/chairs/*");
+    ASSERT_TRUE(bool(node));
+    setMatchBy(node, eLookMatchName);
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(node));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(movedTo(_seatMaterial, "/set/chairs/stool_01"), boundMaterial(stage, "/set/chairs/stool_01/legs/seat"));
+    EXPECT_EQ(movedTo(_seatMaterial, "/set/chairs/chair_01"), boundMaterial(stage, "/set/chairs/chair_01/seat"));
+    EXPECT_EQ(movedTo(_legsMaterial, "/set/chairs/chair_01"), boundMaterial(stage, "/set/chairs/chair_01/legs"));
 }

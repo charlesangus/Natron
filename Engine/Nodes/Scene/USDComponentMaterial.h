@@ -34,6 +34,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
@@ -46,6 +47,8 @@
 #define kUSDComponentMaterialParamSourceRoot "sourceRoot"
 #define kUSDComponentMaterialParamVariantSet "variantSet"
 #define kUSDComponentMaterialParamVariantName "variantName"
+#define kUSDComponentMaterialParamTargetPattern "targetPattern"
+#define kUSDComponentMaterialParamMatchBy "matchBy"
 
 #define kUSDComponentMaterialInputScene 0
 #define kUSDComponentMaterialInputLook 1
@@ -57,11 +60,13 @@ NATRON_NAMESPACE_ENTER
  * the component's material, stacked over the Scene input so the geometry below it stays and
  * travels to the output. The layer holds a look baked from the Look input, or from the File
  * while the input is unconnected (SceneLook::bakeLook, with the materials under the source root
- * in a scope named mtl), moved to /ASSET. With a Variant Name the look is authored as that
- * variant of the Variant Set on /ASSET; the viewer shows it through a layer flagged as context
- * (SceneLayerEntry::context) that publishing leaves out. The look is read without loading any
- * payload. The node checks the result (SceneLook::checkLook) and warns about the prims the look
- * binds that the geometry lacks, or that a stronger opinion binds to another material.
+ * in a scope named mtl). The look's bindings land on every prim the Target Pattern matches in the
+ * Scene input, by path or by name (SceneLook::matchByName), and its materials land once, each
+ * directly under /ASSET/mtl. With a Variant Name the look is authored as that variant of the Variant Set on
+ * /ASSET; the viewer shows it through a layer flagged as context (SceneLayerEntry::context) that
+ * publishing leaves out. The look is read without loading any payload. The node checks the result
+ * (SceneLook::checkLook) and warns about the prims the look binds that the geometry lacks, or that
+ * a stronger opinion binds to another material.
  **/
 class USDComponentMaterial
     : public NativeEffectBase {
@@ -127,6 +132,9 @@ private:
     KnobStringWPtr _sourceRoot;
     KnobStringWPtr _variantSet;
     KnobStringWPtr _variantName;
+    PrimSelector _targetPattern;
+    PrimPatternCache _targetMatches;
+    KnobChoiceWPtr _matchBy;
     // The layer holding the variant's selection, kept apart from the one the node's own memo
     // holds so that a change of selection re-authors only it.
     SceneLayerMemo _selectionMemo;

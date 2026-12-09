@@ -235,6 +235,8 @@ try:
             ("file", "File", "string", None, None, None),
             ("reload", "Reload", "button", None, None, None),
             ("sourceRoot", "Source Root", "string", None, "/Look", ""),
+            ("targetPattern", "Target Pattern", "string", "", "/ASSET/geo//box", ""),
+            ("matchBy", "Match By", "choice", "path", "name", "path"),
             ("variantSet", "Variant Set", "string", "mtl", "look", "mtl"),
             ("variantName", "Variant Name", "string", None, "crimson", "red"),
         ])

@@ -42,6 +42,28 @@ mode is weaker than the matched prims' own opinions, as described below.
   copy or reference. Empty applies it at the Source Root's own path. A pattern
   matching nothing passes the scene through with a warning. Unused by Sublayer
   mode.
+- **Match By** says how, in Layer mode, the look's prims under the Source Root
+  find the prims they bind under each match. Unused by Sublayer and Reference
+  modes, which keep the look's own paths.
+  - Path (the default) binds the prim at the same path under the match as under
+    the Source Root: the look's `/chair/seat` binds
+    `/set/chairs/chair_01/seat`.
+  - Name binds every prim under the match with the same name, wherever it sits:
+    the look's `/chair/seat` binds `/set/stool/legs/seat`. A GeomSubset binds
+    the subset of the same name only under a prim its look parent matched. A
+    binding on the Source Root binds the match itself. A look prim matching
+    several prims binds all of them and the node warns, naming them; a look
+    prim matching none warns too. When several look prims match one prim, only
+    the first of them in path order binds it, and the node warns, naming the
+    prim, that look prim and the others. Prims below a payload the viewer has not loaded are not searched:
+    the node says how many payloads were skipped, and names the look prims that
+    matched nothing as ones that may match inside them rather than as missing.
+    A collection binding that selects its members by expression keeps its
+    expression with only the Source Root swapped for the match, so its members
+    are found by path, not by name. The materials under the Source Root, and any
+    node graphs and shaders outside a material, still land at the same path
+    under each match as in Path mode; the prims between the match and them
+    carry no type unless the look makes them Scopes.
 
 The Look input is read in full below any USDLayerBreak upstream of it: its
 layers under the break are flattened into one, so only the look, not the stage
@@ -51,7 +73,9 @@ keeps its relative asset paths, such as textures, pointing beside the file.
 After applying, the node checks the result and warns, naming up to three prims
 of each kind, about prims the look binds that the scene does not have, prims
 bound to another material by a stronger opinion, and prims inside instances,
-where USD ignores the look's bindings. A collection binding's members are
+where USD ignores the look's bindings. The warning about missing prims says
+how the look landed: by path or by name, under the prims the Prim Pattern
+matched or at the Source Root's own path. A collection binding's members are
 checked like direct bindings; a collection that selects its members by
 expression is named instead. Prims below a payload the viewer has not loaded
 are not checked and not reported missing. In Layer mode it also warns about

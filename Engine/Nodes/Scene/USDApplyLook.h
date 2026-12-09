@@ -46,6 +46,7 @@
 #define kUSDApplyLookParamMode "mode"
 #define kUSDApplyLookParamSourceRoot "sourceRoot"
 #define kUSDApplyLookParamPrimPattern "primPattern"
+#define kUSDApplyLookParamMatchBy "matchBy"
 
 #define kUSDApplyLookInputScene 0
 #define kUSDApplyLookInputLook 1
@@ -137,6 +138,7 @@ private:
     KnobStringWPtr _sourceRoot;
     PrimSelector _primPattern;
     PrimPatternCache _patternMatches;
+    KnobChoiceWPtr _matchBy;
 
     // The look last read, and what applying it found; defined with USD in the source file.
     struct Memo;

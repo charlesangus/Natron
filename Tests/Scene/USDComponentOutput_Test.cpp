@@ -398,7 +398,7 @@ TEST_F(USDComponentOutputTest, OutputComposesComponentUnderRoot)
     std::string assetName;
     EXPECT_TRUE(model.GetAssetName(&assetName));
     EXPECT_EQ("chair", assetName);
-    EXPECT_EQ("/chair/geo/mats/Cloth", boundMaterial(stage, "/chair/geo/chair/seat"));
+    EXPECT_EQ("/chair/mtl/Cloth", boundMaterial(stage, "/chair/geo/chair/seat"));
 
     int type = 0;
     const QString text = message(node, &type);
@@ -431,7 +431,7 @@ TEST_F(USDComponentOutputTest, UsdReferenceSourceInputReferencesIt)
     EXPECT_TRUE(PXR_NS::UsdModelAPI(prim).GetKind(&kind));
     EXPECT_EQ(PXR_NS::KindTokens->component, kind);
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/set/chair_01/geo/chair/seat")).IsValid());
-    EXPECT_EQ("/set/chair_01/geo/mats/Cloth", boundMaterial(stage, "/set/chair_01/geo/chair/seat"));
+    EXPECT_EQ("/set/chair_01/mtl/Cloth", boundMaterial(stage, "/set/chair_01/geo/chair/seat"));
 }
 
 TEST_F(USDComponentOutputTest, NoGeometryIsError)
@@ -599,7 +599,7 @@ TEST_F(USDComponentOutputTest, WritesStandardFolder)
     EXPECT_TRUE(std::find(recorded.begin(), recorded.end(), "./geo.usdc") != recorded.end());
     EXPECT_TRUE(std::find(recorded.begin(), recorded.end(), "./mtl.usdc") != recorded.end());
     EXPECT_TRUE(std::find(recorded.begin(), recorded.end(), "./payload.usdc") == recorded.end());
-    EXPECT_EQ("/chair/geo/mats/Cloth", boundMaterial(stage, "/chair/geo/chair/seat"));
+    EXPECT_EQ("/chair/mtl/Cloth", boundMaterial(stage, "/chair/geo/chair/seat"));
 
     int type = 0;
     const QString text = message(node, &type);
@@ -625,7 +625,7 @@ TEST_F(USDComponentOutputTest, FolderIsRelocatable)
     ASSERT_TRUE(bool(prim));
     EXPECT_TRUE(prim.IsLoaded());
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/chair/geo/chair/seat")).IsValid());
-    EXPECT_EQ("/chair/geo/mats/Cloth", boundMaterial(stage, "/chair/geo/chair/seat"));
+    EXPECT_EQ("/chair/mtl/Cloth", boundMaterial(stage, "/chair/geo/chair/seat"));
     for (const PXR_NS::SdfLayerHandle& layer : stage->GetUsedLayers()) {
         if (!layer->IsAnonymous()) {
             EXPECT_TRUE(layer->GetRealPath().find("/elsewhere/") != std::string::npos) << layer->GetRealPath();

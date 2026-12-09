@@ -110,6 +110,7 @@ Gui::setupUi()
     _imp->_toolBox->setToolButtonStyle(Qt::ToolButtonIconOnly);
     _imp->_toolBox->setOrientation(Qt::Vertical);
     _imp->_toolBox->setMaximumWidth( TO_DPIX(NATRON_TOOL_BUTTON_SIZE) );
+    _imp->createToolbarModeButton();
 
     if (_imp->leftToolBarDisplayedOnHoverOnly) {
         _imp->refreshLeftToolBarVisibility( mapFromGlobal( QCursor::pos() ) );
@@ -126,6 +127,7 @@ Gui::setupUi()
     _imp->createProgressPanelGui();
     _imp->createSceneGraphPanelGui();
     _imp->createGeoSpreadsheetPanelGui();
+    _imp->createAssetGalleryPanelGui();
     ///Must be absolutely called once _nodeGraphArea has been initialized.
     _imp->createPropertiesBinGui();
 

@@ -135,6 +135,21 @@ USDReference::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
+    KnobFilePtr file = createKnob<KnobFile>(tr("File"));
+    file->setName(kUSDReferenceParamFile);
+    file->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to reference."));
+    file->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
+    file->setAnimationEnabled(false);
+    page->addKnob(file);
+    _file = file;
+
+    KnobButtonPtr reload = file->createReloadButton(kUSDReferenceParamReload,
+                                                    tr("Reads the file again, and every file it sublayers, references or loads as a payload, in "
+                                                       "place: every scene using them shows their content on disk. Renders reading scenes are "
+                                                       "stopped or waited for first."));
+    page->addKnob(reload);
+    _reload = reload;
+
     _primPath = createScenePrimPathKnob(this, page, getSceneNodeDefaultPrimPath(this, "Reference"),
                                         tr("The prim the source prim composes at. It is defined when the input scene lacks it, "
                                            "its missing ancestors as Xforms."));
@@ -171,21 +186,6 @@ USDReference::initializeKnobs()
     source->setAnimationEnabled(false);
     page->addKnob(source);
     _source = source;
-
-    KnobFilePtr file = createKnob<KnobFile>(tr("File"));
-    file->setName(kUSDReferenceParamFile);
-    file->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to reference."));
-    file->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
-    file->setAnimationEnabled(false);
-    page->addKnob(file);
-    _file = file;
-
-    KnobButtonPtr reload = file->createReloadButton(kUSDReferenceParamReload,
-                                                    tr("Reads the file again, and every file it sublayers, references or loads as a payload, in "
-                                                       "place: every scene using them shows their content on disk. Renders reading scenes are "
-                                                       "stopped or waited for first."));
-    page->addKnob(reload);
-    _reload = reload;
 
     KnobStringPtr sourcePrim = createKnob<KnobString>(tr("Source Prim"));
     sourcePrim->setName(kUSDReferenceParamSourcePrim);

@@ -428,6 +428,19 @@ public:
         _values.fill(begin, end, tuple.data());
     }
 
+    /**
+     * @brief The view of page @p pageIndex. Unchecked, for loops over pages that already know
+     * T is the attribute's storage type.
+     **/
+    template <typename T>
+    GeoPageView<T> pageView(std::size_t pageIndex) const
+    {
+        const GeoPage& page = *_values.page(pageIndex);
+
+        return GeoPageView<T> { pageIndex, pageIndex << kGeoPageBits, pageElementCount(pageIndex), _desc.tupleSize, page.isConstant(),
+                                reinterpret_cast<const T*>(page.data()) };
+    }
+
     /** @brief Calls @p f with a GeoPageView<T> for every page, in offset order. */
     template <typename T, typename F>
     void visitPages(F&& f) const
@@ -435,10 +448,7 @@ public:
         checkScalarAccess<T>(false);
         const std::size_t n = _values.pageCount();
         for (std::size_t i = 0; i < n; ++i) {
-            const GeoPage& page = *_values.page(i);
-            const GeoPageView<T> view { i, i << kGeoPageBits, pageElementCount(i), _desc.tupleSize, page.isConstant(),
-                                        reinterpret_cast<const T*>(page.data()) };
-            f(view);
+            f(pageView<T>(i));
         }
     }
 

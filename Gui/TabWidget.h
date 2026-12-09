@@ -317,6 +317,8 @@ public Q_SLOTS:
     void moveGeoSpreadsheetHere();
     void movePhotoLibraryHere();
 
+    void moveAssetGalleryHere();
+
     void onSplitHorizontally()
     {
         splitHorizontally();

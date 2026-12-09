@@ -37,6 +37,7 @@
 #include "BaseTest.h"
 #include "RenderBothWays.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
@@ -147,6 +148,16 @@ protected:
         EXPECT_TRUE(bool(checker));
 
         return checker;
+    }
+
+    // A viewer request in which source returned a partial pass.
+    static AbortableRenderInfoPtr requestRefining(const NodePtr& source)
+    {
+        AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+        info->setAcceptsRefinement();
+        info->markRefining(source.get());
+
+        return info;
     }
 
     NodePtr createGrade(const NodePtr& source,
@@ -301,4 +312,103 @@ TEST_F(ViewerScheduler, FrameArgsScan)
         ViewerInstance::scanFrameArgsForScheduler(withNullArgs, &e);
         EXPECT_TRUE(ViewerInstance::isFrameEligibleForScheduler(e, NULL));
     }
+}
+
+TEST_F(ViewerScheduler, RefinementSourceIsTheViewedNode)
+{
+    NodePtr source = createChecker();
+    ASSERT_TRUE(bool(source));
+
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(source->getEffectInstance(), info) == source->getEffectInstance());
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(source->getEffectInstance(), info));
+}
+
+TEST_F(ViewerScheduler, RefinementSourceIsFoundThroughAPixelChangingNode)
+{
+    NodePtr source = createChecker();
+    NodePtr grade = createGrade(source, 0.5);
+    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(source && grade && dot);
+    connectNodes(grade, dot, 0, true);
+
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(dot->getEffectInstance(), info) == source->getEffectInstance());
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(dot->getEffectInstance(), info));
+}
+
+TEST_F(ViewerScheduler, RefinementSourceIsFoundThroughAMerge)
+{
+    NodePtr source = createChecker();
+    NodePtr other = createChecker();
+    NodePtr merge = createNode(QString::fromUtf8("Merge"));
+    ASSERT_TRUE(source && other && merge);
+    connectNodes(other, merge, 0, true);
+    connectNodes(source, merge, 1, true);
+
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(merge->getEffectInstance(), info) == source->getEffectInstance());
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(merge->getEffectInstance(), info));
+}
+
+TEST_F(ViewerScheduler, TheNearestRefiningSourceIsCounted)
+{
+    NodePtr source = createChecker();
+    NodePtr closer = createGrade(source, 0.5);
+    NodePtr viewed = createGrade(closer, 2.);
+    ASSERT_TRUE(source && closer && viewed);
+
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    info->markRefining(closer.get());
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(viewed->getEffectInstance(), info) == closer->getEffectInstance());
+}
+
+TEST_F(ViewerScheduler, RefinementSourceOfTheBInput)
+{
+    NodePtr sourceA = createChecker();
+    NodePtr sourceB = createChecker();
+    NodePtr dotB = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(sourceA && sourceB && dotB);
+    connectNodes(sourceB, dotB, 0, true);
+
+    const AbortableRenderInfoPtr infoA = requestRefining(sourceA);
+    const AbortableRenderInfoPtr infoB = requestRefining(sourceB);
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(sourceA->getEffectInstance(), infoA) == sourceA->getEffectInstance());
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(dotB->getEffectInstance(), infoA)));
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(dotB->getEffectInstance(), infoB) == sourceB->getEffectInstance());
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(sourceA->getEffectInstance(), infoB)));
+}
+
+TEST_F(ViewerScheduler, NoPassFollowsOnceTheRefiningSourceIsNoLongerUpstream)
+{
+    NodePtr source = createChecker();
+    NodePtr other = createChecker();
+    NodePtr grade = createGrade(other, 0.5);
+    ASSERT_TRUE(source && other && grade);
+
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(grade->getEffectInstance(), info)));
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(grade->getEffectInstance(), info));
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(EffectInstancePtr(), info));
+}
+
+TEST_F(ViewerScheduler, ARequestThatDidNotRefineHasNoRefinementSource)
+{
+    NodePtr source = createChecker();
+    ASSERT_TRUE(bool(source));
+
+    AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+    info->setAcceptsRefinement();
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(source->getEffectInstance(), info)));
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(source->getEffectInstance(), AbortableRenderInfoPtr())));
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(source->getEffectInstance(), info));
+}
+
+TEST_F(ViewerScheduler, WithoutARequestOnlyAnUpstreamRendererIsAskedForAPass)
+{
+    NodePtr source = createChecker();
+    NodePtr grade = createGrade(source, 0.5);
+    ASSERT_TRUE(source && grade);
+
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(grade->getEffectInstance(), AbortableRenderInfoPtr()));
 }

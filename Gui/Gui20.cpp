@@ -934,6 +934,20 @@ Gui::rebuildNodesToolBox()
 }
 
 void
+Gui::setToolbarMode(ToolbarModeEnum mode)
+{
+    _imp->_toolbarMode = mode;
+    _imp->refreshToolbarModeButton();
+    _imp->rebuildNodesToolBox();
+}
+
+ToolbarModeEnum
+Gui::getToolbarMode() const
+{
+    return _imp->_toolbarMode;
+}
+
+void
 Gui::refreshNodesToolBoxContext()
 {
     _imp->refreshNodesToolBoxContext();

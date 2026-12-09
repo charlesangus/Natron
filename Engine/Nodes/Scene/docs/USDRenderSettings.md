@@ -37,10 +37,12 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
 - Transparent Background (`transparentBackground`, off by default): hides the
   dome light and the world background from the camera, so the background
   renders with zero alpha while the dome still lights the scene. It authors
-  `cycles:background:transparent` for Cycles and
-  `storm:domeLightCameraVisibility` for Storm, and wins over the Transparent
-  setting on the Cycles tab. Off, it authors neither, and each renderer keeps
-  its own default.
+  `cycles:background:transparent` for Cycles,
+  `storm:domeLightCameraVisibility` for Storm and
+  `natronUtility:domeLightCameraVisibility` for Natron Utility, and wins over
+  the Transparent setting on the Cycles tab. Natron Utility still shows the
+  dome in reflections and through refractive surfaces. Off, it authors none of
+  them, and each renderer keeps its own default.
 - Default Renderer (`defaultRenderer`): the renderer for the prim, authored as
   `natron:renderer`. Storm is the default. If the chosen renderer is not
   installed or cannot run here, it stays chosen and is marked unavailable.
@@ -99,18 +101,19 @@ with no settings says only that.
 ### Natron Utility
 
 - Device: Auto, GPU or CPU (see USDRender).
-- Render Mode: Ray (the default) or Raster, how the camera finds what each
+- Render Mode: Ray or Raster (the default), how the camera finds what each
   pixel sees (see USDRender). Raster Samples (32), shown only in Raster, is
   how many passes Raster draws a frame in. Each pass is one sample of every
   pixel at one sub-pixel offset and one moment of the shutter, so a low value
   steps visibly: a moving object shows as that many separate copies rather
   than a smooth smear, and edges show few levels. Pixel Samples does not
-  apply in Raster.
+  apply in Raster. Changing Render Mode or Raster Samples re-renders without
+  rebuilding the scene.
 - Sampling: Pixel Samples (3, a 3 by 3 grid a pixel), Pixel Filter, Filter
   Width and Seed.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives
-  up, and Max Ray Depth, Reflection Depth and Refraction Depth, how far rays go
-  on past the first surface they meet.
+  up, and Max Ray Depth (10), Reflection Depth (0) and Refraction Depth (0),
+  how far rays go on past the first surface they meet.
 - Motion blur: Override Shutter, Shutter, Shutter Offset, Shutter Custom Offset
   and Shutter Segments, and Camera Motion Blur, Transform Motion Blur and
   Deformation Motion Blur to turn each kind of motion off.
@@ -155,6 +158,14 @@ with no settings says only that.
 - Passes: mist, Cryptomatte and the alpha threshold for data passes. Natron
   reads every pass by name, so Cycles' choice of the pass it shows, and its
   view of the pixels adaptive sampling still works on, have no knobs.
+- Deep: how the deep output is rendered and compacted. Deep Merge Distance
+  merges samples of a pixel lying closer in depth than it as Cycles renders;
+  when Cycles hands the samples over, it merges only surface samples, and
+  volume samples merge only to fit Deep Max Samples. Deep Max Samples, Deep
+  Alpha Cull and Deep Occlusion Cutoff compact each pixel as the Natron Utility
+  renderer's settings of those names do. Deep Working Samples is how many
+  samples a pixel holds while it renders, and Deep Peel lets camera rays pass
+  through the first objects they meet.
 - World: whether the world shader is used, which rays see the background,
   and its light group.
 - Advanced: sampling pattern, minimum bounces, motion blur and pixel jitter.
@@ -169,6 +180,18 @@ with no settings says only that.
 - Filtering: the pixel filter and its width.
 - Denoise: denoising and its guides. In this build MoonRay asks for a denoiser
   it lacks, so expect the image to stay noisy.
+- Deep: Deep Z Tolerance, how far apart in depth two surface samples of a
+  pixel may be and still merge into one deep sample; volume samples are kept
+  apart. Natron sends 0.1 to every MoonRay render, so layers more than 0.05
+  scene units apart, such as cards stacked a little behind one another, stay
+  separate. MoonRay's own default, 2, merges
+  layers less than 1 apart. Lower keeps closer layers apart and gives more deep
+  samples where a surface slopes away from the camera. It changes deep output
+  only.
+  Volume Compression Res, 1 or more and 10 by default as MoonRay's own,
+  sets how finely a volume's deep samples are kept apart along each camera
+  ray; lower merges more of them and gives smaller deep images, with a coarser
+  fall-off of density inside the volume. It changes deep output only.
 - Scene Toggles: motion blur, lighting and how geometry and normals are read.
   MoonRay renders every mesh from both sides. Cull Backfaces, off by default,
   shows meshes not authored double-sided from the front only, for every ray,

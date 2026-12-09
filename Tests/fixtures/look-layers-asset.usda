@@ -1,0 +1,46 @@
+#usda 1.0
+(
+    defaultPrim = "chair"
+)
+
+def Xform "chair"
+{
+    def Mesh "seat"
+    {
+    }
+
+    def Mesh "legs"
+    {
+    }
+
+    def Mesh "back"
+    {
+    }
+}
+
+def Scope "materials"
+{
+    def Material "Cloth"
+    {
+        token outputs:mtlx:surface.connect = </materials/Cloth/Surface.outputs:out>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "ND_standard_surface_surfaceshader"
+            color3f inputs:base_color = (0.8, 0.2, 0.2)
+            token outputs:out
+        }
+    }
+
+    def Material "Wood"
+    {
+        token outputs:surface.connect = </materials/Wood/Surface.outputs:surface>
+
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.4, 0.25, 0.1)
+            token outputs:surface
+        }
+    }
+}

@@ -344,6 +344,12 @@ NativeEffectBase::isInputMask(int inputNb) const
     return input.spec && (input.spec->role == InputRole::Mask);
 }
 
+int
+NativeEffectBase::getMainInput() const
+{
+    return nodeSpec()->mainInput;
+}
+
 DataKindEnum
 NativeEffectBase::getOutputDataKind() const
 {

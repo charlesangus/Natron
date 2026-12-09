@@ -137,9 +137,10 @@ public:
         .description = "Deform geometry by the motion of a point cloud: each point is captured by nearby Rest "
                        "Points and follows their Deformed Points, rotating with them. Weights are captured "
                        "once from the rest points, and can be written out as attributes to deform with later.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoPointDeform.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

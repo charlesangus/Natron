@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -69,6 +70,7 @@
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
@@ -462,6 +464,121 @@ convertColourRow(const FrameSource& frame,
     return true;
 }
 
+template <typename SRCPIX, typename DSTPIX>
+void
+copyOutputRow(const unsigned char* srcRow,
+              int srcComps,
+              unsigned char* dstRow,
+              int dstComps,
+              int width,
+              const std::vector<int>& srcChannels,
+              bool identity)
+{
+    DSTPIX* out = (DSTPIX*)dstRow;
+    if (identity) {
+        std::memcpy(out, srcRow, (std::size_t)width * (std::size_t)dstComps * sizeof(DSTPIX));
+
+        return;
+    }
+    if (!srcRow) {
+        std::fill(out, out + (std::size_t)width * (std::size_t)dstComps, DSTPIX(0));
+
+        return;
+    }
+    const SRCPIX* in = (const SRCPIX*)srcRow;
+    for (int x = 0; x < width; ++x, in += srcComps, out += dstComps) {
+        for (int c = 0; c < dstComps; ++c) {
+            const int s = (c < (int)srcChannels.size()) ? srcChannels[(std::size_t)c] : -1;
+            out[c] = (s >= 0) ? Image::convertPixelDepth<SRCPIX, DSTPIX>(in[s]) : DSTPIX(0);
+        }
+    }
+}
+
+typedef void (*CopyOutputRowFunc)(const unsigned char*, int, unsigned char*, int, int, const std::vector<int>&, bool);
+
+template <typename DSTPIX>
+CopyOutputRowFunc
+copyOutputRowFrom(ImageBitDepthEnum srcDepth)
+{
+    switch (srcDepth) {
+    case eImageBitDepthByte:
+        return &copyOutputRow<unsigned char, DSTPIX>;
+    case eImageBitDepthShort:
+        return &copyOutputRow<unsigned short, DSTPIX>;
+    case eImageBitDepthFloat:
+        return &copyOutputRow<float, DSTPIX>;
+    default:
+        return NULL;
+    }
+}
+
+CopyOutputRowFunc
+copyOutputRowFor(ImageBitDepthEnum srcDepth,
+                 ImageBitDepthEnum dstDepth)
+{
+    switch (dstDepth) {
+    case eImageBitDepthByte:
+        return copyOutputRowFrom<unsigned char>(srcDepth);
+    case eImageBitDepthShort:
+        return copyOutputRowFrom<unsigned short>(srcDepth);
+    case eImageBitDepthFloat:
+        return copyOutputRowFrom<float>(srcDepth);
+    default:
+        return NULL;
+    }
+}
+
+// The rows are copied on the pool from addresses taken on the render thread, which alone holds
+// the images' locks.
+StatusEnum
+copyRegion(const EffectInstance& effect,
+           const Image& source,
+           Image* dst,
+           const RectI& rect,
+           const std::vector<int>& srcChannels)
+{
+    const ImageBitDepthEnum srcDepth = source.getBitDepth();
+    const CopyOutputRowFunc rowFunc = copyOutputRowFor(srcDepth, dst->getBitDepth());
+    if (!rowFunc) {
+        return eStatusFailed;
+    }
+    const int srcComps = (int)source.getComponentsCount();
+    const int dstComps = (int)dst->getComponentsCount();
+    bool identity = (srcDepth == dst->getBitDepth()) && (srcComps == dstComps) && ((int)srcChannels.size() >= dstComps);
+    for (int c = 0; identity && (c < dstComps); ++c) {
+        identity = srcChannels[(std::size_t)c] == c;
+    }
+
+    Image::ReadAccess src(&source);
+    Image::WriteAccess out(dst);
+    const int height = rect.height();
+    std::vector<const unsigned char*> srcRows((std::size_t)height);
+    std::vector<unsigned char*> dstRows((std::size_t)height);
+    for (int y = rect.y1; y < rect.y2; ++y) {
+        srcRows[(std::size_t)(y - rect.y1)] = src.pixelAt(rect.x1, y);
+        dstRows[(std::size_t)(y - rect.y1)] = out.pixelAt(rect.x1, y);
+    }
+
+    const int width = rect.width();
+    const int rowsPerChunk = std::max(1, kMinBandPixels / std::max(1, width));
+    const int chunks = (height + rowsPerChunk - 1) / rowsPerChunk;
+    RenderCancellation cancel(&effect);
+    const std::function<void(int)> body = [&](int chunk) {
+        const int first = chunk * rowsPerChunk;
+        const int last = std::min(height, first + rowsPerChunk);
+        for (int r = first; r < last; ++r) {
+            if (!dstRows[(std::size_t)r]) {
+                continue;
+            }
+            const bool rowIdentity = identity && srcRows[(std::size_t)r];
+            rowFunc(srcRows[(std::size_t)r], srcComps, dstRows[(std::size_t)r], dstComps, width, srcChannels, rowIdentity);
+        }
+    };
+    parallelForCancellable(chunks, appPTR->getNCPUsAvailableForEffect(), cancel, body);
+
+    return eStatusOK;
+}
+
 StatusEnum
 copyPlane(const EffectInstance& effect,
           const ImagePtr& source,
@@ -475,8 +592,7 @@ copyPlane(const EffectInstance& effect,
     const bool hasBoth = source && (both.x2 > both.x1) && (both.y2 > both.y1);
 
     if (hasBoth) {
-        Image::ReadAccess src(source.get());
-        const StatusEnum stat = ChannelCopy::copyChannels(&src, source->getBitDepth(), dst.get(), both, srcChannels, effect);
+        const StatusEnum stat = copyRegion(effect, *source, dst.get(), both, srcChannels);
         if (stat != eStatusOK) {
             return stat;
         }
@@ -1591,6 +1707,10 @@ NativeWrite::purgeCaches()
         _readBackFiles.clear();
         ++_readBackFilesPurges;
     }
+    {
+        std::lock_guard<std::mutex> lock(_writeScratchMutex);
+        _writeScratch.clear();
+    }
     // The shared header cache parses a file again when its time or size changed; this also
     // catches a file rewritten within one tick of the clock at the same size.
     const KnobOutputFilePtr filename = _filename.lock();
@@ -2057,9 +2177,46 @@ NativeWrite::renderReadBack(const RenderActionArgs& args,
     return eStatusOK;
 }
 
+bool
+NativeWrite::shouldCacheOutput(bool isFrameVaryingOrAnimated,
+                               double time,
+                               ViewIdx view,
+                               int visitsCount) const
+{
+    if (isRenderingOwnSequence()) {
+        return false;
+    }
+
+    return EffectInstance::shouldCacheOutput(isFrameVaryingOrAnimated, time, view, visitsCount);
+}
+
+std::unique_ptr<OiioWriteSupport::WriteScratch>
+NativeWrite::takeWriteScratch()
+{
+    {
+        std::lock_guard<std::mutex> lock(_writeScratchMutex);
+        if (!_writeScratch.empty()) {
+            std::unique_ptr<OiioWriteSupport::WriteScratch> scratch = std::move(_writeScratch.back());
+            _writeScratch.pop_back();
+
+            return scratch;
+        }
+    }
+
+    return std::unique_ptr<OiioWriteSupport::WriteScratch>(new OiioWriteSupport::WriteScratch);
+}
+
+void
+NativeWrite::returnWriteScratch(std::unique_ptr<OiioWriteSupport::WriteScratch> scratch)
+{
+    std::lock_guard<std::mutex> lock(_writeScratchMutex);
+    _writeScratch.push_back(std::move(scratch));
+}
+
 StatusEnum
 NativeWrite::render(const RenderActionArgs& args)
 {
+    const utilityProfile::Span timed("write_render", [this]() { return getScriptName_mt_safe(); });
     {
         std::string path;
         const std::shared_ptr<const OiioReadSupport::Header> header = readBackFrame(args.time, args.view, &path);
@@ -2103,6 +2260,7 @@ NativeWrite::render(const RenderActionArgs& args)
     // cached image this render would otherwise already hold a read lock on. A plane is fetched as
     // the input's whole layer, which the input produces, even when the file gets only some of it.
     const auto fetchPlanes = [&](ViewIdx view) {
+        const utilityProfile::Span fetchTimed("write_fetch");
         std::vector<PlaneCopy> planes(plan.planes.size());
         for (std::size_t p = 0; p < plan.planes.size(); ++p) {
             if (!fetched[p]) {
@@ -2127,9 +2285,10 @@ NativeWrite::render(const RenderActionArgs& args)
     };
     const std::vector<PlaneCopy> copies = fetchPlanes(args.view);
 
-    // The output is what the file of this frame holds, whether or not the frame is written, so the
-    // cache holds the same image for a render to disk and for a pull.
+    // A pull's output is what the file of this frame holds. A render to disk at full scale does
+    // not fill it: nothing reads that output, and shouldCacheOutput() keeps it out of the cache.
     const auto copyOutput = [&]() {
+        const utilityProfile::Span copyTimed("write_copy_output");
         std::vector<int>::const_iterator planned = outputPlanes.begin();
         for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it, ++planned) {
             const ImagePtr& outImage = it->second;
@@ -2244,6 +2403,7 @@ NativeWrite::render(const RenderActionArgs& args)
         }
         OCIO_NAMESPACE::ConstCPUProcessorRcPtr toOutput;
         {
+            const utilityProfile::Span processorTimed("write_colour_processor");
             std::string conversionError;
             if (!IoColorSpace::processor(*getApp()->getProject(), _outputSpace.workingSpace(), outputSpace, _outputSpace.contextVariables(args.time), &toOutput, &conversionError)) {
                 setPersistentMessage(eMessageTypeError, conversionError);
@@ -2272,6 +2432,7 @@ NativeWrite::render(const RenderActionArgs& args)
             } else if (metadataID == kNatronWriteMetadataAll) {
                 mode = OiioWriteSupport::WriteMetadataMode::All;
             }
+            const utilityProfile::Span metadataTimed("write_metadata");
             OiioWriteSupport::applyMetadata(spec, getUpstreamMetadata(args.time, args.view), formatName, mode);
         }
         if (formatName == "openexr") {
@@ -2388,12 +2549,19 @@ NativeWrite::render(const RenderActionArgs& args)
                     }
                 }
             };
-            parallelForCancellable(chunks, nThreads, cancel, body);
+            {
+                // The colour transform runs row by row inside the conversion, so it is told apart by name only.
+                const utilityProfile::Span convertTimed(toOutput ? "write_convert_colour" : "write_convert");
+
+                parallelForCancellable(chunks, nThreads, cancel, body);
+            }
 
             return !cancel.check() && !conversionFailed;
         };
 
-        wrote = OiioWriteSupport::writeFile(path, layout.parts, rowSource, [&]() { return cancel.check(); }, &writeError);
+        std::unique_ptr<OiioWriteSupport::WriteScratch> scratch = takeWriteScratch();
+        wrote = OiioWriteSupport::writeFile(path, layout.parts, rowSource, [&]() { return cancel.check(); }, &writeError, OiioWriteSupport::kDefaultBandBytes, scratch.get());
+        returnWriteScratch(std::move(scratch));
         if (conversionFailed) {
             setPersistentMessage(eMessageTypeError, rowError);
 
@@ -2406,9 +2574,15 @@ NativeWrite::render(const RenderActionArgs& args)
         }
     }
 
-    const StatusEnum stat = copyOutput();
-    if ((stat != eStatusOK) || aborted()) {
-        return stat;
+    // At a coarser level the engine downscales the output after this action, so it must hold the
+    // frame; at full scale nothing reads it, and shouldCacheOutput() keeps it out of the cache.
+    if (!(args.originalScale == RenderScale::identity)) {
+        const StatusEnum stat = copyOutput();
+        if ((stat != eStatusOK) || aborted()) {
+            return stat;
+        }
+    } else if (aborted()) {
+        return eStatusOK;
     }
     if (wrote && warnDropped) {
         setPersistentMessage(eMessageTypeWarning, tr("%1 cannot hold more than four channels: only the colour was written, not %2").arg(QString::fromStdString(formatName), QString::fromStdString(droppedNames)).toStdString());

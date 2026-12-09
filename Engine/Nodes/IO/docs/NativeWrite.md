@@ -39,9 +39,13 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   write the input's region of definition as the data window and its format as
   the display window; with it off the data window is the format.
 - **Encoder.** `OiioWriteSupport::writeFile()` pulls rows from a `RowSource` one
-  band (about `kDefaultBandBytes`) at a time and is the only pixel memory held:
-  there is no full-frame copy, and sizes, strides and offsets are 64-bit, so the
-  frame size is bounded by the file format. The file is written under a
+  band (about `kDefaultBandBytes`) at a time and is the only pixel memory held
+  (with, for a half file, the band converted to half on OIIO's thread pool, so
+  OIIO's writer gets native data): there is no full-frame copy, and sizes, strides and offsets are 64-bit, so the
+  frame size is bounded by the file format. The Write keeps the bands of the
+  frames it writes (an `OiioWriteSupport::WriteScratch` per frame in flight)
+  until `purgeCaches()`, which a finished render calls, so the frames of a
+  render neither allocate nor clear them again. The file is written under a
   temporary name beside the target and renamed onto it on success; on failure
   or cancellation the temporary is removed and the old file is untouched.
 - **Colour.** Rows go from the working space to the output space through the
@@ -66,10 +70,14 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   Write. `EffectInstance::isRenderingOwnSequence()` reads exactly that from
   the frame's `ParallelRenderArgs`. A Viewer, a preview or any node downstream
   that pulls the Write roots its frame elsewhere, so the Write returns its
-  output without touching the disk. The image cache lookup skips a writer only
-  on its own render to disk.
-- **Output.** The output, on a pull and on a render to disk alike, is what the
-  file of the frame holds, so the cache holds one image either way. One
+  output without touching the disk. On its own render to disk a writer's
+  output is neither looked up in the image cache nor stored in it
+  (`NativeWrite::shouldCacheOutput()`): nothing reads that output, and the
+  finished render purges the node's images anyway.
+- **Output.** The output of a pull is what the file of the frame holds. A
+  render to disk at full scale leaves its output unfilled, since nothing reads
+  it and it is not cached; at a coarser mipmap level the output is filled as
+  for a pull, because the engine downscales it. One
   planner, `planFile()` in `NativeWrite.cpp`, decides the file's planes and
   channels from the channel set and the format's capabilities; the encoder
   writes its plan, and the output follows it in three places: the produced

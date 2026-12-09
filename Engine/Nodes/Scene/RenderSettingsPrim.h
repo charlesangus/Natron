@@ -212,6 +212,13 @@ bool domeLightCameraVisibility(const PXR_NS::UsdStageRefPtr& stage,
                                PXR_NS::UsdTimeCode time);
 
 /**
+ * @brief The renderer's settings, by delegate key, that hide the domes and the world background from
+ * the camera, so that the background renders with zero alpha while the domes still light the scene.
+ * Empty for a renderer with no such setting.
+ **/
+Values transparentBackground(const std::string& rendererId);
+
+/**
  * @brief Sets domeLightCameraVisibility in *settings to domeLightCameraVisibility(). Always set,
  * true included, so that an engine kept across edits shows a dome again once none hides it.
  **/

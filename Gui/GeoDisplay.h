@@ -84,7 +84,7 @@ struct GeoLabelPaint {
     std::vector<Label> labels;
 };
 
-// A guide prim of the display layer as last authored.
+// A guide prim as last authored.
 struct GeoGuideSummary {
     int count = 0;
     float width = 0.f;
@@ -95,8 +95,9 @@ struct GeoGuideSummary {
 /**
  * @brief What a 3D view shows of the geometry it views besides the geometry: point and vertex
  * markers, point and primitive normals, hulls, tinted back faces, a highlighted group and the
- * bounds of packed USD primitives, as guide-purpose prims of a layer of its own stacked over the
- * payload, and numbers, uvs and positions painted over the frame.
+ * bounds of packed USD primitives, as guide-purpose prims, and numbers, uvs and positions painted
+ * over the frame. The guide prims go to the overlay of the scene index the geometry is served
+ * from, or, with none, to a layer of their own stacked over the payload.
  *
  * Each element takes the marker settings of its category: Selected for the selected components,
  * Displayed for the rest. When the two differ, a guide is split into a prim for each, so that each
@@ -108,6 +109,9 @@ struct GeoGuideSummary {
  * render of the stage gets the volume. Isosurfaces are meshed off the syncing thread and cached
  * by grid content and adaptivity; until a volume's are ready, its bounding box is drawn as a
  * guide, over the isosurface shown before if there was one.
+ *
+ * The geometry itself it serves from the scene index the view hands it, or, with none, from the
+ * viewer's natrongeo layer stacked under the guides.
  *
  * The stage editing runs in the view's syncs; the options, labels and picks are for the main
  * thread.
@@ -126,7 +130,8 @@ public:
 
     GeoDisplayOptions getOptions() const;
 
-    ScenePayload stagedPayload(const ScenePayload& payload) override;
+    ScenePayload stagedPayload(const ScenePayload& payload,
+                               std::string* error) override;
 
     bool editStage(SceneStage& stage,
                    bool* renderChanged) override;
@@ -134,6 +139,8 @@ public:
     bool hasPendingEdits() const override;
 
     bool showsGuidePurpose() const override;
+
+    void setGeometrySceneIndex(GeoSceneIndex* sceneIndex) override;
 
     std::shared_ptr<const SceneOverlayLines> overlayLines() const override;
 
@@ -161,6 +168,19 @@ public:
                     double y);
 
     /**
+     * @brief The world size of one logical pixel of the view at the depth it turns about: the
+     * camera's distance to its pivot for a perspective view, the view's height for an
+     * orthographic one. Markers are sized in pixels from it. True if it moved enough that the
+     * guides' widths are owed a resize, which the next sync makes without authoring their points
+     * again.
+     **/
+    bool setViewScale(double worldPerPixel);
+
+    // The point markers' diameter in logical pixels at the view scale last set; false while no
+    // view scale is set or no point marker is drawn.
+    bool getMarkerPixels(double* pixels) const;
+
+    /**
      * @brief Whether the guides shown near the pointer are owed a rebuild for the pointer or view
      * the last paint saw, which the view's next sync makes.
      **/
@@ -172,14 +192,37 @@ public:
     // How many syncs brought the viewed geometry's layers to a new detail in place.
     U64 getRefreshCount() const;
 
-    // The prims those in-place edits resynced in the stage, which a point edit never does.
-    U64 getRefreshResyncCount() const;
+    /**
+     * @brief The prims those in-place edits rebuilt rather than edited: the geometry layer's prims
+     * they resynced, and the guide prims they added or removed. A point edit rebuilds none.
+     **/
+    U64 getRefreshRebuildCount() const;
+
+    // The point count of the detail the last sync showed, from either path; -1 for none.
+    long long getShownPointCount() const;
 
     // The frame the viewed geometry last synced was evaluated at; false before any.
     bool getRefreshFrame(int* frame) const;
 
     // Whether any geometry has been synced since the view last showed none.
     bool hasGeometry() const;
+
+    // Whether the last sync stacked the viewer's natrongeo layer rather than leaving the geometry to
+    // the scene index. Any thread.
+    bool stagesGeometryLayer() const;
+
+    // Collected again each time the convert the scene index serves changes, their boxes read
+    // after, off the syncing thread.
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const override;
+
+    /**
+     * @brief Called on a reading thread when served volumes' boxes land, which servedVolumes()
+     * then holds. Clearing it waits for a call in progress.
+     **/
+    void setServedVolumeListener(const std::function<void()>& listener);
+
+    // Blocks until no box of a served volume is queued or being read.
+    void waitServedVolumeBoxes();
 
     // The volumes the last sync showed as an isosurface, and those still waiting for theirs.
     int getSdfSurfaceCount() const;

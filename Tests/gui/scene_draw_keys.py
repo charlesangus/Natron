@@ -9,7 +9,7 @@ beside the viewer. Keys are real key events sent to the focused SceneViewport. T
   - with the leaf selected in the tree, Down opens the box drawn for it, /World/Group/Inner;
   - Shift+Down sets Geometry on the leaf, now boxed itself;
   - Up boxes the leaf's parent, and Up again boxes the row above the new box;
-  - Ctrl+Shift+Down sets Load + Draw on the picked /World/Group;
+  - Ctrl+Shift+Down sets Geometry (Load Payloads) on the picked /World/Group;
   - with Draw Pass Through rebound to J in Preferences, Down does nothing and J sets Pass Through.
 
 Screenshots for sign-off: scene-keys-boxed, scene-keys-expand, scene-keys-inner-expand,
@@ -305,7 +305,7 @@ try:
         group = find_item(keys, "3DViewer")
         require(group is not None, "the shortcuts tree has a 3DViewer group")
         keys.expand(group)
-        for label in ("Draw Pass Through", "Draw Geometry", "Load + Draw", "BBox Parent"):
+        for label in ("Draw Pass Through", "Draw Geometry", "Draw Geometry (Load Payloads)", "BBox Parent"):
             check(find_item(keys, label, "3DViewer") is not None, "the 3DViewer group lists %s" % label)
         row = find_item(keys, "Draw Pass Through", "3DViewer")
         require(row is not None, "the 3DViewer group has a Draw Pass Through row")
@@ -385,7 +385,7 @@ try:
         section("load + draw")
         yield from pick(GROUP)
         yield from key(Qt.Key_Down, Qt.ControlModifier | Qt.ShiftModifier)
-        yield from expect("Ctrl+Shift+Down", GROUP, "Load + Draw")
+        yield from expect("Ctrl+Shift+Down", GROUP, "Geometry (Load Payloads)")
         shot("scene-keys-load-and-draw.png")
 
         section("rebound")

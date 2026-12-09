@@ -106,9 +106,10 @@ public:
         .label = "Connectivity",
         .description = "Number the connected pieces of the geometry and store the number on each "
                        "point or primitive, as an integer or as text.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoConnectivity.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

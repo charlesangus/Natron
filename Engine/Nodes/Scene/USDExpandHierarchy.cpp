@@ -132,10 +132,18 @@ USDExpandHierarchy::createRow(int index)
                                        tr("Everything below the prim, as far as its payloads are loaded. Nothing is "
                                           "loaded.")
                                            .toStdString()));
-        options.push_back(ChoiceOption(sceneDrawStateName(eSceneDrawStateLoadAll), tr("Load + Draw").toStdString(),
+        options.push_back(ChoiceOption(sceneDrawStateName(eSceneDrawStateLoadAll), tr("Geometry (Load Payloads)").toStdString(),
                                        tr("Everything below the prim, and viewers load every payload below it.").toStdString()));
         options.push_back(ChoiceOption(sceneDrawStateName(eSceneDrawStateHidden), tr("Hide").toStdString(),
                                        tr("Nothing, not even a box. Payloads below stay unloaded.").toStdString()));
+        options.push_back(ChoiceOption(sceneDrawStateName(eSceneDrawStateFullForced), tr("Geometry (Forced)").toStdString(),
+                                       tr("As Geometry, and the viewer's polygon budget never demotes or culls what it "
+                                          "draws.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption(sceneDrawStateName(eSceneDrawStateLoadAllForced), tr("Geometry (Load, Forced)").toStdString(),
+                                       tr("As Geometry (Load Payloads), and the viewer's polygon budget never demotes or "
+                                          "culls what it draws.")
+                                           .toStdString()));
         draw->populateChoices(options);
     }
     draw->setDefaultValue((int)eSceneDrawStateFull);

@@ -105,14 +105,50 @@ const char* const kSquares = "    def Mesh \"Squares\"\n"
 const char* const kOpenShutter = "        double shutter:open = -0.25\n"
                                  "        double shutter:close = 0.25\n";
 
+// metadata is more layer metadata, each line ending in a newline.
 std::string
 sceneOf(const char* shutter,
-        const char* body)
+        const std::string& body,
+        const std::string& metadata = std::string())
 {
     std::vector<char> camera(std::strlen(kCameraPrim) + std::strlen(shutter) + 1);
     std::snprintf(camera.data(), camera.size(), kCameraPrim, shutter);
 
-    return std::string("#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n)\ndef Xform \"World\"\n{\n") + camera.data() + body + "}\n";
+    return std::string("#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n") + metadata + ")\ndef Xform \"World\"\n{\n" + camera.data() + body + "}\n";
+}
+
+// A still 2-unit square facing the camera whose points carry velocities of speed units per second
+// along +x, or none at speed 0.
+std::string
+velocityCard(double speed)
+{
+    std::string text = "    def Mesh \"Card\"\n"
+                       "    {\n"
+                       "        int[] faceVertexCounts = [4]\n"
+                       "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                       "        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]\n";
+    if (speed != 0.) {
+        const std::string v = "(" + std::to_string(speed) + ", 0, 0)";
+        text += "        vector3f[] velocities = [" + v + ", " + v + ", " + v + ", " + v + "]\n";
+    }
+
+    return text + "    }\n";
+}
+
+// A still point 2 units wide at the origin with a velocity of speed units per second along +x, or
+// none at speed 0.
+std::string
+velocityPoint(double speed)
+{
+    std::string text = "    def Points \"Dot\"\n"
+                       "    {\n"
+                       "        point3f[] points = [(0, 0, 0)]\n"
+                       "        float[] widths = [2]\n";
+    if (speed != 0.) {
+        text += "        vector3f[] velocities = [(" + std::to_string(speed) + ", 0, 0)]\n";
+    }
+
+    return text + "    }\n";
 }
 
 // Fixed sampling while a test runs.
@@ -241,6 +277,84 @@ coverageDifferences(const std::vector<float>& a,
     }
 
     return different;
+}
+
+float
+alphaAt(const std::vector<float>& image,
+        int x,
+        int y)
+{
+    return image[((std::size_t)y * kSize + x) * 4 + 3];
+}
+
+// The rows through the middle of a 2-unit shape centred on the origin, along which its edges are
+// near enough vertical for a still render to leave them a pixel or so wide.
+constexpr int kMiddleRows = 5;
+
+// Image pixels per scene unit at the origin, from a still render of a shape 2 units wide there:
+// the alpha of the middle row adds up to its width in pixels.
+double
+pixelsPerUnit(const std::vector<float>& still)
+{
+    double width = 0.;
+    for (int x = 0; x < kSize; ++x) {
+        width += alphaAt(still, x, kSize / 2);
+    }
+
+    return width / 2.;
+}
+
+// Partly covered pixels per row over the middle rows. Moving along x by L pixels over the shutter
+// turns each of a shape's two vertical edges into a linear ramp L pixels long, nine tenths of
+// which partlyCovered()'s bounds count.
+double
+rampPixels(const std::vector<float>& image)
+{
+    int partly = 0;
+    for (int y = kSize / 2 - kMiddleRows / 2; y <= kSize / 2 + kMiddleRows / 2; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const float alpha = alphaAt(image, x, y);
+            if ((alpha > 0.05f) && (alpha < 0.95f)) {
+                ++partly;
+            }
+        }
+    }
+
+    return double(partly) / kMiddleRows;
+}
+
+// At the default 24 time codes per second and an open shutter, body(speed) with velocities of
+// speed units per second blurs as far as the same motion sampled over the shutter would, twice as
+// far at twice the speed, and not at all once the shutter is closed.
+void
+expectVelocitiesToBlurAlongTheMotion(const std::function<std::string(double)>& body)
+{
+    const FixedSampling sampling;
+    std::vector<float> without;
+    ASSERT_TRUE(renderScene(sceneOf("", body(0.)), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &without));
+    std::vector<float> closed;
+    ASSERT_TRUE(renderScene(sceneOf("", body(24.)), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &closed));
+    std::vector<float> slow;
+    ASSERT_TRUE(renderScene(sceneOf(kOpenShutter, body(24.)), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &slow));
+    std::vector<float> fast;
+    ASSERT_TRUE(renderScene(sceneOf(kOpenShutter, body(48.)), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &fast));
+
+    EXPECT_LE(coverageDifferences(closed, without), (std::size_t)kSize / 16) << "the closed shutter blurs";
+    EXPECT_LE(partlyCovered(closed, true), partlyCovered(without, true) + 1)
+        << "row: closed " << partlyCovered(closed, true) << ", without velocities " << partlyCovered(without, true);
+
+    // kOpenShutter is half a frame long: a unit a frame moves the shape half a unit over it.
+    const double scale = pixelsPerUnit(closed);
+    ASSERT_GT(scale, 4.) << "the shape covers too little of the image";
+    const double slowRamp = 0.5 * scale;
+    const double still = rampPixels(closed);
+    const double slowGrowth = rampPixels(slow) - still;
+    const double fastGrowth = rampPixels(fast) - still;
+    EXPECT_NEAR(slowGrowth, 2. * 0.9 * slowRamp, 0.35 * 2. * 0.9 * slowRamp + 1.)
+        << "slow: " << rampPixels(slow) << " ramp pixels a row, still " << still << ", " << scale << " pixels a unit";
+    EXPECT_NEAR(fastGrowth, 2. * 0.9 * 2. * slowRamp, 0.35 * 2. * 0.9 * 2. * slowRamp + 1.)
+        << "fast: " << rampPixels(fast) << " ramp pixels a row, still " << still << ", " << scale << " pixels a unit";
+    EXPECT_GT(fastGrowth, 1.5 * slowGrowth) << "fast " << fastGrowth << ", slow " << slowGrowth;
 }
 } // anon namespace
 
@@ -446,6 +560,44 @@ TEST(USDRenderCyclesMotion, TheShutterBlursMovingPoints)
         return;
     }
     expectTheShutterBlursAlongTheMotion(kMovingPoints);
+}
+
+// Velocities on a single sample of points blur as far as the time samples they stand for would,
+// which Cycles only reads them as once a scene index has made them samples.
+TEST(USDRenderCyclesMotion, TheShutterBlursAMeshByItsVelocities)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectVelocitiesToBlurAlongTheMotion(velocityCard);
+}
+
+TEST(USDRenderCyclesMotion, TheShutterBlursPointsByTheirVelocities)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectVelocitiesToBlurAlongTheMotion(velocityPoint);
+}
+
+// Velocities are per second and the shutter is in time codes, so at twice the time codes a second
+// twice the velocity moves a shape as far over the shutter.
+TEST(USDRenderCyclesMotion, VelocitiesScaleByTheTimeCodesPerSecond)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const FixedSampling sampling;
+    std::vector<float> at24;
+    ASSERT_TRUE(renderScene(sceneOf(kOpenShutter, velocityCard(24.)), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &at24));
+    std::vector<float> at48;
+    ASSERT_TRUE(renderScene(sceneOf(kOpenShutter, velocityCard(48.), "    timeCodesPerSecond = 48\n"), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &at48));
+    std::vector<float> faster;
+    ASSERT_TRUE(renderScene(sceneOf(kOpenShutter, velocityCard(48.)), kSize, kSize, HydraRender::eFitModeExpand, 1., true, &faster));
+
+    EXPECT_LE(coverageDifferences(at48, at24), (std::size_t)kSize / 16);
+    EXPECT_NEAR(rampPixels(at48), rampPixels(at24), 1.5) << "at 48 time codes a second " << rampPixels(at48) << ", at 24 " << rampPixels(at24);
+    EXPECT_GT(rampPixels(faster), rampPixels(at24) + 3.) << "twice the speed " << rampPixels(faster) << ", at 24 " << rampPixels(at24);
 }
 
 // Cycles frames the camera by its path as by the frustum cameraFrustum() gives for it, at the

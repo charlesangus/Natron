@@ -58,6 +58,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AssetGalleryPanel.h"
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
@@ -452,6 +453,7 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
     menu.addAction(tr("Library here"), this, SLOT(movePhotoLibraryHere()));
+    menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();
     if ( !userPanels.empty() ) {
@@ -902,6 +904,12 @@ void
 TabWidget::movePhotoLibraryHere()
 {
     moveTab(_imp->gui->getPhotoLibraryPanel(), _imp->gui->getPhotoLibraryPanel(), this);
+}
+
+void
+TabWidget::moveAssetGalleryHere()
+{
+    moveTab(_imp->gui->getAssetGalleryPanel(), _imp->gui->getAssetGalleryPanel(), this);
 }
 
 void
@@ -2152,7 +2160,7 @@ TabWidget::enterEvent(QEnterEvent* e)
     if (_imp->gui) {
         _imp->gui->setLastEnteredTabWidget(this);
     }
-    QFrame::leaveEvent(e);
+    QFrame::enterEvent(e);
 }
 
 void

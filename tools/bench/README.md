@@ -28,6 +28,8 @@ for finding where the time goes. Everything runs in the `natron-dev` container a
 | `admission_bench.sh` | Both cache admission policies over `edit_latency.sh`, alternating run by run, with peak RSS and disk writes; see Admission policy bench. |
 | `reformat_filter_bench.sh`, `reformat_filter_bench.py` | CPU cost of a 4x Reformat downscale with Cubic and Lanczos 3, a main AppImage against a branch AppImage. |
 | `utility_raster_bench.sh`, `utility_raster_bench.py` | Natron Utility Ray mode against Raster mode on a projected card with motion blur, from a Natron AppImage on a GPU: median and p95 frame time per mode and sample count, and the Ray over Raster ratios. |
+| `particle_gpu_bench.sh`, `particle_gpu_bench.py` | Particle solver with 1M live particles over 100 frames, CPU (`NATRON_GPU=off`) against the GPU resident path (`auto`), from a Natron AppImage on a GPU host: per-frame mean, median, p95, first frame and total, device memory added, fallback notes; see Particle GPU bench. |
+| `particle_gpu_sweep.sh`, `particle_gpu_table.py` | Particle solver configs (emission type, count, substeps, birth rate) through `particle_gpu_bench.sh`, a before AppImage against an after AppImage, interleaved over reps, and markdown tables of frame times and the per-frame transfer, wait and birth breakdown; see Particle GPU sweep. |
 | `classify.py` | Prints a boundedness verdict (CPU, bandwidth, IO, RAM, host overhead) per result record. |
 | `bezier_keying_bench.py` | Keys Roto Beziers at 1..K frames in NatronRenderer and prints the keying time per K, the median per-edit cost and the log-log slope against K. |
 | `geo_scale.py` | Times GeoTransform, GeoEdit, GeoDelete, GeoToUSD, `geoEncodePattern` and `geoExpandPoints` on a 10M-point grid with the bench-only `DISABLED_GeoBenchTest` suite (`Tests/GeoBench_Test.cpp`) of two `Tests` binaries, and prints median time and peak RSS per stage, before against after. |
@@ -331,6 +333,18 @@ The last line runs only the blur gate on existing PNGs. The gtest version of the
 without the node graph: `NATRON_UTILITY_RASTER_BENCH=1 build/release/Tests/Tests --gtest_filter='NatronUtilityRasterPart2.Bench*'`.
 On llvmpipe the numbers say nothing about hardware; run it on the GPU host.
 
+Raster quality against pass count: the `BenchRasterPassesQualityAndCost` test draws four scenes (overlapping fast
+quads, a spinning card, a deforming mesh, a static and a moving card carrying a projected plate) at 32 and 64 passes
+and prints one JSON record each (`utility_raster_passes`) with the RMSE, mean error, and the error where surfaces
+overlap and along edges against a frame drawn at 256 passes, with the passes, submissions, raster, compute and total
+GPU time, the raster stage's CPU time and the profile stages. `NATRON_UTILITY_RASTER_BENCH_FULL=1` draws 1920x1080
+against 1024 passes. It runs on lavapipe too, where only the errors mean anything:
+
+```
+BENCH_RASTER_PASSES=build/release/Tests/Tests python3 -I tools/bench/utility_raster_bench.py
+BENCH_RASTER_PASSES_LOG=saved-test-output.txt python3 -I tools/bench/utility_raster_bench.py
+```
+
 ## Page-fault bench
 
 `page_fault_bench.c` faults a fresh anonymous buffer and reports what the kernel did, with no Natron
@@ -586,6 +600,42 @@ stage nested in another counts only in the inner one, and `other_ms` is the rest
 masks a RotoPaint render draws on its own thread also count in its `tree_ms`. Unset, the timers cost
 one branch each.
 
+## Packed-copy orbit
+
+`geo_instancing_bench.py` times the geometry viewer on packed copies. Preset `million_copy_orbit`
+(the default, chosen with `BENCH_PRESET`) builds GeoPrimitive (`type` grid, `gridRows` 25,
+`gridColumns` 40: 1,000 quads, `gridSize` 0.05) as the Source of a GeoCopyToPoints with
+`packAndInstance` on, whose Target is a GeoScatter (`generateBy` count, `count` 1,000,000) over a
+second GeoPrimitive grid of `gridSize` 10 x 10, and connects Viewer1 to it. It reports
+`cook_to_first_frame_ms` (from connecting the viewer to the first frame presented with the scene in
+it, so the cook and the scene sync are included), then orbits like `budget_orbit` (Alt-drag with the
+interaction stand-in Off) for `BENCH_ORBIT_REPS` segments (default 3) of `BENCH_ORBIT_S` seconds
+(default 4), and reports `orbit_fps` per segment and their median. The median is judged against 30 fps
+only on a real GPU; elsewhere the verdict is `not_valid`. A run takes a few minutes, far inside the
+bench runtime budget. Preset `copy_orbit_10k` (or `BENCH_COPIES`) is a cheap check that the bench runs.
+
+The driver issues an Alt-drag move whenever the viewer has presented a frame since the last move (with a
+100 ms fallback), rather than on a fixed timer, so it never paces the result. `orbit_fps` (also
+`presentedFps`) is the presented-frame count over each segment's wall time; `driveRate` is the mouse moves
+issued per second. Preset `trivial_cube_orbit` (one 0.5 cube, no copies) must report well above 30 fps on
+a GPU; if it does not, the driver or the viewer's frame path is the cap rather than the copies.
+
+On the GPU host, from the repository root, with the display and AppImage of a heavy scene run:
+
+```
+GUI_TEST_HOST_DISPLAY="$DISPLAY" BENCH_GPU=1 GUI_TEST_TIMEOUT=1800 \
+  NATRON_GUI_TEST_OUT=build/bench-gpu/out/copy-orbit-after BENCH_LABEL=after \
+  Tests/gui/run-gui-test.sh tools/bench/geo_instancing_bench.py <Natron.AppImage>
+```
+
+On a cloud GPU, run the same command through the cloud-gpu skill's VM (a real Xorg on its NVIDIA
+GPU), with the AppImage staged there. The result is the `RESULT` line in `results.txt` and one JSON
+line in `<preset>.json`, both under `NATRON_GUI_TEST_OUT`.
+
+A before and after comparison runs in one sitting on one host: run the command for the AppImage
+without the change and again for the one with it, one after the other, each with its own
+`NATRON_GUI_TEST_OUT` and `BENCH_LABEL`, so the two share a GPU and driver state.
+
 ## Heavy scene fixtures
 
 `heavy_scene_make.py` generates the two scenes the scene-viewer budgets run against, under
@@ -640,7 +690,7 @@ the viewer connection) and `to_first_frame` (from the connection to that frame).
 Loads count as over when nothing is pending or composing, every posted draw change is presented, no
 reveal runs, and the loaded layer count, load edits, prims added and posted changes have held still for
 `BENCH_SETTLE_S` (2 s). `load_all`, `reveal_load_all`, the scenarios that start from a settled scene and
-the workflow's Load + Draw block and reopen wait for that, bounded by the scenario limit, and keep the
+the workflow's Geometry (Load Payloads) block and reopen wait for that, bounded by the scenario limit, and keep the
 counts before and after and the wait in a `*_settle` field; the time judged ends where the still window
 began.
 
@@ -794,7 +844,7 @@ M481 - Viewer Polygon Budgets lands.
 ### End-to-end budget run
 
 `workflow` chains what a user does on one scene in one process: `open`, a twirl into a payload,
-Geometry on one asset, Load + Draw on a block, a pattern node (a USDEditTransform with a `primPattern`,
+Geometry on one asset, Geometry (Load Payloads) on a block, a pattern node (a USDEditTransform with a `primPattern`,
 `BENCH_PATTERN` or the branch's descendants) inserted below USDRead and viewed, a switch to that node
 with the Scene Graph panel following the selection, a prim selected in the inspector, a project save,
 and a reset and reopen of the saved project. Each step has its own `ms`, `stall_ms`, `stall_at`, `stalls_over_budget`, `started_at` and `ended_at` (the
@@ -873,3 +923,112 @@ files take the variants' names, so variants do not overwrite each other. A quick
 BISECT=noglthread ONLY_LABELS=accept-island,accept-island-loaded DISPLAY=:0 \
     tools/bench/heavy_scene_gpu_host.sh acceptance /path/to/Natron.AppImage
 ```
+
+## Particle GPU bench
+
+`particle_gpu_bench.sh` times the particle solver on the CPU path and on the GPU resident path with
+the same scene: an emptied cube feeding a `ParticleSolverBegin`, a `ParticleEmit` on a grid, `ParticleForce`
+gravity and `ParticleDrag` (optionally `ParticleInteract`), a `ParticleSolverEnd`, then a `GeoDelete` that
+drops every point and a `GeoFileCache` that renders the frames, so the time is the solve and not a
+write. Particles live `BENCH_RAMP_FRAMES` (10) frames and are born at `BENCH_PARTICLES` over that
+many frames, so the live count reaches 1M at frame 10 and then holds, with births and deaths every
+frame. Frames render one at a time, in order, each timed around `app.render`.
+
+```
+DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority tools/bench/particle_gpu_bench.sh /path/to/Natron.AppImage [out-dir]
+```
+
+Two NatronRenderer processes run, `NATRON_GPU=off` then `NATRON_GPU=auto` (`BENCH_GPU_MODE`); the
+solver block has no placement knob of its own, the weight-based placement puts a block this large on
+the GPU when a hardware device is available. It prints the device name, one row per run (mean,
+median, p95, first-frame and total time, device memory added from `nvidia-smi`, count of "Ran on the
+CPU" fallback notes) and the CPU over GPU ratios. The first frame is a CPU frame on an empty stream and
+includes the first kernel compile, so read the median and p95 for the steady state. `BENCH_INTERACT=1`
+adds a `ParticleInteract` (very slow on the CPU at 1M particles; shrink `BENCH_PARTICLES` with it). The
+default run is two 100-frame solves, with a 900 s limit each. Results land in
+`<out-dir>/results.jsonl`, logs in `<out-dir>/logs`.
+
+## Particle GPU sweep
+
+`particle_gpu_sweep.sh` runs `particle_gpu_bench.sh` over a preset's configs, each config once per
+AppImage per rep (`BENCH_REPS`, 3), before then after, so drift between runs hits both builds. A
+config names its emission type (points, surface or volume), particle count, substeps and birth
+rate per second (0: the particles all come from the begin input and none are born); a `-cpu` config
+runs with `NATRON_GPU=off`. Each run writes the solver's per-frame profile (`NATRON_PARTICLE_PROFILE`),
+and the bench averages it after the warm-up: the time to fill the solver at the birth rate.
+
+```
+tools/bench/particle_gpu_sweep.sh --list [preset...]
+tools/bench/particle_gpu_sweep.sh <preset> <out-dir> <before.AppImage> [<after.AppImage>]
+python3 tools/bench/particle_gpu_table.py <out-dir>/*.jsonl
+```
+
+The solve profile: setting `NATRON_PARTICLE_PROFILE=<file>` makes the particle solver append one JSON line to the file
+for every frame it solves; an empty value writes none. A line has the node name, `frame`, `view`,
+`path` (`gpu` or `cpu`), `live` and `births` counts, `substeps` and `resident_hit` (the frame
+continued from particles already on the GPU). A frame solved on the CPU fills only these and
+`total_ms`. The GPU frames add:
+
+- `upload_bytes`, `upload_ms`: the initial upload of the particles and of the births.
+- `birth_uploads`: transfers of born particles, one per frame when a frame's births are batched.
+- `readback_bytes`, `readback_ms`: the readback of the particles, with `readback_ms` the sum of
+  `readback_sync_ms` (waiting for the device to finish and give the counts), `readback_dma_ms` (the
+  download of the columns) and `readback_build_ms` (building the output on the host).
+- `sync_counts_calls`, `sync_counts_ms`: the stops to read the particle counts back.
+- `submits`, `waits`, `wait_ms`: device submissions, and the times the host blocked on them.
+- `rebases`, `rebase_ms`: the end-of-frame step that keeps the particles on the GPU for the next
+  frame, which blocks on the device apart from `waits`.
+- `birth_cpu_ms`, `birth_batches`: time the emitters took to give birth on the CPU, and the
+  batches the frame's births were given in.
+- `gpu_births`, `birth_table_uploads`: births the device sampled itself, and the source tables
+  uploaded for them.
+- `record_ms`, `total_ms`: recording the device work, and the whole frame.
+
+Presets: `quick` (one config, to probe a host), `baseline` (surface at 1M over substeps 1, 4, 8 and
+rates 0, 5k, 1M; each emission type and 100k, 1M, 5M at 4 substeps and 1M/s; the CPU at 100k and 1M),
+and `option-a` to `option-d` (the configs that resident state, births appended on the device,
+per-frame birth batches and device birth sampling each change). `--list` prints each preset's
+configs and its estimated time from `BENCH_FRAMES` (48) and `BENCH_REPS`. A 5M config runs only when
+`nvidia-smi` reports 12 GB free and is listed as skipped otherwise. Records go to
+`<out-dir>/<preset>.jsonl`, run logs to `<out-dir>/runs/<config>/<build>-r<rep>`, and the sweep ends by
+printing the table: before and after mean, median and p95 with their change, then one row per
+config and build with upload, readback, count syncs, waits, CPU births, recording and solve time.
+
+On a rented GPU VM (the cloud-gpu skill's `vast.sh`), a probe and then the baseline on the same VM:
+
+```
+V=~/.claude/skills/cloud-gpu/vast.sh
+$V run --upload tools/bench=tools/bench --upload before.AppImage=before.AppImage \
+    -- 'mkdir -p out && bash tools/bench/particle_gpu_sweep.sh quick out before.AppImage'
+$V run --on <id> -- 'bash tools/bench/particle_gpu_sweep.sh baseline out before.AppImage'
+```
+
+Pass a second AppImage (`--upload after.AppImage=after.AppImage`) for a before and after table.
+
+## Geometry viewer drag bench (geo_viewer_drag_bench.py)
+
+Before/after knob drags in the 3D view, a main AppImage against the Feature's, in one sitting. One
+command, no Docker; each size is one Natron launch per AppImage under a private Xvfb with
+`LD_LIBRARY_PATH` unset and a fresh HOME that has `checkForUpdates=false`:
+
+    python3 tools/bench/geo_viewer_drag_bench.py <main.AppImage> <feature.AppImage>
+
+Sizes (`--sizes`, default `box,1m,5m,scatter`): `box` drags GeoTransform translate on a cube; `<N>m`
+(`1m`, `5m`, `2.5m`) the same on a GeoPrimitive grid of about N million points; `scatter` drags
+GeoScatter count. `--reps` drags per launch (2), `--steps` knob changes per drag (10), `--rounds`
+repeats of the whole sequence (1), `--budget-min` (30) after which a launch is skipped. The estimated
+runtime is printed first (about 27 min for the defaults on the N100); builds alternate which goes first
+from size to size.
+
+It records p95 step-to-screen (knob change to the first frame presented once the viewer has taken the
+change in and caught up, polled every millisecond from the view's `natronScene*` properties), the USD
+stage's resynced paths per step, the native scene index's prim add and remove notices per step (n/a on a
+build that does not publish them) and the Hydra input dirties per step (one per dirtied prim, not per
+locator). On builds that publish `natronGeoIndexDirtied`, the native scene index's dirties per step are
+split by locator class: points-only/step (exactly `primvars/points`), points+extent/step (points plus
+the extent a move past the old bounds adds) and other/step (xform, topology or anything else). The
+Feature rows carry a points-only verdict: PASS when a translate drag (`box`, `<N>m`) sent points or
+points+extent dirties, no other dirty, and no prim add or remove notice; FAIL otherwise; n/a for main,
+for `scatter`, and where the classes are not published. Output:
+`build/bench/geo-viewer-drag-<time>/report.md` (also printed), `cells.json`, and per launch a
+`natron.log` and `drag_result.json`.

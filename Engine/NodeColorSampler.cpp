@@ -265,7 +265,7 @@ resolveDisabledNode(const NodePtr& node,
     NodePtr resolved = node;
 
     while (resolved && resolved->isNodeDisabled(time)) {
-        resolved = resolved->getPreferredInputNode();
+        resolved = resolved->getDisabledInputNode();
     }
 
     return resolved;

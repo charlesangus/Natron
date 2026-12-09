@@ -114,6 +114,14 @@ cameraDepth(float value)
     return value;
 }
 
+DeepCompaction::Settings
+deepCompaction(const std::map<std::string, VtValue>& settings)
+{
+    const double tolerance = HydraDeepHost::numberSetting(settings, kMoonRayDeepZToleranceKey, 0.1);
+
+    return HydraDeepHost::compaction(settings, (float)std::max(0., tolerance * 0.5));
+}
+
 int
 reservedCores(int threadBudget,
               int hardwareThreads)

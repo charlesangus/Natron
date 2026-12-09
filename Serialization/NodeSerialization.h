@@ -94,7 +94,8 @@ struct NodeLayoutSerialization {
  * exist in the scene the file is opened with. None of it reaches the node's output.
  **/
 struct SceneViewSerialization {
-    // Prim path to the state set on it: "bbox", "passThrough", "geometry", "loadAndDraw" or "hide".
+    // Prim path to the state set on it: "bbox", "passThrough", "geometry", "geometryLoad", "geometryForced",
+    // "geometryLoadForced" or "hide".
     std::map<std::string, std::string> drawStates;
 
     // The paths of drawStates whose Pass Through was set for a row below, not chosen for the row.

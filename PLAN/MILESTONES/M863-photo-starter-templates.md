@@ -69,13 +69,13 @@ Deps: M861 - Photo Default Raw Take (the built-in take, `repointBakeWrites`).
   - verify: the test passes; `--repeat-test PhotoExport:2` zero `FAILED` lines.
   - size: M
 
-- [ ] M863.P2.T3 — Copy Develop from a photo with no take
+- [x] M863.P2.T3 — Copy Develop from a photo with no take
   - files: `Gui/PhotoLibraryPanel.cpp` (`copyWrittenDevelop` ~2143), `Engine/Photo/PhotoTakes.h/.cpp` (a new helper beside `buildTakeGraph`)
   - approach: when the source tile has no take, build the default template's graph for that photo in a scratch app (`PhotoScratchApp`, as `createTake` does) and save it as a temporary project under the app's temp folder named like a take of that image (so `PhotoDevelopPaste` finds a Read of the source image, `load` ~838), and copy that file; Paste Develop then gives each target the default develop. Remove the temporary file when the Library is closed or another develop is copied. The message says "Copied the default develop (<template name>)".
   - verify: an engine test of the helper (the saved project's Read names the image, its bake Write is re-pointed on paste per M861) and a check in T4's GUI script; zero `FAILED` lines.
   - size: M
 
-- [ ] M863.P2.T4 — GUI check of templates
+- [x] M863.P2.T4 — GUI check of templates
   - files: new `Tests/gui/photo_library_templates.py` (follow `Tests/gui/photo_library_panel.py` and `photo_take_menu.py`; `Tests/gui/guitest.py`)
   - approach: before the catalog opens, save two templates into `<HOME>/.Natron/PhotoTemplates` (the GUI harness HOME): one adding a named marker node. Check: New Take lists "Built-in Take" and both templates, preselects the preference; choosing the marker template creates a take whose project holds the marker node and a Read of the photo; setting the preference to it, double-clicking a photo with no take creates a take with the marker; Copy Develop on a take-less photo then Paste Develop onto another gives it the marker; Preferences lists the same entries after a template is added while Natron runs. Pre-seed `checkForUpdates` off.
   - verify: `build.sh fast --gui Tests/gui/photo_library_templates.py` zero `FAIL` lines in `results.txt`.

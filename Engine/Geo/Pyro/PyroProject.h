@@ -80,6 +80,16 @@ struct PyroHourglassSettings {
     double divergenceScale = 1.;
 };
 
+/**
+ * @brief The hourglass filter's strength s of a velocity cell: @p divergence is the sum over the
+ * axes of its high face's velocity minus its low face's, @p speed2 the squared length of the mean
+ * of its opposite faces.
+ **/
+float pyroHourglassStrength(const PyroHourglassSettings& settings,
+                            float divergence,
+                            float speed2,
+                            float invVelocityVoxelSize);
+
 /** @brief Implicit diffusion (I - dt viscosity Laplacian) u' = u of each velocity component. */
 struct PyroViscositySettings {
     /** @brief Kinematic viscosity, in world units squared per unit time; 0 skips the solve. */

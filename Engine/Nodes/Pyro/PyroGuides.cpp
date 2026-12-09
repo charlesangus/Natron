@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -164,20 +165,8 @@ length(const SparseTileVec3f& v)
     return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
-// What a field guide reads at a position: a scalar field, or the speed of the velocity.
-struct GuideSampler {
-    const SparseTileField* field = nullptr;
-    int scalar = -1;
-
-    float operator()(const SparseTileVec3d& p) const
-    {
-        if (scalar >= 0) {
-            return field->sampleScalar(scalar, p);
-        }
-
-        return length(field->sampleVelocity(p));
-    }
-};
+// The value a guide draws at a world position.
+using GuideSampler = std::function<float(const SparseTileVec3d&)>;
 
 const char*
 scalarFieldOf(PyroFieldGuide guide)
@@ -219,14 +208,14 @@ missingFieldNote(PyroFieldGuide guide)
     }
 }
 
-// Speed reads the speed field when the simulation keeps one, the length of the velocity otherwise.
+// The scalar field a field guide reads, -1 for the length of the velocity: speed reads the speed
+// field when the simulation keeps one, the length of the velocity otherwise.
 bool
-samplerFor(const SparseTileField& field,
-           PyroFieldGuide guide,
-           GuideSampler* sampler)
+fieldScalarFor(const SparseTileField& field,
+               PyroFieldGuide guide,
+               int* scalar)
 {
-    sampler->field = &field;
-    sampler->scalar = -1;
+    *scalar = -1;
     if (guide == PyroFieldGuide::eVelocity) {
         return true;
     }
@@ -234,9 +223,131 @@ samplerFor(const SparseTileField& field,
     if (!name) {
         return false;
     }
-    sampler->scalar = field.scalarFieldIndex(name);
+    *scalar = field.scalarFieldIndex(name);
 
-    return (sampler->scalar >= 0) || (guide == PyroFieldGuide::eSpeed);
+    return (*scalar >= 0) || (guide == PyroFieldGuide::eSpeed);
+}
+
+GuideSampler
+fieldSampler(const SparseTileField& field,
+             int scalar)
+{
+    if (scalar >= 0) {
+        return [&field, scalar](const SparseTileVec3d& p) { return field.sampleScalar(scalar, p); };
+    }
+
+    return [&field](const SparseTileVec3d& p) { return length(field.sampleVelocity(p)); };
+}
+
+// The amount times the hourglass filter's strength at @p p, from the velocity faces half a velocity
+// voxel either side of it along each axis.
+float
+hourglassWeight(const SparseTileField& field,
+                const PyroHourglassSettings& settings,
+                const SparseTileVec3d& p)
+{
+    if (!(settings.amount > 0.)) {
+        return 0.f;
+    }
+    const double half = 0.5 * field.velocityVoxelSize();
+    float div = 0.f;
+    float speed2 = 0.f;
+    for (int a = 0; a < 3; ++a) {
+        SparseTileVec3d lo = p;
+        SparseTileVec3d hi = p;
+        lo[a] -= half;
+        hi[a] += half;
+        const float l = field.sampleVelocity(lo)[a];
+        const float h = field.sampleVelocity(hi)[a];
+        div += h - l;
+        const float mid = 0.5f * (l + h);
+        speed2 += mid * mid;
+    }
+
+    return (float)settings.amount * pyroHourglassStrength(settings, div, speed2, (float)(1. / field.velocityVoxelSize()));
+}
+
+GuideSampler
+shapeSampler(const SparseTileField& field,
+             PyroShapeGuide guide,
+             const std::shared_ptr<const PyroShapeProbe>& probe,
+             const PyroHourglassSettings& hourglass)
+{
+    switch (guide) {
+    case PyroShapeGuide::eDisturbance:
+        return [probe](const SparseTileVec3d& p) { return probe->strength(PyroShapeForceKind::eDisturbance, p); };
+    case PyroShapeGuide::eTurbulence:
+        return [probe](const SparseTileVec3d& p) { return probe->strength(PyroShapeForceKind::eTurbulence, p); };
+    case PyroShapeGuide::eShredding:
+        return [probe](const SparseTileVec3d& p) { return probe->strength(PyroShapeForceKind::eShredding, p); };
+    case PyroShapeGuide::eHourglass:
+        return [&field, hourglass](const SparseTileVec3d& p) { return hourglassWeight(field, hourglass, p); };
+    case PyroShapeGuide::eNone:
+        break;
+    }
+
+    return GuideSampler();
+}
+
+// The plane and 3D layout of a shape guide; guide stays No Guide, so no velocity lines are drawn.
+PyroGuideSettings
+layoutOf(const PyroShapeGuideSettings& s)
+{
+    PyroGuideSettings g;
+    g.visualizeAs = s.visualizeAs;
+    g.plane = s.plane;
+    g.planePosition = s.planePosition;
+    g.range = s.range;
+    g.divisions = s.divisions;
+
+    return g;
+}
+
+// The threshold field and the control field, when used, of the force @p guide draws.
+std::vector<std::string>
+shapeFieldsOf(PyroShapeGuide guide,
+              const PyroShapeSettings& shape)
+{
+    const auto fields = [](const std::string& threshold, const PyroControlSettings& control) {
+        std::vector<std::string> names = { threshold };
+        if (control.use && (control.field != threshold)) {
+            names.push_back(control.field);
+        }
+
+        return names;
+    };
+    switch (guide) {
+    case PyroShapeGuide::eDisturbance:
+        return fields(shape.disturbance.thresholdField, shape.disturbance.control);
+    case PyroShapeGuide::eTurbulence:
+        return fields(shape.turbulence.thresholdField, shape.turbulence.control);
+    case PyroShapeGuide::eShredding:
+        return fields(shape.shredding.thresholdField, shape.shredding.control);
+    case PyroShapeGuide::eHourglass:
+    case PyroShapeGuide::eNone:
+        break;
+    }
+
+    return std::vector<std::string>();
+}
+
+const char*
+shapeGuideName(PyroShapeGuide guide)
+{
+    switch (guide) {
+    case PyroShapeGuide::eDisturbance:
+        return "Disturbance";
+    case PyroShapeGuide::eTurbulence:
+        return "Turbulence";
+    case PyroShapeGuide::eShredding:
+        return "Shredding";
+    case PyroShapeGuide::eHourglass:
+        return "Hourglass Filtering";
+    case PyroShapeGuide::eNone:
+        break;
+    }
+
+    return "";
 }
 
 bool
@@ -279,6 +390,7 @@ planeGuide(GuideGeometry& g,
            const SparseTileField& field,
            const PyroGuideSettings& s,
            const GuideSampler& sample,
+           const char* positionLabel,
            const std::atomic<bool>* cancelled,
            std::string* note)
 {
@@ -295,7 +407,7 @@ planeGuide(GuideGeometry& g,
     const int n = (first + 2) % 3;
     const double position = s.planePosition[n];
     if ((position < box.lo[n]) || (position > box.hi[n])) {
-        *note = "the guide draws nothing: Plane Position puts the plane outside the simulation's bounds.";
+        *note = std::string("the guide draws nothing: ") + positionLabel + " puts the plane outside the simulation's bounds.";
 
         return false;
     }
@@ -420,6 +532,40 @@ boxGuide(GuideGeometry& g,
     return true;
 }
 
+// The smallest and largest finite value @p sample gives at the voxel centres of the active tiles.
+bool
+samplerRange(const SparseTileField& field,
+             const GuideSampler& sample,
+             std::array<double, 2>& range,
+             const std::atomic<bool>* cancelled)
+{
+    double low = std::numeric_limits<double>::infinity();
+    double high = -std::numeric_limits<double>::infinity();
+    for (const SparseTileCoord& c : field.topology().coords()) {
+        if (isCancelled(cancelled)) {
+            return false;
+        }
+        for (int k = 0; k < kSparseTileDim; ++k) {
+            for (int j = 0; j < kSparseTileDim; ++j) {
+                for (int i = 0; i < kSparseTileDim; ++i) {
+                    const SparseTileVec3d index = { (double)(c.x * kSparseTileDim + i), (double)(c.y * kSparseTileDim + j), (double)(c.z * kSparseTileDim + k) };
+                    const float value = sample(field.indexToWorld(index));
+                    if (std::isfinite(value)) {
+                        low = std::min(low, (double)value);
+                        high = std::max(high, (double)value);
+                    }
+                }
+            }
+        }
+    }
+    if (!(low <= high)) {
+        return false;
+    }
+    range = { low, high };
+
+    return true;
+}
+
 void
 appendGeometry(GeoDetailBuilder& builder,
                const GuideGeometry& g)
@@ -528,13 +674,14 @@ pyroAppendGuide(GeoDetailBuilder& builder,
             return false;
         }
     } else {
-        GuideSampler sample;
-        if (!samplerFor(field, settings.guide, &sample)) {
+        int scalar = -1;
+        if (!fieldScalarFor(field, settings.guide, &scalar)) {
             *note = missingFieldNote(settings.guide);
 
             return false;
         }
-        const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, settings, sample, cancelled, note) : volumeGuide(g, field, settings, sample, cancelled, note);
+        const GuideSampler sample = fieldSampler(field, scalar);
+        const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, settings, sample, "Plane Position", cancelled, note) : volumeGuide(g, field, settings, sample, cancelled, note);
         if (!drawn) {
             return false;
         }
@@ -553,12 +700,12 @@ pyroGuideComputeRange(const SparseTileField& field,
                       std::array<double, 2>& range,
                       const std::atomic<bool>* cancelled)
 {
-    GuideSampler sample;
-    if (!pyroGuideIsField(guide) || !samplerFor(field, guide, &sample) || (field.tileCount() == 0)) {
+    int scalar = -1;
+    if (!pyroGuideIsField(guide) || !fieldScalarFor(field, guide, &scalar) || (field.tileCount() == 0)) {
         return false;
     }
-    if (sample.scalar >= 0) {
-        const PyroScalarRange r = pyroScalarRange(field, sample.scalar, cancelled);
+    if (scalar >= 0) {
+        const PyroScalarRange r = pyroScalarRange(field, scalar, cancelled);
         if (!r.found) {
             return false;
         }
@@ -566,31 +713,78 @@ pyroGuideComputeRange(const SparseTileField& field,
 
         return true;
     }
-    double low = std::numeric_limits<double>::infinity();
-    double high = -std::numeric_limits<double>::infinity();
-    for (const SparseTileCoord& c : field.topology().coords()) {
-        if (isCancelled(cancelled)) {
-            return false;
-        }
-        for (int k = 0; k < kSparseTileDim; ++k) {
-            for (int j = 0; j < kSparseTileDim; ++j) {
-                for (int i = 0; i < kSparseTileDim; ++i) {
-                    const SparseTileVec3d index = { (double)(c.x * kSparseTileDim + i), (double)(c.y * kSparseTileDim + j), (double)(c.z * kSparseTileDim + k) };
-                    const float speed = sample(field.indexToWorld(index));
-                    if (std::isfinite(speed)) {
-                        low = std::min(low, (double)speed);
-                        high = std::max(high, (double)speed);
-                    }
-                }
-            }
-        }
-    }
-    if (!(low <= high)) {
+
+    return samplerRange(field, fieldSampler(field, scalar), range, cancelled);
+}
+
+bool
+pyroAppendShapeGuide(GeoDetailBuilder& builder,
+                     const SparseTileField& field,
+                     const PyroShapeGuideSettings& settings,
+                     const PyroShapeSettings& shape,
+                     const PyroHourglassSettings& hourglass,
+                     double time,
+                     std::string* note,
+                     const std::atomic<bool>* cancelled)
+{
+    note->clear();
+    if (settings.guide == PyroShapeGuide::eNone) {
         return false;
     }
-    range = { low, high };
+    const std::shared_ptr<const PyroShapeProbe> probe = std::make_shared<const PyroShapeProbe>(field, time, shape);
+    const GuideSampler sample = shapeSampler(field, settings.guide, probe, hourglass);
+    const PyroGuideSettings layout = layoutOf(settings);
+    GuideGeometry g;
+    const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, layout, sample, "Shape Guide Plane Position", cancelled, note) : volumeGuide(g, field, layout, sample, cancelled, note);
+    if (!drawn) {
+        return false;
+    }
+    *note = pyroShapeGuideMissingNote(field, settings.guide, shape);
+    if (g.points.empty() || isCancelled(cancelled)) {
+        return false;
+    }
+    appendGeometry(builder, g);
 
     return true;
+}
+
+bool
+pyroShapeGuideComputeRange(const SparseTileField& field,
+                           PyroShapeGuide guide,
+                           const PyroShapeSettings& shape,
+                           const PyroHourglassSettings& hourglass,
+                           double time,
+                           std::array<double, 2>& range,
+                           const std::atomic<bool>* cancelled)
+{
+    if ((guide == PyroShapeGuide::eNone) || (field.tileCount() == 0)) {
+        return false;
+    }
+    const std::shared_ptr<const PyroShapeProbe> probe = std::make_shared<const PyroShapeProbe>(field, time, shape);
+
+    return samplerRange(field, shapeSampler(field, guide, probe, hourglass), range, cancelled);
+}
+
+std::string
+pyroShapeGuideMissingNote(const SparseTileField& field,
+                          PyroShapeGuide guide,
+                          const PyroShapeSettings& shape)
+{
+    const std::vector<std::string> fields = shapeFieldsOf(guide, shape);
+    if ((guide == PyroShapeGuide::eShredding) && !fields.empty() && (field.scalarFieldIndex(fields[0]) < 0)) {
+        return "shredding is off, so the Shredding shape guide draws zero: the threshold field " + fields[0] + " is not in the simulation.";
+    }
+    std::string missing;
+    for (const std::string& name : fields) {
+        if (field.scalarFieldIndex(name) < 0) {
+            missing += (missing.empty() ? "" : ", ") + name;
+        }
+    }
+    if (missing.empty()) {
+        return std::string();
+    }
+
+    return std::string("the ") + shapeGuideName(guide) + " shape guide draws the force ungated: the simulation has no " + missing + " field.";
 }
 
 std::unique_ptr<SparseTileField>
@@ -598,6 +792,18 @@ pyroFieldFromSolved(const GeoDetail& solved,
                     double voxelSize,
                     double velocityVoxelScale,
                     const std::string& scalar,
+                    PyroSolvedVelocity velocity,
+                    const std::atomic<bool>* cancelled,
+                    std::string* error)
+{
+    return pyroFieldFromSolved(solved, voxelSize, velocityVoxelScale, scalar.empty() ? std::vector<std::string>() : std::vector<std::string> { scalar }, velocity, cancelled, error);
+}
+
+std::unique_ptr<SparseTileField>
+pyroFieldFromSolved(const GeoDetail& solved,
+                    double voxelSize,
+                    double velocityVoxelScale,
+                    const std::vector<std::string>& scalars,
                     PyroSolvedVelocity velocity,
                     const std::atomic<bool>* cancelled,
                     std::string* error)
@@ -621,10 +827,15 @@ pyroFieldFromSolved(const GeoDetail& solved,
             grids.emplace_back(std::move(name), geoVDBGrid(solved, prim));
         }
     });
+    const std::set<std::string> wanted(scalars.begin(), scalars.end());
     // The solver always holds density and temperature, with 0 outside, whatever a frame carries.
-    const bool baseField = (scalar == kPyroDensityField) || (scalar == kPyroTemperatureField);
-    if (baseField) {
-        (void)field->addScalarField(scalar, 0.f);
+    const auto isBaseField = [](const std::string& name) {
+        return (name == kPyroDensityField) || (name == kPyroTemperatureField);
+    };
+    for (const std::string& name : wanted) {
+        if (isBaseField(name)) {
+            (void)field->addScalarField(name, 0.f);
+        }
     }
     GeoVDBGridBaseConstPtr velocityGrid;
     for (const auto& grid : grids) {
@@ -636,8 +847,9 @@ pyroFieldFromSolved(const GeoDetail& solved,
             continue;
         }
         const openvdb::FloatGrid::ConstPtr floatGrid = openvdb::gridConstPtrCast<openvdb::FloatGrid>(grid.second);
-        if (!scalar.empty() && (grid.first == scalar) && (floatGrid || baseField)) {
-            const int index = baseField ? field->scalarFieldIndex(scalar) : field->addScalarField(scalar, floatGrid->background());
+        const bool baseField = isBaseField(grid.first);
+        if ((wanted.count(grid.first) != 0) && (floatGrid || baseField)) {
+            const int index = baseField ? field->scalarFieldIndex(grid.first) : field->addScalarField(grid.first, floatGrid->background());
             if (!sparseTileImportScalar(*field, index, grid.second, error)) {
                 return std::unique_ptr<SparseTileField>();
             }
@@ -651,7 +863,11 @@ pyroFieldFromSolved(const GeoDetail& solved,
             return std::unique_ptr<SparseTileField>();
         }
     }
-    const bool wantsVelocity = (velocity == PyroSolvedVelocity::eRead) || ((velocity == PyroSolvedVelocity::eReadWithoutScalar) && (field->scalarFieldIndex(scalar) < 0));
+    bool anyScalar = false;
+    for (const std::string& name : wanted) {
+        anyScalar = anyScalar || (field->scalarFieldIndex(name) >= 0);
+    }
+    const bool wantsVelocity = (velocity == PyroSolvedVelocity::eRead) || ((velocity == PyroSolvedVelocity::eReadWithoutScalar) && !anyScalar);
     if (wantsVelocity && velocityGrid) {
         if (isCancelled(cancelled) || !sparseTileImportVelocity(*field, velocityGrid, error)) {
             return std::unique_ptr<SparseTileField>();
@@ -674,6 +890,20 @@ pyroGuideFieldFromSolved(const GeoDetail& solved,
                                                                                                                                              : PyroSolvedVelocity::eSkip;
 
     return pyroFieldFromSolved(solved, voxelSize, velocityVoxelScale, scalar ? std::string(scalar) : std::string(), velocity, cancelled, error);
+}
+
+std::unique_ptr<SparseTileField>
+pyroShapeGuideFieldFromSolved(const GeoDetail& solved,
+                              double voxelSize,
+                              double velocityVoxelScale,
+                              PyroShapeGuide guide,
+                              const PyroShapeSettings& shape,
+                              const std::atomic<bool>* cancelled,
+                              std::string* error)
+{
+    const PyroSolvedVelocity velocity = (guide == PyroShapeGuide::eHourglass) ? PyroSolvedVelocity::eRead : PyroSolvedVelocity::eSkip;
+
+    return pyroFieldFromSolved(solved, voxelSize, velocityVoxelScale, shapeFieldsOf(guide, shape), velocity, cancelled, error);
 }
 
 NATRON_NAMESPACE_EXIT

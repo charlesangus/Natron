@@ -862,3 +862,144 @@ TEST_F(PyroSolverTest, AnAbortWithoutAnEditKeepsTheLastSolvedFrame)
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, (double)(kept + 1), &detail, &error)) << error;
     EXPECT_EQ(solved + 1, pyro->getSolvedFrameCount());
 }
+
+namespace {
+
+// The density's mass and its first and second moments about the origin, so a solve that moves the
+// smoke differently shows up even when the mass is the same.
+std::vector<double>
+densitySignature(const SparseTileField& field)
+{
+    std::vector<double> sig(5, 0.);
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    if (density < 0) {
+        return sig;
+    }
+    const float* data = field.scalarData(density);
+    for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
+        const SparseTileCoord c = field.topology().coordOf(static_cast<std::int32_t>(slot));
+        for (int z = 0; z < kSparseTileDim; ++z) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int x = 0; x < kSparseTileDim; ++x) {
+                    const double d = data[slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)];
+                    const SparseTileVec3d world = field.indexToWorld({ (double)(c.x * kSparseTileDim + x), (double)(c.y * kSparseTileDim + y),
+                                                                       (double)(c.z * kSparseTileDim + z) });
+                    sig[0] += d;
+                    sig[1] += d * world[0];
+                    sig[2] += d * world[1];
+                    sig[3] += d * world[2];
+                    sig[4] += d * (world[0] * world[0] + world[2] * world[2]);
+                }
+            }
+        }
+    }
+
+    return sig;
+}
+
+} // namespace
+
+class PyroSolverShapeTest
+    : public PyroSolverTest {
+protected:
+    // A hot, rising sphere, so the shaping forces have a flow to act on.
+    NodePtr risingSmoke(const NodePtr& source)
+    {
+        NodePtr node = solverOn(source, 0.2);
+        if (node) {
+            setString(node, NativeKnobRepeat::knobName(kPyroSolverSourceVolume, 2), kPyroDensityField);
+        }
+
+        return node;
+    }
+
+    std::vector<double> signatureAt(const NodePtr& node,
+                                    double time)
+    {
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
+        EXPECT_TRUE(detail != NULL);
+        if (!detail) {
+            return std::vector<double>(5, 0.);
+        }
+        SparseTileField field = pyroMakeField(0.2, 1.);
+        EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
+
+        return densitySignature(field);
+    }
+};
+
+TEST_F(PyroSolverShapeTest, ZeroAmountsMatchTheDefaultScene)
+{
+    NodePtr source = sphereVolume(0.5, 0.2);
+    ASSERT_TRUE(source != NULL);
+    NodePtr plain = risingSmoke(source);
+    NodePtr zeroed = risingSmoke(source);
+    ASSERT_TRUE(plain != NULL);
+    ASSERT_TRUE(zeroed != NULL);
+    // Every amount 0, with the other shape knobs away from their defaults, which then change nothing.
+    for (const char* amount : { kPyroSolverParamDisturbance, kPyroSolverParamTurbulence, kPyroSolverParamShredding }) {
+        setDouble(zeroed, amount, 0.);
+    }
+    setChoice(zeroed, kPyroSolverParamDisturbanceMode, 1);
+    setChoice(zeroed, kPyroSolverParamShreddingMode, 1);
+    setDouble(zeroed, kPyroSolverParamDisturbanceBlockSize, 0.01);
+    setDouble(zeroed, kPyroSolverParamTurbulenceSwirlSize, 1.5);
+    setInt(zeroed, kPyroSolverParamTurbulenceMaxOctaves, 6);
+    setBool(zeroed, kPyroSolverParamTurbulenceUseAsRange, true);
+    setBool(zeroed, kPyroSolverParamShreddingUseControlField, true);
+
+    const std::vector<double> a = signatureAt(plain, 6.);
+    const std::vector<double> b = signatureAt(zeroed, 6.);
+    ASSERT_EQ(a.size(), b.size());
+    EXPECT_GT(a[0], 0.);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        EXPECT_NEAR(a[i], b[i], 1e-6 * (std::abs(a[i]) + 1.)) << "moment " << i;
+    }
+}
+
+TEST_F(PyroSolverShapeTest, TurbulenceChangesTheResult)
+{
+    NodePtr source = sphereVolume(0.5, 0.2);
+    ASSERT_TRUE(source != NULL);
+    NodePtr plain = risingSmoke(source);
+    NodePtr swirled = risingSmoke(source);
+    ASSERT_TRUE(plain != NULL);
+    ASSERT_TRUE(swirled != NULL);
+    setDouble(swirled, kPyroSolverParamTurbulence, 20.);
+
+    const std::vector<double> a = signatureAt(plain, 6.);
+    const std::vector<double> b = signatureAt(swirled, 6.);
+    ASSERT_EQ(a.size(), b.size());
+    EXPECT_GT(b[0], 0.);
+    double largest = 0.;
+    for (std::size_t i = 1; i < a.size(); ++i) {
+        largest = std::max(largest, std::abs(a[i] - b[i]) / (std::abs(a[i]) + 1.));
+    }
+    EXPECT_GT(largest, 1e-3);
+}
+
+TEST_F(PyroSolverShapeTest, ShapeLabelsAreTheirScriptNames)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const struct {
+        const char* name;
+        const char* label;
+    } expected[] = {
+        { kPyroSolverParamDisturbance, "Disturbance" },
+        { kPyroSolverParamDisturbanceThresholdRange, "Disturbance Threshold Range" },
+        { kPyroSolverParamTurbulence, "Turbulence" },
+        { kPyroSolverParamTurbulenceSwirlSize, "Turbulence Swirl Size" },
+        { kPyroSolverParamTurbulenceControlField, "Turbulence Control Field" },
+        { kPyroSolverParamTurbulenceComputeControlRange, "Turbulence Compute Control Range" },
+        { kPyroSolverParamShredding, "Shredding" },
+        { kPyroSolverParamShreddingMaxOctaves, "Shredding Max Octaves" },
+    };
+    for (const auto& e : expected) {
+        const KnobIPtr knob = node->getKnobByName(e.name);
+        ASSERT_TRUE(knob != NULL) << e.name;
+        EXPECT_EQ(std::string(e.label), knob->getLabel()) << e.name;
+    }
+}

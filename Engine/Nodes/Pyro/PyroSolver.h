@@ -43,6 +43,7 @@
 #include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroForces.h"
+#include "Engine/Geo/Pyro/PyroShape.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/GeoDetail.h"
@@ -184,6 +185,63 @@
 #define kPyroSolverParamCalculateSpeedField "calculateSpeedField"
 #define kPyroSolverParamViscosity "viscosity"
 #define kPyroSolverParamFieldsToExport "fieldsToExport"
+#define kPyroSolverParamDisturbance "disturbance"
+#define kPyroSolverParamDisturbanceMode "disturbanceMode"
+#define kPyroSolverParamDisturbanceReferenceScale "disturbanceReferenceScale"
+#define kPyroSolverParamDisturbanceBlockSize "disturbanceBlockSize"
+#define kPyroSolverParamDisturbanceRoughness "disturbanceRoughness"
+#define kPyroSolverParamDisturbancePulseLength "disturbancePulseLength"
+#define kPyroSolverParamDisturbanceMaxOctaves "disturbanceMaxOctaves"
+#define kPyroSolverParamDisturbanceLacunarity "disturbanceLacunarity"
+#define kPyroSolverParamDisturbanceThresholdField "disturbanceThresholdField"
+#define kPyroSolverParamDisturbanceThresholdRange "disturbanceThresholdRange"
+#define kPyroSolverParamDisturbanceUseControlField "disturbanceUseControlField"
+#define kPyroSolverParamDisturbanceControlField "disturbanceControlField"
+#define kPyroSolverParamDisturbanceControlRange "disturbanceControlRange"
+#define kPyroSolverParamDisturbanceComputeControlRange "disturbanceComputeControlRange"
+#define kPyroSolverParamDisturbanceRemapControlField "disturbanceRemapControlField"
+#define kPyroSolverParamDisturbanceControlRamp "disturbanceControlRamp"
+#define kPyroSolverParamTurbulence "turbulence"
+#define kPyroSolverParamTurbulenceSwirlSize "turbulenceSwirlSize"
+#define kPyroSolverParamTurbulenceRoughness "turbulenceRoughness"
+#define kPyroSolverParamTurbulencePulseLength "turbulencePulseLength"
+#define kPyroSolverParamTurbulenceMaxOctaves "turbulenceMaxOctaves"
+#define kPyroSolverParamTurbulenceSeed "turbulenceSeed"
+#define kPyroSolverParamTurbulenceThresholdField "turbulenceThresholdField"
+#define kPyroSolverParamTurbulenceInfluenceRange "turbulenceInfluenceRange"
+#define kPyroSolverParamTurbulenceUseAsRange "turbulenceUseAsRange"
+#define kPyroSolverParamTurbulenceUseControlField "turbulenceUseControlField"
+#define kPyroSolverParamTurbulenceControlField "turbulenceControlField"
+#define kPyroSolverParamTurbulenceControlRange "turbulenceControlRange"
+#define kPyroSolverParamTurbulenceComputeControlRange "turbulenceComputeControlRange"
+#define kPyroSolverParamTurbulenceRemapControlField "turbulenceRemapControlField"
+#define kPyroSolverParamTurbulenceControlRamp "turbulenceControlRamp"
+#define kPyroSolverParamShredding "shredding"
+#define kPyroSolverParamShreddingMode "shreddingMode"
+#define kPyroSolverParamShreddingBlockSize "shreddingBlockSize"
+#define kPyroSolverParamShreddingRoughness "shreddingRoughness"
+#define kPyroSolverParamShreddingPulseLength "shreddingPulseLength"
+#define kPyroSolverParamShreddingMaxOctaves "shreddingMaxOctaves"
+#define kPyroSolverParamShreddingLacunarity "shreddingLacunarity"
+#define kPyroSolverParamShreddingThresholdField "shreddingThresholdField"
+#define kPyroSolverParamShreddingThresholdRange "shreddingThresholdRange"
+#define kPyroSolverParamShreddingUseControlField "shreddingUseControlField"
+#define kPyroSolverParamShreddingControlField "shreddingControlField"
+#define kPyroSolverParamShreddingControlRange "shreddingControlRange"
+#define kPyroSolverParamShreddingComputeControlRange "shreddingComputeControlRange"
+#define kPyroSolverParamShreddingRemapControlField "shreddingRemapControlField"
+#define kPyroSolverParamShreddingControlRamp "shreddingControlRamp"
+#define kPyroSolverParamHourglassAmount "hourglassAmount"
+#define kPyroSolverParamHourglassScaleByDivergence "hourglassScaleByDivergence"
+#define kPyroSolverParamHourglassUseRelativeDivergence "hourglassUseRelativeDivergence"
+#define kPyroSolverParamHourglassDivergenceScale "hourglassDivergenceScale"
+#define kPyroSolverParamShapeGuide "shapeGuide"
+#define kPyroSolverParamShapeGuideVisualizeAs "shapeGuideVisualizeAs"
+#define kPyroSolverParamShapeGuidePlaneOrientation "shapeGuidePlaneOrientation"
+#define kPyroSolverParamShapeGuidePlanePosition "shapeGuidePlanePosition"
+#define kPyroSolverParamShapeGuideRange "shapeGuideRange"
+#define kPyroSolverParamShapeGuideComputeRange "shapeGuideComputeRange"
+#define kPyroSolverParamShapeGuideDivisions "shapeGuideDivisions"
 #define kPyroSolverParamFieldGuide "fieldGuide"
 #define kPyroSolverParamVisualizeAs "visualizeAs"
 #define kPyroSolverParamPlaneOrientation "planeOrientation"
@@ -290,6 +348,9 @@ public:
 
     PyroForceSettings readForceSettings(double time) const WARN_UNUSED_RETURN;
 
+    /** @brief The Shape page at @p time. */
+    PyroShapeSettings readShapeSettings(double time) const WARN_UNUSED_RETURN;
+
     /** @brief The Export Fields entries turned on at @p time, in list order, each field once. */
     std::vector<PyroExportField> readExportFields(double time) const WARN_UNUSED_RETURN;
 
@@ -301,6 +362,12 @@ public:
 
     /** @brief The Field Guides page at @p time. */
     PyroGuideSettings readGuideSettings(double time) const WARN_UNUSED_RETURN;
+
+    /** @brief The Shape page's Shape Guides group at @p time. */
+    PyroShapeGuideSettings readShapeGuideSettings(double time) const WARN_UNUSED_RETURN;
+
+    /** @brief The Shape page's Advanced group at @p time. */
+    PyroHourglassSettings readHourglassSettings(double time) const WARN_UNUSED_RETURN;
 
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
@@ -319,8 +386,8 @@ public:
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The Field Guide of the solved frame at @p time held in memory, drawn from the solved
-     * state as it is; never solves. False, with @p note saying why, when that frame is not held.
+     * @brief The Field Guide and the Shape Guide of the solved frame at @p time held in memory,
+     * drawn from the solved state as it is; never solves. False, with @p note saying why, when that frame is not held.
      **/
     virtual bool getGeoNodeGuides(double time,
                                   const std::atomic<bool>* cancelled,
@@ -347,6 +414,26 @@ private:
         KnobBoolWPtr remap;
         KnobParametricWPtr ramp;
     };
+
+    // The knobs of one shaping force; those the force does not have stay null.
+    struct ShapeForceKnobs {
+        KnobDoubleWPtr amount;
+        KnobChoiceWPtr mode;
+        KnobDoubleWPtr scale;
+        KnobDoubleWPtr blockSize;
+        KnobDoubleWPtr roughness;
+        KnobDoubleWPtr pulseLength;
+        KnobIntWPtr maxOctaves;
+        KnobDoubleWPtr lacunarity;
+        KnobIntWPtr seed;
+        KnobStringWPtr thresholdField;
+        KnobDoubleWPtr thresholdRange;
+        KnobBoolWPtr useAsRange;
+        KnobBoolWPtr useControlField;
+        KnobStringWPtr controlField;
+        RemapKnobs control;
+    };
+    struct ShapeForceSpec;
 
     // Leaves @p resident at its last solved frame by dropping the stepper whose field holds part of
     // the next one; a walk taking the resident rebuilds a stepper from its output.
@@ -389,6 +476,20 @@ private:
     void initializeFlameKnobs(const KnobPagePtr& page);
     void initializeColorKnobs(const KnobPagePtr& page);
     void initializeSpeedAndViscosityKnobs(const KnobPagePtr& page);
+    void initializeShapeKnobs(const KnobPagePtr& page);
+    void addShapeForceKnobs(const KnobPagePtr& page,
+                            ShapeForceKnobs& knobs,
+                            const ShapeForceSpec& spec);
+    // Reads @p knobs over @p noise, @p range and @p control, which hold the defaults.
+    void readShapeForce(const ShapeForceKnobs& knobs,
+                        double time,
+                        PyroNoiseSettings& noise,
+                        std::string& thresholdField,
+                        std::array<double, 2>& range,
+                        PyroControlSettings& control) const;
+    void enableShapeForceKnobs(const ShapeForceKnobs& knobs);
+    void initializeHourglassKnobs(const KnobPagePtr& page);
+    void initializeShapeGuideKnobs(const KnobPagePtr& page);
     void initializeGuideKnobs(const KnobPagePtr& page);
     // Adds the knobs of @p group that are named; a null name skips that knob.
     void addRemapKnobs(const KnobPagePtr& page,
@@ -432,6 +533,10 @@ private:
     void refreshSourceKnobs(int block);
     void computeDensityRange();
     void computeGuideRange();
+    void computeShapeGuideRange();
+    // The noise time, in seconds, at the end of solved frame @p frame, with Time Scale read at @p time.
+    double shapeGuideTime(int frame,
+                          double time) const WARN_UNUSED_RETURN;
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
@@ -558,6 +663,20 @@ private:
     KnobDoubleWPtr _sharpenThreshold;
     KnobBoolWPtr _calculateSpeedField;
     KnobDoubleWPtr _viscosity;
+    ShapeForceKnobs _disturbance;
+    ShapeForceKnobs _turbulence;
+    ShapeForceKnobs _shredding;
+    KnobDoubleWPtr _hourglassAmount;
+    KnobBoolWPtr _hourglassScaleByDivergence;
+    KnobBoolWPtr _hourglassUseRelativeDivergence;
+    KnobDoubleWPtr _hourglassDivergenceScale;
+    KnobChoiceWPtr _shapeGuide;
+    KnobChoiceWPtr _shapeGuideVisualizeAs;
+    KnobChoiceWPtr _shapeGuidePlaneOrientation;
+    KnobDoubleWPtr _shapeGuidePlanePosition;
+    KnobDoubleWPtr _shapeGuideRange;
+    KnobButtonWPtr _shapeGuideComputeRange;
+    KnobIntWPtr _shapeGuideDivisions;
     KnobChoiceWPtr _fieldGuide;
     KnobChoiceWPtr _visualizeAs;
     KnobChoiceWPtr _planeOrientation;

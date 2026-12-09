@@ -196,7 +196,6 @@ filterHourglass(SparseTileField& field,
     const std::size_t tiles = topology.tileCount();
     const std::size_t cells = tiles * kVoxels;
     const float invHv = static_cast<float>(1. / field.velocityVoxelSize());
-    const float divergenceScale = static_cast<float>(settings.divergenceScale);
     const std::array<const float*, 3> u = { field.velocityData(0), field.velocityData(1), field.velocityData(2) };
 
     std::vector<float> strength(cells, 0.f);
@@ -222,8 +221,7 @@ filterHourglass(SparseTileField& field,
                 const float mid = 0.5f * (lo + hi);
                 speed2 += mid * mid;
             }
-            const float q = settings.relativeDivergence ? std::fabs(div) / std::max(std::sqrt(speed2), kMinSpeed) : std::fabs(div) * invHv;
-            strength[self] = std::min(1.f, divergenceScale * q);
+            strength[self] = pyroHourglassStrength(settings, div, speed2, invHv);
         });
     });
 
@@ -424,6 +422,20 @@ allConverged(const std::array<PyroSolveStats, 3>& stats)
 }
 
 } // namespace
+
+float
+pyroHourglassStrength(const PyroHourglassSettings& settings,
+                      float divergence,
+                      float speed2,
+                      float invVelocityVoxelSize)
+{
+    if (!settings.scaleByDivergence) {
+        return 1.f;
+    }
+    const float q = settings.relativeDivergence ? std::fabs(divergence) / std::max(std::sqrt(speed2), kMinSpeed) : std::fabs(divergence) * invVelocityVoxelSize;
+
+    return std::min(1.f, static_cast<float>(settings.divergenceScale) * q);
+}
 
 void
 pyroValidateProjectSettings(const PyroProjectSettings& settings)

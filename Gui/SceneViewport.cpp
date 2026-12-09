@@ -12242,6 +12242,11 @@ struct SceneViewport::Implementation {
         quint64 seenLaidDeliveries = 0;
         bool haveLaidFrame = false;
         Clock::time_point lastLaidFrame;
+        // After pen-up, when the main thread last took a live paint delivery's notice, and whether
+        // a frame started from it.
+        bool haveArrival = false;
+        bool arrivalStartedFrame = false;
+        Clock::time_point lastArrival;
         // The deliveries carrying a stroke's paint as drawn, so that the first frame is one of this
         // stroke's, not one that only brings an earlier stroke's pen-up texels.
         quint64 seenStrokeDeliveries = 0;
@@ -12314,10 +12319,22 @@ struct SceneViewport::Implementation {
             haveFinalFrame = false;
             shownFinalSequence = 0;
             haveLaidFrame = false;
+            haveArrival = false;
+            arrivalStartedFrame = false;
             hostTexelsChangedAtPenUp = hostTexelsChanged;
             seenHostTexelsChanged = hostTexelsChanged;
             penUpAt = Clock::now();
             phaseAtPenUp = TexturePaintBase::getPaintPhaseStats();
+        }
+
+        void noteArrival(bool startedFrame)
+        {
+            if (!penUp) {
+                return;
+            }
+            lastArrival = Clock::now();
+            haveArrival = true;
+            arrivalStartedFrame = startedFrame;
         }
 
         void noteMove()
@@ -14440,7 +14457,9 @@ SceneViewport::SceneViewport(QWidget* parent)
      * and so runs only after whatever the painter queued meanwhile, a pen-up's commit included.
      */
     _imp->renderer.watchLivePaint([this, imp = _imp.get()]() { imp->postToView([this]() {
+        const bool running = _imp->backgroundFrameRunning;
         startBackgroundFrame();
+        _imp->strokeTiming.noteArrival(!running && _imp->backgroundFrameRunning);
         update(); }); });
     _imp->renderLoopSignalled = [this, imp = _imp.get()](GLsync fence) {
         imp->postToView([this, fence]() {
@@ -15006,6 +15025,7 @@ SceneViewport::publishStrokePhases()
     QVariant finalHandOff, finalPublished, finalWritten, hostChanged, toChangedHost, toFinalPixels;
     QVariant finalSequence, finalSequenceWritten, finalSequenceFrame, nonFinalHandOff, catchUpPaint;
     QVariant firstDabs, firstDabMisses, firstDabsWithoutPages, firstEmptyBatches;
+    QVariant finalWorkEnded, finalCompletion, arrivalTaken, arrivalStartedFrame;
     if (timing.begun) {
         const TexturePaintBase::PaintPhaseStats& begin = timing.phaseAtBegin;
         firstQueued = at(timing.penDownAt, now.firstPaintQueuedAtNs);
@@ -15034,6 +15054,12 @@ SceneViewport::publishStrokePhases()
                 finalHandOff = QString::fromUtf8(TexturePaintBase::handOffReasonName(now.finalHandOff));
             }
             finalPublished = at(timing.penUpAt, now.finalDeliveryPublishedAtNs);
+            finalWorkEnded = at(timing.penUpAt, now.finalWorkEndedAtNs);
+            finalCompletion = at(timing.penUpAt, now.finalCompletionAtNs);
+            if (timing.haveArrival) {
+                arrivalTaken = since(timing.penUpAt, timing.lastArrival);
+                arrivalStartedFrame = timing.arrivalStartedFrame;
+            }
             finalWritten = at(timing.penUpAt, _imp->renderer.getLiveLastDeliveryWrittenAtNs());
             nonFinalHandOff = at(timing.penUpAt, now.nonFinalHandOffAtNs);
             catchUpPaint = at(timing.penUpAt, now.catchUpPaintAtNs);
@@ -15110,6 +15136,10 @@ SceneViewport::publishStrokePhases()
     setProperty("natronPenUpFinalDeliveryFrameMs", finalSequenceFrame);
     setProperty("natronPenUpNonFinalHandOffMs", nonFinalHandOff);
     setProperty("natronPenUpCatchUpPaintMs", catchUpPaint);
+    setProperty("natronStrokeFinalWorkEndedMs", finalWorkEnded);
+    setProperty("natronStrokeFinalCompletionMs", finalCompletion);
+    setProperty("natronPenUpLastArrivalTakenMs", arrivalTaken);
+    setProperty("natronPenUpLastArrivalStartedFrame", arrivalStartedFrame);
     setProperty("natronStrokeFirstPaintDabs", firstDabs);
     setProperty("natronStrokeFirstPaintDabMisses", firstDabMisses);
     setProperty("natronStrokeFirstPaintDabsWithoutPages", firstDabsWithoutPages);

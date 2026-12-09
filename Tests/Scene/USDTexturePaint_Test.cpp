@@ -8607,10 +8607,19 @@ TEST_F(USDTexturePaintTest, DirectPenDownLaysThePressDabOnTheFirstPaint)
     ASSERT_TRUE(view != nullptr);
     const double time = paint->getRotoContext()->getTimelineCurrentTime();
     const quint64 dabsBefore = effect->getDirectDabsLaidCount();
+    const quint64 submittedBefore = TexturePaintBase::getPaintPhaseStats().firstPaintSubmittedAtNs;
     ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 100., time));
     EXPECT_TRUE(pumpUntil([&]() { return effect->getDirectDabsLaidCount() > dabsBefore; }, 30000)) << "the press dab is laid with the pen still down";
     EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
     EXPECT_GE(effect->getDirectDabsLaidCount(), dabsBefore + 1);
+    const TexturePaintBase::PaintPhaseStats firstPaint = TexturePaintBase::getPaintPhaseStats();
+    EXPECT_GT(firstPaint.firstPaintSubmittedAtNs, submittedBefore) << "the pen-down's paint is the stroke's first";
+    if (gpuActive()) {
+        EXPECT_GE(firstPaint.firstPaintDabs, 1u) << "the first paint plans the press dab";
+        EXPECT_EQ(0u, firstPaint.firstPaintDabMisses) << "the press dab's ray hits the surface";
+        EXPECT_EQ(0u, firstPaint.firstPaintDabsWithoutPages) << "the press dab reaches a page";
+        EXPECT_EQ(0u, firstPaint.firstPaintEmptyBatches) << "the first paint's batch lays a page";
+    }
     EXPECT_TRUE(view->penUp());
     EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
 

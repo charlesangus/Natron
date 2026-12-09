@@ -501,6 +501,8 @@ struct PaintPhaseCounters {
     std::atomic<quint64> finalPaintQueuedAtNs { 0 };
     std::atomic<quint64> finalPaintStartedAtNs { 0 };
     std::atomic<quint64> finalPaintEndedAtNs { 0 };
+    std::atomic<quint64> finalWorkEndedAtNs { 0 };
+    std::atomic<quint64> finalCompletionAtNs { 0 };
     std::atomic<quint64> finalEvaluateNs { 0 };
     std::atomic<quint64> finalLayHostNs { 0 };
     std::atomic<quint64> finalLayDeviceNs { 0 };
@@ -615,6 +617,8 @@ TexturePaintBase::getPaintPhaseStats()
     stats.finalSyncHeldNs = counters.finalSyncHeldNs.load();
     stats.finalComposeNs = counters.finalComposeNs.load();
     stats.finalHandOff = counters.finalHandOff.load();
+    stats.finalWorkEndedAtNs = counters.finalWorkEndedAtNs.load();
+    stats.finalCompletionAtNs = counters.finalCompletionAtNs.load();
     stats.finalDeliveryPublishedAtNs = counters.finalDeliveryPublishedAtNs.load();
     stats.finalDeliverySequence = counters.finalDeliverySequence.load();
     stats.nonFinalHandOffAtNs = counters.nonFinalHandOffAtNs.load();
@@ -6180,6 +6184,9 @@ TexturePaintBase::enqueueDirectPaint()
         if (const RotoLayerPtr closed = release.lock()) {
             self->dropDirectPaintThrough(closed);
         }
+        if (final || tookFinal->load()) {
+            counters.finalWorkEndedAtNs = steadyNowNs();
+        }
 
         return true;
     };
@@ -6187,6 +6194,9 @@ TexturePaintBase::enqueueDirectPaint()
         const std::shared_ptr<TexturePaintBase> self = weak.lock();
         if (!self) {
             return;
+        }
+        if (final || tookFinal->load()) {
+            paintPhaseCounters().finalCompletionAtNs = steadyNowNs();
         }
         // So that the idle settles here rather than once the baker has let the bake go.
         struct Completing {

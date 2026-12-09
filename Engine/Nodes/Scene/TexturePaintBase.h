@@ -509,6 +509,10 @@ public:
         quint64 finalPaintQueuedAtNs = 0;
         quint64 finalPaintStartedAtNs = 0;
         quint64 finalPaintEndedAtNs = 0;
+        // When the bake work that painted a stroke's last paint returned, and when its completion
+        // began on the main thread.
+        quint64 finalWorkEndedAtNs = 0;
+        quint64 finalCompletionAtNs = 0;
         quint64 finalEvaluateNs = 0;
         quint64 finalLayHostNs = 0;
         quint64 finalLayDeviceNs = 0;

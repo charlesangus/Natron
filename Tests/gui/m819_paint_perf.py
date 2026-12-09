@@ -36,7 +36,11 @@ natronPenUpFinalDeliveryFrameMs are when the view wrote it and drew the first fr
 null when that delivery was not the one written. natronPenUpNonFinalHandOffMs and natronPenUpCatchUpPaintMs are
 the last device hand-off other than a stroke's last, and the last catch-up paint request, ms after pen-up. The
 natronStrokeFirstPaintDabs, *DabMisses, *DabsWithoutPages and *EmptyBatches count the first paint's dabs, those
-whose ray missed the surface, those that reached no page, and its device batches that laid no page. Before each row the script calls
+whose ray missed the surface, those that reached no page, and its device batches that laid no page.
+natronStrokeFinalWorkEndedMs and natronStrokeFinalCompletionMs are when the bake work that painted the stroke's
+last paint returned and when its completion began on the main thread; natronPenUpLastArrivalTakenMs is when the
+main thread last took a live paint delivery's notice, and natronPenUpLastArrivalStartedFrame whether a frame
+started from it, ms after pen-up. Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
 is how old the counters were before that call. Every row but the baseline has "delta", the change of each
 numeric field since the row before, and attributed_bytes, the sum of the ATTRIBUTED properties: what the
@@ -118,7 +122,8 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronPenUpFinalDeliverySeq", "natronPenUpFinalDeliveryWrittenMs", "natronPenUpFinalDeliveryFrameMs",
               "natronPenUpNonFinalHandOffMs", "natronPenUpCatchUpPaintMs", "natronStrokeFirstPaintDabs",
               "natronStrokeFirstPaintDabMisses", "natronStrokeFirstPaintDabsWithoutPages",
-              "natronStrokeFirstPaintEmptyBatches")
+              "natronStrokeFirstPaintEmptyBatches", "natronStrokeFinalWorkEndedMs", "natronStrokeFinalCompletionMs",
+              "natronPenUpLastArrivalTakenMs", "natronPenUpLastArrivalStartedFrame")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
@@ -460,9 +465,10 @@ try:
         previous = baseline
         for n in range(STROKES):
             generation = bake_generation()
-            # Strokes cycle over rows of the middle of the view so each one lands on fresh texels.
-            y = int(height * (0.3 + 0.4 * ((n % 8) / 7.)))
-            start = QPoint(int(width * 0.4), y)
+            # Strokes cycle over rows of the middle of the view so each one lands on fresh texels. Every
+            # press and move lies on the quad under the default camera, so the first paint lays the press dab.
+            y = int(height * (0.25 + 0.4 * ((n % 8) / 7.)))
+            start = QPoint(int(width * 0.415), y)
             delta = QPoint(int(width * 0.2), 0)
             yield from drag(v, start, delta)
             released = time.time()

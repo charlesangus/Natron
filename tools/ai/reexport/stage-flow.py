@@ -11,6 +11,7 @@ usage: python3 -I stage-flow.py manifest --package <optical-flow-searaft-m.dtmod
        python3 -I stage-flow.py stage --out <dir> --release-base-url <url> [--reexport <dir>] [--export <dir>]
                                       [--export-repeat <dir>] [--convert <dir>] [--convert-repeat <dir>]
                                       [--convert-first <dir>] [--bench <dir>] [--epe <json>] [--steps <file>]
+                                      [--onnx-only] [--export-repeat-sha256 <hex>]
        python3 -I stage-flow.py self-test
 
 manifest copies the unrolled package to <out>/packages/ and writes <out>/reexport-manifest.json: the
@@ -56,6 +57,15 @@ then list only the passing variants' files, in increasing K, and fp16 / fp16Stor
 every listed variant passed ncnn-vk16 / ncnn-vk16s. Writes
 <out>/staged/flow/ (both packages and the fragment), <out>/ncnn-reexport-flow-fragment.json,
 <out>/stage-report.json and <out>/flow-bench-report.md in every case, naming what is missing.
+
+stage --onnx-only stages the unrolled ONNX package alone, for a flow model shipped without an ncnn
+package. A variant passes when ORT and OpenVINO f32 on the packaged model_i<K>.onnx are within the node
+tolerances of the Loop model fed iterations=K on every case checked and the bench ran the node's frame;
+the package is staged when any variant passes and the export was byte-identical from two processes.
+ncnn results, the ncnn sources and the conversion are not read for the decision (the report still
+tabulates whatever ncnn cells the bench has), no ncnn package is staged and the fragment holds the ONNX
+entry only. The package is read from --export (the manifest's file:// url need not exist) and the second
+process's package from --export-repeat, or only its sha256 from --export-repeat-sha256.
 
 self-test builds a fake run in a temporary directory (K=2 failing ncnn Vulkan, K=4 and K=8 passing),
 writes a manifest from a fake package, stages the run and checks the decisions, the fragment, the
@@ -378,18 +388,23 @@ def stage(args):
         package_why.append("no %s entry in %s" % (PACKAGE, reexport / "reexport-manifest.json"))
     onnx_zip = export_dir / (PACKAGE + ".dtmodel")
     onnx_staged_src = Path(entry["url"][len("file://"):]) if entry and entry.get("url", "").startswith("file://") else None
+    only = getattr(args, "onnx_only", False)
+    if only and onnx_zip.is_file():
+        onnx_staged_src = onnx_zip
     export_sha = seg.sha256_file(onnx_zip) if onnx_zip.is_file() else None
     repeat_sha = seg.sha256_file(export_repeat / (PACKAGE + ".dtmodel")) if (export_repeat / (PACKAGE + ".dtmodel")).is_file() else None
+    if repeat_sha is None:
+        repeat_sha = getattr(args, "export_repeat_sha256", None)
     export_identical = export_sha is not None and export_sha == repeat_sha
     if not export_identical:
         package_why.append("unrolled export not byte-identical from two processes (%s against %s)" % (export_sha, repeat_sha))
     sources_sha = seg.sha256_file(export_dir / SOURCES_ZIP) if (export_dir / SOURCES_ZIP).is_file() else None
     sources_repeat_sha = seg.sha256_file(export_repeat / SOURCES_ZIP) if (export_repeat / SOURCES_ZIP).is_file() else None
-    if sources_sha is None or sources_sha != sources_repeat_sha:
+    if not only and (sources_sha is None or sources_sha != sources_repeat_sha):
         package_why.append("ncnn sources not byte-identical from two processes (%s against %s)" % (
             sources_sha, sources_repeat_sha))
     manifest_sources = ((entry or {}).get("ncnnConvert") or {}).get("sourcePackage", {}).get("sha256")
-    if entry is not None and sources_sha is not None and manifest_sources != sources_sha:
+    if not only and entry is not None and sources_sha is not None and manifest_sources != sources_sha:
         package_why.append("the manifest's ncnn sources are not the export's (%s against %s)" % (
             manifest_sources, sources_sha))
     if onnx_staged_src is None or not onnx_staged_src.is_file():
@@ -399,11 +414,11 @@ def stage(args):
     elif export_sha is not None and entry and export_sha != entry["sha256"]:
         package_why.append("the manifest's package is not the export's")
     same = seg.determinism(convert_rep, repeat_rep).get(PACKAGE, {})
-    if same.get("identical") is not True:
+    if not only and same.get("identical") is not True:
         package_why.append("conversion rerun not byte-identical (%s)" % {False: "differs", None: "not checked"}[same.get("identical")])
     pkg_conv = (convert_rep or {}).get("packages", {}).get(PACKAGE, {})
     ncnn_zip = convert_dir / "packages" / (PACKAGE + ".ncnn.dtmodel")
-    if not ncnn_zip.is_file():
+    if not only and not ncnn_zip.is_file():
         package_why.append("converted package missing at %s" % ncnn_zip)
 
     bench_files = (bench_rep or {}).get("models", {}).get(PACKAGE, {})
@@ -414,13 +429,15 @@ def stage(args):
         conv = pkg_conv.get("models", {}).get(fname, {})
         cases = bench_files.get(fname)
         why = []
-        if conv.get("status") != "ok":
+        if only:
+            pass
+        elif conv.get("status") != "ok":
             why.append("conversion %s" % (conv.get("status") or "not run"))
         elif conv.get("source") != ncnn_source_name(fname):
             why.append("converted %s, not its ncnn source %s" % (conv.get("source") or fname, ncnn_source_name(fname)))
         verdict = bench.parity_verdict({fname: cases}, max_tol, mean_tol) if cases else {
             "kept": False, "why": "not benched", "fp16": False, "fp16Storage": False}
-        if not verdict["kept"]:
+        if not verdict["kept"] and not only:
             why.append("ncnn parity: %s" % verdict["why"])
         onnx_why = seg.onnx_parity(bench, {fname: cases} if cases else None, max_tol, mean_tol)
         if onnx_why:
@@ -450,7 +467,8 @@ def stage(args):
     staged = {}
     ncnn_entries, onnx_entries = [], []
     if kept:
-        copies = [(ncnn_zip, pkg_conv.get("zipSha256")), (onnx_staged_src, entry["sha256"])]
+        copies = [(onnx_staged_src, entry["sha256"])] if only else [
+            (ncnn_zip, pkg_conv.get("zipSha256")), (onnx_staged_src, entry["sha256"])]
         bad = []
         for src, want in copies:
             shutil.copyfile(src, staged_dir / src.name)
@@ -464,7 +482,7 @@ def stage(args):
         else:
             staged = {src.name: {"sha256": want, "size": src.stat().st_size} for src, want in copies}
     base = args.release_base_url.rstrip("/")
-    if kept:
+    if kept and not only:
         ncnn = {"id": entry["id"] + "-ncnn", "sourceId": entry["id"], "task": entry["task"], "name": entry["name"],
                 "package": PACKAGE + ".ncnn",
                 "files": [Path(f).stem + ".ncnn." + ext for f in kept for ext in ("param", "bin")],
@@ -476,6 +494,7 @@ def stage(args):
         ncnn["fp16"] = all(variants[f]["fp16"] for f in kept)
         ncnn["fp16Storage"] = all(variants[f]["fp16Storage"] for f in kept)
         ncnn_entries.append({k: ncnn[k] for k in seg.NCNN_KEYS if k in ncnn})
+    if kept:
         oent = {k: v for k, v in entry.items() if k not in ("ncnnConvert", "referenceFiles")}
         oent["files"] = list(kept)
         oent["url"] = "%s/%s" % (base, onnx_staged_src.name)
@@ -497,7 +516,7 @@ def stage(args):
                "exportRepeatSha256": repeat_sha, "ncnnSourcesSha256": sources_sha,
                "ncnnSourcesRepeatSha256": sources_repeat_sha, "determinism": same, "firstConversion": first_conv,
                "ncnnZipBytes": pkg_conv.get("zipSize"), "onnxPackageBytes": (entry or {}).get("size"), "loopPackageBytes": loop_bytes,
-               "steps": {s[0]: (s[1] if len(s) > 1 else "") for s in steps}}
+               "onnxOnly": getattr(args, "onnx_only", False), "steps": {s[0]: (s[1] if len(s) > 1 else "") for s in steps}}
     (out / "stage-report.json").write_text(json.dumps(summary, indent=2) + "\n")
     write_markdown(bench, out, args, summary, bench_files, bench_dir, epe, convert_rep, fragment, steps, first_file)
     print("kept %s; fragment %s; report %s" % (", ".join(kept) or "nothing", out / FRAGMENT_NAME,
@@ -541,6 +560,9 @@ def write_markdown(bench, out, args, summary, bench_files, bench_dir, epe, conve
           "the bench checked, including the node's %dx%d frame. ncnn runs the conversion of each variant's ncnn "
           "source (alternate correlation lookup, batch 1); ORT and OpenVINO run, and are timed on, the packaged "
           "model_i<K>.onnx (the standard lookup, batch H*W)." % ((summary["maxTol"], summary["meanTol"]) + NODE_FRAME), ""]
+    if summary.get("onnxOnly"):
+        L += ["ONNX only: no ncnn package is staged. ORT and OpenVINO f32 on the packaged model_i<K>.onnx decide; "
+              "ncnn columns below are reported and do not gate.", ""]
     L += ["- Kept (listed in the fragment): %s" % (", ".join(summary["kept"]) or "none")]
     for why in summary["packageWhy"]:
         L.append("- Package: %s" % why)
@@ -730,6 +752,18 @@ def self_test():
         assert "| 2 | 200 | 160 | 120 | 600 | 900 | 2000 | 2100 | 0.600 / 1.000 |" in report, report
         assert "timed on, the packaged model_i<K>.onnx" in report, report
 
+        only_args = argparse.Namespace(**{**vars(args), "onnx_only": True, "convert": out / "absent",
+                                          "convert_repeat": out / "absent", "export_repeat": out / "absent",
+                                          "export_repeat_sha256": seg.sha256_file(export_dir / (PACKAGE + ".dtmodel"))})
+        summary, fragment = stage(only_args)
+        assert summary["kept"] == ["model_i2.onnx", "model_i4.onnx", "model_i8.onnx"], summary["kept"]
+        assert [e["id"] for e in fragment["models"]] == [PACKAGE] and fragment["models"][0]["files"] == summary["kept"]
+        assert sorted(p.name for p in (out / "staged" / STAGED_SUBDIR).iterdir()) == sorted([PACKAGE + ".dtmodel", FRAGMENT_NAME])
+        assert "ONNX only" in (out / "flow-bench-report.md").read_text()
+        only_args.export_repeat_sha256 = "0" * 64
+        summary, fragment = stage(only_args)
+        assert not summary["kept"] and not fragment["models"]
+
         models["model_i4.onnx"].pop("source")
         (convert_dir / "convert-report.json").write_text(json.dumps(conv))
         summary, _ = stage(args)
@@ -793,6 +827,8 @@ def main():
     st.add_argument("--bench", type=Path)
     st.add_argument("--epe", type=Path)
     st.add_argument("--loop-manifest", type=Path, help="manifest holding the Loop model's package size, for the report")
+    st.add_argument("--onnx-only", action="store_true", help="stage the unrolled ONNX package only; ncnn does not gate")
+    st.add_argument("--export-repeat-sha256", help="sha256 of the second process's package when it is not on disk")
     st.add_argument("--steps", type=Path, help="lines of '<step> <exit status>' from the driver script")
     sub.add_parser("self-test")
     args = ap.parse_args()

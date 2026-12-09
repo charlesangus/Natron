@@ -73,7 +73,7 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
   - verify: the Decisions entry covers every field of both params structs, every crop and clipping GUI widget and every guide type.
   - size: M
 
-- [ ] M862.P1.T2 — The crop geometry as pure functions
+- [x] M862.P1.T2 — The crop geometry as pure functions
   - files: new `Engine/Nodes/Transform/StillsCropGeometry.h`, `Engine/Nodes/Transform/StillsCropGeometry.cpp`, new `Tests/Native/StillsCropGeometry_Test.cpp`
   - approach: from a source format (RectI, pixel aspect ratio) and the knob values, compute the resolved aspect (Original = source, with Auto orientation the source's), the margin box in the straightened frame, the aspect-fitted box, the Auto Crop scale (T1's formula), the output RectI, the source→output matrix (rotation about the source centre in PAR-corrected space, then the translation to (0,0)), and an `identity` flag. Also the straighten angle from a drawn line (wrapped into ±45°) and the guide line sets for each guide type (T1's constructions) as segments/curves in a unit box, for the interact. No knobs, no Qt.
   - verify: tests for each aspect and orientation on landscape and portrait sources, margins clamping, Auto Crop at 5°, 30° and -12° keeps all four corners inside the rotated source (and equals darktable's scale for one worked example from T1), 90° maps width to height, identity at defaults, the straighten angle for lines at 3°, 88° and -44°; zero `FAILED` lines with `--repeat-test StillsCropGeometry:3`.
@@ -210,3 +210,7 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
 - 2026-12-09 — **The mapping's two spec points settled (PM):**
   - **Rotation sign:** darktable's slider shows the negated stored angle, so its displayed value is counter-clockwise-positive like our `rotation`. The port uses `rotation = -param`. The knob table's note that darktable's displayed sign is the opposite of ours was wrong; this corrects a fact and changes no behaviour.
   - **Auto Crop order:** follows darktable. Scale the whole frame about the source centre, then apply the margins as fractions of the scaled frame. Scope's margins-first order can leave the box outside the picture with uneven margins, so darktable's order keeps the result inside it.
+- 2026-12-09 — **Geometry choices (PM, from P1.T2):**
+  - Original and Auto follow the straightened frame, not the unrotated source, so a 90° turn of a landscape photo gives a portrait crop, as photo editors do. P2.T1 makes `resolveAspect`/`resolveLandscape` follow the frame and updates the 90° test to use the defaults.
+  - With a locked aspect (Original or a preset), margins are refitted to the ratio, and the interact keeps the ratio while dragging edges, as darktable does. Checks that expect a free sub-rectangle from margins set Aspect to Free: the P2 render test and the P3 GUI check's edge drag.
+  - Sizes are floored, and the exact-ratio trim cuts to a whole multiple of the reduced ratio, for square pixels only.

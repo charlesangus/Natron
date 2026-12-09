@@ -57,13 +57,13 @@ Deps: M861 - Photo Default Raw Take (the built-in take, `repointBakeWrites`).
 
 ## Phase 863.2: New Take dropdown and the default's users
 
-- [ ] M863.P2.T1 — New Take dialog with a Start From dropdown
+- [x] M863.P2.T1 — New Take dialog with a Start From dropdown
   - files: `Gui/PhotoLibraryPanel.cpp` (`newTileTake` ~2247, `createWrittenTake` ~2280, the double-click path ~2240), `Engine/Photo/PhotoTakes.h/.cpp` (`createTake(PhotoCatalog&, ...)` ~413)
   - approach: give the catalog `createTake` a `const std::string& templatePath` parameter (callers that make a take without asking pass `getPhotoDefaultTemplate()`). Replace the `QInputDialog` with a `QDialog` keeping object name `PhotoNewTakeDialog`: the existing label and a `QLineEdit` (object name `PhotoNewTakeName`), a `QComboBox` "Start From" (object name `PhotoNewTakeTemplate`) of "Built-in Take" + `listPhotoTemplates()`, preselected to the preference, OK/Cancel. `whenWritten` and `createWrittenTake` carry the chosen path. The double-click on a photo with no take keeps using the preference. Fits at 1920x1080.
   - verify: T3's GUI script.
   - size: M
 
-- [ ] M863.P2.T2 — Export uses the preference as it is chosen now
+- [x] M863.P2.T2 — Export uses the preference as it is chosen now
   - files: `Engine/Photo/PhotoExport.cpp` (~1279 `templatePath`, `loadItem` ~695), `Gui/PhotoExportDialog.cpp` (~526), `Tests/PhotoExport_Test.cpp`
   - approach: both already read `getPhotoDefaultTemplate()`; check they read it when the export starts (not cached at app start), and add a test: with a template whose graph adds a visible change (for example a Grade or a fixed Constant merge) as the default, exporting a take-less image renders through it; with Built-in, the plain take.
   - verify: the test passes; `--repeat-test PhotoExport:2` zero `FAILED` lines.
@@ -92,3 +92,7 @@ Deps: M861 - Photo Default Raw Take (the built-in take, `repointBakeWrites`).
   - The choice knob can't hold a stored id that isn't an entry. After a refresh the index can land on another template, and save and restore drop the id.
   - It also won't select a disabled entry.
   - So a default template whose file is gone stays in the list as a normal, selectable "<name> (missing)" entry. While it is chosen, the built-in take is used and the missing file is logged once.
+- 2026-12-09 — **Copy Develop from a take-less photo (PM, from P2.T3):**
+  - The scratch project lives in the temp folder, where `parseTakeProjectFile` can't find the image beside it.
+  - So `PhotoDevelopPaste` / `pasteDevelop` gain an optional explicit source image, used when the source isn't a take beside its image. A symlink beside the temp file was rejected as fragile.
+  - The template entries refresh at startup, when Preferences opens and when the New Take dialog lists them, rather than on every read. That covers every place the list is shown.

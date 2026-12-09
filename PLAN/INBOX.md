@@ -1,13 +1,5 @@
 ## Pending
 
-### 2026-12-08T17:30:00Z — change-request
-- refs: none
-- Flake (likely for M835 - Gate Flakes And Weak Checks): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed in M445 - USDOpenPBR Node's remote gate run 48112128879 (`WarpChainAbortLatency_Test.cpp:641`, "Roto never reached RotoFeatherRows": probe->units == 0). M445 touches no Roto code, and the test passed in the F26 sync gate on the same base. It is the M818 - Warp Chain Abort Test Flake test again: the probe can miss the feather stage, so the abort-latency check has nothing to measure.
-
-### 2026-12-08T15:00:00Z — change-request
-- refs: M294
-- Flake (likely for M835 - Gate Flakes And Weak Checks): `RotoPaintDirectCompositeTest` hung in M294 - ZDefocus Engine Revisit's remote gate run 48071037856 (release Test job). ctest's 45-minute step timeout killed the whole suite before it finished, so the logs were lost. M294 doesn't touch roto. Give the suite a per-test timeout so a hang fails only that test, and find the hang.
-
 ### 2026-12-08T13:00:00Z — change-request
 - refs: M470
 - Small cleanup from M470 - LensFlare From USD Lights' review (PR #626, finding 9, deferred): the scene camera-menu refresh code is copied in LensFlare, USDProjectUV and USDProject3D. Factor it into one shared helper (SceneCameraPathKnobs / SceneMenuRefresh) and switch all three, with no behaviour change.

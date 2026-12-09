@@ -1735,3 +1735,11 @@ The PR CI debug leg's `Tests/Tests` link is killed by the OOM killer (`ld termin
 ### 2026-12-07T23:10:00Z — change-request
 - refs: M627
 - Flaky test on main, seen in M627 - Native Geometry Viewer Cook Fixes' PR CI (run 47927876975, debug Test job, head af5f0eb28d): `USDRenderRefineTest` failed once and passed on the automatic repeat. M627 doesn't touch USDRender; M748 - USDRender Progressive Viewer recently changed the area. A small E14 follow-up: find the race (log in that run's Test job) and make the test deterministic.
+
+### 2026-12-08T17:30:00Z — change-request
+- refs: none
+- Flake (likely for M835 - Gate Flakes And Weak Checks): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed in M445 - USDOpenPBR Node's remote gate run 48112128879 (`WarpChainAbortLatency_Test.cpp:641`, "Roto never reached RotoFeatherRows": probe->units == 0). M445 touches no Roto code, and the test passed in the F26 sync gate on the same base. It is the M818 - Warp Chain Abort Test Flake test again: the probe can miss the feather stage, so the abort-latency check has nothing to measure.
+
+### 2026-12-08T15:00:00Z — change-request
+- refs: M294
+- Flake (likely for M835 - Gate Flakes And Weak Checks): `RotoPaintDirectCompositeTest` hung in M294 - ZDefocus Engine Revisit's remote gate run 48071037856 (release Test job). ctest's 45-minute step timeout killed the whole suite before it finished, so the logs were lost. M294 doesn't touch roto. Give the suite a per-test timeout so a hang fails only that test, and find the hang.

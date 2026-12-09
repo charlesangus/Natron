@@ -604,16 +604,15 @@ tracedKernelCaps(const LensTrace::LensTable* table,
                  int* capY)
 {
     if (!table) {
-        *capX = BokehKernel::tracedExtent(radiusX, maxRadius);
-        *capY = BokehKernel::tracedExtent(radiusY, maxRadius);
+        // Whatever the character, a lens's reach could be as wide as maxRadius.
+        *capX = BokehKernel::tracedExtent(radiusX, maxRadius, 1.);
+        *capY = BokehKernel::tracedExtent(radiusY, maxRadius, 1.);
 
         return;
     }
     const double stopScale = tracedStopScale(*table, settings);
-    // Past a radius cap a mesh still scales with u.
-    const double a = std::abs(u);
-    *capX = BokehKernel::tracedExtent(radiusX, stopScale * table->reach(std::max(std::abs(radiusX), a * infX), infX));
-    *capY = BokehKernel::tracedExtent(radiusY, stopScale * table->reach(std::max(std::abs(radiusY), a * infY), infY));
+    *capX = BokehKernel::tracedExtent(radiusX, stopScale * table->reach(u, radiusX, infX), settings.character);
+    *capY = BokehKernel::tracedExtent(radiusY, stopScale * table->reach(u, radiusY, infY), settings.character);
 }
 
 BokehRunCache::Runs

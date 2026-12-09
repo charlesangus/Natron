@@ -506,12 +506,13 @@ public:
 
     /**
      * @brief The halo, on an axis of thin-lens radius radius in pixels, that holds fromTraced()'s
-     * kernel when the lookup's map and shift over the stop, and its spot mesh scaled by the radius at
-     * infinity, put the light that counts within lensReach pixels of the kernel's centre, the map
-     * and shift relative to radius.
+     * kernel at Lens Character character when the lookup's map and shift over the stop, and its
+     * spot mesh scaled by the radius at infinity, put the light that counts within lensReach pixels
+     * of the kernel's centre, the map and shift relative to radius.
      **/
     static int tracedExtent(double radius,
-                            double lensReach) WARN_UNUSED_RETURN;
+                            double lensReach,
+                            double character) WARN_UNUSED_RETURN;
 
     /**
      * @brief The kernel of an image of width x height values, row 0 at the bottom, its longer side

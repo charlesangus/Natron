@@ -368,6 +368,17 @@ class NativeZDefocusPupilPhaseTest
     : public NativeZDefocusTest {
 };
 
+class NativeZDefocusSmallFilmBackTest
+    : public NativeZDefocusTest {
+protected:
+    // The traced Double-Gauss on half a millimetre of film back: its circle at infinity is hundreds
+    // of pixels across, far past a Max Size of 40 two to one, so most slices are capped.
+    bool setSmallFilmBack(const NodePtr& zdefocus)
+    {
+        return setTracedDoubleGauss(zdefocus) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 0.5 }) && setKnobValues(zdefocus, kZDefocusParamMaxSize, { 40. }) && setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 2. }) && setKnobValues(zdefocus, kZDefocusParamLayers, { 8. });
+    }
+};
+
 // Every pixel at the focal plane leaves the image unchanged bit for bit, through the layered
 // passes; moving the focus away does change it.
 TEST_F(NativeZDefocusTest, AllAtTheFocalPlaneIsBitIdentical)
@@ -2081,6 +2092,136 @@ TEST_F(NativeZDefocusTest, RegionIndependence)
 
     RenderedPlane full;
     ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &full));
+    const RectI windows[] = { RectI(10, 7, 37, 29), RectI(0, 0, 9, 48), RectI(50, 40, 64, 48), RectI(31, 23, 32, 24) };
+    for (const RectI& window : windows) {
+        RenderedPlane part;
+        ASSERT_TRUE(renderRGBA(zdefocus, window, &part));
+        std::size_t differing = 0;
+        for (int y = window.y1; y < window.y2; ++y) {
+            for (int x = window.x1; x < window.x2; ++x) {
+                for (int c = 0; c < 4; ++c) {
+                    if (pixelAt(part, x, y, c) != pixelAt(full, x, y, c)) {
+                        ++differing;
+                    }
+                }
+            }
+        }
+        EXPECT_EQ(0u, differing) << window.x1 << "," << window.y1 << " " << window.x2 << "," << window.y2;
+    }
+}
+
+// The passes' halo of a traced lens follows the kernels its slices draw: it holds every slice's
+// kernel in every cell and channel group, and is not much wider than the widest of them, where the
+// lens's farthest reach at any defocus, scaled by the circle at infinity, is several times wider.
+TEST_F(NativeZDefocusSmallFilmBackTest, TracedHaloHoldsEveryKernelAndIsNotMuchWider)
+{
+    NodePtr placeholder = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(placeholder));
+    ASSERT_TRUE(setSmallFilmBack(placeholder));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(placeholder->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    ASSERT_TRUE(params.traced.enabled);
+    const double cocAtInfinity = DepthOfField(params.dof).uncappedCoc(0.);
+    ASSERT_TRUE(std::isfinite(cocAtInfinity));
+    ASSERT_GT(cocAtInfinity, 4. * params.dof.maxSize);
+
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string buildError;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTableCache::global().get(lens, catalogue, params.traced.table, &buildError);
+    ASSERT_TRUE(table != nullptr) << buildError;
+
+    const std::vector<ZDefocusSlice> sliceList = ZDefocus::slices(params, context);
+    bool anyCapped = false;
+    for (const ZDefocusSlice& slice : sliceList) {
+        anyCapped = anyCapped || slice.capped;
+    }
+    EXPECT_TRUE(anyCapped);
+    int haloX = 0;
+    int haloY = 0;
+    ZDefocus::halo(params, context, sliceList, table.get(), &haloX, &haloY);
+
+    // Cells out to the corners of a frame, where the field moves the kernels most.
+    LensAberrationParams aberration = params.lens;
+    aberration.perCell = true;
+    aberration.cellSize = kLensCellSize;
+    aberration.coverage = 1.;
+    const RectI frame(0, 0, 400, 300);
+    const LensAberration cells(aberration, frame, 1., 1., 1.);
+    BokehRunCache cache;
+    int widestX = 0;
+    int widestY = 0;
+    int kernels = 0;
+    for (const ZDefocusSlice& slice : sliceList) {
+        for (int group = 0; group < cells.groupCount(); ++group) {
+            double rx = 0.;
+            double ry = 0.;
+            ZDefocus::radii(params, context, slice.coc, cells.groupScale(group), &rx, &ry);
+            if (BokehKernel::isIdentityRadius(rx, ry)) {
+                continue;
+            }
+            int capX = 0;
+            int capY = 0;
+            ZDefocus::tracedCaps(params, context, table.get(), slice.shapeCoc(), rx, ry, slice.shapeScale, &capX, &capY);
+            EXPECT_LE(capX, haloX) << "slice of circle " << slice.coc << " group " << group;
+            EXPECT_LE(capY, haloY) << "slice of circle " << slice.coc << " group " << group;
+            for (int j = cells.cellRow(frame.y1); j <= cells.cellRow(frame.y2 - 1); ++j) {
+                for (int i = cells.cellColumn(frame.x1); i <= cells.cellColumn(frame.x2 - 1); ++i) {
+                    const BokehRunCache::Runs runs = ZDefocus::tracedSliceRuns(params, context, *table, cells, cache, slice, std::make_pair(rx, ry), group, i, j);
+                    ASSERT_TRUE(bool(runs));
+                    int kernelX = 0;
+                    int kernelY = 0;
+                    for (const BokehRun& run : *runs) {
+                        kernelX = std::max({ kernelX, std::abs(run.dx0), std::abs(run.dx0 + run.length - 1) });
+                        kernelY = std::max(kernelY, std::abs(run.dy));
+                    }
+                    EXPECT_LE(kernelX, haloX) << "slice of circle " << slice.coc << " group " << group << " cell " << i << "," << j;
+                    EXPECT_LE(kernelY, haloY) << "slice of circle " << slice.coc << " group " << group << " cell " << i << "," << j;
+                    widestX = std::max(widestX, kernelX);
+                    widestY = std::max(widestY, kernelY);
+                    ++kernels;
+                }
+            }
+        }
+    }
+    ASSERT_GT(kernels, 0);
+    ASSERT_GT(widestX, 0);
+    ASSERT_GT(widestY, 0);
+    std::printf("ZDefocusTracedHalo halo=%dx%d widest=%dx%d kernels=%d\n", haloX, haloY, widestX, widestY, kernels);
+    std::fflush(stdout);
+    EXPECT_LE(haloX, 1.35 * widestX);
+    EXPECT_LE(haloY, 1.35 * widestY);
+}
+
+// A render of part of the image matches the same part of a whole render bit for bit through a
+// traced lens whose halo follows its slices' kernels, with capped slices on both sides of focus.
+TEST_F(NativeZDefocusSmallFilmBackTest, TracedLensRegionIndependence)
+{
+    // Depth in alpha: far behind the focus, then boxes just behind, just in front of and far in
+    // front of it.
+    NodePtr source = makeConstant(kWindow, { 0.2, 0.4, 0.6, 2. });
+    source = makeBoxOver(source, RectI(8, 6, 30, 20), { 0.9, 0.7, 0.2, 0.52 });
+    source = makeBoxOver(source, RectI(36, 10, 58, 30), { 0.1, 0.8, 0.5, 0.48 });
+    source = makeBoxOver(source, RectI(20, 26, 40, 42), { 3., 2., 1., 0.3 });
+    source = makeBoxOver(source, RectI(50, 40, 51, 41), { 8., 8., 8., 2. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 0.5, 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setSmallFilmBack(zdefocus));
+
+    RenderedPlane full;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &full));
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    RenderedPlane input;
+    ASSERT_TRUE(renderRGBA(source, kWindow, &input));
+    EXPECT_GT(countDiffering(input.pixels, full.pixels), 0u) << "the lens defocuses the image";
     const RectI windows[] = { RectI(10, 7, 37, 29), RectI(0, 0, 9, 48), RectI(50, 40, 64, 48), RectI(31, 23, 32, 24) };
     for (const RectI& window : windows) {
         RenderedPlane part;

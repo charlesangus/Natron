@@ -986,8 +986,14 @@ TEST_F(NativeZDefocusGpuTest, TracedWideHaloRunsOnTheGpuAndMatchesTheCpu)
     NodePtr zdefocus = makeWideHaloZDefocus();
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
-    // Half a millimetre of film back across 64 px puts the near card's circle far past Max Size.
-    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 0.5 }));
+    // A traced kernel's runs grow with its area, and its halo with the circle at infinity: four
+    // times as wide as tall at 150 px, the bokeh still reaches 300 px across, and 5 mm of film back
+    // keeps the circle at infinity under a quarter of Max Size, so no slice is capped. A 300 x 150
+    // bokeh with the circle at infinity at 356 px gathers about fifty times the runs over eighteen
+    // times the domain, past a minute on a software device.
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { kWideHaloSize / 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 4. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 5. }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
     ASSERT_GT(thinLensHalo(zdefocus), kWideHalo);
 

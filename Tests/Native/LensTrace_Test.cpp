@@ -737,8 +737,8 @@ expectKernelsWithinTheirBound(int stop)
     for (size_t i = 0; i < jobs.size(); ++i) {
         Job& j = jobs[i];
         const Sample& pt = points[j.point];
-        const double reach = tables[pt.table].table->reach(std::max(j.radius, std::abs(pt.u) * j.radiusAtInfinity), j.radiusAtInfinity);
-        j.bound = BokehKernel::tracedExtent(j.radius, j.stopScale * reach);
+        const double reach = tables[pt.table].table->reach(pt.u, j.radius, j.radiusAtInfinity);
+        j.bound = BokehKernel::tracedExtent(j.radius, j.stopScale * reach, j.character);
         const bool meshAlone = pt.lookup->useMesh && (j.radiusAtInfinity > 0.) && (j.character >= 1.);
         const auto key = std::make_tuple(j.point, j.character, j.stopScale, j.radiusAtInfinity, j.bound, meshAlone ? -1. : j.radius);
         const auto found = firstOf.emplace(key, i);

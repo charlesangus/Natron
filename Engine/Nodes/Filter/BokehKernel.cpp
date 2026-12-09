@@ -2014,11 +2014,14 @@ BokehKernel::frontFilterMean(const LensTrace::KernelLookup& lens,
 
 int
 BokehKernel::tracedExtent(double radius,
-                          double lensReach)
+                          double lensReach,
+                          double character)
 {
     // fromTraced() blends each point between the ideal lens's, over the stop's square on a mesh,
-    // and the lens's; its thin-line fix widens the map by up to kTracedMinThickness.
-    const double reach = std::max(std::sqrt(2.) * std::abs(finiteOr(radius, 0.)), std::abs(finiteOr(lensReach, kMaxRadius)));
+    // and the lens's, so it lands within the same blend of their reaches; its thin-line fix widens
+    // the map by up to kTracedMinThickness.
+    const double ch = clamp01(character, 1.);
+    const double reach = (1. - ch) * std::sqrt(2.) * std::abs(finiteOr(radius, 0.)) + ch * std::abs(finiteOr(lensReach, kMaxRadius));
 
     return (int)std::ceil(std::min(kMaxRadius, reach) + kTracedMinThickness);
 }

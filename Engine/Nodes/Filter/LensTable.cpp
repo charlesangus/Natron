@@ -2411,7 +2411,7 @@ namespace LensTrace {
         // entries' absolute kernels (8 on the 2D grid) with convex weights, so each stop point lands
         // within the farthest of its landings: an entry leaves a quarter (an eighth) of the tail, and
         // no lookup puts more than kReachTail of its light past the farthest entry's reach.
-        std::vector<double> entryReach(tab->_k->size(), 0.);
+        std::vector<double> entryReach(tab->_k->size(), 0.), entryMapReach(tab->_k->size(), 0.);
         const double tailShare = tab->_fieldGrid ? 0.125 : 0.25;
         {
             std::atomic<size_t> nextEntry(0);
@@ -2420,6 +2420,7 @@ namespace LensTrace {
                     const TracedKernel& k = (*tab->_k)[e];
                     const double au = std::fabs(tab->_u[(e / nR) % nU]);
                     double reach = au * (largestSingularValue(k.a) + std::fabs(k.shift));
+                    entryMapReach[e] = reach;
                     if (!k.mesh.empty() && (rInfMm > 0.)) {
                         reach = std::max(reach, meshEnergyReach(k, meshN, tailShare * kReachTail) / rInfMm);
                     }
@@ -2440,6 +2441,8 @@ namespace LensTrace {
                 ++tab->_meshEntries;
             }
         }
+        tab->_rowReach.assign(nU, 0.);
+        tab->_rowMapReach.assign(nU, 0.);
         for (size_t e = 0; e < tab->_k->size(); ++e) {
             const size_t iu = (e / nR) % nU;
             const double reach = entryReach[e];
@@ -2447,6 +2450,10 @@ namespace LensTrace {
                 continue;
             }
             tab->_absMax = std::max(tab->_absMax, reach);
+            tab->_rowReach[iu] = std::max(tab->_rowReach[iu], reach);
+            if (std::isfinite(entryMapReach[e])) {
+                tab->_rowMapReach[iu] = std::max(tab->_rowMapReach[iu], entryMapReach[e]);
+            }
             if ((iu == 0) || (iu + 1 == nU)) {
                 tab->_relEnd = std::max(tab->_relEnd, reach / std::fabs(tab->_u[iu]));
             }
@@ -2577,6 +2584,7 @@ namespace LensTrace {
         if (built && baked.phaseSlopes) {
             built->_plainAbsMax = built->_absMax;
             built->_plainRelEnd = built->_relEnd;
+            built->_plainRowReach = built->_rowReach;
             for (const TracedKernel& k : *built->_k) {
                 for (const float v : k.slope) {
                     if (std::isfinite(v)) {
@@ -2653,11 +2661,25 @@ namespace LensTrace {
         const size_t nU = tab->_u.size();
         const size_t nR = tab->_perU;
         const double tailShare = tab->_fieldGrid ? 0.125 : 0.25;
-        std::vector<double> entryReach(tab->_k->size(), 0.);
+        std::vector<double> entryReach(tab->_k->size(), 0.), entryMapReach(tab->_k->size(), 0.);
         std::atomic<size_t> nextEntry(0);
         const auto reachOf = [&]() {
             for (size_t e = nextEntry++; e < tab->_k->size(); e = nextEntry++) {
                 const TracedKernel& k0 = (*tab->_k)[e];
+                // The map and shift take the lobes the way the mesh does, so the same bound holds them.
+                {
+                    const TracedKernel& kc = (*pattern[0]->_k)[e];
+                    const TracedKernel& ks = (*pattern[1]->_k)[e];
+                    double dc[4], ds[4];
+                    for (int i = 0; i < 4; ++i) {
+                        dc[i] = kc.a[i] - k0.a[i];
+                        ds[i] = ks.a[i] - k0.a[i];
+                    }
+                    const double au = std::fabs(tab->_u[(e / nR) % nU]);
+                    const double c = largestSingularValue(dc) + std::fabs(kc.shift - k0.shift);
+                    const double sn = largestSingularValue(ds) + std::fabs(ks.shift - k0.shift);
+                    entryMapReach[e] = au * (largestSingularValue(k0.a) + std::fabs(k0.shift) + std::hypot(c, sn));
+                }
                 const std::vector<float>& mc = (*pattern[0]->_k)[e].mesh;
                 const std::vector<float>& ms = (*pattern[1]->_k)[e].mesh;
                 if (k0.mesh.empty() || mc.size() != k0.mesh.size() || ms.size() != k0.mesh.size() || !(tab->_rInfMm > 0.)) {
@@ -2694,8 +2716,19 @@ namespace LensTrace {
                 continue;
             }
             tab->_absMax = std::max(tab->_absMax, reach);
+            tab->_rowReach[iu] = std::max(tab->_rowReach[iu], reach);
             if ((iu == 0) || (iu + 1 == nU)) {
                 tab->_relEnd = std::max(tab->_relEnd, reach / std::fabs(tab->_u[iu]));
+            }
+        }
+        for (size_t e = 0; e < tab->_k->size(); ++e) {
+            const size_t iu = (e / nR) % nU;
+            if (std::isfinite(entryMapReach[e])) {
+                tab->_rowReach[iu] = std::max(tab->_rowReach[iu], entryMapReach[e]);
+                tab->_rowMapReach[iu] = std::max(tab->_rowMapReach[iu], entryMapReach[e]);
+                if ((iu == 0) || (iu + 1 == nU)) {
+                    tab->_relEnd = std::max(tab->_relEnd, entryMapReach[e] / std::fabs(tab->_u[iu]));
+                }
             }
         }
 
@@ -2748,6 +2781,7 @@ namespace LensTrace {
         const Optics::PupilPhase& phase = _p.terms.phase;
         _absMax = _plainAbsMax;
         _relEnd = _plainRelEnd;
+        _rowReach = _plainRowReach;
         if (!phase.active() || !(_rInfMm > 0.) || !(_slopeMax > 0.)) {
             return;
         }
@@ -2757,10 +2791,44 @@ namespace LensTrace {
         // share of the nearest row's thin-lens radius.
         const double extra = 2. * phase.maxTravel() * _slopeMax * std::sqrt(2.) / _rInfMm;
         _absMax += extra;
+        for (double& r : _rowReach) {
+            r += extra;
+        }
         const double endU = std::min(std::fabs(_u.front()), std::fabs(_u.back()));
         if (endU > 0.) {
             _relEnd += extra / endU;
         }
+    }
+
+    double
+    LensTable::reach(double u,
+                     double radius,
+                     double radiusAtInfinity) const
+    {
+        const double r = std::fabs(radius);
+        const double inf = std::fabs(radiusAtInfinity);
+        const size_t nU = _u.size();
+        if (!std::isfinite(u) || (nU < 2) || (_rowReach.size() != nU) || (_rowMapReach.size() != nU)) {
+            return std::max(_absMax * inf, _relEnd * r);
+        }
+        const double a = std::fabs(u);
+        if ((u < _u.front()) || (u > _u.back())) {
+            // Past the ends the lookup is the end row's relative kernel: a mesh scaled by u against
+            // the radius at infinity, a map by the thin-lens radius.
+            return _relEnd * std::max(r, a * inf);
+        }
+        size_t iu = 0;
+        while ((iu + 2 < nU) && (u > _u[iu + 1])) {
+            ++iu;
+        }
+        // Within the table the blend is of the two rows' absolute kernels, so each stop point lands
+        // within the farther row's reach. A mesh draws it against the radius at infinity; a map is
+        // made relative to u again and drawn against the thin-lens radius, which Max Size or a lens
+        // scale may hold away from u times the radius at infinity.
+        const double meshReach = std::max(_rowReach[iu], _rowReach[iu + 1]) * inf;
+        const double mapReach = std::max(_rowMapReach[iu], _rowMapReach[iu + 1]) * r / std::max(a, 1e-6);
+
+        return std::max(meshReach, mapReach);
     }
 
     double

@@ -466,12 +466,11 @@ namespace LensTrace {
         // hold the relative kernel.
         double absMax() const { return _absMax; }
         double relEnd() const { return _relEnd; }
-        // The larger of the two for a thin-lens radius and radius at infinity in one unit.
-        double reach(double radius,
-                     double radiusAtInfinity) const
-        {
-            return std::max(_absMax * std::fabs(radiusAtInfinity), _relEnd * std::fabs(radius));
-        }
+        // How far a lookup() at u puts all but kReachTail of its light from the kernel's centre, drawn
+        // at thin-lens radius radius and radius at infinity radiusAtInfinity in one unit.
+        double reach(double u,
+                     double radius,
+                     double radiusAtInfinity) const;
         // Unique to this table among all built in the process, unlike its address.
         uint64_t serial() const { return _serial; }
 
@@ -572,6 +571,9 @@ namespace LensTrace {
         double _absMax = 0., _relEnd = 0.;
         // With phaseSlopes: the reach before the phase image widens it, and the largest slope component.
         double _plainAbsMax = 0., _plainRelEnd = 0., _slopeMax = 0.;
+        // Per u row, the most any entry of the row reaches, as absMax() is of all of them, and the
+        // most its map and shift alone do. _plainRowReach is _rowReach before the phase image.
+        std::vector<double> _rowReach, _rowMapReach, _plainRowReach;
         uint64_t _serial = 0;
         size_t _meshBytes = 0;
         int _meshEntries = 0;

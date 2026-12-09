@@ -92,3 +92,31 @@ shader wired to the Output node:
 
 - USD Cycles Principled BSDF Builder: a Principled BSDF on `cycles_surface`.
 - USD MoonRay Dwa Base Builder: a DwaBaseMaterial on `moonray_surface`.
+- USD MaterialX OpenPBR Builder: an `open_pbr_surface` on `mtlx_surface`.
+- USD MaterialX Standard Surface Builder: a `standard_surface` on `mtlx_surface`.
+
+## MaterialX
+
+The Output node's `mtlx_surface` terminal (and its MaterialX displacement and
+volume terminals) takes a network of MaterialX nodes. Each connected terminal is
+authored under a scope named `mtlx` (`/Wood/mtlx`), like the other renderers'.
+
+- MaterialX nodes are in the Tab menu under Shader > MaterialX, one node per
+  MaterialX node name, such as `add`, `mix`, `open_pbr_surface` or
+  `standard_surface`.
+- Each node has a Node Type knob that picks its data type (float, color3,
+  vector3, and so on). A node you have not typed yet takes its type from the
+  first node you connect to it. Changing the type afterwards keeps the values
+  that still fit and cuts the links that no longer do; Undo brings back the old
+  type, the values and the cut links.
+- MaterialX nodes and the other renderers' nodes do not connect to each other.
+  A MaterialX network feeds only the MaterialX terminals, and the other
+  terminals take only their own renderer's nodes.
+- Parameter nodes and promoted parameters work with MaterialX networks too: a
+  Parameter can drive any MaterialX input of the same type, and the builder
+  authors it as an input of the material.
+
+Storm draws a MaterialX material natively. Cycles and MoonRay render it through
+a translation to their own shaders. A MaterialX node a renderer cannot
+translate makes the material render magenta in that renderer, and the builder
+warns, naming the node.

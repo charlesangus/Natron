@@ -163,6 +163,24 @@ protected:
         return files.size() == 1 ? files.front() : std::string();
     }
 
+    static NodePtr addWrite(const AppInstancePtr& app, const std::string& file)
+    {
+        CreateNodeArgs args(PLUGINID_NATRON_WRITE, app->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+        const NodePtr write = app->createNode(args);
+        if (write) {
+            write->setOutputFilesForWriter(file);
+        }
+
+        return write;
+    }
+
+    static std::string writeFileOf(const NodePtr& node)
+    {
+        return dynamic_cast<KnobOutputFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get())->getValue();
+    }
+
     std::string copyRawFixture(const QTemporaryDir& dir) const
     {
         const std::string image = dir.path().toStdString() + "/" + bayerFixture().file;
@@ -577,19 +595,54 @@ TEST_F(TakeFixture, RepointBakeWritesMovesOnlyTheBakeWrites)
     const NodePtr bake = makeWrite("/old/IMG_0001.CR2.v001.develop.exr", true);
     const NodePtr plate = makeWrite("/old/plate.exr", true);
     const NodePtr unread = makeWrite("/old/IMG_0001.CR2.v001.develop.exr", false);
-    ASSERT_TRUE(bake && plate && unread);
+    const NodePtr unreadPlate = makeWrite("/old/plate.exr", false);
+    ASSERT_TRUE(bake && plate && unread && unreadPlate);
     EXPECT_TRUE(isBakeWrite(bake));
     EXPECT_FALSE(isBakeWrite(plate));
-    EXPECT_FALSE(isBakeWrite(unread));
+    EXPECT_TRUE(isBakeWrite(unread));
+    EXPECT_FALSE(isBakeWrite(unreadPlate));
 
     repointBakeWrites(project, make("/new/IMG_0001.CR2", "bw", 2));
 
-    const auto fileOf = [](const NodePtr& node) {
-        return dynamic_cast<KnobOutputFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get())->getValue();
-    };
-    EXPECT_EQ("/new/IMG_0001.CR2.bw.v002.develop.exr", fileOf(bake));
-    EXPECT_EQ("/old/plate.exr", fileOf(plate));
-    EXPECT_EQ("/old/IMG_0001.CR2.v001.develop.exr", fileOf(unread));
+    EXPECT_EQ("/new/IMG_0001.CR2.bw.v002.develop.exr", writeFileOf(bake));
+    EXPECT_EQ("/old/plate.exr", writeFileOf(plate));
+    EXPECT_EQ("/new/IMG_0001.CR2.bw.v002.develop.exr", writeFileOf(unread));
+    EXPECT_EQ("/old/plate.exr", writeFileOf(unreadPlate));
+}
+
+TEST(PhotoTakesName, RepointedBakeFileKeepsTheWritesOwnTag)
+{
+    const TakeName warm = make("/new/IMG_0001.CR2", "warm", 2);
+    EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.develop.exr", repointedBakeFile("/old/IMG_0001.CR2.v001.develop.exr", warm));
+    EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.graded.develop.exr", repointedBakeFile("/old/IMG_0001.CR2.bw.v001.graded.develop.exr", warm));
+    EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.a.b.develop.exr", repointedBakeFile("/old/shot.v001.exr.v003.a.b.develop.exr", warm));
+    EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.v2.develop.exr", repointedBakeFile("/old/a.v001.v2.develop.exr", warm));
+    EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.graded.develop.exr", repointedBakeFile("/template/graded.develop.exr", warm));
+    EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.develop.exr", repointedBakeFile("/template/.develop.exr", warm));
+    EXPECT_EQ("/new/IMG_0001.CR2.warm.v002.develop.exr", repointedBakeFile("/old/plate.exr", warm));
+}
+
+TEST_F(TakeFixture, TwoBakeWritesOfATakeKeepTheirOwnFiles)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    TakeName first;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &first));
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), first, &opened));
+    ASSERT_TRUE(opened != nullptr);
+    const NodePtr bake = addWrite(opened, image + ".v001.develop.exr");
+    const NodePtr graded = addWrite(opened, image + ".v001.graded.develop.exr");
+    ASSERT_TRUE(bake && graded);
+
+    ASSERT_EQ(std::string(), versionUpTake(opened));
+    EXPECT_EQ(image + ".v002.develop.exr", writeFileOf(bake));
+    EXPECT_EQ(image + ".v002.graded.develop.exr", writeFileOf(graded));
+
+    ASSERT_EQ(std::string(), saveAsTake(opened, "warm"));
+    EXPECT_EQ(image + ".warm.v001.develop.exr", writeFileOf(bake));
+    EXPECT_EQ(image + ".warm.v001.graded.develop.exr", writeFileOf(graded));
 }
 
 TEST_F(TakeFixture, CreateTakeRefusesAnExistingTakeAndBadNames)
@@ -755,6 +808,96 @@ TEST_F(TakeFixture, SavingANewVersionNeverReplacesAFileThatAppearedMeanwhile)
     ASSERT_EQ(std::string(), versionUpTake(opened, &next));
     EXPECT_EQ(3, next.version);
     EXPECT_EQ(1u, std::filesystem::file_size(target));
+}
+
+TEST_F(TakeFixture, ASaveThatWritesNoFilePointsTheBakeWritesBack)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    // The new take files are one byte past the 255-byte file name limit, so their saves fail
+    // with nothing at the target, whatever the user's permissions; the open take's file fits.
+    const std::string image = dir.path().toStdString() + "/" + std::string(235, 'a') + ".png";
+    QImage pixels(8, 8, QImage::Format_RGB32);
+    pixels.fill(Qt::gray);
+    ASSERT_TRUE(pixels.save(QString::fromStdString(image)));
+    TakeName first;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &first));
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), first, &opened));
+    ASSERT_TRUE(opened != nullptr);
+    const NodePtr bake = addWrite(opened, image + ".v001.develop.exr");
+    const NodePtr graded = addWrite(opened, image + ".v001.graded.develop.exr");
+    ASSERT_TRUE(bake && graded);
+    touch(image + ".v999999999.ntpz");
+
+    TakeName current;
+    EXPECT_NE(std::string(), versionUpTake(opened));
+    ASSERT_TRUE(opened->getCurrentTake(&current));
+    EXPECT_EQ(first.format(), current.format());
+    EXPECT_EQ(image + ".v001.develop.exr", writeFileOf(bake));
+    EXPECT_EQ(image + ".v001.graded.develop.exr", writeFileOf(graded));
+
+    EXPECT_NE(std::string(), saveAsTake(opened, "longtake"));
+    ASSERT_TRUE(opened->getCurrentTake(&current));
+    EXPECT_EQ(first.format(), current.format());
+    EXPECT_EQ(image + ".v001.develop.exr", writeFileOf(bake));
+    EXPECT_EQ(image + ".v001.graded.develop.exr", writeFileOf(graded));
+}
+
+TEST_F(TakeFixture, ASavedTakeWhoseRecordFailsKeepsItsBakeWrite)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
+    const std::string catalogPath = folder + "/lib" + PhotoCatalog::extension();
+
+    std::shared_ptr<PhotoCatalog> catalog(new PhotoCatalog);
+    ASSERT_EQ(std::string(), catalog->create(catalogPath));
+    {
+        PhotoCatalog::ImageWriter writer(*catalog);
+        ASSERT_EQ(std::string(), writer.error());
+        PhotoCatalog::ImageRecord record;
+        record.folder = folder;
+        record.filename = "IMG_0001.png";
+        bool inserted = false;
+        ASSERT_EQ(std::string(), writer.begin());
+        ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+        ASSERT_EQ(std::string(), writer.commit());
+        ASSERT_TRUE(inserted);
+    }
+    std::int64_t imageId = 0;
+    ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
+    ASSERT_TRUE(imageId != 0);
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
+    ASSERT_EQ(std::string(), catalog->close());
+    sqlExec(catalogPath, "CREATE TRIGGER refuseTakeInsert BEFORE INSERT ON takes BEGIN SELECT RAISE(ABORT, 'take records refused'); END");
+    sqlExec(catalogPath, "CREATE TRIGGER refuseTakeUpdate BEFORE UPDATE ON takes BEGIN SELECT RAISE(ABORT, 'take records refused'); END");
+    ASSERT_EQ(std::string(), catalog->open(catalogPath));
+    getApp()->setPhotoCatalog(catalog);
+
+    TakeName mainTake;
+    ASSERT_TRUE(catalogTakeName(image, "", 1, &mainTake));
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
+    ASSERT_TRUE(opened != nullptr);
+    ASSERT_TRUE(addWrite(opened, image + ".v001.develop.exr") != nullptr);
+
+    TakeName current;
+    EXPECT_NE(std::string(), versionUpTake(opened));
+    EXPECT_TRUE(std::filesystem::exists(image + ".v002.ntpz"));
+    ASSERT_TRUE(opened->getCurrentTake(&current));
+    EXPECT_EQ(2, current.version);
+    EXPECT_EQ(image + ".v002.develop.exr", bakeFileIn(opened));
+
+    EXPECT_NE(std::string(), saveAsTake(opened, "bw"));
+    EXPECT_TRUE(std::filesystem::exists(image + ".bw.v001.ntpz"));
+    ASSERT_TRUE(opened->getCurrentTake(&current));
+    EXPECT_EQ("bw", current.take);
+    EXPECT_EQ(image + ".bw.v001.develop.exr", bakeFileIn(opened));
+
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+    ASSERT_EQ(std::string(), catalog->close());
 }
 
 TEST_F(TakeFixture, ScratchInstanceLeavesTheAppVariableAlone)

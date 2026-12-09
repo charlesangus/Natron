@@ -313,7 +313,7 @@ private:
 
     StatusEnum renderReadBack(const RenderActionArgs& args, const OiioReadSupport::Header& header, const std::string& path) WARN_UNUSED_RETURN;
 
-    // The Render button is off while the node shows the file, and Reload is on only then.
+    // Read Back and Reload show only for an EXR file, and Reload is on only while Read Back is.
     void refreshReadBackState();
 
     // A finished sequence wrote files that the cached images, layers and headers do not reflect.

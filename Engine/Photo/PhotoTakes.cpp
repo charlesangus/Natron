@@ -295,15 +295,44 @@ bakeFileFor(const TakeName& take)
     return file + kPhotoBakeSuffix;
 }
 
+std::string
+repointedBakeFile(const std::string& currentFile, const TakeName& take)
+{
+    const std::string suffix = kPhotoBakeSuffix;
+    const std::string bake = bakeFileFor(take);
+    if (currentFile.size() < suffix.size() || currentFile.compare(currentFile.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        return bake;
+    }
+    const std::size_t slash = currentFile.rfind('/');
+    const std::size_t start = slash == std::string::npos ? 0 : slash + 1;
+    const std::string name = currentFile.substr(start, currentFile.size() - suffix.size() - start);
+    std::string tag = name;
+    for (std::size_t begin = 0; begin <= name.size();) {
+        std::size_t end = name.find('.', begin);
+        if (end == std::string::npos) {
+            end = name.size();
+        }
+        int version = 0;
+        if (parseVersionToken(name.substr(begin, end - begin), &version)) {
+            tag = end < name.size() ? name.substr(end + 1) : std::string();
+        }
+        begin = end + 1;
+    }
+    if (tag.empty()) {
+        return bake;
+    }
+
+    return bake.substr(0, bake.size() - suffix.size()) + "." + tag + suffix;
+}
+
 bool
 isBakeWrite(const NodePtr& node)
 {
     if (!node || node->getPluginID() != PLUGINID_NATRON_WRITE) {
         return false;
     }
-    KnobBool* readBack = dynamic_cast<KnobBool*>(node->getKnobByName(kNatronWriteParamReadBack).get());
     KnobOutputFile* file = dynamic_cast<KnobOutputFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get());
-    if (!readBack || !file || !readBack->getValue()) {
+    if (!file) {
         return false;
     }
     const std::string value = file->getValue();
@@ -320,10 +349,10 @@ repointBakeWrites(const ProjectPtr& project, const TakeName& take)
     }
     NodesList nodes;
     project->getNodes_recursive(nodes, true);
-    const std::string file = bakeFileFor(take);
     for (const NodePtr& node : nodes) {
         if (isBakeWrite(node)) {
-            node->setOutputFilesForWriter(file);
+            KnobOutputFile* file = dynamic_cast<KnobOutputFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get());
+            node->setOutputFilesForWriter(repointedBakeFile(file->getValue(), take));
         }
     }
 }
@@ -727,10 +756,14 @@ latestOnDisk(const TakeName& take)
 }
 
 // A new version or take is published without replacing: *exists reports a file that was already there, or appeared
-// during the save, so the caller can pick another number or refuse.
+// during the save, so the caller can pick another number or refuse. *written reports that the file was saved and made
+// the current take, which stays true when only the catalog record then fails.
 std::string
-writeTake(const AppInstancePtr& app, const TakeName& name, bool* exists = nullptr)
+writeTake(const AppInstancePtr& app, const TakeName& name, bool* exists = nullptr, bool* written = nullptr)
 {
+    if (written) {
+        *written = false;
+    }
     namespace fs = std::filesystem;
     const fs::path file(name.format());
     const std::string dir = file.parent_path().string() + "/";
@@ -750,6 +783,9 @@ writeTake(const AppInstancePtr& app, const TakeName& name, bool* exists = nullpt
         return "Cannot save " + file.string();
     }
     app->setCurrentTake(name);
+    if (written) {
+        *written = true;
+    }
 
     return recordTakeSaved(app, name);
 }
@@ -893,13 +929,14 @@ versionUpTake(const AppInstancePtr& app, TakeName* saved)
         ++name.version;
         repointBakeWrites(app->getProject(), name);
         bool exists = false;
-        const std::string error = writeTake(app, name, &exists);
+        bool written = false;
+        const std::string error = writeTake(app, name, &exists, &written);
         if (exists) {
             continue;
         }
-        if (!error.empty()) {
+        if (!written) {
             repointBakeWrites(app->getProject(), current);
-        } else if (saved) {
+        } else if (error.empty() && saved) {
             *saved = name;
         }
         return error;
@@ -926,13 +963,14 @@ saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* sav
     name.version = 1;
     repointBakeWrites(app->getProject(), name);
     bool exists = false;
-    std::string error = writeTake(app, name, &exists);
+    bool written = false;
+    std::string error = writeTake(app, name, &exists, &written);
     if (exists) {
         error = "The take \"" + takeName + "\" already exists";
     }
-    if (!error.empty()) {
+    if (!written) {
         repointBakeWrites(app->getProject(), current);
-    } else if (saved) {
+    } else if (error.empty() && saved) {
         *saved = name;
     }
     return error;

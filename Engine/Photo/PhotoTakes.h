@@ -81,12 +81,20 @@ extern const char* const kPhotoBakeSuffix;
 /// kPhotoBakeSuffix, so "<image>.v001.develop.exr" for the main take.
 std::string bakeFileFor(const TakeName& take);
 
-/// Whether node is a take's bake Write: a native Write with Read Back on whose file ends in
-/// kPhotoBakeSuffix.
+/// The file a bake Write whose file is currentFile renders to for take. The last version token
+/// (".v" and 3 to 9 digits) of currentFile's name ends the take file's stem; what follows it,
+/// before kPhotoBakeSuffix, is the Write's own tag and is kept: "<old stem>.graded.develop.exr"
+/// becomes "<take stem>.graded.develop.exr". A name without a version token is all tag. No tag,
+/// or a currentFile not ending in kPhotoBakeSuffix, gives bakeFileFor(take).
+std::string repointedBakeFile(const std::string& currentFile, const TakeName& take);
+
+/// Whether node is a take's bake Write: a native Write whose file ends in kPhotoBakeSuffix,
+/// whether Read Back is on or not.
 bool isBakeWrite(const NodePtr& node);
 
-/// Points every bake Write of project (isBakeWrite), in groups too, at bakeFileFor(take), for a
-/// take file about to be written under take's name.
+/// Points every bake Write of project (isBakeWrite), in groups too, at repointedBakeFile for
+/// take, for a take file about to be written under take's name, so the Writes of one take keep
+/// distinct files.
 void repointBakeWrites(const ProjectPtr& project, const TakeName& take);
 
 /// The placeholder file name that marks the Read of a take template that is re-pointed at the
@@ -109,7 +117,7 @@ std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePa
 /// file is empty or kPhotoTemplateImagePlaceholder; a template without any takes its only Read;
 /// a template with none, or with several and no placeholder, is refused. An empty takeName makes
 /// the main take. Refused when the take already has a file beside the image. Its bake Writes
-/// (isBakeWrite) are re-pointed at bakeFileFor the take created.
+/// (isBakeWrite) are re-pointed at the take created (repointBakeWrites).
 ///
 /// The project is built in a scratch app instance that is discarded afterwards, so the user's
 /// open project is untouched. Call from the main thread.
@@ -147,14 +155,14 @@ std::string saveTake(const AppInstancePtr& app);
 
 /// Writes the open take's project to the next version number that has no file, skipping numbers
 /// that exist, makes that version current and records it. *saved receives the new name. The open
-/// project's bake Writes are re-pointed at bakeFileFor the new version, and back when nothing is
-/// written.
+/// project's bake Writes are re-pointed at the new version (repointBakeWrites), and back when no
+/// file is written; a file written whose catalog record fails keeps them on the new version.
 std::string versionUpTake(const AppInstancePtr& app, TakeName* saved = nullptr);
 
 /// Starts the named take of the open take's image at version 1 from the open project, which then
 /// becomes that take. takeName must be a valid take name and the take must not exist yet. The open
-/// project's bake Writes are re-pointed at bakeFileFor the new take, and back when nothing is
-/// written.
+/// project's bake Writes are re-pointed at the new take (repointBakeWrites), and back when no file
+/// is written; a file written whose catalog record fails keeps them on the new take.
 std::string saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* saved = nullptr);
 
 /// Keeps the catalog app holds in step with a save of take: sets the take's latest_version to the
@@ -199,7 +207,7 @@ struct PasteDevelopBatch {
  * version and every version on disk, never replacing a file. The Read nodes whose file is the
  * source image are re-pointed at the target's image; a source with no such Read is refused, as
  * every version would read the source image. The bake Writes (isBakeWrite) are re-pointed at
- * bakeFileFor the version written, so each version bakes to its own file. Every other file
+ * the version written (repointBakeWrites), so each version bakes to its own file. Every other file
  * parameter keeps naming the same file: a path relative to the source's folder, bare or through
  * [Project] or a variable resting on it, is written absolute. A target whose image is missing, or that is the source take
  * itself, is skipped and described; one naming the same take as an earlier target is left out.

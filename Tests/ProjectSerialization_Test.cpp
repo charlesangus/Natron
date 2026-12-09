@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cctype>
 #include <exception>
+#include <iterator>
 #include <list>
 #include <map>
 #include <memory>
@@ -1436,7 +1437,7 @@ TEST_F(BaseTest, EmptyVariablesPageIsLeftOutOfTheSave)
         const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
         ASSERT_EQ((std::size_t)1, saved.userPages.size());
         EXPECT_EQ(std::string(kProjectParamRFVPage), saved.userPages.front().name);
-        EXPECT_FALSE(saved.pagesOrder.empty());
+        EXPECT_TRUE(saved.pagesOrder.empty());
     }
 
     project->reset(false, true);
@@ -1450,4 +1451,78 @@ TEST_F(BaseTest, EmptyVariablesPageIsLeftOutOfTheSave)
 
     project->reset(false, true);
     EXPECT_TRUE(group->getChildren().empty());
+}
+
+// A user page made after the Variables page keeps its place without a saved page order, and a
+// load puts back pages moved before it. A page moved ahead of the Variables page saves its order.
+TEST_F(BaseTest, UserPageAfterTheVariablesPageKeepsItsPlace)
+{
+    ProjectPtr project = getApp()->getProject();
+    KnobGroupPtr group = project->getRFVGroup();
+    ASSERT_TRUE(group != nullptr);
+    KnobStringPtr shotVariable = project->createStringKnob("rfvShot", "Shot");
+    ASSERT_TRUE(shotVariable != nullptr);
+    ASSERT_TRUE(group->addKnob(shotVariable));
+    shotVariable->setValue(std::string("sh010"));
+    KnobPagePtr extraPage = project->createPageKnob("extraPage", "Extra Page");
+    ASSERT_TRUE(extraPage != nullptr);
+    KnobIntPtr count = project->createIntKnob("projCount", "Proj Count", 1);
+    ASSERT_TRUE(count != nullptr);
+    extraPage->addKnob(count);
+    count->setValue(3);
+
+    const std::list<std::string> pagesOrder = getKnobPagesOrder(*project);
+    const std::vector<std::string> pages(pagesOrder.begin(), pagesOrder.end());
+    ASSERT_GE(pages.size(), (std::size_t)2);
+    ASSERT_EQ(std::string(kProjectParamRFVPage), pages[pages.size() - 2]);
+    ASSERT_EQ(std::string("extraPage"), pages.back());
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("project-page-after-variables.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    {
+        const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
+        std::vector<std::string> savedPages;
+        for (const Serialization::GroupKnobSerialization& page : saved.userPages) {
+            savedPages.push_back(page.name);
+        }
+        EXPECT_EQ(std::vector<std::string>({ kProjectParamRFVPage, "extraPage" }), savedPages);
+        EXPECT_TRUE(saved.pagesOrder.empty());
+    }
+
+    shotVariable.reset();
+    extraPage.reset();
+    count.reset();
+    project->reset(false, true);
+    setKnobPagesOrder(*project, std::list<std::string>(1, kProjectParamRFVPage));
+    ASSERT_EQ(std::string(kProjectParamRFVPage), getKnobPagesOrder(*project).front());
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+    EXPECT_EQ(pagesOrder, getKnobPagesOrder(*project));
+
+    std::list<std::string> movedOrder(pagesOrder.begin(), pagesOrder.end());
+    movedOrder.pop_back();
+    movedOrder.insert(std::prev(movedOrder.end()), "extraPage");
+    setKnobPagesOrder(*project, movedOrder);
+    ASSERT_EQ(movedOrder, getKnobPagesOrder(*project));
+    const QString movedName = QString::fromUtf8("project-page-before-variables.ntpz");
+    ASSERT_TRUE(project->saveProject(dirPath, movedName, &savedFilePath));
+    {
+        const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
+        std::vector<std::string> savedPages;
+        for (const Serialization::GroupKnobSerialization& page : saved.userPages) {
+            savedPages.push_back(page.name);
+        }
+        EXPECT_EQ(std::vector<std::string>({ "extraPage", kProjectParamRFVPage }), savedPages);
+        EXPECT_EQ(movedOrder, saved.pagesOrder);
+    }
+
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, movedName));
+    EXPECT_EQ(movedOrder, getKnobPagesOrder(*project));
+
+    project->reset(false, true);
+    EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
 }

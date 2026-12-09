@@ -133,6 +133,7 @@ public:
     KnobStringPtr onNodeCreated;
     KnobStringPtr onNodeDeleted;
     KnobGroupPtr rfvGroup;
+    std::list<std::string> builtInPagesOrder; //< the project's own pages, the variables page included, in creation order
     TimeLinePtr timeline; // global timeline
     bool autoSetProjectFormat;
     bool layersKnobRefreshQueued; // main thread only
@@ -215,9 +216,9 @@ public:
 
     /**
      * @brief Creates the saved user pages with their groups and knobs and their values, then
-     * applies pagesOrder. The saved variables page and its RFV group refill the project's own; any
-     * other page, group or knob whose name a project knob already has is dropped with a load
-     * warning.
+     * applies pagesOrder, or implicitPagesOrder() when it is empty. The saved variables page and
+     * its RFV group refill the project's own; any other page, group or knob whose name a project
+     * knob already has is dropped with a load warning.
      * @returns userPages without what was dropped.
      **/
     std::list<Serialization::GroupKnobSerialization> restoreUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,
@@ -235,6 +236,12 @@ public:
      * @brief Deletes every user knob of the project but the variables page and its group.
      **/
     void clearUserKnobs();
+
+    /**
+     * @brief The page order a save leaves out: the built-in pages in creation order, then the
+     * pages of userPages that are not built-in, in their order there.
+     **/
+    std::list<std::string> implicitPagesOrder(const std::list<Serialization::GroupKnobSerialization>& userPages) const;
 
     bool findFormat(int index, Format* format) const;
     bool findFormat(const std::string& formatSpec, Format* format) const;

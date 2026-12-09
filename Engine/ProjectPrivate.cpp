@@ -25,6 +25,7 @@
 
 #include "ProjectPrivate.h"
 
+#include <algorithm>
 #include <cassert>
 #include <list>
 #include <map>
@@ -353,9 +354,6 @@ ProjectPrivate::restoreUserPages(const std::list<Serialization::GroupKnobSeriali
                                  const std::list<std::string>& pagesOrder)
 {
     std::list<Serialization::GroupKnobSerialization> pages;
-    if (userPages.empty()) {
-        return pages;
-    }
     std::list<std::string> dropped;
     for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
         const KnobIPtr taken = _publicInterface->getKnobByName(it->name);
@@ -371,7 +369,8 @@ ProjectPrivate::restoreUserPages(const std::list<Serialization::GroupKnobSeriali
                                              .arg(QString::fromUtf8(it->c_str())));
     }
 
-    restoreUserKnobPages(*_publicInterface, pages, pagesOrder, [this](const std::string& knobName) {
+    // Runs even without saved pages: a page order changed before the load must not outlive it.
+    restoreUserKnobPages(*_publicInterface, pages, pagesOrder.empty() ? implicitPagesOrder(pages) : pagesOrder, [this](const std::string& knobName) {
         _publicInterface->addLoadWarning(tr("Project parameter %1: its group cannot hold it; the parameter was dropped")
                                              .arg(QString::fromUtf8(knobName.c_str())));
     });
@@ -406,6 +405,19 @@ ProjectPrivate::restoreUserPageLinksAndExpressions(const std::list<Serialization
                                                  .arg(QString::fromUtf8(missingTargets[i].c_str())));
         }
     }
+}
+
+std::list<std::string>
+ProjectPrivate::implicitPagesOrder(const std::list<Serialization::GroupKnobSerialization>& userPages) const
+{
+    std::list<std::string> order = builtInPagesOrder;
+    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
+        if (std::find(builtInPagesOrder.begin(), builtInPagesOrder.end(), it->name) == builtInPagesOrder.end()) {
+            order.push_back(it->name);
+        }
+    }
+
+    return order;
 }
 
 void

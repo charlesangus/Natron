@@ -88,6 +88,11 @@ namespace OpsDetail {
     GroupKnobSerialization* getOrCreateProjectVariablesGroup(ProjectSerialization* project);
 
     /**
+     * @brief Removes the Variables page while it holds only its empty RFV group, as a save does.
+     **/
+    void dropEmptyProjectVariablesPage(ProjectSerialization* project);
+
+    /**
      * @brief The project's variables, in their group's order.
      **/
     std::list<KnobSerialization> projectVariables(const ProjectSerialization& project);

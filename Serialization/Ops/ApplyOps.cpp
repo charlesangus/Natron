@@ -452,6 +452,7 @@ namespace {
                     child.knob = variable;
                     variables->children.push_back(child);
                 }
+                dropEmptyProjectVariablesPage(_project);
             }
             if (op.formats) {
                 _project->additionalFormats = *op.formats;

@@ -514,7 +514,7 @@ TEST(SnapshotDiff, VariablesTravelWithProjectData)
     EXPECT_EQ(data.variables->front().name, "offset");
     EXPECT_EQ(data.variables->back().label, "Gain amount");
 
-    const std::vector<GraphOp> removed = checkedDiff(before, withVariables(projectFromYaml(kGraph), {}));
+    const std::vector<GraphOp> removed = checkedDiff(before, projectFromYaml(kGraph));
     ASSERT_EQ(names(removed), (std::vector<std::string> { "setProjectData" }));
     EXPECT_TRUE(std::get<SetProjectDataOp>(removed[0]).variables->empty());
 
@@ -524,6 +524,28 @@ TEST(SnapshotDiff, VariablesTravelWithProjectData)
     const std::vector<OpResult> refused = applyOps(&clash, { shadowing });
     ASSERT_EQ(refused.size(), 1u);
     EXPECT_EQ(refused[0].status, OpStatus::eInvalid);
+}
+
+TEST(SnapshotDiff, AddedVariablesPageTakesItsPlaceInThePageOrder)
+{
+    ProjectSerialization plain = projectFromYaml(kGraph);
+    GroupKnobSerialization extra;
+    extra.name = "extraPage";
+    extra.label = "Extra";
+    plain.userPages.push_back(extra);
+
+    const ProjectSerialization withGain = withVariables(plain, { variable("gain", "Gain") });
+    ASSERT_EQ(withGain.userPages.front().name, "rfvPage");
+    checkedDiff(plain, withGain);
+    checkedDiff(withGain, plain);
+
+    ProjectSerialization moved = plain;
+    moved.pagesOrder = { "Settings", "Views", "Layers", "Color", "Info", "Python", "extraPage", "rfvPage" };
+    ProjectSerialization movedWithGain = withVariables(moved, { variable("gain", "Gain") });
+    movedWithGain.userPages.splice(movedWithGain.userPages.end(), movedWithGain.userPages, movedWithGain.userPages.begin());
+    ASSERT_EQ(movedWithGain.userPages.back().name, "rfvPage");
+    checkedDiff(moved, movedWithGain);
+    checkedDiff(movedWithGain, moved);
 }
 
 TEST(SnapshotDiff, SessionStateIsNotAnEdit)

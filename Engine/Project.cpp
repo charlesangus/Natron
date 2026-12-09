@@ -2297,6 +2297,8 @@ Project::initializeKnobs()
     comments->setAnimationEnabled(false);
     infoPage->addKnob(comments);
 
+    _imp->builtInPagesOrder = getKnobPagesOrder(*this);
+
     Q_EMIT knobsInitialized();
 } // initializeKnobs
 

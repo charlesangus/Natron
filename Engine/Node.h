@@ -181,6 +181,8 @@ public:
      **/
     bool isPartOfProject() const;
 
+    bool setsProjectFormatFromReads() const;
+
     const Plugin* getPlugin() const;
 
     /**
@@ -804,6 +806,11 @@ public:
     bool isMaskEnabled(int inputNb) const;
 
     /**
+     * @brief The switch that turns input inputNb's mask on and off, or null when it has none.
+     **/
+    KnobBoolPtr getMaskEnabledKnob(int inputNb) const;
+
+    /**
      * @brief For every mask input that is connected, enabled and not set to None, and for the
      * "(Un)premult by" selector over a connected source, checks that the KnobChannelSelect value
      * resolves against that input's present layers, then defers to the effect's own
@@ -888,6 +895,8 @@ public:
     void setInputVisible(int inputNb, bool visible);
 
     int getInputNumberFromLabel(const std::string& inputLabel) const;
+
+    bool refreshMaskEnabledNess(int inputNb);
 
     /**
      * @brief The port input inputNb connects, for a network node. A classic node, and an input out
@@ -2773,8 +2782,6 @@ private:
     void refreshInputRelatedDataRecursive();
 
     void refreshAllInputRelatedData(bool canChangeValues);
-
-    bool refreshMaskEnabledNess(int inpubNb);
 
     void markInputRelatedDataDirtyRecursive();
 

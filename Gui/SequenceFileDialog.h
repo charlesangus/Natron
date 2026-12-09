@@ -328,6 +328,13 @@ public:
 
     std::optional<std::pair<int, int>> selectedSequenceRange() const;
 
+    /**
+     * @brief Takes the shared preview viewer's widget out of this dialog, hidden and unparented,
+     * whether or not its node is still alive, and turns the preview toggle off.
+     * Returns false if the widget was not in this dialog.
+     **/
+    bool releasePreviewViewer();
+
     /// Returns  the content of the selection line edit.
     /// Works only in eFileDialogModeSave mode.
     std::string filesToSave();

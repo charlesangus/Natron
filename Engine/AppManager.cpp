@@ -72,8 +72,11 @@
 #ifndef __USE_GNU
 #define __USE_GNU
 #endif
-#include <ucontext.h>
+#include <cxxabi.h>
+#include <exception>
 #include <execinfo.h>
+#include <typeinfo>
+#include <ucontext.h>
 #endif
 
 #ifdef Q_OS_UNIX
@@ -507,23 +510,41 @@ AppManager::exitWithoutLibraryDestructors(int rc)
 
 #define NATRON_UNIX_BACKTRACE_STACK_DEPTH 16
 
+static std::string
+currentThreadLabel(QThread* curThread)
+{
+    std::string threadName;
+    if (curThread) {
+        threadName = (qApp && qApp->thread() == curThread) ? "Main" : curThread->objectName().toStdString();
+    }
+    return threadName;
+}
+
+static void
+printBacktraceFrames(void* const* trace,
+                     int trace_size)
+{
+    char** messages = backtrace_symbols(trace, trace_size);
+    /* skip first stack frame (points here) */
+    std::cerr << "Backtrace:" << std::endl;
+    for (int i = 1; messages && i < trace_size; ++i) {
+        std::cerr << "[Frame " << i << "]: " << messages[i] << std::endl;
+    }
+}
+
 static void
 backTraceSigSegvHandler(int sig,
                         siginfo_t *info,
                         void *secret)
 {
     void *trace[NATRON_UNIX_BACKTRACE_STACK_DEPTH];
-    char **messages = (char **)NULL;
-    int i, trace_size = 0;
+    int trace_size = 0;
     ucontext_t *uc = (ucontext_t *)secret;
 
     /* Do something useful with siginfo_t */
     if ((sig == SIGSEGV) || (sig == SIGFPE)) {
         QThread* curThread = QThread::currentThread();
-        std::string threadName;
-        if (curThread) {
-            threadName = (qApp && qApp->thread() == curThread) ? "Main" : curThread->objectName().toStdString();
-        }
+        const std::string threadName = currentThreadLabel(curThread);
 #ifndef __x86_64__
         void* const faultyAddress = (void*)uc->uc_mcontext.gregs[REG_EIP];
 #else
@@ -565,13 +586,7 @@ backTraceSigSegvHandler(int sig,
     trace[1] = (void *) uc->uc_mcontext.gregs[REG_RIP];
 #endif
 
-
-    messages = backtrace_symbols(trace, trace_size);
-    /* skip first stack frame (points here) */
-    std::cerr << "Backtrace:" << std::endl;
-    for (i = 1; messages && i < trace_size; ++i) {
-        std::cerr << "[Frame " << i << "]: " << messages[i] << std::endl;
-    }
+    printBacktraceFrames(trace, trace_size);
     // exit() would run the static destructors, and the global thread pool's destructor waits for every running task, so a
     // fault on a pool thread would wait on itself forever. Dying of the signal also keeps the core dump.
     struct sigaction dfl;
@@ -580,6 +595,35 @@ backTraceSigSegvHandler(int sig,
     dfl.sa_handler = SIG_DFL;
     sigaction(sig, &dfl, NULL);
     raise(sig);
+}
+
+static void
+backTraceTerminateHandler()
+{
+    std::string typeName = "unknown";
+    std::string whatStr;
+    if (const std::type_info* ti = abi::__cxa_current_exception_type()) {
+        int status = 0;
+        char* demangled = abi::__cxa_demangle(ti->name(), NULL, NULL, &status);
+        typeName = (status == 0 && demangled) ? demangled : ti->name();
+        std::free(demangled);
+        // Inside terminate() the exception is still current, so it can be rethrown to read what().
+        try {
+            throw;
+        } catch (const std::exception& e) {
+            whatStr = e.what();
+        } catch (...) {
+        }
+    }
+
+    QThread* curThread = QThread::currentThread();
+    std::cerr << "Uncaught C++ exception (" << typeName << "): " << whatStr
+              << " from thread " << currentThreadLabel(curThread) << "(" << curThread << ")" << std::endl;
+
+    void* trace[NATRON_UNIX_BACKTRACE_STACK_DEPTH];
+    const int trace_size = backtrace(trace, NATRON_UNIX_BACKTRACE_STACK_DEPTH);
+    printBacktraceFrames(trace, trace_size);
+    std::abort();
 }
 
 static void
@@ -609,6 +653,7 @@ setSigSegvSignal()
         std::perror("setting up sigfpe signal");
         AppManager::exitWithoutLibraryDestructors(1);
     }
+    std::set_terminate(backTraceTerminateHandler);
 }
 
 #endif // if defined(__NATRON_LINUX__) && !defined(__FreeBSD__)

@@ -82,6 +82,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/KnobWidgetDnD.h"
 #include "Gui/Label.h"
+#include "Gui/ModalDialogGuard.h"
 #include "Gui/NewLayerDialog.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/ScaleSliderQWidget.h"
@@ -1280,12 +1281,16 @@ void
 KnobGuiString::colorFontButtonClicked()
 {
     assert(_textEdit);
-    KnobStringPtr knob = _knob.lock();
-    QColorDialog dialog(_textEdit);
+    QColorDialog dialog(getGui());
     dialog.setOption(QColorDialog::DontUseNativeDialog);
     QObject::connect( &dialog, SIGNAL(currentColorChanged(QColor)), this, SLOT(updateFontColorIcon(QColor)) );
     dialog.setCurrentColor(_fontColor.isValid() ? _fontColor : QColor(Qt::black));
-    if ( dialog.exec() ) {
+    const ModalDialogOutcomeEnum outcome = runModalWhileOwnersAlive(dialog, { this, _textEdit });
+    if (outcome == eModalDialogOutcomeOwnerDestroyed) {
+        return;
+    }
+    KnobStringPtr knob = _knob.lock();
+    if ((outcome == eModalDialogOutcomeAccepted) && knob) {
         _fontColor = dialog.currentColor();
 
         QString text = QString::fromUtf8( knob->getValue(0).c_str() );

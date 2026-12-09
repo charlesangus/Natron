@@ -26,11 +26,15 @@
 #include "Global/Macros.h"
 
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <QCoreApplication>
 
 #include "BaseTest.h"
 
@@ -45,7 +49,10 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Project.h"
+#include "Engine/ViewerInstance.h"
 
 #include "Serialization/GraphOpTestHelpers.h"
 #include "Serialization/NodeSerialization.h"
@@ -294,6 +301,39 @@ TEST_F(GraphOpApplyTest, SetInputRenameAndNodeUi)
     EXPECT_FALSE(blur->hasUserColor());
 }
 
+// While a node renders its input edits are queued. An operation undoing a queued one must undo
+// it, or the input becomes the queued one once the render ends while the peer that sent both
+// keeps the first.
+TEST_F(GraphOpApplyTest, SetInputUndoingAQueuedEditLeavesTheInputAsItWas)
+{
+    NodePtr a = createIn(PLUGINID_NATRON_CONSTANT, project());
+    NodePtr b = createIn(PLUGINID_NATRON_CONSTANT, project());
+    NodePtr blur = createIn(PLUGINID_NATRON_BLUR, project());
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    ASSERT_NE(blur, nullptr);
+    ASSERT_TRUE(blur->connectInput(a, 0));
+    const std::string label = blur->getInputLabel(0);
+
+    std::unique_ptr<RenderingFlagSetter> rendering(new RenderingFlagSetter(blur));
+    expectAllApplied(apply({ SetInputOp { blur->getNodeId(), label, b->getNodeId() } }));
+    EXPECT_EQ(blur->getRealInput(0), a) << "the edit is queued while the node renders";
+    EXPECT_EQ(blur->getRealGuiInput(0), b);
+    std::map<std::string, std::string> names;
+    blur->getInputNames(names);
+    EXPECT_EQ(names[label], b->getScriptName()) << "the project is saved with the queued input";
+
+    expectAllApplied(apply({ SetInputOp { blur->getNodeId(), label, a->getNodeId() } }));
+    EXPECT_EQ(blur->getRealGuiInput(0), a);
+
+    // Ended off the main thread, as render threads end it, so the dequeue is posted.
+    std::thread worker([&rendering]() { rendering.reset(); });
+    worker.join();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(blur->getRealInput(0), a);
+    EXPECT_EQ(blur->getRealGuiInput(0), a);
+}
+
 TEST_F(GraphOpApplyTest, ApplyingTheDiffBackRestoresTheSnapshot)
 {
     NodePtr dot = createIn(PLUGINID_NATRON_DOT, project());
@@ -457,4 +497,40 @@ TEST_F(GraphOpApplyTest, NodeUiClearsTheSize)
     ui.size.emplace();
     expectAllApplied(apply({ ui }));
     EXPECT_FALSE(blur->hasSize());
+}
+
+// A received value runs the same knob-changed handling as a local edit: the viewer asks for a
+// render, and the knobs the plug-in hides or shows from it follow.
+TEST_F(GraphOpApplyTest, SetKnobRendersAndDerivesLikeALocalEdit)
+{
+    NodePtr viewerNode = createIn(PLUGINID_NATRON_VIEWER, project());
+    ASSERT_NE(viewerNode, nullptr);
+    ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(viewerNode->getEffectInstance().get());
+    ASSERT_TRUE(viewer != 0);
+    KnobBoolPtr userRoI = std::dynamic_pointer_cast<KnobBool>(viewerNode->getKnobByName(kViewerParamEnableUserRoI));
+    ASSERT_NE(userRoI, nullptr);
+    userRoI->setValue(true);
+    KnobSerialization roiOn;
+    userRoI->toSerialization(&roiOn);
+    userRoI->setValue(false);
+    const unsigned int renders = viewer->getKnobRenderRequestCount();
+    expectAllApplied(apply({ SetKnobOp { viewerNode->getNodeId(), kViewerParamEnableUserRoI, roiOn } }));
+    EXPECT_TRUE(userRoI->getValue());
+    EXPECT_EQ(viewer->getKnobRenderRequestCount(), renders + 1);
+
+    NodePtr constant = createIn(PLUGINID_NATRON_CONSTANT, project());
+    ASSERT_NE(constant, nullptr);
+    KnobChoicePtr extent = std::dynamic_pointer_cast<KnobChoice>(constant->getKnobByName(kNativeGeneratorParamExtent));
+    KnobIPtr size = constant->getKnobByName(kNativeGeneratorParamSize);
+    ASSERT_TRUE(extent && size);
+    extent->setValue((int)ExtentKnobs::eExtentSize);
+    ASSERT_FALSE(size->getIsSecret());
+    KnobSerialization bySize;
+    extent->toSerialization(&bySize);
+    extent->setValue((int)ExtentKnobs::eExtentFormat);
+    ASSERT_TRUE(size->getIsSecret());
+    expectAllApplied(apply({ SetKnobOp { constant->getNodeId(), kNativeGeneratorParamExtent, bySize } }));
+    EXPECT_EQ(extent->getValue(), (int)ExtentKnobs::eExtentSize);
+    EXPECT_FALSE(size->getIsSecret());
+    EXPECT_TRUE(size->isEnabled(0));
 }

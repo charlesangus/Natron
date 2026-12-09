@@ -188,11 +188,11 @@ public:
 
     /*Appends a new tab to the tab widget. The name of the tab will be the QWidget's object's name.
        Returns false if the object's name is empty but the TabWidget needs a decoration*/
-    bool appendTab(PanelWidget* widget, ScriptObject* object);
+    bool appendTab(PanelWidget* widget, ScriptObject* object, bool makeCurrent = true);
 
     /*Appends a new tab to the tab widget. The name of the tab will be the QWidget's object's name.
        Returns false if the title is empty but the TabWidget needs a decoration*/
-    bool appendTab(const QIcon & icon, PanelWidget* widget,  ScriptObject* object);
+    bool appendTab(const QIcon& icon, PanelWidget* widget, ScriptObject* object, bool makeCurrent = true);
 
     /*Inserts before the element at index.*/
     void insertTab(int index, const QIcon & icon, PanelWidget* widget, ScriptObject* object);
@@ -314,6 +314,7 @@ public Q_SLOTS:
 
     void newSceneGraphHere();
 
+    void moveLiveSessionUsersHere();
     void moveGeoSpreadsheetHere();
 
     void moveAssetGalleryHere();

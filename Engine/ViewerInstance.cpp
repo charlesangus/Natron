@@ -1474,6 +1474,11 @@ ViewerInstance::initializeKnobs()
     sdfAdaptivity->setDisplayMinimum(0.);
     sdfAdaptivity->setDisplayMaximum(1.);
 
+    KnobStringPtr owner = createViewerKnob<KnobString>(this, page, tr("Owner"), kViewerParamOwner,
+                                                       tr("The display name of the live-session user this viewer belongs to. Joining a "
+                                                          "session shows you the viewer you own, or makes one. Empty: nobody's."));
+    k.owner = owner;
+
     if (NodePtr node = getNode()) {
         node->declareLayerKnob(layer, 0, LayerKnobSpec::eRoleInputBound);
         node->declareLayerKnob(alphaChannel, 0, LayerKnobSpec::eRoleInputBound);
@@ -1502,6 +1507,14 @@ ViewerInstance::getLockedInput(int inputNb) const
         return std::string();
     }
     KnobStringPtr knob = _imp->knobs.lockedInputs[inputNb].lock();
+
+    return knob ? knob->getValue() : std::string();
+}
+
+std::string
+ViewerInstance::getOwner() const
+{
+    KnobStringPtr knob = _imp->knobs.owner.lock();
 
     return knob ? knob->getValue() : std::string();
 }

@@ -41,6 +41,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/OutputEffectInstance.h"
@@ -137,7 +138,9 @@ protected:
         if (HasFatalFailure()) {
             return;
         }
-        EXPECT_FALSE(project->isAutoSetProjectFormatEnabled());
+        KnobBoolPtr edited = std::dynamic_pointer_cast<KnobBool>(project->getKnobByName("formatEdited"));
+        ASSERT_TRUE(edited != NULL);
+        EXPECT_TRUE(edited->getValue());
         expectProjectFormat(project, kSmallSize);
     }
 

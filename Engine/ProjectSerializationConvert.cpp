@@ -400,9 +400,17 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
         for (int d = 0; !inLinkGroup && d < knobs[i]->getDimension(); ++d) {
             inLinkGroup = (bool)knobs[i]->getLinkGroup(d);
         }
-        if (knobs[i]->getIsPersistent() && !isGroup && !isPage && !isButton && (inLinkGroup || knobs[i]->hasModificationsForSerialization())) {
+        if (!knobs[i]->getIsPersistent() || isGroup || isPage || isButton) {
+            continue;
+        }
+        if (inLinkGroup || knobs[i]->hasModificationsForSerialization()) {
             serialization->projectKnobs.push_back(Serialization::KnobSerialization());
             knobs[i]->toSerialization(&serialization->projectKnobs.back());
+        } else if (AllKnobValuesSerializationScope::isActive()) {
+            Serialization::KnobSerialization atDefault;
+            if (knobs[i]->toSerialization(&atDefault)) {
+                serialization->projectKnobs.push_back(atDefault);
+            }
         }
     }
 

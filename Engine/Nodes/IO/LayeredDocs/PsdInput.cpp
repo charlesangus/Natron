@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <mutex>
@@ -133,7 +134,9 @@ namespace {
         explicit Reader(const std::string& path)
             : _in(path, std::ios::binary)
         {
-            if (!_in) {
+            std::error_code ec;
+            // A directory opens as a stream whose end seeks to a nonsense size.
+            if (!_in || !std::filesystem::is_regular_file(path, ec)) {
                 throw PsdError("Could not read " + path);
             }
             _in.seekg(0, std::ios::end);

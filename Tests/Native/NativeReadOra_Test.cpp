@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -41,6 +42,7 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include <QDir>
 #include <QTemporaryDir>
 
 #include "Engine/Nodes/IO/LayeredDocs/LayeredImageInput.h"
@@ -411,4 +413,171 @@ TEST_F(NativeReadOraTest, APngClaimingMorePixelsThanItCanHoldIsRefused)
     error.clear();
     EXPECT_FALSE(OiioReadSupport::readHeader(writeOra(dir, "big.ora", stack, { { "data/l.png", claimingPng(100000, 100000) } }), &error));
     EXPECT_NE(std::string::npos, error.find("too small to hold")) << error;
+}
+
+namespace {
+std::string
+le16Bytes(std::uint32_t value)
+{
+    return std::string { (char)(value & 0xFF), (char)((value >> 8) & 0xFF) };
+}
+
+std::string
+le32Bytes(std::uint32_t value)
+{
+    return le16Bytes(value & 0xFFFF) + le16Bytes(value >> 16);
+}
+
+struct RawMember {
+    std::string name;
+    std::string data;
+    std::uint32_t declaredSize;
+};
+
+// A zip of stored members whose headers declare `declaredSize` whatever their data holds.
+std::string
+rawZip(const std::vector<RawMember>& members)
+{
+    std::string local;
+    std::string central;
+    for (const RawMember& member : members) {
+        const std::uint32_t offset = (std::uint32_t)local.size();
+        const std::string sizes = le32Bytes(crcOf(member.data)) + le32Bytes(member.declaredSize) + le32Bytes(member.declaredSize);
+        local += le32Bytes(0x04034b50) + le16Bytes(20) + le16Bytes(0) + le16Bytes(0) + le32Bytes(0) + sizes + le16Bytes((std::uint32_t)member.name.size()) + le16Bytes(0) + member.name + member.data;
+        central += le32Bytes(0x02014b50) + le16Bytes(20) + le16Bytes(20) + le16Bytes(0) + le16Bytes(0) + le32Bytes(0) + sizes + le16Bytes((std::uint32_t)member.name.size()) + le16Bytes(0) + le16Bytes(0) + le16Bytes(0) + le16Bytes(0) + le32Bytes(0) + le32Bytes(offset) + member.name;
+    }
+    const std::string end = le32Bytes(0x06054b50) + le16Bytes(0) + le16Bytes(0) + le16Bytes((std::uint32_t)members.size()) + le16Bytes((std::uint32_t)members.size()) + le32Bytes((std::uint32_t)central.size()) + le32Bytes((std::uint32_t)local.size()) + le16Bytes(0);
+
+    return local + central + end;
+}
+
+std::string
+writeBytes(const QTemporaryDir& dir,
+           const std::string& name,
+           const std::string& bytes)
+{
+    const std::string path = (dir.path() + QString::fromUtf8("/")).toStdString() + name;
+    std::ofstream file(path, std::ios::binary);
+    file.write(bytes.data(), (std::streamsize)bytes.size());
+
+    return path;
+}
+
+std::string
+readBytes(const std::string& path)
+{
+    std::ifstream file(path, std::ios::binary);
+
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+// Fails the test if `path` throws or is opened by an in-tree layered format, through Natron's
+// reader and through OIIO picking a reader for it.
+void
+expectRefusedCleanly(const std::string& path)
+{
+    SCOPED_TRACE(path);
+    std::string error;
+    std::shared_ptr<const OiioReadSupport::Header> header;
+    EXPECT_NO_THROW(header = OiioReadSupport::readHeader(path, &error));
+    EXPECT_FALSE(header);
+    EXPECT_FALSE(error.empty());
+
+    OIIO::ImageInput::unique_ptr input;
+    EXPECT_NO_THROW(input = OIIO::ImageInput::open(path));
+    if (input) {
+        EXPECT_NE(0, std::string(input->format_name()).compare(0, 7, "natron_")) << input->format_name();
+    }
+    (void)OIIO::geterror();
+}
+} // namespace
+
+TEST_F(NativeReadOraTest, AMemberClaimingMoreBytesThanTheFileHoldsIsRefused)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string bytes = rawZip({ { "mimetype", "image/openraster", 16 }, { "stack.xml", "<image/>", 0xFFFFFFF0u } });
+    const std::string path = writeBytes(dir, "huge.ora", bytes);
+
+    std::string error;
+    EXPECT_TRUE(LayeredDocs::probeZipMimeType(path, "image/openraster", "an OpenRaster file", &error)) << error;
+    expectRefusedCleanly(path);
+    std::shared_ptr<LayeredDocs::LayeredDocument> document;
+    EXPECT_NO_THROW(document = LayeredDocs::readOra(path, &error));
+    EXPECT_FALSE(document);
+    EXPECT_NE(std::string::npos, error.find("not an OpenRaster file")) << error;
+}
+
+TEST_F(NativeReadOraTest, ATruncatedArchiveIsRefused)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string whole = readBytes(fixture("nested.ora"));
+    ASSERT_GT(whole.size(), 128u);
+    for (const std::size_t keep : { (std::size_t)40, (std::size_t)64, whole.size() / 2, whole.size() - 1 }) {
+        expectRefusedCleanly(writeBytes(dir, "cut" + std::to_string(keep) + ".ora", whole.substr(0, keep)));
+    }
+}
+
+TEST_F(NativeReadOraTest, FilesThatAreNotOpenRasterAreRefusedUnparsed)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    expectRefusedCleanly(writeBytes(dir, "text.ora", "not an archive"));
+    expectRefusedCleanly(writeBytes(dir, "magic.ora", std::string("PK\x03\x04", 4) + std::string(200, '\xFF')));
+    expectRefusedCleanly(writeBytes(dir, "nomime.ora", rawZip({ { "stack.xml", "<image/>", 8 } })));
+
+    std::string error;
+    EXPECT_FALSE(LayeredDocs::probeZipMimeType(writeBytes(dir, "secondmime.ora", rawZip({ { "other", "x", 1 }, { "mimetype", "image/openraster", 16 } })), "image/openraster", "an OpenRaster file", &error));
+    EXPECT_NE(std::string::npos, error.find("first member")) << error;
+}
+
+TEST_F(NativeReadOraTest, DirectoriesAreRefused)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ASSERT_TRUE(QDir(dir.path()).mkdir(QString::fromUtf8("plates")));
+    ASSERT_TRUE(QDir(dir.path()).mkdir(QString::fromUtf8("plates.ora")));
+    const std::string root = (dir.path() + QString::fromUtf8("/")).toStdString();
+
+    expectRefusedCleanly(root + "plates/");
+    expectRefusedCleanly(root + "plates");
+    expectRefusedCleanly(root + "plates.ora");
+
+    std::string error;
+    std::shared_ptr<LayeredDocs::LayeredDocument> document;
+    EXPECT_NO_THROW(document = LayeredDocs::readOra(root + "plates.ora", &error));
+    EXPECT_FALSE(document);
+    EXPECT_FALSE(error.empty());
+}
+
+TEST_F(NativeReadOraTest, AnyFileIsProbedWithoutThrowing)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    std::string noise(65536, '\0');
+    std::uint32_t state = 12345;
+    for (char& c : noise) {
+        state = state * 1664525u + 1013904223u;
+        c = (char)(state >> 24);
+    }
+    expectRefusedCleanly(writeBytes(dir, "noise", noise));
+    expectRefusedCleanly(writeBytes(dir, "noise.bin", noise));
+    expectRefusedCleanly(writeBytes(dir, "empty", std::string()));
+
+    LayeredDocs::registerBuiltinFormats();
+    for (const char* format : { "natron_ora", "natron_kra", "natron_psd", "natron_xcf" }) {
+        SCOPED_TRACE(format);
+        OIIO::ImageInput::unique_ptr input = OIIO::ImageInput::create(format);
+        ASSERT_TRUE(bool(input));
+        bool valid = true;
+        EXPECT_NO_THROW(valid = input->valid_file(dir.path().toStdString()));
+        EXPECT_FALSE(valid);
+        EXPECT_NO_THROW(valid = input->valid_file(writeBytes(dir, "noise2", noise)));
+        EXPECT_FALSE(valid);
+    }
+    OIIO::ImageInput::unique_ptr ora = OIIO::ImageInput::create("natron_ora");
+    ASSERT_TRUE(bool(ora));
+    EXPECT_TRUE(ora->valid_file(fixture("nested.ora")));
+    EXPECT_FALSE(ora->valid_file(fixture("wrongmime.ora")));
 }

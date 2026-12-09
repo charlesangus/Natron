@@ -71,6 +71,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/GuiDensity.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/Histogram.h"
+#include "Gui/LiveSessionUsersPanel.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/ProgressPanel.h"
@@ -450,6 +451,7 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction( tr("Progress Panel here"), this, SLOT(moveProgressPanelHere()) );
     menu.addAction(tr("Scene Graph here"), this, SLOT(moveSceneGraphHere()));
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
+    menu.addAction(tr("Session Users here"), this, SLOT(moveLiveSessionUsersHere()));
     menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
     menu.addAction(tr("Asset Gallery here"), this, SLOT(moveAssetGalleryHere()));
 
@@ -914,6 +916,12 @@ TabWidget::newSceneGraphHere()
     _imp->gui->getApp()->triggerAutoSave();
 }
 
+void
+TabWidget::moveLiveSessionUsersHere()
+{
+    moveTab(_imp->gui->getLiveSessionUsersPanel(), _imp->gui->getLiveSessionUsersPanel(), this);
+}
+
 TabWidget*
 TabWidget::splitInternal(bool autoSave,
                          Qt::Orientation orientation)
@@ -1015,15 +1023,17 @@ TabWidget::splitVertically(bool autoSave)
 
 bool
 TabWidget::appendTab(PanelWidget* widget,
-                     ScriptObject* object)
+                     ScriptObject* object,
+                     bool makeCurrent)
 {
-    return appendTab(QIcon(), widget, object);
+    return appendTab(QIcon(), widget, object, makeCurrent);
 }
 
 bool
-TabWidget::appendTab(const QIcon & icon,
+TabWidget::appendTab(const QIcon& icon,
                      PanelWidget* widget,
-                     ScriptObject* object)
+                     ScriptObject* object,
+                     bool makeCurrent)
 {
     {
         QMutexLocker l(&_imp->tabWidgetStateMutex);
@@ -1062,8 +1072,12 @@ TabWidget::appendTab(const QIcon & icon,
         // Parented here hidden, as a tab that is not current is: the rebuild shows the pane's current
         // tab once at its end.
         widget->getWidget()->setParent(this);
-    } else {
+    } else if (makeCurrent || _imp->tabs.size() == 1) {
         makeCurrentTab(_imp->tabs.size() - 1);
+    } else {
+        // Parented here hidden, as in a rebuild: the tab stays behind the pane's current one.
+        widget->getWidget()->setParent(this);
+        widget->getWidget()->hide();
     }
 
     return true;

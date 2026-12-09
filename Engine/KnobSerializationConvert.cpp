@@ -382,7 +382,7 @@ areDimensionsFoldedByDefault(const KnobI* knob)
 bool
 areDimensionsFolded(const KnobI* knob)
 {
-    if (knob->hasDimensionsFoldState()) {
+    if (knob->hasDimensionsFoldState() && !DefaultFoldStateSerializationScope::isActive()) {
         return !knob->getDimensionsUnfoldedInGui();
     }
 
@@ -927,7 +927,10 @@ KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
     // differs per node, so a value left out would be read back as whatever the default is then.
     // A knob left at its defaults is not saved, which would also lose a fold state other than
     // the one a new GUI starts with.
-    return hasExpressionOrLink || (getIsPersistent() && (foldStateDiffersFromDefault || hasModificationsForSerialization()));
+    const bool holdsValue = serialization->parametricCurves || (!serialization->dimensions.empty() && serialization->dimensions.front().value);
+    const bool savedAtDefault = holdsValue && AllKnobValuesSerializationScope::isActive();
+
+    return hasExpressionOrLink || (getIsPersistent() && (savedAtDefault || foldStateDiffersFromDefault || hasModificationsForSerialization()));
 } // KnobHelper::toSerialization
 
 namespace {
@@ -1106,6 +1109,54 @@ completeKnobSerializationForKnob(const KnobI& liveKnob,
     Serialization::completeKnobSerialization(&completed, liveKnob.typeName(), liveKnob.getDimension(), isChoice ? &entries : NULL);
 
     return completed;
+}
+
+namespace {
+thread_local int defaultFoldStateSerializationDepth = 0;
+} // anonymous namespace
+
+DefaultFoldStateSerializationScope::DefaultFoldStateSerializationScope()
+{
+    ++defaultFoldStateSerializationDepth;
+}
+
+DefaultFoldStateSerializationScope::~DefaultFoldStateSerializationScope()
+{
+    --defaultFoldStateSerializationDepth;
+}
+
+bool
+DefaultFoldStateSerializationScope::isActive()
+{
+    return defaultFoldStateSerializationDepth > 0;
+}
+
+namespace {
+thread_local int allKnobValuesSerializationDepth = 0;
+} // anonymous namespace
+
+AllKnobValuesSerializationScope::AllKnobValuesSerializationScope()
+{
+    ++allKnobValuesSerializationDepth;
+}
+
+AllKnobValuesSerializationScope::~AllKnobValuesSerializationScope()
+{
+    --allKnobValuesSerializationDepth;
+}
+
+bool
+AllKnobValuesSerializationScope::isActive()
+{
+    return allKnobValuesSerializationDepth > 0;
+}
+
+void
+restoreDefaultDimensionsFoldState(KnobI* knob)
+{
+    if (knob->hasDimensionsFoldState() && canFoldDimensions(knob)) {
+        knob->restoreDimensionsUnfoldedInGui(!areDimensionsFoldedByDefault(knob));
+    }
 }
 
 KnobIPtr

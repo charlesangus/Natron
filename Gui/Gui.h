@@ -58,6 +58,9 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+class LiveSessionPresenceTracker;
+class LiveSessionUsersPanel;
+
 struct GuiPrivate;
 
 class Gui
@@ -132,6 +135,10 @@ public:
     void setActiveViewer(ViewerTab* viewer);
     ViewerTab* getActiveViewer() const;
 
+    // Makes the viewer of node current in its pane and the active viewer. Does nothing for a null
+    // node, one without a viewer tab, or while following another user.
+    void showLiveSessionPersonalViewer(const NodePtr& node);
+
     // Every viewer tab that was made active or given the click focus, most recent first.
     std::list<ViewerTab*> getViewersByRecentFocus() const;
     NodeCollectionPtr getLastSelectedNodeCollection() const;
@@ -149,7 +156,7 @@ public:
 
     /*Called internally by the viewer node. It adds
        a new Viewer tab GUI and returns a pointer to it.*/
-    ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where);
+    ViewerTab* addNewViewerTab(ViewerInstance* node, TabWidget* where, bool makeCurrent = true);
 
     void addViewerTab(ViewerTab* tab, TabWidget* where);
 
@@ -412,6 +419,14 @@ public:
     // Destroys the panels addNewSceneGraphPanel made that are in no pane.
     void removeSceneGraphPanelsOutsidePanes();
 
+    LiveSessionUsersPanel* getLiveSessionUsersPanel() const;
+
+    LiveSessionPresenceTracker* getLiveSessionPresenceTracker() const;
+
+    /**
+     * @brief Tells the live session, if any, that this user's selection or open panels may differ.
+     **/
+    void notifyLocalPresenceChanged();
     QVBoxLayout* getPropertiesLayout() const;
     PropertiesBinWrapper* getPropertiesBin() const;
 
@@ -681,6 +696,13 @@ public Q_SLOTS:
     bool saveProjectAs();
     void exportProjectAsGroup();
     void saveAndIncrVersion();
+
+    void hostLiveSession();
+    void joinLiveSession();
+    void leaveLiveSession();
+    void onLiveSessionChanged();
+    void onLiveSessionMessage(const QString& message);
+    void onLiveSessionEnded(const QString& reason);
 
     void autoSave();
 

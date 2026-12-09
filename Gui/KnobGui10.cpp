@@ -30,6 +30,7 @@
 #include <stdexcept>
 
 #include <QDebug>
+#include <QPointer>
 #include <QStringList>
 
 #include "Engine/Knob.h"
@@ -320,12 +321,14 @@ KnobGui::onRelinkToGroupsActionTriggered()
     if (!knob || !knob->hasRelinkableGroups()) {
         return;
     }
+    QPointer<KnobGui> self(this);
     StandardButtonEnum reply = Dialogs::questionDialog(tr("Re-link").toStdString(),
                                                        tr("Re-linking will discard this knob's local values and use the linked value.").toStdString(),
                                                        false,
                                                        StandardButtons(eStandardButtonOk | eStandardButtonCancel),
                                                        eStandardButtonOk);
-    if (reply != eStandardButtonOk) {
+    // A live-session op can delete the node, and this knob's panel with it, while the question is open.
+    if (!self || _imp->guiRemoved || (reply != eStandardButtonOk)) {
         return;
     }
     pushUndoCommand(new KnobLinkUndoCommand(knob, true));

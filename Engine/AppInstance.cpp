@@ -47,6 +47,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QSettings>
 #include <QStringList>
 #include <QTextStream>
@@ -78,6 +79,10 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupOutput.h"
 #include "Engine/KnobFile.h"
+#include "Engine/LiveSession/SessionClient.h"
+#include "Engine/LiveSession/SessionHost.h"
+#include "Engine/LiveSession/SessionPersonalViewer.h"
+#include "Engine/LiveSession/SessionPresence.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/Nodes/IO/NativeRead.h"
@@ -335,7 +340,73 @@ public:
     void makeRenderProcess(RenderQueueItem* item);
 
     void startOrQueueRenders(bool blocking, std::list<RenderQueueItem> items);
+
+    // Owned. A session's object is only deleted through scheduleDeletion(): the session may end
+    // from one of its signals, or while it runs the event loop.
+    SessionHost* sessionHost = nullptr;
+    SessionClient* sessionClient = nullptr;
+    QString sessionAddress;
+    QString sessionDisplayName;
+    NodeWPtr personalViewer;
+
+    void forgetPersonalViewer(bool quiet);
+
+    void onClientLeft(SessionClient* client, const QString& reason);
+
+    // Ends the session without telling the app's listeners, which are going away.
+    void endLiveSessionQuietly();
 };
+
+void
+AppInstancePrivate::forgetPersonalViewer(bool quiet)
+{
+    sessionDisplayName.clear();
+    const bool had = !personalViewer.expired();
+    personalViewer.reset();
+    if (had && !quiet) {
+        Q_EMIT _publicInterface->liveSessionPersonalViewerChanged();
+    }
+}
+
+void
+AppInstancePrivate::onClientLeft(SessionClient* client,
+                                 const QString& reason)
+{
+    if (client != sessionClient) {
+        return;
+    }
+    sessionClient = nullptr;
+    sessionAddress.clear();
+    client->disconnect(_publicInterface);
+    client->scheduleDeletion();
+    forgetPersonalViewer(false);
+    if (_currentProject->getLiveSessionRole() == Project::LiveSessionRole::eClient) {
+        _currentProject->detachFromLiveSession();
+    }
+    Q_EMIT _publicInterface->liveSessionEnded(reason);
+    Q_EMIT _publicInterface->liveSessionChanged();
+}
+
+void
+AppInstancePrivate::endLiveSessionQuietly()
+{
+    if (sessionClient) {
+        SessionClient* client = sessionClient;
+        sessionClient = nullptr;
+        client->disconnect(_publicInterface);
+        client->leave(QString());
+        client->scheduleDeletion();
+    }
+    if (sessionHost) {
+        SessionHost* host = sessionHost;
+        sessionHost = nullptr;
+        host->disconnect(_publicInterface);
+        host->stop();
+        host->scheduleDeletion();
+    }
+    sessionAddress.clear();
+    forgetPersonalViewer(true);
+}
 
 AppInstance::AppInstance(int appID)
     : QObject()
@@ -345,6 +416,7 @@ AppInstance::AppInstance(int appID)
 
 AppInstance::~AppInstance()
 {
+    _imp->endLiveSessionQuietly();
     _imp->_currentProject->clearNodesBlocking();
 }
 
@@ -2698,6 +2770,9 @@ AppInstance::clearAllLastRenderedImages()
 void
 AppInstance::aboutToQuit()
 {
+    // The other peers are told before the project goes.
+    _imp->endLiveSessionQuietly();
+
     ///Clear nodes now, not in the destructor of the project as
     ///deleting nodes might reference the project.
     _imp->_currentProject->reset(true /*aboutToQuit*/, /*blocking*/true);
@@ -2967,6 +3042,9 @@ AppInstance::saveTemp(const std::string& filename)
 bool
 AppInstance::save(const std::string& filename)
 {
+    if (getLiveSessionState() == LiveSessionState::eJoined) {
+        return requestLiveSessionSave();
+    }
     ProjectPtr project = getProject();
 
     if ( project->hasProjectBeenSavedByUser() ) {
@@ -2982,10 +3060,208 @@ AppInstance::save(const std::string& filename)
 bool
 AppInstance::saveAs(const std::string& filename)
 {
+    if (_imp->sessionClient) {
+        leaveLiveSession(tr("You left the live session to save your own copy of the project."));
+    }
     std::string outFile = filename;
     std::string path = SequenceParsing::removePath(outFile);
 
     return getProject()->saveProject(QString::fromUtf8( path.c_str() ), QString::fromUtf8( outFile.c_str() ), 0);
+}
+
+bool
+AppInstance::hostLiveSession(const QString& bindAddress,
+                             quint16 port,
+                             const QString& displayName,
+                             QString* error)
+{
+    if (getLiveSessionState() != LiveSessionState::eNone) {
+        if (error) {
+            *error = tr("This project is already in a live session: leave it first.");
+        }
+
+        return false;
+    }
+    const QString hostName = displayName.trimmed();
+    if (hostName.isEmpty()) {
+        if (error) {
+            *error = tr("The Display Name is empty: host with a Display Name.");
+        }
+
+        return false;
+    }
+    SessionHost* host = new SessionHost(shared_from_this());
+    if (!host->start(bindAddress, port, hostName, error)) {
+        delete host;
+
+        return false;
+    }
+    _imp->sessionHost = host;
+    _imp->sessionAddress = QString::fromUtf8("%1:%2").arg(bindAddress.isEmpty() ? QString::fromUtf8("0.0.0.0") : bindAddress).arg(host->serverPort());
+    QObject::connect(host, &SessionHost::peerCountChanged, this, [this](int) { Q_EMIT liveSessionChanged(); });
+    // Queued: a bye or dropped connection can be handled while a peer's edit is being applied,
+    // when the deletion would be taken for that peer's.
+    QPointer<SessionHost> hostGuard(host);
+    QObject::connect(host, &SessionHost::peerLeft, this, [this, hostGuard](const QString& name) {
+        if (!hostGuard) {
+            return;
+        }
+        if ((_imp->sessionHost == hostGuard) && (name.trimmed() != _imp->sessionDisplayName)) {
+            LiveSession::removePersonalViewer(shared_from_this(), name);
+        }
+        hostGuard->releaseName(name); }, Qt::QueuedConnection);
+    QObject::connect(host, &SessionHost::sessionMessage, this, &AppInstance::liveSessionMessage);
+    QObject::connect(host, &SessionHost::remoteNodesEdited, this, &AppInstance::liveSessionRemoteEdit);
+    forwardPresence(host->presence());
+    _imp->_currentProject->setLiveSessionRole(Project::LiveSessionRole::eHost, QString());
+    _imp->sessionDisplayName = hostName;
+    Q_EMIT liveSessionChanged();
+    ensureLiveSessionPersonalViewer(true);
+
+    return true;
+}
+
+void
+AppInstance::joinLiveSession(const QString& host,
+                             quint16 port,
+                             const QString& displayName)
+{
+    if (getLiveSessionState() != LiveSessionState::eNone) {
+        leaveLiveSession(QString());
+    }
+    SessionClient* client = new SessionClient(shared_from_this());
+    _imp->sessionClient = client;
+    _imp->sessionAddress = QString::fromUtf8("%1:%2").arg(host).arg(port);
+    _imp->sessionDisplayName = displayName;
+    QObject::connect(client, &SessionClient::joined, this, [this, host]() {
+        ProjectPtr project = _imp->_currentProject;
+        project->setLiveSessionRole(Project::LiveSessionRole::eClient, tr("Live: %1 @ %2").arg(project->getProjectFilename(), host));
+        Q_EMIT liveSessionChanged();
+    });
+    // Queued: both signals come while the host's project is being applied, when nothing done is
+    // this user's own edit, and the personal viewer is.
+    QPointer<SessionClient> joinedClient(client);
+    auto ensureJoinedViewer = [this, joinedClient]() {
+        if (joinedClient && (_imp->sessionClient == joinedClient) && (getLiveSessionState() == LiveSessionState::eJoined)) {
+            ensureLiveSessionPersonalViewer(false);
+        }
+    };
+    QObject::connect(client, &SessionClient::joined, this, ensureJoinedViewer, Qt::QueuedConnection);
+    QObject::connect(client, &SessionClient::projectReloaded, this, ensureJoinedViewer, Qt::QueuedConnection);
+    QObject::connect(client, &SessionClient::sessionMessage, this, &AppInstance::liveSessionMessage);
+    QObject::connect(client, &SessionClient::remoteNodesEdited, this, &AppInstance::liveSessionRemoteEdit);
+    forwardPresence(client->presence());
+    QObject::connect(client, &SessionClient::left, this, [this, client](const QString& reason) { _imp->onClientLeft(client, reason); });
+    client->connectToHost(host, port, displayName);
+    Q_EMIT liveSessionChanged();
+}
+
+void
+AppInstance::leaveLiveSession(const QString& reason)
+{
+    if (SessionClient* client = _imp->sessionClient) {
+        // left() ends it through onClientLeft().
+        client->leave(reason);
+        if (_imp->sessionClient == client) {
+            _imp->onClientLeft(client, reason);
+        }
+
+        return;
+    }
+    if (SessionHost* host = _imp->sessionHost) {
+        _imp->sessionHost = nullptr;
+        _imp->sessionAddress.clear();
+        host->disconnect(this);
+        host->stop();
+        host->scheduleDeletion();
+        _imp->forgetPersonalViewer(false);
+        _imp->_currentProject->setLiveSessionRole(Project::LiveSessionRole::eNone, QString());
+        Q_EMIT liveSessionEnded(reason.isEmpty() ? tr("You stopped hosting the live session.") : reason);
+        Q_EMIT liveSessionChanged();
+    }
+}
+
+bool
+AppInstance::requestLiveSessionSave()
+{
+    if (getLiveSessionState() != LiveSessionState::eJoined) {
+        return false;
+    }
+    _imp->sessionClient->requestSave();
+
+    return true;
+}
+
+void
+AppInstance::forwardPresence(SessionPresence* presence)
+{
+    QObject::connect(presence, &SessionPresence::usersChanged, this, &AppInstance::liveSessionUsersChanged);
+    QObject::connect(presence, &SessionPresence::userChanged, this, &AppInstance::liveSessionPresenceChanged);
+    QObject::connect(presence, &SessionPresence::viewerChanged, this, &AppInstance::liveSessionViewerChanged);
+}
+
+void
+AppInstance::ensureLiveSessionPersonalViewer(bool claimUnowned)
+{
+    NodePtr viewer = LiveSession::ensurePersonalViewer(shared_from_this(), _imp->sessionDisplayName, claimUnowned);
+    _imp->personalViewer = viewer;
+    Q_EMIT liveSessionPersonalViewerChanged();
+}
+
+NodePtr
+AppInstance::getLiveSessionPersonalViewer() const
+{
+    return _imp->personalViewer.lock();
+}
+
+SessionPresence*
+AppInstance::getLiveSessionPresence() const
+{
+    if (_imp->sessionHost) {
+        return _imp->sessionHost->presence();
+    }
+    if (_imp->sessionClient) {
+        return _imp->sessionClient->presence();
+    }
+
+    return nullptr;
+}
+
+AppInstance::LiveSessionState
+AppInstance::getLiveSessionState() const
+{
+    if (_imp->sessionHost) {
+        return LiveSessionState::eHosting;
+    }
+    if (_imp->sessionClient) {
+        return (_imp->sessionClient->state() == SessionClient::State::eJoined) ? LiveSessionState::eJoined : LiveSessionState::eConnecting;
+    }
+
+    return LiveSessionState::eNone;
+}
+
+int
+AppInstance::getLiveSessionPeerCount() const
+{
+    return _imp->sessionHost ? _imp->sessionHost->peerCount() : 0;
+}
+
+QString
+AppInstance::getLiveSessionAddress() const
+{
+    return _imp->sessionAddress;
+}
+
+SessionHost*
+AppInstance::getLiveSessionHost() const
+{
+    return _imp->sessionHost;
+}
+
+SessionClient*
+AppInstance::getLiveSessionClient() const
+{
+    return _imp->sessionClient;
 }
 
 AppInstancePtr
@@ -2998,6 +3274,8 @@ AppInstance::loadProject(const std::string& filename)
 
         return AppInstancePtr();
     }
+
+    leaveLiveSession(tr("Opening another project ended your part in the live session."));
 
     //We are in background mode, there can only be 1 instance active, wipe the current project
     ProjectPtr project = getProject();
@@ -3021,6 +3299,7 @@ AppInstance::resetProject()
     if (getProject()->isSavingOnMainThread()) {
         return false;
     }
+    leaveLiveSession(tr("The project was closed, which ended your part in the live session."));
     getProject()->reset(false /*aboutToQuit*/, true /*blocking*/);
 
     return true;
@@ -3034,6 +3313,7 @@ AppInstance::closeProject()
     if (getProject()->isSavingOnMainThread()) {
         return false;
     }
+    _imp->endLiveSessionQuietly();
     getProject()->reset(true/*aboutToQuit*/, true /*blocking*/);
     quit();
 

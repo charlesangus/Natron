@@ -62,7 +62,9 @@ NATRON_NAMESPACE_ENTER
  * while the input is unconnected (SceneLook::bakeLook, with the materials under the source root
  * in a scope named mtl). The look's bindings land on every prim the Target Pattern matches in the
  * Scene input, by path or by name (SceneLook::matchByName), and its materials land once, each
- * directly under /ASSET/mtl. With a Variant Name the look is authored as that variant of the Variant Set on
+ * directly under /ASSET/mtl. When /ASSET has a geo variant set, the pattern is matched with each
+ * of its variants selected in turn and the look lands on the union of the matches, so it binds
+ * every geometry variant whichever one is selected. With a Variant Name the look is authored as that variant of the Variant Set on
  * /ASSET; the viewer shows it through a layer flagged as context (SceneLayerEntry::context) that
  * publishing leaves out. The look is read without loading any payload. The node checks the result
  * (SceneLook::checkLook) and warns about the prims the look binds that the geometry lacks, or that
@@ -126,6 +128,11 @@ private:
     std::string getDefaultVariantName() const;
     void refreshKnobsEnabled();
     void reloadFile();
+    // The variants of the geo variant set on /ASSET in upstream, none when it has no such set.
+    bool findGeoVariants(const ScenePayload& upstream,
+                         const SceneEvaluationContext& context,
+                         std::vector<std::string>* variants,
+                         std::string* errorMessage);
 
     KnobFileWPtr _file;
     KnobButtonWPtr _reload;
@@ -133,7 +140,6 @@ private:
     KnobStringWPtr _variantSet;
     KnobStringWPtr _variantName;
     PrimSelector _targetPattern;
-    PrimPatternCache _targetMatches;
     KnobChoiceWPtr _matchBy;
     // The layer holding the variant's selection, kept apart from the one the node's own memo
     // holds so that a change of selection re-authors only it.

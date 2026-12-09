@@ -17,6 +17,21 @@ their names first; another with a name already taken lands as `<name>_1`,
 on every prim of the Scene input the **Target Pattern** matches, each binding
 naming those materials.
 
+When `/ASSET` in the Scene input has a `geo` variant set, as the output of a
+USDComponentGeometryVariants does, the node matches the **Target Pattern** once
+with each of its variants selected, whichever variant the scene selects, and
+the look's bindings land on every prim any of them matched. A look therefore
+binds a box variant and a sphere variant alike, even when their prims are named
+differently, and the Working Variant you view changes nothing in the result.
+A binding on a prim the selected variant lacks has no effect. A match inside a
+match is dropped only within one variant: when one variant's match lies inside
+another's, the look lands on both, the inner one over the outer. Each warning
+is given once, naming the geo variants it was found in, and the pattern warns
+that it matches nothing only when it matches nothing in every variant. A look
+taken from a chain of material assignments over the variants holds only the
+bindings of the variant that chain saw; bake the look from a scene of its own
+to bind the other variants.
+
 - **File** is a look file, such as one a USDWrite wrote from a USDBakeLook.
   **Reload** reads it, and the files it brings in, again.
 - **Source Root** is the prim of the look to take. Empty takes `/ASSET` when the

@@ -62,10 +62,12 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
+#include "Engine/Nodes/Scene/USDBakeLook.h"
 #include "Engine/Nodes/Scene/USDComponentGeometry.h"
 #include "Engine/Nodes/Scene/USDComponentGeometryVariants.h"
 #include "Engine/Nodes/Scene/USDComponentMaterial.h"
 #include "Engine/Nodes/Scene/USDComponentOutput.h"
+#include "Engine/Nodes/Scene/USDLayerBreak.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDReference.h"
@@ -327,17 +329,16 @@ protected:
         return reader;
     }
 
-    // A primitive with a one-face group, converted to USD, as the geometry variant variantName.
-    NodePtr geometryVariant(const char* primitive,
-                            const char* variantName)
+    // A primitive with a one-face group, converted to USD under pathPrefix.
+    NodePtr groupedGeometry(const char* primitive,
+                            const char* pathPrefix)
     {
         NodePtr source = make(PLUGINID_NATRON_GEOPRIMITIVE);
         NodePtr group = make(PLUGINID_NATRON_GEOGROUP);
         NodePtr toUSD = make(PLUGINID_NATRON_GEOTOUSD);
-        NodePtr component = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRY);
 
-        EXPECT_TRUE(source && group && toUSD && component);
-        if (!(source && group && toUSD && component)) {
+        EXPECT_TRUE(source && group && toUSD);
+        if (!(source && group && toUSD)) {
             return NodePtr();
         }
         setChoice(source, kGeoPrimitiveParamType, primitive);
@@ -351,16 +352,33 @@ protected:
         setString(group, kGeoGroupParamPattern, "0");
         connectNodes(source, group, 0, true);
         connectNodes(group, toUSD, kGeoToUSDInputGeometry, true);
+        setString(toUSD, kGeoToUSDParamPathPrefix, pathPrefix);
+
+        return toUSD;
+    }
+
+    // groupedGeometry() as the geometry variant variantName. GeoToUSD defaults to a prefix named
+    // after the node, so variants sharing their prims need a prefix of their own choosing.
+    NodePtr geometryVariant(const char* primitive,
+                            const char* variantName,
+                            const char* pathPrefix = "/geo")
+    {
+        NodePtr toUSD = groupedGeometry(primitive, pathPrefix);
+        NodePtr component = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRY);
+
+        EXPECT_TRUE(toUSD && component);
+        if (!(toUSD && component)) {
+            return NodePtr();
+        }
         connectNodes(toUSD, component, kUSDComponentGeometryInputRender, true);
         setString(component, kUSDComponentGeometryParamVariantName, variantName);
-        // GeoToUSD defaults to a prefix named after the node, so the variants would otherwise hold different prims.
-        setString(toUSD, kGeoToUSDParamPathPrefix, "/geo");
 
         return component;
     }
 
-    // The mesh of a geometry node's /ASSET/geo.
-    PXR_NS::SdfPath meshOf(const NodePtr& geometry)
+    // The first mesh under root in a geometry node's scene.
+    PXR_NS::SdfPath meshOf(const NodePtr& geometry,
+                           const char* root = "/ASSET/geo")
     {
         ScenePayload payload;
         std::string error;
@@ -372,7 +390,7 @@ protected:
         const PXR_NS::UsdStageRefPtr stage = lease.getStage();
         EXPECT_TRUE(bool(stage)) << error;
 
-        return stage ? firstMeshUnder(stage, "/ASSET/geo") : PXR_NS::SdfPath();
+        return stage ? firstMeshUnder(stage, root) : PXR_NS::SdfPath();
     }
 
     NodePtr assign(const NodePtr& scene,
@@ -469,10 +487,78 @@ protected:
         ASSERT_TRUE(bool(red));
         NodePtr blue = materialVariant(red, accentLook, "blue");
         ASSERT_TRUE(bool(blue));
+        attachOutput(blue);
+    }
 
+    // The /look lookdev geometry with mesh bound to material, and its group to accent when given,
+    // baked at /look: a look made apart from the component, which can bind any of its variants.
+    NodePtr bakedLook(const NodePtr& lookdev,
+                      const std::string& mesh,
+                      const NodePtr& material,
+                      const NodePtr& accent)
+    {
+        NodePtr look = assign(lookdev, material, mesh);
+        if (look && accent) {
+            look = assign(look, accent, mesh + "/" + kSubsetName);
+        }
+        NodePtr layerBreak = make(PLUGINID_NATRON_USDLAYERBREAK);
+        NodePtr bake = make(PLUGINID_NATRON_USDBAKELOOK);
+
+        EXPECT_TRUE(look && layerBreak && bake);
+        if (!(look && layerBreak && bake)) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(layerBreak->connectInput(look, 0));
+        EXPECT_TRUE(bake->connectInput(layerBreak, 0));
+        setString(bake, kUSDBakeLookParamRootPrim, "/look");
+
+        return bake;
+    }
+
+    // buildPublishGraph() with the box at /box/mesh_0 and the sphere at /sphere/mesh_0, and the
+    // looks baked from a lookdev scene of their own, matched onto every /ASSET/geo/* by path.
+    void buildDifferingPrimsGraph()
+    {
+        NodePtr box = geometryVariant("cube", "box", "/box");
+        NodePtr sphere = geometryVariant("sphere", "sphere", "/sphere");
+        NodePtr lookdev = groupedGeometry("cube", "/look");
+        ASSERT_TRUE(box && sphere && lookdev);
+        const PXR_NS::SdfPath boxMesh = meshOf(box);
+        const PXR_NS::SdfPath sphereMesh = meshOf(sphere);
+        const PXR_NS::SdfPath lookMesh = meshOf(lookdev, "/look");
+        ASSERT_FALSE(boxMesh.IsEmpty() || sphereMesh.IsEmpty() || lookMesh.IsEmpty());
+        ASSERT_NE(boxMesh.GetString(), sphereMesh.GetString());
+        _geoRelativeBy["box"] = boxMesh.GetString().substr(std::string("/ASSET").size());
+        _geoRelativeBy["sphere"] = sphereMesh.GetString().substr(std::string("/ASSET").size());
+
+        NodePtr variants = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRYVARIANTS);
+        ASSERT_TRUE(bool(variants));
+        ASSERT_TRUE(variants->connectInput(box, 0));
+        ASSERT_TRUE(variants->connectInput(sphere, 1));
+
+        NodePtr redSource = reading("looks/red.usda", kRedMaterial);
+        _blueSurface = previewSurface("/Blue", 0.1, 0.2, 0.8);
+        NodePtr accentSurface = previewSurface("/Accent", 0.9, 0.9, 0.1);
+        ASSERT_TRUE(redSource && _blueSurface && accentSurface);
+        NodePtr redLook = bakedLook(lookdev, lookMesh.GetString(), redSource, NodePtr());
+        NodePtr blueLook = bakedLook(lookdev, lookMesh.GetString(), _blueSurface, accentSurface);
+        ASSERT_TRUE(redLook && blueLook);
+        NodePtr red = materialVariant(variants, redLook, "red");
+        ASSERT_TRUE(bool(red));
+        setString(red, kUSDComponentMaterialParamTargetPattern, "/ASSET/geo/*");
+        NodePtr blue = materialVariant(red, blueLook, "blue");
+        ASSERT_TRUE(bool(blue));
+        setString(blue, kUSDComponentMaterialParamTargetPattern, "/ASSET/geo/*");
+        attachOutput(blue);
+    }
+
+    // A USDComponentOutput on scene writing <test dir>/assets/chair/chair.usd with an automatic
+    // thumbnail.
+    void attachOutput(const NodePtr& scene)
+    {
         _output = make(PLUGINID_NATRON_USDCOMPONENTOUTPUT);
         ASSERT_TRUE(bool(_output));
-        ASSERT_TRUE(_output->connectInput(blue, kUSDComponentOutputInputScene));
+        ASSERT_TRUE(_output->connectInput(scene, kUSDComponentOutputInputScene));
         setString(_output, kUSDComponentOutputParamRootPrim, "chair");
         setString(_output, kUSDComponentOutputParamAssetVersion, "v002");
         KnobOutputFile* location = getKnob<KnobOutputFile>(_output, kUSDComponentOutputParamLocation);
@@ -601,10 +687,11 @@ protected:
     // point count goes to *points.
     void expectCombination(const PXR_NS::UsdStageRefPtr& stage,
                            const std::string& materialVariantName,
+                           const std::string& geoRelative,
                            std::size_t* points)
     {
         const std::string instance = kInstance;
-        const PXR_NS::SdfPath meshPath(instance + _geoRelative);
+        const PXR_NS::SdfPath meshPath(instance + geoRelative);
         const PXR_NS::SdfPath subsetPath = meshPath.AppendChild(PXR_NS::TfToken(kSubsetName));
 
         *points = pointCount(stage, meshPath);
@@ -633,6 +720,8 @@ protected:
     // The mesh's path in the geometry nodes, and what follows /ASSET in it.
     std::string _meshPath;
     std::string _geoRelative;
+    // What follows /ASSET in each geometry variant's mesh path, by variant, when they differ.
+    std::map<std::string, std::string> _geoRelativeBy;
 };
 
 TEST_F(ComponentBuilderTest, PublishedComponentLoadsWithVariants)
@@ -703,7 +792,7 @@ TEST_F(ComponentBuilderTest, PublishedComponentLoadsWithVariants)
             EXPECT_EQ(geometryName, prim.GetVariantSets().GetVariantSet("geo").GetVariantSelection());
             EXPECT_EQ(materialName, prim.GetVariantSets().GetVariantSet("mtl").GetVariantSelection());
             std::size_t points = 0;
-            expectCombination(stage, materialName, &points);
+            expectCombination(stage, materialName, _geoRelative, &points);
             const std::map<std::string, std::size_t>::const_iterator seen = pointsByGeometry.find(geometryName);
             if (seen == pointsByGeometry.end()) {
                 pointsByGeometry[geometryName] = points;
@@ -822,7 +911,7 @@ TEST_F(ComponentBuilderTest, PublishedComponentListedByGallery)
     EXPECT_EQ("sphere", instance.GetVariantSets().GetVariantSet("geo").GetVariantSelection());
     EXPECT_EQ("blue", instance.GetVariantSets().GetVariantSet("mtl").GetVariantSelection());
     std::size_t points = 0;
-    expectCombination(shot, "blue", &points);
+    expectCombination(shot, "blue", _geoRelative, &points);
 }
 
 TEST_F(ComponentBuilderTest, NewLocationExtensionRemovesTheOldTopFile)
@@ -843,4 +932,23 @@ TEST_F(ComponentBuilderTest, NewLocationExtensionRemovesTheOldTopFile)
     EXPECT_TRUE(QFileInfo(asciiTop).isFile());
     const std::vector<AssetGalleryScan::AssetEntry> entries = scanLibrary(QFileInfo(_dir.path()).canonicalFilePath());
     EXPECT_EQ(std::vector<std::string>(1, "assets/chair/chair.usda"), relPathsOfKind(entries, AssetGalleryScan::AssetKind::Component));
+}
+
+TEST_F(ComponentBuilderTest, MaterialsBindGeometryVariantsWithDifferentPrims)
+{
+    buildDifferingPrimsGraph();
+    ASSERT_TRUE(bool(_output));
+    publish();
+
+    for (const char* geometryName : { "box", "sphere" }) {
+        const std::string other = (std::string(geometryName) == "box") ? "sphere" : "box";
+        for (const char* materialName : { "red", "blue" }) {
+            const std::string name = std::string("prims_") + geometryName + "_" + materialName;
+            const PXR_NS::UsdStageRefPtr stage = loadShot(name.c_str(), geometryName, materialName);
+            ASSERT_TRUE(bool(stage)) << name;
+            EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(std::string(kInstance) + _geoRelativeBy[other])).IsDefined()) << name;
+            std::size_t points = 0;
+            expectCombination(stage, materialName, _geoRelativeBy[geometryName], &points);
+        }
+    }
 }

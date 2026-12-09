@@ -38,10 +38,13 @@
 
 #include "BaseTest.h"
 
+#include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Scene/SceneLook.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
@@ -49,6 +52,7 @@
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDBakeLook.h"
 #include "Engine/Nodes/Scene/USDComponentGeometry.h"
+#include "Engine/Nodes/Scene/USDComponentGeometryVariants.h"
 #include "Engine/Nodes/Scene/USDComponentMaterial.h"
 #include "Engine/Nodes/Scene/USDLayerBreak.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -130,6 +134,15 @@ setString(const NodePtr& node,
     ASSERT_TRUE(knob != NULL) << name;
     knob->setValue(value);
 }
+
+// A look made apart from any component: /chair/mesh_0, as GeoToUSD names a mesh, and a material.
+const char* const kMeshLookSource = "#usda 1.0\n"
+                                    "def Xform \"chair\"\n{\n"
+                                    "    def Mesh \"mesh_0\"\n    {\n    }\n"
+                                    "}\n"
+                                    "def Scope \"materials\"\n{\n"
+                                    "    def Material \"Cloth\"\n    {\n    }\n"
+                                    "}\n";
 
 void
 setMatchBy(const NodePtr& node,
@@ -297,6 +310,100 @@ protected:
         }
 
         return node;
+    }
+
+    // A GeoPrimitive of type primitive converted to USD by a GeoToUSD under pathPrefix.
+    NodePtr primitiveGeometry(const char* primitive,
+                              const char* pathPrefix)
+    {
+        NodePtr source = make(PLUGINID_NATRON_GEOPRIMITIVE);
+        NodePtr toUSD = after(PLUGINID_NATRON_GEOTOUSD, source);
+        KnobChoice* type = source ? dynamic_cast<KnobChoice*>(source->getKnobByName(kGeoPrimitiveParamType).get()) : NULL;
+
+        EXPECT_TRUE(type != NULL);
+        if (!toUSD || !type) {
+            return NodePtr();
+        }
+        type->setValueFromID(primitive, 0);
+        setString(toUSD, kGeoToUSDParamPathPrefix, pathPrefix);
+
+        return toUSD;
+    }
+
+    // A USDComponentGeometryVariants with the geometry variants box, a cube under boxPrefix, and
+    // sphere, a sphere under spherePrefix, each on the Render input and, with proxy, on the Proxy
+    // input too.
+    NodePtr boxAndSphere(const char* boxPrefix,
+                         const char* spherePrefix,
+                         bool proxy)
+    {
+        NodePtr variants = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRYVARIANTS);
+        const char* const names[] = { "box", "sphere" };
+        const char* const primitives[] = { "cube", "sphere" };
+        const char* const prefixes[] = { boxPrefix, spherePrefix };
+
+        for (int i = 0; i < 2; ++i) {
+            NodePtr geometry = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRY);
+            NodePtr render = primitiveGeometry(primitives[i], prefixes[i]);
+            if (!variants || !geometry || !render) {
+                return NodePtr();
+            }
+            EXPECT_TRUE(geometry->connectInput(render, kUSDComponentGeometryInputRender));
+            if (proxy) {
+                EXPECT_TRUE(geometry->connectInput(primitiveGeometry(primitives[i], prefixes[i]), kUSDComponentGeometryInputProxy));
+            }
+            setString(geometry, kUSDComponentGeometryParamVariantName, names[i]);
+            EXPECT_TRUE(variants->connectInput(geometry, i));
+        }
+
+        return variants;
+    }
+
+    // kMeshLookSource with /chair/mesh_0 bound to Cloth, baked by USDBakeLook at /chair.
+    NodePtr meshLook()
+    {
+        NodePtr bound = assign(reading("mesh-look.usda", kMeshLookSource), "/chair/mesh_0", "/materials/Cloth");
+        NodePtr bake = after(PLUGINID_NATRON_USDBAKELOOK, after(PLUGINID_NATRON_USDLAYERBREAK, bound));
+
+        EXPECT_TRUE(bool(bake));
+        if (bake) {
+            setString(bake, kUSDBakeLookParamRootPrim, "/chair");
+        }
+
+        return bake;
+    }
+
+    // The material bound to path in payload composed with the geo variant geoVariant selected.
+    static std::string boundWith(const ScenePayload& payload,
+                                 const char* geoVariant,
+                                 const char* path)
+    {
+        const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+
+        EXPECT_TRUE(bool(stage));
+        if (!stage) {
+            return std::string();
+        }
+        stage->SetEditTarget(stage->GetSessionLayer());
+        PXR_NS::UsdVariantSet geo = stage->GetPrimAtPath(PXR_NS::SdfPath("/ASSET")).GetVariantSets().GetVariantSet("geo");
+        EXPECT_TRUE(geo.SetVariantSelection(geoVariant)) << geoVariant;
+
+        return boundMaterial(stage, path);
+    }
+
+    // The material node's own layer in payload, as text.
+    static std::string materialLayerText(const ScenePayload& payload)
+    {
+        const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(SceneOps::stripContext(payload));
+        std::string text;
+
+        EXPECT_FALSE(layers.empty());
+        if (!layers.empty() && layers.back().layer) {
+            EXPECT_EQ((int)SceneComponentPart::eComponentPartMaterial, (int)layers.back().componentPart.part);
+            layers.back().layer->ExportToString(&text);
+        }
+
+        return text;
     }
 
     QTemporaryDir _dir;
@@ -695,4 +802,108 @@ TEST_F(USDComponentMaterialTest, LookFileFromBakeLookApplies)
     EXPECT_TRUE(plain.componentPart.variantName.empty());
     ASSERT_TRUE(bool(plain.layer));
     EXPECT_TRUE(bool(plain.layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET/mtl/Cloth"))));
+}
+
+TEST_F(USDComponentMaterialTest, SharedLeafBindsEveryGeometryVariant)
+{
+    NodePtr node = material(boxAndSphere("/box/chair", "/sphere/chair", false), meshLook(), "cloth");
+    ASSERT_TRUE(bool(node));
+
+    const ScenePayload payload = evaluate(node);
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "box", "/ASSET/geo/box/chair/mesh_0"));
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "sphere", "/ASSET/geo/sphere/chair/mesh_0"));
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, LeafInOneGeometryVariantBindsItWithoutWarning)
+{
+    NodePtr node = material(boxAndSphere("/box/chair", "/sphere/stool", false), meshLook(), "cloth");
+    ASSERT_TRUE(bool(node));
+
+    const ScenePayload payload = evaluate(node);
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "box", "/ASSET/geo/box/chair/mesh_0"));
+    EXPECT_EQ("", boundWith(payload, "sphere", "/ASSET/geo/sphere/stool/mesh_0"));
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, PatternMatchingNoGeometryVariantWarnsOnce)
+{
+    NodePtr node = material(boxAndSphere("/box", "/sphere", false), meshLook(), "cloth");
+    ASSERT_TRUE(bool(node));
+
+    const ScenePayload payload = evaluate(node);
+    EXPECT_EQ("", boundWith(payload, "box", "/ASSET/geo/box/mesh_0"));
+    EXPECT_EQ("", boundWith(payload, "sphere", "/ASSET/geo/sphere/mesh_0"));
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_EQ(1, (int)text.count(QString::fromUtf8("/ASSET/geo//chair"))) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, RenderPatternBindsEveryGeometryVariant)
+{
+    NodePtr node = material(boxAndSphere("/box", "/sphere", true), meshLook(), "cloth");
+    ASSERT_TRUE(bool(node));
+    setString(node, kUSDComponentMaterialParamTargetPattern, "/ASSET/geo/render/*");
+
+    const ScenePayload payload = evaluate(node);
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "box", "/ASSET/geo/render/box/mesh_0"));
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "sphere", "/ASSET/geo/render/sphere/mesh_0"));
+    EXPECT_EQ("", boundWith(payload, "box", "/ASSET/geo/proxy/box/mesh_0"));
+    EXPECT_EQ("", boundWith(payload, "sphere", "/ASSET/geo/proxy/sphere/mesh_0"));
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, NameModeBindsEveryGeometryVariant)
+{
+    NodePtr node = material(boxAndSphere("/box", "/sphere/deep", false), meshLook(), "cloth");
+    ASSERT_TRUE(bool(node));
+    setString(node, kUSDComponentMaterialParamTargetPattern, "/ASSET/geo/*");
+    setMatchBy(node, eLookMatchName);
+
+    const ScenePayload payload = evaluate(node);
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "box", "/ASSET/geo/box/mesh_0"));
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "sphere", "/ASSET/geo/sphere/deep/mesh_0"));
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+}
+
+TEST_F(USDComponentMaterialTest, WorkingVariantLeavesTheLookUnchanged)
+{
+    NodePtr variants = boxAndSphere("/box/chair", "/sphere/chair", false);
+    NodePtr node = material(variants, meshLook(), "cloth");
+    ASSERT_TRUE(variants && node);
+    KnobChoice* working = dynamic_cast<KnobChoice*>(variants->getKnobByName(kUSDComponentGeometryVariantsParamWorkingVariant).get());
+    ASSERT_TRUE(working != NULL);
+    std::vector<ChoiceOption> options;
+    options.push_back(ChoiceOption("box", "box", ""));
+    options.push_back(ChoiceOption("sphere", "sphere", ""));
+    working->populateChoices(options);
+
+    working->setValue(0);
+    const std::string withBox = materialLayerText(evaluate(node));
+    working->setValue(1);
+    const ScenePayload payload = evaluate(node);
+    const std::string withSphere = materialLayerText(payload);
+
+    EXPECT_FALSE(withBox.empty());
+    EXPECT_EQ(withBox, withSphere);
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "box", "/ASSET/geo/box/chair/mesh_0"));
+    EXPECT_EQ("/ASSET/mtl/Cloth", boundWith(payload, "sphere", "/ASSET/geo/sphere/chair/mesh_0"));
 }

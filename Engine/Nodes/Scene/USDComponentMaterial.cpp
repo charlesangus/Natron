@@ -28,7 +28,10 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <set>
+#include <string>
 #include <vector>
 
 #include <QStringList>
@@ -141,16 +144,158 @@ bakeFromStage(const PXR_NS::UsdStageRefPtr& stage,
 
     return true;
 }
+
+typedef std::map<PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>> NamedMatches;
+
+// The Scene input as the targets are found on it: with one variant of the geo variant set
+// selected, else as it is (an empty variant).
+struct TargetProbe {
+    std::string variant;
+    ScenePayload scene;
+    PXR_NS::SdfLayerRefPtr selection;
+    U64 selectionHash = 0;
+    std::shared_ptr<PrimPatternCache> matchCache;
+    SceneNodeAuthoring::PatternMatches matched;
+    LookMapping mapping;
+    LookNameReport nameReport;
+};
+
+// payload with probe's geo variant selected, over whatever selection payload holds.
+ScenePayload
+withProbeSelection(const ScenePayload& payload,
+                   const TargetProbe& probe)
+{
+    return probe.variant.empty() ? payload : SceneOps::appendLayer(payload, probe.selection, probe.selectionHash);
+}
+
+/**
+ * mapping split into mappings whose targets do not nest, as remapLook() requires: targets found
+ * with different geo variants selected can lie inside one another. The targets being in path
+ * order, an outer target's group comes before an inner one's, so the inner copy lands over the
+ * outer one rather than being replaced by it.
+ **/
+std::vector<LookMapping>
+nestFreeGroups(const LookMapping& mapping)
+{
+    std::vector<LookMapping> groups;
+
+    for (const PXR_NS::SdfPath& target : mapping.targets) {
+        std::size_t i = 0;
+        for (; i < groups.size(); ++i) {
+            bool nests = false;
+            for (const PXR_NS::SdfPath& other : groups[i].targets) {
+                if (target.HasPrefix(other) || other.HasPrefix(target)) {
+                    nests = true;
+                    break;
+                }
+            }
+            if (!nests) {
+                break;
+            }
+        }
+        if (i == groups.size()) {
+            LookMapping group = mapping;
+            group.targets.clear();
+            group.named.clear();
+            groups.push_back(group);
+        }
+        groups[i].targets.push_back(target);
+        const NamedMatches::const_iterator named = mapping.named.find(target);
+        if (named != mapping.named.end()) {
+            groups[i].named[target] = named->second;
+        }
+    }
+    if (groups.empty()) {
+        groups.push_back(mapping);
+    }
+
+    return groups;
+}
+
+bool
+remapGroups(const PXR_NS::SdfLayerHandle& look,
+            const std::vector<LookMapping>& groups,
+            const PXR_NS::SdfLayerHandle& out,
+            std::string* error,
+            const std::function<bool()>& aborted)
+{
+    for (const LookMapping& group : groups) {
+        if (!SceneLook::remapLook(look, group, out, nullptr, error, aborted)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Findings gathered per geo variant, each said once with every variant it was found in.
+class VariantFindings {
+public:
+    void add(const std::string& variant,
+             const QStringList& lines)
+    {
+        for (const QString& line : lines) {
+            std::vector<Finding>::iterator found = std::find_if(_findings.begin(), _findings.end(), [&line](const Finding& finding) {
+                return finding.line == line;
+            });
+            if (found == _findings.end()) {
+                _findings.push_back(Finding { line, QStringList() });
+                found = _findings.end() - 1;
+            }
+            if (!variant.empty()) {
+                found->variants += QString::fromStdString(variant);
+            }
+        }
+    }
+
+    QStringList describe() const
+    {
+        QStringList lines;
+
+        for (const Finding& finding : _findings) {
+            if (finding.variants.isEmpty()) {
+                lines += finding.line;
+            } else if (finding.variants.size() == 1) {
+                lines += EffectInstance::tr("With geo variant %1: %2").arg(finding.variants.front(), finding.line);
+            } else {
+                lines += EffectInstance::tr("With geo variants %1: %2").arg(finding.variants.join(QString::fromUtf8(", ")), finding.line);
+            }
+        }
+
+        return lines;
+    }
+
+private:
+    struct Finding {
+        QString line;
+        QStringList variants;
+    };
+
+    std::vector<Finding> _findings;
+};
 } // anonymous namespace
 
 struct USDComponentMaterial::Memo {
     std::mutex mutex;
     U64 bakeKey = 0;
     BakedLook baked;
-    // The last name matches, by a digest of the look, the scene and the targets they were found for.
-    U64 namesKey = 0;
-    std::map<PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>> named;
-    LookNameReport nameReport;
+    // The variants of the geo variant set on /ASSET, by a digest of the Scene input they were read from.
+    U64 variantsKey = 0;
+    std::vector<std::string> geoVariants;
+    // What one composition of the Scene input the targets are found on keeps between evaluations.
+    struct ProbeState {
+        // The layer selecting the variant, kept so that the same stack hits the stage pool and the
+        // pattern cache again.
+        PXR_NS::SdfLayerRefPtr selection;
+        U64 selectionHash = 0;
+        std::shared_ptr<PrimPatternCache> matchCache;
+        // The last name matches, by a digest of the look, the scene and the targets they were found for.
+        U64 namesKey = 0;
+        NamedMatches named;
+        LookNameReport nameReport;
+    };
+    // By geo variant; the empty name is the Scene input without geo variants.
+    std::map<std::string, ProbeState> probes;
     // What the check of one result found, by a digest of the result and what was applied: the
     // check composes the result, which a re-evaluation of the same stack need not do again.
     std::map<U64, std::string> findings;
@@ -305,7 +450,9 @@ USDComponentMaterial::reloadFile()
             std::lock_guard<std::mutex> lock(_memo->mutex);
             _memo->bakeKey = 0;
             _memo->baked = BakedLook();
-            _memo->namesKey = 0;
+            for (std::pair<const std::string, Memo::ProbeState>& probe : _memo->probes) {
+                probe.second.namesKey = 0;
+            }
             _memo->findings.clear();
         }
         KnobFilePtr reloadedFile = _file.lock();
@@ -391,6 +538,53 @@ USDComponentMaterial::mapSceneInputReach(int inputNb,
         return;
     }
     out->clear();
+}
+
+bool
+USDComponentMaterial::findGeoVariants(const ScenePayload& upstream,
+                                      const SceneEvaluationContext& context,
+                                      std::vector<std::string>* variants,
+                                      std::string* errorMessage)
+{
+    ContentHasher facts;
+
+    facts.appendU64(upstream.getStackHash());
+    facts.appendBool(context.includesEverything());
+    if (!context.includesEverything()) {
+        facts.appendU64(context.loadSet->getHash());
+    }
+    const U64 key = facts.finalize();
+    {
+        std::lock_guard<std::mutex> lock(_memo->mutex);
+        if (_memo->variantsKey == key) {
+            *variants = _memo->geoVariants;
+
+            return true;
+        }
+    }
+    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, context.loadSet, errorMessage);
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    if (!stage) {
+        if (errorMessage->empty()) {
+            *errorMessage = tr("USD could not compose the Scene input.").toStdString();
+        }
+
+        return false;
+    }
+    variants->clear();
+    const PXR_NS::UsdPrim asset = stage->GetPrimAtPath(PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kComponentWorkingRoot)));
+    if (asset) {
+        const PXR_NS::UsdVariantSets sets = asset.GetVariantSets();
+        if (sets.HasVariantSet(kComponentGeometryVariantSet)) {
+            *variants = sets.GetVariantSet(kComponentGeometryVariantSet).GetVariantNames();
+        }
+    }
+    lease.release();
+    std::lock_guard<std::mutex> lock(_memo->mutex);
+    _memo->variantsKey = key;
+    _memo->geoVariants = *variants;
+
+    return true;
 }
 
 StatusEnum
@@ -536,66 +730,132 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
         warnings += QString::fromStdString(baked.warnings);
     }
 
-    // The targets: what the pattern matches in the Scene input, the component's geometry.
+    // The targets: what the pattern matches in the Scene input, the component's geometry. With
+    // geometry variants, the pattern is matched with each variant selected in turn, whichever one
+    // the viewer shows, and the look binds the union: a binding on a prim the selected variant
+    // lacks is inert.
     std::string pattern = _targetPattern.getExpression();
     if (PrimSelector::isBlank(pattern)) {
         pattern = (sourceRoot == assetPath) ? assetPath.GetString() : assetPath.AppendChild(PXR_NS::TfToken(kComponentGeometryScope)).GetString() + "//" + sourceRoot.GetName();
     }
     KnobChoicePtr matchByKnob = _matchBy.lock();
     const LookMatchEnum matchBy = (matchByKnob && (matchByKnob->getValue() == (int)eLookMatchName)) ? eLookMatchName : eLookMatchPath;
-    SceneQueryPool::Lease targetLease;
-    SceneNodeAuthoring::PatternMatches matched;
-    if (!SceneNodeAuthoring::matchPattern(&_targetMatches, upstream, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &targetLease, &matched, errorMessage, true)) {
+    std::vector<std::string> geoVariants;
+    if (!findGeoVariants(upstream, args.context, &geoVariants, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
-    LookMapping mapping;
-    mapping.sourceRoot = sourceRoot;
-    // A prim named like the source root often sits inside one, and a look cannot land on a target
-    // inside another target, so only the outermost matches are targets.
-    std::vector<PXR_NS::SdfPath> sortedMatches = matched.paths;
-    std::sort(sortedMatches.begin(), sortedMatches.end());
-    for (const PXR_NS::SdfPath& match : sortedMatches) {
-        if (mapping.targets.empty() || !match.HasPrefix(mapping.targets.back())) {
-            mapping.targets.push_back(match);
+    const std::vector<std::string> probeNames = geoVariants.empty() ? std::vector<std::string>(1, std::string()) : geoVariants;
+    std::vector<TargetProbe> probes;
+    bool selectionFailed = false;
+    {
+        std::lock_guard<std::mutex> lock(_memo->mutex);
+        for (const std::string& name : probeNames) {
+            Memo::ProbeState& state = _memo->probes[name];
+            if (!state.matchCache) {
+                state.matchCache = std::make_shared<PrimPatternCache>();
+            }
+            if (!name.empty() && !state.selection) {
+                const PXR_NS::SdfLayerRefPtr selection = SceneOps::createNodeLayer(getScriptName_mt_safe() + "-" + name);
+                const PXR_NS::SdfPrimSpecHandle spec = selection ? PXR_NS::SdfCreatePrimInLayer(selection, assetPath) : PXR_NS::SdfPrimSpecHandle();
+                if (!spec) {
+                    selectionFailed = true;
+                    break;
+                }
+                spec->SetVariantSelection(kComponentGeometryVariantSet, name);
+                ContentHasher selectionFacts;
+                selectionFacts.appendString(kComponentGeometryVariantSet);
+                selectionFacts.appendString(name);
+                state.selection = selection;
+                state.selectionHash = selectionFacts.finalize();
+            }
+            TargetProbe probe;
+            probe.variant = name;
+            probe.selection = state.selection;
+            probe.selectionHash = state.selectionHash;
+            probe.matchCache = state.matchCache;
+            probe.scene = withProbeSelection(upstream, probe);
+            probes.push_back(probe);
+        }
+        for (std::map<std::string, Memo::ProbeState>::iterator it = _memo->probes.begin(); it != _memo->probes.end();) {
+            if (std::find(probeNames.begin(), probeNames.end(), it->first) == probeNames.end()) {
+                it = _memo->probes.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
+    if (selectionFailed) {
+        *errorMessage = tr("USD could not author over %1.").arg(QString::fromStdString(assetPath.GetString())).toStdString();
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
+    LookMapping mapping;
+    mapping.sourceRoot = sourceRoot;
     mapping.materialsScope = assetPath.AppendChild(PXR_NS::TfToken(kComponentMaterialScope));
     mapping.matchBy = matchBy;
-    for (const LookCollision& collision : SceneLook::materialCollisions(bakedLayer, mapping)) {
-        warnings += tr("%1 and %2 share a name; %2 lands as %3.")
-                        .arg(QString::fromStdString(collision.occupant.GetString()))
-                        .arg(QString::fromStdString(collision.source.GetString()))
-                        .arg(QString::fromStdString(collision.bakedAs.GetString()));
-    }
-    if (matched.paths.empty()) {
-        warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(pattern, matched, tr("the look's materials are added but bind nothing").toStdString()));
-    } else if (matchBy == eLookMatchName) {
+    SceneNodeAuthoring::PatternMatches unmatched;
+    bool matchedAny = false;
+    std::set<PXR_NS::SdfPath> allTargets;
+    VariantFindings nameFindings;
+    for (TargetProbe& probe : probes) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+        SceneQueryPool::Lease targetLease;
+        if (!SceneNodeAuthoring::matchPattern(probe.matchCache.get(), probe.scene, pattern, args.context, 0, SceneNodeAuthoring::PatternFilter(), &targetLease, &probe.matched, errorMessage, true)) {
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+        probe.mapping.sourceRoot = mapping.sourceRoot;
+        probe.mapping.materialsScope = mapping.materialsScope;
+        probe.mapping.matchBy = matchBy;
+        // A prim named like the source root often sits inside one, and a look cannot land on a
+        // target inside another target, so only the outermost matches are targets.
+        std::vector<PXR_NS::SdfPath> sortedMatches = probe.matched.paths;
+        std::sort(sortedMatches.begin(), sortedMatches.end());
+        for (const PXR_NS::SdfPath& match : sortedMatches) {
+            if (probe.mapping.targets.empty() || !match.HasPrefix(probe.mapping.targets.back())) {
+                probe.mapping.targets.push_back(match);
+            }
+        }
+        allTargets.insert(probe.mapping.targets.begin(), probe.mapping.targets.end());
+        if (probe.matched.paths.empty()) {
+            unmatched.unsearched = std::max(unmatched.unsearched, probe.matched.unsearched);
+            continue;
+        }
+        matchedAny = true;
+        if (matchBy != eLookMatchName) {
+            continue;
+        }
         ContentHasher namesHash;
         namesHash.appendU64(bakeKey);
-        namesHash.appendU64(upstream.getStackHash());
+        namesHash.appendU64(probe.scene.getStackHash());
         namesHash.appendBool(args.context.includesEverything());
         if (!args.context.includesEverything()) {
             namesHash.appendU64(args.context.loadSet->getHash());
         }
-        for (const PXR_NS::SdfPath& target : mapping.targets) {
+        for (const PXR_NS::SdfPath& target : probe.mapping.targets) {
             namesHash.appendString(target.GetString());
         }
         const U64 namesKey = namesHash.finalize();
-        LookNameReport nameReport;
         bool cached = false;
         {
             std::lock_guard<std::mutex> lock(_memo->mutex);
-            if (_memo->namesKey == namesKey) {
-                mapping.named = _memo->named;
-                nameReport = _memo->nameReport;
+            const std::map<std::string, Memo::ProbeState>::const_iterator state = _memo->probes.find(probe.variant);
+            if ((state != _memo->probes.end()) && (state->second.namesKey == namesKey)) {
+                probe.mapping.named = state->second.named;
+                probe.nameReport = state->second.nameReport;
                 cached = true;
             }
         }
         if (!cached) {
             if (!targetLease.getStage()) {
-                targetLease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+                targetLease = SceneQueryPool::instance().borrow(probe.scene, args.context.loadSet, errorMessage);
             }
             const PXR_NS::UsdStageRefPtr stage = targetLease.getStage();
             if (!stage) {
@@ -606,18 +866,49 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
 
                 return eStatusFailed;
             }
-            nameReport = SceneLook::matchByName(stage, bakedLayer, &mapping, abortedFunc);
-            if (nameReport.aborted) {
+            probe.nameReport = SceneLook::matchByName(stage, bakedLayer, &probe.mapping, abortedFunc);
+            if (probe.nameReport.aborted) {
                 return eStatusFailed;
             }
             std::lock_guard<std::mutex> lock(_memo->mutex);
-            _memo->namesKey = namesKey;
-            _memo->named = mapping.named;
-            _memo->nameReport = nameReport;
+            const std::map<std::string, Memo::ProbeState>::iterator state = _memo->probes.find(probe.variant);
+            if (state != _memo->probes.end()) {
+                state->second.namesKey = namesKey;
+                state->second.named = probe.mapping.named;
+                state->second.nameReport = probe.nameReport;
+            }
         }
-        warnings += SceneLook::describeNameMatches(nameReport);
+        nameFindings.add(probe.variant, SceneLook::describeNameMatches(probe.nameReport));
     }
-    targetLease.release();
+    mapping.targets.assign(allTargets.begin(), allTargets.end());
+    if (probes.size() == 1) {
+        mapping.named = probes.front().mapping.named;
+    }
+    for (const TargetProbe& probe : probes) {
+        if (probes.size() == 1) {
+            break;
+        }
+        for (const NamedMatches::value_type& target : probe.mapping.named) {
+            std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>& lookPrims = mapping.named[target.first];
+            for (const std::pair<const PXR_NS::SdfPath, PXR_NS::SdfPathVector>& lookPrim : target.second) {
+                PXR_NS::SdfPathVector& matches = lookPrims[lookPrim.first];
+                matches.insert(matches.end(), lookPrim.second.begin(), lookPrim.second.end());
+                std::sort(matches.begin(), matches.end());
+                matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
+            }
+        }
+    }
+    for (const LookCollision& collision : SceneLook::materialCollisions(bakedLayer, mapping)) {
+        warnings += tr("%1 and %2 share a name; %2 lands as %3.")
+                        .arg(QString::fromStdString(collision.occupant.GetString()))
+                        .arg(QString::fromStdString(collision.source.GetString()))
+                        .arg(QString::fromStdString(collision.bakedAs.GetString()));
+    }
+    if (!matchedAny) {
+        warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(pattern, unmatched, tr("the look's materials are added but bind nothing").toStdString()));
+    }
+    warnings += nameFindings.describe();
+    const std::vector<LookMapping> groups = nestFreeGroups(mapping);
 
     ContentHasher facts;
     facts.appendU64(bakeKey);
@@ -642,16 +933,16 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
     }
     const U64 factsDigest = facts.finalize();
 
-    SceneLayerMemo::AuthorFunc author = [bakedLayer, mapping, assetPath, variantSet, variantName, asVariant, abortedFunc](const SceneLayerEdit& edit,
-                                                                                                                          std::string* error) {
+    SceneLayerMemo::AuthorFunc author = [bakedLayer, groups, assetPath, variantSet, variantName, asVariant, abortedFunc](const SceneLayerEdit& edit,
+                                                                                                                         std::string* error) {
         SceneNodeAuthoring::authorLayerMetadata(edit);
         if (!asVariant) {
-            if (!SceneLook::remapLook(bakedLayer, mapping, edit.layer, nullptr, error, abortedFunc)) {
+            if (!remapGroups(bakedLayer, groups, edit.layer, error, abortedFunc)) {
                 return false;
             }
         } else {
             const PXR_NS::SdfLayerRefPtr scratch = PXR_NS::SdfLayer::CreateAnonymous("look");
-            if (!scratch || !SceneLook::remapLook(bakedLayer, mapping, scratch, nullptr, error, abortedFunc)) {
+            if (!scratch || !remapGroups(bakedLayer, groups, scratch, error, abortedFunc)) {
                 if (error->empty()) {
                     *error = tr("USD could not create a layer for the look.").toStdString();
                 }
@@ -729,64 +1020,75 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
     }
     *outputScene = tagged;
 
-    ContentHasher findingsHash;
-    findingsHash.appendU64(factsDigest);
-    findingsHash.appendU64(upstream.getStackHash());
-    findingsHash.appendU64(outputScene->getStackHash());
-    findingsHash.appendBool(args.context.includesEverything());
-    if (!args.context.includesEverything()) {
-        findingsHash.appendU64(args.context.loadSet->getHash());
-    }
-    const U64 findingsKey = findingsHash.finalize();
-    std::string findings;
-    known = false;
-    {
-        std::lock_guard<std::mutex> lock(_memo->mutex);
-        const std::map<U64, std::string>::const_iterator found = _memo->findings.find(findingsKey);
-        if (found != _memo->findings.end()) {
-            findings = found->second;
-            known = true;
+    // Each geometry variant is checked with it selected, against its own targets only, so a prim
+    // another variant's targets bind is not reported missing.
+    VariantFindings checkFindings;
+    const std::size_t findingsCapacity = std::max<std::size_t>(16, 4 * probes.size());
+    for (const TargetProbe& probe : probes) {
+        // With no target the look binds nothing, so there is nothing to check beyond the warning
+        // that the pattern matched nothing.
+        if (probe.mapping.targets.empty()) {
+            continue;
         }
-    }
-    // With no target the look binds nothing, so there is nothing to check beyond the warning that
-    // the pattern matched nothing.
-    if (!known && !mapping.targets.empty()) {
-        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(*outputScene, args.context.loadSet, errorMessage);
-        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
-        if (!stage) {
-            if (errorMessage->empty()) {
-                *errorMessage = tr("USD could not compose the scene with the materials added.").toStdString();
+        const ScenePayload checked = withProbeSelection(*outputScene, probe);
+        ContentHasher findingsHash;
+        findingsHash.appendU64(factsDigest);
+        findingsHash.appendString(probe.variant);
+        findingsHash.appendU64(upstream.getStackHash());
+        findingsHash.appendU64(checked.getStackHash());
+        findingsHash.appendBool(args.context.includesEverything());
+        if (!args.context.includesEverything()) {
+            findingsHash.appendU64(args.context.loadSet->getHash());
+        }
+        const U64 findingsKey = findingsHash.finalize();
+        std::string findings;
+        known = false;
+        {
+            std::lock_guard<std::mutex> lock(_memo->mutex);
+            const std::map<U64, std::string>::const_iterator found = _memo->findings.find(findingsKey);
+            if (found != _memo->findings.end()) {
+                findings = found->second;
+                known = true;
             }
-            setPersistentMessage(eMessageTypeError, *errorMessage);
+        }
+        if (!known) {
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(checked, args.context.loadSet, errorMessage);
+            const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+            if (!stage) {
+                if (errorMessage->empty()) {
+                    *errorMessage = tr("USD could not compose the scene with the materials added.").toStdString();
+                }
+                setPersistentMessage(eMessageTypeError, *errorMessage);
 
-            return eStatusFailed;
+                return eStatusFailed;
+            }
+            LookCheckOptions checkOptions;
+            checkOptions.aborted = abortedFunc;
+            const LookCheckReport report = SceneLook::checkLook(stage, bakedLayer, probe.mapping, checkOptions);
+            // A cancelled check is not cached, so the next evaluation checks again.
+            if (report.aborted) {
+                return eStatusFailed;
+            }
+            QStringList lines = SceneLook::describeCheck(report);
+            if (report.missingCount > 0) {
+                lines += tr("The look lands by %1 under the prims Target Pattern %2 matches: %3")
+                             .arg((matchBy == eLookMatchName) ? tr("name") : tr("path"))
+                             .arg(QString::fromStdString(pattern))
+                             .arg(SceneLook::namePaths(probe.mapping.targets, probe.mapping.targets.size()));
+            }
+            findings = lines.join(QLatin1Char('\n')).toStdString();
+            std::lock_guard<std::mutex> lock(_memo->mutex);
+            // Dropping one entry keeps the findings of the other stacks in use.
+            while (_memo->findings.size() > findingsCapacity) {
+                _memo->findings.erase(_memo->findings.begin());
+            }
+            _memo->findings[findingsKey] = findings;
         }
-        LookCheckOptions checkOptions;
-        checkOptions.aborted = abortedFunc;
-        const LookCheckReport report = SceneLook::checkLook(stage, bakedLayer, mapping, checkOptions);
-        // A cancelled check is not cached, so the next evaluation checks again.
-        if (report.aborted) {
-            return eStatusFailed;
+        if (!findings.empty()) {
+            checkFindings.add(probe.variant, QString::fromStdString(findings).split(QLatin1Char('\n')));
         }
-        QStringList lines = SceneLook::describeCheck(report);
-        if (report.missingCount > 0) {
-            lines += tr("The look lands by %1 under the prims Target Pattern %2 matches: %3")
-                         .arg((matchBy == eLookMatchName) ? tr("name") : tr("path"))
-                         .arg(QString::fromStdString(pattern))
-                         .arg(SceneLook::namePaths(mapping.targets, mapping.targets.size()));
-        }
-        findings = lines.join(QLatin1Char('\n')).toStdString();
-        std::lock_guard<std::mutex> lock(_memo->mutex);
-        // Dropping one entry keeps the findings of the other stacks in use.
-        while (_memo->findings.size() > 16) {
-            _memo->findings.erase(_memo->findings.begin());
-        }
-        _memo->findings[findingsKey] = findings;
     }
-
-    if (!findings.empty()) {
-        warnings += QString::fromStdString(findings);
-    }
+    warnings += checkFindings.describe();
     if (warnings.isEmpty()) {
         clearPersistentMessage(false);
     } else {

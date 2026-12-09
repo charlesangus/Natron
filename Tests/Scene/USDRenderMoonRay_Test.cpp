@@ -1166,7 +1166,7 @@ moonRayLayout()
         { "moonrayDepth", "moonray", true, { "moonrayMaxDepth", "moonrayMaxDiffuseDepth", "moonrayMaxGlossyDepth", "moonrayMaxMirrorDepth", "moonrayMaxVolumeDepth" } },
         { "moonrayFiltering", "moonray", true, { "moonrayPixelFilter", "moonrayPixelFilterWidth" } },
         { "moonrayDenoise", "moonray", true, { "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding", "moonrayDenoiseNormalGuiding" } },
-        { "moonrayDeep", "moonray", false, { "moonrayDeepZTolerance", "moonrayDeepMaxSamples", "moonrayDeepAlphaCull", "moonrayDeepOcclusionCutoff" } },
+        { "moonrayDeep", "moonray", false, { "moonrayDeepZTolerance", "moonrayVolumeCompressionRes", "moonrayDeepMaxSamples", "moonrayDeepAlphaCull", "moonrayDeepOcclusionCutoff" } },
         { "moonraySceneToggles", "moonray", false, { "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayCullBackfaces", "moonrayDecodeNormals", "moonrayPrune" } },
         { "moonrayPrune", "moonraySceneToggles", false, { "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume", "moonrayPruneWrapDeform", "moonrayPruneCurveDeform" } },
         { "moonraySubdivision", "moonray", false, { "moonraySubdivisionSurfaces", "moonrayMeshResolution", "moonrayAdaptiveError", "moonrayDicingCamera" } },

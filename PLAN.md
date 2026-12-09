@@ -626,7 +626,7 @@ future core work has solid ground to build on.
 | M542 | PyroSolver Node And Sourcing | done | M541, M404 | natron-executor-7 | E22 | F35 | | [M542-pyrosolver-node-and-sourcing.md](PLAN/MILESTONES/M542-pyrosolver-node-and-sourcing.md) |
 | M543 | Pyro Fields And Combustion | done | M542 | natron-executor-7 | E22 | F35 | | [M543-pyro-fields-and-combustion.md](PLAN/MILESTONES/M543-pyro-fields-and-combustion.md) |
 | M544 | Pyro Shaping Forces | done | M543 | natron-executor-7 | E22 | F35 | | [M544-pyro-shaping-forces.md](PLAN/MILESTONES/M544-pyro-shaping-forces.md) |
-| M545 | Pyro Collisions | todo | M543, M418 |  | E22 | F35 | | [M545-pyro-collisions.md](PLAN/MILESTONES/M545-pyro-collisions.md) |
+| M545 | Pyro Collisions | doing | M543, M418 | natron-executor-7 | E22 | F35 | | [M545-pyro-collisions.md](PLAN/MILESTONES/M545-pyro-collisions.md) |
 | M546 | PyroSource And Rasterize | done | M417, M359 | natron-executor-7 | E22 | F35 | | [M546-pyrosource-and-rasterize.md](PLAN/MILESTONES/M546-pyrosource-and-rasterize.md) |
 | M547 | Pyro Look And Post-Process | todo | M543, M347 |  | E22 | F35 | | [M547-pyro-look-and-post-process.md](PLAN/MILESTONES/M547-pyro-look-and-post-process.md) |
 | M548 | Pyro Quick Setups And Checkpoints | todo | M544, M545, M546, M547 |  | E22 | F35 | | [M548-pyro-quick-setups-and-checkpoints.md](PLAN/MILESTONES/M548-pyro-quick-setups-and-checkpoints.md) |

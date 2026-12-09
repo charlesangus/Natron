@@ -922,6 +922,7 @@ future core work has solid ground to build on.
 | M862 | Stills Crop Node | todo | M861 | | E29 | F45 | | [M862-stills-crop-node.md](PLAN/MILESTONES/M862-stills-crop-node.md) |
 | M863 | Photo Starter Templates | todo | M861 | | E29 | F45 | | [M863-photo-starter-templates.md](PLAN/MILESTONES/M863-photo-starter-templates.md) |
 | M864 | USDEditTransform Handles After Rename | todo | - | | E9 |  | | [M864-usdedittransform-handles-after-rename.md](PLAN/MILESTONES/M864-usdedittransform-handles-after-rename.md) |
+| M865 | ncnn Vulkan Optical Flow | todo | M772, M773, M774, M804, M805, M806 | | E16 |  | | [M865-ncnn-vulkan-optical-flow.md](PLAN/MILESTONES/M865-ncnn-vulkan-optical-flow.md) |
 | M867 | GeoScatter Pscale Cache | todo | - | | E9 |  | | [M867-geoscatter-pscale-cache.md](PLAN/MILESTONES/M867-geoscatter-pscale-cache.md) |
 | M868 | Scene Sync Lock Narrowing | todo | - | | E9 |  | | [M868-scene-sync-lock-narrowing.md](PLAN/MILESTONES/M868-scene-sync-lock-narrowing.md) |
 

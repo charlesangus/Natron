@@ -1093,6 +1093,9 @@ public:
     // How long a cancelled preparation's resident tiles stay; for tests. Any thread.
     static void setResidentGraceForTesting(int ms);
 
+    // Stops the prepare thread and waits for it, as quitBackgroundWork() does, but keeps taking requests. Any thread.
+    void stopPaintPrepareForTesting();
+
     // Holds each pen-up sync back for ms milliseconds before it starts; 0 for none. Any thread.
     static void setPenUpSyncDelayForTesting(int ms);
     // The longest a pen-up sync waits for a viewport to show the stroke's last hand-off: 0 for no
@@ -1189,6 +1192,12 @@ public:
     std::shared_ptr<SceneMenuJob> refreshPaintThroughCameraMenu(int inputNb);
 
 protected:
+    /*
+     * Stops the prepare thread for good and waits for it. The derived destructor calls it, so that
+     * no preparation reaches the derived node's overrides once it is gone.
+     */
+    void closePaintPrepare();
+
     // Clears the paintIdle knob, then polls isPaintIdle() until it sets it again. Called before
     // every bake is queued. Main thread.
     void notePaintBusy();
@@ -1616,8 +1625,13 @@ private:
     const char* prepareResidentTiles(const std::shared_ptr<USDTexturePaintDirect>& direct,
                                      const SceneRaster::ExplicitCamera& camera,
                                      const std::function<bool()>& stopped);
-    // Stops the prepare thread and waits for it, dropping what it prepared. Any thread.
-    void stopPaintPrepare();
+    /*
+     * Stops the prepare thread and waits for it, dropping what it prepared. With close, requests
+     * are refused until the node is activated again. Any thread.
+     */
+    void stopPaintPrepare(bool close);
+    // Takes requests again after a closing stop. Main thread.
+    void reopenPaintPrepare();
     /**
      * @brief Waits, polling aborted, until the pen-up syncs owed or running have landed, so that
      * what reads the pages or the stored textures finds every landed stroke there. False when

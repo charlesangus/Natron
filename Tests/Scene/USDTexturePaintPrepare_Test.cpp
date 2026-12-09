@@ -27,11 +27,14 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -277,6 +280,15 @@ protected:
         return _gpu && _gpu->active();
     }
 
+    // Prints that the test's GPU assertions do not run, when there is no GPU.
+    void noteGpuGated() const
+    {
+        if (!gpuActive()) {
+            const ::testing::TestInfo* info = ::testing::UnitTest::GetInstance()->current_test_info();
+            std::printf("[  SKIPPED ] %s: GPU assertions skipped: no GPU\n", info ? info->name() : "");
+        }
+    }
+
     /**
      * A Direct USDTexturePaint with its brush picked over a USDRead of kTwoQuads written into dir,
      * with 1K tiles and no session. Null after a gtest failure.
@@ -356,6 +368,7 @@ private:
 
 TEST_F(USDTexturePaintPrepareTest, PrepareThenPenDownReadsNoBasePagesFromHost)
 {
+    noteGpuGated();
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     NodePtr reader;
@@ -388,6 +401,7 @@ TEST_F(USDTexturePaintPrepareTest, PrepareThenPenDownReadsNoBasePagesFromHost)
 
 TEST_F(USDTexturePaintPrepareTest, PenDownDuringPrepareDoesNotWait)
 {
+    noteGpuGated();
     const PrepareTimingForTest timing(120000, 0);
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -415,6 +429,7 @@ TEST_F(USDTexturePaintPrepareTest, PenDownDuringPrepareDoesNotWait)
 
 TEST_F(USDTexturePaintPrepareTest, ResidentTilesFollowTheInput)
 {
+    noteGpuGated();
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     NodePtr reader;
@@ -444,6 +459,7 @@ TEST_F(USDTexturePaintPrepareTest, ResidentTilesFollowTheInput)
 
 TEST_F(USDTexturePaintPrepareTest, DeleteDuringPrepareEndsClean)
 {
+    noteGpuGated();
     const PrepareTimingForTest timing(120000, 5000);
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -467,6 +483,7 @@ TEST_F(USDTexturePaintPrepareTest, DeleteDuringPrepareEndsClean)
 
 TEST_F(USDTexturePaintPrepareTest, ResetDuringPrepareEndsClean)
 {
+    noteGpuGated();
     const PrepareTimingForTest timing(120000, 5000);
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -491,6 +508,7 @@ TEST_F(USDTexturePaintPrepareTest, ResetDuringPrepareEndsClean)
 
 TEST_F(USDTexturePaintPrepareTest, ToolSwitchDuringPrepareEndsClean)
 {
+    noteGpuGated();
     const PrepareTimingForTest timing(120000, 200);
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -516,6 +534,7 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchDuringPrepareEndsClean)
 
 TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
 {
+    noteGpuGated();
     const PrepareTimingForTest timing(0, 600000);
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -540,6 +559,58 @@ TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
     EXPECT_TRUE(USDTexturePaintInteract::isPaintBrushTool((int)interact->selectedTool));
     EXPECT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "picking a brush readies the last camera again";
     EXPECT_EQ(resident, effect->getResidentBaseBytes());
+}
+
+TEST_F(USDTexturePaintPrepareTest, RequestRacingAStopEndsPrepared)
+{
+    const int kRounds = 25;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+
+    for (int round = 0; round < kRounds; ++round) {
+        requestPrepare(paint);
+        std::atomic<bool> go(false);
+        std::thread stopper([&go, effect]() {
+            while (!go.load()) {
+                std::this_thread::yield();
+            }
+            effect->stopPaintPrepareForTesting();
+        });
+        go = true;
+        // The stop lands before, during or after this request, depending on the round.
+        for (int i = 0; i < round; ++i) {
+            std::this_thread::yield();
+        }
+        requestPrepare(paint);
+        stopper.join();
+        requestPrepare(paint);
+        ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "round " << round;
+    }
+}
+
+TEST_F(USDTexturePaintPrepareTest, NoPrepareAfterQuitUntilActivated)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+
+    effect->quitBackgroundWork(true);
+    requestPrepare(paint);
+    pumpFor(500);
+    EXPECT_FALSE(effect->isPaintPrepared()) << "a quit node takes no request";
+
+    paint->deactivate(NodesList(), true, false, true, false);
+    paint->activate(NodesList(), true, false);
+    ASSERT_TRUE(paint->isActivated());
+    requestPrepare(paint);
+    EXPECT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs)) << "an activated node takes requests again";
 }
 
 TEST_F(USDTexturePaintPrepareTest, NoPrepareOnProjectLoad)

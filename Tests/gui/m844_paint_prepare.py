@@ -5,7 +5,9 @@ in 3D by Viewer1, with USDTexturePaint's settings panel open. Opening the panel 
 hidden paintPrepared knob stays off. A cursor move over the quad with the default Solid brush turns it on. A
 stroke dragged across the quad then lands; where it was laid on the GPU (natronGpuDabStrokes grew), the
 view's natronGpuPagesFromResident counter grew and natronGpuDabPagesRead did not: the pages under the
-stroke came from the resident base tiles rather than from host memory.
+stroke came from the resident base tiles rather than from host memory. The project is then saved and loaded
+again: with the 3D view back on screen and the paint node in the graph, no preparation runs (paintPrepared
+stays off and natronPaintPrepareOutcomes counts none) until a cursor moves over the view.
 """
 
 import os
@@ -26,11 +28,11 @@ DRAG_STEP_MS = 16
 QUIET_MS = 1500
 
 try:
-    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QMouseEvent
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox, QWidget
 
-    from guitest import FIXTURES, check, plugin_problem, report, require, run, viewer_up, widgets_of
+    from guitest import FIXTURES, OUT, check, plugin_problem, report, require, run, viewer_up, widgets_of
 
     scene_path = os.path.join(FIXTURES, "texture-paint-quad.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
@@ -116,6 +118,38 @@ try:
                 continue
         return None
 
+    def prepare_outcomes():
+        v = view()
+        if v is None:
+            return None
+        QMetaObject.invokeMethod(v, "refreshPaintCounters")
+        return sum(int(n) for n in dict(v.property("natronPaintPrepareOutcomes") or {}).values())
+
+    def answering(answer_box, call):
+        """Runs call() while a timer answers each modal question answer_box(box) recognises."""
+        asked = []
+
+        def answer_question():
+            box = QApplication.activeModalWidget()
+            if isinstance(box, QMessageBox) and answer_box(box):
+                asked.append(box.text())
+
+        timer = QTimer()
+        timer.timeout.connect(answer_question)
+        timer.start(200)
+        try:
+            result = call()
+        finally:
+            timer.stop()
+        return result, asked
+
+    def click(box, button):
+        found = box.button(button)
+        if found is None:
+            return False
+        found.click()
+        return True
+
     def counters(v):
         QMetaObject.invokeMethod(v, "refreshPaintCounters")
         names = ("natronGpuDabStrokes", "natronGpuDabPagesRead", "natronGpuPagesFromResident")
@@ -187,6 +221,41 @@ try:
             report("NOTE m844 prepare adoptions %r" % (v.property("natronPaintPrepareAdoptions"),))
         else:
             report("NOTE m844 the stroke was not laid on the GPU; the resident-tile checks are skipped")
+        yield from reload_prepares_nothing()
+
+    def reload_prepares_nothing():
+        global paint, usd, viewer
+        project_dir = os.path.realpath(os.path.join(OUT, "m844_paint_prepare"))
+        os.makedirs(project_dir, exist_ok=True)
+        project_path = os.path.join(project_dir, "m844_paint_prepare.ntpz")
+        name = paint.getScriptName()
+        require(app.saveProjectAs(project_path), "save the project to " + project_path)
+        yield ("sleep", QUIET_MS)
+        before = prepare_outcomes()
+        require(before is not None, "the view publishes its prepare outcomes")
+
+        paint = usd = viewer = None
+        del held[:]
+        reset, asked = answering(lambda box: click(box, QMessageBox.StandardButton.Discard), app.resetProject)
+        if asked:
+            report("NOTE m844 discarded unsaved edits (%r)" % (asked[0],))
+        require(reset, "reset the project")
+        yield ("sleep", QUIET_MS)
+        loaded, asked = answering(lambda box: "auto-save" in box.text() and click(box, QMessageBox.StandardButton.No),
+                                  lambda: app.loadProject(project_path))
+        if asked:
+            report("NOTE m844 declined an auto-save (%r)" % (asked[0],))
+        require(loaded is not None, "load " + project_path)
+        paint = app.getNode(name)
+        require(paint is not None, "the loaded project has " + name)
+        ok = yield ("until", lambda: view() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the loaded project shows its Viewer in 3D")
+        ok = yield ("until", settled, SETTLE_TIMEOUT_S)
+        require(ok, "the loaded view settles")
+        yield ("sleep", QUIET_MS)
+        after = prepare_outcomes()
+        check(after == before, "loading the project prepared no paint without a hover (%r -> %r)" % (before, after))
+        check(not paint_prepared(), "the loaded node's paintPrepared knob stays off without a hover")
 
     run(steps())
 except Exception:

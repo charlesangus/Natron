@@ -816,7 +816,10 @@ struct TexturePaintPrepare {
     std::mutex mutex;
     std::condition_variable wake;
     std::thread thread;
-    bool quit = false;
+    // The stops under way: while any is, no thread starts and the running one ends at its next look.
+    int stopping = 0;
+    // From quitBackgroundWork() until the node is activated again: requests are refused.
+    bool closed = false;
     bool pending = false;
     // From a request until its preparation ends, done or not, or is cancelled.
     bool active = false;
@@ -857,7 +860,7 @@ TexturePaintBase::~TexturePaintBase()
         std::lock_guard<std::mutex> lock(paintNodes().mutex);
         paintNodes().nodes.erase(this);
     }
-    stopPaintPrepare();
+    stopPaintPrepare(true);
     // Before the thaw: a job rewrites the textures the store holds under this node's address.
     stopPenUpSyncJobs(*_penUpSyncs);
     joinPenUpSyncJobs(*_penUpSyncs, true);
@@ -1090,8 +1093,11 @@ TexturePaintBase::initializeKnobs()
             }
         });
     }
-    // The poll stops while the node is deleted, so an undo restarts it.
-    QObject::connect(getNode().get(), &Node::activated, this, [this]() { notePaintBusy(); });
+    // The poll stops, and the preparations close, while the node is deleted, so an undo restarts them.
+    QObject::connect(getNode().get(), &Node::activated, this, [this]() {
+        reopenPaintPrepare();
+        notePaintBusy();
+    });
     const KnobButtonPtr brush = paint->brushAction.lock();
     paint->setCurrentTool(brush);
     paint->onRoleChangedInternal(paint->paintBrushToolGroup.lock());
@@ -5544,7 +5550,6 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     if (!direct.pages) {
         return true;
     }
-    (void)holdPenUp;
     bool syncLost = direct.replayOwed.exchange(false);
     {
         std::lock_guard<std::mutex> lock(direct.publishMutex);
@@ -7795,7 +7800,7 @@ void
 TexturePaintBase::quitBackgroundWork(bool blocking)
 {
     stopPenUpSyncJobs(*_penUpSyncs);
-    stopPaintPrepare();
+    stopPaintPrepare(true);
     // Before the paints are dropped, so that the last reference to a Direct paint, and with it its
     // device objects, goes on this thread rather than the job's.
     if (blocking) {
@@ -8382,6 +8387,12 @@ TexturePaintBase::setResidentGraceForTesting(int ms)
     gResidentGraceMs = ms;
 }
 
+void
+TexturePaintBase::stopPaintPrepareForTesting()
+{
+    stopPaintPrepare(false);
+}
+
 bool
 TexturePaintBase::isPaintPrepared() const
 {
@@ -8434,6 +8445,9 @@ TexturePaintBase::requestPaintPrepare(const SceneRaster::ExplicitCamera& camera,
     TexturePaintPrepare& prepare = *_prepare;
     {
         std::lock_guard<std::mutex> lock(prepare.mutex);
+        if (prepare.closed) {
+            return;
+        }
         const TexturePaintPrepareRequest& last = prepare.request;
         const bool same = (last.time == request.time) && (last.view == request.view) && (last.session == request.session)
             && (last.belowKey == request.belowKey) && USDTexturePaintInteract::sameCamera(last.camera, request.camera)
@@ -8448,7 +8462,8 @@ TexturePaintBase::requestPaintPrepare(const SceneRaster::ExplicitCamera& camera,
         prepare.dropDue = false;
         prepare.prepared = false;
         ++prepare.generation;
-        if (!prepare.thread.joinable()) {
+        // A stop running starts the thread for it once it has joined the last one.
+        if ((prepare.stopping == 0) && !prepare.thread.joinable()) {
             prepare.thread = std::thread([this]() { runPaintPrepare(); });
         }
     }
@@ -8474,14 +8489,31 @@ TexturePaintBase::cancelPaintPrepare()
 }
 
 void
-TexturePaintBase::stopPaintPrepare()
+TexturePaintBase::closePaintPrepare()
+{
+    stopPaintPrepare(true);
+}
+
+void
+TexturePaintBase::reopenPaintPrepare()
+{
+    TexturePaintPrepare& prepare = *_prepare;
+    std::lock_guard<std::mutex> lock(prepare.mutex);
+    prepare.closed = false;
+}
+
+void
+TexturePaintBase::stopPaintPrepare(bool close)
 {
     TexturePaintPrepare& prepare = *_prepare;
     std::thread thread;
     std::shared_ptr<USDTexturePaintDirect> target;
     {
         std::lock_guard<std::mutex> lock(prepare.mutex);
-        prepare.quit = true;
+        ++prepare.stopping;
+        if (close) {
+            prepare.closed = true;
+        }
         prepare.pending = false;
         prepare.active = false;
         prepare.prepared = false;
@@ -8502,7 +8534,11 @@ TexturePaintBase::stopPaintPrepare()
     dropResidentTiles(target);
     {
         std::lock_guard<std::mutex> lock(prepare.mutex);
-        prepare.quit = false;
+        --prepare.stopping;
+        // A request that came during the stop runs now.
+        if ((prepare.stopping == 0) && prepare.pending && !prepare.closed && !prepare.thread.joinable()) {
+            prepare.thread = std::thread([this]() { runPaintPrepare(); });
+        }
     }
 }
 
@@ -8510,13 +8546,17 @@ void
 TexturePaintBase::runPaintPrepare()
 {
     TexturePaintPrepare& prepare = *_prepare;
+    // A stop swaps the thread out, or detaches it when the thread stops itself.
+    const auto stopped = [&prepare]() {
+        return (prepare.stopping > 0) || (prepare.thread.get_id() != std::this_thread::get_id());
+    };
     for (;;) {
         TexturePaintPrepareRequest request;
         quint64 generation = 0;
         std::shared_ptr<USDTexturePaintDirect> expired;
         {
             std::unique_lock<std::mutex> lock(prepare.mutex);
-            while (!prepare.quit && !prepare.pending) {
+            while (!stopped() && !prepare.pending) {
                 if (!prepare.dropDue) {
                     prepare.wake.wait(lock);
                     continue;
@@ -8530,7 +8570,7 @@ TexturePaintBase::runPaintPrepare()
                     }
                 }
             }
-            if (prepare.quit) {
+            if (stopped()) {
                 return;
             }
             if (!expired) {

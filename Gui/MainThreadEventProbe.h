@@ -47,8 +47,10 @@ NATRON_NAMESPACE_ENTER
  * between two moments (a pen-up and the frame showing it) is attributed to what ran in it.
  * QApplication::notify holds a Scope per event; only the outermost dispatch on the main thread is
  * timed, so an event a handler sends is counted inside the one that sent it. An event still running
- * when a window opens is credited to that window from its opening, as a pen-up usually opens one from
- * inside the dispatch that delivered it. Until the first window, each event costs one relaxed load.
+ * when a window opens is credited to that window from its opening only when an earlier window was
+ * still open as it began, as a pen-up's is during its stroke's; otherwise it goes uncredited and the
+ * events it sends are timed on their own. A window with a span closes at the first event after it.
+ * While no window is open, each event costs one relaxed load.
  **/
 class MainThreadEventProbe {
 public:
@@ -74,7 +76,7 @@ public:
 
     /**
      * @brief Opens a fresh window at now, dropping the last one, that takes the events starting
-     * within spanMs of it, or every one with a negative spanMs. Main thread only.
+     * within spanMs of it, or every one until the next arm() with a negative spanMs. Main thread only.
      **/
     static void arm(double spanMs = -1.)
     {
@@ -103,10 +105,20 @@ public:
             if (!s.armed.load(std::memory_order_relaxed) || !isMainThread()) {
                 return;
             }
-            _counted = true;
-            if (s.depth++ > 0) {
+            if (s.depth > 0) {
+                _counted = true;
+                ++s.depth;
+
                 return;
             }
+            const Clock::time_point now = Clock::now();
+            if ((s.spanMs >= 0.) && (std::chrono::duration<double, std::milli>(now - s.openedAt).count() > s.spanMs)) {
+                s.armed.store(false, std::memory_order_relaxed);
+
+                return;
+            }
+            _counted = true;
+            ++s.depth;
             _timed = true;
             // Taken now, as the event may delete its receiver.
             _type = e ? (int)e->type() : 0;
@@ -117,7 +129,7 @@ public:
                     _parentClassName = parent->metaObject()->className();
                 }
             }
-            _start = Clock::now();
+            _start = now;
         }
 
         ~Scope()

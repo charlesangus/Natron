@@ -12240,6 +12240,8 @@ struct SceneViewport::Implementation {
         Clock::time_point oldestMove;
         Clock::time_point lastFrame;
         quint64 seenUploads = 0;
+        // The view's LiveStamp::laidFromNs when the stroke began: a stroke that lays nothing leaves it there.
+        quint64 laidFromAtBegin = 0;
         // Unlike the frame samples, these outlive the stroke: pen-up to the last frame that carried
         // a patch, which is the final one once painting has gone idle.
         bool begun = false;
@@ -12321,8 +12323,10 @@ struct SceneViewport::Implementation {
         // inputAt is when the pen-down came, before the node took it.
         void begin(quint64 uploads,
                    quint64 strokeDeliveries,
+                   quint64 laidFromNs,
                    Clock::time_point inputAt)
         {
+            laidFromAtBegin = laidFromNs;
             penDownReturnedAt = Clock::now();
             strokePressAt = (pressEventAt <= inputAt) ? pressEventAt : inputAt;
             begun = true;
@@ -12493,7 +12497,8 @@ struct SceneViewport::Implementation {
                 lastHostFrame = Clock::now();
                 haveHostFrame = true;
             }
-            const auto shows = [&live](Clock::time_point inputAt) { return !live.laidFromNs || (nsOf(inputAt) <= live.laidFromNs); };
+            const quint64 laidFrom = (live.laidFromNs > laidFromAtBegin) ? live.laidFromNs : 0;
+            const auto shows = [laidFrom](Clock::time_point inputAt) { return !laidFrom || (nsOf(inputAt) <= laidFrom); };
             if (begun && !haveFirstFrame && carried && ofStroke && shows(penDownAt)) {
                 firstPatchFrame = Clock::now();
                 haveFirstFrame = true;
@@ -21655,7 +21660,8 @@ SceneViewport::beginPaint(const QPointF& pos,
     }
     _imp->paintNode = node;
     _imp->painting = true;
-    _imp->strokeTiming.begin(_imp->renderer.getLivePatchUploadCount(), _imp->renderer.getLiveStrokeDeliveryCount(), inputAt);
+    _imp->strokeTiming.begin(_imp->renderer.getLivePatchUploadCount(), _imp->renderer.getLiveStrokeDeliveryCount(),
+                             _imp->renderer.getLiveStamp().laidFromNs, inputAt);
     publishStrokeTiming(false);
     schedulePaintRefresh();
 

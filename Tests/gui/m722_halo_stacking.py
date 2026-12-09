@@ -38,7 +38,6 @@ SOURCE_Y = 0.0
 SINK_Y = 400.0
 PIPE_AT = 0.2
 BAND_END = 0.35
-WHITE_MIN = 235
 COLOUR_TOLERANCE = 24
 BACKDROP_POS = (-700.0, 0.0)
 BACKDROP_SIZE = (300.0, 200.0)
@@ -115,26 +114,11 @@ try:
     def distance(a, b):
         return max(abs(a.red() - b.red()), abs(a.green() - b.green()), abs(a.blue() - b.blue()))
 
-    def is_white(c):
-        return c is not None and min(c.red(), c.green(), c.blue()) >= WHITE_MIN
-
-    def grab_view(graph):
-        QApplication.processEvents()
-        return graph.viewport().grab().toImage()
-
-    def device_scale(graph, image):
-        return abs(graph.transform().m11()) * image.devicePixelRatio()
-
-    def to_device(graph, image, scene_x, scene_y):
-        """Where a scene point falls in the grab, in fractional image pixels."""
-        p = graph.viewportTransform().map(QPointF(scene_x, scene_y))
-        ratio = image.devicePixelRatio()
-        return p.x() * ratio, p.y() * ratio
-
-    def pixel(image, x, y):
-        if x < 0 or y < 0 or x >= image.width() or y >= image.height():
-            return None
-        return QColor(image.pixel(x, y))
+    is_white = gt.is_white
+    grab_view = gt.grab_view
+    device_scale = gt.device_scale
+    to_device = gt.to_device
+    pixel = gt.pixel
 
     def align_edges(graph, node, fraction):
         """Moves node by under a pixel so that its left and top edges fall fraction into a pixel."""

@@ -911,6 +911,7 @@ future core work has solid ground to build on.
 | M851 | Gate Ctest Sharding | done | - | natron-executor-2 | E2 |  |  | [M851-gate-ctest-sharding.md](PLAN/MILESTONES/M851-gate-ctest-sharding.md) |
 | M852 | Utility Renderer Points | todo | - |  | E19 |  |  | [M852-utility-renderer-points.md](PLAN/MILESTONES/M852-utility-renderer-points.md) |
 | M853 | Camera Shutter And Render Settings Override | todo | - |  | E9 |  |  | [M853-camera-shutter-and-render-settings-override.md](PLAN/MILESTONES/M853-camera-shutter-and-render-settings-override.md) |
+| M854 | Component Material Across Geo Variants | doing | M850 | natron-executor-2 | E27 | F43 |  | [M854-component-material-across-geo-variants.md](PLAN/MILESTONES/M854-component-material-across-geo-variants.md) |
 
 # Epics
 

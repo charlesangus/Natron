@@ -1442,7 +1442,7 @@ TEST_F(USDRenderSettingsTest, TheShutterOverrideIsAuthoredOntoTheInputsCameraOnl
         ASSERT_TRUE(shutterOf(stage, "/World/Cam", &open, &close));
         EXPECT_DOUBLE_EQ(-0.5, open);
         EXPECT_DOUBLE_EQ(0.75, close);
-        EXPECT_TRUE(UsdGeomCamera(stage->GetPrimAtPath(SdfPath("/World/Cam")))) << "the override keeps the camera a camera";
+        EXPECT_TRUE(bool(UsdGeomCamera(stage->GetPrimAtPath(SdfPath("/World/Cam"))))) << "the override keeps the camera a camera";
     }
     EXPECT_FALSE(node->hasPersistentMessage());
 

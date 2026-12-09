@@ -138,14 +138,14 @@ The forces:
 - **Turbulence** swirls the smoke with noise that neither adds nor removes volume, in world units per second squared. **Swirl Size** is the size of the largest swirls and **Seed** picks another pattern. It acts wherever **Threshold Field** (density by default) is above the first value of **Influence Range**; with **Use As Range** on it ramps up across the range instead.
 - **Shredding** tears the smoke into wisps across its **Threshold Field**, temperature by default. Where the field is at or below the first value of **Threshold Range**, the velocity along the field's gradient is stretched, pulling the smoke apart; at or above the second value it is squashed; in between it blends from one to the other. The amount is the fraction of that velocity added or removed per second, and the noise varies it from nothing to twice the amount. Where the field is flat there is nothing to shred along, so the velocity is left alone.
 
-**Advanced** holds the hourglass filtering:
+**Shape Advanced** holds the hourglass filtering:
 
 - **Hourglass Amount** smooths away the checkerboard pattern the velocity can fall into between neighbouring voxels, which shows as blocky, jittering detail. 1 removes it at every step. 0, off, by default.
 - **Hourglass Scale By Divergence** filters only where the velocity expands or compresses: as much as **Hourglass Divergence Scale** times the divergence, up to Hourglass Amount, so calm regions keep their detail. **Hourglass Use Relative Divergence** measures the divergence against the local speed instead of per second, so fast and slow regions are filtered alike. Off, off and 1 by default.
 
 **Shape Guides** draw the strength of one shaping force over the output, beside the field guide, the way the Field Guides do: from the solved frame in memory, never part of the output, and redrawn without solving again.
 
-- **Shape Guide** chooses the force: **Disturbance**, **Turbulence**, **Shredding** or **Hourglass Filtering**. Disturbance and Turbulence draw their acceleration after the threshold and control fields, Shredding its rate per second, and Hourglass Filtering how strongly the velocity is smoothed, from its divergence. A threshold or control field the solved frame lacks is left out, so the guide draws the force ungated, and the node's message and the view say so. No Guide by default.
+- **Shape Guide** chooses the force: **Disturbance**, **Turbulence**, **Shredding** or **Hourglass Filtering**. Disturbance and Turbulence draw their acceleration after the threshold and control fields, Shredding its rate per second, and Hourglass Filtering how strongly the velocity is smoothed, from its divergence. A threshold or control field the solved frame lacks is left out, so the guide draws the force ungated, and the view says so. No Guide by default.
 - **Shape Guide Visualize As**, **Shape Guide Plane Orientation**, **Shape Guide Plane Position**, **Shape Guide Range**, **Shape Guide Compute Range** and **Shape Guide Divisions** work as their Field Guides counterparts do.
 
 ### Field Guides

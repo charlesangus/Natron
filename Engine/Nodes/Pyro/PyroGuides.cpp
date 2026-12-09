@@ -390,6 +390,7 @@ planeGuide(GuideGeometry& g,
            const SparseTileField& field,
            const PyroGuideSettings& s,
            const GuideSampler& sample,
+           const char* positionLabel,
            const std::atomic<bool>* cancelled,
            std::string* note)
 {
@@ -406,7 +407,7 @@ planeGuide(GuideGeometry& g,
     const int n = (first + 2) % 3;
     const double position = s.planePosition[n];
     if ((position < box.lo[n]) || (position > box.hi[n])) {
-        *note = "the guide draws nothing: Plane Position puts the plane outside the simulation's bounds.";
+        *note = std::string("the guide draws nothing: ") + positionLabel + " puts the plane outside the simulation's bounds.";
 
         return false;
     }
@@ -680,7 +681,7 @@ pyroAppendGuide(GeoDetailBuilder& builder,
             return false;
         }
         const GuideSampler sample = fieldSampler(field, scalar);
-        const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, settings, sample, cancelled, note) : volumeGuide(g, field, settings, sample, cancelled, note);
+        const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, settings, sample, "Plane Position", cancelled, note) : volumeGuide(g, field, settings, sample, cancelled, note);
         if (!drawn) {
             return false;
         }
@@ -734,7 +735,7 @@ pyroAppendShapeGuide(GeoDetailBuilder& builder,
     const GuideSampler sample = shapeSampler(field, settings.guide, probe, hourglass);
     const PyroGuideSettings layout = layoutOf(settings);
     GuideGeometry g;
-    const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, layout, sample, cancelled, note) : volumeGuide(g, field, layout, sample, cancelled, note);
+    const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, layout, sample, "Shape Guide Plane Position", cancelled, note) : volumeGuide(g, field, layout, sample, cancelled, note);
     if (!drawn) {
         return false;
     }

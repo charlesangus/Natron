@@ -175,6 +175,35 @@ shredding()
     return s;
 }
 
+// A power of two, so a field whose origin moves by whole voxels gives the faces the same float
+// world positions as one whose origin does not.
+constexpr double kDyadicVoxel = 0.125;
+
+// Temperature 0.05 * i and the velocity of fillVelocity() at voxel i, j, k stored at index
+// (i, j, k) + @p shift, with the origin moved back by @p shift voxels so every voxel keeps its world
+// position.
+SparseTileField
+shiftedShreddingField(std::vector<SparseTileCoord> coords,
+                      int shift)
+{
+    const double origin = -shift * kDyadicVoxel;
+    SparseTileField field(kDyadicVoxel, { origin, origin, origin }, 1.);
+    const int temperature = field.addScalarField(kPyroTemperatureField, 0.f);
+    field.setActiveTiles(std::move(coords));
+    for (int i = 0; i < kExtent; ++i) {
+        for (int j = 0; j < kExtent; ++j) {
+            for (int k = 0; k < kExtent; ++k) {
+                (void)field.setScalarValue(temperature, i + shift, j + shift, k + shift, 0.05f * (float)i);
+                for (int a = 0; a < 3; ++a) {
+                    (void)field.setVelocityValue(a, i + shift, j + shift, k + shift, (float)(0.5 + 0.3 * std::sin(0.4 * (i + a) + 0.3 * j - 0.2 * k)));
+                }
+            }
+        }
+    }
+
+    return field;
+}
+
 // The squared vorticity magnitude, summed over cells with i in [iLow, iHigh), from the face values.
 double
 vorticity(const SparseTileField& field,
@@ -283,14 +312,11 @@ TEST(PyroShape, ShreddingIsTheSameForTwoTileLayouts)
     PyroShapeSettings s = shredding();
     s.shredding.amount = 40.;
 
-    std::vector<SparseTileCoord> reordered = tileBox(3);
-    std::reverse(reordered.begin(), reordered.end());
-    reordered.push_back({ 7, 7, 7 });
-
-    SparseTileField a = rampField(tileBox(3), 0.f, 0.05f);
-    SparseTileField b = rampField(reordered, 0.f, 0.05f);
-    fillVelocity(a);
-    fillVelocity(b);
+    // b holds a's voxels half a tile further along every axis, so the tile edges of a and b fall
+    // between different voxels of the compared region.
+    const int shift = kSparseTileDim / 2;
+    SparseTileField a = shiftedShreddingField(tileBox(3), 0);
+    SparseTileField b = shiftedShreddingField(tileBox(4), shift);
     const SparseTileField before = a;
     pyroApplyShape(a, kStep, kTime, s);
     pyroApplyShape(b, kStep, kTime, s);
@@ -300,9 +326,12 @@ TEST(PyroShape, ShreddingIsTheSameForTwoTileLayouts)
     for (int i = 0; i < kExtent; ++i) {
         for (int j = 0; j < kExtent; ++j) {
             for (int k = 0; k < kExtent; ++k) {
+                if (!interior(i, j, k)) {
+                    continue;
+                }
                 for (int axis = 0; axis < 3; ++axis) {
                     const float x = a.velocityValue(axis, i, j, k);
-                    mismatched += (x != b.velocityValue(axis, i, j, k)) ? 1 : 0;
+                    mismatched += (x != b.velocityValue(axis, i + shift, j + shift, k + shift)) ? 1 : 0;
                     changed += (x != before.velocityValue(axis, i, j, k)) ? 1 : 0;
                 }
             }
@@ -423,39 +452,81 @@ TEST(PyroShape, ABlockSizeBelowOneVoxelIsReportedAsClamped)
     EXPECT_FALSE(pyroShapeBlockSizeClamped(s, kVoxel));
 }
 
-TEST(PyroShape, GpuMatchesCpu)
+namespace {
+
+enum PyroShapeParityCase {
+    ePyroShapeParityDisturbanceContinuous = 0,
+    ePyroShapeParityDisturbanceBlockBased,
+    ePyroShapeParityTurbulence,
+    ePyroShapeParityShreddingContinuous,
+    ePyroShapeParityShreddingBlockBased,
+    ePyroShapeParityAllForces,
+    ePyroShapeParityCaseCount
+};
+
+#ifdef NATRON_HAVE_GPU
+// Turbulence has no mode: it is always continuous.
+PyroShapeSettings
+parityCase(int which)
+{
+    const bool disturbance = (which == ePyroShapeParityDisturbanceContinuous) || (which == ePyroShapeParityDisturbanceBlockBased) || (which == ePyroShapeParityAllForces);
+    const bool turbulence = (which == ePyroShapeParityTurbulence) || (which == ePyroShapeParityAllForces);
+    const bool shredding = (which == ePyroShapeParityShreddingContinuous) || (which == ePyroShapeParityShreddingBlockBased) || (which == ePyroShapeParityAllForces);
+    PyroShapeSettings s;
+    if (disturbance) {
+        s.disturbance.amount = 2.;
+        s.disturbance.noise.mode = (which == ePyroShapeParityDisturbanceContinuous) ? kPyroNoiseContinuous : kPyroNoiseBlockBased;
+        s.disturbance.noise.scale = 0.6f;
+        s.disturbance.noise.blockSize = 0.35f;
+        s.disturbance.noise.octaves = 3;
+        s.disturbance.thresholdRange = { 0.2, 0.7 };
+    }
+    if (turbulence) {
+        s.turbulence.amount = 3.;
+        s.turbulence.noise.scale = 0.8f;
+        s.turbulence.noise.octaves = 2;
+        s.turbulence.useAsRange = true;
+        s.turbulence.control.use = true;
+        s.turbulence.control.field = kPyroDensityField;
+        s.turbulence.control.remap.range = { 0.1, 0.9 };
+        s.turbulence.control.remap.remap = true;
+        s.turbulence.control.remap.ramp.resize(kPyroControlRampSamples);
+        for (int i = 0; i < kPyroControlRampSamples; ++i) {
+            const double x = (double)i / (double)(kPyroControlRampSamples - 1);
+            s.turbulence.control.remap.ramp[static_cast<std::size_t>(i)] = (float)(x * x);
+        }
+    }
+    if (shredding) {
+        s.shredding.amount = 4.;
+        s.shredding.noise.mode = (which == ePyroShapeParityShreddingBlockBased) ? kPyroNoiseBlockBased : kPyroNoiseContinuous;
+        s.shredding.noise.scale = 0.5f;
+        s.shredding.noise.blockSize = 0.45f;
+        s.shredding.noise.pulseLength = 0.5f;
+        s.shredding.thresholdRange = { 0.3, 0.7 };
+        s.shredding.control.use = true;
+        s.shredding.control.field = kPyroDensityField;
+        s.shredding.control.remap.range = { 0.1, 0.9 };
+    }
+
+    return s;
+}
+#endif
+
+} // namespace
+
+class PyroShapeGpuTest
+    : public ::testing::TestWithParam<int> {
+};
+
+TEST_P(PyroShapeGpuTest, GpuMatchesCpu)
 {
 #ifdef NATRON_HAVE_GPU
     std::unique_ptr<GpuParityRuntime> rt;
     if (!createRuntime(rt)) {
         return;
     }
-    PyroShapeSettings s;
-    s.disturbance.amount = 2.;
-    s.disturbance.noise.mode = kPyroNoiseBlockBased;
-    s.disturbance.noise.blockSize = 0.35f;
-    s.disturbance.noise.octaves = 3;
-    s.disturbance.thresholdRange = { 0.2, 0.7 };
-    s.turbulence.amount = 3.;
-    s.turbulence.noise.scale = 0.8f;
-    s.turbulence.noise.octaves = 2;
-    s.turbulence.useAsRange = true;
-    s.turbulence.control.use = true;
-    s.turbulence.control.field = kPyroDensityField;
-    s.turbulence.control.remap.range = { 0.1, 0.9 };
-    s.turbulence.control.remap.remap = true;
-    s.turbulence.control.remap.ramp.resize(kPyroControlRampSamples);
-    for (int i = 0; i < kPyroControlRampSamples; ++i) {
-        const double x = (double)i / (double)(kPyroControlRampSamples - 1);
-        s.turbulence.control.remap.ramp[static_cast<std::size_t>(i)] = (float)(x * x);
-    }
-    s.shredding.amount = 4.;
-    s.shredding.noise.scale = 0.5f;
-    s.shredding.noise.pulseLength = 0.5f;
-    s.shredding.thresholdRange = { 0.3, 0.7 };
-    s.shredding.control.use = true;
-    s.shredding.control.field = kPyroDensityField;
-    s.shredding.control.remap.range = { 0.1, 0.9 };
+    const PyroShapeSettings s = parityCase(GetParam());
+    ASSERT_TRUE(pyroShapeActive(s));
 
     const auto make = []() {
         SparseTileField field = pyroMakeField(kVoxel, 1.);
@@ -478,6 +549,7 @@ TEST(PyroShape, GpuMatchesCpu)
     };
     SparseTileField cpu = make();
     SparseTileField gpu = make();
+    const SparseTileField before = cpu;
     pyroApplyShape(cpu, kStep, kTime, s);
 
     gpu::GpuRuntime& vk = rt->runtime();
@@ -496,6 +568,7 @@ TEST(PyroShape, GpuMatchesCpu)
 
     ASSERT_EQ(cpu.velocityTileCount(), gpu.velocityTileCount());
     const std::size_t faces = cpu.velocityTileCount() * kSparseTileVoxels;
+    int changed = 0;
     for (int a = 0; a < 3; ++a) {
         const float* x = cpu.velocityData(a);
         const float* y = gpu.velocityData(a);
@@ -505,6 +578,10 @@ TEST(PyroShape, GpuMatchesCpu)
             worst = std::max(worst, std::abs((double)x[at] - (double)y[at]) / scale);
         }
         EXPECT_LT(worst, 1e-4) << "axis " << a;
+        changed += std::memcmp(before.velocityData(a), x, faces * sizeof(float)) != 0 ? 1 : 0;
     }
+    EXPECT_GT(changed, 0);
 #endif
 }
+
+INSTANTIATE_TEST_CASE_P(Forces, PyroShapeGpuTest, ::testing::Range(0, (int)ePyroShapeParityCaseCount));

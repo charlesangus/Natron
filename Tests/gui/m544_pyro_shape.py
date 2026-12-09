@@ -10,8 +10,8 @@ of its own, and publishes a summary of it as natronGeoGuides.
 Sections:
   - unshaped: Disturbance, Turbulence and Shredding at 0 and no shape guide; the timeline is moved to
     LAST_FRAME and the output stage's extent and volume files are read;
-  - shape page: the PyroSolver's panel is opened on its Shape page, which holds the Disturbance,
-    Turbulence, Shredding, Advanced and Shape Guides groups, each header on screen inside a 1920x1080
+  - shape page: the PyroSolver's panel is opened on its Shape page, which holds the Disturbance Force,
+    Turbulence Force, Shredding Force, Shape Advanced and Shape Guides groups, each header on screen inside a 1920x1080
     window; the page is shot;
   - shaped: Disturbance (Block-Based), Turbulence and Shredding at visible amounts, the timeline stepped
     through frames 1 to LAST_FRAME with no error on the scene view or on the node, then shot. The output
@@ -61,10 +61,10 @@ GPU_UNAVAILABLE = "GPU compute is unavailable: "
 GPU_WARNING = "GPU is not available"
 # The Shape page's groups: script name and the label they show.
 SHAPE_GROUPS = (
-    ("disturbanceForce", "Disturbance"),
-    ("turbulenceForce", "Turbulence"),
-    ("shreddingForce", "Shredding"),
-    ("shapeAdvanced", "Advanced"),
+    ("disturbanceForce", "Disturbance Force"),
+    ("turbulenceForce", "Turbulence Force"),
+    ("shreddingForce", "Shredding Force"),
+    ("shapeAdvanced", "Shape Advanced"),
     ("shapeGuides", "Shape Guides"),
 )
 

@@ -1291,7 +1291,7 @@ PyroSolver::initializeShapeKnobs(const KnobPagePtr& page)
     {
         ShapeForceSpec d;
         d.group = "disturbanceForce";
-        d.label = tr("Disturbance");
+        d.label = tr("Disturbance Force");
         d.amount = kPyroSolverParamDisturbance;
         d.amountHint = tr("Pushes the smoke about by noise, in world units per second squared, breaking smooth "
                           "regions into small irregular detail. 0 turns it off.");
@@ -1322,7 +1322,7 @@ PyroSolver::initializeShapeKnobs(const KnobPagePtr& page)
     {
         ShapeForceSpec t;
         t.group = "turbulenceForce";
-        t.label = tr("Turbulence");
+        t.label = tr("Turbulence Force");
         t.amount = kPyroSolverParamTurbulence;
         t.amountHint = tr("Swirls the smoke with divergence-free curl noise, in world units per second squared. 0 "
                           "turns it off.");
@@ -1354,7 +1354,7 @@ PyroSolver::initializeShapeKnobs(const KnobPagePtr& page)
     {
         ShapeForceSpec r;
         r.group = "shreddingForce";
-        r.label = tr("Shredding");
+        r.label = tr("Shredding Force");
         r.amount = kPyroSolverParamShredding;
         r.amountHint = tr("Tears the smoke into wisps across Shredding Threshold Field: the velocity along the field's "
                           "gradient is stretched below Shredding Threshold Range and squashed above it, by this "
@@ -1390,7 +1390,7 @@ void
 PyroSolver::initializeHourglassKnobs(const KnobPagePtr& page)
 {
     const PyroHourglassSettings defaults;
-    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Advanced").toStdString());
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Shape Advanced").toStdString());
     group->setName("shapeAdvanced");
     page->addKnob(group);
 
@@ -3452,11 +3452,6 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         if (blockClamped) {
             notes.push_back(getScriptName_mt_safe() + ": " + tr("Block size below one voxel; using one voxel.").toStdString());
-        }
-        const PyroShapeGuide shapeGuide = readShapeGuideSettings((double)h).guide;
-        const std::string shapeGuideNote = pyroShapeGuideMissingNote(stepper.field(), shapeGuide, *shape);
-        if (!shapeGuideNote.empty()) {
-            notes.push_back(getScriptName_mt_safe() + ": " + shapeGuideNote);
         }
         postMessage(gpu.unavailable.empty() ? eMessageTypeInfo : eMessageTypeWarning, geoJoinNotes(notes));
 

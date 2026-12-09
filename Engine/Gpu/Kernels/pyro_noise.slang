@@ -79,31 +79,38 @@ float3 pyroNoiseVector(PyroNoiseParams prm, float3 p, float time)
     return v;
 }
 
+float pyroNoiseCurlDifference(NoiseParams n, float hx, float hy, float hz, float lx, float ly, float lz, float w)
+{
+    float a = pyroNoiseAt(n, hx, hy, hz, w);
+    float b = pyroNoiseAt(n, lx, ly, lz, w);
+    return divideRounded(a - b, 2.0f * kPyroNoiseCurlStep);
+}
+
+// Axes written out: lavapipe crashes on variable-index fills inside loops.
+float3 pyroNoiseCurlGradient(NoiseParams n, float qx, float qy, float qz, float w)
+{
+    const float s = kPyroNoiseCurlStep;
+    float3 g;
+    g.x = pyroNoiseCurlDifference(n, qx + s, qy, qz, qx - s, qy, qz, w);
+    g.y = pyroNoiseCurlDifference(n, qx, qy + s, qz, qx, qy - s, qz, w);
+    g.z = pyroNoiseCurlDifference(n, qx, qy, qz + s, qx, qy, qz - s, w);
+    return g;
+}
+
 float3 pyroNoiseCurl(PyroNoiseParams prm, float3 p, float time)
 {
     float scale = pyroNoisePositive(prm.scale);
     float w = divideRounded(time, pyroNoisePositive(prm.pulseLength));
-    float q[3];
-    q[0] = divideRounded(p.x, scale);
-    q[1] = divideRounded(p.y, scale);
-    q[2] = divideRounded(p.z, scale);
-    float d[3][3];
-    for (int field = 0; field < 3; field++) {
-        NoiseParams n = pyroNoiseFractal(prm, field);
-        for (int axis = 0; axis < 3; axis++) {
-            float hi[3] = { q[0], q[1], q[2] };
-            float lo[3] = { q[0], q[1], q[2] };
-            hi[axis] = hi[axis] + kPyroNoiseCurlStep;
-            lo[axis] = lo[axis] - kPyroNoiseCurlStep;
-            float a = pyroNoiseAt(n, hi[0], hi[1], hi[2], w);
-            float b = pyroNoiseAt(n, lo[0], lo[1], lo[2], w);
-            d[field][axis] = divideRounded(a - b, 2.0f * kPyroNoiseCurlStep);
-        }
-    }
+    float qx = divideRounded(p.x, scale);
+    float qy = divideRounded(p.y, scale);
+    float qz = divideRounded(p.z, scale);
+    float3 d0 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 0), qx, qy, qz, w);
+    float3 d1 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 1), qx, qy, qz, w);
+    float3 d2 = pyroNoiseCurlGradient(pyroNoiseFractal(prm, 2), qx, qy, qz, w);
     float3 c;
-    c.x = d[2][1] - d[1][2];
-    c.y = d[0][2] - d[2][0];
-    c.z = d[1][0] - d[0][1];
+    c.x = d2.y - d1.z;
+    c.y = d0.z - d2.x;
+    c.z = d1.x - d0.y;
     return c;
 }
 

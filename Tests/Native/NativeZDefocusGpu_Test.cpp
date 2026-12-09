@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -69,18 +71,79 @@ const double kTime = 1.;
 // The window every case renders: the project format, which is the parity source's.
 const RectI kWindow(0, 0, kParitySourceWidth, kParitySourceHeight);
 
-// The CPU/GPU parity bound. Each slice is laid over the ones behind it, so a pixel carries the
-// float roundings of every layer's gather where the CPU sums its rows in double; and the GPU
-// evaluates the circle of confusion in float, which may tip a pixel's tent weight slightly.
+// The CPU/GPU parity bound. Each occlusion group is laid over the ones behind it, so a pixel
+// carries the float roundings of every layer's gather where the CPU sums its rows in double; and
+// the GPU evaluates the circle of confusion in float, which may tip a pixel's tent weight slightly.
 const ParityTolerance kZDefocusTolerance = ParityTolerance::make(1e-4, 1e-3);
 
-// Whether the Result output renders on the GPU. The GPU composite does not yet add the slices of
-// an occlusion group as the CPU does, so ZDefocus keeps its defocus on the CPU, and each case of it
-// expects that fallback and a render equal to the CPU's.
-const bool kResultOnGpu = false;
+// Whether the Result output renders on the GPU; each case of it then expects no CPU fallback.
+const bool kResultOnGpu = true;
 
 // The parity source cells that place exact depths.
 const int kDepthCells = (kParitySourceWidth / kParitySourceCellSize) * (kParitySourceHeight / kParitySourceCellSize);
+
+// Depths on either side of the focal plane of makeZDefocus(), each well out of focus.
+const float kNearDepth = 0.1f;
+const float kFarDepth = 0.9f;
+
+// The depth of every parity source cell: nearDepth where `near` holds at a canonical position,
+// farDepth elsewhere, each cell the mean of 4x4 samples across it so that a slanted edge's cells
+// hold depths between the two, as a renderer's averaged depth does.
+std::vector<float>
+cellDepths(float nearDepth,
+           float farDepth,
+           const std::function<bool(double x, double y)>& near)
+{
+    const int columns = kParitySourceWidth / kParitySourceCellSize;
+    std::vector<float> depths((std::size_t)kDepthCells, farDepth);
+
+    for (int cell = 0; cell < kDepthCells; ++cell) {
+        const double x0 = (double)(cell % columns) * kParitySourceCellSize;
+        const double y0 = (double)(cell / columns) * kParitySourceCellSize;
+        double sum = 0.;
+        for (int j = 0; j < 4; ++j) {
+            for (int i = 0; i < 4; ++i) {
+                const double x = x0 + (i + 0.5) * kParitySourceCellSize / 4.;
+                const double y = y0 + (j + 0.5) * kParitySourceCellSize / 4.;
+                sum += near(x, y) ? nearDepth : farDepth;
+            }
+        }
+        depths[(std::size_t)cell] = (float)(sum / 16.);
+    }
+
+    return depths;
+}
+
+// A card turned 20 degrees in front of the far depth, its edges averaged across their cells.
+std::vector<float>
+slantedCardDepths()
+{
+    const double angle = 20. * 3.14159265358979323846 / 180.;
+
+    return cellDepths(kNearDepth, kFarDepth, [angle](double x, double y) {
+        const double u = (x - 30.) * std::cos(angle) + (y - 24.) * std::sin(angle);
+        const double v = (y - 24.) * std::cos(angle) - (x - 30.) * std::sin(angle);
+        return (std::abs(u) <= 14.) && (std::abs(v) <= 9.);
+    });
+}
+
+// A blurred foreground card over a background on the focal plane.
+std::vector<float>
+blurredCardDepths()
+{
+    return cellDepths(kNearDepth, 0.5f, [](double x, double y) {
+        return (x >= 12.) && (x < 36.) && (y >= 10.) && (y < 30.);
+    });
+}
+
+// A vertical depth step, the left at the near depth and the right at the far one.
+std::vector<float>
+depthStepDepths()
+{
+    return cellDepths(kNearDepth, kFarDepth, [](double x, double) {
+        return x < 30.;
+    });
+}
 
 GpuQuery
 eligibleQuery()
@@ -275,6 +338,7 @@ protected:
         if (rendersOnGpu(zdefocus)) {
             EXPECT_TRUE(result.ranInRegion(zdefocus)) << name;
             EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the region fell back to the CPU";
+            EXPECT_TRUE(result.cpuFallbackReasons.empty()) << name;
         } else {
             EXPECT_EQ(0u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the Result output ran on the GPU";
         }
@@ -285,6 +349,36 @@ protected:
         EXPECT_EQ(0u, diff.mismatches) << name << ": first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
         if (gpu) {
             *gpu = result.gpu;
+        }
+    }
+
+    // A ZDefocus of the parity source whose depth is the colour plane's red, set to depths per cell.
+    NodePtr makeCellDepthZDefocus(const std::vector<float>& depths)
+    {
+        NodePtr source = makeParitySource();
+        NodePtr zdefocus = makeZDefocus(source);
+
+        if (!source || !zdefocus) {
+            return NodePtr();
+        }
+        setParitySourceCells(source, depths);
+        EXPECT_TRUE(setDepthChannel(zdefocus, std::string(kNatronColorViewRGBA) + ".R"));
+
+        return zdefocus;
+    }
+
+    // Expects parity under each edge split, with and without the fill, at full and half size.
+    void expectEdgeSplitParity(const NodePtr& zdefocus,
+                               const std::string& name)
+    {
+        for (const char* split : { kZDefocusParamEdgeSplitOff, kZDefocusParamEdgeSplitSnap, kZDefocusParamEdgeSplitUnmix }) {
+            ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(split)));
+            for (bool fill : { false, true }) {
+                ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { fill ? 1. : 0. }));
+                for (unsigned level : { 0u, 1u }) {
+                    expectParity(zdefocus, name + ", " + split + (fill ? ", fill" : "") + ", level " + std::to_string(level), NULL, level);
+                }
+            }
         }
     }
 
@@ -382,6 +476,78 @@ TEST_F(NativeZDefocusGpuTest, ManualDiscMatchesTheCpu)
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 0.6 }));
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 5. }));
     expectParity(zdefocus, "manual disc, depth of field 0.2, aspect ratio 0.6, 5 layers");
+}
+
+// An aliased slanted edge, whose averaged depths the edge split places at both ends.
+TEST_F(NativeZDefocusGpuTest, AliasedEdgeMatchesTheCpu)
+{
+    NodePtr zdefocus = makeCellDepthZDefocus(slantedCardDepths());
+    ASSERT_TRUE(bool(zdefocus));
+
+    expectEdgeSplitParity(zdefocus, "aliased edge");
+}
+
+// A blurred foreground over a sharp background, the two in occlusion groups of their own.
+TEST_F(NativeZDefocusGpuTest, BlurredForegroundMatchesTheCpu)
+{
+    NodePtr zdefocus = makeCellDepthZDefocus(blurredCardDepths());
+    ASSERT_TRUE(bool(zdefocus));
+
+    expectEdgeSplitParity(zdefocus, "blurred foreground");
+}
+
+// A depth step whose farther side the fill extends under the nearer one's blur, which changes the
+// render.
+TEST_F(NativeZDefocusGpuTest, FillBehindADepthStepMatchesTheCpu)
+{
+    NodePtr zdefocus = makeCellDepthZDefocus(depthStepDepths());
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamEdgeSplit, std::string(kZDefocusParamEdgeSplitUnmix)));
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 0. }));
+    std::vector<float> unfilled;
+    expectParity(zdefocus, "depth step", &unfilled);
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFillBehind, { 1. }));
+    std::vector<float> filled;
+    expectParity(zdefocus, "depth step, fill", &filled);
+    if (unfilled.empty() || filled.empty()) {
+        return;
+    }
+    ASSERT_EQ(unfilled.size(), filled.size());
+    EXPECT_GT(compareImages(unfilled, filled, kZDefocusTolerance).mismatches, 0u) << "the fill changed nothing";
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamSize, { 30. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 30. }));
+    expectParity(zdefocus, "depth step, fill, size 30");
+}
+
+// Auto layers under each step rule, and a fixed count, across an aliased edge.
+TEST_F(NativeZDefocusGpuTest, AutoLayersMatchTheCpu)
+{
+    NodePtr zdefocus = makeCellDepthZDefocus(slantedCardDepths());
+    ASSERT_TRUE(bool(zdefocus));
+
+    for (const char* step : { kZDefocusParamAutoLayerStepHybrid, kZDefocusParamAutoLayerStepAbsolute, kZDefocusParamAutoLayerStepRelative }) {
+        ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamAutoLayerStep, std::string(step)));
+        expectParity(zdefocus, std::string("auto layers, ") + step);
+    }
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamLayers, { 6. }));
+    expectParity(zdefocus, "6 layers");
+}
+
+// A traced lens with a pupil phase front filter under the default edge split and fill.
+TEST_F(NativeZDefocusGpuTest, TracedPupilPhaseAtADepthStepMatchesTheCpu)
+{
+    NodePtr zdefocus = makeCellDepthZDefocus(depthStepDepths());
+    NodePtr dirt = makeDirtFilter();
+    ASSERT_TRUE(bool(zdefocus) && bool(dirt));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+    connectNodes(dirt, zdefocus, kZDefocusInputFrontFilter, true);
+    ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterMode, std::string("pupilPhase")));
+    ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterPhaseStrength, { 1. }));
+
+    expectParity(zdefocus, "traced, pupil phase, depth step");
 }
 
 TEST_F(NativeZDefocusGpuTest, DistanceUnitsMatchTheCpu)

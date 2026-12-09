@@ -3,26 +3,38 @@ import edgesample;
 // ZDefocus's passes, after the workers of Engine/Nodes/Filter/ZDefocus.cpp and the block-prefix
 // gather of Kernels/defocus.slang. The work buffer covers the CPU's scratch rect, the domain of
 // domWidth x domHeight pixels from (domX1, domY1):
-// - at 0, the boosted source, `channels` floats per pixel;
-// - from cocOffset, per pixel, its nearer slice and the weight of the next one;
+// - at 0, kTableFloats per slice: whether any pixel places a sample in it, its kOpens, kCloses and
+//   kFills bits, the farthest slice of its occlusion group, and for a group's farthest slice the
+//   group's nearest; then from accOffset, per output pixel, the groups composited so far and their
+//   coverage, one per channel group. The recording zeroes both before the first pass;
+// - from kMetaSlot, the boosted source, `channels` floats per pixel;
+// - from sampleOffset, per pixel, kSampleFloats: its own tent between two slices, its circle of
+//   confusion, whether it is on a depth edge, and with an edge split its front and back tents and
+//   their weights;
+// - from kMetaColours under Unmix, per pixel, its front then its back colour, boosted and per unit
+//   of their weights;
+// - from kMetaFlood with Fill Behind, the jump flood's two buffers of seed indices, then from
+//   kMetaFill each pixel's seed and its scale, and from kMetaBox each row's first and last pixel
+//   the fill may reach, then the holes' bounds;
 // - from localOffset, per channel and row, domWidth + 1 block prefixes of the current slice's
 //   layer, its weights being channel `channels`;
 // - from totalOffset, per channel and row, nBlocks block totals;
-// - from accOffset, per output pixel, the layers composited so far and their coverage, one per
-//   channel group.
+// - from kMetaGroupAcc, per output pixel, the sums of the open occlusion group's slices.
+// Slice and pixel indices are held as floats, exact below 2^24.
 //
 // metaBuf holds, as uints, the depth image's valid bounds, the depth-of-field model, the channel
-// groups, the slices' circles of confusion and, from runOffset, every slice's kernel runs, four
-// uints each: dy, dx0, length and the weight's bits. With kLens, runOffset is instead the slice's
-// cell table, two uints per kernel by group, cell row and cell column: the index of its first
-// run's first uint and its run count; the cell column of each output column and the cell row of
-// each output row are from kMetaColumnMap and kMetaRowMap, when there are more than one, and
-// from kMetaSharp, per slice, a bit per group whose kernel leaves its channels sharp. With kBlend
-// as well, a traced lens's: eight uints per kernel, the two and its centre (x, y as float bits,
-// loX, hiX, loY, hiY), the cell table holding a ring of cells around the output's, and three
-// uints per output column and row in the maps, appendLensBlendMaps()'s. The model works in float where the CPU works in double, and the
-// slices are laid over each other in order, so that a pixel's result depends on the rounding of
-// every layer before it.
+// groups, the work buffer's offsets, the slices' circles of confusion and, from runOffset, every
+// slice's kernel runs, four uints each: dy, dx0, length and the weight's bits. With kLens,
+// runOffset is instead the slice's cell table, two uints per kernel by group, cell row and cell
+// column: the index of its first run's first uint and its run count; the cell column of each
+// output column and the cell row of each output row are from kMetaColumnMap and kMetaRowMap, when
+// there are more than one, and from kMetaSharp, per slice, a bit per group whose kernel leaves its
+// channels sharp. With kBlend as well, a traced lens's: eight uints per kernel, the two and its
+// centre (x, y as float bits, loX, hiX, loY, hiY), the cell table holding a ring of cells around
+// the output's, and three uints per output column and row in the maps, appendLensBlendMaps()'s.
+// The model works in float where the CPU works in double, but for the edge split's and the fill's
+// thresholds, which compare exact differences, and the slices are laid over each other in order,
+// so that a pixel's result depends on the rounding of every layer before it.
 //
 // ZDefocusGpuParams in Engine/Nodes/Filter/ZDefocus.cpp mirrors ZDefocusParams.
 
@@ -41,10 +53,11 @@ struct ZDefocusParams
     uint domHeight;
     uint channels;
     uint nBlocks;
-    uint cocOffset;
+    uint sampleOffset;
     uint localOffset;
     uint totalOffset;
     uint accOffset;
+    // The flood passes' step: its entry in metaBuf.
     uint runOffset;
     uint runCount;
     uint slice;
@@ -74,7 +87,6 @@ struct ZDefocusParams
 static const uint kBlock = 256;
 static const uint kBoost = 1;
 static const uint kSharp = 2;
-static const uint kFirst = 4;
 static const uint kInverseDistance = 8;
 static const uint kHasDepth = 16;
 static const uint kLens = 32;
@@ -82,6 +94,9 @@ static const uint kEdgeBlackFlag = 64;
 static const uint kSlicesOutput = 128;
 static const uint kBlend = 256;
 static const uint kDepthAdjust = 512;
+static const uint kSnap = 1024;
+static const uint kUnmix = 2048;
+static const uint kFill = 4096;
 // Bits 16 to 23 of flags hold the depth image's component count, bits 24 to 31 the component read.
 static const uint kMetaDepthX1 = 0;
 static const uint kMetaDepthY1 = 1;
@@ -112,10 +127,45 @@ static const uint kMetaNearGain = 20;
 static const uint kMetaFarGain = 21;
 static const uint kMetaDepthGain = 22;
 static const uint kMetaDepthBias = 23;
-static const uint kMetaCentres = 24;
+static const uint kMetaSlot = 24;
+static const uint kMetaColours = 25;
+static const uint kMetaFlood = 26;
+static const uint kMetaFill = 27;
+static const uint kMetaBox = 28;
+static const uint kMetaGroupAcc = 29;
+// Per slice k, a row of (count + 31) / 32 uints: bit j of it is whether slice j, nearer, joins the
+// occlusion group k opens, groupBounds()'s test in double.
+static const uint kMetaJoins = 30;
+// Per slice, its signed blur radius in pixels as float bits, ZDefocusState::sliceSigned.
+static const uint kMetaSigned = 31;
+// The sum of the flood's jumps and its step count, then per step its jump and the sum of the jumps
+// after it.
+static const uint kMetaFloodSteps = 32;
+static const uint kMetaCentres = 33;
 // ZDefocusCocClass.
 static const uint kCocInfiniteFront = 0;
 static const uint kCocFinite = 1;
+static const uint kTableFloats = 4;
+static const uint kOpens = 1;
+static const uint kCloses = 2;
+static const uint kFills = 4;
+static const uint kSampleFloats = 11;
+static const uint kSampleSlice = 0;
+static const uint kSampleFrac = 1;
+static const uint kSampleCoc = 2;
+static const uint kSampleEdge = 3;
+static const uint kSampleSplit = 4;
+// The front tent's slice and fraction, then the back one's.
+static const uint kSampleFrontSlice = 5;
+// The front sample's weight, then the back one's.
+static const uint kSampleFrontWeight = 9;
+// ZDefocusEdgeSplit's and ZDefocusFill's constants.
+static const float kEdgeThreshold = 2.0;
+static const float kMinShare = 0.02;
+static const float kSeedWeight = 0.5;
+static const float kMinHole = 1e-3;
+static const float kMinParallax = 2.0;
+static const float kSlackPixels = 2.0;
 
 bool isFiniteValue(float v)
 {
@@ -329,8 +379,76 @@ float unboost(float v)
     return ((params.flags & kBoost) != 0u) ? unboostValue(v) : v;
 }
 
-// boostWorker() and the slices of renderOp(): the boosted source, and each pixel's nearer slice
-// and the weight of the next one, a tent between the two.
+// The source at domain pixel (x, y), clamped to the domain as the CPU's scratch planes are read,
+// unboosted; 0 past the channels.
+float4 sourcePixel(int x, int y)
+{
+    const int cx = params.domX1 + clamp(x, 0, int(params.domWidth) - 1);
+    const int cy = params.domY1 + clamp(y, 0, int(params.domHeight) - 1);
+    float4 v = float4(0.0, 0.0, 0.0, 0.0);
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < params.channels)
+            v[c] = sourceValue(cx, cy, c);
+    }
+    return v;
+}
+
+uint sliceCount()
+{
+    return metaBuf[kMetaSliceCount];
+}
+
+uint tableAt(uint k)
+{
+    return k * kTableFloats;
+}
+
+bool sliceUsed(uint k)
+{
+    return workBuf[tableAt(k)] != 0.0;
+}
+
+uint sliceBits(uint k)
+{
+    return uint(workBuf[tableAt(k) + 1]);
+}
+
+void setSliceBit(uint k, uint bit)
+{
+    workBuf[tableAt(k) + 1] = float(sliceBits(k) | bit);
+}
+
+uint sampleAt(uint pixel)
+{
+    return params.sampleOffset + pixel * kSampleFloats;
+}
+
+// The place lambda of renderOp(): the slice at or below coc and the weight of the next one, a tent
+// between the two, marking the slices it falls in used.
+float2 placeCoc(float coc)
+{
+    const uint count = sliceCount();
+    uint k = 0;
+    while (k < count && metaFloat(kMetaCentres + k) <= coc)
+        ++k;
+    float t = 0.0;
+    if (k >= count) {
+        k = count - 1;
+    } else if (k > 0) {
+        --k;
+        const float lo = metaFloat(kMetaCentres + k);
+        t = (coc - lo) / (metaFloat(kMetaCentres + k + 1) - lo);
+    }
+    if (t < 1.0)
+        workBuf[tableAt(k)] = 1.0;
+    if (t > 0.0 && k + 1 < count)
+        workBuf[tableAt(k + 1)] = 1.0;
+    return float2(float(k), t);
+}
+
+// boostWorker() and the slices of renderOp(): the boosted source, each pixel's circle of
+// confusion and, without an edge split, its slice.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void zdefocus_load(uint3 tid : SV_DispatchThreadID)
@@ -341,39 +459,733 @@ void zdefocus_load(uint3 tid : SV_DispatchThreadID)
     const uint pixel = tid.y * params.domWidth + tid.x;
     const int x = params.domX1 + int(tid.x);
     const int y = params.domY1 + int(tid.y);
-    for (uint c = 0; c < n && c < 4; ++c)
-        workBuf[pixel * n + c] = boost(sourceValue(x, y, c));
-
-    const float coc = pixelCircleOfConfusion(rawDepth(x, y));
-    const uint count = metaBuf[kMetaSliceCount];
-    uint k = 0;
-    while (k < count && metaFloat(kMetaCentres + k) <= coc)
-        ++k;
-    float t = 0.0;
-    if (k == 0) {
-        k = 0;
-    } else if (k >= count) {
-        k = count - 1;
-    } else {
-        --k;
-        const float lo = metaFloat(kMetaCentres + k);
-        t = (coc - lo) / (metaFloat(kMetaCentres + k + 1) - lo);
+    const uint slot = metaBuf[kMetaSlot] + pixel * n;
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < n)
+            workBuf[slot + c] = boost(sourceValue(x, y, c));
     }
-    workBuf[params.cocOffset + 2 * pixel] = float(k);
-    workBuf[params.cocOffset + 2 * pixel + 1] = t;
+    const float coc = pixelCircleOfConfusion(rawDepth(x, y));
+    const uint s = sampleAt(pixel);
+    workBuf[s + kSampleCoc] = coc;
+    workBuf[s + kSampleEdge] = 0.0;
+    workBuf[s + kSampleSplit] = 0.0;
+    if ((params.flags & (kSnap | kUnmix)) == 0u) {
+        const float2 placed = placeCoc(coc);
+        workBuf[s + kSampleSlice] = placed.x;
+        workBuf[s + kSampleFrac] = placed.y;
+    }
 }
 
-// The weight of params.slice at domain pixel (x, y).
+// The CPU's edge split compares circles of confusion in double, which a float difference of two
+// circles far apart rounds. These compare the exact differences instead: a float difference and
+// its rounding error, of the circles scaled by 1/8 so that one at FLT_MAX does not overflow. Two
+// rounded differences that differ order as the exact ones do, rounding being monotonic.
+float2 exactDifference(float a, float b)
+{
+    precise const float nb = -b;
+    precise const float s = a + nb;
+    precise const float av = s - nb;
+    precise const float bv = s - av;
+    precise const float e = (a - av) + (nb - bv);
+    return float2(s, e);
+}
+
+bool exactLessEqual(float2 x, float2 y)
+{
+    return (x.x != y.x) ? (x.x < y.x) : (x.y <= y.y);
+}
+
+float2 exactAbs(float2 d)
+{
+    return (d.x < 0.0) ? -d : d;
+}
+
+float eighth(float v)
+{
+    return v * 0.125;
+}
+
+// The circle of confusion of domain pixel (x, y), clamped to the domain.
+float domainCoc(int x, int y)
+{
+    const int cx = clamp(x, 0, int(params.domWidth) - 1);
+    const int cy = clamp(y, 0, int(params.domHeight) - 1);
+    return workBuf[sampleAt(uint(cy) * params.domWidth + uint(cx)) + kSampleCoc];
+}
+
+// ZDefocusEdgeSplit::range().
+float2 cocRange(int x, int y)
+{
+    float lo = domainCoc(x, y);
+    float hi = lo;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            const float c = domainCoc(x + dx, y + dy);
+            lo = min(lo, c);
+            hi = max(hi, c);
+        }
+    }
+    return float2(lo, hi);
+}
+
+// ZDefocusEdgeSplit::isEdge(): hi - lo past kEdgeThreshold.
+bool isDepthEdge(float2 range)
+{
+    return !exactLessEqual(exactDifference(eighth(range.y), eighth(range.x)), float2(eighth(kEdgeThreshold), 0.0));
+}
+
+// The first pass of splitEdges(): whether each pixel is on a depth edge, and its slice, under Snap
+// at the nearer end of its edge's range.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_edges(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= params.domWidth || tid.y >= params.domHeight)
+        return;
+    const int x = int(tid.x);
+    const int y = int(tid.y);
+    const uint s = sampleAt(tid.y * params.domWidth + tid.x);
+    const float own = workBuf[s + kSampleCoc];
+    const float2 range = cocRange(x, y);
+    const bool edge = isDepthEdge(range);
+    float coc = own;
+    if (edge && (params.flags & kSnap) != 0u) {
+        const float2 below = exactDifference(eighth(own), eighth(range.x));
+        const float2 above = exactDifference(eighth(range.y), eighth(own));
+        coc = exactLessEqual(below, above) ? range.x : range.y;
+    }
+    const float2 placed = placeCoc(coc);
+    workBuf[s + kSampleSlice] = placed.x;
+    workBuf[s + kSampleFrac] = placed.y;
+    workBuf[s + kSampleEdge] = edge ? 1.0 : 0.0;
+}
+
+// ZDefocusEdgeSplit::candidate()'s test of a neighbour's circle c against an end of the range:
+// within a quarter of the range of it.
+bool withinQuarter(float c, float end, float2 range)
+{
+    const float2 off = exactAbs(exactDifference(eighth(c), eighth(end)));
+    return exactLessEqual(off * 4.0, range);
+}
+
+// unmixWorker() and the second pass of splitEdges(): each edge pixel with neighbours at both ends
+// of its range placed at both, and split from the unboosted source between them, ZDefocusEdgeSplit's
+// unmix() and frontColour(); its front and back colours boosted per unit of their weights.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_unmix(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= params.domWidth || tid.y >= params.domHeight)
+        return;
+    const uint n = params.channels;
+    const uint pixel = tid.y * params.domWidth + tid.x;
+    const uint s = sampleAt(pixel);
+    if (workBuf[s + kSampleEdge] == 0.0)
+        return;
+    const int x = int(tid.x);
+    const int y = int(tid.y);
+    const int w = int(params.domWidth);
+    const int h = int(params.domHeight);
+    const float2 range = cocRange(x, y);
+    const float2 span = exactDifference(eighth(range.y), eighth(range.x));
+    uint frontMask = 0u;
+    uint backMask = 0u;
+    for (int pass = 0; pass < 2; ++pass) {
+        const int reach = 2 - pass;
+        if (frontMask == 0u || backMask == 0u) {
+            frontMask = 0u;
+            backMask = 0u;
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const int nx = x + dx;
+                    const int ny = y + dy;
+                    const bool inside = nx >= 0 && ny >= 0 && nx < w && ny < h;
+                    if (!inside || abs(dx) > reach || abs(dy) > reach || (dx == 0 && dy == 0))
+                        continue;
+                    const uint q = sampleAt(uint(ny) * params.domWidth + uint(nx));
+                    // Edge neighbours are themselves mixtures, which would pull both means together.
+                    if (pass == 0 && workBuf[q + kSampleEdge] != 0.0)
+                        continue;
+                    const float c = workBuf[q + kSampleCoc];
+                    const uint bit = 1u << uint((dy + 2) * 5 + (dx + 2));
+                    if (withinQuarter(c, range.x, span))
+                        frontMask |= bit;
+                    else if (withinQuarter(range.y, c, span))
+                        backMask |= bit;
+                }
+            }
+        }
+    }
+    if (frontMask != 0u && backMask != 0u) {
+        const float2 front = placeCoc(range.x);
+        const float2 back = placeCoc(range.y);
+        workBuf[s + kSampleFrontSlice] = front.x;
+        workBuf[s + kSampleFrontSlice + 1] = front.y;
+        workBuf[s + kSampleFrontSlice + 2] = back.x;
+        workBuf[s + kSampleFrontSlice + 3] = back.y;
+
+        float4 frontSum = float4(0.0, 0.0, 0.0, 0.0);
+        float4 backSum = float4(0.0, 0.0, 0.0, 0.0);
+        float frontCount = 0.0;
+        float backCount = 0.0;
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                const uint bit = 1u << uint((dy + 2) * 5 + (dx + 2));
+                const bool inFront = (frontMask & bit) != 0u;
+                if (inFront || (backMask & bit) != 0u) {
+                    const float4 v = sourcePixel(x + dx, y + dy);
+                    frontSum += inFront ? v : float4(0.0, 0.0, 0.0, 0.0);
+                    backSum += inFront ? float4(0.0, 0.0, 0.0, 0.0) : v;
+                    frontCount += inFront ? 1.0 : 0.0;
+                    backCount += inFront ? 0.0 : 1.0;
+                }
+            }
+        }
+        const float4 frontMean = frontSum / frontCount;
+        const float4 backMean = backSum / backCount;
+        const float4 own = sourcePixel(x, y);
+
+        bool finite = true;
+        float backMagnitude = 0.0;
+        float dd = 0.0;
+        float num = 0.0;
+        float magnitude = 1e-12;
+        [ForceUnroll]
+        for (uint c = 0; c < 4; ++c) {
+            if (c < n) {
+                finite = finite && isFiniteValue(frontMean[c]) && isFiniteValue(backMean[c]) && isFiniteValue(own[c]);
+                backMagnitude = max(backMagnitude, abs(backMean[c]));
+                const float d = frontMean[c] - backMean[c];
+                dd += d * d;
+                num += (own[c] - backMean[c]) * d;
+                magnitude += frontMean[c] * frontMean[c] + backMean[c] * backMean[c];
+            }
+        }
+        bool whole = !finite;
+        bool proportional = false;
+        float frontWeight = 0.0;
+        float backWeight = 0.0;
+        if (finite) {
+            if (backMagnitude < 1e-5) {
+                frontWeight = 1.0;
+            } else if (dd <= 1e-4 * magnitude) {
+                whole = true;
+            } else {
+                const float a = clamp(num / dd, 0.0, 1.0);
+                if (a > 1.0 - kMinShare) {
+                    frontWeight = 1.0;
+                } else if (a < kMinShare) {
+                    backWeight = 1.0;
+                } else {
+                    float backMax = 0.0;
+                    float ownMax = 0.0;
+                    [ForceUnroll]
+                    for (uint c = 0; c < 4; ++c) {
+                        if (c < n) {
+                            const float b = own[c] - a * frontMean[c];
+                            proportional = proportional || (b < -1e-4 * (abs(own[c]) + 1e-3));
+                            backMax = max(backMax, abs(proportional ? (1.0 - a) * own[c] : b));
+                            ownMax = max(ownMax, abs(own[c]));
+                        }
+                    }
+                    frontWeight = a;
+                    // Nothing left behind: the pixel is a partly covering front sample alone.
+                    if (proportional || backMax > 1e-4 * ownMax)
+                        backWeight = 1.0 - a;
+                }
+            }
+        }
+        workBuf[s + kSampleSplit] = whole ? 0.0 : 1.0;
+        workBuf[s + kSampleFrontWeight] = frontWeight;
+        workBuf[s + kSampleFrontWeight + 1] = backWeight;
+        if (!whole) {
+            float4 frontColour = own;
+            bool mixed = proportional;
+            if (backWeight != 0.0) {
+                if (frontWeight == 0.0) {
+                    frontColour = float4(0.0, 0.0, 0.0, 0.0);
+                } else {
+                    [ForceUnroll]
+                    for (uint c = 0; c < 4; ++c) {
+                        if (c < n) {
+                            frontColour[c] = frontWeight * frontMean[c];
+                            mixed = mixed || (own[c] - frontColour[c] < -1e-4 * (abs(own[c]) + 1e-3));
+                        }
+                    }
+                    if (mixed)
+                        frontColour = frontWeight * own;
+                }
+            }
+            const uint colours = metaBuf[kMetaColours] + pixel * 2 * n;
+            [ForceUnroll]
+            for (uint c = 0; c < 4; ++c) {
+                if (c < n) {
+                    const float f = (frontWeight > 0.0) ? frontColour[c] / frontWeight : 0.0;
+                    const float b = (backWeight > 0.0) ? (own[c] - frontColour[c]) / backWeight : 0.0;
+                    workBuf[colours + c] = boost(f);
+                    workBuf[colours + n + c] = boost(b);
+                }
+            }
+        }
+    }
+}
+
+// ZDefocusState::sliceSigned.
+float signedRadius(uint k)
+{
+    return metaFloat(metaBuf[kMetaSigned] + k);
+}
+
+// ZDefocusState::tentRadius().
+float tentRadius(uint k, float frac)
+{
+    return (frac > 0.0 && k + 1 < sliceCount()) ? (1.0 - frac) * signedRadius(k) + frac * signedRadius(k + 1) : signedRadius(k);
+}
+
+// Whether slice j joins the occlusion group slice k opened, groupBounds()'s test.
+bool joinsGroup(uint k, uint j)
+{
+    const uint words = (sliceCount() + 31) / 32;
+    return ((metaBuf[metaBuf[kMetaJoins] + k * words + j / 32] >> (j % 32)) & 1u) != 0u;
+}
+
+// groupBounds() and setUpFill(), over the slices the placement found used: which open and close
+// their occlusion group, each one's farthest slice, each group's nearest, and which groups fill
+// the holes nearer ones leave, all but the nearest group.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void zdefocus_groups(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x != 0u)
+        return;
+    const int count = int(sliceCount());
+    int last = -1;
+    int first = -1;
+    for (int k = count - 1; k >= 0; --k) {
+        if (!sliceUsed(uint(k)))
+            continue;
+        if (last >= 0 && joinsGroup(uint(first), uint(k))) {
+            last = k;
+            continue;
+        }
+        if (last >= 0)
+            setSliceBit(uint(last), kCloses);
+        setSliceBit(uint(k), kOpens);
+        first = k;
+        last = k;
+    }
+    if (last >= 0)
+        setSliceBit(uint(last), kCloses);
+    int opener = -1;
+    int nearestUsed = count;
+    for (int k = count - 1; k >= 0; --k) {
+        if (!sliceUsed(uint(k)))
+            continue;
+        if ((sliceBits(uint(k)) & kOpens) != 0u)
+            opener = k;
+        workBuf[tableAt(uint(k)) + 2] = float(opener);
+        workBuf[tableAt(uint(opener)) + 3] = float(k);
+        nearestUsed = k;
+    }
+    for (int k = count - 1; k >= 0 && (params.flags & kFill) != 0u; --k) {
+        if (sliceUsed(uint(k)) && (sliceBits(uint(k)) & kOpens) != 0u && int(workBuf[tableAt(uint(k)) + 3]) > nearestUsed)
+            setSliceBit(uint(k), kFills);
+    }
+}
+
+// Whether params.slice's weights and colours take the fill of its occlusion group.
+bool sliceFills()
+{
+    if ((params.flags & kFill) == 0u)
+        return false;
+    const float opener = workBuf[tableAt(params.slice) + 2];
+    return opener >= 0.0 && (sliceBits(uint(opener)) & kFills) != 0u;
+}
+
+// ZDefocusState::weightAt(): slice k's weight among the samples of domain pixel `pixel`.
+float sampleWeight(uint pixel, uint k)
+{
+    const uint s = sampleAt(pixel);
+    float w = 0.0;
+    if (workBuf[s + kSampleSplit] != 0.0) {
+        [ForceUnroll]
+        for (uint side = 0; side < 2; ++side) {
+            const float weight = workBuf[s + kSampleFrontWeight + side];
+            const uint slice = uint(workBuf[s + kSampleFrontSlice + 2 * side]);
+            const float frac = workBuf[s + kSampleFrontSlice + 2 * side + 1];
+            if (weight > 0.0) {
+                if (slice == k)
+                    w += weight * (1.0 - frac);
+                if (slice + 1 == k)
+                    w += weight * frac;
+            }
+        }
+    } else {
+        const uint slice = uint(workBuf[s + kSampleSlice]);
+        const float frac = workBuf[s + kSampleFrac];
+        if (slice == k)
+            w += 1.0 - frac;
+        if (slice + 1 == k)
+            w += frac;
+    }
+    return w;
+}
+
+// `channels` floats of workBuf from `at`, 0 past them.
+float4 workColour(uint at)
+{
+    float4 v = float4(0.0, 0.0, 0.0, 0.0);
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < params.channels)
+            v[c] = workBuf[at + c];
+    }
+    return v;
+}
+
+// ZDefocusState::layerAt(): slice k's weight times colour among the samples of domain pixel
+// `pixel`, every channel.
+float4 sampleLayers(uint pixel, uint k)
+{
+    const uint n = params.channels;
+    const uint s = sampleAt(pixel);
+    float4 v = float4(0.0, 0.0, 0.0, 0.0);
+    if (workBuf[s + kSampleSplit] != 0.0) {
+        [ForceUnroll]
+        for (uint side = 0; side < 2; ++side) {
+            const float weight = workBuf[s + kSampleFrontWeight + side];
+            const uint slice = uint(workBuf[s + kSampleFrontSlice + 2 * side]);
+            const float frac = workBuf[s + kSampleFrontSlice + 2 * side + 1];
+            const float lower = weight * (1.0 - frac);
+            const float upper = weight * frac;
+            const bool adds = weight > 0.0 && ((slice == k && lower > 0.0) || (slice + 1 == k && upper > 0.0));
+            if (adds) {
+                const float4 colour = workColour(metaBuf[kMetaColours] + pixel * 2 * n + side * n);
+                if (slice == k && lower > 0.0)
+                    v += lower * colour;
+                if (slice + 1 == k && upper > 0.0)
+                    v += upper * colour;
+            }
+        }
+    } else {
+        const uint slice = uint(workBuf[s + kSampleSlice]);
+        const float frac = workBuf[s + kSampleFrac];
+        const float lower = 1.0 - frac;
+        const bool adds = (slice == k && lower > 0.0) || (slice + 1 == k && frac > 0.0);
+        if (adds) {
+            const float4 own = workColour(metaBuf[kMetaSlot] + pixel * n);
+            if (slice == k && lower > 0.0)
+                v += lower * own;
+            if (slice + 1 == k && frac > 0.0)
+                v += frac * own;
+        }
+    }
+    return v;
+}
+
+uint fillSeedAt(uint pixel)
+{
+    return metaBuf[kMetaFill] + pixel;
+}
+
+uint fillScaleAt(uint pixel)
+{
+    return metaBuf[kMetaFill] + params.domWidth * params.domHeight + pixel;
+}
+
+// ZDefocusState::weightRow(): params.slice's weight at domain pixel (x, y), its own and its fill's.
 float sliceWeight(uint x, uint y)
 {
     const uint pixel = y * params.domWidth + x;
-    const uint s = uint(workBuf[params.cocOffset + 2 * pixel]);
-    const float t = workBuf[params.cocOffset + 2 * pixel + 1];
-    if (s == params.slice)
-        return 1.0 - t;
-    if (s + 1 == params.slice)
-        return t;
-    return 0.0;
+    float w = sampleWeight(pixel, params.slice);
+    if (sliceFills()) {
+        const float seed = workBuf[fillSeedAt(pixel)];
+        if (seed >= 0.0)
+            w += workBuf[fillScaleAt(pixel)] * sampleWeight(uint(seed), params.slice);
+    }
+    return w;
+}
+
+// ZDefocusState::layerRow(): params.slice's weight times colour at domain pixel (x, y), every
+// channel, 0 where it is not finite.
+float4 sliceLayers(uint x, uint y)
+{
+    const uint pixel = y * params.domWidth + x;
+    float4 v = sampleLayers(pixel, params.slice);
+    if (sliceFills()) {
+        const float seed = workBuf[fillSeedAt(pixel)];
+        if (seed >= 0.0)
+            v += workBuf[fillScaleAt(pixel)] * sampleLayers(uint(seed), params.slice);
+    }
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (!isFiniteValue(v[c]))
+            v[c] = 0.0;
+    }
+    return v;
+}
+
+// ZDefocusState::groupCoverage()'s results.
+struct GroupCoverage {
+    float hole;
+    float weight;
+    float reach;
+    float seedHole;
+    float seedWeight;
+    float radius;
+};
+
+// ZDefocusState::addTent().
+void addTent(uint k, float frac, float w, uint nearest, uint farthest, inout float hole, inout float holeRadius, inout float weight)
+{
+    const float r = tentRadius(k, frac);
+    [ForceUnroll]
+    for (uint j = 0; j < 2; ++j) {
+        const uint kj = k + j;
+        const float wj = (j == 0u) ? w * (1.0 - frac) : w * frac;
+        if (wj > 0.0 && kj <= farthest) {
+            if (kj < nearest) {
+                hole += wj;
+                holeRadius += wj * r;
+            } else {
+                weight += wj;
+            }
+        }
+    }
+}
+
+// ZDefocusState::groupCoverage() at domain pixel `pixel`, for the occlusion group params.slice
+// opens.
+GroupCoverage groupCoverage(uint pixel)
+{
+    const uint farthest = params.slice;
+    const uint nearest = uint(workBuf[tableAt(farthest) + 3]);
+    const uint s = sampleAt(pixel);
+    const bool split = workBuf[s + kSampleSplit] != 0.0;
+    const uint slice = uint(workBuf[s + kSampleSlice]);
+    const float frac = workBuf[s + kSampleFrac];
+    float h = 0.0;
+    float hr = 0.0;
+    float w = 0.0;
+    if (split) {
+        [ForceUnroll]
+        for (uint side = 0; side < 2; ++side)
+            addTent(uint(workBuf[s + kSampleFrontSlice + 2 * side]), workBuf[s + kSampleFrontSlice + 2 * side + 1], workBuf[s + kSampleFrontWeight + side], nearest, farthest, h, hr, w);
+    } else {
+        addTent(slice, frac, 1.0, nearest, farthest, h, hr, w);
+    }
+    GroupCoverage result;
+    result.hole = min(1.0, h);
+    result.weight = w;
+    result.reach = (h > 0.0) ? hr / h : 0.0;
+    float ownHole = h;
+    float ownRadius = 0.0;
+    float ownWeight = w;
+    if (split) {
+        ownHole = 0.0;
+        ownWeight = 0.0;
+        addTent(slice, frac, 1.0, nearest, farthest, ownHole, ownRadius, ownWeight);
+    }
+    result.seedHole = min(1.0, ownHole);
+    // A split pixel's colours are estimates mixed across its edge, so it never seeds.
+    result.seedWeight = split ? 0.0 : ownWeight;
+    result.radius = tentRadius(slice, frac);
+    return result;
+}
+
+// Whether the fill of the occlusion group params.slice opens runs: the slice opens a group that
+// takes a fill, so with kFill.
+bool fillRuns()
+{
+    return (params.flags & kFill) != 0u && (sliceBits(params.slice) & kFills) != 0u;
+}
+
+uint floodStep(uint field)
+{
+    return metaBuf[metaBuf[kMetaFloodSteps] + field];
+}
+
+uint floodBuffer(uint b)
+{
+    return metaBuf[kMetaFlood] + b * params.domWidth * params.domHeight;
+}
+
+uint boxAt()
+{
+    return metaBuf[kMetaBox] + 2 * params.domHeight;
+}
+
+// Whether domain pixel (x, y) is within margin pixels of the bounds of the group's holes.
+bool nearHoles(int x, int y, int margin)
+{
+    const uint box = boxAt();
+    const int x1 = int(workBuf[box]);
+    const int y1 = int(workBuf[box + 1]);
+    const int x2 = int(workBuf[box + 2]);
+    const int y2 = int(workBuf[box + 3]);
+    return x1 < x2 && x >= x1 - margin && x < x2 + margin && y >= y1 - margin && y < y2 + margin;
+}
+
+// fillHoleWorker()'s holes, as fillRow() takes them: per row of the domain, the first and last
+// pixel whose fill amount is past kMinHole, -1 for none.
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void zdefocus_holes(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= params.domHeight || !fillRuns())
+        return;
+    const uint y = tid.x;
+    float first = -1.0;
+    float last = -1.0;
+    for (uint x = 0; x < params.domWidth; ++x) {
+        const GroupCoverage cover = groupCoverage(y * params.domWidth + x);
+        if (min(cover.hole, 1.0 - cover.weight) > kMinHole) {
+            if (first < 0.0)
+                first = float(x);
+            last = float(x);
+        }
+    }
+    workBuf[metaBuf[kMetaBox] + 2 * y] = first;
+    workBuf[metaBuf[kMetaBox] + 2 * y + 1] = last;
+}
+
+// The bounds of the rows' holes, x1, y1, x2 and y2, empty when there are none: the fill's passes
+// run within them and the flood's reach.
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void zdefocus_box(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x != 0u || !fillRuns())
+        return;
+    float x1 = 0.0;
+    float y1 = 0.0;
+    float x2 = 0.0;
+    float y2 = 0.0;
+    bool any = false;
+    for (uint y = 0; y < params.domHeight; ++y) {
+        const float first = workBuf[metaBuf[kMetaBox] + 2 * y];
+        const float last = workBuf[metaBuf[kMetaBox] + 2 * y + 1];
+        if (first >= 0.0) {
+            x1 = any ? min(x1, first) : first;
+            x2 = any ? max(x2, last + 1.0) : last + 1.0;
+            y1 = any ? y1 : float(y);
+            y2 = float(y) + 1.0;
+            any = true;
+        }
+    }
+    const uint box = boxAt();
+    workBuf[box] = x1;
+    workBuf[box + 1] = y1;
+    workBuf[box + 2] = x2;
+    workBuf[box + 3] = y2;
+}
+
+// ZDefocusFill::seedRow() into the first flood buffer, within the flood's reach of the holes.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_seed(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= params.domWidth || tid.y >= params.domHeight || !fillRuns())
+        return;
+    const int x = int(tid.x);
+    const int y = int(tid.y);
+    if (!nearHoles(x, y, int(floodStep(0))))
+        return;
+    const uint pixel = tid.y * params.domWidth + tid.x;
+    bool clear = groupCoverage(pixel).seedWeight >= kSeedWeight;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int nx = x + dx;
+            const int ny = y + dy;
+            if (clear && nx >= 0 && ny >= 0 && nx < int(params.domWidth) && ny < int(params.domHeight))
+                clear = !(groupCoverage(uint(ny) * params.domWidth + uint(nx)).seedHole > kMinHole);
+        }
+    }
+    workBuf[floodBuffer(0) + pixel] = clear ? float(pixel) : -1.0;
+}
+
+// The squared distance from domain pixel (x, y) to the pixel at index seed; below 2^32 in the
+// domains a fill records.
+uint seedDistance(int x, int y, uint seed)
+{
+    const int dx = int(seed % params.domWidth) - x;
+    const int dy = int(seed / params.domWidth) - y;
+    return uint(dx * dx) + uint(dy * dy);
+}
+
+// ZDefocusFill::floodRow() for the flood step at params.runOffset, within the reach of the holes
+// the steps after it leave.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_flood(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= params.domWidth || tid.y >= params.domHeight || !fillRuns())
+        return;
+    const uint i = params.runOffset;
+    const int step = int(floodStep(2 + 2 * i));
+    const int x = int(tid.x);
+    const int y = int(tid.y);
+    if (!nearHoles(x, y, int(floodStep(3 + 2 * i))))
+        return;
+    const uint from = floodBuffer(i % 2);
+    const uint pixel = tid.y * params.domWidth + tid.x;
+    float best = workBuf[from + pixel];
+    uint bestDistance = (best >= 0.0) ? seedDistance(x, y, uint(best)) : 0xffffffffu;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int nx = x + dx * step;
+            const int ny = y + dy * step;
+            if (nx >= 0 && ny >= 0 && nx < int(params.domWidth) && ny < int(params.domHeight)) {
+                const float seed = workBuf[from + uint(ny) * params.domWidth + uint(nx)];
+                if (seed >= 0.0) {
+                    const uint d = seedDistance(x, y, uint(seed));
+                    if (d < bestDistance || (d == bestDistance && seed < best)) {
+                        best = seed;
+                        bestDistance = d;
+                    }
+                }
+            }
+        }
+    }
+    workBuf[floodBuffer((i + 1) % 2) + pixel] = best;
+}
+
+// ZDefocusFill::occlusionReach().
+float occlusionReach(float occluderRadius, float seedRadius)
+{
+    const float parallax = abs(occluderRadius - seedRadius);
+    const float occluder = abs(occluderRadius);
+    return (parallax >= kMinParallax) ? min(parallax, occluder + min(occluder, abs(seedRadius))) + min(occluder, kSlackPixels) : -1.0;
+}
+
+// ZDefocusFill::fillRow(): each domain pixel's seed and scale, -1 and 0 away from the holes.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void zdefocus_fill(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= params.domWidth || tid.y >= params.domHeight || !fillRuns())
+        return;
+    const int x = int(tid.x);
+    const int y = int(tid.y);
+    const uint pixel = tid.y * params.domWidth + tid.x;
+    float seed = -1.0;
+    float scale = 0.0;
+    if (nearHoles(x, y, 0)) {
+        const GroupCoverage cover = groupCoverage(pixel);
+        const float amount = min(cover.hole, 1.0 - cover.weight);
+        const float s = workBuf[floodBuffer(floodStep(1) % 2) + pixel];
+        if (amount > kMinHole && s >= 0.0) {
+            const GroupCoverage at = groupCoverage(uint(s));
+            const float limit = occlusionReach(cover.reach, at.radius);
+            if (at.weight > 0.0 && limit >= 0.0 && float(seedDistance(x, y, uint(s))) <= limit * limit) {
+                seed = s;
+                scale = amount / at.weight;
+            }
+        }
+    }
+    workBuf[fillSeedAt(pixel)] = seed;
+    workBuf[fillScaleAt(pixel)] = scale;
 }
 
 uint localIndex(uint c, uint y, uint x)
@@ -386,32 +1198,44 @@ uint totalIndex(uint c, uint y, uint k)
     return params.totalOffset + (c * params.domHeight + y) * params.nBlocks + k;
 }
 
-// prefixWorker(): block tid.x of row tid.y of the slice's layer, the boosted source times the
-// slice's weights and, as channel `channels`, the weights. The last block also writes the
-// prefix at domWidth, 0 when it starts a block of its own.
+// prefixWorker(): block tid.x of row tid.y of the slice's layer, its weights times colours and,
+// as channel `channels`, its weights. The last block also writes the prefix at domWidth, 0 when it
+// starts a block of its own.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void zdefocus_blocks(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.nBlocks || tid.y >= params.domHeight)
+    if (tid.x >= params.nBlocks || tid.y >= params.domHeight || !sliceUsed(params.slice))
         return;
     const uint n = params.channels;
     const uint y = tid.y;
     const uint x0 = tid.x * kBlock;
     const uint x1 = min(x0 + kBlock, params.domWidth);
-    const bool last = (tid.x == params.nBlocks - 1);
-    for (uint c = 0; c <= n && c <= 4; ++c) {
-        float sum = 0.0;
-        for (uint x = x0; x < x1; ++x) {
-            workBuf[localIndex(c, y, x)] = sum;
-            const float w = sliceWeight(x, y);
-            const float v = (c == n) ? w : w * workBuf[(y * params.domWidth + x) * n + c];
-            if (isFiniteValue(v))
-                sum += v;
+    float4 sums = float4(0.0, 0.0, 0.0, 0.0);
+    float weights = 0.0;
+    for (uint x = x0; x < x1; ++x) {
+        const float4 v = sliceLayers(x, y);
+        const float w = sliceWeight(x, y);
+        [ForceUnroll]
+        for (uint c = 0; c < 4; ++c) {
+            if (c < n)
+                workBuf[localIndex(c, y, x)] = sums[c];
         }
-        workBuf[totalIndex(c, y, tid.x)] = sum;
-        if (last)
-            workBuf[localIndex(c, y, params.domWidth)] = ((params.domWidth % kBlock) == 0u) ? 0.0 : sum;
+        workBuf[localIndex(n, y, x)] = weights;
+        sums += v;
+        if (isFiniteValue(w))
+            weights += w;
+    }
+    const bool last = (tid.x == params.nBlocks - 1);
+    const bool aligned = (params.domWidth % kBlock) == 0u;
+    [ForceUnroll]
+    for (uint c = 0; c < 5; ++c) {
+        if (c <= n) {
+            const float sum = (c == n) ? weights : sums[min(c, 3u)];
+            workBuf[totalIndex(c, y, tid.x)] = sum;
+            if (last)
+                workBuf[localIndex(c, y, params.domWidth)] = aligned ? 0.0 : sum;
+        }
     }
 }
 
@@ -428,9 +1252,20 @@ float rangeSum(uint c, uint y, uint a, uint b)
     return sum + workBuf[localIndex(c, y, b)];
 }
 
-// Adds to layer, for the channels of mask, channel `channels` being the weights, the runs of
-// count from metaBuf[first] gathered at domain pixel (x, y).
-void gatherRuns(uint first, uint count, uint mask, int x, int y, inout float layer[5])
+// v with component i set to x, without indexing a vector by a variable.
+float4 withComponent(float4 v, uint i, float x)
+{
+    return float4((i == 0u) ? x : v.x, (i == 1u) ? x : v.y, (i == 2u) ? x : v.z, (i == 3u) ? x : v.w);
+}
+
+float componentOf(float4 v, uint i)
+{
+    return (i == 0u) ? v.x : ((i == 1u) ? v.y : ((i == 2u) ? v.z : v.w));
+}
+
+// Adds to colours and weight, for the channels of mask, channel `channels` being the weights, the
+// runs of count from metaBuf[first] gathered at domain pixel (x, y).
+void gatherRuns(uint first, uint count, uint mask, int x, int y, inout float4 colours, inout float weights)
 {
     const uint n = params.channels;
     const int w = int(params.domWidth);
@@ -458,14 +1293,19 @@ void gatherRuns(uint first, uint count, uint mask, int x, int y, inout float lay
         const float before = (stretch && start < 0) ? float(min(end, 0) - start) : 0.0;
         const float after = (stretch && end > w) ? float(end - max(start, w)) : 0.0;
         for (uint c = 0; c <= n && c <= 4; ++c) {
-            if ((mask & (1u << c)) == 0u)
-                continue;
-            if (a < b)
-                layer[c] += weight * rangeSum(c, uint(sy), uint(a), uint(b));
-            if (before > 0.0)
-                layer[c] += weight * (before * rangeSum(c, uint(sy), 0u, 1u));
-            if (after > 0.0)
-                layer[c] += weight * (after * rangeSum(c, uint(sy), uint(w - 1), uint(w)));
+            float add = 0.0;
+            if ((mask & (1u << c)) != 0u) {
+                if (a < b)
+                    add += weight * rangeSum(c, uint(sy), uint(a), uint(b));
+                if (before > 0.0)
+                    add += weight * (before * rangeSum(c, uint(sy), 0u, 1u));
+                if (after > 0.0)
+                    add += weight * (after * rangeSum(c, uint(sy), uint(w - 1), uint(w)));
+            }
+            if (c == n)
+                weights += add;
+            else
+                colours = withComponent(colours, c, componentOf(colours, c) + add);
         }
     }
 }
@@ -480,7 +1320,7 @@ int roundHalfAway(float v)
 // lensBlendGatherRow() at output pixel (ox, oy), domain pixel (x, y), for the channels of mask
 // with group g's kernels of the slice: the four cells around the pixel, each moved by whole pixels
 // to where the cells' centres interpolate to, weighted by the bands across the cells' edges.
-void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout float layer[5])
+void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout float4 colours, inout float weights)
 {
     const uint columns = metaBuf[kMetaCellColumns];
     const uint rows = metaBuf[kMetaCellRows];
@@ -495,6 +1335,7 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
     uint entries[4];
     float sx = 0.0;
     float sy = 0.0;
+    [ForceUnroll]
     for (uint q = 0; q < 4; ++q) {
         const uint a = q & 1u;
         const uint b = q >> 1;
@@ -512,90 +1353,108 @@ void blendGatherRuns(uint g, uint mask, uint ox, uint oy, int x, int y, inout fl
         const uint e = entries[q];
         const int moveX = clamp(roundHalfAway(sx - asfloat(metaBuf[e + 2])), int(metaBuf[e + 4]), int(metaBuf[e + 5]));
         const int moveY = clamp(roundHalfAway(sy - asfloat(metaBuf[e + 3])), int(metaBuf[e + 6]), int(metaBuf[e + 7]));
-        float part[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
-        gatherRuns(metaBuf[e], metaBuf[e + 1], mask, x - moveX, y - moveY, part);
-        for (uint c = 0; c < 5; ++c)
-            layer[c] += w * part[c];
+        float4 partColours = float4(0.0, 0.0, 0.0, 0.0);
+        float partWeights = 0.0;
+        gatherRuns(metaBuf[e], metaBuf[e + 1], mask, x - moveX, y - moveY, partColours, partWeights);
+        colours += w * partColours;
+        weights += w * partWeights;
     }
 }
 
-// compositeWorker() and lensCompositeWorker(): the slice's defocused layer over what the slices
-// behind it left, and its coverage over theirs, each channel group's on its own; with kSharp the
-// layer is its weighted source, as with kLens is that of each group the slice leaves sharp.
+// compositeWorker() and lensCompositeWorker(): the slice's defocused layer, and its coverage,
+// each channel group's on its own, added to its occlusion group; when the group closes, the group
+// laid over what the groups behind it left. With kSharp the layer is its weighted colours, as with
+// kLens is that of each group the slice leaves sharp. A slice no pixel falls in adds nothing.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.outWidth || tid.y >= params.outHeight)
+    if (tid.x >= params.outWidth || tid.y >= params.outHeight || !sliceUsed(params.slice))
         return;
     const uint n = params.channels;
     const uint groups = groupCount();
-    const uint acc = params.accOffset + (tid.y * params.outWidth + tid.x) * (n + groups);
+    const uint outPixel = (tid.y * params.outWidth + tid.x) * (n + groups);
+    const uint acc = params.accOffset + outPixel;
+    const uint sum = metaBuf[kMetaGroupAcc] + outPixel;
     const int x = params.outX1 + int(tid.x) - params.domX1;
     const int y = params.outY1 + int(tid.y) - params.domY1;
     const int w = int(params.domWidth);
     const int h = int(params.domHeight);
-    float layer[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
-    float cover[4] = { 0.0, 0.0, 0.0, 0.0 };
+    float4 colours = float4(0.0, 0.0, 0.0, 0.0);
+    float4 cover = float4(0.0, 0.0, 0.0, 0.0);
     if (x >= 0 && y >= 0 && x < w && y < h) {
-        const uint pixel = (uint(y) * params.domWidth + uint(x)) * n;
+        const uint sharp = ((params.flags & kLens) != 0u) ? metaBuf[metaBuf[kMetaSharp] + params.slice] : 0u;
+        float4 sharpColours = float4(0.0, 0.0, 0.0, 0.0);
+        float sharpWeight = 0.0;
+        if ((params.flags & kSharp) != 0u || sharp != 0u) {
+            sharpColours = sliceLayers(uint(x), uint(y));
+            sharpWeight = sliceWeight(uint(x), uint(y));
+        }
         if ((params.flags & kSharp) != 0u) {
-            const float weight = sliceWeight(uint(x), uint(y));
-            for (uint c = 0; c < n && c < 4; ++c) {
-                const float v = workBuf[pixel + c];
-                layer[c] = (weight > 0.0 && isfinite(v)) ? weight * v : 0.0;
-            }
-            for (uint g = 0; g < groups && g < 4; ++g)
-                cover[g] = weight;
+            colours = sharpColours;
+            cover = float4(sharpWeight, sharpWeight, sharpWeight, sharpWeight);
         } else if ((params.flags & kLens) != 0u) {
             const uint columns = metaBuf[kMetaCellColumns];
             const uint rows = metaBuf[kMetaCellRows];
             const uint col = (columns > 1u) ? metaBuf[metaBuf[kMetaColumnMap] + tid.x] : 0u;
             const uint row = (rows > 1u) ? metaBuf[metaBuf[kMetaRowMap] + tid.y] : 0u;
-            const uint sharp = metaBuf[metaBuf[kMetaSharp] + params.slice];
-            for (uint g = 0; g < groups && g < 4; ++g) {
+            for (uint g = 0; g < 4; ++g) {
                 uint mask = 0u;
-                for (uint c = 0; c < n && c < 4; ++c) {
-                    if (groupOf(c) == g)
+                [ForceUnroll]
+                for (uint c = 0; c < 4; ++c) {
+                    if (c < n && groupOf(c) == g)
                         mask |= 1u << c;
                 }
-                if ((sharp & (1u << g)) != 0u) {
-                    const float weight = sliceWeight(uint(x), uint(y));
-                    for (uint c = 0; c < n && c < 4; ++c) {
-                        if ((mask & (1u << c)) != 0u) {
-                            const float v = workBuf[pixel + c];
-                            layer[c] = (weight > 0.0 && isfinite(v)) ? weight * v : 0.0;
-                        }
-                    }
-                    cover[g] = weight;
-                    continue;
-                }
-                float part[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
-                if ((params.flags & kBlend) != 0u) {
-                    blendGatherRuns(g, mask | (1u << n), tid.x, tid.y, x, y, part);
-                } else {
+                float4 partColours = float4(0.0, 0.0, 0.0, 0.0);
+                float partWeights = 0.0;
+                const bool blurs = g < groups && (sharp & (1u << g)) == 0u;
+                if (blurs && (params.flags & kBlend) != 0u) {
+                    blendGatherRuns(g, mask | (1u << n), tid.x, tid.y, x, y, partColours, partWeights);
+                } else if (blurs) {
                     const uint entry = params.runOffset + 2 * ((g * rows + row) * columns + col);
-                    gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, part);
+                    gatherRuns(metaBuf[entry], metaBuf[entry + 1], mask | (1u << n), x, y, partColours, partWeights);
                 }
-                for (uint c = 0; c < n && c < 4; ++c) {
+                [ForceUnroll]
+                for (uint c = 0; c < 4; ++c) {
                     if ((mask & (1u << c)) != 0u)
-                        layer[c] = part[c];
+                        colours[c] = blurs ? partColours[c] : sharpColours[c];
                 }
-                cover[g] = part[n];
+                const float groupCover = blurs ? partWeights : sharpWeight;
+                if (g < groups)
+                    cover = withComponent(cover, g, groupCover);
             }
         } else {
-            gatherRuns(params.runOffset, params.runCount, 31u, x, y, layer);
-            cover[0] = layer[n];
+            gatherRuns(params.runOffset, params.runCount, 31u, x, y, colours, cover.x);
         }
     }
-    const bool first = (params.flags & kFirst) != 0u;
-    for (uint c = 0; c < n && c < 4; ++c) {
-        const float behind = first ? 0.0 : workBuf[acc + c];
-        workBuf[acc + c] = layer[c] + max(0.0, 1.0 - cover[groupOf(c)]) * behind;
+    const uint bits = sliceBits(params.slice);
+    const bool opens = (bits & kOpens) != 0u;
+    const bool closes = (bits & kCloses) != 0u;
+    // addToGroup() and layGroup(): the coverages first, which lay the colours.
+    float4 alpha = cover;
+    [ForceUnroll]
+    for (uint g = 0; g < 4; ++g) {
+        if (g < groups && !(opens && closes)) {
+            alpha[g] = opens ? cover[g] : workBuf[sum + n + g] + cover[g];
+            workBuf[sum + n + g] = alpha[g];
+        }
     }
-    for (uint g = 0; g < groups && g < 4; ++g) {
-        const float behind = first ? 0.0 : workBuf[acc + n + g];
-        workBuf[acc + n + g] = cover[g] + max(0.0, 1.0 - cover[g]) * behind;
+    [ForceUnroll]
+    for (uint c = 0; c < 4; ++c) {
+        if (c < n) {
+            float colour = colours[c];
+            if (!(opens && closes)) {
+                colour = opens ? colours[c] : workBuf[sum + c] + colours[c];
+                workBuf[sum + c] = colour;
+            }
+            if (closes)
+                workBuf[acc + c] = colour + max(0.0, 1.0 - componentOf(alpha, groupOf(c))) * workBuf[acc + c];
+        }
+    }
+    [ForceUnroll]
+    for (uint g = 0; g < 4; ++g) {
+        if (g < groups && closes)
+            workBuf[acc + n + g] = alpha[g] + max(0.0, 1.0 - alpha[g]) * workBuf[acc + n + g];
     }
 }
 

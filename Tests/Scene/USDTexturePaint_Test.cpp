@@ -7794,6 +7794,8 @@ protected:
         ASSERT_TRUE(view != nullptr);
         double u = kRedU + 0.01 * index;
         const double v = 0.45 + 0.01 * index;
+        // Multi-Stroke, on by default, would add this pen stroke to the last one's item.
+        scene.effect->getPaintInteract()->onBreakMultiStrokeTriggered();
         ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, u, v, 1., 1., scene.time)) << "stroke " << index;
         for (int motion = 0; motion < 3; ++motion) {
             u += 0.02;

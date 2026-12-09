@@ -265,6 +265,17 @@ relPathsOfKind(const std::vector<AssetGalleryScan::AssetEntry>& entries,
 
     return paths;
 }
+
+// How buildDifferingPrimsGraph() lays the geometry out and matches the looks onto it.
+struct DifferingPrims {
+    const char* boxPrefix = "/box";
+    const char* spherePrefix = "/sphere";
+    // Empty keeps the default pattern.
+    const char* pattern = "/ASSET/geo/*";
+    const char* matchBy = "path";
+    // The geometry on the Proxy input too, the meshes looked for under /ASSET/geo/render.
+    bool proxy = false;
+};
 } // anonymous namespace
 
 class ComponentBuilderTest
@@ -521,17 +532,6 @@ protected:
 
         return bake;
     }
-
-    // How buildDifferingPrimsGraph() lays the geometry out and matches the looks onto it.
-    struct DifferingPrims {
-        const char* boxPrefix = "/box";
-        const char* spherePrefix = "/sphere";
-        // Empty keeps the default pattern.
-        const char* pattern = "/ASSET/geo/*";
-        const char* matchBy = "path";
-        // The geometry on the Proxy input too, the meshes looked for under /ASSET/geo/render.
-        bool proxy = false;
-    };
 
     // buildPublishGraph() with the box and the sphere under the prefixes layout gives them, and
     // the looks baked from a lookdev scene of their own at /look, matched onto the geometry as

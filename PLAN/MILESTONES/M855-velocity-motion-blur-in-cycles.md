@@ -17,7 +17,7 @@ Epic: E9 - USD And 3D. Targets main.
 
 ## Tasks
 
-- [ ] M855.P1.T1 — Velocity motion resolving for HdCycles, with tests
+- [x] M855.P1.T1 — Velocity motion resolving for HdCycles, with tests
   - size: M
   - files: the Cycles render-delegate plugin registration in Engine/Nodes/Scene (find where Utility registers its scene-index plugin), `Tests/Scene/USDRenderCyclesMotion_Test.cpp`
   - verify: ctest `USDRenderCyclesMotion*`; a GUI or render check of a particle system with GeoTrail `v` rendered in Cycles with an open camera shutter.
@@ -25,3 +25,4 @@ Epic: E9 - USD And 3D. Targets main.
 ## Decisions
 
 - 2026-12-08 — Filed from the F19 motion-blur diagnosis; separate from F19 so F19 can ship (user: no more F19 UAT).
+- 2026-12-09 — Gate 48231209541 green (velocity tests ran); review round 1 (4 fixed, 1 declined); PR CI green; merged to main as 51dd802782 (#638).

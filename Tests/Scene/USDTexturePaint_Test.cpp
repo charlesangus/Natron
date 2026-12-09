@@ -7666,9 +7666,14 @@ TEST_F(USDTexturePaintTest, UndoAndRedoOfDirectStrokesRewriteTheStoredTexturesIn
 class USDTexturePaintSyncTest
     : public USDTexturePaintTest {
 protected:
+    // The project is reset while the device the jobs hold objects of still exists.
     virtual void TearDown() OVERRIDE
     {
         TexturePaintBase::setPenUpSyncDelayForTesting(0);
+        if (AppInstancePtr app = getApp()) {
+            app->getProject()->reset(false, true);
+        }
+        EXPECT_EQ(0, TexturePaintBase::getPenUpSyncJobCountForTesting()) << "a pen-up sync thread outlived its node";
         USDTexturePaintTest::TearDown();
     }
 
@@ -8086,14 +8091,45 @@ TEST_F(USDTexturePaintSyncTest, DeletingTheNodeDuringAPenUpSyncIsClean)
     ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
     expectSyncOwed(scene);
 
+    if (gpuActive()) {
+        EXPECT_EQ(1, TexturePaintBase::getPenUpSyncJobCountForTesting());
+    }
+
     const Clock::time_point start = Clock::now();
     scene.material->destroyNode(false, false);
     scene.paint->destroyNode(false, false);
     scene.effect = nullptr;
     scene.material.reset();
     scene.paint.reset();
+    EXPECT_TRUE(pumpUntil([]() { return TexturePaintBase::getPenUpSyncJobCountForTesting() == 0; }, 5000)) << "the deletion joined the sync";
+    EXPECT_LT(millisSince(start), 1000) << "the sync stopped rather than ran out its delay";
     pumpFor(500);
-    EXPECT_LT(millisSince(start), 5000) << "the sync stopped rather than ran out its delay";
+}
+
+TEST_F(USDTexturePaintSyncTest, ResettingTheProjectDuringAPenUpSyncIsClean)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Scene scene;
+    makeScene(dir, &scene);
+    ASSERT_FALSE(HasFatalFailure());
+
+    TexturePaintBase::setPenUpSyncDelayForTesting(10000);
+    stroke(scene, 0);
+    ASSERT_TRUE(pumpUntil([&]() { return landed(scene); }, 30000));
+    expectSyncOwed(scene);
+    if (gpuActive()) {
+        EXPECT_EQ(1, TexturePaintBase::getPenUpSyncJobCountForTesting());
+    }
+
+    scene.effect = nullptr;
+    scene.material.reset();
+    scene.paint.reset();
+    const Clock::time_point start = Clock::now();
+    getApp()->getProject()->reset(false, true);
+    EXPECT_LT(millisSince(start), 1000) << "the reset stopped the sync rather than waited out its delay";
+    EXPECT_EQ(0, TexturePaintBase::getPenUpSyncJobCountForTesting()) << "the reset joined the sync";
+    pumpFor(500);
 }
 
 namespace {

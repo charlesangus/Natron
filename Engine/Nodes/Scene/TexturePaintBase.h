@@ -968,6 +968,8 @@ public:
 
     // Holds each pen-up sync back for ms milliseconds before it starts; 0 for none. Any thread.
     static void setPenUpSyncDelayForTesting(int ms);
+    // The pen-up sync threads, of every node, started and not yet joined. Any thread.
+    static int getPenUpSyncJobCountForTesting() WARN_UNUSED_RETURN;
 
     /**
      * @brief Runs hook on the baker at the start of every Direct paint's work, before it paints; a
@@ -1470,9 +1472,11 @@ private:
     /**
      * @brief Starts a job, on a thread of its own, that lands direct's pen-up syncs, publishes the
      * pages they complete and rewrites the stored textures from them, frozen or, once
-     * commitStroke() thaws them, pinned. The baker.
+     * commitStroke() thaws them, pinned. None starts when a stop came after stops was read from
+     * _penUpSyncs. The node joins its jobs when they are done, at a blocking quitBackgroundWork()
+     * and when it is destroyed. The baker.
      **/
-    void startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& direct);
+    void startPenUpSync(const std::shared_ptr<USDTexturePaintDirect>& direct, quint64 stops);
     // Sets paintIdle now when nothing is left, without waiting for the poll. Main thread.
     void settlePaintIdle();
     // The catch-up scheduleDirectCatchUp() posted, now rather than when it is delivered. Main thread.
@@ -1569,7 +1573,7 @@ private:
     bool _paintIdlePollQueued = false;
     KnobBoolWPtr _paintSynced;
     bool _paintSyncedPollQueued = false;
-    // Shared with the pen-up sync jobs, which may outlive the node.
+    // Shared with the pen-up sync jobs and the bakes painting a pen-up.
     const std::shared_ptr<TexturePaintPenUpSyncs> _penUpSyncs;
     // The stroke commits when memory was last trimmed. Main thread.
     quint64 _trimmedCommits = 0;

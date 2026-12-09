@@ -2796,7 +2796,9 @@ TEST_F(ProjectMergeTest, KeepingANodeTheUpdateRemovesKeepsItWiredIn)
     saveChainTemplate(dir, removeBlur2, &v1, &v2);
     importChain(v1);
     const std::string key = project()->getTemplateImports().front().key;
-    setSize(nodeNamed("Blur2"), 7.);
+    // Left unedited: an edit here would make the removal a delete-modify conflict, which keeps
+    // Blur2 as it is without any pin.
+    const double size = blurSize(nodeNamed("Blur2"))->getValue(0);
     const std::string blur2Id = nodeNamed("Blur2")->getNodeId();
 
     const ProjectMerge::UpdatePreview preview = ProjectMerge::previewUpdate(project(), key, v2);
@@ -2816,7 +2818,7 @@ TEST_F(ProjectMergeTest, KeepingANodeTheUpdateRemovesKeepsItWiredIn)
     NodePtr blur2 = nodeNamed("Blur2");
     ASSERT_NE(blur2, nullptr);
     EXPECT_EQ(blur2->getNodeId(), blur2Id);
-    EXPECT_DOUBLE_EQ(blurSize(blur2)->getValue(0), 7.);
+    EXPECT_DOUBLE_EQ(blurSize(blur2)->getValue(0), size);
     EXPECT_EQ(blur2->getInput(0), nodeNamed("Blur1"));
     EXPECT_EQ(nodeNamed("Blur3")->getInput(0), blur2);
     blur2.reset();

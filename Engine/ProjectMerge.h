@@ -276,6 +276,9 @@ struct ChangeSummary {
     // members is listed as added, and a node of the version the artist deleted, which the update
     // leaves deleted, as removed. Empty outside an update preview.
     std::vector<NodeChange> kept;
+    // kept as the update preview found it, before recompare() dropped what the artist has since
+    // undone, so an undo of that brings it back; null outside an update preview.
+    std::shared_ptr<const std::vector<NodeChange>> keptFound;
     // The version kept is measured against, in the same form as other; null outside an update
     // preview.
     std::shared_ptr<const Serialization::ProjectSerialization> keptOther;
@@ -301,7 +304,10 @@ struct ChangeSummary {
  * @brief The comparison previous made, made again against the same other version, as after an edit
  * of the live project. A template version is matched with the live nodes again and filtered as the
  * first comparison filtered it, so a restored node is matched through its origin. It shares
- * previous's source, so a pick recorded against that source still finds it. An empty summary when
+ * previous's source, so a pick recorded against that source still finds it. In an update preview,
+ * a kept deletion the artist has restored, which restoreOperations() gives a fresh ID with the
+ * deleted node as its origin, is neither kept nor listed as a node the update removes, and comes
+ * back as kept when the restore is undone. An empty summary when
  * previous has no other version.
  **/
 ChangeSummary recompare(const ProjectPtr& project,

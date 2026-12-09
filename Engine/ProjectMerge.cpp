@@ -2565,6 +2565,7 @@ previewUpdate(const ProjectPtr& project,
     }
     preview.summary = compareSnapshots(project, prepared.after, true);
     preview.summary.kept = keptEdits(project, prepared);
+    preview.summary.keptFound = std::make_shared<const std::vector<NodeChange>>(preview.summary.kept);
     preview.summary.keptOther = std::make_shared<const Serialization::ProjectSerialization>(std::move(prepared.version));
     preview.summary.keptTemplateKey = templateKey;
     preview.conflicts = std::move(prepared.conflicts);
@@ -2992,6 +2993,41 @@ namespace {
     }
 } // anon namespace
 
+namespace {
+    // Whether the artist restored the node of keptOther with that ID, which a kept deletion names:
+    // restoreOperations() gives it a fresh ID with that ID as its origin, as it does its children.
+    // The live IDs of the node and its children are added to restored. The update merges such a
+    // node as the import's own again, so it is neither kept deleted nor removed by the update.
+    bool
+    restoredFromKept(const ProjectPtr& project,
+                     const ChangeSummary& summary,
+                     const std::string& nodeId,
+                     std::set<std::string>* restored)
+    {
+        const Serialization::NodeSerialization* node = summary.keptNode(nodeId);
+        if (!node || !project->findActiveNodeWithOrigin(summary.keptTemplateKey, nodeId)) {
+            return false;
+        }
+        std::vector<const Serialization::NodeSerialization*> below(1, node);
+        while (!below.empty()) {
+            const Serialization::NodeSerialization* next = below.back();
+            below.pop_back();
+            if (!next->id.empty()) {
+                if (const NodePtr live = project->findActiveNodeWithOrigin(summary.keptTemplateKey, next->id)) {
+                    restored->insert(live->getNodeId());
+                }
+            }
+            for (const Serialization::NodeSerializationPtr& child : next->children) {
+                if (child) {
+                    below.push_back(child.get());
+                }
+            }
+        }
+
+        return true;
+    }
+} // anon namespace
+
 ChangeSummary
 recompare(const ProjectPtr& project,
           const ChangeSummary& previous)
@@ -3010,11 +3046,22 @@ recompare(const ProjectPtr& project,
     summary.source = previous.source;
     summary.keptOther = previous.keptOther;
     summary.keptTemplateKey = previous.keptTemplateKey;
-    for (const NodeChange& change : previous.kept) {
+    summary.keptFound = previous.keptFound;
+    std::set<std::string> restored;
+    for (const NodeChange& change : previous.keptFound ? *previous.keptFound : previous.kept) {
         const bool live = static_cast<bool>(project->findNodeById(change.nodeId));
+        if ((change.kind == NodeChange::eRemoved) && !live && restoredFromKept(project, previous, change.nodeId, &restored)) {
+            continue;
+        }
         if (live == (change.kind != NodeChange::eRemoved)) {
             summary.kept.push_back(change);
         }
+    }
+    if (!restored.empty()) {
+        summary.nodes.erase(std::remove_if(summary.nodes.begin(), summary.nodes.end(), [&](const NodeChange& change) {
+                                return (change.kind == NodeChange::eAdded) && restored.count(change.nodeId);
+                            }),
+                            summary.nodes.end());
     }
 
     return summary;

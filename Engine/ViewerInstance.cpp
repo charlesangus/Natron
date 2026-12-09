@@ -82,6 +82,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -368,6 +369,9 @@ ViewerInstance::ViewerInstance(NodePtr node)
     _imp->staleNotifier = [this](bool stale) {
         QMetaObject::invokeMethod(this, [this, stale]() { Q_EMIT staleChanged(stale); }, Qt::QueuedConnection);
     };
+    _imp->progressNotifier = [this]() {
+        QMetaObject::invokeMethod(this, [this]() { Q_EMIT staleProgressed(); }, Qt::QueuedConnection);
+    };
     _imp->gpuPlacementPlanner = std::make_shared<GpuPlacementPlanner>(this);
 
     QObject::connect( this, SIGNAL(disconnectTextureRequest(int,bool)), this, SLOT(executeDisconnectTextureRequestOnMainThread(int,bool)) );
@@ -442,6 +446,47 @@ ViewerInstance::isAnyViewerConnected()
     }
 
     return false;
+}
+
+void
+ViewerInstance::appendViewersShowingBodyOf(const Node* end,
+                                           std::list<ViewerInstance*>* viewers)
+{
+    if (!end || !viewers) {
+        return;
+    }
+    std::vector<NodePtr> nodes;
+    {
+        QMutexLocker l(&liveViewersMutex);
+        nodes.reserve(liveViewers.size());
+        for (ViewerInstance* viewer : liveViewers) {
+            NodePtr node = viewer->getNode();
+            if (node) {
+                nodes.push_back(std::move(node));
+            }
+        }
+    }
+    for (const NodePtr& node : nodes) {
+        ViewerInstance* viewer = node->isEffectViewer();
+        if (!viewer || (std::find(viewers->begin(), viewers->end(), viewer) != viewers->end())) {
+            continue;
+        }
+        const int inputs = node->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            const NodePtr input = node->getInput(i);
+            if (!input) {
+                continue;
+            }
+            const std::vector<NodePtr> ends = LoopBlocks::enclosingEnds(input);
+            const bool inBody = std::any_of(ends.begin(), ends.end(), [end](const NodePtr& e) {
+                return e.get() == end;
+            });
+            if (inBody) {
+                viewers->push_back(viewer);
+                break;
+            }
+        }
+    }
 }
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
@@ -4685,7 +4730,11 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
     GeoDetailConstPtr detail;
     EffectInstance::RenderRoIRetCode code;
     try {
-        code = inArgs.activeInputToRender->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view), &detail, error);
+        // A node inside a loop block is shown as the block's preview iteration cooks it, from the
+        // state the block kept, rather than as a stream with no loop around it.
+        std::vector<std::shared_ptr<const void>> held;
+        const RenderContextPtr preview = sourceNode ? LoopBlocks::stateContextOf(sourceNode, inArgs.params->time, inArgs.params->view, &held) : RenderContextPtr();
+        code = inArgs.activeInputToRender->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view, false, preview), &detail, error);
     } catch (const std::exception& e) {
         code = EffectInstance::eRenderRoIRetCodeFailed;
         *error = e.what();
@@ -4711,7 +4760,10 @@ ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
         return false;
     }
 
-    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash);
+    layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, sourceNode, sourceHash);
+    *scene = ScenePayload().withGeometry(layer);
+
+    return true;
 } // ViewerInstance::evaluateGeometryInput
 
 bool
@@ -7976,7 +8028,7 @@ ViewerInstance::getShownGeometry(int textureIndex,
     std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
     const std::shared_ptr<GeoViewerLayer>& layer = _imp->geometryLayers[textureIndex];
     int served = 0;
-    if (!layer || !GeoViewerLayer::getServedFrame(layer->getIdentifier(), &served)) {
+    if (!layer || !layer->getServedFrame(&served)) {
         return false;
     }
     NodeWPtr source;

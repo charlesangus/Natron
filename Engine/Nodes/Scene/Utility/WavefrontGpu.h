@@ -193,6 +193,11 @@ public:
     // The batches since the executor was made recorded into the submission of the batches before them.
     std::size_t batchesJoined() const;
 
+    // The device bytes a ray of a batch of frame takes in the film's AOVs and deep bins, which sizes the batches of a
+    // frame that does not fit the device's memory at once.
+    std::uint64_t batchBytesPerRay(const WavefrontFrame& frame,
+                                   const WavefrontFilm& film) const;
+
     // The times since the executor was made that it checked the scene, its tables and its tracer before drawing:
     // once a render(), and once for all the passes of a renderPasses().
     std::size_t framesPrepared() const;
@@ -230,6 +235,7 @@ private:
     // render()'s work up to its first batch: the scene, its tables, the tracer and the frame's uploads.
     bool prepareFrame(const UtilityScene::Snapshot& snapshot,
                       const WavefrontFrame& frame,
+                      const WavefrontFilm& film,
                       const std::atomic<bool>& stop,
                       int threads);
 

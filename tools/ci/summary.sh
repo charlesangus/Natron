@@ -14,6 +14,7 @@
 # so every missing file is reported as "unknown" and the exit status is always 0.
 #
 # JOB_STATUS (the job's `job.status`), when set, is shown as the result.
+# SUMMARY_TITLE, when set, replaces the ctest subcommand's heading, e.g. to name a shard.
 set -u
 
 FAILED_CAP=50
@@ -116,7 +117,7 @@ cmd_ctest() {
         counts="$(counts_from_last_test "${temp}/LastTest.log")" || counts=""
     names="$(failed_names "${dir}")"
     {
-        printf '### Test · task-graph scheduler\n\n'
+        printf '### %s\n\n' "${SUMMARY_TITLE:-Test · task-graph scheduler}"
         status_line
         if [[ -n "${counts}" ]]; then
             read -r passed failed total <<<"${counts}"

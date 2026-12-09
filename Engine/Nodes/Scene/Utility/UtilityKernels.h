@@ -225,8 +225,13 @@ struct KernelShadeParams {
     // refraction.
     std::uint32_t bounce[4];
     // The camera rays aovOut holds, the light group planes after its AOVs, and the plane of what surfaces
-    // show themselves, or kKernelNoLightGroup.
+    // show themselves, or kKernelNoLightGroup. A nonzero fourth shades Project3D plates as a constant colour.
     std::uint32_t aovLayout[4];
+    // First nonzero for a deep frame, whose camera rays go on through the surfaces that do not end them; second
+    // nonzero when its bins hold opacity only, so that its rays sample no lights and bounce off nothing. A nonzero
+    // third adds two floats per camera ray after the light group planes: the primId and instanceId of the hit, as
+    // the bits of an int, which a deep frame's fragments take.
+    std::uint32_t deep[4];
 };
 
 static_assert(sizeof(KernelShadeParams) <= 128, "KernelShadeParams must fit the 128 bytes of push constants every device has");
@@ -244,6 +249,9 @@ const std::uint32_t kKernelAovUv = 9;
 const std::uint32_t kKernelAovSt = 10;
 const std::uint32_t kKernelAovMotionFwd = 11;
 const std::uint32_t kKernelAovMotionBwd = 12;
+// The ids, which only the fragments of a deep frame carry, as the bits of an int.
+const std::uint32_t kKernelAovPrimId = 13;
+const std::uint32_t kKernelAovInstanceId = 14;
 const std::uint32_t kKernelAovAlbedo = 15;
 const std::uint32_t kKernelAovCoverage = 16;
 const std::uint32_t kKernelAovPrimvar = 17;
@@ -274,7 +282,8 @@ const std::size_t kKernelShadowLobeWords = 8;
 inline std::size_t
 kernelDataAovComponents(std::uint32_t aov)
 {
-    if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage || ((kKernelCryptoAovs >> aov) & 1u)) {
+    if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage || aov == kKernelAovPrimId || aov == kKernelAovInstanceId
+        || ((kKernelCryptoAovs >> aov) & 1u)) {
         return 1;
     }
     if (aov == kKernelAovUv || aov == kKernelAovSt || aov == kKernelAovMotionFwd || aov == kKernelAovMotionBwd) {
@@ -345,6 +354,56 @@ struct KernelCryptomatteParams {
     std::uint32_t filmHeight;
     std::uint32_t slotCount;
     std::uint32_t padding;
+};
+
+// kHeaderFloats and kBaseFloats in Kernels/DeepBins.slang: the floats of a pixel's deep header and the base floats of
+// each of its bins, then the colour's three unless the bins are opacity-only, which the floats of the bound AOVs
+// follow, laid out as aovStart() in Kernels/AovData.slang does for one ray: the AOVs of
+// KernelDeepBinsParams::binAovs, then three floats for each light group.
+const std::uint32_t kKernelDeepHeaderFloats = 3;
+const std::uint32_t kKernelDeepBaseFloats = 5;
+const std::uint32_t kKernelDeepColorFloats = 3;
+// Where a bin keeps the sum of its fragments' weight times depth, their weight and weight times the alpha they show,
+// then weight times each channel of the colour they show, and where a pixel's header keeps the weight of all its
+// samples and its bins in use. What a fragment shows is scaled by the transmittance of its sample's fragments in
+// front of it, so the bins' sums add up to the pixel's flat colour and alpha.
+const std::uint32_t kKernelDeepZSum = 0;
+const std::uint32_t kKernelDeepWeightSum = 1;
+const std::uint32_t kKernelDeepAlpha = 2;
+const std::uint32_t kKernelDeepColor = 5;
+const std::uint32_t kKernelDeepPixelWeight = 0;
+const std::uint32_t kKernelDeepBinsUsed = 1;
+
+// Mirrors DeepBinsParams in Kernels/DeepBins.slang.
+struct KernelDeepBinsParams {
+    std::uint32_t count;
+    std::uint32_t bounce;
+    std::uint32_t continues;
+    std::uint32_t tileX;
+    std::uint32_t tileY;
+    std::uint32_t tileWidth;
+    std::uint32_t filmWidth;
+    std::uint32_t filmHeight;
+    std::uint32_t slotCount;
+    std::uint32_t sampleTag;
+    float mergeDistance;
+    // The AOVs aovOut holds, as KernelShadeParams::aovs does, and how many light group planes follow them; ids:
+    // nonzero when the primId and instanceId of each hit follow those; aovRays: the camera rays it holds.
+    std::uint32_t aovs;
+    std::uint32_t lightGroups;
+    std::uint32_t ids;
+    std::uint32_t aovRays;
+    // The AOVs each bin carries: those of aovs but the Cryptomatte ones, and the id bits when ids is set. Its floats
+    // follow the bin's base floats, binAovFloats of them with the light groups. closestAovs: of those,
+    // the ones whose value a merged bin takes from its heavier contributor rather than adding weighted.
+    std::uint32_t binAovs;
+    std::uint32_t closestAovs;
+    std::uint32_t binAovFloats;
+    // Nonzero when the batch's slots are its pixels and colorTotal, which the CPU entry point leaves unbound,
+    // takes each later bounce's colour, so that a bounce's colour is its own for the fragments.
+    std::uint32_t accumulate;
+    // The floats of colour each bin keeps: kKernelDeepColorFloats, or 0 for an opacity-only frame.
+    std::uint32_t colorFloats;
 };
 
 // Mirrors ResolveParams in Kernels/ResolveHits.slang.
@@ -646,6 +705,28 @@ void runCryptomatteKernel(const KernelCryptomatteParams& params,
                           const std::uint32_t* ids,
                           std::uint32_t* slotTable,
                           float* totals);
+
+/**
+ * @brief Runs the C++ build of DeepBins.slang over the params.count rays of one bounce of a deep frame, after the
+ * bounce was shaded: records each camera ray's hit as a fragment in the bins of its pixel, bins being
+ * params.slotCount bins of kKernelDeepBaseFloats + params.colorFloats + params.binAovFloats floats behind a kKernelDeepHeaderFloats header for every pixel of
+ * the film. nextPaths is read and written when params.continues is set. aovOut is the shading's, of aovOutFloats
+ * floats, whose lighting AOVs and light groups the kernel takes into the bins and clears. MT-safe for tiles that do
+ * not overlap.
+ **/
+void runDeepBinsKernel(const KernelDeepBinsParams& params,
+                       const float* rays,
+                       const float* hitSurface,
+                       const std::uint32_t* hitIds,
+                       const float* colorOut,
+                       const std::uint32_t* paths,
+                       const float* nextRays,
+                       std::uint32_t* nextPaths,
+                       const float* weights,
+                       const float* cameraRows,
+                       float* bins,
+                       float* aovOut,
+                       std::size_t aovOutFloats);
 
 NATRON_NAMESPACE_EXIT
 

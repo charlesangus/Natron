@@ -26,8 +26,10 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -141,6 +143,86 @@ protected:
         builtins->setTable(table);
     }
 };
+
+// Every string, file, path, integer and menu knob of either variables group expands as [name] in
+// a file path, a menu as its selected option's label.
+TEST_F(NativeReadPathVariableTest, TheVariablesOfEitherGroupExpandInAReadFilePath)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string root = dir.path().toStdString();
+    setProjectDirectory(root);
+
+    for (const KnobGroupPtr& group : { project()->getRFVGroup(), project()->getProjectVariablesGroup() }) {
+        ASSERT_TRUE(bool(group));
+        const std::string prefix = group->getName();
+        KnobStringPtr text = project()->createStringKnob(prefix + "String", "String");
+        KnobFilePtr file = project()->createFileKnob(prefix + "File", "File");
+        KnobPathPtr folder = project()->createPathKnob(prefix + "Path", "Path");
+        KnobIntPtr number = project()->createIntKnob(prefix + "Int", "Int", 1);
+        KnobChoicePtr menu = project()->createChoiceKnob(prefix + "Choice", "Choice");
+        ASSERT_TRUE(text && file && folder && number && menu);
+        for (const KnobIPtr& knob : std::vector<KnobIPtr> { text, file, folder, number, menu }) {
+            ASSERT_TRUE(group->addKnob(knob)) << knob->getName();
+        }
+        text->setValue(std::string("/plates/text"));
+        file->setValue(std::string("/plates/file"));
+        folder->setValue(std::string("/plates/folder"));
+        number->setValue(42);
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("first", "First", ""));
+        options.push_back(ChoiceOption("second", "Second", ""));
+        menu->populateChoices(options);
+        menu->setValue(1);
+        project()->recreateUserKnobs(true);
+
+        const std::vector<std::pair<std::string, std::string>> expected = {
+            { "[" + prefix + "String]/a.exr", "/plates/text/a.exr" },
+            { "[" + prefix + "File]/a.exr", "/plates/file/a.exr" },
+            { "[" + prefix + "Path]/a.exr", "/plates/folder/a.exr" },
+            { "[" + prefix + "Int]/a.exr", root + "/42/a.exr" },
+            { "[" + prefix + "Choice]/a.exr", root + "/Second/a.exr" },
+        };
+        for (const std::pair<std::string, std::string>& it : expected) {
+            NodePtr read = createRead(it.first);
+            ASSERT_TRUE(bool(read));
+            EXPECT_EQ(it.second, fileKnob(read)->getFileName(0, ViewIdx(0))) << it.first;
+        }
+    }
+}
+
+// A float or a checkbox has no one spelling a path could rely on: neither expands, in either
+// group, and its [name] stays as typed.
+TEST_F(NativeReadPathVariableTest, AFloatOrBoolVariableStaysUnexpanded)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string root = dir.path().toStdString();
+    setProjectDirectory(root);
+
+    for (const KnobGroupPtr& group : { project()->getRFVGroup(), project()->getProjectVariablesGroup() }) {
+        ASSERT_TRUE(bool(group));
+        const std::string prefix = group->getName();
+        KnobDoublePtr gain = project()->createDoubleKnob(prefix + "Float", "Float", 1);
+        KnobBoolPtr flag = project()->createBoolKnob(prefix + "Bool", "Bool");
+        ASSERT_TRUE(gain && flag);
+        ASSERT_TRUE(group->addKnob(gain));
+        ASSERT_TRUE(group->addKnob(flag));
+        gain->setValue(0.5);
+        flag->setValue(true);
+        project()->recreateUserKnobs(true);
+
+        std::map<std::string, std::string> env;
+        project()->getEnvironmentVariables(env);
+        EXPECT_EQ(0u, env.count(prefix + "Float"));
+        EXPECT_EQ(0u, env.count(prefix + "Bool"));
+        for (const std::string& name : { prefix + "Float", prefix + "Bool" }) {
+            NodePtr read = createRead("[" + name + "]/a.exr");
+            ASSERT_TRUE(bool(read));
+            EXPECT_EQ(root + "/[" + name + "]/a.exr", fileKnob(read)->getFileName(0, ViewIdx(0))) << name;
+        }
+    }
+}
 
 TEST_F(NativeReadPathVariableTest, ChangingTheProjectFolderRefreshesTheReadsReachingIt)
 {

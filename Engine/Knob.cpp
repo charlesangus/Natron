@@ -5670,6 +5670,11 @@ KnobHelper::setName(const std::string & name,
             KnobGroup* parent = dynamic_cast<KnobGroup*>(knob->getParentKnob().get());
             if (parent && parent->isRFVGroup() && knob->getHolder()) {
                 RFV::refreshDeclarationSnapshot(knob->getHolder());
+            } else if (Project* isProject = parent ? dynamic_cast<Project*>(knob->getHolder()) : nullptr) {
+                // A Project Variables knob expands in file paths under its name too.
+                if (isProject->getProjectVariablesGroup().get() == parent) {
+                    isProject->onPathVariableDeclarationsChanged();
+                }
             }
         }
     } invalidateOnExit = { this };

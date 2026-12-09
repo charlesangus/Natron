@@ -211,30 +211,30 @@ isProjectVariablesPageOrGroup(KnobHolder* holder,
     return project && project->isVariablesPageOrGroup(knob);
 }
 
-// The project's Variables group heads its page: the index on that page that follows the group,
-// counted without knob, or 0 for any other parent.
-int
-firstIndexBelowVariables(KnobHolder* holder,
-                         const KnobIPtr& parent,
-                         const KnobIPtr& knob)
+// Nothing sits on the project's Variables page outside its two groups: a place on that page, or
+// in the RFV group for a knob it refuses, maps into one of them (see
+// Project::variablesPageDestination()). Any other place is kept.
+KnobIPtr
+variablesDestination(const KnobIPtr& parent,
+                     const KnobIPtr& knob,
+                     int* index)
 {
-    Project* project = dynamic_cast<Project*>(holder);
-    KnobGroupPtr variables = project ? project->getRFVGroup() : KnobGroupPtr();
-    if (!parent || !variables || (knob == variables) || (variables->getParentKnob() != parent)) {
-        return 0;
+    Project* project = parent ? dynamic_cast<Project*>(parent->getHolder()) : nullptr;
+    if (!project || !project->isVariablesPageOrGroup(parent) || project->isVariablesPageOrGroup(knob)) {
+        return parent;
     }
-    std::vector<KnobIPtr> siblings = directChildren(parent);
-    siblings.erase(std::remove(siblings.begin(), siblings.end(), knob), siblings.end());
-    std::vector<KnobIPtr>::const_iterator found = std::find(siblings.begin(), siblings.end(), KnobIPtr(variables));
+    const KnobGroupPtr rfv = project->getRFVGroup();
+    const bool admitted = rfv && RFV::isAdmittedInRFVGroup(*rfv, knob);
 
-    return (found == siblings.end()) ? 0 : (int)std::distance(siblings.cbegin(), found) + 1;
+    return project->variablesPageDestination(parent, admitted, index);
 }
 
 bool
-insertInContainer(const KnobIPtr& parent,
+insertInContainer(const KnobIPtr& requestedParent,
                   const KnobIPtr& knob,
                   int index)
 {
+    const KnobIPtr parent = variablesDestination(requestedParent, knob, &index);
     KnobPage* parentPage = dynamic_cast<KnobPage*>(parent.get());
     if (parentPage && (knob->getParentKnob() != parent)) {
         // A page's list can still hold a knob that was in one of its groups, and
@@ -245,7 +245,6 @@ insertInContainer(const KnobIPtr& parent,
     if ((index < 0) || (index > (int)siblings.size())) {
         index = (int)siblings.size();
     }
-    index = std::max(index, firstIndexBelowVariables(parent->getHolder(), parent, knob));
     // The container's list holds knobs that are not its direct children, so the index is
     // translated to a position in that list.
     int position = INT_MAX;
@@ -296,12 +295,10 @@ destinationOf(KnobHolder* holder,
 
 // An index of -1 in the knob's own parent keeps it where it is.
 bool
-isPlacedAt(KnobHolder* holder,
+isPlacedIn(const KnobIPtr& parent,
            const KnobIPtr& knob,
-           const std::string& parentName,
            int index)
 {
-    const KnobIPtr parent = destinationOf(holder, parentName);
     if (!parent || (knob->getParentKnob() != parent)) {
         return false;
     }
@@ -311,6 +308,17 @@ isPlacedAt(KnobHolder* holder,
     return (index < 0) || (index == current) || ((index > last) && (current == last));
 }
 
+bool
+isPlacedAt(KnobHolder* holder,
+           const KnobIPtr& knob,
+           const std::string& parentName,
+           int index)
+{
+    const KnobIPtr parent = destinationOf(holder, parentName);
+
+    return isPlacedIn(variablesDestination(parent, knob, &index), knob, index);
+}
+
 // An empty parentName is the holder's User page, created when missing.
 bool
 placeKnob(KnobHolder* holder,
@@ -318,13 +326,11 @@ placeKnob(KnobHolder* holder,
           const std::string& parentName,
           int index)
 {
-    if (index >= 0) {
-        index = std::max(index, firstIndexBelowVariables(holder, destinationOf(holder, parentName), knob));
-    }
-    if (isPlacedAt(holder, knob, parentName, index)) {
+    KnobIPtr parent = parentName.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : findUserContainer(holder, parentName);
+    parent = variablesDestination(parent, knob, &index);
+    if (isPlacedIn(parent, knob, index)) {
         return true;
     }
-    KnobIPtr parent = parentName.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : findUserContainer(holder, parentName);
     if (!acceptsChild(parent, knob)) {
         return false;
     }
@@ -1115,7 +1121,7 @@ applySpecInPlace(KnobHolder* holder,
     return true;
 } // applySpecInPlace
 
-// A file path names a project path as text, so renaming a string variable of the project spells
+// A file path names a project path as text, so renaming a path variable of the project spells
 // the new name in the values that spelled the old one, undone in the same step as the rename. The
 // command goes to the recorder directly: a snapshot of the project's user knobs would not cover
 // the file paths of its nodes.
@@ -1126,9 +1132,9 @@ rewritePathVariableValues(KnobHolder* holder,
                           const UserKnobSpec& after)
 {
     Project* isProject = dynamic_cast<Project*>(holder);
-    KnobGroupPtr variables = isProject ? isProject->getRFVGroup() : KnobGroupPtr();
     AppInstancePtr app = holder->getApp();
-    if (!variables || !app || !dynamic_cast<KnobString*>(knob.get()) || (before.parentName != variables->getName()) || (knob->getParentKnob() != variables)) {
+    const KnobIPtr parent = knob->getParentKnob();
+    if (!isProject || !app || !parent || !isProject->isPathVariable(knob.get()) || (before.parentName != parent->getName())) {
         return;
     }
     std::shared_ptr<RewritePathVariableValuesCommand> command = std::make_shared<RewritePathVariableValuesCommand>(app->getProject(), before.name, after.name);
@@ -1454,7 +1460,8 @@ validateSpec(KnobHolder* holder,
         if (knob && isAncestorOrSelf(knob, parent)) {
             return "A group cannot be moved into itself.";
         }
-        if (knob && !isPlacedAt(holder, knob, spec.parentName, spec.index) && !acceptsChild(parent, knob)) {
+        int index = spec.index;
+        if (knob && !isPlacedAt(holder, knob, spec.parentName, spec.index) && !acceptsChild(variablesDestination(parent, knob, &index), knob)) {
             return "The parameter " + knob->getName() + " cannot be a child of " + spec.parentName + ".";
         }
     }
@@ -1618,10 +1625,6 @@ moveUserKnob(KnobHolder* holder,
              bool up)
 {
     if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isProjectVariablesPageOrGroup(holder, knob)) {
-        return false;
-    }
-    const int firstFree = firstIndexBelowVariables(holder, knob->getParentKnob(), knob);
-    if (up && (firstFree > 0) && (indexInParent(knob) <= firstFree)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Move parameter " + knob->getName(), false);

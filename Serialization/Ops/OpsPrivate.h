@@ -82,13 +82,14 @@ namespace OpsDetail {
     GroupKnobSerialization* findProjectVariablesGroup(ProjectSerialization* project);
 
     /**
-     * @brief The project's RFV group among its saved user pages, added on a new Variables page
-     * when none was saved.
+     * @brief The project's RFV group among its saved user pages, added with the Project Variables
+     * group on a new Variables page when none was saved.
      **/
     GroupKnobSerialization* getOrCreateProjectVariablesGroup(ProjectSerialization* project);
 
     /**
-     * @brief Removes the Variables page while it holds only its empty RFV group, as a save does.
+     * @brief Removes the Variables page while it holds only its empty RFV and Project Variables
+     * groups, as a save does.
      **/
     void dropEmptyProjectVariablesPage(ProjectSerialization* project);
 

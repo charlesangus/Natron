@@ -247,7 +247,7 @@ refreshDeclarationSnapshot(KnobHolder* holder)
         invalidateRenderContextReads();
         Project* isProject = dynamic_cast<Project*>(holder);
         if (isProject) {
-            isProject->onPathVariableDeclarationsChanged(previous);
+            isProject->onPathVariableDeclarationsChanged();
         }
     }
 }

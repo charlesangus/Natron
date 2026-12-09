@@ -1,10 +1,11 @@
 """A GUI test of the in-panel knob editor on the Project Settings panel: edit mode adds an Int
 "Shot Number" (script name shotNumber) from the palette on a user page, the project and a Blur's
 expression `root.shotNumber.get()` follow it, one Ctrl+Z removes an add, and a name clashing with a
-built-in project parameter shows the editor's inline error. The Variables tab is an ordinary user page
-in edit mode: with nothing selected an add declares a variable in the Variables group, an add next to
-a variable joins the group, a Button goes on the page below the group, and a drop below the group
-lands on the page. Renaming a path variable through the editor's name field rewrites a Write's file,
+built-in project parameter shows the editor's inline error. The Variables tab shows the Reverse-Flow
+Variables header, a divider and the Project Variables header, in that order: with nothing selected an
+add declares a reverse-flow variable, a Button aimed at that group lands in Project Variables, an add
+next to a Project Variables knob joins that group, and a drop at the bottom of the page lands in
+Project Variables. Renaming a path variable through the editor's name field rewrites a Write's file,
 and one Ctrl+Z restores the variable's name and the Write's file together.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
@@ -21,8 +22,8 @@ import guitest as gt
 from guitest import check
 import knob_edit_common as cm
 
-from PySide6.QtCore import QMetaObject, QPoint, QRect
-from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLabel, QLineEdit, QTabWidget
+from PySide6.QtCore import QMetaObject, QPoint
+from PySide6.QtWidgets import QAbstractButton, QApplication, QFrame, QLineEdit, QTabWidget
 import shiboken6
 
 PROJ = "project"
@@ -31,6 +32,10 @@ VARIABLES_TAB = "Variables"
 USER_TAB = "User"
 VARIABLES_PAGE = "rfvPage"
 VARIABLES_GROUP = "rfvVariables"
+VARIABLES_DIVIDER = "variablesDivider"
+PROJECT_VARIABLES_GROUP = "projectVariables"
+VARIABLES_HEADER = "Reverse-Flow Variables"
+PROJECT_VARIABLES_HEADER = "Project Variables"
 
 
 def project_panel():
@@ -103,25 +108,19 @@ def is_python_attribute(knob):
     return app is not None and getattr(app, knob, None) is not None
 
 
-def variables_frame():
+def global_top(widget):
+    return widget.mapToGlobal(QPoint(0, 0)).y()
+
+
+def divider_between(upper, lower):
+    """The visible horizontal line of the project panel lying between the two header widgets."""
     p = project_panel()
-    if p is None:
+    if p is None or upper is None or lower is None:
         return None
-    frames = [f for f in p.findChildren(QFrame, "RFVGroupFrame") if shiboken6.isValid(f) and f.isVisible()]
-    return frames[0] if len(frames) == 1 else None
-
-
-def row_of(frame, knob):
-    """The rectangle, in the frame's parent's coordinates, of the row showing knob's label."""
-    k = project_param(PROJ, knob)
-    host = frame.parentWidget()
-    if k is None or host is None:
-        return None
-    text = k.getLabel()
-    for w in host.findChildren(QLabel) + host.findChildren(QAbstractButton):
-        if shiboken6.isValid(w) and w.isVisible() and cm.plain_text(w.text()) == text:
-            row = w.parentWidget() if w.parentWidget() is not host else w
-            return QRect(row.mapTo(host, QPoint(0, 0)), row.size())
+    for f in p.findChildren(QFrame):
+        if shiboken6.isValid(f) and f.isVisible() and f.frameShape() == QFrame.HLine and \
+                global_top(upper) < global_top(f) < global_top(lower):
+            return f
     return None
 
 
@@ -163,7 +162,9 @@ def steps():
     yield ("sleep", 300)
     check(cm.overlay(PROJ) is not None, "the Variables page is editable in edit mode")
     check(not cm.select(PROJ, VARIABLES_PAGE), "the Variables page itself cannot be selected")
-    check(not cm.select(PROJ, VARIABLES_GROUP), "the Variables group itself cannot be selected")
+    check(not cm.select(PROJ, VARIABLES_GROUP), "the Reverse-Flow Variables group itself cannot be selected")
+    check(not cm.select(PROJ, PROJECT_VARIABLES_GROUP), "the Project Variables group itself cannot be selected")
+    check(not cm.select(PROJ, VARIABLES_DIVIDER), "the divider cannot be selected")
     check(not cm.selected(PROJ), "nothing is selected (%r)" % cm.selected(PROJ))
     gt.shot("m247_project_variables_edit_mode.png")
 
@@ -186,30 +187,32 @@ def steps():
     cm.add(PROJ, "Button")
     ok = yield ("until", lambda: project_param(PROJ, "button1") is not None, 5.0)
     gt.require(ok, "a Button was added next to a variable")
-    check(parent_of("button1") == VARIABLES_PAGE,
-          "a Button goes on the page, not in the group (parent %r)" % parent_of("button1"))
+    check(parent_of("button1") == PROJECT_VARIABLES_GROUP,
+          "a Button aimed at the Reverse-Flow Variables group lands in Project Variables (parent %r)" %
+          parent_of("button1"))
     gt.require(cm.select(PROJ, "button1"), "button1 is selected")
     cm.add(PROJ, "Bool")
     ok = yield ("until", lambda: project_param(PROJ, "bool1") is not None, 5.0)
-    gt.require(ok, "a Bool was added next to the page-level button")
-    check(parent_of("bool1") == VARIABLES_PAGE,
-          "an add next to a page-level knob is an ordinary knob (parent %r)" % parent_of("bool1"))
+    gt.require(ok, "a Bool was added next to button1")
+    check(parent_of("bool1") == PROJECT_VARIABLES_GROUP,
+          "an add next to a Project Variables knob joins that group (parent %r)" % parent_of("bool1"))
     page_children = cm.child_names(PROJ, VARIABLES_PAGE)
-    check(page_children[:1] == [VARIABLES_GROUP], "the Variables group stays first on its page (%r)" % page_children)
+    check(page_children == [VARIABLES_GROUP, VARIABLES_DIVIDER, PROJECT_VARIABLES_GROUP],
+          "the page holds the two groups with the divider between and nothing else (%r)" % page_children)
     check(cm.child_names(PROJ, VARIABLES_GROUP) == ["string1", "float1"],
-          "the group holds the two variables (%r)" % cm.child_names(PROJ, VARIABLES_GROUP))
+          "the Reverse-Flow Variables group holds the two variables (%r)" % cm.child_names(PROJ, VARIABLES_GROUP))
+    check(cm.child_names(PROJ, PROJECT_VARIABLES_GROUP) == ["button1", "bool1"],
+          "the Project Variables group holds button1 then bool1 (%r)" %
+          cm.child_names(PROJ, PROJECT_VARIABLES_GROUP))
     yield ("sleep", 300)
-    frame = variables_frame()
-    check(frame is not None, "the Variables group is drawn as one framed section")
-    if frame is not None:
-        inside = row_of(frame, "string1")
-        check(inside is not None and frame.geometry().contains(inside.center()) and
-              frame.geometry().top() <= inside.top() and inside.bottom() <= frame.geometry().bottom(),
-              "the variable's row lies inside the frame (%r in %r)" % (inside, frame.geometry()))
-        for knob in ("button1", "bool1"):
-            outside = row_of(frame, knob)
-            check(outside is not None and not frame.geometry().intersects(outside),
-                  "the ordinary knob %s lies outside the frame (%r, frame %r)" % (knob, outside, frame.geometry()))
+    rfv_header = cm.label_widget(PROJ, VARIABLES_HEADER)
+    pv_header = cm.label_widget(PROJ, PROJECT_VARIABLES_HEADER)
+    check(rfv_header is not None, "the Reverse-Flow Variables header is shown")
+    check(pv_header is not None, "the Project Variables header is shown")
+    if rfv_header is not None and pv_header is not None:
+        check(global_top(rfv_header) < global_top(pv_header),
+              "the Reverse-Flow Variables header is above the Project Variables header")
+        check(divider_between(rfv_header, pv_header) is not None, "a divider is drawn between the two headers")
     gt.shot("m247_project_variables_page.png")
 
     for knob in ("bool1", "button1", "float1", "string1"):
@@ -303,12 +306,13 @@ def steps():
     gt.require(ov is not None, "the Variables page has an edit overlay")
     accepted = cm.send_drop(ov, QPoint(ov.width() // 2, ov.height() - 4),
                             cm.mime_of(cm.EDITOR_MIME, cm.editor_payload(PROJ, "new", "Float")))
-    check(accepted, "a palette drop below the Variables group is accepted")
+    check(accepted, "a palette drop at the bottom of the Variables page is accepted")
     ok = yield ("until", lambda: project_param(PROJ, "float1") is not None, 5.0)
     gt.require(ok, "the drop added float1")
-    check(parent_of("float1") == VARIABLES_PAGE,
-          "a drop below the group is an ordinary knob on the page (parent %r)" % parent_of("float1"))
-    check(cm.child_names(PROJ, VARIABLES_PAGE)[:1] == [VARIABLES_GROUP], "the Variables group stays first")
+    check(parent_of("float1") == PROJECT_VARIABLES_GROUP,
+          "a drop at the bottom of the page lands in Project Variables (parent %r)" % parent_of("float1"))
+    check(cm.child_names(PROJ, VARIABLES_PAGE) == [VARIABLES_GROUP, VARIABLES_DIVIDER, PROJECT_VARIABLES_GROUP],
+          "the page keeps its two groups and the divider (%r)" % cm.child_names(PROJ, VARIABLES_PAGE))
     gt.require(cm.undo(), "undo")
     ok = yield ("until", lambda: project_param(PROJ, "float1") is None, 5.0)
     check(ok, "one Ctrl+Z removed the dropped knob")
@@ -325,7 +329,7 @@ def steps():
     gt.require(cm.commit_line(PROJ, "KnobEditPropertiesName", "shots"), "typed shots into the script name")
     ok = yield ("until", lambda: project_param(PROJ, "shots") is not None, 5.0)
     gt.require(ok, "the variable is now shots")
-    check(parent_of("shots") == VARIABLES_GROUP, "shots is in the Variables group")
+    check(parent_of("shots") == VARIABLES_GROUP, "shots is in the Reverse-Flow Variables group")
 
     shots = project_param(PROJ, "shots")
     shots.set("/tmp/m247_shots")

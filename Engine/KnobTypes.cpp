@@ -1938,6 +1938,10 @@ refreshRFVDeclarations(const KnobGroup& group)
         if (GraphEditRecorder::isActive() && dynamic_cast<Project*>(group.getHolder())) {
             GraphEditRecorder::onKnobListChanged(group.getHolder());
         }
+    } else if (Project* isProject = dynamic_cast<Project*>(group.getHolder())) {
+        if (isProject->getProjectVariablesGroup().get() == &group) {
+            isProject->onPathVariableDeclarationsChanged();
+        }
     }
 }
 } // anonymous namespace

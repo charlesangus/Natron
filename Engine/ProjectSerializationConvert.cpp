@@ -360,10 +360,19 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
     }
 
     userPagesToSerialization(&serialization->userPages);
-    // Every project has the Variables page and its group, so while they hold nothing the file
+    // Every project has the Variables page and its two groups, so while they hold nothing the file
     // leaves them out.
     serialization->userPages.remove_if([](const Serialization::GroupKnobSerialization& page) {
-        return (page.name == kProjectParamRFVPage) && (page.children.size() == 1) && page.children.front().isGroup && (page.children.front().group.name == kProjectParamRFVVariables) && page.children.front().group.children.empty();
+        if ((page.name != kProjectParamRFVPage) || (page.children.size() != 2)) {
+            return false;
+        }
+        for (const Serialization::GroupKnobChildSerialization& child : page.children) {
+            if (!child.isGroup || !child.group.children.empty() || ((child.group.name != kProjectParamRFVVariables) && (child.group.name != kProjectParamProjectVariables))) {
+                return false;
+            }
+        }
+
+        return true;
     });
     std::list<std::string> pagesOrder = getKnobPagesOrder(*this);
     if (pagesOrder != _imp->implicitPagesOrder(serialization->userPages)) {

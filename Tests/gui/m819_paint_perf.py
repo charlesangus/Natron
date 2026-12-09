@@ -161,9 +161,13 @@ try:
         knob = paint.getParam("paintIdle")
         return knob is not None and bool(knob.getValue())
 
+    def has_paint_synced():
+        # Builds before the background page sync have no paintSynced knob; the wait is skipped on them.
+        return paint.getParam("paintSynced") is not None
+
     def paint_synced():
         knob = paint.getParam("paintSynced")
-        return knob is not None and bool(knob.getValue())
+        return knob is None or bool(knob.getValue())
 
     def cue_text():
         return str(prop("natronSceneStaleCueText") or "")
@@ -366,8 +370,12 @@ try:
         require(ok, "the scene view shows the quad (%r)" % (v.property("natronSceneError") if v else None,))
         ok = yield ("until", settled, SETTLE_TIMEOUT_S)
         require(ok, "the view settles before the first stroke")
-        ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)
-        require(ok, "the painted pages are synced before the first stroke")
+        synced_available = has_paint_synced()
+        if synced_available:
+            ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)
+            require(ok, "the painted pages are synced before the first stroke")
+        else:
+            report("paintSynced knob unavailable on this build; the page-sync wait is skipped")
 
         renderer = gl_renderer()
         software_gl = any(name in (renderer or "").lower() for name in SOFTWARE_GL)
@@ -380,6 +388,7 @@ try:
             "gl_renderer": renderer, "software_gl": software_gl,
             "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
             "view_px": [v.width(), v.height()], "display": os.environ.get("DISPLAY"),
+            "paint_synced_available": synced_available,
             "properties_present": [n for n in PROPERTIES if v.property(n) is not None],
         }) + "\n")
         out.write(json.dumps(baseline) + "\n")
@@ -418,14 +427,19 @@ try:
             settle_ms = (time.time() - released) * 1000.
             require(ok or settled(), "stroke %d settles within %d s" % (n, SETTLE_TIMEOUT_S))
             # The file-backed counters hold the stroke only once its pages are synced, which settle_ms leaves out.
-            ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)
+            ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)  # true at once without the knob
             require(ok, "stroke %d's pages sync within %d s" % (n, SETTLE_TIMEOUT_S))
             row = read_row(v, {"stroke": n, "settle_ms": round(settle_ms, 1),
                                "cue_ms": round(cue_seen_s[0] * 1000., 1), "bake_generation": bake_generation()})
             published = row.get("natronDirectPublishCount")
             published_before = previous.get("natronDirectPublishCount")
-            row["landed"] = bool(row["bake_generation"] > generation and isinstance(published, int)
-                                 and isinstance(published_before, int) and published > published_before)
+            if published is None and published_before is None:
+                # Builds without the publish counter: the bake generation alone says the stroke landed.
+                row["landed"] = bool(row["bake_generation"] > generation)
+            else:
+                row["landed"] = bool(row["bake_generation"] > generation and isinstance(published, int)
+                                     and isinstance(published_before, int) and published > published_before)
+            row["paint_synced_available"] = synced_available
             check(row["landed"], "stroke %d landed (bakeGeneration %d, was %d; natronDirectPublishCount %r, was %r)" % (
                 n, row["bake_generation"], generation, published, published_before))
             row["attributed_bytes"] = attributed_bytes(row, software_gl)

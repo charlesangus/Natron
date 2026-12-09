@@ -36,6 +36,8 @@
 
 #include <QStringList>
 
+#include <pxr/usd/usdUtils/stitch.h>
+
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobFile.h"
@@ -147,7 +149,7 @@ bakeFromStage(const PXR_NS::UsdStageRefPtr& stage,
 
 typedef std::map<PXR_NS::SdfPath, std::map<PXR_NS::SdfPath, PXR_NS::SdfPathVector>> NamedMatches;
 
-// The Scene input as the targets are found on it: with one variant of the geo variant set
+// The Scene input as the targets are found on it: with one variant of the geometry variant set
 // selected, else as it is (an empty variant).
 struct TargetProbe {
     std::string variant;
@@ -168,41 +170,131 @@ withProbeSelection(const ScenePayload& payload,
     return probe.variant.empty() ? payload : SceneOps::appendLayer(payload, probe.selection, probe.selectionHash);
 }
 
+// The variant set the strongest geometry part on scene names, as USDComponentGeometryVariants
+// tags its layer, with the variants that layer authors on assetPath, sorted. False when no
+// geometry part names a variant set.
+bool
+taggedGeometryVariants(const ScenePayload& scene,
+                       const PXR_NS::SdfPath& assetPath,
+                       std::string* variantSet,
+                       std::vector<std::string>* variants)
+{
+    const std::vector<SceneLayerEntry> entries = SceneOps::getLayers(scene);
+
+    for (std::vector<SceneLayerEntry>::const_reverse_iterator it = entries.rbegin(); it != entries.rend(); ++it) {
+        if ((it->componentPart.part != SceneComponentPart::eComponentPartGeometry) || it->componentPart.variantSet.empty()) {
+            continue;
+        }
+        *variantSet = it->componentPart.variantSet;
+        variants->clear();
+        const PXR_NS::SdfPrimSpecHandle asset = it->layer ? it->layer->GetPrimAtPath(assetPath) : PXR_NS::SdfPrimSpecHandle();
+        if (asset) {
+            for (const auto& entry : asset->GetVariantSets()) {
+                const PXR_NS::SdfVariantSetSpecHandle set = entry.second;
+                if (!set || (set->GetName() != *variantSet)) {
+                    continue;
+                }
+                for (const PXR_NS::SdfVariantSpecHandle& variant : set->GetVariantList()) {
+                    variants->push_back(variant->GetName());
+                }
+            }
+        }
+        std::sort(variants->begin(), variants->end());
+        variants->erase(std::unique(variants->begin(), variants->end()), variants->end());
+
+        return true;
+    }
+
+    return false;
+}
+
+// A context layer that only selects a variant of variantSet on assetPath, such as the Working
+// Variant layer of USDComponentGeometryVariants. A probe's own selection is stronger, so leaving
+// it out composes the same stage, under a stack hash that does not follow the Working Variant.
+bool
+onlySelectsGeometry(const SceneLayerEntry& entry,
+                    const std::string& variantSet,
+                    const PXR_NS::SdfPath& assetPath)
+{
+    if (!entry.context || !entry.layer || (entry.layer->GetPseudoRoot()->GetNameChildren().size() != 1)) {
+        return false;
+    }
+    const PXR_NS::SdfPrimSpecHandle spec = entry.layer->GetPrimAtPath(assetPath);
+    if (!spec || !spec->GetNameChildren().empty() || !spec->GetProperties().empty() || !spec->GetVariantSets().empty()) {
+        return false;
+    }
+    for (const PXR_NS::TfToken& key : spec->ListInfoKeys()) {
+        if ((key != PXR_NS::SdfFieldKeys->Specifier) && (key != PXR_NS::SdfFieldKeys->VariantSelection)) {
+            return false;
+        }
+    }
+    const PXR_NS::SdfVariantSelectionProxy selections = spec->GetVariantSelections();
+    if (selections.size() == 0) {
+        return false;
+    }
+    for (const auto& selection : selections) {
+        if (selection.first != variantSet) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// scene without the layers selecting a variant of variantSet alone, scene itself when it has none.
+ScenePayload
+withoutGeometrySelection(const ScenePayload& scene,
+                         const std::string& variantSet,
+                         const PXR_NS::SdfPath& assetPath)
+{
+    if (variantSet.empty()) {
+        return scene;
+    }
+    const auto drop = [&variantSet, &assetPath](const SceneLayerEntry& entry) {
+        return onlySelectsGeometry(entry, variantSet, assetPath);
+    };
+    const std::vector<SceneLayerEntry> entries = SceneOps::getLayers(scene);
+    if (std::none_of(entries.begin(), entries.end(), drop)) {
+        return scene;
+    }
+
+    return SceneOps::stripEntries(scene, drop);
+}
+
 /**
  * mapping split into mappings whose targets do not nest, as remapLook() requires: targets found
- * with different geo variants selected can lie inside one another. The targets being in path
- * order, an outer target's group comes before an inner one's, so the inner copy lands over the
- * outer one rather than being replaced by it.
+ * with different geometry variants selected can lie inside one another. A target goes to the
+ * group of its depth among the targets enclosing it, so a group never holds two nested targets
+ * and the outermost targets all share the first group.
  **/
 std::vector<LookMapping>
 nestFreeGroups(const LookMapping& mapping)
 {
-    std::vector<LookMapping> groups;
+    PXR_NS::SdfPathVector targets = mapping.targets;
+    std::sort(targets.begin(), targets.end());
+    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
 
-    for (const PXR_NS::SdfPath& target : mapping.targets) {
-        std::size_t i = 0;
-        for (; i < groups.size(); ++i) {
-            bool nests = false;
-            for (const PXR_NS::SdfPath& other : groups[i].targets) {
-                if (target.HasPrefix(other) || other.HasPrefix(target)) {
-                    nests = true;
-                    break;
-                }
-            }
-            if (!nests) {
-                break;
-            }
+    std::vector<LookMapping> groups;
+    // In path order a target's descendants follow it directly, so the targets enclosing the
+    // current one are a chain ending at the last one pushed.
+    PXR_NS::SdfPathVector enclosing;
+    for (const PXR_NS::SdfPath& target : targets) {
+        while (!enclosing.empty() && !target.HasPrefix(enclosing.back())) {
+            enclosing.pop_back();
         }
-        if (i == groups.size()) {
-            LookMapping group = mapping;
-            group.targets.clear();
-            group.named.clear();
+        const std::size_t depth = enclosing.size();
+        enclosing.push_back(target);
+        if (depth == groups.size()) {
+            LookMapping group;
+            group.sourceRoot = mapping.sourceRoot;
+            group.materialsScope = mapping.materialsScope;
+            group.matchBy = mapping.matchBy;
             groups.push_back(group);
         }
-        groups[i].targets.push_back(target);
+        groups[depth].targets.push_back(target);
         const NamedMatches::const_iterator named = mapping.named.find(target);
         if (named != mapping.named.end()) {
-            groups[i].named[target] = named->second;
+            groups[depth].named[target] = named->second;
         }
     }
     if (groups.empty()) {
@@ -213,17 +305,115 @@ nestFreeGroups(const LookMapping& mapping)
 }
 
 bool
-remapGroups(const PXR_NS::SdfLayerHandle& look,
-            const std::vector<LookMapping>& groups,
-            const PXR_NS::SdfLayerHandle& out,
-            std::string* error,
-            const std::function<bool()>& aborted)
+isShadingPrim(const PXR_NS::SdfPrimSpecHandle& spec)
 {
-    for (const LookMapping& group : groups) {
-        if (!SceneLook::remapLook(look, group, out, nullptr, error, aborted)) {
+    static const PXR_NS::TfToken material("Material");
+    static const PXR_NS::TfToken nodeGraph("NodeGraph");
+    static const PXR_NS::TfToken shader("Shader");
+    const PXR_NS::TfToken& typeName = spec->GetTypeName();
+
+    return (typeName == material) || (typeName == nodeGraph) || (typeName == shader);
+}
+
+// The layer binds geometry every variant shares, so a prim the look defines at a target, or under
+// it or between it and assetPath, would be defined in the variants that lack it too: it becomes an
+// over without a type, which binds the prim where the Scene input defines it and is inert where it
+// does not. The shading prims and the materials scope stay defined.
+void
+overGeometry(const PXR_NS::SdfLayerHandle& out,
+             const LookMapping& mapping,
+             const PXR_NS::SdfPath& assetPath)
+{
+    const auto toOver = [&out, &mapping](const PXR_NS::SdfPath& path) {
+        const PXR_NS::SdfPrimSpecHandle spec = out->GetPrimAtPath(path);
+        if (!spec || (!mapping.materialsScope.IsEmpty() && path.HasPrefix(mapping.materialsScope)) || isShadingPrim(spec)) {
+            return PXR_NS::SdfPrimSpecHandle();
+        }
+        if (spec->GetSpecifier() == PXR_NS::SdfSpecifierDef) {
+            spec->SetSpecifier(PXR_NS::SdfSpecifierOver);
+            spec->ClearField(PXR_NS::SdfFieldKeys->TypeName);
+        }
+
+        return spec;
+    };
+    std::vector<PXR_NS::SdfPrimSpecHandle> pending;
+    for (const PXR_NS::SdfPath& target : mapping.targets) {
+        if (target.HasPrefix(assetPath)) {
+            for (PXR_NS::SdfPath ancestor = target.GetParentPath(); ancestor.HasPrefix(assetPath) && (ancestor != assetPath); ancestor = ancestor.GetParentPath()) {
+                toOver(ancestor);
+            }
+        }
+        if (target == assetPath) {
+            const PXR_NS::SdfPrimSpecHandle asset = out->GetPrimAtPath(target);
+            if (asset) {
+                for (const PXR_NS::SdfPrimSpecHandle& child : asset->GetNameChildren()) {
+                    pending.push_back(child);
+                }
+            }
+        } else {
+            pending.push_back(out->GetPrimAtPath(target));
+        }
+    }
+    while (!pending.empty()) {
+        const PXR_NS::SdfPrimSpecHandle next = pending.back();
+        pending.pop_back();
+        const PXR_NS::SdfPrimSpecHandle spec = next ? toOver(next->GetPath()) : PXR_NS::SdfPrimSpecHandle();
+        if (!spec) {
+            continue;
+        }
+        for (const PXR_NS::SdfPrimSpecHandle& child : spec->GetNameChildren()) {
+            pending.push_back(child);
+        }
+    }
+}
+
+// The look remapped onto every target of mapping in out, its geometry as overs (overGeometry()).
+bool
+remapAll(const PXR_NS::SdfLayerHandle& look,
+         const LookMapping& mapping,
+         const PXR_NS::SdfPath& assetPath,
+         const PXR_NS::SdfLayerHandle& out,
+         std::string* error,
+         const std::function<bool()>& aborted)
+{
+    const std::vector<LookMapping> groups = nestFreeGroups(mapping);
+
+    if (groups.size() == 1) {
+        if (!SceneLook::remapLook(look, groups.front(), out, nullptr, error, aborted)) {
+            return false;
+        }
+    } else {
+        // remapLook() replaces what a layer holds at a target, so each group is remapped into a
+        // layer of its own and the layers are stitched, the deepest strongest: where an outer
+        // target's copy and an inner one's author the same field the inner one wins, and the outer
+        // copy's other specs under the inner target are kept.
+        std::vector<PXR_NS::SdfLayerRefPtr> remapped;
+        for (const LookMapping& group : groups) {
+            const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("look-group");
+            if (!layer) {
+                *error = EffectInstance::tr("USD could not create a layer for the look.").toStdString();
+
+                return false;
+            }
+            layer->SetTimeCodesPerSecond(out->GetTimeCodesPerSecond());
+            if (!SceneLook::remapLook(look, group, layer, nullptr, error, aborted)) {
+                return false;
+            }
+            remapped.push_back(layer);
+        }
+        for (std::vector<PXR_NS::SdfLayerRefPtr>::const_reverse_iterator it = remapped.rbegin(); it != remapped.rend(); ++it) {
+            PXR_NS::UsdUtilsStitchLayers(out, *it);
+        }
+        // A path from a material into the geometry follows the first target, which the first
+        // group holds.
+        const PXR_NS::SdfPath& scope = mapping.materialsScope;
+        if (!scope.IsEmpty() && remapped.front()->GetPrimAtPath(scope) && !PXR_NS::SdfCopySpec(remapped.front(), scope, out, scope)) {
+            *error = EffectInstance::tr("USD could not copy the look's materials to %1.").arg(QString::fromStdString(scope.GetString())).toStdString();
+
             return false;
         }
     }
+    overGeometry(out, mapping, assetPath);
 
     return true;
 }
@@ -279,13 +469,15 @@ struct USDComponentMaterial::Memo {
     std::mutex mutex;
     U64 bakeKey = 0;
     BakedLook baked;
-    // The variants of the geo variant set on /ASSET, by a digest of the Scene input they were read from.
+    // The variants of the geo variant set on the composed /ASSET of a Scene input whose layers
+    // name no geometry variant set, by a digest of that input.
     U64 variantsKey = 0;
     std::vector<std::string> geoVariants;
     // What one composition of the Scene input the targets are found on keeps between evaluations.
     struct ProbeState {
         // The layer selecting the variant, kept so that the same stack hits the stage pool and the
         // pattern cache again.
+        std::string selectionSet;
         PXR_NS::SdfLayerRefPtr selection;
         U64 selectionHash = 0;
         std::shared_ptr<PrimPatternCache> matchCache;
@@ -366,7 +558,7 @@ USDComponentMaterial::initializeKnobs()
                              "such as /ASSET/geo//chair. Empty takes /ASSET/geo//<leaf>, where <leaf> is the last name of the "
                              "source root the look resolves to: a look baked at /chair lands on every prim named chair "
                              "under /ASSET/geo, such as /ASSET/geo/render/chair and /ASSET/geo/proxy/chair; a look whose "
-                             "source root is /ASSET lands on /ASSET. A match inside another match is dropped, so a "
+                             "source root is /ASSET lands on /ASSET. A match inside another match of the same geo variant is dropped, so a "
                              "/ASSET/geo/render/chair/chair under /ASSET/geo/render/chair gets the look only through its "
                              "parent. The look's materials land once directly under /ASSET/mtl, whatever the pattern "
                              "matches."));
@@ -543,11 +735,19 @@ USDComponentMaterial::mapSceneInputReach(int inputNb,
 bool
 USDComponentMaterial::findGeoVariants(const ScenePayload& upstream,
                                       const SceneEvaluationContext& context,
+                                      std::string* variantSet,
                                       std::vector<std::string>* variants,
                                       std::string* errorMessage)
 {
-    ContentHasher facts;
+    const PXR_NS::SdfPath assetPath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kComponentWorkingRoot));
 
+    if (taggedGeometryVariants(upstream, assetPath, variantSet, variants)) {
+        return true;
+    }
+    // A component read from a file carries no part tags: its geometry variants follow the
+    // component layout's set name.
+    *variantSet = kComponentGeometryVariantSet;
+    ContentHasher facts;
     facts.appendU64(upstream.getStackHash());
     facts.appendBool(context.includesEverything());
     if (!context.includesEverything()) {
@@ -572,11 +772,11 @@ USDComponentMaterial::findGeoVariants(const ScenePayload& upstream,
         return false;
     }
     variants->clear();
-    const PXR_NS::UsdPrim asset = stage->GetPrimAtPath(PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kComponentWorkingRoot)));
+    const PXR_NS::UsdPrim asset = stage->GetPrimAtPath(assetPath);
     if (asset) {
         const PXR_NS::UsdVariantSets sets = asset.GetVariantSets();
-        if (sets.HasVariantSet(kComponentGeometryVariantSet)) {
-            *variants = sets.GetVariantSet(kComponentGeometryVariantSet).GetVariantNames();
+        if (sets.HasVariantSet(*variantSet)) {
+            *variants = sets.GetVariantSet(*variantSet).GetVariantNames();
         }
     }
     lease.release();
@@ -732,20 +932,25 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
 
     // The targets: what the pattern matches in the Scene input, the component's geometry. With
     // geometry variants, the pattern is matched with each variant selected in turn, whichever one
-    // the viewer shows, and the look binds the union: a binding on a prim the selected variant
-    // lacks is inert.
+    // the viewer shows, and the look binds the union: its geometry is overs (overGeometry()), so a
+    // binding on a prim the selected variant lacks is inert.
     std::string pattern = _targetPattern.getExpression();
     if (PrimSelector::isBlank(pattern)) {
         pattern = (sourceRoot == assetPath) ? assetPath.GetString() : assetPath.AppendChild(PXR_NS::TfToken(kComponentGeometryScope)).GetString() + "//" + sourceRoot.GetName();
     }
     KnobChoicePtr matchByKnob = _matchBy.lock();
     const LookMatchEnum matchBy = (matchByKnob && (matchByKnob->getValue() == (int)eLookMatchName)) ? eLookMatchName : eLookMatchPath;
+    std::string geoSet;
     std::vector<std::string> geoVariants;
-    if (!findGeoVariants(upstream, args.context, &geoVariants, errorMessage)) {
+    if (!findGeoVariants(upstream, args.context, &geoSet, &geoVariants, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
+    if (geoVariants.empty()) {
+        geoSet.clear();
+    }
+    const ScenePayload probeBase = withoutGeometrySelection(upstream, geoSet, assetPath);
     const std::vector<std::string> probeNames = geoVariants.empty() ? std::vector<std::string>(1, std::string()) : geoVariants;
     std::vector<TargetProbe> probes;
     bool selectionFailed = false;
@@ -756,17 +961,18 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
             if (!state.matchCache) {
                 state.matchCache = std::make_shared<PrimPatternCache>();
             }
-            if (!name.empty() && !state.selection) {
+            if (!name.empty() && (!state.selection || (state.selectionSet != geoSet))) {
                 const PXR_NS::SdfLayerRefPtr selection = SceneOps::createNodeLayer(getScriptName_mt_safe() + "-" + name);
                 const PXR_NS::SdfPrimSpecHandle spec = selection ? PXR_NS::SdfCreatePrimInLayer(selection, assetPath) : PXR_NS::SdfPrimSpecHandle();
                 if (!spec) {
                     selectionFailed = true;
                     break;
                 }
-                spec->SetVariantSelection(kComponentGeometryVariantSet, name);
+                spec->SetVariantSelection(geoSet, name);
                 ContentHasher selectionFacts;
-                selectionFacts.appendString(kComponentGeometryVariantSet);
+                selectionFacts.appendString(geoSet);
                 selectionFacts.appendString(name);
+                state.selectionSet = geoSet;
                 state.selection = selection;
                 state.selectionHash = selectionFacts.finalize();
             }
@@ -775,7 +981,7 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
             probe.selection = state.selection;
             probe.selectionHash = state.selectionHash;
             probe.matchCache = state.matchCache;
-            probe.scene = withProbeSelection(upstream, probe);
+            probe.scene = withProbeSelection(probeBase, probe);
             probes.push_back(probe);
         }
         for (std::map<std::string, Memo::ProbeState>::iterator it = _memo->probes.begin(); it != _memo->probes.end();) {
@@ -908,7 +1114,6 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
         warnings += QString::fromStdString(SceneNodeAuthoring::describeNoMatch(pattern, unmatched, tr("the look's materials are added but bind nothing").toStdString()));
     }
     warnings += nameFindings.describe();
-    const std::vector<LookMapping> groups = nestFreeGroups(mapping);
 
     ContentHasher facts;
     facts.appendU64(bakeKey);
@@ -933,16 +1138,16 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
     }
     const U64 factsDigest = facts.finalize();
 
-    SceneLayerMemo::AuthorFunc author = [bakedLayer, groups, assetPath, variantSet, variantName, asVariant, abortedFunc](const SceneLayerEdit& edit,
-                                                                                                                         std::string* error) {
+    SceneLayerMemo::AuthorFunc author = [bakedLayer, mapping, assetPath, variantSet, variantName, asVariant, abortedFunc](const SceneLayerEdit& edit,
+                                                                                                                          std::string* error) {
         SceneNodeAuthoring::authorLayerMetadata(edit);
         if (!asVariant) {
-            if (!remapGroups(bakedLayer, groups, edit.layer, error, abortedFunc)) {
+            if (!remapAll(bakedLayer, mapping, assetPath, edit.layer, error, abortedFunc)) {
                 return false;
             }
         } else {
             const PXR_NS::SdfLayerRefPtr scratch = PXR_NS::SdfLayer::CreateAnonymous("look");
-            if (!scratch || !remapGroups(bakedLayer, groups, scratch, error, abortedFunc)) {
+            if (!scratch || !remapAll(bakedLayer, mapping, assetPath, scratch, error, abortedFunc)) {
                 if (error->empty()) {
                     *error = tr("USD could not create a layer for the look.").toStdString();
                 }
@@ -1024,17 +1229,21 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
     // another variant's targets bind is not reported missing.
     VariantFindings checkFindings;
     const std::size_t findingsCapacity = std::max<std::size_t>(16, 4 * probes.size());
+    const ScenePayload checkBase = withoutGeometrySelection(*outputScene, geoSet, assetPath);
     for (const TargetProbe& probe : probes) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
         // With no target the look binds nothing, so there is nothing to check beyond the warning
         // that the pattern matched nothing.
         if (probe.mapping.targets.empty()) {
             continue;
         }
-        const ScenePayload checked = withProbeSelection(*outputScene, probe);
+        const ScenePayload checked = withProbeSelection(checkBase, probe);
         ContentHasher findingsHash;
         findingsHash.appendU64(factsDigest);
         findingsHash.appendString(probe.variant);
-        findingsHash.appendU64(upstream.getStackHash());
+        findingsHash.appendU64(probeBase.getStackHash());
         findingsHash.appendU64(checked.getStackHash());
         findingsHash.appendBool(args.context.includesEverything());
         if (!args.context.includesEverything()) {

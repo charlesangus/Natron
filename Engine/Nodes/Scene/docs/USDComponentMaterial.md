@@ -17,20 +17,24 @@ their names first; another with a name already taken lands as `<name>_1`,
 on every prim of the Scene input the **Target Pattern** matches, each binding
 naming those materials.
 
-When `/ASSET` in the Scene input has a `geo` variant set, as the output of a
-USDComponentGeometryVariants does, the node matches the **Target Pattern** once
+When `/ASSET` in the Scene input has a geometry variant set, the one a
+USDComponentGeometryVariants authors under its **Variant Set** name (`geo` for a
+component read from a file), the node matches the **Target Pattern** once
 with each of its variants selected, whichever variant the scene selects, and
 the look's bindings land on every prim any of them matched. A look therefore
 binds a box variant and a sphere variant alike, even when their prims are named
 differently, and the Working Variant you view changes nothing in the result.
-A binding on a prim the selected variant lacks has no effect. A match inside a
-match is dropped only within one variant: when one variant's match lies inside
-another's, the look lands on both, the inner one over the outer. Each warning
-is given once, naming the geo variants it was found in, and the pattern warns
-that it matches nothing only when it matches nothing in every variant. A look
-taken from a chain of material assignments over the variants holds only the
-bindings of the variant that chain saw; bake the look from a scene of its own
-to bind the other variants.
+The look's geometry lands as overs that define nothing, so a binding on a prim
+the selected variant lacks has no effect and no variant gains another's prims;
+its materials stay defined. A match inside a match is dropped only within one
+variant: when one variant's match lies inside another's, the look lands on
+both, and under the inner one the two copies merge, the inner one's opinion
+winning where both author the same one. Each warning is given once, naming the
+geo variants it was found in, and the pattern warns that it matches nothing
+only when it matches nothing in every variant. A look taken from a chain of
+material assignments over the variants holds only the bindings of the variant
+that chain saw; bake the look from a scene of its own to bind the other
+variants.
 
 - **File** is a look file, such as one a USDWrite wrote from a USDBakeLook.
   **Reload** reads it, and the files it brings in, again.
@@ -43,7 +47,8 @@ to bind the other variants.
   knob's tooltip shows: a look baked at `/chair` lands on every prim named
   `chair` under `/ASSET/geo`, such as `/ASSET/geo/render/chair` and
   `/ASSET/geo/proxy/chair`, at any depth. A look whose source root is `/ASSET`
-  lands on `/ASSET`. A match inside another match is dropped, for the default
+  lands on `/ASSET`. A match inside another match of the same geo variant is
+  dropped, for the default
   and for a pattern you type: `/ASSET/geo/render/chair/chair` gets the look only
   through `/ASSET/geo/render/chair`. A pattern matching nothing warns, naming
   the pattern, and adds the materials with nothing bound to them; that warning

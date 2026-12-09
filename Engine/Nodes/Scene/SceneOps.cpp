@@ -739,10 +739,19 @@ hasContext(const ScenePayload& payload)
 ScenePayload
 stripContext(const ScenePayload& payload)
 {
+    return stripEntries(payload, [](const SceneLayerEntry& entry) {
+        return entry.context;
+    });
+}
+
+ScenePayload
+stripEntries(const ScenePayload& payload,
+             const std::function<bool(const SceneLayerEntry&)>& drop)
+{
     ScenePayload result;
 
     for (const SceneLayerEntry& entry : getLayers(payload)) {
-        if (!entry.context) {
+        if (!drop(entry)) {
             result = appendRaw(result, entry, std::vector<SceneLayerRegionPtr>());
         }
     }

@@ -382,6 +382,13 @@ bool hasContext(const ScenePayload& payload);
 ScenePayload stripContext(const ScenePayload& payload);
 
 /**
+ * @brief payload's stack without the entries drop returns true for, the others in order, keeping
+ * payload's metadata, with no region left open. Empty when drop takes every entry.
+ **/
+ScenePayload stripEntries(const ScenePayload& payload,
+                          const std::function<bool(const SceneLayerEntry&)>& drop);
+
+/**
  * @brief The regions open on payload, outermost first: appendEntry() puts an entry that has none
  * into the innermost.
  **/

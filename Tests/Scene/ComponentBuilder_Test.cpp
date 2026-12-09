@@ -35,6 +35,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -357,20 +358,26 @@ protected:
         return toUSD;
     }
 
-    // groupedGeometry() as the geometry variant variantName. GeoToUSD defaults to a prefix named
-    // after the node, so variants sharing their prims need a prefix of their own choosing.
+    // groupedGeometry() as the geometry variant variantName, on the Proxy input too with proxy.
+    // GeoToUSD defaults to a prefix named after the node, so variants sharing their prims need a
+    // prefix of their own choosing.
     NodePtr geometryVariant(const char* primitive,
                             const char* variantName,
-                            const char* pathPrefix = "/geo")
+                            const char* pathPrefix = "/geo",
+                            bool proxy = false)
     {
         NodePtr toUSD = groupedGeometry(primitive, pathPrefix);
+        NodePtr proxyToUSD = proxy ? groupedGeometry(primitive, pathPrefix) : NodePtr();
         NodePtr component = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRY);
 
-        EXPECT_TRUE(toUSD && component);
-        if (!(toUSD && component)) {
+        EXPECT_TRUE(toUSD && component && (proxyToUSD || !proxy));
+        if (!(toUSD && component && (proxyToUSD || !proxy))) {
             return NodePtr();
         }
         connectNodes(toUSD, component, kUSDComponentGeometryInputRender, true);
+        if (proxyToUSD) {
+            connectNodes(proxyToUSD, component, kUSDComponentGeometryInputProxy, true);
+        }
         setString(component, kUSDComponentGeometryParamVariantName, variantName);
 
         return component;
@@ -515,16 +522,29 @@ protected:
         return bake;
     }
 
-    // buildPublishGraph() with the box at /box/mesh_0 and the sphere at /sphere/mesh_0, and the
-    // looks baked from a lookdev scene of their own, matched onto every /ASSET/geo/* by path.
-    void buildDifferingPrimsGraph()
+    // How buildDifferingPrimsGraph() lays the geometry out and matches the looks onto it.
+    struct DifferingPrims {
+        const char* boxPrefix = "/box";
+        const char* spherePrefix = "/sphere";
+        // Empty keeps the default pattern.
+        const char* pattern = "/ASSET/geo/*";
+        const char* matchBy = "path";
+        // The geometry on the Proxy input too, the meshes looked for under /ASSET/geo/render.
+        bool proxy = false;
+    };
+
+    // buildPublishGraph() with the box and the sphere under the prefixes layout gives them, and
+    // the looks baked from a lookdev scene of their own at /look, matched onto the geometry as
+    // layout says.
+    void buildDifferingPrimsGraph(const DifferingPrims& layout = DifferingPrims())
     {
-        NodePtr box = geometryVariant("cube", "box", "/box");
-        NodePtr sphere = geometryVariant("sphere", "sphere", "/sphere");
+        NodePtr box = geometryVariant("cube", "box", layout.boxPrefix, layout.proxy);
+        NodePtr sphere = geometryVariant("sphere", "sphere", layout.spherePrefix, layout.proxy);
         NodePtr lookdev = groupedGeometry("cube", "/look");
         ASSERT_TRUE(box && sphere && lookdev);
-        const PXR_NS::SdfPath boxMesh = meshOf(box);
-        const PXR_NS::SdfPath sphereMesh = meshOf(sphere);
+        const char* const meshRoot = layout.proxy ? "/ASSET/geo/render" : "/ASSET/geo";
+        const PXR_NS::SdfPath boxMesh = meshOf(box, meshRoot);
+        const PXR_NS::SdfPath sphereMesh = meshOf(sphere, meshRoot);
         const PXR_NS::SdfPath lookMesh = meshOf(lookdev, "/look");
         ASSERT_FALSE(boxMesh.IsEmpty() || sphereMesh.IsEmpty() || lookMesh.IsEmpty());
         ASSERT_NE(boxMesh.GetString(), sphereMesh.GetString());
@@ -545,10 +565,12 @@ protected:
         ASSERT_TRUE(redLook && blueLook);
         NodePtr red = materialVariant(variants, redLook, "red");
         ASSERT_TRUE(bool(red));
-        setString(red, kUSDComponentMaterialParamTargetPattern, "/ASSET/geo/*");
         NodePtr blue = materialVariant(red, blueLook, "blue");
         ASSERT_TRUE(bool(blue));
-        setString(blue, kUSDComponentMaterialParamTargetPattern, "/ASSET/geo/*");
+        for (const NodePtr& node : { red, blue }) {
+            setString(node, kUSDComponentMaterialParamTargetPattern, layout.pattern);
+            setChoice(node, kUSDComponentMaterialParamMatchBy, layout.matchBy);
+        }
         attachOutput(blue);
     }
 
@@ -681,6 +703,28 @@ protected:
         EXPECT_TRUE(bool(stage)) << path.toStdString();
 
         return stage;
+    }
+
+    // Loads the published component with each geometry and material variant of combinations
+    // selected, label naming the shots: the geometry variant's mesh and subset take the material
+    // variant's materials, and the other geometry variant's mesh is not defined.
+    void expectDifferingPrimsBound(const char* label,
+                                   const std::vector<std::pair<std::string, std::string>>& combinations)
+    {
+        for (const std::pair<std::string, std::string>& combination : combinations) {
+            const std::string& geometryName = combination.first;
+            const std::string& materialName = combination.second;
+            const std::string other = (geometryName == "box") ? "sphere" : "box";
+            const std::string name = std::string(label) + "_" + geometryName + "_" + materialName;
+            const PXR_NS::UsdStageRefPtr stage = loadShot(name.c_str(), geometryName.c_str(), materialName.c_str());
+            ASSERT_TRUE(bool(stage)) << name;
+            // The material variant binds both variants' meshes, so the other variant's mesh may
+            // be left as an undefined over, or be absent altogether.
+            const PXR_NS::UsdPrim otherMesh = stage->GetPrimAtPath(PXR_NS::SdfPath(std::string(kInstance) + _geoRelativeBy[other]));
+            EXPECT_FALSE(otherMesh.IsValid() && otherMesh.IsDefined()) << name;
+            std::size_t points = 0;
+            expectCombination(stage, materialName, _geoRelativeBy[geometryName], &points);
+        }
     }
 
     // The checks every geometry and material combination of the shot must pass; the mesh's
@@ -940,18 +984,42 @@ TEST_F(ComponentBuilderTest, MaterialsBindGeometryVariantsWithDifferentPrims)
     ASSERT_TRUE(bool(_output));
     publish();
 
-    for (const char* geometryName : { "box", "sphere" }) {
-        const std::string other = (std::string(geometryName) == "box") ? "sphere" : "box";
-        for (const char* materialName : { "red", "blue" }) {
-            const std::string name = std::string("prims_") + geometryName + "_" + materialName;
-            const PXR_NS::UsdStageRefPtr stage = loadShot(name.c_str(), geometryName, materialName);
-            ASSERT_TRUE(bool(stage)) << name;
-            // The material variant binds both variants' meshes, so the other variant's mesh may
-            // be left as an undefined over, or be absent altogether.
-            const PXR_NS::UsdPrim otherMesh = stage->GetPrimAtPath(PXR_NS::SdfPath(std::string(kInstance) + _geoRelativeBy[other]));
-            EXPECT_FALSE(otherMesh.IsValid() && otherMesh.IsDefined()) << name;
-            std::size_t points = 0;
-            expectCombination(stage, materialName, _geoRelativeBy[geometryName], &points);
-        }
-    }
+    expectDifferingPrimsBound("prims", { { "box", "red" }, { "box", "blue" }, { "sphere", "red" }, { "sphere", "blue" } });
+}
+
+TEST_F(ComponentBuilderTest, DefaultPatternBindsGeometryVariantsWithDifferentPrims)
+{
+    DifferingPrims layout;
+    layout.boxPrefix = "/box/look";
+    layout.spherePrefix = "/sphere/look";
+    layout.pattern = "";
+    buildDifferingPrimsGraph(layout);
+    ASSERT_TRUE(bool(_output));
+    publish();
+
+    expectDifferingPrimsBound("default", { { "box", "red" }, { "sphere", "blue" } });
+}
+
+TEST_F(ComponentBuilderTest, NameModeBindsGeometryVariantsWithDifferentPrims)
+{
+    DifferingPrims layout;
+    layout.spherePrefix = "/sphere/deep";
+    layout.matchBy = "name";
+    buildDifferingPrimsGraph(layout);
+    ASSERT_TRUE(bool(_output));
+    publish();
+
+    expectDifferingPrimsBound("name", { { "box", "blue" }, { "sphere", "red" } });
+}
+
+TEST_F(ComponentBuilderTest, RenderPatternBindsGeometryVariantsWithDifferentPrims)
+{
+    DifferingPrims layout;
+    layout.pattern = "/ASSET/geo/render/*";
+    layout.proxy = true;
+    buildDifferingPrimsGraph(layout);
+    ASSERT_TRUE(bool(_output));
+    publish();
+
+    expectDifferingPrimsBound("render", { { "box", "red" }, { "sphere", "blue" } });
 }

@@ -116,7 +116,8 @@ idsOf(const std::vector<PhotoTemplate>& templates)
     return ids;
 }
 
-// Leaves the Photo Default Template preference on the built-in take, listed from the real home.
+// Leaves the Photo Default Template preference on the built-in take. It does not refresh the
+// listing, which would read the real home.
 class PhotoDefaultTemplateRestorer {
 public:
     PhotoDefaultTemplateRestorer()
@@ -129,7 +130,6 @@ public:
     {
         SettingsPtr settings = appPTR->getCurrentSettings();
         settings->getKnobByNameAndType<KnobChoice>("photoDefaultTemplate")->setValue(0);
-        settings->refreshPhotoTemplates();
         settings->setSaveSettings(_saveSettings);
     }
 

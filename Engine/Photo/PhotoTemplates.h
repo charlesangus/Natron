@@ -38,8 +38,11 @@ struct PhotoTemplate {
 };
 
 /// "<home>/.Natron/PhotoTemplates", the folder the user saves photo templates into. Created when
-/// missing, so the user can find it.
+/// missing, so the user can find it; call this where the folder is shown, not to list it.
 std::string photoTemplatesFolder();
+
+/// The same path as photoTemplatesFolder(), without creating the folder.
+std::string photoTemplatesFolderPath();
 
 /// The projects directly in photoTemplatesFolder() that Project::classifyOpenTarget accepts:
 /// bundle files and bundle folders, sorted by name, case-insensitively. Reads the folder on

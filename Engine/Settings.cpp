@@ -650,8 +650,7 @@ Settings::populatePhotoTemplates(const std::string& keepId)
     entries.push_back(ChoiceOption(kPhotoBuiltinTemplateId,
                                    tr("Built-in Take").toStdString(),
                                    tr("Camera raw files get the Develop RAW chain and a bake Write; other images are read as they are.").toStdString()));
-    // Template ids are file names in the templates folder, so an id with a separator names none.
-    bool kept = keepId.empty() || (keepId == kPhotoBuiltinTemplateId) || (keepId.find('/') != std::string::npos);
+    bool kept = keepId.empty() || (keepId == kPhotoBuiltinTemplateId);
     for (const PhotoTemplate& t : listPhotoTemplates()) {
         entries.push_back(ChoiceOption(t.id, t.name, t.path));
         kept = kept || (t.id == keepId);
@@ -665,7 +664,7 @@ Settings::populatePhotoTemplates(const std::string& keepId)
         entries.push_back(ChoiceOption(keepId,
                                        tr("%1 (missing)").arg(name).toStdString(),
                                        tr("%1 is no longer in the templates folder; new takes start from the built-in take until it is back.")
-                                           .arg(QString::fromStdString(photoTemplatesFolder() + "/" + keepId))
+                                           .arg(QString::fromStdString(photoTemplatesFolderPath() + "/" + keepId))
                                            .toStdString()));
     }
     _photoDefaultTemplate->populateChoices(entries);
@@ -4306,7 +4305,7 @@ Settings::getPhotoDefaultTemplate() const
             appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("Photo Default Template"),
                                             QDateTime::currentDateTime(),
                                             tr("The photo template %1 is missing; new takes start from the built-in take.")
-                                                .arg(QString::fromStdString(photoTemplatesFolder() + "/" + id)));
+                                                .arg(QString::fromStdString(photoTemplatesFolderPath() + "/" + id)));
         }
     }
 

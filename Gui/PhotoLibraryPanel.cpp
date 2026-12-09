@@ -867,10 +867,10 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* menu)
     actionOpenTake->setToolTip(tr("Opens the latest version of the current tile's take, or of an image's default take, as the project; an image without a take gets its main take first. Double-clicking a tile does the same."));
     actionNewTake = menu->addAction(tr("New Take..."), panel, [this]() { newTileTake(); });
     actionNewTake->setObjectName(QStringLiteral("photoLibraryNewTakeAction"));
-    actionNewTake->setToolTip(tr("Starts a take of the current tile's image from the Photo Default Template and opens it as the project."));
+    actionNewTake->setToolTip(tr("Asks for a take name and a Start From template, preselected to the Photo Default Template, then starts a take of the current tile's image from it and opens it as the project."));
     actionCopyDevelop = menu->addAction(withShortcut(tr("Copy Develop"), kCopyDevelopKey), panel, &PhotoLibraryPanel::copyDevelop);
     actionCopyDevelop->setObjectName(QStringLiteral("photoLibraryCopyDevelopAction"));
-    actionCopyDevelop->setToolTip(tr("Keeps the latest version of the current tile's take for Paste Develop."));
+    actionCopyDevelop->setToolTip(tr("Keeps the latest version of the current tile's take for Paste Develop. A photo with no take gives the develop of the Photo Default Template, for that photo."));
     actionPasteDevelop = menu->addAction(withShortcut(tr("Paste Develop"), kPasteDevelopKey), panel, &PhotoLibraryPanel::pasteDevelop);
     actionPasteDevelop->setObjectName(QStringLiteral("photoLibraryPasteDevelopAction"));
     actionPasteDevelop->setToolTip(tr("Saves the copied develop as the next version of each selected tile's take, its Reads of the copied image pointing at the tile's own image. A tile without a take gets its first."));
@@ -2322,6 +2322,8 @@ PhotoLibraryPanel::Implementation::newTileTake()
     startFrom->setObjectName(QStringLiteral("PhotoNewTakeTemplate"));
     startFrom->addItem(tr("Built-in Take"), QString());
     startFrom->setItemData(0, tr("Camera raw files get the Develop RAW chain and a bake Write; other images are read as they are."), Qt::ToolTipRole);
+    photoTemplatesFolder();
+    appPTR->getCurrentSettings()->refreshPhotoTemplates();
     const std::string preferred = appPTR->getCurrentSettings()->getPhotoDefaultTemplate();
     for (const PhotoTemplate& t : listPhotoTemplates()) {
         startFrom->addItem(fromStd(t.name), fromStd(t.path));

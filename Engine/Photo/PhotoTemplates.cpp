@@ -39,19 +39,25 @@ NATRON_NAMESPACE_ENTER
 const char* const kPhotoBuiltinTemplateId = "builtin";
 
 std::string
+photoTemplatesFolderPath()
+{
+    return (QDir::homePath() + QString::fromUtf8("/.") + QString::fromUtf8(NATRON_APPLICATION_NAME) + QString::fromUtf8("/PhotoTemplates")).toStdString();
+}
+
+std::string
 photoTemplatesFolder()
 {
-    const QString folder = QDir::homePath() + QString::fromUtf8("/.") + QString::fromUtf8(NATRON_APPLICATION_NAME) + QString::fromUtf8("/PhotoTemplates");
-    QDir().mkpath(folder);
+    const std::string folder = photoTemplatesFolderPath();
+    QDir().mkpath(QString::fromStdString(folder));
 
-    return folder.toStdString();
+    return folder;
 }
 
 std::vector<PhotoTemplate>
 listPhotoTemplates()
 {
     std::vector<PhotoTemplate> templates;
-    const QDir folder(QString::fromStdString(photoTemplatesFolder()));
+    const QDir folder(QString::fromStdString(photoTemplatesFolderPath()));
     const QFileInfoList entries = folder.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     for (const QFileInfo& entry : entries) {
         const QString path = QDir::cleanPath(entry.absoluteFilePath());

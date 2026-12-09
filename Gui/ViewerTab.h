@@ -348,6 +348,12 @@ public:
      **/
     void updateSelectedToolForNode(const QString& toolID, const NodeGuiPtr& node);
 
+    /**
+     * @brief The frame a hold shows node's overlay at, for its toolbar buttons to act at; false
+     * when the overlay is hidden or not held.
+     **/
+    bool heldOverlayTimeOf(const NodePtr& node, double* time);
+
     ViewerCompositingOperatorEnum getCompositingOperator() const;
 
     ViewerCompositingOperatorEnum getCompositingOperatorPrevious() const;

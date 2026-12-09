@@ -2536,27 +2536,41 @@ putGpuProjection(const CardProjectMath::Projection& p,
     }
 }
 
+gpu::GpuBuffer*
+uploadGpuScratch(const GpuRenderArgs& args,
+                 std::span<const std::byte> all)
+{
+    gpu::GpuRecordContext& ctx = args.context;
+    const std::size_t bytes = all.size();
+    if (all.empty() || (bytes > ctx.maxScratchBytes())) {
+        return nullptr;
+    }
+    gpu::GpuBuffer* buffer = nullptr;
+    if (!ctx.scratch(bytes, buffer) || !buffer) {
+        return nullptr;
+    }
+    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
+    const std::size_t chunk = 65536;
+    for (std::size_t offset = 0; offset < bytes; offset += chunk) {
+        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, bytes - offset)))) {
+            return nullptr;
+        }
+    }
+
+    return buffer;
+}
+
 bool
 uploadGpuWords(const GpuRenderArgs& args,
                const std::vector<uint32_t>& words,
                GpuImageView* view)
 {
-    gpu::GpuRecordContext& ctx = args.context;
-    const std::size_t bytes = words.size() * sizeof(uint32_t);
-    if (words.empty() || (words.size() > (std::size_t)INT32_MAX) || (bytes > ctx.maxScratchBytes())) {
+    if (words.size() > (std::size_t)INT32_MAX) {
         return false;
     }
-    gpu::GpuBuffer* buffer = nullptr;
-    if (!ctx.scratch(bytes, buffer) || !buffer) {
+    gpu::GpuBuffer* const buffer = uploadGpuScratch(args, std::as_bytes(std::span<const uint32_t>(words)));
+    if (!buffer) {
         return false;
-    }
-    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
-    const std::size_t chunk = 65536;
-    const std::span<const std::byte> all = std::as_bytes(std::span<const uint32_t>(words));
-    for (std::size_t offset = 0; offset < bytes; offset += chunk) {
-        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, bytes - offset)))) {
-            return false;
-        }
     }
     view->buffer = buffer;
     view->bounds = RectI(0, 0, (int)words.size(), 1);
@@ -2620,11 +2634,17 @@ CardProject25D::canRenderOpOnGpu(const GpuQuery& query) const
         || (plan.sourceInput != kCardProject25DInputSource)) {
         return false;
     }
-    // A single map's inverse is solved on the CPU from the map's pixels.
+    // A single map's inverse, solved on the CPU, goes up whole in one scratch buffer.
     const bool undistort = (bool)getInput(kCardProject25DInputUndistort);
     const bool redistort = (bool)getInput(kCardProject25DInputRedistort);
     if (undistort != redistort) {
-        return false;
+        MapGrid grid;
+        if (mapGrid(undistort ? kCardProject25DInputUndistort : kCardProject25DInputRedistort, query.time, query.view, query.mappedScale, &grid)) {
+            const uint64_t bytes = (uint64_t)grid.window.width() * (uint64_t)grid.window.height() * 2 * sizeof(float);
+            if ((bytes / sizeof(float) > (uint64_t)INT32_MAX) || (bytes > query.maxScratchBytes)) {
+                return false;
+            }
+        }
     }
     for (int inputNb : { kCardProject25DInputUndistort, kCardProject25DInputRedistort }) {
         ImageLayerDesc layer;
@@ -2749,6 +2769,25 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
 
         return eStatusFailed;
     }
+    // A single map's missing side is its inverse, as on the CPU, read before anything is recorded
+    // since fetching the map renders upstream.
+    const bool hasUndistort = (bool)getInput(kCardProject25DInputUndistort);
+    const bool hasRedistort = (bool)getInput(kCardProject25DInputRedistort);
+    MapFieldConstPtr inverse;
+    int inverseSide = -1;
+    if (hasUndistort != hasRedistort) {
+        StatusEnum status = eStatusOK;
+        const MapFieldConstPtr field = readMap(hasUndistort ? kCardProject25DInputUndistort : kCardProject25DInputRedistort,
+                                               query.time, query.view, query.mappedScale, &status);
+        if (status != eStatusOK) {
+            return status;
+        }
+        status = invertedMap(field, &inverse);
+        if (status != eStatusOK) {
+            return status;
+        }
+        inverseSide = hasUndistort ? 0 : 1;
+    }
     clearPersistentMessage(false);
 
     const StagePlan plan = resolveGpuPlan(query);
@@ -2814,6 +2853,38 @@ CardProject25D::renderOpGpu(const GpuRenderArgs& args)
     const uint32_t applyFlags[2] = { kCardGpuRedistort, kCardGpuUndistort };
     const uint32_t offsetFlags[2] = { kCardGpuRedistortOffsets, kCardGpuUndistortOffsets };
     for (int k = 0; k < 2; ++k) {
+        if (k == inverseSide) {
+            if (!inverse || (inverse->width <= 0) || (inverse->height <= 0)) {
+                continue;
+            }
+            GpuImageView& view = views[1 + k];
+            view.buffer = uploadGpuScratch(args, std::as_bytes(std::span<const float>(inverse->d)));
+            if (!view.buffer) {
+                return eStatusFailed;
+            }
+            view.byteOffset = 0;
+            view.bounds = RectI(0, 0, inverse->width, inverse->height);
+            view.rowStrideFloats = 2 * inverse->width;
+            view.nComps = 2;
+            // The field already holds normalized displacements: the offsets mode with no offset,
+            // unit gain and unit size passes each value through unchanged.
+            CardProjectGpuMap& map = *maps[k];
+            params.flags |= applyFlags[k] | offsetFlags[k];
+            map.offset = 0;
+            map.stride = (uint32_t)view.rowStrideFloats;
+            map.bounds[2] = inverse->width;
+            map.bounds[3] = inverse->height;
+            map.comps = 2;
+            map.componentU = 0;
+            map.componentV = 1;
+            map.size[0] = inverse->width;
+            map.size[1] = inverse->height;
+            setWarpGpuDouble(mapFrames[k]->x1, map.frameX1);
+            setWarpGpuDouble(mapFrames[k]->y1, map.frameY1);
+            setWarpGpuDouble(mapFrames[k]->width(), map.frameW);
+            setWarpGpuDouble(mapFrames[k]->height(), map.frameH);
+            continue;
+        }
         MapGrid grid;
         if (!mapGrid(mapInputs[k], query.time, query.view, query.mappedScale, &grid)) {
             continue;

@@ -18,6 +18,11 @@ Cases, each on a fresh graph:
                along the row through the square's middle, and the render moved that edge at least WARP_MIN_PX
                from where the Source has it, so the mapping is really exercised.
              - Frame Hold off changes the output, and puts the edge back where the Source has it.
+             - With Frame Hold back on, a drag of the square's bottom right control point, found where the
+               overlay draws it, keys the shape at the projection frame (frame 1) and not at PAN_FRAME, moves
+               that point at frame 1 the way it was dragged, and moves the drawn edge with it; one undo takes
+               it back.
+             - A click on the viewer toolbar's Add Keyframe button keys frame 1, not PAN_FRAME.
   gizmo      The CardProject25D panel is open, at frame 1, where the card fills the frame.
              - The gizmo is drawn once its camera arrives from the worker.
              - Two drags of the X axis handle raise Translate X; one undo takes back the second drag only and a
@@ -35,8 +40,8 @@ Run in the natron-dev container (software GL needs the same setup as the other G
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
         NATRON_GUI_TEST_OUT=build/m437-card/out GUI_TEST_TIMEOUT=420 \\
         Tests/gui/run-gui-test.sh Tests/gui/m437_cardproject25d.py <AppImage or build/fast/App/Natron>'
-Screenshots: m437_roto_hold.png, m437_hold_off.png, m437_gizmo.png, m437_gizmo_translate.png,
-m437_gizmo_rotate.png, m437_gizmo_scale.png.
+Screenshots: m437_roto_hold.png, m437_hold_off.png, m437_roto_hold_edit.png, m437_gizmo.png,
+m437_gizmo_translate.png, m437_gizmo_rotate.png, m437_gizmo_scale.png.
 
 Canonical coordinates are mapped to viewer widget pixels through the ViewerGL's
 natronCanonicalToWidget property [origin x, origin y, pixels per unit x, pixels per unit y].
@@ -88,11 +93,20 @@ ROTATE_TOL_DEG = 1.0
 SCALE_TO = 0.8
 SCALE_TOL = 0.03
 VALUE_TOL = 1e-6
+# The square's control point at canonical (SQUARE x + half, SQUARE y - half).
+EDIT_POINT = 1
+EDIT_DRAG_PX = (-40.0, 0.0)
+# Following the drawn edge row by row: how far either side of it to look, how many empty rows end it,
+# and how far past the unwarped corner's row it may run.
+WALK_HALF_WIDTH = 3
+WALK_GAP_ROWS = 4
+WALK_OVERSHOOT_ROWS = 40
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, Q_ARG
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
@@ -288,6 +302,33 @@ try:
                 best = centre
         return best
 
+    def walk_edge(img, x, y_from, y_to):
+        """Follows the drawn line near column x from row y_from towards row y_to and returns the widget
+        point of its last overlay pixel: where an edge ends, at its control point."""
+        step = 1 if y_to > y_from else -1
+        limit = abs(y_to - y_from) + WALK_OVERSHOOT_ROWS
+        last = None
+        misses = 0
+        y = int(round(y_from))
+        while 0 <= y < img.height() and abs(y - y_from) <= limit and misses < WALK_GAP_ROWS:
+            lit = []
+            for i in range(max(0, int(x) - WALK_HALF_WIDTH), min(img.width(), int(x) + WALK_HALF_WIDTH + 1)):
+                w = overlay_weight(img.pixelColor(i, y))
+                if w > 30:
+                    lit.append((i + 0.5, float(w)))
+            if lit:
+                total = sum(w for _, w in lit)
+                x = sum(i * w for i, w in lit) / total
+                last = (x, y + 0.5)
+                misses = 0
+            else:
+                misses += 1
+            y += step
+        return last
+
+    def shape_keys(shape):
+        return sorted(float(k) for k in shape.getKeyframes())
+
     def changed_pixels(a, b):
         n = 0
         for y in range(0, min(a.height(), b.height()), 2):
@@ -422,6 +463,78 @@ try:
               % (followed_edge, source_edge[0]))
         toggle_overlays()
         yield ("sleep", SETTLE_MS)
+
+        yield from roto_hold_edit(roto, card, shape, source_edge, row)
+
+    def roto_hold_edit(roto, card, shape, source_edge, row):
+        """At PAN_FRAME with the overlay held: a point drag and a toolbar key act at the projection frame."""
+        label = "roto-hold-edit"
+        gt.section(label)
+        param(card, "frameHold").set(True)
+        toggle_overlays()
+
+        def edge_warped():
+            edge = edge_crossing(grab(), row, source_edge[0])
+            return edge is not None and abs(edge - source_edge[0]) >= WARP_MIN_PX
+
+        ok = yield ("until", edge_warped, POLL_TIMEOUT_S)
+        check(ok, "%s: Frame Hold back on warps the render again" % label)
+        toggle_overlays()
+        yield from wait_cue_clear(label)
+
+        before = grab()
+        drawn_edge = overlay_crossing(before, row, source_edge[0])
+        point = shape.getControlPointPosition(EDIT_POINT, 1)
+        corner_row = to_widget(point[0], point[1])[1]
+        corner = walk_edge(before, drawn_edge, row, corner_row) if drawn_edge is not None else None
+        if not check(corner is not None, "%s: found the drawn right edge (%r) and followed it to its bottom control point"
+                     % (label, drawn_edge)):
+            return
+        report("NOTE %s: control point drawn at (%.1f, %.1f), unwarped row %.1f" % (label, corner[0], corner[1], corner_row))
+
+        keys_before = shape_keys(shape)
+        report("NOTE %s: shape keys before the drag %r" % (label, keys_before))
+        end = (corner[0] + EDIT_DRAG_PX[0], corner[1] + EDIT_DRAG_PX[1])
+        drag(straight(corner, end))
+        yield ("sleep", RENDER_MS)
+
+        keys = shape_keys(shape)
+        check(1.0 in keys, "%s: the drag at frame %d keyed the projection frame 1: %r" % (label, PAN_FRAME, keys))
+        check(float(PAN_FRAME) not in keys, "%s: the drag left frame %d unkeyed: %r" % (label, PAN_FRAME, keys))
+        moved = shape.getControlPointPosition(EDIT_POINT, 1)
+        dx, dy = moved[0] - point[0], moved[1] - point[1]
+        expected_dx = EDIT_DRAG_PX[0] / mapping()[2]
+        check(dx <= 0.5 * expected_dx and abs(dy) <= 0.5 * abs(expected_dx),
+              "%s: the point moved (%.2f, %.2f) at frame 1, the way the drag went (about %.2f in x)" % (label, dx, dy, expected_dx))
+
+        yield from wait_cue_clear(label)
+        after = grab()
+        gt.shot("m437_roto_hold_edit.png")
+        followed = overlay_crossing(after, row, drawn_edge + EDIT_DRAG_PX[0] / 2.0)
+        check(followed is not None and followed <= drawn_edge - abs(EDIT_DRAG_PX[0]) / 4.0,
+              "%s: the drawn right edge followed the point to x = %r (was %.2f)" % (label, followed, drawn_edge))
+
+        undo(roto.getScriptName())
+        yield ("sleep", SETTLE_MS)
+        restored = shape.getControlPointPosition(EDIT_POINT, 1)
+        check(shape_keys(shape) == keys_before, "%s: one undo takes the drag's key back: %r" % (label, shape_keys(shape)))
+        check(abs(restored[0] - point[0]) <= VALUE_TOL and abs(restored[1] - point[1]) <= VALUE_TOL,
+              "%s: one undo puts the point back at frame 1: (%.4f, %.4f), was (%.4f, %.4f)"
+              % (label, restored[0], restored[1], point[0], point[1]))
+
+        gt.section("roto-hold-toolbar-key")
+        param(roto, "selectAllAction").trigger()
+        QApplication.processEvents()
+        add_key = widget_with_tip("Button", "<b>Add Keyframe</b>")
+        if not check(add_key is not None, "roto-hold-toolbar-key: found the viewer toolbar's Add Keyframe button"):
+            return
+        activate()
+        QTest.mouseClick(add_key, Qt.LeftButton)
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        keys = shape_keys(shape)
+        check(1.0 in keys, "roto-hold-toolbar-key: the click at frame %d keyed the projection frame 1: %r" % (PAN_FRAME, keys))
+        check(float(PAN_FRAME) not in keys, "roto-hold-toolbar-key: the click left frame %d unkeyed: %r" % (PAN_FRAME, keys))
 
     # ---- the gizmo case ------------------------------------------------------------------------
 

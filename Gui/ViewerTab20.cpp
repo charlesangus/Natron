@@ -361,6 +361,20 @@ ViewerTab::overlayTime(const NodePtr& node,
     return true;
 }
 
+bool
+ViewerTab::heldOverlayTimeOf(const NodePtr& node,
+                             double* time)
+{
+    double placed = 0.;
+    bool held = false;
+    if (!node || !overlayTime(node, true, &placed, &held) || !held) {
+        return false;
+    }
+    *time = placed;
+
+    return true;
+}
+
 const ViewerTabPrivate::PenInverse*
 ViewerTabPrivate::penInverseOf(const NodePtr& node) const
 {

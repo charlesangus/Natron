@@ -53,6 +53,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/Ramp.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
@@ -737,6 +738,33 @@ TEST_F(CardProject25DGpuTest, AMapPairRendersAlikeOnTheGpu)
     ASSERT_TRUE(setKnobValues(redistort, kConstantParamColor, { 0.4, 0.6, 0., 0. }));
     ASSERT_TRUE(setKnobValues(undistort, kConstantParamColor, { 0.3, 0.55, 0., 0. }));
     expectGpuParity("STMap pair", { source, camera, redistort, undistort, card }, card, 1.);
+}
+
+// A single map's other side is its inverse, solved on the CPU. The map is a diagonal IDistort ramp,
+// so its inverse is not a translation.
+TEST_F(CardProject25DGpuTest, AOneMapRendersAlikeOnTheGpu)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 0., 7. }));
+    ASSERT_TRUE(setKnobValues(card, kResamplerParamFilterType, { (double)Resampler::eFilterCubic }));
+    NodePtr map = make(PLUGINID_NATRON_RAMP);
+    ASSERT_TRUE(bool(map));
+    ASSERT_TRUE(setKnobValues(map, kRampParamPoint0, { 0., 0. }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamPoint1, { kFrameWidth, kFrameHeight }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamColor0, { -2., -1.5, 0., 0. }));
+    ASSERT_TRUE(setKnobValues(map, kRampParamColor1, { 3., 2., 0., 0. }));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRedistortMode, std::string(kCardProject25DMapModeIDistort)));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamUndistortMode, std::string(kCardProject25DMapModeIDistort)));
+
+    connectNodes(map, card, kCardProject25DInputUndistort, true);
+    expectGpuParity("Undistort only", { source, camera, map, card }, card, 1.);
+
+    disconnectNodes(map, card, true);
+    connectNodes(map, card, kCardProject25DInputRedistort, true);
+    expectGpuParity("Redistort only", { source, camera, map, card }, card, 1.);
 }
 
 namespace {

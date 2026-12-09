@@ -104,14 +104,14 @@ Dragging an axis handle moves the card along that axis, and Ctrl-dragging it tur
 
 ## GPU
 
-The node renders on the GPU in full floating point, with the same results as the CPU within the resampling parity tolerance, including the two-map lens path and motion blur. It falls back to the CPU in two cases:
-- When only one lens map is connected, because the inverse map is solved on the CPU from the map's pixels.
+The node renders on the GPU in full floating point, with the same results as the CPU within the resampling parity tolerance, including the lens maps and motion blur. When only one lens map is connected, its inverse is still solved on the CPU from the map's pixels, then sent to the GPU as the other map. It falls back to the CPU in two cases:
+- When only one lens map is connected and its inverse is too large for a single GPU buffer, which takes 8 bytes a map pixel.
 - When Hold Source reads the Source at a frame the GPU render was not given.
 
 Tolerance:
 
 | Node (ID) | Class | Test constant | Notes |
 |---|---|---|---|
-| CardProject25D | resampling | `ParityTolerance::resampling()` | CPU against GPU, with and without lens maps and motion blur |
+| CardProject25D | resampling | `ParityTolerance::resampling()` | CPU against GPU, with and without lens maps (one or both connected) and motion blur |
 
 The render tests compare against an analytic projection to 1e-4.

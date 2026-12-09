@@ -35,19 +35,19 @@ Deps: M861 - Photo Default Raw Take (the built-in take, `repointBakeWrites`).
 
 ## Phase 863.1: Template list and preference
 
-- [ ] M863.P1.T1 — List the templates in the user's Natron folder
+- [x] M863.P1.T1 — List the templates in the user's Natron folder
   - files: new `Engine/Photo/PhotoTemplates.h`, `Engine/Photo/PhotoTemplates.cpp`, new `Tests/PhotoTemplates_Test.cpp`; read `Engine/AppManager.cpp` (~2406), `Engine/Project.h` (`classifyOpenTarget` ~123)
   - approach: `std::string photoTemplatesFolder()` and `struct PhotoTemplate { std::string id, name, path; }; std::vector<PhotoTemplate> listPhotoTemplates()` per Scope, plus `kPhotoBuiltinTemplateId` ("builtin") and `std::string photoTemplatePath(const std::string& id)` (empty for built-in or a missing id). Header comments in `PhotoTakes.h`'s style. The tests set `HOME` to a temp dir for their duration and restore it.
   - verify: tests: empty/missing folder → nothing listed and the folder exists afterwards; two `.ntpz` files, a bundle folder, a `.txt` and a subfolder without `project.yaml` → three entries, sorted; `photoTemplatePath` of a listed id is absolute, of a missing id empty; zero `FAILED` lines with `--repeat-test PhotoTemplates:3`.
   - size: M
 
-- [ ] M863.P1.T2 — The default-template preference as a choice
+- [x] M863.P1.T2 — The default-template preference as a choice
   - files: `Engine/Settings.h` (~369 `getPhotoDefaultTemplate`, ~753 `_photoDefaultTemplate`), `Engine/Settings.cpp` (~681-686 the knob, ~4241 the getter; `populateGpuDevices` ~515 as the populate pattern), `Gui/PreferencesPanel.cpp` (`showEvent` ~1306), `Tests/PhotoTemplates_Test.cpp`
   - approach: replace the `KnobFile` with a `KnobChoice` of the same script name `photoDefaultTemplate` and label "Photo Default Template", default `builtin`; add `Settings::refreshPhotoTemplates()` populating "Built-in Take" + `listPhotoTemplates()` and call it from the Settings constructor and `PreferencesPanel::showEvent`. The getter returns `photoTemplatePath(active id)` and logs a missing file once per id (edge case). Tooltip: what the folder is, that New Take offers the same list, and what uses the default. No compatibility with the old file-path value.
   - verify: tests: default is built-in → getter empty; select a listed template → getter returns its path; delete the file → getter empty, stored id kept (or the missing entry shown, whichever the knob supports, recorded in Decisions); zero `FAILED` lines.
   - size: M
 
-- [ ] M863.P1.T3 — Takes from a template re-point the bake Write
+- [x] M863.P1.T3 — Takes from a template re-point the bake Write
   - files: `Engine/Photo/PhotoTakes.cpp` (`createTake` ~359, `buildTakeGraph` ~342), `Tests/PhotoTakes_Test.cpp` (`CreateTakeFromTemplateRepointsThePlaceholderRead` ~337)
   - approach: tests first: a template made by saving a raw take of image A (Read file set to `{image}`, bake Write `A.v001.develop.exr`) used for a take `bw` of image B must give B's Read and `B.bw.v001.develop.exr`; export of a take-less B through `buildTakeGraph` must not point at A's bake file. If M861's `createTake` re-pointing already covers the first, only add the `buildTakeGraph` re-point to the main take's v001 name (`bakeFileFor`) for the export path.
   - verify: the two tests pass; zero `FAILED` lines with `--repeat-test PhotoTakes:3`.
@@ -88,3 +88,7 @@ Deps: M861 - Photo Default Raw Take (the built-in take, `repointBakeWrites`).
 ## Decisions
 
 - 2026-12-09 — Custom starter templates live in `PhotoTemplates` inside the user's Natron folder; New Take offers them in a dropdown; a default-template preference picks the one Paste Develop and export of images without a take use; the built-in raw take is always available (user, 2026-12-08, `.plan/PLAN/DECISIONS/2026-12-08-f45-uat-round-1.md`).
+- 2026-12-09 — **A missing default template (PM, from P1.T2):**
+  - The choice knob can't hold a stored id that isn't an entry. After a refresh the index can land on another template, and save and restore drop the id.
+  - It also won't select a disabled entry.
+  - So a default template whose file is gone stays in the list as a normal, selectable "<name> (missing)" entry. While it is chosen, the built-in take is used and the missing file is logged once.

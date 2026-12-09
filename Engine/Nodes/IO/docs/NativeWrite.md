@@ -101,7 +101,10 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   does include `readBack`, because the decoded file and the input differ in
   pixels and metadata and identical nodes share cache entries; turning it on
   or off therefore switches cache entries rather than purging them. The Render
-  button is disabled and Reload enabled while it is on. A file shown is decoded by
+  button stays enabled while it is on: a render writes the file, as read back is
+  off for the render's own duration (`readBackActive()` is false during a
+  sequential render), and the output then shows the file it wrote. Reload is
+  enabled only while it is on. A file shown is decoded by
   `OiioReadSupport::decode()` inside the Write (`renderReadBack()`), read in the
   output space it was written in, and the produced planes, format and RoD come
   from its header (`readBackLayers()`), so the channel set and a disconnected

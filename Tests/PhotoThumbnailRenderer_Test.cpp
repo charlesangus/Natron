@@ -30,6 +30,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <signal.h>
@@ -47,6 +48,7 @@
 #include <QTimer>
 
 #include "BaseTest.h"
+#include "Native/RawFixtures.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/CreateNodeArgs.h"
@@ -58,6 +60,7 @@
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/PhotoThumbnailRenderer.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
@@ -571,4 +574,27 @@ TEST_F(ThumbnailRendererFixture, ATakeResavedWhileItRendersIsRenderedAgain)
     QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
     renderer.setCatalog(nullptr);
     getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}
+
+TEST_F(ThumbnailRendererFixture, ARawTakeThumbnailNeverWritesItsBake)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
+    const std::string image = folder + "/" + bayerFixture().file;
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::copy_file(bayerFixture().path(), image, ec)) << ec.message();
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+
+    const std::string thumbnail = folder + "/thumbnail.jpg";
+    ASSERT_EQ(std::string(), renderTakeThumbnail(created.format(), 64, thumbnail));
+    EXPECT_TRUE(QFileInfo::exists(QString::fromStdString(thumbnail)));
+
+    EXPECT_FALSE(std::filesystem::exists(bakeFileFor(created)));
+    const std::string suffix = kPhotoBakeSuffix;
+    for (std::filesystem::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        EXPECT_FALSE(name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) << it->path().string();
+    }
 }

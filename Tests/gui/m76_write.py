@@ -558,7 +558,7 @@ try:
         write.getParam("readBack").setValue(True)
         yield ("sleep", 1000)
         check(viewer_shows("blue"), "the files were written from the green input, so read back still shows the input, blue (%r)" % (gt.viewer_centre_colour(),))
-        check(not write.getParam("startRender").getIsEnabled(), "the Render button is disabled while reading back")
+        check(write.getParam("startRender").getIsEnabled(), "the Render button stays enabled while reading back")
         check(not (write.getPersistentMessage() or ""), "the Write reports no error (%r)" % write.getPersistentMessage())
         constant.getParam("color").set(GREEN[0], GREEN[1], GREEN[2], 1.0)
         ok = yield ("until", lambda: viewer_shows("green"), POLL_TIMEOUT_S)

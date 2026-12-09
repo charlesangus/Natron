@@ -108,7 +108,8 @@ std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePa
 /// the image, saved as take.format() with version 1. The Read nodes re-pointed are those whose
 /// file is empty or kPhotoTemplateImagePlaceholder; a template without any takes its only Read;
 /// a template with none, or with several and no placeholder, is refused. An empty takeName makes
-/// the main take. Refused when the take already has a file beside the image.
+/// the main take. Refused when the take already has a file beside the image. Its bake Writes
+/// (isBakeWrite) are re-pointed at bakeFileFor the take created.
 ///
 /// The project is built in a scratch app instance that is discarded afterwards, so the user's
 /// open project is untouched. Call from the main thread.
@@ -145,11 +146,15 @@ const std::string& openTakeCancelled();
 std::string saveTake(const AppInstancePtr& app);
 
 /// Writes the open take's project to the next version number that has no file, skipping numbers
-/// that exist, makes that version current and records it. *saved receives the new name.
+/// that exist, makes that version current and records it. *saved receives the new name. The open
+/// project's bake Writes are re-pointed at bakeFileFor the new version, and back when nothing is
+/// written.
 std::string versionUpTake(const AppInstancePtr& app, TakeName* saved = nullptr);
 
 /// Starts the named take of the open take's image at version 1 from the open project, which then
-/// becomes that take. takeName must be a valid take name and the take must not exist yet.
+/// becomes that take. takeName must be a valid take name and the take must not exist yet. The open
+/// project's bake Writes are re-pointed at bakeFileFor the new take, and back when nothing is
+/// written.
 std::string saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* saved = nullptr);
 
 /// Keeps the catalog app holds in step with a save of take: sets the take's latest_version to the
@@ -193,9 +198,10 @@ struct PasteDevelopBatch {
  * the whole source project as the next version of its take, numbered past the catalog's latest
  * version and every version on disk, never replacing a file. The Read nodes whose file is the
  * source image are re-pointed at the target's image; a source with no such Read is refused, as
- * every version would read the source image. Every other file parameter keeps naming the same
- * file: a path relative to the source's folder, bare or through [Project] or a variable resting
- * on it, is written absolute. A target whose image is missing, or that is the source take
+ * every version would read the source image. The bake Writes (isBakeWrite) are re-pointed at
+ * bakeFileFor the version written, so each version bakes to its own file. Every other file
+ * parameter keeps naming the same file: a path relative to the source's folder, bare or through
+ * [Project] or a variable resting on it, is written absolute. A target whose image is missing, or that is the source take
  * itself, is skipped and described; one naming the same take as an earlier target is left out.
  * A target that is the take open in a window is written all the same and marked open: the window
  * is not reloaded.
@@ -244,10 +250,10 @@ std::string recordPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch);
 std::string pasteDevelop(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets,
                          PasteDevelopBatch* batch);
 
-/// Takes a paste back: deletes each file it wrote and returns its take's catalog row to the
-/// highest version left on disk, or to the row as it was when no file is left, removing a row
-/// the paste added. A file modified since the paste is kept, its row untouched, and described in
-/// *problems, as is a file that cannot be deleted. Catalog calls go through runQueuedWrite, as
+/// Takes a paste back: deletes each take file it wrote, never a bake file, and returns its take's
+/// catalog row to the highest version left on disk, or to the row as it was when no file is left,
+/// removing a row the paste added. A file modified since the paste is kept, its row untouched, and
+/// described in *problems, as is a file that cannot be deleted. Catalog calls go through runQueuedWrite, as
 /// recordPaste's do. Returns the first catalog error. A batch made in another catalog is refused
 /// before any file is touched.
 std::string undoPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch, std::vector<std::string>* problems = nullptr);

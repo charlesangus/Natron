@@ -648,6 +648,7 @@ createTake(const std::string& imagePath, const std::string& takeName, const std:
     if (!error.empty()) {
         return error;
     }
+    repointBakeWrites(project, name);
 
     const std::string file = name.format();
     const fs::path filePath(file);
@@ -886,15 +887,19 @@ versionUpTake(const AppInstancePtr& app, TakeName* saved)
     if (!app->getCurrentTake(&name)) {
         return "The open project is not a photo take";
     }
+    const TakeName current = name;
     name.version = latestOnDisk(name);
     for (;;) {
         ++name.version;
+        repointBakeWrites(app->getProject(), name);
         bool exists = false;
         const std::string error = writeTake(app, name, &exists);
         if (exists) {
             continue;
         }
-        if (error.empty() && saved) {
+        if (!error.empty()) {
+            repointBakeWrites(app->getProject(), current);
+        } else if (saved) {
             *saved = name;
         }
         return error;
@@ -916,14 +921,18 @@ saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* sav
             return "The take \"" + takeName + "\" already exists";
         }
     }
+    const TakeName current = name;
     name.take = takeName;
     name.version = 1;
+    repointBakeWrites(app->getProject(), name);
     bool exists = false;
     std::string error = writeTake(app, name, &exists);
     if (exists) {
         error = "The take \"" + takeName + "\" already exists";
     }
-    if (error.empty() && saved) {
+    if (!error.empty()) {
+        repointBakeWrites(app->getProject(), current);
+    } else if (saved) {
         *saved = name;
     }
     return error;
@@ -1164,6 +1173,7 @@ PhotoDevelopPaste::Implementation::write(PasteDevelopBatch::Version version)
     version.take.version = latestOnDisk(version.take);
     for (;;) {
         ++version.take.version;
+        repointBakeWrites(project, version.take);
         const fs::path file(version.take.format());
         QString savedPath;
         bool exists = false;

@@ -2235,38 +2235,6 @@ namespace {
         gPainters.push_back(painter);
     }
 
-    // cache's painter on runtime, made when it has none there; one of its own without a cache.
-    std::shared_ptr<DevicePainter>
-    cachePainter(DeviceCache::Implementation* cache,
-                 gpu::GpuRuntime* runtime,
-                 const std::shared_ptr<void>& hold)
-    {
-        std::shared_ptr<DevicePainter> painter;
-        if (cache) {
-            std::lock_guard<std::mutex> lock(cache->mutex);
-            painter = cache->painter;
-        }
-        if (painter) {
-            std::lock_guard<std::timed_mutex> lock(painter->mutex);
-            if (!painter->paint || (painter->runtime != runtime)) {
-                painter.reset();
-            }
-        }
-        if (!painter) {
-            painter = std::make_shared<DevicePainter>();
-            painter->runtime = runtime;
-            painter->hold = hold;
-            painter->paint.reset(new DevicePaint(runtime->registry(), &runtime->pipelines()));
-            addPainter(painter);
-            if (cache) {
-                std::lock_guard<std::mutex> lock(cache->mutex);
-                cache->painter = painter;
-            }
-        }
-
-        return painter;
-    }
-
     // Adds what the painter's counters gained over its scope to a stroke's stats.
     class DeviceTally {
     public:
@@ -2378,6 +2346,38 @@ namespace {
         std::lock_guard<std::mutex> lock(cache.mutex);
 
         return cache.painter;
+    }
+
+    // cache's painter on runtime, made when it has none there; one of its own without a cache.
+    std::shared_ptr<DevicePainter>
+    cachePainter(DeviceCache::Implementation* cache,
+                 gpu::GpuRuntime* runtime,
+                 const std::shared_ptr<void>& hold)
+    {
+        std::shared_ptr<DevicePainter> painter;
+        if (cache) {
+            std::lock_guard<std::mutex> lock(cache->mutex);
+            painter = cache->painter;
+        }
+        if (painter) {
+            std::lock_guard<std::timed_mutex> lock(painter->mutex);
+            if (!painter->paint || (painter->runtime != runtime)) {
+                painter.reset();
+            }
+        }
+        if (!painter) {
+            painter = std::make_shared<DevicePainter>();
+            painter->runtime = runtime;
+            painter->hold = hold;
+            painter->paint.reset(new DevicePaint(runtime->registry(), &runtime->pipelines()));
+            addPainter(painter);
+            if (cache) {
+                std::lock_guard<std::mutex> lock(cache->mutex);
+                cache->painter = painter;
+            }
+        }
+
+        return painter;
     }
 } // namespace
 #endif

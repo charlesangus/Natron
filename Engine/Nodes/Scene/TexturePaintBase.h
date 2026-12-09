@@ -506,13 +506,20 @@ public:
         quint64 firstPaintDabMisses = 0;
         quint64 firstPaintDabsWithoutPages = 0;
         quint64 firstPaintEmptyBatches = 0;
+        // The first paint's parts, as the final paint's below.
+        quint64 firstEvaluateNs = 0;
+        quint64 firstLayHostNs = 0;
+        quint64 firstLayDeviceNs = 0;
+        quint64 firstSyncHeldNs = 0;
+        quint64 firstComposeNs = 0;
         quint64 finalPaintQueuedAtNs = 0;
         quint64 finalPaintStartedAtNs = 0;
         quint64 finalPaintEndedAtNs = 0;
         // When the bake work that painted a stroke's last paint returned, and when its completion
-        // began on the main thread.
+        // began and ended on the main thread.
         quint64 finalWorkEndedAtNs = 0;
         quint64 finalCompletionAtNs = 0;
+        quint64 finalCompletionEndedAtNs = 0;
         quint64 finalEvaluateNs = 0;
         quint64 finalLayHostNs = 0;
         quint64 finalLayDeviceNs = 0;

@@ -10,7 +10,10 @@ pen-up that changed pixels, or on builds without it natronPenUpToFinalFrameMs. P
 natronPenUpToIdleMs, or on builds without it settle_ms, the script's polled wait for the view to settle.
 The final frame's split by delivery, the final delivery's written time and frame by its sequence, the
 first paint's dab counters, the final paint's phases, the hand-off reasons and the prepare
-outcomes are printed for information. The window runs from the row
+outcomes are printed for information, as are the main thread's events and the view's paints during
+the stroke and after pen-up, with the receivers of the longest events after pen-up by how often each was the
+longest, the completion's and the delivery notice's waits for the main thread, and the time the script's own
+settle checks held it. The window runs from the row
 of --from-stroke to the row of --to-stroke: RSS plus /dev/shm growth minus natronPaintPagesBytes growth
 must stay within 64 MB. Exits 0 whatever the verdicts; 2 for unreadable input.
 """
@@ -63,10 +66,36 @@ DETAILS = (
     ("balance", "natronStrokeBalanceMs"),
     ("trim start", "natronStrokeTrimStartMs"),
     ("trim end", "natronStrokeTrimEndMs"),
+    ("first evaluate", "natronStrokeFirstEvaluateMs"),
+    ("first lay host", "natronStrokeFirstLayHostMs"),
+    ("first lay device", "natronStrokeFirstLayDeviceMs"),
+    ("first sync held", "natronStrokeFirstSyncHeldMs"),
+    ("first compose", "natronStrokeFirstComposeMs"),
+    ("pen-up handler", "natronPenUpHandlerMs"),
+    ("final completion ended", "natronStrokeFinalCompletionEndedMs"),
+    ("main busy in stroke", "natronStrokeMainBusyMs"),
+    ("main busy after pen-up", "natronPenUpMainBusyMs"),
+    ("main events after pen-up", "natronPenUpMainEvents"),
+    ("view paints after pen-up", "natronPenUpPaints"),
+    ("longest view paint in stroke", "natronStrokePaintMaxMs"),
+    ("longest view paint after pen-up", "natronPenUpPaintMaxMs"),
+    ("view paints after pen-up total", "natronPenUpPaintTotalMs"),
+    ("script settle check longest", "settle_poll_max_ms"),
+    ("script settle checks total", "settle_poll_total_ms"),
+)
+# Printed for information: name, then the later and the earlier row field; their difference.
+WAITS = (
+    ("completion wait for main", "natronStrokeFinalCompletionMs", "natronStrokeFinalWorkEndedMs"),
+    ("delivery notice wait for main", "natronPenUpLastArrivalTakenMs", "natronStrokeFinalDeliveryPublishedMs"),
+)
+# Printed for information: name, then the row field holding a list of {at, ms, what}, longest first.
+LONGEST = (
+    ("longest main event in stroke", "natronStrokeMainLongest"),
+    ("longest main event after pen-up", "natronPenUpMainLongest"),
 )
 # DETAILS that are counts rather than times.
 COUNTS = ("host texels changed", "first paint dabs", "first paint dab misses", "first paint dabs without pages",
-          "first paint empty batches")
+          "first paint empty batches", "main events after pen-up", "view paints after pen-up")
 STEADY_LIMIT_MB = 64.0
 
 
@@ -83,7 +112,10 @@ def percentile(samples, p):
 def collect(rows):
     series = {"pen-down to first frame": [], "move to frame": [], "pen-up to final frame": [], "pen-up to paint idle": []}
     series.update((name, []) for name, _ in DETAILS)
+    series.update((name, []) for name, _, _ in WAITS)
+    series.update((name, []) for name, _ in LONGEST)
     reasons = {"first hand-off": {}, "final hand-off": {}}
+    longest_what = {name: {} for name, _ in LONGEST}
     for row in rows:
         if row.get("baseline") or row.get("header"):
             continue
@@ -106,11 +138,20 @@ def collect(rows):
         for name, field in DETAILS:
             if number(row.get(field)) and row[field] >= 0:
                 series[name].append(float(row[field]))
+        for name, later, earlier in WAITS:
+            if number(row.get(later)) and number(row.get(earlier)):
+                series[name].append(float(row[later]) - float(row[earlier]))
+        for name, field in LONGEST:
+            events = row.get(field)
+            if isinstance(events, list) and events and isinstance(events[0], dict) and number(events[0].get("ms")):
+                series[name].append(float(events[0]["ms"]))
+                what = str(events[0].get("what"))
+                longest_what[name][what] = longest_what[name].get(what, 0) + 1
         for name, field in (("first hand-off", "natronStrokeFirstHandOff"), ("final hand-off", "natronStrokeFinalHandOff")):
             reason = row.get(field)
             if isinstance(reason, str) and reason:
                 reasons[name][reason] = reasons[name].get(reason, 0) + 1
-    return series, reasons
+    return series, reasons, longest_what
 
 
 def last_counts(rows, field):
@@ -170,12 +211,20 @@ def main(argv):
     print("%s: %d strokes, brush %s, renderer %s" % (
         args.jsonl, sum(1 for r in rows if number(r.get("stroke")) and not r.get("baseline")),
         header.get("brush", "unknown"), header.get("gl_renderer")))
-    series, reasons = collect(rows)
+    series, reasons, longest_what = collect(rows)
     for name in ("pen-down to first frame", "move to frame", "pen-up to final frame", "pen-up to paint idle"):
         print("%-24s %s" % (name, describe(series[name])))
     for name, _ in DETAILS:
         if series[name]:
             print("  %-28s %s" % (name, describe(series[name], "" if name in COUNTS else " ms")))
+    for name, _, _ in WAITS:
+        if series[name]:
+            print("  %-28s %s" % (name, describe(series[name])))
+    for name, _ in LONGEST:
+        if series[name]:
+            print("  %-28s %s" % (name, describe(series[name])))
+            for what, n in sorted(longest_what[name].items(), key=lambda item: -item[1])[:3]:
+                print("    %3d x %s" % (n, what))
     for name in ("first hand-off", "final hand-off"):
         if reasons[name]:
             print("  %-28s %s" % (name, counts(reasons[name])))

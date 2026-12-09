@@ -77,6 +77,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/GuiGLRequirements.h"
 #include "Gui/HydraGLContextQt.h"
 #include "Gui/KnobGuiFactory.h"
+#include "Gui/MainThreadEventProbe.h"
 #include "Gui/NodeCreationTrace.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SplashScreen.h"
@@ -250,6 +251,7 @@ public:
     bool notify(QObject* receiver, QEvent* e) OVERRIDE
     {
         NodeCreationTrace::EventScope trace(receiver, e);
+        MainThreadEventProbe::Scope probe(receiver, e);
 
         return QApplication::notify(receiver, e);
     }

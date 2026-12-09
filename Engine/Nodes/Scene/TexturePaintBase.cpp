@@ -498,11 +498,17 @@ struct PaintPhaseCounters {
     std::atomic<quint64> firstPaintDabMisses { 0 };
     std::atomic<quint64> firstPaintDabsWithoutPages { 0 };
     std::atomic<quint64> firstPaintEmptyBatches { 0 };
+    std::atomic<quint64> firstEvaluateNs { 0 };
+    std::atomic<quint64> firstLayHostNs { 0 };
+    std::atomic<quint64> firstLayDeviceNs { 0 };
+    std::atomic<quint64> firstSyncHeldNs { 0 };
+    std::atomic<quint64> firstComposeNs { 0 };
     std::atomic<quint64> finalPaintQueuedAtNs { 0 };
     std::atomic<quint64> finalPaintStartedAtNs { 0 };
     std::atomic<quint64> finalPaintEndedAtNs { 0 };
     std::atomic<quint64> finalWorkEndedAtNs { 0 };
     std::atomic<quint64> finalCompletionAtNs { 0 };
+    std::atomic<quint64> finalCompletionEndedAtNs { 0 };
     std::atomic<quint64> finalEvaluateNs { 0 };
     std::atomic<quint64> finalLayHostNs { 0 };
     std::atomic<quint64> finalLayDeviceNs { 0 };
@@ -608,6 +614,11 @@ TexturePaintBase::getPaintPhaseStats()
     stats.firstPaintDabMisses = counters.firstPaintDabMisses.load();
     stats.firstPaintDabsWithoutPages = counters.firstPaintDabsWithoutPages.load();
     stats.firstPaintEmptyBatches = counters.firstPaintEmptyBatches.load();
+    stats.firstEvaluateNs = counters.firstEvaluateNs.load();
+    stats.firstLayHostNs = counters.firstLayHostNs.load();
+    stats.firstLayDeviceNs = counters.firstLayDeviceNs.load();
+    stats.firstSyncHeldNs = counters.firstSyncHeldNs.load();
+    stats.firstComposeNs = counters.firstComposeNs.load();
     stats.finalPaintQueuedAtNs = counters.finalPaintQueuedAtNs.load();
     stats.finalPaintStartedAtNs = counters.finalPaintStartedAtNs.load();
     stats.finalPaintEndedAtNs = counters.finalPaintEndedAtNs.load();
@@ -619,6 +630,7 @@ TexturePaintBase::getPaintPhaseStats()
     stats.finalHandOff = counters.finalHandOff.load();
     stats.finalWorkEndedAtNs = counters.finalWorkEndedAtNs.load();
     stats.finalCompletionAtNs = counters.finalCompletionAtNs.load();
+    stats.finalCompletionEndedAtNs = counters.finalCompletionEndedAtNs.load();
     stats.finalDeliveryPublishedAtNs = counters.finalDeliveryPublishedAtNs.load();
     stats.finalDeliverySequence = counters.finalDeliverySequence.load();
     stats.nonFinalHandOffAtNs = counters.nonFinalHandOffAtNs.load();
@@ -6149,6 +6161,11 @@ TexturePaintBase::enqueueDirectPaint()
                 counters.firstPaintDabMisses = counters.dabMisses.load() - dabMisses;
                 counters.firstPaintDabsWithoutPages = counters.dabsWithoutPages.load() - dabsWithoutPages;
                 counters.firstPaintEmptyBatches = counters.emptyBatches.load() - emptyBatches;
+                counters.firstEvaluateNs = counters.evaluateNs.load() - evaluateNs;
+                counters.firstLayHostNs = counters.gpuDabHostNs.load() - layHostNs;
+                counters.firstLayDeviceNs = counters.gpuDabDeviceNs.load() - layDeviceNs;
+                counters.firstSyncHeldNs = counters.syncHeldNs.load() - syncHeldNs;
+                counters.firstComposeNs = counters.handOffNs.load() - handOffNs;
                 firstPaint = false;
             }
             self->rewriteFrozenTextures(*direct, painting);
@@ -6249,6 +6266,9 @@ TexturePaintBase::enqueueDirectPaint()
         // A catch-up's paint settles here too, rather than on the next poll.
         if (!again) {
             self->settlePaintIdle();
+        }
+        if (final || tookUp) {
+            paintPhaseCounters().finalCompletionEndedAtNs = steadyNowNs();
         }
     };
     _directQueued = true;

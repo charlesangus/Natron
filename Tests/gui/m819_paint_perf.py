@@ -40,7 +40,16 @@ whose ray missed the surface, those that reached no page, and its device batches
 natronStrokeFinalWorkEndedMs and natronStrokeFinalCompletionMs are when the bake work that painted the stroke's
 last paint returned and when its completion began on the main thread; natronPenUpLastArrivalTakenMs is when the
 main thread last took a live paint delivery's notice, and natronPenUpLastArrivalStartedFrame whether a frame
-started from it, ms after pen-up. Before each row the script calls
+started from it, ms after pen-up; natronStrokeFinalCompletionEndedMs is when that completion returned, and
+natronPenUpHandlerMs what the node's pen-up handler took. natronStrokeFirst{Evaluate,LayHost,LayDevice,SyncHeld,
+Compose}Ms split the first paint as the final ones split the last. natronStrokeMain* and natronPenUpMain* time
+the main thread's events from pen-down to pen-up and in the 300 ms after pen-up: how many, the busy ms, and the
+three longest as {at, ms, what}, at in ms since pen-down or pen-up (negative for the event running at pen-up),
+what the event type and receiver. natronStrokePaints, natronStrokePaintMaxMs, natronPenUpPaints,
+natronPenUpPaintMaxMs and natronPenUpPaintTotalMs count and time the view's paints in the stroke and after
+pen-up. settle_poll_max_ms and settle_poll_total_ms are what the script's own settle checks took on the main
+thread after pen-up; the header's widget_walk_ms is one walk of every widget, which the checks avoid by keeping
+the view they found. Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
 is how old the counters were before that call. Every row but the baseline has "delta", the change of each
 numeric field since the row before, and attributed_bytes, the sum of the ATTRIBUTED properties: what the
@@ -123,7 +132,12 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronPenUpNonFinalHandOffMs", "natronPenUpCatchUpPaintMs", "natronStrokeFirstPaintDabs",
               "natronStrokeFirstPaintDabMisses", "natronStrokeFirstPaintDabsWithoutPages",
               "natronStrokeFirstPaintEmptyBatches", "natronStrokeFinalWorkEndedMs", "natronStrokeFinalCompletionMs",
-              "natronPenUpLastArrivalTakenMs", "natronPenUpLastArrivalStartedFrame")
+              "natronPenUpLastArrivalTakenMs", "natronPenUpLastArrivalStartedFrame",
+              "natronStrokeFinalCompletionEndedMs", "natronPenUpHandlerMs", "natronStrokeFirstEvaluateMs",
+              "natronStrokeFirstLayHostMs", "natronStrokeFirstLayDeviceMs", "natronStrokeFirstSyncHeldMs",
+              "natronStrokeFirstComposeMs", "natronStrokeMainEvents", "natronStrokeMainBusyMs", "natronStrokeMainLongest",
+              "natronPenUpMainEvents", "natronPenUpMainBusyMs", "natronPenUpMainLongest", "natronStrokePaints",
+              "natronStrokePaintMaxMs", "natronPenUpPaints", "natronPenUpPaintMaxMs", "natronPenUpPaintTotalMs")
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
@@ -175,9 +189,21 @@ try:
     paint.setPosition(0, 100)
     viewer.setPosition(0, 200)
 
+    found_view = [None]
+
     def view():
+        # Walking every widget takes tens of ms on the main thread with the panels open, so a settle
+        # check that did it would hold back the very completion and frame it waits for.
+        cached = found_view[0]
+        if cached is not None:
+            try:
+                if cached.isVisible():
+                    return cached
+            except RuntimeError:
+                pass
         views = [w for w in widgets_of("SceneViewport") if w.isVisible()]
-        return views[0] if views else None
+        found_view[0] = views[0] if views else None
+        return found_view[0]
 
     def prop(name):
         v = view()
@@ -421,6 +447,9 @@ try:
 
         renderer = gl_renderer()
         software_gl = any(name in (renderer or "").lower() for name in SOFTWARE_GL)
+        walk_started = time.time()
+        widgets_of("SceneViewport")
+        widget_walk_ms = (time.time() - walk_started) * 1000.
         out = open(jsonl_path, "w")
         baseline = read_row(v, {"stroke": -1, "baseline": True, "bake_generation": bake_generation()})
         baseline["attributed_bytes"] = attributed_bytes(baseline, software_gl)
@@ -430,7 +459,7 @@ try:
             "gl_renderer": renderer, "software_gl": software_gl,
             "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
             "view_px": [v.width(), v.height()], "display": os.environ.get("DISPLAY"),
-            "paint_synced_available": synced_available,
+            "paint_synced_available": synced_available, "widget_walk_ms": round(widget_walk_ms, 2),
             "properties_present": [n for n in PROPERTIES if v.property(n) is not None],
         }) + "\n")
         out.write(json.dumps(baseline) + "\n")
@@ -475,6 +504,7 @@ try:
             QApplication.processEvents()
             cue_seen_s = [0.]
             last_poll = [released]
+            poll_ms = []
 
             def done():
                 now = time.time()
@@ -484,7 +514,11 @@ try:
                 return settled()
 
             def done_and_landed():
-                return done() and bake_generation() > generation
+                started = time.time()
+                try:
+                    return done() and bake_generation() > generation
+                finally:
+                    poll_ms.append((time.time() - started) * 1000.)
 
             ok = yield ("until", done_and_landed, SETTLE_TIMEOUT_S)
             settle_ms = (time.time() - released) * 1000.
@@ -493,7 +527,9 @@ try:
             ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)  # true at once without the knob
             require(ok, "stroke %d's pages sync within %d s" % (n, SETTLE_TIMEOUT_S))
             row = read_row(v, {"stroke": n, "settle_ms": round(settle_ms, 1),
-                               "cue_ms": round(cue_seen_s[0] * 1000., 1), "bake_generation": bake_generation()})
+                               "cue_ms": round(cue_seen_s[0] * 1000., 1), "bake_generation": bake_generation(),
+                               "settle_poll_max_ms": round(max(poll_ms), 2) if poll_ms else None,
+                               "settle_poll_total_ms": round(sum(poll_ms), 2)})
             published = row.get("natronDirectPublishCount")
             published_before = previous.get("natronDirectPublishCount")
             if published is None and published_before is None:

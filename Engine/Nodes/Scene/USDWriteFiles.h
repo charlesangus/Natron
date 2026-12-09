@@ -1,0 +1,67 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Scene_USDWriteFiles_h
+#define Engine_Nodes_Scene_USDWriteFiles_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <vector>
+
+#include <QString>
+#include <QStringList>
+
+#include "Engine/Nodes/Scene/USDWriteExportPlan.h"
+
+NATRON_NAMESPACE_ENTER
+
+// Writing a scene to USD files, as USDWrite does, for any node that writes one.
+namespace UsdExport {
+// What a write did: why it failed, or the files it wrote and what it warns about.
+struct ExportReport {
+    // Empty when the write succeeded.
+    QString error;
+    // One message per line of the writer's warning.
+    QStringList warnings;
+    // The files written, the output first, then the sidecars, in the order the write lays them out.
+    std::vector<QString> files;
+};
+
+/**
+ * @brief Writes scene, evaluated at settings.firstFrame, to the files planExport() lays it out
+ * into with settings, with the time samples of [settings.firstFrame, settings.lastFrame]: bakes
+ * the projections, exports the live textures when settings.exportLiveTextures is set, writes the
+ * files weakest first, removes the stale sidecars of an earlier layered write and reloads the
+ * layers already open on the files written. False, with report->error, when it cannot; a failure
+ * before the files are written leaves the earlier ones whole. The caller checks the USD runtime.
+ **/
+bool writeScene(const ScenePayload& scene,
+                const ExportSettings& settings,
+                ExportReport* report);
+} // namespace UsdExport
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Scene_USDWriteFiles_h

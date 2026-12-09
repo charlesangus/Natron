@@ -736,6 +736,94 @@ TEST_F(USDMergePruneTest, ALayerSharedWithAnUnbrokenInputComesOutUnflagged)
     EXPECT_EQ(std::vector<bool>({ true, false, false }), contextOf(USDMerge::mergeStacks({ broken, alsoBroken })));
 }
 
+namespace {
+SceneComponentPart
+componentPart(SceneComponentPart::Part part,
+              const char* variantSet = "",
+              const char* variantName = "")
+{
+    SceneComponentPart result;
+
+    result.part = part;
+    result.variantSet = variantSet;
+    result.variantName = variantName;
+
+    return result;
+}
+
+std::vector<SceneComponentPart>
+componentPartsOf(const ScenePayload& payload)
+{
+    std::vector<SceneComponentPart> parts;
+
+    for (const SceneLayerEntry& entry : SceneOps::getLayers(payload)) {
+        parts.push_back(entry.componentPart);
+    }
+
+    return parts;
+}
+} // anonymous namespace
+
+TEST_F(USDMergePruneTest, ComponentPartSurvivesMergeAndReparent)
+{
+    const SceneComponentPart geometry = componentPart(SceneComponentPart::eComponentPartGeometry, "lod", "high");
+    const SceneComponentPart material = componentPart(SceneComponentPart::eComponentPartMaterial);
+    const ScenePayload none;
+    const ScenePayload a = SceneOps::tagComponentPart(stackPrim(stackPrim(none, "/A", 0xaULL), "/A/Geo", 0xa1ULL), geometry);
+    const ScenePayload b = SceneOps::tagComponentPart(stackPrim(stackPrim(none, "/B", 0xbULL), "/B/Mat", 0xb1ULL), material);
+
+    EXPECT_EQ(std::vector<SceneComponentPart>({ SceneComponentPart(), geometry }), componentPartsOf(a));
+
+    const std::vector<SceneComponentPart> expected = { SceneComponentPart(), geometry, SceneComponentPart(), material };
+    EXPECT_EQ(expected, componentPartsOf(USDMerge::mergeStacks({ a, b })));
+    EXPECT_EQ(std::vector<SceneComponentPart>({ SceneComponentPart(), material, SceneComponentPart(), geometry }), componentPartsOf(USDMerge::mergeStacks({ a, b }, true)));
+
+    EXPECT_EQ(componentPartsOf(SceneOps::markContext(a)), componentPartsOf(a));
+
+    SceneReparentArgs args;
+    args.inputs = { a, b };
+    args.destinationPath = "/T1";
+    args.destinationType = "Xform";
+    args.ancestorType = "Xform";
+    args.layerTag = "ComponentPartTest";
+    SceneGraftMemo memo;
+    ScenePayload grafted;
+    std::string error;
+    ASSERT_TRUE(SceneOps::reparentRoots(args, &memo, &grafted, NULL, NULL, &error)) << error;
+    const std::vector<SceneComponentPart> untagged = componentPartsOf(grafted);
+    for (const SceneComponentPart& part : untagged) {
+        EXPECT_TRUE(part == SceneComponentPart());
+    }
+
+    const ScenePayload tagged = SceneOps::tagComponentPart(grafted, material);
+    const std::vector<SceneComponentPart> parts = componentPartsOf(tagged);
+    ASSERT_EQ(untagged.size(), parts.size());
+    EXPECT_TRUE(parts.back() == material);
+    EXPECT_TRUE(tagged.getMetadata() == grafted.getMetadata());
+    ScenePayload again;
+    ASSERT_TRUE(SceneOps::reparentRoots(args, &memo, &again, NULL, NULL, &error)) << error;
+    EXPECT_TRUE(componentPartsOf(again).back() == SceneComponentPart());
+}
+
+TEST_F(USDMergePruneTest, ComponentPartChangesHash)
+{
+    const ScenePayload input = stackPrim(stackPrim(ScenePayload(), "/A", 0xaULL), "/A/Edit", 0xaeULL);
+    const ScenePayload geometry = SceneOps::tagComponentPart(input, componentPart(SceneComponentPart::eComponentPartGeometry));
+    const ScenePayload material = SceneOps::tagComponentPart(input, componentPart(SceneComponentPart::eComponentPartMaterial));
+    const ScenePayload variant = SceneOps::tagComponentPart(input, componentPart(SceneComponentPart::eComponentPartGeometry, "lod", "high"));
+    const ScenePayload otherVariant = SceneOps::tagComponentPart(input, componentPart(SceneComponentPart::eComponentPartGeometry, "lod", "low"));
+
+    EXPECT_TRUE(geometry.isSameStack(input));
+    const std::vector<U64> hashes = { input.getStackHash(), geometry.getStackHash(), material.getStackHash(), variant.getStackHash(), otherVariant.getStackHash() };
+    for (std::size_t i = 0; i < hashes.size(); ++i) {
+        for (std::size_t j = i + 1; j < hashes.size(); ++j) {
+            EXPECT_NE(hashes[i], hashes[j]) << i << " " << j;
+        }
+    }
+    EXPECT_EQ(geometry.getStackHash(), SceneOps::tagComponentPart(geometry, componentPart(SceneComponentPart::eComponentPartGeometry)).getStackHash());
+    EXPECT_EQ(input.getStackHash(), SceneOps::tagComponentPart(geometry, SceneComponentPart()).getStackHash());
+}
+
 TEST_F(USDMergePruneTest, EveryStackEntryNamesTheNodeThatAuthoredIt)
 {
     NodePtr source = prim("/Thing", PXR_NS::GfVec3d(1., 0., 0.));

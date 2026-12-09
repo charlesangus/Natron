@@ -603,6 +603,12 @@ Gui::getGeoSpreadsheetPanel() const
     return _imp->_geoSpreadsheetPanel;
 }
 
+AssetGalleryPanel*
+Gui::getAssetGalleryPanel() const
+{
+    return _imp->_assetGalleryPanel;
+}
+
 PropertiesBinWrapper*
 Gui::getPropertiesBin() const
 {

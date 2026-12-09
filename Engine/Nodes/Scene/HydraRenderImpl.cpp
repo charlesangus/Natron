@@ -1135,6 +1135,7 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingDeepAlphaCull,
         kUtilitySettingDeepOcclusionCutoff,
         kUtilitySettingDeepWorkingSamples,
+        HdRenderSettingsTokens->domeLightCameraVisibility.GetText(),
     };
 
     const auto isFrameSetting = [](const std::string& key) {

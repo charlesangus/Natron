@@ -69,6 +69,9 @@ qt_add_resources(NatronGui NativeNodes
     BASE "${NATIVE_NODE_ICON_DIR}"
     FILES ${NATIVE_NODE_ICONS}
 )
+# Imported targets are directory-scoped, so Engine's find_package does not reach this directory.
+# The Asset Gallery decodes thumbnails too large for QImageReader through OpenImageIO.
+find_package(OpenImageIO CONFIG REQUIRED)
 target_link_libraries(NatronGui
     PUBLIC
         ${SHIBOKEN_LIB}
@@ -87,6 +90,7 @@ target_link_libraries(NatronGui
         ${NATRON_USD_GUI_LIBRARIES}
         # Volume bounds guides and picking, and the prim inspector's grid details.
         usdVol
+        OpenImageIO::OpenImageIO
 )
 target_include_directories(NatronGui
     PRIVATE

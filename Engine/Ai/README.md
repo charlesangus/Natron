@@ -43,14 +43,12 @@ device by name.
 
 ## Session options
 
-`AiSessionOptions` carries the device (Auto, CPU or Vulkan), the GPU index, the CPU thread count and
-a graph optimisation level. `fromPreferences()` fills in the first three, and the environment
-variable `NATRON_AI_DEVICE` (`auto`, `cpu` or `vulkan`) overrides the device. A stored device that
-is none of these reads as Auto. The optimisation level is the caller's, as in darktable: the node
-passes it to `fromPreferences()`, and neither the manifest nor `config.json` carries one. A node
-opening a registry model builds its options with `AiSessionOptions::forModel(entry, path,
-optimisation)`, which adds the ncnn package's precision flags, the UUID of the GPU Natron computes
-on, and `cpuModelPath`, the installed ONNX file of the same model, which `aiOnnxCounterpart()` finds.
+`AiSessionOptions` carries the device (Auto, CPU or Vulkan), the GPU index and the CPU thread
+count. `fromPreferences()` fills them in, and the environment variable `NATRON_AI_DEVICE` (`auto`,
+`cpu` or `vulkan`) overrides the device. A stored device that is none of these reads as Auto. A node
+opening a registry model builds its options with `AiSessionOptions::forModel(entry, path)`, which
+adds the ncnn package's precision flags, the UUID of the GPU Natron computes on, and
+`cpuModelPath`, the installed ONNX file of the same model, which `aiOnnxCounterpart()` finds.
 
 ## Choosing the engine
 
@@ -83,7 +81,7 @@ keyed by:
 - the backend instance (`InferenceBackend::ncnn()` and `InferenceBackend::openvino()` return the
   same one while "AI Enabled" stays on)
 
-So rewriting a model on disk, or changing the device, threads or optimisation level, opens a new
+So rewriting a model on disk, or changing the device or threads, opens a new
 session. The cache keeps the `kCacheCapacity` most recently used sessions. A session that is evicted
 lives on for as long as a caller still holds it. If several threads open the same key at once,
 exactly one session is created.

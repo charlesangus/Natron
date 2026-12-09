@@ -97,13 +97,6 @@ public:
  **/
 typedef std::function<bool()> AiAbortPredicate;
 
-enum class AiGraphOptimization {
-    eDisabled,
-    eBasic,
-    eExtended,
-    eAll,
-};
-
 struct AiModelEntry;
 enum class AiModelFormat;
 
@@ -113,7 +106,6 @@ struct AiSessionOptions {
     int gpuIndex = 0;
     // Intra-op threads on the CPU. 0 lets the backend choose.
     int threads = 0;
-    AiGraphOptimization optimization = AiGraphOptimization::eAll;
     /**
      * @brief The Vulkan device, as 32 lowercase hex characters of its UUID, that ncnn models run on
      * under eAiDeviceAuto when it is a hardware device. Empty, or naming a software device, runs
@@ -131,7 +123,7 @@ struct AiSessionOptions {
     std::string cpuModelPath;
 
     // device, gpuIndex and threads from Preferences, with its NATRON_AI_DEVICE override applied.
-    static AiSessionOptions fromPreferences(AiGraphOptimization optimization);
+    static AiSessionOptions fromPreferences();
 
     /**
      * @brief fromPreferences() for modelPath, a file of entry in the format formatFor() picked.
@@ -142,10 +134,9 @@ struct AiSessionOptions {
      * GPU context starting or stopping does not reopen their sessions.
      **/
     static AiSessionOptions forModel(const AiModelEntry& entry,
-                                     const std::string& modelPath,
-                                     AiGraphOptimization optimization);
+                                     const std::string& modelPath);
 
-    // The CPU with the same threads and optimization, everything else left at its default.
+    // The CPU with the same threads, everything else left at its default.
     AiSessionOptions cpuModelOptions() const;
 
     bool operator<(const AiSessionOptions& other) const;

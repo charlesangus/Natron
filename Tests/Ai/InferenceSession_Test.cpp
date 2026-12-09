@@ -492,12 +492,12 @@ TEST_F(AiRouting, AnNcnnFileGetsItsInstalledOnnxCounterpart)
     EXPECT_EQ(std::string(), aiOnnxCounterpart(entry, (root / "elsewhere" / "decoder.ncnn.param").string()));
     EXPECT_EQ(std::string(), aiOnnxCounterpart(routedEntry(false), decoder));
 
-    EXPECT_EQ(std::string(), AiSessionOptions::forModel(entry, decoder, AiGraphOptimization::eAll).cpuModelPath) << "not installed";
+    EXPECT_EQ(std::string(), AiSessionOptions::forModel(entry, decoder).cpuModelPath) << "not installed";
     std::ofstream(onnxDecoder) << "stand-in";
-    const AiSessionOptions ncnn = AiSessionOptions::forModel(entry, decoder, AiGraphOptimization::eBasic);
+    const AiSessionOptions ncnn = AiSessionOptions::forModel(entry, decoder);
     EXPECT_EQ(onnxDecoder, ncnn.cpuModelPath);
     EXPECT_TRUE(ncnn.float16);
-    const AiSessionOptions onnx = AiSessionOptions::forModel(entry, onnxDecoder, AiGraphOptimization::eBasic);
+    const AiSessionOptions onnx = AiSessionOptions::forModel(entry, onnxDecoder);
     EXPECT_EQ(std::string(), onnx.cpuModelPath);
     EXPECT_EQ(std::string(), onnx.gpuUuid);
     EXPECT_FALSE(onnx.float16);
@@ -505,7 +505,6 @@ TEST_F(AiRouting, AnNcnnFileGetsItsInstalledOnnxCounterpart)
     const AiSessionOptions cpu = ncnn.cpuModelOptions();
     EXPECT_EQ(eAiDeviceCpu, cpu.device);
     EXPECT_EQ(ncnn.threads, cpu.threads);
-    EXPECT_EQ(AiGraphOptimization::eBasic, cpu.optimization);
     EXPECT_EQ(std::string(), cpu.cpuModelPath);
     EXPECT_FALSE(cpu.float16);
 

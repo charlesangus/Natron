@@ -157,11 +157,7 @@ openSession(const std::string& path,
 AiSessionOptions
 decoderOptionsFrom(const AiSessionOptions& options)
 {
-    AiSessionOptions decoder = options.cpuModelOptions();
-
-    decoder.optimization = AiGraphOptimization::eDisabled;
-
-    return decoder;
+    return options.cpuModelOptions();
 }
 
 Segmenter::Graphs
@@ -838,8 +834,8 @@ Segmenter::route(const AiModelEntry& entry,
     Graphs graphs;
 
     selectModelFiles(files, &graphs.encoderPath, &graphs.decoderPath);
-    graphs.encoderOptions = AiSessionOptions::forModel(entry, graphs.encoderPath, AiGraphOptimization::eAll);
-    const AiSessionOptions decoder = AiSessionOptions::forModel(entry, graphs.decoderPath, AiGraphOptimization::eDisabled);
+    graphs.encoderOptions = AiSessionOptions::forModel(entry, graphs.encoderPath);
+    const AiSessionOptions decoder = AiSessionOptions::forModel(entry, graphs.decoderPath);
     graphs.decoderOptions = decoderOptionsFrom(decoder);
     graphs.decoderOnnxPath = decoder.cpuModelPath;
 

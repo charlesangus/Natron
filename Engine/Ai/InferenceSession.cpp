@@ -144,11 +144,10 @@ natronComputeGpuUuid(const Settings& settings)
 } // namespace
 
 AiSessionOptions
-AiSessionOptions::fromPreferences(AiGraphOptimization optimization)
+AiSessionOptions::fromPreferences()
 {
     AiSessionOptions options;
 
-    options.optimization = optimization;
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
     if (settings) {
         options.device = settings->getAiDevice();
@@ -163,10 +162,9 @@ AiSessionOptions::fromPreferences(AiGraphOptimization optimization)
 
 AiSessionOptions
 AiSessionOptions::forModel(const AiModelEntry& entry,
-                           const std::string& modelPath,
-                           AiGraphOptimization optimization)
+                           const std::string& modelPath)
 {
-    AiSessionOptions options = fromPreferences(optimization);
+    AiSessionOptions options = fromPreferences();
     const AiModelPackageRef* ncnn = entry.package(AiModelFormat::eNcnn);
 
     if (ncnn && NcnnBackend::isModelPath(modelPath)) {
@@ -193,7 +191,6 @@ AiSessionOptions::cpuModelOptions() const
 
     cpu.device = eAiDeviceCpu;
     cpu.threads = threads;
-    cpu.optimization = optimization;
 
     return cpu;
 }
@@ -201,7 +198,7 @@ AiSessionOptions::cpuModelOptions() const
 bool
 AiSessionOptions::operator<(const AiSessionOptions& other) const
 {
-    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16, float16Storage, cpuModelPath) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16, other.float16Storage, other.cpuModelPath);
+    return std::tie(device, gpuIndex, threads, gpuUuid, float16, float16Storage, cpuModelPath) < std::tie(other.device, other.gpuIndex, other.threads, other.gpuUuid, other.float16, other.float16Storage, other.cpuModelPath);
 }
 
 AiModelFormat
@@ -219,7 +216,7 @@ namespace {
 AiSessionOptions
 preferenceOptions()
 {
-    AiSessionOptions options = AiSessionOptions::fromPreferences(AiGraphOptimization::eAll);
+    AiSessionOptions options = AiSessionOptions::fromPreferences();
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
 
     if (settings) {

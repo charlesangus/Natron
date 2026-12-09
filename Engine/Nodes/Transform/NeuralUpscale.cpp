@@ -790,7 +790,7 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
 
             return false;
         }
-        const AiSessionOptions options = AiSessionOptions::forModel(*resolved->entry, resolved->files.front(), AiGraphOptimization::eAll);
+        const AiSessionOptions options = AiSessionOptions::forModel(*resolved->entry, resolved->files.front());
         try {
             session = InferenceSession::open(resolved->files.front(), options);
         } catch (const AiError& e) {

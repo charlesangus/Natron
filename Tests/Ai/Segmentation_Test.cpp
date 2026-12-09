@@ -456,7 +456,6 @@ TEST_F(AiSegmentation, TheDecoderRunsInItsEncodersFormatOnTheCpu)
     EXPECT_EQ(model.file("seg-onnx", "encoder.onnx"), ncnn.encoderOptions.cpuModelPath);
     EXPECT_EQ(model.file("seg-onnx", "decoder.onnx"), ncnn.decoderOnnxPath);
     EXPECT_EQ(eAiDeviceCpu, ncnn.decoderOptions.device);
-    EXPECT_EQ(AiGraphOptimization::eDisabled, ncnn.decoderOptions.optimization);
     EXPECT_EQ(std::string(), ncnn.decoderOptions.cpuModelPath);
 
     // Without a GPU the ncnn encoder runs its ONNX counterpart, and the decoder follows it.

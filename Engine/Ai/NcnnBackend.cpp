@@ -413,8 +413,6 @@ configure(::ncnn::Option& opt,
           const std::optional<VulkanGpu>& gpu,
           const AiSessionOptions& options)
 {
-    // ncnn optimises a network when it is converted, not when it loads, so options.optimization
-    // has nothing to select here.
     opt.num_threads = (options.threads > 0) ? options.threads : std::max(1, ::ncnn::get_physical_cpu_count());
     opt.use_vulkan_compute = gpu.has_value();
     // ncnn defaults these on, which would store and run a float32 model at half precision.

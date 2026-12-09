@@ -87,27 +87,6 @@ def upscale_nearest(factor):
                  [scales])
 
 
-def slow_loop():
-    # A Loop that, in practice, never ends: only an abort can stop a run of it, and only an engine
-    # that checks for one inside a Loop node, which OpenVINO does not.
-    body = helper.make_graph(
-        [helper.make_node("Identity", ["cond_in"], ["cond_out"]),
-         helper.make_node("Identity", ["value_in"], ["value_out"])],
-        "slow_loop_body",
-        [helper.make_tensor_value_info("iteration", TensorProto.INT64, []),
-         helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
-         helper.make_tensor_value_info("value_in", TensorProto.FLOAT, ["n"])],
-        [helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
-         helper.make_tensor_value_info("value_out", TensorProto.FLOAT, ["n"])])
-    trips = helper.make_tensor("trips", TensorProto.INT64, [], [1 << 50])
-    loop = helper.make_node("Loop", ["trips", "", "input"], ["output"], body=body)
-    return model("slow_loop",
-                 [loop],
-                 [helper.make_tensor_value_info("input", TensorProto.FLOAT, ["n"])],
-                 [helper.make_tensor_value_info("output", TensorProto.FLOAT, ["n"])],
-                 [trips])
-
-
 SLOW_CHAIN_LENGTH = 1000
 
 
@@ -454,7 +433,6 @@ MODELS = {
     "scale2-fp16.onnx": lambda: scale2(TensorProto.FLOAT16, "scale2_fp16"),
     "upscale2-nearest.onnx": lambda: upscale_nearest(2),
     "upscale4-nearest.onnx": lambda: upscale_nearest(4),
-    "slow-loop.onnx": slow_loop,
     "slow-chain.onnx": slow_chain,
     "flow-constant.onnx": flow_constant,
     "flow-order.onnx": flow_order,

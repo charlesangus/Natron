@@ -4487,22 +4487,8 @@ shutterInterval(const Request& request)
         return GfVec2d(0.);
     }
     const RendererSettings settings = requestSettings(request);
-    double open = request.shutterOpen;
-    double close = request.shutterClose;
-    if (settingOr<bool>(settings, kUtilitySettingOverrideShutter, false)) {
-        const double length = std::max(0., double(settingOr<float>(settings, kUtilitySettingShutter, kUtilityDefaultShutter)));
-        const TfToken offset = settingOr<TfToken>(settings, kUtilitySettingShutterOffset, TfToken(kUtilityShutterCentred));
-        if (offset == kUtilityShutterStart) {
-            open = 0.;
-        } else if (offset == kUtilityShutterEnd) {
-            open = -length;
-        } else if (offset == kUtilityShutterCustom) {
-            open = settingOr<float>(settings, kUtilitySettingShutterCustomOffset, 0.f);
-        } else {
-            open = -0.5 * length;
-        }
-        close = open + length;
-    }
+    const double open = request.shutterOpen;
+    const double close = request.shutterClose;
     if (!(close > open) || !utilityBlurs(settings)) {
         return GfVec2d(0.);
     }

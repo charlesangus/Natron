@@ -331,8 +331,9 @@ struct RenderTrace {
 
 /**
  * @brief The shutter request's delegate samples motion over, in frames relative to request.time: the
- * camera's unless the delegate's settings override it. Closed, both equal, for a delegate other than
- * Natron Utility, the one that blurs, and for a shutter of no length.
+ * camera's, request.shutterOpen to request.shutterClose. Closed, both equal, for a delegate other
+ * than Natron Utility, the one that blurs, for a shutter of no length, and when its settings blur
+ * nothing.
  **/
 PXR_NS::GfVec2d shutterInterval(const Request& request) WARN_UNUSED_RETURN;
 

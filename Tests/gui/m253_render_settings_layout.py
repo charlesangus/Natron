@@ -65,7 +65,7 @@ try:
           "cyclesCryptomatteDepth", "cyclesPassAlphaThreshold"),
         G("cyclesWorld", False, "cyclesUseShader", "cyclesVisibility", "cyclesLightgroup"),
         G("cyclesAdvanced", False, "cyclesSamplingPattern", "cyclesScramblingDistance", "cyclesAaSamples",
-          "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesMotionBlur", "cyclesUsePixelJitter",
+          "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesUsePixelJitter",
           "cyclesUseCustomPixelJitterSample", "cyclesCustomPixelJitterSample",
           G("cyclesSampleSubset", False, "cyclesSampleOffset", "cyclesUseSampleSubset", "cyclesSampleSubsetOffset",
             "cyclesSampleSubsetLength")),

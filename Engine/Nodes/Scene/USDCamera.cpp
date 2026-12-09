@@ -327,6 +327,8 @@ struct FileCameraValues {
     PXR_NS::GfVec2f clippingRange { 0.f, 0.f };
     float fStop = 0.f;
     float focusDistance = 0.f;
+    double shutterOpen = 0.;
+    double shutterClose = 0.;
 };
 } // anonymous namespace
 
@@ -428,7 +430,7 @@ USDCamera::initializeKnobs()
     _transform.create(this, page);
 
     _editLens = createEditKnob(this, page, tr("Edit Lens"), kUSDCameraParamEditLens,
-                               tr("Enables the lens knobs, from projection to focus distance, whose values then replace "
+                               tr("Enables the lens knobs, from projection to shutter close, whose values then replace "
                                   "the file's. They start at the file's values at the current frame. Off shows the file's "
                                   "values again."));
 
@@ -461,6 +463,14 @@ USDCamera::initializeKnobs()
                               tr("The lens aperture for depth of field. 0 turns depth of field off."), 0., 0.);
     _focusDistance = createLengthKnob(this, page, tr("Focus Distance"), kUSDCameraParamFocusDistance,
                                       tr("The distance in focus, in scene units."), 0., 0.);
+    _shutterOpen = createLengthKnob(this, page, tr("Shutter Open"), kUSDCameraParamShutterOpen,
+                                    tr("When the shutter opens, in frames relative to the frame rendered: -0.25 opens it a "
+                                       "quarter of a frame before. Motion blur spans Shutter Open to Shutter Close."),
+                                    -0.25, unbounded);
+    _shutterClose = createLengthKnob(this, page, tr("Shutter Close"), kUSDCameraParamShutterClose,
+                                     tr("When the shutter closes, in frames relative to the frame rendered. A Shutter Close not "
+                                        "after Shutter Open renders without motion blur."),
+                                     0.25, unbounded);
 
     _editClipping = createEditKnob(this, page, tr("Edit Clipping"), kUSDCameraParamEditClipping,
                                    tr("Enables Near and Far, whose values then replace the file's clipping range. They "
@@ -483,7 +493,7 @@ std::vector<KnobIPtr>
 USDCamera::getLensKnobs() const
 {
     return { _projection.lock(), _focalLength.lock(), _horizontalAperture.lock(), _verticalAperture.lock(), _horizontalApertureOffset.lock(),
-             _verticalApertureOffset.lock(), _fStop.lock(), _focusDistance.lock() };
+             _verticalApertureOffset.lock(), _fStop.lock(), _focusDistance.lock(), _shutterOpen.lock(), _shutterClose.lock() };
 }
 
 std::vector<KnobIPtr>
@@ -673,6 +683,8 @@ USDCamera::showFileValues(double time,
         camera.GetClippingRangeAttr().Get(&values.clippingRange, fileTime);
         camera.GetFStopAttr().Get(&values.fStop, fileTime);
         camera.GetFocusDistanceAttr().Get(&values.focusDistance, fileTime);
+        camera.GetShutterOpenAttr().Get(&values.shutterOpen, fileTime);
+        camera.GetShutterCloseAttr().Get(&values.shutterClose, fileTime);
     }
 
     beginChanges();
@@ -708,6 +720,8 @@ USDCamera::showFileValues(double time,
             { _verticalApertureOffset, values.verticalApertureOffset * cameraUnitsToMillimetres },
             { _fStop, values.fStop },
             { _focusDistance, values.focusDistance },
+            { _shutterOpen, values.shutterOpen },
+            { _shutterClose, values.shutterClose },
         };
         for (const std::pair<KnobDoubleWPtr, double>& length : lengths) {
             KnobDoublePtr knob = length.first.lock();
@@ -987,7 +1001,10 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
     KnobDoublePtr farKnob = _far.lock();
     KnobDoublePtr fStop = _fStop.lock();
     KnobDoublePtr focusDistance = _focusDistance.lock();
-    if (!projection || !focalLength || !horizontalAperture || !verticalAperture || !horizontalApertureOffset || !verticalApertureOffset || !nearKnob || !farKnob || !fStop || !focusDistance) {
+    KnobDoublePtr shutterOpen = _shutterOpen.lock();
+    KnobDoublePtr shutterClose = _shutterClose.lock();
+    if (!projection || !focalLength || !horizontalAperture || !verticalAperture || !horizontalApertureOffset || !verticalApertureOffset || !nearKnob || !farKnob || !fStop || !focusDistance
+        || !shutterOpen || !shutterClose) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return false;
@@ -1017,6 +1034,18 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
             return knobValueAsFloat(productOrInfinity(knob->getValueAtTime(frame, 0), knobToFile));
         });
     };
+    // Renderers read the shutter as a double, so it is copied and authored as one.
+    const auto authorShutter = [&](const PXR_NS::UsdAttribute& from,
+                                   const PXR_NS::UsdAttribute& to,
+                                   const KnobDoublePtr& knob) {
+        if (file.enabled && (!file.editLens || (!isAnimated(knob) && fileHolds<double>(from, edit, fileTime, [&](double v) { return nearlyEqual(knob->getValue(), v); })))) {
+            return copyAttribute<double>(from, to, edit, fileTime);
+        }
+
+        return authorValue(to, edit, isAnimated(knob), [&knob](double frame) {
+            return knob->getValueAtTime(frame, 0);
+        });
+    };
     {
         const PXR_NS::TfToken knobProjection = (projection->getValue() == (int)eProjectionOrthographic) ? PXR_NS::UsdGeomTokens->orthographic : PXR_NS::UsdGeomTokens->perspective;
         if (file.enabled && (!file.editLens || fileHolds<PXR_NS::TfToken>(fileAttr(&PXR_NS::UsdGeomCamera::GetProjectionAttr), edit, fileTime, [&](const PXR_NS::TfToken& v) { return v == knobProjection; }))) {
@@ -1032,7 +1061,9 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
         && authorLength(fileAttr(&PXR_NS::UsdGeomCamera::GetHorizontalApertureOffsetAttr), camera.CreateHorizontalApertureOffsetAttr(), horizontalApertureOffset, millimetresToCameraUnits)
         && authorLength(fileAttr(&PXR_NS::UsdGeomCamera::GetVerticalApertureOffsetAttr), camera.CreateVerticalApertureOffsetAttr(), verticalApertureOffset, millimetresToCameraUnits)
         && authorLength(fileAttr(&PXR_NS::UsdGeomCamera::GetFStopAttr), camera.CreateFStopAttr(), fStop, 1.)
-        && authorLength(fileAttr(&PXR_NS::UsdGeomCamera::GetFocusDistanceAttr), camera.CreateFocusDistanceAttr(), focusDistance, 1.);
+        && authorLength(fileAttr(&PXR_NS::UsdGeomCamera::GetFocusDistanceAttr), camera.CreateFocusDistanceAttr(), focusDistance, 1.)
+        && authorShutter(fileAttr(&PXR_NS::UsdGeomCamera::GetShutterOpenAttr), camera.CreateShutterOpenAttr(), shutterOpen)
+        && authorShutter(fileAttr(&PXR_NS::UsdGeomCamera::GetShutterCloseAttr), camera.CreateShutterCloseAttr(), shutterClose);
     if (authored) {
         const bool clippingAnimated = isAnimated(nearKnob) || isAnimated(farKnob);
         const bool keepClipping = file.enabled
@@ -1059,7 +1090,7 @@ USDCamera::authorLayer(const SceneLayerEdit& edit,
 } // USDCamera::authorLayer
 
 StatusEnum
-USDCamera::renderScene(const SceneRenderActionArgs& /*args*/,
+USDCamera::renderScene(const SceneRenderActionArgs& args,
                        ScenePayload* outputScene,
                        std::string* errorMessage)
 {
@@ -1116,6 +1147,14 @@ USDCamera::renderScene(const SceneRenderActionArgs& /*args*/,
 
         return eStatusFailed;
     }
+    std::string warning;
+    if (!file.enabled || file.editLens) {
+        KnobDoublePtr shutterOpen = _shutterOpen.lock();
+        KnobDoublePtr shutterClose = _shutterClose.lock();
+        if (shutterOpen && shutterClose && (shutterClose->getValueAtTime(args.time, 0) <= shutterOpen->getValueAtTime(args.time, 0))) {
+            warning = tr("Shutter Close is not after Shutter Open: the camera renders without motion blur.").toStdString();
+        }
+    }
     if (file.enabled) {
         // The file's units as its stage reads them, USD's fallbacks where it authors none.
         PXR_NS::UsdStageRefPtr fileStage = _fileCamera->source.getLastStage();
@@ -1125,13 +1164,16 @@ USDCamera::renderScene(const SceneRenderActionArgs& /*args*/,
             SceneMetadata metadata;
             metadata.upAxis = (PXR_NS::UsdGeomGetStageUpAxis(fileStage) == PXR_NS::UsdGeomTokens->z) ? SceneMetadata::eUpAxisZ : SceneMetadata::eUpAxisY;
             metadata.metersPerUnit = PXR_NS::UsdGeomGetStageMetersPerUnit(fileStage);
-            const std::string warning = getSceneUnitsWarning(metadata, project);
-            if (!warning.empty()) {
-                setPersistentMessage(eMessageTypeWarning, warning);
-
-                return eStatusOK;
+            const std::string unitsWarning = getSceneUnitsWarning(metadata, project);
+            if (!unitsWarning.empty()) {
+                warning = warning.empty() ? unitsWarning : (unitsWarning + "\n" + warning);
             }
         }
+    }
+    if (!warning.empty()) {
+        setPersistentMessage(eMessageTypeWarning, warning);
+
+        return eStatusOK;
     }
     clearPersistentMessage(false);
 

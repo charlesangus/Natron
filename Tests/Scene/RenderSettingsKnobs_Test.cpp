@@ -888,35 +888,26 @@ TEST_F(RenderSettingsKnobsTest, DumpEveryDelegatesDescriptors)
     EXPECT_FALSE(dump.empty());
 }
 
-// The Cycles table's motion blur setting is sent only once its knob leaves the delegate's default,
-// so the camera's shutter drives the blur until the user changes it.
-TEST_F(RenderSettingsKnobsTest, CyclesMotionBlurIsSentOnlyOnceChanged)
+// Cycles' motion blur setting has no knob and is never sent, whatever the delegate declares: the
+// shutter alone turns motion blur on.
+TEST_F(RenderSettingsKnobsTest, CyclesMotionBlurHasNoKnob)
 {
     const std::string key = "cycles:integrator:motion_blur";
-    const std::string knobName = "natronTestSettingsRendererMotionBlur";
     RenderSettingsKnobs::Curated table = CyclesSettings::curated();
     RenderSettingsKnobs::setCuratedForTests(kRenderer, &table);
 
     for (int declaredDefault = 0; declaredDefault < 2; ++declaredDefault) {
-        // An empty list would drop the renderer altogether, so the case without the key declares another.
         RenderSettingsKnobs::DescriptorList declared;
         declared.push_back(descriptor("test:flag", VtValue(false)));
-        if (declaredDefault) {
-            declared.push_back(descriptor(key.c_str(), VtValue(true)));
-        }
+        declared.push_back(descriptor(key.c_str(), VtValue(bool(declaredDefault))));
         RenderSettingsKnobs::setDescriptorsForTests(kRenderer, declared);
         NodePtr node = createSettings();
         ASSERT_TRUE(bool(node));
         const RenderSettingsKnobs* settings = settingsOf(node);
         ASSERT_TRUE(settings != nullptr);
 
-        EXPECT_EQ(0u, settings->values(kRenderer).count(key)) << declaredDefault;
-        const bool changed = !declaredDefault;
-        setKnob(node, knobName, VtValue(changed));
-        const RenderSettingsKnobs::Values sent = settings->values(kRenderer);
-        ASSERT_EQ(1u, sent.count(key)) << declaredDefault;
-        EXPECT_EQ(VtValue(changed), sent.find(key)->second) << declaredDefault;
-        setKnob(node, knobName, VtValue(!changed));
+        EXPECT_FALSE(bool(settings->knob(kRenderer, key))) << declaredDefault;
+        EXPECT_FALSE(bool(node->getKnobByName("natronTestSettingsRendererMotionBlur"))) << declaredDefault;
         EXPECT_EQ(0u, settings->values(kRenderer).count(key)) << declaredDefault;
         getApp()->getProject()->reset(false, true);
     }

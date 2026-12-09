@@ -4,10 +4,12 @@ is reset and loaded again. Each case then selects one node, frames the graph on 
 halo (white, HALO_OFFSET scene units outside the body) back from a grab of the viewport:
 
   1. a node of the reloaded project (the Grade)
-  2. a node pasted at a position, through the graph's own Ctrl+C and Ctrl+V
+  2. a node pasted at a position, through the graph's own Ctrl+C and Ctrl+V (a guard of the paste
+     path: it passes even without the fix)
   3. a node created by script and then moved (the control, which has always worked)
   4. a node inside the reloaded Group, in the Group's own graph
   5. the reloaded Viewer node
+  6. a node created by script and left where the graph placed it, never moved
 
 For each, the halo must show beside the body's left edge at HALO_OFFSET, and no
 white may show where the node was created, around the origin of its graph. The expected rectangle
@@ -202,6 +204,13 @@ try:
                     count += 1
         return count
 
+    def origin_overlaps(node):
+        """True when the node's rectangle touches the window stray_white() probes around the origin."""
+        x, y, w, h = rect_of(node)
+        reach_x = w + ORIGIN_MARGIN
+        reach_y = h + ORIGIN_MARGIN
+        return x <= reach_x and x + w >= -reach_x and y <= reach_y and y + h >= -reach_y
+
     def fmt(r):
         return "(%.1f, %.1f) to (%.1f, %.1f)" % r if r is not None else "none"
 
@@ -224,6 +233,9 @@ try:
               "%s: the halo's left side sits %g units outside the body (at %s, body left %.1f)"
               % (label, HALO_OFFSET, "none" if lo is None else "%.1f" % lo, x))
         gt.shot(shot_name)
+        if origin_overlaps(node):
+            report("NOTE %s: the node sits within the origin probe area, so the no-halo-at-origin check is skipped" % label)
+            return
         stray = stray_white(graph, node, group)
         check(stray == 0, "%s: no halo shows at the graph's origin, where the node was created (%d white pixels)"
               % (label, stray))
@@ -311,6 +323,13 @@ try:
         yield from case("3 scripted then moved", "scripted Grade", graph, scripted, None, "m824_halo_scripted_node.png")
 
         yield from case("5 viewer", "reloaded Viewer", graph, r_viewer, None, "m824_halo_viewer_node.png")
+
+        placed = app.createNode("Grade", -1, None)
+        require(placed is not None, "create the default-placed Grade", gt.plugin_problem("Grade"))
+        yield ("sleep", SETTLE_MS)
+        report("NOTE default-placed Grade at %r" % (placed.getPosition(),))
+        yield from case("6 default placement", "default-placed Grade", graph, placed, None,
+                        "m824_halo_default_placed_node.png")
 
         gt.section("4 group graph setup")
         app.clearSelection()

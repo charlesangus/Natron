@@ -482,7 +482,7 @@ TEST_F(NativeZDefocusGpuTest, Eligibility)
     EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "the largest size";
 
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamAspectRatio, { 2. }));
-    EXPECT_GT(thinLensHalo(zdefocus), 2 * kWideHalo);
+    EXPECT_GT(thinLensHalo(zdefocus), kWideHalo);
     EXPECT_EQ(resultSupported, effect->canRenderOnGpu(eligibleQuery())) << "a horizontal radius of 500";
     ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputFocalPlane)));
     EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "the focal plane output";

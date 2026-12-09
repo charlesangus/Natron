@@ -47,7 +47,7 @@ NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-const int kTypeCount = (int)ShaderParameterType::String + 1;
+const int kTypeCount = (int)ShaderParameterType::Filename + 1;
 
 OutputPortDescriptor
 valueOutput(const char* type,
@@ -74,6 +74,12 @@ outputsOf(ShaderParameterType type)
         { valueOutput("vector", PortTypeClass::Vector3) },
         { valueOutput("color", PortTypeClass::Color) },
         { valueOutput("string", PortTypeClass::String) },
+        // MaterialX spells these types out, and has no conversions between them.
+        { valueOutput("boolean", PortTypeClass::Custom) },
+        { valueOutput("color4", PortTypeClass::Custom) },
+        { valueOutput("vector2", PortTypeClass::Custom) },
+        { valueOutput("vector4", PortTypeClass::Custom) },
+        { valueOutput("filename", PortTypeClass::String) },
     };
 
     return outputs[std::max(0, std::min(kTypeCount - 1, (int)type))];
@@ -129,6 +135,16 @@ ShaderParameter::valueAttribute(ShaderParameterType type)
         return kShaderParameterParamColorValue;
     case ShaderParameterType::String:
         return kShaderParameterParamStringValue;
+    case ShaderParameterType::Boolean:
+        return kShaderParameterParamBooleanValue;
+    case ShaderParameterType::Color4:
+        return kShaderParameterParamColor4Value;
+    case ShaderParameterType::Vector2:
+        return kShaderParameterParamVector2Value;
+    case ShaderParameterType::Vector4:
+        return kShaderParameterParamVector4Value;
+    case ShaderParameterType::Filename:
+        return kShaderParameterParamFilenameValue;
     }
 
     return kShaderParameterParamFloatValue;
@@ -437,12 +453,12 @@ shaderParameterLayout()
     layout.label = "Parameter";
     layout.description = "A value of the material rather than of one shader: its output feeds any shader input "
                          "of a type it converts to, in any renderer's network, and the material carries it as "
-                         "its input inputs:<Parameter Name>, which every input it feeds reads. A look or "
-                         "override downstream can then change the value on the material alone. Animated, it "
-                         "is written as time samples. Show On Builder Panel adds a control for it to the "
-                         "builder's panel.";
+                         "its input inputs:<Parameter Name>, which every input it feeds reads, in a MaterialX network as "
+                         "in the others. A look or override downstream can then change the value on the "
+                         "material alone. Animated, it is written as time samples. Show On Builder Panel "
+                         "adds a control for it to the builder's panel.";
     layout.grouping = "Shader";
-    layout.targets = { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetPreview };
+    layout.targets = { kShaderTargetCycles, kShaderTargetMoonRay, kShaderTargetMaterialX, kShaderTargetPreview };
     layout.pages = { "Parameter" };
     layout.searchAliases = { "parameter", "interface", "input", "value" };
     layout.buildEffect = &ShaderParameter::BuildEffect;
@@ -450,7 +466,8 @@ shaderParameterLayout()
     NetworkAttribute type;
     type.name = kShaderParameterParamType;
     type.label = "Type";
-    type.hint = "The type of the value, which decides its output's type and which shader inputs it can feed.";
+    type.hint = "The type of the value, which decides its output's type and which shader inputs it can feed. "
+                "The types marked MaterialX feed MaterialX inputs only.";
     type.page = "Parameter";
     type.knob = NetworkKnobKind::Choice;
     type.choices = {
@@ -460,6 +477,11 @@ shaderParameterLayout()
         { "vector", "Vector", "vector" },
         { "color", "Color", "color" },
         { "string", "String", "string" },
+        { "boolean", "Boolean (MaterialX)", "boolean" },
+        { "color4", "Color4 (MaterialX)", "color4" },
+        { "vector2", "Vector2 (MaterialX)", "vector2" },
+        { "vector4", "Vector4 (MaterialX)", "vector4" },
+        { "filename", "Filename (MaterialX)", "filename" },
     };
     layout.attributes.push_back(type);
 
@@ -517,6 +539,34 @@ shaderParameterLayout()
     layout.attributes.push_back(colorValue);
 
     layout.attributes.push_back(valueAttributeOf(ShaderParameterType::String, "String Value", NetworkKnobKind::String, 1, "The value, for a String parameter."));
+
+    layout.attributes.push_back(valueAttributeOf(ShaderParameterType::Boolean, "Boolean Value", NetworkKnobKind::Bool, 1, "The value, for a Boolean (MaterialX) parameter."));
+
+    NetworkAttribute color4Value = valueAttributeOf(ShaderParameterType::Color4, "Color4 Value", NetworkKnobKind::Color, 4, "The value, for a Color4 (MaterialX) parameter.");
+    color4Value.defaults = { 0.8, 0.8, 0.8, 1. };
+    color4Value.hasDisplayMinimum = true;
+    color4Value.displayMinimum = 0.;
+    color4Value.hasDisplayMaximum = true;
+    color4Value.displayMaximum = 1.;
+    layout.attributes.push_back(color4Value);
+
+    NetworkAttribute vector2Value = valueAttributeOf(ShaderParameterType::Vector2, "Vector2 Value", NetworkKnobKind::Double, 2, "The value, for a Vector2 (MaterialX) parameter.");
+    vector2Value.dimensionNames = { "x", "y" };
+    vector2Value.hasDisplayMinimum = true;
+    vector2Value.displayMinimum = -1.;
+    vector2Value.hasDisplayMaximum = true;
+    vector2Value.displayMaximum = 1.;
+    layout.attributes.push_back(vector2Value);
+
+    NetworkAttribute vector4Value = valueAttributeOf(ShaderParameterType::Vector4, "Vector4 Value", NetworkKnobKind::Double, 4, "The value, for a Vector4 (MaterialX) parameter.");
+    vector4Value.dimensionNames = { "x", "y", "z", "w" };
+    vector4Value.hasDisplayMinimum = true;
+    vector4Value.displayMinimum = -1.;
+    vector4Value.hasDisplayMaximum = true;
+    vector4Value.displayMaximum = 1.;
+    layout.attributes.push_back(vector4Value);
+
+    layout.attributes.push_back(valueAttributeOf(ShaderParameterType::Filename, "Filename Value", NetworkKnobKind::File, 1, "The value, for a Filename (MaterialX) parameter."));
 
     layout.outputs = outputsOf(ShaderParameterType::Float);
     for (int t = 0; t < kTypeCount; ++t) {

@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <utility>
@@ -69,6 +70,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxManifest.h"
 #include "Engine/Nodes/Scene/Shaders/MtlxShaderNode.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -144,6 +146,37 @@ sourceOf(const UsdShadeShader& shader,
     return std::make_pair(source.GetPrim(), sourceName);
 }
 
+// Whether a node of the translated network holds a colour of about (r, g, b) in any parameter.
+bool
+networkHoldsColour(const SdfPath& path,
+                   const HdContainerDataSourceHandle& network,
+                   float r,
+                   float g,
+                   float b)
+{
+    HdDataSourceMaterialNetworkInterface read(path, network, HdContainerDataSourceHandle());
+
+    for (const TfToken& node : read.GetNodeNames()) {
+        for (const TfToken& parameter : read.GetAuthoredNodeParameterNames(node)) {
+            const VtValue value = read.GetNodeParameterValue(node, parameter);
+            GfVec3f colour;
+            if (value.IsHolding<GfVec3f>()) {
+                colour = value.UncheckedGet<GfVec3f>();
+            } else if (value.IsHolding<GfVec4f>()) {
+                const GfVec4f four = value.UncheckedGet<GfVec4f>();
+                colour = GfVec3f(four[0], four[1], four[2]);
+            } else {
+                continue;
+            }
+            if ((std::fabs(colour[0] - r) < 1e-4f) && (std::fabs(colour[1] - g) < 1e-4f) && (std::fabs(colour[2] - b) < 1e-4f)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 class USDMaterialBuilderMtlxTest
     : public BaseTest {
 protected:
@@ -217,6 +250,27 @@ protected:
         baseColor->setValue(0.2, ViewSpec::all(), 0);
         baseColor->setValue(0.4, ViewSpec::all(), 1);
         baseColor->setValue(0.6, ViewSpec::all(), 2);
+    }
+
+    // A Parameter of type named name, fed into base_color of an open_pbr_surface on the MaterialX
+    // surface terminal.
+    NodePtr buildParameterNetwork(ShaderParameterType type,
+                                  const std::string& name)
+    {
+        _surface = create("open_pbr_surface", std::string());
+        NodePtr parameter = createShaderNode(getApp(), PLUGINID_NATRON_SHADERPARAMETER, _graph);
+        KnobChoicePtr typeKnob = attributeKnob<KnobChoice>(parameter, kShaderParameterParamType);
+        KnobStringPtr nameKnob = attributeKnob<KnobString>(parameter, kShaderParameterParamName);
+        if (!_output || !_surface || !parameter || !typeKnob || !nameKnob) {
+            return NodePtr();
+        }
+        typeKnob->setValue((int)type);
+        nameKnob->setValue(name);
+        if (!shaderEffect(_surface)->showPort("base_color") || !connectShaderPort(_surface, _output, "mtlx_surface")) {
+            return NodePtr();
+        }
+
+        return parameter;
     }
 
     UsdStageRefPtr compose()
@@ -373,4 +427,89 @@ TEST_F(USDMaterialBuilderMtlxTest, CyclesTranslatesTheAuthoredNetworkWithoutFall
     for (const MtlxUntranslatable& untranslatable : reports.front().untranslatable) {
         ADD_FAILURE() << untranslatable.node << " (" << untranslatable.nodeDef << "): " << untranslatable.detail;
     }
+}
+
+TEST_F(USDMaterialBuilderMtlxTest, AColor3ParameterFeedsOnlyColor3Inputs)
+{
+    NodePtr floatParameter = buildParameterNetwork(ShaderParameterType::Float, "weight");
+    ASSERT_TRUE(floatParameter && _surface);
+    NodePtr colorParameter = createShaderNode(getApp(), PLUGINID_NATRON_SHADERPARAMETER, _graph);
+    KnobChoicePtr typeKnob = attributeKnob<KnobChoice>(colorParameter, kShaderParameterParamType);
+    ASSERT_TRUE(typeKnob != nullptr);
+    typeKnob->setValue((int)ShaderParameterType::Color);
+    ASSERT_TRUE(shaderEffect(_surface)->showPort("base_metalness"));
+
+    EXPECT_EQ(NetworkNode::eConnectionOk, checkShaderConnection(colorParameter, _surface, "base_color"));
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(colorParameter, _surface, "base_metalness"));
+    EXPECT_NE(NetworkNode::eConnectionOk, checkShaderConnection(floatParameter, _surface, "base_color"));
+    EXPECT_EQ(NetworkNode::eConnectionOk, checkShaderConnection(floatParameter, _surface, "base_metalness"));
+    EXPECT_FALSE(connectShaderPort(floatParameter, _surface, "base_color"));
+}
+
+TEST_F(USDMaterialBuilderMtlxTest, AColor3ParameterAuthorsAColor3MaterialInputConnectedToTheNode)
+{
+    NodePtr parameter = buildParameterNetwork(ShaderParameterType::Color, "tint");
+    ASSERT_TRUE(parameter && _surface);
+    ASSERT_TRUE(connectShaderPort(parameter, _surface, "base_color"));
+    KnobColorPtr value = attributeKnob<KnobColor>(parameter, kShaderParameterParamColorValue);
+    ASSERT_TRUE(value != nullptr);
+    value->setValue(0.1, ViewSpec::all(), 0);
+    value->setValue(0.4, ViewSpec::all(), 1);
+    value->setValue(0.7, ViewSpec::all(), 2);
+
+    const UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const UsdShadeMaterial material(stage->GetPrimAtPath(SdfPath(kMaterialPath)));
+    ASSERT_TRUE(bool(material));
+    const UsdShadeInput interfaceInput = material.GetInput(TfToken("tint"));
+    ASSERT_TRUE(interfaceInput.GetAttr().IsValid());
+    EXPECT_EQ(SdfValueTypeNames->Color3f, interfaceInput.GetTypeName());
+    GfVec3f colour;
+    ASSERT_TRUE(interfaceInput.Get(&colour, UsdTimeCode(1.)));
+    EXPECT_EQ(GfVec3f(0.1f, 0.4f, 0.7f), colour);
+
+    const UsdShadeShader surface = shaderAt(stage, _surface->getScriptName());
+    ASSERT_TRUE(bool(surface));
+    const UsdShadeInput baseColor = surface.GetInput(TfToken("base_color"));
+    EXPECT_EQ(SdfValueTypeNames->Color3f, baseColor.GetTypeName());
+    UsdShadeConnectableAPI source;
+    TfToken sourceName;
+    UsdShadeAttributeType sourceType;
+    ASSERT_TRUE(baseColor.GetConnectedSource(&source, &sourceName, &sourceType));
+    EXPECT_EQ(material.GetPrim(), source.GetPrim());
+    EXPECT_EQ(TfToken("tint"), sourceName);
+    EXPECT_EQ(UsdShadeAttributeType::Input, sourceType);
+    EXPECT_FALSE(stage->GetPrimAtPath(SdfPath(std::string(kMaterialPath) + "/mtlx/" + parameter->getScriptName())).IsValid());
+    EXPECT_TRUE(warning().empty()) << warning();
+}
+
+TEST_F(USDMaterialBuilderMtlxTest, CyclesTranslatesAMaterialInputFeedingTheBaseColor)
+{
+    NodePtr parameter = buildParameterNetwork(ShaderParameterType::Color, "tint");
+    ASSERT_TRUE(parameter && _surface);
+    ASSERT_TRUE(connectShaderPort(parameter, _surface, "base_color"));
+    KnobColorPtr value = attributeKnob<KnobColor>(parameter, kShaderParameterParamColorValue);
+    ASSERT_TRUE(value != nullptr);
+    value->setValue(0.1, ViewSpec::all(), 0);
+    value->setValue(0.4, ViewSpec::all(), 1);
+    value->setValue(0.7, ViewSpec::all(), 2);
+    const UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+
+    const UsdImagingSceneIndices indices = UsdImagingCreateSceneIndices(UsdImagingCreateSceneIndicesInfo());
+    indices.stageSceneIndex->SetStage(stage);
+    indices.stageSceneIndex->ApplyPendingUpdates();
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(indices.finalSceneIndex, mtlxCyclesBackend(), nullptr);
+    const SdfPath path(kMaterialPath);
+    const HdSceneIndexPrim prim = index->GetPrim(path);
+    const HdContainerDataSourceHandle material = prim.dataSource ? HdContainerDataSource::Cast(prim.dataSource->Get(HdMaterialSchemaTokens->material)) : HdContainerDataSourceHandle();
+    const HdContainerDataSourceHandle network = material ? HdContainerDataSource::Cast(material->Get(TfToken(kMtlxCyclesContext))) : HdContainerDataSourceHandle();
+    ASSERT_TRUE(bool(network));
+
+    const std::vector<MtlxMaterialReport> reports = index->reports();
+    ASSERT_EQ(1u, reports.size());
+    for (const MtlxUntranslatable& untranslatable : reports.front().untranslatable) {
+        ADD_FAILURE() << untranslatable.node << " (" << untranslatable.nodeDef << "): " << untranslatable.detail;
+    }
+    EXPECT_TRUE(networkHoldsColour(path, network, 0.1f, 0.4f, 0.7f));
 }

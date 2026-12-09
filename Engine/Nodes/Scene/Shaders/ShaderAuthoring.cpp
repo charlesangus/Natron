@@ -1148,6 +1148,16 @@ parameterValueType(ShaderParameterType type)
         return PXR_NS::SdfValueTypeNames->Color3f;
     case ShaderParameterType::String:
         return PXR_NS::SdfValueTypeNames->String;
+    case ShaderParameterType::Boolean:
+        return PXR_NS::SdfValueTypeNames->Bool;
+    case ShaderParameterType::Color4:
+        return PXR_NS::SdfValueTypeNames->Color4f;
+    case ShaderParameterType::Vector2:
+        return PXR_NS::SdfValueTypeNames->Float2;
+    case ShaderParameterType::Vector4:
+        return PXR_NS::SdfValueTypeNames->Float4;
+    case ShaderParameterType::Filename:
+        return PXR_NS::SdfValueTypeNames->Asset;
     }
 
     return PXR_NS::SdfValueTypeNames->Float;
@@ -1167,6 +1177,10 @@ parameterValue(ShaderParameterType type,
                const PXR_NS::TfType& target,
                double frame)
 {
+    // A MaterialX boolean reads as any other.
+    if (type == ShaderParameterType::Boolean) {
+        type = ShaderParameterType::Bool;
+    }
     const bool toFloat = target.IsA<float>();
     const bool toDouble = target.IsA<double>();
     const bool toVec3f = target.IsA<PXR_NS::GfVec3f>();
@@ -1247,6 +1261,33 @@ parameterValue(ShaderParameterType type,
 
         return PXR_NS::VtValue(k->getValueAtTime(frame, 0));
     }
+    case ShaderParameterType::Vector2: {
+        const KnobDoubleBasePtr k = std::dynamic_pointer_cast<KnobDoubleBase>(knob);
+        if (!k || (k->getDimension() < 2) || !target.IsA<PXR_NS::GfVec2f>()) {
+            return PXR_NS::VtValue();
+        }
+
+        return PXR_NS::VtValue(PXR_NS::GfVec2f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1)));
+    }
+    case ShaderParameterType::Color4:
+    case ShaderParameterType::Vector4: {
+        const KnobDoubleBasePtr k = std::dynamic_pointer_cast<KnobDoubleBase>(knob);
+        if (!k || (k->getDimension() < 4) || !target.IsA<PXR_NS::GfVec4f>()) {
+            return PXR_NS::VtValue();
+        }
+
+        return PXR_NS::VtValue(PXR_NS::GfVec4f((float)k->getValueAtTime(frame, 0), (float)k->getValueAtTime(frame, 1), (float)k->getValueAtTime(frame, 2), (float)k->getValueAtTime(frame, 3)));
+    }
+    case ShaderParameterType::Filename: {
+        const KnobFilePtr k = std::dynamic_pointer_cast<KnobFile>(knob);
+        if (!k || !target.IsA<PXR_NS::SdfAssetPath>()) {
+            return PXR_NS::VtValue();
+        }
+
+        return PXR_NS::VtValue(PXR_NS::SdfAssetPath(SceneNodeAuthoring::getAnchoredFilePath(k)));
+    }
+    case ShaderParameterType::Boolean:
+        break;
     }
 
     return PXR_NS::VtValue();

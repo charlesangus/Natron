@@ -59,8 +59,8 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleCollide.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -386,7 +386,7 @@ protected:
         return node;
     }
 
-    // One cube point -> ParticleLoopBegin -> gravity -> ParticleCollide -> ParticleLoopEnd.
+    // One cube point -> ParticleSolverBegin -> gravity -> ParticleCollide -> ParticleSolverEnd.
     NodePtr fallingOnto(NodePtr* collide)
     {
         NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
@@ -395,14 +395,14 @@ protected:
         }
         setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
         NodePtr point = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
-        NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         if (!point || !begin) {
             return NodePtr();
         }
         connectNodes(point, begin, 0, true);
         NodePtr forces = wrangle(begin, "v@force = {0, -9.8, 0};");
         *collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
-        NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
         if (!forces || !*collide || !end) {
             return NodePtr();
         }
@@ -414,7 +414,7 @@ protected:
     }
 
     // A particle moving at kObliqueVelocity in the z = 0 plane, without force, from
-    // kObliqueStart -> ParticleLoopBegin -> ParticleCollide -> ParticleLoopEnd in 2D, colliding
+    // kObliqueStart -> ParticleSolverBegin -> ParticleCollide -> ParticleSolverEnd in 2D, colliding
     // with a slab whose top face is the plane y = 0 turned by kObliqueAngle about the x axis: it
     // meets z = 0 along y = 0, where its normal is (0, cos, sin).
     NodePtr obliqueStream(NodePtr* collide)
@@ -429,20 +429,20 @@ protected:
         source << "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = " << kObliqueStart[0] << "; @P.y = " << kObliqueStart[1]
                << "; @P.z = 0.0; v@v = {" << kObliqueVelocity[0] << ", " << kObliqueVelocity[1] << ", 0.0};";
         NodePtr point = wrangle(cube, source.str());
-        NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         if (!point || !begin) {
             return NodePtr();
         }
         connectNodes(point, begin, 0, true);
         *collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
-        NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
         if (!*collide || !end) {
             return NodePtr();
         }
         connectNodes(begin, *collide, 0, true);
         connectNodes(*collide, end, 0, true);
         setInt(end, kGeoSolverEndParamSubsteps, 4);
-        setChoice(end, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+        setChoice(end, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
 
         // The unit cube made four units across and one deep below y = 0, then turned.
         NodePtr slab = add(PLUGINID_NATRON_GEOPRIMITIVE);
@@ -1018,13 +1018,13 @@ TEST_F(ParticleCollideTest, SolverParticleRidesRisingCollisionGeometry)
     ASSERT_TRUE(cube != NULL);
     setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
     NodePtr point = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = 0.1; @P.y = 0.5; @P.z = 0.1;");
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     ASSERT_TRUE(point != NULL);
     ASSERT_TRUE(begin != NULL);
     connectNodes(point, begin, 0, true);
     NodePtr forces = wrangle(begin, "v@force = {0, -9.8, 0};");
     NodePtr collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
-    NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(forces != NULL);
     ASSERT_TRUE(collide != NULL);
     ASSERT_TRUE(end != NULL);
@@ -1138,9 +1138,9 @@ TEST_F(ParticleCollideTest, HashFollowsSolverIntegrator)
     NodePtr collide;
     NodePtr sim = fallingOnto(&collide);
     ASSERT_TRUE(sim != NULL);
-    setChoice(sim, kParticleLoopEndParamIntegrator, (int)eGeoParticleIntegratorEuler);
+    setChoice(sim, kParticleSolverEndParamIntegrator, (int)eGeoParticleIntegratorEuler);
     const U64 before = collide->getHashValue();
-    setChoice(sim, kParticleLoopEndParamIntegrator, (int)eGeoParticleIntegratorSymplecticEuler);
+    setChoice(sim, kParticleSolverEndParamIntegrator, (int)eGeoParticleIntegratorSymplecticEuler);
     EXPECT_NE(before, collide->getHashValue());
 }
 
@@ -1183,7 +1183,7 @@ TEST_F(ParticleCollideTest, HashFollowsSolverSpace)
     NodePtr sim = fallingOnto(&collide);
     ASSERT_TRUE(sim != NULL);
     const U64 before = collide->getHashValue();
-    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     EXPECT_NE(before, collide->getHashValue());
 }
 

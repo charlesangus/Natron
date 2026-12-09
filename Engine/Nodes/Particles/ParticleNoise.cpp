@@ -57,7 +57,7 @@ struct Option {
     const char* hint;
 };
 
-const char kCpuOnly[] = " CPU only: choosing it runs the whole particle loop on the CPU.";
+const char kCpuOnly[] = " CPU only: choosing it runs the whole particle solver on the CPU.";
 
 std::vector<ChoiceOption>
 choiceOptions(const Option* options,

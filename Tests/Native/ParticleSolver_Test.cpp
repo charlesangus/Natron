@@ -53,8 +53,8 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
@@ -135,7 +135,7 @@ private:
 };
 } // namespace
 
-class ParticleLoopTest
+class ParticleSolverTest
     : public BaseTest {
 protected:
     DisableUnreachableRAMPurging _noPurging;
@@ -190,18 +190,18 @@ protected:
         return node;
     }
 
-    // source -> ParticleLoopBegin -> a GeoWrangle running body -> ParticleLoopEnd.
-    NodePtr particleLoop(const NodePtr& source,
-                         const std::string& body)
+    // source -> ParticleSolverBegin -> a GeoWrangle running body -> ParticleSolverEnd.
+    NodePtr particleSolver(const NodePtr& source,
+                           const std::string& body)
     {
-        NodePtr previous = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr previous = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
 
         if (!previous) {
             return previous;
         }
         connectNodes(source, previous, 0, true);
         NodePtr forces = wrangle(previous, body);
-        NodePtr node = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr node = add(PLUGINID_NATRON_PARTICLESOLVEREND);
         if (node && forces) {
             connectNodes(forces, node, 0, true);
         }
@@ -304,10 +304,10 @@ protected:
         const std::vector<float> start = pullPositions(point, kStartFrame);
         ASSERT_EQ(3u, start.size());
 
-        NodePtr sim = particleLoop(point, "v@force = {0, -9.8, 0};");
+        NodePtr sim = particleSolver(point, "v@force = {0, -9.8, 0};");
         ASSERT_TRUE(sim != NULL);
         setInt(sim, kGeoSolverEndParamSubsteps, substeps);
-        setChoice(sim, kParticleLoopEndParamIntegrator, (int)integrator);
+        setChoice(sim, kParticleSolverEndParamIntegrator, (int)integrator);
 
         const std::vector<float> p = pullPositions(sim, frame);
         ASSERT_EQ(3u, p.size());
@@ -326,15 +326,15 @@ protected:
     std::vector<NodePtr> _nodes;
 };
 
-TEST_F(ParticleLoopTest, PluginIdentity)
+TEST_F(ParticleSolverTest, PluginIdentity)
 {
-    expectNativeIdentity(PLUGINID_NATRON_PARTICLELOOPBEGIN, 1, "ParticleLoopBegin");
-    expectNativeIdentity(PLUGINID_NATRON_PARTICLELOOPEND, 1, "ParticleLoopEnd");
+    expectNativeIdentity(PLUGINID_NATRON_PARTICLESOLVERBEGIN, 1, "ParticleSolverBegin");
+    expectNativeIdentity(PLUGINID_NATRON_PARTICLESOLVEREND, 1, "ParticleSolverEnd");
 }
 
-TEST_F(ParticleLoopTest, BeginHasNoMethodKnobAndFetchesPrevious)
+TEST_F(ParticleSolverTest, BeginHasNoMethodKnobAndFetchesPrevious)
 {
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     ASSERT_TRUE(begin != NULL);
     EXPECT_TRUE(begin->getKnobByName(kGeoSolverBeginParamMethod) == NULL);
     std::shared_ptr<GeoSolverBegin> effect = std::dynamic_pointer_cast<GeoSolverBegin>(begin->getEffectInstance());
@@ -350,7 +350,7 @@ TEST_F(ParticleLoopTest, BeginHasNoMethodKnobAndFetchesPrevious)
     ASSERT_TRUE(point != NULL);
     const std::vector<float> start = pullPositions(point, kStartFrame);
     ASSERT_EQ(3u, start.size());
-    NodePtr sim = particleLoop(point, "v@force = {0, -9.8, 0};");
+    NodePtr sim = particleSolver(point, "v@force = {0, -9.8, 0};");
     ASSERT_TRUE(sim != NULL);
     const std::vector<float> early = pullPositions(sim, kStartFrame + 5.);
     const std::vector<float> late = pullPositions(sim, kStartFrame + 10.);
@@ -360,9 +360,9 @@ TEST_F(ParticleLoopTest, BeginHasNoMethodKnobAndFetchesPrevious)
     EXPECT_LT(late[1], early[1]);
 }
 
-TEST_F(ParticleLoopTest, InitialParticlesSeedStartFrame)
+TEST_F(ParticleSolverTest, InitialParticlesSeedStartFrame)
 {
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     ASSERT_TRUE(begin != NULL);
     EXPECT_EQ(1, begin->getNInputs());
     EXPECT_EQ(std::string("Initial Particles"), begin->getInputLabel(0));
@@ -372,7 +372,7 @@ TEST_F(ParticleLoopTest, InitialParticlesSeedStartFrame)
     const std::vector<float> start = pullPositions(cube, kStartFrame);
     ASSERT_FALSE(start.empty());
 
-    NodePtr sim = particleLoop(cube, "v@force = {0, -9.8, 0};");
+    NodePtr sim = particleSolver(cube, "v@force = {0, -9.8, 0};");
     ASSERT_TRUE(sim != NULL);
     const std::vector<float> atStart = pullPositions(sim, kStartFrame);
     ASSERT_EQ(start.size(), atStart.size());
@@ -387,43 +387,43 @@ TEST_F(ParticleLoopTest, InitialParticlesSeedStartFrame)
     }
 }
 
-TEST_F(ParticleLoopTest, SymplecticEulerFallsUnderGravityAtOneSubstep)
+TEST_F(ParticleSolverTest, SymplecticEulerFallsUnderGravityAtOneSubstep)
 {
     expectFall(eGeoParticleIntegratorSymplecticEuler, 1, 25.);
 }
 
-TEST_F(ParticleLoopTest, SymplecticEulerFallsUnderGravityAtFourSubsteps)
+TEST_F(ParticleSolverTest, SymplecticEulerFallsUnderGravityAtFourSubsteps)
 {
     expectFall(eGeoParticleIntegratorSymplecticEuler, 4, 25.);
 }
 
-TEST_F(ParticleLoopTest, EulerFallsUnderGravityAtFourSubsteps)
+TEST_F(ParticleSolverTest, EulerFallsUnderGravityAtFourSubsteps)
 {
     expectFall(eGeoParticleIntegratorEuler, 4, 25.);
 }
 
-TEST_F(ParticleLoopTest, ConstantAccelerationFallsUnderGravityAtFourSubsteps)
+TEST_F(ParticleSolverTest, ConstantAccelerationFallsUnderGravityAtFourSubsteps)
 {
     expectFall(eGeoParticleIntegratorConstantAcceleration, 4, 25.);
 }
 
-TEST_F(ParticleLoopTest, SymplecticEulerIsTheDefaultIntegrator)
+TEST_F(ParticleSolverTest, SymplecticEulerIsTheDefaultIntegrator)
 {
-    NodePtr sim = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr sim = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(sim != NULL);
-    KnobChoicePtr integrator = std::dynamic_pointer_cast<KnobChoice>(sim->getKnobByName(kParticleLoopEndParamIntegrator));
+    KnobChoicePtr integrator = std::dynamic_pointer_cast<KnobChoice>(sim->getKnobByName(kParticleSolverEndParamIntegrator));
     ASSERT_TRUE(integrator != NULL);
     EXPECT_EQ((int)eGeoParticleIntegratorSymplecticEuler, integrator->getValue());
 }
 
-TEST_F(ParticleLoopTest, ParticlesWithALifeOfOneSecondAreGoneAfterOneSecond)
+TEST_F(ParticleSolverTest, ParticlesWithALifeOfOneSecondAreGoneAfterOneSecond)
 {
     NodePtr source = wrangle(primitive(eGeoShapeCube), "f@life = 1;");
     ASSERT_TRUE(source != NULL);
     const std::size_t count = pullPositions(source, kStartFrame).size() / 3;
     ASSERT_GT(count, 0u);
 
-    NodePtr sim = particleLoop(source, "v@force = {0, -9.8, 0};");
+    NodePtr sim = particleSolver(source, "v@force = {0, -9.8, 0};");
     ASSERT_TRUE(sim != NULL);
     ASSERT_GT(fps(), 2.);
     const double oneSecond = std::ceil(fps());
@@ -432,7 +432,7 @@ TEST_F(ParticleLoopTest, ParticlesWithALifeOfOneSecondAreGoneAfterOneSecond)
     EXPECT_EQ(0u, pullPositions(sim, kStartFrame + oneSecond + 1.).size() / 3);
 }
 
-TEST_F(ParticleLoopTest, OneAndEightThreadsGiveTheSameResult)
+TEST_F(ParticleSolverTest, OneAndEightThreadsGiveTheSameResult)
 {
     NodePtr grid = primitive(eGeoShapeGrid);
     ASSERT_TRUE(grid != NULL);
@@ -440,7 +440,7 @@ TEST_F(ParticleLoopTest, OneAndEightThreadsGiveTheSameResult)
     setInt(grid, kGeoPrimitiveParamGridRows, 60);
     setInt(grid, kGeoPrimitiveParamGridColumns, 60);
     NodePtr source = wrangle(grid, "f@life = 0.2 + 0.05 * (@ptnum % 7); f@mass = 1 + @ptnum % 3;");
-    NodePtr sim = particleLoop(source, "v@force = {sin(@P.x * 3.7), -9.8, @ptnum % 5};");
+    NodePtr sim = particleSolver(source, "v@force = {sin(@P.x * 3.7), -9.8, @ptnum % 5};");
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 3);
     U64 one = 0;
@@ -458,13 +458,13 @@ TEST_F(ParticleLoopTest, OneAndEightThreadsGiveTheSameResult)
     EXPECT_EQ(one, eight);
 }
 
-TEST_F(ParticleLoopTest, ChangingTheFrameRateSolvesAgainWithTheNewStep)
+TEST_F(ParticleSolverTest, ChangingTheFrameRateSolvesAgainWithTheNewStep)
 {
     NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     ASSERT_TRUE(point != NULL);
     const std::vector<float> start = pullPositions(point, kStartFrame);
     ASSERT_EQ(3u, start.size());
-    NodePtr sim = particleLoop(point, "v@force = {0, -9.8, 0};");
+    NodePtr sim = particleSolver(point, "v@force = {0, -9.8, 0};");
     ASSERT_TRUE(sim != NULL);
     const double frame = 13.;
     const int n = (int)(frame - kStartFrame);
@@ -487,11 +487,11 @@ TEST_F(ParticleLoopTest, ChangingTheFrameRateSolvesAgainWithTheNewStep)
 
 // A disabled emitter passes the particles of its Particles input through, never the geometry its
 // Source input would give birth from.
-TEST_F(ParticleLoopTest, ADisabledEmitterPassesTheParticlesThrough)
+TEST_F(ParticleSolverTest, ADisabledEmitterPassesTheParticlesThrough)
 {
     NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     NodePtr grid = primitive(eGeoShapeGrid);
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
     ASSERT_TRUE(point != NULL);
     ASSERT_TRUE(grid != NULL);
@@ -505,7 +505,7 @@ TEST_F(ParticleLoopTest, ADisabledEmitterPassesTheParticlesThrough)
     connectNodes(grid, emitter, 1, true);
     emitter->getDisabledKnob()->setValue(true);
     NodePtr forces = wrangle(emitter, "v@force = {0, -9.8, 0};");
-    NodePtr sim = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr sim = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(forces != NULL);
     ASSERT_TRUE(sim != NULL);
     connectNodes(forces, sim, 0, true);

@@ -265,7 +265,7 @@ ParticleAxisForce::initializeKnobs()
     _airResistance = geoOpsAddDoubleKnob(this, page, tr("Air Resistance"), kParticleAxisForceParamAirResistance,
                                          tr("How strongly the particles are pulled to the air's velocity, as in ParticleWind. "
                                             "Low values let the particles fly out of the swirl; high values make them "
-                                            "follow it closely, and need more substeps on ParticleLoopEnd."),
+                                            "follow it closely, and need more substeps on ParticleSolverEnd."),
                                          1, defaults.airResistance, 0., 10.);
 }
 

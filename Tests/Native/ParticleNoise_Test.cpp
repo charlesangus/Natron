@@ -56,10 +56,10 @@
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleForceCommon.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/Nodes/Particles/ParticleNoise.h"
 #include "Engine/Nodes/Particles/ParticleNoiseField.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -323,14 +323,14 @@ protected:
         return wrangle;
     }
 
-    // source -> ParticleLoopBegin -> body -> ParticleLoopEnd, the body a node of pluginID.
-    NodePtr particleLoop(const NodePtr& source,
-                         const char* pluginID,
-                         NodePtr* body)
+    // source -> ParticleSolverBegin -> body -> ParticleSolverEnd, the body a node of pluginID.
+    NodePtr particleSolver(const NodePtr& source,
+                           const char* pluginID,
+                           NodePtr* body)
     {
-        NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         NodePtr force = add(pluginID);
-        NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
 
         if (!begin || !force || !end) {
             return NodePtr();
@@ -961,7 +961,7 @@ TEST_F(ParticleNoiseTest, SamplesAtEachSubstepsTime)
     params.animationSpeed = 30.;
 
     NodePtr noise;
-    NodePtr sim = particleLoop(point, PLUGINID_NATRON_PARTICLENOISE, &noise);
+    NodePtr sim = particleSolver(point, PLUGINID_NATRON_PARTICLENOISE, &noise);
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 2);
     setChoice(noise, kParticleNoiseParamMode, (int)eParticleNoiseModeVelocity);

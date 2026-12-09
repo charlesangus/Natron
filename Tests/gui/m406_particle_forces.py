@@ -1,14 +1,14 @@
 """A particle fountain pushed by the force nodes: ParticleForce, ParticleWind, ParticleNoise and ParticleInteract in a
 particle solver block, with a ParticleWrangle setting the particles' size.
 
-Graph: an empty point stream -> ParticleLoopBegin -> ParticleEmit (Source: a raised grid)
+Graph: an empty point stream -> ParticleSolverBegin -> ParticleEmit (Source: a raised grid)
 -> ParticleWrangle (f@pscale = 0.04;) -> ParticleForce (gravity) -> ParticleWind -> ParticleNoise -> ParticleInteract
--> ParticleLoopEnd -> GeoToUSD -> Viewer1. The block's two ends and its ParticleEmit are made by
-app.createLoopPair("ParticleLoop", None, grid). The stage is read by flattening the GeoToUSD to a .usda
+-> ParticleSolverEnd -> GeoToUSD -> Viewer1. The block's two ends and its ParticleEmit are made by
+app.createLoopPair("ParticleSolver", None, grid). The stage is read by flattening the GeoToUSD to a .usda
 through a probe USDWrite and opening it with pxr.
 
 Checks:
-  - pair: createLoopPair("ParticleLoop", None, grid) returns a ParticleLoopBegin, a ParticleLoopEnd
+  - pair: createLoopPair("ParticleSolver", None, grid) returns a ParticleSolverBegin, a ParticleSolverEnd
     and a ParticleEmit;
   - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the scene view with
     no error;
@@ -42,13 +42,13 @@ PSCALE = "f@pscale = 0.04;"
 INTERACT_RADIUS = 0.3
 MIN_DIGEST_CHANGE = 1e-4
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleLoopBegin's Method.
+# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
-PAIR_KIND = "ParticleLoop"
-BEGIN_ID = "ParticleLoopBegin"
-END_ID = "ParticleLoopEnd"
+PAIR_KIND = "ParticleSolver"
+BEGIN_ID = "ParticleSolverBegin"
+END_ID = "ParticleSolverEnd"
 
 try:
     from PySide6.QtCore import Qt
@@ -124,7 +124,7 @@ try:
     begin.setPosition(0, 200)
     source.setPosition(0, 300)
     end.setPosition(0, 750)
-    require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
+    require(begin.connectInput(0, clear), "connect the empty stream into the ParticleSolverBegin")
     param(source, "birthRate").setValue(BIRTH_RATE)
     param(source, "life").setValue(LIFE)
     param(source, "lifeVariance").setValue(LIFE_VARIANCE)
@@ -145,10 +145,10 @@ try:
     param(interact, "radius").setValue(INTERACT_RADIUS)
     param(interact, "usePscale").setValue(False)
     end.disconnectInput(0)
-    require(end.connectInput(0, interact), "connect the ParticleInteract into the ParticleLoopEnd")
+    require(end.connectInput(0, interact), "connect the ParticleInteract into the ParticleSolverEnd")
 
     to_usd = make("GeoToUSD", 0, 850)
-    require(to_usd.connectInput(0, end), "connect the ParticleLoopEnd into the GeoToUSD")
+    require(to_usd.connectInput(0, end), "connect the ParticleSolverEnd into the GeoToUSD")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:

@@ -760,7 +760,7 @@ ParticleAttract::initializeKnobs()
     _strength = geoOpsAddDoubleKnob(this, page, tr("Strength"), kParticleAttractParamStrength,
                                     tr("The force per unit of distance between a particle and its target. Higher values "
                                        "pull harder; values large against mass / substep length overshoot, so add "
-                                       "substeps on ParticleLoopEnd."),
+                                       "substeps on ParticleSolverEnd."),
                                     1, defaults.strength, 0., 20.);
     _damping = geoOpsAddDoubleKnob(this, page, tr("Damping"), kParticleAttractParamDamping,
                                    tr("The force per unit of velocity against the particle's motion, so it settles on "

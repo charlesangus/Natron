@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the tests check one step to 1e-5, the sum of the forces over 100,000 particles to a millionth of their total size, and bit-identical results at 1 and 8 threads.
 
 ParticleInteract makes particles keep their distance from each other, and optionally cling together.
-Put it in the body of a particle loop, between a ParticleLoopBegin and a ParticleLoopEnd.
+Put it in the body of a particle solver, between a ParticleSolverBegin and a ParticleSolverEnd.
 For every pair of particles at a distance d, each takes a force along the line between them:
 
     away from the other:  w * Separation * (1 - d / r)                       when d < r
@@ -37,7 +37,7 @@ particles at exactly the same place part along a direction chosen from the pair.
   pixels in a loop whose Space is 2D. 0 turns the interaction off.
 - **Separation** is the push between two particles at the same place. It starts at 10. Values
   large against mass / substep length make the particles jitter: use more substeps on
-  ParticleLoopEnd, or add a ParticleDrag.
+  ParticleSolverEnd, or add a ParticleDrag.
 - **Attraction** is the strongest pull between two particles in the band from Radius to
   Attraction Radius. It starts at 0, which leaves only the push. A negative value pushes in the
   band as well.

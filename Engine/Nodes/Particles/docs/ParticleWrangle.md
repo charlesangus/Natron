@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the tests check that it matches a GeoWrangle with the same snippet bit for bit, ParticleForce's gravity to 1e-6, and `@TimeInc` to 1e-8.
 
 ParticleWrangle runs a snippet of the geometry kernel language over every particle. Put it in the body
-of a particle loop, between a ParticleLoopBegin and a ParticleLoopEnd, for the forces and
+of a particle solver, between a ParticleSolverBegin and a ParticleSolverEnd, for the forces and
 effects no other node gives. It is a GeoWrangle that always runs over points and lives in the
 Particles menu; the language, the functions and the controls are GeoWrangle's, documented there.
 
@@ -17,10 +17,10 @@ default gravity on particles of mass 1. Edit or replace it.
 ## Inputs
 
 - **Particles** are the particles the snippet reads and changes, usually the output of the
-  ParticleLoopBegin above or of the force nodes before it.
+  ParticleSolverBegin above or of the force nodes before it.
 - **Second** is optional geometry the snippet can read but not change, through `@opinput1_name`
   and the functions that take an input number of 1: targets to steer to, a surface to sample, or
-  a second ParticleLoopBegin reading the incoming particles.
+  a second ParticleSolverBegin reading the incoming particles.
 
 ## Controls
 
@@ -29,10 +29,10 @@ default gravity on particles of mass 1. Edit or replace it.
 - **Create Parameters** adds a user parameter for every name the snippet reads with a `ch`
   function that the node lacks, so the snippet's constants can be animated.
 
-## In a particle loop
+## In a particle solver
 
 The loop runs the body once per substep. Each substep starts with every particle's `force` at
-zero; the nodes in the body add to it, and ParticleLoopEnd then moves the particles by their
+zero; the nodes in the body add to it, and ParticleSolverEnd then moves the particles by their
 `v`, changes `v` by `force / mass`, and ages them.
 
 - `v@force` is the force on the particle. Add to it (`+=`) rather than setting it, so the forces
@@ -41,7 +41,7 @@ zero; the nodes in the body add to it, and ParticleLoopEnd then moves the partic
   when the particles have one.
 - `v@v` is the velocity, in units per second. Setting it changes the particle's speed at once,
   before this substep moves it.
-- `@P` can be set directly; ParticleLoopEnd still adds `v` times the substep's length to it
+- `@P` can be set directly; ParticleSolverEnd still adds `v` times the substep's length to it
   afterwards.
 - `@TimeInc` is the length of one substep in seconds: the substep's frames divided by the
   project frame rate. `v@v *= 1 - 0.5 * @TimeInc;` slows the particles by the same amount per

@@ -762,7 +762,7 @@ ParticleInteract::initializeKnobs()
     _separation = geoOpsAddDoubleKnob(this, page, tr("Separation"), kParticleInteractParamSeparation,
                                       tr("The push between two particles at the same place. It falls linearly to 0 as "
                                          "they reach Radius apart. Values large against mass / substep length make the "
-                                         "particles jitter: add substeps on ParticleLoopEnd."),
+                                         "particles jitter: add substeps on ParticleSolverEnd."),
                                       1, defaults.separation, 0., 100.);
     _attraction = geoOpsAddDoubleKnob(this, page, tr("Attraction"), kParticleInteractParamAttraction,
                                       tr("The strongest pull between two particles between Radius and Attraction Radius "

@@ -60,8 +60,8 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/TimeLine.h"
@@ -677,15 +677,15 @@ TEST_F(ParticleEmitImageTest, IdsAreUniqueAcrossFramesInASolver)
     ASSERT_TRUE(empty != NULL);
     setChoice(empty, kGeoPrimitiveParamType, (int)eGeoShapeCube);
     NodePtr none = wrangle(empty, "int r = removepoint(0, @ptnum);");
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMITIMAGE);
-    NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(image && none && begin && emitter && end);
     connectNodes(none, begin, 0, true);
     connectNodes(begin, emitter, 0, true);
     connectNodes(image, emitter, 1, true);
     connectNodes(emitter, end, 0, true);
-    setChoice(end, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    setChoice(end, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     setDouble(emitter, kParticleEmitImageParamBirthRate, 0.);
     setInt(emitter, kParticleEmitImageParamImpulseCount, 25);
     const double fps = getApp()->getProjectFrameRate();

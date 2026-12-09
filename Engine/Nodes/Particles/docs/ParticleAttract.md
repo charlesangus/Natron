@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the tests check one step to 1e-5 and convergence onto the targets to 1e-3.
 
 ParticleAttract pulls the particles to targets with damped springs. Put it in the body of a particle
-loop, between a ParticleLoopBegin and a ParticleLoopEnd. Each selected particle takes
+loop, between a ParticleSolverBegin and a ParticleSolverEnd. Each selected particle takes
 
     force += scale * (Strength * (target - P) - Damping * v)
 
@@ -34,7 +34,7 @@ follow animated targets smoothly.
       particle with no target of its id takes no force.
     - **Nearest** picks the target point nearest the particle, again at each substep.
 - **Strength** is the force per unit of distance to the target. It starts at 4. Values large
-  against mass / substep length overshoot: use more substeps on ParticleLoopEnd.
+  against mass / substep length overshoot: use more substeps on ParticleSolverEnd.
 - **Damping** is the force per unit of velocity against the motion. 2 * sqrt(Strength * mass)
   settles fastest without overshooting; less swings about the target, more creeps toward it. It
   starts at 4, which settles a mass of 1 at the default Strength. Damping brakes the particle's

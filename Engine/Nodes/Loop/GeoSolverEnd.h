@@ -118,7 +118,7 @@ public:
     explicit GeoSolverEnd(NodePtr node);
     virtual ~GeoSolverEnd();
 
-    /** @brief Whether node is a GeoSolverEnd or a ParticleLoopEnd, which close the same kind of solver. */
+    /** @brief Whether node is a GeoSolverEnd or a ParticleSolverEnd, which close the same kind of solver. */
     static bool isGeoSolverEnd(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /** @brief The one GeoSolverEnd begin opens a solver of, or null for none or several. */

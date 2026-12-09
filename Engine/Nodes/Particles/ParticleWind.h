@@ -69,7 +69,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEWIND,
         .label = "ParticleWind",
-        .description = "Blows the particles along with a wind inside a particle loop. Each particle takes a force "
+        .description = "Blows the particles along with a wind inside a particle solver. Each particle takes a force "
                        "of Air Resistance times the difference between the wind's velocity and its own, so it "
                        "speeds up or slows down until it moves with the wind; heavier particles take longer.",
         .grouping = PLUGIN_GROUP_PARTICLES "/Forces",

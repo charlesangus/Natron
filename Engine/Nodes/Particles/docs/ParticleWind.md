@@ -2,8 +2,8 @@
 
 Tolerance: exact to float rounding; the test checks one step to 1e-5 and the converged velocity to 1e-3.
 
-ParticleWind blows the particles along with a moving air. Put it in the body of a particle loop,
-between a ParticleLoopBegin and a ParticleLoopEnd. Each selected particle takes
+ParticleWind blows the particles along with a moving air. Put it in the body of a particle solver,
+between a ParticleSolverBegin and a ParticleSolverEnd. Each selected particle takes
 
     force += scale * Air Resistance * (Wind - v)
 
@@ -31,7 +31,7 @@ With Wind at 0, ParticleWind is the same as ParticleDrag.
   2D. It starts at (100, 0, 0).
 - **Air Resistance** is how strongly the particles are pulled to the wind's velocity, as a force
   per unit of velocity difference. It starts at 1; 0 leaves the particles alone. Values large
-  against mass / substep length overshoot: use more substeps on ParticleLoopEnd.
+  against mass / substep length overshoot: use more substeps on ParticleSolverEnd.
 
 ## Notes
 

@@ -57,7 +57,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEDRAG,
         .label = "ParticleDrag",
-        .description = "Slows the particles down inside a particle loop. Each particle takes a force of Drag "
+        .description = "Slows the particles down inside a particle solver. Each particle takes a force of Drag "
                        "times its velocity, against its motion, so it slows until it stops; heavier particles "
                        "take longer. To slow particles toward a moving air instead, use ParticleWind.",
         .grouping = PLUGIN_GROUP_PARTICLES "/Forces",

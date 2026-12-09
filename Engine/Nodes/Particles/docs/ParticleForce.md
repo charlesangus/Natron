@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the test checks one step to 1e-5.
 
 ParticleForce adds gravity and a constant force to the particles. Put it in the body of a particle
-loop, between a ParticleLoopBegin and a ParticleLoopEnd: the body adds forces to each
+loop, between a ParticleSolverBegin and a ParticleSolverEnd: the body adds forces to each
 particle's `force` attribute, and the end node turns them into motion (the velocity changes by
 `force / mass` times the substep's length) before it clears `force` for the next substep.
 

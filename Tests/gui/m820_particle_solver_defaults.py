@@ -1,26 +1,26 @@
-"""The particle loop as a user builds it from the Nodes menu, on every default.
+"""The particle solver as a user builds it from the Nodes menu, on every default.
 
-3D: the default GeoPrimitive grid is selected and the Nodes menu's ParticleLoop action is
-triggered; the Viewer is connected to ParticleLoop1End and plays frames 1 to 48.
-2D: a Constant is selected and ParticleLoop is triggered again; a ParticleRender with Motion Blur
-Samples 4 is added to its ParticleLoopEnd and viewed at frame 24.
+3D: the default GeoPrimitive grid is selected and the Nodes menu's ParticleSolver action is
+triggered; the Viewer is connected to ParticleSolver1End and plays frames 1 to 48.
+2D: a Constant is selected and ParticleSolver is triggered again; a ParticleRender with Motion Blur
+Samples 4 is added to its ParticleSolverEnd and viewed at frame 24.
 
 Checks:
-  - 3D build: ParticleLoop1Begin, a ParticleEmit and ParticleLoop1End exist, wired Begin -> Emit
+  - 3D build: ParticleSolver1Begin, a ParticleEmit and ParticleSolver1End exist, wired Begin -> Emit
     (Particles) -> End, with the grid on the Emit's Source, nothing on the Begin's Initial Particles,
-    and ParticleLoop1 as the End's Loop Name; none of them shows a message;
+    and ParticleSolver1 as the End's Loop Name; none of them shows a message;
   - 3D playback: frames 1 to 48 are each shown in the scene view with no error; at frame 48 the
     scene view draws clearly more pixels than at frame 1;
   - 3D markers: with point markers on, natronGeoMarkerPixels is the same (within MARKER_TOLERANCE)
     at frames 10 and 48, as the cloud spreads;
-  - 2D build: the Constant gives a ParticleEmitImage between a ParticleLoop2Begin and a ParticleLoop2End
+  - 2D build: the Constant gives a ParticleEmitImage between a ParticleSolver2Begin and a ParticleSolver2End
     whose Space is 2D, wired like the 3D loop;
   - 2D render: at frame 24 the ParticleRender's image has lit pixels, and neither the node nor the
     viewer shows the sub-pixel motion blur message.
 Screenshots in $NATRON_GUI_TEST_OUT: m820-loop-defaults-3d-frame1.png, m820-loop-defaults-3d-frame48.png,
 m820-loop-defaults-2d-frame24.png.
 
-Usage: Tests/gui/run-gui-test.sh Tests/gui/m820_particle_loop_defaults.py
+Usage: Tests/gui/run-gui-test.sh Tests/gui/m820_particle_solver_defaults.py
 """
 import os
 import sys
@@ -37,7 +37,7 @@ LAST_FRAME = 48
 MARKER_FRAME = 10
 RENDER_FRAME = 24
 SHAPE_GRID = 1
-PAIR_KIND = "ParticleLoop"
+PAIR_KIND = "ParticleSolver"
 SPACE_2D = 1
 MOTION_BLUR_SAMPLES = 4
 MARKER_TOLERANCE = 0.5
@@ -186,7 +186,7 @@ try:
         return None
 
     def menu_action(kind):
-        """The ParticleLoop pair action of the Nodes menu's top-level Particles submenu, or None."""
+        """The ParticleSolver pair action of the Nodes menu's top-level Particles submenu, or None."""
         menu = NatronGui.natron.nodesMenu()
         for grouping in ("Particles",):
             found = None
@@ -219,13 +219,13 @@ try:
         end = app.getNode(prefix + "End")
         check(begin is not None and end is not None, "%s: %sBegin and %sEnd exist" % (label, prefix, prefix))
         require(begin is not None and end is not None, "%s: the loop's ends were built" % label)
-        check(begin.getPluginID().endswith("ParticleLoopBegin"), "%s: %sBegin is a ParticleLoopBegin (%s)"
+        check(begin.getPluginID().endswith("ParticleSolverBegin"), "%s: %sBegin is a ParticleSolverBegin (%s)"
               % (label, prefix, begin.getPluginID()))
-        check(end.getPluginID().endswith("ParticleLoopEnd"), "%s: %sEnd is a ParticleLoopEnd (%s)"
+        check(end.getPluginID().endswith("ParticleSolverEnd"), "%s: %sEnd is a ParticleSolverEnd (%s)"
               % (label, prefix, end.getPluginID()))
         emitter_name = input_name(end, 0)
         emitter = app.getNode(emitter_name) if emitter_name else None
-        require(emitter is not None, "%s: a node feeds the ParticleLoopEnd" % label)
+        require(emitter is not None, "%s: a node feeds the ParticleSolverEnd" % label)
         check(emitter.getPluginID().endswith(emitter_suffix), "%s: the loop's emitter is a %s (%s)"
               % (label, emitter_suffix, emitter.getPluginID()))
         check(input_name(emitter, 0) == begin.getScriptName(), "%s: the emitter's Particles input is the Begin (%r)"
@@ -270,25 +270,25 @@ try:
 
     def steps():
         section("3D build")
-        yield from build_from_selection(grid, "ParticleLoop1End")
-        begin, emitter, end = check_wiring("ParticleLoop1", grid, "ParticleEmit", "3D")
+        yield from build_from_selection(grid, "ParticleSolver1End")
+        begin, emitter, end = check_wiring("ParticleSolver1", grid, "ParticleEmit", "3D")
 
         section("3D playback")
-        require(viewer.connectInput(0, end), "connect the Viewer to ParticleLoop1End")
+        require(viewer.connectInput(0, end), "connect the Viewer to ParticleSolver1End")
         ok = yield ("until", lambda: view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view is up")
         viewer.getParam("pointMarkers").setValue(True)
         drawn = {}
         markers = {}
         for frame in range(1, LAST_FRAME + 1):
-            yield from show(frame, "ParticleLoop1End")
+            yield from show(frame, "ParticleSolver1End")
             if frame in (1, MARKER_FRAME, LAST_FRAME):
                 yield from settle()
                 drawn[frame] = drawn_pixels()
                 markers[frame] = marker_pixels()
                 if frame in (1, LAST_FRAME):
                     shot("m820-loop-defaults-3d-frame%d.png" % frame)
-        report("NOTE ParticleLoop1End drawn pixels by frame: %r; marker pixels: %r" % (drawn, markers))
+        report("NOTE ParticleSolver1End drawn pixels by frame: %r; marker pixels: %r" % (drawn, markers))
         more = drawn[LAST_FRAME] - drawn[1]
         check(more > CLEARLY_MORE_PIXELS,
               "frame %d: the scene view draws clearly more than at frame 1 (%d pixels more)" % (LAST_FRAME, more))
@@ -306,13 +306,13 @@ try:
         viewer.disconnectInput(0)
         constant = make("Constant", 1000, 0)
         param(constant, "color").set(1.0, 1.0, 1.0, 1.0)
-        yield from build_from_selection(constant, "ParticleLoop2End")
-        begin2, emitter2, end2 = check_wiring("ParticleLoop2", constant, "ParticleEmitImage", "2D")
+        yield from build_from_selection(constant, "ParticleSolver2End")
+        begin2, emitter2, end2 = check_wiring("ParticleSolver2", constant, "ParticleEmitImage", "2D")
         check(param(end2, "space").getValue() == SPACE_2D, "2D: the End's Space is 2D (%r)" % param(end2, "space").getValue())
 
         section("2D render")
         render = make("ParticleRender", 1000, 400)
-        require(render.connectInput(0, end2), "connect ParticleLoop2End into the ParticleRender")
+        require(render.connectInput(0, end2), "connect ParticleSolver2End into the ParticleRender")
         param(render, "motionBlurSamples").setValue(MOTION_BLUR_SAMPLES)
         require(viewer.connectInput(0, render), "connect the Viewer to the ParticleRender")
         py_viewer.seek(RENDER_FRAME)

@@ -1,8 +1,8 @@
 """Point markers are sized in screen pixels, whatever the extent of the geometry they mark.
 
 Graph: GeoPrimitive (grid) -> Viewer1 with Point Markers on; then the same grid at ten times its
-Grid Size; then app.createLoopPair("ParticleLoop", None, grid) on its defaults, the Viewer moved to
-its ParticleLoopEnd.
+Grid Size; then app.createLoopPair("ParticleSolver", None, grid) on its defaults, the Viewer moved to
+its ParticleSolverEnd.
 
 Checks (natronGeoMarkerPixels is the point markers' diameter in logical pixels):
   - the grid's markers are MARKER_PIXELS wide;
@@ -28,7 +28,7 @@ SETTLE_MS = 700
 LAST_FRAME = 48
 EARLY_FRAME = 10
 SHAPE_GRID = 1
-PAIR_KIND = "ParticleLoop"
+PAIR_KIND = "ParticleSolver"
 MARKER_PIXELS = 4.
 PIXELS_TOLERANCE = 0.5
 GRID_SCALE = 10.
@@ -167,10 +167,10 @@ try:
         source.setPosition(0, 150)
         end.setPosition(0, 400)
         viewer.disconnectInput(0)
-        require(viewer.connectInput(0, end), "connect the Viewer to the ParticleLoopEnd")
+        require(viewer.connectInput(0, end), "connect the Viewer to the ParticleSolverEnd")
         cloud = {}
         for frame in range(1, LAST_FRAME + 1):
-            yield from show(frame, "ParticleLoopEnd")
+            yield from show(frame, "ParticleSolverEnd")
             if frame in (EARLY_FRAME, LAST_FRAME):
                 ok = yield ("until", lambda: guide() is not None and pixels() is not None, POLL_TIMEOUT_S)
                 check(ok, "frame %d: the particles' point markers are drawn (%r)" % (frame, guide()))

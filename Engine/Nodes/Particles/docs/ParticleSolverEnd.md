@@ -1,8 +1,8 @@
-# ParticleLoopEnd
+# ParticleSolverEnd
 
 Tolerance: none recorded.
 
-ParticleLoopEnd closes a particle loop opened by the ParticleLoopBegin nodes above it.
+ParticleSolverEnd closes a particle solver opened by the ParticleSolverBegin nodes above it.
 Particles are the points of the geometry. At each substep the body cooks on the particles of
 the substep before, then this node:
 
@@ -14,9 +14,9 @@ the substep before, then this node:
 
 ## Building the loop
 
-Choosing **ParticleLoop** from the Nodes menu builds the loop around the selection: a
-ParticleLoopBegin, a ParticleEmit, and this node, named `ParticleLoop<N>Begin` and
-`ParticleLoop<N>End`, with `ParticleLoop<N>` as this node's Loop Name. ParticleLoopBegin
+Choosing **ParticleSolver** from the Nodes menu builds the loop around the selection: a
+ParticleSolverBegin, a ParticleEmit, and this node, named `ParticleSolver<N>Begin` and
+`ParticleSolver<N>End`, with `ParticleSolver<N>` as this node's Loop Name. ParticleSolverBegin
 describes what is built, from a selected image included, which gives a ParticleEmitImage and
 sets Space to 2D. View this node to play the simulation.
 
@@ -107,9 +107,9 @@ slightly different path, since the two find the hit point at slightly different 
 To drop the points of a grid under gravity:
 
 1. A GeoPrimitive makes a grid.
-2. A ParticleLoopBegin takes it on Initial Particles.
+2. A ParticleSolverBegin takes it on Initial Particles.
 3. A ParticleWrangle adds gravity: `v@force += {0, -9.8, 0};`
-4. A ParticleLoopEnd closes the loop.
+4. A ParticleSolverEnd closes the loop.
 
 At frame 25 at 24 frames per second, the points have fallen about 5 units: 4.9 exactly with Constant
 Acceleration.

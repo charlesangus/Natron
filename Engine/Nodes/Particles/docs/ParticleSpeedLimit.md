@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the test checks the clamped speed to 1e-5.
 
 ParticleSpeedLimit keeps the particles' speed between a minimum and a maximum. Put it in the body of a
-particle loop, between a ParticleLoopBegin and a ParticleLoopEnd. It changes the length of
+particle solver, between a ParticleSolverBegin and a ParticleSolverEnd. It changes the length of
 each selected particle's `v` and keeps its direction.
 
 The body runs before the end node integrates the substep, so ParticleSpeedLimit clamps `v` before the

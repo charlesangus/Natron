@@ -4,8 +4,8 @@
 #
 # tools/bench/particle_gpu_bench.sh runs it twice, CPU then GPU, and prints the comparison.
 #
-# The graph is an emptied cube (the empty stream) -> ParticleLoopBegin -> ParticleEmit ->
-# ParticleForce (gravity) -> ParticleDrag -> [ParticleInteract] -> ParticleLoopEnd -> GeoDelete -> GeoFileCache.
+# The graph is an emptied cube (the empty stream) -> ParticleSolverBegin -> ParticleEmit ->
+# ParticleForce (gravity) -> ParticleDrag -> [ParticleInteract] -> ParticleSolverEnd -> GeoDelete -> GeoFileCache.
 # The emitter's source is, by BENCH_EMISSION:
 #   points   BENCH_SOURCE_POINTS points a GeoScatter spreads over a grid
 #   surface  the grid
@@ -182,9 +182,9 @@ def build():
         param(initial, "runOver").setValue(RUN_OVER_POINTS)
         param(initial, "snippet").setValue(EMPTY_STREAM)
 
-    pair = app.createLoopPair("ParticleLoop", None, emitter)
+    pair = app.createLoopPair("ParticleSolver", None, emitter)
     if len(pair) != 3:
-        raise RuntimeError("createLoopPair(ParticleLoop) returned %d nodes" % len(pair))
+        raise RuntimeError("createLoopPair(ParticleSolver) returned %d nodes" % len(pair))
     begin, end, source = pair
     connect(begin, 0, initial)
     param(end, "substeps").setValue(SUBSTEPS)

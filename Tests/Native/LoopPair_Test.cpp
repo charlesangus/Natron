@@ -53,8 +53,8 @@
 #include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Project.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/UndoRecorder.h"
@@ -82,7 +82,7 @@ endIsPairedTo(const ExpectedPair& pair, const NodePtr& begin, const NodePtr& end
     if (pair.name == "GeoForEach") {
         return GeoForEachEnd::pairedEndOf(begin).get() == effect.get();
     }
-    if ((pair.name == "GeoSolver") || (pair.name == "ParticleLoop")) {
+    if ((pair.name == "GeoSolver") || (pair.name == "ParticleSolver")) {
         return GeoSolverEnd::pairedEndOf(begin).get() == effect.get();
     }
 
@@ -211,7 +211,7 @@ class LoopPairTest
       public ::testing::WithParamInterface<ExpectedPair> {
 };
 
-class ParticleLoopPair
+class ParticleSolverPair
     : public LoopPairFixture {
 protected:
     virtual void TearDown() OVERRIDE
@@ -222,7 +222,7 @@ protected:
 
     const LoopPairKind& kind() const
     {
-        const LoopPairKind* found = findLoopPairKind("ParticleLoop");
+        const LoopPairKind* found = findLoopPairKind("ParticleSolver");
 
         EXPECT_TRUE(found != nullptr);
 
@@ -238,7 +238,7 @@ protected:
 
     static int spaceOf(const NodePtr& end)
     {
-        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(end->getKnobByName(kParticleLoopEndParamSpace));
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(end->getKnobByName(kParticleSolverEndParamSpace));
 
         return knob ? knob->getValue() : -1;
     }
@@ -306,7 +306,7 @@ TEST_P(LoopPairTest, TwoPairsAreEachPairedToTheirOwnBegin)
     EXPECT_NE(first.begin->getScriptName(), second.begin->getScriptName());
 }
 
-INSTANTIATE_TEST_CASE_P(Kinds, LoopPairTest, ::testing::Values(ExpectedPair { "GeoForEach", PLUGINID_NATRON_GEOFOREACHBEGIN, PLUGINID_NATRON_GEOFOREACHEND }, ExpectedPair { "GeoSolver", PLUGINID_NATRON_GEOSOLVERBEGIN, PLUGINID_NATRON_GEOSOLVEREND }, ExpectedPair { "Loop", PLUGINID_NATRON_LOOPBEGIN, PLUGINID_NATRON_LOOPEND }, ExpectedPair { "ParticleLoop", PLUGINID_NATRON_PARTICLELOOPBEGIN, PLUGINID_NATRON_PARTICLELOOPEND }));
+INSTANTIATE_TEST_CASE_P(Kinds, LoopPairTest, ::testing::Values(ExpectedPair { "GeoForEach", PLUGINID_NATRON_GEOFOREACHBEGIN, PLUGINID_NATRON_GEOFOREACHEND }, ExpectedPair { "GeoSolver", PLUGINID_NATRON_GEOSOLVERBEGIN, PLUGINID_NATRON_GEOSOLVEREND }, ExpectedPair { "Loop", PLUGINID_NATRON_LOOPBEGIN, PLUGINID_NATRON_LOOPEND }, ExpectedPair { "ParticleSolver", PLUGINID_NATRON_PARTICLESOLVERBEGIN, PLUGINID_NATRON_PARTICLESOLVEREND }));
 
 TEST(LoopPairKinds, ListsEachKindOnce)
 {
@@ -322,7 +322,7 @@ TEST(LoopPairKinds, AnUnknownNameIsNoKind)
     EXPECT_TRUE(findLoopPairKind("") == nullptr);
 }
 
-TEST_F(ParticleLoopPair, WithoutASourceTheEmitterStillSitsBetween)
+TEST_F(ParticleSolverPair, WithoutASourceTheEmitterStillSitsBetween)
 {
     LoopPairNodes nodes = create(kind());
     ASSERT_TRUE(nodes.begin != NULL);
@@ -338,7 +338,7 @@ TEST_F(ParticleLoopPair, WithoutASourceTheEmitterStillSitsBetween)
     EXPECT_EQ((int)eGeoParticleSpace3D, spaceOf(nodes.end));
 }
 
-TEST_F(ParticleLoopPair, AGeometrySourceFeedsTheEmittersSource)
+TEST_F(ParticleSolverPair, AGeometrySourceFeedsTheEmittersSource)
 {
     NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
     ASSERT_TRUE(grid != NULL);
@@ -354,7 +354,7 @@ TEST_F(ParticleLoopPair, AGeometrySourceFeedsTheEmittersSource)
     EXPECT_TRUE(nodes.end->getInput(0) == emitter);
     EXPECT_TRUE(nodes.begin->getInput(0) == nullptr);
     EXPECT_EQ((int)eGeoParticleSpace3D, spaceOf(nodes.end));
-    EXPECT_TRUE(endIsPairedTo(ExpectedPair { "ParticleLoop", PLUGINID_NATRON_PARTICLELOOPBEGIN, PLUGINID_NATRON_PARTICLELOOPEND },
+    EXPECT_TRUE(endIsPairedTo(ExpectedPair { "ParticleSolver", PLUGINID_NATRON_PARTICLESOLVERBEGIN, PLUGINID_NATRON_PARTICLESOLVEREND },
                               nodes.begin, nodes.end));
 
     double sourceX, sourceY, beginX, beginY, emitterX, emitterY, endX, endY;
@@ -367,7 +367,7 @@ TEST_F(ParticleLoopPair, AGeometrySourceFeedsTheEmittersSource)
     EXPECT_GT(endY, emitterY);
 }
 
-TEST_F(ParticleLoopPair, AnImageSourceGivesAnImageEmitterAndA2DEnd)
+TEST_F(ParticleSolverPair, AnImageSourceGivesAnImageEmitterAndA2DEnd)
 {
     NodePtr constant = add(PLUGINID_NATRON_CONSTANT);
     ASSERT_TRUE(constant != NULL);
@@ -384,38 +384,38 @@ TEST_F(ParticleLoopPair, AnImageSourceGivesAnImageEmitterAndA2DEnd)
     EXPECT_EQ((int)eGeoParticleSpace2D, spaceOf(nodes.end));
 }
 
-TEST_F(ParticleLoopPair, TheBlockIsNamedWithTheFirstFreeNumber)
+TEST_F(ParticleSolverPair, TheBlockIsNamedWithTheFirstFreeNumber)
 {
     LoopPairNodes first = create(kind());
     LoopPairNodes second = create(kind());
     ASSERT_TRUE(first.end != NULL);
     ASSERT_TRUE(second.end != NULL);
 
-    EXPECT_EQ("ParticleLoop1Begin", first.begin->getScriptName());
-    EXPECT_EQ("ParticleLoop1End", first.end->getScriptName());
-    EXPECT_EQ("ParticleLoop1", loopNameOf(first.end));
-    EXPECT_EQ("ParticleLoop2Begin", second.begin->getScriptName());
-    EXPECT_EQ("ParticleLoop2End", second.end->getScriptName());
-    EXPECT_EQ("ParticleLoop2", loopNameOf(second.end));
+    EXPECT_EQ("ParticleSolver1Begin", first.begin->getScriptName());
+    EXPECT_EQ("ParticleSolver1End", first.end->getScriptName());
+    EXPECT_EQ("ParticleSolver1", loopNameOf(first.end));
+    EXPECT_EQ("ParticleSolver2Begin", second.begin->getScriptName());
+    EXPECT_EQ("ParticleSolver2End", second.end->getScriptName());
+    EXPECT_EQ("ParticleSolver2", loopNameOf(second.end));
 
     destroy(first.end);
     for (const NodePtr& node : first.built) {
         destroy(node);
     }
     destroy(first.begin);
-    ASSERT_TRUE(getApp()->getProject()->getNodeByName("ParticleLoop1Begin") == nullptr);
+    ASSERT_TRUE(getApp()->getProject()->getNodeByName("ParticleSolver1Begin") == nullptr);
 
     LoopPairNodes third = create(kind());
     ASSERT_TRUE(third.end != NULL);
-    EXPECT_EQ("ParticleLoop1Begin", third.begin->getScriptName());
-    EXPECT_EQ("ParticleLoop1", loopNameOf(third.end));
+    EXPECT_EQ("ParticleSolver1Begin", third.begin->getScriptName());
+    EXPECT_EQ("ParticleSolver1", loopNameOf(third.end));
 }
 
-TEST_F(ParticleLoopPair, ADeletedBlocksNumberIsFreeAgain)
+TEST_F(ParticleSolverPair, ADeletedBlocksNumberIsFreeAgain)
 {
     LoopPairNodes first = create(kind());
     ASSERT_TRUE(first.end != NULL);
-    ASSERT_EQ("ParticleLoop1", loopNameOf(first.end));
+    ASSERT_EQ("ParticleSolver1", loopNameOf(first.end));
 
     first.end->deactivate();
     for (const NodePtr& node : first.built) {
@@ -425,11 +425,11 @@ TEST_F(ParticleLoopPair, ADeletedBlocksNumberIsFreeAgain)
 
     LoopPairNodes second = create(kind());
     ASSERT_TRUE(second.end != NULL);
-    EXPECT_EQ("ParticleLoop1Begin", second.begin->getScriptName());
-    EXPECT_EQ("ParticleLoop1", loopNameOf(second.end));
+    EXPECT_EQ("ParticleSolver1Begin", second.begin->getScriptName());
+    EXPECT_EQ("ParticleSolver1", loopNameOf(second.end));
 }
 
-TEST_F(ParticleLoopPair, ANumberUsedAsAnotherEndsLoopNameIsSkipped)
+TEST_F(ParticleSolverPair, ANumberUsedAsAnotherEndsLoopNameIsSkipped)
 {
     const LoopPairKind* solver = findLoopPairKind("GeoSolver");
     ASSERT_TRUE(solver != nullptr);
@@ -437,15 +437,15 @@ TEST_F(ParticleLoopPair, ANumberUsedAsAnotherEndsLoopNameIsSkipped)
     ASSERT_TRUE(other.end != NULL);
     KnobStringPtr otherName = std::dynamic_pointer_cast<KnobString>(other.end->getKnobByName(kGeoSolverEndParamLoopName));
     ASSERT_TRUE(otherName != NULL);
-    otherName->setValue("ParticleLoop1");
+    otherName->setValue("ParticleSolver1");
 
     LoopPairNodes nodes = create(kind());
     ASSERT_TRUE(nodes.end != NULL);
-    EXPECT_EQ("ParticleLoop2Begin", nodes.begin->getScriptName());
-    EXPECT_EQ("ParticleLoop2", loopNameOf(nodes.end));
+    EXPECT_EQ("ParticleSolver2Begin", nodes.begin->getScriptName());
+    EXPECT_EQ("ParticleSolver2", loopNameOf(nodes.end));
 }
 
-TEST_F(ParticleLoopPair, TheWholeBuildIsOneUndoStep)
+TEST_F(ParticleSolverPair, TheWholeBuildIsOneUndoStep)
 {
     NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
     ASSERT_TRUE(grid != NULL);
@@ -460,7 +460,7 @@ TEST_F(ParticleLoopPair, TheWholeBuildIsOneUndoStep)
 
     EXPECT_EQ(1u, recorder->serial);
     ASSERT_EQ(1u, recorder->stepTexts.size());
-    EXPECT_EQ("Create ParticleLoop", recorder->stepTexts.front());
+    EXPECT_EQ("Create ParticleSolver", recorder->stepTexts.front());
     EXPECT_EQ(0, recorder->depth);
     ASSERT_FALSE(recorder->commands.empty());
 

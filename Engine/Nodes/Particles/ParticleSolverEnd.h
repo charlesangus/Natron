@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Particles_ParticleLoopEnd_h
-#define Engine_Nodes_Particles_ParticleLoopEnd_h
+#ifndef Engine_Nodes_Particles_ParticleSolverEnd_h
+#define Engine_Nodes_Particles_ParticleSolverEnd_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -44,10 +44,10 @@
 #include "Engine/Geo/ParticleGpuProfile.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 
-#define PLUGINID_NATRON_PARTICLELOOPEND "ParticleLoopEnd"
+#define PLUGINID_NATRON_PARTICLESOLVEREND "ParticleSolverEnd"
 
-#define kParticleLoopEndParamIntegrator "integrator"
-#define kParticleLoopEndParamSpace "space"
+#define kParticleSolverEndParamIntegrator "integrator"
+#define kParticleSolverEndParamSpace "space"
 
 namespace gpu {
 struct TimelineValue;
@@ -65,13 +65,13 @@ class ParticleGpuEmitter;
  * points' velocities and positions from their force, advances their age, removes those past
  * their life or marked dead and clears force (GeoParticles::step()).
  **/
-class ParticleLoopEnd
+class ParticleSolverEnd
     : public GeoSolverEnd {
 public:
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_PARTICLELOOPEND,
-        .label = "ParticleLoopEnd",
-        .description = "Closes a particle loop opened by the ParticleLoopBegin nodes above it. Particles are the "
+        .id = PLUGINID_NATRON_PARTICLESOLVEREND,
+        .label = "ParticleSolverEnd",
+        .description = "Closes a particle solver opened by the ParticleSolverBegin nodes above it. Particles are the "
                        "points of the geometry. Each frame, or each of Substeps per frame, the nodes between them "
                        "cook and add to each point's force; this node then moves the points by Integrator, adds "
                        "the substep's time in seconds to age, removes the points whose age is past their life or "
@@ -80,7 +80,7 @@ public:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_ICONS_PATH "natron/particle-loop.svg",
+        .icon = NATRON_ICONS_PATH "natron/particle-solver.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = GeoSolverEnd::kInputs,
@@ -88,17 +88,17 @@ public:
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new ParticleLoopEnd(node);
+        return new ParticleSolverEnd(node);
     }
 
-    explicit ParticleLoopEnd(NodePtr node);
-    virtual ~ParticleLoopEnd();
+    explicit ParticleSolverEnd(NodePtr node);
+    virtual ~ParticleSolverEnd();
 
     GeoParticleIntegratorEnum getIntegrator() const WARN_UNUSED_RETURN;
     GeoParticleSpaceEnum getSpace() const WARN_UNUSED_RETURN;
 
     /** @brief The innermost particle solver whose body holds @p node; null outside every one. */
-    static std::shared_ptr<ParticleLoopEnd> enclosing(const NodePtr& node) WARN_UNUSED_RETURN;
+    static std::shared_ptr<ParticleSolverEnd> enclosing(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /** @brief The Space of enclosing(@p node), 3D outside every particle solver. */
     static GeoParticleSpaceEnum spaceEnclosing(const NodePtr& node) WARN_UNUSED_RETURN;
@@ -227,4 +227,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Particles_ParticleLoopEnd_h
+#endif // Engine_Nodes_Particles_ParticleSolverEnd_h

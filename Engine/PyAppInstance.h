@@ -354,7 +354,7 @@ public:
     /**
      * @brief Creates a loop's begin and end nodes together, the end fed by the begin and placed
      * below it, all selected, as one undo step. kind is one of "GeoForEach", "GeoSolver", "Loop"
-     * and "ParticleLoop". A "ParticleLoop" also gets a ParticleEmit between its begin and end,
+     * and "ParticleSolver". A "ParticleSolver" also gets a ParticleEmit between its begin and end,
      * with source on the emitter's Source, or a ParticleEmitImage and a 2D Space when source
      * outputs an image. Returns [begin, end, then the nodes the kind built between them], or an
      * empty list when kind names no loop pair or a node could not be created. group is as for

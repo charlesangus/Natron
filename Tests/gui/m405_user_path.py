@@ -1,21 +1,21 @@
-"""The particle loop as a user first builds it, on every default, viewed straight from its ParticleLoopEnd.
+"""The particle solver as a user first builds it, on every default, viewed straight from its ParticleSolverEnd.
 
-Graph: app.createLoopPair("ParticleLoop", None, grid) builds ParticleLoop1Begin with nothing into it,
+Graph: app.createLoopPair("ParticleSolver", None, grid) builds ParticleSolver1Begin with nothing into it,
 a ParticleEmit (Emission Type Points, every other control on its default) fed the default
-GeoPrimitive grid on its Source input, and ParticleLoop1End; a ParticleForce on its defaults goes
-between the emitter and the End; Viewer1 is connected straight to the ParticleLoopEnd. The scene view keeps its default camera: nothing frames it.
+GeoPrimitive grid on its Source input, and ParticleSolver1End; a ParticleForce on its defaults goes
+between the emitter and the End; Viewer1 is connected straight to the ParticleSolverEnd. The scene view keeps its default camera: nothing frames it.
 
 The scene view publishes no count of the points it draws, so what it draws is measured in pixels:
 the pixels of the scene view's area unlike its most common colour, less those of frame 1, when no
 particle is born yet.
 
 Checks:
-  - build: the pair is named ParticleLoop1Begin and ParticleLoop1End, and the emitter sits between them;
+  - build: the pair is named ParticleSolver1Begin and ParticleSolver1End, and the emitter sits between them;
   - playback: frames 1 to LAST_FRAME are each shown in the scene view with no error;
-  - frame 48: the ParticleLoopEnd's stream, flattened through a probe GeoToUSD and USDWrite, holds
+  - frame 48: the ParticleSolverEnd's stream, flattened through a probe GeoToUSD and USDWrite, holds
     points, and the scene view draws clearly more than at frame 1;
   - a body node: with frames 1 to 48 kept by the loop, the viewer moved to the ParticleForce at frame
-    SECOND_FRAME shows the cached simulation state at that frame: about what the ParticleLoopEnd
+    SECOND_FRAME shows the cached simulation state at that frame: about what the ParticleSolverEnd
     drew there, non-empty, and markedly more than it drew at frame 2, when few particles were alive.
 Screenshots: m405-user-path-frame1.png, m405-user-path-frame48.png and
 m405-user-path-particleforce24.png in $NATRON_GUI_TEST_OUT.
@@ -38,12 +38,12 @@ SECOND_FRAME = 24
 # GeoPrimitive's Type and ParticleEmit's Emission Type.
 SHAPE_GRID = 1
 EMISSION_POINTS = 0
-PAIR_KIND = "ParticleLoop"
+PAIR_KIND = "ParticleSolver"
 # A pixel this far from the background colour, in any channel, is drawn.
 COLOUR_TOLERANCE = 24
 # Fewer pixels than this over frame 1's is not clearly more.
 CLEARLY_MORE_PIXELS = 100
-# The body node's drawing against the ParticleLoopEnd's at the same frame, and against frame 2's.
+# The body node's drawing against the ParticleSolverEnd's at the same frame, and against frame 2's.
 SAME_FRAME_SHARE = 0.5
 CACHED_STATE_FACTOR = 1.5
 
@@ -127,8 +127,8 @@ try:
     pair = app.createLoopPair(PAIR_KIND, None, grid)
     require(len(pair) == 3, "createLoopPair(%r) returns the begin, the end and the emitter (%d)" % (PAIR_KIND, len(pair)))
     begin, end, source = pair
-    check(begin.getScriptName() == "ParticleLoop1Begin" and end.getScriptName() == "ParticleLoop1End",
-          "createLoopPair names the pair ParticleLoop1Begin and ParticleLoop1End (%s, %s)"
+    check(begin.getScriptName() == "ParticleSolver1Begin" and end.getScriptName() == "ParticleSolver1End",
+          "createLoopPair names the pair ParticleSolver1Begin and ParticleSolver1End (%s, %s)"
           % (begin.getScriptName(), end.getScriptName()))
     require(source.getPluginID().endswith("ParticleEmit"), "createLoopPair builds a ParticleEmit (%s)" % source.getPluginID())
     begin.setPosition(0, 0)
@@ -139,7 +139,7 @@ try:
     force = make("ParticleForce", 0, 270)
     require(force.connectInput(0, source), "connect the ParticleEmit into the ParticleForce")
     end.disconnectInput(0)
-    require(end.connectInput(0, force), "connect the ParticleForce into the ParticleLoopEnd")
+    require(end.connectInput(0, force), "connect the ParticleForce into the ParticleSolverEnd")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -166,9 +166,9 @@ try:
         yield ("until", scene_drawn, POLL_TIMEOUT_S)
 
     def end_points(frame):
-        """The points of the ParticleLoopEnd's stream at frame, flattened to a .usda through a probe."""
+        """The points of the ParticleSolverEnd's stream at frame, flattened to a .usda through a probe."""
         to_usd = make("GeoToUSD", 300, 500)
-        require(to_usd.connectInput(0, end), "connect the ParticleLoopEnd into the probe GeoToUSD")
+        require(to_usd.connectInput(0, end), "connect the ParticleSolverEnd into the probe GeoToUSD")
         probe = make("USDWrite", 300, 600)
         require(probe.connectInput(0, to_usd), "connect the probe writer to the GeoToUSD")
         path = os.path.join(work_dir, "user-path%d.usda" % frame)
@@ -178,7 +178,7 @@ try:
         probe.getParam("exportMode").setValue(1)  # flattened
         app.renderBlocking(probe, frame, frame)
         stage = Usd.Stage.Open(path) if os.path.isfile(path) else None
-        require(stage is not None, "the probe flattens the ParticleLoopEnd to a stage at frame %d" % frame)
+        require(stage is not None, "the probe flattens the ParticleSolverEnd to a stage at frame %d" % frame)
         for prim in stage.Traverse():
             if prim.IsA(UsdGeom.Points):
                 return len(UsdGeom.Points(prim).GetPointsAttr().Get() or [])
@@ -186,18 +186,18 @@ try:
 
     def steps():
         section("playback")
-        require(viewer.connectInput(0, end), "connect the Viewer to the ParticleLoopEnd")
+        require(viewer.connectInput(0, end), "connect the Viewer to the ParticleSolverEnd")
         ok = yield ("until", lambda: view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view is up")
         drawn = {}
         for frame in range(1, LAST_FRAME + 1):
-            yield from show(frame, "ParticleLoopEnd")
+            yield from show(frame, "ParticleSolverEnd")
             if frame in (1, 2, SECOND_FRAME, LAST_FRAME):
                 yield from settle()
                 drawn[frame] = drawn_pixels()
                 if frame in (1, LAST_FRAME):
                     shot("m405-user-path-frame%d.png" % frame)
-        report("NOTE ParticleLoopEnd drawn pixels by frame: %r" % (drawn,))
+        report("NOTE ParticleSolverEnd drawn pixels by frame: %r" % (drawn,))
 
         section("frame 48")
         more = {f: drawn[f] - drawn[1] for f in drawn}
@@ -211,19 +211,19 @@ try:
         yield from settle()
         body = drawn_pixels() - drawn[1]
         shot("m405-user-path-particleforce%d.png" % SECOND_FRAME)
-        report("NOTE ParticleForce at frame %d: %d pixels over frame 1; ParticleLoopEnd: %d there, %d at frame 2"
+        report("NOTE ParticleForce at frame %d: %d pixels over frame 1; ParticleSolverEnd: %d there, %d at frame 2"
                % (SECOND_FRAME, body, more[SECOND_FRAME], more[2]))
         check(body >= SAME_FRAME_SHARE * more[SECOND_FRAME],
-              "the ParticleForce at frame %d draws about what the ParticleLoopEnd drew there (%d against %d pixels)"
+              "the ParticleForce at frame %d draws about what the ParticleSolverEnd drew there (%d against %d pixels)"
               % (SECOND_FRAME, body, more[SECOND_FRAME]))
         check(body > 0 and body > CACHED_STATE_FACTOR * more[2],
               "the ParticleForce at frame %d shows the cached sim state, markedly more than at frame 2 (%d against %d pixels)"
               % (SECOND_FRAME, body, more[2]))
 
-        section("ParticleLoopEnd stream")
+        section("ParticleSolverEnd stream")
         n = end_points(LAST_FRAME)
         report("NOTE frame %d: %d points" % (LAST_FRAME, n))
-        check(n > 0, "frame %d: the ParticleLoopEnd's stream holds particles (%d)" % (LAST_FRAME, n))
+        check(n > 0, "frame %d: the ParticleSolverEnd's stream holds particles (%d)" % (LAST_FRAME, n))
 
     run(steps())
 except Exception:

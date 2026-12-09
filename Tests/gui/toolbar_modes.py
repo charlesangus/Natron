@@ -8,6 +8,8 @@ submenu and titled with it, then an "Other" button for the nodes directly in the
 Geometry mode then also has the VDB and Particles groupings' buttons, in that order; USD mode has
 neither.
 
+A fresh profile, as the GUI harness's throwaway HOME is, starts in Universal mode.
+
 The modes are switched through the mode button's menu and through GuiApp.setToolbarMode(), which
 raises ValueError on an unknown name and leaves the mode alone. A switch is saved in the settings
 (nodeToolbarMode, also in Natron.conf), and a window opened afterwards starts in the saved mode.
@@ -210,7 +212,9 @@ try:
         main_app = NatronGui.natron.getGuiInstance(0)
         require(main_app is not None, "natron.getGuiInstance(0) returns the main window's app")
         gt.close_all_panels()
-        report("NOTE startup mode %r" % main_app.getToolbarMode())
+        gt.section("startup")
+        check(saved_mode() == "universal", "startup: a fresh profile's nodeToolbarMode is universal (got %r)" % saved_mode())
+        check_mode("startup", main_gui, main_app, *MODES[0])
         main_app.setToolbarMode("universal")
         yield ("sleep", SETTLE_MS)
 

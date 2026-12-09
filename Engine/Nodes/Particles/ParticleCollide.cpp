@@ -51,7 +51,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
@@ -454,23 +454,23 @@ void
 ParticleCollide::appendNodeContentHash(ContentHasher& h) const
 {
     // The enclosing solver's integrator and space shape the predicted step and the response.
-    // ParticleLoopEnd::appendExtraHashDependents() makes its body, this node included, hash
+    // ParticleSolverEnd::appendExtraHashDependents() makes its body, this node included, hash
     // again when the solver's knobs change.
     h.appendI64((std::int64_t)solverIntegrator());
     h.appendI64((std::int64_t)solverSpace());
     h.appendI64((std::int64_t)colliderId());
 }
 
-std::shared_ptr<ParticleLoopEnd>
+std::shared_ptr<ParticleSolverEnd>
 ParticleCollide::enclosingSolver() const
 {
-    return ParticleLoopEnd::enclosing(getNode());
+    return ParticleSolverEnd::enclosing(getNode());
 }
 
 GeoParticleIntegratorEnum
 ParticleCollide::solverIntegrator() const
 {
-    const std::shared_ptr<ParticleLoopEnd> solver = enclosingSolver();
+    const std::shared_ptr<ParticleSolverEnd> solver = enclosingSolver();
 
     return solver ? solver->getIntegrator() : eGeoParticleIntegratorSymplecticEuler;
 }
@@ -478,7 +478,7 @@ ParticleCollide::solverIntegrator() const
 GeoParticleSpaceEnum
 ParticleCollide::solverSpace() const
 {
-    const std::shared_ptr<ParticleLoopEnd> solver = enclosingSolver();
+    const std::shared_ptr<ParticleSolverEnd> solver = enclosingSolver();
 
     return solver ? solver->getSpace() : eGeoParticleSpace3D;
 }

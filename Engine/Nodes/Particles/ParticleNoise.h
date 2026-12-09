@@ -131,7 +131,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLENOISE,
         .label = "ParticleNoise",
-        .description = "Moves the particles with a noise field inside a particle loop. Field picks how the noise is "
+        .description = "Moves the particles with a noise field inside a particle solver. Field picks how the noise is "
                        "read: Curl swirls the particles without bunching them up or thinning them out, Vector pushes "
                        "each axis by its own noise, and Gradient drives them uphill on one noise. Every basis, fractal, "
                        "cellular option and domain warp of the noise generator is available. The field animates "

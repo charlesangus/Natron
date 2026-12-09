@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Particles_ParticleLoopBegin_h
-#define Engine_Nodes_Particles_ParticleLoopBegin_h
+#ifndef Engine_Nodes_Particles_ParticleSolverBegin_h
+#define Engine_Nodes_Particles_ParticleSolverBegin_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -31,16 +31,16 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 
-#define PLUGINID_NATRON_PARTICLELOOPBEGIN "ParticleLoopBegin"
+#define PLUGINID_NATRON_PARTICLESOLVERBEGIN "ParticleSolverBegin"
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Opens a particle solver closed by the ParticleLoopEnd below it. It is a GeoSolverBegin
+ * @brief Opens a particle solver closed by the ParticleSolverEnd below it. It is a GeoSolverBegin
  * without the Method choice: it always outputs the particles of the substep before, and its input
  * holds the particles the simulation starts from.
  **/
-class ParticleLoopBegin
+class ParticleSolverBegin
     : public GeoSolverBegin {
 public:
     static constexpr InputSpec kInputs[] = {
@@ -48,11 +48,11 @@ public:
     };
 
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_PARTICLELOOPBEGIN,
-        .label = "ParticleLoopBegin",
-        .description = "Opens a particle loop closed by the ParticleLoopEnd below it. Particles are the points "
+        .id = PLUGINID_NATRON_PARTICLESOLVERBEGIN,
+        .label = "ParticleSolverBegin",
+        .description = "Opens a particle solver closed by the ParticleSolverEnd below it. Particles are the points "
                        "of the geometry. The nodes between the two cook once per substep and add to each point's "
-                       "force; the ParticleLoopEnd then moves the points, ages them and removes the dead. This "
+                       "force; the ParticleSolverEnd then moves the points, ages them and removes the dead. This "
                        "node outputs the particles of the substep before. Its optional Initial Particles input is "
                        "what the simulation starts from at Start Frame; emitters in the body add to it. Emitter "
                        "geometry goes into a ParticleEmit's Source, not into this node. Outside a cook of the "
@@ -60,7 +60,7 @@ public:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
-        .icon = NATRON_ICONS_PATH "natron/particle-loop.svg",
+        .icon = NATRON_ICONS_PATH "natron/particle-solver.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -68,11 +68,11 @@ public:
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new ParticleLoopBegin(node);
+        return new ParticleSolverBegin(node);
     }
 
-    explicit ParticleLoopBegin(NodePtr node);
-    virtual ~ParticleLoopBegin();
+    explicit ParticleSolverBegin(NodePtr node);
+    virtual ~ParticleSolverBegin();
 
 protected:
     virtual bool offersMethod() const OVERRIDE FINAL WARN_UNUSED_RETURN
@@ -86,4 +86,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Particles_ParticleLoopBegin_h
+#endif // Engine_Nodes_Particles_ParticleSolverBegin_h

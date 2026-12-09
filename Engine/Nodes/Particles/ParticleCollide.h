@@ -54,7 +54,7 @@
 NATRON_NAMESPACE_ENTER
 
 class NanoVdbDeviceGridCache;
-class ParticleLoopEnd;
+class ParticleSolverEnd;
 
 class ParticleCollide
     : public NativeEffectBase,
@@ -68,7 +68,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLECOLLIDE,
         .label = "ParticleCollide",
-        .description = "Collides particles with geometry inside a particle loop. The Collision Geometry's "
+        .description = "Collides particles with geometry inside a particle solver. The Collision Geometry's "
                        "polygons become a distance field at Voxel Size, or its distance VDB is used as it is; "
                        "a ground plane can be added or used alone. Each particle's path over the substep is "
                        "tested against the collider, so fast particles do not pass through thin walls. On a "
@@ -160,7 +160,7 @@ private:
                                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void updateVisibility();
-    std::shared_ptr<ParticleLoopEnd> enclosingSolver() const WARN_UNUSED_RETURN;
+    std::shared_ptr<ParticleSolverEnd> enclosingSolver() const WARN_UNUSED_RETURN;
     GeoParticleIntegratorEnum solverIntegrator() const WARN_UNUSED_RETURN;
     GeoParticleSpaceEnum solverSpace() const WARN_UNUSED_RETURN;
     bool insideSolver() const WARN_UNUSED_RETURN;

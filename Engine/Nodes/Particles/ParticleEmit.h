@@ -172,7 +172,7 @@ GeoDetailConstPtr particleEmitInterpolate(const GeoDetailConstPtr& a,
 
 /**
  * @brief Gives birth to particles from the points, surface, curves or volumes of its Source input, for
- * use between a ParticleLoopBegin and a ParticleLoopEnd.
+ * use between a ParticleSolverBegin and a ParticleSolverEnd.
  **/
 class ParticleEmit
     : public NativeEffectBase,
@@ -186,9 +186,9 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEEMIT,
         .label = "ParticleEmit",
-        .description = "Gives birth to particles inside a particle loop. Particles takes the particles, "
-                       "usually from a ParticleLoopBegin; Source is the geometry they "
-                       "are born from, connected directly rather than through the ParticleLoopBegin: its points, its polygons (more where the surface is larger) or its "
+        .description = "Gives birth to particles inside a particle solver. Particles takes the particles, "
+                       "usually from a ParticleSolverBegin; Source is the geometry they "
+                       "are born from, connected directly rather than through the ParticleSolverBegin: its points, its polygons (more where the surface is larger) or its "
                        "polylines (more where they are longer) or its VDB volumes (inside a level set, or more where a "
                        "fog is denser). Birth Rate is per second and the count "
                        "over a simulation is exact whatever the substeps. Each new particle gets a unique "

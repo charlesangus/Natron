@@ -1640,7 +1640,7 @@ ParticleRender::initializeKnobs()
                                            .toStdString()));
         options.push_back(ChoiceOption("2d", tr("2D").toStdString(),
                                        tr("In canonical image coordinates, x and y in pixels, z ignored, as a "
-                                          "ParticleLoopEnd with Space 2D leaves them. Camera is not used.")
+                                          "ParticleSolverEnd with Space 2D leaves them. Camera is not used.")
                                            .toStdString()));
         space->populateChoices(options);
     }

@@ -8,7 +8,7 @@ control gives. The output is RGBA, premultiplied.
 ## Inputs
 
 - **Particles**: the particles. With Space 2D, `P` is in canonical image coordinates: pixels,
-  with x scaled by the pixel aspect ratio, and z is ignored; a ParticleLoopEnd with Space 2D
+  with x scaled by the pixel aspect ratio, and z is ignored; a ParticleSolverEnd with Space 2D
   keeps them there. With Space 3D, `P` is in world space and the particles are seen through the
   camera on Camera.
 - **Sprite** (optional): an image drawn in place of the Shape at every particle.
@@ -141,6 +141,6 @@ draws no sprites, so sprite rotation is a CPU feature.
 ## Example
 
 To render sparks flying off a title, end the ParticleEmitImage example's loop with a
-ParticleLoopEnd set to Space 2D, connect it to ParticleRender's Particles, set Motion Blur
+ParticleSolverEnd set to Space 2D, connect it to ParticleRender's Particles, set Motion Blur
 Samples to 8, and merge the result over the title. Blend is Additive by default and the
 particles are 1 pixel points; set Size Mode to Pscale for discs.

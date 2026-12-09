@@ -1,24 +1,24 @@
 """Image particles in the GUI: sparks blown off a title in 2D, and the particle fountain seen through a camera.
 
-Scene A, 2D sparks: Text -> ParticleEmitImage (Emit From Alpha, Image input) inside a ParticleLoop block
-whose ParticleLoopEnd has Space 2D. createLoopPair("ParticleLoop", None, text) builds the emitter and
+Scene A, 2D sparks: Text -> ParticleEmitImage (Emit From Alpha, Image input) inside a ParticleSolver block
+whose ParticleSolverEnd has Space 2D. createLoopPair("ParticleSolver", None, text) builds the emitter and
 sets that Space, since its source is an image. The body is ParticleEmitImage -> ParticleWrangle (pscale and a low Alpha)
--> ParticleForce (upward lift) -> ParticleWind (sideways) -> ParticleNoise. ParticleLoopEnd -> ParticleRender
+-> ParticleForce (upward lift) -> ParticleWind (sideways) -> ParticleNoise. ParticleSolverEnd -> ParticleRender
 (Space 2D, Additive, motion blur) -> Merge (A) over the Text merged faintly over a dark Constant (B) ->
 Viewer1. The ParticleWrangle makes the sparks orange-yellow and half transparent. The same stream goes
 through GeoToUSD and a probe USDWrite so pxr can read the particles' P.
 
 Scene B, 3D fountain through a camera: the fountain of m405_particles.py (ParticleEmit from a raised grid)
-built by createLoopPair("ParticleLoop", None, grid), with ParticleWrangle (pscale) and ParticleForce
-(gravity) in a second solver block, ParticleLoopEnd Space 3D ->
+built by createLoopPair("ParticleSolver", None, grid), with ParticleWrangle (pscale) and ParticleForce
+(gravity) in a second solver block, ParticleSolverEnd Space 3D ->
 ParticleRender (Space 3D) with a USDCamera on its Camera input.
 
 Images are read by writing a node to a Write: a .pfm (float, linear) when the build writes one, else an
 8-bit .png, for which the energy tolerances are wider.
 
 Checks:
-  - pair: both createLoopPair("ParticleLoop", None, source) calls give a ParticleLoopBegin, a
-    ParticleLoopEnd and an emitter: a ParticleEmitImage with the End's Space 2D for the Text, a
+  - pair: both createLoopPair("ParticleSolver", None, source) calls give a ParticleSolverBegin, a
+    ParticleSolverEnd and an emitter: a ParticleEmitImage with the End's Space 2D for the Text, a
     ParticleEmit for the grid;
   - sparks, stage: at SPARK_FRAME the stream holds particles and every P has z == 0;
   - sparks, image: the render has the Text's size; its energy is non-zero where the text was and beyond
@@ -89,7 +89,7 @@ MARGIN_PX = 20
 # The share of the lit samples left out at each side when framing the sparks, and the room kept around them.
 FRAME_QUANTILE = 0.02
 FRAME_FILL = 0.92
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleLoopBegin's Method, the Space menus.
+# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method, the Space menus.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
@@ -98,9 +98,9 @@ RENDER_SPACE_3D = 0
 RENDER_SPACE_2D = 1
 BLEND_ADDITIVE = 1
 SIZE_MODE_PSCALE = 2
-PAIR_KIND = "ParticleLoop"
-BEGIN_ID = "ParticleLoopBegin"
-END_ID = "ParticleLoopEnd"
+PAIR_KIND = "ParticleSolver"
+BEGIN_ID = "ParticleSolverBegin"
+END_ID = "ParticleSolverEnd"
 
 try:
     from array import array
@@ -149,7 +149,7 @@ try:
     require(fps > 0.0, "the project has a frame rate (%r)" % fps)
 
     def solver_block(x, empty_type, source):
-        """An empty point stream into a ParticleLoop pair built from source; returns (begin, end, emitter)."""
+        """An empty point stream into a ParticleSolver pair built from source; returns (begin, end, emitter)."""
         empty = make("GeoPrimitive", x, 0)
         param(empty, "type").setValue(empty_type)
         clear = make("GeoWrangle", x, 100)
@@ -162,7 +162,7 @@ try:
         begin.setPosition(x, 200)
         emitter.setPosition(x, 300)
         end.setPosition(x, 900)
-        require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
+        require(begin.connectInput(0, clear), "connect the empty stream into the ParticleSolverBegin")
         end.disconnectInput(0)
         return begin, end, emitter
 
@@ -197,11 +197,11 @@ try:
     require(curl.connectInput(0, wind), "connect the ParticleWind into the ParticleNoise")
     param(curl, "pixelAmplitude").setValue(CURL_AMPLITUDE)
     param(curl, "pixelFrequency").set(CURL_FREQUENCY, CURL_FREQUENCY, CURL_FREQUENCY)
-    require(end_a.connectInput(0, curl), "connect the ParticleNoise into the ParticleLoopEnd")
+    require(end_a.connectInput(0, curl), "connect the ParticleNoise into the ParticleSolverEnd")
     param(end_a, "space").setValue(SOLVER_SPACE_2D)
 
     render_a = make("ParticleRender", 0, 1000)
-    require(render_a.connectInput(0, end_a), "connect the ParticleLoopEnd into the ParticleRender")
+    require(render_a.connectInput(0, end_a), "connect the ParticleSolverEnd into the ParticleRender")
     param(render_a, "space").setValue(RENDER_SPACE_2D)
     param(render_a, "blend").setValue(BLEND_ADDITIVE)
     param(render_a, "sizeMode").setValue(SIZE_MODE_PSCALE)
@@ -216,7 +216,7 @@ try:
     require(comp.connectInput(0, title), "connect the title Merge into the Merge's B input")
     require(comp.connectInput(1, render_a), "connect the ParticleRender into the Merge's A input")
     stream_a = make("GeoToUSD", 400, 900)
-    require(stream_a.connectInput(0, end_a), "connect the ParticleLoopEnd into the GeoToUSD")
+    require(stream_a.connectInput(0, end_a), "connect the ParticleSolverEnd into the GeoToUSD")
 
     # Scene B: the fountain through a camera.
     grid = make("GeoPrimitive", 1500, 0)
@@ -239,12 +239,12 @@ try:
     gravity = make("ParticleForce", 1000, 500)
     require(gravity.connectInput(0, size_b), "connect the ParticleWrangle into the ParticleForce")
     param(gravity, "gravity").set(*GRAVITY)
-    require(end_b.connectInput(0, gravity), "connect the ParticleForce into the ParticleLoopEnd")
+    require(end_b.connectInput(0, gravity), "connect the ParticleForce into the ParticleSolverEnd")
 
     camera = make("USDCamera", 1400, 1000)
     param(camera, "translate").set(0.0, CAMERA_Y, NEAR_CAMERA_Z)
     render_b = make("ParticleRender", 1000, 1000)
-    require(render_b.connectInput(0, end_b), "connect the ParticleLoopEnd into the ParticleRender")
+    require(render_b.connectInput(0, end_b), "connect the ParticleSolverEnd into the ParticleRender")
     require(render_b.connectInput(2, camera), "connect the camera into the ParticleRender's Camera input")
     param(render_b, "space").setValue(RENDER_SPACE_3D)
     param(render_b, "sizeMode").setValue(SIZE_MODE_PSCALE)
@@ -492,7 +492,7 @@ try:
                   "createLoopPair(%r) gives [%s, %s] (got %s, %s)" % (PAIR_KIND, BEGIN_ID, END_ID,
                                                                   begin.getPluginID(), end.getPluginID()))
         check(built_space_a == SOLVER_SPACE_2D,
-              "createLoopPair from the Text sets the ParticleLoopEnd's Space to 2D (%r)" % (built_space_a,))
+              "createLoopPair from the Text sets the ParticleSolverEnd's Space to 2D (%r)" % (built_space_a,))
 
         section("sparks, stage")
         stage = read_stage(SPARK_FRAME)

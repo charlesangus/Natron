@@ -116,7 +116,7 @@ bool particleEmitImageBirth(GeoDetailBuilder& particles,
 
 /**
  * @brief Gives birth to particles from the pixels of its Image input, for use between a
- * ParticleLoopBegin and a ParticleLoopEnd set to 2D.
+ * ParticleSolverBegin and a ParticleSolverEnd set to 2D.
  **/
 class ParticleEmitImage
     : public NativeEffectBase,
@@ -130,13 +130,13 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEEMITIMAGE,
         .label = "ParticleEmitImage",
-        .description = "Gives birth to particles from an image inside a particle loop. Particles takes the "
-                       "particles, usually from a ParticleLoopBegin; Image is the image "
+        .description = "Gives birth to particles from an image inside a particle solver. Particles takes the "
+                       "particles, usually from a ParticleSolverBegin; Image is the image "
                        "they are born from, rendered at each substep. Particles are born where the image's "
                        "alpha or luminance is above Threshold, more where it is higher, at their pixel's "
                        "place in canonical coordinates with z 0, and take Cd, and optionally Alpha, from "
                        "the pixel. A vector layer of the image, such as forward motion, can add to their "
-                       "velocity. Ids, Birth Rate and Life work as on ParticleEmit. Set the ParticleLoopEnd's "
+                       "velocity. Ids, Birth Rate and Life work as on ParticleEmit. Set the ParticleSolverEnd's "
                        "Space to 2D to keep them on the image.",
         .grouping = PLUGIN_GROUP_PARTICLES,
         .majorVersion = 1,

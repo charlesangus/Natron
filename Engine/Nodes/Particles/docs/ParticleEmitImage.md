@@ -3,10 +3,10 @@
 Tolerance: none recorded.
 
 ParticleEmitImage gives birth to particles from the pixels of the image on its Image input and
-adds them to the particles on its Particles input. It belongs in the body of a particle loop,
-between ParticleLoopBegin and ParticleLoopEnd, where it cooks once per substep and renders
+adds them to the particles on its Particles input. It belongs in the body of a particle solver,
+between ParticleSolverBegin and ParticleSolverEnd, where it cooks once per substep and renders
 the image at the substep's time, unless no particle is born on that substep. Outside a loop a
-step is one frame. Set the ParticleLoopEnd's Space to 2D to keep the
+step is one frame. Set the ParticleSolverEnd's Space to 2D to keep the
 particles on the image.
 
 Particles are born where the pixel's alpha, or its luminance, is above Threshold, and more where
@@ -33,9 +33,9 @@ values ParticleEmit gives for the particle attributes.
 The count is exact over a simulation whatever the substeps, as on ParticleEmit, and the same seed
 always gives the same particles.
 
-Choosing **ParticleLoop** from the Nodes menu with an image selected builds this node between a
-ParticleLoopBegin and a ParticleLoopEnd, with the image on Image, and sets the ParticleLoopEnd's
-Space to 2D. ParticleLoopBegin describes the loop it builds. Add a ParticleRender to see the
+Choosing **ParticleSolver** from the Nodes menu with an image selected builds this node between a
+ParticleSolverBegin and a ParticleSolverEnd, with the image on Image, and sets the ParticleSolverEnd's
+Space to 2D. ParticleSolverBegin describes the loop it builds. Add a ParticleRender to see the
 particles.
 
 ## Controls
@@ -64,7 +64,7 @@ When no pixel is above the threshold, nothing is born and the node shows a messa
 To make sparks fly off a title:
 
 1. A Text node draws the title.
-2. A ParticleLoopBegin starts the stream, with nothing on Initial Particles.
+2. A ParticleSolverBegin starts the stream, with nothing on Initial Particles.
 3. A ParticleEmitImage takes the stream on Particles and the Text on Image, with Life 1.
 4. A ParticleWrangle blows them: `v@force += {30, 60, 0};`
-5. A ParticleLoopEnd with Space 2D closes the loop.
+5. A ParticleSolverEnd with Space 2D closes the loop.

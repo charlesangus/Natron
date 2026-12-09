@@ -2,8 +2,8 @@
 
 Tolerance: the GPU form matches the CPU bit for bit; the tests check the curl's divergence to 1e-3 of the field's size and the gradient against finite differences.
 
-ParticleNoise moves the particles with a noise field. Put it in the body of a particle loop,
-between a ParticleLoopBegin and a ParticleLoopEnd. It is in the Nodes menu under Particles, in the
+ParticleNoise moves the particles with a noise field. Put it in the body of a particle solver,
+between a ParticleSolverBegin and a ParticleSolverEnd. It is in the Nodes menu under Particles, in the
 Forces submenu. Every basis, fractal, cellular option and domain warp of the Noise generator is
 available, and the field animates smoothly through the substeps because it is sampled at each
 substep's own time.
@@ -36,7 +36,7 @@ where scale is the value of Scale Attribute, 1 without one.
     mass. Mass is not used.
 - **Blend** (`blend`) is shown in Velocity mode. It is how far the velocity moves toward the field
   each substep: 1 sets it to the field, 0 leaves it. It is multiplied by Scale Attribute and
-  clamped to 0 to 1. The result depends on the number of substeps on ParticleLoopEnd.
+  clamped to 0 to 1. The result depends on the number of substeps on ParticleSolverEnd.
 - **Field** (`field`) picks how the noise is read as a direction.
   - **Curl** is the curl of three noise channels: a field without sources or sinks, so the
     particles swirl without bunching up or thinning out.
@@ -99,7 +99,7 @@ where scale is the value of Scale Attribute, 1 without one.
 
 The GPU noise does not offer these options: Type Cubic, the Natural Metric, and the ranked Outputs
 (F[Rank 1] and the four others using Rank 0 and Rank 1). Their tooltips say "CPU only". While one
-is chosen in a node that is on, the whole particle loop runs on the CPU, and the loop's report
+is chosen in a node that is on, the whole particle solver runs on the CPU, and the loop's report
 names ParticleNoise and the option. The result is the same noise, only slower on large clouds.
 Every other option runs on the GPU and matches the CPU bit for bit.
 

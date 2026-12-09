@@ -1,9 +1,9 @@
 """Particles falling onto an animated sphere over a ground plane, in the GUI: ParticleCollide inside a particle solver block.
 
-Graph: an empty point stream -> ParticleLoopBegin -> ParticleEmit (Source: a grid raised
-well above the sphere; built with the block by app.createLoopPair("ParticleLoop", None, grid)) -> GeoWrangle (gravity) -> ParticleCollide (Collision Geometry: a sphere moved along
+Graph: an empty point stream -> ParticleSolverBegin -> ParticleEmit (Source: a grid raised
+well above the sphere; built with the block by app.createLoopPair("ParticleSolver", None, grid)) -> GeoWrangle (gravity) -> ParticleCollide (Collision Geometry: a sphere moved along
 X by an animated GeoTransform; Ground Plane on) -> GeoWrangle (remembers which particles have hit
-anything, and whether it was the sphere or the ground) -> ParticleLoopEnd -> GeoWrangle (colours
+anything, and whether it was the sphere or the ground) -> ParticleSolverEnd -> GeoWrangle (colours
 particles that have hit) -> GeoMerge with a ground grid, drawn for the view -> GeoToUSD -> Viewer1.
 For the view, the moving sphere and the emitter grid are merged, given a light colour and put on the
 scene under /collider by a second GeoToUSD, the first one's Scene input. The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and
@@ -54,14 +54,14 @@ GROUND_SIZE = 4.0
 PSCALE = 0.04
 GROUND_TOLERANCE = PSCALE + 0.05
 SPHERE_TOLERANCE = 0.1
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleLoopBegin's Method.
+# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 SHAPE_SPHERE = 3
 RUN_OVER_POINTS = 0
-PAIR_KIND = "ParticleLoop"
-BEGIN_ID = "ParticleLoopBegin"
-END_ID = "ParticleLoopEnd"
+PAIR_KIND = "ParticleSolver"
+BEGIN_ID = "ParticleSolverBegin"
+END_ID = "ParticleSolverEnd"
 
 try:
     from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, Qt
@@ -161,7 +161,7 @@ try:
     begin.setPosition(0, 200)
     source.setPosition(0, 300)
     end.setPosition(0, 700)
-    require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
+    require(begin.connectInput(0, clear), "connect the empty stream into the ParticleSolverBegin")
     param(source, "birthRate").setValue(BIRTH_RATE)
     param(source, "life").setValue(LIFE)
     param(source, "lifeVariance").setValue(LIFE_VARIANCE)
@@ -184,10 +184,10 @@ try:
     param(track, "runOver").setValue(RUN_OVER_POINTS)
     param(track, "snippet").setValue(TRACK_HITS)
     end.disconnectInput(0)
-    require(end.connectInput(0, track), "connect the hit-tracking wrangle into the ParticleLoopEnd")
+    require(end.connectInput(0, track), "connect the hit-tracking wrangle into the ParticleSolverEnd")
 
     colour = make("GeoWrangle", 0, 800)
-    require(colour.connectInput(0, end), "connect the ParticleLoopEnd into the colouring wrangle")
+    require(colour.connectInput(0, end), "connect the ParticleSolverEnd into the colouring wrangle")
     param(colour, "runOver").setValue(RUN_OVER_POINTS)
     param(colour, "snippet").setValue(COLOUR)
 

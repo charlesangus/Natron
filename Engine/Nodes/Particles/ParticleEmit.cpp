@@ -65,7 +65,7 @@
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Particles/ParticleGpuBirthTables.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
@@ -1473,10 +1473,10 @@ void
 ParticleEmit::appendNodeContentHash(ContentHasher& h) const
 {
     // The full name tells emitters apart and names the detail attribute of the birth carry. The
-    // enclosing solver's space flattens births; ParticleLoopEnd::appendExtraHashDependents()
+    // enclosing solver's space flattens births; ParticleSolverEnd::appendExtraHashDependents()
     // makes this node hash again when it changes.
     h.appendString(getFullyQualifiedName());
-    h.appendBool(ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D);
+    h.appendBool(ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D);
 }
 
 void
@@ -1524,7 +1524,7 @@ ParticleEmit::renderGeometry(const GeoRenderActionArgs& args,
     // Outside a particle solver a step is a frame, the frame at the time rendered.
     const RenderContextPtr context = getCurrentRenderContext();
     ParticleEmitStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., context.get());
-    step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
 
     // The render's abort info is read too, in case the birth runs off the render thread.
     const ParallelRenderArgsPtr frameArgs = getFrameArgs();
@@ -1699,7 +1699,7 @@ ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
     }
 
     ParticleEmitStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
-    step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
     bool born = false;
     try {
         born = particleEmitBirth(particles, *source, params, step, &result, error, args.aborted);
@@ -2528,7 +2528,7 @@ ParticleEmit::gpuBirths(const ParticleGpuEmitArgs& args,
         return true;
     }
     ParticleEmitStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
-    step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
     *births = std::make_unique<ParticleEmitGpuBirths>(this, params, first, second, args.time - before, step);
 
     return true;

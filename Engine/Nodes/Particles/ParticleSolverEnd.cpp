@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "ParticleLoopEnd.h"
+#include "ParticleSolverEnd.h"
 
 #include <algorithm>
 #include <atomic>
@@ -73,7 +73,7 @@
 
 NATRON_NAMESPACE_ENTER
 
-struct ParticleLoopEnd::ResidentParticles {
+struct ParticleSolverEnd::ResidentParticles {
     struct Slot {
         std::unique_ptr<ParticleGpuState> state;
         // The frame's output, as upload(output, ensure) would leave the state.
@@ -426,7 +426,7 @@ residentWords(const GeoDetail& detail)
 
 struct ResidentRegistry {
     std::mutex mutex;
-    std::vector<std::weak_ptr<ParticleLoopEnd::ResidentParticles>> all;
+    std::vector<std::weak_ptr<ParticleSolverEnd::ResidentParticles>> all;
 };
 
 ResidentRegistry&
@@ -437,15 +437,15 @@ residentRegistry()
     return *registry;
 }
 
-std::vector<std::shared_ptr<ParticleLoopEnd::ResidentParticles>>
+std::vector<std::shared_ptr<ParticleSolverEnd::ResidentParticles>>
 liveResidents()
 {
     ResidentRegistry& registry = residentRegistry();
     std::lock_guard<std::mutex> lock(registry.mutex);
-    std::vector<std::shared_ptr<ParticleLoopEnd::ResidentParticles>> live;
-    std::vector<std::weak_ptr<ParticleLoopEnd::ResidentParticles>> kept;
-    for (const std::weak_ptr<ParticleLoopEnd::ResidentParticles>& weak : registry.all) {
-        if (std::shared_ptr<ParticleLoopEnd::ResidentParticles> resident = weak.lock()) {
+    std::vector<std::shared_ptr<ParticleSolverEnd::ResidentParticles>> live;
+    std::vector<std::weak_ptr<ParticleSolverEnd::ResidentParticles>> kept;
+    for (const std::weak_ptr<ParticleSolverEnd::ResidentParticles>& weak : registry.all) {
+        if (std::shared_ptr<ParticleSolverEnd::ResidentParticles> resident = weak.lock()) {
             live.push_back(resident);
             kept.push_back(weak);
         }
@@ -456,19 +456,19 @@ liveResidents()
 }
 
 void
-registerResident(const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& resident)
+registerResident(const std::shared_ptr<ParticleSolverEnd::ResidentParticles>& resident)
 {
     static std::once_flag registered;
     std::call_once(registered, []() {
         GpuContext::addLossReleaser([]() {
-            for (const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& r : liveResidents()) {
-                (void)r->takeAll([](const ParticleLoopEnd::ResidentParticles::Slot&) { return true; });
+            for (const std::shared_ptr<ParticleSolverEnd::ResidentParticles>& r : liveResidents()) {
+                (void)r->takeAll([](const ParticleSolverEnd::ResidentParticles::Slot&) { return true; });
             }
         });
         GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& runtime) {
             const void* const gone = &runtime;
-            for (const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& r : liveResidents()) {
-                (void)r->takeAll([gone](const ParticleLoopEnd::ResidentParticles::Slot& slot) { return slot.runtime == gone; });
+            for (const std::shared_ptr<ParticleSolverEnd::ResidentParticles>& r : liveResidents()) {
+                (void)r->takeAll([gone](const ParticleSolverEnd::ResidentParticles::Slot& slot) { return slot.runtime == gone; });
             }
 
             return true;
@@ -621,9 +621,9 @@ public:
             if (late) {
                 // As submitAndWait() does: work that never ends may still use what it binds, so
                 // nothing it holds is freed, and the device is not used again.
-                std::fprintf(stderr, "ParticleLoopEnd: a GPU particle substep did not finish within %llu ms; the GPU device is treated as lost\n",
+                std::fprintf(stderr, "ParticleSolverEnd: a GPU particle substep did not finish within %llu ms; the GPU device is treated as lost\n",
                              static_cast<unsigned long long>(kSubstepTimeoutNs / 1000000));
-                _runtime.device().abandonInFlightWork("ParticleLoopEnd substep");
+                _runtime.device().abandonInFlightWork("ParticleSolverEnd substep");
                 st = gpu::GpuStatus { VK_ERROR_DEVICE_LOST, "the device work timed out" };
             }
             *error = "the GPU particle substep failed" + (st.message.empty() ? std::string() : ": " + st.message);
@@ -676,7 +676,7 @@ private:
             return;
         }
         if (!_runtime.wait(gpu::TimelineValue { _timeline, _submitted })) {
-            device.abandonInFlightWork("ParticleLoopEnd substep");
+            device.abandonInFlightWork("ParticleSolverEnd substep");
             for (InFlight& f : _inFlight) {
                 (void)f.second->retireAfter(gpu::TimelineValue { _timeline, f.first });
             }
@@ -696,7 +696,7 @@ private:
 
 } // anonymous namespace
 
-ParticleLoopEnd::ParticleLoopEnd(NodePtr node)
+ParticleSolverEnd::ParticleSolverEnd(NodePtr node)
     : GeoSolverEnd(node)
     , _colliderGrids(new NanoVdbDeviceGridCache)
     , _resident(std::make_shared<ResidentParticles>())
@@ -706,7 +706,7 @@ ParticleLoopEnd::ParticleLoopEnd(NodePtr node)
 #endif
 }
 
-ParticleLoopEnd::~ParticleLoopEnd()
+ParticleSolverEnd::~ParticleSolverEnd()
 {
     // A loss releaser or an eviction may hold the holder a while longer; the particles go with the node.
     (void)_resident->takeAll([](const ResidentParticles::Slot&) { return true; });
@@ -714,13 +714,13 @@ ParticleLoopEnd::~ParticleLoopEnd()
 }
 
 const NodeSpec*
-ParticleLoopEnd::nodeSpec() const
+ParticleSolverEnd::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }
 
 GeoParticleIntegratorEnum
-ParticleLoopEnd::getIntegrator() const
+ParticleSolverEnd::getIntegrator() const
 {
     KnobChoicePtr integrator = _integrator.lock();
 
@@ -728,39 +728,39 @@ ParticleLoopEnd::getIntegrator() const
 }
 
 GeoParticleSpaceEnum
-ParticleLoopEnd::getSpace() const
+ParticleSolverEnd::getSpace() const
 {
     KnobChoicePtr space = _space.lock();
 
     return (space && (space->getValue() == (int)eGeoParticleSpace2D)) ? eGeoParticleSpace2D : eGeoParticleSpace3D;
 }
 
-std::shared_ptr<ParticleLoopEnd>
-ParticleLoopEnd::enclosing(const NodePtr& node)
+std::shared_ptr<ParticleSolverEnd>
+ParticleSolverEnd::enclosing(const NodePtr& node)
 {
     for (const NodePtr& end : LoopBlocks::enclosingEnds(node)) {
         const EffectInstancePtr effect = end ? end->getEffectInstance() : EffectInstancePtr();
-        if (std::shared_ptr<ParticleLoopEnd> solver = std::dynamic_pointer_cast<ParticleLoopEnd>(effect)) {
+        if (std::shared_ptr<ParticleSolverEnd> solver = std::dynamic_pointer_cast<ParticleSolverEnd>(effect)) {
             return solver;
         }
     }
 
-    return std::shared_ptr<ParticleLoopEnd>();
+    return std::shared_ptr<ParticleSolverEnd>();
 }
 
 GeoParticleSpaceEnum
-ParticleLoopEnd::spaceEnclosing(const NodePtr& node)
+ParticleSolverEnd::spaceEnclosing(const NodePtr& node)
 {
-    const std::shared_ptr<ParticleLoopEnd> solver = enclosing(node);
+    const std::shared_ptr<ParticleSolverEnd> solver = enclosing(node);
 
     return solver ? solver->getSpace() : eGeoParticleSpace3D;
 }
 
 void
-ParticleLoopEnd::initializeSolverKnobs(const KnobPagePtr& page)
+ParticleSolverEnd::initializeSolverKnobs(const KnobPagePtr& page)
 {
     KnobChoicePtr integrator = createKnob<KnobChoice>(tr("Integrator").toStdString());
-    integrator->setName(kParticleLoopEndParamIntegrator);
+    integrator->setName(kParticleSolverEndParamIntegrator);
     integrator->setAnimationEnabled(false);
     integrator->setHintToolTip(tr("How each substep moves the particles from their velocity v and their force, over the "
                                   "substep's time in seconds.")
@@ -786,7 +786,7 @@ ParticleLoopEnd::initializeSolverKnobs(const KnobPagePtr& page)
     _integrator = integrator;
 
     KnobChoicePtr space = createKnob<KnobChoice>(tr("Space").toStdString());
-    space->setName(kParticleLoopEndParamSpace);
+    space->setName(kParticleSolverEndParamSpace);
     space->setAnimationEnabled(false);
     space->setHintToolTip(tr("Where the particles move.").toStdString());
     {
@@ -805,10 +805,10 @@ ParticleLoopEnd::initializeSolverKnobs(const KnobPagePtr& page)
 }
 
 StatusEnum
-ParticleLoopEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
-                               double frames,
-                               GeoDetailConstPtr* result,
-                               std::string* errorMessage)
+ParticleSolverEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
+                                 double frames,
+                                 GeoDetailConstPtr* result,
+                                 std::string* errorMessage)
 {
     const AppInstancePtr app = getApp();
     const double fps = app ? app->getProjectFrameRate() : 0.;
@@ -853,25 +853,25 @@ ParticleLoopEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
 }
 
 std::uint64_t
-ParticleLoopEnd::getGpuSolvedFrameCount() const
+ParticleSolverEnd::getGpuSolvedFrameCount() const
 {
     return _gpuFrames.load();
 }
 
 std::uint64_t
-ParticleLoopEnd::getGpuAttemptedFrameCount() const
+ParticleSolverEnd::getGpuAttemptedFrameCount() const
 {
     return _gpuAttempts.load();
 }
 
 std::uint64_t
-ParticleLoopEnd::getResidentFrameCount() const
+ParticleSolverEnd::getResidentFrameCount() const
 {
     return _residentFrames.load();
 }
 
 std::size_t
-ParticleLoopEnd::getResidentViewCount() const
+ParticleSolverEnd::getResidentViewCount() const
 {
     std::lock_guard<std::mutex> lock(_resident->mutex);
 
@@ -879,27 +879,27 @@ ParticleLoopEnd::getResidentViewCount() const
 }
 
 std::uint64_t
-ParticleLoopEnd::getColliderGridUploadCount() const
+ParticleSolverEnd::getColliderGridUploadCount() const
 {
     return _colliderGrids->uploadCount();
 }
 
 void
-ParticleLoopEnd::onSimulationReset()
+ParticleSolverEnd::onSimulationReset()
 {
     _colliderGrids->clear();
     (void)_resident->takeAll([](const ResidentParticles::Slot&) { return true; });
 }
 
 void
-ParticleLoopEnd::onFrameCookFailed()
+ParticleSolverEnd::onFrameCookFailed()
 {
     std::lock_guard<std::mutex> lock(_profileLock);
     _cpuSolves.erase(std::this_thread::get_id());
 }
 
 void
-ParticleLoopEnd::appendExtraHashDependents(std::vector<NodePtr>* dependents) const
+ParticleSolverEnd::appendExtraHashDependents(std::vector<NodePtr>* dependents) const
 {
     GeoSolverEnd::appendExtraHashDependents(dependents);
     // Space shapes what the body's emitters give birth to, though not every emitter is fed
@@ -912,19 +912,19 @@ ParticleLoopEnd::appendExtraHashDependents(std::vector<NodePtr>* dependents) con
 }
 
 void
-ParticleLoopEnd::forceGpuPlacementForTests(bool force)
+ParticleSolverEnd::forceGpuPlacementForTests(bool force)
 {
     gForceGpuPlacement.store(force);
 }
 
 void
-ParticleLoopEnd::disableBirthBatchesForTests(bool disable)
+ParticleSolverEnd::disableBirthBatchesForTests(bool disable)
 {
     gNoBirthBatches.store(disable);
 }
 
 void
-ParticleLoopEnd::holdSubstepsForTests(const gpu::TimelineValue* until)
+ParticleSolverEnd::holdSubstepsForTests(const gpu::TimelineValue* until)
 {
 #ifdef NATRON_HAVE_GPU
     HeldSubsteps& held = heldSubsteps();
@@ -937,7 +937,7 @@ ParticleLoopEnd::holdSubstepsForTests(const gpu::TimelineValue* until)
 }
 
 ParticleSolveProfile
-ParticleLoopEnd::lastSolveProfile() const
+ParticleSolverEnd::lastSolveProfile() const
 {
     std::lock_guard<std::mutex> lock(_profileLock);
 
@@ -945,7 +945,7 @@ ParticleLoopEnd::lastSolveProfile() const
 }
 
 std::size_t
-ParticleLoopEnd::getPendingCpuSolveCount() const
+ParticleSolverEnd::getPendingCpuSolveCount() const
 {
     std::lock_guard<std::mutex> lock(_profileLock);
 
@@ -953,7 +953,7 @@ ParticleLoopEnd::getPendingCpuSolveCount() const
 }
 
 void
-ParticleLoopEnd::setSolveProfilePathForTests(const std::string& path)
+ParticleSolverEnd::setSolveProfilePathForTests(const std::string& path)
 {
     ProfileSink& sink = profileSink();
     std::lock_guard<std::mutex> lock(sink.lock);
@@ -963,7 +963,7 @@ ParticleLoopEnd::setSolveProfilePathForTests(const std::string& path)
 }
 
 void
-ParticleLoopEnd::publishSolveProfile(const ParticleSolveProfile& profile)
+ParticleSolverEnd::publishSolveProfile(const ParticleSolveProfile& profile)
 {
     {
         std::lock_guard<std::mutex> lock(_profileLock);
@@ -986,8 +986,8 @@ ParticleLoopEnd::publishSolveProfile(const ParticleSolveProfile& profile)
 }
 
 GeoSolverEnd::FrameSolveEnum
-ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
-                                     GeoDetailConstPtr* result)
+ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
+                                       GeoDetailConstPtr* result)
 {
     const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
     ParticleSolveProfile profile;
@@ -1019,18 +1019,18 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
     return solved;
 }
 
-ParticleLoopEnd::FrameBirthsEnum
-ParticleLoopEnd::sampleFrameBirths(const FrameSolve& solve,
-                                   const std::vector<ParticleGpuEmitter*>& emitters,
-                                   GeoDetail schema,
-                                   const AbortableRenderInfoPtr& render,
-                                   const std::function<bool()>& stopped,
-                                   std::vector<GeoDetail>* births,
-                                   ParticleSolveProfile* profile,
-                                   const std::function<bool(const GeoDetail& births)>& fits,
-                                   ParticleGpuBirthFrame* frame,
-                                   std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>>* device,
-                                   std::vector<gpu::TimelineValue>* waits)
+ParticleSolverEnd::FrameBirthsEnum
+ParticleSolverEnd::sampleFrameBirths(const FrameSolve& solve,
+                                     const std::vector<ParticleGpuEmitter*>& emitters,
+                                     GeoDetail schema,
+                                     const AbortableRenderInfoPtr& render,
+                                     const std::function<bool()>& stopped,
+                                     std::vector<GeoDetail>* births,
+                                     ParticleSolveProfile* profile,
+                                     const std::function<bool(const GeoDetail& births)>& fits,
+                                     ParticleGpuBirthFrame* frame,
+                                     std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>>* device,
+                                     std::vector<gpu::TimelineValue>* waits)
 {
     births->clear();
     if (device) {
@@ -1217,12 +1217,12 @@ ParticleLoopEnd::sampleFrameBirths(const FrameSolve& solve,
     profile->birthBatches = 1;
 
     return eFrameBirthsSampled;
-} // ParticleLoopEnd::sampleFrameBirths
+} // ParticleSolverEnd::sampleFrameBirths
 
 GeoSolverEnd::FrameSolveEnum
-ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
-                                 GeoDetailConstPtr* result,
-                                 ParticleSolveProfile* profile)
+ParticleSolverEnd::solveFrameOnGpu(const FrameSolve& solve,
+                                   GeoDetailConstPtr* result,
+                                   ParticleSolveProfile* profile)
 {
 #ifndef NATRON_HAVE_GPU
     (void)solve;
@@ -1659,6 +1659,6 @@ ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
 
     return eFrameSolveDone;
 #endif // NATRON_HAVE_GPU
-} // ParticleLoopEnd::solveFrameOnGpu
+} // ParticleSolverEnd::solveFrameOnGpu
 
 NATRON_NAMESPACE_EXIT

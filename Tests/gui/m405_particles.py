@@ -1,15 +1,15 @@
 """A particle fountain in the GUI: ParticleEmit inside a particle solver block, gravity from a GeoWrangle,
 GeoToUSD and the 3D view.
 
-Graph: an empty point stream -> ParticleLoopBegin -> ParticleEmit (Source: a raised grid)
--> GeoWrangle (v@force = {0, -9.8, 0}) -> ParticleLoopEnd -> GeoToUSD -> Viewer1. The block's two
-ends and its ParticleEmit are made by app.createLoopPair("ParticleLoop", None, grid). The grid emits BIRTH_RATE particles a second
+Graph: an empty point stream -> ParticleSolverBegin -> ParticleEmit (Source: a raised grid)
+-> GeoWrangle (v@force = {0, -9.8, 0}) -> ParticleSolverEnd -> GeoToUSD -> Viewer1. The block's two
+ends and its ParticleEmit are made by app.createLoopPair("ParticleSolver", None, grid). The grid emits BIRTH_RATE particles a second
 upwards with a spread, each living about LIFE seconds, so by frame 48 early particles have died.
 The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and opening it
 with pxr.
 
 Checks:
-  - pair: createLoopPair("ParticleLoop", None, grid) returns a ParticleLoopBegin, a ParticleLoopEnd
+  - pair: createLoopPair("ParticleSolver", None, grid) returns a ParticleSolverBegin, a ParticleSolverEnd
     and a ParticleEmit, the begin feeding the emitter, whose Source is the grid;
   - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the scene view with
     no error; frames EARLY_FRAME and LAST_FRAME are screenshot;
@@ -46,13 +46,13 @@ VELOCITY_VARIANCE = (1.5, 1.5, 1.5)
 GRID_HEIGHT = 0.5
 GRAVITY = "v@force = {0, -9.8, 0}; f@pscale = 0.04;"
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleLoopBegin's Method.
+# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
-PAIR_KIND = "ParticleLoop"
-BEGIN_ID = "ParticleLoopBegin"
-END_ID = "ParticleLoopEnd"
+PAIR_KIND = "ParticleSolver"
+BEGIN_ID = "ParticleSolverBegin"
+END_ID = "ParticleSolverEnd"
 
 try:
     from PySide6.QtCore import QPoint, Qt
@@ -134,7 +134,7 @@ try:
     begin.setPosition(0, 200)
     source.setPosition(0, 300)
     end.setPosition(0, 500)
-    require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
+    require(begin.connectInput(0, clear), "connect the empty stream into the ParticleSolverBegin")
     param(source, "birthRate").setValue(BIRTH_RATE)
     param(source, "life").setValue(LIFE)
     param(source, "lifeVariance").setValue(LIFE_VARIANCE)
@@ -146,10 +146,10 @@ try:
     param(gravity, "runOver").setValue(RUN_OVER_POINTS)
     param(gravity, "snippet").setValue(GRAVITY)
     end.disconnectInput(0)
-    require(end.connectInput(0, gravity), "connect the gravity wrangle into the ParticleLoopEnd")
+    require(end.connectInput(0, gravity), "connect the gravity wrangle into the ParticleSolverEnd")
 
     to_usd = make("GeoToUSD", 0, 600)
-    require(to_usd.connectInput(0, end), "connect the ParticleLoopEnd into the GeoToUSD")
+    require(to_usd.connectInput(0, end), "connect the ParticleSolverEnd into the GeoToUSD")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -264,7 +264,7 @@ try:
               "createLoopPair(%r) gives [%s, %s] (got %s, %s)" % (PAIR_KIND, BEGIN_ID, END_ID,
                                                               begin.getPluginID(), end.getPluginID()))
         check(source.getPluginID().endswith("ParticleEmit"), "the body holds a ParticleEmit")
-        check(input_name(source, 0) == begin.getScriptName(), "the ParticleLoopBegin feeds the ParticleEmit")
+        check(input_name(source, 0) == begin.getScriptName(), "the ParticleSolverBegin feeds the ParticleEmit")
         check(input_name(source, 1) == raise_grid.getScriptName(), "the raised grid is the ParticleEmit's Source")
 
         section("playback")

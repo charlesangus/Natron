@@ -52,8 +52,8 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -446,12 +446,12 @@ TEST_F(ParticleKillTest, ChainedKillsAddUp)
 TEST_F(ParticleKillTest, ASolverRemovesTheKilledParticlesAfterTheSubstep)
 {
     NodePtr source = points();
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     ASSERT_TRUE(source != NULL);
     ASSERT_TRUE(begin != NULL);
     connectNodes(source, begin, 0, true);
     NodePtr node = kill(begin, eParticleKillModeRegion);
-    NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(node != NULL);
     ASSERT_TRUE(end != NULL);
     setBox(node, 3., 2.5);
@@ -466,12 +466,12 @@ TEST_F(ParticleKillTest, ASolverRemovesTheKilledParticlesAfterTheSubstep)
 TEST_F(ParticleKillTest, PixelSizeIn2D)
 {
     NodePtr source = points();
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     ASSERT_TRUE(source != NULL);
     ASSERT_TRUE(begin != NULL);
     connectNodes(source, begin, 0, true);
     NodePtr node = kill(begin, eParticleKillModeRegion);
-    NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(node != NULL);
     ASSERT_TRUE(end != NULL);
     connectNodes(node, end, 0, true);
@@ -503,7 +503,7 @@ TEST_F(ParticleKillTest, PixelSizeIn2D)
     EXPECT_EQ(outsideNarrow, survivors(end, kStartFrame + 1.));
 
     const U64 hash = node->getEffectInstance()->getHash();
-    setChoice(end, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    setChoice(end, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     EXPECT_NE(hash, node->getEffectInstance()->getHash());
     const std::vector<int> outsideWide = { 0, 6, 7 };
     EXPECT_EQ(outsideWide, survivors(end, kStartFrame + 1.));
@@ -515,6 +515,6 @@ TEST_F(ParticleKillTest, PixelSizeIn2D)
     setDouble(node, kParticleKillParamRadius, 1.5);
     setDouble(node, kParticleKillParamPixelRadius, 3.5);
     EXPECT_EQ(range(4, 7), survivors(end, kStartFrame + 1.));
-    setChoice(end, kParticleLoopEndParamSpace, (int)eGeoParticleSpace3D);
+    setChoice(end, kParticleSolverEndParamSpace, (int)eGeoParticleSpace3D);
     EXPECT_EQ(range(2, 7), survivors(end, kStartFrame + 1.));
 }

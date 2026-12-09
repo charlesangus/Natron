@@ -66,8 +66,8 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/TimeLine.h"
@@ -254,8 +254,8 @@ protected:
         return node;
     }
 
-    // An empty particle stream -> ParticleLoopBegin -> ParticleEmit over source, a grid by
-    // default -> ParticleLoopEnd. Returns the end; *emitter is the ParticleEmit.
+    // An empty particle stream -> ParticleSolverBegin -> ParticleEmit over source, a grid by
+    // default -> ParticleSolverEnd. Returns the end; *emitter is the ParticleEmit.
     NodePtr birthSolver(NodePtr* emitter,
                         NodePtr grid = NodePtr())
     {
@@ -263,9 +263,9 @@ protected:
         if (!grid) {
             grid = primitive(eGeoShapeGrid);
         }
-        NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         NodePtr source = add(PLUGINID_NATRON_PARTICLEEMIT);
-        NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
 
         if (!empty || !grid || !begin || !source || !end) {
             return NodePtr();
@@ -766,7 +766,7 @@ TEST_F(ParticleEmitTest, ParticlesAlreadyInTheSolverSurviveAParticleEmitAndKeepF
 {
     NodePtr cubeNode = primitive(eGeoShapeCube);
     NodePtr grid = primitive(eGeoShapeGrid);
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
     ASSERT_TRUE(cubeNode != NULL);
     ASSERT_TRUE(grid != NULL);
@@ -776,7 +776,7 @@ TEST_F(ParticleEmitTest, ParticlesAlreadyInTheSolverSurviveAParticleEmitAndKeepF
     connectNodes(begin, emitter, 0, true);
     connectNodes(grid, emitter, 1, true);
     NodePtr gravity = wrangle(emitter, "v@force += {0, -9.8, 0};");
-    NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(gravity != NULL);
     ASSERT_TRUE(end != NULL);
     connectNodes(gravity, end, 0, true);
@@ -934,10 +934,10 @@ TEST_F(ParticleEmitTest, BirthsInATwoDimensionalSolverLieInThePlane)
 
     EXPECT_GT(largestZ(), 0.1);
     const U64 emitterHash = emitter->getEffectInstance()->getHash();
-    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     EXPECT_NE(emitterHash, emitter->getEffectInstance()->getHash());
     EXPECT_EQ(0., largestZ());
-    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace3D);
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace3D);
     EXPECT_GT(largestZ(), 0.1);
 }
 

@@ -36,7 +36,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -256,14 +256,14 @@ ParticleForceNode::framesPerSecond() const
 bool
 ParticleForceNode::solverPlanar() const
 {
-    return ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    return ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
 }
 
 void
 ParticleForceNode::appendNodeContentHash(ContentHasher& h) const
 {
     // The enclosing solver's Space picks between the 3D and the pixel controls.
-    // ParticleLoopEnd::appendExtraHashDependents() makes this node hash again when it changes.
+    // ParticleSolverEnd::appendExtraHashDependents() makes this node hash again when it changes.
     h.appendBool(solverPlanar());
 }
 

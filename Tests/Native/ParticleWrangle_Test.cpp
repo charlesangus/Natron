@@ -52,8 +52,8 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
@@ -192,14 +192,14 @@ protected:
         return wrangle(PLUGINID_NATRON_GEOWRANGLE, cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     }
 
-    // source -> ParticleLoopBegin -> a body node of pluginID -> ParticleLoopEnd.
-    NodePtr particleLoop(const NodePtr& source,
-                         const char* pluginID,
-                         NodePtr* body)
+    // source -> ParticleSolverBegin -> a body node of pluginID -> ParticleSolverEnd.
+    NodePtr particleSolver(const NodePtr& source,
+                           const char* pluginID,
+                           NodePtr* body)
     {
-        NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         NodePtr force = add(pluginID);
-        NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
 
         if (!begin || !force || !end) {
             return NodePtr();
@@ -361,9 +361,9 @@ TEST_F(ParticleWrangleTest, TheDefaultSnippetFallsLikeParticleForceGravity)
     ASSERT_TRUE(point != NULL);
 
     NodePtr particleWrangle;
-    NodePtr wrangled = particleLoop(point, PLUGINID_NATRON_PARTICLEWRANGLE, &particleWrangle);
+    NodePtr wrangled = particleSolver(point, PLUGINID_NATRON_PARTICLEWRANGLE, &particleWrangle);
     NodePtr particleForce;
-    NodePtr forced = particleLoop(point, PLUGINID_NATRON_PARTICLEFORCE, &particleForce);
+    NodePtr forced = particleSolver(point, PLUGINID_NATRON_PARTICLEFORCE, &particleForce);
     ASSERT_TRUE(wrangled != NULL);
     ASSERT_TRUE(forced != NULL);
     setInt(wrangled, kGeoSolverEndParamSubsteps, 2);
@@ -397,7 +397,7 @@ TEST_F(ParticleWrangleTest, TimeIncIsTheSubstepInSeconds)
 
     for (int substeps = 1; substeps <= 4; substeps *= 2) {
         NodePtr body;
-        NodePtr sim = particleLoop(point, PLUGINID_NATRON_PARTICLEWRANGLE, &body);
+        NodePtr sim = particleSolver(point, PLUGINID_NATRON_PARTICLEWRANGLE, &body);
         ASSERT_TRUE(sim != NULL);
         setString(body, kGeoWrangleParamSnippet, "f@substepTime = @TimeInc;");
         setInt(sim, kGeoSolverEndParamSubsteps, substeps);

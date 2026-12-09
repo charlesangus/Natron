@@ -4,13 +4,13 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/m820_partic
 
 Sections:
   - registry: every particle plug-in the menu should list is registered;
-  - particles: the Particles submenu's plug-in-owned entries are, in order, the ParticleLoop pair
+  - particles: the Particles submenu's plug-in-owned entries are, in order, the ParticleSolver pair
     action, ParticleEmit, ParticleEmitImage, the Forces submenu, ParticleInteract, ParticleCollide,
-    ParticleKill, ParticleWrangle, ParticleRender; neither ParticleLoopBegin nor ParticleLoopEnd
+    ParticleKill, ParticleWrangle, ParticleRender; neither ParticleSolverBegin nor ParticleSolverEnd
     is listed, and no force node sits directly under it;
-  - loop: the Loop submenu lists ParticleLoopBegin and ParticleLoopEnd, each with an icon;
+  - loop: the Loop submenu lists ParticleSolverBegin and ParticleSolverEnd, each with an icon;
   - forces: the Forces submenu lists exactly the seven force nodes, by text, and nothing else;
-  - icons: every plug-in-owned entry in both submenus (the ParticleLoop pair action included), the
+  - icons: every plug-in-owned entry in both submenus (the ParticleSolver pair action included), the
     Forces submenu entry and the top-level Particles entry have a non-null icon.
 
 Shots: m820-particles-menu.png (the open Particles submenu), m820-forces-menu.png (the open Forces
@@ -33,7 +33,7 @@ PROP_LOOP_PAIR = "natronLoopPair"
 
 PARTICLES_PATH = ["Particles"]
 FORCES_GROUPING = "Forces"
-LOOP_PAIR = "ParticleLoop"
+LOOP_PAIR = "ParticleSolver"
 
 FORCE_IDS = [
     "ParticleAttract", "ParticleAxisForce", "ParticleDrag", "ParticleForce",
@@ -45,7 +45,7 @@ PARTICLES_ORDER = [
     "ParticleCollide", "ParticleKill", "ParticleWrangle", "ParticleRender",
 ]
 LOOP_PATH = ["Loop"]
-LOOP_PLUGIN_IDS = ["ParticleLoopBegin", "ParticleLoopEnd"]
+LOOP_PLUGIN_IDS = ["ParticleSolverBegin", "ParticleSolverEnd"]
 
 try:
     import NatronGui

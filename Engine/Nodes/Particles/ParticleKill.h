@@ -112,7 +112,7 @@ public:
         .id = PLUGINID_NATRON_PARTICLEKILL,
         .label = "ParticleKill",
         .description = "Marks particles dead, by group, by a box or sphere region or by comparing an attribute such as "
-                       "age. A particle loop removes the marked particles at the end of the substep.",
+                       "age. A particle solver removes the marked particles at the end of the substep.",
         .grouping = PLUGIN_GROUP_PARTICLES,
         .majorVersion = 1,
         .minorVersion = 0,

@@ -1903,7 +1903,7 @@ workflowSubmenuRank(const QStringList& order,
     return index < 0 ? order.size() : index;
 }
 
-// The particle menu follows the order a particle loop is built in rather than the alphabet. Each
+// The particle menu follows the order a particle solver is built in rather than the alphabet. Each
 // entry names one of a plug-in ID, a loop pair or a submenu grouping; unlisted actions follow, by text.
 struct ParticleMenuEntry {
     const char* pluginID;
@@ -1912,7 +1912,7 @@ struct ParticleMenuEntry {
 };
 
 const ParticleMenuEntry particleMenuOrdered[] = {
-    { nullptr, "ParticleLoop", nullptr },
+    { nullptr, "ParticleSolver", nullptr },
     { PLUGINID_NATRON_PARTICLEEMIT, nullptr, nullptr },
     { PLUGINID_NATRON_PARTICLEEMITIMAGE, nullptr, nullptr },
     { nullptr, nullptr, "Forces" },

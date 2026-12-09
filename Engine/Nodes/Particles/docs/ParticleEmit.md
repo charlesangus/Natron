@@ -3,10 +3,10 @@
 Tolerance: none recorded.
 
 ParticleEmit gives birth to particles from the geometry on its Source input and adds them to the
-particles on its Particles input. It belongs in the body of a particle loop, between
-ParticleLoopBegin and ParticleLoopEnd, where it cooks once per substep. Outside a loop a
-step is one frame. Choosing **ParticleLoop** from the Nodes menu builds it there with the
-selection on Source, and a ParticleLoopBegin and ParticleLoopEnd around it; ParticleLoopBegin
+particles on its Particles input. It belongs in the body of a particle solver, between
+ParticleSolverBegin and ParticleSolverEnd, where it cooks once per substep. Outside a loop a
+step is one frame. Choosing **ParticleSolver** from the Nodes menu builds it there with the
+selection on Source, and a ParticleSolverBegin and ParticleSolverEnd around it; ParticleSolverBegin
 describes that. With an image selected it builds a ParticleEmitImage instead.
 
 Each new particle gets:
@@ -149,21 +149,21 @@ sampled on the CPU and added to the particles there.
 
 ## Source and the loop
 
-Connect the emitter geometry directly to Source. A Source that reaches a ParticleLoopBegin,
+Connect the emitter geometry directly to Source. A Source that reaches a ParticleSolverBegin,
 whether its own or an enclosing loop's, carries the previous frame's particles, which then become the
 geometry new particles are born from: the node shows a warning saying so and keeps cooking.
 
 A ParticleEmit created on its own from the menu with a node selected takes that node on
-Particles, its main input, as it would follow a ParticleLoopBegin or another node of the loop
-body; connect the emitter geometry to Source by hand. Choosing **ParticleLoop** instead puts the
+Particles, its main input, as it would follow a ParticleSolverBegin or another node of the loop
+body; connect the emitter geometry to Source by hand. Choosing **ParticleSolver** instead puts the
 selected geometry on Source.
 
 With nothing on Source, no particle is born: the particles on Particles pass through, and the node
-shows a message saying Source is empty. ParticleLoop with nothing selected builds the emitter
+shows a message saying Source is empty. ParticleSolver with nothing selected builds the emitter
 that way, so the loop runs until Source is connected.
 
 ## Example
 
-Select a grid and choose ParticleLoop from the Nodes menu: ParticleEmit takes the grid on Source.
-Add a ParticleForce with its default gravity before ParticleLoopEnd and view ParticleLoopEnd:
+Select a grid and choose ParticleSolver from the Nodes menu: ParticleEmit takes the grid on Source.
+Add a ParticleForce with its default gravity before ParticleSolverEnd and view ParticleSolverEnd:
 on the defaults, particles leave the grid upwards at 5000 per second and fall back, a fountain.

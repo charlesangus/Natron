@@ -52,7 +52,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
@@ -482,10 +482,10 @@ void
 ParticleEmitImage::appendNodeContentHash(ContentHasher& h) const
 {
     // The full name tells emitters apart and names the detail attribute of the birth carry. The
-    // enclosing solver's space flattens births; ParticleLoopEnd::appendExtraHashDependents()
+    // enclosing solver's space flattens births; ParticleSolverEnd::appendExtraHashDependents()
     // makes this node hash again when it changes.
     h.appendString(getFullyQualifiedName());
-    h.appendBool(ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D);
+    h.appendBool(ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D);
 }
 
 void
@@ -589,7 +589,7 @@ ParticleEmitImage::renderGeometry(const GeoRenderActionArgs& args,
     const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
     const RenderContextPtr context = getCurrentRenderContext();
     GeoParticleBirthStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, fps, context.get());
-    step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
 
     // The birth loops run on the render thread; the render's abort info is also read in case
     // the stop comes from elsewhere.
@@ -664,7 +664,7 @@ ParticleEmitImage::gpuEmit(GeoDetailBuilder& particles,
     const ParticleEmitImageParams params = readParams(args.time, args.view);
     const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
     GeoParticleBirthStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, fps, args.context.get());
-    step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
 
     const GeoIndex births = GeoParticleBirth::count(particles.detail(), step, params.birthRate, params.impulseCount, nullptr);
     GeoImageSampler rgba;

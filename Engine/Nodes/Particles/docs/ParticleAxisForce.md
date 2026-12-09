@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the test checks one step to 1e-5 and circles to 1% of their radius.
 
 ParticleAxisForce swirls the particles about an axis, like a vortex. Put it in the body of a particle
-loop, between a ParticleLoopBegin and a ParticleLoopEnd.
+loop, between a ParticleSolverBegin and a ParticleSolverEnd.
 
 It works like ParticleWind with air that moves differently in each place: around the axis at Orbit
 Speed, toward it at Suction Speed and along it at Lift Speed, with a grip on the particles that
@@ -45,7 +45,7 @@ they lag and fly outward.
 - **Lift Speed** is the speed of the air along the axis, toward its tip, in units per second. It
   starts at 0.
 - **Air Resistance** is how strongly the particles are pulled to the air's velocity, as in
-  ParticleWind. It starts at 1. High values need more substeps on ParticleLoopEnd.
+  ParticleWind. It starts at 1. High values need more substeps on ParticleSolverEnd.
 
 The Pixel twins are used in a loop whose Space is 2D, in pixels and pixels per second:
 

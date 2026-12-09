@@ -2,8 +2,8 @@
 
 Tolerance: none recorded.
 
-ParticleKill marks particles dead. Put it in the body of a particle loop, between a
-ParticleLoopBegin and a ParticleLoopEnd: the end node removes every particle whose `dead` is
+ParticleKill marks particles dead. Put it in the body of a particle solver, between a
+ParticleSolverBegin and a ParticleSolverEnd: the end node removes every particle whose `dead` is
 set once the substep is done, so a particle killed in a substep is gone from the next one.
 Outside a loop ParticleKill only sets `dead`; the points stay where they are.
 

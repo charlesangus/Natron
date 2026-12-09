@@ -42,8 +42,8 @@
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/UndoRecorder.h"
@@ -52,16 +52,16 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-void buildParticleLoop(const AppInstancePtr& app,
-                       LoopPairNodes& nodes,
-                       const NodePtr& source,
-                       const std::function<void(CreateNodeArgs& args)>& makeArgs);
+void buildParticleSolver(const AppInstancePtr& app,
+                         LoopPairNodes& nodes,
+                         const NodePtr& source,
+                         const std::function<void(CreateNodeArgs& args)>& makeArgs);
 
 constexpr LoopPairKind kLoopPairKinds[] = {
     LoopPairKind { "GeoForEach", PLUGINID_NATRON_GEOFOREACHBEGIN, PLUGINID_NATRON_GEOFOREACHEND },
     LoopPairKind { "GeoSolver", PLUGINID_NATRON_GEOSOLVERBEGIN, PLUGINID_NATRON_GEOSOLVEREND },
     LoopPairKind { "Loop", PLUGINID_NATRON_LOOPBEGIN, PLUGINID_NATRON_LOOPEND },
-    LoopPairKind { "ParticleLoop", PLUGINID_NATRON_PARTICLELOOPBEGIN, PLUGINID_NATRON_PARTICLELOOPEND, PLUGIN_GROUP_PARTICLES, "ParticleLoop", &buildParticleLoop },
+    LoopPairKind { "ParticleSolver", PLUGINID_NATRON_PARTICLESOLVERBEGIN, PLUGINID_NATRON_PARTICLESOLVEREND, PLUGIN_GROUP_PARTICLES, "ParticleSolver", &buildParticleSolver },
 };
 
 // The node graph's gap between a node and the one stacked under it.
@@ -148,10 +148,10 @@ outputsImages(const NodePtr& node)
 }
 
 void
-buildParticleLoop(const AppInstancePtr& app,
-                  LoopPairNodes& nodes,
-                  const NodePtr& source,
-                  const std::function<void(CreateNodeArgs& args)>& makeArgs)
+buildParticleSolver(const AppInstancePtr& app,
+                    LoopPairNodes& nodes,
+                    const NodePtr& source,
+                    const std::function<void(CreateNodeArgs& args)>& makeArgs)
 {
     const bool image = source && outputsImages(source);
     NodePtr emit = createLoopNode(app, image ? PLUGINID_NATRON_PARTICLEEMITIMAGE : PLUGINID_NATRON_PARTICLEEMIT, true, false, std::string(), makeArgs);
@@ -166,7 +166,7 @@ buildParticleLoop(const AppInstancePtr& app,
         wireInput(source, emit, 1);
     }
     if (image) {
-        if (KnobChoicePtr space = std::dynamic_pointer_cast<KnobChoice>(nodes.end->getKnobByName(kParticleLoopEndParamSpace))) {
+        if (KnobChoicePtr space = std::dynamic_pointer_cast<KnobChoice>(nodes.end->getKnobByName(kParticleSolverEndParamSpace))) {
             recordKnobEdit(space);
             space->setValue((int)eGeoParticleSpace2D);
         }

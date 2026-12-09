@@ -1,11 +1,11 @@
-"""ParticleNoise as a user reaches it: from the Nodes menu's Particles > Forces, in a ParticleLoop, in 3D and 2D.
+"""ParticleNoise as a user reaches it: from the Nodes menu's Particles > Forces, in a ParticleSolver, in 3D and 2D.
 
-3D: the default GeoPrimitive grid is selected and Particles > ParticleLoop is triggered. ParticleNoise is
-chosen from Particles > Forces on defaults with the ParticleEmit selected, which inserts it before the ParticleLoopEnd;
-the Viewer plays frames 1 to 48 on the ParticleLoopEnd, and a GeoToUSD behind it is flattened to read the
+3D: the default GeoPrimitive grid is selected and Particles > ParticleSolver is triggered. ParticleNoise is
+chosen from Particles > Forces on defaults with the ParticleEmit selected, which inserts it before the ParticleSolverEnd;
+the Viewer plays frames 1 to 48 on the ParticleSolverEnd, and a GeoToUSD behind it is flattened to read the
 particle positions.
-2D: a Constant is selected and ParticleLoop is triggered again; a ParticleNoise from the same menu goes
-before its ParticleLoopEnd, followed by a ParticleRender.
+2D: a Constant is selected and ParticleSolver is triggered again; a ParticleNoise from the same menu goes
+before its ParticleSolverEnd, followed by a ParticleRender.
 The visibility switches are checked on a ParticleNoise of their own.
 
 Checks:
@@ -14,7 +14,7 @@ Checks:
     where the same loop without the noise (Enable off) puts them, by more than MIN_DISPLACEMENT on average;
   - fields: Field Vector and Field Gradient each cook with particles and no message, and each moves the
     particles differently from Curl;
-  - 2D: the ParticleLoop2End is in 2D Space; at frame 24 the ParticleRender draws visible particles, and
+  - 2D: the ParticleSolver2End is in 2D Space; at frame 24 the ParticleRender draws visible particles, and
     the lit pixels differ from the render without the noise;
   - visibility: Type Cellular shows Metric, Output and Jitter and hides them again for Perlin; a ranked
     Output shows Rank 0 and Rank 1; Smooth F1 shows Smoothness; Fractal None hides Octaves, Lacunarity,
@@ -40,7 +40,7 @@ LAST_FRAME = 48
 FIELD_FRAME = 24
 RENDER_FRAME = 24
 SHAPE_GRID = 1
-PAIR_KIND = "ParticleLoop"
+PAIR_KIND = "ParticleSolver"
 NOISE_ID = "ParticleNoise"
 SPACE_2D = 1
 # The mean distance between a particle with and without the noise, in scene units.
@@ -247,7 +247,7 @@ try:
         require(ok, "choosing %s from the menu creates %s" % (NOISE_ID, name))
         noise = app.getNode(name)
         require(input_name(noise, 0) == emitter.getScriptName() and input_name(end, 0) == name,
-                "the menu inserts %s between the ParticleEmit and the ParticleLoopEnd (%r, %r)" % (name, input_name(noise, 0), input_name(end, 0)))
+                "the menu inserts %s between the ParticleEmit and the ParticleSolverEnd (%r, %r)" % (name, input_name(noise, 0), input_name(end, 0)))
         check(noise.getPluginID() == NOISE_ID, "%s is a %s (%s)" % (name, NOISE_ID, noise.getPluginID()))
 
     app.getProjectParam("frameRange").set(1, LAST_FRAME)
@@ -363,9 +363,9 @@ try:
         expect_visible(lone, ("blend",), True, "Mode Velocity")
 
         section("3D build")
-        yield from build_from_selection(grid, "ParticleLoop1End")
-        begin = app.getNode("ParticleLoop1Begin")
-        end = app.getNode("ParticleLoop1End")
+        yield from build_from_selection(grid, "ParticleSolver1End")
+        begin = app.getNode("ParticleSolver1Begin")
+        end = app.getNode("ParticleSolver1End")
         emitter = app.getNode(input_name(end, 0))
         require(begin is not None and end is not None and emitter is not None, "the 3D loop was built")
         yield from insert_noise(emitter, end, "ParticleNoise2")
@@ -373,12 +373,12 @@ try:
 
         section("3D playback")
         to_usd = make("GeoToUSD", 300, 850)
-        require(to_usd.connectInput(0, end), "connect the ParticleLoopEnd into the GeoToUSD")
-        require(viewer.connectInput(0, end), "connect the Viewer to ParticleLoop1End")
+        require(to_usd.connectInput(0, end), "connect the ParticleSolverEnd into the GeoToUSD")
+        require(viewer.connectInput(0, end), "connect the Viewer to ParticleSolver1End")
         ok = yield ("until", lambda: view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view is up")
         for frame in range(1, LAST_FRAME + 1):
-            yield from show(frame, "ParticleLoop1End")
+            yield from show(frame, "ParticleSolver1End")
         yield ("sleep", SETTLE_MS)
         shot("m847-noise-3d-frame48.png")
         for node in (begin, emitter, noise, end):
@@ -418,8 +418,8 @@ try:
         viewer.disconnectInput(0)
         constant = make("Constant", 1000, 0)
         param(constant, "color").set(1.0, 1.0, 1.0, 1.0)
-        yield from build_from_selection(constant, "ParticleLoop2End")
-        end2 = app.getNode("ParticleLoop2End")
+        yield from build_from_selection(constant, "ParticleSolver2End")
+        end2 = app.getNode("ParticleSolver2End")
         emitter2 = app.getNode(input_name(end2, 0))
         require(emitter2 is not None, "the 2D loop's emitter exists")
         check(param(end2, "space").getValue() == SPACE_2D, "the End's Space is 2D (%r)" % param(end2, "space").getValue())
@@ -428,7 +428,7 @@ try:
 
         section("2D render")
         render = make("ParticleRender", 1000, 400)
-        require(render.connectInput(0, end2), "connect ParticleLoop2End into the ParticleRender")
+        require(render.connectInput(0, end2), "connect ParticleSolver2End into the ParticleRender")
         require(viewer.connectInput(0, render), "connect the Viewer to the ParticleRender")
         py_viewer.seek(RENDER_FRAME)
         ok = yield ("until", lambda: app.timelineGetTime() == RENDER_FRAME, POLL_TIMEOUT_S)

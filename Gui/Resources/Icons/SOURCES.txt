@@ -221,7 +221,7 @@ natron/particle-force.svg | Natron custom ("particle-force", an arrow pushing do
 natron/particle-group.svg | Natron custom ("particle-group", a burst of dots, Lucide-grid) | GPL-2.0-or-later
 natron/particle-interact.svg | Natron custom ("particle-interact", two dots with two-way arrows, Lucide-grid) | GPL-2.0-or-later
 natron/particle-kill.svg | Natron custom ("particle-kill", a dot beside an x, Lucide-grid) | GPL-2.0-or-later
-natron/particle-loop.svg | Natron custom ("particle-loop", Lucide rotate-cw (circular arrow) with dots at its centre, Lucide-grid) | GPL-2.0-or-later
+natron/particle-solver.svg | Natron custom ("particle-solver", Lucide rotate-cw (circular arrow) with dots at its centre, Lucide-grid) | GPL-2.0-or-later
 natron/particle-noise.svg | Natron custom ("particle-noise", wavy flow lines of a noise field with dots, Lucide-grid) | GPL-2.0-or-later
 natron/particle-render.svg | Natron custom ("particle-render", Lucide camera with a lens dot, Lucide-grid) | GPL-2.0-or-later
 natron/particle-speed-limit.svg | Natron custom ("particle-speed-limit", Lucide gauge over a ground line, Lucide-grid) | GPL-2.0-or-later

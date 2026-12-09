@@ -73,7 +73,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLESPEEDLIMIT,
         .label = "ParticleSpeedLimit",
-        .description = "Keeps the particles' speed between a minimum and a maximum inside a particle loop. It "
+        .description = "Keeps the particles' speed between a minimum and a maximum inside a particle solver. It "
                        "changes the length of each particle's velocity, not its direction, before the loop moves "
                        "the particle, so the forces of the substep still act after it. A particle at rest stays at "
                        "rest whatever the minimum.",

@@ -59,9 +59,9 @@
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
 #include "Engine/Nodes/Particles/ParticleForceCommon.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/Nodes/Particles/ParticleNoise.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleSpeedLimit.h"
 #include "Engine/Nodes/Particles/ParticleWind.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -284,14 +284,14 @@ protected:
         return wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     }
 
-    // source -> ParticleLoopBegin -> body -> ParticleLoopEnd, the body a node of pluginID.
-    NodePtr particleLoop(const NodePtr& source,
-                         const char* pluginID,
-                         NodePtr* body)
+    // source -> ParticleSolverBegin -> body -> ParticleSolverEnd, the body a node of pluginID.
+    NodePtr particleSolver(const NodePtr& source,
+                           const char* pluginID,
+                           NodePtr* body)
     {
-        NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         NodePtr force = add(pluginID);
-        NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
 
         if (!begin || !force || !end) {
             return NodePtr();
@@ -657,7 +657,7 @@ TEST_F(ParticleForcesTest, AParticleForceInASolverFallsUnderItsDefaultGravity)
     ASSERT_EQ(1u, start.size());
 
     NodePtr force;
-    NodePtr sim = particleLoop(point, PLUGINID_NATRON_PARTICLEFORCE, &force);
+    NodePtr sim = particleSolver(point, PLUGINID_NATRON_PARTICLEFORCE, &force);
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 2);
 
@@ -693,7 +693,7 @@ TEST_F(ParticleForcesTest, PixelGravityUsedIn2DOnly)
     const std::vector<Vec3> start = pullPositions(point, kStartFrame);
     ASSERT_EQ(1u, start.size());
     NodePtr force;
-    NodePtr sim = particleLoop(point, PLUGINID_NATRON_PARTICLEFORCE, &force);
+    NodePtr sim = particleSolver(point, PLUGINID_NATRON_PARTICLEFORCE, &force);
     ASSERT_TRUE(sim != NULL);
     ASSERT_TRUE(force != NULL);
     const double frame = 13.;
@@ -707,7 +707,7 @@ TEST_F(ParticleForcesTest, PixelGravityUsedIn2DOnly)
     EXPECT_NEAR(start[0][1] - 9.8 * fall, inSpace[0][1], 1e-3);
 
     const U64 forceHash = force->getEffectInstance()->getHash();
-    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     EXPECT_NE(forceHash, force->getEffectInstance()->getHash());
     const std::vector<Vec3> inPlane = pullPositions(sim, frame);
     ASSERT_EQ(1u, inPlane.size());
@@ -899,7 +899,7 @@ TEST_F(ParticleForcesTest, AGroupThatSelectsNothingLeavesTheSolverAlone)
     ASSERT_EQ(1u, start.size());
 
     NodePtr force;
-    NodePtr sim = particleLoop(point, PLUGINID_NATRON_PARTICLEFORCE, &force);
+    NodePtr sim = particleSolver(point, PLUGINID_NATRON_PARTICLEFORCE, &force);
     ASSERT_TRUE(sim != NULL);
     setString(force, kParticleForceParamGroup, "nobody");
 

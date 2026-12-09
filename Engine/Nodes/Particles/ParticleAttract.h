@@ -87,7 +87,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEATTRACT,
         .label = "ParticleAttract",
-        .description = "Pulls the particles to targets with a damped spring inside a particle loop. The target is a "
+        .description = "Pulls the particles to targets with a damped spring inside a particle solver. The target is a "
                        "goal position, or a point of the Targets input matched to each particle by id or as the "
                        "nearest. Strength pulls the particles in and Damping stops them overshooting.",
         .grouping = PLUGIN_GROUP_PARTICLES "/Forces",

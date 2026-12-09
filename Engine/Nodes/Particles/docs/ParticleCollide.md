@@ -2,8 +2,8 @@
 
 Tolerance: none recorded.
 
-ParticleCollide collides particles with geometry. Put it in the body of a particle loop, between a
-ParticleLoopBegin and a ParticleLoopEnd, after the nodes that set `force`: it reads each
+ParticleCollide collides particles with geometry. Put it in the body of a particle solver, between a
+ParticleSolverBegin and a ParticleSolverEnd, after the nodes that set `force`: it reads each
 particle's `P`, `v`, `force` and `mass`, predicts where the loop's integrator will take the
 particle over the substep, and tests that whole path against the collider. A particle that would
 cross the surface is stopped where it crosses, responds there, and completes the substep from the
@@ -102,5 +102,5 @@ their hits.
 
 ## Notes
 
-- The integrator is read from the enclosing ParticleLoopEnd; changing it there re-cooks this node.
+- The integrator is read from the enclosing ParticleSolverEnd; changing it there re-cooks this node.
 - A particle has no size: it collides as a point.

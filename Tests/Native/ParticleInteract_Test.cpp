@@ -62,8 +62,8 @@
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleForceCommon.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TLSHolder.h"
 #include "Engine/TimeLine.h"
@@ -304,14 +304,14 @@ protected:
         return wrangle(cube, "if (@ptnum > 1) { int r = removepoint(0, @ptnum); }");
     }
 
-    // source -> ParticleLoopBegin -> body -> ParticleLoopEnd, the body a node of pluginID.
-    NodePtr particleLoop(const NodePtr& source,
-                         const char* pluginID,
-                         NodePtr* body)
+    // source -> ParticleSolverBegin -> body -> ParticleSolverEnd, the body a node of pluginID.
+    NodePtr particleSolver(const NodePtr& source,
+                           const char* pluginID,
+                           NodePtr* body)
     {
-        NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         NodePtr force = add(pluginID);
-        NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
 
         if (!begin || !force || !end) {
             return NodePtr();
@@ -825,7 +825,7 @@ TEST_F(ParticleInteractTest, AParticleInteractInASolverPartsTwoPointsAboutTheirM
     ASSERT_GT(before, 0.);
 
     NodePtr interact;
-    NodePtr sim = particleLoop(points, PLUGINID_NATRON_PARTICLEINTERACT, &interact);
+    NodePtr sim = particleSolver(points, PLUGINID_NATRON_PARTICLEINTERACT, &interact);
     ASSERT_TRUE(sim != NULL);
     setDouble(interact, kParticleInteractParamRadius, 4. * before);
     setBool(interact, kParticleInteractParamUsePscale, false);

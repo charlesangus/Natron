@@ -57,8 +57,8 @@
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleEmitImage.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -156,7 +156,7 @@ meanDisplacement(const GeoDetail& a,
 }
 } // namespace
 
-class ParticleLoop2DTest
+class ParticleSolver2DTest
     : public BaseTest {
 protected:
     DisableUnreachableRAMPurging _noPurging;
@@ -213,18 +213,18 @@ protected:
         return wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
     }
 
-    // source -> ParticleLoopBegin -> a GeoWrangle running body -> ParticleLoopEnd.
-    NodePtr particleLoop(const NodePtr& source,
-                         const std::string& body)
+    // source -> ParticleSolverBegin -> a GeoWrangle running body -> ParticleSolverEnd.
+    NodePtr particleSolver(const NodePtr& source,
+                           const std::string& body)
     {
-        NodePtr previous = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr previous = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
 
         if (!previous) {
             return previous;
         }
         connectNodes(source, previous, 0, true);
         NodePtr forces = wrangle(previous, body);
-        NodePtr node = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr node = add(PLUGINID_NATRON_PARTICLESOLVEREND);
         if (node && forces) {
             connectNodes(forces, node, 0, true);
         }
@@ -286,16 +286,16 @@ protected:
     std::vector<NodePtr> _nodes;
 };
 
-TEST_F(ParticleLoop2DTest, ThreeDIsTheDefaultSpace)
+TEST_F(ParticleSolver2DTest, ThreeDIsTheDefaultSpace)
 {
-    NodePtr sim = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr sim = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(sim != NULL);
-    KnobChoicePtr space = std::dynamic_pointer_cast<KnobChoice>(sim->getKnobByName(kParticleLoopEndParamSpace));
+    KnobChoicePtr space = std::dynamic_pointer_cast<KnobChoice>(sim->getKnobByName(kParticleSolverEndParamSpace));
     ASSERT_TRUE(space != NULL);
     EXPECT_EQ((int)eGeoParticleSpace3D, space->getValue());
 }
 
-TEST_F(ParticleLoop2DTest, TwoDKeepsZAtZeroUnderThreeDGravity)
+TEST_F(ParticleSolver2DTest, TwoDKeepsZAtZeroUnderThreeDGravity)
 {
     NodePtr point = onePoint();
     ASSERT_TRUE(point != NULL);
@@ -304,9 +304,9 @@ TEST_F(ParticleLoop2DTest, TwoDKeepsZAtZeroUnderThreeDGravity)
     const std::array<float, 3> start = firstVector(*source, GeoDetail::kPositionName);
     ASSERT_NE(0.f, start[2]);
 
-    NodePtr sim = particleLoop(point, kGravityBody);
+    NodePtr sim = particleSolver(point, kGravityBody);
     ASSERT_TRUE(sim != NULL);
-    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     const double frame = 13.;
     const GeoDetailConstPtr result = pull(sim, frame);
     ASSERT_TRUE(result != NULL);
@@ -323,7 +323,7 @@ TEST_F(ParticleLoop2DTest, TwoDKeepsZAtZeroUnderThreeDGravity)
     EXPECT_LT(v[1], 0.f);
 }
 
-TEST_F(ParticleLoop2DTest, ThreeDIsUnchanged)
+TEST_F(ParticleSolver2DTest, ThreeDIsUnchanged)
 {
     NodePtr point = onePoint();
     ASSERT_TRUE(point != NULL);
@@ -331,7 +331,7 @@ TEST_F(ParticleLoop2DTest, ThreeDIsUnchanged)
     ASSERT_TRUE(source != NULL);
     const std::array<float, 3> start = firstVector(*source, GeoDetail::kPositionName);
 
-    NodePtr sim = particleLoop(point, kGravityBody);
+    NodePtr sim = particleSolver(point, kGravityBody);
     ASSERT_TRUE(sim != NULL);
     const double frame = 13.;
     const int n = (int)(frame - kStartFrame);
@@ -345,17 +345,17 @@ TEST_F(ParticleLoop2DTest, ThreeDIsUnchanged)
     EXPECT_NEAR(symplecticFall(start[2], kGravity, 1. / fps(), n), p[2], 1e-3);
 }
 
-TEST_F(ParticleLoop2DTest, ChangingTheSpaceChangesTheHashAndTheResult)
+TEST_F(ParticleSolver2DTest, ChangingTheSpaceChangesTheHashAndTheResult)
 {
     NodePtr point = onePoint();
     ASSERT_TRUE(point != NULL);
-    NodePtr sim = particleLoop(point, kGravityBody);
+    NodePtr sim = particleSolver(point, kGravityBody);
     ASSERT_TRUE(sim != NULL);
 
     const GeoDetailConstPtr inSpace = pull(sim, 5.);
     ASSERT_TRUE(inSpace != NULL);
     const U64 hash = sim->getEffectInstance()->getHash();
-    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     EXPECT_NE(hash, sim->getEffectInstance()->getHash());
     const GeoDetailConstPtr inPlane = pull(sim, 5.);
     ASSERT_TRUE(inPlane != NULL);
@@ -363,7 +363,7 @@ TEST_F(ParticleLoop2DTest, ChangingTheSpaceChangesTheHashAndTheResult)
     EXPECT_EQ(0.f, firstVector(*inPlane, GeoDetail::kPositionName)[2]);
 }
 
-TEST_F(ParticleLoop2DTest, APlanarStepIgnoresTheZOfForce)
+TEST_F(ParticleSolver2DTest, APlanarStepIgnoresTheZOfForce)
 {
     GeoDetailBuilder planar;
     const GeoOffset p = planar.appendPoints(1);
@@ -398,22 +398,22 @@ TEST_F(ParticleLoop2DTest, APlanarStepIgnoresTheZOfForce)
     EXPECT_EQ(0.f, vb[2]);
 }
 
-TEST_F(ParticleLoop2DTest, DefaultMotionIsVisibleIn2D)
+TEST_F(ParticleSolver2DTest, DefaultMotionIsVisibleIn2D)
 {
     EXPECT_DOUBLE_EQ(300., ParticleEmitImageParams().initialVelocity[1]);
 
     NodePtr empty = wrangle(add(PLUGINID_NATRON_GEOPRIMITIVE), "int r = removepoint(0, @ptnum);");
     NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
-    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
     NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
-    NodePtr sim = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    NodePtr sim = add(PLUGINID_NATRON_PARTICLESOLVEREND);
     ASSERT_TRUE(empty && grid && begin && emitter && sim);
     setChoice(grid, kGeoPrimitiveParamType, (int)eGeoShapeGrid);
     connectNodes(empty, begin, 0, true);
     connectNodes(begin, emitter, 0, true);
     connectNodes(grid, emitter, 1, true);
     connectNodes(emitter, sim, 0, true);
-    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     // Fewer births keep the solve quick; the rate does not change how a particle moves.
     KnobDoublePtr birthRate = std::dynamic_pointer_cast<KnobDouble>(emitter->getKnobByName(kParticleEmitParamBirthRate));
     ASSERT_TRUE(birthRate != NULL);

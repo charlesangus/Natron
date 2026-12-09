@@ -2,8 +2,8 @@
 
 Tolerance: exact to float rounding; the test checks one step to 1e-5.
 
-ParticleDrag slows the particles down. Put it in the body of a particle loop, between a
-ParticleLoopBegin and a ParticleLoopEnd. Each selected particle takes a force against its
+ParticleDrag slows the particles down. Put it in the body of a particle solver, between a
+ParticleSolverBegin and a ParticleSolverEnd. Each selected particle takes a force against its
 motion:
 
     force -= scale * Drag * v
@@ -25,7 +25,7 @@ toward a moving air rather than to rest, use ParticleWind.
   component, is an error naming it.
 - **Drag** is the force per unit of velocity. It starts at 1; 0 leaves the particles alone, and a
   negative value speeds them up. Values large against mass / substep length overshoot: use more
-  substeps on ParticleLoopEnd.
+  substeps on ParticleSolverEnd.
 
 ## Notes
 

@@ -93,9 +93,9 @@
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
-#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/Nodes/Particles/ParticleNoise.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleSpeedLimit.h"
 #include "Engine/Nodes/Particles/ParticleWind.h"
 #include "Engine/Nodes/Particles/ParticleWrangle.h"
@@ -634,11 +634,11 @@ integratorName(GeoParticleIntegratorEnum integrator)
 
 } // namespace
 
-class ParticleLoopGpuTest
+class ParticleSolverGpuTest
     : public BaseTest {
 };
 
-TEST_F(ParticleLoopGpuTest, StepsMatchTheCpu)
+TEST_F(ParticleSolverGpuTest, StepsMatchTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -658,7 +658,7 @@ TEST_F(ParticleLoopGpuTest, StepsMatchTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, ChunksKeepTheOrderOfRemoveDead)
+TEST_F(ParticleSolverGpuTest, ChunksKeepTheOrderOfRemoveDead)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -686,7 +686,7 @@ TEST_F(ParticleLoopGpuTest, ChunksKeepTheOrderOfRemoveDead)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, DeathsKeepOrderAndIds)
+TEST_F(ParticleSolverGpuTest, DeathsKeepOrderAndIds)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -835,7 +835,7 @@ expectSameDetail(const GeoDetail& expected,
 } // namespace
 #endif
 
-TEST_F(ParticleLoopGpuTest, ReadbackMatchesDeletingTheDead)
+TEST_F(ParticleSolverGpuTest, ReadbackMatchesDeletingTheDead)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -868,7 +868,7 @@ TEST_F(ParticleLoopGpuTest, ReadbackMatchesDeletingTheDead)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, ReadbackProfileSplitsItsTime)
+TEST_F(ParticleSolverGpuTest, ReadbackProfileSplitsItsTime)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -893,7 +893,7 @@ TEST_F(ParticleLoopGpuTest, ReadbackProfileSplitsItsTime)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, SixtyFourBitPositionsStayOnTheCpu)
+TEST_F(ParticleSolverGpuTest, SixtyFourBitPositionsStayOnTheCpu)
 {
     const GeoDetail source = makeParticles(true);
     std::string reason;
@@ -911,7 +911,7 @@ TEST_F(ParticleLoopGpuTest, SixtyFourBitPositionsStayOnTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, PointNumbersKeepForcesOnTheCpu)
+TEST_F(ParticleSolverGpuTest, PointNumbersKeepForcesOnTheCpu)
 {
     std::string reason;
     EXPECT_TRUE(ParticleGpu::patternRunsOnGpu("", &reason));
@@ -921,7 +921,7 @@ TEST_F(ParticleLoopGpuTest, PointNumbersKeepForcesOnTheCpu)
     EXPECT_FALSE(ParticleGpu::patternRunsOnGpu("^!7", &reason));
 }
 
-TEST_F(ParticleLoopGpuTest, ForceNodesMatchTheCpu)
+TEST_F(ParticleSolverGpuTest, ForceNodesMatchTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1034,7 +1034,7 @@ TEST_F(ParticleLoopGpuTest, ForceNodesMatchTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, KillMatchesTheCpu)
+TEST_F(ParticleSolverGpuTest, KillMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1105,7 +1105,7 @@ TEST_F(ParticleLoopGpuTest, KillMatchesTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, InteractMatchesTheCpu)
+TEST_F(ParticleSolverGpuTest, InteractMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1182,7 +1182,7 @@ TEST_F(ParticleLoopGpuTest, InteractMatchesTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, InteractAcrossChunksMatchesTheCpu)
+TEST_F(ParticleSolverGpuTest, InteractAcrossChunksMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1219,7 +1219,7 @@ TEST_F(ParticleLoopGpuTest, InteractAcrossChunksMatchesTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, InteractFailsAsTheCpu)
+TEST_F(ParticleSolverGpuTest, InteractFailsAsTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1553,7 +1553,7 @@ noiseGpu(const ParticleNoiseParams& params)
 
 } // namespace
 
-TEST_F(ParticleLoopGpuTest, NoiseMatchesTheCpu)
+TEST_F(ParticleSolverGpuTest, NoiseMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1588,7 +1588,7 @@ TEST_F(ParticleLoopGpuTest, NoiseMatchesTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, CpuOnlyNoiseDeclinesTheGpuForm)
+TEST_F(ParticleSolverGpuTest, CpuOnlyNoiseDeclinesTheGpuForm)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_PARTICLENOISE));
     ASSERT_TRUE(node != NULL);
@@ -1664,7 +1664,7 @@ TEST_F(ParticleLoopGpuTest, CpuOnlyNoiseDeclinesTheGpuForm)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
+TEST_F(ParticleSolverGpuTest, PixelTwinsUsedIn2DOnly)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1766,7 +1766,7 @@ TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, AttractMatchesTheCpu)
+TEST_F(ParticleSolverGpuTest, AttractMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1822,7 +1822,7 @@ TEST_F(ParticleLoopGpuTest, AttractMatchesTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, AttractPicksTheNearestAsGeoPointTree)
+TEST_F(ParticleSolverGpuTest, AttractPicksTheNearestAsGeoPointTree)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1925,7 +1925,7 @@ wrangleOptions()
 
 } // namespace
 
-TEST_F(ParticleLoopGpuTest, GravityWrangleMatchesParticleForce)
+TEST_F(ParticleSolverGpuTest, GravityWrangleMatchesParticleForce)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -1958,7 +1958,7 @@ TEST_F(ParticleLoopGpuTest, GravityWrangleMatchesParticleForce)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, WrangleReadingSecondMatchesTheCpu)
+TEST_F(ParticleSolverGpuTest, WrangleReadingSecondMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2064,12 +2064,12 @@ class ForcedGpuPlacement {
 public:
     ForcedGpuPlacement()
     {
-        ParticleLoopEnd::forceGpuPlacementForTests(true);
+        ParticleSolverEnd::forceGpuPlacementForTests(true);
     }
 
     ~ForcedGpuPlacement()
     {
-        ParticleLoopEnd::forceGpuPlacementForTests(false);
+        ParticleSolverEnd::forceGpuPlacementForTests(false);
     }
 
     ForcedGpuPlacement(const ForcedGpuPlacement&) = delete;
@@ -2100,7 +2100,7 @@ pointAttributeNames(const GeoDetail& detail)
 
 } // namespace
 
-class ParticleLoopGpuGraphTest
+class ParticleSolverGpuGraphTest
     : public BaseTest {
 protected:
     DisableUnreachableRAMPurging _noPurging;
@@ -2156,18 +2156,18 @@ protected:
     }
 
     /**
-     * @brief No particles -> ParticleLoopBegin -> ParticleEmit on a grid -> middle, if given ->
-     * ParticleForce with its default gravity -> last, if given -> ParticleLoopEnd.
+     * @brief No particles -> ParticleSolverBegin -> ParticleEmit on a grid -> middle, if given ->
+     * ParticleForce with its default gravity -> last, if given -> ParticleSolverEnd.
      **/
     NodePtr sourceAndGravity(const NodePtr& middle = NodePtr(),
                              const NodePtr& last = NodePtr())
     {
         NodePtr empty = wrangle(primitive(eGeoShapeCube), "int r = removepoint(0, @ptnum);");
         NodePtr grid = primitive(eGeoShapeGrid);
-        NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         NodePtr source = add(PLUGINID_NATRON_PARTICLEEMIT);
         NodePtr gravity = add(PLUGINID_NATRON_PARTICLEFORCE);
-        NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
 
         if (!empty || !grid || !begin || !source || !gravity || !end) {
             return NodePtr();
@@ -2195,9 +2195,9 @@ protected:
         return end;
     }
 
-    static std::shared_ptr<ParticleLoopEnd> solver(const NodePtr& node)
+    static std::shared_ptr<ParticleSolverEnd> solver(const NodePtr& node)
     {
-        return std::dynamic_pointer_cast<ParticleLoopEnd>(node->getEffectInstance());
+        return std::dynamic_pointer_cast<ParticleSolverEnd>(node->getEffectInstance());
     }
 
     static void setString(const NodePtr& node,
@@ -2275,8 +2275,8 @@ protected:
     {
         NodePtr sim = sourceAndGravity(middle, last);
         ASSERT_TRUE(sim != NULL);
-        setChoice(sim, kParticleLoopEndParamSpace, (int)space);
-        const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+        setChoice(sim, kParticleSolverEndParamSpace, (int)space);
+        const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
         ASSERT_TRUE(end != NULL);
         const int first = 2;
         const int last = 25;
@@ -2327,7 +2327,7 @@ protected:
     std::vector<NodePtr> _nodes;
 };
 
-TEST_F(ParticleLoopGpuGraphTest, SourceAndGravityMatchTheCpuIn3D)
+TEST_F(ParticleSolverGpuGraphTest, SourceAndGravityMatchTheCpuIn3D)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2336,7 +2336,7 @@ TEST_F(ParticleLoopGpuGraphTest, SourceAndGravityMatchTheCpuIn3D)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, SourceAndGravityMatchTheCpuIn2D)
+TEST_F(ParticleSolverGpuGraphTest, SourceAndGravityMatchTheCpuIn2D)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2345,7 +2345,7 @@ TEST_F(ParticleLoopGpuGraphTest, SourceAndGravityMatchTheCpuIn2D)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, NoiseMatchesTheCpu)
+TEST_F(ParticleSolverGpuGraphTest, NoiseMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2363,7 +2363,7 @@ TEST_F(ParticleLoopGpuGraphTest, NoiseMatchesTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, CpuOnlyNoiseRunsTheLoopOnTheCpu)
+TEST_F(ParticleSolverGpuGraphTest, CpuOnlyNoiseRunsTheLoopOnTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2380,7 +2380,7 @@ TEST_F(ParticleLoopGpuGraphTest, CpuOnlyNoiseRunsTheLoopOnTheCpu)
     setChoice(noise, kParticleNoiseParamType, NoiseCore::kNoiseTypeCubic);
     NodePtr sim = sourceAndGravity(noise);
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     GeoDetailConstPtr result;
@@ -2400,7 +2400,7 @@ TEST_F(ParticleLoopGpuGraphTest, CpuOnlyNoiseRunsTheLoopOnTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AttractToTargetsMatchesTheCpu)
+TEST_F(ParticleSolverGpuGraphTest, AttractToTargetsMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2422,7 +2422,7 @@ TEST_F(ParticleLoopGpuGraphTest, AttractToTargetsMatchesTheCpu)
 
 // A disabled emitter in the body passes the particles through on the GPU too: its Source input,
 // geometry without a GPU form, would otherwise send the block to the CPU.
-TEST_F(ParticleLoopGpuGraphTest, ADisabledEmitterPassesTheParticlesThrough)
+TEST_F(ParticleSolverGpuGraphTest, ADisabledEmitterPassesTheParticlesThrough)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2444,7 +2444,7 @@ TEST_F(ParticleLoopGpuGraphTest, ADisabledEmitterPassesTheParticlesThrough)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, ANodeWithoutAGpuFormRunsTheBlockOnTheCpu)
+TEST_F(ParticleSolverGpuGraphTest, ANodeWithoutAGpuFormRunsTheBlockOnTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2460,7 +2460,7 @@ TEST_F(ParticleLoopGpuGraphTest, ANodeWithoutAGpuFormRunsTheBlockOnTheCpu)
     ASSERT_TRUE(transform != NULL);
     NodePtr sim = sourceAndGravity(transform);
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     GeoDetailConstPtr result;
@@ -2479,7 +2479,7 @@ TEST_F(ParticleLoopGpuGraphTest, ANodeWithoutAGpuFormRunsTheBlockOnTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AWrangleMatchesTheCpu)
+TEST_F(ParticleSolverGpuGraphTest, AWrangleMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2491,7 +2491,7 @@ TEST_F(ParticleLoopGpuGraphTest, AWrangleMatchesTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AnUnsupportedWrangleRunsTheBlockOnTheCpu)
+TEST_F(ParticleSolverGpuGraphTest, AnUnsupportedWrangleRunsTheBlockOnTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2508,7 +2508,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnUnsupportedWrangleRunsTheBlockOnTheCpu)
     setString(wrangle, kGeoWrangleParamSnippet, "for (int k = 0; k < 3; k++) v@force.y -= 1;");
     NodePtr sim = sourceAndGravity(wrangle);
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     GeoDetailConstPtr result;
@@ -2528,7 +2528,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnUnsupportedWrangleRunsTheBlockOnTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AnAbortDropsTheFrame)
+TEST_F(ParticleSolverGpuGraphTest, AnAbortDropsTheFrame)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2543,7 +2543,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDropsTheFrame)
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 4);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     const int last = 3000;
@@ -2570,7 +2570,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDropsTheFrame)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AnAbortDoesNotWaitForAWrangleCompile)
+TEST_F(ParticleSolverGpuGraphTest, AnAbortDoesNotWaitForAWrangleCompile)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -2593,7 +2593,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDoesNotWaitForAWrangleCompile)
     setString(wrangle, kGeoWrangleParamSnippet, "v@force.z += 0.25 * @Time; f@abortcompile = 3.5;");
     NodePtr sim = sourceAndGravity(wrangle);
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
@@ -2622,14 +2622,14 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDoesNotWaitForAWrangleCompile)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, ProfileCountsAFramesTransfers)
+TEST_F(ParticleSolverGpuGraphTest, ProfileCountsAFramesTransfers)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
 #else
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
     const int first = 2;
     const int last = 3;
@@ -2702,13 +2702,13 @@ TEST_F(ParticleLoopGpuGraphTest, ProfileCountsAFramesTransfers)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, ProfileWritesJsonLines)
+TEST_F(ParticleSolverGpuGraphTest, ProfileWritesJsonLines)
 {
     const std::filesystem::path path = std::filesystem::temp_directory_path() / ("natron-particle-profile-" + std::to_string((long)::getpid()) + ".jsonl");
     std::filesystem::remove(path);
     struct ProfilePath {
-        explicit ProfilePath(const std::string& to) { ParticleLoopEnd::setSolveProfilePathForTests(to); }
-        ~ProfilePath() { ParticleLoopEnd::setSolveProfilePathForTests(std::string()); }
+        explicit ProfilePath(const std::string& to) { ParticleSolverEnd::setSolveProfilePathForTests(to); }
+        ~ProfilePath() { ParticleSolverEnd::setSolveProfilePathForTests(std::string()); }
     } profilePath(path.string());
 
     NodePtr sim = sourceAndGravity();
@@ -2973,7 +2973,7 @@ expectSamplesMatch(const std::vector<float>& positions,
 
 } // namespace
 
-TEST_F(ParticleLoopGpuTest, NanoVdbSamplesMatchTheCpuField)
+TEST_F(ParticleSolverGpuTest, NanoVdbSamplesMatchTheCpuField)
 {
     const SdfVec lo = { -0.52, -0.41, -0.33 };
     const SdfVec hi = { 0.61, 0.47, 0.38 };
@@ -3041,7 +3041,7 @@ TEST_F(ParticleLoopGpuTest, NanoVdbSamplesMatchTheCpuField)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, NanoVdbGridCacheUploadsEachSetOnce)
+TEST_F(ParticleSolverGpuTest, NanoVdbGridCacheUploadsEachSetOnce)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3285,7 +3285,7 @@ expectCollisionsMatch(gpu::GpuRuntime& runtime,
 
 } // namespace
 
-TEST_F(ParticleLoopGpuTest, CollideResponsesMatchTheCpu)
+TEST_F(ParticleSolverGpuTest, CollideResponsesMatchTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3406,7 +3406,7 @@ TEST_F(ParticleLoopGpuTest, CollideResponsesMatchTheCpu)
 
 // In one step each particle moves 80 times the thickness of a one-voxel wall, and still stops
 // at its near side.
-TEST_F(ParticleLoopGpuTest, CollideDoesNotTunnelThroughAOneVoxelWall)
+TEST_F(ParticleSolverGpuTest, CollideDoesNotTunnelThroughAOneVoxelWall)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3448,7 +3448,7 @@ TEST_F(ParticleLoopGpuTest, CollideDoesNotTunnelThroughAOneVoxelWall)
 }
 
 // A box that bounces, then an open mesh with a ground plane that sticks, in one substep.
-TEST_F(ParticleLoopGpuTest, ChainedCollidesMatchTheCpu)
+TEST_F(ParticleSolverGpuTest, ChainedCollidesMatchTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3486,7 +3486,7 @@ TEST_F(ParticleLoopGpuTest, ChainedCollidesMatchTheCpu)
 }
 
 // ParticleEmit -> ParticleForce -> ParticleCollide against a rising cube, over several frames.
-TEST_F(ParticleLoopGpuGraphTest, CollideMatchesTheCpu)
+TEST_F(ParticleSolverGpuGraphTest, CollideMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3510,7 +3510,7 @@ TEST_F(ParticleLoopGpuGraphTest, CollideMatchesTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AStillColliderIsUploadedOnce)
+TEST_F(ParticleSolverGpuGraphTest, AStillColliderIsUploadedOnce)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3531,7 +3531,7 @@ TEST_F(ParticleLoopGpuGraphTest, AStillColliderIsUploadedOnce)
     setDouble(collide, kParticleCollideParamVoxelSize, 0.1);
     NodePtr sim = sourceAndGravity(NodePtr(), collide);
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     const int first = 2;
@@ -3552,7 +3552,7 @@ TEST_F(ParticleLoopGpuGraphTest, AStillColliderIsUploadedOnce)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AFailingEmitterKeepsTheSolveOnTheCpuUntilItChanges)
+TEST_F(ParticleSolverGpuGraphTest, AFailingEmitterKeepsTheSolveOnTheCpuUntilItChanges)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3566,7 +3566,7 @@ TEST_F(ParticleLoopGpuGraphTest, AFailingEmitterKeepsTheSolveOnTheCpuUntilItChan
     ForcedGpuPlacement placement;
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
     NodePtr source;
     for (const NodePtr& node : _nodes) {
@@ -3595,11 +3595,11 @@ TEST_F(ParticleLoopGpuGraphTest, AFailingEmitterKeepsTheSolveOnTheCpuUntilItChan
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AnEmptySourcePassesTheParticlesThrough)
+TEST_F(ParticleSolverGpuGraphTest, AnEmptySourcePassesTheParticlesThrough)
 {
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
     NodePtr source;
     NodePtr grid;
@@ -3608,7 +3608,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnEmptySourcePassesTheParticlesThrough)
         if (node->getPluginID() == PLUGINID_NATRON_PARTICLEEMIT) {
             source = node;
             grid = node->getInput(1);
-        } else if (node->getPluginID() == PLUGINID_NATRON_PARTICLELOOPBEGIN) {
+        } else if (node->getPluginID() == PLUGINID_NATRON_PARTICLESOLVERBEGIN) {
             begin = node;
         }
     }
@@ -3662,7 +3662,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnEmptySourcePassesTheParticlesThrough)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, RebasedStateMatchesAFreshUpload)
+TEST_F(ParticleSolverGpuTest, RebasedStateMatchesAFreshUpload)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3743,7 +3743,7 @@ TEST_F(ParticleLoopGpuTest, RebasedStateMatchesAFreshUpload)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, AnIdleStateIsEvictedUnderPressure)
+TEST_F(ParticleSolverGpuTest, AnIdleStateIsEvictedUnderPressure)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3778,7 +3778,7 @@ TEST_F(ParticleLoopGpuTest, AnIdleStateIsEvictedUnderPressure)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AForwardSolveUploadsOnce)
+TEST_F(ParticleSolverGpuGraphTest, AForwardSolveUploadsOnce)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3792,7 +3792,7 @@ TEST_F(ParticleLoopGpuGraphTest, AForwardSolveUploadsOnce)
     ForcedGpuPlacement placement;
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     // The first frame goes up from the start frame, which has no particles: its bytes per birth
@@ -3832,7 +3832,7 @@ TEST_F(ParticleLoopGpuGraphTest, AForwardSolveUploadsOnce)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, ResidentFramesMatchTheCpu)
+TEST_F(ParticleSolverGpuGraphTest, ResidentFramesMatchTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3849,7 +3849,7 @@ TEST_F(ParticleLoopGpuGraphTest, ResidentFramesMatchTheCpu)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, ScrubbingBackUploadsAgain)
+TEST_F(ParticleSolverGpuGraphTest, ScrubbingBackUploadsAgain)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3867,7 +3867,7 @@ TEST_F(ParticleLoopGpuGraphTest, ScrubbingBackUploadsAgain)
     KnobBoolPtr cacheSimulation = std::dynamic_pointer_cast<KnobBool>(sim->getKnobByName(kGeoSolverEndParamCacheSimulation));
     ASSERT_TRUE(cacheSimulation != NULL);
     cacheSimulation->setValue(false);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     const auto uploads = [&end]() { return end->getGpuAttemptedFrameCount() - end->getResidentFrameCount(); };
@@ -3888,7 +3888,7 @@ TEST_F(ParticleLoopGpuGraphTest, ScrubbingBackUploadsAgain)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, ResetSimulationDropsTheResidentState)
+TEST_F(ParticleSolverGpuGraphTest, ResetSimulationDropsTheResidentState)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3902,7 +3902,7 @@ TEST_F(ParticleLoopGpuGraphTest, ResetSimulationDropsTheResidentState)
     ForcedGpuPlacement placement;
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     GeoDetailConstPtr result;
@@ -3918,7 +3918,7 @@ TEST_F(ParticleLoopGpuGraphTest, ResetSimulationDropsTheResidentState)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AnUpstreamEditDropsTheResidentState)
+TEST_F(ParticleSolverGpuGraphTest, AnUpstreamEditDropsTheResidentState)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3928,7 +3928,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnUpstreamEditDropsTheResidentState)
     setString(push, kGeoWrangleParamSnippet, "v@force.x += 1.0;");
     NodePtr sim = sourceAndGravity(push);
     ASSERT_TRUE(sim != NULL);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
     const int last = 6;
 
@@ -3974,7 +3974,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnUpstreamEditDropsTheResidentState)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AnAbortDropsTheResidentState)
+TEST_F(ParticleSolverGpuGraphTest, AnAbortDropsTheResidentState)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -3989,7 +3989,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDropsTheResidentState)
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 4);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
@@ -4027,7 +4027,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDropsTheResidentState)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, TwoSolversShareTheDevice)
+TEST_F(ParticleSolverGpuGraphTest, TwoSolversShareTheDevice)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -4037,7 +4037,7 @@ TEST_F(ParticleLoopGpuGraphTest, TwoSolversShareTheDevice)
     setString(push, kGeoWrangleParamSnippet, "v@force.z += 2.0;");
     const NodePtr sims[2] = { sourceAndGravity(), sourceAndGravity(push) };
     ASSERT_TRUE(sims[0] != NULL && sims[1] != NULL);
-    const std::shared_ptr<ParticleLoopEnd> ends[2] = { solver(sims[0]), solver(sims[1]) };
+    const std::shared_ptr<ParticleSolverEnd> ends[2] = { solver(sims[0]), solver(sims[1]) };
     ASSERT_TRUE(ends[0] != NULL && ends[1] != NULL);
     const int first = 2;
     const int last = 10;
@@ -4174,7 +4174,7 @@ expectBirthsAppendOnTheDevice(gpu::GpuRuntime& runtime,
 } // namespace
 #endif // NATRON_HAVE_GPU
 
-TEST_F(ParticleLoopGpuTest, BirthsAppendAfterTheLiveParticlesWithoutSyncingCounts)
+TEST_F(ParticleSolverGpuTest, BirthsAppendAfterTheLiveParticlesWithoutSyncingCounts)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -4187,7 +4187,7 @@ TEST_F(ParticleLoopGpuTest, BirthsAppendAfterTheLiveParticlesWithoutSyncingCount
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, GrowthCopiesOnTheDevice)
+TEST_F(ParticleSolverGpuTest, GrowthCopiesOnTheDevice)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -4200,7 +4200,7 @@ TEST_F(ParticleLoopGpuTest, GrowthCopiesOnTheDevice)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, BirthsSpillIntoNewChunks)
+TEST_F(ParticleSolverGpuTest, BirthsSpillIntoNewChunks)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -4228,7 +4228,7 @@ TEST_F(ParticleLoopGpuTest, BirthsSpillIntoNewChunks)
 #endif
 }
 
-TEST_F(ParticleLoopGpuTest, BirthsBringingAnAttributeAreRefused)
+TEST_F(ParticleSolverGpuTest, BirthsBringingAnAttributeAreRefused)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -4259,7 +4259,7 @@ TEST_F(ParticleLoopGpuTest, BirthsBringingAnAttributeAreRefused)
 // The emitter's births go up without reading the particles back: the frame's only wait is for its
 // readback, and the only count sync the readback's own. Frame 2 is exempt: its births bring life
 // and pscale, which the empty start frame lacks, so they join the particles read back.
-TEST_F(ParticleLoopGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
+TEST_F(ParticleSolverGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -4274,7 +4274,7 @@ TEST_F(ParticleLoopGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 4);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
     for (int frame = 2; frame <= 6; ++frame) {
         GeoDetailConstPtr result;
@@ -4296,7 +4296,7 @@ TEST_F(ParticleLoopGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
 #endif
 }
 
-TEST_F(ParticleLoopGpuGraphTest, AnAbortDuringBirthsStopsPromptly)
+TEST_F(ParticleSolverGpuGraphTest, AnAbortDuringBirthsStopsPromptly)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -4311,7 +4311,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDuringBirthsStopsPromptly)
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 8);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
 
     AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
@@ -4353,7 +4353,7 @@ public:
             return;
         }
         const gpu::TimelineValue until { _semaphore, 1 };
-        ParticleLoopEnd::holdSubstepsForTests(&until);
+        ParticleSolverEnd::holdSubstepsForTests(&until);
     }
 
     ~SubstepHold()
@@ -4371,7 +4371,7 @@ public:
         if (_semaphore == VK_NULL_HANDLE) {
             return;
         }
-        ParticleLoopEnd::holdSubstepsForTests(nullptr);
+        ParticleSolverEnd::holdSubstepsForTests(nullptr);
         VkSemaphoreSignalInfo si { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
         si.semaphore = _semaphore;
         si.value = 1;
@@ -4393,7 +4393,7 @@ private:
 
 // A stop does not wait for the substeps the device has queued and not yet run: they are left to
 // finish on the device, which keeps what they use until then.
-TEST_F(ParticleLoopGpuGraphTest, AnAbortWithManySubstepsQueuedStopsPromptly)
+TEST_F(ParticleSolverGpuGraphTest, AnAbortWithManySubstepsQueuedStopsPromptly)
 {
 #ifndef NATRON_HAVE_GPU
     reportNoGpu("built without the GPU backend");
@@ -4408,7 +4408,7 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortWithManySubstepsQueuedStopsPromptly)
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 64);
-    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
     // Frame 4 then goes on from the particles left on the device, and its births bring no new
     // attributes, so no substep of it waits before the frame's last.
@@ -4461,12 +4461,12 @@ class PerSubstepBirths {
 public:
     PerSubstepBirths()
     {
-        ParticleLoopEnd::disableBirthBatchesForTests(true);
+        ParticleSolverEnd::disableBirthBatchesForTests(true);
     }
 
     ~PerSubstepBirths()
     {
-        ParticleLoopEnd::disableBirthBatchesForTests(false);
+        ParticleSolverEnd::disableBirthBatchesForTests(false);
     }
 
     PerSubstepBirths(const PerSubstepBirths&) = delete;
@@ -4552,7 +4552,7 @@ expectIdenticalParticles(const GeoDetail& expected,
 #endif // NATRON_HAVE_GPU
 
 class ParticleBirthBatchTest
-    : public ParticleLoopGpuGraphTest {
+    : public ParticleSolverGpuGraphTest {
 protected:
 #ifdef NATRON_HAVE_GPU
     NodePtr emitter() const
@@ -4573,7 +4573,7 @@ protected:
                      std::vector<GeoDetail>* frames,
                      std::vector<ParticleSolveProfile>* profiles)
     {
-        const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+        const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
         ASSERT_TRUE(end != NULL);
         end->resetSimulation();
         frames->clear();
@@ -4801,7 +4801,7 @@ protected:
         connectNodes(source, emitterNode, 1, true);
         setChoice(emitterNode, kParticleEmitParamEmissionType, (int)emission);
         setInt(sim, kGeoSolverEndParamSubsteps, 4);
-        setChoice(sim, kParticleLoopEndParamSpace, (int)space);
+        setChoice(sim, kParticleSolverEndParamSpace, (int)space);
 
         return sim;
     }
@@ -4982,7 +4982,7 @@ TEST_F(ParticleGpuBirthTest, InterleavedSolversUploadOncePerSourceChange)
             GeoDetailConstPtr result;
             std::string error;
             ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sims[(std::size_t)i], (double)frame, &result, &error)) << error;
-            const std::shared_ptr<ParticleLoopEnd> end = solver(sims[(std::size_t)i]);
+            const std::shared_ptr<ParticleSolverEnd> end = solver(sims[(std::size_t)i]);
             ASSERT_TRUE(end != NULL);
             const ParticleSolveProfile profile = end->lastSolveProfile();
             const std::string what = "solver " + std::to_string(i) + " frame " + std::to_string(frame);

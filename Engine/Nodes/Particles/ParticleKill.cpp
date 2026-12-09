@@ -38,7 +38,7 @@
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -589,14 +589,14 @@ ParticleKill::renderGeometry(const GeoRenderActionArgs& args,
 bool
 ParticleKill::solverPlanar() const
 {
-    return ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    return ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
 }
 
 void
 ParticleKill::appendNodeContentHash(ContentHasher& h) const
 {
     // The enclosing solver's Space picks between the 3D and the pixel region;
-    // ParticleLoopEnd::appendExtraHashDependents() makes this node hash again when it changes.
+    // ParticleSolverEnd::appendExtraHashDependents() makes this node hash again when it changes.
     h.appendBool(solverPlanar());
 }
 

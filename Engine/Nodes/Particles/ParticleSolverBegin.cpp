@@ -23,21 +23,21 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "ParticleLoopBegin.h"
+#include "ParticleSolverBegin.h"
 
 NATRON_NAMESPACE_ENTER
 
-ParticleLoopBegin::ParticleLoopBegin(NodePtr node)
+ParticleSolverBegin::ParticleSolverBegin(NodePtr node)
     : GeoSolverBegin(node)
 {
 }
 
-ParticleLoopBegin::~ParticleLoopBegin()
+ParticleSolverBegin::~ParticleSolverBegin()
 {
 }
 
 const NodeSpec*
-ParticleLoopBegin::nodeSpec() const
+ParticleSolverBegin::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }

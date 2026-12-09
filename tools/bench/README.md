@@ -927,8 +927,8 @@ BISECT=noglthread ONLY_LABELS=accept-island,accept-island-loaded DISPLAY=:0 \
 ## Particle GPU bench
 
 `particle_gpu_bench.sh` times the particle solver on the CPU path and on the GPU resident path with
-the same scene: an emptied cube feeding a `ParticleLoopBegin`, a `ParticleEmit` on a grid, `ParticleForce`
-gravity and `ParticleDrag` (optionally `ParticleInteract`), a `ParticleLoopEnd`, then a `GeoDelete` that
+the same scene: an emptied cube feeding a `ParticleSolverBegin`, a `ParticleEmit` on a grid, `ParticleForce`
+gravity and `ParticleDrag` (optionally `ParticleInteract`), a `ParticleSolverEnd`, then a `GeoDelete` that
 drops every point and a `GeoFileCache` that renders the frames, so the time is the solve and not a
 write. Particles live `BENCH_RAMP_FRAMES` (10) frames and are born at `BENCH_PARTICLES` over that
 many frames, so the live count reaches 1M at frame 10 and then holds, with births and deaths every

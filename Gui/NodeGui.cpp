@@ -583,6 +583,9 @@ NodeGui::initialize(NodeGraph* dag,
 
     applyNodeGeometryAndOverlayColor();
     setFlag(QGraphicsItem::ItemSendsGeometryChanges);
+    if (isStateIndicatorSibling()) {
+        syncStateIndicatorTransform();
+    }
 
     ///Link the position of the node to the position of the parent multi-instance
     const std::string parentMultiInstanceName = internalNode->getParentMultiInstanceName();
@@ -1717,6 +1720,9 @@ NodeGui::refreshPositionEnd(double x,
                             double y)
 {
     setPos(x, y);
+    if (isStateIndicatorSibling()) {
+        syncStateIndicatorTransform();
+    }
     // A resize leaves the position, and so itemChange(), untouched.
     invalidateGraphNavigator();
     if (_graph) {

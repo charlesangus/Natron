@@ -30,10 +30,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -144,7 +146,7 @@ fakeSegNext()
 {
     return std::unique_ptr<Segmenter>(new Segmenter(AiTest::modelPath("seg-segnext-encoder.onnx"),
                                                     AiTest::modelPath("seg-segnext-decoder.onnx"),
-                                                    fakeConfig("segnext", ",\"click_radius\":5"), AiTest::cpuOptions(), AiTest::backend()));
+                                                    fakeConfig("segnext", ",\"click_radius\":5"), AiTest::cpuOptions(), AiTest::openVinoBackend()));
 }
 
 std::unique_ptr<Segmenter>
@@ -153,7 +155,7 @@ fakeSam(const std::string& attributes = kSamAttributes,
 {
     return std::unique_ptr<Segmenter>(new Segmenter(AiTest::modelPath("seg-sam-encoder.onnx"),
                                                     AiTest::modelPath(decoder),
-                                                    fakeConfig("sam2", attributes), AiTest::cpuOptions(), AiTest::backend()));
+                                                    fakeConfig("sam2", attributes), AiTest::cpuOptions(), AiTest::openVinoBackend()));
 }
 
 // What the call throws as AiError, or an empty string when it does not.
@@ -333,7 +335,7 @@ class AiSegmentation
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE(AiTest::backend()->available()) << AiTest::backend()->unavailableReason();
+        ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     }
 };
 
@@ -419,6 +421,37 @@ public:
         return { file("seg-ncnn", "encoder.ncnn.param"), file("seg-ncnn", "decoder.ncnn.param") };
     }
 
+    // pnnx writes Input layers without their sizes, so ncnn reports such inputs fully dynamic.
+    void stripNcnnDecoderInputSizes() const
+    {
+        setNcnnDecoderInputSizes(std::string(), std::string());
+    }
+
+    // Replaces the sizes the decoder's Input layer named input declares (every Input layer's for
+    // an empty name) with sizes, in ncnn's "0=w 1=h 2=c" form.
+    void setNcnnDecoderInputSizes(const std::string& input,
+                                  const std::string& sizes) const
+    {
+        const std::string path = file("seg-ncnn", "decoder.ncnn.param");
+        std::ifstream in(path);
+        std::string out;
+        std::string line;
+        while (std::getline(in, line)) {
+            std::istringstream fields(line);
+            std::string type;
+            if ((fields >> type) && (type == "Input")) {
+                std::string name, bottoms, tops, top;
+                fields >> name >> bottoms >> tops >> top;
+                if (input.empty() || (name == input)) {
+                    line = type + " " + name + " " + bottoms + " " + tops + " " + top + (sizes.empty() ? "" : " " + sizes);
+                }
+            }
+            out += line + "\n";
+        }
+        in.close();
+        std::ofstream(path, std::ios::trunc) << out;
+    }
+
     const std::filesystem::path root;
     AiModelEntry entry;
 
@@ -456,7 +489,6 @@ TEST_F(AiSegmentation, TheDecoderRunsInItsEncodersFormatOnTheCpu)
     EXPECT_EQ(model.file("seg-onnx", "encoder.onnx"), ncnn.encoderOptions.cpuModelPath);
     EXPECT_EQ(model.file("seg-onnx", "decoder.onnx"), ncnn.decoderOnnxPath);
     EXPECT_EQ(eAiDeviceCpu, ncnn.decoderOptions.device);
-    EXPECT_EQ(AiGraphOptimization::eDisabled, ncnn.decoderOptions.optimization);
     EXPECT_EQ(std::string(), ncnn.decoderOptions.cpuModelPath);
 
     // Without a GPU the ncnn encoder runs its ONNX counterpart, and the decoder follows it.
@@ -504,6 +536,42 @@ TEST_F(AiSegmentation, TheDecoderRunsInItsEncodersFormatOnTheCpu)
     EXPECT_EQ(onnx.decoderPath, seg.decoderSession()->modelPath());
     EXPECT_EQ(seg.encoderSession()->backend().get(), seg.decoderSession()->backend().get());
     expectSegNextMask(seg);
+}
+
+TEST_F(AiSegmentation, AnNcnnDecoderWithoutDeclaredInputSizesOpens)
+{
+    const AiTest::EnabledAi enabled;
+    const TwoFormatSegNext model;
+    model.stripNcnnDecoderInputSizes();
+    InferenceSession::clearCache();
+    const ModelConfig config = fakeConfig("segnext", ",\"click_radius\":5");
+
+    Segmenter::Graphs ncnn = Segmenter::route(model.entry, model.ncnnFiles());
+    ncnn.encoderOptions.device = eAiDeviceCpu;
+    ncnn.encoderOptions.cpuModelPath.clear();
+    for (const AiTensorInfo& input : InferenceSession::open(ncnn.decoderPath, ncnn.decoderOptions, InferenceBackend::ncnn())->inputs()) {
+        EXPECT_EQ((std::vector<int64_t> { -1, -1, -1, -1 }), input.shape) << input.name;
+    }
+    Segmenter seg(ncnn, config);
+    EXPECT_EQ(ncnn.decoderPath, seg.decoderSession()->modelPath());
+    expectSegNextMask(seg);
+}
+
+TEST_F(AiSegmentation, AnNcnnDecoderDeclaringTheWrongInputSizeIsRefused)
+{
+    const AiTest::EnabledAi enabled;
+    const TwoFormatSegNext model;
+    model.setNcnnDecoderInputSizes("click_maps", "0=32 1=32 2=2");
+    InferenceSession::clearCache();
+    const ModelConfig config = fakeConfig("segnext", ",\"click_radius\":5");
+
+    Segmenter::Graphs ncnn = Segmenter::route(model.entry, model.ncnnFiles());
+    ncnn.encoderOptions.device = eAiDeviceCpu;
+    ncnn.encoderOptions.cpuModelPath.clear();
+    const std::string error = aiErrorOf([&ncnn, &config] { Segmenter seg(ncnn, config); });
+    EXPECT_NE(std::string::npos, error.find("click_maps shaped [-1x2x32x32]")) << error;
+    EXPECT_NE(std::string::npos, error.find("[1, 2, 64, 64] was expected")) << error;
+    InferenceSession::clearCache();
 }
 
 TEST_F(AiSegmentation, NonSquareImagesAreCroppedBackFromThePadding)
@@ -765,6 +833,34 @@ TEST_F(AiSegmentation, SamRoutesEncoderOutputsAndPicksTheBestMask)
     EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
 }
 
+TEST_F(AiSegmentation, ASamDecoderWithoutDeclaredSizesUsesTheInputGrid)
+{
+    const std::shared_ptr<InferenceSession> decoder = InferenceSession::open(AiTest::modelPath("seg-sam-decoder-dynamic.onnx"), AiTest::cpuOptions(), AiTest::openVinoBackend());
+    ASSERT_TRUE(decoder != nullptr);
+    bool sawMaskInput = false;
+    for (const AiTensorInfo& input : decoder->inputs()) {
+        if (input.name == "mask_input") {
+            sawMaskInput = true;
+            EXPECT_EQ(-1, input.shape.at(2));
+            EXPECT_EQ(-1, input.shape.at(3));
+        }
+    }
+    EXPECT_TRUE(sawMaskInput);
+    ASSERT_EQ(3u, decoder->outputs().size());
+
+    std::unique_ptr<Segmenter> seg = fakeSam(kSamAttributes, "seg-sam-decoder-dynamic.onnx");
+    ASSERT_TRUE(bool(seg));
+    EXPECT_EQ(64 / 4, seg->prevMaskSize());
+
+    const Disc disc = { 30., 26., 14. };
+    const std::vector<uint8_t> image = discImage(64, 64, { disc });
+    seg->encode(image.data(), 64, 64, key(1));
+    std::vector<float> mask = seg->decode({ point(30.f, 26.f) });
+    EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
+    mask = seg->decode({ point(30.f, 26.f) });
+    EXPECT_GT(iouWithDisc(mask, 64, 64, disc), 0.95);
+}
+
 TEST(AiSegmentationPrompts, SamWeightsFileIsReadAndCheckedForSize)
 {
     const std::vector<uint8_t> bytes = AiTest::fixtureBytes(kSamWeights);
@@ -883,7 +979,7 @@ TEST(AiSegmentationPrompts, SegNextClickMapsMatchTheReference)
  */
 TEST_F(AiSegmentation, SamPaddingSlotsLeaveTheMaskAsTheLiveSlotsMakeIt)
 {
-    const std::shared_ptr<InferenceSession> decoder = InferenceSession::open(AiTest::modelPath("seg-sam-decoder.onnx"), AiTest::cpuOptions(), AiTest::backend());
+    const std::shared_ptr<InferenceSession> decoder = InferenceSession::open(AiTest::modelPath("seg-sam-decoder.onnx"), AiTest::cpuOptions(), AiTest::openVinoBackend());
     ASSERT_TRUE(decoder != nullptr);
     const SamPromptWeights weights = SegmentationPrompts::readSamWeights(AiTest::modelPath(kSamWeights));
     const int slotCount = SegmentationPrompts::kSamDefaultSlots;
@@ -1098,7 +1194,7 @@ TEST_F(AiSegmentation, RealSegNextSegmentsABrightSquare)
 
         return;
     }
-    Segmenter seg(encoder, (std::filesystem::path(dir) / "decoder.onnx").string(), config, AiTest::cpuOptions(), AiTest::backend());
+    Segmenter seg(encoder, (std::filesystem::path(dir) / "decoder.onnx").string(), config, AiTest::cpuOptions(), AiTest::openVinoBackend());
 
     // A positive click in the middle of a bright square on a dark ground.
     const int w = 320, h = 240;

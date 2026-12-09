@@ -308,7 +308,7 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
                     cpu.device = eAiDeviceCpu;
                 }
                 const std::shared_ptr<InferenceSession> gpuSession = current;
-                current = InferenceSession::open(cpuPath, cpu, InferenceBackend::forModel(cpuPath, cpu));
+                current = InferenceSession::open(cpuPath, cpu, InferenceBackend::forModel(cpuPath));
                 // Retrying the GPU on every later frame would repeat the failing allocations, which
                 // some ncnn layers do not survive.
                 gpuSession->setCpuFallback(current);

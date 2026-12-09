@@ -54,18 +54,6 @@ NATRON_NAMESPACE_USING
 
 namespace {
 
-/**
- * @brief An OpenVINO backend, created once, independently of the Preferences "AI Enabled" switch
- * that InferenceBackend::openvino() obeys, so sessions opened through it share the cache.
- **/
-const std::shared_ptr<const InferenceBackend>&
-openVinoBackend()
-{
-    static const std::shared_ptr<const InferenceBackend> created = std::make_shared<const OpenVinoBackend>();
-
-    return created;
-}
-
 // Arbitrary float32 values, distinct per element.
 Tensor
 rampImage(int64_t height,
@@ -98,7 +86,7 @@ std::shared_ptr<InferenceSession>
 openOnOpenVino(const char* model,
                int threads = 0)
 {
-    return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(threads), openVinoBackend());
+    return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(threads), AiTest::openVinoBackend());
 }
 
 float
@@ -150,7 +138,7 @@ tileMismatch(const RectI& roi,
 
 TEST(OpenVinoBackendTest, ReportsItselfAndTheCpu)
 {
-    const std::shared_ptr<const InferenceBackend>& backend = openVinoBackend();
+    const std::shared_ptr<const InferenceBackend>& backend = AiTest::openVinoBackend();
 
     ASSERT_TRUE(backend->available()) << backend->unavailableReason();
     EXPECT_EQ(0u, backend->name().find("OpenVINO ")) << backend->name();
@@ -164,8 +152,8 @@ TEST(OpenVinoBackendTest, ReportsItselfAndTheCpu)
 
 TEST(OpenVinoBackendTest, Float32IdentityIsExact)
 {
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
-    std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.onnx"), AiTest::cpuOptions(), openVinoBackend());
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
+    std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.onnx"), AiTest::cpuOptions(), AiTest::openVinoBackend());
 
     ASSERT_TRUE(bool(session));
     EXPECT_EQ(eAiDeviceCpu, session->device());
@@ -185,7 +173,7 @@ TEST(OpenVinoBackendTest, Float32IdentityIsExact)
 
 TEST(OpenVinoBackendTest, Scale2MatchesDoublingWithinTolerance)
 {
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     std::shared_ptr<InferenceSession> session = openOnOpenVino("scale2.onnx");
     ASSERT_TRUE(bool(session));
     const Tensor in = rampImage(9, 6);
@@ -200,7 +188,7 @@ TEST(OpenVinoBackendTest, Scale2MatchesDoublingWithinTolerance)
 
 TEST(OpenVinoBackendTest, Float16IdentityAcceptsHalfPrecisionInputs)
 {
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     std::shared_ptr<InferenceSession> session = openOnOpenVino("identity-fp16.onnx");
     ASSERT_TRUE(bool(session));
     ASSERT_EQ(1u, session->inputs().size());
@@ -216,7 +204,7 @@ TEST(OpenVinoBackendTest, Float16IdentityAcceptsHalfPrecisionInputs)
 
 TEST(OpenVinoBackendTest, Float16ScaleDoublesHalfPrecisionValues)
 {
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     std::shared_ptr<InferenceSession> session = openOnOpenVino("scale2-fp16.onnx");
     ASSERT_TRUE(bool(session));
     const Tensor in = halfExactImage(5, 8);
@@ -231,7 +219,7 @@ TEST(OpenVinoBackendTest, Float16ScaleDoublesHalfPrecisionValues)
 
 TEST(OpenVinoBackendTest, TwoTileSizesRunOnOneSessionWithoutReopening)
 {
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     std::shared_ptr<InferenceSession> session = openOnOpenVino("identity.onnx");
     ASSERT_TRUE(bool(session));
     const RectI roi(0, 0, 100, 70);
@@ -272,7 +260,7 @@ TEST(OpenVinoBackendTest, TwoTileSizesRunOnOneSessionWithoutReopening)
 
 TEST(OpenVinoBackendTest, ConcurrentRunsOnOneSessionMatchSerialRuns)
 {
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     std::shared_ptr<InferenceSession> session = openOnOpenVino("scale2.onnx");
     ASSERT_TRUE(bool(session));
     const int threads = 4;
@@ -307,7 +295,7 @@ TEST(OpenVinoBackendTest, ConcurrentRunsOnOneSessionMatchSerialRuns)
 
 TEST(OpenVinoBackendTest, AnAbortBeforeTheRunThrowsAiAborted)
 {
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     std::shared_ptr<InferenceSession> session = openOnOpenVino("identity.onnx");
     ASSERT_TRUE(bool(session));
 
@@ -318,7 +306,7 @@ TEST(OpenVinoBackendTest, AnAbortStopsARunningModelWithinOneSecond)
 {
     typedef std::chrono::steady_clock Clock;
 
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     // OpenVINO cannot stop a Loop node mid-way, so this is a chain of 1000 MatMuls, each a point
     // where a cancel takes effect; on a 1024x1024 input the whole chain runs for seconds.
     std::shared_ptr<InferenceSession> session = openOnOpenVino("slow-chain.onnx");
@@ -342,10 +330,10 @@ TEST(OpenVinoBackendTest, AnAbortStopsARunningModelWithinOneSecond)
 
 TEST(OpenVinoBackendTest, RunsQueueOnTheCpuGateWhileItsCoresAreHeld)
 {
-    ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
+    ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     std::shared_ptr<InferenceSession> session = openOnOpenVino("scale2.onnx");
     ASSERT_TRUE(bool(session));
-    const std::string gate = openVinoBackend()->deviceGateKey(session->device(), 0);
+    const std::string gate = AiTest::openVinoBackend()->deviceGateKey(session->device(), 0);
     ASSERT_EQ("cpu", gate);
     const Tensor in = rampImage(4, 4);
     std::unique_ptr<InferenceBackend::DeviceLock> held(new InferenceBackend::DeviceLock(gate, eAiDeviceCpu, 0, AiAbortPredicate()));

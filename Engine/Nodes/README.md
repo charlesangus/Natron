@@ -1412,19 +1412,17 @@ usually over its render window with `runTiled()`. Three rules hold for every one
 devices, not through Natron's GPU pipeline. An AI node is therefore a CPU node as
 far as the scheduler can tell. It is a Custom node that doesn't override
 `canRenderOpOnGpu()`, so its `NodeSpec` and pipeline place it on the CPU and it
-ends any GPU region it sits in. That holds even when ncnn runs it with Vulkan or
-ONNX Runtime on CUDA or MIGraphX.
+ends any GPU region it sits in. That holds even when ncnn runs it with Vulkan.
 
 **A persistent error when AI can't run.** The node opens its session with
 `InferenceSession::open()`, which throws `AiError` when the inference backend
 is unavailable. In that case the node posts
 `setPersistentMessage(eMessageTypeError, ...)` and fails the render; it never
 renders black or passes the input through quietly. The message is
-`InferenceBackend::forModel(<the model file>, options)->unavailableReason()`:
+`InferenceBackend::forModel(<the model file>)->unavailableReason()`:
 - when "AI Enabled" is off, `InferenceBackend::disabledReason()`, "AI is disabled in
   Preferences";
-- otherwise, why the engine did not load; for ONNX Runtime, the paths the loader tried and why
-  each one failed.
+- otherwise, why the engine did not load.
 
 The node clears the message once a render succeeds. `AiAborted` is a normal
 abort, not an error: return `eStatusFailed` without a message. Pass the abort

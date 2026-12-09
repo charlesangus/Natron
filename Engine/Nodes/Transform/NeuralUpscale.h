@@ -73,7 +73,8 @@ inline constexpr NodeSpec kNeuralUpscaleNodeSpec = {
     .id = PLUGINID_NATRON_NEURALUPSCALE,
     .label = "NeuralUpscale",
     .description = "Enlarges the image 2 or 4 times with a neural network, darktable's neural restore upscale "
-                   "models run through ONNX Runtime.\n"
+                   "models, run with ncnn on a Vulkan GPU or with OpenVINO on the CPU (Preferences > AI > AI "
+                   "Device).\n"
                    "The output format and region of definition are the Source's times Scale, with the same pixel "
                    "aspect ratio. The RGB of the selected layer is converted from the working space into Model "
                    "Colourspace, the model runs over it in overlapping tiles, and its output is converted back. The "

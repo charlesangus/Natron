@@ -1,6 +1,6 @@
 # AI test models
 
-Tiny ONNX models that `Tests/Ai` runs against the real ONNX Runtime, and ncnn networks it runs against ncnn. `tools/ai/make-test-models.py`
+Tiny ONNX models that `Tests/Ai` runs against the real OpenVINO, and ncnn networks it runs against ncnn. `tools/ai/make-test-models.py`
 writes them. They are committed so that building and testing never need the `onnx` Python package.
 Only regenerating them does (`pip install onnx`). The script's output is byte-identical from run to
 run, and `make-test-models.py --check` reports any committed model that has drifted from it.
@@ -21,10 +21,10 @@ shaped `[1, 3, height, width]`, and return one output, `output`.
 | `scale2-fp16.onnx` | float16 multiply by 2 |
 | `upscale2-nearest.onnx` | 2x nearest-neighbour `Resize`: output pixel (x, y) is input pixel (x/2, y/2) |
 | `upscale4-nearest.onnx` | 4x nearest-neighbour `Resize`: output pixel (x, y) is input pixel (x/4, y/4) |
-| `slow-loop.onnx` | a `Loop` of 2^50 identity steps over a float vector `input` of any length. Only an abort ends it. OpenVINO cannot cancel it: a `Loop` runs as one node and OpenVINO checks for a cancel only between nodes |
 | `slow-chain.onnx` | 1000 chained `MatMul`s, each multiplying the running product by the `[n, n]` float `input`. On a 1024x1024 input it runs for seconds, and OpenVINO can cancel it between any two of them |
 | `seg-segnext-encoder.onnx`, `seg-segnext-decoder.onnx` | a SegNext-shaped click-to-segment pair at a 64-pixel input. The "features" are the channel mean of the `[0, 1]` image. The decoder takes `image_feats`, the host's `click_maps` `[1, 2, 64, 64]` (positive, negative) and `prev_mask`, and returns `mask = sigmoid(40 (features - 0.5) + 10 (positive - negative) + 4 prev_mask)`, so a bright object on a dark ground segments as itself while a click and the fed-back mask still show in its values |
 | `seg-sam-encoder.onnx`, `seg-sam-decoder.onnx` | a SAM 2.1-shaped pair at a 64-pixel input. The encoder returns `high_res_feats_0` before `image_embeddings`, which the decoder takes as `image_embed`, so the routing has to reorder them and match by substring. The decoder takes the host's `sparse_embeddings` `[1, 32, 8]` and `sparse_bias` `[1, 32]`, then `mask_input` `[1, 1, 16, 16]` and `has_mask_input`. The three logit `masks` are the inverse of the object (`-2 image_embed`), the object and nothing; the object is `2 image_embed + 0.25 p + 0.25 has_mask_input mean(mask_input)`, where `p` is the mean over its 8 values of the slots' embeddings weighted by `softmax(sparse_bias)`, so padding slots count only when their bias does not mask them. `iou_predictions` always ranks the object first. `low_res_masks` is a 4x4 max-pool of `masks` |
+| `seg-sam-decoder-dynamic.onnx` | `seg-sam-decoder.onnx` with every size of `sparse_embeddings`, `sparse_bias`, `mask_input` and `low_res_masks` symbolic, which OpenVINO reports as -1, so `Segmenter` has to take the prompt shapes from its attributes and the mask grid from `input_size / 4` |
 | `seg-sam-decoder-points.onnx` | the SAM decoder with the `point_coords` and `point_labels` inputs the re-exported models dropped, which `Segmenter` must refuse |
 | `seg-sam-prompt-encoder.bin` | the SAM prompt-encoder weights the fake SAM decoder goes with, in the `NPEW` format at embed_dim 8, 4 frequencies, 4 labels (212 bytes) |
 | `seg-prompts-golden.json` | SAM `sparse_embeddings` and `sparse_bias` for two prompt sets under `seg-sam-prompt-encoder.bin`, and the set pixels of SegNext click maps for two more, as `tools/ai/bench-inference.py`'s reference encoders compute them |

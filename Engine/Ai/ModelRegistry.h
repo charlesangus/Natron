@@ -60,7 +60,7 @@ public:
 };
 
 enum class AiModelFormat {
-    // Run by OpenVINO on the CPU, and by ONNX Runtime.
+    // Run by OpenVINO on the CPU.
     eOnnx,
     // .ncnn.param and .ncnn.bin pairs, run by ncnn.
     eNcnn,

@@ -1,10 +1,8 @@
 # AI inference
 
-`Engine/Ai` runs neural networks for the AI nodes. It is built on ONNX Runtime (ORT), which it loads
-at run time with `dlopen` and drives only through ORT's C API (`OrtGetApiBase`). The build uses
-ORT's headers and never links against the library. As a result, the CPU build bundled with Natron
-and a GPU build the user installs later are interchangeable, and Natron still runs when no ORT can
-be found at all. The design follows darktable 5.6's `src/ai/backend_onnx.c`.
+`Engine/Ai` runs neural networks for the AI nodes. Two engines, both linked into Natron, run them:
+ncnn runs ncnn models with Vulkan on a GPU or on the CPU, and OpenVINO runs ONNX models on the CPU.
+The design follows darktable 5.6's `src/ai/`.
 
 Inference sits beside the Vulkan backend, not inside it. Tensors pass through host memory, and an
 AI node runs on the CPU as far as the scheduler is concerned (see "AI nodes" in
@@ -12,10 +10,10 @@ AI node runs on the CPU as far as the scheduler is concerned (see "AI nodes" in
 
 | File | Holds |
 |---|---|
-| `InferenceBackend.*` | the engine-neutral backend interface every caller goes through, `InferenceBackend::process()`, per-device concurrency |
-| `InferenceSession.*` | sessions, the session cache, input checks, error classes |
-| `OrtBackend.cpp` | the ONNX Runtime backend: opening sessions on the providers in order, runs, abort, device gate keys |
-| `OrtLoader.*` | finding, loading and probing the library; the process-wide loader; execution provider naming and ordering (`providerName()`, `providerOrder()`) |
+| `InferenceBackend.*` | the engine-neutral backend interface every caller goes through, the backend for a model file, per-device concurrency |
+| `InferenceSession.*` | sessions, the session cache, the format a model runs in, input checks, error classes |
+| `NcnnBackend.*` | the ncnn backend: picking the Vulkan device, opening sessions, runs, abort, device gate keys |
+| `OpenVinoBackend.*` | the OpenVINO backend: the shared core, opening sessions on the CPU, runs, abort |
 | `Tensor.h` | the float32 NCHW `Tensor`, and the float16 conversions |
 | `TiledInference.*` | `runTiled()`: an image model run over a region in overlapping tiles |
 | `ModelRegistry.*` | the model manifest, models by task, and where a model is installed |
@@ -29,106 +27,49 @@ AI node runs on the CPU as far as the scheduler is concerned (see "AI nodes" in
 Nothing outside `Engine/Ai` sees an engine. Callers go through an `InferenceBackend`, which reports
 whether it is available and why not (`unavailableReason()`), the devices it can run on
 (`devices()`), everything the engine reports for Preferences (`detectedProviders()`), and opens
-models for `InferenceSession`. There are three: `InferenceBackend::process()` is ONNX Runtime and
-wraps `OrtLoader::process()` (`OrtLoader::backend()` wraps any other loader, as the tests do),
-`InferenceBackend::ncnn()` runs ncnn models, with Vulkan or on the CPU, and
-`InferenceBackend::openvino()` runs ONNX models on the CPU. All three are unavailable while
-"AI Enabled" is off. The per-device gate (`InferenceBackend::DeviceLock`) is shared by
-every backend, and each backend names the physical device a run occupies
-(`InferenceBackend::deviceGateKey()`); each session gates on the key of the device it opened on.
-While ORT and ncnn are both in the tree, an ORT model on CUDA (`nvidia:<n>`) and an ncnn model
-with Vulkan (`vulkan:<uuid>`) on the same GPU hold different gates, so both can run on it at once.
+models for `InferenceSession`. There are two: `InferenceBackend::ncnn()` runs ncnn models, with
+Vulkan or on the CPU, and `InferenceBackend::openvino()` runs ONNX models on the CPU. Both are
+unavailable while "AI Enabled" is off in Preferences, and then load nothing and report
+`InferenceBackend::disabledReason()`, "AI is disabled in Preferences". The tests make their own
+instances, which ignore that switch. The per-device gate (`InferenceBackend::DeviceLock`) is shared
+by both backends, and each backend names the physical device a run occupies
+(`InferenceBackend::deviceGateKey()`): `vulkan:<uuid>` for a GPU, and `cpu` for every CPU run, so
+ncnn and OpenVINO runs on the CPU share its cores. Each session gates on the key of the device it
+opened on.
 
-## Loading the library
+The Preferences "AI Detected Providers" line shows, for each engine, its name and version and
+everything it reports it can run on (`detectedProviders()`): the CPU, and for ncnn each Vulkan
+device by name.
 
-`OrtLoader::process()` is the loader the whole process shares. Only `InferenceBackend::process()`
-calls it: while "AI Enabled" is off in Preferences that loads nothing and reports
-`InferenceBackend::disabledReason()`, "AI is disabled in Preferences". The first call made with AI
-enabled searches these candidates (`OrtLoader::searchCandidates()`):
+## Session options
 
-1. **"AI ORT Library Path" in Preferences, if set.** This can be the library file or a folder that
-   holds it, directly or in `lib/`. It is *required*: if it fails, the search stops there and
-   reports the failure rather than quietly using another library.
-2. **`<user data dir>/onnxruntime`**, which is `~/.local/share/INRIA/Natron/onnxruntime` unless
-   `XDG_DATA_HOME` is set. This is where `tools/ai/install-ort-gpu.sh` installs a CUDA or MIGraphX
-   build.
-3. **`<executable dir>/../lib/onnxruntime`**, the CPU build bundled in the AppImage. Its version is
-   pinned in `tools/ci/local/fetch-assets.sh`.
-
-A library loads only if it exports `OrtGetApiBase` and offers the OrtApi version the headers were
-written for, or an older one no lower than `OrtLoader::kMinimumApiVersion`. A loader that fails is
-unavailable, and `unavailableReason()` names every path it tried and why each one failed. A loader
-never throws. A failed load is retried when the Preferences path changes. A successful load lasts
-for the life of the process, so switching to another library takes a restart.
-
-Microsoft's release builds upload usage events to `mobile.events.data.microsoft.com`. The only full
-opt-out is the `ORT_DISABLE_TELEMETRY` environment variable, read when ONNX Runtime starts, so every
-Natron executable's `main()` calls `disableThirdPartyTelemetry()` (`Global/ThirdPartyTelemetry.h`)
-before any thread exists. It keeps a value the user already set. The loader also calls
-`DisableTelemetryEvents` on every environment as a second layer, and logs a warning if that fails.
-`Tests/Ai/OrtTelemetry_Test.cpp` checks that ONNX Runtime makes no lookup or outbound connection.
-
-The loader lists the execution providers (EPs) the library offers. This is ORT's own list plus any
-EP whose `OrtSessionOptionsAppendExecutionProvider_*` symbol the library exports but the list leaves
-out. The Preferences "AI Detected Providers" line shows the result in full, through
-`detectedProviders()`, including EPs no Preferences device names.
-
-## Choosing the execution provider
-
-`AiSessionOptions` carries the device (Auto, CPU, CUDA, MIGraphX, ROCm or Vulkan), the GPU index,
-the CPU thread count and a graph optimisation level. `fromPreferences()` fills in the first three,
-and the environment variable `NATRON_AI_DEVICE` overrides the device. The optimisation level is the
-caller's, as in darktable: the node passes it to `fromPreferences()`, and neither the manifest nor
-`config.json` carries one. A node opening a registry model builds its options with
-`AiSessionOptions::forModel(entry, path, optimisation)`, which adds the ncnn package's precision
-flags, the UUID of the GPU Natron computes on, and `cpuModelPath`, the installed ONNX file of the
-same model, which `aiOnnxCounterpart()` finds.
+`AiSessionOptions` carries the device (Auto, CPU or Vulkan), the GPU index and the CPU thread
+count. `fromPreferences()` fills them in, and the environment variable `NATRON_AI_DEVICE` (`auto`,
+`cpu` or `vulkan`) overrides the device. A stored device that is none of these reads as Auto. A node
+opening a registry model builds its options with `AiSessionOptions::forModel(entry, path)`, which
+adds the ncnn package's precision flags, the UUID of the GPU Natron computes on, and
+`cpuModelPath`, the installed ONNX file of the same model, which `aiOnnxCounterpart()` finds.
 
 ## Choosing the engine
 
 `InferenceSession::formatFor(entry, options)` picks the format a model runs in, and
-`InferenceBackend::forModel(path, options)` the backend for the file of that format:
+`InferenceBackend::forModel(path)` the backend for the file of that format:
 
 | Device | The model has an ncnn package and ncnn finds a GPU for the device | Otherwise |
 | --- | --- | --- |
 | Auto | ncnn with Vulkan on the GPU Natron computes on | ONNX with OpenVINO |
 | CPU | (never) | ONNX with OpenVINO |
 | Vulkan | ncnn with Vulkan on the Vulkan device at the GPU index | ONNX with OpenVINO |
-| CUDA, MIGraphX, ROCm | ncnn with Vulkan on that vendor's GPU at the GPU index | ONNX with ONNX Runtime on that EP |
 
 Auto finds no GPU when GPU compute is off in Preferences or Natron's GPU is not a hardware Vulkan
 device. With AI disabled, or without an ncnn package, a model runs in ONNX. When the Vulkan open
 fails or no GPU is free, `NcnnBackend` throws `AiGpuUnavailable` for options with a `cpuModelPath`,
 and `InferenceSession::open` opens that ONNX file with OpenVINO instead, under the CPU options
-(`cpuModelOptions()`), caching the result under both keys. A model whose smallest tile still runs out
-of memory on a GPU reopens the same way, so even an ONNX Runtime GPU session falls back to OpenVINO.
+(`cpuModelOptions()`), caching the result under both keys. A model whose smallest tile still runs
+out of memory on a GPU reopens the same way. A model that ships only as ONNX, such as the SEA-RAFT
+flow model, runs with OpenVINO on the CPU whatever the device.
 
-ONNX Runtime only receives CUDA, MIGraphX and ROCm. `OrtLoader::providerOrder()` turns the
-requested device into a list of EPs to try, and the list always ends with the CPU:
-
-- **Auto** tries CUDA, then MIGraphX, then ROCm, then the CPU. It skips any EP the library lacks.
-- **A named device the library lacks** falls back to the CPU, with a one-time warning that names
-  the missing EP.
-- **An EP that is present but fails to open the model** moves on to the next EP. A typical case is
-  a CUDA build installed on a machine without cuDNN or a matching driver. The failure is logged.
-  Only a failure on the CPU becomes an error.
-
-EPs are attached without ORT's provider option structs (`OrtCUDAProviderOptions`,
-`OrtROCMProviderOptions`, `OrtMIGraphXProviderOptions`), because a library older than Natron's
-headers may lay them out differently. Only calls already in OrtApi version
-`OrtLoader::kMinimumApiVersion` (18) are used:
-
-- **CUDA:** `CreateCUDAProviderOptions`, then `UpdateCUDAProviderOptions` with `device_id`, then
-  `SessionOptionsAppendExecutionProvider_CUDA_V2`.
-- **ROCm:** `CreateROCMProviderOptions`, then `UpdateROCMProviderOptions` with `device_id`, then
-  `SessionOptionsAppendExecutionProvider_ROCM`. The library allocates and fills the struct itself,
-  so Natron never reads or writes its fields.
-- **MIGraphX:** the key/value `SessionOptionsAppendExecutionProvider("MIGraphX", device_id)`. If the
-  library's generic append doesn't know MIGraphX, Natron falls back to the exported
-  `OrtSessionOptionsAppendExecutionProvider_MIGraphX(options, device_id)`. That function leaves every
-  other option at the library's default.
-
-`session->device()` reports the EP the session actually runs on.
+`session->device()` reports the device the session actually runs on.
 
 ## Sessions and the cache
 
@@ -137,10 +78,10 @@ keyed by:
 
 - the model's path and modification time
 - the full options
-- the backend instance (`InferenceBackend::process()` returns the same one while its library stays
-  loaded)
+- the backend instance (`InferenceBackend::ncnn()` and `InferenceBackend::openvino()` return the
+  same one while "AI Enabled" stays on)
 
-So rewriting a model on disk, or changing the device, threads or optimisation level, opens a new
+So rewriting a model on disk, or changing the device or threads, opens a new
 session. The cache keeps the `kCacheCapacity` most recently used sessions. A session that is evicted
 lives on for as long as a caller still holds it. If several threads open the same key at once,
 exactly one session is created.
@@ -158,7 +99,7 @@ device:
 
 - **A GPU** allows one run at a time.
 - **The CPU** shares its cores. Each run reserves as many cores as its session's thread count, or
-  every core when threads is 0, since ORT then takes them all. A run waits while it would push the
+  every core when threads is 0, since the engines then take them all. A run waits while it would push the
   reservations past the core count, unless nothing else is running. With one thread count in use,
   that is `max(1, cores / threads)` runs at once.
 
@@ -191,16 +132,15 @@ must be padded to, the output scale and the channel counts.
 
 ## Abort and running out of memory
 
-- **Abort.** `abort` is checked before each run, and before each tile in `runTiled()`. While a run
-  is in progress, a watcher polls it every 20 ms and calls ORT's `RunOptionsSetTerminate`, which
-  stops even a long run within a fraction of a second. OpenVINO runs are started asynchronously
-  and polled every 5 ms; on abort the request is cancelled, which OpenVINO honours between graph
-  nodes only. A node always runs to its end, so the delay is the longest node on one tile, and a
-  `Loop` node, whose whole body counts as one node, is not stopped until it ends. An aborted run
-  throws `AiAborted`.
+- **Abort.** `abort` is checked before each run, and before each tile in `runTiled()`. OpenVINO
+  runs are started asynchronously and polled every 5 ms; on abort the request is cancelled, which
+  OpenVINO honours between graph nodes only. A node always runs to its end, so the delay is the
+  longest node on one tile, and a `Loop` node, whose whole body counts as one node, is not stopped
+  until it ends. ncnn has no hook inside a forward pass, so it sees an abort only between the
+  extractions of whole outputs. An aborted run throws `AiAborted`.
   `runTiled()` never calls `unpack` after an abort or failure, so a partial result can never reach
   a node's output or the cache.
-- **Out of memory.** ORT failure messages that describe the device or host running out of memory
+- **Out of memory.** Failure messages that describe the device or host running out of memory
   (`isOutOfMemoryMessage()`) throw `AiOutOfMemory`. `runTiled()` recovers in up to three steps:
   1. It restarts the whole pass once with half the tile edge. Fixed-size models skip this step.
   2. If the session is on a GPU, it reopens the model on the CPU and runs again.
@@ -236,7 +176,7 @@ the format the model runs in, which `InferenceSession::formatFor()` picks under 
 
 A package's `files` are of its format, and `modelFilesProblem()` refuses anything else:
 
-- **ONNX**: `.onnx` files, run by OpenVINO or ONNX Runtime. A package may hold several (a SAM encoder and
+- **ONNX**: `.onnx` files, run by OpenVINO. A package may hold several (a SAM encoder and
   decoder), listed in the order the node expects.
 - **ncnn**: `.ncnn.param` and `.ncnn.bin` pairs, run by `NcnnBackend`. Each `.ncnn.param` is listed
   before the `.ncnn.bin` of its stem, and a pair with either half missing is refused.
@@ -245,7 +185,7 @@ Either format may also list data files, a `.bin` that is not an `.ncnn.bin` (`is
 SAM's `prompt_encoder.bin`, which `config.json`'s `prompt_encoder` attribute names. They count
 towards installed, but no session opens them and `resolve()` does not return them.
 
-`InferenceBackend::forModel()` picks the backend from the path and the device, so the path a node
+`InferenceBackend::forModel()` picks the backend from the path alone, so the path a node
 passes to `InferenceSession::open` decides the engine family. `ModelRegistry::resolve()` returns, in `files`, only what is
 opened: each `.onnx`, and for an ncnn model its `.ncnn.param`; the `.bin` beside it is not listed
 but must exist for the model to count as installed. A node takes `files.front()` as before.
@@ -363,7 +303,7 @@ exist, and its viewer knobs are left out of the render hash. Picking the tool ma
 are not installed and follows downloads from then on; a saved project keeps its model either way.
 The segmenter is made on the first prompt. Putting the tool down stops any encoding and frees the
 prompts, the segmenter, its encodings and the masks, so picking it again encodes the Source again.
-The ONNX Runtime sessions themselves may stay in the process-wide session cache
+The inference sessions themselves may stay in the process-wide session cache
 (`InferenceSession`). Closing the project or deleting the node aborts an encoding in progress,
 including the render of the Source, and waits for its thread to let go of the node graph.
 It renders the Source on a worker thread at full resolution, then area-averages it, still scene
@@ -389,16 +329,17 @@ bilinear resize of an 8K plate would. Below 2K the mask's edge follows a coarser
 
 ## Testing
 
-`Tests/Ai` runs these classes against the real ORT that `fetch-assets.sh` unpacks into the build
-tree (`NATRON_TESTS_ONNXRUNTIME_DIR`). The tests use the tiny models in `Tests/fixtures/ai`, which
+`Tests/Ai` runs these classes against the real ncnn and OpenVINO, with Vulkan through whatever
+device the Vulkan loader finds (lavapipe in CI). The tests use the tiny models in `Tests/fixtures/ai`, which
 `tools/ai/make-test-models.py` generates. The downloader tests install `identity.dtmodel`, which
 `tools/ai/make-test-dtmodel.py` packs, through a `file://` URL in a manifest they write, so they never
 touch the network. The HTTP error test serves a 404 from a local `QTcpServer`, and the TLS test
 asserts the tree's Qt has a working OpenSSL backend.
 
-`InferenceSession::setFailureInjectorForTesting()` makes chosen runs fail with a given ORT message.
+`InferenceSession::setFailureInjectorForTesting()` makes chosen runs fail with a given engine message.
 With it, the tests drive the out-of-memory and error paths without a device that actually fails.
-The timing-sensitive abort test is in the serial suite `AiAbortTiming`.
+The timing-sensitive abort tests run serially: `AiAbortTiming`, and `OpenVinoBackendTest`, whose
+`AnAbortStopsARunningModelWithinOneSecond` cancels a running `slow-chain.onnx` and bounds how long it takes to stop.
 
 ## ncnn conversion and bench
 

@@ -195,18 +195,13 @@ TEST_F(NcnnBackendTest, ModelPathsAreRecognisedBySuffix)
     EXPECT_EQ("dir/model.ncnn.bin", NcnnBackend::weightsPath("dir/model.ncnn.param"));
 }
 
-TEST_F(NcnnBackendTest, ForModelRoutesNcnnDescriptionsToNcnnOnEveryDevice)
+TEST_F(NcnnBackendTest, ForModelRoutesNcnnDescriptionsToNcnn)
 {
     const std::shared_ptr<const InferenceBackend> ncnn = InferenceBackend::ncnn();
 
     ASSERT_TRUE(ncnn != nullptr);
-    EXPECT_NE(ncnn.get(), InferenceBackend::process().get());
     EXPECT_NE(ncnn.get(), InferenceBackend::openvino().get());
-    for (AiDeviceEnum device : { eAiDeviceAuto, eAiDeviceCpu, eAiDeviceCuda, eAiDeviceMigraphx, eAiDeviceRocm, eAiDeviceVulkan }) {
-        AiSessionOptions options;
-        options.device = device;
-        EXPECT_EQ(ncnn.get(), InferenceBackend::forModel(AiTest::modelPath("identity.ncnn.param"), options).get()) << (int)device;
-    }
+    EXPECT_EQ(ncnn.get(), InferenceBackend::forModel(AiTest::modelPath("identity.ncnn.param")).get());
 }
 
 TEST_F(NcnnBackendTest, ReportsItselfAndTheCpu)

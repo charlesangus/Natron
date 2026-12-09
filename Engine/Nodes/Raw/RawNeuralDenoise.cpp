@@ -884,7 +884,7 @@ RawNeuralDenoise::renderOp(const RenderActionArgs& args,
         spec.outChannels = 3;
         spec.linearBlend = true;
         try {
-            const std::shared_ptr<InferenceSession> session = InferenceSession::open(p.file, AiSessionOptions::forModel(p.entry, p.file, AiGraphOptimization::eAll));
+            const std::shared_ptr<InferenceSession> session = InferenceSession::open(p.file, AiSessionOptions::forModel(p.entry, p.file));
             // runTiled reports a session without exactly one input.
             const std::vector<int64_t> shape = (session->inputs().size() == 1) ? session->inputs().front().shape : std::vector<int64_t>();
             if ((shape.size() == 4) && (((shape[2] > 0) && (shape[2] != p.tile)) || ((shape[3] > 0) && (shape[3] != p.tile)))) {

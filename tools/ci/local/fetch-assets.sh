@@ -27,14 +27,11 @@
 #                                           the ONNX and IR frontends, linked
 #                                           against the image's oneTBB; LICENSE
 #                                           and third-party notices alongside)
-#   build/assets/onnxruntime/              (the official ONNX Runtime CPU
-#                                           release: headers for the build,
-#                                           the library for the bundle)
 #
 # A second run does no network or compile work if the plugin bundles already look
 # complete and the plugin stamp matches the pins below, and rawspeed's and
-# lensfun's, glslang's, ncnn's and OpenVINO's installs and the ONNX Runtime unpack are complete
-# and their own stamps match their pins.
+# lensfun's, glslang's, ncnn's and OpenVINO's installs are complete and their own stamps match
+# their pins.
 #
 # --- Why the plugins are BUILT here, not downloaded -----------------------
 #
@@ -303,19 +300,6 @@ OPENVINO_REPO="https://github.com/openvinotoolkit/openvino.git"
 OPENVINO_REF="f36b4c17f38cabca6d928606a1a0c996698fa5eb"
 OPENVINO_TBB_VERSION="2023.1.0"
 
-# ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
-# Linux x64 CPU build), downloaded prebuilt and checked against the sha256
-# below. Natron never links it: Engine/Ai includes onnxruntime_c_api.h and
-# dlopen()s the library at run time, so the bundled CPU build and a GPU build
-# the user installs later are interchangeable. Its newest glibc symbol is
-# GLIBC_2.28 and its newest libstdc++ symbol GLIBCXX_3.4.22, both within the
-# EL9 baseline. The .nupkg is a zip: headers under build/native/include,
-# runtimes/linux-x64/native/libonnxruntime.so, and LICENSE and
-# ThirdPartyNotices.txt at the top level.
-ONNXRUNTIME_VERSION="1.31.1"
-ONNXRUNTIME_SHA256="6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a"
-ONNXRUNTIME_URL="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
-
 PLUGINS_TARGET="${ASSETS_DIR}/Plugins"
 PLUGINS_SRC_DIR="${ASSETS_DIR}/plugin-src"
 DEPS_PREFIX="${PLUGINS_SRC_DIR}/deps-install"
@@ -346,10 +330,6 @@ NCNN_WANT="ncnn=${NCNN_REF} recipe=2 glslang=${GLSLANG_VERSION}"
 OPENVINO_PREFIX="${ASSETS_DIR}/openvino"
 OPENVINO_STAMP="${OPENVINO_PREFIX}/.natron-openvino-pin"
 OPENVINO_WANT="openvino=${OPENVINO_REF} recipe=1 tbb=${OPENVINO_TBB_VERSION}"
-
-ONNXRUNTIME_PREFIX="${ASSETS_DIR}/onnxruntime"
-ONNXRUNTIME_STAMP="${ONNXRUNTIME_PREFIX}/.natron-onnxruntime-pin"
-ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256}"
 
 if [[ "${CHECK_PINS}" -eq 1 ]]; then
     pins_ok=1
@@ -387,12 +367,6 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
         echo "fetch-assets.sh: ${OPENVINO_PREFIX} was not built at the pinned ref." >&2
         echo "  built:  $(cat "${OPENVINO_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
         echo "  pinned: ${OPENVINO_WANT}" >&2
-        pins_ok=0
-    fi
-    if [ ! -f "${ONNXRUNTIME_STAMP}" ] || [ "$(cat "${ONNXRUNTIME_STAMP}")" != "${ONNXRUNTIME_WANT}" ]; then
-        echo "fetch-assets.sh: ${ONNXRUNTIME_PREFIX} was not unpacked at the pinned version." >&2
-        echo "  unpacked: $(cat "${ONNXRUNTIME_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
-        echo "  pinned:   ${ONNXRUNTIME_WANT}" >&2
         pins_ok=0
     fi
     if [[ "${pins_ok}" -eq 1 ]]; then
@@ -1237,65 +1211,6 @@ else
     # whose disk is already tight, and nothing reads them after the install.
     rm -rf "${OPENVINO_BUILD}" "${OPENVINO_SRC}"
     echo "[openvino] done -> ${OPENVINO_PREFIX}"
-fi
-
-# ---------------------------------------------------------------------------
-# ONNX Runtime (the official CPU NuGet package, rearranged into lib/ + include/)
-# ---------------------------------------------------------------------------
-ONNXRUNTIME_LIB="${ONNXRUNTIME_PREFIX}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
-ONNXRUNTIME_HEADER="${ONNXRUNTIME_PREFIX}/include/onnxruntime_c_api.h"
-
-# unzip is not guaranteed in the image; python3 already is.
-zip_extract() {
-    if command -v unzip > /dev/null 2>&1; then unzip -q -o "$1" -d "$2"; else python3 -I -m zipfile -e "$1" "$2"; fi
-}
-
-if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXRUNTIME_WANT}" ] \
-    && [ -f "${ONNXRUNTIME_LIB}" ] && [ -f "${ONNXRUNTIME_HEADER}" ]; then
-    echo "[onnxruntime] already unpacked at the pinned version -- skipping."
-    echo "[onnxruntime]   ${ONNXRUNTIME_WANT}"
-else
-    echo "[onnxruntime] downloading ONNX Runtime ${ONNXRUNTIME_VERSION}..."
-    ONNXRUNTIME_STAGE="${ONNXRUNTIME_PREFIX}.partial"
-    ONNXRUNTIME_PKG="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.nupkg"
-    ONNXRUNTIME_PKG_TMP="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.unpack"
-    rm -rf "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PKG_TMP}"
-    curl -fsSL --retry 3 -o "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_URL}"
-    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_PKG}" | sha256sum -c --quiet -; then
-        echo "[onnxruntime] ERROR: ${ONNXRUNTIME_URL} does not match the pinned sha256" >&2
-        rm -f "${ONNXRUNTIME_PKG}"
-        exit 1
-    fi
-    mkdir -p "${ONNXRUNTIME_PKG_TMP}" "${ONNXRUNTIME_STAGE}/include" "${ONNXRUNTIME_STAGE}/lib"
-    zip_extract "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_PKG_TMP}"
-    rm -f "${ONNXRUNTIME_PKG}"
-    ORT_SRC_LIB="${ONNXRUNTIME_PKG_TMP}/runtimes/linux-x64/native/libonnxruntime.so"
-    ORT_SRC_INCLUDE="${ONNXRUNTIME_PKG_TMP}/build/native/include"
-    if [ ! -f "${ORT_SRC_LIB}" ]; then
-        echo "[onnxruntime] ERROR: the NuGet package has no runtimes/linux-x64/native/libonnxruntime.so" >&2
-        exit 1
-    fi
-    if [ ! -f "${ORT_SRC_INCLUDE}/onnxruntime_c_api.h" ]; then
-        echo "[onnxruntime] ERROR: the NuGet package has no build/native/include/onnxruntime_c_api.h" >&2
-        exit 1
-    fi
-    cp "${ORT_SRC_INCLUDE}"/*.h "${ONNXRUNTIME_STAGE}/include/"
-    cp "${ORT_SRC_LIB}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
-    ln -s "libonnxruntime.so.${ONNXRUNTIME_VERSION}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.1"
-    ln -s "libonnxruntime.so.1" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so"
-    for f in LICENSE ThirdPartyNotices.txt; do
-        if [ ! -f "${ONNXRUNTIME_PKG_TMP}/${f}" ]; then
-            echo "[onnxruntime] ERROR: the NuGet package has no ${f}" >&2
-            exit 1
-        fi
-    done
-    cp "${ONNXRUNTIME_PKG_TMP}/LICENSE" "${ONNXRUNTIME_STAGE}/LICENSE"
-    cp "${ONNXRUNTIME_PKG_TMP}/ThirdPartyNotices.txt" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"
-    rm -rf "${ONNXRUNTIME_PKG_TMP}"
-    echo "${ONNXRUNTIME_WANT}" > "${ONNXRUNTIME_STAGE}/.natron-onnxruntime-pin"
-    rm -rf "${ONNXRUNTIME_PREFIX}"
-    mv "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PREFIX}"
-    echo "[onnxruntime] done -> ${ONNXRUNTIME_PREFIX}"
 fi
 
 # ---------------------------------------------------------------------------

@@ -44,7 +44,6 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/CLArgs.h"
-#include "Global/ThirdPartyTelemetry.h"
 
 NATRON_NAMESPACE_USING
 
@@ -57,37 +56,36 @@ extern "C" {
 #else
     int main(int argc, char *argv[])
 #endif
-{
-    disableThirdPartyTelemetry();
+    {
 #ifdef DEBUG
-    boost_adaptbx::floating_point::exception_trapping trap(boost_adaptbx::floating_point::exception_trapping::division_by_zero |
-                                                           //boost_adaptbx::floating_point::exception_trapping::invalid | // crashes on macOS
-                                                           boost_adaptbx::floating_point::exception_trapping::overflow);
+        boost_adaptbx::floating_point::exception_trapping trap(boost_adaptbx::floating_point::exception_trapping::division_by_zero |
+                                                               // boost_adaptbx::floating_point::exception_trapping::invalid | // crashes on macOS
+                                                               boost_adaptbx::floating_point::exception_trapping::overflow);
 #endif
 #if defined(Q_OS_UNIX) && defined(RLIMIT_NOFILE)
-    /*
-     Avoid 'Too many open files' on Unix.
+        /*
+         Avoid 'Too many open files' on Unix.
 
-     Increase the number of file descriptors that the process can open to the maximum allowed.
-     - By default, Mac OS X only allows 256 file descriptors, which can easily be reached.
-     - On Linux, the default limit is usually 1024.
-     
-     Note that due to a bug in stdio on OS X, the limit on the number of files opened using fopen()
-     cannot be changed after the first call to stdio (e.g. printf() or fopen()).
-     Consequently, this has to be the first thing to do in main().
-     */
-    struct rlimit rl;
-    if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
-        if (rl.rlim_max > rl.rlim_cur) {
-            rl.rlim_cur = rl.rlim_max;
-            if (setrlimit(RLIMIT_NOFILE, &rl) != 0) {
-#             if defined(__APPLE__) && defined(OPEN_MAX)
-                // On Mac OS X, setrlimit(RLIMIT_NOFILE, &rl) fails to set
-                // rlim_cur above OPEN_MAX even if rlim_max > OPEN_MAX.
-                if (rl.rlim_cur > OPEN_MAX) {
-                    rl.rlim_cur = OPEN_MAX;
-                    setrlimit(RLIMIT_NOFILE, &rl);
-                }
+         Increase the number of file descriptors that the process can open to the maximum allowed.
+         - By default, Mac OS X only allows 256 file descriptors, which can easily be reached.
+         - On Linux, the default limit is usually 1024.
+
+         Note that due to a bug in stdio on OS X, the limit on the number of files opened using fopen()
+         cannot be changed after the first call to stdio (e.g. printf() or fopen()).
+         Consequently, this has to be the first thing to do in main().
+         */
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+            if (rl.rlim_max > rl.rlim_cur) {
+                rl.rlim_cur = rl.rlim_max;
+                if (setrlimit(RLIMIT_NOFILE, &rl) != 0) {
+#if defined(__APPLE__) && defined(OPEN_MAX)
+                    // On Mac OS X, setrlimit(RLIMIT_NOFILE, &rl) fails to set
+                    // rlim_cur above OPEN_MAX even if rlim_max > OPEN_MAX.
+                    if (rl.rlim_cur > OPEN_MAX) {
+                        rl.rlim_cur = OPEN_MAX;
+                        setrlimit(RLIMIT_NOFILE, &rl);
+                    }
 #             endif
             }
         }
@@ -109,7 +107,7 @@ extern "C" {
 #ifdef Q_OS_WIN
         const bool loaded = manager.loadW(argc, argv, args);
 #else
-        const bool loaded = manager.load(argc, argv, args);
+            const bool loaded = manager.load(argc, argv, args);
 #endif
         // Not manager.getTopLevelInstance()->hasRenderFailed(): a background-autorun
         // AppInstance is quit and destroyed inside load() itself, before this point, so
@@ -117,7 +115,7 @@ extern "C" {
         rc = (!loaded || manager.hasRenderFailed()) ? 1 : 0;
     }
     AppManager::exitWithoutLibraryDestructors(rc);
-} //main
+    } // main
 #ifdef Q_OS_WIN
 } // extern "C"
 #endif

@@ -226,7 +226,6 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-            build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
       - name: Fetch test assets
@@ -445,7 +444,7 @@ jobs:
           submodules: recursive
           lfs: false
 
-      # The bundle ships the OFX plugins and ONNX Runtime that fetch-assets.sh puts under
+      # The bundle ships the OFX plugins that fetch-assets.sh puts under
       # build/assets; the build job saved the entry, so fetch-assets.sh is a stamp check.
       - name: Restore test assets
         uses: actions/cache/restore@v6.1.0
@@ -458,7 +457,6 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-            build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
       - name: Fetch test assets
@@ -601,7 +599,6 @@ jobs:
             build/assets/glslang
             build/assets/ncnn
             build/assets/openvino
-            build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
       - name: Fetch test assets

@@ -38,10 +38,8 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_ON(deprecated)
 
 #include "Engine/Ai/InferenceBackend.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
-#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Settings.h"
 #include "Tests/Ai/AiTestSupport.h"
@@ -50,7 +48,7 @@ NATRON_NAMESPACE_USING
 
 namespace {
 
-const char* const kAiKnobNames[] = { "aiEnabled", "aiDevice", "aiGpuIndex", "aiThreads", "aiOrtLibraryPath" };
+const char* const kAiKnobNames[] = { "aiEnabled", "aiDevice", "aiGpuIndex", "aiThreads" };
 const char* const kDeviceEnv = "NATRON_AI_DEVICE";
 
 KnobPagePtr
@@ -96,7 +94,6 @@ public:
         settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValue(0);
         settings->getKnobByNameAndType<KnobInt>("aiGpuIndex")->setValue(0);
         settings->getKnobByNameAndType<KnobInt>("aiThreads")->setValue(0);
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string());
         settings->setSaveSettings(_saveSettings);
     }
 
@@ -120,7 +117,7 @@ TEST(AiSettings, AiPageHoldsTheAiKnobs)
     for (const KnobIPtr& child : page->getChildren()) {
         children.push_back(child->getName());
     }
-    const std::vector<std::string> expected { "aiEnabled", "aiDevice", "aiGpuIndex", "aiThreads", "aiOrtLibraryPath", "aiDetectedProviders", "aiDefaultModels" };
+    const std::vector<std::string> expected { "aiEnabled", "aiDevice", "aiGpuIndex", "aiThreads", "aiDetectedProviders", "aiDefaultModels" };
     EXPECT_EQ(expected, children);
 
     KnobStringPtr detected = appPTR->getCurrentSettings()->getKnobByNameAndType<KnobString>("aiDetectedProviders");
@@ -138,7 +135,6 @@ TEST(AiSettings, DefaultsAreOffAutoAndZero)
     EXPECT_EQ(eAiDeviceAuto, settings->getAiDevice());
     EXPECT_EQ(0, settings->getAiGpuIndex());
     EXPECT_EQ(0, settings->getAiThreads());
-    EXPECT_EQ(std::string(), settings->getAiOrtLibraryPath());
 
     KnobChoicePtr device = settings->getKnobByNameAndType<KnobChoice>("aiDevice");
     ASSERT_NE(device, nullptr);
@@ -146,7 +142,7 @@ TEST(AiSettings, DefaultsAreOffAutoAndZero)
     for (const ChoiceOption& entry : device->getEntries_mt_safe()) {
         ids.push_back(entry.id);
     }
-    const std::vector<std::string> expected { "auto", "cpu", "cuda", "migraphx", "rocm", "vulkan" };
+    const std::vector<std::string> expected { "auto", "cpu", "vulkan" };
     EXPECT_EQ(expected, ids);
 }
 
@@ -156,35 +152,25 @@ TEST(AiSettings, DisabledAiLoadsNothingAndSaysSo)
     SettingsPtr settings = appPTR->getCurrentSettings();
 
     ASSERT_FALSE(settings->isAiEnabled());
-    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
-    EXPECT_FALSE(backend->available());
-    EXPECT_EQ(std::string(), backend->name());
-    EXPECT_TRUE(backend->detectedProviders().empty());
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::ncnn(), InferenceBackend::openvino() }) {
+        EXPECT_FALSE(backend->available());
+        EXPECT_EQ(std::string(), backend->name());
+        EXPECT_TRUE(backend->detectedProviders().empty());
+    }
 
     settings->refreshAiDetectedProviders();
     EXPECT_EQ(std::string(InferenceBackend::disabledReason()), settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());
 }
 
-TEST(AiSettings, EnabledAiListsEveryProviderTheLibraryReports)
+TEST(AiSettings, EnabledAiListsEveryProviderTheLibrariesReport)
 {
     AiSettingsRestorer restore;
     SettingsPtr settings = appPTR->getCurrentSettings();
-    const std::shared_ptr<const OrtLoader>& ort = AiTest::loader();
-    ASSERT_TRUE(ort->available()) << ort->unavailableReason();
 
-    settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(AiTest::ortDir());
     settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
-    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
-    ASSERT_TRUE(backend->available()) << backend->unavailableReason();
-    EXPECT_EQ(ort->providers(), backend->detectedProviders());
-
-    std::string expected = "ONNX Runtime " + ort->versionString() + ": ";
-    for (std::size_t i = 0; i < ort->providers().size(); ++i) {
-        expected += (i == 0 ? "" : ", ") + ort->providers()[i];
-    }
     const std::shared_ptr<const InferenceBackend> ncnn = InferenceBackend::ncnn();
     ASSERT_TRUE(ncnn->available()) << ncnn->unavailableReason();
-    expected += "\n" + ncnn->name() + ": ";
+    std::string expected = ncnn->name() + ": ";
     const std::vector<std::string> ncnnProviders = ncnn->detectedProviders();
     for (std::size_t i = 0; i < ncnnProviders.size(); ++i) {
         expected += (i == 0 ? "" : ", ") + ncnnProviders[i];
@@ -205,11 +191,12 @@ TEST(AiSettings, DisabledAiMakesTheBackendUnavailable)
     AiSettingsRestorer restore;
 
     ASSERT_FALSE(appPTR->getCurrentSettings()->isAiEnabled());
-    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
-    ASSERT_TRUE(backend != nullptr);
-    EXPECT_FALSE(backend->available());
-    EXPECT_EQ(std::string(InferenceBackend::disabledReason()), backend->unavailableReason());
-    EXPECT_TRUE(backend->devices().empty());
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::ncnn(), InferenceBackend::openvino() }) {
+        ASSERT_TRUE(backend != nullptr);
+        EXPECT_FALSE(backend->available());
+        EXPECT_EQ(std::string(InferenceBackend::disabledReason()), backend->unavailableReason());
+        EXPECT_TRUE(backend->devices().empty());
+    }
     try {
         InferenceSession::open("no-such-model.onnx", AiSessionOptions());
         FAIL() << "open() succeeded with AI disabled";
@@ -220,43 +207,48 @@ TEST(AiSettings, DisabledAiMakesTheBackendUnavailable)
 
 TEST(AiSettings, EnvironmentOverridesTheDeviceChoice)
 {
-    EXPECT_EQ(eAiDeviceCuda, Settings::resolveAiDevice(eAiDeviceAuto, "cuda"));
-    EXPECT_EQ(eAiDeviceMigraphx, Settings::resolveAiDevice(eAiDeviceCpu, "MIGraphX"));
-    EXPECT_EQ(eAiDeviceAuto, Settings::resolveAiDevice(eAiDeviceRocm, "auto"));
-    EXPECT_EQ(eAiDeviceAuto, Settings::resolveAiDevice(eAiDeviceAuto, "OPENVINO"));
-    EXPECT_EQ(eAiDeviceAuto, Settings::resolveAiDevice(eAiDeviceAuto, "openvino"));
-    EXPECT_EQ(eAiDeviceRocm, Settings::resolveAiDevice(eAiDeviceRocm, nullptr));
+    EXPECT_EQ(eAiDeviceVulkan, Settings::resolveAiDevice(eAiDeviceAuto, "vulkan"));
+    EXPECT_EQ(eAiDeviceVulkan, Settings::resolveAiDevice(eAiDeviceCpu, "Vulkan"));
+    EXPECT_EQ(eAiDeviceAuto, Settings::resolveAiDevice(eAiDeviceVulkan, "auto"));
+    EXPECT_EQ(eAiDeviceCpu, Settings::resolveAiDevice(eAiDeviceAuto, "CPU"));
+    EXPECT_EQ(eAiDeviceVulkan, Settings::resolveAiDevice(eAiDeviceVulkan, nullptr));
     // A value that names no entry leaves the setting in force.
-    EXPECT_EQ(eAiDeviceCpu, Settings::resolveAiDevice(eAiDeviceCpu, "tensorrt"));
+    EXPECT_EQ(eAiDeviceCpu, Settings::resolveAiDevice(eAiDeviceCpu, "cuda"));
+    EXPECT_EQ(eAiDeviceCpu, Settings::resolveAiDevice(eAiDeviceCpu, "openvino"));
     EXPECT_EQ(eAiDeviceCpu, Settings::resolveAiDevice(eAiDeviceCpu, ""));
+    // A setting outside the menu reads as Auto.
+    EXPECT_EQ(eAiDeviceAuto, Settings::resolveAiDevice((AiDeviceEnum)(eAiDeviceVulkan + 1), nullptr));
 
     AiSettingsRestorer restore;
     SettingsPtr settings = appPTR->getCurrentSettings();
-    settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValue((int)eAiDeviceCuda);
-    EXPECT_EQ(eAiDeviceCuda, settings->getAiDevice());
+    settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValue((int)eAiDeviceVulkan);
+    EXPECT_EQ(eAiDeviceVulkan, settings->getAiDevice());
     qputenv(kDeviceEnv, QByteArray("cpu"));
     EXPECT_EQ(eAiDeviceCpu, settings->getAiDevice());
     qputenv(kDeviceEnv, QByteArray("bogus"));
-    EXPECT_EQ(eAiDeviceCuda, settings->getAiDevice());
+    EXPECT_EQ(eAiDeviceVulkan, settings->getAiDevice());
 }
 
-TEST(AiSettings, AnOpenvinoDeviceReadsAsAuto)
+TEST(AiSettings, AnUnknownStoredDeviceReadsAsAuto)
 {
     AiSettingsRestorer restore;
     SettingsPtr settings = appPTR->getCurrentSettings();
     KnobChoicePtr device = settings->getKnobByNameAndType<KnobChoice>("aiDevice");
     ASSERT_NE(device, nullptr);
 
-    {
-        QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
-        saved.setValue(QString::fromUtf8("aiDevice"), QString::fromUtf8("openvino"));
-    }
-    device->setValue((int)eAiDeviceAuto);
-    settings->restoreKnobsFromSettings(std::vector<KnobI*> { device.get() });
-    EXPECT_EQ(eAiDeviceAuto, settings->getAiDevice());
+    for (const char* stored : { "openvino", "cuda", "migraphx", "rocm" }) {
+        {
+            QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+            saved.setValue(QString::fromUtf8("aiDevice"), QString::fromUtf8(stored));
+        }
+        device->setValue((int)eAiDeviceVulkan);
+        settings->restoreKnobsFromSettings(std::vector<KnobI*> { device.get() });
+        EXPECT_EQ(eAiDeviceAuto, settings->getAiDevice()) << stored;
 
-    qputenv(kDeviceEnv, QByteArray("openvino"));
-    EXPECT_EQ(eAiDeviceAuto, settings->getAiDevice());
+        qputenv(kDeviceEnv, QByteArray(stored));
+        EXPECT_EQ(eAiDeviceAuto, settings->getAiDevice()) << stored;
+        qunsetenv(kDeviceEnv);
+    }
 }
 
 TEST(AiSettings, ValuesSurviveASaveAndRestore)
@@ -269,37 +261,30 @@ TEST(AiSettings, ValuesSurviveASaveAndRestore)
     KnobChoicePtr device = settings->getKnobByNameAndType<KnobChoice>("aiDevice");
     KnobIntPtr gpuIndex = settings->getKnobByNameAndType<KnobInt>("aiGpuIndex");
     KnobIntPtr threads = settings->getKnobByNameAndType<KnobInt>("aiThreads");
-    KnobPathPtr libraryPath = settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath");
     ASSERT_NE(enabled, nullptr);
     ASSERT_NE(device, nullptr);
     ASSERT_NE(gpuIndex, nullptr);
     ASSERT_NE(threads, nullptr);
-    ASSERT_NE(libraryPath, nullptr);
-    const std::vector<KnobI*> knobs { enabled.get(), device.get(), gpuIndex.get(), threads.get(), libraryPath.get() };
+    const std::vector<KnobI*> knobs { enabled.get(), device.get(), gpuIndex.get(), threads.get() };
 
-    // A library path that does not exist, so enabling AI here loads nothing.
-    const std::string bogus = "/nonexistent/natron-ai-settings-test/onnxruntime";
-    libraryPath->setValue(bogus);
     enabled->setValue(true);
-    device->setValue((int)eAiDeviceMigraphx);
+    device->setValue((int)eAiDeviceVulkan);
     gpuIndex->setValue(2);
     threads->setValue(6);
     settings->saveSettings(knobs, false, false);
     {
         QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
-        EXPECT_EQ(QString::fromUtf8("migraphx"), saved.value(QString::fromUtf8("aiDevice")).toString()) << "choices save by id";
+        EXPECT_EQ(QString::fromUtf8("vulkan"), saved.value(QString::fromUtf8("aiDevice")).toString()) << "choices save by id";
     }
 
     enabled->setValue(false);
     device->setValue(0);
     gpuIndex->setValue(0);
     threads->setValue(0);
-    libraryPath->setValue(std::string());
     settings->restoreKnobsFromSettings(knobs);
 
     EXPECT_TRUE(settings->isAiEnabled());
-    EXPECT_EQ(eAiDeviceMigraphx, settings->getAiDevice());
+    EXPECT_EQ(eAiDeviceVulkan, settings->getAiDevice());
     EXPECT_EQ(2, settings->getAiGpuIndex());
     EXPECT_EQ(6, settings->getAiThreads());
-    EXPECT_EQ(bogus, settings->getAiOrtLibraryPath());
 }

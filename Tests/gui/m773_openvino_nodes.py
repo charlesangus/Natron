@@ -6,7 +6,7 @@ names OpenVINO.
 Each node downloads its model through the node's Download Model button (the real downloader, from
 the manifest's URLs: both the ONNX and the ncnn package of a model), then renders a small input
 through a float Write. The output must be finite, not all zero and not flat. The error log must show
-no ONNX Runtime or OpenVINO failure.
+no OpenVINO failure.
 
 Cancel: a viewer render of NeuralUpscale on a large input is stopped by an invalidating change (the
 node's disable switch), and the process must stop computing within CANCEL_IDLE_S. Python cannot ask
@@ -284,14 +284,13 @@ try:
         found = []
         for line in text.splitlines():
             low = line.lower()
-            if ("openvino" in low or "onnx runtime" in low or "onnxruntime" in low or re.search(r"\bort\b", low)) \
-                    and any(word in low for word in FAILURE_WORDS):
+            if "openvino" in low and any(word in low for word in FAILURE_WORDS):
                 found.append(line.strip())
         return found
 
     def check_error_log(label):
         failures = error_failures(error_log())
-        check(not failures, "%s: the error log has no ONNX Runtime or OpenVINO failure (%r)" % (label, failures[:3]))
+        check(not failures, "%s: the error log has no OpenVINO failure (%r)" % (label, failures[:3]))
 
     def open_prefs():
         for w in gt.widgets_of("PreferencesPanel"):

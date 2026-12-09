@@ -182,8 +182,7 @@ std::string tooManyPromptsMessage(int limit);
  * the heavy encoder runs once per image and its outputs are kept, then the light decoder turns each
  * set of prompts into a mask. Ported from darktable's src/common/ai/segmentation.c.
  *
- * The encoder runs on the device Preferences choose, the decoder always on the CPU with graph
- * optimisation disabled, as darktable does, and on the encoder's engine and in its format. Every
+ * The encoder runs on the device Preferences choose, the decoder always on the CPU, and on the encoder's engine and in its format. Every
  * method may be called from any thread; calls are serialised.
  **/
 class Segmenter {
@@ -203,7 +202,7 @@ public:
         std::string encoderPath;
         std::string decoderPath;
         AiSessionOptions encoderOptions;
-        // The CPU, with graph optimisation disabled.
+        // The CPU.
         AiSessionOptions decoderOptions;
         /**
          * @brief The decoder's installed ONNX counterpart when decoderPath is an ncnn graph, opened
@@ -215,8 +214,8 @@ public:
     /**
      * @brief The graphs among files, a model's files in the format InferenceSession::formatFor()
      * picked for entry, chosen by selectModelFiles(), each with the options
-     * AiSessionOptions::forModel() gives it: every graph optimisation for the encoder, and for the
-     * decoder the CPU with optimisation disabled. Throws AiError when either graph is missing.
+     * AiSessionOptions::forModel() gives it: the encoder's as the preferences
+     * give them, and for the decoder the CPU. Throws AiError when either graph is missing.
      **/
     static Graphs route(const AiModelEntry& entry,
                         const std::vector<std::string>& files);
@@ -282,6 +281,12 @@ public:
         return _inputSize;
     }
 
+    // The side of the square mask the decoder is fed back.
+    int prevMaskSize() const
+    {
+        return _prevMaskDim;
+    }
+
     // The sessions the graphs opened as, after any fallback to an ONNX counterpart.
     const std::shared_ptr<InferenceSession>& encoderSession() const
     {
@@ -338,7 +343,7 @@ public:
 
     void resetRefinement();
 
-    // Runs one throwaway decode so that ONNX Runtime's first-run costs land on the calling thread.
+    // Runs one throwaway decode so that the engine's first-run costs land on the calling thread.
     void warmUpDecoder();
 
     // Counters for tests and diagnostics.

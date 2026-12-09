@@ -219,17 +219,6 @@ endif()
 find_package(lensfun CONFIG REQUIRED PATHS "${NATRON_LENSFUN_ROOT}" NO_DEFAULT_PATH)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NATRON_LENSFUN_ROOT}/lib/cmake/lensfun/lensfunConfig.cmake")
 
-# ONNX Runtime is unpacked by tools/ci/local/fetch-assets.sh. Only its C API headers are used at
-# build time: Engine/Ai dlopen()s the library, which tools/release/stage-bundle.sh ships.
-set(NATRON_ONNXRUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/onnxruntime" CACHE PATH "The ONNX Runtime release fetch-assets.sh unpacks")
-if(NOT EXISTS "${NATRON_ONNXRUNTIME_ROOT}/include/onnxruntime_c_api.h")
-    message(FATAL_ERROR "ONNX Runtime is not unpacked at ${NATRON_ONNXRUNTIME_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
-endif()
-add_library(onnxruntime::headers INTERFACE IMPORTED GLOBAL)
-set_target_properties(onnxruntime::headers PROPERTIES
-    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${NATRON_ONNXRUNTIME_ROOT}/include"
-    INTERFACE_INCLUDE_DIRECTORIES "${NATRON_ONNXRUNTIME_ROOT}/include")
-
 # glslang and ncnn are built static by tools/ci/local/fetch-assets.sh, and ncnn is built against
 # that glslang, so the process holds exactly one. ncnn's config file needs the Threads target
 # defined before it is read.

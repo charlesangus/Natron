@@ -990,6 +990,15 @@ TexelPages::read(const PageKey& key,
 } // TexelPages::read
 
 bool
+TexelPages::isUnwritten(const PageKey& key) const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    const std::map<PageKey, Implementation::Entry>::const_iterator it = _imp->entries.find(key);
+
+    return (it == _imp->entries.end()) || !it->second.painted;
+}
+
+bool
 TexelPages::write(const PageKey& key,
                   const PageData& page,
                   std::string* error)

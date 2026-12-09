@@ -212,7 +212,17 @@ public:
         // than read again.
         uint64_t belowPagesReused = 0;
         uint64_t composes = 0;
+        // Pages laid on or read around a stroke that were expanded from a resident tile on the device
+        // rather than read on the host.
+        uint64_t pagesFromResident = 0;
     };
+
+    /**
+     * Whether a page neither laid on nor held may be expanded from the resident tile of its tile and
+     * plane, and the identity that tile must have been uploaded with: true only while the page still
+     * holds that tile's base, as ReadPages would read it. Called by layDabs() and compose().
+     **/
+    typedef std::function<bool(const PageKey& key, uint64_t* identity)> ResidentRead;
 
     // Whether the device can draw the depth and surface maps.
     static bool supported(const GpuDevice& device);
@@ -344,8 +354,30 @@ public:
 
     // How many pages the surface map holds.
     std::size_t surfacePages() const { return surfaceSlots_.size(); }
-    // The bytes the page and surface atlases and the compose buffers hold on the device.
+    // The bytes the page and surface atlases, the compose buffers and the resident tiles hold on the device.
     uint64_t atlasBytes() const;
+
+    // Every resident tile is a size * size tile of half RGBA, R, G, B and A per texel, rows bottom-up.
+    static uint64_t residentTileBytes(int size) { return uint64_t(size) * uint64_t(size) * 8u; }
+
+    /**
+     * Uploads `rows` rows of a resident tile from `firstRow` on, rows * size * 4 halves. Rows are
+     * uploaded in order, the first creating the tile; a tile of another identity or size is dropped
+     * first. A tile that would pass the device's budget or storage buffer range fails with
+     * VK_ERROR_OUT_OF_DEVICE_MEMORY before allocating, holding nothing. The tile is read from once
+     * its last row is uploaded.
+     **/
+    GpuStatus uploadResident(int tile, int plane, uint64_t identity, int size, int firstRow, int rows,
+                             std::span<const uint16_t> halves);
+    // Whether tile and plane's resident tile holds every row, uploaded with identity at tileSize().
+    bool residentReady(int tile, int plane, uint64_t identity) const;
+    void dropResident(int tile, int plane);
+    void dropResidents();
+    // The bytes the resident tiles hold on the device.
+    uint64_t residentBytes() const { return residentBytes_; }
+    // Which pages layDabs() and compose() expand from the resident tiles; null for none.
+    void setResidentRead(ResidentRead read);
+
     const Counters& counters() const { return counters_; }
 
 private:
@@ -384,9 +416,23 @@ private:
             VkBufferCopy region {};
         };
 
+        // Pages expanded from a resident tile, recorded after the device copies: count entries of
+        // fetchEntries from first on, each written to first and second alike.
+        struct Fetch {
+            const GpuBuffer* resident = nullptr;
+            const GpuBuffer* first = nullptr;
+            const GpuBuffer* second = nullptr;
+            uint32_t firstEntry = 0;
+            uint32_t count = 0;
+            uint32_t size = 0;
+        };
+
         std::vector<std::byte> bytes;
         std::vector<Copy> copies;
         std::vector<DeviceCopy> deviceCopies;
+        std::vector<Fetch> fetches;
+        // Per page fetched: its slot, column, row and a pad.
+        std::vector<int32_t> fetchEntries;
 
         // Zeroed room for `size` bytes, where the returned offset begins.
         VkDeviceSize reserve(std::size_t size);
@@ -404,6 +450,13 @@ private:
     GpuStatus run(const std::function<GpuStatus(GpuRecordContext&)>& record, bool wait = true);
     GpuStatus stage(const Upload& upload);
     GpuStatus recordUpload(GpuRecordContext& ctx, const Upload& upload);
+    // Whether residentRead_ lets key be expanded from a resident tile that is ready.
+    bool fromResident(const PageKey& key) const;
+    // Adds fetches of keys from their resident tiles, each into its slot of first and second.
+    void addFetches(Upload& upload, std::span<const PageKey> keys, std::span<const uint32_t> slots,
+                    const GpuBuffer* first, const GpuBuffer* second);
+    // Stages the fetch entries; called once every fetch is added, before stage().
+    GpuStatus finishFetches(Upload& upload);
     GpuStatus ensureBuffer(GpuBuffer& buffer, VkDeviceSize bytes);
     // The bytes the atlases may still grow by, negative when the device is already past its budget.
     int64_t budgetRoom() const;
@@ -505,6 +558,17 @@ private:
     // Pages of the tile under the stroke, as compose.below reads them, kPageFloats floats per slot.
     GpuBuffer below_;
     uint32_t belowCapacity_ = 0;
+    struct Resident {
+        GpuBuffer buffer;
+        uint64_t identity = 0;
+        int size = 0;
+        int rowsDone = 0;
+    };
+    std::map<std::pair<int, int>, Resident> residents_;
+    uint64_t residentBytes_ = 0;
+    GpuBuffer residentStaging_;
+    GpuBuffer fetchEntries_;
+    ResidentRead residentRead_;
     std::map<PageKey, uint32_t> belowSlots_;
     GpuBuffer composeRects_;
     GpuBuffer composePages_;

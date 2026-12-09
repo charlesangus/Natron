@@ -11,7 +11,9 @@ hidden paintIdle knob set, no open-stroke overlay and no "Updating scene" cue) a
 hidden bakeGeneration knob advanced). It then waits for the hidden paintSynced knob, set once the
 stroke's pages are read back and written into the stored textures, before reading the row, so the
 file-backed counters hold the stroke; settle_ms leaves that wait out. A stroke that settles without
-landing fails a check and the run goes on.
+landing fails a check and the run goes on. Before the first stroke the cursor hovers over the quad and the
+script waits for the hidden paintPrepared knob, set once the paint a pen-down there starts is readied; builds
+without the knob skip that wait.
 
 One JSON object per line goes to $NATRON_GUI_TEST_OUT/m819_paint_perf.jsonl: a header with the scene, texture,
 wiring and GL renderer, a baseline row (stroke -1) read before the first stroke, then one object per stroke
@@ -95,7 +97,7 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronGpuDabStrokes", "natronGpuDabFallbacks", "natronGpuDabMs", "natronGpuDabDeviceMs",
               "natronGpuDabHostMs", "natronGpuDabSubmits", "natronPaintBandDecodes", "natronGpuDabPagesRead",
               "natronGpuDabPagesUploaded", "natronGpuDabPagesReadBack", "natronGpuDabSurfaceChunks",
-              "natronGpuComposeRingPagesRead",
+              "natronGpuComposeRingPagesRead", "natronGpuPagesFromResident",
               "natronPenUpToFinalDeviceFrameMs", "natronPenUpToHostFrameMs", "natronPenUpToIdleMs",
               "natronStrokeRefreshOverlaysMs", "natronStrokeFirstPaintQueuedMs", "natronStrokeFirstPaintStartedMs",
               "natronStrokeFirstPaintSubmittedMs", "natronStrokeFirstHandOff", "natronStrokeFinalPaintQueuedMs",
@@ -181,6 +183,14 @@ try:
 
     def paint_synced():
         knob = paint.getParam("paintSynced")
+        return knob is None or bool(knob.getValue())
+
+    def has_paint_prepared():
+        # Builds before hover preparation have no paintPrepared knob; the hover wait is skipped on them.
+        return paint.getParam("paintPrepared") is not None
+
+    def paint_prepared():
+        knob = paint.getParam("paintPrepared")
         return knob is None or bool(knob.getValue())
 
     def cue_text():
@@ -413,6 +423,14 @@ try:
         v.setFocus()
         width = v.width()
         height = v.height()
+        # A user moves over the quad before the first pen-down, which readies the paint under it.
+        prepared_available = has_paint_prepared()
+        mouse(v, QEvent.MouseMove, QPoint(int(width * 0.4), int(height * 0.5)), Qt.NoButton, Qt.NoButton)
+        if prepared_available:
+            ok = yield ("until", paint_prepared, SETTLE_TIMEOUT_S)
+            require(ok, "hovering with the brush readies the paint before the first stroke")
+        else:
+            report("paintPrepared knob unavailable on this build; the hover wait is skipped")
         rows = []
         previous = baseline
         for n in range(STROKES):
@@ -454,6 +472,7 @@ try:
                 row["landed"] = bool(row["bake_generation"] > generation and isinstance(published, int)
                                      and isinstance(published_before, int) and published > published_before)
             row["paint_synced_available"] = synced_available
+            row["paint_prepared_available"] = prepared_available
             check(row["landed"], "stroke %d landed (bakeGeneration %d, was %d; natronDirectPublishCount %r, was %r)" % (
                 n, row["bake_generation"], generation, published, published_before))
             row["attributed_bytes"] = attributed_bytes(row, software_gl)

@@ -218,6 +218,12 @@ struct Context {
     std::function<void(gpu::GpuTexelPaint& paint)> laidOnDevice;
     // Called before the device paint that laidOnDevice was handed is released.
     std::function<void()> releasingDevice;
+    /**
+     * Whether a tile and plane's base is resident on the device, and with what identity, as
+     * uploadResident() put it there: the GPU then expands the base pages it reads from it instead of
+     * having them read and uploaded. Only consulted for pages nothing has written to.
+     **/
+    std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBase;
 };
 
 // What a stroke's paint()s cost on the GPU.
@@ -240,6 +246,8 @@ struct DeviceStats {
     std::uint64_t pagesJournalled = 0;
     // The pages around those painted that the device read to compose the stroke's texels.
     std::uint64_t composeAroundPagesRead = 0;
+    // The pages laid on or read around the stroke that were expanded from resident base tiles.
+    std::uint64_t pagesFromResident = 0;
     std::uint64_t surfaceChunks = 0;
     std::uint64_t meshUploads = 0;
     std::uint64_t depthMaps = 0;
@@ -460,6 +468,35 @@ bool restoreOnDevice(const Context& context, const std::vector<TexelPages::PageK
 // After context.pages were cleared: what a settled stroke left of them on context.device's device is
 // dropped unread.
 void forgetDevicePages(const Context& context);
+
+/**
+ * @brief Readies context.device for strokes on context.index seen through context.camera: its painter on
+ * the application's GPU, the meshes and the depth map. Gives way to any stroke that waits for the device,
+ * which then does what was left. False, with error empty, without a GPU that paints, once stop returns
+ * true, or after giving way.
+ **/
+bool prepareDevice(const Context& context, const std::function<bool()>& stop, std::string* error);
+
+// The most bytes of a resident base to hand uploadResidentBase() at once on context.device's GPU; 0 without one.
+std::uint64_t residentSliceBytes(const Context& context);
+
+// The device bytes of a resident base of size texels on a side.
+std::uint64_t residentBaseBytes(int size);
+
+/**
+ * @brief Uploads rows of a tile and plane's base, as half RGBA bits, rows bottom-up, to context.device's
+ * GPU, where Context::residentBase can name it once all of its rows are there. Rows go in order from 0;
+ * an identity other than that of the rows already there starts the tile over. Waits for strokes that
+ * want the device first.
+ **/
+bool uploadResidentBase(const Context& context, int tile, int plane, std::uint64_t identity, int size, int firstRow,
+                        int rows, const std::uint16_t* halves, const std::function<bool()>& stop, std::string* error);
+
+void dropResidentBases(const Context& context, const std::vector<std::pair<int, int>>& tiles);
+
+// Called, under the device's lock, when context.device's GPU drops its resident bases as it is lost or
+// torn down.
+void setResidentBasesDropped(const Context& context, std::function<void()> dropped);
 } // namespace TexelSplat
 
 NATRON_NAMESPACE_EXIT

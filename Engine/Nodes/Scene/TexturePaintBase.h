@@ -65,6 +65,7 @@
 #define kTexturePaintParamBakeGeneration "bakeGeneration"
 #define kTexturePaintParamPaintIdle "paintIdle"
 #define kTexturePaintParamPaintSynced "paintSynced"
+#define kTexturePaintParamPaintPrepared "paintPrepared"
 #define kTexturePaintParamOutputTile "outputTile"
 #define kTexturePaintParamOutputMode "outputMode"
 
@@ -98,6 +99,8 @@ struct USDTexturePaintFileStep;
 class USDTexturePaintInteract;
 struct USDTexturePaintDirect;
 struct TexturePaintPenUpSyncs;
+struct TexturePaintPrepare;
+struct TexturePaintPrepareRequest;
 class PaintMeshSource;
 
 namespace SceneRaster {
@@ -480,6 +483,8 @@ public:
         quint64 pagesReadBack = 0;
         // The pages around the paint read to compose the texels handed to the viewports.
         quint64 composeAroundPagesRead = 0;
+        // The pages laid on or read around the paint that the GPU expanded from resident base tiles.
+        quint64 pagesFromResident = 0;
         quint64 surfaceChunks = 0;
         /*
          * The ...AtNs are the latest such moment, in steady-clock nanoseconds since its epoch, 0
@@ -999,6 +1004,35 @@ public:
      **/
     bool isPaintSynced() const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Readies, on the node's prepare thread, the Direct paint a pen-down through camera at
+     * time would start: the meshes' index, the bases and the tiles under the session (phase A,
+     * which a pen-down waits for), then the meshes and depth map on the GPU and the tiles under the
+     * session resident there as far as the GPU texture budget lets them (phase B, which a stroke
+     * never waits for). With depthOnly, only the depth map is drawn again for a moved camera. A
+     * request replaces the one before. The hidden paintPrepared knob turns on once both phases are
+     * done. Main thread.
+     **/
+    void requestPaintPrepare(const SceneRaster::ExplicitCamera& camera, double time, ViewIdx view, bool depthOnly = false);
+
+    /**
+     * @brief Stops the preparation running, if any; its resident tiles leave the GPU a few seconds
+     * later unless a request comes first. Main thread.
+     **/
+    void cancelPaintPrepare();
+
+    // Whether the last request's preparation is done. Any thread.
+    bool isPaintPrepared() const WARN_UNUSED_RETURN;
+
+    // The device bytes of the tiles the node's preparations hold resident. Any thread.
+    std::uint64_t getResidentBaseBytes() const WARN_UNUSED_RETURN;
+
+    // Holds each resident upload slice back for ms milliseconds or until its preparation stops; 0 for none. Any thread.
+    static void setResidentSliceDelayForTesting(int ms);
+
+    // How long a cancelled preparation's resident tiles stay; for tests. Any thread.
+    static void setResidentGraceForTesting(int ms);
+
     // Holds each pen-up sync back for ms milliseconds before it starts; 0 for none. Any thread.
     static void setPenUpSyncDelayForTesting(int ms);
     // The pen-up sync threads, of every node, started and not yet joined: one per node with a sync
@@ -1445,8 +1479,11 @@ private:
                      std::string* error,
                      bool holdPenUp = false);
 
-    // Opens what direct paints with: the meshes' index, the bases, the pages. False with *error
-    // empty when cancelled, leaving direct unprepared.
+    /**
+     * @brief Opens what direct paints with: the meshes' index, the bases, the pages, then binds
+     * session's camera and footprint to it. A null session opens it alone, for a session that has
+     * none yet. False with *error empty when cancelled, leaving direct unprepared.
+     **/
     bool prepareDirectPaint(USDTexturePaintDirect& direct,
                             const RotoLayerPtr& session,
                             const std::function<bool()>& cancelled,
@@ -1497,6 +1534,21 @@ private:
     void pollPaintIdle();
     // Sets paintSynced once isPaintSynced(), polling until then. Main thread.
     void pollPaintSynced();
+    // USDTexturePaintDirect::belowKey for a session at stopAt, or above every session with
+    // aboveAllSessions(). Any thread.
+    U64 getPreparedBelowKey(const RotoLayer* stopAt, double textureTime, ViewIdx view) const WARN_UNUSED_RETURN;
+    // Sets paintPrepared once isPaintPrepared(), polling until then. Main thread.
+    void pollPaintPrepared();
+    // The prepare thread's loop, until a stop. The prepare thread.
+    void runPaintPrepare();
+    // Phase A, then B, of one request, as requestPaintPrepare() tells. The prepare thread.
+    void preparePaint(const TexturePaintPrepareRequest& request, quint64 generation);
+    // Lays the tiles under direct resident on its device, first come first, within the budget. The prepare thread.
+    void prepareResidentTiles(const std::shared_ptr<USDTexturePaintDirect>& direct,
+                              const SceneRaster::ExplicitCamera& camera,
+                              const std::function<bool()>& stopped);
+    // Stops the prepare thread and waits for it, dropping what it prepared. Any thread.
+    void stopPaintPrepare();
     /**
      * @brief Waits, polling aborted, until the pen-up syncs owed or running have landed, so that
      * what reads the pages or the stored textures finds every landed stroke there. False when
@@ -1610,6 +1662,9 @@ private:
     bool _paintIdlePollQueued = false;
     KnobBoolWPtr _paintSynced;
     bool _paintSyncedPollQueued = false;
+    KnobBoolWPtr _paintPrepared;
+    bool _paintPreparedPollQueued = false;
+    const std::unique_ptr<TexturePaintPrepare> _prepare;
     // Shared with the pen-up sync jobs and the bakes painting a pen-up.
     const std::shared_ptr<TexturePaintPenUpSyncs> _penUpSyncs;
     // The stroke commits when memory was last trimmed. Main thread.
@@ -1645,6 +1700,9 @@ private:
     mutable std::mutex _directMutex;
     // The Direct sessions' painted texels, most recently used first.
     std::list<std::shared_ptr<USDTexturePaintDirect>> _directPaints;
+    // What a preparation opened for a session not made yet, which the next one on top takes when the
+    // tiles under it are the same.
+    std::shared_ptr<USDTexturePaintDirect> _preparedDirect;
     std::atomic<quint64> _directReplays { 0 };
     std::atomic<quint64> _directDeviceUndos { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };

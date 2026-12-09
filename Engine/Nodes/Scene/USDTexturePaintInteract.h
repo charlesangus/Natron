@@ -120,6 +120,19 @@ public:
     RotoLayerPtr getCurrentSession() const WARN_UNUSED_RETURN;
 
     // The session last painted into and not closed, whether or not it still takes strokes.
+    /**
+     * @brief The open session a pen-down through camera would paint on again: one with that camera,
+     * the node's paint model and the selected tool, that takes strokes still. Null when the
+     * pen-down would start a session.
+     **/
+    RotoLayerPtr wouldReuseSession(const SceneRaster::ExplicitCamera& camera) const WARN_UNUSED_RETURN;
+
+    // Whether tool, a RotoToolEnum, paints with a brush, which is what a pen-down paints with.
+    static bool isPaintBrushTool(int tool) WARN_UNUSED_RETURN;
+
+    // Whether a and b are one camera, but for the rounding of a pose computed another way.
+    static bool sameCamera(const SceneRaster::ExplicitCamera& a, const SceneRaster::ExplicitCamera& b) WARN_UNUSED_RETURN;
+
     RotoLayerPtr getOpenSession() const WARN_UNUSED_RETURN
     {
         return _session.lock();

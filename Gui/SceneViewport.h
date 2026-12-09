@@ -2381,6 +2381,13 @@ private:
      **/
     bool beginPaint(const QPointF& pos, double pressure, double timestamp);
 
+    /**
+     * @brief With a brush picked and the cursor over the view, asks the Direct painted node to ready
+     * a pen-down through the view's camera; once the camera stops moving, to draw its depth map again.
+     * Another painted node, or a tool that is no brush, cancels what was asked of the last one.
+     **/
+    void maybePreparePaint();
+
     void continuePaint(const QPointF& pos, double pressure, double timestamp);
 
     void endPaint();

@@ -107,6 +107,14 @@ namespace {
     };
     static_assert(sizeof(ComposePush) == 16);
 
+    struct FetchPush {
+        uint32_t firstEntry;
+        uint32_t entryCount;
+        uint32_t tileSize;
+        uint32_t pad0;
+    };
+    static_assert(sizeof(FetchPush) == 16);
+
     constexpr int kComposeRectInts = 16;
     constexpr uint32_t kComposePackStage = 9;
     constexpr VkDeviceSize kComposeTexelBytes = 4 * sizeof(float);
@@ -376,7 +384,7 @@ GpuTexelPaint::atlasBytes() const
 {
     return uint64_t(paintCapacity_) * kPaintSlotBytes + uint64_t(surfaceCapacity_) * kSurfaceSlotBytes + uint64_t(belowCapacity_) * kPageBytes
         + uint64_t(composed_.size()) + uint64_t(composeScratch_.size()) + uint64_t(composeDistance_.size()) + uint64_t(composeRects_.size())
-        + uint64_t(composePages_.size());
+        + uint64_t(composePages_.size()) + residentBytes_;
 }
 
 int64_t
@@ -536,8 +544,167 @@ GpuTexelPaint::recordUpload(GpuRecordContext& ctx,
     for (std::size_t i = 0; (i < pairs.size()) && s.ok(); ++i) {
         s = ctx.copyBuffer(*pairs[i].first, *pairs[i].second, between[pairs[i]]);
     }
+    for (std::size_t i = 0; (i < upload.fetches.size()) && s.ok(); ++i) {
+        const Upload::Fetch& fetch = upload.fetches[i];
+        const FetchPush push { fetch.firstEntry, fetch.count, fetch.size, 0u };
+        s = ctx.dispatch(GpuKernelId::paint_resident_fetch, { fetch.resident, &fetchEntries_, fetch.first, fetch.second }, push,
+                         { uint32_t(kPageTexels), fetch.count, 1u });
+    }
 
     return s;
+}
+
+bool
+GpuTexelPaint::fromResident(const PageKey& key) const
+{
+    uint64_t identity = 0;
+    if (!residentRead_ || !residentRead_(key, &identity)) {
+        return false;
+    }
+
+    return residentReady(key.tile, key.plane, identity);
+}
+
+void
+GpuTexelPaint::addFetches(Upload& upload,
+                          std::span<const PageKey> keys,
+                          std::span<const uint32_t> slots,
+                          const GpuBuffer* first,
+                          const GpuBuffer* second)
+{
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const Resident& resident = residents_.find(std::make_pair(keys[i].tile, keys[i].plane))->second;
+        const uint32_t entry = uint32_t(upload.fetchEntries.size() / 4);
+        upload.fetchEntries.insert(upload.fetchEntries.end(), { int32_t(slots[i]), keys[i].px, keys[i].py, 0 });
+        Upload::Fetch* last = upload.fetches.empty() ? nullptr : &upload.fetches.back();
+        if (last && (last->resident == &resident.buffer) && (last->first == first) && (last->second == second)
+            && (last->firstEntry + last->count == entry)) {
+            ++last->count;
+        } else {
+            upload.fetches.push_back(Upload::Fetch { &resident.buffer, first, second, entry, 1u, uint32_t(resident.size) });
+        }
+    }
+    counters_.pagesFromResident += keys.size();
+}
+
+GpuStatus
+GpuTexelPaint::finishFetches(Upload& upload)
+{
+    if (upload.fetchEntries.empty()) {
+        return {};
+    }
+    const GpuStatus s = ensureBuffer(fetchEntries_, upload.fetchEntries.size() * sizeof(int32_t));
+    if (s.ok()) {
+        upload.copy(bytesOf(upload.fetchEntries), fetchEntries_);
+    }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::uploadResident(int tile,
+                              int plane,
+                              uint64_t identity,
+                              int size,
+                              int firstRow,
+                              int rows,
+                              std::span<const uint16_t> halves)
+{
+    if ((size <= 0) || (rows <= 0) || (firstRow < 0) || (firstRow + rows > size)
+        || (halves.size() != std::size_t(rows) * std::size_t(size) * 4u)) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "the resident rows do not match the tile");
+    }
+    const std::pair<int, int> at(tile, plane);
+    std::map<std::pair<int, int>, Resident>::iterator it = residents_.find(at);
+    if ((it != residents_.end()) && ((it->second.identity != identity) || (it->second.size != size))) {
+        dropResident(tile, plane);
+        it = residents_.end();
+    }
+    const uint64_t bytes = residentTileBytes(size);
+    if (it == residents_.end()) {
+        if (firstRow != 0) {
+            return failure(VK_ERROR_INITIALIZATION_FAILED, "a resident tile's first upload must start at its first row");
+        }
+        const uint64_t range = device_.info().maxStorageBufferRange;
+        if ((range > 0) && (bytes > range)) {
+            return failure(VK_ERROR_OUT_OF_DEVICE_MEMORY, "the resident tile would pass the device's storage buffer range");
+        }
+        if (GpuStatus room = withinBudget(bytes); !room.ok()) {
+            return room;
+        }
+        Resident made;
+        made.identity = identity;
+        made.size = size;
+        const GpuStatus s = GpuBuffer::createDeviceLocal(device_, bytes, kGpuBufferDefaultUsage, made.buffer);
+        if (!s.ok()) {
+            return s;
+        }
+        it = residents_.emplace(at, std::move(made)).first;
+        residentBytes_ += bytes;
+    } else if (firstRow != it->second.rowsDone) {
+        return failure(VK_ERROR_INITIALIZATION_FAILED, "a resident tile's rows must be uploaded in order");
+    }
+    const VkDeviceSize sliceBytes = VkDeviceSize(halves.size()) * sizeof(uint16_t);
+    if (residentStaging_.size() < sliceBytes) {
+        residentStaging_.reset();
+        const GpuStatus s = GpuBuffer::createStaging(device_, sliceBytes, kGpuBufferDefaultUsage, residentStaging_);
+        if (!s.ok()) {
+            return s;
+        }
+    }
+    std::memcpy(residentStaging_.mapped(), halves.data(), std::size_t(sliceBytes));
+    const VkDeviceSize to = VkDeviceSize(firstRow) * VkDeviceSize(size) * 8u;
+    const GpuBuffer& buffer = it->second.buffer;
+    const GpuStatus s = run([this, &buffer, to, sliceBytes](GpuRecordContext& ctx) {
+        return ctx.copyBuffer(residentStaging_, 0, buffer, to, sliceBytes);
+    });
+    if (!s.ok()) {
+        dropResident(tile, plane);
+
+        return s;
+    }
+    it->second.rowsDone = firstRow + rows;
+    if (it->second.rowsDone == size) {
+        residentStaging_.reset();
+    }
+
+    return s;
+}
+
+bool
+GpuTexelPaint::residentReady(int tile,
+                             int plane,
+                             uint64_t identity) const
+{
+    const std::map<std::pair<int, int>, Resident>::const_iterator it = residents_.find(std::make_pair(tile, plane));
+
+    return (it != residents_.end()) && (it->second.identity == identity) && (it->second.size == size_) && (it->second.rowsDone == it->second.size);
+}
+
+void
+GpuTexelPaint::dropResident(int tile,
+                            int plane)
+{
+    const std::map<std::pair<int, int>, Resident>::iterator it = residents_.find(std::make_pair(tile, plane));
+    if (it == residents_.end()) {
+        return;
+    }
+    residentBytes_ -= residentTileBytes(it->second.size);
+    residents_.erase(it);
+}
+
+void
+GpuTexelPaint::dropResidents()
+{
+    residents_.clear();
+    residentBytes_ = 0;
+    residentStaging_.reset();
+}
+
+void
+GpuTexelPaint::setResidentRead(ResidentRead read)
+{
+    residentRead_ = std::move(read);
 }
 
 GpuStatus
@@ -1098,6 +1265,7 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
 {
     std::set<PageKey> unique;
     std::vector<PageKey> reused;
+    std::set<PageKey> fetchedPainted;
     for (const PageKey& key : keys) {
         if (paintSlots_.count(key)) {
             continue;
@@ -1105,22 +1273,31 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
         // A page read as one around the stroke is copied on the device rather than read again.
         if (belowSlots_.count(key)) {
             reused.push_back(key);
+        } else if (fromResident(key)) {
+            fetchedPainted.insert(key);
         } else {
             unique.insert(key);
         }
     }
     std::sort(reused.begin(), reused.end());
     reused.erase(std::unique(reused.begin(), reused.end()), reused.end());
-    if (unique.empty() && reused.empty()) {
+    if (unique.empty() && reused.empty() && fetchedPainted.empty()) {
         return {};
     }
     const std::set<PageKey> wanted(keys.begin(), keys.end());
     std::set<PageKey> ring;
+    std::vector<PageKey> fetchedHeld;
     for (const PageKey& key : around) {
         if ((key.tile >= 1001) && !wanted.count(key) && !paintSlots_.count(key) && !belowSlots_.count(key)) {
-            ring.insert(key);
+            if (fromResident(key)) {
+                fetchedHeld.push_back(key);
+            } else {
+                ring.insert(key);
+            }
         }
     }
+    std::sort(fetchedHeld.begin(), fetchedHeld.end());
+    fetchedHeld.erase(std::unique(fetchedHeld.begin(), fetchedHeld.end()), fetchedHeld.end());
     std::vector<PageKey> painted;
     std::vector<VkDeviceSize> paintedFrom;
     std::vector<PageKey> held;
@@ -1152,11 +1329,26 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
     counters_.belowPagesRead += held.size();
     std::vector<PageKey> slotted = painted;
     slotted.insert(slotted.end(), reused.begin(), reused.end());
+    slotted.insert(slotted.end(), fetchedPainted.begin(), fetchedPainted.end());
     GpuStatus s = assignPaintSlots(slotted);
     if (!s.ok()) {
         return s;
     }
     addPageCopies(upload, painted, paintedFrom);
+    if (!fetchedPainted.empty()) {
+        const std::vector<PageKey> fetched(fetchedPainted.begin(), fetchedPainted.end());
+        std::vector<uint32_t> slots;
+        const VkDeviceSize zeros = upload.reserve(std::size_t(kTexelWordBytes));
+        for (const PageKey& key : fetched) {
+            const uint32_t slot = paintSlots_.find(key)->second;
+            slots.push_back(slot);
+            for (const GpuBuffer* words : { &mask_, &laid_, &filled_ }) {
+                upload.copies.push_back(Upload::Copy { words, zeros, VkDeviceSize(slot) * kTexelWordBytes, kTexelWordBytes });
+            }
+            upload.copies.push_back(Upload::Copy { &carried_, zeros, VkDeviceSize(slot) * sizeof(uint32_t), sizeof(uint32_t) });
+        }
+        addFetches(upload, fetched, slots, &pre_, &out_);
+    }
     if (!reused.empty()) {
         const VkDeviceSize zeros = upload.reserve(std::size_t(kTexelWordBytes));
         for (const PageKey& key : reused) {
@@ -1172,14 +1364,14 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
         }
         counters_.belowPagesReused += reused.size();
     }
-    if (held.empty()) {
-        return s;
+    if (held.empty() && fetchedHeld.empty()) {
+        return finishFetches(upload);
     }
     // Past the budget, compose() reads the pages around again when it needs them; any other failure
     // is the device's.
-    const GpuStatus grown = growAtlases({ { &below_, kPageBytes } }, belowCapacity_, uint32_t(belowSlots_.size() + held.size()));
+    const GpuStatus grown = growAtlases({ { &below_, kPageBytes } }, belowCapacity_, uint32_t(belowSlots_.size() + held.size() + fetchedHeld.size()));
     if ((grown.result == VK_ERROR_OUT_OF_DEVICE_MEMORY) || grown.budgetContention) {
-        return s;
+        return finishFetches(upload);
     }
     if (!grown.ok()) {
         return grown;
@@ -1189,8 +1381,15 @@ GpuTexelPaint::planPages(std::span<const PageKey> keys,
         belowSlots_[held[i]] = slot;
         upload.copies.push_back(Upload::Copy { &below_, heldFrom[i], VkDeviceSize(slot) * kPageBytes, kPageBytes });
     }
+    std::vector<uint32_t> heldSlots;
+    for (const PageKey& key : fetchedHeld) {
+        const uint32_t slot = uint32_t(belowSlots_.size());
+        belowSlots_[key] = slot;
+        heldSlots.push_back(slot);
+    }
+    addFetches(upload, fetchedHeld, heldSlots, &below_, &below_);
 
-    return s;
+    return finishFetches(upload);
 }
 
 std::vector<GpuTexelPaint::PageKey>
@@ -1892,12 +2091,13 @@ GpuTexelPaint::compose(const Compose& request,
     // The pages around the stroke are read before any slot is taken, so that a stopped read leaves
     // the painter as it was.
     std::set<PageKey> unique;
+    std::set<PageKey> fetched;
     for (const Planned& plan : planned) {
         for (int py = plan.firstPage[1]; py < plan.firstPage[1] + plan.pagesHigh; ++py) {
             for (int px = plan.firstPage[0]; px < plan.firstPage[0] + plan.pagesWide; ++px) {
                 const PageKey key { plan.rect.tile, plan.rect.plane, px, py };
                 if (!paintSlots_.count(key) && !belowSlots_.count(key)) {
-                    unique.insert(key);
+                    (fromResident(key) ? fetched : unique).insert(key);
                 }
             }
         }
@@ -1928,6 +2128,21 @@ GpuTexelPaint::compose(const Compose& request,
             belowSlots_[missing[i]] = slot;
             upload.copies.push_back(Upload::Copy { &below_, at + i * kPageBytes, VkDeviceSize(slot) * kPageBytes, kPageBytes });
         }
+    }
+    // After the host read, so that a stopped read leaves no slot taken.
+    if (!fetched.empty()) {
+        s = growAtlases({ { &below_, kPageBytes } }, belowCapacity_, uint32_t(belowSlots_.size() + fetched.size()));
+        if (!s.ok()) {
+            return s;
+        }
+        const std::vector<PageKey> keys(fetched.begin(), fetched.end());
+        std::vector<uint32_t> slots;
+        for (const PageKey& key : keys) {
+            const uint32_t slot = uint32_t(belowSlots_.size());
+            belowSlots_[key] = slot;
+            slots.push_back(slot);
+        }
+        addFetches(upload, keys, slots, &below_, &below_);
     }
 
     struct Batch {
@@ -2012,6 +2227,9 @@ GpuTexelPaint::compose(const Compose& request,
     }
     upload.copy(bytesOf(rectInts), composeRects_);
     upload.copy(bytesOf(table), composePages_);
+    if (s.ok()) {
+        s = finishFetches(upload);
+    }
     if (s.ok()) {
         s = stage(upload);
     }

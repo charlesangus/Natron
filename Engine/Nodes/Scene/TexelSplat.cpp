@@ -2094,6 +2094,10 @@ namespace {
         TexelPages* newerPages = nullptr;
         // Context::releasingDevice of the last stroke that handed its paint on.
         std::function<void()> releasing;
+        // Strokes waiting for mutex, which a resident upload lets go of the device to between slices.
+        std::atomic<int> strokesWaiting { 0 };
+        // Called once release() drops resident tiles, as the device is lost or torn down.
+        std::function<void()> residentsDropped;
 
         ~DevicePainter()
         {
@@ -2107,6 +2111,9 @@ namespace {
                 releasing();
             }
             releasing = nullptr;
+            if (paint && (paint->residentBytes() > 0) && residentsDropped) {
+                residentsDropped();
+            }
             paint.reset();
             hold.reset();
             runtime = nullptr;
@@ -2228,6 +2235,38 @@ namespace {
         gPainters.push_back(painter);
     }
 
+    // cache's painter on runtime, made when it has none there; one of its own without a cache.
+    std::shared_ptr<DevicePainter>
+    cachePainter(DeviceCache::Implementation* cache,
+                 gpu::GpuRuntime* runtime,
+                 const std::shared_ptr<void>& hold)
+    {
+        std::shared_ptr<DevicePainter> painter;
+        if (cache) {
+            std::lock_guard<std::mutex> lock(cache->mutex);
+            painter = cache->painter;
+        }
+        if (painter) {
+            std::lock_guard<std::timed_mutex> lock(painter->mutex);
+            if (!painter->paint || (painter->runtime != runtime)) {
+                painter.reset();
+            }
+        }
+        if (!painter) {
+            painter = std::make_shared<DevicePainter>();
+            painter->runtime = runtime;
+            painter->hold = hold;
+            painter->paint.reset(new DevicePaint(runtime->registry(), &runtime->pipelines()));
+            addPainter(painter);
+            if (cache) {
+                std::lock_guard<std::mutex> lock(cache->mutex);
+                cache->painter = painter;
+            }
+        }
+
+        return painter;
+    }
+
     // Adds what the painter's counters gained over its scope to a stroke's stats.
     class DeviceTally {
     public:
@@ -2253,6 +2292,7 @@ namespace {
             _stats->pagesUploaded += now.pagesUploaded - _start.pagesUploaded;
             _stats->pagesReadBack += now.pagesReadBack - _start.pagesReadBack;
             _stats->composeAroundPagesRead += now.belowPagesRead - _start.belowPagesRead;
+            _stats->pagesFromResident += now.pagesFromResident - _start.pagesFromResident;
             _stats->readBacks += now.readBacks - _start.readBacks;
             if (_held) {
                 _stats->heldReadBacks += now.readBacks - _start.readBacks;
@@ -2266,6 +2306,40 @@ namespace {
         DeviceStats* _stats;
         bool _held;
     };
+
+    // Under painter.mutex. Puts index's meshes on the device unless it holds them already.
+    gpu::GpuStatus
+    uploadMeshes(DevicePainter& painter,
+                 const PaintMeshIndex* index)
+    {
+        if ((painter.meshIndex == index) && (painter.meshBuild == index->buildId())) {
+            return {};
+        }
+        std::vector<TexelSplatDevice::Mesh> targets;
+        std::vector<TexelSplatDevice::Mesh> occluders;
+        for (const SceneRaster::TriangulatedMesh& mesh : index->targets()) {
+            targets.emplace_back(mesh);
+        }
+        for (const SceneRaster::TriangulatedMesh& mesh : index->occluders()) {
+            occluders.emplace_back(mesh);
+        }
+        std::vector<DevicePaint::Mesh> targetViews;
+        std::vector<DevicePaint::Mesh> occluderViews;
+        for (const TexelSplatDevice::Mesh& mesh : targets) {
+            targetViews.push_back(mesh.view());
+        }
+        for (const TexelSplatDevice::Mesh& mesh : occluders) {
+            occluderViews.push_back(mesh.view());
+        }
+        painter.meshIndex = nullptr;
+        const gpu::GpuStatus status = painter.paint->setMeshes(targetViews, occluderViews);
+        if (status.ok()) {
+            painter.meshIndex = index;
+            painter.meshBuild = index->buildId();
+        }
+
+        return status;
+    }
 
     enum DeviceOutcomeEnum {
         eDeviceLaid,
@@ -2402,6 +2476,204 @@ forgetDevicePages(const Context& context)
     }
 #else
     (void)context;
+#endif
+}
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+    // context.device's painter on the application's GPU, made when it has none; null without a GPU that paints.
+    std::shared_ptr<DevicePainter>
+    preparedPainter(const Context& context)
+    {
+        if (!context.device) {
+            return std::shared_ptr<DevicePainter>();
+        }
+        GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
+        std::shared_ptr<void> hold = (gpu && gpu->isAvailable()) ? gpu->holdRuntime() : std::shared_ptr<void>();
+        gpu::GpuRuntime* runtime = hold ? gpu->runtime() : nullptr;
+        if (!runtime || runtime->isLost() || !DevicePaint::supported(runtime->device())) {
+            return std::shared_ptr<DevicePainter>();
+        }
+
+        return cachePainter(&context.device->implementation(), runtime, hold);
+    }
+
+    // Stops a preparation's device call as soon as a stroke waits for the painter or the device goes.
+    class PrepareStop {
+    public:
+        PrepareStop(DevicePainter& painter,
+                    const std::function<bool()>& stop)
+            : _paint(*painter.paint)
+        {
+            DevicePainter* const device = &painter;
+            _paint.setStop([device, stop]() { return device->yielding.load() || (device->strokesWaiting.load() > 0) || (stop && stop()); });
+        }
+
+        ~PrepareStop() { _paint.setStop(nullptr); }
+
+    private:
+        DevicePaint& _paint;
+    };
+} // namespace
+#endif
+
+bool
+prepareDevice(const Context& context,
+              const std::function<bool()>& stop,
+              std::string* error)
+{
+#ifdef NATRON_HAVE_GPU
+    if (!context.index) {
+        return false;
+    }
+    PaintView view;
+    if (!view.init(context.camera, error)) {
+        return false;
+    }
+    const std::shared_ptr<DevicePainter> painter = preparedPainter(context);
+    if (!painter) {
+        return false;
+    }
+    std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    if (!painter->paint) {
+        return false;
+    }
+    const PrepareStop prepareStop(*painter, stop);
+    gpu::GpuStatus status = uploadMeshes(*painter, context.index);
+    if (status.ok()) {
+        status = painter->paint->setCamera(TexelSplatDevice::camera(view, kDepthMapSize));
+    }
+    if (status.ok()) {
+        status = painter->paint->buildDepthMap();
+    }
+    if (!status.ok() && (status.result != VK_INCOMPLETE)) {
+        *error = status.message;
+    }
+
+    return status.ok();
+#else
+    (void)context;
+    (void)stop;
+    (void)error;
+
+    return false;
+#endif
+}
+
+std::uint64_t
+residentSliceBytes(const Context& context)
+{
+#ifdef NATRON_HAVE_GPU
+    const std::shared_ptr<DevicePainter> painter = sharedPainter(context);
+    if (!painter || !painter->runtime) {
+        return 0;
+    }
+    // A device sharing the host's memory copies through the same bus the paint reads from.
+    const std::uint64_t mib = 1024 * 1024;
+
+    return painter->runtime->device().info().unifiedMemory ? 4 * mib : 16 * mib;
+#else
+    (void)context;
+
+    return 0;
+#endif
+}
+
+std::uint64_t
+residentBaseBytes(int size)
+{
+#ifdef NATRON_HAVE_GPU
+    return DevicePaint::residentTileBytes(size);
+#else
+    return std::uint64_t(size) * std::uint64_t(size) * 8u;
+#endif
+}
+
+bool
+uploadResidentBase(const Context& context,
+                   int tile,
+                   int plane,
+                   std::uint64_t identity,
+                   int size,
+                   int firstRow,
+                   int rows,
+                   const std::uint16_t* halves,
+                   const std::function<bool()>& stop,
+                   std::string* error)
+{
+#ifdef NATRON_HAVE_GPU
+    const std::shared_ptr<DevicePainter> painter = sharedPainter(context);
+    if (!painter) {
+        return false;
+    }
+    while ((painter->strokesWaiting.load() > 0) && !(stop && stop())) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    if (!painter->paint) {
+        return false;
+    }
+    const PrepareStop prepareStop(*painter, stop);
+    const std::size_t count = std::size_t(rows) * std::size_t(size) * 4u;
+    const gpu::GpuStatus status = painter->paint->uploadResident(tile, plane, identity, size, firstRow, rows,
+                                                                 std::span<const std::uint16_t>(halves, count));
+    if (!status.ok() && (status.result != VK_INCOMPLETE)) {
+        *error = status.message;
+    }
+
+    return status.ok();
+#else
+    (void)context;
+    (void)tile;
+    (void)plane;
+    (void)identity;
+    (void)size;
+    (void)firstRow;
+    (void)rows;
+    (void)halves;
+    (void)stop;
+    (void)error;
+
+    return false;
+#endif
+} // uploadResidentBase
+
+void
+dropResidentBases(const Context& context,
+                  const std::vector<std::pair<int, int>>& tiles)
+{
+#ifdef NATRON_HAVE_GPU
+    const std::shared_ptr<DevicePainter> painter = sharedPainter(context);
+    if (!painter) {
+        return;
+    }
+    std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    if (!painter->paint) {
+        return;
+    }
+    for (const std::pair<int, int>& tile : tiles) {
+        painter->paint->dropResident(tile.first, tile.second);
+    }
+#else
+    (void)context;
+    (void)tiles;
+#endif
+}
+
+void
+setResidentBasesDropped(const Context& context,
+                        std::function<void()> dropped)
+{
+#ifdef NATRON_HAVE_GPU
+    const std::shared_ptr<DevicePainter> painter = sharedPainter(context);
+    if (!painter) {
+        return;
+    }
+    std::lock_guard<std::timed_mutex> lock(painter->mutex);
+    painter->residentsDropped = std::move(dropped);
+#else
+    (void)context;
+    (void)dropped;
 #endif
 }
 
@@ -2709,29 +2981,7 @@ struct LiveStroke::Implementation {
             return;
         }
         DeviceCache::Implementation* cache = now.device ? &now.device->implementation() : nullptr;
-        std::shared_ptr<DevicePainter> painter;
-        if (cache) {
-            std::lock_guard<std::mutex> lock(cache->mutex);
-            painter = cache->painter;
-        }
-        if (painter) {
-            std::lock_guard<std::timed_mutex> lock(painter->mutex);
-            if (!painter->paint || (painter->runtime != runtime)) {
-                painter.reset();
-            }
-        }
-        if (!painter) {
-            painter = std::make_shared<DevicePainter>();
-            painter->runtime = runtime;
-            painter->hold = hold;
-            painter->paint.reset(new DevicePaint(runtime->registry(), &runtime->pipelines()));
-            addPainter(painter);
-            if (cache) {
-                std::lock_guard<std::mutex> lock(cache->mutex);
-                cache->painter = painter;
-            }
-        }
-        device = painter;
+        device = cachePainter(cache, runtime, hold);
         sharedDevice = cache != nullptr;
         backend = eBackendGpu;
 #else
@@ -2940,7 +3190,9 @@ struct LiveStroke::Implementation {
                                 gpu::GpuStatus* status,
                                 std::string* error)
     {
-        std::lock_guard<std::timed_mutex> lock(device->mutex);
+        ++device->strokesWaiting;
+        std::unique_lock<std::timed_mutex> lock(device->mutex);
+        --device->strokesWaiting;
         DevicePaint* paint = device->paint.get();
         if (!paint) {
             status->result = VK_ERROR_DEVICE_LOST;
@@ -2970,8 +3222,21 @@ struct LiveStroke::Implementation {
         paint->setStop(stop);
         struct StopGuard {
             DevicePaint* paint;
-            ~StopGuard() { paint->setStop(nullptr); }
+            ~StopGuard()
+            {
+                paint->setStop(nullptr);
+                paint->setResidentRead(nullptr);
+            }
         } const stopGuard { paint };
+        if (now.residentBase) {
+            // A page another stroke left on the device, or one this stroke wrote, no longer holds the base.
+            paint->setResidentRead([this, &now, painter](const DevicePaint::PageKey& key, std::uint64_t* identity) {
+                const PageKey page = TexelSplatDevice::pageKey(key);
+
+                return !written.count(page) && !painter->newer.count(page) && now.pages->isUnwritten(page)
+                    && now.residentBase(key.tile, key.plane, identity);
+            });
+        }
         // A failed device call that was told to stop: a cancel keeps the pages as they were, and a
         // teardown sends the stroke to the CPU. Either way the device's pages no longer follow
         // deviceDabs, so the next call lays the stroke on it afresh.
@@ -2992,30 +3257,9 @@ struct LiveStroke::Implementation {
 
             return eDeviceFailed;
         };
-        if ((device->meshIndex != s.index) || (device->meshBuild != s.index->buildId())) {
-            std::vector<TexelSplatDevice::Mesh> targets;
-            std::vector<TexelSplatDevice::Mesh> occluders;
-            for (const SceneRaster::TriangulatedMesh& mesh : s.index->targets()) {
-                targets.emplace_back(mesh);
-            }
-            for (const SceneRaster::TriangulatedMesh& mesh : s.index->occluders()) {
-                occluders.emplace_back(mesh);
-            }
-            std::vector<DevicePaint::Mesh> targetViews;
-            std::vector<DevicePaint::Mesh> occluderViews;
-            for (const TexelSplatDevice::Mesh& mesh : targets) {
-                targetViews.push_back(mesh.view());
-            }
-            for (const TexelSplatDevice::Mesh& mesh : occluders) {
-                occluderViews.push_back(mesh.view());
-            }
-            device->meshIndex = nullptr;
-            *status = paint->setMeshes(targetViews, occluderViews);
-            if (!status->ok()) {
-                return failed();
-            }
-            device->meshIndex = s.index;
-            device->meshBuild = s.index->buildId();
+        *status = uploadMeshes(*device, s.index);
+        if (!status->ok()) {
+            return failed();
         }
         *status = paint->setCamera(TexelSplatDevice::camera(s.view, kDepthMapSize));
         if (!status->ok()) {

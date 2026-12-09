@@ -1684,6 +1684,219 @@ GPU_TEST_F(GpuTexelPaintTest, RingPageLaterPaintedIsNotReadAgain)
 }
 
 namespace {
+    // Caps every painter's atlases for the scope of a test.
+    struct BudgetForTest {
+        explicit BudgetForTest(uint64_t bytes)
+        {
+            Paint::setBudgetForTests(bytes);
+        }
+
+        ~BudgetForTest()
+        {
+            Paint::setBudgetForTests(0);
+        }
+    };
+
+    const int kResidentSize = 320;
+    const uint64_t kResidentIdentity = 7;
+
+    // A base tile whose values halves hold exactly, so that host pages and the resident tile agree bit for bit.
+    void residentBaseTexel(int x,
+                           int y,
+                           float* rgba)
+    {
+        const float alpha = (((x / 5 + y / 7) % 3) != 0) ? 0.5f : 0.f;
+        rgba[0] = alpha * float(x % 4) / 4.f;
+        rgba[1] = alpha * float(y % 8) / 8.f;
+        rgba[2] = alpha * 0.25f;
+        rgba[3] = alpha;
+    }
+
+    std::vector<uint16_t> residentBaseRows(int firstRow,
+                                           int rows)
+    {
+        std::vector<uint16_t> halves(std::size_t(rows) * kResidentSize * 4);
+        for (int y = 0; y < rows; ++y) {
+            for (int x = 0; x < kResidentSize; ++x) {
+                float rgba[4];
+                residentBaseTexel(x, firstRow + y, rgba);
+                for (int c = 0; c < 4; ++c) {
+                    halves[(std::size_t(y) * kResidentSize + x) * 4 + c] = GfHalf(rgba[c]).bits();
+                }
+            }
+        }
+
+        return halves;
+    }
+} // anonymous namespace
+
+/**
+ * @brief Lays layAndCompose()'s stroke over residentBaseTexel()'s tile and composes it, counting the
+ * pages read on the host, around the stroke or under it.
+ **/
+static void
+layOverResidentBase(Paint& paint,
+                    std::vector<float>* texels,
+                    int* hostReads)
+{
+    paint.setTileSize(kResidentSize);
+    *hostReads = 0;
+    const Paint::ReadPages readPages = [hostReads](std::span<const Paint::PageKey> pageKeys, float* data, std::string*) {
+        for (std::size_t i = 0; i < pageKeys.size(); ++i) {
+            float* page = data + i * std::size_t(Paint::kPageFloats);
+            for (int t = 0; t < Paint::kPageTexels; ++t) {
+                residentBaseTexel(pageKeys[i].px * Paint::kPageSize + t % Paint::kPageSize,
+                                  pageKeys[i].py * Paint::kPageSize + t / Paint::kPageSize,
+                                  page + 4 * t);
+                page[4 * Paint::kPageTexels + t] = 0.f;
+            }
+        }
+        *hostReads += int(pageKeys.size());
+
+        return true;
+    };
+    std::vector<Paint::PageKey> middle;
+    for (int py = 1; py <= 3; ++py) {
+        for (int px = 1; px <= 3; ++px) {
+            middle.push_back(Paint::PageKey { 1001, 0, px, py });
+        }
+    }
+    const std::vector<Paint::PageKey> ring = paint.gutterTargets(middle);
+    Paint::Brush brush;
+    brush.color = { 0.8f, 0.3f, 0.1f };
+    brush.gutter = false;
+    Paint::Dab dab;
+    dab.centerX = 520.;
+    dab.centerY = 480.;
+    dab.internalRadius = 60.;
+    dab.externalRadius = 120.;
+    dab.opacity = 0.6;
+    gpu::GpuStatus s = paint.layDabs(brush, std::span<const Paint::Dab>(&dab, 1), middle, readPages, {}, nullptr, ring);
+    ASSERT_TRUE(s.ok()) << s.message;
+    Paint::Compose request;
+    request.below = readPages;
+    std::vector<Paint::ComposedRect> rects;
+    s = paint.compose(request, rects);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_FALSE(rects.empty());
+    s = paint.readComposed(*texels);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_FALSE(texels->empty());
+}
+
+static void
+readResidentAs(Paint& paint,
+               uint64_t identity)
+{
+    paint.setResidentRead([identity](const Paint::PageKey&, uint64_t* out) {
+        *out = identity;
+
+        return true;
+    });
+}
+
+// Pages expanded on the device from a resident tile compose bit for bit as the same pages read on the host.
+GPU_TEST_F(GpuTexelPaintTest, ResidentFetchMatchesHostUpload)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> expected;
+    int hostReads = 0;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &expected, &hostReads));
+    EXPECT_LT(0, hostReads);
+    _paint->dropPages();
+
+    for (int row = 0; row < kResidentSize; row += 64) {
+        const std::vector<uint16_t> halves = residentBaseRows(row, 64);
+        const gpu::GpuStatus s = _paint->uploadResident(1001, 0, kResidentIdentity, kResidentSize, row, 64, halves);
+        ASSERT_TRUE(s.ok()) << s.message;
+    }
+    ASSERT_TRUE(_paint->residentReady(1001, 0, kResidentIdentity));
+    EXPECT_EQ(Paint::residentTileBytes(kResidentSize), _paint->residentBytes());
+    readResidentAs(*_paint, kResidentIdentity);
+    const Paint::Counters before = _paint->counters();
+    std::vector<float> got;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &got, &hostReads));
+    EXPECT_EQ(0, hostReads);
+    EXPECT_EQ(0u, _paint->counters().pagesRead - before.pagesRead);
+    EXPECT_LT(0u, _paint->counters().pagesFromResident - before.pagesFromResident);
+    EXPECT_TRUE(expected == got);
+
+    _paint->setResidentRead(nullptr);
+    _paint->dropResidents();
+    EXPECT_EQ(0u, _paint->residentBytes());
+}
+
+// A resident tile past the budget is refused holding nothing, and its pages are read on the host.
+GPU_TEST_F(GpuTexelPaintTest, ResidentOverBudgetFallsBack)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> expected;
+    int hostReads = 0;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &expected, &hostReads));
+    const int expectedReads = hostReads;
+    _paint->dropPages();
+
+    {
+        const BudgetForTest budget(_paint->atlasBytes() + Paint::residentTileBytes(kResidentSize) - 1);
+        const std::vector<uint16_t> halves = residentBaseRows(0, 64);
+        const gpu::GpuStatus s = _paint->uploadResident(1001, 0, kResidentIdentity, kResidentSize, 0, 64, halves);
+        EXPECT_FALSE(s.ok());
+    }
+    EXPECT_EQ(0u, _paint->residentBytes());
+    EXPECT_FALSE(_paint->residentReady(1001, 0, kResidentIdentity));
+
+    readResidentAs(*_paint, kResidentIdentity);
+    const Paint::Counters before = _paint->counters();
+    std::vector<float> got;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &got, &hostReads));
+    EXPECT_EQ(expectedReads, hostReads);
+    EXPECT_EQ(0u, _paint->counters().pagesFromResident - before.pagesFromResident);
+    EXPECT_TRUE(expected == got);
+    _paint->setResidentRead(nullptr);
+}
+
+// A resident tile still uploading, or uploaded with another identity, is not read from.
+GPU_TEST_F(GpuTexelPaintTest, ResidentNotReadyFallsBackPerPage)
+{
+    ASSERT_NO_FATAL_FAILURE(setUpFlat());
+    std::vector<float> expected;
+    int hostReads = 0;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &expected, &hostReads));
+    const int expectedReads = hostReads;
+    _paint->dropPages();
+
+    const std::vector<uint16_t> first = residentBaseRows(0, 64);
+    gpu::GpuStatus s = _paint->uploadResident(1001, 0, kResidentIdentity, kResidentSize, 0, 64, first);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_FALSE(_paint->residentReady(1001, 0, kResidentIdentity));
+    readResidentAs(*_paint, kResidentIdentity);
+    Paint::Counters before = _paint->counters();
+    std::vector<float> partial;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &partial, &hostReads));
+    EXPECT_EQ(expectedReads, hostReads);
+    EXPECT_EQ(0u, _paint->counters().pagesFromResident - before.pagesFromResident);
+    EXPECT_TRUE(expected == partial);
+    _paint->dropPages();
+
+    for (int row = 64; row < kResidentSize; row += 64) {
+        const std::vector<uint16_t> halves = residentBaseRows(row, 64);
+        s = _paint->uploadResident(1001, 0, kResidentIdentity, kResidentSize, row, 64, halves);
+        ASSERT_TRUE(s.ok()) << s.message;
+    }
+    ASSERT_TRUE(_paint->residentReady(1001, 0, kResidentIdentity));
+    readResidentAs(*_paint, kResidentIdentity + 1);
+    before = _paint->counters();
+    std::vector<float> stale;
+    ASSERT_NO_FATAL_FAILURE(layOverResidentBase(*_paint, &stale, &hostReads));
+    EXPECT_EQ(expectedReads, hostReads);
+    EXPECT_EQ(0u, _paint->counters().pagesFromResident - before.pagesFromResident);
+    EXPECT_TRUE(expected == stale);
+
+    _paint->setResidentRead(nullptr);
+    _paint->dropResidents();
+}
+
+namespace {
     // Holds how long a device delivery stays untaken before its subscriber is skipped.
     struct LaggingForTest {
         explicit LaggingForTest(std::chrono::milliseconds lag)

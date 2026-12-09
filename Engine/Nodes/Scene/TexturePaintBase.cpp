@@ -74,6 +74,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/FileStampRegistry.h"
 #include "Engine/Format.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
@@ -88,6 +89,7 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Scene/GpuTextureBudget.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
@@ -99,6 +101,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
+#include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/TexelSplat.h"
 #include "Engine/Nodes/Scene/TexturePaintBasePrivate.h"
@@ -478,6 +481,7 @@ struct PaintPhaseCounters {
     std::atomic<quint64> pagesUploaded { 0 };
     std::atomic<quint64> pagesReadBack { 0 };
     std::atomic<quint64> composeAroundPagesRead { 0 };
+    std::atomic<quint64> pagesFromResident { 0 };
     std::atomic<quint64> surfaceChunks { 0 };
     std::atomic<quint64> evaluateNs { 0 };
     std::atomic<quint64> syncHeldNs { 0 };
@@ -558,6 +562,7 @@ TexturePaintBase::getPaintPhaseStats()
     stats.pagesUploaded = counters.pagesUploaded.load();
     stats.pagesReadBack = counters.pagesReadBack.load();
     stats.composeAroundPagesRead = counters.composeAroundPagesRead.load();
+    stats.pagesFromResident = counters.pagesFromResident.load();
     stats.surfaceChunks = counters.surfaceChunks.load();
     stats.firstPaintQueuedAtNs = counters.firstPaintQueuedAtNs.load();
     stats.firstPaintStartedAtNs = counters.firstPaintStartedAtNs.load();
@@ -703,9 +708,53 @@ struct PenUpPainting {
 };
 } // namespace
 
+namespace {
+// A stopAt no session is: the tiles of every session, as those under a session yet to be made on top.
+const RotoLayer*
+aboveAllSessions()
+{
+    static const char tag = 0;
+
+    return reinterpret_cast<const RotoLayer*>(&tag);
+}
+} // namespace
+
+struct TexturePaintPrepareRequest {
+    SceneRaster::ExplicitCamera camera;
+    // The texture time.
+    double time = 0.;
+    ViewIdx view;
+    // The open session a pen-down would paint on again; null when it would start one.
+    RotoLayerPtr session;
+    // USDTexturePaintDirect::belowKey of the session a pen-down would start.
+    U64 belowKey = 0;
+    bool depthOnly = false;
+};
+
+struct TexturePaintPrepare {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::thread thread;
+    bool quit = false;
+    bool pending = false;
+    // From a request until its preparation ends, done or not, or is cancelled.
+    bool active = false;
+    TexturePaintPrepareRequest request;
+    // Whether a view asked for a preparation since the node was made; a brush pick asks again through its camera.
+    bool asked = false;
+    // Bumped by every request, cancel and stop: the work of an older one stops.
+    std::atomic<quint64> generation { 0 };
+    std::atomic<bool> prepared { false };
+    // Where the last preparation laid its resident tiles, and, once cancelled, when they go.
+    std::weak_ptr<USDTexturePaintDirect> target;
+    bool dropDue = false;
+    std::chrono::steady_clock::time_point dropAt;
+};
+
 TexturePaintBase::TexturePaintBase(NodePtr node)
     : NativeEffectBase(node)
     , _tileEpoch(std::make_shared<std::atomic<std::uint64_t>>(0))
+    , _prepare(new TexturePaintPrepare)
     , _penUpSyncs(std::make_shared<TexturePaintPenUpSyncs>())
     , _sessionRenders(0)
     , _bakeOwnerId(USDTexturePaintFileQueue::newId())
@@ -727,6 +776,7 @@ TexturePaintBase::~TexturePaintBase()
         std::lock_guard<std::mutex> lock(paintNodes().mutex);
         paintNodes().nodes.erase(this);
     }
+    stopPaintPrepare();
     // Before the thaw: a job rewrites the textures the store holds under this node's address.
     stopPenUpSyncJobs(*_penUpSyncs);
     joinPenUpSyncJobs(*_penUpSyncs, true);
@@ -919,6 +969,17 @@ TexturePaintBase::initializeKnobs()
     paintSynced->setDefaultValue(true);
     page->addKnob(paintSynced);
     _paintSynced = paintSynced;
+
+    KnobBoolPtr paintPrepared = createKnob<KnobBool>(tr("Paint Prepared"));
+    paintPrepared->setName(kTexturePaintParamPaintPrepared);
+    paintPrepared->setHintToolTip(tr("On once what a paint tool over the Viewer asked the node to ready for a pen-down is ready.").toStdString());
+    paintPrepared->setAnimationEnabled(false);
+    paintPrepared->setSecretByDefault(true);
+    paintPrepared->setIsPersistent(false);
+    paintPrepared->setEvaluateOnChange(false);
+    paintPrepared->setDefaultValue(false);
+    page->addKnob(paintPrepared);
+    _paintPrepared = paintPrepared;
 
     KnobIntPtr outputTile = createKnob<KnobInt>(tr("Output Tile"));
     outputTile->setName(kTexturePaintParamOutputTile);
@@ -1461,6 +1522,9 @@ TexturePaintBase::getLaidSessions(const std::vector<RotoLayerPtr>* only,
             continue;
         }
         laid.push_back(session);
+    }
+    if (narrowed && (stopAt == aboveAllSessions())) {
+        *narrowed = true;
     }
 
     return laid;
@@ -4196,6 +4260,30 @@ DirectJournal::account(const std::shared_ptr<DirectJournal>& journal)
 }
 } // namespace
 
+// The tiles under a Direct paint resident on its device, and their claims on the GPU texture budget.
+struct DirectResidents {
+    // The budget owner the claims are made under, one path per tile below it.
+    std::string owner;
+    std::mutex mutex;
+    // The tiles whose every row is on the device, by tile, with the identity they were uploaded with.
+    std::map<int, std::uint64_t> identities;
+    std::uint64_t bytes = 0;
+
+    std::string tileOwner(int tile) const { return owner + "/" + std::to_string(tile); }
+
+    void forget()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            identities.clear();
+            bytes = 0;
+        }
+        StormTextureBudget::budget().release(StormTextureBudget::kPaintResidentScope, owner);
+    }
+
+    ~DirectResidents() { StormTextureBudget::budget().release(StormTextureBudget::kPaintResidentScope, owner); }
+};
+
 struct USDTexturePaintDirect {
     // A stroke laid into the pages, and the pages as they were before it, to take it off again.
     struct Laid {
@@ -4239,6 +4327,7 @@ struct USDTexturePaintDirect {
             counters.pagesUploaded += (quint64)(device.pagesUploaded - counted.device.pagesUploaded);
             counters.pagesReadBack += (quint64)(device.pagesReadBack - counted.device.pagesReadBack);
             counters.composeAroundPagesRead += (quint64)(device.composeAroundPagesRead - counted.device.composeAroundPagesRead);
+            counters.pagesFromResident += (quint64)(device.pagesFromResident - counted.device.pagesFromResident);
             counters.surfaceChunks += (quint64)(device.surfaceChunks - counted.device.surfaceChunks);
             counted.device = device;
             if (!strokes || (live->backend() == TexelSplat::eBackendNone)) {
@@ -4286,7 +4375,12 @@ struct USDTexturePaintDirect {
     ImageLayerDesc plane;
     // Held by the one writer of everything below but the published pages: the baker.
     std::mutex mutex;
+    // The index, bases and pages are open; prepared also binds the session's camera and footprint.
+    bool basePrepared = false;
     bool prepared = false;
+    // What the tiles under the session are keyed by, for a preparation opened before its session was made.
+    U64 belowKey = 0;
+    std::shared_ptr<DirectResidents> residents;
     PaintMeshIndex index;
     // Keeps the meshes, depth map and surface map on the GPU from one stroke to the next.
     std::shared_ptr<TexelSplat::DeviceCache> device = std::make_shared<TexelSplat::DeviceCache>();
@@ -5031,6 +5125,13 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
                                      const std::function<bool()>& cancelled,
                                      std::string* error)
 {
+    if (session) {
+        (void)getSessionCamera(session, &direct.camera);
+        direct.footprint = (getSessionFootprint(session) == eFootprintView) ? TexelSplat::eFootprintView : TexelSplat::eFootprintSurface;
+    }
+    if (direct.basePrepared) {
+        return true;
+    }
     const AppInstancePtr app = getApp();
     const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
     const std::string primvar = getUvPrimvar();
@@ -5053,8 +5154,6 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
     if (!direct.index.buildFromSource(*source, key, 0, error)) {
         return false;
     }
-    (void)getSessionCamera(session, &direct.camera);
-    direct.footprint = (getSessionFootprint(session) == eFootprintView) ? TexelSplat::eFootprintView : TexelSplat::eFootprintSurface;
     direct.coverage = std::make_shared<TexelSplat::Coverage>(direct.index, direct.size);
 
     // The base buildTiles() composes over: the baked output, else the baked input unless Paint
@@ -5116,6 +5215,7 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
     direct.base.reset(new TexelPages(size, baseFill));
     direct.below.reset(new TexelPages(size, belowFill));
     direct.pages.reset(new TexelPages(size, belowFill));
+    direct.basePrepared = true;
 
     return true;
 } // TexturePaintBase::prepareDirectPaint
@@ -5140,6 +5240,23 @@ TexturePaintBase::getDirectStrokes(const RotoLayerPtr& session,
         hasher.appendU64((U64)(std::uintptr_t)item.get());
         hasher.appendU64(hashes->back());
     }
+
+    return hasher.finalize();
+}
+
+U64
+TexturePaintBase::getPreparedBelowKey(const RotoLayer* stopAt,
+                                      double textureTime,
+                                      ViewIdx view) const
+{
+    const ImageLayerDesc painted = getPaintedPlane(textureTime, view);
+    ContentHasher hasher;
+
+    hasher.appendU64(getTileCacheKey(textureTime, view, nullptr, nullptr, stopAt));
+    hasher.appendDouble(textureTime);
+    hasher.appendI64(view.value());
+    hasher.appendI64(getTileResolution());
+    hasher.appendString(painted.isColorLayer() ? std::string(kNatronColorLayerID) : painted.getLayerID());
 
     return hasher.finalize();
 }
@@ -5176,6 +5293,13 @@ TexturePaintBase::findDirectPaint(const RotoLayerPtr& session,
     const ImageLayerDesc painted = getPaintedPlane(time, view);
     const U64 key = getDirectPaintKey(session, only, time, view);
 
+    bool preparedWaiting = false;
+    if (!only) {
+        std::lock_guard<std::mutex> lock(_directMutex);
+        preparedWaiting = _preparedDirect != nullptr;
+    }
+    const U64 belowKey = preparedWaiting ? getPreparedBelowKey(session.get(), time, view) : 0;
+
     std::shared_ptr<USDTexturePaintDirect> direct;
     std::list<std::shared_ptr<USDTexturePaintDirect>> dropped;
     {
@@ -5185,6 +5309,17 @@ TexturePaintBase::findDirectPaint(const RotoLayerPtr& session,
                 direct = *it;
                 _directPaints.splice(_directPaints.begin(), _directPaints, it);
                 break;
+            }
+        }
+        if (!direct && preparedWaiting && _preparedDirect && (_preparedDirect->belowKey == belowKey)) {
+            // A session made since the preparation, on top of the sessions it prepared over.
+            direct.swap(_preparedDirect);
+            direct->key = key;
+            direct->session = session.get();
+            _directPaints.push_front(direct);
+            while (_directPaints.size() > kDirectPaintsKept) {
+                dropped.push_back(_directPaints.back());
+                _directPaints.pop_back();
             }
         }
         if (!direct) {
@@ -5380,6 +5515,21 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     context.plane = 0;
     context.cancelled = cancelled;
     context.device = direct.device;
+    if (const std::shared_ptr<DirectResidents> residents = direct.residents) {
+        context.residentBase = [residents](int tile, int plane, std::uint64_t* identity) {
+            if (plane != 0) {
+                return false;
+            }
+            std::lock_guard<std::mutex> lock(residents->mutex);
+            const std::map<int, std::uint64_t>::const_iterator it = residents->identities.find(tile);
+            if (it == residents->identities.end()) {
+                return false;
+            }
+            *identity = it->second;
+
+            return true;
+        };
+    }
 #ifdef NATRON_HAVE_GPU
     /*
      * While a frozen stroke is drawn, what the GPU lays of its colour stays there, handed straight to
@@ -7448,6 +7598,7 @@ void
 TexturePaintBase::quitBackgroundWork(bool blocking)
 {
     stopPenUpSyncJobs(*_penUpSyncs);
+    stopPaintPrepare();
     // Before the paints are dropped, so that the last reference to a Direct paint, and with it its
     // device objects, goes on this thread rather than the job's.
     if (blocking) {
@@ -7468,6 +7619,10 @@ TexturePaintBase::quitBackgroundWork(bool blocking)
     {
         std::lock_guard<std::mutex> lock(_directMutex);
         paints.swap(_directPaints);
+        if (_preparedDirect) {
+            paints.push_back(_preparedDirect);
+            _preparedDirect.reset();
+        }
     }
     paints.clear();
     _directPainting = nullptr;
@@ -7508,6 +7663,14 @@ TexturePaintBase::setUndoCommandSinkForTesting(const std::function<void(const Un
 void
 TexturePaintBase::onInputChanged(int inputNo)
 {
+    // The tiles a preparation laid resident hold the input as it was.
+    cancelPaintPrepare();
+    std::shared_ptr<USDTexturePaintDirect> prepared;
+    {
+        std::lock_guard<std::mutex> lock(_directMutex);
+        prepared.swap(_preparedDirect);
+    }
+    prepared.reset();
     if (reconcileThroughViews()) {
         RotoContextPtr context = getNode()->getRotoContext();
         if (context) {
@@ -7690,6 +7853,22 @@ TexturePaintBase::knobChanged(KnobI* k,
         if (_paintInteract->onKnobChanged(k, time, &paintRet)) {
             if (_viewInteract && (_paintInteract->selectedTool != toolBefore)) {
                 _viewInteract->onToolChanged(time);
+                if (!USDTexturePaintInteract::isPaintBrushTool((int)_paintInteract->selectedTool)) {
+                    cancelPaintPrepare();
+                } else if (!USDTexturePaintInteract::isPaintBrushTool((int)toolBefore)) {
+                    SceneRaster::ExplicitCamera camera;
+                    ViewIdx lastView(0);
+                    bool asked = false;
+                    {
+                        std::lock_guard<std::mutex> lock(_prepare->mutex);
+                        asked = _prepare->asked;
+                        camera = _prepare->request.camera;
+                        lastView = _prepare->request.view;
+                    }
+                    if (asked) {
+                        requestPaintPrepare(camera, time, lastView);
+                    }
+                }
             }
 
             return paintRet;
@@ -7912,6 +8091,448 @@ int
 TexturePaintBase::getPenUpSyncJobCountForTesting()
 {
     return gPenUpSyncJobs.load();
+}
+
+namespace {
+std::atomic<int> gResidentSliceDelayMs { 0 };
+std::atomic<int> gResidentGraceMs { 5000 };
+
+// What names a tile file's content as uploaded: its path, its stamp on disk and the tile's size; 0 when it is gone.
+std::uint64_t
+residentIdentity(const std::string& path,
+                 int size)
+{
+    const FileIdentity file = FileStampRegistry::statNow(path);
+    if (!file.exists) {
+        return 0;
+    }
+    ContentHasher hasher;
+    hasher.appendString(path);
+    hasher.appendI64(file.mtimeSec);
+    hasher.appendI64(file.mtimeNsec);
+    hasher.appendU64(file.size);
+    hasher.appendU64(file.inode);
+    hasher.appendI64(size);
+
+    return hasher.finalize();
+}
+
+// Takes direct's resident tiles off its device and gives their budget back.
+void
+dropResidentTiles(const std::shared_ptr<USDTexturePaintDirect>& direct)
+{
+    const std::shared_ptr<DirectResidents> residents = direct ? direct->residents : std::shared_ptr<DirectResidents>();
+    if (!residents) {
+        return;
+    }
+    std::vector<std::pair<int, int>> tiles;
+    {
+        std::lock_guard<std::mutex> lock(residents->mutex);
+        for (const std::pair<const int, std::uint64_t>& tile : residents->identities) {
+            tiles.emplace_back(tile.first, 0);
+        }
+    }
+    TexelSplat::Context context;
+    context.device = direct->device;
+    TexelSplat::dropResidentBases(context, tiles);
+    residents->forget();
+}
+} // namespace
+
+void
+TexturePaintBase::setResidentSliceDelayForTesting(int ms)
+{
+    gResidentSliceDelayMs = ms;
+}
+
+void
+TexturePaintBase::setResidentGraceForTesting(int ms)
+{
+    gResidentGraceMs = ms;
+}
+
+bool
+TexturePaintBase::isPaintPrepared() const
+{
+    return _prepare->prepared.load();
+}
+
+std::uint64_t
+TexturePaintBase::getResidentBaseBytes() const
+{
+    std::vector<std::shared_ptr<USDTexturePaintDirect>> directs;
+    {
+        std::lock_guard<std::mutex> lock(_directMutex);
+        directs.assign(_directPaints.begin(), _directPaints.end());
+        if (_preparedDirect) {
+            directs.push_back(_preparedDirect);
+        }
+    }
+    std::uint64_t bytes = 0;
+    for (const std::shared_ptr<USDTexturePaintDirect>& direct : directs) {
+        if (const std::shared_ptr<DirectResidents> residents = direct->residents) {
+            std::lock_guard<std::mutex> lock(residents->mutex);
+            bytes += residents->bytes;
+        }
+    }
+
+    return bytes;
+}
+
+void
+TexturePaintBase::requestPaintPrepare(const SceneRaster::ExplicitCamera& camera,
+                                      double time,
+                                      ViewIdx view,
+                                      bool depthOnly)
+{
+    const NodePtr node = getNode();
+    if (!node || !node->isActivated() || (getPaintModel() != ePaintModelDirect) || !_viewInteract) {
+        return;
+    }
+    TexturePaintPrepareRequest request;
+    request.camera = camera;
+    request.time = getTextureTime(time);
+    request.view = view;
+    request.depthOnly = depthOnly;
+    request.session = _viewInteract->wouldReuseSession(camera);
+    if (!request.session) {
+        request.belowKey = getPreparedBelowKey(aboveAllSessions(), request.time, view);
+    }
+    TexturePaintPrepare& prepare = *_prepare;
+    {
+        std::lock_guard<std::mutex> lock(prepare.mutex);
+        const TexturePaintPrepareRequest& last = prepare.request;
+        const bool same = (last.time == request.time) && (last.view == request.view) && (last.session == request.session)
+            && (last.belowKey == request.belowKey) && USDTexturePaintInteract::sameCamera(last.camera, request.camera)
+            && (!last.depthOnly || depthOnly);
+        if (same && (prepare.active || prepare.prepared.load())) {
+            return;
+        }
+        prepare.request = request;
+        prepare.asked = true;
+        prepare.pending = true;
+        prepare.active = true;
+        prepare.dropDue = false;
+        prepare.prepared = false;
+        ++prepare.generation;
+        if (!prepare.thread.joinable()) {
+            prepare.thread = std::thread([this]() { runPaintPrepare(); });
+        }
+    }
+    prepare.wake.notify_all();
+    pollPaintPrepared();
+}
+
+void
+TexturePaintBase::cancelPaintPrepare()
+{
+    TexturePaintPrepare& prepare = *_prepare;
+    {
+        std::lock_guard<std::mutex> lock(prepare.mutex);
+        prepare.pending = false;
+        prepare.active = false;
+        prepare.prepared = false;
+        ++prepare.generation;
+        prepare.dropDue = !prepare.target.expired();
+        prepare.dropAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(gResidentGraceMs.load());
+    }
+    prepare.wake.notify_all();
+    pollPaintPrepared();
+}
+
+void
+TexturePaintBase::stopPaintPrepare()
+{
+    TexturePaintPrepare& prepare = *_prepare;
+    std::thread thread;
+    std::shared_ptr<USDTexturePaintDirect> target;
+    {
+        std::lock_guard<std::mutex> lock(prepare.mutex);
+        prepare.quit = true;
+        prepare.pending = false;
+        prepare.active = false;
+        prepare.prepared = false;
+        prepare.dropDue = false;
+        ++prepare.generation;
+        thread.swap(prepare.thread);
+        target = prepare.target.lock();
+        prepare.target.reset();
+    }
+    prepare.wake.notify_all();
+    if (thread.joinable()) {
+        if (thread.get_id() == std::this_thread::get_id()) {
+            thread.detach();
+        } else {
+            thread.join();
+        }
+    }
+    dropResidentTiles(target);
+    {
+        std::lock_guard<std::mutex> lock(prepare.mutex);
+        prepare.quit = false;
+    }
+}
+
+void
+TexturePaintBase::runPaintPrepare()
+{
+    TexturePaintPrepare& prepare = *_prepare;
+    for (;;) {
+        TexturePaintPrepareRequest request;
+        quint64 generation = 0;
+        std::shared_ptr<USDTexturePaintDirect> expired;
+        {
+            std::unique_lock<std::mutex> lock(prepare.mutex);
+            while (!prepare.quit && !prepare.pending) {
+                if (!prepare.dropDue) {
+                    prepare.wake.wait(lock);
+                    continue;
+                }
+                if (prepare.wake.wait_until(lock, prepare.dropAt) == std::cv_status::timeout) {
+                    if (prepare.dropDue && !prepare.pending && (std::chrono::steady_clock::now() >= prepare.dropAt)) {
+                        prepare.dropDue = false;
+                        expired = prepare.target.lock();
+                        prepare.target.reset();
+                        break;
+                    }
+                }
+            }
+            if (prepare.quit) {
+                return;
+            }
+            if (!expired) {
+                request = prepare.request;
+                generation = prepare.generation.load();
+                prepare.pending = false;
+            }
+        }
+        if (expired) {
+            dropResidentTiles(expired);
+            continue;
+        }
+        preparePaint(request, generation);
+        std::lock_guard<std::mutex> lock(prepare.mutex);
+        if (prepare.generation.load() == generation) {
+            prepare.active = false;
+        }
+    }
+}
+
+void
+TexturePaintBase::preparePaint(const TexturePaintPrepareRequest& request,
+                               quint64 generation)
+{
+    TexturePaintPrepare& prepare = *_prepare;
+    const std::function<bool()> stopped = [&prepare, generation]() { return prepare.generation.load() != generation; };
+    std::shared_ptr<USDTexturePaintDirect> direct;
+    std::shared_ptr<USDTexturePaintDirect> replaced;
+    if (request.session) {
+        direct = findDirectPaint(request.session, nullptr, request.time, request.view);
+    } else {
+        const ImageLayerDesc painted = getPaintedPlane(request.time, request.view);
+        const int size = getTileResolution();
+        std::lock_guard<std::mutex> lock(_directMutex);
+        if (_preparedDirect && (_preparedDirect->belowKey == request.belowKey)) {
+            direct = _preparedDirect;
+        } else {
+            direct = std::make_shared<USDTexturePaintDirect>();
+            direct->time = request.time;
+            direct->view = request.view;
+            direct->size = size;
+            direct->plane = painted;
+            direct->belowKey = request.belowKey;
+            replaced.swap(_preparedDirect);
+            _preparedDirect = direct;
+        }
+    }
+    replaced.reset();
+    {
+        std::lock_guard<std::mutex> lock(direct->mutex);
+        std::string error;
+        if (!prepareDirectPaint(*direct, RotoLayerPtr(), stopped, &error) || !direct->coverage) {
+            prepare.prepared = !stopped();
+
+            return;
+        }
+        if (!direct->residents) {
+            direct->residents = std::make_shared<DirectResidents>();
+            direct->residents->owner = "/paintResident/" + std::to_string((std::uintptr_t)direct.get());
+        }
+        const RotoLayer* const stopAt = request.session ? request.session.get() : aboveAllSessions();
+        const std::list<ImageLayerDesc> planes(1, direct->plane);
+        for (int tile : direct->coverage->tiles()) {
+            {
+                std::lock_guard<std::mutex> below(direct->belowMutex);
+                if (direct->belowPaths.count(tile)) {
+                    continue;
+                }
+            }
+            std::vector<std::string> paths;
+            std::string note;
+            std::shared_ptr<void> lease;
+            if (!ensureTiles(direct->time, direct->view, tile, planes, &paths, &note, &error, stopped, &lease, nullptr, stopAt)) {
+                return;
+            }
+            std::lock_guard<std::mutex> below(direct->belowMutex);
+            direct->belowPaths[tile] = paths.front();
+            direct->leases.push_back(lease);
+        }
+    }
+    std::shared_ptr<USDTexturePaintDirect> previous;
+    {
+        std::lock_guard<std::mutex> lock(prepare.mutex);
+        previous = prepare.target.lock();
+        prepare.target = direct;
+    }
+    if (previous && (previous != direct)) {
+        dropResidentTiles(previous);
+    }
+    if (stopped()) {
+        return;
+    }
+    // A moved camera keeps the tiles resident where they are, but not on another session's paint.
+    if (request.depthOnly && (!previous || (previous == direct))) {
+        TexelSplat::Context context;
+        context.index = &direct->index;
+        context.camera = request.camera;
+        context.device = direct->device;
+        std::string error;
+        (void)TexelSplat::prepareDevice(context, stopped, &error);
+    } else {
+        prepareResidentTiles(direct, request.camera, stopped);
+    }
+    if (!stopped()) {
+        prepare.prepared = true;
+    }
+} // TexturePaintBase::preparePaint
+
+void
+TexturePaintBase::prepareResidentTiles(const std::shared_ptr<USDTexturePaintDirect>& direct,
+                                       const SceneRaster::ExplicitCamera& camera,
+                                       const std::function<bool()>& stopped)
+{
+    TexelSplat::Context context;
+    context.index = &direct->index;
+    context.camera = camera;
+    context.device = direct->device;
+    std::string error;
+    if (!TexelSplat::prepareDevice(context, stopped, &error)) {
+        return;
+    }
+    const std::uint64_t sliceBytes = TexelSplat::residentSliceBytes(context);
+    const std::shared_ptr<DirectResidents> residents = direct->residents;
+    if (!residents || (sliceBytes == 0)) {
+        return;
+    }
+    const std::weak_ptr<DirectResidents> weak = residents;
+    TexelSplat::setResidentBasesDropped(context, [weak]() {
+        if (const std::shared_ptr<DirectResidents> dropped = weak.lock()) {
+            dropped->forget();
+        }
+    });
+    std::map<int, std::string> paths;
+    {
+        std::lock_guard<std::mutex> lock(direct->belowMutex);
+        paths = direct->belowPaths;
+    }
+    const int size = direct->size;
+    const std::uint64_t bytes = TexelSplat::residentBaseBytes(size);
+    int sliceRows = (int)std::max<std::uint64_t>(1, sliceBytes / (std::uint64_t(size) * 8u));
+    // readFileRegion() decodes the file 64 rows at a time.
+    if (sliceRows > 64) {
+        sliceRows -= sliceRows % 64;
+    }
+    GpuTextureBudget& budget = StormTextureBudget::budget();
+    std::vector<float> rgba;
+    std::vector<std::uint16_t> halves;
+    for (const std::pair<const int, std::string>& entry : paths) {
+        if (stopped()) {
+            return;
+        }
+        const int tile = entry.first;
+        const std::uint64_t identity = residentIdentity(entry.second, size);
+        if (identity == 0) {
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(residents->mutex);
+            const std::map<int, std::uint64_t>::iterator it = residents->identities.find(tile);
+            if (it != residents->identities.end()) {
+                if (it->second == identity) {
+                    continue;
+                }
+                residents->identities.erase(it);
+                residents->bytes -= bytes;
+            }
+        }
+        const std::string owner = residents->tileOwner(tile);
+        budget.release(StormTextureBudget::kPaintResidentScope, owner);
+        const std::vector<bool> admitted = budget.claim(StormTextureBudget::kPaintResidentScope, owner,
+                                                        { GpuTextureBudget::Request { owner + "#" + std::to_string(identity), bytes } });
+        if (admitted.empty() || !admitted.front()) {
+            budget.release(StormTextureBudget::kPaintResidentScope, owner);
+            continue;
+        }
+        bool whole = true;
+        for (int row = 0; whole && (row < size); row += sliceRows) {
+            const int rows = std::min(sliceRows, size - row);
+            const std::size_t count = std::size_t(rows) * std::size_t(size) * 4u;
+            rgba.resize(count);
+            halves.resize(count);
+            whole = TexelPages::readFileRegion(entry.second, size, RectI(0, row, size, row + rows), rgba.data(), &error);
+            if (!whole) {
+                break;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                halves[i] = PXR_NS::GfHalf(rgba[i]).bits();
+            }
+            for (int waited = 0; (waited < gResidentSliceDelayMs.load()) && !stopped(); waited += 5) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            whole = !stopped() && TexelSplat::uploadResidentBase(context, tile, 0, identity, size, row, rows, halves.data(), stopped, &error);
+        }
+        if (!whole) {
+            TexelSplat::dropResidentBases(context, { std::make_pair(tile, 0) });
+            budget.release(StormTextureBudget::kPaintResidentScope, owner);
+            continue;
+        }
+        std::lock_guard<std::mutex> lock(residents->mutex);
+        residents->identities[tile] = identity;
+        residents->bytes += bytes;
+    }
+} // TexturePaintBase::prepareResidentTiles
+
+void
+TexturePaintBase::pollPaintPrepared()
+{
+    const NodePtr node = getNode();
+    if (!node || !node->isActivated()) {
+        return;
+    }
+    const KnobBoolPtr preparedKnob = _paintPrepared.lock();
+    if (!preparedKnob) {
+        return;
+    }
+    bool active = false;
+    {
+        std::lock_guard<std::mutex> lock(_prepare->mutex);
+        active = _prepare->active;
+    }
+    const bool prepared = isPaintPrepared();
+    if (preparedKnob->getValue() != prepared) {
+        preparedKnob->setValue(prepared);
+    }
+    if (prepared || !active || _paintPreparedPollQueued) {
+        return;
+    }
+    _paintPreparedPollQueued = true;
+    const std::weak_ptr<TexturePaintBase> weak = weakSelf();
+    QTimer::singleShot(kPaintIdlePollMs, [weak]() {
+        if (const std::shared_ptr<TexturePaintBase> self = weak.lock()) {
+            self->_paintPreparedPollQueued = false;
+            self->pollPaintPrepared();
+        }
+    });
 }
 
 void

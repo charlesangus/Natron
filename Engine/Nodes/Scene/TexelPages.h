@@ -184,6 +184,9 @@ public:
 
     bool read(const PageKey& key, PageData* page, std::string* error) WARN_UNUSED_RETURN;
 
+    // Whether read() gives key's base: no page was written there, in memory or spilled.
+    bool isUnwritten(const PageKey& key) const WARN_UNUSED_RETURN;
+
     bool write(const PageKey& key, const PageData& page, std::string* error) WARN_UNUSED_RETURN;
 
     bool snapshot(const std::vector<PageKey>& keys, std::vector<Snapshot>* snapshots, std::string* error) WARN_UNUSED_RETURN;

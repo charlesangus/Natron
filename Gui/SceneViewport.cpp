@@ -12602,6 +12602,11 @@ struct SceneViewport::Implementation {
     NodeWPtr paintHostNode;
     std::vector<QMetaObject::Connection> paintConnections;
     QTimer* paintRefreshTimer = nullptr;
+    // What maybePreparePaint() last asked a node to ready, and the wait for a moved camera to stop.
+    NodeWPtr prepareNode;
+    int prepareTool = -1;
+    SceneRaster::ExplicitCamera prepareCamera;
+    QTimer* prepareCameraTimer = nullptr;
     QPointF cursorPos;
     bool cursorInside = false;
     double bakeFraction = 0.;
@@ -14185,6 +14190,30 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->paintRefreshTimer->setSingleShot(true);
     _imp->paintRefreshTimer->setInterval(100);
     QObject::connect(_imp->paintRefreshTimer, &QTimer::timeout, this, [this]() { refreshPaintOverlays(); });
+    _imp->prepareCameraTimer = new QTimer(this);
+    _imp->prepareCameraTimer->setSingleShot(true);
+    _imp->prepareCameraTimer->setInterval(150);
+    QObject::connect(_imp->prepareCameraTimer, &QTimer::timeout, this, [this]() {
+        NodePtr node;
+        TexturePaintBase* effect = _imp->getPaintNode(&node);
+        if (!effect || (node != _imp->prepareNode.lock())) {
+            return;
+        }
+        const qreal dpr = devicePixelRatio();
+        SceneViewportRenderer::CameraPose pose;
+        if (!_imp->renderer.getViewPose(std::max(1, int(width() * dpr)), std::max(1, int(height() * dpr)), &pose)) {
+            return;
+        }
+        SceneRaster::ExplicitCamera camera;
+        std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, camera.cameraToWorld);
+        camera.viewHeight = pose.viewHeight;
+        camera.aspect = pose.aspect;
+        camera.orthographic = pose.orthographic;
+        camera.nearClip = pose.nearClip;
+        camera.farClip = pose.farClip;
+        _imp->prepareCamera = camera;
+        effect->requestPaintPrepare(camera, _imp->frame, ViewIdx(0), true);
+    });
     _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
     QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
         Implementation::PaintJob job = _imp->paintJobWatcher->result();
@@ -14722,6 +14751,7 @@ SceneViewport::publishPaintAttribution()
     publish("natronGpuDabPagesUploaded", phase.pagesUploaded);
     publish("natronGpuDabPagesReadBack", phase.pagesReadBack);
     publish("natronGpuComposeRingPagesRead", phase.composeAroundPagesRead);
+    publish("natronGpuPagesFromResident", phase.pagesFromResident);
     publish("natronGpuDabSurfaceChunks", phase.surfaceChunks);
 
     const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
@@ -20966,6 +20996,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     if (_imp->button == Qt::NoButton) {
         highlightHandleAt(pos);
         hoverMoved(pos);
+        maybePreparePaint();
         QOpenGLWidget::mouseMoveEvent(e);
 
         return;
@@ -21180,6 +21211,51 @@ SceneViewport::beginPaint(const QPointF& pos,
     schedulePaintRefresh();
 
     return true;
+}
+
+void
+SceneViewport::maybePreparePaint()
+{
+    NodePtr node;
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    const RotoPaintInteractPtr paint = effect ? effect->getPaintInteract() : RotoPaintInteractPtr();
+    const NodePtr previous = _imp->prepareNode.lock();
+    const bool brush = paint && isPaintBrushTool(paint->selectedTool);
+    if (previous && ((previous != node) || !brush)) {
+        if (TexturePaintBase* last = dynamic_cast<TexturePaintBase*>(previous->getEffectInstance().get())) {
+            last->cancelPaintPrepare();
+        }
+        _imp->prepareNode.reset();
+        _imp->prepareTool = -1;
+        _imp->prepareCameraTimer->stop();
+    }
+    if (!brush || !_imp->cursorInside || _imp->painting || (effect->getPaintModel() != TexturePaintBase::ePaintModelDirect)) {
+        return;
+    }
+    const qreal dpr = devicePixelRatio();
+    SceneViewportRenderer::CameraPose pose;
+    if (!_imp->renderer.getViewPose(std::max(1, int(width() * dpr)), std::max(1, int(height() * dpr)), &pose)) {
+        return;
+    }
+    SceneRaster::ExplicitCamera camera;
+    std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, camera.cameraToWorld);
+    camera.viewHeight = pose.viewHeight;
+    camera.aspect = pose.aspect;
+    camera.orthographic = pose.orthographic;
+    camera.nearClip = pose.nearClip;
+    camera.farClip = pose.farClip;
+    const int tool = (int)paint->selectedTool;
+    if ((_imp->prepareNode.lock() == node) && (_imp->prepareTool == tool)) {
+        if (!USDTexturePaintInteract::sameCamera(camera, _imp->prepareCamera)) {
+            _imp->prepareCameraTimer->start();
+        }
+
+        return;
+    }
+    _imp->prepareNode = node;
+    _imp->prepareTool = tool;
+    _imp->prepareCamera = camera;
+    effect->requestPaintPrepare(camera, _imp->frame, ViewIdx(0));
 }
 
 void

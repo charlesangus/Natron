@@ -1,0 +1,543 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/SceneRaster.h"
+
+#include "Global/Macros.h"
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include <gtest/gtest.h>
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QString>
+#include <QTemporaryDir>
+#include <QThread>
+
+#include "BaseTest.h"
+#include "GpuPaintContext.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDTexturePaint.h"
+#include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
+#include "Engine/Project.h"
+#include "Engine/RotoContext.h"
+#include "Engine/RotoPaintInteract.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+typedef std::chrono::steady_clock Clock;
+
+template <typename KNOB>
+std::shared_ptr<KNOB>
+getKnob(const NodePtr& node,
+        const std::string& name)
+{
+    return std::dynamic_pointer_cast<KNOB>(node->getKnobByName(name));
+}
+
+USDTexturePaint*
+getUSDTexturePaint(const NodePtr& node)
+{
+    return node ? dynamic_cast<USDTexturePaint*>(node->getEffectInstance().get()) : nullptr;
+}
+
+// Two quads filling the height of viewCamera(), red on the left and blue on the right, each with a tile of its own.
+const char* const kTwoQuads = R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Red" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2, -2, 0), (0, -2, 0), (0, 2, 0), (-2, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Red>
+    }
+
+    def Mesh "Blue" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, -2, 0), (2, -2, 0), (2, 2, 0), (0, 2, 0)]
+        texCoord2f[] primvars:st = [(1, 0), (2, 0), (2, 1), (1, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Blue>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Red"
+        {
+            token outputs:surface.connect = </World/Looks/Red/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (1, 0, 0)
+                token outputs:surface
+            }
+        }
+
+        def Material "Blue"
+        {
+            token outputs:surface.connect = </World/Looks/Blue/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0, 0, 1)
+                token outputs:surface
+            }
+        }
+    }
+}
+)usda";
+
+// Orthographic, at z = 5 looking down -Z, 4 units high and 6 wide: red at u = 1/3 on the centre line.
+SceneRaster::ExplicitCamera
+viewCamera()
+{
+    SceneRaster::ExplicitCamera camera;
+
+    camera.cameraToWorld[14] = 5.;
+    camera.viewHeight = 4.;
+    camera.aspect = 1.5;
+    camera.orthographic = true;
+    camera.nearClip = 0.1;
+    camera.farClip = 100.;
+
+    return camera;
+}
+
+const double kRedU = 1. / 3.;
+
+bool
+pumpUntil(const std::function<bool()>& done,
+          int timeoutMs)
+{
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+
+    while (!done()) {
+        if (Clock::now() > deadline) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(2);
+    }
+
+    return true;
+}
+
+void
+pumpFor(int ms)
+{
+    (void)pumpUntil([]() { return false; }, ms);
+}
+
+long
+millisSince(const Clock::time_point& start)
+{
+    return (long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+}
+
+std::uint64_t
+budgetUsed()
+{
+    return StormTextureBudget::budget().getUsedBytes();
+}
+
+// Picks the paint brush, as the viewer's toolbar does.
+void
+pickBrush(USDTexturePaint* effect)
+{
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    const KnobButtonPtr brush = interact->brushAction.lock();
+
+    interact->setCurrentTool(brush);
+    interact->onRoleChangedInternal(interact->paintBrushToolGroup.lock());
+    interact->onToolChangedInternal(brush);
+}
+
+// Holds the preparation's resident uploads and its grace for the scope of a test.
+struct PrepareTimingForTest {
+    PrepareTimingForTest(int sliceDelayMs,
+                         int graceMs)
+    {
+        TexturePaintBase::setResidentSliceDelayForTesting(sliceDelayMs);
+        TexturePaintBase::setResidentGraceForTesting(graceMs);
+    }
+
+    ~PrepareTimingForTest()
+    {
+        TexturePaintBase::setResidentSliceDelayForTesting(0);
+        TexturePaintBase::setResidentGraceForTesting(5000);
+    }
+};
+} // anonymous namespace
+
+class USDTexturePaintPrepareTest
+    : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        BaseTest::SetUp();
+        _gpu.reset(new GpuPaintContext());
+        _budgetBefore = budgetUsed();
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        SceneQueryPool::instance().releaseIdle();
+        _gpu.reset();
+        BaseTest::TearDown();
+    }
+
+    bool gpuActive() const
+    {
+        return _gpu && _gpu->active();
+    }
+
+    /**
+     * A Direct USDTexturePaint with its brush picked over a USDRead of kTwoQuads written into dir,
+     * with 1K tiles and no session. Null after a gtest failure.
+     **/
+    NodePtr createPaint(const QTemporaryDir& dir,
+                        NodePtr* reader)
+    {
+        const QString path = dir.path() + QString::fromUtf8("/quads.usda");
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || (file.write(kTwoQuads) < 0)) {
+            ADD_FAILURE() << "could not write " << path.toStdString();
+
+            return NodePtr();
+        }
+        file.close();
+
+        *reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+        KnobFilePtr fileKnob = *reader ? getKnob<KnobFile>(*reader, kUSDReadParamFile) : KnobFilePtr();
+        USDTexturePaint* effect = getUSDTexturePaint(paint);
+        if (!fileKnob || !effect) {
+            ADD_FAILURE() << "USDRead or USDTexturePaint is not registered";
+
+            return NodePtr();
+        }
+        fileKnob->setValue(path.toStdString());
+        connectNodes(*reader, paint, 0, true);
+        getKnob<KnobChoice>(paint, kUSDTexturePaintParamTileResolution)->setValueFromID("1K", 0);
+        getKnob<KnobChoice>(paint, kUSDTexturePaintParamBufferResolution)->setValueFromID("1K", 0);
+        getKnob<KnobChoice>(paint, kUSDTexturePaintParamPaintModel)->setValueFromID("direct", 0);
+        pickBrush(effect);
+
+        return paint;
+    }
+
+    static double timeOf(const NodePtr& paint)
+    {
+        return paint->getRotoContext()->getTimelineCurrentTime();
+    }
+
+    // Asks paint to ready a pen-down through viewCamera(), as hovering a viewport with a brush does.
+    static void requestPrepare(const NodePtr& paint)
+    {
+        getUSDTexturePaint(paint)->requestPaintPrepare(viewCamera(), timeOf(paint), ViewIdx(0));
+    }
+
+    // A pen stroke across the red quad, waited for.
+    static void paintStroke(const NodePtr& paint)
+    {
+        USDTexturePaint* effect = getUSDTexturePaint(paint);
+        USDTexturePaintInteract* view = effect->getViewInteract();
+        ASSERT_TRUE(view != nullptr);
+        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., timeOf(paint)));
+        EXPECT_TRUE(view->penMotion(kRedU + 0.02, 0.5, 1., 2.));
+        EXPECT_TRUE(view->penMotion(kRedU + 0.04, 0.5, 1., 3.));
+        EXPECT_TRUE(view->penUp());
+        EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, 30000));
+    }
+
+    // Waits until the budget holds no more than it did before the test.
+    bool budgetBack(int timeoutMs) const
+    {
+        return pumpUntil([this]() { return budgetUsed() == _budgetBefore; }, timeoutMs);
+    }
+
+    // Waits until a preparation's resident upload has claimed its first tile, where a device paints.
+    bool uploadStarted() const
+    {
+        return pumpUntil([this]() { return budgetUsed() > _budgetBefore; }, 30000);
+    }
+
+    std::uint64_t _budgetBefore = 0;
+
+private:
+    std::unique_ptr<GpuPaintContext> _gpu;
+};
+
+TEST_F(USDTexturePaintPrepareTest, PrepareThenPenDownReadsNoBasePagesFromHost)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    EXPECT_FALSE(getKnob<KnobBool>(paint, kTexturePaintParamPaintPrepared)->getValue());
+
+    requestPrepare(paint);
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000));
+    EXPECT_TRUE(pumpUntil([&]() { return getKnob<KnobBool>(paint, kTexturePaintParamPaintPrepared)->getValue(); }, 5000));
+    if (gpuActive()) {
+        EXPECT_GT(effect->getResidentBaseBytes(), 0u);
+        EXPECT_EQ(_budgetBefore + effect->getResidentBaseBytes(), budgetUsed()) << "the resident tiles are claimed against the budget";
+    }
+
+    const TexturePaintBase::PaintPhaseStats before = TexturePaintBase::getPaintPhaseStats();
+    ASSERT_NO_FATAL_FAILURE(paintStroke(paint));
+    const TexturePaintBase::PaintPhaseStats after = TexturePaintBase::getPaintPhaseStats();
+    ASSERT_FALSE(effect->getSessions().empty());
+    if (gpuActive()) {
+        EXPECT_GT(after.gpuDabStrokes, before.gpuDabStrokes);
+        EXPECT_GT(after.pagesFromResident, before.pagesFromResident);
+        EXPECT_EQ(before.pagesRead, after.pagesRead) << "the base pages under the stroke came from the resident tiles";
+        EXPECT_EQ(before.composeAroundPagesRead, after.composeAroundPagesRead);
+    } else {
+        EXPECT_EQ(before.pagesFromResident, after.pagesFromResident);
+    }
+}
+
+TEST_F(USDTexturePaintPrepareTest, PenDownDuringPrepareDoesNotWait)
+{
+    const PrepareTimingForTest timing(120000, 0);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+
+    requestPrepare(paint);
+    if (gpuActive()) {
+        ASSERT_TRUE(uploadStarted());
+    }
+    const Clock::time_point start = Clock::now();
+    ASSERT_NO_FATAL_FAILURE(paintStroke(paint));
+    EXPECT_LT(millisSince(start), 60000) << "the stroke waited for the resident upload";
+    ASSERT_FALSE(effect->getSessions().empty());
+    if (gpuActive()) {
+        EXPECT_FALSE(effect->isPaintPrepared()) << "the resident upload is still held back";
+    }
+
+    effect->cancelPaintPrepare();
+    EXPECT_TRUE(budgetBack(10000));
+    EXPECT_EQ(0u, effect->getResidentBaseBytes());
+}
+
+TEST_F(USDTexturePaintPrepareTest, ResidentTilesFollowTheInput)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+
+    requestPrepare(paint);
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000));
+    if (gpuActive()) {
+        EXPECT_GT(effect->getResidentBaseBytes(), 0u);
+    }
+
+    disconnectNodes(reader, paint, true);
+    EXPECT_FALSE(effect->isPaintPrepared());
+    EXPECT_EQ(0u, effect->getResidentBaseBytes()) << "the resident tiles held the input as it was";
+    EXPECT_TRUE(budgetBack(10000));
+
+    connectNodes(reader, paint, 0, true);
+    EXPECT_FALSE(effect->isPaintPrepared()) << "a changed input readies nothing until asked";
+    requestPrepare(paint);
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000));
+    if (gpuActive()) {
+        EXPECT_GT(effect->getResidentBaseBytes(), 0u);
+    }
+}
+
+TEST_F(USDTexturePaintPrepareTest, DeleteDuringPrepareEndsClean)
+{
+    const PrepareTimingForTest timing(120000, 5000);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+
+    requestPrepare(paint);
+    if (gpuActive()) {
+        ASSERT_TRUE(uploadStarted());
+    } else {
+        pumpFor(200);
+    }
+    const Clock::time_point start = Clock::now();
+    paint->destroyNode(false, false);
+    paint.reset();
+    EXPECT_TRUE(budgetBack(10000));
+    EXPECT_LT(millisSince(start), 10000);
+    EXPECT_EQ(_budgetBefore, budgetUsed());
+}
+
+TEST_F(USDTexturePaintPrepareTest, ResetDuringPrepareEndsClean)
+{
+    const PrepareTimingForTest timing(120000, 5000);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+
+    requestPrepare(paint);
+    if (gpuActive()) {
+        ASSERT_TRUE(uploadStarted());
+    } else {
+        pumpFor(200);
+    }
+    const Clock::time_point start = Clock::now();
+    paint.reset();
+    reader.reset();
+    getApp()->getProject()->reset(false, true);
+    EXPECT_TRUE(budgetBack(10000));
+    EXPECT_LT(millisSince(start), 10000);
+    EXPECT_EQ(_budgetBefore, budgetUsed());
+}
+
+TEST_F(USDTexturePaintPrepareTest, ToolSwitchDuringPrepareEndsClean)
+{
+    const PrepareTimingForTest timing(120000, 200);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+
+    requestPrepare(paint);
+    if (gpuActive()) {
+        ASSERT_TRUE(uploadStarted());
+    } else {
+        pumpFor(200);
+    }
+    const KnobButtonPtr pencil = effect->getPaintInteract()->pencilAction.lock();
+    ASSERT_TRUE(bool(pencil));
+    pencil->trigger();
+    EXPECT_FALSE(USDTexturePaintInteract::isPaintBrushTool((int)effect->getPaintInteract()->selectedTool));
+    EXPECT_FALSE(effect->isPaintPrepared());
+    EXPECT_TRUE(budgetBack(10000)) << "a tool that is no brush lets the resident tiles go after the grace";
+    EXPECT_EQ(0u, effect->getResidentBaseBytes());
+}
+
+TEST_F(USDTexturePaintPrepareTest, ToolSwitchKeepsResidentTilesThroughTheGrace)
+{
+    const PrepareTimingForTest timing(0, 600000);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+
+    requestPrepare(paint);
+    ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000));
+    const std::uint64_t resident = effect->getResidentBaseBytes();
+    if (gpuActive()) {
+        EXPECT_GT(resident, 0u);
+    }
+
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    interact->pencilAction.lock()->trigger();
+    pumpFor(200);
+    EXPECT_EQ(resident, effect->getResidentBaseBytes()) << "a quick switch back finds the tiles still resident";
+    interact->brushAction.lock()->trigger();
+    EXPECT_TRUE(USDTexturePaintInteract::isPaintBrushTool((int)interact->selectedTool));
+    EXPECT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, 60000)) << "picking a brush readies the last camera again";
+    EXPECT_EQ(resident, effect->getResidentBaseBytes());
+}
+
+TEST_F(USDTexturePaintPrepareTest, NoPrepareOnProjectLoad)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr reader;
+    NodePtr paint = createPaint(dir, &reader);
+    ASSERT_TRUE(bool(paint));
+    ASSERT_NO_FATAL_FAILURE(paintStroke(paint));
+    const std::string name = paint->getScriptName();
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("texture-paint-prepare.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    paint.reset();
+    reader.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(budgetBack(10000));
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(bool(loaded));
+    USDTexturePaint* effect = getUSDTexturePaint(loaded);
+    ASSERT_TRUE(effect != nullptr);
+    pumpFor(1000);
+    EXPECT_FALSE(effect->isPaintPrepared());
+    EXPECT_FALSE(getKnob<KnobBool>(loaded, kTexturePaintParamPaintPrepared)->getValue());
+    EXPECT_EQ(0u, effect->getResidentBaseBytes());
+    EXPECT_EQ(_budgetBefore, budgetUsed());
+}

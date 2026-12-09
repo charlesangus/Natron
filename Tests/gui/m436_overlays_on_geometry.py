@@ -53,6 +53,9 @@ FAINT_ALPHA = 0.3
 FAINT_TOL = 0.15
 BACKGROUND_OFFSET_PX = 14
 MIN_CONTRAST = 40
+# The overlay's default handle square (OverlayDrawList::kDefaultHandleSize), in device pixels.
+HANDLE_SIZE_PX = 7
+HANDLE_SAMPLE_HALF_PX = HANDLE_SIZE_PX // 2 - 1
 
 try:
     import NatronEngine
@@ -264,7 +267,6 @@ try:
                   % (i, found[1] if found else None, expected[0], expected[1], HANDLE_TOL_PX))
             places.append(expected)
 
-        # The handle's colour shows at its centre; the surface around it is what it is drawn over.
         image = grab(v)
         dpr = v.devicePixelRatioF()
 
@@ -272,10 +274,22 @@ try:
             c = image.pixelColor(int(round((p[0] + dx) * dpr)), int(round(p[1] * dpr)))
             return (c.red(), c.green(), c.blue())
 
+        def handle_colour(p):
+            # The curve's edges meet at the corner and cross the handle's centre, so the centre pixel mixes
+            # handle and line colours. The most common colour inside the handle square is the handle's own.
+            cx, cy = int(round(p[0] * dpr)), int(round(p[1] * dpr))
+            counts = {}
+            for y in range(cy - HANDLE_SAMPLE_HALF_PX, cy + HANDLE_SAMPLE_HALF_PX + 1):
+                for x in range(cx - HANDLE_SAMPLE_HALF_PX, cx + HANDLE_SAMPLE_HALF_PX + 1):
+                    c = image.pixelColor(x, y)
+                    key = (c.red(), c.green(), c.blue())
+                    counts[key] = counts.get(key, 0) + 1
+            return max(counts, key=lambda k: counts[k])
+
         visible, hidden = places[LEFT_CORNER], places[RIGHT_CORNER]
-        handle = colour(visible)
+        handle = handle_colour(visible)
         under = colour(hidden, BACKGROUND_OFFSET_PX)
-        drawn = colour(hidden)
+        drawn = handle_colour(hidden)
         channel = max(range(3), key=lambda c: abs(handle[c] - under[c]))
         contrast = handle[channel] - under[channel]
         report("NOTE scene view: visible handle %r, hidden handle %r over %r" % (handle, drawn, under))

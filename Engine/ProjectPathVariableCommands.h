@@ -72,6 +72,13 @@ public:
 protected:
     void applyValues(bool newValues) const;
 
+    /**
+     * @brief Adds a value edit spelling [newName] for every file path of the project's nodes and
+     * every project path that starts with [oldName] now.
+     * @returns Whether some value spells [oldName].
+     **/
+    bool addRenameValueEdits(const std::string& oldName, const std::string& newName);
+
     ProjectWPtr _project;
     std::string _error;
 
@@ -137,6 +144,30 @@ private:
     std::string _newName;
     std::string _oldLabel;
     std::string _newLabel;
+    bool _hasEdits;
+};
+
+/**
+ * @brief For a project path already renamed from oldName to newName, spells [newName] every file
+ * path of the project's nodes and every project path that started with [oldName] when the command
+ * was made; undo() spells [oldName] again and leaves the variable alone. The first redo() makes
+ * the edit.
+ **/
+class RewritePathVariableValuesCommand
+    : public PathVariableCommand {
+public:
+    RewritePathVariableValuesCommand(const ProjectPtr& project,
+                                     const std::string& oldName,
+                                     const std::string& newName);
+
+    virtual ~RewritePathVariableValuesCommand();
+
+    bool hasValueEdits() const;
+
+    virtual void redo() OVERRIDE FINAL;
+    virtual void undo() OVERRIDE FINAL;
+
+private:
     bool _hasEdits;
 };
 

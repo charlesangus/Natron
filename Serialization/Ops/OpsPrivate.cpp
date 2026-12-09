@@ -19,6 +19,7 @@
 
 #include "Serialization/Ops/OpsPrivate.h"
 
+#include <algorithm>
 #include <set>
 #include <vector>
 
@@ -111,6 +112,89 @@ namespace OpsDetail {
     {
         std::vector<const std::list<NodeSerializationPtr>*> scopes;
         resolveInScopes(topLevel, &scopes, refs);
+    }
+
+    GroupKnobSerialization* findProjectVariablesGroup(ProjectSerialization* project)
+    {
+        for (GroupKnobSerialization& page : project->userPages) {
+            for (GroupKnobChildSerialization& child : page.children) {
+                if (child.isGroup && child.group.isRFVGroup) {
+                    return &child.group;
+                }
+            }
+        }
+
+        return nullptr;
+    }
+
+    GroupKnobSerialization* getOrCreateProjectVariablesGroup(ProjectSerialization* project)
+    {
+        GroupKnobSerialization* found = findProjectVariablesGroup(project);
+        if (found) {
+            return found;
+        }
+        // The names of the page and groups every project creates, which a load refills, saved as
+        // a save of a project holding a variable in either group has them.
+        GroupKnobSerialization page;
+        page.name = "rfvPage";
+        page.label = "Variables";
+        GroupKnobChildSerialization group;
+        group.isGroup = true;
+        group.group.name = "rfvVariables";
+        group.group.label = "Reverse-Flow Variables";
+        group.group.isOpened = true;
+        group.group.isRFVGroup = true;
+        page.children.push_back(group);
+        GroupKnobChildSerialization others;
+        others.isGroup = true;
+        others.group.name = "projectVariables";
+        others.group.label = "Project Variables";
+        others.group.isOpened = true;
+        page.children.push_back(others);
+        // The saved pages are in page order, and without a saved order the Variables page comes
+        // before every other user page.
+        std::list<GroupKnobSerialization>::iterator at = project->userPages.begin();
+        const std::list<std::string>& order = project->pagesOrder;
+        const std::list<std::string>::const_iterator variablesAt = std::find(order.begin(), order.end(), page.name);
+        if (variablesAt != order.end()) {
+            const std::set<std::string> before(order.begin(), variablesAt);
+            while ((at != project->userPages.end()) && before.count(at->name)) {
+                ++at;
+            }
+        }
+
+        return &project->userPages.insert(at, page)->children.front().group;
+    }
+
+    void dropEmptyProjectVariablesPage(ProjectSerialization* project)
+    {
+        project->userPages.remove_if([](const GroupKnobSerialization& page) {
+            if ((page.name != "rfvPage") || (page.children.size() != 2)) {
+                return false;
+            }
+            for (const GroupKnobChildSerialization& child : page.children) {
+                if (!child.isGroup || !child.group.children.empty() || ((child.group.name != "rfvVariables") && (child.group.name != "projectVariables"))) {
+                    return false;
+                }
+            }
+
+            return true;
+        });
+    }
+
+    std::list<KnobSerialization> projectVariables(const ProjectSerialization& project)
+    {
+        std::list<KnobSerialization> variables;
+        GroupKnobSerialization* group = findProjectVariablesGroup(const_cast<ProjectSerialization*>(&project));
+        if (group) {
+            for (const GroupKnobChildSerialization& child : group->children) {
+                if (!child.isGroup) {
+                    variables.push_back(child.knob);
+                }
+            }
+        }
+
+        return variables;
     }
 
 } // namespace OpsDetail

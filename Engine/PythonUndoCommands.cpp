@@ -39,6 +39,7 @@
 #include "Engine/Knob.h"
 #include "Engine/KnobFactory.h"
 #include "Engine/KnobLinkGroup.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 #include "Engine/TrackMarker.h"
@@ -829,6 +830,36 @@ private:
 
 //================================================================
 
+namespace {
+
+// The user knobs a snapshot of holder rebuilds.
+bool
+isRebuiltUserKnob(const KnobHolder& holder,
+                  const KnobIPtr& knob)
+{
+    if (!knob || (knob->getHolder() != &holder) || !knob->isUserKnob()) {
+        return false;
+    }
+    const Project* isProject = dynamic_cast<const Project*>(&holder);
+
+    return !isProject || !isProject->isVariablesPageOrGroup(knob);
+}
+
+void
+collectUserPageKnobs(const std::list<Serialization::GroupKnobChildSerialization>& children,
+                     std::list<const Serialization::KnobSerialization*>* knobs)
+{
+    for (std::list<Serialization::GroupKnobChildSerialization>::const_iterator it = children.begin(); it != children.end(); ++it) {
+        if (it->isGroup) {
+            collectUserPageKnobs(it->group.children, knobs);
+        } else {
+            knobs->push_back(&it->knob);
+        }
+    }
+}
+
+} // anon namespace
+
 struct PythonUserKnobs {
     Serialization::NodeSerialization serialization;
 
@@ -842,9 +873,41 @@ struct PythonUserKnobs {
         serialization.pagesOrder = full.pagesOrder;
     }
 
+    explicit PythonUserKnobs(const Project& project)
+        : serialization()
+    {
+        project.userPagesToSerialization(&serialization.userPages);
+        serialization.pagesOrder = getKnobPagesOrder(project);
+    }
+
+    static std::shared_ptr<PythonUserKnobs> capture(const UndoUserKnobHolderRef& holder)
+    {
+        NodePtr node = holder.getNode();
+        if (node) {
+            return std::make_shared<PythonUserKnobs>(*node);
+        }
+        ProjectPtr project = holder.getProject();
+
+        return project ? std::make_shared<PythonUserKnobs>(*project) : std::shared_ptr<PythonUserKnobs>();
+    }
+
     bool sameAs(const PythonUserKnobs& other) const
     {
         return (serialization.userPages == other.serialization.userPages) && (serialization.pagesOrder == other.serialization.pagesOrder);
+    }
+
+    void apply(const UndoUserKnobHolderRef& holder) const
+    {
+        NodePtr node = holder.getNode();
+        if (node) {
+            apply(*node);
+
+            return;
+        }
+        ProjectPtr project = holder.getProject();
+        if (project) {
+            apply(*project);
+        }
     }
 
     void apply(Node& node) const
@@ -876,12 +939,58 @@ struct PythonUserKnobs {
         // recreateUserKnobs() only declares the knobs to Python when a settings panel exists.
         node.declarePythonFields();
     }
+
+    void apply(Project& project) const
+    {
+        std::vector<KnobIPtr> userKnobs;
+        const KnobsVec knobs = project.getKnobs();
+        for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+            if (isRebuiltUserKnob(project, *it)) {
+                userKnobs.push_back(*it);
+            }
+        }
+        // Children before the pages and groups they were created in, which delete their children too.
+        for (std::vector<KnobIPtr>::const_reverse_iterator it = userKnobs.rbegin(); it != userKnobs.rend(); ++it) {
+            if (project.getKnobByName((*it)->getName()) == *it) {
+                project.deleteKnob(it->get(), true);
+            }
+        }
+        restoreUserKnobPages(project, serialization.userPages, serialization.pagesOrder);
+        project.recreateUserKnobs(true);
+        AppInstancePtr app = project.getApp();
+        // Expressions naming app.<knob> only resolve once the knobs are declared on the app.
+        if (app) {
+            app->refreshProjectParamsInPython();
+        }
+
+        std::list<const Serialization::KnobSerialization*> serializations;
+        for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = serialization.userPages.begin(); it != serialization.userPages.end(); ++it) {
+            collectUserPageKnobs(it->children, &serializations);
+        }
+        NodesList allNodes;
+        project.getActiveNodesExpandGroups(&allNodes);
+        const std::map<std::string, std::string> noRenames;
+        KnobsVec restored;
+        for (std::list<const Serialization::KnobSerialization*>::const_iterator it = serializations.begin(); it != serializations.end(); ++it) {
+            KnobIPtr knob = project.getKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly((*it)->name));
+            if (!knob) {
+                continue;
+            }
+            restored.push_back(knob);
+            knob->storeLinksFromSerialization(**it);
+            knob->restoreExpressionsFromSerialization(**it, noRenames);
+            // A link to a node that is gone stays unresolved rather than abort the restore.
+            knob->restoreLinks(allNodes, noRenames, false);
+        }
+        KnobHelper::restoreLinkGroups(NodesList(), false, restored);
+    }
 };
 
 /*
- * The expressions and links of the knobs outside a node's user knobs that read or link to them:
- * knobs of other nodes and the plug-in's own knobs. Rebuilding the user knobs from a snapshot
- * leaves those knobs with expressions naming knobs that are gone and links that were dropped.
+ * The expressions and links of the knobs outside a holder's rebuilt user knobs that read or link
+ * to them: knobs of other nodes and the holder's own other knobs.
+ * Rebuilding the user knobs from a snapshot leaves those knobs with expressions naming knobs that
+ * are gone and links that were dropped.
  */
 struct UserKnobDependentStates {
     // The user knob dimension a dimension shares a link group with, and both members' flags in it.
@@ -914,23 +1023,17 @@ struct UserKnobDependentStates {
 
     std::vector<Dependent> dependents;
 
-    static bool isOwnUserKnob(const Node& node,
-                              const KnobIPtr& knob)
-    {
-        return knob && (knob->getHolder() == node.getEffectInstance().get()) && knob->isUserKnob();
-    }
-
-    static std::vector<KnobIPtr> collect(const Node& node)
+    static std::vector<KnobIPtr> collect(const KnobHolder& holder)
     {
         std::vector<KnobIPtr> found;
         const auto add = [&](const KnobIPtr& knob) {
-            if (knob && !isOwnUserKnob(node, knob) && (std::find(found.begin(), found.end(), knob) == found.end())) {
+            if (knob && !isRebuiltUserKnob(holder, knob) && (std::find(found.begin(), found.end(), knob) == found.end())) {
                 found.push_back(knob);
             }
         };
-        const KnobsVec& knobs = node.getKnobs();
+        const KnobsVec& knobs = holder.getKnobs();
         for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-            if (!(*it)->isUserKnob()) {
+            if (!isRebuiltUserKnob(holder, *it)) {
                 continue;
             }
             KnobI::ListenerDimsMap listeners;
@@ -954,7 +1057,7 @@ struct UserKnobDependentStates {
         return found;
     }
 
-    static Dependent capture(const Node& node,
+    static Dependent capture(const KnobHolder& holder,
                              const KnobIPtr& knob)
     {
         Dependent dependent;
@@ -973,7 +1076,7 @@ struct UserKnobDependentStates {
             KnobIPtr partnerKnob;
             for (std::size_t m = 0; m < members.size(); ++m) {
                 KnobIPtr member = members[m].knob.lock();
-                if (!isOwnUserKnob(node, member) || (partner && partner->linked)) {
+                if (!isRebuiltUserKnob(holder, member) || (partner && partner->linked)) {
                     continue;
                 }
                 partner = &members[m];
@@ -994,11 +1097,11 @@ struct UserKnobDependentStates {
         return dependent;
     }
 
-    void captureAll(const Node& node,
+    void captureAll(const KnobHolder& holder,
                     const std::vector<KnobIPtr>& knobs)
     {
         for (std::size_t i = 0; i < knobs.size(); ++i) {
-            dependents.push_back(capture(node, knobs[i]));
+            dependents.push_back(capture(holder, knobs[i]));
         }
     }
 
@@ -1078,12 +1181,9 @@ struct UserKnobDependentStates {
         return true;
     }
 
-    void apply(Node& node) const
+    void apply(KnobHolder& holder,
+               const NodePtr& node) const
     {
-        EffectInstancePtr effect = node.getEffectInstance();
-        if (!effect) {
-            return;
-        }
         bool nodeLinks = false;
         for (std::size_t d = 0; d < dependents.size(); ++d) {
             const Dependent& dependent = dependents[d];
@@ -1093,7 +1193,7 @@ struct UserKnobDependentStates {
             }
             for (int i = 0; i < knob->getDimension(); ++i) {
                 const Link& link = dependent.links[i];
-                KnobIPtr partner = link.partner.empty() ? KnobIPtr() : effect->getKnobByName(link.partner);
+                KnobIPtr partner = link.partner.empty() ? KnobIPtr() : holder.getKnobByName(link.partner);
                 if (partner && (link.partnerDimension >= 0) && (link.partnerDimension < partner->getDimension()) && relink(knob, i, partner, link)) {
                     nodeLinks |= link.nodeLink || link.partnerNodeLink;
                     if (link.linked) {
@@ -1121,8 +1221,8 @@ struct UserKnobDependentStates {
                 }
             }
         }
-        if (nodeLinks) {
-            node.emitLinksChanged(NodesList());
+        if (nodeLinks && node) {
+            node->emitLinksChanged(NodesList());
         }
     }
 };
@@ -1130,70 +1230,117 @@ struct UserKnobDependentStates {
 namespace {
 
 /*
- * Rebuilds a node's user knobs from a snapshot rather than replaying each creation or removal:
+ * Rebuilds a holder's user knobs from a snapshot rather than replaying each creation or removal:
  * a removed knob takes its expressions, links and Python attribute with it.
  */
 class UserKnobsCommand
     : public UndoCommand {
 public:
-    UserKnobsCommand(const NodePtr& node,
+    UserKnobsCommand(const UndoUserKnobHolderRef& holder,
                      const std::shared_ptr<PythonUserKnobs>& before,
                      const std::shared_ptr<UserKnobDependentStates>& beforeDependents)
-        : UndoCommand("Edit parameters of " + node->getLabel_mt_safe())
-        , _node(node)
+        : UndoCommand(holder.getEditText())
+        , _holder(holder)
         , _before(before)
-        , _after(std::make_shared<PythonUserKnobs>(*node))
+        , _after(PythonUserKnobs::capture(holder))
         , _beforeDependents(beforeDependents)
         , _afterDependents(std::make_shared<UserKnobDependentStates>())
     {
+        KnobHolderPtr locked = holder.lock();
+        if (!locked) {
+            return;
+        }
         std::vector<KnobIPtr> knobs = _beforeDependents->knobs();
-        const std::vector<KnobIPtr> now = UserKnobDependentStates::collect(*node);
+        const std::vector<KnobIPtr> now = UserKnobDependentStates::collect(*locked);
         for (std::size_t i = 0; i < now.size(); ++i) {
             if (std::find(knobs.begin(), knobs.end(), now[i]) == knobs.end()) {
                 knobs.push_back(now[i]);
             }
         }
-        _afterDependents->captureAll(*node, knobs);
+        _afterDependents->captureAll(*locked, knobs);
     }
 
     bool changes() const
     {
-        return !_before->sameAs(*_after) || !_beforeDependents->sameAs(*_afterDependents);
+        return _after && (!_before->sameAs(*_after) || !_beforeDependents->sameAs(*_afterDependents));
     }
 
     virtual void undo() OVERRIDE FINAL
     {
-        NodePtr node = _node.lock();
-        if (node) {
-            _before->apply(*node);
-            _beforeDependents->apply(*node);
-        }
+        apply(*_before, *_beforeDependents);
     }
 
     virtual void redo() OVERRIDE FINAL
     {
-        NodePtr node = _node.lock();
-        if (node) {
-            _after->apply(*node);
-            _afterDependents->apply(*node);
-        }
+        apply(*_after, *_afterDependents);
     }
 
 private:
-    NodeWPtr _node;
+    void apply(const PythonUserKnobs& knobs,
+               const UserKnobDependentStates& dependents)
+    {
+        KnobHolderPtr locked = _holder.lock();
+        if (!locked) {
+            return;
+        }
+        knobs.apply(_holder);
+        dependents.apply(*locked, _holder.getNode());
+    }
+
+    UndoUserKnobHolderRef _holder;
     std::shared_ptr<PythonUserKnobs> _before;
     std::shared_ptr<PythonUserKnobs> _after;
     std::shared_ptr<UserKnobDependentStates> _beforeDependents;
     std::shared_ptr<UserKnobDependentStates> _afterDependents;
 };
 
-// The nodes a PythonUserKnobsUndoGuard is recording, which nested guards leave to it.
-std::vector<const Node*>&
-nodesRecordingUserKnobs()
+// The holders a PythonUserKnobsUndoGuard is recording, which nested guards leave to it.
+std::vector<const KnobHolder*>&
+holdersRecordingUserKnobs()
 {
-    static std::vector<const Node*> nodes;
+    static std::vector<const KnobHolder*> holders;
 
-    return nodes;
+    return holders;
+}
+
+bool
+isRecordingUserKnobs(const KnobHolder* holder)
+{
+    const std::vector<const KnobHolder*>& recording = holdersRecordingUserKnobs();
+
+    return std::find(recording.begin(), recording.end(), holder) != recording.end();
+}
+
+UndoRecorderPtr
+recorderForHolder(const UndoUserKnobHolderRef& holder)
+{
+    KnobHolderPtr locked = holder.lock();
+
+    return locked ? recorderFor(locked->getApp()) : UndoRecorderPtr();
+}
+
+UndoTouched
+touchedHolder(const UndoUserKnobHolderRef& holder)
+{
+    NodePtr node = holder.getNode();
+    if (node) {
+        return touchedNode(node);
+    }
+    UndoTouched touched;
+    ProjectPtr project = holder.getProject();
+    if (project) {
+        // The history keys a record by the holders of the knobs it touches; any knob the
+        // project never deletes stands for the project.
+        const KnobsVec& knobs = project->getKnobs();
+        for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+            if (!(*it)->isUserKnob()) {
+                touched.knobs.push_back(*it);
+                break;
+            }
+        }
+    }
+
+    return touched;
 }
 
 // Knobs whose holder is part of the project: a node, a node's track, or the project itself.
@@ -1203,15 +1350,60 @@ isRecordedHolder(KnobHolder* holder)
     return dynamic_cast<EffectInstance*>(holder) || dynamic_cast<TrackMarker*>(holder) || dynamic_cast<Project*>(holder);
 }
 
-NodePtr
-nodeOfHolder(KnobHolder* holder)
-{
-    EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+} // anon namespace
 
-    return effect ? effect->getNode() : NodePtr();
+//================================================================
+
+UndoUserKnobHolderRef::UndoUserKnobHolderRef()
+    : _node()
+    , _project()
+{
 }
 
-} // anon namespace
+UndoUserKnobHolderRef::UndoUserKnobHolderRef(KnobHolder* holder)
+    : _node()
+    , _project()
+{
+    if (EffectInstance* effect = dynamic_cast<EffectInstance*>(holder)) {
+        _node = effect->getNode();
+    } else if (Project* project = dynamic_cast<Project*>(holder)) {
+        _project = project->weak_from_this();
+    }
+}
+
+KnobHolderPtr
+UndoUserKnobHolderRef::lock() const
+{
+    NodePtr node = _node.lock();
+    if (node) {
+        return node->getEffectInstance();
+    }
+
+    return _project.lock();
+}
+
+NodePtr
+UndoUserKnobHolderRef::getNode() const
+{
+    return _node.lock();
+}
+
+ProjectPtr
+UndoUserKnobHolderRef::getProject() const
+{
+    return _project.lock();
+}
+
+std::string
+UndoUserKnobHolderRef::getEditText() const
+{
+    NodePtr node = _node.lock();
+    if (node) {
+        return "Edit parameters of " + node->getLabel_mt_safe();
+    }
+
+    return "Edit parameters of the project";
+}
 
 //================================================================
 
@@ -1397,24 +1589,32 @@ PythonNodeLayoutUndoGuard::~PythonNodeLayoutUndoGuard()
 
 PythonUserKnobsUndoGuard::PythonUserKnobsUndoGuard(KnobHolder* holder)
     : _recorder()
-    , _node(nodeOfHolder(holder))
+    , _holder(holder)
+    , _locked(_holder.lock())
     , _before()
     , _beforeDependents()
 {
-    _recorder = recorderForNode(_node);
+    if (!_locked) {
+        return;
+    }
+    _recorder = recorderFor(_locked->getApp());
     if (!_recorder) {
         return;
     }
-    std::vector<const Node*>& recording = nodesRecordingUserKnobs();
-    if (std::find(recording.begin(), recording.end(), _node.get()) != recording.end()) {
+    if (isRecordingUserKnobs(_locked.get())) {
         _recorder.reset();
 
         return;
     }
-    recording.push_back(_node.get());
-    _before = std::make_shared<PythonUserKnobs>(*_node);
+    _before = PythonUserKnobs::capture(_holder);
+    if (!_before) {
+        _recorder.reset();
+
+        return;
+    }
+    holdersRecordingUserKnobs().push_back(_locked.get());
     _beforeDependents = std::make_shared<UserKnobDependentStates>();
-    _beforeDependents->captureAll(*_node, UserKnobDependentStates::collect(*_node));
+    _beforeDependents->captureAll(*_locked, UserKnobDependentStates::collect(*_locked));
 }
 
 PythonUserKnobsUndoGuard::~PythonUserKnobsUndoGuard()
@@ -1422,14 +1622,14 @@ PythonUserKnobsUndoGuard::~PythonUserKnobsUndoGuard()
     if (!_recorder) {
         return;
     }
-    std::vector<const Node*>& recording = nodesRecordingUserKnobs();
-    std::vector<const Node*>::iterator found = std::find(recording.begin(), recording.end(), _node.get());
+    std::vector<const KnobHolder*>& recording = holdersRecordingUserKnobs();
+    std::vector<const KnobHolder*>::iterator found = std::find(recording.begin(), recording.end(), _locked.get());
     if (found != recording.end()) {
         recording.erase(found);
     }
-    std::shared_ptr<UserKnobsCommand> command = std::make_shared<UserKnobsCommand>(_node, _before, _beforeDependents);
+    std::shared_ptr<UserKnobsCommand> command = std::make_shared<UserKnobsCommand>(_holder, _before, _beforeDependents);
     if (command->changes()) {
-        _recorder->record(command, touchedNode(_node));
+        _recorder->record(command, touchedHolder(_holder));
     }
 }
 
@@ -1441,11 +1641,11 @@ UserKnobsUndoScope::UserKnobsUndoScope(KnobHolder* holder,
     , _step()
     , _guard()
 {
-    NodePtr node = nodeOfHolder(holder);
-    if (!node) {
+    KnobHolderPtr locked = UndoUserKnobHolderRef(holder).lock();
+    if (!locked) {
         return;
     }
-    _step.reset(new UndoStepGuard(node->getApp(), label, true));
+    _step.reset(new UndoStepGuard(locked->getApp(), label, true));
     if (snapshot) {
         _guard.reset(new PythonUserKnobsUndoGuard(holder));
     }
@@ -1465,17 +1665,14 @@ void
 UserKnobsUndoScope::record(const UndoCommandPtr& command)
 {
     _changed = true;
-    NodePtr node = nodeOfHolder(_holder);
-    if (!command || !node) {
+    const UndoUserKnobHolderRef holder(_holder);
+    KnobHolderPtr locked = holder.lock();
+    if (!command || !locked || isRecordingUserKnobs(locked.get())) {
         return;
     }
-    const std::vector<const Node*>& recording = nodesRecordingUserKnobs();
-    if (std::find(recording.begin(), recording.end(), node.get()) != recording.end()) {
-        return;
-    }
-    UndoRecorderPtr recorder = recorderForNode(node);
+    UndoRecorderPtr recorder = recorderForHolder(holder);
     if (recorder) {
-        recorder->record(command, touchedNode(node));
+        recorder->record(command, touchedHolder(holder));
     }
 }
 

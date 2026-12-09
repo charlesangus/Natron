@@ -282,12 +282,13 @@ createTextForKnob(const KnobIPtr& knob)
     return text;
 }
 
-// An RFV group, the page holding one, and a plug-in's own control placed in one can be neither
-// deleted, edited nor moved.
+// An RFV group, the project's Variables page with its groups and divider, the page holding one,
+// and a plug-in's own control placed in one can be neither deleted, edited nor moved.
 static bool
 isPinnedKnob(const KnobIPtr& knob)
 {
-    if (RFV::isPluginControl(knob)) {
+    const Project* isProject = knob ? dynamic_cast<const Project*>(knob->getHolder()) : nullptr;
+    if (RFV::isPluginControl(knob) || (isProject && isProject->isVariablesPageOrGroup(knob))) {
         return true;
     }
     KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knob.get());

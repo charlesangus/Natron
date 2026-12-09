@@ -286,7 +286,7 @@ AddPathVariableDialog::spellThroughProjectPaths(const Project& project,
                                                 const std::string& absolutePath)
 {
     std::map<std::string, std::string> env;
-    project.getEnvironmentVariables(env);
+    project.getPathVariableValues(true, env);
     std::string bestName;
     std::string bestTarget;
     for (std::map<std::string, std::string>::const_iterator it = env.begin(); it != env.end(); ++it) {

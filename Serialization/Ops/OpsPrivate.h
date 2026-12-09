@@ -27,6 +27,7 @@
 #include <string>
 
 #include "Serialization/NodeSerialization.h"
+#include "Serialization/ProjectSerialization.h"
 
 NATRON_NAMESPACE_ENTER
 namespace Serialization {
@@ -74,6 +75,28 @@ namespace OpsDetail {
      * inputs, which name the parent's siblings.
      **/
     void resolveInputs(const std::list<NodeSerializationPtr>& topLevel, InputRefs* refs);
+
+    /**
+     * @brief The project's RFV group among its saved user pages, or null when none was saved.
+     **/
+    GroupKnobSerialization* findProjectVariablesGroup(ProjectSerialization* project);
+
+    /**
+     * @brief The project's RFV group among its saved user pages, added with the Project Variables
+     * group on a new Variables page when none was saved.
+     **/
+    GroupKnobSerialization* getOrCreateProjectVariablesGroup(ProjectSerialization* project);
+
+    /**
+     * @brief Removes the Variables page while it holds only its empty RFV and Project Variables
+     * groups, as a save does.
+     **/
+    void dropEmptyProjectVariablesPage(ProjectSerialization* project);
+
+    /**
+     * @brief The project's variables, in their group's order.
+     **/
+    std::list<KnobSerialization> projectVariables(const ProjectSerialization& project);
 
 } // namespace OpsDetail
 } // namespace Serialization

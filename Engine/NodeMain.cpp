@@ -310,29 +310,13 @@ Node::setValuesFromSerialization(const CreateNodeArgs& args)
 
 }
 
+static void refusedUserKnobLog(Node* node, const std::string& knobName);
+
 void
 Node::restoreUserKnobs(const Serialization::NodeSerialization& serialization)
 {
-    const std::list<Serialization::GroupKnobSerialization>& userPages = serialization.userPages;
-
-    for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
-        KnobIPtr found = getKnobByName(it->name);
-        KnobPagePtr page;
-        if (!found) {
-            page = AppManager::createKnob<KnobPage>(_imp->effect.get(), it->label, 1, false);
-            page->setAsUserKnob(true);
-            page->setName(it->name);
-        } else {
-            page = std::dynamic_pointer_cast<KnobPage>(found);
-        }
-        if (page) {
-            page->setHintToolTip(it->tooltip);
-            page->setSecret(it->secret);
-            _imp->restoreUserKnobsRecursive(it->children, KnobGroupPtr(), page);
-        }
-    }
-    setPagesOrder(serialization.pagesOrder);
-    _imp->effect->onUserKnobsChanged();
+    restoreUserKnobPages(*_imp->effect, serialization.userPages, serialization.pagesOrder,
+                         [this](const std::string& knobName) { refusedUserKnobLog(this, knobName); });
 }
 
 namespace {
@@ -530,70 +514,6 @@ refusedUserKnobLog(Node* node,
     const QString err = QCoreApplication::translate("Node", "The parameter %1 cannot be a child of its group and was dropped").arg(QString::fromUtf8(knobName.c_str()));
     appPTR->writeToErrorLog_mt_safe(QString::fromUtf8(node->getScriptName_mt_safe().c_str()), QDateTime::currentDateTime(), err, false, c);
 }
-
-void
-Node::Implementation::restoreUserKnobsRecursive(const std::list<Serialization::GroupKnobChildSerialization>& knobs,
-                                                const KnobGroupPtr& group,
-                                                const KnobPagePtr& page)
-{
-    for (std::list<Serialization::GroupKnobChildSerialization>::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        if (it->isGroup) {
-            const Serialization::GroupKnobSerialization& groupSerialization = it->group;
-            KnobIPtr found = _publicInterface->getKnobByName(groupSerialization.name);
-            KnobGroupPtr grp;
-            if (!found) {
-                grp = AppManager::createKnob<KnobGroup>(effect.get(), groupSerialization.label, 1, false);
-            } else {
-                grp = std::dynamic_pointer_cast<KnobGroup>(found);
-                if (!grp) {
-                    continue;
-                }
-            }
-            grp->setAsUserKnob(true);
-            grp->setName(groupSerialization.name);
-            grp->setHintToolTip(groupSerialization.tooltip);
-            grp->setSecret(groupSerialization.secret);
-            if (groupSerialization.isSetAsTab) {
-                grp->setAsTab();
-            }
-            if (groupSerialization.isRFVGroup) {
-                grp->setAsRFVGroup(true);
-            }
-            page->addKnob(grp);
-            if (group) {
-                if (!group->addKnob(grp)) {
-                    refusedUserKnobLog(_publicInterface, grp->getName());
-                    if (!found) {
-                        effect->deleteKnob(grp.get(), false);
-                    }
-                    continue;
-                }
-            }
-            grp->setValue(groupSerialization.isOpened);
-            restoreUserKnobsRecursive(groupSerialization.children, grp, page);
-        } else {
-            const Serialization::KnobSerialization& knobSerialization = it->knob;
-            assert(knobSerialization.isUserKnob);
-
-            KnobIPtr found = _publicInterface->getKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(knobSerialization.name));
-            KnobIPtr knob = createUserKnobFromSerialization(effect.get(), knobSerialization, found);
-            if (!knob) {
-                continue;
-            }
-            if (group) {
-                if (!group->addKnob(knob)) {
-                    refusedUserKnobLog(_publicInterface, knob->getName());
-                    if (!found) {
-                        effect->deleteKnob(knob.get(), false);
-                    }
-                    continue;
-                }
-            } else if (page) {
-                page->addKnob(knob);
-            }
-        }
-    }
-} // Node::Implementation::restoreUserKnobsRecursive
 
 void
 Node::Implementation::storeKnobLinksRecursive(const Serialization::GroupKnobSerialization& group,

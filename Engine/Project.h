@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <list>
 #include <map>
 #include <optional>
 #include <set>
@@ -56,15 +57,15 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Serialization/SerializationFwd.h"
 
-// The project settings page and RFV group holding the project's Reverse-Flow Variables, see RFV.h.
+// The project's Variables page: the RFV group holding the project's Reverse-Flow Variables (see
+// RFV.h), a divider, then the group holding the project's other user knobs.
 #define kProjectParamRFVPage "rfvPage"
 #define kProjectParamRFVPageLabel "Variables"
 #define kProjectParamRFVVariables "rfvVariables"
-#define kProjectParamRFVVariablesLabel "Variables"
-#define kProjectParamRFVEdit "editVariables"
-#define kProjectParamRFVEditLabel "Edit variables..."
-#define kProjectParamAddPathVariable "addPathVariable"
-#define kProjectParamAddPathVariableLabel "Add Path Variable..."
+#define kProjectParamRFVVariablesLabel "Reverse-Flow Variables"
+#define kProjectParamVariablesDivider "variablesDivider"
+#define kProjectParamProjectVariables "projectVariables"
+#define kProjectParamProjectVariablesLabel "Project Variables"
 
 NATRON_NAMESPACE_ENTER
 
@@ -475,11 +476,26 @@ public:
     virtual void onKnobContentChanged(const KnobI* knob) OVERRIDE FINAL;
 
     /**
-     * @brief The project paths by name, with their values as typed: every string variable of the
-     * project (see RFV::getDeclarationSnapshot()) and the built-in [Project] and [OCIO] paths, which
-     * take precedence. MT-safe.
+     * @brief The project paths by name, with what [name] expands to: every path variable (see
+     * isPathVariable()) at the current time and the built-in [Project] and [OCIO] paths, which
+     * take precedence. A string or path gives its text, an integer its decimal digits and a menu
+     * the label of its selected option. MT-safe.
      **/
     void getEnvironmentVariables(std::map<std::string, std::string>& env) const;
+
+    /**
+     * @brief getEnvironmentVariables(), or with pathValuedOnly only the built-in project paths and
+     * the string, file and path variables: the ones whose value can name a folder, so that matching
+     * a path against their prefix makes sense. MT-safe.
+     **/
+    void getPathVariableValues(bool pathValuedOnly, std::map<std::string, std::string>& env) const;
+
+    /**
+     * @brief Whether knob expands as [name] in file paths: a string, file, path (not a list of
+     * paths), one-dimension integer or menu knob of the variables page's RFV or Project Variables
+     * group. Only the string, file and path ones can name a folder (see getPathVariableTargets()).
+     **/
+    bool isPathVariable(const KnobI* knob) const;
 
     /**
      * @brief Whether name is a built-in project path, Project or OCIO, which no variable can take.
@@ -563,24 +579,23 @@ public:
     void refreshFilePathKnobsUsingPathVariable(const std::string& name);
 
     /**
-     * @brief Refreshes, as refreshFilePathKnobsUsingPathVariable() does, the file-path parameters
-     * whose value used a string variable of previous, or uses a current declaration, where the two
-     * declaration sets differ (a name present in only one, or a different value). Does nothing while the
-     * project loads or closes. RFV::refreshDeclarationSnapshot() calls it when the project's
-     * declarations change.
+     * @brief Retakes the path variables getEnvironmentVariables() reads, then refreshes, as
+     * refreshFilePathKnobsUsingPathVariable() does, the file-path parameters that used or use a
+     * path variable added, removed or renamed since. Refreshes nothing while the project loads or
+     * closes. Called whenever the project's declarations or user knobs change.
      **/
-    void onPathVariableDeclarationsChanged(const RFVDeclarationsConstPtr& previous);
+    void onPathVariableDeclarationsChanged();
 
     /**
-     * @brief The folder each project path names: the name of every project path (see
-     * getEnvironmentVariables()) whose value, with the project paths it uses expanded, is an
+     * @brief The folder each project path names: the name of every string, file or path variable
+     * and built-in project path whose value, with the project paths it uses expanded, is an
      * absolute path, with that path cleaned of '.', '..' and a trailing '/'. A value that stays
      * relative, such as a text that is not a path, is left out. MT-safe.
      **/
     void getPathVariableTargets(std::map<std::string, std::string>& targets) const;
 
     /**
-     * @brief Rewrites each string variable of the project whose value starts with [projectPathName]
+     * @brief Rewrites each string, file or path variable of the project whose value starts with [projectPathName]
      * as fixFilePath() rewrites a file path, so that it keeps naming the same folder once
      * [projectPathName] is newProjectPath. File paths spelled through such a variable keep their
      * files with it.
@@ -696,6 +711,47 @@ public:
     KnobGroupPtr getRFVGroup() const;
 
     /**
+     * @brief The group below the RFV group on the variables page holding the project's other user
+     * knobs on that page.
+     **/
+    KnobGroupPtr getProjectVariablesGroup() const;
+
+    /**
+     * @brief Whether knob is a project knob that is the variables page or sits on it.
+     **/
+    static bool isOnVariablesPage(const KnobIPtr& knob);
+
+    /**
+     * @brief Whether knob is the variables page, its RFV group, its divider or its Project
+     * Variables group, which every project has: they are never deleted, moved or rebuilt, and
+     * saved pages and undo snapshots are restored into them by name.
+     **/
+    bool isVariablesPageOrGroup(const KnobIPtr& knob) const;
+
+    /**
+     * @brief Where a knob aimed at parent at index lands on the variables page: nothing sits on
+     * the page itself, so an index above the divider goes into the RFV group and one below it into
+     * the Project Variables group, and a knob the RFV group refuses goes to the end of the Project
+     * Variables group. Any other parent is returned unchanged.
+     * @param admittedInRFVGroup whether the RFV group would take the knob, see
+     * RFV::isAdmittedInRFVGroup().
+     **/
+    KnobIPtr variablesPageDestination(const KnobIPtr& parent,
+                                      bool admittedInRFVGroup,
+                                      int* index) const;
+
+    /**
+     * @brief Moves a user knob left directly on the variables page, as a hand-written file can
+     * leave one, to the end of the Project Variables group.
+     **/
+    void keepVariablesPageLayout();
+
+    /**
+     * @brief Appends the layout of every user page, the variables page included, in page order.
+     **/
+    void userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const;
+
+    /**
      * @brief Has the variables, the only project knobs that can animate or hold an expression, tell
      * their interfaces that their value at the new time may differ (see KnobI::onTimeChanged()).
      **/
@@ -809,12 +865,6 @@ public Q_SLOTS:
 Q_SIGNALS:
 
     void mustCreateFormat();
-
-    // The user pressed the variables page's edit button.
-    void mustEditVariables();
-
-    // The user pressed the variables page's add path variable button.
-    void mustAddPathVariable();
 
     void formatChanged(Format);
 

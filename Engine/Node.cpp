@@ -3793,39 +3793,13 @@ Node::showSublabel(const QString& sublabel)
 void
 Node::setPagesOrder(const std::list<std::string>& pages)
 {
-    //re-order the pages
-    std::list<KnobIPtr> pagesOrdered;
-
-    for (std::list<std::string>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
-        const KnobsVec &knobs = getKnobs();
-        for (KnobsVec::const_iterator it2 = knobs.begin(); it2 != knobs.end(); ++it2) {
-            if ( (*it2)->getName() == *it ) {
-                pagesOrdered.push_back(*it2);
-                _imp->effect->removeKnobFromList( it2->get() );
-                break;
-            }
-        }
-    }
-    int index = 0;
-    for (std::list<KnobIPtr>::iterator it =  pagesOrdered.begin(); it != pagesOrdered.end(); ++it, ++index) {
-        _imp->effect->insertKnob(index, *it);
-    }
+    setKnobPagesOrder(*_imp->effect, pages);
 }
 
 std::list<std::string>
 Node::getPagesOrder() const
 {
-    const KnobsVec& knobs = getKnobs();
-    std::list<std::string> ret;
-
-    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        KnobPage* ispage = dynamic_cast<KnobPage*>( it->get() );
-        if (ispage) {
-            ret.push_back( ispage->getName() );
-        }
-    }
-
-    return ret;
+    return getKnobPagesOrder(*_imp->effect);
 }
 
 bool

@@ -1002,7 +1002,7 @@ AppInstance::loadPythonScript(const QFileInfo& file)
         throw std::runtime_error("AppInstance::loadPythonScript(" + file.path().toStdString() + "): interpretPythonScript(" + addToPythonPath + " failed!");
     }
 
-    std::string s = "app = app1\n";
+    std::string s = "app = app1\nroot = app\n";
     ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(s, &err, 0);
     assert(ok);
     if (!ok) {
@@ -2757,6 +2757,7 @@ AppInstance::declareCurrentAppVariable_Python()
     ss << "app" << _imp->_appID + 1 << " = " << NATRON_ENGINE_PYTHON_MODULE_NAME << ".natron.getInstance(" << _imp->_appID << ") \n";
     if (appPTR->isBackground()) {
         ss << "app = app1\n";
+        ss << "root = app\n";
     }
     std::string script = ss.str();
     std::string err;
@@ -2781,8 +2782,6 @@ AppInstance::declareProjectParamsToPython()
     std::map<std::string, KnobIPtr> current;
     const KnobsVec& knobs = _imp->_currentProject->getKnobs();
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        // A parameter a script made on the project is app.<name> only once it is a variable, whose
-        // name has been checked against the app's attributes.
         if (!RFV::isDeclaredOnApp(**it)) {
             continue;
         }
@@ -2905,7 +2904,7 @@ AppInstance::execOnProjectCreatedCallback()
     std::string appID = getAppIDString();
     std::string script;
     if (appID != "app") {
-        script = script + "app = " + appID;
+        script = script + "app = " + appID + "\nroot = " + appID;
     }
     script = script + "\n" + cb + "(" + appID + ")\n";
     std::string err;

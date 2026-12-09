@@ -3222,7 +3222,6 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         ss << tabStr << "app = " << appID << "\n";
     }
 
-
     //Define all nodes reachable through expressions in the scope
 
 
@@ -3267,7 +3266,9 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         }
     }
 
-    // Declared after the nodes, so that rfv, loop and loops always name the variables.
+    // Declared after the nodes, so that root, rfv, loop and loops always name the project and the
+    // variables.
+    ss << tabStr << "root = " << appID << "\n";
     PyRFV::ensureDeclared();
     ss << tabStr << "rfv = " << PyRFV::kMainGlobalName << "\n";
     ss << tabStr << "loop = " << PyRFV::kMainLoopGlobalName << "\n";
@@ -3284,6 +3285,14 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
         ss << tabStr << "thisNode = " << node->getScriptName_mt_safe() <<  "\n";
         ss << tabStr << "thisParam = thisNode." << name << "\n";
         ///Now define the variables in the scope
+        ss << tabStr << "random = thisParam.random\n";
+        ss << tabStr << "randomInt = thisParam.randomInt\n";
+        ss << tabStr << "curve = thisParam.curve\n";
+    }
+    if (dynamic_cast<Project*>(holder)) {
+        // Not appID.<name>: only declared parameters are attributes of the app, and this must
+        // name every project parameter the expression can sit on.
+        ss << tabStr << "thisParam = " << appID << ".getProjectParam('" << name << "')\n";
         ss << tabStr << "random = thisParam.random\n";
         ss << tabStr << "randomInt = thisParam.randomInt\n";
         ss << tabStr << "curve = thisParam.curve\n";
@@ -5661,6 +5670,11 @@ KnobHelper::setName(const std::string & name,
             KnobGroup* parent = dynamic_cast<KnobGroup*>(knob->getParentKnob().get());
             if (parent && parent->isRFVGroup() && knob->getHolder()) {
                 RFV::refreshDeclarationSnapshot(knob->getHolder());
+            } else if (Project* isProject = parent ? dynamic_cast<Project*>(knob->getHolder()) : nullptr) {
+                // A Project Variables knob expands in file paths under its name too.
+                if (isProject->getProjectVariablesGroup().get() == parent) {
+                    isProject->onPathVariableDeclarationsChanged();
+                }
             }
         }
     } invalidateOnExit = { this };

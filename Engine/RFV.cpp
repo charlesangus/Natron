@@ -150,12 +150,31 @@ isAppAttributeName(const AppInstancePtr& app,
 bool
 isDeclaredOnApp(const KnobI& knob)
 {
-    if (knob.isDeclaredByPlugin()) {
+    if (knob.isDeclaredByPlugin() || knob.isUserKnob()) {
         return true;
     }
     KnobGroup* parent = dynamic_cast<KnobGroup*>(knob.getParentKnob().get());
 
     return parent && parent->isRFVGroup();
+}
+
+std::string
+getProjectParamNameError(const AppInstancePtr& app,
+                         const std::string& name)
+{
+    if (NATRON_PYTHON_NAMESPACE::isKeyword(name)) {
+        return "The script name " + name + " is a Python keyword.";
+    }
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    KnobIPtr existing = project ? project->getKnobByName(name) : KnobIPtr();
+    if (existing && !existing->isUserKnob()) {
+        return "The script name " + name + " is a built-in project parameter.";
+    }
+    if (isAppAttributeName(app, name)) {
+        return "The script name " + name + " is already an attribute of app.";
+    }
+
+    return std::string();
 }
 
 std::vector<VariableDeclaration>
@@ -228,7 +247,7 @@ refreshDeclarationSnapshot(KnobHolder* holder)
         invalidateRenderContextReads();
         Project* isProject = dynamic_cast<Project*>(holder);
         if (isProject) {
-            isProject->onPathVariableDeclarationsChanged(previous);
+            isProject->onPathVariableDeclarationsChanged();
         }
     }
 }

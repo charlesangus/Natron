@@ -48,9 +48,12 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Project.h"
+#include "Engine/ProjectPathVariableCommands.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
 #include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
 #include "Serialization/Yaml/KnobYaml.h"
 
 NATRON_NAMESPACE_ENTER
@@ -200,10 +203,38 @@ findUserContainer(KnobHolder* holder,
 }
 
 bool
-insertInContainer(const KnobIPtr& parent,
+isProjectVariablesPageOrGroup(KnobHolder* holder,
+                              const KnobIPtr& knob)
+{
+    Project* project = dynamic_cast<Project*>(holder);
+
+    return project && project->isVariablesPageOrGroup(knob);
+}
+
+// Nothing sits on the project's Variables page outside its two groups: a place on that page, or
+// in the RFV group for a knob it refuses, maps into one of them (see
+// Project::variablesPageDestination()). Any other place is kept.
+KnobIPtr
+variablesDestination(const KnobIPtr& parent,
+                     const KnobIPtr& knob,
+                     int* index)
+{
+    Project* project = parent ? dynamic_cast<Project*>(parent->getHolder()) : nullptr;
+    if (!project || !project->isVariablesPageOrGroup(parent) || project->isVariablesPageOrGroup(knob)) {
+        return parent;
+    }
+    const KnobGroupPtr rfv = project->getRFVGroup();
+    const bool admitted = rfv && RFV::isAdmittedInRFVGroup(*rfv, knob);
+
+    return project->variablesPageDestination(parent, admitted, index);
+}
+
+bool
+insertInContainer(const KnobIPtr& requestedParent,
                   const KnobIPtr& knob,
                   int index)
 {
+    const KnobIPtr parent = variablesDestination(requestedParent, knob, &index);
     KnobPage* parentPage = dynamic_cast<KnobPage*>(parent.get());
     if (parentPage && (knob->getParentKnob() != parent)) {
         // A page's list can still hold a knob that was in one of its groups, and
@@ -264,12 +295,10 @@ destinationOf(KnobHolder* holder,
 
 // An index of -1 in the knob's own parent keeps it where it is.
 bool
-isPlacedAt(KnobHolder* holder,
+isPlacedIn(const KnobIPtr& parent,
            const KnobIPtr& knob,
-           const std::string& parentName,
            int index)
 {
-    const KnobIPtr parent = destinationOf(holder, parentName);
     if (!parent || (knob->getParentKnob() != parent)) {
         return false;
     }
@@ -279,6 +308,17 @@ isPlacedAt(KnobHolder* holder,
     return (index < 0) || (index == current) || ((index > last) && (current == last));
 }
 
+bool
+isPlacedAt(KnobHolder* holder,
+           const KnobIPtr& knob,
+           const std::string& parentName,
+           int index)
+{
+    const KnobIPtr parent = destinationOf(holder, parentName);
+
+    return isPlacedIn(variablesDestination(parent, knob, &index), knob, index);
+}
+
 // An empty parentName is the holder's User page, created when missing.
 bool
 placeKnob(KnobHolder* holder,
@@ -286,10 +326,11 @@ placeKnob(KnobHolder* holder,
           const std::string& parentName,
           int index)
 {
-    if (isPlacedAt(holder, knob, parentName, index)) {
+    KnobIPtr parent = parentName.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : findUserContainer(holder, parentName);
+    parent = variablesDestination(parent, knob, &index);
+    if (isPlacedIn(parent, knob, index)) {
         return true;
     }
-    KnobIPtr parent = parentName.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : findUserContainer(holder, parentName);
     if (!acceptsChild(parent, knob)) {
         return false;
     }
@@ -314,6 +355,12 @@ declareToPython(KnobHolder* holder)
     NodePtr node = nodeOfHolder(holder);
     if (node) {
         node->declarePythonFields();
+    }
+    if (dynamic_cast<Project*>(holder)) {
+        AppInstancePtr app = holder->getApp();
+        if (app) {
+            app->refreshProjectParamsInPython();
+        }
     }
 }
 
@@ -1074,6 +1121,36 @@ applySpecInPlace(KnobHolder* holder,
     return true;
 } // applySpecInPlace
 
+// A file path names a project path as text, so renaming a path variable of the project spells
+// the new name in the values that spelled the old one, undone in the same step as the rename. The
+// command goes to the recorder directly: a snapshot of the project's user knobs would not cover
+// the file paths of its nodes.
+void
+rewritePathVariableValues(KnobHolder* holder,
+                          const KnobIPtr& knob,
+                          const UserKnobSpec& before,
+                          const UserKnobSpec& after)
+{
+    Project* isProject = dynamic_cast<Project*>(holder);
+    AppInstancePtr app = holder->getApp();
+    const KnobIPtr parent = knob->getParentKnob();
+    if (!isProject || !app || !parent || !isProject->isPathVariable(knob.get()) || (before.parentName != parent->getName())) {
+        return;
+    }
+    std::shared_ptr<RewritePathVariableValuesCommand> command = std::make_shared<RewritePathVariableValuesCommand>(app->getProject(), before.name, after.name);
+    if (!command->hasValueEdits()) {
+        return;
+    }
+    command->redo();
+    std::shared_ptr<UndoRecorderI> recorder = app->getRecordingUndoRecorder();
+    if (recorder) {
+        UndoTouched touched;
+        const KnobsVec edited = command->getEditedKnobs();
+        touched.knobs.assign(edited.begin(), edited.end());
+        recorder->record(command, touched);
+    }
+}
+
 void
 reportUserKnobsChanged(KnobHolder* holder)
 {
@@ -1089,8 +1166,8 @@ class UserKnobCommandBase
 public:
     UserKnobCommandBase(KnobHolder* holder,
                         const KnobIPtr& knob)
-        : UndoCommand("Edit parameters of " + (nodeOfHolder(holder) ? nodeOfHolder(holder)->getLabel_mt_safe() : std::string()))
-        , _node(nodeOfHolder(holder))
+        : UndoCommand(UndoUserKnobHolderRef(holder).getEditText())
+        , _holder(holder)
         , _knob(knob)
     {
     }
@@ -1098,9 +1175,7 @@ public:
 protected:
     KnobHolder* holder() const
     {
-        NodePtr node = _node.lock();
-
-        return node ? node->getEffectInstance().get() : nullptr;
+        return _holder.lock().get();
     }
 
     KnobIPtr knobNamed(const std::string& name)
@@ -1119,7 +1194,7 @@ protected:
     }
 
 private:
-    NodeWPtr _node;
+    UndoUserKnobHolderRef _holder;
     KnobIWPtr _knob;
 };
 
@@ -1232,6 +1307,7 @@ uniqueKnobName(KnobHolder* holder,
 {
     const std::string base = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(wanted);
     NodeCollection* isCollection = dynamic_cast<NodeCollection*>(holder);
+    const bool isProject = dynamic_cast<Project*>(holder) != nullptr;
     for (int no = 1;; ++no) {
         const std::string name = (no == 1 && !numbered) ? base : base + std::to_string(no);
         if (holder->getKnobByName(name) || NATRON_PYTHON_NAMESPACE::isKeyword(name)) {
@@ -1240,9 +1316,27 @@ uniqueKnobName(KnobHolder* holder,
         if (isCollection && isCollection->getNodeByName(name)) {
             continue;
         }
+        if (isProject && !RFV::getProjectParamNameError(holder->getApp(), name).empty()) {
+            continue;
+        }
 
         return name;
     }
+}
+
+KnobPagePtr
+defaultUserPage(KnobHolder* holder)
+{
+    std::list<KnobPage*> pages;
+    holder->getUserPages(pages);
+    for (std::list<KnobPage*>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
+        KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>((*it)->shared_from_this());
+        if (page && !Project::isOnVariablesPage(page)) {
+            return page;
+        }
+    }
+
+    return holder->getOrCreateUserPageKnob();
 }
 
 UserKnobSpec
@@ -1314,14 +1408,17 @@ validateSpec(KnobHolder* holder,
              const UserKnobSpec& spec)
 {
     if (!holder) {
-        return "There is no node to hold the parameter.";
+        return "There is nothing to hold the parameter.";
     }
     if (knob) {
         if (!knob->isUserKnob() || (knob->getHolder() != holder)) {
-            return "Only user parameters of this node can be edited.";
+            return "Only user parameters of the holder being edited can be edited.";
         }
         if ((spec.typeName != knob->typeName()) || (spec.dimension != knob->getDimension())) {
             return "The type of a parameter is changed with changeUserKnobType().";
+        }
+        if (isProjectVariablesPageOrGroup(holder, knob)) {
+            return "The project's Variables page and group cannot be edited.";
         }
     } else if (!isCreatableUserKnobType(spec.typeName, spec.dimension)) {
         return "A user parameter cannot be of type " + spec.typeName + " with " + std::to_string(spec.dimension) + " dimension(s).";
@@ -1340,9 +1437,15 @@ validateSpec(KnobHolder* holder,
     if (other && (other != knob)) {
         return "A parameter named " + spec.name + " already exists.";
     }
+    if (dynamic_cast<Project*>(holder) && (!knob || (spec.name != knob->getName()))) {
+        const std::string clash = RFV::getProjectParamNameError(holder->getApp(), spec.name);
+        if (!clash.empty()) {
+            return clash;
+        }
+    }
     NodeCollection* isCollection = dynamic_cast<NodeCollection*>(holder);
     if (isCollection && (!knob || (spec.name != knob->getName())) && isCollection->getNodeByName(spec.name)) {
-        return "A node inside this group is named " + spec.name + ".";
+        return "A node at this level is named " + spec.name + ".";
     }
 
     if (spec.typeName == KnobPage::typeNameStatic()) {
@@ -1357,7 +1460,8 @@ validateSpec(KnobHolder* holder,
         if (knob && isAncestorOrSelf(knob, parent)) {
             return "A group cannot be moved into itself.";
         }
-        if (knob && !isPlacedAt(holder, knob, spec.parentName, spec.index) && !acceptsChild(parent, knob)) {
+        int index = spec.index;
+        if (knob && !isPlacedAt(holder, knob, spec.parentName, spec.index) && !acceptsChild(variablesDestination(parent, knob, &index), knob)) {
             return "The parameter " + knob->getName() + " cannot be a child of " + spec.parentName + ".";
         }
     }
@@ -1468,6 +1572,9 @@ applySpec(KnobHolder* holder,
     } else {
         undo.record(std::make_shared<UserKnobSpecCommand>(holder, knob, before, after, rangesBefore, dimensionRangesOf(knob)));
     }
+    if (after.name != before.name) {
+        rewritePathVariableValues(holder, knob, before, after);
+    }
 
     return true;
 } // applySpec
@@ -1501,7 +1608,7 @@ bool
 deleteUserKnob(KnobHolder* holder,
                const KnobIPtr& knob)
 {
-    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
+    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isProjectVariablesPageOrGroup(holder, knob)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Remove parameter " + knob->getName());
@@ -1517,7 +1624,7 @@ moveUserKnob(KnobHolder* holder,
              const KnobIPtr& knob,
              bool up)
 {
-    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
+    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isProjectVariablesPageOrGroup(holder, knob)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Move parameter " + knob->getName(), false);
@@ -1560,7 +1667,7 @@ changeUserKnobType(KnobHolder* holder,
         return eUserKnobTypeChangeFailed;
     };
     if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
-        return fail("Only user parameters of this node can change type.");
+        return fail("Only user parameters of the holder being edited can change type.");
     }
     if (isPageOrGroupType(knob->typeName()) || isPageOrGroupType(typeName) || !isCreatableUserKnobType(typeName, dimension)) {
         return fail("A user parameter cannot be changed to type " + typeName + " with " + std::to_string(dimension) + " dimension(s).");
@@ -1849,7 +1956,7 @@ pasteUserKnobs(KnobHolder* holder,
     }
     if (parent && (!parent->isUserKnob() || (parent->getHolder() != holder) || (!dynamic_cast<KnobPage*>(parent.get()) && !dynamic_cast<KnobGroup*>(parent.get())))) {
         if (error) {
-            *error = "Parameters can only be pasted into a user page or group of this node.";
+            *error = "Parameters can only be pasted into a user page or group of the holder being edited.";
         }
 
         return created;
@@ -1914,10 +2021,10 @@ copyKnobToHolder(KnobHolder* holder,
         return KnobIPtr();
     };
     if (!holder || !source || (source->getHolder() == holder)) {
-        return fail("Only a parameter of another node can be copied.");
+        return fail("Only a parameter held elsewhere can be copied.");
     }
     if (parent && (!parent->isUserKnob() || (parent->getHolder() != holder) || (!dynamic_cast<KnobPage*>(parent.get()) && !dynamic_cast<KnobGroup*>(parent.get())))) {
-        return fail("A parameter can only be copied into a user page or group of this node.");
+        return fail("A parameter can only be copied into a user page or group of the holder being edited.");
     }
 
     Serialization::KnobSerialization serialization;
@@ -1939,9 +2046,7 @@ copyKnobToHolder(KnobHolder* holder,
     UserKnobsUndoScope undo(holder, "Copy parameter " + name);
     KnobIPtr container = parent;
     if (!container) {
-        std::list<KnobPage*> pages;
-        holder->getUserPages(pages);
-        container = pages.empty() ? KnobIPtr(holder->getOrCreateUserPageKnob()) : pages.front()->shared_from_this();
+        container = defaultUserPage(holder);
     }
     KnobIPtr knob = createUserKnobFromSerialization(holder, serialization);
     if (!knob) {
@@ -1991,6 +2096,16 @@ renameUserKnobInExpression(KnobHolder* holder,
 {
     NodePtr node = nodeOfHolder(holder);
     if (!node) {
+        Project* project = dynamic_cast<Project*>(holder);
+        if (project && project->getApp()) {
+            // A project knob is reached through the app object, or through its alias root.
+            std::set<std::string> projectOwners;
+            projectOwners.insert("root");
+            projectOwners.insert("app");
+            projectOwners.insert(project->getApp()->getAppIDString());
+
+            return renameKnobInExpressionCode(expression, oldName, newName, projectOwners);
+        }
         // Without a node there is no owner name for the code to be parsed against.
         std::string ret = expression;
         for (std::size_t pos = ret.find(oldName); pos != std::string::npos; pos = ret.find(oldName, pos + newName.size())) {

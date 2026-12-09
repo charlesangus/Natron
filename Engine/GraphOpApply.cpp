@@ -598,7 +598,7 @@ private:
         return ImageLayerDesc(layer.layer.layerID, layer.layer.channels);
     }
 
-    // What restoreRFVVariables() would refuse, checked before anything changes.
+    // What setVariables() would refuse, checked before anything changes.
     OpResult checkVariables(const std::list<Serialization::KnobSerialization>& variables) const
     {
         const KnobGroupPtr group = _project->getRFVGroup();

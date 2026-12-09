@@ -810,6 +810,38 @@ TEST_F(RFVRender, NestedSetVariableReadsAtAFractionalTime)
     EXPECT_FLOAT_EQ((float)expected, renderFirstPixel(outer, eRenderPullDirect, 1.5));
 }
 
+// A reader's expression reads an animated Set variable and an animated project variable at two
+// fractional times of one frame, through the cache: each time gets its own value, so neither is
+// a value taken once per frame or kept from the other time.
+TEST_F(RFVRender, AnimatedVariablesReadAtTwoFractionalTimesDiffer)
+{
+    KnobDoublePtr projectVariable = addProjectDouble("p", 0.);
+    projectVariable->setValueAtTime(1., 100., ViewSpec::all(), 0);
+    projectVariable->setValueAtTime(2., 200., ViewSpec::all(), 0);
+    NodePtr projectReader = createReader("rfv.p or 0");
+    ASSERT_TRUE(bool(projectReader));
+
+    NodePtr setReader = createReader("rfv.v or 0");
+    KnobDoublePtr v;
+    NodePtr set = createSet("v", 0., &v);
+    ASSERT_TRUE(setReader && set && v);
+    v->setValueAtTime(1., 10., ViewSpec::all(), 0);
+    v->setValueAtTime(2., 20., ViewSpec::all(), 0);
+    connectNodes(setReader, set, 0, true);
+    appPTR->clearAllCaches();
+
+    const double early = 1.25;
+    const double late = 1.75;
+    ASSERT_NE(v->getValueAtTime(early), v->getValueAtTime(late));
+    ASSERT_NE(projectVariable->getValueAtTime(early), projectVariable->getValueAtTime(late));
+    for (RenderPull mode : { eRenderPullScheduled, eRenderPullDirect }) {
+        EXPECT_FLOAT_EQ((float)v->getValueAtTime(early), renderFirstPixel(set, mode, early, ViewIdx(0), false /*byPassCache*/));
+        EXPECT_FLOAT_EQ((float)v->getValueAtTime(late), renderFirstPixel(set, mode, late, ViewIdx(0), false /*byPassCache*/));
+        EXPECT_FLOAT_EQ((float)projectVariable->getValueAtTime(early), renderFirstPixel(projectReader, mode, early, ViewIdx(0), false /*byPassCache*/));
+        EXPECT_FLOAT_EQ((float)projectVariable->getValueAtTime(late), renderFirstPixel(projectReader, mode, late, ViewIdx(0), false /*byPassCache*/));
+    }
+}
+
 // A right-view render reads a project variable at the right view: the variable's expression is
 // evaluated at the view the render started at, not at the left one.
 TEST_F(RFVRender, RightViewRenderReadsTheProjectVariableAtThatView)

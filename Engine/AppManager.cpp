@@ -4043,7 +4043,7 @@ void
 AppManager::launchPythonInterpreter()
 {
     std::string err;
-    std::string s = "app = app1\n";
+    std::string s = "app = app1\nroot = app\n";
     bool ok = NATRON_PYTHON_NAMESPACE::interpretPythonScript(s, &err, 0);
 
     assert(ok);

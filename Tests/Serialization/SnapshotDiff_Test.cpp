@@ -457,6 +457,38 @@ variable(const std::string& name,
     return knob;
 }
 
+// project with the Variables page every project saves, holding variables in its RFV group and an
+// empty Project Variables group.
+ProjectSerialization
+withVariables(ProjectSerialization project,
+              const std::list<KnobSerialization>& variables)
+{
+    GroupKnobSerialization page;
+    page.name = "rfvPage";
+    page.label = "Variables";
+    GroupKnobChildSerialization group;
+    group.isGroup = true;
+    group.group.name = "rfvVariables";
+    group.group.label = "Reverse-Flow Variables";
+    group.group.isOpened = true;
+    group.group.isRFVGroup = true;
+    for (const KnobSerialization& variable : variables) {
+        GroupKnobChildSerialization child;
+        child.knob = variable;
+        group.group.children.push_back(child);
+    }
+    page.children.push_back(group);
+    GroupKnobChildSerialization others;
+    others.isGroup = true;
+    others.group.name = "projectVariables";
+    others.group.label = "Project Variables";
+    others.group.isOpened = true;
+    page.children.push_back(others);
+    project.userPages.push_front(page);
+
+    return project;
+}
+
 } // namespace
 
 TEST(SnapshotDiff, InstanceTakesTheInputsOfItsMain)
@@ -475,12 +507,8 @@ TEST(SnapshotDiff, InstanceTakesTheInputsOfItsMain)
 
 TEST(SnapshotDiff, VariablesTravelWithProjectData)
 {
-    ProjectSerialization before = projectFromYaml(kGraph);
-    before.projectKnobs.push_back(variable("gain", "Gain"));
-    before.projectKnobs.push_back(variable("offset", "Offset"));
-    ProjectSerialization after = projectFromYaml(edited({ { "  frameRate: 25\n", "  frameRate: 30\n" } }));
-    after.projectKnobs.push_back(variable("offset", "Offset"));
-    after.projectKnobs.push_back(variable("gain", "Gain amount"));
+    const ProjectSerialization before = withVariables(projectFromYaml(kGraph), { variable("gain", "Gain"), variable("offset", "Offset") });
+    const ProjectSerialization after = withVariables(projectFromYaml(edited({ { "  frameRate: 25\n", "  frameRate: 30\n" } })), { variable("offset", "Offset"), variable("gain", "Gain amount") });
 
     const std::vector<GraphOp> ops = checkedDiff(before, after);
     ASSERT_EQ(names(ops), (std::vector<std::string> { "setKnob", "setProjectData" }));
@@ -503,6 +531,28 @@ TEST(SnapshotDiff, VariablesTravelWithProjectData)
     const std::vector<OpResult> refused = applyOps(&clash, { shadowing });
     ASSERT_EQ(refused.size(), 1u);
     EXPECT_EQ(refused[0].status, OpStatus::eInvalid);
+}
+
+TEST(SnapshotDiff, AddedVariablesPageTakesItsPlaceInThePageOrder)
+{
+    ProjectSerialization plain = projectFromYaml(kGraph);
+    GroupKnobSerialization extra;
+    extra.name = "extraPage";
+    extra.label = "Extra";
+    plain.userPages.push_back(extra);
+
+    const ProjectSerialization withGain = withVariables(plain, { variable("gain", "Gain") });
+    ASSERT_EQ(withGain.userPages.front().name, "rfvPage");
+    checkedDiff(plain, withGain);
+    checkedDiff(withGain, plain);
+
+    ProjectSerialization moved = plain;
+    moved.pagesOrder = { "Settings", "Views", "Layers", "Color", "Info", "Python", "extraPage", "rfvPage" };
+    ProjectSerialization movedWithGain = withVariables(moved, { variable("gain", "Gain") });
+    movedWithGain.userPages.splice(movedWithGain.userPages.end(), movedWithGain.userPages, movedWithGain.userPages.begin());
+    ASSERT_EQ(movedWithGain.userPages.back().name, "rfvPage");
+    checkedDiff(moved, movedWithGain);
+    checkedDiff(movedWithGain, moved);
 }
 
 TEST(SnapshotDiff, SessionStateIsNotAnEdit)

@@ -61,52 +61,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-void
-userKnobLayoutToSerialization(const KnobIPtr& knob,
-                              Serialization::GroupKnobSerialization* layout)
-{
-    KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knob.get());
-    KnobPage* isPage = dynamic_cast<KnobPage*>(knob.get());
-
-    assert(isGroup || isPage);
-
-    layout->name = knob->getName();
-    layout->label = knob->getLabel();
-    layout->tooltip = knob->getHintToolTip();
-    layout->secret = knob->getIsSecret();
-
-    KnobsVec children;
-    if (isGroup) {
-        layout->isSetAsTab = isGroup->isTab();
-        layout->isOpened = isGroup->getValue();
-        layout->isRFVGroup = isGroup->isRFVGroup();
-        children = isGroup->getChildren();
-    } else if (isPage) {
-        children = isPage->getChildren();
-    }
-
-    for (std::size_t i = 0; i < children.size(); ++i) {
-        // A page lists every knob below it; a knob inside a sub-group is saved by that group.
-        if (isPage && (children[i]->getParentKnob().get() != isPage)) {
-            continue;
-        }
-        // A plug-in's own knob placed on a user page is saved, if at all, with the plug-in's
-        // knobs; in the layout it would come back as a user knob.
-        if (!children[i]->isUserKnob()) {
-            continue;
-        }
-        layout->children.push_back(Serialization::GroupKnobChildSerialization());
-        Serialization::GroupKnobChildSerialization& child = layout->children.back();
-        KnobGroupPtr isChildGroup = std::dynamic_pointer_cast<KnobGroup>(children[i]);
-        if (isChildGroup) {
-            child.isGroup = true;
-            userKnobLayoutToSerialization(isChildGroup, &child.group);
-        } else {
-            children[i]->toSerialization(&child.knob);
-        }
-    }
-}
-
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 Serialization::NodeSerializationPtr
@@ -218,16 +172,12 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
     }
 
     const std::vector<KnobIPtr> knobs = effect->getKnobs_mt_safe();
-    std::list<KnobIPtr> userPages;
     for (std::size_t i = 0; i < knobs.size(); ++i) {
         KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knobs[i].get());
         KnobPage* isPage = dynamic_cast<KnobPage*>(knobs[i].get());
 
         if (isPage) {
             serialization->pagesOrder.push_back(knobs[i]->getName());
-            if (knobs[i]->isUserKnob()) {
-                userPages.push_back(knobs[i]);
-            }
         }
         // User knobs are saved within the layout of their user page.
         if (knobs[i]->isUserKnob() || isGroup || isPage) {
@@ -245,10 +195,7 @@ Node::toSerialization(Serialization::NodeSerialization* serialization,
         renderSettings->appendUnmatchedKnobs(serialization);
     }
 
-    for (std::list<KnobIPtr>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
-        serialization->userPages.push_back(Serialization::GroupKnobSerialization());
-        userKnobLayoutToSerialization(*it, &serialization->userPages.back());
-    }
+    userKnobPagesToSerialization(*effect, &serialization->userPages);
 
     // Kept in the file format but no longer meaningful, so it is always written as 0.
     serialization->knobsAge = 0;
@@ -332,6 +279,12 @@ NodeCollection::nodesToSerialization(Serialization::NodeCollectionSerialization*
 }
 
 void
+Project::userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const
+{
+    userKnobPagesToSerialization(*this, userPages);
+}
+
+void
 Project::toSerialization(Serialization::ProjectSerialization* serialization) const
 {
     assert(serialization);
@@ -391,7 +344,7 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
         KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knobs[i].get());
         KnobPage* isPage = dynamic_cast<KnobPage*>(knobs[i].get());
         KnobButton* isButton = dynamic_cast<KnobButton*>(knobs[i].get());
-        // The variables are saved below, in their group's order.
+        // User knobs, the variables among them, are saved with their pages below.
         if (knobs[i]->isUserKnob() || std::find(std::begin(savedEachTime), std::end(savedEachTime), knobs[i].get()) != std::end(savedEachTime)) {
             continue;
         }
@@ -406,11 +359,24 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
         }
     }
 
-    // A variable is saved even at its default, since the file must carry its definition.
-    const KnobsVec variables = _imp->rfvGroup->getChildren();
-    for (std::size_t i = 0; i < variables.size(); ++i) {
-        serialization->projectKnobs.push_back(Serialization::KnobSerialization());
-        variables[i]->toSerialization(&serialization->projectKnobs.back());
+    userPagesToSerialization(&serialization->userPages);
+    // Every project has the Variables page and its two groups, so while they hold nothing the file
+    // leaves them out.
+    serialization->userPages.remove_if([](const Serialization::GroupKnobSerialization& page) {
+        if ((page.name != kProjectParamRFVPage) || (page.children.size() != 2)) {
+            return false;
+        }
+        for (const Serialization::GroupKnobChildSerialization& child : page.children) {
+            if (!child.isGroup || !child.group.children.empty() || ((child.group.name != kProjectParamRFVVariables) && (child.group.name != kProjectParamProjectVariables))) {
+                return false;
+            }
+        }
+
+        return true;
+    });
+    std::list<std::string> pagesOrder = getKnobPagesOrder(*this);
+    if (pagesOrder != _imp->implicitPagesOrder(serialization->userPages)) {
+        serialization->pagesOrder.swap(pagesOrder);
     }
 
     serialization->timelineCurrentTime = currentFrame();
@@ -471,6 +437,8 @@ ProjectPrivate::restoreFromSerialization(const Serialization::ProjectSerializati
                                      serializedAdditionalFormats,
                                      serializedLayers,
                                      serialization.projectKnobs,
+                                     serialization.userPages,
+                                     serialization.pagesOrder,
                                      serialization.timelineCurrentTime,
                                      serialization.nodes.nodes,
                                      name,

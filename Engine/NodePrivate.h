@@ -337,10 +337,6 @@ public:
         computingPreview = v;
     }
 
-    void restoreUserKnobsRecursive(const std::list<Serialization::GroupKnobChildSerialization>& knobs,
-                                   const KnobGroupPtr& group,
-                                   const KnobPagePtr& page);
-
     void storeKnobLinksRecursive(const Serialization::GroupKnobSerialization& group,
                                  const std::map<std::string, std::string>& oldNewScriptNamesMapping);
 

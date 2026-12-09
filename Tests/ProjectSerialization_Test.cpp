@@ -891,16 +891,25 @@ TEST_F(BaseTest, ProjectRFVVariablesSurviveSaveAndLoad)
     ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
     ASSERT_TRUE(QFile::exists(savedFilePath));
 
-    // The variables are written last, with their definitions, in the group's order.
+    // The variables are written in their group on the Variables page, with their definitions, in
+    // the group's order.
     {
         const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
-        std::vector<std::string> savedUserKnobs;
-        for (const Serialization::KnobSerialization& knob : saved.projectKnobs) {
-            if (knob.isUserKnob) {
-                savedUserKnobs.push_back(knob.name);
+        std::vector<std::string> savedVariables;
+        for (const Serialization::GroupKnobSerialization& page : saved.userPages) {
+            for (const Serialization::GroupKnobChildSerialization& child : page.children) {
+                if (child.isGroup && (child.group.name == kProjectParamRFVVariables)) {
+                    EXPECT_EQ(std::string(kProjectParamRFVPage), page.name);
+                    for (const Serialization::GroupKnobChildSerialization& variable : child.group.children) {
+                        savedVariables.push_back(variable.knob.name);
+                    }
+                }
             }
         }
-        EXPECT_EQ(expectedNames, savedUserKnobs);
+        EXPECT_EQ(expectedNames, savedVariables);
+        for (const Serialization::KnobSerialization& knob : saved.projectKnobs) {
+            EXPECT_FALSE(knob.isUserKnob) << knob.name;
+        }
     }
 
     project->reset(false, true);
@@ -1154,22 +1163,16 @@ TEST_F(BaseTest, PastedCopyOfANodeLinkedToAProjectVariableJoinsItsGroup)
 
 namespace {
 
-// Every user knob of the project outside the variables page, by name.
+// Every user knob of the project but the variables page and its group, by name.
 std::vector<std::string>
 projectUserKnobNamesBesidesVariables(const ProjectPtr& project)
 {
     std::vector<std::string> names;
     const KnobsVec& knobs = project->getKnobs();
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        const std::string& name = (*it)->getName();
-        if (!(*it)->isUserKnob() || (name == kProjectParamRFVPage)) {
-            continue;
+        if ((*it)->isUserKnob() && !project->isVariablesPageOrGroup(*it)) {
+            names.push_back((*it)->getName());
         }
-        const KnobPagePtr page = (*it)->getTopLevelPage();
-        if (page && (page->getName() == kProjectParamRFVPage)) {
-            continue;
-        }
-        names.push_back(name);
     }
 
     return names;
@@ -1178,7 +1181,8 @@ projectUserKnobNamesBesidesVariables(const ProjectPtr& project)
 } // namespace
 
 // Project user pages keep their knobs' definitions, values, an expression and the page order
-// through a save and load, and a reset removes them while the variables page stays.
+// through a save and load, and a reset removes them and the variables while the variables page
+// and its group stay.
 TEST_F(BaseTest, ProjectUserPagesSurviveSaveAndLoad)
 {
     ProjectPtr project = getApp()->getProject();
@@ -1241,7 +1245,7 @@ TEST_F(BaseTest, ProjectUserPagesSurviveSaveAndLoad)
         for (const Serialization::GroupKnobSerialization& page : saved.userPages) {
             savedPages.insert(page.name);
         }
-        EXPECT_EQ(std::set<std::string>({ "shotPage", "lookPage" }), savedPages);
+        EXPECT_EQ(std::set<std::string>({ kProjectParamRFVPage, "shotPage", "lookPage" }), savedPages);
         EXPECT_EQ(pagesOrder, saved.pagesOrder);
         bool scaleSaved = false;
         for (const Serialization::GroupKnobSerialization& page : saved.userPages) {
@@ -1320,17 +1324,24 @@ TEST_F(BaseTest, ProjectUserPagesSurviveSaveAndLoad)
     EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
 }
 
-// The variables page saves no user page and no page order of its own.
-TEST_F(BaseTest, ProjectVariablesPageSavesNoUserPage)
+// The variables page is saved as a user page: its group with the variables first, then the
+// ordinary knobs below it, which a load puts back below the group.
+TEST_F(BaseTest, ProjectVariablesPageSavesItsVariablesAndOrdinaryKnobs)
 {
     ProjectPtr project = getApp()->getProject();
     KnobGroupPtr group = project->getRFVGroup();
     ASSERT_TRUE(group != nullptr);
+    KnobPagePtr variablesPage = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName(kProjectParamRFVPage));
+    ASSERT_TRUE(variablesPage != nullptr);
 
     KnobDoublePtr gain = project->createDoubleKnob("rfvGain", "Gain", 1);
     ASSERT_TRUE(gain != nullptr);
     ASSERT_TRUE(group->addKnob(gain));
     gain->setValue(0.25);
+    KnobIntPtr take = project->createIntKnob("takeNumber", "Take Number", 1);
+    ASSERT_TRUE(take != nullptr);
+    variablesPage->addKnob(take);
+    take->setValue(3);
 
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
@@ -1339,17 +1350,48 @@ TEST_F(BaseTest, ProjectVariablesPageSavesNoUserPage)
     QString savedFilePath;
     ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
 
-    const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
-    EXPECT_TRUE(saved.userPages.empty());
-    EXPECT_TRUE(saved.pagesOrder.empty());
+    {
+        const Serialization::ProjectSerialization saved = readSavedProject(savedFilePath);
+        ASSERT_EQ((std::size_t)1, saved.userPages.size());
+        const Serialization::GroupKnobSerialization& page = saved.userPages.front();
+        EXPECT_EQ(std::string(kProjectParamRFVPage), page.name);
+        ASSERT_EQ((std::size_t)2, page.children.size());
+        const Serialization::GroupKnobChildSerialization& first = page.children.front();
+        ASSERT_TRUE(first.isGroup);
+        EXPECT_EQ(std::string(kProjectParamRFVVariables), first.group.name);
+        EXPECT_TRUE(first.group.isRFVGroup);
+        ASSERT_EQ((std::size_t)1, first.group.children.size());
+        EXPECT_EQ(std::string("rfvGain"), first.group.children.front().knob.name);
+        EXPECT_FALSE(page.children.back().isGroup);
+        EXPECT_EQ(std::string("takeNumber"), page.children.back().knob.name);
+        for (const Serialization::KnobSerialization& knob : saved.projectKnobs) {
+            EXPECT_NE(std::string("rfvGain"), knob.name);
+            EXPECT_NE(std::string("takeNumber"), knob.name);
+        }
+    }
 
     gain.reset();
+    take.reset();
     project->reset(false, true);
+    EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
+    EXPECT_TRUE(project->getRFVGroup() == group);
     ASSERT_TRUE(project->loadProject(dirPath, fileName));
 
+    EXPECT_TRUE(project->getRFVGroup() == group);
+    EXPECT_TRUE(project->getKnobByName(kProjectParamRFVPage) == variablesPage);
     KnobDouble* gain2 = dynamic_cast<KnobDouble*>(project->getKnobByName("rfvGain").get());
     ASSERT_TRUE(gain2 != NULL);
-    EXPECT_TRUE(gain2->getParentKnob() == project->getRFVGroup());
+    EXPECT_TRUE(gain2->getParentKnob() == group);
     EXPECT_DOUBLE_EQ(0.25, gain2->getValue());
+    KnobInt* take2 = dynamic_cast<KnobInt*>(project->getKnobByName("takeNumber").get());
+    ASSERT_TRUE(take2 != NULL);
+    EXPECT_TRUE(take2->isUserKnob());
+    EXPECT_TRUE(take2->getParentKnob() == variablesPage);
+    EXPECT_EQ(3, take2->getValue());
+    const KnobsVec pageChildren = variablesPage->getChildren();
+    ASSERT_EQ((std::size_t)2, pageChildren.size());
+    EXPECT_TRUE(pageChildren.front() == group);
+
+    project->reset(false, true);
     EXPECT_TRUE(projectUserKnobNamesBesidesVariables(project).empty());
 }

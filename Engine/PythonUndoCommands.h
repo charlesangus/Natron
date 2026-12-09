@@ -184,7 +184,7 @@ struct UserKnobDependentStates;
 /**
  * @brief Records what a Python call changes on a node's or the project's user knobs and page
  * order, and on the expressions and links of the knobs that depend on them. Other holders are not
- * recorded, nor are the project's variables page and what it holds. A guard opened while another
+ * recorded. The project's variables page and its RFV group stay and are refilled. A guard opened while another
  * one is open on the same holder records nothing: the outer one records it all. A call that
  * leaves all of them as they were records nothing either.
  *

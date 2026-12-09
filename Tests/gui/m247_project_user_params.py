@@ -1,10 +1,11 @@
 """A GUI test of the in-panel knob editor on the Project Settings panel: edit mode adds an Int
 "Shot Number" (script name shotNumber) from the palette on a user page, the project and a Blur's
-expression `root.shotNumber.get()` follow it, one Ctrl+Z removes an add, a name clashing with a
-built-in project parameter shows the editor's inline error, and the Variables page offers no
-edit-mode control (no selection, no drop, no palette target). With edit mode off, renaming a path
-variable through the Variables page's Edit dialog rewrites a Write's file, and one Ctrl+Z restores
-the variable's name and the Write's file together.
+expression `root.shotNumber.get()` follow it, one Ctrl+Z removes an add, and a name clashing with a
+built-in project parameter shows the editor's inline error. The Variables tab is an ordinary user page
+in edit mode: with nothing selected an add declares a variable in the Variables group, an add next to
+a variable joins the group, a Button goes on the page below the group, and a drop below the group
+lands on the page. Renaming a path variable through the editor's name field rewrites a Write's file,
+and one Ctrl+Z restores the variable's name and the Write's file together.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \\
@@ -20,15 +21,16 @@ import guitest as gt
 from guitest import check
 import knob_edit_common as cm
 
-from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, Qt, QTimer
-from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QTabWidget, QTreeWidget, QWidget
+from PySide6.QtCore import QMetaObject, QPoint
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLineEdit, QTabWidget
 import shiboken6
 
 PROJ = "project"
 USER_PAGE = "userNatron"
 VARIABLES_TAB = "Variables"
 USER_TAB = "User"
+VARIABLES_PAGE = "rfvPage"
+VARIABLES_GROUP = "rfvVariables"
 
 
 def project_panel():
@@ -65,9 +67,32 @@ def show_tab(text):
         for i in range(t.count()):
             if cm.plain_text(t.tabText(i)) == text:
                 t.tabBar().setCurrentIndex(i)
+                t.tabBar().tabBarClicked.emit(i)
                 QApplication.processEvents()
                 return True
     return False
+
+
+def show_first_tab():
+    p = project_panel()
+    if p is None:
+        return False
+    for t in p.findChildren(QTabWidget):
+        if t.isVisible() and t.count() > 0:
+            t.tabBar().setCurrentIndex(0)
+            QApplication.processEvents()
+            return True
+    return False
+
+
+def parent_of(knob):
+    k = project_param(PROJ, knob)
+    parent = k.getParent() if k is not None else None
+    return parent.getScriptName() if parent is not None else None
+
+
+def is_python_attribute(knob):
+    return getattr(cm.natron_app(), knob, None) is not None
 
 
 def has_tab(text):
@@ -80,58 +105,6 @@ def has_tab(text):
 def expression_of(p):
     e = p.getExpression(0)
     return e[0] if isinstance(e, (tuple, list)) else (e or "")
-
-
-TYPE_TEXT = 11  # AddKnobDialog::eParamDataTypeTextInput
-DIALOG_TIMEOUT_S = 20.0
-_held = []
-
-
-def modal():
-    w = QApplication.activeModalWidget()
-    if w is not None and not any(w is h for h in _held):
-        _held.append(w)
-    return w
-
-
-def modal_class():
-    w = modal()
-    return gt.class_name(w) if w is not None else None
-
-
-def click_later(dialog_class, *texts):
-    def fire():
-        dialog = modal()
-        if dialog is None or gt.class_name(dialog) != dialog_class:
-            check(False, "%s is the modal dialog to click %r in (modal is %r)" % (dialog_class, texts, modal_class()))
-            return
-        for b in dialog.findChildren(QAbstractButton):
-            if b.text().replace("&", "") in texts:
-                b.click()
-                return
-        check(False, "%s has a %r button" % (dialog_class, texts))
-    QTimer.singleShot(0, fire)
-
-
-def by_tooltip(dialog, cls, needle):
-    for w in dialog.findChildren(cls):
-        if needle in w.toolTip():
-            return w
-    return None
-
-
-def fill_add_knob_dialog(name, label, type_index=None):
-    dialog = modal()
-    name_edit = by_tooltip(dialog, QLineEdit, "used in Python scripts")
-    label_edit = by_tooltip(dialog, QLineEdit, "displayed on the graphical user interface")
-    gt.require(name_edit is not None and label_edit is not None, "found the name and label fields")
-    name_edit.setText(name)
-    label_edit.setText(label)
-    if type_index is not None:
-        for w in dialog.findChildren(QWidget):
-            if gt.class_name(w) == "ComboBox" and "data type of the parameter" in w.toolTip():
-                QMetaObject.invokeMethod(w, "setCurrentIndex", Q_ARG(int, type_index))
-    QApplication.processEvents()
 
 
 def steps():
@@ -156,23 +129,54 @@ def steps():
     gt.section("variables page")
     gt.require(show_tab(VARIABLES_TAB), "the Variables tab is shown")
     yield ("sleep", 300)
-    ov = cm.overlay(PROJ)
-    check(ov is not None, "the Variables page is covered by an overlay that blocks its buttons")
-    check(not cm.select(PROJ, "editVariables"), "the Variables page's Edit button cannot be selected")
-    check(not cm.select(PROJ, "rfvPage"), "the Variables page cannot be selected")
-    if ov is not None:
-        accepted = cm.send_drop(ov, QPoint(ov.width() // 2, ov.height() // 2),
-                                cm.mime_of(cm.EDITOR_MIME, cm.editor_payload(PROJ, "new", "Int")))
-        check(not accepted, "a palette drop on the Variables page is refused")
-        centre = ov.rect().center()
-        QApplication.sendEvent(ov, QMouseEvent(QEvent.MouseButtonPress, centre, ov.mapToGlobal(centre), Qt.LeftButton,
-                                               Qt.LeftButton, Qt.NoModifier))
-        QApplication.processEvents()
-    check(not cm.selected(PROJ), "clicking the Variables page selects nothing (selected %r)" % cm.selected(PROJ))
-    check(cm.visible_child(PROJ, QLineEdit, "KnobEditPropertiesName") is None,
-          "no property form is offered for the Variables page")
-    check(project_param(PROJ, "int1") is None, "nothing was added by the refused drop")
+    check(cm.overlay(PROJ) is not None, "the Variables page is editable in edit mode")
+    check(not cm.select(PROJ, VARIABLES_PAGE), "the Variables page itself cannot be selected")
+    check(not cm.select(PROJ, VARIABLES_GROUP), "the Variables group itself cannot be selected")
+    check(not cm.selected(PROJ), "nothing is selected (%r)" % cm.selected(PROJ))
+    gt.shot("m247_project_variables_edit_mode.png")
+
+    gt.require(cm.palette_button(PROJ, "String") is not None, "the String palette entry exists")
+    cm.palette_button(PROJ, "String").click()
+    QApplication.processEvents()
+    ok = yield ("until", lambda: project_param(PROJ, "string1") is not None, 5.0)
+    gt.require(ok, "the palette added string1 on the Variables tab")
+    check(parent_of("string1") == VARIABLES_GROUP,
+          "with nothing selected the add declares a variable (parent %r)" % parent_of("string1"))
+    check(is_python_attribute("string1"), "the variable is app.string1 in Python")
+
+    gt.require(cm.select(PROJ, "string1"), "string1 is selected")
+    cm.add(PROJ, "Float")
+    ok = yield ("until", lambda: project_param(PROJ, "float1") is not None, 5.0)
+    gt.require(ok, "a Float was added next to string1")
+    check(parent_of("float1") == VARIABLES_GROUP,
+          "an add next to a variable joins the group (parent %r)" % parent_of("float1"))
+
+    cm.add(PROJ, "Button")
+    ok = yield ("until", lambda: project_param(PROJ, "button1") is not None, 5.0)
+    gt.require(ok, "a Button was added next to a variable")
+    check(parent_of("button1") == VARIABLES_PAGE,
+          "a Button goes on the page, not in the group (parent %r)" % parent_of("button1"))
+    gt.require(cm.select(PROJ, "button1"), "button1 is selected")
+    cm.add(PROJ, "Bool")
+    ok = yield ("until", lambda: project_param(PROJ, "bool1") is not None, 5.0)
+    gt.require(ok, "a Bool was added next to the page-level button")
+    check(parent_of("bool1") == VARIABLES_PAGE,
+          "an add next to a page-level knob is an ordinary knob (parent %r)" % parent_of("bool1"))
+    page_children = cm.child_names(PROJ, VARIABLES_PAGE)
+    check(page_children[:1] == [VARIABLES_GROUP], "the Variables group stays first on its page (%r)" % page_children)
+    check(cm.child_names(PROJ, VARIABLES_GROUP) == ["string1", "float1"],
+          "the group holds the two variables (%r)" % cm.child_names(PROJ, VARIABLES_GROUP))
+    yield ("sleep", 300)
     gt.shot("m247_project_variables_page.png")
+
+    for knob in ("bool1", "button1", "float1", "string1"):
+        gt.require(cm.undo(), "undo")
+        ok = yield ("until", lambda: project_param(PROJ, knob) is None, 5.0)
+        check(ok, "one Ctrl+Z removed %s" % knob)
+    check(not is_python_attribute("string1"), "app.string1 is gone after the undo")
+    gt.require(show_first_tab(), "the first tab is shown")
+    yield ("sleep", 300)
+    check(not cm.selected(PROJ), "nothing is selected before the add (%r)" % cm.selected(PROJ))
 
     gt.section("add")
     gt.require(cm.palette_button(PROJ, "Int") is not None, "the Int palette entry exists")
@@ -249,49 +253,38 @@ def steps():
     check(project_param(PROJ, "shotNumber") is not None and project_param(PROJ, "shotNumber").getValue(0) == 12,
           "shotNumber is still there with its value")
 
-    gt.section("variables page after edits")
+    gt.section("drop below the variables")
     gt.require(show_tab(VARIABLES_TAB), "the Variables tab is shown")
     yield ("sleep", 300)
     ov = cm.overlay(PROJ)
-    if ov is not None:
-        accepted = cm.send_drop(ov, QPoint(ov.width() // 2, ov.height() // 2),
-                                cm.mime_of(cm.EDITOR_MIME, cm.editor_payload(PROJ, "new", "Float")))
-        check(not accepted, "a palette drop on the Variables page is still refused")
-    check(project_param(PROJ, "float1") is None, "no knob landed on the Variables page")
-    gt.require(cm.set_editing(PROJ, False), "the pencil is available")
-    ok = yield ("until", lambda: not cm.is_editing(PROJ), 5.0)
-    check(ok, "edit mode ends")
-    check(not any(w.isVisible() for w in project_panel().findChildren(QLineEdit, "KnobEditPropertiesName")),
-          "no property form remains")
+    gt.require(ov is not None, "the Variables page has an edit overlay")
+    accepted = cm.send_drop(ov, QPoint(ov.width() // 2, ov.height() - 4),
+                            cm.mime_of(cm.EDITOR_MIME, cm.editor_payload(PROJ, "new", "Float")))
+    check(accepted, "a palette drop below the Variables group is accepted")
+    ok = yield ("until", lambda: project_param(PROJ, "float1") is not None, 5.0)
+    gt.require(ok, "the drop added float1")
+    check(parent_of("float1") == VARIABLES_PAGE,
+          "a drop below the group is an ordinary knob on the page (parent %r)" % parent_of("float1"))
+    check(cm.child_names(PROJ, VARIABLES_PAGE)[:1] == [VARIABLES_GROUP], "the Variables group stays first")
+    gt.require(cm.undo(), "undo")
+    ok = yield ("until", lambda: project_param(PROJ, "float1") is None, 5.0)
+    check(ok, "one Ctrl+Z removed the dropped knob")
 
     gt.section("variable rename is one undo step")
-    gt.require(show_tab(VARIABLES_TAB), "the Variables tab is shown")
-    yield ("sleep", 300)
-
-    def edit_variables_button():
-        for b in project_panel().findChildren(QAbstractButton):
-            if b.text().replace("&", "") == "Edit variables..." and b.isVisible():
-                return b
-        return None
-
-    button = edit_variables_button()
-    gt.require(button is not None, "the Variables page has its own Edit variables... button")
-    button.click()
-    ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
-    gt.require(ok, "Edit variables... opened the variables dialog (modal is %r)" % modal_class())
-    click_later("ManageUserParamsDialog", "Add...")
-    ok = yield ("until", lambda: modal_class() == "AddKnobDialog", DIALOG_TIMEOUT_S)
-    gt.require(ok, "the add dialog opened (modal is %r)" % modal_class())
-    fill_add_knob_dialog("shots", "Shots", TYPE_TEXT)
-    click_later("AddKnobDialog", "OK", "Ok")
-    ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
-    gt.require(ok, "the variables dialog is back after adding shots (modal is %r)" % modal_class())
-    click_later("ManageUserParamsDialog", "Close")
-    ok = yield ("until", lambda: modal() is None, DIALOG_TIMEOUT_S)
-    gt.require(ok, "closed the variables dialog")
+    gt.require(show_tab(VARIABLES_TAB), "the Variables tab is clicked")
+    check(not cm.selected(PROJ), "clicking the Variables tab selects nothing (%r)" % cm.selected(PROJ))
+    cm.palette_button(PROJ, "String").click()
+    QApplication.processEvents()
+    ok = yield ("until", lambda: project_param(PROJ, "string1") is not None and cm.selected(PROJ) == "string1", 5.0)
+    gt.require(ok, "a String was declared as a variable and selected (selected %r)" % cm.selected(PROJ))
+    ok = yield ("until", lambda: cm.visible_child(PROJ, QLineEdit, "KnobEditPropertiesName") is not None, 3.0)
+    gt.require(ok, "the property form of string1 is shown")
+    gt.require(cm.commit_line(PROJ, "KnobEditPropertiesName", "shots"), "typed shots into the script name")
+    ok = yield ("until", lambda: project_param(PROJ, "shots") is not None, 5.0)
+    gt.require(ok, "the variable is now shots")
+    check(parent_of("shots") == VARIABLES_GROUP, "shots is in the Variables group")
 
     shots = project_param(PROJ, "shots")
-    gt.require(shots is not None, "shots is a project variable")
     shots.set("/tmp/m247_shots")
     app = cm.natron_app()
     write = app.createNode("Write")
@@ -301,31 +294,17 @@ def steps():
     ok = yield ("until", lambda: filename.getValue() == "[shots]/plate.####.exr", 5.0)
     gt.require(ok, "the Write's file spells the variable (%r)" % filename.getValue())
 
-    button = edit_variables_button()
-    gt.require(button is not None, "the Edit variables... button is still there")
-    button.click()
-    ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
-    gt.require(ok, "the variables dialog reopened (modal is %r)" % modal_class())
-    tree = modal().findChildren(QTreeWidget)[0]
-    found = tree.findItems("shots", Qt.MatchExactly | Qt.MatchRecursive, 0)
-    gt.require(len(found) == 1, "the dialog lists shots")
-    tree.setCurrentItem(found[0])
-    QApplication.processEvents()
-    click_later("ManageUserParamsDialog", "Edit...")
-    ok = yield ("until", lambda: modal_class() == "AddKnobDialog", DIALOG_TIMEOUT_S)
-    gt.require(ok, "the edit dialog opened (modal is %r)" % modal_class())
-    fill_add_knob_dialog("footage", "Footage")
-    click_later("AddKnobDialog", "OK", "Ok")
-    ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
-    gt.require(ok, "the variables dialog is back after the rename (modal is %r)" % modal_class())
-    click_later("ManageUserParamsDialog", "Close")
-    ok = yield ("until", lambda: modal() is None, DIALOG_TIMEOUT_S)
-    gt.require(ok, "closed the variables dialog")
-
+    gt.require(show_tab(VARIABLES_TAB), "the Variables tab is shown again")
+    yield ("sleep", 300)
+    gt.require(cm.select(PROJ, "shots"), "shots is selected")
+    ok = yield ("until", lambda: cm.visible_child(PROJ, QLineEdit, "KnobEditPropertiesName") is not None, 3.0)
+    gt.require(ok, "the property form of shots is shown")
+    gt.require(cm.commit_line(PROJ, "KnobEditPropertiesName", "footage"), "typed footage into the script name")
     ok = yield ("until", lambda: filename.getValue() == "[footage]/plate.####.exr", 5.0)
     check(ok, "the Write's file follows the rename (%r)" % filename.getValue())
     check(project_param(PROJ, "footage") is not None and project_param(PROJ, "shots") is None,
           "the variable is now footage")
+    gt.shot("m247_project_variable_renamed.png")
 
     gt.require(cm.undo(), "undo")
     ok = yield ("until", lambda: project_param(PROJ, "shots") is not None, 5.0)
@@ -334,5 +313,10 @@ def steps():
     ok = yield ("until", lambda: filename.getValue() == "[shots]/plate.####.exr", 5.0)
     check(ok, "the same undo restored the Write's file (%r)" % filename.getValue())
 
+    gt.require(cm.set_editing(PROJ, False), "the pencil is available")
+    ok = yield ("until", lambda: not cm.is_editing(PROJ), 5.0)
+    check(ok, "edit mode ends")
+    check(not any(w.isVisible() for w in project_panel().findChildren(QLineEdit, "KnobEditPropertiesName")),
+          "no property form remains")
 
 cm.start(steps())

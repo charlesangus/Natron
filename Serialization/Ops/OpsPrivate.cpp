@@ -113,6 +113,56 @@ namespace OpsDetail {
         resolveInScopes(topLevel, &scopes, refs);
     }
 
+    GroupKnobSerialization* findProjectVariablesGroup(ProjectSerialization* project)
+    {
+        for (GroupKnobSerialization& page : project->userPages) {
+            for (GroupKnobChildSerialization& child : page.children) {
+                if (child.isGroup && child.group.isRFVGroup) {
+                    return &child.group;
+                }
+            }
+        }
+
+        return nullptr;
+    }
+
+    GroupKnobSerialization* getOrCreateProjectVariablesGroup(ProjectSerialization* project)
+    {
+        GroupKnobSerialization* found = findProjectVariablesGroup(project);
+        if (found) {
+            return found;
+        }
+        // The names of the page and group every project creates, which a load refills.
+        GroupKnobSerialization page;
+        page.name = "rfvPage";
+        page.label = "Variables";
+        GroupKnobChildSerialization group;
+        group.isGroup = true;
+        group.group.name = "rfvVariables";
+        group.group.label = "Variables";
+        group.group.isOpened = true;
+        group.group.isRFVGroup = true;
+        page.children.push_back(group);
+        project->userPages.push_front(page);
+
+        return &project->userPages.front().children.front().group;
+    }
+
+    std::list<KnobSerialization> projectVariables(const ProjectSerialization& project)
+    {
+        std::list<KnobSerialization> variables;
+        GroupKnobSerialization* group = findProjectVariablesGroup(const_cast<ProjectSerialization*>(&project));
+        if (group) {
+            for (const GroupKnobChildSerialization& child : group->children) {
+                if (!child.isGroup) {
+                    variables.push_back(child.knob);
+                }
+            }
+        }
+
+        return variables;
+    }
+
 } // namespace OpsDetail
 } // namespace Serialization
 NATRON_NAMESPACE_EXIT

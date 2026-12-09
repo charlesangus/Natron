@@ -285,14 +285,17 @@ namespace {
                 return OpResult::invalid("no knob name");
             }
             if (!op.nodeId) {
-                std::list<KnobSerialization>::iterator variable = std::find_if(_project->projectKnobs.begin(), _project->projectKnobs.end(), [&](const KnobSerialization& knob) {
-                    return knob.isUserKnob && (knob.name == op.knobName);
-                });
-                if (variable != _project->projectKnobs.end()) {
-                    setUserKnobState(&*variable, op.value);
-                } else {
-                    setKnobIn(&_project->projectKnobs, op);
+                GroupKnobSerialization* variables = findProjectVariablesGroup(_project);
+                if (variables) {
+                    for (GroupKnobChildSerialization& child : variables->children) {
+                        if (!child.isGroup && (child.knob.name == op.knobName)) {
+                            setUserKnobState(&child.knob, op.value);
+
+                            return OpResult();
+                        }
+                    }
                 }
+                setKnobIn(&_project->projectKnobs, op);
 
                 return OpResult();
             }
@@ -438,15 +441,17 @@ namespace {
                     }
                 }
                 for (const KnobSerialization& knob : _project->projectKnobs) {
-                    if (!knob.isUserKnob && names.count(knob.name)) {
+                    if (names.count(knob.name)) {
                         return OpResult::invalid("the project parameter " + knob.name + " has the name of a variable");
                     }
                 }
-                // The project saves its variables after its other knobs, in their group's order.
-                _project->projectKnobs.remove_if([](const KnobSerialization& knob) {
-                    return knob.isUserKnob;
-                });
-                _project->projectKnobs.insert(_project->projectKnobs.end(), op.variables->begin(), op.variables->end());
+                GroupKnobSerialization* variables = getOrCreateProjectVariablesGroup(_project);
+                variables->children.clear();
+                for (const KnobSerialization& variable : *op.variables) {
+                    GroupKnobChildSerialization child;
+                    child.knob = variable;
+                    variables->children.push_back(child);
+                }
             }
             if (op.formats) {
                 _project->additionalFormats = *op.formats;

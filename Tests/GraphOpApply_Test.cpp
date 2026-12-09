@@ -419,9 +419,13 @@ TEST_F(GraphOpApplyTest, ProjectDataSetsTheVariablesInOrder)
     ASSERT_TRUE(variables->addKnob(offset));
     gain->setValue(2., ViewSpec::all(), 0);
     std::list<KnobSerialization> saved;
-    for (const KnobSerialization& knob : snapshot().projectKnobs) {
-        if (knob.isUserKnob) {
-            saved.push_back(knob);
+    for (const GroupKnobSerialization& page : snapshot().userPages) {
+        for (const GroupKnobChildSerialization& child : page.children) {
+            if (child.isGroup && child.group.isRFVGroup) {
+                for (const GroupKnobChildSerialization& variable : child.group.children) {
+                    saved.push_back(variable.knob);
+                }
+            }
         }
     }
     ASSERT_EQ(saved.size(), 2u);

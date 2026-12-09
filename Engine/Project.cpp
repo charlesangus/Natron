@@ -2286,18 +2286,6 @@ Project::initializeKnobs()
     rfvPage->setName(kProjectParamRFVPage);
     rfvPage->setAsUserKnob(true);
 
-    _imp->rfvEditKnob = AppManager::createKnob<KnobButton>(this, tr(kProjectParamRFVEditLabel));
-    _imp->rfvEditKnob->setName(kProjectParamRFVEdit);
-    _imp->rfvEditKnob->setHintToolTip(tr("Add, edit, reorder or delete the project's variables."));
-    rfvPage->addKnob(_imp->rfvEditKnob);
-
-    _imp->addPathVariableKnob = AppManager::createKnob<KnobButton>(this, tr(kProjectParamAddPathVariableLabel));
-    _imp->addPathVariableKnob->setName(kProjectParamAddPathVariable);
-    _imp->addPathVariableKnob->setHintToolTip(tr("Add a string variable naming a folder, used in file paths as [name]. "
-                                                 "Its value may use other project paths, such as [%1]/shots.")
-                                                  .arg(QString::fromUtf8(NATRON_PROJECT_ENV_VAR_NAME)));
-    rfvPage->addKnob(_imp->addPathVariableKnob);
-
     _imp->rfvGroup = AppManager::createKnob<KnobGroup>(this, tr(kProjectParamRFVVariablesLabel));
     _imp->rfvGroup->setName(kProjectParamRFVVariables);
     _imp->rfvGroup->setAsUserKnob(true);
@@ -3268,10 +3256,6 @@ Project::onKnobValueChanged(KnobI* knob,
         }
     } else if ( knob == _imp->addFormatKnob.get() ) {
         Q_EMIT mustCreateFormat();
-    } else if ((knob == _imp->rfvEditKnob.get()) && (reason == eValueChangedReasonUserEdited)) {
-        Q_EMIT mustEditVariables();
-    } else if ((knob == _imp->addPathVariableKnob.get()) && (reason == eValueChangedReasonUserEdited)) {
-        Q_EMIT mustAddPathVariable();
     } else if (knob == _imp->previewMode.get()) {
         Q_EMIT autoPreviewChanged( _imp->previewMode->getValue() );
         shouldAutoSave = true;
@@ -3709,7 +3693,6 @@ Project::doResetEnd(bool aboutToQuit)
         getApp()->removeAllKeyframesIndicators();
 
         Q_EMIT projectNameChanged(QString::fromUtf8(NATRON_PROJECT_UNTITLED), false);
-        _imp->clearRFVVariables();
         _imp->clearUserKnobs();
         const KnobsVec & knobs = getKnobs();
 
@@ -4909,6 +4892,19 @@ Project::isOnVariablesPage(const KnobIPtr& knob)
     }
 
     return false;
+}
+
+bool
+Project::isVariablesPageOrGroup(const KnobIPtr& knob) const
+{
+    if (!knob || (knob->getHolder() != this)) {
+        return false;
+    }
+    if (knob == _imp->rfvGroup) {
+        return true;
+    }
+
+    return _imp->rfvGroup && (knob == _imp->rfvGroup->getParentKnob());
 }
 
 void

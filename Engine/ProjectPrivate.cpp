@@ -176,8 +176,8 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
             layers->add(it->desc, it->origin, 0);
         }
 
-        // The variables are created with their saved values, so the by-name match below skips them.
-        restoreRFVVariables(projectSerializedValues);
+        // The user knobs, the variables among them, are created with their saved values, so the
+        // by-name match below skips them.
         const std::list<Serialization::GroupKnobSerialization> restoredUserPages = restoreUserPages(userPages, pagesOrder);
 
         const std::vector<KnobIPtr> & projectKnobs = _publicInterface->getKnobs();
@@ -266,9 +266,6 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
             }
         }
 
-        // The variables store their link groups first, so that the groups they share with node knobs
-        // are rebuilt together.
-        restoreRFVVariableLinksAndExpressions(projectSerializedValues, allNodes);
         restoreUserPageLinksAndExpressions(restoredUserPages, allNodes);
 
         KnobHelper::restoreLinkGroups(allNodes, false, _publicInterface->getKnobs());
@@ -312,90 +309,10 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
     return ok;
 } // restoreFromSerializedData
 
-void
-ProjectPrivate::restoreRFVVariables(const std::list<Serialization::KnobSerialization>& projectSerializedValues)
-{
-    bool created = false;
-    for (std::list<Serialization::KnobSerialization>::const_iterator it = projectSerializedValues.begin(); it != projectSerializedValues.end(); ++it) {
-        if (!it->isUserKnob) {
-            continue;
-        }
-        const QString knobName = QString::fromUtf8(it->name.c_str());
-        KnobIPtr found = _publicInterface->getKnobByName(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(it->name));
-        if (found && !found->isUserKnob()) {
-            _publicInterface->addLoadWarning(tr("Project variable %1: a project parameter has that name; the variable was dropped").arg(knobName));
-            continue;
-        }
-        KnobIPtr knob = createUserKnobFromSerialization(_publicInterface, *it, found);
-        if (!knob) {
-            _publicInterface->addLoadWarning(tr("Project variable %1: its type %2 cannot be a parameter; the variable was dropped")
-                                                 .arg(knobName)
-                                                 .arg(QString::fromUtf8(it->typeName.c_str())));
-            continue;
-        }
-        if (!rfvGroup->addKnob(knob)) {
-            _publicInterface->addLoadWarning(tr("Project variable %1: its type %2 cannot be a variable; the variable was dropped")
-                                                 .arg(knobName)
-                                                 .arg(QString::fromUtf8(it->typeName.c_str())));
-            if (!found) {
-                _publicInterface->deleteKnob(knob.get(), false);
-            }
-            continue;
-        }
-        created = true;
-    }
-    if (created) {
-        _publicInterface->recreateUserKnobs(true);
-    }
-}
-
-void
-ProjectPrivate::restoreRFVVariableLinksAndExpressions(const std::list<Serialization::KnobSerialization>& projectSerializedValues,
-                                                      const NodesList& allNodes)
-{
-    const std::map<std::string, std::string> oldNewScriptNamesMapping;
-    const KnobsVec variables = rfvGroup->getChildren();
-    for (std::list<Serialization::KnobSerialization>::const_iterator it = projectSerializedValues.begin(); it != projectSerializedValues.end(); ++it) {
-        if (!it->isUserKnob) {
-            continue;
-        }
-        const std::string name = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(it->name);
-        KnobIPtr knob;
-        for (KnobsVec::const_iterator v = variables.begin(); v != variables.end(); ++v) {
-            if ((*v)->getName() == name) {
-                knob = *v;
-                break;
-            }
-        }
-        if (!knob) {
-            // restoreRFVVariables() dropped it with a warning.
-            continue;
-        }
-        knob->storeLinksFromSerialization(*it);
-        knob->restoreExpressionsFromSerialization(*it, oldNewScriptNamesMapping);
-        std::vector<std::string> missingTargets;
-        knob->restoreLinks(allNodes, oldNewScriptNamesMapping, false, &missingTargets);
-        for (std::size_t i = 0; i < missingTargets.size(); ++i) {
-            _publicInterface->addLoadWarning(tr("Project variable %1 \u2192 %2: link target not found; the link was left out")
-                                                 .arg(QString::fromUtf8(name.c_str()))
-                                                 .arg(QString::fromUtf8(missingTargets[i].c_str())));
-        }
-    }
-}
-
-void
-ProjectPrivate::clearRFVVariables()
-{
-    const KnobsVec variables = rfvGroup->getChildren();
-    for (KnobsVec::const_iterator it = variables.begin(); it != variables.end(); ++it) {
-        _publicInterface->deleteKnob(it->get(), true);
-    }
-}
-
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-// Leaves out of children what would land on a knob the project already has: restoring it would
-// turn that knob into a user knob, or move a variable out of its group.
+// Leaves out of children what would land on a knob the project already has, but for the
+// Variables group, which is refilled: restoring it would turn that knob into a user knob.
 void
 dropTakenUserKnobNames(const Project& project,
                        std::list<Serialization::GroupKnobChildSerialization>* children,
@@ -403,7 +320,8 @@ dropTakenUserKnobNames(const Project& project,
 {
     for (std::list<Serialization::GroupKnobChildSerialization>::iterator it = children->begin(); it != children->end();) {
         const std::string name = it->isGroup ? it->group.name : NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(it->knob.name);
-        if (project.getKnobByName(name)) {
+        const KnobIPtr taken = project.getKnobByName(name);
+        if (taken && !(it->isGroup && (taken == project.getRFVGroup()))) {
             dropped->push_back(name);
             it = children->erase(it);
             continue;
@@ -440,7 +358,8 @@ ProjectPrivate::restoreUserPages(const std::list<Serialization::GroupKnobSeriali
     }
     std::list<std::string> dropped;
     for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
-        if (_publicInterface->getKnobByName(it->name)) {
+        const KnobIPtr taken = _publicInterface->getKnobByName(it->name);
+        if (taken && !(dynamic_cast<KnobPage*>(taken.get()) && _publicInterface->isVariablesPageOrGroup(taken))) {
             dropped.push_back(it->name);
             continue;
         }
@@ -496,7 +415,7 @@ ProjectPrivate::clearUserKnobs()
     std::vector<KnobIPtr> pages;
     bool deleted = false;
     for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
-        if (!(*it)->isUserKnob() || Project::isOnVariablesPage(*it)) {
+        if (!(*it)->isUserKnob() || _publicInterface->isVariablesPageOrGroup(*it)) {
             continue;
         }
         // A page goes after its knobs, which would otherwise be left without one.

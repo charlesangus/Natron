@@ -62,10 +62,6 @@ CLANG_DIAG_ON(uninitialized)
 #define kProjectParamRFVPageLabel "Variables"
 #define kProjectParamRFVVariables "rfvVariables"
 #define kProjectParamRFVVariablesLabel "Variables"
-#define kProjectParamRFVEdit "editVariables"
-#define kProjectParamRFVEditLabel "Edit variables..."
-#define kProjectParamAddPathVariable "addPathVariable"
-#define kProjectParamAddPathVariableLabel "Add Path Variable..."
 
 NATRON_NAMESPACE_ENTER
 
@@ -697,14 +693,19 @@ public:
     KnobGroupPtr getRFVGroup() const;
 
     /**
-     * @brief Whether knob is a project knob that is the variables page or sits on it. That page
-     * has its own editor and its variables are saved with projectKnobs, so the editing, saving,
-     * undo and reset of the other user pages leave it alone.
+     * @brief Whether knob is a project knob that is the variables page or sits on it.
      **/
     static bool isOnVariablesPage(const KnobIPtr& knob);
 
     /**
-     * @brief Appends the layout of every user page but the variables page, in page order.
+     * @brief Whether knob is the variables page or its RFV group, which every project has: they
+     * are never deleted, moved or rebuilt, and saved pages and undo snapshots are restored into
+     * them by name.
+     **/
+    bool isVariablesPageOrGroup(const KnobIPtr& knob) const;
+
+    /**
+     * @brief Appends the layout of every user page, the variables page included, in page order.
      **/
     void userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const;
 
@@ -822,12 +823,6 @@ public Q_SLOTS:
 Q_SIGNALS:
 
     void mustCreateFormat();
-
-    // The user pressed the variables page's edit button.
-    void mustEditVariables();
-
-    // The user pressed the variables page's add path variable button.
-    void mustAddPathVariable();
 
     void formatChanged(Format);
 

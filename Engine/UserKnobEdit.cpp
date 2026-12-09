@@ -49,9 +49,11 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectPathVariableCommands.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
 #include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
 #include "Serialization/Yaml/KnobYaml.h"
 
 NATRON_NAMESPACE_ENTER
@@ -201,6 +203,34 @@ findUserContainer(KnobHolder* holder,
 }
 
 bool
+isProjectVariablesPageOrGroup(KnobHolder* holder,
+                              const KnobIPtr& knob)
+{
+    Project* project = dynamic_cast<Project*>(holder);
+
+    return project && project->isVariablesPageOrGroup(knob);
+}
+
+// The project's Variables group heads its page: the index on that page that follows the group,
+// counted without knob, or 0 for any other parent.
+int
+firstIndexBelowVariables(KnobHolder* holder,
+                         const KnobIPtr& parent,
+                         const KnobIPtr& knob)
+{
+    Project* project = dynamic_cast<Project*>(holder);
+    KnobGroupPtr variables = project ? project->getRFVGroup() : KnobGroupPtr();
+    if (!parent || !variables || (knob == variables) || (variables->getParentKnob() != parent)) {
+        return 0;
+    }
+    std::vector<KnobIPtr> siblings = directChildren(parent);
+    siblings.erase(std::remove(siblings.begin(), siblings.end(), knob), siblings.end());
+    std::vector<KnobIPtr>::const_iterator found = std::find(siblings.begin(), siblings.end(), KnobIPtr(variables));
+
+    return (found == siblings.end()) ? 0 : (int)std::distance(siblings.cbegin(), found) + 1;
+}
+
+bool
 insertInContainer(const KnobIPtr& parent,
                   const KnobIPtr& knob,
                   int index)
@@ -215,6 +245,7 @@ insertInContainer(const KnobIPtr& parent,
     if ((index < 0) || (index > (int)siblings.size())) {
         index = (int)siblings.size();
     }
+    index = std::max(index, firstIndexBelowVariables(parent->getHolder(), parent, knob));
     // The container's list holds knobs that are not its direct children, so the index is
     // translated to a position in that list.
     int position = INT_MAX;
@@ -287,6 +318,9 @@ placeKnob(KnobHolder* holder,
           const std::string& parentName,
           int index)
 {
+    if (index >= 0) {
+        index = std::max(index, firstIndexBelowVariables(holder, destinationOf(holder, parentName), knob));
+    }
     if (isPlacedAt(holder, knob, parentName, index)) {
         return true;
     }
@@ -1081,6 +1115,36 @@ applySpecInPlace(KnobHolder* holder,
     return true;
 } // applySpecInPlace
 
+// A file path names a project path as text, so renaming a string variable of the project spells
+// the new name in the values that spelled the old one, undone in the same step as the rename. The
+// command goes to the recorder directly: a snapshot of the project's user knobs would not cover
+// the file paths of its nodes.
+void
+rewritePathVariableValues(KnobHolder* holder,
+                          const KnobIPtr& knob,
+                          const UserKnobSpec& before,
+                          const UserKnobSpec& after)
+{
+    Project* isProject = dynamic_cast<Project*>(holder);
+    KnobGroupPtr variables = isProject ? isProject->getRFVGroup() : KnobGroupPtr();
+    AppInstancePtr app = holder->getApp();
+    if (!variables || !app || !dynamic_cast<KnobString*>(knob.get()) || (before.parentName != variables->getName()) || (knob->getParentKnob() != variables)) {
+        return;
+    }
+    std::shared_ptr<RewritePathVariableValuesCommand> command = std::make_shared<RewritePathVariableValuesCommand>(app->getProject(), before.name, after.name);
+    if (!command->hasValueEdits()) {
+        return;
+    }
+    command->redo();
+    std::shared_ptr<UndoRecorderI> recorder = app->getRecordingUndoRecorder();
+    if (recorder) {
+        UndoTouched touched;
+        const KnobsVec edited = command->getEditedKnobs();
+        touched.knobs.assign(edited.begin(), edited.end());
+        recorder->record(command, touched);
+    }
+}
+
 void
 reportUserKnobsChanged(KnobHolder* holder)
 {
@@ -1347,6 +1411,9 @@ validateSpec(KnobHolder* holder,
         if ((spec.typeName != knob->typeName()) || (spec.dimension != knob->getDimension())) {
             return "The type of a parameter is changed with changeUserKnobType().";
         }
+        if (isProjectVariablesPageOrGroup(holder, knob)) {
+            return "The project's Variables page and group cannot be edited.";
+        }
     } else if (!isCreatableUserKnobType(spec.typeName, spec.dimension)) {
         return "A user parameter cannot be of type " + spec.typeName + " with " + std::to_string(spec.dimension) + " dimension(s).";
     }
@@ -1498,6 +1565,9 @@ applySpec(KnobHolder* holder,
     } else {
         undo.record(std::make_shared<UserKnobSpecCommand>(holder, knob, before, after, rangesBefore, dimensionRangesOf(knob)));
     }
+    if (after.name != before.name) {
+        rewritePathVariableValues(holder, knob, before, after);
+    }
 
     return true;
 } // applySpec
@@ -1531,7 +1601,7 @@ bool
 deleteUserKnob(KnobHolder* holder,
                const KnobIPtr& knob)
 {
-    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
+    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isProjectVariablesPageOrGroup(holder, knob)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Remove parameter " + knob->getName());
@@ -1547,7 +1617,11 @@ moveUserKnob(KnobHolder* holder,
              const KnobIPtr& knob,
              bool up)
 {
-    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder)) {
+    if (!holder || !knob || !knob->isUserKnob() || (knob->getHolder() != holder) || isProjectVariablesPageOrGroup(holder, knob)) {
+        return false;
+    }
+    const int firstFree = firstIndexBelowVariables(holder, knob->getParentKnob(), knob);
+    if (up && (firstFree > 0) && (indexInParent(knob) <= firstFree)) {
         return false;
     }
     UserKnobsUndoScope undo(holder, "Move parameter " + knob->getName(), false);

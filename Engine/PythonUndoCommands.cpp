@@ -840,9 +840,9 @@ isRebuiltUserKnob(const KnobHolder& holder,
     if (!knob || (knob->getHolder() != &holder) || !knob->isUserKnob()) {
         return false;
     }
+    const Project* isProject = dynamic_cast<const Project*>(&holder);
 
-    // The variables in the variables page must outlive any rebuild of the other user knobs.
-    return !Project::isOnVariablesPage(knob);
+    return !isProject || !isProject->isVariablesPageOrGroup(knob);
 }
 
 void
@@ -988,7 +988,7 @@ struct PythonUserKnobs {
 
 /*
  * The expressions and links of the knobs outside a holder's rebuilt user knobs that read or link
- * to them: knobs of other nodes, the holder's own other knobs and the project's variables.
+ * to them: knobs of other nodes and the holder's own other knobs.
  * Rebuilding the user knobs from a snapshot leaves those knobs with expressions naming knobs that
  * are gone and links that were dropped.
  */

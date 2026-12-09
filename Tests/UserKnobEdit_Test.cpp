@@ -2349,14 +2349,13 @@ TEST_F(UserKnobEdit, AFreshUserKnobWritesNoFormlessProperties)
     }
 }
 
-TEST_F(UserKnobEdit, UndoingAProjectUserKnobLeavesTheVariablesAlone)
+TEST_F(UserKnobEdit, UndoingAProjectUserKnobKeepsTheVariablesAndTheirPage)
 {
     ProjectPtr project = getApp()->getProject();
     ASSERT_TRUE(bool(project));
     std::string error;
-    KnobStringPtr shots = std::dynamic_pointer_cast<KnobString>(project->addPathVariable("shots", "/jobs/shots", &error));
-    ASSERT_TRUE(bool(shots)) << error;
-    KnobIPtr variablesPage = project->getKnobByName(kProjectParamRFVPage);
+    ASSERT_TRUE(bool(project->addPathVariable("shots", "/jobs/shots", &error))) << error;
+    KnobPagePtr variablesPage = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName(kProjectParamRFVPage));
     KnobGroupPtr variables = project->getRFVGroup();
     ASSERT_TRUE(bool(variablesPage));
     ASSERT_TRUE(bool(variables));
@@ -2369,18 +2368,21 @@ TEST_F(UserKnobEdit, UndoingAProjectUserKnobLeavesTheVariablesAlone)
     ASSERT_EQ(1, recorder->userKnobCommands());
     ASSERT_TRUE(run("assert " + a + ".shotNumber.get() == 7\n"));
 
-    const auto expectVariablesUntouched = [&]() {
-        EXPECT_EQ(variablesPage, project->getKnobByName(kProjectParamRFVPage));
+    const auto expectVariablesKept = [&]() {
+        EXPECT_EQ(KnobIPtr(variablesPage), project->getKnobByName(kProjectParamRFVPage));
         EXPECT_EQ(variables, project->getRFVGroup());
-        EXPECT_EQ(KnobIPtr(shots), project->getKnobByName("shots"));
+        EXPECT_EQ(KnobIPtr(variables), variablesPage->getChildren().front());
+        KnobStringPtr shots = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("shots"));
+        ASSERT_TRUE(bool(shots));
         EXPECT_EQ(variables, shots->getParentKnob());
         EXPECT_EQ(std::string("/jobs/shots"), shots->getValue());
+        EXPECT_TRUE(run("assert " + a + ".shots.get() == '/jobs/shots'\n"));
     };
 
     undoAll();
     EXPECT_FALSE(bool(project->getKnobByName("shotNumber")));
     EXPECT_TRUE(run("assert not hasattr(" + a + ", 'shotNumber')\n"));
-    expectVariablesUntouched();
+    expectVariablesKept();
 
     redoAll();
     KnobIntPtr restored = std::dynamic_pointer_cast<KnobInt>(project->getKnobByName("shotNumber"));
@@ -2388,7 +2390,91 @@ TEST_F(UserKnobEdit, UndoingAProjectUserKnobLeavesTheVariablesAlone)
     EXPECT_TRUE(restored->isUserKnob());
     EXPECT_EQ(7, restored->getValue());
     EXPECT_TRUE(run("assert " + a + ".shotNumber.get() == 7\n"));
-    expectVariablesUntouched();
+    expectVariablesKept();
+}
+
+TEST_F(UserKnobEdit, AKnobOnTheVariablesPageGoesInTheGroupOrBelowIt)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    KnobPagePtr variablesPage = std::dynamic_pointer_cast<KnobPage>(project->getKnobByName(kProjectParamRFVPage));
+    KnobGroupPtr variables = project->getRFVGroup();
+    ASSERT_TRUE(bool(variablesPage));
+    ASSERT_TRUE(bool(variables));
+    const std::string a = getApp()->getAppIDString();
+    std::string error;
+
+    KnobIPtr shot = createUserKnob(project.get(), makeSpec(KnobInt::typeNameStatic(), "shotIndex", 1, kProjectParamRFVVariables), &error);
+    ASSERT_TRUE(shot != nullptr) << error;
+    EXPECT_EQ(KnobIPtr(variables), shot->getParentKnob());
+    EXPECT_TRUE(run("assert " + a + ".shotIndex.get() == 0\n"));
+
+    UserKnobSpec above = makeSpec(KnobInt::typeNameStatic(), "takeNumber", 1, kProjectParamRFVPage);
+    above.index = 0;
+    KnobIPtr take = createUserKnob(project.get(), above, &error);
+    ASSERT_TRUE(take != nullptr) << error;
+    EXPECT_EQ(KnobIPtr(variablesPage), take->getParentKnob());
+    const KnobsVec children = variablesPage->getChildren();
+    ASSERT_EQ((std::size_t)2, children.size());
+    EXPECT_EQ(KnobIPtr(variables), children.front());
+    EXPECT_EQ(take, children.back());
+
+    EXPECT_FALSE(moveUserKnob(project.get(), take, true));
+    EXPECT_FALSE(moveUserKnob(project.get(), variables, false));
+    EXPECT_FALSE(deleteUserKnob(project.get(), variables));
+    EXPECT_FALSE(deleteUserKnob(project.get(), variablesPage));
+    EXPECT_EQ(KnobIPtr(variables), variablesPage->getChildren().front());
+}
+
+TEST_F(UserKnobEdit, AStringVariableIsAddedDeletedAndRenamedUndoably)
+{
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(bool(project));
+    KnobGroupPtr variables = project->getRFVGroup();
+    ASSERT_TRUE(bool(variables));
+    std::string error;
+
+    UserKnobSpec spec = makeSpec(KnobString::typeNameStatic(), "plates", 1, kProjectParamRFVVariables);
+    spec.defaults = { Serialization::KnobValueSerialization(std::in_place_type<std::string>, "/jobs/plates") };
+    ASSERT_TRUE(createUserKnob(project.get(), spec, &error) != nullptr) << error;
+    undoAll();
+    EXPECT_FALSE(bool(project->getKnobByName("plates")));
+    redoAll();
+    KnobStringPtr plates = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("plates"));
+    ASSERT_TRUE(bool(plates));
+    EXPECT_EQ(variables, plates->getParentKnob());
+    EXPECT_EQ(std::string("/jobs/plates"), plates->getValue());
+
+    recorder->commands.clear();
+    ASSERT_TRUE(deleteUserKnob(project.get(), plates));
+    plates.reset();
+    EXPECT_FALSE(bool(project->getKnobByName("plates")));
+    undoAll();
+    plates = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("plates"));
+    ASSERT_TRUE(bool(plates));
+    EXPECT_EQ(variables, plates->getParentKnob());
+    EXPECT_EQ(std::string("/jobs/plates"), plates->getValue());
+
+    ASSERT_TRUE(bool(project->addPathVariable("shot", "[plates]/s01", &error))) << error;
+    KnobStringPtr shot = std::dynamic_pointer_cast<KnobString>(project->getKnobByName("shot"));
+    ASSERT_TRUE(bool(shot));
+    recorder->commands.clear();
+    recorder->stepTexts.clear();
+
+    UserKnobSpec renamed = specFromKnob(plates);
+    renamed.name = "footage";
+    ASSERT_TRUE(applySpec(project.get(), plates, renamed, &error)) << error;
+    EXPECT_EQ(std::string("footage"), plates->getName());
+    EXPECT_EQ(std::string("[footage]/s01"), shot->getValue());
+    EXPECT_EQ((std::size_t)1, recorder->stepTexts.size());
+
+    undoAll();
+    EXPECT_EQ(std::string("plates"), plates->getName());
+    EXPECT_EQ(std::string("[plates]/s01"), shot->getValue());
+
+    redoAll();
+    EXPECT_EQ(std::string("footage"), plates->getName());
+    EXPECT_EQ(std::string("[footage]/s01"), shot->getValue());
 }
 
 TEST_F(UserKnobEdit, ACopyToAProjectWithoutAUserPageGoesOnANewUserPageThatIsSaved)
@@ -2415,7 +2501,6 @@ TEST_F(UserKnobEdit, ACopyToAProjectWithoutAUserPageGoesOnANewUserPageThatIsSave
     project->userPagesToSerialization(&pages);
     bool saved = false;
     for (std::list<Serialization::GroupKnobSerialization>::const_iterator it = pages.begin(); it != pages.end(); ++it) {
-        EXPECT_NE(std::string(kProjectParamRFVPage), it->name);
         for (std::list<Serialization::GroupKnobChildSerialization>::const_iterator child = it->children.begin(); child != it->children.end(); ++child) {
             saved = saved || (!child->isGroup && (child->knob.name == copy->getName()));
         }

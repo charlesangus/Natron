@@ -377,7 +377,7 @@ private:
     {
         KnobPagePtr page = _page.lock();
 
-        return page && page->isUserKnob() && !Project::isOnVariablesPage(page);
+        return page && page->isUserKnob();
     }
 
     // A built-in page takes drops only while the holder has no user page to put them on.
@@ -756,6 +756,18 @@ private:
             }
             if (moving && ((knob == moving) || isAncestorOrSelf(moving, ret.parent.lock()))) {
                 ret.valid = false;
+            }
+        }
+        // The project's Variables group heads its page, so a drop above it goes into it.
+        Project* isProject = dynamic_cast<Project*>(_mode->getHolder());
+        KnobGroupPtr variables = isProject ? isProject->getRFVGroup() : KnobGroupPtr();
+        KnobIPtr dropParent = ret.parent.lock();
+        if (variables && ret.valid && dropParent && (dropParent == variables->getParentKnob())) {
+            const int groupIndex = indexIn(childrenOf(dropParent), variables);
+            if ((groupIndex != -1) && (ret.index <= groupIndex)) {
+                ret.parent = variables;
+                ret.index = 0;
+                ret.text = QObject::tr("Insert into %1").arg(displayName(variables));
             }
         }
 
@@ -1301,6 +1313,15 @@ KnobEditMode::getInsertionPoint(KnobIPtr* parent,
     if (!holder) {
         return;
     }
+    // On the project's Variables tab, an add with nothing selected declares a variable.
+    Project* isProject = dynamic_cast<Project*>(holder);
+    QTabWidget* tabWidget = _imp->panel ? _imp->panel->getTabWidget() : 0;
+    KnobPagePtr currentPage = tabWidget ? _imp->pageAtTab(tabWidget->currentIndex()) : KnobPagePtr();
+    if (isProject && currentPage && isProject->isVariablesPageOrGroup(currentPage)) {
+        *parent = isProject->getRFVGroup();
+
+        return;
+    }
     std::list<KnobPage*> userPages;
     holder->getUserPages(userPages);
     for (std::list<KnobPage*>::const_iterator it = userPages.begin(); it != userPages.end(); ++it) {
@@ -1329,8 +1350,16 @@ KnobEditMode::addKnob(const QString& entryId,
     spec.name = uniqueKnobName(holder, entry->baseName, true);
     spec.label = knobEditReadableLabel(spec.name);
     const bool isPage = entry->typeName == KnobPage::typeNameStatic();
-    if (!isPage && parent) {
-        spec.parentName = parent->getName();
+    KnobIPtr target = parent;
+    KnobGroup* isRFVGroup = dynamic_cast<KnobGroup*>(parent.get());
+    const bool isVariableType = !entry->isLabel && (spec.typeName != KnobGroup::typeNameStatic()) && (spec.typeName != KnobButton::typeNameStatic()) && (spec.typeName != KnobSeparator::typeNameStatic());
+    if (isRFVGroup && isRFVGroup->isRFVGroup() && !isVariableType && parent->getParentKnob()) {
+        // Only a value can be a variable: anything else goes on the group's page, below it.
+        target = parent->getParentKnob();
+        index = -1;
+    }
+    if (!isPage && target) {
+        spec.parentName = target->getName();
         spec.index = index;
     }
     if (entry->typeName == KnobChoice::typeNameStatic()) {
@@ -1423,10 +1452,10 @@ KnobEditMode::addKnobFrom(const KnobIPtr& source,
     }
     KnobPagePtr page = std::dynamic_pointer_cast<KnobPage>(parent);
     KnobGroupPtr group = std::dynamic_pointer_cast<KnobGroup>(parent);
-    if (page && (!page->isUserKnob() || Project::isOnVariablesPage(page))) {
+    if (page && !page->isUserKnob()) {
         page.reset();
     }
-    if (group && (!group->isUserKnob() || Project::isOnVariablesPage(group))) {
+    if (group && !group->isUserKnob()) {
         group.reset();
     }
     KnobIPtr knob;
@@ -1749,7 +1778,7 @@ void
 KnobEditMode::onTabBarClicked(int index)
 {
     KnobPagePtr page = _imp->pageAtTab(index);
-    if (page && page->isUserKnob() && !Project::isOnVariablesPage(page)) {
+    if (page && page->isUserKnob()) {
         setSelectedKnob(page);
     }
 }

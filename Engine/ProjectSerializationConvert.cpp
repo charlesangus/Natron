@@ -281,13 +281,7 @@ NodeCollection::nodesToSerialization(Serialization::NodeCollectionSerialization*
 void
 Project::userPagesToSerialization(std::list<Serialization::GroupKnobSerialization>* userPages) const
 {
-    std::list<Serialization::GroupKnobSerialization> pages;
-    userKnobPagesToSerialization(*this, &pages);
-    for (std::list<Serialization::GroupKnobSerialization>::iterator it = pages.begin(); it != pages.end(); ++it) {
-        if (it->name != kProjectParamRFVPage) {
-            userPages->push_back(*it);
-        }
-    }
+    userKnobPagesToSerialization(*this, userPages);
 }
 
 void
@@ -350,7 +344,7 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
         KnobGroup* isGroup = dynamic_cast<KnobGroup*>(knobs[i].get());
         KnobPage* isPage = dynamic_cast<KnobPage*>(knobs[i].get());
         KnobButton* isButton = dynamic_cast<KnobButton*>(knobs[i].get());
-        // The variables are saved below, in their group's order.
+        // User knobs, the variables among them, are saved with their pages below.
         if (knobs[i]->isUserKnob() || std::find(std::begin(savedEachTime), std::end(savedEachTime), knobs[i].get()) != std::end(savedEachTime)) {
             continue;
         }
@@ -365,19 +359,8 @@ Project::toSerialization(Serialization::ProjectSerialization* serialization) con
         }
     }
 
-    // A variable is saved even at its default, since the file must carry its definition.
-    const KnobsVec variables = _imp->rfvGroup->getChildren();
-    for (std::size_t i = 0; i < variables.size(); ++i) {
-        serialization->projectKnobs.push_back(Serialization::KnobSerialization());
-        variables[i]->toSerialization(&serialization->projectKnobs.back());
-    }
-
-    // The variables page is part of every project and its variables are saved above.
     userPagesToSerialization(&serialization->userPages);
-    // Without user pages the built-in pages are in the order the project creates them in.
-    if (!serialization->userPages.empty()) {
-        serialization->pagesOrder = getKnobPagesOrder(*this);
-    }
+    serialization->pagesOrder = getKnobPagesOrder(*this);
 
     serialization->timelineCurrentTime = currentFrame();
     serialization->creationDate = getProjectCreationTime();

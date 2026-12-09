@@ -53,7 +53,6 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
-#include "Gui/AddPathVariableDialog.h"
 #include "Gui/BackdropGui.h"
 #include "Gui/Button.h"
 #include "Gui/ComboBox.h"
@@ -66,7 +65,6 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/Histogram.h"
 #include "Gui/Label.h"
 #include "Gui/LineEdit.h"
-#include "Gui/ManageUserParamsDialog.h"
 #include "Gui/MultiInstancePanel.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
@@ -110,10 +108,7 @@ ProjectGui::create(ProjectPtr projectInternal,
     _project = projectInternal;
 
     QObject::connect( projectInternal.get(), SIGNAL(mustCreateFormat()), this, SLOT(createNewFormat()) );
-    QObject::connect( projectInternal.get(), SIGNAL(knobsInitialized()), this, SLOT(initializeKnobsGui()) );
-    // Queued: the dialog rebuilds the page holding the button that emitted the signal.
-    QObject::connect(projectInternal.get(), SIGNAL(mustEditVariables()), this, SLOT(editVariables()), Qt::QueuedConnection);
-    QObject::connect(projectInternal.get(), SIGNAL(mustAddPathVariable()), this, SLOT(addPathVariable()), Qt::QueuedConnection);
+    QObject::connect(projectInternal.get(), SIGNAL(knobsInitialized()), this, SLOT(initializeKnobsGui()));
 
     _panel = new DockablePanel(_gui,
                                projectInternal.get(),
@@ -138,31 +133,6 @@ void
 ProjectGui::setVisible(bool visible)
 {
     _panel->setClosed(!visible);
-}
-
-void
-ProjectGui::editVariables()
-{
-    ProjectPtr project = _project.lock();
-    KnobGroupPtr group = project ? project->getRFVGroup() : KnobGroupPtr();
-
-    if (!group || !_panel) {
-        return;
-    }
-    ManageUserParamsDialog dialog(_panel, _panel, group);
-    ignore_result(dialog.exec());
-}
-
-void
-ProjectGui::addPathVariable()
-{
-    ProjectPtr project = _project.lock();
-
-    if (!project || !_gui) {
-        return;
-    }
-    AddPathVariableDialog dialog(_gui, project, QString(), QString(), _gui);
-    ignore_result(dialog.exec());
 }
 
 void

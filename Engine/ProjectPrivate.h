@@ -132,8 +132,6 @@ public:
     KnobStringPtr onProjectCloseCB;
     KnobStringPtr onNodeCreated;
     KnobStringPtr onNodeDeleted;
-    KnobButtonPtr rfvEditKnob;
-    KnobButtonPtr addPathVariableKnob;
     KnobGroupPtr rfvGroup;
     TimeLinePtr timeline; // global timeline
     bool autoSetProjectFormat;
@@ -216,30 +214,10 @@ public:
                                    bool* mustSave);
 
     /**
-     * @brief Recreates in rfvGroup, in their saved order, the user knobs among the serialized
-     * project knobs. One whose name a built-in project knob has, or that the group refuses, is
-     * dropped with a load warning.
-     **/
-    void restoreRFVVariables(const std::list<Serialization::KnobSerialization>& projectSerializedValues);
-
-    /**
-     * @brief Restores the expressions and links saved with the project's variables, the way a
-     * node's user knobs get theirs. Called once every node exists, since either may refer to one,
-     * and before KnobHelper::restoreLinkGroups(), which rebuilds the link groups stored here. A link
-     * whose target is missing is left out with a load warning.
-     **/
-    void restoreRFVVariableLinksAndExpressions(const std::list<Serialization::KnobSerialization>& projectSerializedValues,
-                                               const NodesList& allNodes);
-
-    /**
-     * @brief Deletes the project's Reverse-Flow Variables, leaving rfvGroup empty.
-     **/
-    void clearRFVVariables();
-
-    /**
      * @brief Creates the saved user pages with their groups and knobs and their values, then
-     * applies pagesOrder. A page, group or knob whose name a project knob already has, such as the
-     * variables page, is dropped with a load warning.
+     * applies pagesOrder. The saved variables page and its RFV group refill the project's own; any
+     * other page, group or knob whose name a project knob already has is dropped with a load
+     * warning.
      * @returns userPages without what was dropped.
      **/
     std::list<Serialization::GroupKnobSerialization> restoreUserPages(const std::list<Serialization::GroupKnobSerialization>& userPages,

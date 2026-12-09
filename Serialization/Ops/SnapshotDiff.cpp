@@ -364,21 +364,11 @@ namespace {
             });
         }
 
-        static void splitVariables(const std::list<KnobSerialization>& all,
-                                   std::list<KnobSerialization>* knobs,
-                                   std::list<KnobSerialization>* variables)
-        {
-            for (const KnobSerialization& knob : all) {
-                (knob.isUserKnob ? variables : knobs)->push_back(knob);
-            }
-        }
-
         void emitProjectChanges()
         {
-            std::list<KnobSerialization> knobsBefore, knobsAfter, variablesBefore, variablesAfter;
-            splitVariables(_a.project.projectKnobs, &knobsBefore, &variablesBefore);
-            splitVariables(_b.project.projectKnobs, &knobsAfter, &variablesAfter);
-            emitKnobChanges(std::nullopt, knobsBefore, knobsAfter);
+            emitKnobChanges(std::nullopt, _a.project.projectKnobs, _b.project.projectKnobs);
+            const std::list<KnobSerialization> variablesBefore = projectVariables(_a.project);
+            const std::list<KnobSerialization> variablesAfter = projectVariables(_b.project);
             SetProjectDataOp data;
             if (!(variablesBefore == variablesAfter)) {
                 data.variables = variablesAfter;

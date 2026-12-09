@@ -31,7 +31,7 @@ FRAME = "m70Frame"
 
 try:
     from PySide6.QtCore import QMetaObject, QTimer
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QGraphicsView, QLabel, QTabWidget, QWidget
+    from PySide6.QtWidgets import QApplication, QGraphicsView, QLabel, QTabWidget, QWidget
 
     import guitest as gt
     from guitest import check, require
@@ -51,15 +51,10 @@ try:
         return gui is not None and any(gt.class_name(g) == "NodeGraph" and g.isVisible()
                                        for g in gui.findChildren(QGraphicsView))
 
-    def button_in(widget, *texts):
-        for b in widget.findChildren(QAbstractButton):
-            if b.text().replace("&", "") in texts:
-                return b
-        return None
-
     def project_panel():
         for panel in gt.widgets_of("DockablePanel"):
-            if panel.isVisible() and button_in(panel, "Edit variables...") is not None:
+            if panel.isVisible() and any(tabs.tabText(i).replace("&", "") == "Variables"
+                                         for tabs in panel.findChildren(QTabWidget) for i in range(tabs.count())):
                 _held.append(panel)
                 return panel
         return None

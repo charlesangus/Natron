@@ -1,14 +1,14 @@
-"""Declaring Reverse-Flow Variables from the GUI: the in-panel knob editor on a RFVSet node and
-the project settings' "Edit variables..." dialog.
+"""Declaring Reverse-Flow Variables from the GUI with the in-panel knob editor, on a RFVSet node
+and on the project settings' Variables tab.
 
 Sections:
   - set node: in edit mode the node's RFV group and its page are pinned (they cannot be selected,
     hence not edited or deleted); a Float dropped on the group and a String added after one of its
     variables become variables; a Python keyword is refused as a variable name;
-  - project: "Edit variables..." on the project settings' Variables page opens a dialog listing
-    only the project's RFV group, without Pick; a Double added there is a project variable, shows
-    on the panel, and app.<name> resolves in the Script Editor at once; a name that is an App
-    attribute is refused;
+  - project: in edit mode on the project settings' Variables tab the RFV group and its page are
+    pinned; a Float added with nothing selected is a project variable, shows on the panel, and
+    app.<name> resolves in the Script Editor at once; a name that is an App attribute is refused
+    with an inline error;
   - reload: after a save, a reset (which drops app.<name>) and a load, both nodes' variables and
     the project variable are back with their values, and app.<name> resolves again;
   - promote: a Set-node variable's right-click menu has "Add to project variables", which copies
@@ -29,11 +29,9 @@ Sections:
     added after a variable is made 3-dimensional in the property form, an Int added with no
     selection goes outside the RFV group, the pinned group cannot be moved by a drop, and a real
     mouse click on the pencil leaves edit mode with both knobs on the node and its panel;
-  - delete: deleting the project variable from the dialog drops app.<name> too.
+  - delete: deleting the project variable in the editor drops app.<name> too.
 
-The project dialogs are modal and driven from QTimer callbacks (see run() in guitest.py): whatever
-raises one is fired from a single-shot timer or a queued call, and the script waits for QApplication's active
-modal widget. Widget wrappers are looked up again after every yield, never kept across one.
+Widget wrappers are looked up again after every yield, never kept across one.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL/Xvfb setup):
     docker exec -e NATRON_GUI_TEST_OUT=build/m70-rfv/out -w /home/bosley/git/Natron natron-dev \\
@@ -59,15 +57,11 @@ GLOBAL_LABEL = "Global Variables"
 GLOBAL_GROUP = "rfvGlobalVariables"
 EXISTING_CHOICE = "rfvExistingVariable"
 EXISTING_PROMPT = "Add existing variable..."
-TYPE_INT = 0     # AddKnobDialog::eParamDataTypeInteger
-TYPE_DOUBLE_3D = 5  # AddKnobDialog::eParamDataTypeFloatingPoint3D
-TYPE_DOUBLE = 3  # AddKnobDialog::eParamDataTypeFloatingPoint
-TYPE_TEXT = 11   # AddKnobDialog::eParamDataTypeTextInput
 
 try:
     import NatronEngine
     from PySide6.QtCore import QMetaObject, Q_ARG, QPoint, Qt, QTimer
-    from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QGraphicsView, QLabel, QLineEdit, QPlainTextEdit, QTabWidget, QTreeWidget, QWidget
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QGraphicsView, QLabel, QLineEdit, QPlainTextEdit, QTabWidget, QWidget
 
     import guitest as gt
     from guitest import check, report, require
@@ -95,18 +89,6 @@ try:
 
     _held = []
 
-    def modal():
-        """The active modal widget; its wrapper is kept alive for the run, because PySide marks the
-        wrappers of its children deleted once a temporary wrapper of it is collected."""
-        w = QApplication.activeModalWidget()
-        if w is not None and not any(w is h for h in _held):
-            _held.append(w)
-        return w
-
-    def modal_class():
-        w = modal()
-        return gt.class_name(w) if w is not None else None
-
     def later(fn):
         """Runs fn from a timer, so a modal loop it raises does not block this generator."""
         def fire():
@@ -115,99 +97,6 @@ try:
             except Exception:
                 check(False, "timer callback error: " + traceback.format_exc())
         QTimer.singleShot(0, fire)
-
-    def button_in(widget, *texts):
-        for b in widget.findChildren(QAbstractButton):
-            if b.text().replace("&", "") in texts:
-                return b
-        return None
-
-    def click_later(dialog_class, *texts):
-        """Clicks the button labelled with one of texts in the modal dialog_class, from a timer."""
-        def fn():
-            dialog = modal()
-            if dialog is None or gt.class_name(dialog) != dialog_class:
-                check(False, "%s is the modal dialog to click %r in (modal is %r)" % (dialog_class, texts, modal_class()))
-                return
-            b = button_in(dialog, *texts)
-            if b is None:
-                check(False, "%s has a %r button" % (dialog_class, texts))
-                return
-            b.click()
-        later(fn)
-
-    def tree_item(dialog, text):
-        tree = dialog.findChildren(QTreeWidget)[0]
-        found = tree.findItems(text, Qt.MatchExactly | Qt.MatchRecursive, 0)
-        return tree, (found[0] if found else None)
-
-    def select(text):
-        dialog = modal()
-        tree, item = tree_item(dialog, text)
-        if item is None:
-            return False
-        tree.setCurrentItem(item)
-        QApplication.processEvents()
-        return True
-
-    def enabled(dialog_class, text):
-        dialog = modal()
-        if dialog is None or gt.class_name(dialog) != dialog_class:
-            return None
-        b = button_in(dialog, text)
-        return b.isEnabled() if b is not None else None
-
-    def by_tooltip(dialog, cls, needle):
-        for w in dialog.findChildren(cls):
-            if needle in w.toolTip():
-                return w
-        return None
-
-    def combo_by_tooltip(dialog, needle):
-        for w in dialog.findChildren(QWidget):
-            if gt.class_name(w) == "ComboBox" and needle in w.toolTip():
-                return w
-        return None
-
-    def add_param(owner_dialog, name, label, type_index):
-        """From the modal owner_dialog, presses Add..., fills the add dialog and presses OK.
-        Returns the class of the modal widget once the add dialog has handled OK."""
-        click_later(owner_dialog, "Add...")
-        ok = yield ("until", lambda: modal_class() == "AddKnobDialog", DIALOG_TIMEOUT_S)
-        require(ok, "the add dialog opened for " + name, "modal is %r" % modal_class())
-        dialog = modal()
-        name_edit = by_tooltip(dialog, QLineEdit, "used in Python scripts")
-        label_edit = by_tooltip(dialog, QLineEdit, "displayed on the graphical user interface")
-        type_combo = combo_by_tooltip(dialog, "data type of the parameter")
-        require(name_edit is not None and label_edit is not None and type_combo is not None,
-                "found the add dialog's name, label and type fields")
-        name_edit.setText(name)
-        label_edit.setText(label)
-        QMetaObject.invokeMethod(type_combo, "setCurrentIndex", Q_ARG(int, type_index))
-        QApplication.processEvents()
-        click_later("AddKnobDialog", "OK", "Ok")
-        ok = yield ("until", lambda: modal_class() != "AddKnobDialog", DIALOG_TIMEOUT_S)
-        check(ok, "the add dialog handled OK for " + name)
-        return modal_class()
-
-    def add_refused(owner_dialog, name, type_index):
-        """Adds name, expects an error dialog, closes it and cancels the add dialog."""
-        result = yield from add_param(owner_dialog, name, name, type_index)
-        refused = result not in (None, owner_dialog, "AddKnobDialog")
-        check(refused, "adding %r raises an error dialog (modal is %r)" % (name, result))
-        if refused:
-            QMetaObject.invokeMethod(modal(), "reject")
-            ok = yield ("until", lambda: modal_class() == "AddKnobDialog", DIALOG_TIMEOUT_S)
-            check(ok, "the add dialog is back after the error for " + name)
-        if modal_class() == "AddKnobDialog":
-            QMetaObject.invokeMethod(modal(), "reject")
-        ok = yield ("until", lambda: modal_class() == owner_dialog, DIALOG_TIMEOUT_S)
-        require(ok, "the manage dialog is back after refusing " + name, "modal is %r" % modal_class())
-
-    def close_dialog(dialog_class):
-        click_later(dialog_class, "Close")
-        ok = yield ("until", lambda: modal() is None, DIALOG_TIMEOUT_S)
-        require(ok, "closed the " + dialog_class, "modal is %r" % modal_class())
 
     def parent_name(param):
         parent = param.getParent() if param is not None else None
@@ -424,18 +313,28 @@ try:
             check(False, "the drop-down call completed: " + str(e))
         return seen["picked"]
 
+    PROJ = "project"
+    _node_panel_of = cm.panel_of
+    _node_param = cm.param
+
+    def editor_panel_of(name):
+        if name != PROJ:
+            return _node_panel_of(name)
+        panel = project_panel()
+        if panel is not None:
+            # A child's wrapper dies with its parent's, so the panel's wrapper is kept.
+            cm._panel_wrappers[PROJ] = panel
+        return panel
+
+    cm.panel_of = editor_panel_of
+    cm.param = lambda name, knob: app.getProjectParam(knob) if name == PROJ else _node_param(name, knob)
+
     def open_project_variables():
         QMetaObject.invokeMethod(main_gui(), "setVisibleProjectSettingsPanel")
         ok = yield ("until", lambda: project_panel() is not None, DIALOG_TIMEOUT_S)
         require(ok, "the project settings panel is open")
         require(show_tab(project_panel(), "Variables"), "the project settings panel has a Variables tab")
         yield ("sleep", SETTLE_MS)
-        panel = project_panel()
-        button = button_in(panel, "Edit variables...")
-        require(button is not None and button.isVisible(), "the Variables tab shows an Edit variables... button")
-        button.click()  # the dialog opens from a queued call, after this step
-        ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
-        require(ok, "Edit variables... opened the variables dialog", "modal is %r" % modal_class())
 
     MANAGE_ITEM = "Edit parameters"
     LINK_ENTRY = "LinkKnob"
@@ -616,31 +515,35 @@ try:
 
         gt.section("project")
         yield from open_project_variables()
-        check(modal().windowTitle() == "Project Variables", "the dialog is titled Project Variables (got %r)" % modal().windowTitle())
-        tree = modal().findChildren(QTreeWidget)[0]
-        check(tree.topLevelItemCount() == 1 and tree.topLevelItem(0).text(0) == RFV_GROUP,
-              "the dialog lists only the project's RFV group")
-        check(not button_in(modal(), "Pick...").isVisible(), "Pick... is not offered for the project")
-        require(select(RFV_GROUP), "selected the project's RFV group")
-        check(enabled("ManageUserParamsDialog", "Delete") is False, "the project's RFV group is pinned")
-        yield from add_param("ManageUserParamsDialog", "projGain", "Project gain", TYPE_DOUBLE)
+        yield from enter_edit(PROJ)
+        check(not cm.select(PROJ, RFV_GROUP), "the project's RFV group is pinned: it cannot be selected")
+        check(not cm.select(PROJ, RFV_PAGE), "the project's Variables page is pinned: it cannot be selected")
+        check(cm.selected(PROJ) in (None, ""), "no pinned knob became the selection (selected %r)" % cm.selected(PROJ))
+        cm.add(PROJ, "Float")
+        ok = yield ("until", lambda: cm.selected(PROJ) == "float1", DIALOG_TIMEOUT_S)
+        require(ok, "a Float was added on the Variables tab and selected (selected %r)" % cm.selected(PROJ))
+        proj_float = app.getProjectParam("float1")
+        check(proj_float is not None and parent_name(proj_float) == RFV_GROUP,
+              "a Float added with nothing selected is a project variable (parent %r)" % parent_name(proj_float))
+        yield from rename_selected(PROJ, "float1", "projGain", "Project gain")
         proj_gain = app.getProjectParam("projGain")
-        check(proj_gain is not None and parent_name(proj_gain) == RFV_GROUP,
-              "a Double added in the variables dialog is a project variable (parent %r)" % parent_name(proj_gain))
-        yield from add_refused("ManageUserParamsDialog", "render", TYPE_DOUBLE)
+        check(proj_gain is not None and parent_name(proj_gain) == RFV_GROUP, "the project variable is named projGain")
+        check(cm.commit_line(PROJ, "KnobEditPropertiesName", "render"), "typed an App attribute into the script name")
+        ok = yield ("until", lambda: bool(cm.property_error(PROJ)), DIALOG_TIMEOUT_S)
+        check(ok, "the App attribute name is refused with an inline error (%r)" % cm.property_error(PROJ))
         check(app.getProjectParam("render") is None, "the App attribute name was not added")
-        gt.shot("m70-project-dialog.png")
-        yield from close_dialog("ManageUserParamsDialog")
+        gt.shot("m70-project-editor.png")
+        yield from leave_edit(PROJ)
         yield ("sleep", SETTLE_MS)
         panel = project_panel()
         tabs = [t for t in panel.findChildren(QTabWidget) if t.isVisible()]
         check(any(t.tabText(t.currentIndex()).replace("&", "") == "Variables" for t in tabs),
-              "the project panel stayed on its Variables tab after the dialog closed")
+              "the project panel stayed on its Variables tab after editing")
         check(panel_has_label(panel, "Project gain"), "the project panel's Variables tab shows the new variable")
         gt.shot("m70-project-panel.png")
         app.getProjectParam("projGain").setValue(2.5)
         check(editor_probe("app.projGain.getValue()") == 2.5,
-              "app.projGain resolves in the Script Editor right after it is added in the dialog")
+              "app.projGain resolves in the Script Editor right after it is added in the editor")
 
         gt.section("reload")
         app.getNode(node_name).getParam("setGain").setValue(1.5)
@@ -904,15 +807,12 @@ try:
 
         gt.section("delete")
         yield from open_project_variables()
-        require(select("projGain"), "the variables dialog lists projGain")
-        click_later("ManageUserParamsDialog", "Delete")
-        ok = yield ("until", lambda: modal_class() == "QMessageBox", DIALOG_TIMEOUT_S)
-        require(ok, "Delete asks for confirmation", "modal is %r" % modal_class())
-        click_later("QMessageBox", "Yes")
-        ok = yield ("until", lambda: modal_class() == "ManageUserParamsDialog", DIALOG_TIMEOUT_S)
-        require(ok, "the variables dialog is back after confirming")
-        check(app.getProjectParam("projGain") is None, "the project variable is deleted")
-        yield from close_dialog("ManageUserParamsDialog")
+        yield from enter_edit(PROJ)
+        require(cm.select(PROJ, "projGain"), "projGain can be selected in the project's editor")
+        require(cm.invoke(PROJ, "deleteSelection"), "deleted the selection")
+        ok = yield ("until", lambda: app.getProjectParam("projGain") is None, DIALOG_TIMEOUT_S)
+        check(ok, "the project variable is deleted")
+        yield from leave_edit(PROJ)
         check(editor_probe("hasattr(app, 'projGain')") is False, "deleting the variable drops app.projGain")
 
         faulthandler.cancel_dump_traceback_later()

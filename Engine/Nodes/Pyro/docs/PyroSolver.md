@@ -122,6 +122,32 @@ Both are read at the frame Limit Source Range sources. In the part of a Frame Ra
 - **Calculate Speed Field** adds a `speed` field holding the length of the velocity at each voxel centre after the pressure solve. Off by default.
 - **Viscosity** evens out the velocity of neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
 
+### Shape
+
+The shaping forces break up smooth smoke. Each has an amount that is 0, and off, by default, a noise that drives it, and a threshold field that says where it acts. The noise depends only on position, time and its settings, so a result does not change with the number of threads, the tiles in use or whether the solve runs on the GPU. A threshold or control field the simulation lacks is ignored: the force then acts everywhere at full strength, except Shredding, which does nothing without its threshold field.
+
+The noise controls are shared:
+
+- **Mode** chooses **Continuous** noise, smooth and drifting over time, or **Block-Based** noise, constant over cubes, in layers from **Base Block Size** down to finer blocks. Blocks smaller than one voxel are left out; a Base Block Size below one voxel uses one voxel, and the node's message says so.
+- **Roughness** is how strong each finer layer is next to the one before, **Lacunarity** how much finer it is, and **Max Octaves** how many layers there are. **Pulse Length** is the seconds the noise takes to change.
+- **Use Control Field** scales the force by a **Control Field** mapped through its **Control Range**, and through its ramp with **Remap Control Field** on. **Compute Range** sets the Control Range from the last solved frame.
+
+The forces:
+
+- **Disturbance** pushes the smoke about by noise, in world units per second squared, breaking up smooth surfaces. **Reference Scale** is the size of the largest Continuous noise features. Its **Threshold Range** maps **Threshold Field** (density by default) from no to full disturbance; the default, 0.05 down to 0, disturbs the thin smoke at the edges and leaves dense smoke alone.
+- **Turbulence** swirls the smoke with noise that neither adds nor removes volume, in world units per second squared. **Swirl Size** is the size of the largest swirls and **Seed** picks another pattern. It acts wherever **Threshold Field** (density by default) is above the first value of **Influence Range**; with **Use As Range** on it ramps up across the range instead.
+- **Shredding** tears the smoke into wisps across its **Threshold Field**, temperature by default. Where the field is at or below the first value of **Threshold Range**, the velocity along the field's gradient is stretched, pulling the smoke apart; at or above the second value it is squashed; in between it blends from one to the other. The amount is the fraction of that velocity added or removed per second, and the noise varies it from nothing to twice the amount. Where the field is flat there is nothing to shred along, so the velocity is left alone.
+
+**Advanced** holds the hourglass filtering:
+
+- **Hourglass Amount** smooths away the checkerboard pattern the velocity can fall into between neighbouring voxels, which shows as blocky, jittering detail. 1 removes it at every step. 0, off, by default.
+- **Hourglass Scale By Divergence** filters only where the velocity expands or compresses: as much as **Hourglass Divergence Scale** times the divergence, up to Hourglass Amount, so calm regions keep their detail. **Hourglass Use Relative Divergence** measures the divergence against the local speed instead of per second, so fast and slow regions are filtered alike. Off, off and 1 by default.
+
+**Shape Guides** draw the strength of one shaping force over the output, beside the field guide, the way the Field Guides do: from the solved frame in memory, never part of the output, and redrawn without solving again.
+
+- **Shape Guide** chooses the force: **Disturbance**, **Turbulence**, **Shredding** or **Hourglass Filtering**. Disturbance and Turbulence draw their acceleration after the threshold and control fields, Shredding its rate per second, and Hourglass Filtering how strongly the velocity is smoothed, from its divergence. A threshold or control field the solved frame lacks is left out, so the guide draws the force ungated, and the node's message and the view say so. No Guide by default.
+- **Shape Guide Visualize As**, **Shape Guide Plane Orientation**, **Shape Guide Plane Position**, **Shape Guide Range**, **Shape Guide Compute Range** and **Shape Guide Divisions** work as their Field Guides counterparts do.
+
 ### Field Guides
 
 A field guide is geometry the 3D view draws over the output, as a guide, while the solver is viewed or its settings panel is open, so you see what the solved frame holds. It is never part of the output: nothing downstream sees it and a render never includes it. It is drawn from the frame the solver already holds in memory, solved fields as they are. Changing a guide control only redraws the guide; nothing is solved again. A frame not solved yet, or no longer in memory, draws no guide until it is solved, and the view says so.

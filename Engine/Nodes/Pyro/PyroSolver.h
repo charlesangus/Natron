@@ -231,6 +231,17 @@
 #define kPyroSolverParamShreddingComputeControlRange "shreddingComputeControlRange"
 #define kPyroSolverParamShreddingRemapControlField "shreddingRemapControlField"
 #define kPyroSolverParamShreddingControlRamp "shreddingControlRamp"
+#define kPyroSolverParamHourglassAmount "hourglassAmount"
+#define kPyroSolverParamHourglassScaleByDivergence "hourglassScaleByDivergence"
+#define kPyroSolverParamHourglassUseRelativeDivergence "hourglassUseRelativeDivergence"
+#define kPyroSolverParamHourglassDivergenceScale "hourglassDivergenceScale"
+#define kPyroSolverParamShapeGuide "shapeGuide"
+#define kPyroSolverParamShapeGuideVisualizeAs "shapeGuideVisualizeAs"
+#define kPyroSolverParamShapeGuidePlaneOrientation "shapeGuidePlaneOrientation"
+#define kPyroSolverParamShapeGuidePlanePosition "shapeGuidePlanePosition"
+#define kPyroSolverParamShapeGuideRange "shapeGuideRange"
+#define kPyroSolverParamShapeGuideComputeRange "shapeGuideComputeRange"
+#define kPyroSolverParamShapeGuideDivisions "shapeGuideDivisions"
 #define kPyroSolverParamFieldGuide "fieldGuide"
 #define kPyroSolverParamVisualizeAs "visualizeAs"
 #define kPyroSolverParamPlaneOrientation "planeOrientation"
@@ -352,6 +363,12 @@ public:
     /** @brief The Field Guides page at @p time. */
     PyroGuideSettings readGuideSettings(double time) const WARN_UNUSED_RETURN;
 
+    /** @brief The Shape page's Shape Guides group at @p time. */
+    PyroShapeGuideSettings readShapeGuideSettings(double time) const WARN_UNUSED_RETURN;
+
+    /** @brief The Shape page's Advanced group at @p time. */
+    PyroHourglassSettings readHourglassSettings(double time) const WARN_UNUSED_RETURN;
+
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
 
@@ -369,8 +386,8 @@ public:
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The Field Guide of the solved frame at @p time held in memory, drawn from the solved
-     * state as it is; never solves. False, with @p note saying why, when that frame is not held.
+     * @brief The Field Guide and the Shape Guide of the solved frame at @p time held in memory,
+     * drawn from the solved state as it is; never solves. False, with @p note saying why, when that frame is not held.
      **/
     virtual bool getGeoNodeGuides(double time,
                                   const std::atomic<bool>* cancelled,
@@ -471,6 +488,8 @@ private:
                         std::array<double, 2>& range,
                         PyroControlSettings& control) const;
     void enableShapeForceKnobs(const ShapeForceKnobs& knobs);
+    void initializeHourglassKnobs(const KnobPagePtr& page);
+    void initializeShapeGuideKnobs(const KnobPagePtr& page);
     void initializeGuideKnobs(const KnobPagePtr& page);
     // Adds the knobs of @p group that are named; a null name skips that knob.
     void addRemapKnobs(const KnobPagePtr& page,
@@ -514,6 +533,10 @@ private:
     void refreshSourceKnobs(int block);
     void computeDensityRange();
     void computeGuideRange();
+    void computeShapeGuideRange();
+    // The noise time, in seconds, at the end of solved frame @p frame, with Time Scale read at @p time.
+    double shapeGuideTime(int frame,
+                          double time) const WARN_UNUSED_RETURN;
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
@@ -643,6 +666,17 @@ private:
     ShapeForceKnobs _disturbance;
     ShapeForceKnobs _turbulence;
     ShapeForceKnobs _shredding;
+    KnobDoubleWPtr _hourglassAmount;
+    KnobBoolWPtr _hourglassScaleByDivergence;
+    KnobBoolWPtr _hourglassUseRelativeDivergence;
+    KnobDoubleWPtr _hourglassDivergenceScale;
+    KnobChoiceWPtr _shapeGuide;
+    KnobChoiceWPtr _shapeGuideVisualizeAs;
+    KnobChoiceWPtr _shapeGuidePlaneOrientation;
+    KnobDoubleWPtr _shapeGuidePlanePosition;
+    KnobDoubleWPtr _shapeGuideRange;
+    KnobButtonWPtr _shapeGuideComputeRange;
+    KnobIntWPtr _shapeGuideDivisions;
     KnobChoiceWPtr _fieldGuide;
     KnobChoiceWPtr _visualizeAs;
     KnobChoiceWPtr _planeOrientation;

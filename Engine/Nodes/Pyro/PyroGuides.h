@@ -32,7 +32,10 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "Engine/Geo/Pyro/PyroProject.h"
+#include "Engine/Geo/Pyro/PyroShape.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/GeoDetail.h"
 #include "Global/GlobalDefines.h"
@@ -56,6 +59,11 @@ NATRON_NAMESPACE_ENTER
  * Values below the low end of the range are left out (in 3D the low end itself too, so empty air
  * does not fill the volume); the range maps onto a fixed colour ramp, blue at the low end and red
  * at the high end.
+ *
+ * Shape guides draw a shaping force the same way, as a plane or in 3D: the strength
+ * PyroShapeProbe gives for disturbance, turbulence and shredding, or for hourglass filtering the
+ * amount times the filter's strength s (PyroHourglassSettings), its divergence taken from the
+ * velocity sampled half a velocity voxel either side of each point.
  */
 
 inline constexpr const char* kPyroGuideValueAttrib = "guideValue";
@@ -89,6 +97,14 @@ enum class PyroGuidePlane {
     eZX,
 };
 
+enum class PyroShapeGuide {
+    eNone = 0,
+    eDisturbance,
+    eTurbulence,
+    eShredding,
+    eHourglass,
+};
+
 struct PyroGuideSettings {
     PyroFieldGuide guide = PyroFieldGuide::eNone;
     PyroGuideVisualization visualizeAs = PyroGuideVisualization::ePlane;
@@ -99,6 +115,16 @@ struct PyroGuideSettings {
     std::array<int, 3> divisions = { 40, 40, 40 };
     // How long a velocity line's velocity travels for: one frame, in seconds.
     double lineSeconds = 1. / 24.;
+};
+
+struct PyroShapeGuideSettings {
+    PyroShapeGuide guide = PyroShapeGuide::eNone;
+    PyroGuideVisualization visualizeAs = PyroGuideVisualization::ePlane;
+    PyroGuidePlane plane = PyroGuidePlane::eXY;
+    // Only the component along the plane's normal places the plane.
+    std::array<double, 3> planePosition = { 0., 0., 0. };
+    std::array<double, 2> range = { 0., 1. };
+    std::array<int, 3> divisions = { 40, 40, 40 };
 };
 
 /** @brief The guide's colour ramp at @p t, clamped to [0, 1]. */
@@ -133,6 +159,42 @@ bool pyroGuideComputeRange(const SparseTileField& field,
                            std::array<double, 2>& range,
                            const std::atomic<bool>* cancelled = nullptr);
 
+/**
+ * @brief Appends the shape guide @p settings asks for, drawn from @p field with the forces of
+ * @p shape at @p time seconds and the filter @p hourglass, to @p builder, and returns true when it
+ * drew anything. When it cannot draw, @p note says why, as for pyroAppendGuide(); when it draws a
+ * force ungated because @p field lacks its threshold or control field, @p note says that.
+ **/
+bool pyroAppendShapeGuide(GeoDetailBuilder& builder,
+                          const SparseTileField& field,
+                          const PyroShapeGuideSettings& settings,
+                          const PyroShapeSettings& shape,
+                          const PyroHourglassSettings& hourglass,
+                          double time,
+                          std::string* note,
+                          const std::atomic<bool>* cancelled = nullptr);
+
+/**
+ * @brief Sets @p range to the smallest and largest value the shape guide @p guide draws at the
+ * voxel centres of the active tiles and returns true; false, leaving @p range alone, for No Guide
+ * or no active tiles.
+ **/
+bool pyroShapeGuideComputeRange(const SparseTileField& field,
+                                PyroShapeGuide guide,
+                                const PyroShapeSettings& shape,
+                                const PyroHourglassSettings& hourglass,
+                                double time,
+                                std::array<double, 2>& range,
+                                const std::atomic<bool>* cancelled = nullptr);
+
+/**
+ * @brief Says which threshold and control fields of the force @p guide draws @p field lacks, so
+ * that the guide draws it ungated; empty when it lacks none, or @p guide draws no shaping force.
+ **/
+std::string pyroShapeGuideMissingNote(const SparseTileField& field,
+                                      PyroShapeGuide guide,
+                                      const PyroShapeSettings& shape);
+
 enum class PyroSolvedVelocity {
     eSkip,
     eRead,
@@ -155,6 +217,18 @@ std::unique_ptr<SparseTileField> pyroFieldFromSolved(const GeoDetail& solved,
                                                      const std::atomic<bool>* cancelled,
                                                      std::string* error);
 
+/**
+ * @brief pyroFieldFromSolved() with the values of every scalar field in @p scalars; with
+ * PyroSolvedVelocity::eReadWithoutScalar, the velocity is read when the frame has none of them.
+ **/
+std::unique_ptr<SparseTileField> pyroFieldFromSolved(const GeoDetail& solved,
+                                                     double voxelSize,
+                                                     double velocityVoxelScale,
+                                                     const std::vector<std::string>& scalars,
+                                                     PyroSolvedVelocity velocity,
+                                                     const std::atomic<bool>* cancelled,
+                                                     std::string* error);
+
 /** @brief pyroFieldFromSolved() with what @p guide samples, for pyroAppendGuide() and pyroGuideComputeRange(). */
 std::unique_ptr<SparseTileField> pyroGuideFieldFromSolved(const GeoDetail& solved,
                                                           double voxelSize,
@@ -162,6 +236,19 @@ std::unique_ptr<SparseTileField> pyroGuideFieldFromSolved(const GeoDetail& solve
                                                           PyroFieldGuide guide,
                                                           const std::atomic<bool>* cancelled,
                                                           std::string* error);
+
+/**
+ * @brief pyroFieldFromSolved() with what the shape guide @p guide samples, for
+ * pyroAppendShapeGuide() and pyroShapeGuideComputeRange(): the force's threshold field and its
+ * control field when it uses one, or the velocity for hourglass filtering.
+ **/
+std::unique_ptr<SparseTileField> pyroShapeGuideFieldFromSolved(const GeoDetail& solved,
+                                                               double voxelSize,
+                                                               double velocityVoxelScale,
+                                                               PyroShapeGuide guide,
+                                                               const PyroShapeSettings& shape,
+                                                               const std::atomic<bool>* cancelled,
+                                                               std::string* error);
 
 NATRON_NAMESPACE_EXIT
 

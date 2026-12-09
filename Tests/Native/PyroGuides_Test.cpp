@@ -53,6 +53,8 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoTopology.h"
+#include "Engine/Geo/Pyro/PyroProject.h"
+#include "Engine/Geo/Pyro/PyroShape.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/GeoDetail.h"
@@ -235,6 +237,59 @@ TEST(PyroGuides, PlaneCullsValuesBelowTheRange)
     detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset pt) {
         EXPECT_GE(value->get<float>((std::size_t)pt), 0.2f);
     });
+}
+
+TEST(PyroGuides, TurbulencePlaneIsZeroOutsideTheInfluenceRange)
+{
+    const SparseTileField field = rampField();
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    PyroShapeSettings shape;
+    shape.turbulence.amount = 3.;
+    shape.turbulence.noise.scale = 0.5f;
+    shape.turbulence.thresholdField = kPyroDensityField;
+    shape.turbulence.influenceRange = { 0.1, 1. };
+    shape.turbulence.useAsRange = false;
+    PyroShapeGuideSettings s;
+    s.guide = PyroShapeGuide::eTurbulence;
+    s.visualizeAs = PyroGuideVisualization::ePlane;
+    s.plane = PyroGuidePlane::eXY;
+    s.planePosition = { 0., 0., 0.3 };
+    // Below every strength, so every cell is drawn, zeros included.
+    s.range = { -1., 1. };
+    s.divisions = { 24, 24, 24 };
+    GeoDetailBuilder builder;
+    std::string note;
+    const bool drawn = pyroAppendShapeGuide(builder, field, s, shape, PyroHourglassSettings(), 0.5, &note);
+    ASSERT_TRUE(drawn) << note;
+    EXPECT_TRUE(note.empty()) << note;
+    const GeoDetail detail = builder.finish();
+    const GeoAttribute* value = detail.findAttribute(eGeoAttribClassPoint, kPyroGuideValueAttrib);
+    ASSERT_TRUE(value != nullptr);
+    int outside = 0;
+    int inside = 0;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        const std::vector<GeoOffset> points = pointsOf(detail, prim);
+        ASSERT_EQ(4u, points.size());
+        std::array<double, 3> centre = { 0., 0., 0. };
+        for (const GeoOffset pt : points) {
+            const std::array<double, 3> p = detail.pointPosition(pt);
+            for (int a = 0; a < 3; ++a) {
+                centre[a] += 0.25 * p[a];
+            }
+        }
+        const float threshold = field.sampleScalar(density, centre);
+        const float strength = value->get<float>((std::size_t)points[0]);
+        // Cells straddling the range's edge could go either way.
+        if (threshold < 0.099f) {
+            EXPECT_EQ(0.f, strength) << threshold;
+            ++outside;
+        } else if (threshold > 0.101f) {
+            EXPECT_GT(strength, 0.f) << threshold;
+            ++inside;
+        }
+    });
+    EXPECT_GT(outside, 0);
+    EXPECT_GT(inside, 0);
 }
 
 TEST(PyroGuides, ThreeDPointsLieInActiveTiles)
@@ -516,6 +571,45 @@ TEST_F(PyroGuidesNodeTest, GuideKnobsLeaveTheHashAlone)
     setDouble(node, kPyroSolverParamGuideRange, 0.5, 1);
     setInt(node, kPyroSolverParamGuideDivisions, 12, 0);
     EXPECT_EQ(before, pyro->getHash());
+}
+
+TEST_F(PyroGuidesNodeTest, ShapeGuideKnobsLeaveTheHashAlone)
+{
+    NodePtr node = solverOnSphere();
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    const U64 before = pyro->getHash();
+    setChoice(node, kPyroSolverParamShapeGuide, (int)PyroShapeGuide::eTurbulence);
+    setChoice(node, kPyroSolverParamShapeGuideVisualizeAs, (int)PyroGuideVisualization::e3D);
+    setChoice(node, kPyroSolverParamShapeGuidePlaneOrientation, 2);
+    setDouble(node, kPyroSolverParamShapeGuidePlanePosition, 0.1, 1);
+    setDouble(node, kPyroSolverParamShapeGuideRange, 2., 1);
+    setInt(node, kPyroSolverParamShapeGuideDivisions, 12, 2);
+    EXPECT_EQ(before, pyro->getHash());
+}
+
+TEST_F(PyroGuidesNodeTest, HourglassKnobsReachTheStepSettings)
+{
+    NodePtr node = solverOnSphere();
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    const PyroHourglassSettings defaults = pyro->readStepSettings(1.).project.hourglass;
+    EXPECT_EQ(0., defaults.amount);
+    EXPECT_FALSE(defaults.scaleByDivergence);
+    EXPECT_FALSE(defaults.relativeDivergence);
+    EXPECT_EQ(1., defaults.divergenceScale);
+
+    setDouble(node, kPyroSolverParamHourglassAmount, 0.75);
+    setBool(node, kPyroSolverParamHourglassScaleByDivergence, true);
+    setBool(node, kPyroSolverParamHourglassUseRelativeDivergence, true);
+    setDouble(node, kPyroSolverParamHourglassDivergenceScale, 2.5);
+    const PyroHourglassSettings set = pyro->readStepSettings(1.).project.hourglass;
+    EXPECT_EQ(0.75, set.amount);
+    EXPECT_TRUE(set.scaleByDivergence);
+    EXPECT_TRUE(set.relativeDivergence);
+    EXPECT_EQ(2.5, set.divergenceScale);
 }
 
 TEST_F(PyroGuidesNodeTest, TheGuideIsDrawnFromSolvedFramesOnly)

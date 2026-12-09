@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <memory>
 #include <string>
 
 #include "Engine/Geo/Pyro/PyroFields.h"
@@ -143,6 +144,40 @@ void pyroApplyShape(SparseTileField& field,
                     double dt,
                     double time,
                     const PyroShapeSettings& settings);
+
+enum class PyroShapeForceKind {
+    eDisturbance = 0,
+    eTurbulence,
+    eShredding,
+};
+
+/**
+ * @brief Each shaping force's strength at world positions of a field, at @p time seconds, from the
+ * same per-point terms pyroApplyShape() evaluates at a face: disturbance |amount * weight| * |n|
+ * and turbulence |amount * weight| * |curl|, in world units per second squared, and shredding
+ * |amount * f * (1 + m) * c|, per second, 0 where the threshold field has no gradient to act along.
+ * A threshold or control field the field lacks leaves its weight at 1, shredding's f included, so
+ * the force shows ungated where pyroApplyShape() would not shred at all.
+ **/
+class PyroShapeProbe {
+public:
+    PyroShapeProbe(const SparseTileField& field,
+                   double time,
+                   const PyroShapeSettings& settings);
+    ~PyroShapeProbe();
+
+    PyroShapeProbe(const PyroShapeProbe&) = delete;
+    PyroShapeProbe& operator=(const PyroShapeProbe&) = delete;
+
+    float strength(PyroShapeForceKind force,
+                   const SparseTileVec3d& world) const;
+
+private:
+    struct Terms;
+
+    const SparseTileField& _field;
+    std::unique_ptr<const Terms> _terms;
+};
 
 #ifdef NATRON_HAVE_GPU
 /**

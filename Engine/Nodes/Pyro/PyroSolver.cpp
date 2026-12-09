@@ -1356,8 +1356,9 @@ PyroSolver::initializeShapeKnobs(const KnobPagePtr& page)
         r.group = "shreddingForce";
         r.label = tr("Shredding");
         r.amount = kPyroSolverParamShredding;
-        r.amountHint = tr("Tears the flow apart where it stretches: the velocity along the flow is sped up or slowed "
-                          "down by noise times how fast the flow stretches there. Dimensionless; 0 turns it off.");
+        r.amountHint = tr("Tears the smoke into wisps across Shredding Threshold Field: the velocity along the field's "
+                          "gradient is stretched below Shredding Threshold Range and squashed above it, by this "
+                          "fraction per second, modulated by noise. 0 turns it off.");
         r.amountDisplayMaximum = 5.;
         r.mode = kPyroSolverParamShreddingMode;
         r.blockSize = kPyroSolverParamShreddingBlockSize;
@@ -1369,8 +1370,9 @@ PyroSolver::initializeShapeKnobs(const KnobPagePtr& page)
         r.thresholdFieldHint = thresholdField.arg(tr("Shredding")).arg(tr("Shredding Threshold Range"));
         r.thresholdFieldDefault = kPyroTemperatureField;
         r.thresholdRange = kPyroSolverParamShreddingThresholdRange;
-        r.thresholdRangeHint = thresholdRange.arg(tr("Shredding Threshold Field")).arg(tr("shredding")) + QLatin1Char(' ')
-            + tr("The default, from 0 to 1, shreds the hottest gas most.");
+        r.thresholdRangeHint = tr("The values of Shredding Threshold Field where shredding turns from stretching to "
+                                  "squashing: at or below the first value it stretches, at or above the second it "
+                                  "squashes, blending linearly between. A first value above the second reverses them.");
         r.thresholdRangeDefault = { 0., 1. };
         r.useControlField = kPyroSolverParamShreddingUseControlField;
         r.controlField = kPyroSolverParamShreddingControlField;
@@ -1380,7 +1382,153 @@ PyroSolver::initializeShapeKnobs(const KnobPagePtr& page)
         r.controlRamp = kPyroSolverParamShreddingControlRamp;
         addShapeForceKnobs(page, _shredding, r);
     }
+    initializeHourglassKnobs(page);
+    initializeShapeGuideKnobs(page);
 } // PyroSolver::initializeShapeKnobs
+
+void
+PyroSolver::initializeHourglassKnobs(const KnobPagePtr& page)
+{
+    const PyroHourglassSettings defaults;
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Advanced").toStdString());
+    group->setName("shapeAdvanced");
+    page->addKnob(group);
+
+    KnobDoublePtr amount = geoAddDoubleKnob(this, page, labelOf(kPyroSolverParamHourglassAmount), kPyroSolverParamHourglassAmount,
+                                            tr("Smooths away the checkerboard pattern the velocity can fall into between "
+                                               "neighbouring voxels, which shows as blocky, jittering detail. 1 removes it "
+                                               "fully at each step; 0 turns the filtering off.")
+                                                .toStdString(),
+                                            defaults.amount, 0., 1.);
+    amount->setMaximum(1.);
+    (void)group->addKnob(amount);
+    _hourglassAmount = amount;
+
+    KnobBoolPtr scale = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamHourglassScaleByDivergence), kPyroSolverParamHourglassScaleByDivergence,
+                                       tr("Filters only where the velocity expands or compresses, as much as Hourglass "
+                                          "Divergence Scale times the divergence, up to Hourglass Amount, so calm "
+                                          "regions keep their detail. Off filters everywhere alike.")
+                                           .toStdString(),
+                                       defaults.scaleByDivergence);
+    (void)group->addKnob(scale);
+    _hourglassScaleByDivergence = scale;
+
+    KnobBoolPtr relative = geoAddBoolKnob(this, page, labelOf(kPyroSolverParamHourglassUseRelativeDivergence), kPyroSolverParamHourglassUseRelativeDivergence,
+                                          tr("Measures the divergence against the local speed, over one voxel, instead of "
+                                             "per second, so fast and slow regions are filtered alike.")
+                                              .toStdString(),
+                                          defaults.relativeDivergence);
+    (void)group->addKnob(relative);
+    _hourglassUseRelativeDivergence = relative;
+
+    KnobDoublePtr divergenceScale = geoAddDoubleKnob(this, page, labelOf(kPyroSolverParamHourglassDivergenceScale), kPyroSolverParamHourglassDivergenceScale,
+                                                     tr("How much divergence brings the filtering to full strength: higher "
+                                                        "values filter more of the flow.")
+                                                         .toStdString(),
+                                                     defaults.divergenceScale, 0., 10.);
+    (void)group->addKnob(divergenceScale);
+    _hourglassDivergenceScale = divergenceScale;
+} // PyroSolver::initializeHourglassKnobs
+
+void
+PyroSolver::initializeShapeGuideKnobs(const KnobPagePtr& page)
+{
+    const PyroShapeGuideSettings defaults;
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(this, tr("Shape Guides").toStdString());
+    group->setName("shapeGuides");
+    group->setDefaultValue(true);
+    page->addKnob(group);
+
+    std::vector<ChoiceOption> guides;
+    guides.push_back(option("none", tr("No Guide"), tr("Draws no shape guide.")));
+    guides.push_back(option("disturbance", tr("Disturbance"), tr("How strongly disturbance pushes, after its threshold and control fields.")));
+    guides.push_back(option("turbulence", tr("Turbulence"), tr("How strongly turbulence swirls, after its threshold and control fields.")));
+    guides.push_back(option("shredding", tr("Shredding"), tr("How fast shredding stretches or squashes the flow, after its threshold and control fields.")));
+    guides.push_back(option("hourglass", tr("Hourglass Filtering"), tr("How strongly hourglass filtering smooths the velocity.")));
+    KnobChoicePtr guide = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamShapeGuide), kPyroSolverParamShapeGuide,
+                                           tr("Draws the strength of a shaping force in the 3D view, over the output and beside "
+                                              "the Field Guide, from the solved frame held in memory, coloured from blue at the "
+                                              "low end of Shape Guide Range to red at the high end. Like the Field Guide, it is "
+                                              "never part of the output and editing it solves nothing again. A threshold or "
+                                              "control field the simulation lacks is left out, and the view says so.")
+                                               .toStdString(),
+                                           guides, (int)defaults.guide);
+    (void)group->addKnob(guide);
+    _shapeGuide = guide;
+
+    std::vector<ChoiceOption> visualizations;
+    visualizations.push_back(option("3d", tr("3D"), tr("A point at each cell of Shape Guide Divisions inside the active tiles.")));
+    visualizations.push_back(option("plane", tr("Plane"), tr("A slice through the simulation: a coloured quad per cell.")));
+    KnobChoicePtr visualizeAs = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamShapeGuideVisualizeAs), kPyroSolverParamShapeGuideVisualizeAs,
+                                                 tr("How the shape guide draws the force.").toStdString(), visualizations, (int)defaults.visualizeAs);
+    (void)group->addKnob(visualizeAs);
+    _shapeGuideVisualizeAs = visualizeAs;
+
+    std::vector<ChoiceOption> planes;
+    planes.push_back(option("xy", tr("XY"), tr("The plane spans x and y, at the z of Shape Guide Plane Position.")));
+    planes.push_back(option("yz", tr("YZ"), tr("The plane spans y and z, at the x of Shape Guide Plane Position.")));
+    planes.push_back(option("zx", tr("ZX"), tr("The plane spans z and x, at the y of Shape Guide Plane Position.")));
+    KnobChoicePtr orientation = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamShapeGuidePlaneOrientation), kPyroSolverParamShapeGuidePlaneOrientation,
+                                                 tr("The axes the shape guide plane spans.").toStdString(), planes, (int)defaults.plane);
+    (void)group->addKnob(orientation);
+    _shapeGuidePlaneOrientation = orientation;
+
+    KnobDoublePtr position = AppManager::createKnob<KnobDouble>(this, labelOf(kPyroSolverParamShapeGuidePlanePosition), 3);
+    position->setName(kPyroSolverParamShapeGuidePlanePosition);
+    position->setHintToolTip(tr("A point on the shape guide plane. Only its coordinate along the plane's normal counts: "
+                                "the plane spans the active tiles' bounds in the other two. A plane outside those bounds "
+                                "draws nothing.")
+                                 .toStdString());
+    for (int d = 0; d < 3; ++d) {
+        position->setDefaultValue(defaults.planePosition[d], d);
+    }
+    page->addKnob(position);
+    (void)group->addKnob(position);
+    _shapeGuidePlanePosition = position;
+
+    KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, labelOf(kPyroSolverParamShapeGuideRange), 2);
+    range->setName(kPyroSolverParamShapeGuideRange);
+    range->setHintToolTip(tr("The strengths the shape guide colours blue and red. Strengths below the first are not "
+                             "drawn; in 3D, strengths equal to it neither, so regions the force leaves alone stay clear.")
+                              .toStdString());
+    range->setDefaultValue(defaults.range[0], 0);
+    range->setDefaultValue(defaults.range[1], 1);
+    page->addKnob(range);
+    (void)group->addKnob(range);
+    _shapeGuideRange = range;
+
+    KnobButtonPtr compute = createKnob<KnobButton>(labelOf(kPyroSolverParamShapeGuideComputeRange));
+    compute->setName(kPyroSolverParamShapeGuideComputeRange);
+    compute->setHashExempt(true);
+    compute->setHintToolTip(tr("Sets Shape Guide Range to the smallest and largest strength the shape guide reads at the "
+                               "voxels of the active tiles of the last solved frame held in memory. With no such frame, "
+                               "or no active tiles, the range is kept.")
+                                .toStdString());
+    page->addKnob(compute);
+    (void)group->addKnob(compute);
+    _shapeGuideComputeRange = compute;
+
+    KnobIntPtr divisions = AppManager::createKnob<KnobInt>(this, labelOf(kPyroSolverParamShapeGuideDivisions), 3);
+    divisions->setName(kPyroSolverParamShapeGuideDivisions);
+    divisions->setHintToolTip(tr("How many cells the shape guide samples along x, y and z across the active tiles' "
+                                 "bounds. A plane uses the two along its axes.")
+                                  .toStdString());
+    divisions->setAnimationEnabled(false);
+    for (int d = 0; d < 3; ++d) {
+        divisions->setDefaultValue(defaults.divisions[d], d);
+        divisions->setMinimum(1, d);
+        divisions->setDisplayMinimum(1, d);
+        divisions->setDisplayMaximum(200, d);
+    }
+    page->addKnob(divisions);
+    (void)group->addKnob(divisions);
+    _shapeGuideDivisions = divisions;
+
+    const KnobIPtr drawn[] = { guide, visualizeAs, orientation, position, range, divisions };
+    for (const KnobIPtr& knob : drawn) {
+        knob->setHashExempt(true);
+    }
+} // PyroSolver::initializeShapeGuideKnobs
 
 void
 PyroSolver::initializeGuideKnobs(const KnobPagePtr& page)
@@ -1682,6 +1830,21 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_guideRange, fieldGuide);
     setKnobEnabled(_computeGuideRange, fieldGuide);
     setKnobEnabled(_guideDivisions, fieldGuide);
+
+    const bool divergenceScaled = on(_hourglassScaleByDivergence);
+    setKnobEnabled(_hourglassUseRelativeDivergence, divergenceScaled);
+    setKnobEnabled(_hourglassDivergenceScale, divergenceScaled);
+
+    const KnobChoicePtr shapeGuideKnob = _shapeGuide.lock();
+    const bool shapeGuide = shapeGuideKnob && (shapeGuideKnob->getValue() != (int)PyroShapeGuide::eNone);
+    const KnobChoicePtr shapeVisualizeAs = _shapeGuideVisualizeAs.lock();
+    const bool shapePlane = shapeGuide && shapeVisualizeAs && (shapeVisualizeAs->getValue() == (int)PyroGuideVisualization::ePlane);
+    setKnobEnabled(_shapeGuideVisualizeAs, shapeGuide);
+    setKnobEnabled(_shapeGuidePlaneOrientation, shapePlane);
+    setKnobEnabled(_shapeGuidePlanePosition, shapePlane);
+    setKnobEnabled(_shapeGuideRange, shapeGuide);
+    setKnobEnabled(_shapeGuideComputeRange, shapeGuide);
+    setKnobEnabled(_shapeGuideDivisions, shapeGuide);
 } // PyroSolver::refreshEnabledKnobs
 
 void
@@ -1784,6 +1947,12 @@ PyroSolver::knobChanged(KnobI* k,
 
         return true;
     }
+    const KnobButtonPtr computeShapeGuide = _shapeGuideComputeRange.lock();
+    if (computeShapeGuide && (k == computeShapeGuide.get())) {
+        computeShapeGuideRange();
+
+        return true;
+    }
     const KnobIPtr guideKnobs[] = {
         _fieldGuide.lock(),
         _visualizeAs.lock(),
@@ -1791,6 +1960,12 @@ PyroSolver::knobChanged(KnobI* k,
         _planePosition.lock(),
         _guideRange.lock(),
         _guideDivisions.lock(),
+        _shapeGuide.lock(),
+        _shapeGuideVisualizeAs.lock(),
+        _shapeGuidePlaneOrientation.lock(),
+        _shapeGuidePlanePosition.lock(),
+        _shapeGuideRange.lock(),
+        _shapeGuideDivisions.lock(),
     };
     for (const KnobIPtr& knob : guideKnobs) {
         if (knob && (k == knob.get())) {
@@ -1848,6 +2023,7 @@ PyroSolver::knobChanged(KnobI* k,
         _shredding.mode.lock(),
         _shredding.useControlField.lock(),
         _shredding.control.remap.lock(),
+        _hourglassScaleByDivergence.lock(),
     };
     for (const KnobIPtr& knob : refreshing) {
         if (knob && (k == knob.get())) {
@@ -2154,6 +2330,41 @@ PyroSolver::readGuideSettings(double time) const
     return g;
 }
 
+PyroShapeGuideSettings
+PyroSolver::readShapeGuideSettings(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroShapeGuideSettings g;
+    const int guide = geoKnobValueAt<int>(_shapeGuide, (int)g.guide, time, view);
+    g.guide = ((guide >= (int)PyroShapeGuide::eNone) && (guide <= (int)PyroShapeGuide::eHourglass)) ? (PyroShapeGuide)guide : PyroShapeGuide::eNone;
+    const int visualizeAs = geoKnobValueAt<int>(_shapeGuideVisualizeAs, (int)g.visualizeAs, time, view);
+    g.visualizeAs = (visualizeAs == (int)PyroGuideVisualization::e3D) ? PyroGuideVisualization::e3D : PyroGuideVisualization::ePlane;
+    const int plane = geoKnobValueAt<int>(_shapeGuidePlaneOrientation, (int)g.plane, time, view);
+    g.plane = ((plane >= (int)PyroGuidePlane::eXY) && (plane <= (int)PyroGuidePlane::eZX)) ? (PyroGuidePlane)plane : PyroGuidePlane::eXY;
+    for (int d = 0; d < 3; ++d) {
+        g.planePosition[d] = geoKnobValueAt<double>(_shapeGuidePlanePosition, g.planePosition[d], time, view, d);
+        g.divisions[d] = std::max(1, geoKnobValueAt<int>(_shapeGuideDivisions, g.divisions[d], time, view, d));
+    }
+    for (int d = 0; d < 2; ++d) {
+        g.range[d] = geoKnobValueAt<double>(_shapeGuideRange, g.range[d], time, view, d);
+    }
+
+    return g;
+}
+
+PyroHourglassSettings
+PyroSolver::readHourglassSettings(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroHourglassSettings h;
+    h.amount = std::clamp(geoKnobValueAt<double>(_hourglassAmount, h.amount, time, view), 0., 1.);
+    h.scaleByDivergence = geoKnobValueAt<bool>(_hourglassScaleByDivergence, h.scaleByDivergence, time, view);
+    h.relativeDivergence = geoKnobValueAt<bool>(_hourglassUseRelativeDivergence, h.relativeDivergence, time, view);
+    h.divergenceScale = std::max(0., geoKnobValueAt<double>(_hourglassDivergenceScale, h.divergenceScale, time, view));
+
+    return h;
+}
+
 PyroStepSettings
 PyroSolver::readStepSettings(double time) const
 {
@@ -2173,6 +2384,7 @@ PyroSolver::readStepSettings(double time) const
         p.project.pressure.method = PyroSolveMethod::eSingleVCycle;
     }
     p.project.viscosity.viscosity = geoKnobValueAt<double>(_viscosity, p.project.viscosity.viscosity, time, view);
+    p.project.hourglass = readHourglassSettings(time);
     p.fields = readFieldSettings(time);
     p.combustion = readCombustionSettings(time);
 
@@ -2582,6 +2794,47 @@ PyroSolver::computeGuideRange()
 }
 
 void
+PyroSolver::computeShapeGuideRange()
+{
+    const KnobButtonPtr button = _shapeGuideComputeRange.lock();
+    if (!button) {
+        return;
+    }
+    const double now = getCurrentTime();
+    const PyroShapeGuide guide = readShapeGuideSettings(now).guide;
+    const PyroShapeSettings shape = readShapeSettings(now);
+    const PyroHourglassSettings hourglass = readHourglassSettings(now);
+    int frame = 0;
+    {
+        std::lock_guard<std::mutex> lock(_residentMutex);
+        if (_resident) {
+            frame = _resident->frame;
+        }
+    }
+    const double time = shapeGuideTime(frame, now);
+    const std::string missing = getScriptName_mt_safe() + ": " + tr("%1 found no solved frame with active tiles in memory for the shape guide, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
+
+    startRangeJob(button, _shapeGuideRange, [guide, shape, hourglass, time](const GeoDetail& solved, const Settings& s, const std::atomic<bool>* cancelled, std::array<double, 2>& range) -> bool {
+        std::string error;
+        const std::unique_ptr<SparseTileField> field = pyroShapeGuideFieldFromSolved(solved, s.voxelSize, s.velocityVoxelScale, guide, shape, cancelled, &error);
+
+        return field && pyroShapeGuideComputeRange(*field, guide, shape, hourglass, time, range, cancelled); }, missing);
+}
+
+double
+PyroSolver::shapeGuideTime(int frame,
+                           double time) const
+{
+    const AppInstancePtr app = getApp();
+    const double framesPerSecond = app ? app->getProjectFrameRate() : 24.;
+    if (!(framesPerSecond > 0.)) {
+        return 0.;
+    }
+
+    return (double)frame * geoKnobValueAt<double>(_timeScale, PyroStepSettings().timeScale, time, ViewSpec::current()) / framesPerSecond;
+}
+
+void
 PyroSolver::startRangeJob(const KnobButtonPtr& button,
                           const KnobDoubleWPtr& rangeKnob,
                           const RangeCompute& compute,
@@ -2693,7 +2946,10 @@ PyroSolver::getGeoNodeGuides(double time,
         return false;
     }
     const PyroGuideSettings settings = readGuideSettings(time);
-    if ((settings.guide == PyroFieldGuide::eNone) || superseded()) {
+    const PyroShapeGuideSettings shapeSettings = readShapeGuideSettings(time);
+    const bool fieldGuide = settings.guide != PyroFieldGuide::eNone;
+    const bool shapeGuide = shapeSettings.guide != PyroShapeGuide::eNone;
+    if ((!fieldGuide && !shapeGuide) || superseded()) {
         return false;
     }
     // Read at time rather than through readSettings(), whose untimed reads off the main thread
@@ -2734,18 +2990,44 @@ PyroSolver::getGeoNodeGuides(double time,
     if (superseded()) {
         return false;
     }
-    std::string error;
-    const std::unique_ptr<SparseTileField> field = pyroGuideFieldFromSolved(*solved, s.voxelSize, s.velocityVoxelScale, settings.guide, cancelled, &error);
+    GeoDetailBuilder builder;
+    bool drawn = false;
+    std::vector<std::string> notes;
+    const auto readBack = [&](const std::unique_ptr<SparseTileField>& field, const std::string& error) {
+        if (!field && !superseded()) {
+            notes.push_back(tr("No guide: the solved frame could not be read back: %1").arg(QString::fromUtf8(error.c_str())).toStdString());
+        }
+
+        return field && !superseded();
+    };
+    if (fieldGuide) {
+        std::string error;
+        const std::unique_ptr<SparseTileField> field = pyroGuideFieldFromSolved(*solved, s.voxelSize, s.velocityVoxelScale, settings.guide, cancelled, &error);
+        if (readBack(field, error)) {
+            std::string fieldNote;
+            drawn = pyroAppendGuide(builder, *field, settings, &fieldNote, cancelled) || drawn;
+            if (!fieldNote.empty()) {
+                notes.push_back(fieldNote);
+            }
+        }
+    }
+    if (shapeGuide && !superseded()) {
+        const PyroShapeSettings shape = readShapeSettings(time);
+        std::string error;
+        const std::unique_ptr<SparseTileField> field = pyroShapeGuideFieldFromSolved(*solved, s.voxelSize, s.velocityVoxelScale, shapeSettings.guide, shape, cancelled, &error);
+        if (readBack(field, error)) {
+            std::string shapeNote;
+            drawn = pyroAppendShapeGuide(builder, *field, shapeSettings, shape, readHourglassSettings(time), shapeGuideTime(frame, time), &shapeNote, cancelled) || drawn;
+            if (!shapeNote.empty()) {
+                notes.push_back(shapeNote);
+            }
+        }
+    }
     if (superseded()) {
         return false;
     }
-    if (!field) {
-        *note = tr("No guide: the solved frame could not be read back: %1").arg(QString::fromUtf8(error.c_str())).toStdString();
-
-        return false;
-    }
-    GeoDetailBuilder builder;
-    if (!pyroAppendGuide(builder, *field, settings, note, cancelled) || superseded()) {
+    *note = geoJoinNotes(notes);
+    if (!drawn) {
         return false;
     }
     *guide = std::make_shared<const GeoDetail>(builder.finish());
@@ -3170,6 +3452,11 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         if (blockClamped) {
             notes.push_back(getScriptName_mt_safe() + ": " + tr("Block size below one voxel; using one voxel.").toStdString());
+        }
+        const PyroShapeGuide shapeGuide = readShapeGuideSettings((double)h).guide;
+        const std::string shapeGuideNote = pyroShapeGuideMissingNote(stepper.field(), shapeGuide, *shape);
+        if (!shapeGuideNote.empty()) {
+            notes.push_back(getScriptName_mt_safe() + ": " + shapeGuideNote);
         }
         postMessage(gpu.unavailable.empty() ? eMessageTypeInfo : eMessageTypeWarning, geoJoinNotes(notes));
 

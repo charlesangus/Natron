@@ -184,11 +184,14 @@ setForce(const SparseTileField& field,
     f->active = (f->amount != 0.f) ? 1u : 0u;
 }
 
+// With ungatedShredding, shredding stays active without its threshold field, weighed by its
+// control field alone.
 ShapeTerms
 shapeTerms(const SparseTileField& field,
            double dt,
            double time,
-           const PyroShapeSettings& s)
+           const PyroShapeSettings& s,
+           bool ungatedShredding = false)
 {
     ShapeTerms t;
     PyroShapeParams& p = t.params;
@@ -219,7 +222,7 @@ shapeTerms(const SparseTileField& field,
     }
     if (p.shredding.active != 0u) {
         setThreshold(field, s.shredding.thresholdField, s.shredding.thresholdRange, false, &p.shredding, &t.threshold[2]);
-        if (t.threshold[2] < 0) {
+        if ((t.threshold[2] < 0) && !ungatedShredding) {
             p.shredding.active = 0u;
         } else {
             setControl(field, s.shredding.control, ramps, &p.shredding, &t.control[2]);
@@ -319,6 +322,97 @@ component(const PyroNoiseVec3& v,
     return (axis == 0) ? v.x : ((axis == 1) ? v.y : v.z);
 }
 
+// The threshold and control weight of disturbance (force 0) or turbulence (force 1) at scalar index
+// position @p index.
+float
+forceWeight(const SparseTileField& field,
+            const ShapeTerms& t,
+            const PyroShapeForce& f,
+            int force,
+            const SparseTileVec3d& index)
+{
+    float w = 1.f;
+    if (f.useThreshold != 0u) {
+        w = thresholdWeight(f.thresholdMode, field.sampleScalarIndex(t.threshold[static_cast<std::size_t>(force)], index), f.thresholdLow, f.thresholdInvSpan);
+    }
+    if (f.useControl != 0u) {
+        const float c = field.sampleScalarIndex(t.control[static_cast<std::size_t>(force)], index);
+        w = w * controlWeight(t.ramps, c, f.controlLow, f.controlInvRange, f.controlStep != 0u, f.controlRamp);
+    }
+
+    return w;
+}
+
+PyroNoiseVec3
+disturbanceNoise(const PyroShapeForce& f,
+                 float x,
+                 float y,
+                 float z,
+                 float time)
+{
+    return (f.noise.mode == kPyroNoiseBlockBased) ? blockLayers(f.noise, x, y, z, time) : pyroNoiseVector(f.noise, x, y, z, time);
+}
+
+// amount * f * (1 + m) * c of shredding at scalar index position @p index, world position
+// (x, y, z): 0 where f or c is. f is 1 without a threshold field.
+float
+shreddingRate(const SparseTileField& field,
+              const ShapeTerms& t,
+              const SparseTileVec3d& index,
+              float x,
+              float y,
+              float z,
+              float time)
+{
+    const PyroShapeForce& f = t.params.shredding;
+    float factor = 1.f;
+    if (f.useThreshold != 0u) {
+        factor = 1.f - 2.f * thresholdWeight(f.thresholdMode, field.sampleScalarIndex(t.threshold[2], index), f.thresholdLow, f.thresholdInvSpan);
+        if (factor == 0.f) {
+            return 0.f;
+        }
+    }
+    float w = 1.f;
+    if (f.useControl != 0u) {
+        const float c = field.sampleScalarIndex(t.control[2], index);
+        w = controlWeight(t.ramps, c, f.controlLow, f.controlInvRange, f.controlStep != 0u, f.controlRamp);
+    }
+    if (w == 0.f) {
+        return 0.f;
+    }
+    const float m = (f.noise.mode == kPyroNoiseBlockBased) ? blockLayers(f.noise, x, y, z, time).x : pyroNoiseScalar(f.noise, x, y, z, time);
+
+    return f.amount * factor * (1.f + m) * w;
+}
+
+// The unit gradient of scalar field @p threshold at scalar index position @p index, false where
+// its length is at most kMinGradient.
+bool
+thresholdNormal(const SparseTileField& field,
+                int threshold,
+                const SparseTileVec3d& index,
+                float n[3])
+{
+    float g[3];
+    for (int a = 0; a < 3; ++a) {
+        SparseTileVec3d hi = index;
+        SparseTileVec3d lo = index;
+        hi[static_cast<std::size_t>(a)] += 1.;
+        lo[static_cast<std::size_t>(a)] -= 1.;
+        g[a] = 0.5f * (field.sampleScalarIndex(threshold, hi) - field.sampleScalarIndex(threshold, lo));
+    }
+    const float len = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+    if (!(len > kMinGradient)) {
+        return false;
+    }
+    const float inv = 1.f / len;
+    n[0] = g[0] * inv;
+    n[1] = g[1] * inv;
+    n[2] = g[2] * inv;
+
+    return true;
+}
+
 // Scalar index position of the @p axis face of velocity voxel (i, j, k), as pyro_shape.slang computes it.
 SparseTileVec3d
 faceIndex(int axis,
@@ -361,15 +455,15 @@ public:
         float shred = 0.f;
         if (_p.disturbance.active != 0u) {
             const PyroShapeForce& f = _p.disturbance;
-            const float w = weight(f, 0, index);
+            const float w = forceWeight(_field, _t, f, 0, index);
             if (w != 0.f) {
-                const PyroNoiseVec3 n = (f.noise.mode == kPyroNoiseBlockBased) ? blockLayers(f.noise, x, y, z, time) : pyroNoiseVector(f.noise, x, y, z, time);
+                const PyroNoiseVec3 n = disturbanceNoise(f, x, y, z, time);
                 accel = accel + f.amount * w * component(n, axis);
             }
         }
         if (_p.turbulence.active != 0u) {
             const PyroShapeForce& f = _p.turbulence;
-            const float w = weight(f, 1, index);
+            const float w = forceWeight(_field, _t, f, 1, index);
             if (w != 0.f) {
                 const PyroNoiseVec3 c = pyroNoiseCurl(f.noise, x, y, z, time);
                 accel = accel + f.amount * w * component(c, axis);
@@ -390,22 +484,6 @@ public:
     }
 
 private:
-    float weight(const PyroShapeForce& f,
-                 int force,
-                 const SparseTileVec3d& index) const
-    {
-        float w = 1.f;
-        if (f.useThreshold != 0u) {
-            w = thresholdWeight(f.thresholdMode, _field.sampleScalarIndex(_t.threshold[static_cast<std::size_t>(force)], index), f.thresholdLow, f.thresholdInvSpan);
-        }
-        if (f.useControl != 0u) {
-            const float c = _field.sampleScalarIndex(_t.control[static_cast<std::size_t>(force)], index);
-            w = w * controlWeight(_t.ramps, c, f.controlLow, f.controlInvRange, f.controlStep != 0u, f.controlRamp);
-        }
-
-        return w;
-    }
-
     SparseTileVec3f velocityAt(float x,
                                float y,
                                float z) const
@@ -422,47 +500,22 @@ private:
                     float z,
                     float time) const
     {
-        const PyroShapeForce& f = _p.shredding;
-        const int threshold = _t.threshold[2];
-        const float t = thresholdWeight(f.thresholdMode, _field.sampleScalarIndex(threshold, index), f.thresholdLow, f.thresholdInvSpan);
-        const float factor = 1.f - 2.f * t;
-        if (factor == 0.f) {
+        const float rate = shreddingRate(_field, _t, index, x, y, z, time);
+        if (rate == 0.f) {
             return 0.f;
         }
-        float w = 1.f;
-        if (f.useControl != 0u) {
-            const float c = _field.sampleScalarIndex(_t.control[2], index);
-            w = controlWeight(_t.ramps, c, f.controlLow, f.controlInvRange, f.controlStep != 0u, f.controlRamp);
-        }
-        if (w == 0.f) {
-            return 0.f;
-        }
-        const float m = (f.noise.mode == kPyroNoiseBlockBased) ? blockLayers(f.noise, x, y, z, time).x : pyroNoiseScalar(f.noise, x, y, z, time);
-        const float k = std::clamp(f.amount * factor * (1.f + m) * w * _p.dt, -1.f, 1.f);
+        const float k = std::clamp(rate * _p.dt, -1.f, 1.f);
         if (k == 0.f) {
             return 0.f;
         }
-        float g[3];
-        for (int a = 0; a < 3; ++a) {
-            SparseTileVec3d hi = index;
-            SparseTileVec3d lo = index;
-            hi[static_cast<std::size_t>(a)] += 1.;
-            lo[static_cast<std::size_t>(a)] -= 1.;
-            g[a] = 0.5f * (_field.sampleScalarIndex(threshold, hi) - _field.sampleScalarIndex(threshold, lo));
-        }
-        const float len = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-        if (!(len > kMinGradient)) {
+        float n[3];
+        if (!thresholdNormal(_field, _t.threshold[2], index, n)) {
             return 0.f;
         }
-        const float inv = 1.f / len;
-        const float nx = g[0] * inv;
-        const float ny = g[1] * inv;
-        const float nz = g[2] * inv;
         const SparseTileVec3f u = velocityAt(x, y, z);
-        const float un = u[0] * nx + u[1] * ny + u[2] * nz;
-        const float na = (axis == 0) ? nx : ((axis == 1) ? ny : nz);
+        const float un = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
 
-        return k * un * na;
+        return k * un * n[axis];
     }
 
     const SparseTileField& _field;
@@ -549,6 +602,67 @@ pyroApplyShape(SparseTileField& field,
         std::copy(out.begin(), out.end(), field.velocityData(a));
     }
 } // pyroApplyShape
+
+struct PyroShapeProbe::Terms {
+    ShapeTerms t;
+};
+
+PyroShapeProbe::PyroShapeProbe(const SparseTileField& field,
+                               double time,
+                               const PyroShapeSettings& settings)
+    : _field(field)
+    , _terms(new Terms { shapeTerms(field, 0., time, settings, true) })
+{
+}
+
+PyroShapeProbe::~PyroShapeProbe() = default;
+
+float
+PyroShapeProbe::strength(PyroShapeForceKind force,
+                         const SparseTileVec3d& world) const
+{
+    const ShapeTerms& t = _terms->t;
+    const PyroShapeParams& p = t.params;
+    const SparseTileVec3d index = _field.worldToIndex(world);
+    const float x = static_cast<float>(world[0]);
+    const float y = static_cast<float>(world[1]);
+    const float z = static_cast<float>(world[2]);
+    const auto length = [](const PyroNoiseVec3& v) {
+        return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    };
+    switch (force) {
+    case PyroShapeForceKind::eDisturbance: {
+        if (p.disturbance.active == 0u) {
+            return 0.f;
+        }
+        const float w = forceWeight(_field, t, p.disturbance, 0, index);
+
+        return (w == 0.f) ? 0.f : std::fabs(p.disturbance.amount * w) * length(disturbanceNoise(p.disturbance, x, y, z, p.time));
+    }
+    case PyroShapeForceKind::eTurbulence: {
+        if (p.turbulence.active == 0u) {
+            return 0.f;
+        }
+        const float w = forceWeight(_field, t, p.turbulence, 1, index);
+
+        return (w == 0.f) ? 0.f : std::fabs(p.turbulence.amount * w) * length(pyroNoiseCurl(p.turbulence.noise, x, y, z, p.time));
+    }
+    case PyroShapeForceKind::eShredding: {
+        if (p.shredding.active == 0u) {
+            return 0.f;
+        }
+        const float rate = shreddingRate(_field, t, index, x, y, z, p.time);
+        float n[3];
+        if ((rate == 0.f) || ((p.shredding.useThreshold != 0u) && !thresholdNormal(_field, t.threshold[2], index, n))) {
+            return 0.f;
+        }
+
+        return std::fabs(rate);
+    }
+    }
+
+    return 0.f;
+}
 
 #ifdef NATRON_HAVE_GPU
 

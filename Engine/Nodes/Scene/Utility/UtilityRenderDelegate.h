@@ -398,7 +398,8 @@ public:
     // How many delegates exist right now, for the tests' leak checks. MT-safe.
     static int liveCount();
 
-    // The most recently constructed delegate still alive, or nullptr; lets a test reach the delegate an engine made.
+    // For tests only, to reach the delegate an engine made: the most recently constructed one still alive, or
+    // nullptr. It stays valid only while its engine does, which the caller must hold.
     static UtilityRenderDelegate* lastLive();
 
     // The declared settings, each at the default a delegate holds until one is set.

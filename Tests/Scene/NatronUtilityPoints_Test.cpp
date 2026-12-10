@@ -82,7 +82,7 @@
 #include "Engine/GpuContext.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
 #include "Gpu/GpuTestDevice.h"
-#include "Gpu/GpuTestSelector.h"
+#include "UtilityGpuRuntime.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -96,6 +96,9 @@ constexpr double kHalfSize = 8.;
 constexpr double kCameraZ = 30.;
 constexpr double kNear = 1.;
 constexpr double kFar = 100.;
+
+// In perspective the window covers 90 degrees, so one world unit at z = 0 is one pixel there too.
+constexpr double kPerspectiveCameraZ = 8.;
 
 // A stage synced through the delegate on the CPU in Ray mode at a frame.
 class PointsRender {
@@ -114,10 +117,12 @@ public:
         parameters.gpuEnabled = false;
         {
             const EngineLifecycle::Section section;
+            const int liveBefore = UtilityRenderDelegate::liveCount();
 
             _engine.reset(new UsdImagingGLEngine(parameters));
             // The engine builds its delegate in its constructor, so it is the last one made.
-            _delegate = UtilityRenderDelegate::lastLive();
+            EXPECT_EQ(liveBefore + 1, UtilityRenderDelegate::liveCount());
+            _delegate = UtilityRenderDelegate::liveCount() > liveBefore ? UtilityRenderDelegate::lastLive() : nullptr;
         }
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color, HdAovTokens->depth, HdAovTokens->primId, HdAovTokens->Neye }));
@@ -133,10 +138,15 @@ public:
     {
         GfFrustum camera;
 
-        camera.SetOrthographic(-kHalfSize, kHalfSize, -kHalfSize, kHalfSize, kNear, kFar);
-        camera.SetPosition(GfVec3d(0., 0., kCameraZ));
-        _engine->SetRenderBufferSize(GfVec2i(kSize, kSize));
-        _engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), kSize, kSize)));
+        if (_perspective) {
+            camera.SetPerspective(90., 1., kNear, kFar);
+            camera.SetPosition(GfVec3d(_cameraX, 0., kPerspectiveCameraZ));
+        } else {
+            camera.SetOrthographic(-kHalfSize, kHalfSize, -kHalfSize, kHalfSize, kNear, kFar);
+            camera.SetPosition(GfVec3d(_cameraX, 0., kCameraZ));
+        }
+        _engine->SetRenderBufferSize(GfVec2i(_size, _size));
+        _engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), _size, _size)));
         _engine->SetCameraState(camera.ComputeViewMatrix(), camera.ComputeProjectionMatrix());
 
         UsdImagingGLRenderParams params;
@@ -149,6 +159,24 @@ public:
         _engine->Render(_stage->GetPseudoRoot(), params);
     }
 
+    // Looks through the perspective camera from the next sync on.
+    void setPerspective()
+    {
+        _perspective = true;
+    }
+
+    // Sets the camera's x from the next sync on.
+    void setCameraX(double x)
+    {
+        _cameraX = x;
+    }
+
+    // Sets the window's side in pixels from the next sync on; the pixel readers follow it.
+    void setSize(int size)
+    {
+        _size = size;
+    }
+
     void setSetting(const char* key,
                     const char* value)
     {
@@ -157,6 +185,12 @@ public:
 
     void setSetting(const char* key,
                     int value)
+    {
+        _engine->SetRendererSetting(TfToken(key), VtValue(value));
+    }
+
+    void setSetting(const char* key,
+                    float value)
     {
         _engine->SetRendererSetting(TfToken(key), VtValue(value));
     }
@@ -180,11 +214,17 @@ public:
         return pixelAt<GfVec4f>(HdAovTokens->color, x, y);
     }
 
-    // The distance from the camera's plane along its axis, from the window depth of the orthographic camera.
+    // The distance from the camera's plane along its axis, from the window depth.
     double distanceAt(int x,
                       int y) const
     {
-        return kNear + pixelAt<float>(HdAovTokens->depth, x, y) * (kFar - kNear);
+        const double depth = pixelAt<float>(HdAovTokens->depth, x, y);
+
+        if (_perspective) {
+            return kNear * kFar / (kFar - depth * (kFar - kNear));
+        }
+
+        return kNear + depth * (kFar - kNear);
     }
 
     bool coveredAt(int x,
@@ -289,7 +329,7 @@ public:
         EXPECT_EQ(sizeof(T), HdDataSizeOfFormat(buffer->GetFormat()));
 
         const T* pixels = static_cast<const T*>(buffer->Map());
-        const T value = pixels[y * kSize + x];
+        const T value = pixels[y * _size + x];
 
         buffer->Unmap();
 
@@ -301,6 +341,9 @@ private:
     UsdStageRefPtr _stage;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
     UtilityRenderDelegate* _delegate = nullptr;
+    bool _perspective = false;
+    double _cameraX = 0.;
+    int _size = kSize;
 };
 
 std::string
@@ -841,26 +884,6 @@ alphas(const PointsRender& render)
     return values;
 }
 
-// The row holding every covered pixel, or -1 when they lie on more than one or there are none.
-int
-coveredRow(const PointsRender& render)
-{
-    int row = -1;
-
-    for (int y = 0; y < kSize; ++y) {
-        for (int x = 0; x < kSize; ++x) {
-            if (render.coveredAt(x, y)) {
-                if (row >= 0 && row != y) {
-                    return -1;
-                }
-                row = y;
-            }
-        }
-    }
-
-    return row;
-}
-
 // A quad at z = 1 over the column of pixel x = 8, in front of the points.
 const char* const kColumnInFront = R"(
 def Mesh "Front" {
@@ -874,31 +897,33 @@ def Mesh "Front" {
 
 TEST(NatronUtilityPointsPixel, APixelPointCoversOnlyThePixelItsCentreIsIn)
 {
-    PointsRender render(std::string(kTwoShadedPoints) + kEmitDisplayColor);
+    // The second and third points lie in rows and columns a flip would show.
+    PointsRender render(std::string(R"(#usda 1.0
+def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    point3f[] points = [(0.5, 0.5, 0), (-5.5, 3.5, 0), (4.5, -6.5, 0)]
+    float[] widths = [6, 2, 2] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(1, 0.5, 0.25), (0.25, 1, 0.5), (0.5, 0.25, 1)] (interpolation = "vertex")
+    rel material:binding = </EmitDisplayColor>
+}
+)") + kEmitDisplayColor);
 
     render.setSetting(kUtilitySettingPointShape, kUtilityPointShapePixel);
     render.render(1.);
 
-    const int row = coveredRow(render);
-
-    ASSERT_GE(row, 0);
-
-    int covered = 0;
-
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
-            covered += render.coveredAt(x, y) ? 1 : 0;
+            const bool expected = (x == 8 && y == 8) || (x == 2 && y == 11) || (x == 12 && y == 1);
+
+            EXPECT_EQ(expected, render.coveredAt(x, y)) << "pixel " << x << ", " << y;
         }
     }
-    EXPECT_EQ(2, covered);
-    EXPECT_TRUE(render.coveredAt(8, row));
-    EXPECT_TRUE(render.coveredAt(2, row));
-    EXPECT_NEAR(kCameraZ, render.distanceAt(8, row), 1e-3);
-    EXPECT_NEAR(kCameraZ, render.distanceAt(2, row), 1e-3);
-    EXPECT_GE(render.primIdAt(8, row), 0);
-    expectColor(GfVec4f(1.f, 0.5f, 0.25f, 1.f), render.colorAt(8, row));
-    expectColor(GfVec4f(0.25f, 1.f, 0.5f, 1.f), render.colorAt(2, row));
-    expectShadedNormal(GfVec3f(0.f, 0.f, 1.f), render.normalAt(8, row));
+    EXPECT_NEAR(kCameraZ, render.distanceAt(8, 8), 1e-3);
+    EXPECT_NEAR(kCameraZ, render.distanceAt(2, 11), 1e-3);
+    EXPECT_GE(render.primIdAt(8, 8), 0);
+    expectColor(GfVec4f(1.f, 0.5f, 0.25f, 1.f), render.colorAt(8, 8));
+    expectColor(GfVec4f(0.25f, 1.f, 0.5f, 1.f), render.colorAt(2, 11));
+    expectColor(GfVec4f(0.5f, 0.25f, 1.f, 1.f), render.colorAt(12, 1));
+    expectShadedNormal(GfVec3f(0.f, 0.f, 1.f), render.normalAt(8, 8));
 }
 
 TEST(NatronUtilityPointsPixel, ASurfaceInFrontHidesAPixelPoint)
@@ -908,18 +933,12 @@ TEST(NatronUtilityPointsPixel, ASurfaceInFrontHidesAPixelPoint)
     render.setSetting(kUtilitySettingPointShape, kUtilityPointShapePixel);
     render.render(1.);
 
-    int row = -1;
-
     for (int y = 0; y < kSize; ++y) {
-        if (render.coveredAt(2, y)) {
-            EXPECT_EQ(-1, row);
-            row = y;
-        }
+        EXPECT_EQ(y == 8, render.coveredAt(2, y)) << "row " << y;
     }
-    ASSERT_GE(row, 0);
-    EXPECT_NEAR(kCameraZ, render.distanceAt(2, row), 1e-3);
-    EXPECT_NEAR(kCameraZ - 1., render.distanceAt(8, row), 1e-3);
-    EXPECT_NE(render.primIdAt(2, row), render.primIdAt(8, row));
+    EXPECT_NEAR(kCameraZ, render.distanceAt(2, 8), 1e-3);
+    EXPECT_NEAR(kCameraZ - 1., render.distanceAt(8, 8), 1e-3);
+    EXPECT_NE(render.primIdAt(2, 8), render.primIdAt(8, 8));
 }
 
 TEST(NatronUtilityPointsPixel, AMovingPixelPointSmearsAlongItsPathOverTheShutter)
@@ -935,17 +954,12 @@ TEST(NatronUtilityPointsPixel, AMovingPixelPointSmearsAlongItsPathOverTheShutter
     render.render(1.);
 
     const std::vector<float> alpha = alphas(render);
-    int row = -1;
 
     for (int y = 0; y < kSize; ++y) {
-        if (alpha[static_cast<std::size_t>(y) * kSize + 10] > 0.f) {
-            EXPECT_EQ(-1, row);
-            row = y;
-        }
+        EXPECT_EQ(y == 8, alpha[static_cast<std::size_t>(y) * kSize + 10] > 0.f) << "row " << y;
     }
-    ASSERT_GE(row, 0);
 
-    const float* line = alpha.data() + static_cast<std::size_t>(row) * kSize;
+    const float* line = alpha.data() + 8 * kSize;
 
     for (int x = 9; x <= 11; ++x) {
         EXPECT_GT(line[x], 0.f) << "pixel " << x;
@@ -1164,7 +1178,6 @@ def Points "Dots" {
     float[] primvars:displayOpacity = [0.5, 0.75, 1] (interpolation = "vertex")
 }
 )";
-    int row = -1;
 
     {
         PointsRender render(dots);
@@ -1174,17 +1187,10 @@ def Points "Dots" {
 
         const std::vector<float> alpha = alphas(render);
 
-        for (int y = 0; y < kSize; ++y) {
-            if (alpha[static_cast<std::size_t>(y) * kSize + 8] > 0.f) {
-                EXPECT_EQ(-1, row);
-                row = y;
-            }
-        }
-        ASSERT_GE(row, 0);
         EXPECT_NEAR(2.25, sumOf(alpha), 1e-4);
-        expectColor(GfVec4f(0.5f, 0.75f, 1.f, 2.25f), render.colorAt(8, row));
-        EXPECT_FALSE(render.coveredAt(8, row));
-        EXPECT_EQ(-1, render.primIdAt(8, row));
+        expectColor(GfVec4f(0.5f, 0.75f, 1.f, 2.25f), render.colorAt(8, 8));
+        EXPECT_FALSE(render.coveredAt(8, 8));
+        EXPECT_EQ(-1, render.primIdAt(8, 8));
     }
 
     const GfVec4f column = columnColor();
@@ -1193,8 +1199,8 @@ def Points "Dots" {
     setAdditive(render, kUtilityPointShapePixel);
     render.render(1.);
 
-    expectColor(column + GfVec4f(0.f, 0.f, 1.f, 1.f), render.colorAt(8, row));
-    EXPECT_NEAR(kCameraZ - 1., render.distanceAt(8, row), 1e-3);
+    expectColor(column + GfVec4f(0.f, 0.f, 1.f, 1.f), render.colorAt(8, 8));
+    EXPECT_NEAR(kCameraZ - 1., render.distanceAt(8, 8), 1e-3);
 }
 
 TEST(NatronUtilityPointsAdditive, MotionSpreadsAPointWithoutChangingItsTotal)
@@ -1327,10 +1333,12 @@ TEST(NatronUtilityPointsAovs, OpaquePointsFillTheDataAovsAndCryptomatte)
         const GfVec3f right = render.pixelAt<GfVec3f>(TfToken("P"), 12, 8);
 
         // A disc lies at its point's centre; a sphere's surface is up to its radius nearer.
-        EXPECT_NEAR(sphere ? std::sqrt(4. - 0.5) : 0., left[2], sphere ? 0.5 : 1e-3);
-        EXPECT_NEAR(2. + (sphere ? std::sqrt(4. - 0.5) : 0.), right[2], sphere ? 0.5 : 1e-3);
-        EXPECT_NEAR(-3.5, left[0], 0.51);
-        EXPECT_NEAR(4.5, right[0], 0.51);
+        const double rise = sphere ? std::sqrt(4. - 0.5) : 0.;
+
+        EXPECT_NEAR(rise, left[2], 1e-3);
+        EXPECT_NEAR(2. + rise, right[2], 1e-3);
+        EXPECT_NEAR(-3.5, left[0], 1e-3);
+        EXPECT_NEAR(4.5, right[0], 1e-3);
 
         const GfVec3f leftColor = render.pixelAt<GfVec3f>(primvar, 4, 8);
         const GfVec3f rightColor = render.pixelAt<GfVec3f>(primvar, 12, 8);
@@ -1510,7 +1518,254 @@ TEST(NatronUtilityPointsMotion, AVelocitiesOnlyPrimSmearsOverTheShutter)
     }
 }
 
-// Set NATRON_UTILITY_POINTS_BENCH to run: a million points, in each shape and blend.
+namespace {
+
+// A light travelling along -x, a wall facing it and the camera alike over the window's left half, and a point 4.4
+// wide whose shadow on the wall the camera sees as a disc as wide, centred at (-4, 0.5).
+const char* const kSideLitPoint = R"(#usda 1.0
+def Points "Dots" {
+    point3f[] points = [(3, 0.5, -2)]
+    float[] widths = [4.4] (interpolation = "constant")
+}
+def Mesh "Wall" {
+    point3f[] points = [(-8, -8, 2), (0, -8, -6), (0, 8, -6), (-8, 8, 2)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+def DistantLight "Sun" {
+    float inputs:angle = 0
+    float inputs:intensity = 3
+    float xformOp:rotateY = 90
+    uniform token[] xformOpOrder = ["xformOp:rotateY"]
+}
+)";
+
+struct PerspectiveDot {
+    GfVec3d centre;
+    double radius;
+    GfVec3f color;
+};
+
+// At varied depths off the axis of the perspective camera, with no pixel's ray near an edge. The fourth lies
+// behind the camera; the near plane cuts the last.
+const PerspectiveDot kPerspectiveDots[] = {
+    { GfVec3d(-8.6, 6.2, -4.), 2.545, GfVec3f(1.f, 0.5f, 0.25f) },
+    { GfVec3d(5.1, -4.3, 1.), 1.535, GfVec3f(0.25f, 1.f, 0.5f) },
+    { GfVec3d(0.7, 0.5, -12.), 4.8, GfVec3f(0.5f, 0.25f, 1.f) },
+    { GfVec3d(0.5, 0.5, 11.), 1.14, GfVec3f(1.f, 0.f, 0.f) },
+    { GfVec3d(2.2, 1.9, 6.4), 2.05, GfVec3f(0.125f, 0.25f, 0.375f) },
+};
+
+std::string
+perspectiveStage()
+{
+    std::string points;
+    std::string widths;
+    std::string colors;
+
+    for (const PerspectiveDot& dot : kPerspectiveDots) {
+        const char* separator = points.empty() ? "" : ", ";
+        char text[96];
+
+        std::snprintf(text, sizeof(text), "%s(%g, %g, %g)", separator, dot.centre[0], dot.centre[1], dot.centre[2]);
+        points += text;
+        std::snprintf(text, sizeof(text), "%s%g", separator, 2. * dot.radius);
+        widths += text;
+        std::snprintf(text, sizeof(text), "%s(%g, %g, %g)", separator, static_cast<double>(dot.color[0]), static_cast<double>(dot.color[1]), static_cast<double>(dot.color[2]));
+        colors += text;
+    }
+
+    return std::string("#usda 1.0\ndef Points \"Dots\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n") + "    point3f[] points = [" + points
+        + "]\n    float[] widths = [" + widths + "] (interpolation = \"vertex\")\n    color3f[] primvars:displayColor = [" + colors
+        + "] (interpolation = \"vertex\")\n    rel material:binding = </EmitDisplayColor>\n}\n" + kEmitDisplayColor;
+}
+
+// What the ray through the middle of pixel (x, y) of the perspective camera meets of the dots.
+struct PerspectiveHits {
+    int count = 0;
+    GfVec4f sum = GfVec4f(0.f);
+    // Of the disc whose hit is nearest the camera.
+    double distance = 0.;
+    GfVec3f color = GfVec3f(0.f);
+    GfVec3f normal = GfVec3f(0.f);
+};
+
+PerspectiveHits
+perspectiveHitsAt(int x,
+                  int y)
+{
+    const GfVec3d towards((x + 0.5 - kHalfSize) / kHalfSize, (y + 0.5 - kHalfSize) / kHalfSize, -1.);
+    const GfVec3d direction = towards.GetNormalized();
+    const GfVec3d origin = GfVec3d(0., 0., kPerspectiveCameraZ) + kNear * towards;
+    PerspectiveHits hits;
+
+    for (const PerspectiveDot& dot : kPerspectiveDots) {
+        const double t = GfDot(dot.centre - origin, direction);
+
+        if (t < 0. || (dot.centre - origin - t * direction).GetLength() > dot.radius) {
+            continue;
+        }
+        const double distance = kNear + t / towards.GetLength();
+
+        if (hits.count == 0 || distance < hits.distance) {
+            hits.distance = distance;
+            hits.color = dot.color;
+            hits.normal = GfVec3f(-direction);
+        }
+        ++hits.count;
+        hits.sum += GfVec4f(dot.color[0], dot.color[1], dot.color[2], 1.f);
+    }
+
+    return hits;
+}
+
+} // anon namespace
+
+// Whatever its shape, a point shows a ray its outline around the ray, and a disc the ray at its centre's distance.
+TEST(NatronUtilityPointsPerspective, DiscsAndSpheresFaceEachRay)
+{
+    PointsRender render(perspectiveStage());
+
+    render.setPerspective();
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            render.render(1.);
+
+            const bool additive = blend == std::string(kUtilityPointBlendAdditive);
+            const bool disc = shape == std::string(kUtilityPointShapeDisc);
+
+            for (int y = 0; y < kSize; ++y) {
+                for (int x = 0; x < kSize; ++x) {
+                    SCOPED_TRACE("pixel " + std::to_string(x) + ", " + std::to_string(y));
+
+                    const PerspectiveHits hits = perspectiveHitsAt(x, y);
+
+                    if (additive) {
+                        expectColor(hits.sum, render.colorAt(x, y));
+                        continue;
+                    }
+                    EXPECT_EQ(hits.count > 0, render.coveredAt(x, y));
+                    if (disc && hits.count > 0 && render.coveredAt(x, y)) {
+                        expectColor(GfVec4f(hits.color[0], hits.color[1], hits.color[2], 1.f), render.colorAt(x, y));
+                        expectShadedNormal(hits.normal, render.normalAt(x, y));
+                        EXPECT_NEAR(hits.distance, render.distanceAt(x, y), 1e-2);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(NatronUtilityPointsPerspective, PixelPointsProjectThroughTheCamera)
+{
+    PointsRender render(perspectiveStage());
+
+    render.setPerspective();
+    render.setSetting(kUtilitySettingPointShape, kUtilityPointShapePixel);
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        SCOPED_TRACE(blend);
+        render.setSetting(kUtilitySettingPointBlend, blend);
+        render.render(1.);
+
+        // The point behind the camera and the one the window's edge leaves out draw nowhere.
+        EXPECT_NEAR(3., sumOf(alphas(render)), 1e-4);
+        expectColor(GfVec4f(1.f, 0.5f, 0.25f, 1.f), render.colorAt(2, 12));
+        expectColor(GfVec4f(0.25f, 1.f, 0.5f, 1.f), render.colorAt(13, 3));
+        expectColor(GfVec4f(0.5f, 0.25f, 1.f, 1.f), render.colorAt(8, 8));
+    }
+}
+
+TEST(NatronUtilityPointsShadows, OnlyOpaqueDiscsAndSpheresCastThem)
+{
+    PointsRender render(kSideLitPoint);
+
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            render.render(1.);
+
+            const bool casts = blend == std::string(kUtilityPointBlendOpaque) && shape != std::string(kUtilityPointShapePixel);
+            const float lit = render.colorAt(1, 1)[1];
+
+            EXPECT_GT(lit, 0.f);
+            for (int y = 0; y < kSize; ++y) {
+                for (int x = 0; x < kSize / 2; ++x) {
+                    SCOPED_TRACE("pixel " + std::to_string(x) + ", " + std::to_string(y));
+
+                    const double fromCentreX = x + 0.5 - kHalfSize + 4.;
+                    const double fromCentreY = y + 0.5 - kHalfSize - 0.5;
+
+                    // A disc facing the camera instead would be edge-on to the light.
+                    if (casts && fromCentreX * fromCentreX + fromCentreY * fromCentreY < 2.2 * 2.2) {
+                        EXPECT_LT(render.colorAt(x, y)[1], 0.5f * lit);
+                    } else {
+                        EXPECT_NEAR(lit, render.colorAt(x, y)[1], 1e-3f);
+                    }
+                }
+            }
+        }
+    }
+}
+
+namespace {
+
+// One point 4.5 wide centred on pixel (8, 8) among points whose widths are no size to draw.
+const char* const kPointsOfOddWidths = "    point3f[] points = [(0.5, 0.5, 0), (-5.5, 0.5, 0), (4.5, 3.5, 0), (-3.5, -5.5, 0), (5.5, -4.5, 0)]\n"
+                                       "    float[] widths = [4.5, 0, -4, inf, nan] (interpolation = \"vertex\")\n";
+
+} // anon namespace
+
+TEST(NatronUtilityPointsWidths, AWidthThatIsNoSizeDrawsNoDiscOrSphere)
+{
+    PointsRender render(pointsStage(kPointsOfOddWidths));
+
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+        render.setSetting(kUtilitySettingPointShape, shape);
+        render.render(1.);
+
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                EXPECT_EQ((x - 8) * (x - 8) + (y - 8) * (y - 8) < 2.25 * 2.25, render.coveredAt(x, y)) << "pixel " << x << ", " << y;
+            }
+        }
+    }
+}
+
+TEST(NatronUtilityPointsWidths, APixelPointOfNoWidthStillDraws)
+{
+    PointsRender render(pointsStage(kPointsOfOddWidths));
+
+    render.setSetting(kUtilitySettingPointShape, kUtilityPointShapePixel);
+    render.render(1.);
+
+    EXPECT_TRUE(render.coveredAt(8, 8));
+    EXPECT_TRUE(render.coveredAt(2, 8));
+    EXPECT_TRUE(render.coveredAt(12, 11));
+}
+
+TEST(NatronUtilityPointsMotion, PointsWhoseCountChangesInsideTheShutterHoldStill)
+{
+    PointsRender render(pointsStage("    point3f[] points.timeSamples = { 1: [(0.5, 0.5, 0)], 2: [(5.5, 0.5, 0), (-4.5, 0.5, 0)] }\n"
+                                    "    float[] widths = [1] (interpolation = \"constant\")\n"),
+                        GfVec2d(0., 1.));
+
+    render.render(1.);
+
+    EXPECT_TRUE(render.geometry(kDots).pointSteps.empty());
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            EXPECT_FLOAT_EQ(x == 8 && y == 8 ? 1.f : 0.f, render.colorAt(x, y)[3]) << "pixel " << x << ", " << y;
+        }
+    }
+}
+
+// Set NATRON_UTILITY_POINTS_BENCH to run: a million points, in each shape and blend, on each renderer there is.
 TEST(NatronUtilityPointsBench, BenchAMillionPoints)
 {
     if (!std::getenv("NATRON_UTILITY_POINTS_BENCH")) {
@@ -1518,8 +1773,27 @@ TEST(NatronUtilityPointsBench, BenchAMillionPoints)
 
         return;
     }
+
+    struct Renderer {
+        const char* device;
+        const char* mode;
+    };
+
+    const int size = 256;
     const int across = 1000;
+    std::vector<Renderer> renderers(1, Renderer { kUtilityDeviceCpu, kUtilityRenderModeRay });
     std::string points;
+
+#ifdef NATRON_HAVE_GPU
+    const UtilityGpuRuntime runtime;
+
+    if (runtime.unavailable.empty() && runtime.missingSupport().empty()) {
+        renderers.push_back(Renderer { kUtilityDeviceGpu, kUtilityRenderModeRay });
+        if (runtime.missingRasterSupport().empty()) {
+            renderers.push_back(Renderer { kUtilityDeviceGpu, kUtilityRenderModeRaster });
+        }
+    }
+#endif
 
     points.reserve(static_cast<std::size_t>(across * across) * 28);
     for (int i = 0; i < across * across; ++i) {
@@ -1532,19 +1806,35 @@ TEST(NatronUtilityPointsBench, BenchAMillionPoints)
     }
 
     PointsRender render(pointsStage("    point3f[] points = [" + points + "]\n    float[] widths = [0.05] (interpolation = \"constant\")\n"));
+    const auto seconds = [&render]() {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
-    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
-        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
-            render.setSetting(kUtilitySettingPointShape, shape);
-            render.setSetting(kUtilitySettingPointBlend, blend);
+        render.render(1.);
 
-            const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    };
 
-            render.render(1.);
+    render.setSize(size);
+    // Composing the stage and syncing the prims would otherwise fall to the first line of the table.
+    render.render(1.);
+    for (const Renderer& renderer : renderers) {
+        render.setSetting(kUtilitySettingDevice, renderer.device);
+        render.setSetting(kUtilitySettingRenderMode, renderer.mode);
+        for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+            for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+                render.setSetting(kUtilitySettingPointShape, shape);
+                render.setSetting(kUtilitySettingPointBlend, blend);
+                render.setCameraX(0.);
 
-            const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                const double first = seconds();
 
-            std::printf("[   BENCH  ] %d points, %s %s: %.3f s\n", across * across, blend, shape, total);
+                render.setCameraX(0.1);
+
+                const double redraw = seconds();
+
+                EXPECT_GT(render.colorAt(size / 2, size / 2)[3], 0.f);
+                std::printf("[   BENCH  ] %d points at %d x %d, %s %s, %s %s: first %.3f s, redraw %.3f s\n", across * across, size, size, renderer.device, renderer.mode, blend, shape, first, redraw);
+            }
         }
     }
 }
@@ -1552,83 +1842,52 @@ TEST(NatronUtilityPointsBench, BenchAMillionPoints)
 #ifdef NATRON_HAVE_GPU
 namespace {
 
-// Puts a GPU context, on the test's device, where the delegate looks for one, and the old one back after.
-class PointsGpuRuntime {
-public:
-    PointsGpuRuntime()
-    {
-        GpuContextOptions options;
-        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
-
-        options.mode = GpuResolvedMode::Force;
-        options.device = gputest::cpuFallbackSelector();
-        options.infoLog = [logged](const std::string& line) {
-            *logged = line;
-        };
-
-        std::unique_ptr<GpuContext> own(new GpuContext(options));
-
-        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
-            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
-
-            return;
-        }
-        _saved = appPTR->swapGpuContextForTests(std::move(own));
-        _swapped = true;
-    }
-
-    ~PointsGpuRuntime()
-    {
-        if (_swapped) {
-            appPTR->swapGpuContextForTests(std::move(_saved));
-        }
-    }
-
-    std::string missingSupport() const
-    {
-        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
-    }
-
-    std::string missingRasterSupport() const
-    {
-        return WavefrontGpu::missingRasterSupport(appPTR->getGpuContext()->runtime()->device().info());
-    }
-
-    std::string unavailable;
-
-private:
-    std::unique_ptr<GpuContext> _saved;
-    bool _swapped = false;
-};
-
-class NatronUtilityPointsGpu : public ::testing::Test {
+// Draws on a GPU context that the suite's tests share, so that the kernels compile once.
+class NatronUtilityPointsGpu : public gputest::SkippableTest {
 protected:
-    void SetUp() OVERRIDE
+    static void SetUpTestCase()
     {
-        _runtime.reset(new PointsGpuRuntime);
-        GPUTEST_DEVICE_OR_SKIP(_runtime->unavailable.empty(), _runtime->unavailable);
+        _runtime.reset(new UtilityGpuRuntime);
+    }
+
+    static void TearDownTestCase()
+    {
+        _runtime.reset();
+    }
+
+    void SetUp() override
+    {
+        GPUTEST_DEVICE_OR_SKIP_TEST(_runtime->unavailable.empty(), _runtime->unavailable);
 
         const std::string missing = _runtime->missingSupport();
 
-        if (!missing.empty()) {
-            GPUTEST_SKIP() << missing;
-        }
-        _ready = true;
+        GPUTEST_DEVICE_OR_SKIP_TEST(missing.empty(), missing);
     }
 
-    bool ready() const
+    static const UtilityGpuRuntime& runtime()
     {
-        return _ready;
-    }
-
-    std::string missingRasterSupport() const
-    {
-        return _runtime->missingRasterSupport();
+        return *_runtime;
     }
 
 private:
-    bool _ready = false;
-    std::unique_ptr<PointsGpuRuntime> _runtime;
+    static std::unique_ptr<UtilityGpuRuntime> _runtime;
+};
+
+std::unique_ptr<UtilityGpuRuntime> NatronUtilityPointsGpu::_runtime;
+
+class NatronUtilityPointsRaster : public NatronUtilityPointsGpu {
+protected:
+    void SetUp() override
+    {
+        NatronUtilityPointsGpu::SetUp();
+        if (!runtime().unavailable.empty() || !runtime().missingSupport().empty()) {
+            return;
+        }
+
+        const std::string missing = runtime().missingRasterSupport();
+
+        GPUTEST_DEVICE_OR_SKIP_TEST(missing.empty(), missing);
+    }
 };
 
 struct PointPixel {
@@ -1637,6 +1896,17 @@ struct PointPixel {
     int primId = -1;
     GfVec3f normal = GfVec3f(0.f);
 };
+
+// Has the render draw samplesPerSide squared samples that count alike of each pixel, all inside it.
+void
+setEvenSamples(PointsRender& render,
+               int samplesPerSide)
+{
+    render.setSetting(kUtilitySettingPixelFilter, kUtilityFilterBox);
+    render.setSetting(kUtilitySettingFilterWidth, 1.f);
+    render.setSetting(kUtilitySettingPixelSamples, samplesPerSide);
+    render.setSetting(kUtilitySettingRasterSamples, samplesPerSide * samplesPerSide);
+}
 
 std::vector<PointPixel>
 drawOn(PointsRender& render,
@@ -1670,7 +1940,8 @@ drawOn(PointsRender& render,
 void
 expectSamePixels(const std::vector<PointPixel>& expected,
                  const std::vector<PointPixel>& drawn,
-                 float tolerance)
+                 float tolerance,
+                 double distanceTolerance)
 {
     for (std::size_t i = 0; i < expected.size(); ++i) {
         SCOPED_TRACE("pixel " + std::to_string(i % kSize) + ", " + std::to_string(i / kSize));
@@ -1680,42 +1951,62 @@ expectSamePixels(const std::vector<PointPixel>& expected,
         }
         // Several samples' data may be taken from either of two that tie.
         if (tolerance <= 1e-3f) {
-            EXPECT_NEAR(expected[i].distance, drawn[i].distance, 1e-3);
+            EXPECT_NEAR(expected[i].distance, drawn[i].distance, distanceTolerance);
             EXPECT_EQ(expected[i].primId, drawn[i].primId);
             expectShadedNormal(expected[i].normal, drawn[i].normal);
         }
     }
 }
 
+double
+alphaSum(const std::vector<PointPixel>& pixels)
+{
+    double sum = 0.;
+
+    for (const PointPixel& pixel : pixels) {
+        sum += pixel.color[3];
+    }
+
+    return sum;
+}
+
+// The window depth of the perspective camera resolves the distance less finely than the orthographic one's.
+const double kDistanceTolerance = 1e-3;
+const double kPerspectiveDistanceTolerance = 1e-2;
+
 // Draws the render's stage on both devices, expects the same pixels but for their colours being within tolerance,
 // and returns the CPU's.
 std::vector<PointPixel>
 expectGpuDrawsAsCpu(PointsRender& render,
-                    float tolerance = 1e-4f)
+                    float tolerance = 1e-4f,
+                    double distanceTolerance = kDistanceTolerance)
 {
     const std::vector<PointPixel> cpu = drawOn(render, kUtilityDeviceCpu);
     const std::vector<PointPixel> gpu = drawOn(render, kUtilityDeviceGpu);
 
-    expectSamePixels(cpu, gpu, tolerance);
+    expectSamePixels(cpu, gpu, tolerance, distanceTolerance);
 
     return cpu;
 }
 
 // Draws the render's stage on the GPU in both modes, expects the same pixels but for their colours being within
-// tolerance, and returns Ray mode's. samplesPerSide squared samples are drawn of each pixel.
+// tolerance, and returns Ray mode's.
 std::vector<PointPixel>
 expectRasterDrawsAsRay(PointsRender& render,
-                       int samplesPerSide = 1,
-                       float tolerance = 1e-4f)
+                       float tolerance = 1e-4f,
+                       double distanceTolerance = kDistanceTolerance)
 {
-    render.setSetting(kUtilitySettingPixelSamples, samplesPerSide);
-    render.setSetting(kUtilitySettingRasterSamples, samplesPerSide * samplesPerSide);
     render.setSetting(kUtilitySettingRenderMode, kUtilityRenderModeRay);
 
     const std::vector<PointPixel> ray = drawOn(render, kUtilityDeviceGpu);
 
     render.setSetting(kUtilitySettingRenderMode, kUtilityRenderModeRaster);
-    expectSamePixels(ray, drawOn(render, kUtilityDeviceGpu), tolerance);
+
+    const std::vector<PointPixel> raster = drawOn(render, kUtilityDeviceGpu);
+
+    expectSamePixels(ray, raster, tolerance, distanceTolerance);
+    // Coverage that goes missing a little in every pixel is within a blur's tolerance.
+    EXPECT_NEAR(alphaSum(ray), alphaSum(raster), 0.04 * alphaSum(ray));
 
     return ray;
 }
@@ -1745,23 +2036,20 @@ def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
 
 // 96 units a second at 24 frames a second: 4 pixels over the shutter.
 std::string
-movingPointStage()
+movingPointStage(double opacity = 0.5)
 {
-    return pointsStage("    point3f[] points.timeSamples = { 1: [(-1.5, 0.5, 0)] }\n"
-                       "    vector3f[] velocities.timeSamples = { 1: [(96, 0, 0)] }\n"
-                       "    float[] widths = [2.5] (interpolation = \"constant\")\n"
-                       "    float[] primvars:displayOpacity = [0.5] (interpolation = \"constant\")\n");
+    return pointsStage(std::string("    point3f[] points.timeSamples = { 1: [(-1.5, 0.5, 0)] }\n"
+                                   "    vector3f[] velocities.timeSamples = { 1: [(96, 0, 0)] }\n"
+                                   "    float[] widths = [2.5] (interpolation = \"constant\")\n"
+                                   "    float[] primvars:displayOpacity = [")
+                       + std::to_string(opacity) + "] (interpolation = \"constant\")\n");
 }
 
 } // anon namespace
 
 // One render takes every mode in turn, so each also draws from the structures the one before it left.
-TEST_F(NatronUtilityPointsGpu, EveryShapeAndBlendDrawsAsOnTheCpu)
+GPU_TEST_F(NatronUtilityPointsGpu, EveryShapeAndBlendDrawsAsOnTheCpu)
 {
-    if (!ready()) {
-        return;
-    }
-
     PointsRender render(std::string(kTwoPointsOffTheirEdges) + kEmitDisplayColor);
 
     for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
@@ -1784,13 +2072,35 @@ TEST_F(NatronUtilityPointsGpu, EveryShapeAndBlendDrawsAsOnTheCpu)
     EXPECT_GT(paintedPixels(expectGpuDrawsAsCpu(render)), 20u);
 }
 
-// What changing Point Shape or Point Blend must leave alone: the prims' syncs and the scene made of them.
-TEST_F(NatronUtilityPointsGpu, SwitchingTheShapeOfALiveRenderResyncsNothing)
+GPU_TEST_F(NatronUtilityPointsGpu, EveryShapeAndBlendDrawsAsOnTheCpuInPerspective)
 {
-    if (!ready()) {
-        return;
-    }
+    PointsRender render(perspectiveStage());
 
+    render.setPerspective();
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            EXPECT_GE(paintedPixels(expectGpuDrawsAsCpu(render, 1e-4f, kPerspectiveDistanceTolerance)), 3u);
+        }
+    }
+}
+
+GPU_TEST_F(NatronUtilityPointsGpu, OddWidthsDrawAsOnTheCpu)
+{
+    PointsRender render(pointsStage(kPointsOfOddWidths));
+
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+        render.setSetting(kUtilitySettingPointShape, shape);
+        EXPECT_EQ(21u, paintedPixels(expectGpuDrawsAsCpu(render)));
+    }
+}
+
+// What changing Point Shape or Point Blend must leave alone: the prims' syncs and the scene made of them.
+GPU_TEST_F(NatronUtilityPointsGpu, SwitchingTheShapeOfALiveRenderResyncsNothing)
+{
     PointsRender render(std::string(kTwoPointsOffTheirEdges) + kEmitDisplayColor);
     const char* const kept[] = { kUtilityStatPrimSyncs, kUtilityStatTopologyBuilds, kUtilityStatPointUpdates, kUtilityStatColorUpdates, kUtilityStatSceneVersion };
     std::vector<std::size_t> before;
@@ -1815,51 +2125,61 @@ TEST_F(NatronUtilityPointsGpu, SwitchingTheShapeOfALiveRenderResyncsNothing)
     }
 }
 
-TEST_F(NatronUtilityPointsGpu, SurfacesHideAndBackThePointsAsOnTheCpu)
+GPU_TEST_F(NatronUtilityPointsGpu, SurfacesHideAndBackThePointsAsOnTheCpu)
 {
-    if (!ready()) {
-        return;
-    }
+    const GfVec4f column = columnColor();
+    const GfVec4f left(0.5f, 0.25f, 0.125f, 1.f);
+    const GfVec4f right(0.25f, 0.5f, 1.f, 1.f);
 
-    PointsRender render(std::string(kOverlappingPoints) + kWallBehind + kColumnInFront + kEmitDisplayColor);
-
-    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
-        for (const char* shape : { kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
-            SCOPED_TRACE(std::string(shape) + " " + blend);
-            render.setSetting(kUtilitySettingPointShape, shape);
-            render.setSetting(kUtilitySettingPointBlend, blend);
-            expectGpuDrawsAsCpu(render);
-        }
-    }
+    // The last point lies behind the column alone.
+    PointsRender render(std::string(R"(#usda 1.0
+def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    point3f[] points = [(-0.5, 0.5, -3), (2.5, 0.5, -2), (0.5, 0.5, 0)]
+    float[] widths = [5.5, 5.5, 1] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(0.5, 0.25, 0.125), (0.25, 0.5, 1), (1, 1, 1)] (interpolation = "vertex")
+    rel material:binding = </EmitDisplayColor>
 }
+)") + kWallBehind
+                        + kColumnInFront + kEmitDisplayColor);
 
-TEST_F(NatronUtilityPointsGpu, MovingPointsBlurAsOnTheCpu)
-{
-    if (!ready()) {
-        return;
-    }
-
-    PointsRender render(movingPointStage(), GfVec2d(0., 1.));
-    const int samples = 32;
-
-    render.setSetting(kUtilitySettingPixelSamples, samples);
     for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
         for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
             SCOPED_TRACE(std::string(shape) + " " + blend);
             render.setSetting(kUtilitySettingPointShape, shape);
             render.setSetting(kUtilitySettingPointBlend, blend);
-            // A ray at a point's edge may hit on one device alone.
-            EXPECT_GE(paintedPixels(expectGpuDrawsAsCpu(render, 1.5f / samples)), 4u);
+
+            const std::vector<PointPixel> drawn = expectGpuDrawsAsCpu(render);
+            const bool pixel = shape == std::string(kUtilityPointShapePixel);
+            const GfVec4f behind = blend == std::string(kUtilityPointBlendAdditive) ? kWallColor : GfVec4f(0.f);
+            const std::size_t row = 8 * kSize;
+
+            expectColor(column, drawn[row + 8].color);
+            expectColor(left + behind, drawn[row + (pixel ? 7 : 5)].color);
+            expectColor(right + behind, drawn[row + (pixel ? 10 : 11)].color);
+            expectColor(kWallColor, drawn[row + 1].color);
         }
     }
 }
 
-TEST_F(NatronUtilityPointsGpu, OpaquePointsCastShadowsAsOnTheCpu)
+GPU_TEST_F(NatronUtilityPointsGpu, MovingPointsBlurAsOnTheCpu)
 {
-    if (!ready()) {
-        return;
-    }
+    PointsRender render(movingPointStage(), GfVec2d(0., 1.));
+    const int samplesPerSide = 8;
 
+    setEvenSamples(render, samplesPerSide);
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            // One ray of a pixel, at a point's edge, may hit on one device alone.
+            EXPECT_GE(paintedPixels(expectGpuDrawsAsCpu(render, 1.5f / (samplesPerSide * samplesPerSide))), 4u);
+        }
+    }
+}
+
+GPU_TEST_F(NatronUtilityPointsGpu, OpaquePointsCastShadowsAsOnTheCpu)
+{
     // The light comes from the right, so the point's shadow falls 5 pixels to the left of it on the wall.
     PointsRender render(R"(#usda 1.0
 def Points "Dots" {
@@ -1894,17 +2214,11 @@ def DistantLight "Sun" {
     EXPECT_NEAR(additive[lit].color[1], additive[shadowed].color[1], 1e-3f);
 }
 
-TEST_F(NatronUtilityPointsGpu, RasterModeDrawsEveryShapeAndBlendAsRayMode)
+GPU_TEST_F(NatronUtilityPointsRaster, RasterModeDrawsEveryShapeAndBlendAsRayMode)
 {
-    if (!ready()) {
-        return;
-    }
-    if (!missingRasterSupport().empty()) {
-        GPUTEST_SKIP() << missingRasterSupport();
-    }
-
     PointsRender render(std::string(kTwoPointsOffTheirEdges) + kEmitDisplayColor);
 
+    render.setSetting(kUtilitySettingRasterSamples, 1);
     for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
         for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
             SCOPED_TRACE(std::string(shape) + " " + blend);
@@ -1922,17 +2236,35 @@ TEST_F(NatronUtilityPointsGpu, RasterModeDrawsEveryShapeAndBlendAsRayMode)
     }
 }
 
-TEST_F(NatronUtilityPointsGpu, RasterModeHidesAndBacksThePointsAsRayMode)
+GPU_TEST_F(NatronUtilityPointsRaster, RasterModeDrawsEveryShapeAndBlendAsRayModeInPerspective)
 {
-    if (!ready()) {
-        return;
-    }
-    if (!missingRasterSupport().empty()) {
-        GPUTEST_SKIP() << missingRasterSupport();
-    }
+    PointsRender render(perspectiveStage());
 
+    render.setPerspective();
+    render.setSetting(kUtilitySettingRasterSamples, 1);
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            EXPECT_GE(paintedPixels(expectRasterDrawsAsRay(render, 1e-4f, kPerspectiveDistanceTolerance)), 3u);
+        }
+    }
+}
+
+GPU_TEST_F(NatronUtilityPointsRaster, RasterModeDrawsNoDiscOfAnOddWidth)
+{
+    PointsRender render(pointsStage(kPointsOfOddWidths));
+
+    render.setSetting(kUtilitySettingRasterSamples, 1);
+    EXPECT_EQ(21u, paintedPixels(expectRasterDrawsAsRay(render)));
+}
+
+GPU_TEST_F(NatronUtilityPointsRaster, RasterModeHidesAndBacksThePointsAsRayMode)
+{
     PointsRender render(std::string(kOverlappingPoints) + kWallBehind + kColumnInFront + kEmitDisplayColor);
 
+    render.setSetting(kUtilitySettingRasterSamples, 1);
     for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
         for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
             SCOPED_TRACE(std::string(shape) + " " + blend);
@@ -1943,24 +2275,19 @@ TEST_F(NatronUtilityPointsGpu, RasterModeHidesAndBacksThePointsAsRayMode)
     }
 }
 
-TEST_F(NatronUtilityPointsGpu, RasterModeBlursMovingPointsAsRayMode)
+GPU_TEST_F(NatronUtilityPointsRaster, RasterModeBlursMovingPointsAsRayMode)
 {
-    if (!ready()) {
-        return;
-    }
-    if (!missingRasterSupport().empty()) {
-        GPUTEST_SKIP() << missingRasterSupport();
-    }
+    // Opaque, as a difference in coverage shows in proportion to the opacity.
+    PointsRender render(movingPointStage(1.), GfVec2d(0., 1.));
 
-    PointsRender render(movingPointStage(), GfVec2d(0., 1.));
-
+    setEvenSamples(render, 16);
     for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
         for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
             SCOPED_TRACE(std::string(shape) + " " + blend);
             render.setSetting(kUtilitySettingPointShape, shape);
             render.setSetting(kUtilitySettingPointBlend, blend);
             // The modes take their samples at other times and places.
-            EXPECT_GE(paintedPixels(expectRasterDrawsAsRay(render, 12, 0.1f)), 4u);
+            EXPECT_GE(paintedPixels(expectRasterDrawsAsRay(render, 0.06f)), 4u);
         }
     }
 }

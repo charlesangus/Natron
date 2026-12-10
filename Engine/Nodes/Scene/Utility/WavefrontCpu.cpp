@@ -171,7 +171,8 @@ resolveHits(const Tracer& tracer,
 
 /**
  * @brief Draws the Pixel points of bins into the hits of a tile's camera rays; with additiveColor, four floats a ray,
- * leaves the hits alone and writes there what the points in front of them add.
+ * leaves the hits alone and writes there what the points in front of them add. With pixelFootprint, as
+ * KernelResolveParams has it, points are not drawn where their materials leave holes.
  **/
 void
 drawPointPixels(const WavefrontPointPixels& bins,
@@ -180,13 +181,21 @@ drawPointPixels(const WavefrontPointPixels& bins,
                 const float* rays,
                 float* hitSurface,
                 std::uint32_t* hitIds,
-                float* additiveColor)
+                float* additiveColor,
+                const float* pixelFootprint)
 {
-    const KernelPointPixelsParams params {
-        { static_cast<std::uint32_t>(rect.width) * static_cast<std::uint32_t>(rect.height), bins.steps, additiveColor ? 1u : 0u, 0u },
+    KernelPointPixelsParams params {
+        { static_cast<std::uint32_t>(rect.width) * static_cast<std::uint32_t>(rect.height), bins.steps,
+          (additiveColor ? kKernelPointPixelsAdditive : 0u) | (pixelFootprint ? kKernelPointPixelsHoles : 0u), bins.cellShift },
         { bins.window.x, bins.window.y, bins.window.width, bins.window.height },
         { rect.x, rect.y, rect.width, rect.height },
+        { 0.f, 0.f, 0.f, 0.f },
     };
+
+    if (pixelFootprint) {
+        std::copy_n(pixelFootprint, 4, params.pixelFootprint);
+    }
+
     KernelPointPixelsBuffers buffers;
 
     buffers.rays = rays;
@@ -298,9 +307,6 @@ renderTile(const WavefrontFrame& frame,
 
     const bool additive = frame.pointBlend == WavefrontPointBlend::Additive;
 
-    if (frame.pointPixels && frame.mapping == WavefrontMapping::Camera && !additive) {
-        drawPointPixels(*frame.pointPixels, rect, tableBuffers, rays.data(), hitSurface.data(), hitIds.data(), nullptr);
-    }
     KernelShadeBuffers buffers = tableBuffers;
     KernelShadeParams params = makeShadeParams(frame, static_cast<std::uint32_t>(count));
     const bool holes = tables.hasHoles();
@@ -332,6 +338,10 @@ renderTile(const WavefrontFrame& frame,
             return 0;
         }
     }
+    // Only now do the hits tell how far each ray sees past the holes in front of it.
+    if (frame.pointPixels && frame.mapping == WavefrontMapping::Camera && !additive) {
+        drawPointPixels(*frame.pointPixels, rect, tableBuffers, rays.data(), hitSurface.data(), hitIds.data(), nullptr, holes ? params.pixelFootprint : nullptr);
+    }
 
     std::vector<float> additiveColor;
 
@@ -342,7 +352,7 @@ renderTile(const WavefrontFrame& frame,
                 return 0;
             }
         } else if (frame.pointPixels && frame.mapping == WavefrontMapping::Camera) {
-            drawPointPixels(*frame.pointPixels, rect, tableBuffers, rays.data(), hitSurface.data(), hitIds.data(), additiveColor.data());
+            drawPointPixels(*frame.pointPixels, rect, tableBuffers, rays.data(), hitSurface.data(), hitIds.data(), additiveColor.data(), nullptr);
         }
     }
 

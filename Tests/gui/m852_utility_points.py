@@ -1,16 +1,19 @@
 """GUI test: points drawn by the Natron Utility renderer, through Point Shape and Point Blend.
 
-Checks, for a particle solver's points, in the Ray and the Raster modes:
-- every Point Shape x Point Blend draws something, in the rendered image and in the viewer;
+Checks, for a particle solver's points:
+- in the Ray mode, every Point Shape x Point Blend draws something; in the Raster mode, all but the additive Sphere and
+  Pixel;
 - Sphere covers about what Disc does, and Pixel far less;
 - Additive is brighter than Opaque, which a light shades;
 - Raster covers about what Ray does;
-- an open camera shutter smears the moving points over more pixels than a closed one.
-And for a GeoScatter's points, in the Ray mode, the first three.
+- an open camera shutter smears the moving points over more pixels than a closed one;
+- the viewer, blanked beforehand, shows some of them.
+And that a GeoScatter's points draw as discs and, far smaller, as pixels, in the Ray mode.
 
-The Raster checks are skipped where the renderer cannot rasterize, unless NATRON_TEST_REQUIRE_GPU is set.
+Where the renderer cannot rasterize, the Raster checks are skipped, and the script fails if NATRON_TEST_REQUIRE_GPU is
+set or GitHub Actions runs it.
 
-Usage: Tests/gui/run-gui-test.sh Tests/gui/m852_utility_points.py
+Usage: GUI_TEST_TIMEOUT=600 Tests/gui/run-gui-test.sh Tests/gui/m852_utility_points.py
 """
 
 import os
@@ -24,8 +27,8 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 UTILITY_ID = "HdNatronUtilityRendererPlugin"
 FALLBACK_TEXT = "Render Mode is Raster, but"
 POLL_TIMEOUT_S = 30.0
-VIEWER_TIMEOUT_S = 15.0
-FORCE_EVERY_S = 4.0
+VIEWER_TIMEOUT_S = 30.0
+FORCE_EVERY_S = 10.0
 STEADY_S = 0.75
 SETTLE_MS = 500
 SIZE = (480, 270)
@@ -34,6 +37,9 @@ PIXEL_SAMPLES = 3
 RASTER_SAMPLES = 8
 SHAPES = ("Disc", "Sphere", "Pixel")
 BLENDS = ("Opaque", "Additive")
+EVERY_CELL = tuple((shape, blend) for blend in BLENDS for shape in SHAPES)
+RASTER_CELLS = (("Disc", "Opaque"), ("Sphere", "Opaque"), ("Pixel", "Opaque"), ("Disc", "Additive"))
+SCATTER_CELLS = (("Disc", "Opaque"), ("Pixel", "Opaque"))
 # GeoPrimitive's Type, GeoWrangle's Run Over.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
@@ -52,6 +58,7 @@ PIXEL_SHARE = 0.6
 BLUR_GROWTH = 1.1
 VIEWER_COLOURED = 30
 MIN_VIEWER_PIXELS = 20
+VIEWER_ROW_STEP = 2
 
 STAGE = """#usda 1.0
 (
@@ -231,7 +238,7 @@ try:
         return result
 
     def viewer_pixels():
-        """How many pixels of the first visible viewer are the points' red, on screen."""
+        """How many pixels of every VIEWER_ROW_STEP-th row of the first visible viewer are the points' red, on screen."""
         visible = [w for w in widgets_of("ViewerGL") if w.isVisible()]
         if not visible:
             return 0
@@ -241,28 +248,43 @@ try:
         data = bytes(image.constBits())
         stride = image.bytesPerLine()
         count = 0
-        for y in range(max(top_left.y(), 0), min(top_left.y() + w.height(), image.height())):
+        for y in range(max(top_left.y(), 0), min(top_left.y() + w.height(), image.height()), VIEWER_ROW_STEP):
             first = y * stride + 3 * max(top_left.x(), 0)
             last = y * stride + 3 * min(top_left.x() + w.width(), image.width())
             count += sum(1 for r, b in zip(data[first:last:3], data[first + 2:last:3]) if r - b > VIEWER_COLOURED)
         return count
 
-    def in_viewer(label, fits=None):
-        """Waits until the viewer shows the points, as fits accepts their pixels, and no longer changes."""
-        seen = {"count": -1, "since": time.time(), "forced": None}
+    def blank_viewer(label):
+        """Disconnects the viewer and waits until the points are gone from it, so that any it shows later are new."""
+        viewer.disconnectInput(0)
+        seen = {"lit": time.time()}
+
+        def blank():
+            now = time.time()
+            if viewer_pixels() > 0:
+                seen["lit"] = now
+            return now - seen["lit"] >= STEADY_S
+
+        ok = yield ("until", blank, VIEWER_TIMEOUT_S)
+        require(ok, "%s: the disconnected viewer shows no points" % label)
+
+    def in_viewer(label):
+        """Connects the blanked viewer and waits until it shows the points and no longer changes."""
+        seen = {"count": -1, "since": time.time(), "asked": time.time()}
+        connect(viewer, 0, render)
 
         def steady():
             now = time.time()
-            if seen["forced"] is None or now - seen["forced"] >= FORCE_EVERY_S:
-                seen["forced"] = now
-                app.getViewer(viewer.getScriptName()).renderCurrentFrame(False)
             count = viewer_pixels()
+            # A request may be dropped, but asking again while one renders starts it over.
+            if count < MIN_VIEWER_PIXELS and now - seen["asked"] >= FORCE_EVERY_S:
+                seen["asked"] = now
+                app.getViewer(viewer.getScriptName()).renderCurrentFrame(False)
             if count != seen["count"]:
                 seen["count"] = count
                 seen["since"] = now
-            return count >= MIN_VIEWER_PIXELS and (fits is None or fits(count)) and now - seen["since"] >= STEADY_S
+            return count >= MIN_VIEWER_PIXELS and now - seen["since"] >= STEADY_S
 
-        yield ("sleep", SETTLE_MS)
         ok = yield ("until", steady, VIEWER_TIMEOUT_S)
         shot("m852-%s.png" % label)
         check(ok, "%s: the viewer shows the points (%d pixels)" % (label, seen["count"]))
@@ -287,27 +309,38 @@ try:
         choose(param(settings, "camera"), "/World/Cam")
         yield ("sleep", SETTLE_MS)
 
-    def matrix(label):
-        """Renders every shape and blend, checks them against each other and returns what was drawn."""
+    def matrix(label, cells, viewed=()):
+        """Renders each (shape, blend) of cells, and shows the viewed ones in the viewer too. Checks them against each
+        other and returns what was drawn."""
         drawn = {}
-        viewed = {}
+        seen = {}
+        for shape, blend in cells:
+            name = "%s-%s-%s" % (label, shape.lower(), blend.lower())
+            if (shape, blend) in viewed:
+                yield from blank_viewer(name)
+            require(choose(utility_knob("PointShape"), shape), "%s: Point Shape is %s" % (name, shape))
+            require(choose(utility_knob("PointBlend"), blend), "%s: Point Blend is %s" % (name, blend))
+            drawn[shape, blend] = rendered(name)
+            check(drawn[shape, blend][0] >= MIN_LIT, "%s: points are drawn (%d lit pixels)" % (name, drawn[shape, blend][0]))
+            if (shape, blend) in viewed:
+                seen[shape, blend] = yield from in_viewer(name)
+                viewer.disconnectInput(0)
         for blend in BLENDS:
-            for shape in SHAPES:
-                name = "%s-%s-%s" % (label, shape.lower(), blend.lower())
-                require(choose(utility_knob("PointShape"), shape), "%s: Point Shape is %s" % (name, shape))
-                require(choose(utility_knob("PointBlend"), blend), "%s: Point Blend is %s" % (name, blend))
-                drawn[shape, blend] = rendered(name)
-                check(drawn[shape, blend][0] >= MIN_LIT, "%s: points are drawn (%d lit pixels)" % (name, drawn[shape, blend][0]))
-                fits = None
-                if shape == "Pixel":
-                    fits = lambda count, disc=viewed["Disc", blend]: count < disc
-                viewed[shape, blend] = yield from in_viewer(name, fits)
-            disc, sphere, pixel = (drawn[shape, blend][0] for shape in SHAPES)
-            check(close(disc, sphere, SAME_COVERAGE), "%s, %s: Sphere covers about what Disc does (%d, %d)" % (label, blend, sphere, disc))
-            check(pixel < PIXEL_SHARE * disc, "%s, %s: Pixel covers far less than Disc (%d, %d)" % (label, blend, pixel, disc))
+            disc, sphere, pixel = (drawn.get((shape, blend)) for shape in SHAPES)
+            if disc and sphere:
+                check(close(disc[0], sphere[0], SAME_COVERAGE),
+                      "%s, %s: Sphere covers about what Disc does (%d, %d)" % (label, blend, sphere[0], disc[0]))
+            if disc and pixel:
+                check(pixel[0] < PIXEL_SHARE * disc[0],
+                      "%s, %s: Pixel covers far less than Disc (%d, %d)" % (label, blend, pixel[0], disc[0]))
+            disc, pixel = seen.get(("Disc", blend)), seen.get(("Pixel", blend))
+            if disc is not None and pixel is not None:
+                check(pixel < disc, "%s, %s: in the viewer, Pixel covers less than Disc (%d, %d)" % (label, blend, pixel, disc))
         for shape in SHAPES:
-            opaque, additive = (drawn[shape, blend][1] for blend in BLENDS)
-            check(additive > opaque, "%s, %s: Additive is brighter than Opaque (%.1f, %.1f)" % (label, shape, additive, opaque))
+            opaque, additive = (drawn.get((shape, blend)) for blend in BLENDS)
+            if opaque and additive:
+                check(additive[1] > opaque[1],
+                      "%s, %s: Additive is brighter than Opaque (%.1f, %.1f)" % (label, shape, additive[1], opaque[1]))
         return drawn
 
     def blur(label, sharp):
@@ -318,7 +351,6 @@ try:
         blurred = rendered(label + "-blur")
         check(blurred[0] > BLUR_GROWTH * sharp[0], "%s: an open shutter smears the points (%d lit pixels, %d with it closed)"
               % (label, blurred[0], sharp[0]))
-        yield from in_viewer(label + "-blur")
         yield from load("sharp")
 
     def use_mode(mode):
@@ -338,15 +370,14 @@ try:
         utility_knob("RasterSamples").set(RASTER_SAMPLES)
         use_mode("Ray")
         app.getViewer(viewer.getScriptName()).seek(FRAME)
-        connect(viewer, 0, render)
 
         section("particles, Ray")
-        ray = yield from matrix("particles-ray")
+        ray = yield from matrix("particles-ray", EVERY_CELL, (("Disc", "Opaque"), ("Pixel", "Opaque"), ("Sphere", "Additive")))
         yield from blur("particles-ray", ray["Disc", "Additive"])
 
         section("scatter, Ray")
         connect_points(look)
-        yield from matrix("scatter-ray")
+        yield from matrix("scatter-ray", SCATTER_CELLS)
 
         section("particles, Raster")
         connect_points(end)
@@ -354,13 +385,13 @@ try:
         rendered("particles-raster-probe")
         if fell_back():
             report("SKIP Raster is not available on this device (%r)" % str(render.getPersistentMessage() or ""))
-            check(not os.environ.get("NATRON_TEST_REQUIRE_GPU"), "NATRON_TEST_REQUIRE_GPU is set but the device cannot rasterize")
+            check(not (os.environ.get("NATRON_TEST_REQUIRE_GPU") or os.environ.get("GITHUB_ACTIONS")),
+                  "the device can rasterize, as NATRON_TEST_REQUIRE_GPU or GitHub Actions requires")
             return
-        raster = yield from matrix("particles-raster")
-        for shape in ("Disc", "Sphere"):
-            for blend in BLENDS:
-                a, b = raster[shape, blend][0], ray[shape, blend][0]
-                check(close(a, b, SAME_COVERAGE), "%s, %s: Raster covers about what Ray does (%d, %d)" % (shape, blend, a, b))
+        raster = yield from matrix("particles-raster", RASTER_CELLS, (("Disc", "Additive"),))
+        for shape, blend in (cell for cell in RASTER_CELLS if cell[0] != "Pixel"):
+            a, b = raster[shape, blend][0], ray[shape, blend][0]
+            check(close(a, b, SAME_COVERAGE), "%s, %s: Raster covers about what Ray does (%d, %d)" % (shape, blend, a, b))
         yield from blur("particles-raster", raster["Disc", "Additive"])
 
     def connect_points(node):

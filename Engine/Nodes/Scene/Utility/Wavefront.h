@@ -144,8 +144,9 @@ struct WavefrontUnwrap {
 typedef std::shared_ptr<const WavefrontUnwrap> WavefrontUnwrapConstPtr;
 
 // Where a frame's Pixel points land, for Kernels/PointPixels.slang. Each candidate is a placement of a point
-// with its centre in the frame's pixels at steps times spread evenly over the shutter, and every window pixel
-// those centres cross lists it, so that a ray reads only the points that may lie in its pixel at its time.
+// with its centre in the frame's pixels at steps times spread evenly over the shutter, and every cell of the window
+// its path crosses lists it, so that a ray reads only the points that may lie in its pixel at its time.
+// Candidates that never cross the window are left out.
 struct WavefrontPointPixels {
     WavefrontRect window;
     std::uint32_t steps = 1;
@@ -154,7 +155,10 @@ struct WavefrontPointPixels {
     std::vector<std::uint32_t> candidates;
     // Two floats per candidate and step: x and y in the frame's pixels; NaN behind the camera.
     std::vector<float> screens;
-    // Window pixel p, by rows, lists pixelCandidates[pixelOffsets[p]] up to pixelOffsets[p + 1].
+    // A cell is 2^cellShift pixels square, starting at the window's corner: one pixel, unless long paths would list
+    // the points in too many.
+    std::uint32_t cellShift = 0;
+    // Cell c, by rows, lists pixelCandidates[pixelOffsets[c]] up to pixelOffsets[c + 1], none twice.
     std::vector<std::uint32_t> pixelOffsets;
     std::vector<std::uint32_t> pixelCandidates;
 };

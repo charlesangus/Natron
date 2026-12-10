@@ -658,13 +658,20 @@ struct KernelShadeBuffers {
 
 // Mirrors PointPixelsParams in Kernels/PointPixels.slang.
 struct KernelPointPixelsParams {
-    // The rays, the screen positions each candidate has, whether the points are additive, unused.
+    // The rays, the screen positions each candidate has, the kKernelPointPixels flags, and the base-2 logarithm of
+    // a cell's size in pixels.
     std::uint32_t counts[4];
     // The frame's window: x, y, width, height.
     std::int32_t window[4];
     // The tile the rays cover: x, y, width, height.
     std::int32_t tile[4];
+    // As KernelResolveParams has it.
+    float pixelFootprint[4];
 };
+
+const std::uint32_t kKernelPointPixelsAdditive = 1;
+// Materials may leave holes, where a point is not drawn.
+const std::uint32_t kKernelPointPixelsHoles = 2;
 
 // What PointPixels reads besides the scene's tables, as WavefrontPointPixels holds it.
 struct KernelPointPixelsBuffers {

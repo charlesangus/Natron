@@ -52,7 +52,7 @@ float4 sumPlacement(uint index, RayDesc world, float time, float nearest)
         float t;
         float3 normal;
         if (hitPoint(placement, local, point, params.pointShape, world.TMax, t, normal) && t < nearest) {
-            const float4 color = surfaceColor(colors, triangles, geometries[placement.geometry], point, 0.0, 0.0);
+            const float4 color = surfaceColor(colors, triangles, geometries[placement.geometry], pointIndex(placement, point), 0.0, 0.0);
 
             sum += float4(color.xyz * color.w, color.w);
         }

@@ -206,12 +206,13 @@ public float4 pointAt(Float4Table points, GeometryRecord geometry, uint primitiv
 
 /**
  * @brief The world positions of a hit triangle's corners at a time, through the instance's object-to-world
- * rows. On a point, p0 is its centre and p1 and p2 lie a radius from it along two tangents of the hit's
- * normal, so that the corners span the plane the hit shades on, with cross(p1 - p0, p2 - p0) along the
- * world normal however the instance scales.
+ * rows, and its edges from p0 to p1 and to p2. On a point the corners are all its centre and the edges two
+ * tangents of the hit's normal, so that they span the plane the hit shades on, with cross(edge1, edge2)
+ * along the world normal however the instance scales.
  **/
 public void triangleCorners(Float4Table points, IntTable triangles, GeometryRecord geometry, uint primitive, float u, float v, float time,
-                            float4 o0, float4 o1, float4 o2, float4 o3, out float3 p0, out float3 p1, out float3 p2)
+                            float4 o0, float4 o1, float4 o2, float4 o3, out float3 p0, out float3 p1, out float3 p2,
+                            out float3 edge1, out float3 edge2)
 {
     const uint offset = geometry.pointOffset;
     const uint steps = geometry.pointSteps;
@@ -227,17 +228,18 @@ public void triangleCorners(Float4Table points, IntTable triangles, GeometryReco
         const float3 tangent = float3(1.0 + side * normal.x * normal.x * a, side * b, -side * normal.x);
         const float3 bitangent = float3(b, side + normal.y * normal.y * a, -normal.y);
 
-        // A Pixel point may have no radius, yet its corners still need to span a plane.
-        const float span = point.w > 0.0 ? point.w : 1.0;
-
         p0 = transformRow(float4(point.xyz, 1.0), o0, o1, o2, o3).xyz;
-        p1 = transformRow(float4(point.xyz + span * tangent, 1.0), o0, o1, o2, o3).xyz;
-        p2 = transformRow(float4(point.xyz + span * bitangent, 1.0), o0, o1, o2, o3).xyz;
+        p1 = p0;
+        p2 = p0;
+        edge1 = transformRow(float4(tangent, 0.0), o0, o1, o2, o3).xyz;
+        edge2 = transformRow(float4(bitangent, 0.0), o0, o1, o2, o3).xyz;
     } else {
         const uint triangle = geometry.triangleOffset + 3 * primitive;
         p0 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle]), time), 1.0), o0, o1, o2, o3).xyz;
         p1 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle + 1]), time), 1.0), o0, o1, o2, o3).xyz;
         p2 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle + 2]), time), 1.0), o0, o1, o2, o3).xyz;
+        edge1 = p1 - p0;
+        edge2 = p2 - p0;
     }
 }
 
@@ -321,10 +323,12 @@ public bool surfaceAbsent(Float4Table colors,
     float3 p0;
     float3 p1;
     float3 p2;
+    float3 edge1;
+    float3 edge2;
 
-    triangleCorners(points, triangles, geometry, primitive, u, v, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
+    triangleCorners(points, triangles, geometry, primitive, u, v, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2, edge1, edge2);
 
-    const float3 outward = normalize(cross(p1 - p0, p2 - p0));
+    const float3 outward = normalize(cross(edge1, edge2));
 
     if (material.kind.x == kMaterialProject3D) {
         float4 color;
@@ -344,7 +348,7 @@ public bool surfaceAbsent(Float4Table colors,
         st = (1.0 - u - v) * st0 + u * st1 + v * st2;
     }
 
-    const float footprint = stFootprint(width, p1 - p0, p2 - p0, st1 - st0, st2 - st0, abs(dot(outward, direction)));
+    const float footprint = stFootprint(width, edge1, edge2, st1 - st0, st2 - st0, abs(dot(outward, direction)));
     const float4 display = surfaceColor(colors, triangles, geometry, primitive, u, v);
 
     return surfaceOpacity(bindings, images, texels, material, geometry, display, hasSt, st, footprint) < material.coverage.y;

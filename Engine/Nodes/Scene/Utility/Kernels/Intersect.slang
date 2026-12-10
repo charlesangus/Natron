@@ -265,7 +265,7 @@ bool hitPlacement(PointPlacement placement, RayDesc world, float time, out Mover
             query.CommitProceduralPrimitiveHit(t);
             hit.t = t;
             hit.barycentrics = encodePointNormal(normalize(normal));
-            hit.primitive = point;
+            hit.primitive = pointIndex(placement, point);
             found = true;
         }
     }

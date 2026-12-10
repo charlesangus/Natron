@@ -99,7 +99,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuContext.h"
-#include "Gpu/GpuTestSelector.h"
+#include "UtilityGpuRuntime.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -964,52 +964,6 @@ cubeStage(const std::string& body)
     return std::string("#usda 1.0\n(\n    timeCodesPerSecond = 24\n)\n") + body;
 }
 
-#ifdef NATRON_HAVE_GPU
-// Puts a GPU context, on the test's device, where the delegate looks for one, and the old one back after.
-class MotionGpuRuntime {
-public:
-    MotionGpuRuntime()
-    {
-        GpuContextOptions options;
-        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
-
-        options.mode = GpuResolvedMode::Force;
-        options.device = gputest::cpuFallbackSelector();
-        options.infoLog = [logged](const std::string& line) {
-            *logged = line;
-        };
-
-        std::unique_ptr<GpuContext> own(new GpuContext(options));
-
-        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
-            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
-
-            return;
-        }
-        _saved = appPTR->swapGpuContextForTests(std::move(own));
-        _swapped = true;
-    }
-
-    ~MotionGpuRuntime()
-    {
-        if (_swapped) {
-            appPTR->swapGpuContextForTests(std::move(_saved));
-        }
-    }
-
-    std::string missingSupport() const
-    {
-        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
-    }
-
-    std::string unavailable;
-
-private:
-    std::unique_ptr<GpuContext> _saved;
-    bool _swapped = false;
-};
-#endif // NATRON_HAVE_GPU
-
 // The delegate on the CPU, or on the GPU with its colour the one AOV, kept in a film on the device.
 class NatronUtilityMotionSubdiv : public ::testing::TestWithParam<Backend> {
 protected:
@@ -1021,7 +975,7 @@ protected:
             return;
         }
 #ifdef NATRON_HAVE_GPU
-        _gpu.reset(new MotionGpuRuntime);
+        _gpu.reset(new UtilityGpuRuntime);
         GPUTEST_DEVICE_OR_SKIP(_gpu->unavailable.empty(), _gpu->unavailable);
 
         const std::string missing = _gpu->missingSupport();
@@ -1057,7 +1011,7 @@ protected:
 private:
     bool _ready = false;
 #ifdef NATRON_HAVE_GPU
-    std::unique_ptr<MotionGpuRuntime> _gpu;
+    std::unique_ptr<UtilityGpuRuntime> _gpu;
 #endif
 };
 } // anon namespace

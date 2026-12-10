@@ -748,6 +748,25 @@ UtilityScene::radiusAt(const Geometry& geometry,
 }
 
 bool
+UtilityScene::pointDrawn(const Geometry& geometry,
+                         std::size_t point)
+{
+    const std::size_t steps = std::max<std::size_t>(1, geometry.pointSteps.size());
+
+    for (std::size_t step = 0; step < steps; ++step) {
+        const bool stepped = step < geometry.pointSteps.size() && point < geometry.pointSteps[step].size();
+        const GfVec3f& centre = (stepped ? geometry.pointSteps[step] : geometry.points).cdata()[point];
+        const float radius = radiusAt(geometry, step, point);
+
+        if (!std::isfinite(radius) || radius <= 0.f || !std::isfinite(centre[0]) || !std::isfinite(centre[1]) || !std::isfinite(centre[2])) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 UtilityScene::hasPoints(const Snapshot& snapshot)
 {
     for (const auto& entry : snapshot.geometries) {

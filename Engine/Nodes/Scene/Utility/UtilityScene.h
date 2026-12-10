@@ -322,6 +322,10 @@ public:
     static float radiusAt(const Geometry& geometry,
                           std::size_t step,
                           std::size_t point);
+    // Whether a points geometry draws a point as anything but a pixel: not when, at any of its time steps, its
+    // centre is not finite or its radius is not finite and above 0.
+    static bool pointDrawn(const Geometry& geometry,
+                           std::size_t point);
     // Whether any of the snapshot's geometries is a points geometry with points.
     static bool hasPoints(const Snapshot& snapshot);
 

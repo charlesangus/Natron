@@ -410,8 +410,10 @@ float3 surfaceAt(GeometryRecord geometry, uint instance, uint primitive, float u
     float3 p0;
     float3 p1;
     float3 p2;
+    float3 edge1;
+    float3 edge2;
 
-    triangleCorners(points, triangles, geometry, primitive, u, v, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
+    triangleCorners(points, triangles, geometry, primitive, u, v, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2, edge1, edge2);
 
     // A point's u and v hold its normal, not a position on it, so a point moves with its centre.
     return geometry.kind == kGeometryPoints ? p0 : (1.0 - u - v) * p0 + u * p1 + v * p2;

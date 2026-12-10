@@ -62,15 +62,15 @@
 NATRON_NAMESPACE_USING
 
 namespace {
-typedef std::map<std::string, PXR_NS::VtValue> Settings;
+typedef std::map<std::string, PXR_NS::VtValue> RenderSettingsMap;
 
 const double kPi = 3.14159265358979;
 
-Settings
+RenderSettingsMap
 utilitySettings(const char* shape,
                 const char* blend)
 {
-    Settings settings;
+    RenderSettingsMap settings;
 
     settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
     settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
@@ -89,7 +89,7 @@ renderStage(const std::string& usda,
             const PXR_NS::GfFrustum& frustum,
             int size,
             const std::string& renderer,
-            const Settings& settings)
+            const RenderSettingsMap& settings)
 {
     const PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("pointsParity");
 
@@ -198,7 +198,7 @@ def Material "Emit" {
     frustum.SetOrthographic(-32., 32., -32., 32., 1., 100.);
     frustum.SetPosition(PXR_NS::GfVec3d(0., 0., 50.));
 
-    Settings cyclesSettings = CyclesTestUtils::fixedSampling(64);
+    RenderSettingsMap cyclesSettings = CyclesTestUtils::fixedSampling(64);
 
     // Cycles lights a stage with no light by a grey world, which the spheres' gloss would reflect.
     cyclesSettings["cycles:background:use_shader"] = PXR_NS::VtValue(false);
@@ -349,6 +349,7 @@ TEST_F(NatronUtilityPointsParity, AdditiveDiscsDrawAsParticleRendersDo)
     const std::array<double, 4> b = sumOver(utility, size, 0, 0, size);
 
     for (std::size_t c = 0; c < 4; ++c) {
+        ASSERT_GT(a[c], 0.) << "channel " << c;
         std::printf("[   NOTE   ] channel %d: ParticleRender sums to %.3f, Utility to %.3f (%+.2f %%)\n", int(c), a[c], b[c], 100. * (b[c] / a[c] - 1.));
         EXPECT_NEAR(a[c], b[c], 0.03 * a[c]) << "channel " << c;
     }

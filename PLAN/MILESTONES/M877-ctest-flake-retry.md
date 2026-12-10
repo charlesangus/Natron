@@ -22,7 +22,7 @@ Epic: E2 - Build, CI And Release. Targets main.
 
 ## Tasks
 
-- [ ] M877.P1.T1 — A passing serial re-run passes the ctest step, and retried cases are reported
+- [x] M877.P1.T1 — A passing serial re-run passes the ctest step, and retried cases are reported
   - size: M
   - files: `tools/ci/local/test.sh`, `tools/ci/summary.sh`, `.github/workflows/remote-build.yml`, `tools/ci/remote/build.sh` (the last two only if their log parsing needs it)
   - verify: run `test.sh`'s ctest path against a stub ctest for: all pass; fail then pass; fail twice; mixed; failure with no cases run; `GTEST_SHUFFLE=1` fail then pass. Check the exit status, log and summary of each. Then a remote `--tests` gate.
@@ -30,3 +30,4 @@ Epic: E2 - Build, CI And Release. Targets main.
 ## Decisions
 
 - 2026-12-10 — (user) Retry failed tests in the same CI job, listing every retried test in the job summary.
+- 2026-12-10 — PR CI 48456722640 green on a8a3c5f848; it exercised the retry for real (USDRenderMoonRayDeepTest failed, then passed on retry). Merged to main as df90f1b6b8 (#652). No separate remote gate was run: PR CI runs the same `test.sh`, and `build.sh`'s shard merge was checked only against sample logs.

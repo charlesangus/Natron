@@ -23,3 +23,5 @@
 - 2026-12-10 — **Flake (natron-executor-7):** `ParticleSolverGpuGraphTest` timed out (300 s) in PR #635 CI run 48392043841 attempt 2 after passing in attempt 1, same SHA (c4a5ed45b8). Load-dependent; alongside the known NatronUtilityCancelLatency timeout.
 
 - 2026-12-10 — **Flake (natron-executor-7):** `Backends/NatronUtilityCancelLatency` in PR #635 CI run 48392043841 (c4a5ed45b8): failed in attempt 1 (279 s) and timed out in attempt 2 (300 s); both passed the job's serial re-run (131 s, 140 s). Already in M835 - Gate Flakes And Weak Checks. `ParticleSolverGpuGraphTest`'s attempt 2 timeout, filed above, also passed the serial re-run (87 s).
+
+- 2026-12-10 — **Flake (natron-executor-7):** `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed (`Tests/Scene/USDRenderMoonRay_Test.cpp:3391`) in PR #652 CI run 48456722640 attempt 1 (a8a3c5f848, a CI-script-only change), then passed the job's serial retry. A different case from M857 - MoonRay Deep Abort Timing Flake, same suite.

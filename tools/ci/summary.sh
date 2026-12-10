@@ -4,7 +4,8 @@
 #   build <preset> <artifact[,artifact]> [cmake-arg...]
 #                                              preset, commit, CMake args, uploaded artifacts
 #   ctest <build-dir> <log-artifact>
-#                                              pass/fail/total counts and failed test names
+#                                              pass/fail/total counts, failed test names and
+#                                              the cases that passed only on retry
 #   gui <script> <result> <artifact>           script, result, output artifact
 #   legs <title> <name>=<result>...            one line per job or matrix leg
 #   note <title> <line>...                     a heading and free-form lines
@@ -112,21 +113,43 @@ failed_names() {
 
 cmd_ctest() {
     local dir="${1:-}" log_artifact="${2:-}"
-    local temp="${dir}/Testing/Temporary" counts="" passed failed total names shown
+    local temp="${dir}/Testing/Temporary" counts="" passed failed total names shown retried="" retried_count=0 kept
     counts="$(counts_from_stdout "${temp}/ctest-stdout.log")" ||
         counts="$(counts_from_last_test "${temp}/LastTest.log")" || counts=""
     names="$(failed_names "${dir}")"
+    # test.sh lists here the cases that failed the parallel run and passed the serial re-run;
+    # the stdout capture still counts them as failed.
+    if [[ -s "${temp}/ctest-retried.log" ]]; then
+        retried="$(sed -E 's/\r$//' "${temp}/ctest-retried.log" 2>/dev/null | grep . || true)"
+        if [[ -n "${retried}" ]]; then
+            retried_count="$(grep -c . <<<"${retried}")"
+            kept="$(grep -Fxv -f "${temp}/ctest-retried.log" <<<"${names}" || true)"
+            names="${kept}"
+        fi
+    fi
     {
         printf '### %s\n\n' "${SUMMARY_TITLE:-Test · task-graph scheduler}"
         status_line
         if [[ -n "${counts}" ]]; then
             read -r passed failed total <<<"${counts}"
-            printf -- '- Passed: %s, failed: %s, total: %s\n' "${passed}" "${failed}" "${total}"
+            if ((retried_count > 0 && retried_count <= failed)); then
+                passed=$((passed + retried_count))
+                failed=$((failed - retried_count))
+                printf -- '- Passed: %s (%s only on retry), failed: %s, total: %s\n' "${passed}" "${retried_count}" "${failed}" "${total}"
+            else
+                printf -- '- Passed: %s, failed: %s, total: %s\n' "${passed}" "${failed}" "${total}"
+            fi
         else
             printf -- "- Passed / failed / total: unknown (no ctest output found in ${BT}%s${BT})\n" "${dir}"
         fi
         if [[ -n "${log_artifact}" ]]; then
             printf -- "- Log artifact: ${BT}%s${BT}\n" "${log_artifact}"
+        fi
+        if [[ -n "${retried}" ]]; then
+            printf '\nPassed only on retry (failed the parallel run, passed the serial re-run):\n\n'
+            while IFS= read -r name; do
+                printf -- "- ${BT}%s${BT}\n" "${name}"
+            done <<<"${retried}"
         fi
         if [[ -n "${names}" ]]; then
             total="$(grep -c . <<<"${names}")"

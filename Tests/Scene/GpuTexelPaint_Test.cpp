@@ -701,6 +701,63 @@ readLayer(GLuint texture,
     return texels;
 }
 
+// Fills layer of a texture array and checks that rewrite leaves every texel of it and every counter of
+// live as they were, however the texture's rows and alpha are read. The context is current.
+void
+checkRewriteChangesNothing(LivePaintGl& live,
+                           GLuint texture,
+                           int layer,
+                           int size,
+                           bool half,
+                           const std::function<std::size_t(const std::vector<LiveGlTexture>&)>& rewrite)
+{
+    const int levels = mipLevels(size);
+    std::vector<float> texels(std::size_t(size) * std::size_t(size) * 4);
+    for (std::size_t i = 0; i < texels.size(); ++i) {
+        texels[i] = float((i * 31) % 257) / 64.f - 1.f;
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTextureSubImage3D(texture, 0, 0, 0, layer, size, size, 1, GL_RGBA, GL_FLOAT, texels.data());
+    // Unlike what a box filter of level 0 holds, so that a rebuilt level shows.
+    for (int level = 1; level < levels; ++level) {
+        const int width = std::max(1, size >> level);
+        glTextureSubImage3D(texture, level, 0, 0, layer, width, width, 1, GL_RGBA, GL_FLOAT, texels.data());
+    }
+    std::vector<std::vector<float>> before;
+    for (int level = 0; level < levels; ++level) {
+        before.push_back(readLayer(texture, level, layer, size));
+    }
+    const uint64_t device = live.deviceDeliveries();
+    const uint64_t host = live.hostDeliveries();
+    const uint64_t stroke = live.strokeDeliveries();
+    const uint64_t laid = live.laidDeliveries();
+
+    for (int mode = 0; mode < 4; ++mode) {
+        LiveGlTexture held;
+        held.id = texture;
+        held.layered = true;
+        held.layer = layer;
+        held.width = size;
+        held.height = size;
+        held.levels = levels;
+        held.half = half;
+        held.flip = (mode & 1) != 0;
+        held.premultiply = (mode & 2) != 0;
+        EXPECT_EQ(std::size_t(1), rewrite(std::vector<LiveGlTexture>(1, held)));
+        for (int level = 0; level < levels; ++level) {
+            const std::vector<float> after = readLayer(texture, level, layer, size);
+            EXPECT_EQ(0, std::memcmp(before[std::size_t(level)].data(), after.data(), after.size() * sizeof(float))) << "level " << level << " mode " << mode;
+        }
+    }
+    EXPECT_EQ(GLenum(GL_NO_ERROR), glGetError());
+    EXPECT_FALSE(live.pending());
+    EXPECT_EQ(device, live.deviceDeliveries());
+    EXPECT_EQ(host, live.hostDeliveries());
+    EXPECT_EQ(stroke, live.strokeDeliveries());
+    EXPECT_EQ(laid, live.laidDeliveries());
+    EXPECT_EQ(0u, live.lastDeliveryWrittenAtNs());
+}
+
 class GpuTexelPaintTest : public gputest::SkippableTest {
 protected:
     void SetUp() override
@@ -1436,6 +1493,17 @@ protected:
 
             return;
         }
+
+        ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>&) {
+            for (int i = 0; i < 2; ++i) {
+                checkRewriteChangesNothing(*consumers[i], textures[i], layers[i], size, false, [&](const std::vector<LiveGlTexture>& held) {
+                    return consumers[i]->rewriteHeld(held, _device.get());
+                });
+                EXPECT_EQ(gpu::overrideName(forced), consumers[i]->rung()) << consumers[i]->rungReason();
+            }
+        },
+                                             &error))
+            << error;
 
         Paint::Brush brush;
         brush.color = { 0.8f, 0.3f, 0.1f };
@@ -2766,6 +2834,28 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
         << error;
     LivePaintFeed::instance().dropNode(node);
     EXPECT_EQ(0u, readbacks) << "mip levels are rebuilt on the GPU";
+}
+
+// What a preparation writes before any rung is chosen, as with the GPU off.
+TEST_P(LivePaintMipTest, RewriteOnHostChangesNoTexel)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const bool half = GetParam();
+    const int size = 256;
+    std::string error;
+    ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>&) {
+        GLuint texture = makeTextureArray(size, 2, mipLevels(size), half);
+        LivePaintGl live([](const std::string&) { return false; }, []() {});
+        checkRewriteChangesNothing(live, texture, 1, size, half, [&live](const std::vector<LiveGlTexture>& held) { return live.rewriteHeld(held, nullptr); });
+        EXPECT_TRUE(live.rung().empty());
+        EXPECT_EQ(std::size_t(0), live.rewriteHeld(std::vector<LiveGlTexture>(), nullptr));
+        live.releaseGL();
+        glDeleteTextures(1, &texture);
+    },
+                                         &error))
+        << error;
 }
 
 INSTANTIATE_TEST_CASE_P(Formats, LivePaintMipTest, ::testing::Values(false, true));

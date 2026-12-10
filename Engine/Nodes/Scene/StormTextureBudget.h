@@ -140,7 +140,7 @@ struct LiveTextureIdentifier {
 };
 
 // The identifiers the materials Storm was last handed read filePath under, in the engine of
-// renderInstanceId, or in any engine for an empty one.
+// renderInstanceId, or in any engine for an empty one. An empty filePath is every live texture's.
 std::vector<LiveTextureIdentifier> getLiveTextureIdentifiers(const std::string& renderInstanceId,
                                                              const std::string& filePath);
 } // namespace StormTextureBudget

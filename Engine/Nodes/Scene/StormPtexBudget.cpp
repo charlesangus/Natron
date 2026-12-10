@@ -479,6 +479,62 @@ heldTexture(const HdStTextureObjectSharedPtr& object,
     return texture ? texture->GetTexture() : HgiTextureHandle();
 }
 
+// The GL texture a material holds under identifier, or null.
+HgiTextureHandle
+heldLiveTexture(const HdStResourceRegistrySharedPtr& registry,
+                const StormTextureBudget::LiveTextureIdentifier& identifier)
+{
+    const TfToken colorSpace(identifier.sourceColorSpace);
+    std::unique_ptr<const HdStSubtextureIdentifier> subtexture;
+    if (identifier.udim) {
+        subtexture.reset(new HdStUdimSubtextureIdentifier(identifier.premultiplyAlpha, colorSpace));
+    } else {
+        subtexture.reset(new HdStAssetUvSubtextureIdentifier(identifier.flipVertically, identifier.premultiplyAlpha, colorSpace));
+    }
+    const HdStTextureIdentifier textureId(TfToken(identifier.filePath), std::move(subtexture));
+    const HgiTextureHandle texture = heldTexture(registry->AllocateTextureObject(textureId, identifier.udim ? HdStTextureType::Udim : HdStTextureType::Uv), identifier.udim);
+    HgiGLTexture* glTexture = texture ? dynamic_cast<HgiGLTexture*>(texture.Get()) : nullptr;
+
+    return (glTexture && glTexture->GetTextureId()) ? texture : HgiTextureHandle();
+}
+
+bool
+isLiveFormat(HgiFormat format)
+{
+    return (format == HgiFormatFloat32Vec4) || (format == HgiFormatFloat16Vec4);
+}
+
+// The image of texture, from heldLiveTexture(), at layer of a UDIM set.
+LiveGlTexture
+liveGlTexture(const HgiTextureHandle& texture,
+              const StormTextureBudget::LiveTextureIdentifier& identifier,
+              int layer)
+{
+    const HgiTextureDesc& desc = texture->GetDescriptor();
+    LiveGlTexture live;
+    live.id = static_cast<HgiGLTexture*>(texture.Get())->GetTextureId();
+    live.layered = identifier.udim;
+    live.layer = identifier.udim ? layer : 0;
+    live.width = desc.dimensions[0];
+    live.height = desc.dimensions[1];
+    live.levels = std::max(1, int(desc.mipLevels));
+    live.half = desc.format == HgiFormatFloat16Vec4;
+    live.flip = !identifier.udim && identifier.flipVertically;
+    live.premultiply = identifier.premultiplyAlpha;
+
+    return live;
+}
+
+// The side of the square rewriteHeld() writes back; any will do.
+const int kRewriteSize = 64;
+const uint64_t kRewriteBytes = uint64_t(kRewriteSize) * kRewriteSize * 4 * sizeof(float);
+
+RectI
+rewriteRect(const LiveGlTexture& texture)
+{
+    return RectI(0, 0, std::min(kRewriteSize, texture.width), std::min(kRewriteSize, texture.height));
+}
+
 std::atomic<bool> gCountHostTexelsChanged { false };
 
 uint64_t
@@ -531,41 +587,55 @@ stormLiveTextures(Hgi* hgi,
             if (!(*engine)->registry) {
                 return textures;
             }
-            const TfToken colorSpace(identifier.sourceColorSpace);
-            std::unique_ptr<const HdStSubtextureIdentifier> subtexture;
-            if (identifier.udim) {
-                subtexture.reset(new HdStUdimSubtextureIdentifier(identifier.premultiplyAlpha, colorSpace));
-            } else {
-                subtexture.reset(new HdStAssetUvSubtextureIdentifier(identifier.flipVertically, identifier.premultiplyAlpha, colorSpace));
-            }
-            const HdStTextureIdentifier textureId(TfToken(identifier.filePath), std::move(subtexture));
-            const HgiTextureHandle texture = heldTexture((*engine)->registry->AllocateTextureObject(textureId, identifier.udim ? HdStTextureType::Udim : HdStTextureType::Uv), identifier.udim);
-            HgiGLTexture* glTexture = texture ? dynamic_cast<HgiGLTexture*>(texture.Get()) : nullptr;
-            if (!glTexture || !glTexture->GetTextureId()) {
+            const HgiTextureHandle texture = heldLiveTexture((*engine)->registry, identifier);
+            if (!texture) {
                 continue;
             }
             const HgiTextureDesc& desc = texture->GetDescriptor();
-            const bool format = (desc.format == HgiFormatFloat32Vec4) || (desc.format == HgiFormatFloat16Vec4);
             const bool shape = identifier.udim ? ((desc.type == HgiTextureType2DArray) && (layer < int(desc.layerCount))) : (desc.type == HgiTextureType2D);
-            if (!format || !shape || (desc.dimensions[0] != width) || (desc.dimensions[1] != height)) {
+            if (!isLiveFormat(desc.format) || !shape || (desc.dimensions[0] != width) || (desc.dimensions[1] != height)) {
                 continue;
             }
-            LiveGlTexture live;
-            live.id = glTexture->GetTextureId();
-            live.layered = identifier.udim;
-            live.layer = identifier.udim ? layer : 0;
-            live.width = width;
-            live.height = height;
-            live.levels = std::max(1, int(desc.mipLevels));
-            live.half = desc.format == HgiFormatFloat16Vec4;
-            live.flip = !identifier.udim && identifier.flipVertically;
-            live.premultiply = identifier.premultiplyAlpha;
-            textures.push_back(live);
+            textures.push_back(liveGlTexture(texture, identifier, layer));
         }
 
         return textures;
     };
 } // stormLiveTextures
+
+std::vector<LiveGlTexture>
+stormHeldLiveTextures(Hgi* hgi,
+                      const std::string& renderInstanceId)
+{
+    std::vector<LiveGlTexture> textures;
+    if (!hgi || renderInstanceId.empty()) {
+        return textures;
+    }
+    const std::vector<StormTextureBudget::LiveTextureIdentifier> identifiers = StormTextureBudget::getLiveTextureIdentifiers(renderInstanceId, std::string());
+    if (identifiers.empty()) {
+        return textures;
+    }
+    const EngineRegistry engine(hgi);
+    if (!engine.registry) {
+        return textures;
+    }
+    for (const StormTextureBudget::LiveTextureIdentifier& identifier : identifiers) {
+        const HgiTextureHandle texture = heldLiveTexture(engine.registry, identifier);
+        if (!texture) {
+            continue;
+        }
+        const HgiTextureDesc& desc = texture->GetDescriptor();
+        if (!isLiveFormat(desc.format) || (desc.type != (identifier.udim ? HgiTextureType2DArray : HgiTextureType2D))) {
+            continue;
+        }
+        const int layers = identifier.udim ? int(desc.layerCount) : 1;
+        for (int layer = 0; layer < layers; ++layer) {
+            textures.push_back(liveGlTexture(texture, identifier, layer));
+        }
+    }
+
+    return textures;
+} // stormHeldLiveTextures
 
 struct LivePaintGl::Implementation {
     std::function<bool(const std::string&)> wants;
@@ -792,17 +862,18 @@ struct LivePaintGl::Implementation {
      * Needs a PixelStoreState and buffer bound as GL_PIXEL_UNPACK_BUFFER. rect's rows bottom-up from
      * offset bytes into buffer, rowLength texels apart. False when the texels need premultiplying and
      * the context cannot run the pass. A half texture is written by the pass where it runs, rounded
-     * as the host rounds.
+     * as the host rounds, and so is any with wantPass.
      **/
     bool writeFromBuffer(GLuint buffer,
                          uint64_t offset,
                          int rowLength,
                          const RectI& rect,
                          const LiveGlTexture& texture,
-                         std::vector<MipTarget>& mips)
+                         std::vector<MipTarget>& mips,
+                         bool wantPass = false)
     {
         const RectI written = writtenRect(texture, rect);
-        const bool pass = (texture.premultiply || texture.half) && programs();
+        const bool pass = (texture.premultiply || texture.half || wantPass) && programs();
         if (texture.premultiply && !pass) {
             return false;
         }
@@ -867,6 +938,41 @@ struct LivePaintGl::Implementation {
         rebuildMips(mips);
 
         return true;
+    }
+
+    // Writes the first texels of each texture back over themselves, as bits.
+    void rewriteFromHost(const std::vector<LiveGlTexture>& textures)
+    {
+        const PixelStoreState pixelStore;
+        std::vector<char> texels(std::size_t(kRewriteSize) * std::size_t(kRewriteSize) * 4 * sizeof(float));
+        for (const LiveGlTexture& texture : textures) {
+            const RectI rect = rewriteRect(texture);
+            const GLenum type = texture.half ? GL_HALF_FLOAT : GL_FLOAT;
+            glGetTextureSubImage(texture.id, 0, rect.x1, rect.y1, texture.layered ? texture.layer : 0, rect.width(), rect.height(), 1, GL_RGBA, type, GLsizei(texels.size()), texels.data());
+            writeLevel(texture, 0, rect, texels.data(), type);
+        }
+    }
+
+    // As rewriteFromHost(), through buffer, kRewriteBytes long.
+    void rewriteFromBuffer(const std::vector<LiveGlTexture>& textures,
+                           GLuint buffer)
+    {
+        const PixelStoreState pixelStore;
+        std::vector<MipTarget> mips;
+        for (const LiveGlTexture& texture : textures) {
+            const RectI rect = rewriteRect(texture);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+            glGetTextureSubImage(texture.id, 0, rect.x1, rect.y1, texture.layered ? texture.layer : 0, rect.width(), rect.height(), 1, GL_RGBA, GL_FLOAT, GLsizei(kRewriteBytes), nullptr);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            // What the texture holds is flipped and premultiplied already, and its levels follow it.
+            LiveGlTexture held = texture;
+            held.flip = false;
+            held.premultiply = false;
+            held.levels = 1;
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
+            (void)writeFromBuffer(buffer, 0, rect.width(), rect, held, mips, texture.premultiply);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        }
     }
 
     void noteWritten(const LivePaintFeed::Delivery& delivery)
@@ -1205,6 +1311,57 @@ LivePaintGl::warm(const ProcLoader& loader)
     (void)loader;
 #endif
 }
+
+std::size_t
+LivePaintGl::rewriteHeld(const std::vector<LiveGlTexture>& textures)
+{
+#ifdef NATRON_HAVE_GPU
+    GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
+    const std::shared_ptr<void> hold = (gpu && gpu->isAvailable()) ? gpu->holdRuntime() : std::shared_ptr<void>();
+    gpu::GpuRuntime* runtime = hold ? gpu->runtime() : nullptr;
+
+    return rewriteHeld(textures, (runtime && !runtime->isLost()) ? &runtime->device() : nullptr);
+#else
+    _imp->rewriteFromHost(textures);
+
+    return textures.size();
+#endif
+}
+
+#ifdef NATRON_HAVE_GPU
+std::size_t
+LivePaintGl::rewriteHeld(const std::vector<LiveGlTexture>& textures,
+                         gpu::GpuDevice* device)
+{
+    if (textures.empty()) {
+        return 0;
+    }
+    const bool imports = device && (device == _imp->device) && _imp->gl && _imp->path && (*_imp->path != gpu::GlHandoffPath::Readback) && !device->isLost()
+        && !device->hasAbandonedWork();
+    if (imports) {
+        gpu::GpuBuffer buffer;
+        gpu::GpuStatus s = gpu::GpuBuffer::createExportable(*device, kRewriteBytes + gpu::GlExternal::kImportSlackBytes, gpu::kGpuBufferDefaultUsage, buffer);
+        unsigned int glMemory = 0;
+        unsigned int glBuffer = 0;
+        if (s) {
+            s = _imp->gl->importBuffer(*device, buffer, kRewriteBytes, &glMemory, &glBuffer);
+        }
+        if (s) {
+            _imp->rewriteFromBuffer(textures, glBuffer);
+            if (*_imp->path == gpu::GlHandoffPath::ZeroCopyHostSync) {
+                (void)_imp->gl->finish();
+            }
+        }
+        _imp->gl->deleteBuffer(&glMemory, &glBuffer);
+        if (s) {
+            return textures.size();
+        }
+    }
+    _imp->rewriteFromHost(textures);
+
+    return textures.size();
+}
+#endif
 
 LivePaintGl::ConsumeTimes
 LivePaintGl::consumeTimes() const

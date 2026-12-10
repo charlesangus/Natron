@@ -154,7 +154,8 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronStrokePaintMaxMs", "natronPenUpPaints", "natronPenUpPaintMaxMs", "natronPenUpPaintTotalMs",
               "natronPenDownPressToHandlerMs", "natronPenDownHandlerReturnedMs", "natronPenUpSyncShownHoldMs",
               "natronStrokeArrivalsStarted", "natronStrokeArrivalsRunning", "natronStrokeArrivalsInFlight",
-              "natronStrokeArrivalsReady", "natronStrokeArrivalsRefused", "natronPenDownFrames")
+              "natronStrokeArrivalsReady", "natronStrokeArrivalsRefused", "natronPenDownFrames",
+              "natronPaintPrepareWarmMs", "natronPaintPrepareExecuteMs")
 # Strokes whose rows keep natronPenDownFrames, the per-frame timers from the press to the first painted frame.
 PEN_DOWN_FRAME_STROKES = (0, 1)
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.

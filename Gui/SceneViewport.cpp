@@ -2741,6 +2741,9 @@ struct SceneViewportRenderer::Implementation {
             if (livePaint && context) {
                 const quint64 before = steadyNs();
                 livePaint->warm(loader);
+                if (engine && RenderDelegates::isStorm(rendererId)) {
+                    (void)livePaint->rewriteHeld(stormHeldLiveTextures(engine->GetHgi(), engineInstanceId));
+                }
                 frameNow.warmNs += steadyNs() - before;
             }
             warmDone = true;
@@ -21894,7 +21897,15 @@ SceneViewport::checkPaintPrepareShown()
             update();
         }
     };
+    const bool presented = !_imp->backgroundFrameRunning && !_imp->presentPacer.pending() && !_imp->presentPacer.inFlight();
+    const bool shown = presented && !_imp->renderer.needsBackgroundFrame() && isSceneSynced() && !isOutOfDate();
     if (!_imp->prepareWarmAsked) {
+        // The warm writes to the textures the renderer holds, so the scene is drawn first.
+        if (!shown) {
+            draw();
+
+            return;
+        }
         // The frame this asks for starts after the work was done, so it draws what the work left.
         _imp->prepareDoneSeenNs = (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         _imp->renderer.requestLivePaintWarm();
@@ -21903,13 +21914,19 @@ SceneViewport::checkPaintPrepareShown()
 
         return;
     }
-    const bool presented = !_imp->backgroundFrameRunning && !_imp->presentPacer.pending() && !_imp->presentPacer.inFlight();
-    if (!_imp->renderer.isLivePaintWarm() || _imp->renderer.needsBackgroundFrame() || !presented
-        || (_imp->renderer.getLastFrameStartNs() < _imp->prepareDoneSeenNs) || !isSceneSynced() || isOutOfDate()) {
+    if (!_imp->renderer.isLivePaintWarm() || !shown || (_imp->renderer.getLastFrameStartNs() < _imp->prepareDoneSeenNs)) {
         draw();
 
         return;
     }
+    quint64 warmNs = 0;
+    quint64 executeNs = 0;
+    for (const SceneViewportRenderer::FrameTimes& frame : _imp->renderer.getFrameTimes(_imp->prepareDoneSeenNs, std::numeric_limits<quint64>::max())) {
+        warmNs += frame.warmNs;
+        executeNs = std::max(executeNs, frame.executeNs);
+    }
+    setProperty("natronPaintPrepareWarmMs", warmNs / 1e6);
+    setProperty("natronPaintPrepareExecuteMs", executeNs / 1e6);
     effect->notePaintPrepareShown(generation);
     _imp->prepareShownTimer->stop();
 }

@@ -1061,7 +1061,7 @@ getLiveTextureIdentifiers(const std::string& renderInstanceId,
             continue;
         }
         for (const LiveTextureIdentifier& identifier : material.second) {
-            if ((identifier.filePath == filePath) && (std::find(found.begin(), found.end(), identifier) == found.end())) {
+            if ((filePath.empty() || (identifier.filePath == filePath)) && (std::find(found.begin(), found.end(), identifier) == found.end())) {
                 found.push_back(identifier);
             }
         }

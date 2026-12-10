@@ -78,6 +78,13 @@ public:
         eColorBindingCorner, // three per triangle, in triangle order
     };
 
+    // What a geometry's points make: the corners of its triangles, or points drawn on their own, each
+    // with its radius.
+    enum GeometryKind {
+        eGeometryTriangles,
+        eGeometryPoints,
+    };
+
     // A prim's motion within the shutter: its values at times relative to the frame, increasing,
     // at least two of them.
     struct PointMotion {
@@ -85,6 +92,8 @@ public:
         std::vector<PXR_NS::VtVec3fArray> points; // one per time, each as many as the geometry's points
         // Empty, or one per time, each as many as the geometry's normals; they move with the points.
         std::vector<PXR_NS::VtVec3fArray> normals;
+        // Empty, or one per time, each as many as the geometry's radii.
+        std::vector<PXR_NS::VtFloatArray> radii;
     };
 
     struct TransformMotion {
@@ -107,8 +116,13 @@ public:
     struct Geometry {
         PXR_NS::SdfPath path;
         int primId = -1;
+        GeometryKind kind = eGeometryTriangles;
         PXR_NS::VtVec3fArray points;
         PXR_NS::VtVec3iArray triangles;
+        // A points geometry's radii, one for all of them or one per point by radiusBinding. A point whose
+        // radius is not positive and finite is not traced.
+        PXR_NS::VtFloatArray radii;
+        ColorBinding radiusBinding = eColorBindingConstant;
         // The shading normals, bound like the colours; none for faceted shading.
         PXR_NS::VtVec3fArray normals;
         ColorBinding normalBinding = eColorBindingVertex;
@@ -157,6 +171,8 @@ public:
         // timeSteps, and its vertex normals at each when it has them; empty otherwise.
         std::vector<PXR_NS::VtVec3fArray> pointSteps;
         std::vector<PXR_NS::VtVec3fArray> normalSteps;
+        // Likewise its radii at each time step, for a points geometry whose radii change within the shutter.
+        std::vector<PXR_NS::VtFloatArray> radiusSteps;
     };
 
     struct Instance {
@@ -177,6 +193,7 @@ public:
         std::size_t geometryCount = 0;
         std::size_t instanceCount = 0;
         std::size_t triangleCount = 0;
+        std::size_t pointCount = 0; // of points geometries alone
         std::size_t topologyBuilds = 0;
         std::size_t pointUpdates = 0;
         std::size_t colorUpdates = 0;
@@ -216,6 +233,14 @@ public:
                      const PXR_NS::VtVec3iArray& triangles);
     void setPoints(GeometryId id,
                    const PXR_NS::VtVec3fArray& points);
+    // Makes the geometry a points geometry of these points and radii, bound constant or per point.
+    void setPointTopology(GeometryId id,
+                          const PXR_NS::VtVec3fArray& points,
+                          ColorBinding radiusBinding,
+                          const PXR_NS::VtFloatArray& radii);
+    void setRadii(GeometryId id,
+                  ColorBinding binding,
+                  const PXR_NS::VtFloatArray& radii);
     void setNormals(GeometryId id,
                     ColorBinding binding,
                     const PXR_NS::VtVec3fArray& normals);
@@ -293,6 +318,16 @@ public:
 
     // Whether any of the snapshot's instances or geometries moves within the shutter.
     static bool moves(const Snapshot& snapshot);
+    // A points geometry's radius of a point at one of its snapshot's time steps; 0 without radii.
+    static float radiusAt(const Geometry& geometry,
+                          std::size_t step,
+                          std::size_t point);
+    // Whether a points geometry draws a point as anything but a pixel: not when, at any of its time steps, its
+    // centre is not finite or its radius is not finite and above 0.
+    static bool pointDrawn(const Geometry& geometry,
+                           std::size_t point);
+    // Whether any of the snapshot's geometries is a points geometry with points.
+    static bool hasPoints(const Snapshot& snapshot);
 
     /**
      * @brief The snapshot over the shutter from open to close, relative to the frame, in segments spans:

@@ -56,6 +56,7 @@
 #define kUtilityStatGeometryCount "utilityGeometryCount"
 #define kUtilityStatInstanceCount "utilityInstanceCount"
 #define kUtilityStatTriangleCount "utilityTriangleCount"
+#define kUtilityStatPointCount "utilityPointCount"
 #define kUtilityStatTopologyBuilds "utilityTopologyBuilds"
 #define kUtilityStatPointUpdates "utilityPointUpdates"
 #define kUtilityStatColorUpdates "utilityColorUpdates"
@@ -63,7 +64,9 @@
 #define kUtilityStatPrimSyncs "utilityPrimSyncs"
 // The device the last frame rendered on, as a std::string.
 #define kUtilityStatDevice "utilityDevice"
-// Why the last frame did not render on the device asked for, as a std::string; empty when it did.
+// Why the last frame did not render on the device or in the mode asked for, as a std::string; empty when it did.
+#define kUtilityStatFrameWarning "utilityFrameWarning"
+// kUtilityStatFrameWarning and what the prims lack to draw as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatWarning "utilityWarning"
 // What the scene draws other than as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatSceneWarning "utilitySceneWarning"
@@ -136,6 +139,18 @@
 #define kUtilityMotionVectorsDistance "distance"
 #define kUtilityMotionVectorsVelocity "velocity"
 #define kUtilityMotionVectorsNormalized "normalized"
+
+// How points prims draw: Point Shape and Point Blend, TfTokens, each one of the values below it. A Disc faces the
+// origin of the ray that meets it; a Pixel fills the one pixel its centre projects into, for camera rays alone. Opaque
+// points hide what is behind them; Additive ones add their colour to the frame in front of the nearest surface and
+// leave every data AOV to it.
+#define kUtilitySettingPointShape "pointShape"
+#define kUtilityPointShapeDisc "disc"
+#define kUtilityPointShapeSphere "sphere"
+#define kUtilityPointShapePixel "pixel"
+#define kUtilitySettingPointBlend "pointBlend"
+#define kUtilityPointBlendOpaque "opaque"
+#define kUtilityPointBlendAdditive "additive"
 
 // Cryptomatte Depth, an int of at least 1: how many (id, coverage) ranks each pixel of a Cryptomatte level keeps,
 // kWavefrontDefaultCryptomatteDepth by default. The ids past it with the least coverage are dropped.
@@ -382,6 +397,10 @@ public:
 
     // How many delegates exist right now, for the tests' leak checks. MT-safe.
     static int liveCount();
+
+    // For tests only, to reach the delegate an engine made: the most recently constructed one still alive, or
+    // nullptr. It stays valid only while its engine does, which the caller must hold.
+    static UtilityRenderDelegate* lastLive();
 
     // The declared settings, each at the default a delegate holds until one is set.
     static PXR_NS::HdRenderSettingDescriptorList settingDescriptors();

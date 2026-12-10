@@ -155,8 +155,10 @@ UtilityScene::setTopology(GeometryId id,
     }
     Geometry& geometry = it->second.geometry;
 
+    geometry.kind = eGeometryTriangles;
     geometry.points = points;
     geometry.triangles = triangles;
+    geometry.radii = VtFloatArray();
     ++geometry.topologyVersion;
     ++geometry.pointsVersion;
     ++_topologyBuilds;
@@ -175,6 +177,55 @@ UtilityScene::setPoints(GeometryId id,
     }
     it->second.geometry.points = points;
     ++it->second.geometry.pointsVersion;
+    ++_pointUpdates;
+    ++_version;
+}
+
+void
+UtilityScene::setPointTopology(GeometryId id,
+                               const VtVec3fArray& points,
+                               ColorBinding radiusBinding,
+                               const VtFloatArray& radii)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _records.find(id);
+
+    if (!TF_VERIFY(it != _records.end())) {
+        return;
+    }
+    Geometry& geometry = it->second.geometry;
+
+    geometry.kind = eGeometryPoints;
+    geometry.points = points;
+    geometry.triangles = VtVec3iArray();
+    geometry.radiusBinding = radiusBinding;
+    geometry.radii = radii;
+    ++geometry.topologyVersion;
+    ++geometry.pointsVersion;
+    ++_topologyBuilds;
+    ++_version;
+}
+
+void
+UtilityScene::setRadii(GeometryId id,
+                       ColorBinding binding,
+                       const VtFloatArray& radii)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _records.find(id);
+
+    if (!TF_VERIFY(it != _records.end())) {
+        return;
+    }
+    Geometry& geometry = it->second.geometry;
+
+    if (geometry.radiusBinding == binding && geometry.radii == radii) {
+        return;
+    }
+    geometry.radiusBinding = binding;
+    geometry.radii = radii;
+    // The tracers hold the radii beside the points, so they refit for either.
+    ++geometry.pointsVersion;
     ++_pointUpdates;
     ++_version;
 }
@@ -484,6 +535,9 @@ UtilityScene::stats() const
             stats.instanceCount += entry.second.transforms.size();
         }
         stats.triangleCount += entry.second.geometry.triangles.size();
+        if (entry.second.geometry.kind == eGeometryPoints) {
+            stats.pointCount += entry.second.geometry.points.size();
+        }
         if (!entry.second.warning.empty()) {
             stats.warnings.push_back(entry.second.warning);
         }
@@ -676,6 +730,54 @@ UtilityScene::moves(const Snapshot& snapshot)
     return false;
 }
 
+float
+UtilityScene::radiusAt(const Geometry& geometry,
+                       std::size_t step,
+                       std::size_t point)
+{
+    const VtFloatArray& radii = step < geometry.radiusSteps.size() ? geometry.radiusSteps[step] : geometry.radii;
+
+    if (radii.empty()) {
+        return 0.f;
+    }
+    if (geometry.radiusBinding == eColorBindingConstant) {
+        return radii.cdata()[0];
+    }
+
+    return point < radii.size() ? radii.cdata()[point] : 0.f;
+}
+
+bool
+UtilityScene::pointDrawn(const Geometry& geometry,
+                         std::size_t point)
+{
+    const std::size_t steps = std::max<std::size_t>(1, geometry.pointSteps.size());
+
+    for (std::size_t step = 0; step < steps; ++step) {
+        const bool stepped = step < geometry.pointSteps.size() && point < geometry.pointSteps[step].size();
+        const GfVec3f& centre = (stepped ? geometry.pointSteps[step] : geometry.points).cdata()[point];
+        const float radius = radiusAt(geometry, step, point);
+
+        if (!std::isfinite(radius) || radius <= 0.f || !std::isfinite(centre[0]) || !std::isfinite(centre[1]) || !std::isfinite(centre[2])) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+UtilityScene::hasPoints(const Snapshot& snapshot)
+{
+    for (const auto& entry : snapshot.geometries) {
+        if (entry.second.kind == eGeometryPoints && !entry.second.points.empty()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 UtilityScene::Snapshot
 UtilityScene::atShutter(const Snapshot& snapshot,
                         double open,
@@ -746,10 +848,15 @@ UtilityScene::atShutter(const Snapshot& snapshot,
         }
         const bool withNormals = motion.normals.size() == motion.times.size() && geometry.normalBinding == eColorBindingVertex
             && std::all_of(motion.normals.begin(), motion.normals.end(), [&](const VtVec3fArray& n) { return n.size() == geometry.normals.size(); });
+        const bool withRadii = geometry.kind == eGeometryPoints && motion.radii.size() == motion.times.size() && !geometry.radii.empty()
+            && std::all_of(motion.radii.begin(), motion.radii.end(), [&](const VtFloatArray& r) { return r.size() == geometry.radii.size(); });
 
         geometry.pointSteps.resize(static_cast<std::size_t>(steps));
         if (withNormals) {
             geometry.normalSteps.resize(static_cast<std::size_t>(steps));
+        }
+        if (withRadii) {
+            geometry.radiusSteps.resize(static_cast<std::size_t>(steps));
         }
         for (int k = 0; k < steps; ++k) {
             std::size_t index = 0;
@@ -771,6 +878,20 @@ UtilityScene::atShutter(const Snapshot& snapshot,
                 written[i] = a.cdata()[i] + (b.cdata()[i] - a.cdata()[i]) * weight;
             }
             geometry.pointSteps[static_cast<std::size_t>(k)] = points;
+            if (withRadii) {
+                const VtFloatArray& ra = motion.radii[index];
+                const VtFloatArray& rb = motion.radii[next];
+                VtFloatArray radii(ra.size());
+                float* blendedRadii = radii.data();
+
+                for (std::size_t i = 0; i < ra.size(); ++i) {
+                    if (i % kEvaluateChunk == 0 && stopped()) {
+                        return false;
+                    }
+                    blendedRadii[i] = ra.cdata()[i] + (rb.cdata()[i] - ra.cdata()[i]) * weight;
+                }
+                geometry.radiusSteps[static_cast<std::size_t>(k)] = radii;
+            }
             if (!withNormals) {
                 continue;
             }

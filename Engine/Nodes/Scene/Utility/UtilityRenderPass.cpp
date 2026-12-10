@@ -289,6 +289,8 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
         // A miss shows the background in the colour, the lighting lobes and the light groups; the other AOVs keep
         // their clear values.
         bool showsBackground;
+        // What additive points add to each pixel's sample, as many components as the values'; null for none.
+        const float* added;
     };
     std::vector<Plane> planes;
 
@@ -314,6 +316,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
             utilityAovIsInt(aov),
             utilityAovInfo(aov).kind == UtilityAovKind::Filtered,
             aov == UtilityAov::Color || (index < 32 && ((kKernelLightingAovs >> index) & 1u)),
+            aov == UtilityAov::Color ? tile.additiveColor : nullptr,
         });
     }
     if (tile.lightGroups) {
@@ -332,6 +335,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
                 false,
                 true,
                 true,
+                nullptr,
             });
         }
     }
@@ -358,7 +362,8 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
                     if (plane.isInt) {
                         buffer->addSample(x, y, reinterpret_cast<const std::int32_t*>(pixel), weight);
                     } else {
-                        buffer->addSample(x, y, reinterpret_cast<const float*>(pixel), plane.components, weight, plane.filtered);
+                        buffer->addSample(x, y, reinterpret_cast<const float*>(pixel), plane.components, weight, plane.filtered,
+                                          plane.added ? plane.added + index * plane.components : nullptr);
                     }
                 }
             }
@@ -724,6 +729,37 @@ rasterSetting(const VtValue& value)
     throw std::runtime_error("The Utility renderer's render mode must be " kUtilityRenderModeRay " or " kUtilityRenderModeRaster ", not \"" + mode + "\"");
 }
 
+WavefrontPointShape
+pointShapeSetting(const VtValue& value)
+{
+    const std::string shape = value.IsEmpty() ? std::string(kUtilityPointShapeDisc) : deviceSettingText(value);
+
+    if (shape == kUtilityPointShapeDisc) {
+        return WavefrontPointShape::Disc;
+    }
+    if (shape == kUtilityPointShapeSphere) {
+        return WavefrontPointShape::Sphere;
+    }
+    if (shape == kUtilityPointShapePixel) {
+        return WavefrontPointShape::Pixel;
+    }
+    throw std::runtime_error("The Utility renderer's point shape must be " kUtilityPointShapeDisc ", " kUtilityPointShapeSphere " or " kUtilityPointShapePixel ", not \"" + shape + "\"");
+}
+
+WavefrontPointBlend
+pointBlendSetting(const VtValue& value)
+{
+    const std::string blend = value.IsEmpty() ? std::string(kUtilityPointBlendOpaque) : deviceSettingText(value);
+
+    if (blend == kUtilityPointBlendOpaque) {
+        return WavefrontPointBlend::Opaque;
+    }
+    if (blend == kUtilityPointBlendAdditive) {
+        return WavefrontPointBlend::Additive;
+    }
+    throw std::runtime_error("The Utility renderer's point blend must be " kUtilityPointBlendOpaque " or " kUtilityPointBlendAdditive ", not \"" + blend + "\"");
+}
+
 WavefrontMotionVectors
 motionVectorsSetting(const VtValue& value)
 {
@@ -850,7 +886,7 @@ UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && domeCameraVisibility == other.domeCameraVisibility && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
-        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
+        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && pointShape == other.pointShape && pointBlend == other.pointBlend && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -982,6 +1018,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.raster = rasterSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRenderMode)));
     frame.rasterSamples = std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRasterSamples)), kWavefrontDefaultRasterSamples));
     frame.motionVectors = motionVectorsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMotionVectorMode)));
+    frame.pointShape = pointShapeSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingPointShape)));
+    frame.pointBlend = pointBlendSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingPointBlend)));
     frame.cryptomatteDepth = static_cast<std::uint32_t>(std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingCryptomatteDepth)), static_cast<int>(kWavefrontDefaultCryptomatteDepth))));
 
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*GetRenderIndex()->GetRenderDelegate());
@@ -1019,6 +1057,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.raster = frame.raster;
     key.rasterSamples = frame.rasterSamples;
     key.motionVectors = frame.motionVectors;
+    key.pointShape = frame.pointShape;
+    key.pointBlend = frame.pointBlend;
     key.cryptomatteDepth = frame.cryptomatteDepth;
     key.unwrap = unwrap;
     key.deep = deep;
@@ -1257,6 +1297,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
                 _renderParam->logFrameDevice(renderedOn, onCpu ? why : std::string());
             }
+
             _renderParam->setFrameReport(renderedOn, joinedWarnings(warning, rasterWarning));
         } catch (const std::exception& e) {
             failure = e.what();

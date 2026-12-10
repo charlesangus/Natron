@@ -16,8 +16,9 @@ slang_add_kernel(utility_shade_lights ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ShadeL
 slang_add_kernel(utility_resolve_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ResolveHits.slang ENTRY utilityResolveHits CPP)
 slang_add_kernel(utility_cryptomatte ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/Cryptomatte.slang ENTRY utilityCryptomatte CPP)
 slang_add_kernel(utility_deep_bins ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/DeepBins.slang ENTRY utilityDeepBins CPP)
+slang_add_kernel(utility_point_pixels ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/PointPixels.slang ENTRY utilityPointPixels CPP)
 target_link_libraries(NatronEngine PRIVATE utility_raygen utility_raygen_uv utility_shade_surface utility_shade_lights utility_resolve_hits
-                      utility_cryptomatte utility_deep_bins)
+                      utility_cryptomatte utility_deep_bins utility_point_pixels)
 
 # Ray queries have no CPU target, so these kernels are SPIR-V only. Slang would add the capability on its own,
 # with a warning that the profile was upgraded.
@@ -26,7 +27,11 @@ if(NATRON_GPU)
                      FLAGS -capability spvRayQueryKHR)
     slang_add_kernel(utility_occluded ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/Intersect.slang ENTRY utilityOccluded
                      FLAGS -capability spvRayQueryKHR)
-    target_link_libraries(NatronEngine PRIVATE utility_intersect utility_occluded)
+    slang_add_kernel(utility_accumulate_points ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/AccumulatePoints.slang ENTRY utilityAccumulatePoints
+                     FLAGS -capability spvRayQueryKHR)
+    slang_add_kernel(utility_intersect_points ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/IntersectPoints.slang ENTRY utilityIntersectPoints
+                     FLAGS -capability spvRayQueryKHR)
+    target_link_libraries(NatronEngine PRIVATE utility_intersect utility_occluded utility_accumulate_points utility_intersect_points)
     # The film of a GPU frame stays on the device; these run only there.
     slang_add_kernel(utility_film_clear ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmClear.slang ENTRY utilityFilmClear)
     slang_add_kernel(utility_film_scatter ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmScatter.slang ENTRY utilityFilmScatter)
@@ -44,6 +49,12 @@ if(NATRON_GPU)
     slang_add_raster(utility_raster_cutout ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterCutout.slang
                      VERTEX cutoutVertex FRAGMENT cutoutFragment)
     target_link_libraries(NatronEngine PRIVATE utility_raster_cutout)
+    # Disc and Pixel points, into the visibility buffer or, when they add up, into a colour of their own.
+    slang_add_raster(utility_raster_points ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterPoints.slang
+                     VERTEX rasterPointsVertex FRAGMENT rasterPointsFragment)
+    slang_add_raster(utility_raster_points_additive ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterPointsAdditive.slang
+                     VERTEX additivePointsVertex FRAGMENT additivePointsFragment)
+    target_link_libraries(NatronEngine PRIVATE utility_raster_points utility_raster_points_additive)
     # Rebuilds a raster pass's hits from its visibility buffer; device addresses keep it off the CPU.
     slang_add_kernel(utility_raster_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterHits.slang ENTRY utilityRasterHits)
     target_link_libraries(NatronEngine PRIVATE utility_raster_hits)

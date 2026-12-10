@@ -28,10 +28,16 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+
+#include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec3f.h>
 
 #include "Global/Macros.h"
 
@@ -91,14 +97,16 @@ public:
     struct HitBatch {
         // Infinity on a miss.
         float* t = nullptr;
-        // Position on the triangle: (1 - u - v) * corner0 + u * corner1 + v * corner2.
+        // On a triangle, the position on it: (1 - u - v) * corner0 + u * corner1 + v * corner2. On a point, its
+        // object-space unit normal as encodePointNormal() packs it: from the centre to the hit on a sphere, and
+        // towards the ray's origin, which it faces, on a disc.
         float* u = nullptr;
         float* v = nullptr;
         // The geometry's position among the snapshot's geometries, in map order.
         std::uint32_t* geometry = nullptr;
         // The index into the snapshot's instances.
         std::uint32_t* instance = nullptr;
-        // The index of the triangle in Geometry::triangles.
+        // The index of the triangle in Geometry::triangles, or of the point in a points geometry's points.
         std::uint32_t* primitive = nullptr;
     };
 
@@ -129,7 +137,71 @@ public:
         std::string message;
     };
 
+    // What a points geometry traces as. Pixel points are drawn by projecting them, so no ray meets them.
+    enum class PointShape {
+        Disc,
+        Sphere,
+        Pixel,
+    };
+
+    // Called for each point a ray of accumulatePoints() passes through, once per point, with the nearest t it meets
+    // the point at.
+    typedef std::function<void(std::size_t ray, std::uint32_t geometry, std::uint32_t instance, std::uint32_t point, float t)> PointVisitor;
+
     virtual ~Tracer() { }
+
+    /**
+     * @brief A unit normal packed into two floats, each in [-1, 1], by the octahedral mapping the shading
+     * kernels unpack (Surface.slang's pointNormal()). A point's hit carries its normal this way, so that the
+     * kernels need not know the shape it was traced as.
+     **/
+    static PXR_NS::GfVec2f encodePointNormal(const PXR_NS::GfVec3f& normal)
+    {
+        const float sum = std::fabs(normal[0]) + std::fabs(normal[1]) + std::fabs(normal[2]);
+        PXR_NS::GfVec2f packed = sum > 0.f ? PXR_NS::GfVec2f(normal[0] / sum, normal[1] / sum) : PXR_NS::GfVec2f(0.f, 0.f);
+
+        if (normal[2] < 0.f) {
+            const PXR_NS::GfVec2f folded((1.f - std::fabs(packed[1])) * (packed[0] >= 0.f ? 1.f : -1.f),
+                                         (1.f - std::fabs(packed[0])) * (packed[1] >= 0.f ? 1.f : -1.f));
+
+            packed = folded;
+        }
+
+        return packed;
+    }
+
+    static PXR_NS::GfVec3f decodePointNormal(float u,
+                                             float v)
+    {
+        PXR_NS::GfVec3f normal(u, v, 1.f - std::fabs(u) - std::fabs(v));
+        const float fold = std::max(-normal[2], 0.f);
+
+        normal[0] += normal[0] >= 0.f ? -fold : fold;
+        normal[1] += normal[1] >= 0.f ? -fold : fold;
+
+        return normal.GetNormalized();
+    }
+
+    /**
+     * @brief How the next update() builds points geometries: as shape, and, when additive, apart from
+     * the rest, so that intersect() and occluded() never meet them and accumulatePoints() alone does.
+     * Pixel points are never traced. A tracer that draws no points ignores it.
+     **/
+    virtual void setPointMode(PointShape /*shape*/,
+                              bool /*additive*/)
+    {
+    }
+
+    /**
+     * @brief Calls visit for every additive point each ray passes through between its tMin and tMax, from
+     * the calling thread, in the order of the rays and, along each, of the instances and points, so that a sum
+     * over the visits does not depend on the acceleration structure. Nothing when the last setPointMode() was not additive, or
+     * the tracer draws no points.
+     **/
+    virtual void accumulatePoints(const RayBatch& /*rays*/,
+                                  const PointVisitor& /*visit*/) const
+    {
+    }
 
     /**
      * @brief Brings the acceleration structures up to the snapshot, doing nothing for a version they

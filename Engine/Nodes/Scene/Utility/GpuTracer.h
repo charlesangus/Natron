@@ -99,6 +99,8 @@ public:
     virtual void occluded(const RayBatch& rays,
                           std::uint8_t* blocked,
                           const OcclusionFilter* filter = nullptr) const OVERRIDE;
+    virtual void setPointMode(PointShape shape,
+                              bool additive) OVERRIDE;
     virtual Stats stats() const OVERRIDE;
     virtual Outcome status() const OVERRIDE;
 
@@ -136,6 +138,30 @@ public:
                                           std::uint32_t maskOffset) const;
 
     /**
+     * @brief Records the sum of the additive points each ray of recordIntersect() passes through in front of its
+     * hit in hitValues, into sums: per ray, as a float4, their colours times their opacities and their opacities.
+     * tableAddresses holds the addresses of the frame's tables, which the colours are read from. Zeros unless the
+     * last setPointMode() was additive.
+     **/
+    gpu::GpuStatus recordAccumulatePoints(gpu::GpuRecordContext& ctx,
+                                          const gpu::GpuBuffer& rays,
+                                          std::uint32_t count,
+                                          const gpu::GpuBuffer& hitValues,
+                                          const gpu::GpuBuffer& tableAddresses,
+                                          const gpu::GpuBuffer& sums) const;
+
+    /**
+     * @brief Records the closest hit of each ray of recordIntersect() on the points in front of the one hitValues
+     * and hitIds already hold, which are left alone for a ray that meets no such point. Nothing is hit when the last
+     * update() traced no points, as updateForRaster() never does, or the last setPointMode() was additive or Pixel.
+     **/
+    gpu::GpuStatus recordIntersectPoints(gpu::GpuRecordContext& ctx,
+                                         const gpu::GpuBuffer& rays,
+                                         std::uint32_t count,
+                                         const gpu::GpuBuffer& hitValues,
+                                         const gpu::GpuBuffer& hitIds) const;
+
+    /**
      * @brief One drawn geometry of a RasterScene. points and indices are the very buffers its triangle
      * structure was built from, read through their device addresses: pointSteps steps of pointCount points
      * (three floats each, one after another), above one step only for a deforming geometry, and three uint32
@@ -152,6 +178,13 @@ public:
         std::uint32_t instanceCount = 0;
     };
 
+    // One points geometry of a RasterScene, with its instances, whose rows of transforms are unset.
+    struct RasterPoints {
+        std::uint32_t pointCount = 0;
+        std::uint32_t firstInstance = 0;
+        std::uint32_t instanceCount = 0;
+    };
+
     /**
      * @brief The last update's scene as a raster pass draws it, grouped by geometry. Only the instance tables
      * are new; the points and triangles are the tracer's own. instances holds two uint32 per drawn instance:
@@ -161,14 +194,16 @@ public:
      * as UtilityTypes.slang's stepAtTime() reads them. commands holds one VkDrawIndexedIndirectCommand per
      * geometry, drawing its triangles for its instances. hitTables holds what rebuilds a hit from a drawn
      * placement and triangle, in rows of four uint32: a header holding the device address of transforms, low word
-     * first; then one row per placement of the snapshot, holding the dense geometry index a hit reports, the first
+     * first, and the points' shape; then one row per placement of the snapshot, holding the dense geometry index a hit reports, the first
      * row of the placement's transform and the row of its geometry's record, all kNoHit for a placement that is
-     * not drawn; then two rows per drawn geometry, the device addresses of its points and of its indices, then its
+     * not drawn and the last two kNoHit for points; then two rows per drawn geometry, the device addresses of its points and of its indices, then its
      * point count and point steps. All four are read through device addresses or as an indirect buffer, and live
-     * as long as the scene the shared pointer holds.
+     * as long as the scene the shared pointer holds. points are those of the last setPointMode()'s shape, none for
+     * spheres, which are traced.
      **/
     struct RasterScene {
         std::vector<RasterGeometry> geometries;
+        std::vector<RasterPoints> points;
         const gpu::GpuBuffer* instances = nullptr;
         const gpu::GpuBuffer* transforms = nullptr;
         const gpu::GpuBuffer* commands = nullptr;
@@ -195,7 +230,10 @@ public:
         // When not empty, what RasterCutout.slang binds, in its binding order, so that a texel where a surface has
         // a hole is left to the surface behind it rather than drawn.
         std::span<const gpu::GpuBuffer* const> cutoutBuffers;
-        // The window pixel of the attachment's first texel, which the cutout test's camera rays go through.
+        // When not empty, what RasterPoints.slang or, for recordAdditivePoints(), RasterPointsAdditive.slang binds,
+        // in its binding order, so that the points are drawn.
+        std::span<const gpu::GpuBuffer* const> pointBuffers;
+        // The window pixel of the attachment's first texel, which the camera rays of the cutouts and points go through.
         int origin[2] = { 0, 0 };
     };
 
@@ -208,6 +246,15 @@ public:
      **/
     gpu::GpuStatus recordVisibility(gpu::GpuRecordContext& ctx,
                                     const VisibilityPass& pass) const;
+
+    /**
+     * @brief Records into the raster pass open on ctx, a raster context's with an R32G32B32A32_SFLOAT colour
+     * attachment and no depth, the sum of the Disc or Pixel points each texel's camera ray meets in front of the
+     * hits among pass.pointBuffers: their colours times their opacities, and their opacities. As recordVisibility()
+     * otherwise.
+     **/
+    gpu::GpuStatus recordAdditivePoints(gpu::GpuRecordContext& ctx,
+                                        const VisibilityPass& pass) const;
 
     // Lowers the instances one top-level structure takes, so that tests split small scenes. Never raises it.
     void limitInstancesPerStructure(std::size_t count);

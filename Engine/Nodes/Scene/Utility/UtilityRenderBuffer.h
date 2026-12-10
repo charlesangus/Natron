@@ -523,14 +523,16 @@ public:
      * @brief Adds a sample of weight to a pixel; null components is a miss, which counts as the last
      * clear() value. Filtered, the pixel is the weighted mean of its samples since that clear();
      * otherwise it is the value of the heaviest of them, as a mean of depths or ids would be a value
-     * no surface has. One outside the buffer is ignored. MT-safe for distinct pixels.
+     * no surface has. added, when not null, holds count components to add to a filtered sample, a miss
+     * included. A sample outside the buffer is ignored. MT-safe for distinct pixels.
      **/
     void addSample(unsigned int x,
                    unsigned int y,
                    const float* components,
                    std::size_t count,
                    float weight,
-                   bool filtered);
+                   bool filtered,
+                   const float* added = nullptr);
     void addSample(unsigned int x,
                    unsigned int y,
                    const std::int32_t* value,
@@ -593,7 +595,8 @@ public:
     /**
      * @brief Records into context the adding of a batch's colours, for the rays of the width x
      * height pixels from (x, y), to their pixels with the rays' filter weights, as addSample() does;
-     * a miss adds the clear value or, with background, the batch's colour. hitIds and color are laid
+     * a miss adds the clear value or, with background, the batch's colour. additive, four
+     * floats a ray, adds to every sample. hitIds and color are laid
      * out as the shading kernel reads and writes them, weights as the ray generation writes them.
      * After beginDeviceFrame() only.
      **/
@@ -612,7 +615,8 @@ public:
                                      int y,
                                      int width,
                                      int height,
-                                     bool background = false);
+                                     bool background = false,
+                                     const gpu::GpuBuffer* additive = nullptr);
 
     /**
      * @brief As recordDeviceBatch(), for a batch whose samples record() accumulates itself: it records into

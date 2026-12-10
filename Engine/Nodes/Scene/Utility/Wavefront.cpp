@@ -32,14 +32,19 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
+#include <pxr/base/gf/math.h>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3i.h>
+#include <pxr/base/gf/vec4d.h>
+#include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/stringUtils.h>
 
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
@@ -103,6 +108,31 @@ valuesFitBinding(UtilityScene::ColorBinding binding,
     }
 
     return false;
+}
+
+// Whether count values cover what the binding will index them with on the geometry. A points geometry's
+// values are one for all its points or one per point.
+bool
+valuesFitGeometry(const UtilityScene::Geometry& geometry,
+                  UtilityScene::ColorBinding binding,
+                  std::size_t count)
+{
+    if (geometry.kind != UtilityScene::eGeometryPoints) {
+        return valuesFitBinding(binding, count, geometry.triangles);
+    }
+
+    return binding == UtilityScene::eColorBindingConstant ? count >= 1 : binding == UtilityScene::eColorBindingVertex && count >= geometry.points.size();
+}
+
+// The binding the kernels index a geometry's values by: a point is its own primitive, so a value per
+// point is a value per primitive to them.
+std::uint32_t
+kernelBinding(const UtilityScene::Geometry& geometry,
+              UtilityScene::ColorBinding binding)
+{
+    const bool perPoint = geometry.kind == UtilityScene::eGeometryPoints && binding == UtilityScene::eColorBindingVertex;
+
+    return static_cast<std::uint32_t>(perPoint ? UtilityScene::eColorBindingTriangle : binding);
 }
 
 void
@@ -1008,13 +1038,14 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         }
 
         const UtilityScene::Geometry& geometry = entry.second;
-        const bool fits = valuesFitBinding(geometry.colorBinding, geometry.colors.size(), geometry.triangles);
-        const bool stFits = geometry.hasSt && valuesFitBinding(geometry.stBinding, geometry.st.size(), geometry.triangles);
+        const bool isPoints = geometry.kind == UtilityScene::eGeometryPoints;
+        const bool fits = valuesFitGeometry(geometry, geometry.colorBinding, geometry.colors.size());
+        const bool stFits = !isPoints && geometry.hasSt && valuesFitBinding(geometry.stBinding, geometry.st.size(), geometry.triangles);
         const std::uint32_t colorCount = fits ? static_cast<std::uint32_t>(geometry.colors.size()) : 1;
         const std::uint32_t stCount = stFits ? static_cast<std::uint32_t>(geometry.st.size()) : 0;
-        const bool normalsFit = !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
+        const bool normalsFit = !isPoints && !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
         const std::uint32_t normalCount = normalsFit ? static_cast<std::uint32_t>(geometry.normals.size()) : 0;
-        const bool primvarFits = geometry.hasAovPrimvar && !geometry.aovPrimvar.empty() && valuesFitBinding(geometry.aovPrimvarBinding, geometry.aovPrimvar.size(), geometry.triangles);
+        const bool primvarFits = geometry.hasAovPrimvar && !geometry.aovPrimvar.empty() && valuesFitGeometry(geometry, geometry.aovPrimvarBinding, geometry.aovPrimvar.size());
         const std::uint32_t primvarCount = primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvar.size()) : 0;
         const std::uint32_t triangleCount = static_cast<std::uint32_t>(geometry.triangles.size());
         const std::uint32_t pointCount = static_cast<std::uint32_t>(geometry.points.size());
@@ -1023,7 +1054,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         const auto material = geometry.materialId.IsEmpty() ? _materialIndices.end() : _materialIndices.find(geometry.materialId);
         const KernelGeometryRecord record {
             colorOffset,
-            static_cast<std::uint32_t>(fits ? geometry.colorBinding : UtilityScene::eColorBindingConstant)
+            (fits ? kernelBinding(geometry, geometry.colorBinding) : static_cast<std::uint32_t>(UtilityScene::eColorBindingConstant))
                 | (geometry.hasDisplayColor ? 0u : kKernelColorNoDisplayColor)
                 | (geometry.hasDisplayOpacity ? 0u : kKernelColorNoDisplayOpacity),
             geometry.primId,
@@ -1039,11 +1070,11 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             normalSteps,
             normalCount,
             primvarOffset,
-            primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvarBinding) : kKernelPrimvarBindingNone,
+            primvarFits ? kernelBinding(geometry, geometry.aovPrimvarBinding) : kKernelPrimvarBindingNone,
             geometry.cryptoObject,
             geometry.cryptoMaterial,
             geometry.cryptoAsset,
-            0u,
+            isPoints ? kKernelGeometryPoints : kKernelGeometryTriangles,
         };
 
         _geometries.push_back(record);
@@ -1070,7 +1101,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             }
 
             for (std::uint32_t step = 0; step < pointSteps; ++step) {
-                const GfVec3f* points = geometry.pointSteps.empty() ? geometry.points.cdata() : geometry.pointSteps[step].cdata();
+                const GfVec3f* centres = geometry.pointSteps.empty() ? geometry.points.cdata() : geometry.pointSteps[step].cdata();
 
                 for (std::size_t first = 0; first < pointCount; first += kCopyChunk) {
                     if (stop && stop->load(std::memory_order_relaxed)) {
@@ -1080,7 +1111,9 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
                     const std::size_t last = std::min<std::size_t>(first + kCopyChunk, pointCount);
 
                     for (std::size_t p = first; p < last; ++p) {
-                        _points.push_back(GfVec4f(points[p][0], points[p][1], points[p][2], 1.f));
+                        const float drawnRadius = isPoints && UtilityScene::pointDrawn(geometry, p) ? UtilityScene::radiusAt(geometry, step, p) : 0.f;
+
+                        _points.push_back(GfVec4f(centres[p][0], centres[p][1], centres[p][2], isPoints ? drawnRadius : 1.f));
                     }
                 }
             }
@@ -2110,6 +2143,404 @@ WavefrontExecutor::renderPasses(const UtilityScene::Snapshot& snapshot,
     return true;
 }
 
+namespace {
+// The most cells each stretch of a point's path may list it in on average before the cells grow.
+const std::uint64_t kCellsPerStretch = 32;
+
+// The cells of WavefrontPointPixels over a window.
+struct PointCells {
+    double width;
+    double height;
+    int shift;
+    std::uint32_t columns;
+    std::uint32_t rows;
+
+    PointCells(const WavefrontRect& window,
+               int cellShift)
+        : width(window.width)
+        , height(window.height)
+        , shift(cellShift)
+        , columns((static_cast<std::uint32_t>(window.width - 1) >> cellShift) + 1)
+        , rows((static_cast<std::uint32_t>(window.height - 1) >> cellShift) + 1)
+    {
+    }
+
+    std::size_t count() const { return static_cast<std::size_t>(columns) * rows; }
+};
+
+// A stretch of a point's path within the window, widened by how far the kernel's single-precision
+// interpolation may stray from it.
+struct PointStretch {
+    GfVec2d from;
+    GfVec2d to;
+    GfVec2d pad;
+};
+
+/**
+ * @brief The stretch between two places, in pixels from the window's corner; false when it misses the window, or
+ * when either end is behind the camera. reach is how far from zero their coordinates lie in the frame's pixels.
+ **/
+bool
+clipStretch(const PointCells& cells,
+            const GfVec2d& from,
+            const GfVec2d& to,
+            const GfVec2d& reach,
+            PointStretch* stretch)
+{
+    if (!std::isfinite(from[0]) || !std::isfinite(from[1]) || !std::isfinite(to[0]) || !std::isfinite(to[1])) {
+        return false;
+    }
+
+    const double size[2] = { cells.width, cells.height };
+    double start = 0.;
+    double end = 1.;
+
+    for (int axis = 0; axis < 2; ++axis) {
+        const double pad = 4. * std::numeric_limits<float>::epsilon() * reach[axis] + 1e-3;
+        const double travel = to[axis] - from[axis];
+        const double low = -pad - from[axis];
+        const double high = size[axis] + pad - from[axis];
+
+        stretch->pad[axis] = pad;
+        if (travel == 0.) {
+            if (low > 0. || high < 0.) {
+                return false;
+            }
+        } else {
+            start = std::max(start, (travel > 0. ? low : high) / travel);
+            end = std::min(end, (travel > 0. ? high : low) / travel);
+        }
+    }
+    if (start > end) {
+        return false;
+    }
+    stretch->from = from + (to - from) * start;
+    stretch->to = from + (to - from) * end;
+
+    return true;
+}
+
+// Calls visit(stretch) on each stretch within the window of a path of steps places, until it returns false.
+template <typename Visit>
+void
+forEachStretch(const PointCells& cells,
+               const WavefrontRect& window,
+               const float* screen,
+               std::uint32_t steps,
+               Visit&& visit)
+{
+    const GfVec2d corner(window.x, window.y);
+
+    for (std::uint32_t k = 0; k + 1 < steps; ++k) {
+        const GfVec2d from(screen[2 * k], screen[2 * k + 1]);
+        const GfVec2d to(screen[2 * k + 2], screen[2 * k + 3]);
+        const GfVec2d reach(std::max(std::abs(from[0]), std::abs(to[0])), std::max(std::abs(from[1]), std::abs(to[1])));
+        PointStretch stretch;
+
+        if (clipStretch(cells, from - corner, to - corner, reach, &stretch) && !visit(stretch)) {
+            return;
+        }
+    }
+}
+
+// Whether a place lies in the window, as its pixel: exactly, as the kernel takes a still point's.
+bool
+pixelOf(const WavefrontRect& window,
+        const float* screen,
+        std::uint32_t* column,
+        std::uint32_t* row)
+{
+    const double x = std::floor(static_cast<double>(screen[0])) - window.x;
+    const double y = std::floor(static_cast<double>(screen[1])) - window.y;
+
+    if (!(x >= 0. && y >= 0. && x < window.width && y < window.height)) {
+        return false;
+    }
+    *column = static_cast<std::uint32_t>(x);
+    *row = static_cast<std::uint32_t>(y);
+
+    return true;
+}
+
+// Calls visit(cell) on each cell a path of steps places crosses, some more than once, until it returns false.
+template <typename Visit>
+void
+forEachCell(const PointCells& cells,
+            const WavefrontRect& window,
+            const float* screen,
+            std::uint32_t steps,
+            Visit&& visit)
+{
+    if (steps == 1) {
+        std::uint32_t column;
+        std::uint32_t row;
+
+        if (pixelOf(window, screen, &column, &row)) {
+            visit(static_cast<std::size_t>(row >> cells.shift) * cells.columns + (column >> cells.shift));
+        }
+
+        return;
+    }
+
+    const double size = static_cast<double>(1u << cells.shift);
+    const auto cellOf = [size](double at, std::uint32_t count) {
+        return static_cast<std::uint32_t>(std::clamp(std::floor(at / size), 0., static_cast<double>(count - 1)));
+    };
+
+    forEachStretch(cells, window, screen, steps, [&](const PointStretch& stretch) {
+        const GfVec2d travel = stretch.to - stretch.from;
+        const std::uint32_t firstRow = cellOf(std::min(stretch.from[1], stretch.to[1]) - stretch.pad[1], cells.rows);
+        const std::uint32_t lastRow = cellOf(std::max(stretch.from[1], stretch.to[1]) + stretch.pad[1], cells.rows);
+
+        for (std::uint32_t row = firstRow; row <= lastRow; ++row) {
+            double start = 0.;
+            double end = 1.;
+
+            if (travel[1] != 0.) {
+                const double low = (row * size - stretch.pad[1] - stretch.from[1]) / travel[1];
+                const double high = ((row + 1) * size + stretch.pad[1] - stretch.from[1]) / travel[1];
+
+                start = std::clamp(std::min(low, high), 0., 1.);
+                end = std::clamp(std::max(low, high), 0., 1.);
+            }
+
+            const double x0 = stretch.from[0] + travel[0] * start;
+            const double x1 = stretch.from[0] + travel[0] * end;
+            const std::uint32_t lastColumn = cellOf(std::max(x0, x1) + stretch.pad[0], cells.columns);
+
+            for (std::uint32_t column = cellOf(std::min(x0, x1) - stretch.pad[0], cells.columns); column <= lastColumn; ++column) {
+                if (!visit(static_cast<std::size_t>(row) * cells.columns + column)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    });
+}
+
+// Lists the candidates of bins in its cells; false when stop ended it.
+bool
+binPointPixels(WavefrontPointPixels& bins,
+               const std::atomic<bool>& stop)
+{
+    const std::size_t candidateCount = bins.candidates.size() / 4;
+    const std::uint64_t most = std::min<std::uint64_t>(std::numeric_limits<std::uint32_t>::max(),
+                                                       static_cast<std::uint64_t>(candidateCount) * std::max(1u, bins.steps - 1) * kCellsPerStretch);
+    // The last candidate to have visited each cell, plus one: additive points would add up twice in a cell
+    // that listed them twice.
+    std::vector<std::uint32_t> visitor;
+    const auto visitAll = [&](const PointCells& cells, auto&& list) {
+        std::size_t work = 0;
+
+        visitor.assign(cells.count(), 0u);
+        for (std::size_t c = 0; c < candidateCount; ++c) {
+            bool going = true;
+
+            forEachCell(cells, bins.window, bins.screens.data() + 2 * static_cast<std::size_t>(bins.candidates[4 * c + 3]), bins.steps, [&](std::size_t cell) {
+                ++work;
+                if (visitor[cell] != c + 1) {
+                    visitor[cell] = static_cast<std::uint32_t>(c + 1);
+                    going = list(cell, static_cast<std::uint32_t>(c));
+                }
+
+                return going;
+            });
+            if (!going) {
+                return true;
+            }
+            if (++work >= kCopyChunk) {
+                work = 0;
+                if (stop.load(std::memory_order_relaxed)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    };
+
+    for (int shift = 0;; ++shift) {
+        const PointCells cells(bins.window, shift);
+        std::uint64_t total = 0;
+
+        // The cell's count sits two places past it, so that summing leaves each cell's start one place past
+        // it, and filling, which moves the starts on, leaves it in place.
+        bins.pixelOffsets.assign(cells.count() + 2, 0u);
+        if (!visitAll(cells, [&](std::size_t cell, std::uint32_t) {
+                ++bins.pixelOffsets[cell + 2];
+
+                return ++total <= most || cells.count() == 1;
+            })) {
+            return false;
+        }
+        if (total > most && cells.count() > 1) {
+            continue;
+        }
+        bins.cellShift = static_cast<std::uint32_t>(shift);
+        for (std::size_t cell = 2; cell < bins.pixelOffsets.size(); ++cell) {
+            bins.pixelOffsets[cell] += bins.pixelOffsets[cell - 1];
+        }
+        bins.pixelCandidates.resize(static_cast<std::size_t>(total));
+        if (!visitAll(cells, [&](std::size_t cell, std::uint32_t candidate) {
+                bins.pixelCandidates[bins.pixelOffsets[cell + 1]++] = candidate;
+
+                return true;
+            })) {
+            return false;
+        }
+        bins.pixelOffsets.pop_back();
+
+        return true;
+    }
+}
+
+// Fills bins with the candidates of the frame's window; false when stop ended it.
+bool
+placePointPixels(const UtilityScene::Snapshot& snapshot,
+                 const std::vector<GfMatrix4d>& toNdc,
+                 const std::atomic<bool>& stop,
+                 WavefrontPointPixels& bins)
+{
+    const WavefrontRect& window = bins.window;
+    const std::uint32_t steps = bins.steps;
+    const PointCells pixels(window, 0);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const auto shutterAt = [steps](std::uint32_t k) {
+        return steps > 1 ? static_cast<double>(k) / (steps - 1) : 0.5;
+    };
+    std::map<UtilityScene::GeometryId, std::uint32_t> pointGeometries;
+    std::uint32_t geometryIndex = 0;
+    std::vector<float> screen(2 * static_cast<std::size_t>(steps));
+
+    for (const auto& entry : snapshot.geometries) {
+        if (entry.second.kind == UtilityScene::eGeometryPoints && !entry.second.points.empty()) {
+            pointGeometries[entry.first] = geometryIndex;
+        }
+        ++geometryIndex;
+    }
+    for (std::size_t i = 0; i < snapshot.instances.size(); ++i) {
+        const UtilityScene::Instance& instance = snapshot.instances[i];
+        const auto found = pointGeometries.find(instance.geometry);
+
+        if (found == pointGeometries.end()) {
+            continue;
+        }
+
+        const UtilityScene::Geometry& geometry = snapshot.geometries.at(instance.geometry);
+        std::vector<GfMatrix4d> placed;
+
+        placed.reserve(steps);
+        for (std::uint32_t k = 0; k < steps; ++k) {
+            placed.push_back(UtilityScene::transformAt(instance, shutterAt(k)) * toNdc[k]);
+        }
+        for (std::size_t p = 0; p < geometry.points.size(); ++p) {
+            if (p % kCopyChunk == 0 && stop.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            for (std::uint32_t k = 0; k < steps; ++k) {
+                GfVec3f centre = geometry.points.cdata()[p];
+
+                if (!geometry.pointSteps.empty()) {
+                    int span = 0;
+                    double fraction = 0.;
+
+                    UtilityScene::stepAt(shutterAt(k), static_cast<int>(geometry.pointSteps.size()), &span, &fraction);
+
+                    const VtVec3fArray& from = geometry.pointSteps[static_cast<std::size_t>(span)];
+                    const VtVec3fArray& to = geometry.pointSteps[std::min(static_cast<std::size_t>(span) + 1, geometry.pointSteps.size() - 1)];
+
+                    centre = GfLerp(static_cast<float>(fraction), from.cdata()[p], to.cdata()[p]);
+                }
+
+                const GfVec4d clip = GfVec4d(centre[0], centre[1], centre[2], 1.) * placed[k];
+                const bool ahead = clip[3] > 0. && std::isfinite(clip[0]) && std::isfinite(clip[1]);
+
+                screen[2 * k] = ahead ? static_cast<float>(window.x + (clip[0] / clip[3] + 1.) * 0.5 * window.width) : nan;
+                screen[2 * k + 1] = ahead ? static_cast<float>(window.y + (clip[1] / clip[3] + 1.) * 0.5 * window.height) : nan;
+            }
+
+            bool shows = false;
+
+            if (steps == 1) {
+                std::uint32_t column;
+                std::uint32_t row;
+
+                shows = pixelOf(window, screen.data(), &column, &row);
+            } else {
+                forEachStretch(pixels, window, screen.data(), steps, [&shows](const PointStretch&) {
+                    shows = true;
+
+                    return false;
+                });
+            }
+            if (!shows) {
+                continue;
+            }
+
+            const std::size_t screenOffset = bins.screens.size() / 2;
+
+            if (screenOffset > std::numeric_limits<std::uint32_t>::max()) {
+                throw std::length_error("too many points");
+            }
+            bins.screens.insert(bins.screens.end(), screen.begin(), screen.end());
+            bins.candidates.insert(bins.candidates.end(), { found->second, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(p), static_cast<std::uint32_t>(screenOffset) });
+        }
+    }
+
+    return true;
+}
+} // namespace
+
+WavefrontPointPixelsConstPtr
+wavefrontPointPixels(const UtilityScene::Snapshot& snapshot,
+                     const WavefrontFrame& frame,
+                     const WavefrontMotion& motion,
+                     const std::atomic<bool>& stop,
+                     bool* stopped)
+{
+    *stopped = false;
+    if (frame.window.width <= 0 || frame.window.height <= 0 || !UtilityScene::hasPoints(snapshot)) {
+        return WavefrontPointPixelsConstPtr();
+    }
+
+    const std::uint32_t steps = motion.isOpen() ? static_cast<std::uint32_t>(std::max(1, motion.segments) + 1) : 1u;
+    std::vector<GfMatrix4d> toNdc;
+
+    toNdc.reserve(steps);
+    for (std::uint32_t k = 0; k < steps; ++k) {
+        const double at = steps > 1 ? static_cast<double>(k) / (steps - 1) : 0.5;
+        const WavefrontFrame camera = steps > 1 ? wavefrontFrameAt(frame, motion, motion.open + (motion.close - motion.open) * at) : frame;
+
+        toNdc.push_back(camera.worldToView * camera.projection);
+    }
+
+    std::shared_ptr<WavefrontPointPixels> bins(new WavefrontPointPixels);
+
+    bins->window = frame.window;
+    bins->steps = steps;
+    try {
+        if (!placePointPixels(snapshot, toNdc, stop, *bins) || (!bins->candidates.empty() && !binPointPixels(*bins, stop))) {
+            *stopped = true;
+
+            return WavefrontPointPixelsConstPtr();
+        }
+    } catch (const std::bad_alloc&) {
+        TF_WARN("The scene's points do not fit in memory, so they are not drawn.");
+
+        return WavefrontPointPixelsConstPtr();
+    } catch (const std::length_error&) {
+        TF_WARN("The scene has more points than can be drawn as pixels, so they are not drawn.");
+
+        return WavefrontPointPixelsConstPtr();
+    }
+    if (bins->candidates.empty()) {
+        return WavefrontPointPixelsConstPtr();
+    }
+
+    return bins;
+}
+
 bool
 wavefrontDrawSamples(WavefrontExecutor& executor,
                      const UtilityScene::Snapshot& snapshot,
@@ -2186,6 +2617,14 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
         const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
 
         drawn.cameraSteps = wavefrontCameraSteps(frame, motion);
+        if (frame.mapping == WavefrontMapping::Camera && frame.pointShape == WavefrontPointShape::Pixel) {
+            bool stopped = false;
+
+            drawn.pointPixels = wavefrontPointPixels(scene, frame, motion, stop, &stopped);
+            if (stopped) {
+                return false;
+            }
+        }
     }
     if (!passes.frameAt) {
         passes.count = std::max(1, frame.sampling.samplesPerPixel());

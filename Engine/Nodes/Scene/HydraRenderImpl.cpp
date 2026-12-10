@@ -1129,6 +1129,8 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingRefractionDepth,
         kUtilitySettingMaxCutouts,
         kUtilitySettingMotionVectorMode,
+        kUtilitySettingPointShape,
+        kUtilitySettingPointBlend,
         kUtilitySettingCryptomatteDepth,
         kUtilitySettingDeepMergeDistance,
         kUtilitySettingDeepMaxSamples,
@@ -3571,21 +3573,21 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         if (renderer == kRenderDelegateUtilityId) {
             const VtDictionary utilityStats = engine->GetRenderStats();
             const VtDictionary::const_iterator device = utilityStats.find(kUtilityStatDevice);
-            const VtDictionary::const_iterator fallback = utilityStats.find(kUtilityStatWarning);
+            const VtDictionary::const_iterator warning = utilityStats.find(kUtilityStatWarning);
             if ((device != utilityStats.end()) && device->second.IsHolding<std::string>()) {
                 entry.device = device->second.UncheckedGet<std::string>();
             }
 #ifdef NATRON_HAVE_GPU
             if (entry.device.rfind("GPU", 0) == 0) {
                 forgetDeviceFallback(request.owner);
-            } else if ((fallback != utilityStats.end()) && fallback->second.IsHolding<std::string>() && !fallback->second.UncheckedGet<std::string>().empty()) {
+            } else if (!VtDictionaryGet<std::string>(utilityStats, kUtilityStatFrameWarning, VtDefault = std::string()).empty()) {
                 // A frame the scheduler took off the GPU before the delegate saw it, for want of room for the
                 // output, renders here, so the delegate's own fallback is only ever reported on this path.
                 rememberDeviceFallback(request.owner, request.settings);
             }
 #endif
-            if ((fallback != utilityStats.end()) && fallback->second.IsHolding<std::string>() && !fallback->second.UncheckedGet<std::string>().empty()) {
-                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + fallback->second.UncheckedGet<std::string>();
+            if ((warning != utilityStats.end()) && warning->second.IsHolding<std::string>() && !warning->second.UncheckedGet<std::string>().empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + warning->second.UncheckedGet<std::string>();
             }
 
             const VtDictionary::const_iterator scene = utilityStats.find(kUtilityStatSceneWarning);

@@ -26,9 +26,11 @@
 #include "EmbreeTracer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <map>
+#include <tuple>
 #include <vector>
 
 #include <embree4/rtcore.h>
@@ -36,6 +38,9 @@
 #include <tbb/task_arena.h>
 #include <xmmintrin.h>
 
+#include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/diagnostic.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -200,7 +205,6 @@ commitCancellable(RTCScene scene,
     }
 }
 
-// One geometry's structure. A geometry with nothing to trace has a null scene and no instances.
 // A deforming geometry's points at each of its snapshot's time steps; one step for a still one.
 std::size_t
 timeStepsOf(const UtilityScene::Geometry& source)
@@ -215,20 +219,80 @@ pointsAtStep(const UtilityScene::Geometry& source,
     return source.pointSteps.empty() ? source.points.cdata() : source.pointSteps[step].cdata();
 }
 
+// The shape a geometry traces as: a mesh's triangles, or its points as discs or spheres; None draws nothing.
+enum class TracedShape {
+    Triangles,
+    Discs,
+    Spheres,
+    None,
+};
+
+TracedShape
+tracedShapeOf(const UtilityScene::Geometry& source,
+              Tracer::PointShape pointShape)
+{
+    if (source.kind == UtilityScene::eGeometryTriangles) {
+        return TracedShape::Triangles;
+    }
+    if (pointShape == Tracer::PointShape::Disc) {
+        return TracedShape::Discs;
+    }
+
+    return pointShape == Tracer::PointShape::Sphere ? TracedShape::Spheres : TracedShape::None;
+}
+
+// Each point's centre and radius at a step, as Embree's point primitives read them. A point whose width is not
+// positive and finite, or whose centre is not finite, is all NaN, which Embree's builders leave out, so the
+// others keep their indices.
+bool
+fillPointStep(GfVec4f* to,
+              const UtilityScene::Geometry& source,
+              std::size_t step,
+              const std::atomic<bool>* stop)
+{
+    const GfVec3f* points = pointsAtStep(source, step);
+    const std::size_t count = source.points.size();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+
+    for (std::size_t first = 0; first < count; first += kPointsPerCopy) {
+        if (wasStopped(stop)) {
+            return false;
+        }
+
+        const std::size_t last = std::min(first + kPointsPerCopy, count);
+
+        for (std::size_t i = first; i < last; ++i) {
+            const GfVec3f& centre = points[i];
+
+            to[i] = UtilityScene::pointDrawn(source, i) ? GfVec4f(centre[0], centre[1], centre[2], UtilityScene::radiusAt(source, step, i)) : GfVec4f(nan);
+        }
+    }
+
+    return true;
+}
+
+// One geometry's structure. A geometry with nothing to trace has a null scene and no instances.
 class GeometryScene {
 public:
     // A stop leaves it unfinished, to be thrown away.
     GeometryScene(RTCDevice device,
                   const UtilityScene::Geometry& source,
+                  TracedShape shape,
                   const std::atomic<bool>* stop)
         : _triangles(source.triangles)
         , _pointCount(source.points.size())
         , _steps(timeStepsOf(source))
+        , _shape(shape)
         , _topologyVersion(source.topologyVersion)
         , _pointsVersion(source.pointsVersion)
         , _committed(false)
     {
-        if (source.points.empty() || source.triangles.empty()) {
+        if (shape == TracedShape::Discs || shape == TracedShape::Spheres) {
+            buildPoints(device, source, stop);
+
+            return;
+        }
+        if (shape != TracedShape::Triangles || source.points.empty() || source.triangles.empty()) {
             return;
         }
         if (!trianglesAreInRange(source, stop)) {
@@ -296,9 +360,15 @@ public:
         return _scene;
     }
 
-    bool needsRebuild(const UtilityScene::Geometry& source) const
+    bool tracesPoints() const
     {
-        return source.topologyVersion != _topologyVersion || source.points.size() != _pointCount || timeStepsOf(source) != _steps || (_scene && !_committed);
+        return _shape == TracedShape::Discs || _shape == TracedShape::Spheres;
+    }
+
+    bool needsRebuild(const UtilityScene::Geometry& source,
+                      TracedShape shape) const
+    {
+        return shape != _shape || source.topologyVersion != _topologyVersion || source.points.size() != _pointCount || timeStepsOf(source) != _steps || (_scene && !_committed);
     }
 
     void setCommitted()
@@ -311,14 +381,30 @@ public:
         return source.pointsVersion != _pointsVersion;
     }
 
-    // Returns whether anything will need committing.
-    bool refit(const UtilityScene::Geometry& source)
+    // Returns whether anything will need committing. A stop leaves it uncommitted, which needsRebuild() then says.
+    bool refit(const UtilityScene::Geometry& source,
+               const std::atomic<bool>* stop)
     {
         _pointsVersion = source.pointsVersion;
         if (!_scene) {
             return false;
         }
         _committed = false;
+        if (tracesPoints()) {
+            for (std::size_t step = 0; step < _steps; ++step) {
+                if (!fillPointStep(static_cast<GfVec4f*>(rtcGetBufferData(_vertexBuffers[step])), source, step, stop)) {
+                    return true;
+                }
+                for (RTCGeometry chunk : _chunks) {
+                    rtcUpdateGeometryBuffer(chunk, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step));
+                }
+            }
+            for (RTCGeometry chunk : _chunks) {
+                rtcCommitGeometry(chunk);
+            }
+
+            return true;
+        }
         for (std::size_t step = 0; step < _steps; ++step) {
             std::memcpy(_vertices[step], pointsAtStep(source, step), _pointCount * sizeof(GfVec3f));
             for (RTCGeometry chunk : _chunks) {
@@ -333,7 +419,44 @@ public:
     }
 
 private:
-    // kTrianglesPerChunk consecutive triangles each, the last fewer.
+    void buildPoints(RTCDevice device,
+                     const UtilityScene::Geometry& source,
+                     const std::atomic<bool>* stop)
+    {
+        if (source.kind != UtilityScene::eGeometryPoints || source.points.empty()) {
+            return;
+        }
+        _vertexBuffers.resize(_steps, nullptr);
+        for (std::size_t step = 0; step < _steps; ++step) {
+            _vertexBuffers[step] = rtcNewBuffer(device, _pointCount * sizeof(GfVec4f));
+            if (!fillPointStep(static_cast<GfVec4f*>(rtcGetBufferData(_vertexBuffers[step])), source, step, stop)) {
+                return;
+            }
+        }
+        _scene = newRefittableScene(device);
+        for (std::size_t first = 0; first < _pointCount; first += kTrianglesPerChunk) {
+            if (wasStopped(stop)) {
+                return;
+            }
+
+            RTCGeometry chunk = rtcNewGeometry(device, _shape == TracedShape::Discs ? RTC_GEOMETRY_TYPE_DISC_POINT : RTC_GEOMETRY_TYPE_SPHERE_POINT);
+            const std::size_t count = std::min(kTrianglesPerChunk, _pointCount - first);
+
+            rtcSetGeometryTimeStepCount(chunk, static_cast<unsigned int>(_steps));
+            for (std::size_t step = 0; step < _steps; ++step) {
+                rtcSetGeometryBuffer(chunk, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step), RTC_FORMAT_FLOAT4, _vertexBuffers[step], first * sizeof(GfVec4f),
+                                     sizeof(GfVec4f), count);
+            }
+            // Points that move have no tree to refit, and a refit would keep the bounds of points that have
+            // since been left out.
+            rtcSetGeometryBuildQuality(chunk, RTC_BUILD_QUALITY_MEDIUM);
+            rtcCommitGeometry(chunk);
+            rtcAttachGeometryByID(_scene, chunk, static_cast<unsigned int>(_chunks.size()));
+            _chunks.push_back(chunk);
+        }
+    }
+
+    // kTrianglesPerChunk consecutive triangles, or points, each, the last fewer.
     std::vector<RTCGeometry> _chunks;
     RTCScene _scene = nullptr;
     std::vector<RTCBuffer> _vertexBuffers;
@@ -342,6 +465,7 @@ private:
     VtVec3iArray _triangles;
     std::size_t _pointCount;
     std::size_t _steps;
+    TracedShape _shape;
     std::uint64_t _topologyVersion;
     std::uint64_t _pointsVersion;
     bool _committed;
@@ -353,6 +477,44 @@ struct Placement {
     // A moving instance's transform at each of the snapshot's time steps; empty for a still one.
     std::vector<UtilityScene::Decomposition> steps;
 };
+
+// A point a lane of a packet passes through.
+struct PointCrossing {
+    unsigned int lane;
+    std::uint32_t instance;
+    std::uint32_t point;
+    float t;
+};
+
+// The context of an accumulatePoints() query. Every hit is rejected so that traversal goes on to the next, and a
+// sphere's far side is then offered too, so a point may be among the crossings more than once.
+struct AccumulateContext {
+    RTCRayQueryContext context;
+    std::vector<PointCrossing>* crossings;
+};
+
+void
+accumulateHits(const RTCFilterFunctionNArguments* args)
+{
+    AccumulateContext* context = reinterpret_cast<AccumulateContext*>(args->context);
+
+    for (unsigned int i = 0; i < args->N; ++i) {
+        if (args->valid[i] == 0) {
+            continue;
+        }
+        args->valid[i] = 0;
+
+        const unsigned int lane = RTCRayN_id(args->ray, args->N, i);
+        const unsigned int instance = RTCHitN_instID(args->hit, args->N, i, 0);
+        const unsigned int chunk = RTCHitN_geomID(args->hit, args->N, i);
+        const unsigned int point = RTCHitN_primID(args->hit, args->N, i);
+
+        if (lane >= kPacketSize || instance == RTC_INVALID_GEOMETRY_ID) {
+            continue;
+        }
+        context->crossings->push_back(PointCrossing { lane, instance, static_cast<std::uint32_t>(chunk * kTrianglesPerChunk + point), RTCRayN_tfar(args->ray, args->N, i) });
+    }
+}
 
 bool
 sameDecomposition(const UtilityScene::Decomposition& a,
@@ -465,6 +627,15 @@ struct EmbreeTracer::Implementation {
             rtcReleaseScene(instanceScene);
             instanceScene = nullptr;
         }
+        if (additiveScene) {
+            rtcReleaseScene(additiveScene);
+            additiveScene = nullptr;
+        }
+    }
+
+    TracedShape shapeOf(const UtilityScene::Geometry& source) const
+    {
+        return tracedShapeOf(source, pointShape);
     }
 
     // Returns false when stop ended it early.
@@ -473,6 +644,7 @@ struct EmbreeTracer::Implementation {
     {
         releaseInstanceScene();
         instanceScene = newRefittableScene(device);
+        additiveScene = newRefittableScene(device);
         instances.assign(newPlacements.size(), nullptr);
         for (std::size_t i = 0; i < newPlacements.size(); ++i) {
             if (wasStopped(stop)) {
@@ -494,7 +666,7 @@ struct EmbreeTracer::Implementation {
             rtcSetGeometryBuildQuality(instance, newPlacements[i].steps.size() > 1 ? RTC_BUILD_QUALITY_LOW : RTC_BUILD_QUALITY_REFIT);
             rtcCommitGeometry(instance);
             // The id Embree reports a hit under is the index into the snapshot's instances.
-            rtcAttachGeometryByID(instanceScene, instance, static_cast<unsigned int>(i));
+            rtcAttachGeometryByID(additivePoints && found->second->tracesPoints() ? additiveScene : instanceScene, instance, static_cast<unsigned int>(i));
             instances[i] = instance;
         }
 
@@ -515,14 +687,22 @@ struct EmbreeTracer::Implementation {
 
     RTCDevice device;
     RTCScene instanceScene = nullptr;
+    // The instances of points geometries while points are additive, which only accumulatePoints() traces.
+    RTCScene additiveScene = nullptr;
+    Tracer::PointShape pointShape = Tracer::PointShape::Disc;
+    bool additivePoints = false;
     // Indexed like placements; null where the geometry has nothing to trace.
     std::vector<RTCGeometry> instances;
     std::map<UtilityScene::GeometryId, std::unique_ptr<GeometryScene>> geometries;
     std::vector<Placement> placements;
     // The dense geometry index of each entry of the snapshot's instances.
     std::vector<std::uint32_t> instanceGeometry;
+    // By dense geometry index, whether it is a points geometry.
+    std::vector<std::uint8_t> pointGeometries;
     std::uint64_t version = 0;
     bool synced = false;
+    // setPointMode() changed what goes into which instance scene since they were built.
+    bool modeChanged = false;
     // Embree's errors go to reportEmbreeError, which warns and lets the update go on, so only a stop
     // ends one early.
     bool stopped = false;
@@ -566,17 +746,21 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
     bool geometryRefitted = false;
     std::map<UtilityScene::GeometryId, std::uint32_t> denseIndices;
     std::uint32_t nextIndex = 0;
+    std::vector<std::uint8_t> pointGeometries;
+
+    pointGeometries.reserve(snapshot.geometries.size());
 
     for (const auto& entry : snapshot.geometries) {
         if (wasStopped(stop)) {
             return imp.abandonUpdate();
         }
         denseIndices[entry.first] = nextIndex++;
+        pointGeometries.push_back(entry.second.kind == UtilityScene::eGeometryPoints ? 1 : 0);
 
         std::unique_ptr<GeometryScene>& scene = imp.geometries[entry.first];
 
-        if (!scene || scene->needsRebuild(entry.second)) {
-            scene.reset(new GeometryScene(imp.device, entry.second, stop));
+        if (!scene || scene->needsRebuild(entry.second, imp.shapeOf(entry.second))) {
+            scene.reset(new GeometryScene(imp.device, entry.second, imp.shapeOf(entry.second), stop));
             if (wasStopped(stop)) {
                 // It may be half made; with no entry, the next update builds it anew.
                 imp.geometries.erase(entry.first);
@@ -588,12 +772,17 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
                 ++imp.counters.geometryBuilds;
             }
             geometryReplaced = true;
-        } else if (scene->needsRefit(entry.second) && scene->refit(entry.second)) {
+        } else if (scene->needsRefit(entry.second) && scene->refit(entry.second, stop)) {
+            if (wasStopped(stop)) {
+                return imp.abandonUpdate();
+            }
             toCommit.push_back(scene.get());
             ++imp.counters.geometryRefits;
             geometryRefitted = true;
         }
     }
+
+    imp.pointGeometries.swap(pointGeometries);
 
     std::vector<Placement> placements;
 
@@ -607,7 +796,7 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         imp.instanceGeometry[i] = dense == denseIndices.end() ? kNoHit : dense->second;
     }
 
-    const bool rebuildInstances = !imp.instanceScene || geometryReplaced || !sameGeometries(placements, imp.placements);
+    const bool rebuildInstances = !imp.instanceScene || geometryReplaced || imp.modeChanged || !sameGeometries(placements, imp.placements);
 
     // Embree's TBB builds spawn into whichever arena commits them, which holds them to the budget.
     tbb::task_arena arena(std::max(1, threads));
@@ -634,7 +823,9 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         imp.placements.swap(placements);
         arena.execute([&]() {
             commitCancellable(imp.instanceScene, stop);
+            commitCancellable(imp.additiveScene, stop);
         });
+        imp.modeChanged = false;
         ++imp.counters.instanceSceneBuilds;
     } else {
         bool instancesChanged = false;
@@ -661,6 +852,7 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         if (instancesChanged) {
             arena.execute([&]() {
                 commitCancellable(imp.instanceScene, stop);
+                commitCancellable(imp.additiveScene, stop);
             });
             ++imp.counters.instanceSceneUpdates;
         }
@@ -708,11 +900,22 @@ EmbreeTracer::intersect(const RayBatch& rays,
                 hits.primitive[ray] = kNoHit;
             } else {
                 const unsigned int instance = packet.hit.instID[0][i];
+                const std::uint32_t geometry = imp.instanceGeometry[instance];
 
                 hits.t[ray] = packet.ray.tfar[i];
                 hits.u[ray] = packet.hit.u[i];
                 hits.v[ray] = packet.hit.v[i];
-                hits.geometry[ray] = imp.instanceGeometry[instance];
+                if (geometry < imp.pointGeometries.size() && imp.pointGeometries[geometry]) {
+                    // Embree gives a point's normal in the space of the geometry the instance places, unnormalized:
+                    // from the centre to the hit on a sphere, against the ray on a disc.
+                    const GfVec3f normal(packet.hit.Ng_x[i], packet.hit.Ng_y[i], packet.hit.Ng_z[i]);
+                    const float length = normal.GetLength();
+                    const GfVec2f packed = Tracer::encodePointNormal(length > 0.f && std::isfinite(length) ? normal / length : GfVec3f(0.f, 0.f, 1.f));
+
+                    hits.u[ray] = packed[0];
+                    hits.v[ray] = packed[1];
+                }
+                hits.geometry[ray] = geometry;
                 hits.instance[ray] = instance;
                 hits.primitive[ray] = static_cast<std::uint32_t>(packet.hit.geomID[i] * kTrianglesPerChunk + packet.hit.primID[i]);
             }
@@ -754,6 +957,69 @@ EmbreeTracer::occluded(const RayBatch& rays,
         // Embree marks an occluded ray by setting its tfar to negative infinity.
         for (std::size_t i = 0; i < count; ++i) {
             blocked[start + i] = packet.tfar[i] == -std::numeric_limits<float>::infinity() ? 1 : 0;
+        }
+    }
+}
+
+void
+EmbreeTracer::setPointMode(PointShape shape,
+                           bool additive)
+{
+    Implementation& imp = *_imp;
+
+    if (shape == imp.pointShape && additive == imp.additivePoints) {
+        return;
+    }
+    imp.pointShape = shape;
+    imp.additivePoints = additive;
+    imp.modeChanged = true;
+    imp.synced = false;
+}
+
+void
+EmbreeTracer::accumulatePoints(const RayBatch& rays,
+                               const PointVisitor& visit) const
+{
+    const Implementation& imp = *_imp;
+
+    if (!imp.additivePoints || !imp.additiveScene) {
+        return;
+    }
+
+    const ScopedFlushDenormals flush;
+    std::vector<PointCrossing> crossings;
+
+    for (std::size_t start = 0; start < rays.count; start += kPacketSize) {
+        const std::size_t count = std::min(kPacketSize, rays.count - start);
+        alignas(64) int valid[kPacketSize];
+        RTCRayHit16 packet;
+        AccumulateContext context;
+        RTCIntersectArguments arguments;
+
+        fillRays(rays, start, count, valid, packet.ray);
+        for (std::size_t i = 0; i < kPacketSize; ++i) {
+            packet.hit.geomID[i] = RTC_INVALID_GEOMETRY_ID;
+            packet.hit.primID[i] = RTC_INVALID_GEOMETRY_ID;
+            packet.hit.instID[0][i] = RTC_INVALID_GEOMETRY_ID;
+        }
+        rtcInitRayQueryContext(&context.context);
+        crossings.clear();
+        context.crossings = &crossings;
+        rtcInitIntersectArguments(&arguments);
+        arguments.flags = static_cast<RTCRayQueryFlags>(arguments.flags | RTC_RAY_QUERY_FLAG_INVOKE_ARGUMENT_FILTER);
+        arguments.context = &context.context;
+        arguments.filter = accumulateHits;
+        rtcIntersect16(valid, imp.additiveScene, &packet, &arguments);
+        std::sort(crossings.begin(), crossings.end(), [](const PointCrossing& a, const PointCrossing& b) {
+            return std::tie(a.lane, a.instance, a.point, a.t) < std::tie(b.lane, b.instance, b.point, b.t);
+        });
+        for (std::size_t i = 0; i < crossings.size(); ++i) {
+            const PointCrossing& crossing = crossings[i];
+
+            if (i > 0 && std::tie(crossing.lane, crossing.instance, crossing.point) == std::tie(crossings[i - 1].lane, crossings[i - 1].instance, crossings[i - 1].point)) {
+                continue;
+            }
+            visit(start + crossing.lane, imp.instanceGeometry[crossing.instance], crossing.instance, crossing.point, crossing.t);
         }
     }
 }

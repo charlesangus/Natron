@@ -95,6 +95,7 @@
 #include "Engine/GpuContext.h"
 #include "Gpu/GpuTestDevice.h"
 #include "Gpu/GpuTestSelector.h"
+#include "UtilityGpuRuntime.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -1309,55 +1310,6 @@ private:
     std::string _name;
     std::string _old;
     bool _hadOld;
-};
-
-// Puts a GPU context of the test's own in the application's place while it lives, created under the test's
-// environment and able to pick a CPU-type device. Must outlive every UtilityRender of the test.
-class UtilityGpuRuntime {
-public:
-    // A non-zero poolBudget caps the buffer pool, so that the frame runs out of device memory.
-    explicit UtilityGpuRuntime(std::uint64_t poolBudget = 0)
-    {
-        GpuContextOptions options;
-        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
-
-        options.mode = GpuResolvedMode::Force;
-        options.device = gputest::cpuFallbackSelector();
-        options.infoLog = [logged](const std::string& line) {
-            *logged = line;
-        };
-
-        std::unique_ptr<GpuContext> own(new GpuContext(options));
-
-        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
-            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
-
-            return;
-        }
-        if (poolBudget) {
-            own->runtime()->pool().setUserBudget(poolBudget);
-        }
-        _saved = appPTR->swapGpuContextForTests(std::move(own));
-        _swapped = true;
-    }
-
-    ~UtilityGpuRuntime()
-    {
-        if (_swapped) {
-            appPTR->swapGpuContextForTests(std::move(_saved));
-        }
-    }
-
-    std::string missingSupport() const
-    {
-        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
-    }
-
-    std::string unavailable;
-
-private:
-    std::unique_ptr<GpuContext> _saved;
-    bool _swapped = false;
 };
 
 // Puts a GPU context in the application's place whose initialization failed, its selector matching no device.

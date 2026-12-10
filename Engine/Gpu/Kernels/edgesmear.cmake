@@ -1,0 +1,3 @@
+slang_add_kernel(edgesmear_resolve Kernels/edgesmear.slang ENTRY edgesmear_resolve REGISTRY NatronGpu)
+slang_add_kernel(edgesmear_clean Kernels/edgesmear.slang ENTRY edgesmear_clean REGISTRY NatronGpu)
+slang_add_kernel(edgesmear_sample Kernels/edgesmear.slang ENTRY edgesmear_sample REGISTRY NatronGpu)

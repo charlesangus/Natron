@@ -82,23 +82,6 @@ constexpr double kCameraZ = 30.;
 constexpr double kNear = 1.;
 constexpr double kFar = 100.;
 
-// The engine the node drives the delegate with, opened up so a test can read the scene its prims synced.
-class PointsEngine : public UsdImagingGLEngine {
-public:
-    explicit PointsEngine(const Parameters& parameters)
-        : UsdImagingGLEngine(parameters)
-    {
-    }
-
-    UtilityScene* scene() const
-    {
-        HdRenderIndex* index = _GetRenderIndex();
-        UtilityRenderDelegate* delegate = index ? dynamic_cast<UtilityRenderDelegate*>(index->GetRenderDelegate()) : nullptr;
-
-        return delegate ? static_cast<UtilityRenderParam*>(delegate->GetRenderParam())->scene() : nullptr;
-    }
-};
-
 // A stage synced through the delegate on the CPU in Ray mode at a frame.
 class PointsRender {
 public:
@@ -117,7 +100,9 @@ public:
         {
             const EngineLifecycle::Section section;
 
-            _engine.reset(new PointsEngine(parameters));
+            _engine.reset(new UsdImagingGLEngine(parameters));
+            // The engine builds its delegate in its constructor, so it is the last one made.
+            _delegate = UtilityRenderDelegate::lastLive();
         }
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color, HdAovTokens->depth, HdAovTokens->primId, HdAovTokens->Neye }));
@@ -208,7 +193,7 @@ public:
     // The synced geometry of the prim at path; a default one, with a failure, when there is none.
     UtilityScene::Geometry geometry(const char* path) const
     {
-        UtilityScene* scene = _engine->scene();
+        UtilityScene* scene = _delegate ? static_cast<UtilityRenderParam*>(_delegate->GetRenderParam())->scene() : nullptr;
 
         if (!scene) {
             ADD_FAILURE() << "the engine has no utility scene";
@@ -262,7 +247,8 @@ private:
 
     SdfLayerRefPtr _layer;
     UsdStageRefPtr _stage;
-    std::unique_ptr<PointsEngine, EngineLifecycle::Deleter<PointsEngine>> _engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
+    UtilityRenderDelegate* _delegate = nullptr;
 };
 
 std::string

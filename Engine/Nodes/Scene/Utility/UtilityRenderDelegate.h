@@ -396,6 +396,9 @@ public:
     // How many delegates exist right now, for the tests' leak checks. MT-safe.
     static int liveCount();
 
+    // The most recently constructed delegate still alive, or nullptr; lets a test reach the delegate an engine made.
+    static UtilityRenderDelegate* lastLive();
+
     // The declared settings, each at the default a delegate holds until one is set.
     static PXR_NS::HdRenderSettingDescriptorList settingDescriptors();
 

@@ -42,13 +42,17 @@
 
 #include <pxr/base/plug/registry.h>
 
+#include "BaseTest.h"
 #include "CyclesTestUtils.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/ScenePayload.h"
+#include "ShutterTestRender.h"
 
 NATRON_NAMESPACE_USING
 
@@ -81,6 +85,13 @@ const char* const kCameraAndLight = "#usda 1.0\n"
                                     "        bool inputs:normalize = 1\n"
                                     "    }\n"
                                     "}\n";
+
+// kCameraAndLight's light, for a scene whose camera a node authors.
+const char* const kSun = "    def DistantLight \"Sun\"\n"
+                         "    {\n"
+                         "        float inputs:intensity = 1\n"
+                         "        bool inputs:normalize = 1\n"
+                         "    }\n";
 
 // A white two-unit cube at the origin on frame 1, translating two units a frame along +x.
 const char* const kMovingCube = "over \"World\"\n"
@@ -524,24 +535,15 @@ expectTheSameEngine(const LiveRender& render,
     EXPECT_FALSE(render.trace.freshEngine) << what << traceOf(render);
     EXPECT_EQ(0, render.trace.remakes) << what << traceOf(render);
 }
-} // anon namespace
 
 // At 64 x 48 the still cube's front face spans about columns 22 to 42; with the shutter open it
 // sweeps to about 17 and 47. The columns just past each still edge pick up the swept cube, the
 // middle stays lit in both.
-TEST(MoonRayCamera, TheShutterBlursAMovingCube)
+void
+expectTheCubeBlurred(const std::vector<float>& still,
+                     const std::vector<float>& blurred,
+                     int width)
 {
-    if (!moonRayOrSkip()) {
-        return;
-    }
-    const int width = 64;
-    const int height = 48;
-    const MoonRaySampling sampling(16);
-    std::vector<float> still;
-    ASSERT_TRUE(renderMoonRay({ kMovingCube }, HydraRender::eFitModeExpand, width, height, 1., true, &still));
-    std::vector<float> blurred;
-    ASSERT_TRUE(renderMoonRay({ kMovingCube, kOpenShutter }, HydraRender::eFitModeExpand, width, height, 1., true, &blurred));
-
     const int y0 = 20;
     const int y1 = 28;
     const float stillMiddle = meanOf(still, width, 30, 34, y0, y1);
@@ -555,6 +557,63 @@ TEST(MoonRayCamera, TheShutterBlursAMovingCube)
     const float blurredLeft = meanOf(blurred, width, 17, 19, y0, y1);
     EXPECT_GT(blurredRight, stillRight + 0.1f * stillMiddle) << "right trail: blurred " << blurredRight << ", still " << stillRight;
     EXPECT_GT(blurredLeft, stillLeft + 0.1f * stillMiddle) << "left trail: blurred " << blurredLeft << ", still " << stillLeft;
+}
+} // anon namespace
+
+TEST(MoonRayCamera, TheShutterBlursAMovingCube)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int width = 64;
+    const int height = 48;
+    const MoonRaySampling sampling(16);
+    std::vector<float> still;
+    ASSERT_TRUE(renderMoonRay({ kMovingCube }, HydraRender::eFitModeExpand, width, height, 1., true, &still));
+    std::vector<float> blurred;
+    ASSERT_TRUE(renderMoonRay({ kMovingCube, kOpenShutter }, HydraRender::eFitModeExpand, width, height, 1., true, &blurred));
+    expectTheCubeBlurred(still, blurred, width);
+}
+
+class MoonRayCameraNode
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        SceneQueryPool::instance().releaseIdle();
+        BaseTest::TearDown();
+    }
+};
+
+// The shutter a USDCamera node authors blurs as the hand-written one does; a closed one stays sharp.
+TEST_F(MoonRayCameraNode, TheCameraNodesShutterBlursAMovingCube)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int width = 64;
+    const int height = 48;
+    const MoonRaySampling sampling(16);
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    const std::string world = "over \"World\"\n{\n";
+    std::string body = kMovingCube;
+    ASSERT_EQ(0u, body.find(world));
+    body.insert(world.size(), kSun);
+
+    ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, 0., 0.));
+    ScenePayload closedScene;
+    ASSERT_TRUE(ShutterTestRender::evaluateNode(camera, &closedScene));
+    std::vector<float> still;
+    ASSERT_TRUE(ShutterTestRender::renderThroughCamera(closedScene, body, kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>(), width, height, &still));
+
+    ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, -0.25, 0.25));
+    ScenePayload openScene;
+    ASSERT_TRUE(ShutterTestRender::evaluateNode(camera, &openScene));
+    std::vector<float> blurred;
+    ASSERT_TRUE(ShutterTestRender::renderThroughCamera(openScene, body, kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>(), width, height, &blurred));
+
+    expectTheCubeBlurred(still, blurred, width);
 }
 
 // MoonRay frames the scene camera by its path as by the frustum cameraFrustum() gives for it at

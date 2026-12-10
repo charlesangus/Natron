@@ -31,6 +31,7 @@
 #include <atomic>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,9 @@
 #define kUSDRenderSettingsParamConformPolicy "conformPolicy"
 #define kUSDRenderSettingsParamDataWindow "dataWindow"
 #define kUSDRenderSettingsParamDisableMotionBlur "disableMotionBlur"
+#define kUSDRenderSettingsParamOverrideShutter "overrideShutter"
+#define kUSDRenderSettingsParamShutterOpen "shutterOpen"
+#define kUSDRenderSettingsParamShutterClose "shutterClose"
 #define kUSDRenderSettingsParamDisableDepthOfField "disableDepthOfField"
 #define kUSDRenderSettingsParamTransparentBackground "transparentBackground"
 #define kUSDRenderSettingsParamMakeActive "makeActive"
@@ -73,6 +77,8 @@ struct SceneLayerEdit;
  * page per installed renderer that renderer's settings, as attributes in its namespace. Make
  * Active makes it the stage's renderSettingsPrimPath, the prim a USDRender uses unless told
  * otherwise. Every attribute of the schema is uniform, so each is authored as a default value.
+ * Override Shutter, and Disable Motion Blur, author the shutter onto the render camera itself: the
+ * Camera knob's, else the input's first camera.
  * The AOVs page lists each renderer's AOVs and a table of custom ones; the picks are authored as
  * RenderVars of a RenderProduct under the prim.
  **/
@@ -88,7 +94,7 @@ public:
         .label = "USDRenderSettings",
         .description = "Author a RenderSettings prim on the input scene: the camera, resolution, pixel aspect ratio, "
                        "how the camera's aperture is conformed to the resolution, the data window, motion blur and "
-                       "depth of field switches, whether the background is transparent, the renderer that renders it by default, and each installed "
+                       "depth of field switches, a shutter overriding the render camera's, whether the background is transparent, the renderer that renders it by default, and each installed "
                        "renderer's own settings on a page of its own. Make Active makes it the scene's render settings, "
                        "which USDRender renders with unless it is told otherwise. The AOVs page picks the AOVs each renderer "
                        "renders, authored as RenderVars of a RenderProduct.",
@@ -158,10 +164,16 @@ private:
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void scheduleCameraMenuRefresh();
+    // The Camera knob's path, empty when it names none.
+    std::string getChosenCameraPath() const;
+    // Whether the node authors a shutter onto the render camera.
+    bool authorsShutter() const;
+    void refreshShutterKnobs();
     // Keeps a loaded default renderer that is not installed as an entry of its own, so the project keeps it.
     void keepLoadedRenderer();
-    // Authors the prim at primPath on edit's layer from the knobs.
-    bool authorLayer(const SceneLayerEdit& edit, const std::string& primPath, std::string* errorMessage) const;
+    // Authors the prim at primPath on edit's layer from the knobs, and the shutter onto the Camera
+    // knob's camera, else onto inputCamera, when there is one.
+    bool authorLayer(const SceneLayerEdit& edit, const std::string& primPath, const std::string& inputCamera, std::string* errorMessage) const;
 
     // A renderer's page exists only where its delegate loads: a project opened elsewhere must keep
     // that renderer's settings when saved again. Set before the node can be saved, and not after.
@@ -173,6 +185,9 @@ private:
     KnobChoiceWPtr _conformPolicy;
     KnobDoubleWPtr _dataWindow;
     KnobBoolWPtr _disableMotionBlur;
+    KnobBoolWPtr _overrideShutter;
+    KnobDoubleWPtr _shutterOpen;
+    KnobDoubleWPtr _shutterClose;
     KnobBoolWPtr _disableDepthOfField;
     KnobBoolWPtr _transparentBackground;
     KnobBoolWPtr _makeActive;
@@ -187,6 +202,16 @@ private:
     std::atomic<bool> _cameraMenuRefreshPending;
     SceneMenuRefresh _cameraMenuRefresh;
     std::unique_ptr<RenderSettingsKnobs> _settings;
+    // The input's first camera, kept for the content hash and load set it was found on, so the
+    // stage is composed and walked only when one of them changes.
+    struct InputCameraMemo {
+        bool valid = false;
+        U64 contentHash = 0;
+        SceneLoadSetPtr loadSet;
+        std::string path;
+    };
+    mutable std::mutex _inputCameraMutex;
+    InputCameraMemo _inputCamera;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -30,10 +30,27 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
     instead and shows a warning.
 - Data Window (`dataWindow`): the part of the format to render, in normalized
   coordinates (`dataWindowNDC`).
-- Disable Motion Blur (`disableMotionBlur`) and Disable Depth Of Field
-  (`disableDepthOfField`): authored for renderers and tools that read them.
-  USDRender always renders the whole format and does not read these three
-  attributes (Data Window and the two Disable switches).
+- Disable Motion Blur (`disableMotionBlur`): authored as the prim's
+  `disableMotionBlur`. It also closes the render camera's shutter at the
+  frame (`shutter:open` and `shutter:close` both 0), which Cycles, MoonRay and
+  Natron Utility follow, so they all render without motion blur. This wins
+  over Override Shutter.
+- Override Shutter (`overrideShutter`, off by default), Shutter Open
+  (`shutterOpen`, -0.25) and Shutter Close (`shutterClose`, 0.25): when on,
+  the render camera's shutter is replaced by these two values for every
+  renderer. They are in frames relative to the frame rendered and are
+  authored as an `over` of the camera's `shutter:open` and `shutter:close`
+  (doubles) in this node's layer. The render camera is the Camera knob's
+  camera. If that is empty, it is the first camera of the input scene at this
+  node. A camera added after this node that comes first in the scene is the
+  one USDRender renders through, and it has no override from this node. If
+  the input has no camera, nothing is authored. A Shutter Close that is not after Shutter Open renders without
+  motion blur, and the node shows a warning. A camera node placed after this
+  node authors its own shutter, which wins. A viewer looking through another
+  camera keeps that camera's shutter.
+- Disable Depth Of Field (`disableDepthOfField`): authored for renderers and
+  tools that read it. USDRender always renders the whole format and does not
+  read Data Window or Disable Depth Of Field.
 - Transparent Background (`transparentBackground`, off by default): hides the
   dome light and the world background from the camera, so the background
   renders with zero alpha while the dome still lights the scene. It authors
@@ -114,9 +131,9 @@ with no settings says only that.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives
   up, and Max Ray Depth (10), Reflection Depth (0) and Refraction Depth (0),
   how far rays go on past the first surface they meet.
-- Motion blur: Override Shutter, Shutter, Shutter Offset, Shutter Custom Offset
-  and Shutter Segments, and Camera Motion Blur, Transform Motion Blur and
-  Deformation Motion Blur to turn each kind of motion off.
+- Motion blur: Shutter Segments, and Camera Motion Blur, Transform Motion Blur
+  and Deformation Motion Blur to turn each kind of motion off. The shutter is
+  the render camera's (see Override Shutter above).
 - Subdivision: Subdiv Level (0, the cage as authored) and Max Subdiv
   Triangles, the most one mesh refines to.
 - Projection: Camera, Spherical, Cylindrical or UV Unwrap, and Overscan, the
@@ -168,7 +185,8 @@ with no settings says only that.
   through the first objects they meet.
 - World: whether the world shader is used, which rays see the background,
   and its light group.
-- Advanced: sampling pattern, minimum bounces, motion blur and pixel jitter.
+- Advanced: sampling pattern, minimum bounces and pixel jitter. Cycles blurs whenever the
+  render camera's shutter is open.
   - Sample Subset: rendering part of the sample sequence. Only Sample Offset
     has an effect.
 - Other Settings: every other setting Cycles declares.

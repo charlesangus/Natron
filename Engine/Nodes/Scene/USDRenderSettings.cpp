@@ -42,6 +42,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
@@ -145,11 +146,45 @@ USDRenderSettings::initializeKnobs()
     KnobBoolPtr disableMotionBlur = createKnob<KnobBool>(tr("Disable Motion Blur"));
     disableMotionBlur->setName(kUSDRenderSettingsParamDisableMotionBlur);
     disableMotionBlur->setHintToolTip(tr("Renders without motion blur, as if every shutter were instantaneous "
-                                         "(disableMotionBlur)."));
+                                         "(disableMotionBlur). The render camera's shutter is also closed at the frame, "
+                                         "shutter:open and shutter:close both 0, which every renderer follows."));
     disableMotionBlur->setDefaultValue(false);
     disableMotionBlur->setAnimationEnabled(false);
     page->addKnob(disableMotionBlur);
     _disableMotionBlur = disableMotionBlur;
+
+    KnobBoolPtr overrideShutter = createKnob<KnobBool>(tr("Override Shutter"));
+    overrideShutter->setName(kUSDRenderSettingsParamOverrideShutter);
+    overrideShutter->setHintToolTip(tr("Replaces the render camera's shutter with Shutter Open and Shutter Close, for every "
+                                       "renderer. The render camera is the Camera knob's, else the input scene's first camera; "
+                                       "with neither, nothing is overridden. A camera node after this one has the last word."));
+    overrideShutter->setDefaultValue(false);
+    overrideShutter->setAnimationEnabled(false);
+    page->addKnob(overrideShutter);
+    _overrideShutter = overrideShutter;
+
+    KnobDoublePtr shutterOpen = createKnob<KnobDouble>(tr("Shutter Open"));
+    shutterOpen->setName(kUSDRenderSettingsParamShutterOpen);
+    shutterOpen->setHintToolTip(tr("When the render camera's shutter opens, in frames relative to the frame rendered, "
+                                   "authored as its shutter:open."));
+    shutterOpen->setDefaultValue(-0.25);
+    shutterOpen->setAnimationEnabled(false);
+    page->addKnob(shutterOpen);
+    _shutterOpen = shutterOpen;
+
+    KnobDoublePtr shutterClose = createKnob<KnobDouble>(tr("Shutter Close"));
+    shutterClose->setName(kUSDRenderSettingsParamShutterClose);
+    shutterClose->setHintToolTip(tr("When the render camera's shutter closes, in frames relative to the frame rendered, "
+                                    "authored as its shutter:close. Not after Shutter Open, the camera renders without "
+                                    "motion blur."));
+    shutterClose->setDefaultValue(0.25);
+    shutterClose->setAnimationEnabled(false);
+    shutterOpen->setDisplayMinimum(-1.);
+    shutterOpen->setDisplayMaximum(1.);
+    shutterClose->setDisplayMinimum(-1.);
+    shutterClose->setDisplayMaximum(1.);
+    page->addKnob(shutterClose);
+    _shutterClose = shutterClose;
 
     KnobBoolPtr disableDepthOfField = createKnob<KnobBool>(tr("Disable Depth Of Field"));
     disableDepthOfField->setName(kUSDRenderSettingsParamDisableDepthOfField);
@@ -276,6 +311,7 @@ USDRenderSettings::initializeKnobs()
     for (const std::string& id : RenderSettingsKnobs::rendererIds()) {
         _settings->addRenderer(id, RenderSettingsKnobs::descriptors(id), RenderSettingsKnobs::curatedFor(id));
     }
+    refreshShutterKnobs();
 } // USDRenderSettings::initializeKnobs
 
 void
@@ -304,6 +340,7 @@ USDRenderSettings::onKnobsLoaded()
     if (_settings) {
         _settings->refreshEnabled();
     }
+    refreshShutterKnobs();
     keepLoadedRenderer();
     scheduleCameraMenuRefresh();
 }
@@ -319,8 +356,51 @@ USDRenderSettings::knobChanged(KnobI* k,
     if (camera && (k == camera.get())) {
         return true;
     }
+    KnobBoolPtr overrideShutter = _overrideShutter.lock();
+    if (overrideShutter && (k == overrideShutter.get())) {
+        refreshShutterKnobs();
+
+        return true;
+    }
 
     return _settings && _settings->knobChanged(k);
+}
+
+void
+USDRenderSettings::refreshShutterKnobs()
+{
+    KnobBoolPtr overrideShutter = _overrideShutter.lock();
+    KnobDoublePtr shutterOpen = _shutterOpen.lock();
+    KnobDoublePtr shutterClose = _shutterClose.lock();
+
+    if (!overrideShutter || !shutterOpen || !shutterClose) {
+        return;
+    }
+    const bool on = overrideShutter->getValue();
+    shutterOpen->setAllDimensionsEnabled(on);
+    shutterClose->setAllDimensionsEnabled(on);
+}
+
+std::string
+USDRenderSettings::getChosenCameraPath() const
+{
+    KnobChoicePtr camera = _camera.lock();
+
+    if (!camera) {
+        return std::string();
+    }
+    const std::string path = camera->getActiveEntry().id;
+
+    return isSceneUnsearchedOption(path) ? std::string() : path;
+}
+
+bool
+USDRenderSettings::authorsShutter() const
+{
+    KnobBoolPtr overrideShutter = _overrideShutter.lock();
+    KnobBoolPtr disableMotionBlur = _disableMotionBlur.lock();
+
+    return (overrideShutter && overrideShutter->getValue()) || (disableMotionBlur && disableMotionBlur->getValue());
 }
 
 void
@@ -527,6 +607,7 @@ trimmed(const std::string& text)
 bool
 USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
                                const std::string& primPath,
+                               const std::string& inputCamera,
                                std::string* errorMessage) const
 {
     PXR_NS::UsdStageRefPtr stage = SceneNodeAuthoring::openLayerStage(edit, errorMessage);
@@ -551,11 +632,14 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
     KnobChoicePtr conformPolicy = _conformPolicy.lock();
     KnobDoublePtr dataWindow = _dataWindow.lock();
     KnobBoolPtr disableMotionBlur = _disableMotionBlur.lock();
+    KnobBoolPtr overrideShutter = _overrideShutter.lock();
+    KnobDoublePtr shutterOpen = _shutterOpen.lock();
+    KnobDoublePtr shutterClose = _shutterClose.lock();
     KnobBoolPtr disableDepthOfField = _disableDepthOfField.lock();
     KnobBoolPtr transparentBackground = _transparentBackground.lock();
     KnobChoicePtr renderer = _defaultRenderer.lock();
     KnobBoolPtr makeActive = _makeActive.lock();
-    if (!camera || !size || !par || !conformPolicy || !dataWindow || !disableMotionBlur || !disableDepthOfField || !transparentBackground || !renderer || !makeActive) {
+    if (!camera || !size || !par || !conformPolicy || !dataWindow || !disableMotionBlur || !overrideShutter || !shutterOpen || !shutterClose || !disableDepthOfField || !transparentBackground || !renderer || !makeActive) {
         *errorMessage = tr("The node's knobs are gone.").toStdString();
 
         return false;
@@ -563,10 +647,7 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
 
     // Every UsdRenderSettingsBase attribute is uniform: a default value, never time samples.
     bool ok = true;
-    std::string cameraPath = camera->getActiveEntry().id;
-    if (isSceneUnsearchedOption(cameraPath)) {
-        cameraPath.clear();
-    }
+    const std::string cameraPath = getChosenCameraPath();
     if (!cameraPath.empty()) {
         if (!PXR_NS::SdfPath::IsValidPathString(cameraPath) || !PXR_NS::SdfPath(cameraPath).IsAbsolutePath()) {
             *errorMessage = tr("The camera %1 is not an absolute prim path.").arg(QString::fromStdString(cameraPath)).toStdString();
@@ -593,6 +674,28 @@ USDRenderSettings::authorLayer(const SceneLayerEdit& edit,
         *errorMessage = tr("USD could not author the RenderSettings prim at %1.").arg(QString::fromStdString(primPath)).toStdString();
 
         return false;
+    }
+    const std::string shutterCamera = cameraPath.empty() ? inputCamera : cameraPath;
+    if (!shutterCamera.empty() && (overrideShutter->getValue() || disableMotionBlur->getValue())) {
+        // Renderers read the camera's shutter, not the settings prim's switch, so the camera
+        // carries it; an over leaves the rest of the camera to the input.
+        double open = overrideShutter->getValue() ? shutterOpen->getValue() : 0.;
+        double close = overrideShutter->getValue() ? shutterClose->getValue() : 0.;
+        if (disableMotionBlur->getValue()) {
+            open = 0.;
+            close = 0.;
+        }
+        const PXR_NS::UsdPrim over = stage->OverridePrim(PXR_NS::SdfPath(shutterCamera));
+        bool authored = bool(over);
+        for (const std::pair<const char*, double>& shutter : { std::make_pair("shutter:open", open), std::make_pair("shutter:close", close) }) {
+            const PXR_NS::UsdAttribute attribute = authored ? over.CreateAttribute(PXR_NS::TfToken(shutter.first), PXR_NS::SdfValueTypeNames->Double, false) : PXR_NS::UsdAttribute();
+            authored = attribute && attribute.Set(shutter.second);
+        }
+        if (!authored) {
+            *errorMessage = tr("USD could not author the shutter of the camera %1.").arg(QString::fromStdString(shutterCamera)).toStdString();
+
+            return false;
+        }
     }
     if (_settings && !_settings->author(settings.GetPrim(), errorMessage)) {
         return false;
@@ -696,14 +799,57 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const std::string primPath = path.GetString();
-    SceneLayerMemo::AuthorFunc author = [this, primPath](const SceneLayerEdit& edit,
-                                                         std::string* error) {
-        return authorLayer(edit, primPath, error);
+    // The shutter goes onto the input's first camera when the Camera knob names none: USDRender's
+    // camera for such a prim.
+    std::string inputCamera;
+    const bool readsInputCamera = authorsShutter() && getChosenCameraPath().empty() && !upstream.isEmpty();
+    if (readsInputCamera) {
+        const U64 contentHash = upstream.getContentHash();
+        bool remembered = false;
+        {
+            std::lock_guard<std::mutex> locker(_inputCameraMutex);
+            const SceneLoadSetPtr& known = _inputCamera.loadSet;
+            remembered = _inputCamera.valid && _inputCamera.contentHash == contentHash && (known ? (args.context.loadSet && *known == *args.context.loadSet) : !args.context.loadSet);
+            if (remembered) {
+                inputCamera = _inputCamera.path;
+            }
+        }
+        if (!remembered) {
+            {
+                SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+                const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+                if (!stage) {
+                    if (errorMessage->empty()) {
+                        *errorMessage = tr("USD could not compose the input scene.").toStdString();
+                    }
+                    setPersistentMessage(eMessageTypeError, *errorMessage);
+
+                    return eStatusFailed;
+                }
+                const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
+                if (!cameras.empty()) {
+                    inputCamera = cameras.front().GetString();
+                }
+            }
+            std::lock_guard<std::mutex> locker(_inputCameraMutex);
+            _inputCamera.valid = true;
+            _inputCamera.contentHash = contentHash;
+            _inputCamera.loadSet = args.context.loadSet;
+            _inputCamera.path = inputCamera;
+        }
+    }
+    SceneLayerMemo::AuthorFunc author = [this, primPath, inputCamera](const SceneLayerEdit& edit,
+                                                                      std::string* error) {
+        return authorLayer(edit, primPath, inputCamera, error);
     };
 
-    // Of the input, the layer reads only the stage metadata, and no frame: nothing is sampled.
+    // Of the input, the layer reads only the stage metadata and, for the shutter, its first
+    // camera, and no frame: nothing is sampled.
     ContentHasher facts;
     SceneNodeAuthoring::appendUpstreamMetadata(upstream, &facts);
+    if (readsInputCamera) {
+        facts.appendString(inputCamera);
+    }
     SceneLayerReads reads;
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
@@ -713,7 +859,15 @@ USDRenderSettings::renderScene(const SceneRenderActionArgs& args,
 
         return eStatusFailed;
     }
-    clearPersistentMessage(false);
+    KnobBoolPtr overrideShutter = _overrideShutter.lock();
+    KnobBoolPtr disableMotionBlur = _disableMotionBlur.lock();
+    KnobDoublePtr shutterOpen = _shutterOpen.lock();
+    KnobDoublePtr shutterClose = _shutterClose.lock();
+    if (overrideShutter && overrideShutter->getValue() && disableMotionBlur && !disableMotionBlur->getValue() && shutterOpen && shutterClose && !(shutterClose->getValue() > shutterOpen->getValue())) {
+        setPersistentMessage(eMessageTypeWarning, tr("Shutter Close is not after Shutter Open: the camera renders without motion blur.").toStdString());
+    } else {
+        clearPersistentMessage(false);
+    }
 
     return eStatusOK;
 } // USDRenderSettings::renderScene

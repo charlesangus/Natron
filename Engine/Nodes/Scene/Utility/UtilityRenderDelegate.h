@@ -119,24 +119,13 @@
 #define kUtilityDefaultPixelSamples 3
 #define kUtilityDefaultFilterWidth 1.5f
 
-// The shutter. The camera's shutter:open and shutter:close are used unless Override Shutter, a bool,
-// is on; then Shutter, a float, is its length in frames, placed by Shutter Offset, a TfToken, one of
-// the four values below; custom opens it Shutter Custom Offset frames, a float, from the frame.
-// Shutter Segments, an int, is the number of times within it the scene is traced at. The three
-// toggles, bools, choose which motion blurs.
-#define kUtilitySettingOverrideShutter "overrideShutter"
-#define kUtilitySettingShutter "shutter"
-#define kUtilitySettingShutterOffset "shutterOffset"
-#define kUtilitySettingShutterCustomOffset "shutterCustomOffset"
+// The shutter is the camera's shutter:open and shutter:close. Shutter Segments, an int, is the
+// number of times within it the scene is traced at. The three toggles, bools, choose which motion
+// blurs.
 #define kUtilitySettingShutterSegments "shutterSegments"
 #define kUtilitySettingCameraMotionBlur "cameraMotionBlur"
 #define kUtilitySettingTransformMotionBlur "transformMotionBlur"
 #define kUtilitySettingDeformationMotionBlur "deformationMotionBlur"
-#define kUtilityShutterCentred "centred"
-#define kUtilityShutterStart "start"
-#define kUtilityShutterEnd "end"
-#define kUtilityShutterCustom "custom"
-#define kUtilityDefaultShutter 0.5f
 #define kUtilityDefaultShutterSegments 1
 
 // What the motionFwd and motionBwd AOVs measure: Motion Vector Mode, a TfToken, one of the four values

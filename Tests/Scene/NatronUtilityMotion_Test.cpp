@@ -71,8 +71,13 @@
 
 #include <gtest/gtest.h>
 
+#include "BaseTest.h"
+#include "ShutterTestRender.h"
+
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
@@ -1114,3 +1119,42 @@ TEST_P(NatronUtilityMotionSubdiv, AnInstancedSubdividedCubeBlursWithItsInstancer
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityMotionSubdiv, ::testing::Values(Backend::Cpu, Backend::GpuFilm));
+
+class NatronUtilityMotionCamera
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        SceneQueryPool::instance().releaseIdle();
+        BaseTest::TearDown();
+    }
+};
+
+// The shutter a USDCamera node authors smears a moving cube's edges along the motion; a closed one
+// leaves them sharp. At 64 pixels the cube moves about five pixels within the open shutter.
+TEST_F(NatronUtilityMotionCamera, TheCameraNodesShutterBlursAMovingCube)
+{
+    const int size = 64;
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    ASSERT_TRUE(bool(camera));
+    const std::string body = ShutterTestRender::movingCube(1.);
+    const std::map<std::string, VtValue> settings = ShutterTestRender::utilitySettings(16);
+
+    ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, 0., 0.));
+    ScenePayload closedScene;
+    ASSERT_TRUE(ShutterTestRender::evaluateNode(camera, &closedScene));
+    std::vector<float> still;
+    ASSERT_TRUE(ShutterTestRender::renderThroughCamera(closedScene, body, kRenderDelegateUtilityId, settings, size, size, &still));
+
+    ASSERT_TRUE(ShutterTestRender::setUpCamera(camera, -0.25, 0.25));
+    ScenePayload openScene;
+    ASSERT_TRUE(ShutterTestRender::evaluateNode(camera, &openScene));
+    std::vector<float> blurred;
+    ASSERT_TRUE(ShutterTestRender::renderThroughCamera(openScene, body, kRenderDelegateUtilityId, settings, size, size, &blurred));
+    HydraRender::releaseAllCpuEngines();
+
+    const int stillPartly = ShutterTestRender::partlyCoveredAlongX(still, size, size);
+    const int blurredPartly = ShutterTestRender::partlyCoveredAlongX(blurred, size, size);
+    EXPECT_LE(stillPartly, 2) << "the closed shutter blurs";
+    EXPECT_GE(blurredPartly, stillPartly + 4) << "blurred " << blurredPartly << ", still " << stillPartly;
+}

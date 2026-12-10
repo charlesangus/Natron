@@ -1,5 +1,7 @@
 import UtilityTypes;
+import Surface;
 import RasterDraw;
+import RasterPoint;
 
 // KernelRasterHitsParams in UtilityKernels.h mirrors this. One dispatch covers one tile of a batch: a rectangle of
 // the visibility buffer RasterVisibility drew, tileWidth by tileHeight texels, the first of them the pixel tileX
@@ -9,9 +11,9 @@ import RasterDraw;
 // Every pass shares one sub-pixel offset, jitter, and one time, so each pixel's camera ray goes through its
 // centre plus jitter, as RayGen's frustumRay() makes it, and the visibility buffer drew with the same offset.
 //
-// tables is GpuTracer::RasterScene::hitTables, in uint4 rows: a header holding the address of the transforms;
-// then one row per placement, its dense geometry index, the first row of its transform and the row of its
-// geometry's record; then two rows per drawn geometry, the addresses of its points and of its triangles, then
+// tables is GpuTracer::RasterScene::hitTables, in uint4 rows: a header holding the address of the transforms and
+// the points' shape; then one row per placement, its dense geometry index, the first row of its transform and the
+// row of its geometry's record, kNoHit for points; then two rows per drawn geometry, the addresses of its points and of its triangles, then
 // its point count and point steps.
 struct RasterHitsParams
 {
@@ -40,8 +42,9 @@ struct RasterHitsParams
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> weights;
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> hitValues;
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> hitIds;
-// The tile's texels in rows, two words each: the placement and the triangle, or kNoHit where nothing was drawn.
+// The tile's texels in rows, two words each: the placement and the triangle or point, or kNoHit where nothing was drawn.
 [[vk::binding(4, 0)]] StructuredBuffer<uint> visibility;
+[[vk::binding(5, 0)]] StructuredBuffer<uint2> tableAddresses;
 [[vk::push_constant]] ConstantBuffer<RasterHitsParams> params;
 
 [shader("compute")]
@@ -85,12 +88,27 @@ void utilityRasterHits(uint3 id : SV_DispatchThreadID)
     if (drawnPlacement != kNoHit) {
         const Uint4Table tables = Uint4Table(params.tables);
         const uint4 placement = tables[1 + drawnPlacement];
-        float3 corners[3];
-        worldCorners(tables, params.time, placement, drawnPrimitive, corners);
-
         float hitT;
         float2 hitBarycentrics;
-        if (planeHit(origin, direction, tMax, corners[0], corners[1], corners[2], hitT, hitBarycentrics)) {
+        bool hit;
+
+        if (placement.z == kNoHit) {
+            const GeometryRecord points = GeometryTable(tableAddresses[kTableGeometries])[placement.x];
+            const InstanceFrame frame = instanceFrame(Float4Table(tableAddresses[kTableInstanceTransforms]), UintTable(tableAddresses[kTableInstanceMotion]),
+                                                      Float4Table(tableAddresses[kTableMotionRows]), drawnPlacement, params.time);
+            const float4 centre = pointAt(Float4Table(tableAddresses[kTablePoints]), points, drawnPrimitive, params.time);
+            const RasterPointHit point = rasterPointHit(tables[0].z, centre, frame, origin, direction, tMax);
+
+            hitT = point.t;
+            hitBarycentrics = point.normal;
+            hit = true;
+        } else {
+            float3 corners[3];
+
+            worldCorners(tables, params.time, placement, drawnPrimitive, corners);
+            hit = planeHit(origin, direction, tMax, corners[0], corners[1], corners[2], hitT, hitBarycentrics);
+        }
+        if (hit) {
             t = hitT;
             barycentrics = hitBarycentrics;
             geometry = placement.x;

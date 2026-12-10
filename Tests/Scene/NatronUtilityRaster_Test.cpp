@@ -1159,6 +1159,54 @@ GPU_TEST_F(NatronUtilityRasterPart1, AnEdgeMovingUnderTheDefaultFilterSmearsEven
     EXPECT_GE(partial, static_cast<int>(0.7 * distance));
 }
 
+// A vertical edge's coverage of each pixel, averaged over the rows it is the same on, is the filtered weight of
+// the samples that fall left of it. Jittered Raster passes and Ray mode's samples find the same coverage only if
+// the visibility draw offsets by the jitter the rebuilt camera rays do; offset the other way, the two sit up to
+// twice the jitter apart and the edge's columns differ by far more than sampling noise.
+GPU_TEST_F(NatronUtilityRasterPart1, AJitteredRasterEdgeCoversPixelsAsRayModeDoes)
+{
+    const int side = 8;
+    UtilityScene scene;
+
+    movingEdge(scene, 0.37, 0.);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontFrame frame = pixelFrame();
+    WavefrontFrame rasterFrame = frame;
+    AovFilm ray;
+    AovFilm raster;
+
+    rasterFrame.raster = true;
+    rasterFrame.rasterSamples = side * side;
+    ASSERT_TRUE(drawRays(executor, scene, frame, side, ray));
+    ASSERT_TRUE(drawPasses(executor, scene, rasterFrame, WavefrontMotion(), raster));
+
+    double worst = 0.;
+    double sum = 0.;
+    int partial = 0;
+
+    for (int x = 0; x < kFrameSize; ++x) {
+        double fromRaster = 0.;
+        double fromRay = 0.;
+
+        for (int y = 0; y < kFrameSize; ++y) {
+            const std::size_t pixel = static_cast<std::size_t>(y) * kFrameSize + x;
+
+            fromRaster += raster.filtered(pixel)[0];
+            fromRay += ray.filtered(pixel)[0];
+        }
+        fromRaster /= kFrameSize;
+        fromRay /= kFrameSize;
+        partial += fromRay > 0.05 && fromRay < 0.95 ? 1 : 0;
+        worst = std::max(worst, std::fabs(fromRaster - fromRay));
+        sum += std::fabs(fromRaster - fromRay);
+    }
+    std::printf("[   NOTE   ] edge coverage, Raster from Ray: worst column %.4f, mean over columns %.4f\n", worst, sum / kFrameSize);
+    EXPECT_GE(partial, 1) << "the edge covers no pixel partly";
+    EXPECT_LT(worst, 0.05);
+    EXPECT_LT(sum / kFrameSize, 0.01);
+}
+
 // A closed shutter draws every pass at the frame's own time, which is the scene without its motion.
 GPU_TEST_F(NatronUtilityRasterPart2, AClosedShutterEqualsTheStaticRender)
 {

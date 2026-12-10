@@ -222,9 +222,9 @@ public:
         return UtilityScene::Geometry();
     }
 
-    std::string sceneWarning() const
+    std::string warning() const
     {
-        return VtDictionaryGet<std::string>(_engine->GetRenderStats(), kUtilityStatSceneWarning, VtDefault = std::string());
+        return VtDictionaryGet<std::string>(_engine->GetRenderStats(), kUtilityStatWarning, VtDefault = std::string());
     }
 
     std::string textStat(const char* key) const
@@ -306,7 +306,7 @@ TEST(NatronUtilityPointsScene, AConstantWidthIsOneRadiusOfHalfIt)
     for (std::size_t p = 0; p < 3; ++p) {
         EXPECT_FLOAT_EQ(0.25f, UtilityScene::radiusAt(geometry, 0, p)) << "point " << p;
     }
-    EXPECT_EQ(std::string(), render.sceneWarning());
+    EXPECT_EQ(std::string(), render.warning());
 }
 
 TEST(NatronUtilityPointsScene, VertexWidthsAreARadiusPerPoint)
@@ -322,7 +322,7 @@ TEST(NatronUtilityPointsScene, VertexWidthsAreARadiusPerPoint)
     EXPECT_FLOAT_EQ(0.5f, UtilityScene::radiusAt(geometry, 0, 0));
     EXPECT_FLOAT_EQ(1.f, UtilityScene::radiusAt(geometry, 0, 1));
     EXPECT_FLOAT_EQ(2.f, UtilityScene::radiusAt(geometry, 0, 2));
-    EXPECT_EQ(std::string(), render.sceneWarning());
+    EXPECT_EQ(std::string(), render.warning());
 }
 
 TEST(NatronUtilityPointsScene, MissingWidthsDrawOneWideAndWarn)
@@ -338,7 +338,7 @@ TEST(NatronUtilityPointsScene, MissingWidthsDrawOneWideAndWarn)
         EXPECT_FLOAT_EQ(0.5f, UtilityScene::radiusAt(geometry, 0, p)) << "point " << p;
     }
 
-    const std::string warning = render.sceneWarning();
+    const std::string warning = render.warning();
 
     EXPECT_NE(std::string::npos, warning.find(kDots)) << warning;
     EXPECT_NE(std::string::npos, warning.find("widths")) << warning;
@@ -357,7 +357,7 @@ TEST(NatronUtilityPointsScene, WidthsOfTheWrongCountDrawOneWideAndWarn)
         EXPECT_FLOAT_EQ(0.5f, UtilityScene::radiusAt(geometry, 0, p)) << "point " << p;
     }
 
-    const std::string warning = render.sceneWarning();
+    const std::string warning = render.warning();
 
     EXPECT_NE(std::string::npos, warning.find(kDots)) << warning;
     EXPECT_NE(std::string::npos, warning.find("2 widths")) << warning;
@@ -1242,6 +1242,11 @@ public:
         return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
     }
 
+    std::string missingRasterSupport() const
+    {
+        return WavefrontGpu::missingRasterSupport(appPTR->getGpuContext()->runtime()->device().info());
+    }
+
     std::string unavailable;
 
 private:
@@ -1267,6 +1272,11 @@ protected:
     bool ready() const
     {
         return _ready;
+    }
+
+    std::string missingRasterSupport() const
+    {
+        return _runtime->missingRasterSupport();
     }
 
 private:
@@ -1310,6 +1320,26 @@ drawOn(PointsRender& render,
     return pixels;
 }
 
+void
+expectSamePixels(const std::vector<PointPixel>& expected,
+                 const std::vector<PointPixel>& drawn,
+                 float tolerance)
+{
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        SCOPED_TRACE("pixel " + std::to_string(i % kSize) + ", " + std::to_string(i / kSize));
+
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(expected[i].color[c], drawn[i].color[c], tolerance) << "channel " << c;
+        }
+        // Several samples' data may be taken from either of two that tie.
+        if (tolerance <= 1e-3f) {
+            EXPECT_NEAR(expected[i].distance, drawn[i].distance, 1e-3);
+            EXPECT_EQ(expected[i].primId, drawn[i].primId);
+            expectShadedNormal(expected[i].normal, drawn[i].normal);
+        }
+    }
+}
+
 // Draws the render's stage on both devices, expects the same pixels but for their colours being within tolerance,
 // and returns the CPU's.
 std::vector<PointPixel>
@@ -1319,21 +1349,28 @@ expectGpuDrawsAsCpu(PointsRender& render,
     const std::vector<PointPixel> cpu = drawOn(render, kUtilityDeviceCpu);
     const std::vector<PointPixel> gpu = drawOn(render, kUtilityDeviceGpu);
 
-    for (std::size_t i = 0; i < cpu.size(); ++i) {
-        SCOPED_TRACE("pixel " + std::to_string(i % kSize) + ", " + std::to_string(i / kSize));
-
-        for (int c = 0; c < 4; ++c) {
-            EXPECT_NEAR(cpu[i].color[c], gpu[i].color[c], tolerance) << "channel " << c;
-        }
-        // Several samples' data may be taken from either of two that tie.
-        if (tolerance <= 1e-3f) {
-            EXPECT_NEAR(cpu[i].distance, gpu[i].distance, 1e-3);
-            EXPECT_EQ(cpu[i].primId, gpu[i].primId);
-            expectShadedNormal(cpu[i].normal, gpu[i].normal);
-        }
-    }
+    expectSamePixels(cpu, gpu, tolerance);
 
     return cpu;
+}
+
+// Draws the render's stage on the GPU in both modes, expects the same pixels but for their colours being within
+// tolerance, and returns Ray mode's. samplesPerSide squared samples are drawn of each pixel.
+std::vector<PointPixel>
+expectRasterDrawsAsRay(PointsRender& render,
+                       int samplesPerSide = 1,
+                       float tolerance = 1e-4f)
+{
+    render.setSetting(kUtilitySettingPixelSamples, samplesPerSide);
+    render.setSetting(kUtilitySettingRasterSamples, samplesPerSide * samplesPerSide);
+    render.setSetting(kUtilitySettingRenderMode, kUtilityRenderModeRay);
+
+    const std::vector<PointPixel> ray = drawOn(render, kUtilityDeviceGpu);
+
+    render.setSetting(kUtilitySettingRenderMode, kUtilityRenderModeRaster);
+    expectSamePixels(ray, drawOn(render, kUtilityDeviceGpu), tolerance);
+
+    return ray;
 }
 
 std::size_t
@@ -1477,5 +1514,76 @@ def DistantLight "Sun" {
     const std::vector<PointPixel> additive = expectGpuDrawsAsCpu(render, 1e-3f);
 
     EXPECT_NEAR(additive[lit].color[1], additive[shadowed].color[1], 1e-3f);
+}
+
+TEST_F(NatronUtilityPointsGpu, RasterModeDrawsEveryShapeAndBlendAsRayMode)
+{
+    if (!ready()) {
+        return;
+    }
+    if (!missingRasterSupport().empty()) {
+        GPUTEST_SKIP() << missingRasterSupport();
+    }
+
+    PointsRender render(std::string(kTwoPointsOffTheirEdges) + kEmitDisplayColor);
+
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+
+            const std::size_t painted = paintedPixels(expectRasterDrawsAsRay(render));
+
+            if (shape == std::string(kUtilityPointShapePixel)) {
+                EXPECT_EQ(2u, painted);
+            } else {
+                EXPECT_GT(painted, 20u);
+            }
+        }
+    }
+}
+
+TEST_F(NatronUtilityPointsGpu, RasterModeHidesAndBacksThePointsAsRayMode)
+{
+    if (!ready()) {
+        return;
+    }
+    if (!missingRasterSupport().empty()) {
+        GPUTEST_SKIP() << missingRasterSupport();
+    }
+
+    PointsRender render(std::string(kOverlappingPoints) + kWallBehind + kColumnInFront + kEmitDisplayColor);
+
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            expectRasterDrawsAsRay(render);
+        }
+    }
+}
+
+TEST_F(NatronUtilityPointsGpu, RasterModeBlursMovingPointsAsRayMode)
+{
+    if (!ready()) {
+        return;
+    }
+    if (!missingRasterSupport().empty()) {
+        GPUTEST_SKIP() << missingRasterSupport();
+    }
+
+    PointsRender render(movingPointStage(), GfVec2d(0., 1.));
+
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            // The modes take their samples at other times and places.
+            EXPECT_GE(paintedPixels(expectRasterDrawsAsRay(render, 12, 0.1f)), 4u);
+        }
+    }
 }
 #endif // NATRON_HAVE_GPU

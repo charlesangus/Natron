@@ -29,7 +29,9 @@ if(NATRON_GPU)
                      FLAGS -capability spvRayQueryKHR)
     slang_add_kernel(utility_accumulate_points ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/AccumulatePoints.slang ENTRY utilityAccumulatePoints
                      FLAGS -capability spvRayQueryKHR)
-    target_link_libraries(NatronEngine PRIVATE utility_intersect utility_occluded utility_accumulate_points)
+    slang_add_kernel(utility_intersect_points ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/IntersectPoints.slang ENTRY utilityIntersectPoints
+                     FLAGS -capability spvRayQueryKHR)
+    target_link_libraries(NatronEngine PRIVATE utility_intersect utility_occluded utility_accumulate_points utility_intersect_points)
     # The film of a GPU frame stays on the device; these run only there.
     slang_add_kernel(utility_film_clear ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmClear.slang ENTRY utilityFilmClear)
     slang_add_kernel(utility_film_scatter ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmScatter.slang ENTRY utilityFilmScatter)
@@ -47,6 +49,12 @@ if(NATRON_GPU)
     slang_add_raster(utility_raster_cutout ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterCutout.slang
                      VERTEX cutoutVertex FRAGMENT cutoutFragment)
     target_link_libraries(NatronEngine PRIVATE utility_raster_cutout)
+    # Disc and Pixel points, into the visibility buffer or, when they add up, into a colour of their own.
+    slang_add_raster(utility_raster_points ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterPoints.slang
+                     VERTEX rasterPointsVertex FRAGMENT rasterPointsFragment)
+    slang_add_raster(utility_raster_points_additive ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterPointsAdditive.slang
+                     VERTEX additivePointsVertex FRAGMENT additivePointsFragment)
+    target_link_libraries(NatronEngine PRIVATE utility_raster_points utility_raster_points_additive)
     # Rebuilds a raster pass's hits from its visibility buffer; device addresses keep it off the CPU.
     slang_add_kernel(utility_raster_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterHits.slang ENTRY utilityRasterHits)
     target_link_libraries(NatronEngine PRIVATE utility_raster_hits)

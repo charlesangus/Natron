@@ -127,7 +127,7 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronLiveAdoptGuardBrokenNonPaint", "natronLiveAdoptGuardBrokenStrokes", "natronLiveAdoptLastChange",
               "natronLargeBufferMappedBytes", "natronLargeBufferMaps", "natronPaintBandBytes",
               "natronGpuDabStrokes", "natronGpuDabFallbacks", "natronGpuDabMs", "natronGpuDabDeviceMs",
-              "natronGpuDabHostMs", "natronGpuDabSubmits", "natronGpuDabLays", "natronPaintBandDecodes", "natronGpuDabPagesRead",
+              "natronGpuDabHostMs", "natronGpuDabSubmits", "natronGpuDabLays", "natronDabsWalked", "natronPaintBandDecodes", "natronGpuDabPagesRead",
               "natronGpuDabPagesUploaded", "natronGpuDabPagesReadBack", "natronGpuDabSurfaceChunks",
               "natronGpuComposeRingPagesRead", "natronGpuPagesFromResident",
               "natronGpuClonePrefetchedPages", "natronGpuClonePrefetchHits", "natronGpuCloneSourcePagesRead",

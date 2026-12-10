@@ -15140,6 +15140,7 @@ SceneViewport::publishPaintAttribution()
     setProperty("natronGpuDabHostMs", (double)phase.gpuDabHostNs / 1e6);
     publish("natronGpuDabSubmits", phase.gpuDabSubmits);
     publish("natronGpuDabLays", phase.gpuDabLays);
+    publish("natronDabsWalked", phase.dabsWalked);
     publish("natronPaintBandDecodes", phase.bandDecodes);
     publish("natronGpuDabPagesRead", phase.pagesRead);
     publish("natronGpuDabPagesUploaded", phase.pagesUploaded);

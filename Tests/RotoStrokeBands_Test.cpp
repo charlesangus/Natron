@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstring>
 #include <list>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -478,6 +479,71 @@ TEST_F(RotoStrokeBandsTest, AGrowingStrokeEvaluatesAsAFreshOne)
     ASSERT_FALSE(grown.empty());
     ASSERT_FALSE(before.empty());
     EXPECT_FALSE(samePoints(StrokePoints(1, before.front()), StrokePoints(1, grown.front()))) << "the edited sub-stroke was evaluated again";
+}
+
+// A sub-stroke that did not change is the same list at each evaluation, and the bounding box kept for
+// it is the one a first evaluation works out.
+TEST_F(RotoStrokeBandsTest, SharedEvaluationKeepsUnchangedSubStrokes)
+{
+    const RotoStrokeItemPtr item(new RotoStrokeItem(eRotoStrokeTypeSolid, _context, "Shared", RotoLayerPtr()));
+    item->createNodes();
+    _context->addItem(_context->getLayers().front(), 0, item, RotoItem::eSelectionReasonOther);
+    item->getLifeTimeFrameKnob()->setValue((int)kTime, ViewSpec::all(), 0);
+    item->getBrushSizeKnob()->setValue(24., ViewSpec::all(), 0);
+
+    const auto freshBox = [&]() {
+        const RotoStrokeItemPtr fresh(new RotoStrokeItem(eRotoStrokeTypeSolid, _context, "FreshShared", RotoLayerPtr()));
+        fresh->createNodes();
+        _context->addItem(_context->getLayers().front(), 0, fresh, RotoItem::eSelectionReasonOther);
+        fresh->clone(item.get());
+        const RectD box = fresh->computeBoundingBox(kTime);
+        _context->removeItem(fresh, RotoItem::eSelectionReasonOther);
+
+        return box;
+    };
+
+    typedef std::vector<std::shared_ptr<const StrokePoints::value_type>> SharedStrokes;
+    SharedStrokes previous;
+    int appended = 0;
+    for (int s = 0; s < 4; ++s) {
+        for (int i = 0; i < 8; ++i, ++appended) {
+            const double x = 40. + 9. * i;
+            const double y = 60. + 50. * s + 10. * std::sin(0.3 * i);
+            item->appendPoint(i == 0, RotoPoint(x, y, 0.8, 1. + 0.01 * appended));
+            if (i % 3 != 0) {
+                continue;
+            }
+            SharedStrokes shared;
+            item->evaluateSharedStroke(0, kTime, &shared);
+            ASSERT_EQ((std::size_t)(s + 1), shared.size());
+            for (std::size_t k = 0; (k < previous.size()) && (k < (std::size_t)s) && (i > 0); ++k) {
+                EXPECT_EQ(previous[k].get(), shared[k].get()) << "sub-stroke " << k << " as " << s << " grows";
+            }
+            StrokePoints copied;
+            item->evaluateStroke(0, kTime, &copied);
+            StrokePoints listed;
+            for (const std::shared_ptr<const StrokePoints::value_type>& points : shared) {
+                ASSERT_TRUE(points != nullptr);
+                listed.push_back(*points);
+            }
+            EXPECT_TRUE(samePoints(copied, listed));
+            EXPECT_TRUE(item->computeBoundingBox(kTime) == freshBox()) << "sub-stroke " << s << ", point " << i;
+            previous = shared;
+        }
+    }
+
+    const std::list<CurvePtr> xCurves = item->getXControlPoints();
+    ASSERT_FALSE(xCurves.empty());
+    KeyFrame key;
+    ASSERT_TRUE(xCurves.front()->getKeyFrameWithIndex(3, &key));
+    (void)xCurves.front()->setKeyFrameValueAndTime(key.getTime(), key.getValue() + 400., 3);
+    item->invalidateContentHash();
+    EXPECT_TRUE(item->computeBoundingBox(kTime) == freshBox()) << "after an edit of the first sub-stroke";
+    SharedStrokes edited;
+    item->evaluateSharedStroke(0, kTime, &edited);
+    ASSERT_EQ(previous.size(), edited.size());
+    EXPECT_NE(previous.front().get(), edited.front().get());
+    _context->removeItem(item, RotoItem::eSelectionReasonOther);
 }
 
 namespace {

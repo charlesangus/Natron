@@ -705,9 +705,30 @@ RotoStrokeItem::computeBoundingBoxInternal(double time,
     RectD bbox;
     bool pressureAffectsSize = getPressureSizeKnob()->getValueAtTime(time);
     bool bboxSet = false;
-    double halfBrushSize = getBrushSizeKnob()->getValueAtTime(time) / 2. + 1;
+    const double halfBrushSize = getBrushSizeKnob()->getValueAtTime(time) / 2. + 1;
 
+    _imp->boxed.resize(_imp->strokes.size());
     for (std::vector<RotoStrokeItemPrivate::StrokeCurves>::const_iterator it = _imp->strokes.begin(); it != _imp->strokes.end(); ++it) {
+        RotoStrokeItemPrivate::BoxedStroke& boxed = _imp->boxed[(std::size_t)(it - _imp->strokes.begin())];
+        if ((boxed.x.curve == it->xCurve) && (boxed.y.curve == it->yCurve) && (boxed.pressure.curve == it->pressureCurve) && boxed.x.current() && boxed.y.current() && boxed.pressure.current() && sameMatrix(boxed.transform, transform) && (boxed.halfBrushSize == halfBrushSize) && (boxed.pressureAffectsSize == pressureAffectsSize)) {
+            if (!bboxSet) {
+                bboxSet = true;
+                bbox = boxed.bbox;
+            } else {
+                bbox.merge(boxed.bbox);
+            }
+            continue;
+        }
+        // Read before the keyframes, so that a change made meanwhile leaves the box stale, never wrong.
+        RotoStrokeItemPrivate::BoxedStroke at;
+        at.x.curve = it->xCurve;
+        at.x.changes = it->xCurve->getContentChanges();
+        at.y.curve = it->yCurve;
+        at.y.changes = it->yCurve->getContentChanges();
+        at.pressure.curve = it->pressureCurve;
+        at.pressure.changes = it->pressureCurve->getContentChanges();
+        RectD strokeBox;
+        bool strokeBoxSet = false;
         KeyFrameSet xCurve = it->xCurve->getKeyFrames_mt_safe();
         KeyFrameSet yCurve = it->yCurve->getKeyFrames_mt_safe();
         KeyFrameSet pCurve = it->pressureCurve->getKeyFrames_mt_safe();
@@ -744,11 +765,11 @@ RotoStrokeItem::computeBoundingBoxInternal(double time,
             subBox.x2 += halfBrushSize * pressure;
             subBox.y1 -= halfBrushSize * pressure;
             subBox.y2 += halfBrushSize * pressure;
-            if (!bboxSet) {
-                bboxSet = true;
-                bbox = subBox;
+            if (!strokeBoxSet) {
+                strokeBoxSet = true;
+                strokeBox = subBox;
             } else {
-                bbox.merge(subBox);
+                strokeBox.merge(subBox);
             }
         }
 
@@ -786,12 +807,25 @@ RotoStrokeItem::computeBoundingBoxInternal(double time,
             subBox.y1 -= halfBrushSize * pressure;
             subBox.y2 += halfBrushSize * pressure;
 
-            if (!bboxSet) {
-                bboxSet = true;
-                bbox = subBox;
+            if (!strokeBoxSet) {
+                strokeBoxSet = true;
+                strokeBox = subBox;
             } else {
-                bbox.merge(subBox);
+                strokeBox.merge(subBox);
             }
+        }
+        boxed.x = at.x;
+        boxed.y = at.y;
+        boxed.pressure = at.pressure;
+        boxed.transform = transform;
+        boxed.halfBrushSize = halfBrushSize;
+        boxed.pressureAffectsSize = pressureAffectsSize;
+        boxed.bbox = strokeBox;
+        if (!bboxSet) {
+            bboxSet = true;
+            bbox = strokeBox;
+        } else {
+            bbox.merge(strokeBox);
         }
     }
 
@@ -856,6 +890,21 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
                                RectD* bbox,
                                bool settledOnly) const
 {
+    std::vector<std::shared_ptr<const std::list<std::pair<Point, double>>>> shared;
+
+    evaluateSharedStroke(mipmapLevel, time, &shared, bbox, settledOnly);
+    for (const std::shared_ptr<const std::list<std::pair<Point, double>>>& points : shared) {
+        strokes->push_back(*points);
+    }
+}
+
+void
+RotoStrokeItem::evaluateSharedStroke(unsigned int mipmapLevel,
+                                     double time,
+                                     std::vector<std::shared_ptr<const std::list<std::pair<Point, double>>>>* strokes,
+                                     RectD* bbox,
+                                     bool settledOnly) const
+{
     double brushSize = getBrushSizeKnob()->getValueAtTime(time) / 2.;
     bool pressureAffectsSize = getPressureSizeKnob()->getValueAtTime(time);
     Transform::Matrix3x3 transform;
@@ -878,9 +927,8 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
     for (std::vector<RotoStrokeItemPrivate::StrokeCurves>::const_iterator it = curves.begin(); it != curves.end(); ++it) {
         const std::size_t index = (std::size_t)(it - curves.begin());
         const bool trimmed = settledOnly && (it + 1 == curves.end());
-        std::list<std::pair<Point, double>> points;
+        std::shared_ptr<const std::list<std::pair<Point, double>>> points;
         RectD strokeBbox;
-        bool found = false;
         if (!trimmed) {
             QMutexLocker cached(&_imp->evaluatedMutex);
             if (index < _imp->evaluated.size()) {
@@ -888,11 +936,10 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
                 if ((kept.x.curve == it->xCurve) && (kept.y.curve == it->yCurve) && (kept.pressure.curve == it->pressureCurve) && kept.x.current() && kept.y.current() && kept.pressure.current() && sameMatrix(kept.transform, transform) && (kept.mipmapLevel == mipmapLevel) && (kept.halfBrushSize == brushSize) && (kept.pressureAffectsSize == pressureAffectsSize)) {
                     points = kept.points;
                     strokeBbox = kept.bbox;
-                    found = true;
                 }
             }
         }
-        if (found) {
+        if (points) {
             if (bbox) {
                 if (bboxSet) {
                     bbox->merge(strokeBbox);
@@ -933,7 +980,9 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
             }
         }
 
-        evaluateStrokeInternal(xSet, ySet, pSet, transform, mipmapLevel, brushSize, pressureAffectsSize, &points, &strokeBbox);
+        std::shared_ptr<std::list<std::pair<Point, double>>> fresh = std::make_shared<std::list<std::pair<Point, double>>>();
+        evaluateStrokeInternal(xSet, ySet, pSet, transform, mipmapLevel, brushSize, pressureAffectsSize, fresh.get(), &strokeBbox);
+        points = fresh;
         if (!trimmed) {
             evaluated.transform = transform;
             evaluated.mipmapLevel = mipmapLevel;

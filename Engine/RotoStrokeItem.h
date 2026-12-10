@@ -29,8 +29,11 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <memory>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 // clang-format off
 CLANG_DIAG_OFF(deprecated-declarations)
@@ -136,6 +139,15 @@ public:
                         std::list<std::list<std::pair<Point, double>>>* strokes,
                         RectD* bbox = 0,
                         bool settledOnly = false) const;
+
+    /**
+     * @brief As evaluateStroke(), without copying the sub-strokes: one that did not change since the
+     * last call is the same list, which nothing changes.
+     **/
+    void evaluateSharedStroke(unsigned int mipmapLevel, double time,
+                              std::vector<std::shared_ptr<const std::list<std::pair<Point, double>>>>* strokes,
+                              RectD* bbox = 0,
+                              bool settledOnly = false) const;
 
     std::list<CurvePtr> getXControlPoints() const;
     std::list<CurvePtr> getYControlPoints() const;

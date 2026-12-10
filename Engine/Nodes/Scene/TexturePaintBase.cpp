@@ -488,6 +488,7 @@ struct PaintPhaseCounters {
     std::atomic<quint64> sourcePagesRead { 0 };
     std::atomic<quint64> surfaceChunks { 0 };
     std::atomic<quint64> dabsPlanned { 0 };
+    std::atomic<quint64> dabsWalked { 0 };
     std::atomic<quint64> dabMisses { 0 };
     std::atomic<quint64> dabsWithoutPages { 0 };
     std::atomic<quint64> emptyBatches { 0 };
@@ -606,6 +607,7 @@ TexturePaintBase::getPaintPhaseStats()
     stats.gpuDabHostNs = counters.gpuDabHostNs.load();
     stats.gpuDabSubmits = counters.gpuDabSubmits.load();
     stats.gpuDabLays = counters.gpuDabLays.load();
+    stats.dabsWalked = counters.dabsWalked.load();
     stats.bandDecodes = counters.bandDecodes.load();
     stats.pagesRead = counters.pagesRead.load();
     stats.pagesUploaded = counters.pagesUploaded.load();
@@ -4416,6 +4418,7 @@ struct USDTexturePaintDirect {
             std::size_t subStrokes = 0;
             std::size_t gpuSubStrokes = 0;
             std::uint64_t deviceNs = 0;
+            std::uint64_t dabsWalked = 0;
             TexelSplat::DeviceStats device;
         };
         Counted counted;
@@ -4428,6 +4431,8 @@ struct USDTexturePaintDirect {
             PaintPhaseCounters& counters = paintPhaseCounters();
             counters.gpuDabNs += (quint64)(live->deviceNs() - counted.deviceNs);
             counted.deviceNs = live->deviceNs();
+            counters.dabsWalked += (quint64)(live->dabsWalked() - counted.dabsWalked);
+            counted.dabsWalked = live->dabsWalked();
             const TexelSplat::DeviceStats& device = live->deviceStats();
             counters.gpuDabDeviceNs += (quint64)(device.submitWaitNs - counted.device.submitWaitNs);
             counters.gpuDabHostNs += (quint64)(device.hostNs - counted.device.hostNs);
@@ -4942,8 +4947,8 @@ directStrokeOf(const RotoDrawableItem& item,
     if (!strokeItem || !RotoStrokeDabs::readBrushParams(&item, time, 0, &stroke->brush)) {
         return false;
     }
-    strokeItem->evaluateStroke(0, time, &stroke->points, nullptr, settledOnly);
-    if (stroke->points.empty()) {
+    strokeItem->evaluateSharedStroke(0, time, &stroke->sharedPoints, nullptr, settledOnly);
+    if (stroke->sharedPoints.empty()) {
         return false;
     }
     stroke->type = strokeItem->getBrushType();
@@ -5786,7 +5791,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 std::string paintError;
                 // A stroke that fails keeps its hash stale, so that the next reconcile carries on with it.
                 const bool painted = entry.live->paint(context, stroke, &paintError);
-                entry.countDevice(stroke.points.size(), direct.countsStrokes);
+                entry.countDevice(stroke.subStrokeCount(), direct.countsStrokes);
                 if (painted) {
                     break;
                 }
@@ -5848,6 +5853,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             entry.live.reset(new TexelSplat::LiveStroke);
             // Its pen strokes stay counted, so that drawing again does not count them twice.
             entry.counted.deviceNs = 0;
+            entry.counted.dabsWalked = 0;
             entry.counted.device = TexelSplat::DeviceStats();
             entry.throughWarning.clear();
         }

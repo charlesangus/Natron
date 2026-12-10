@@ -329,6 +329,9 @@ struct Stroke {
     RotoStrokeType type = eRotoStrokeTypeSolid;
     // In paint space (USDTexturePaintView::paintSpaceBounds() of the camera's aspect) at mipmap level 0.
     RotoStrokeDabs::Strokes points;
+    // The sub-strokes ahead of points, in the same space. Nothing changes a list once it is here, so
+    // that LiveStroke knows one it laid by its pointer.
+    std::vector<std::shared_ptr<const RotoStrokeDabs::StrokePoints>> sharedPoints;
     RotoStrokeDabs::BrushParams brush;
     bool buildUp = false;
     double opacity = 1.;
@@ -351,6 +354,8 @@ struct Stroke {
      **/
     std::shared_ptr<const ThroughSampler> through;
     bool throughScreen = true;
+
+    std::size_t subStrokeCount() const { return sharedPoints.size() + points.size(); }
 };
 
 /**
@@ -498,6 +503,9 @@ public:
     int restarts() const;
 
     std::size_t dabCount() const;
+
+    // The dabs worked out from the stroke's points over its life, whether or not they were laid.
+    std::uint64_t dabsWalked() const;
 
     /**
      * Over the stroke's life, the texel hits whose visibility from the camera was tested, and those

@@ -31,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -1074,6 +1075,152 @@ TEST_F(TexelSplatTest, AStrokeLaidAsItGrowsEndsAsTheWholeStroke)
         EXPECT_GT(live.dabCount(), (std::size_t)10) << what;
         EXPECT_FALSE(grown.paintedPages().empty()) << what;
         expectSameTiles(whole, grown, what);
+    }
+}
+
+namespace {
+typedef std::shared_ptr<const RotoStrokeDabs::StrokePoints> SharedPoints;
+
+// The first count points of a row across the front quad at height y.
+SharedPoints
+quadRow(const SceneRaster::ExplicitCamera& camera,
+        double y,
+        int count)
+{
+    std::vector<std::pair<double, double>> points;
+    for (int i = 0; i < count; ++i) {
+        double x = 0.;
+        double v = 0.;
+        paintSpacePoint(camera, GfVec3d(-0.8 + 1.6 * i / 12., y, 0.), &x, &v);
+        points.push_back(std::make_pair(x, v));
+    }
+
+    return std::make_shared<const RotoStrokeDabs::StrokePoints>(strokeThrough(points).front());
+}
+
+TexelSplat::Stroke
+quadRows(RotoStrokeType type,
+         const SceneRaster::ExplicitCamera& camera,
+         const std::vector<SharedPoints>& rows)
+{
+    TexelSplat::Stroke stroke;
+    stroke.type = type;
+    stroke.sharedPoints = rows;
+    stroke.brush.brushSizePixel = brushSizeAt(camera, GfVec3d(0.), 0.2);
+    stroke.brush.brushHardness = 0.4;
+    stroke.brush.brushSpacing = 0.1;
+    stroke.buildUp = true;
+    stroke.opacity = 0.6;
+    stroke.color[1] = 0.3;
+
+    return stroke;
+}
+
+// As quadRows(), with every row in the stroke's own points.
+TexelSplat::Stroke
+wholeQuadRows(RotoStrokeType type,
+              const SceneRaster::ExplicitCamera& camera,
+              const std::vector<SharedPoints>& rows)
+{
+    TexelSplat::Stroke stroke = quadRows(type, camera, {});
+    for (const SharedPoints& row : rows) {
+        stroke.points.push_back(*row);
+    }
+
+    return stroke;
+}
+} // anonymous namespace
+
+// Drawing one more sub-stroke works out the dabs it adds, however many sub-strokes came before.
+TEST_F(TexelSplatTest, ASubStrokesPaintsWalkOnlyItsOwnDabs)
+{
+    PaintMeshIndex index;
+    buildIndex(&index, { frontQuad() });
+    const SceneRaster::ExplicitCamera camera = lookAtCamera(GfVec3d(0.5, 0.3, 4.), GfVec3d(0.));
+    const int count = 30;
+    const RotoStrokeType types[] = { eRotoStrokeTypeSolid, eRotoStrokeTypeSmear };
+    for (RotoStrokeType type : types) {
+        const std::string what = "brush " + std::to_string((int)type);
+        TexelPages under(kQuadTile, stripedBase());
+        TexelPages pages(kQuadTile, stripedBase());
+        TexelSplat::Context context = contextFor(index, camera, &pages);
+        context.base = &under;
+        context.gpu = false;
+
+        TexelSplat::LiveStroke live;
+        std::vector<SharedPoints> rows;
+        std::vector<std::uint64_t> walked;
+        for (int s = 0; s < count; ++s) {
+            const std::uint64_t atPenDown = live.dabsWalked();
+            rows.push_back(SharedPoints());
+            for (int n : { 1, 5, 9, 13, 13 }) {
+                rows.back() = quadRow(camera, -0.8 + 1.6 * s / (count - 1.), n);
+                const std::uint64_t walkedBefore = live.dabsWalked();
+                const std::size_t laidBefore = live.dabCount();
+                std::string error;
+                ASSERT_TRUE(live.paint(context, quadRows(type, camera, rows), &error)) << what << ": " << error;
+                if (type != eRotoStrokeTypeSmear) {
+                    EXPECT_EQ((std::uint64_t)(live.dabCount() - laidBefore), live.dabsWalked() - walkedBefore) << what << ", sub-stroke " << s << ", " << n << " points";
+                }
+            }
+            walked.push_back(live.dabsWalked() - atPenDown);
+            const std::uint64_t walkedBefore = live.dabsWalked();
+            std::string error;
+            ASSERT_TRUE(live.paint(context, quadRows(type, camera, rows), &error)) << what << ": " << error;
+            EXPECT_EQ(walkedBefore, live.dabsWalked()) << what << ", sub-stroke " << s << " unchanged";
+        }
+        EXPECT_EQ(0, live.restarts()) << what;
+        EXPECT_GT(walked[1], 0u) << what;
+        EXPECT_LT(walked.back(), 2 * walked[1]) << what;
+
+        TexelPages reference(kQuadTile, stripedBase());
+        context.pages = &reference;
+        paintStroke(context, wholeQuadRows(type, camera, rows));
+        EXPECT_FALSE(reference.paintedPages().empty()) << what;
+        expectSameTiles(reference, pages, what);
+    }
+}
+
+// Kept sub-strokes whose points are replaced, or that are taken away, are laid again as they are.
+TEST_F(TexelSplatTest, AChangedSubStrokeIsLaidAgain)
+{
+    PaintMeshIndex index;
+    buildIndex(&index, { frontQuad() });
+    const SceneRaster::ExplicitCamera camera = lookAtCamera(GfVec3d(0.5, 0.3, 4.), GfVec3d(0.));
+    const RotoStrokeType types[] = { eRotoStrokeTypeSolid, eRotoStrokeTypeSmear };
+    for (RotoStrokeType type : types) {
+        TexelPages under(kQuadTile, stripedBase());
+        TexelPages pages(kQuadTile, stripedBase());
+        TexelSplat::Context context = contextFor(index, camera, &pages);
+        context.base = &under;
+        context.gpu = false;
+        TexelSplat::LiveStroke live;
+        int restarts = 0;
+        const auto expectLaid = [&](const std::vector<SharedPoints>& rows, const std::string& step) {
+            const std::string what = "brush " + std::to_string((int)type) + ", " + step;
+            std::string error;
+            ASSERT_TRUE(live.paint(context, quadRows(type, camera, rows), &error)) << what << ": " << error;
+            EXPECT_EQ(restarts, live.restarts()) << what;
+            TexelPages reference(kQuadTile, stripedBase());
+            TexelSplat::Context whole = context;
+            whole.pages = &reference;
+            paintStroke(whole, wholeQuadRows(type, camera, rows));
+            expectSameTiles(reference, pages, what);
+        };
+
+        std::vector<SharedPoints> rows = { quadRow(camera, 0.6, 13), quadRow(camera, 0., 13), quadRow(camera, -0.6, 13) };
+        expectLaid(rows, "laid");
+        rows[1] = quadRow(camera, 0.2, 13);
+        ++restarts;
+        expectLaid(rows, "the middle one moved");
+        rows.pop_back();
+        ++restarts;
+        expectLaid(rows, "the last one taken away");
+        rows.erase(rows.begin());
+        ++restarts;
+        expectLaid(rows, "the first one taken away");
+        rows.push_back(quadRow(camera, -0.4, 13));
+        expectLaid(rows, "one more");
     }
 }
 

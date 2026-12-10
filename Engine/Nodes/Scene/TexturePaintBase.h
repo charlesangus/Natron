@@ -481,6 +481,8 @@ public:
         quint64 gpuDabSubmits = 0;
         // The paints that laid on the GPU, over which gpuDabSubmits are spread.
         quint64 gpuDabLays = 0;
+        // The dabs worked out from strokes' points, laid or not.
+        quint64 dabsWalked = 0;
         quint64 bandDecodes = 0;
         quint64 pagesRead = 0;
         quint64 pagesUploaded = 0;

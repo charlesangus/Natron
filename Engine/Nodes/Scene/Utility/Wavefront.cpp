@@ -2370,7 +2370,7 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
         const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
 
         drawn.cameraSteps = wavefrontCameraSteps(frame, motion);
-        if (frame.mapping == WavefrontMapping::Camera && frame.pointShape == WavefrontPointShape::Pixel && frame.pointBlend == WavefrontPointBlend::Opaque) {
+        if (frame.mapping == WavefrontMapping::Camera && frame.pointShape == WavefrontPointShape::Pixel) {
             bool stopped = false;
 
             drawn.pointPixels = wavefrontPointPixels(scene, frame, motion, stop, &stopped);

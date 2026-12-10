@@ -114,6 +114,7 @@ struct PointPixelsGlobals {
     KernelBuffer pixelOffsets;
     KernelBuffer pixelCandidates;
     KernelBuffer params;
+    KernelBuffer additiveColor;
 };
 
 struct ShadeLightsGlobals {
@@ -339,6 +340,7 @@ runPointPixelsKernel(const KernelPointPixelsParams& params,
         { buffers.pixelOffsets, buffers.pixelOffsetCount },
         { buffers.pixelCandidates, buffers.pixelCandidateCount },
         { &params, 1 },
+        { buffers.additiveColor, buffers.additiveColor ? count : 0 },
     };
 
     utilityPointPixels(&varying, nullptr, &globals);

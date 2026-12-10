@@ -372,6 +372,9 @@ struct WavefrontTile {
     // The planes of WavefrontAovs::lightGroups, each three floats a pixel of the tile, one after another; null when
     // none are handed over.
     const float* lightGroups = nullptr;
+    // Four floats a pixel that additive points add to its colour sample, over the clear value or the background on
+    // a miss; null without additive points.
+    const float* additiveColor = nullptr;
     // Whether a miss's colour, emission and light groups are the background a dome light shows rather
     // than the film's clear values; a miss's other AOVs stay clear either way.
     bool background = false;

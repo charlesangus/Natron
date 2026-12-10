@@ -289,6 +289,8 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
         // A miss shows the background in the colour, the lighting lobes and the light groups; the other AOVs keep
         // their clear values.
         bool showsBackground;
+        // What additive points add to each pixel's sample, as many components as the values'; null for none.
+        const float* added;
     };
     std::vector<Plane> planes;
 
@@ -314,6 +316,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
             utilityAovIsInt(aov),
             utilityAovInfo(aov).kind == UtilityAovKind::Filtered,
             aov == UtilityAov::Color || (index < 32 && ((kKernelLightingAovs >> index) & 1u)),
+            aov == UtilityAov::Color ? tile.additiveColor : nullptr,
         });
     }
     if (tile.lightGroups) {
@@ -332,6 +335,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
                 false,
                 true,
                 true,
+                nullptr,
             });
         }
     }
@@ -358,7 +362,8 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
                     if (plane.isInt) {
                         buffer->addSample(x, y, reinterpret_cast<const std::int32_t*>(pixel), weight);
                     } else {
-                        buffer->addSample(x, y, reinterpret_cast<const float*>(pixel), plane.components, weight, plane.filtered);
+                        buffer->addSample(x, y, reinterpret_cast<const float*>(pixel), plane.components, weight, plane.filtered,
+                                          plane.added ? plane.added + index * plane.components : nullptr);
                     }
                 }
             }
@@ -881,7 +886,7 @@ UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && domeCameraVisibility == other.domeCameraVisibility && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
-        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
+        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && pointShape == other.pointShape && pointBlend == other.pointBlend && cryptomatteDepth == other.cryptomatteDepth && deep == other.deep
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -1052,6 +1057,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.raster = frame.raster;
     key.rasterSamples = frame.rasterSamples;
     key.motionVectors = frame.motionVectors;
+    key.pointShape = frame.pointShape;
+    key.pointBlend = frame.pointBlend;
     key.cryptomatteDepth = frame.cryptomatteDepth;
     key.unwrap = unwrap;
     key.deep = deep;
@@ -1293,8 +1300,6 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
             const bool hasPoints = UtilityScene::hasPoints(*snapshot);
             const std::string pointsWarning = renderedOn != "CPU" && hasPoints
                 ? std::string("The frame was rendered on the GPU, which does not draw points yet; set Device to CPU to see them.")
-                : hasPoints && frame.pointBlend == WavefrontPointBlend::Additive
-                ? std::string("Points are not drawn with the Additive Point Blend yet; set Point Blend to Opaque to see them.")
                 : std::string();
 
             _renderParam->setFrameReport(renderedOn, joinedWarnings(joinedWarnings(warning, rasterWarning), pointsWarning));

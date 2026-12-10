@@ -3046,6 +3046,40 @@ TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
     HydraRender::releaseAll();
 }
 
+// How points draw is chosen per frame, so changing the shape or the blend keeps the engine and draws a frame under it.
+TEST(USDRenderRenderers, ChangingThePointShapeOrBlendKeepsNatronUtilitysEngine)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(kFixture);
+    ASSERT_TRUE(stage);
+    const int owner = 0;
+    HydraRender::Request request = referenceRequest(stage, 1., &owner);
+    request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
+    request.settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(1);
+    HydraRender::Result first;
+    std::string error;
+
+    ASSERT_TRUE(HydraRender::render(request, &first, &error)) << error;
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    std::uint64_t renders = HydraRender::getEngineRenderCount();
+    const char* const changes[][2] = {
+        { kUtilitySettingPointShape, kUtilityPointShapeSphere },
+        { kUtilitySettingPointShape, kUtilityPointShapePixel },
+        { kUtilitySettingPointBlend, kUtilityPointBlendAdditive },
+    };
+
+    for (const auto& change : changes) {
+        request.settings[change[0]] = PXR_NS::VtValue(PXR_NS::TfToken(change[1]));
+        HydraRender::Result changed;
+        ASSERT_TRUE(HydraRender::render(request, &changed, &error)) << change[0] << " " << change[1] << ": " << error;
+        EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << change[0] << " " << change[1];
+        EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << change[0] << " " << change[1] << " was not rendered";
+        renders = HydraRender::getEngineRenderCount();
+    }
+    HydraRender::releaseAll();
+}
+
 namespace {
 float
 maxDifference(const std::vector<float>& a,

@@ -60,6 +60,7 @@
 
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityPrimvars.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 
@@ -94,125 +95,25 @@ struct Channel {
     bool found = false;
 };
 
-template <class In, class Out>
-bool
-convertChannelValue(const VtValue& value,
-                    VtArray<Out>* out)
-{
-    if (value.IsHolding<In>()) {
-        *out = VtArray<Out>(1, Out(value.UncheckedGet<In>()));
-
-        return true;
-    }
-    if (value.IsHolding<VtArray<In>>()) {
-        const VtArray<In>& in = value.UncheckedGet<VtArray<In>>();
-
-        out->resize(in.size());
-        Out* data = out->data();
-        for (std::size_t i = 0; i < in.size(); ++i) {
-            data[i] = Out(in.cdata()[i]);
-        }
-
-        return true;
-    }
-
-    return false;
-}
-
 bool
 convertChannel(const VtValue& value,
                VtVec3fArray* out)
 {
-    return convertChannelValue<GfVec3f>(value, out) || convertChannelValue<GfVec3d>(value, out);
+    return utilityConvertVec3fs(value, out);
 }
 
 bool
 convertChannel(const VtValue& value,
                VtFloatArray* out)
 {
-    return convertChannelValue<float>(value, out) || convertChannelValue<double>(value, out);
+    return utilityConvertFloats(value, out);
 }
 
 bool
 convertChannel(const VtValue& value,
                VtVec2fArray* out)
 {
-    return convertChannelValue<GfVec2f>(value, out) || convertChannelValue<GfVec2d>(value, out);
-}
-
-// An AOV primvar's value in the three floats of its plane: a scalar fills the first, a vector its first three
-// components, and the components it lacks are zero.
-template <class In>
-GfVec3f
-aovPrimvarValue(const In& value)
-{
-    GfVec3f out(0.f);
-    const std::size_t count = (In::dimension < 3) ? In::dimension : 3;
-
-    for (std::size_t i = 0; i < count; ++i) {
-        out[i] = static_cast<float>(value[i]);
-    }
-
-    return out;
-}
-
-GfVec3f
-aovPrimvarValue(float value)
-{
-    return GfVec3f(value, 0.f, 0.f);
-}
-
-GfVec3f
-aovPrimvarValue(double value)
-{
-    return GfVec3f(static_cast<float>(value), 0.f, 0.f);
-}
-
-GfVec3f
-aovPrimvarValue(int value)
-{
-    return GfVec3f(static_cast<float>(value), 0.f, 0.f);
-}
-
-GfVec3f
-aovPrimvarValue(GfHalf value)
-{
-    return GfVec3f(static_cast<float>(value), 0.f, 0.f);
-}
-
-template <class In>
-bool
-convertAovPrimvarValue(const VtValue& value,
-                       VtVec3fArray* out)
-{
-    if (value.IsHolding<In>()) {
-        *out = VtVec3fArray(1, aovPrimvarValue(value.UncheckedGet<In>()));
-
-        return true;
-    }
-    if (value.IsHolding<VtArray<In>>()) {
-        const VtArray<In>& in = value.UncheckedGet<VtArray<In>>();
-
-        out->resize(in.size());
-        GfVec3f* data = out->data();
-        for (std::size_t i = 0; i < in.size(); ++i) {
-            data[i] = aovPrimvarValue(in.cdata()[i]);
-        }
-
-        return true;
-    }
-
-    return false;
-}
-
-bool
-convertAovPrimvar(const VtValue& value,
-                  VtVec3fArray* out)
-{
-    return convertAovPrimvarValue<GfVec3f>(value, out) || convertAovPrimvarValue<GfVec3d>(value, out) || convertAovPrimvarValue<GfVec3h>(value, out) || convertAovPrimvarValue<GfVec3i>(value, out)
-        || convertAovPrimvarValue<float>(value, out) || convertAovPrimvarValue<double>(value, out) || convertAovPrimvarValue<GfHalf>(value, out) || convertAovPrimvarValue<int>(value, out)
-        || convertAovPrimvarValue<GfVec2f>(value, out) || convertAovPrimvarValue<GfVec2d>(value, out) || convertAovPrimvarValue<GfVec2h>(value, out) || convertAovPrimvarValue<GfVec2i>(value, out)
-        || convertAovPrimvarValue<GfVec4f>(value, out) || convertAovPrimvarValue<GfVec4d>(value, out) || convertAovPrimvarValue<GfVec4h>(value, out) || convertAovPrimvarValue<GfVec4i>(value, out);
+    return utilityConvertVec2fs(value, out);
 }
 
 HdType
@@ -480,23 +381,6 @@ bindChannel(const Channel<T>& channel,
     return true;
 }
 
-// Whether the prim has a primvar of that name at any interpolation.
-bool
-hasPrimvar(HdSceneDelegate* sceneDelegate,
-           const SdfPath& id,
-           const TfToken& name)
-{
-    for (int i = 0; i < HdInterpolationCount; ++i) {
-        for (const HdPrimvarDescriptor& pv : sceneDelegate->GetPrimvarDescriptors(id, static_cast<HdInterpolation>(i))) {
-            if (pv.name == name) {
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
 // Each channel's value per face-vertex; an unindexed primvar holds one value per face-vertex.
 std::vector<VtIntArray>
 faceVaryingChannelIndices(HdSceneDelegate* sceneDelegate,
@@ -523,48 +407,6 @@ faceVaryingChannelIndices(HdSceneDelegate* sceneDelegate,
     return channels;
 }
 
-GfVec4f
-straightRGBA(const GfVec3f& color,
-             float opacity)
-{
-    return GfVec4f(color[0], color[1], color[2], opacity);
-}
-// The scene delegate serves a mesh's topology at the frame only; its sampled sources in the
-// terminal scene index are what can be asked about other times within the shutter.
-HdContainerDataSourceHandle
-primSource(HdSceneDelegate* sceneDelegate,
-           const SdfPath& id)
-{
-    const HdSceneIndexBaseRefPtr index = sceneDelegate->GetRenderIndex().GetTerminalSceneIndex();
-
-    return index ? index->GetPrim(id).dataSource : HdContainerDataSourceHandle();
-}
-
-// The prim's asset at the CryptoAsset level: its innermost ancestor that is a USD model, which the scene index gives a
-// model container, or its top-level ancestor in a scene without models.
-SdfPath
-assetPath(HdSceneDelegate* sceneDelegate,
-          const SdfPath& id)
-{
-    const SdfPathVector prefixes = id.GetPrefixes();
-
-    if (prefixes.empty()) {
-        return SdfPath();
-    }
-
-    static const TfToken model("model");
-
-    for (auto prefix = prefixes.rbegin(); prefix != prefixes.rend(); ++prefix) {
-        const HdContainerDataSourceHandle prim = primSource(sceneDelegate, *prefix);
-
-        if (prim && prim->Get(model)) {
-            return *prefix;
-        }
-    }
-
-    return prefixes.front();
-}
-
 bool
 variesWithin(const HdIntArrayDataSourceHandle& source,
              float open,
@@ -588,27 +430,6 @@ valueAt(const HdIntArrayDataSourceHandle& source,
     return source ? source->GetTypedValue(time) : fallback;
 }
 
-bool
-samePointMotion(const std::shared_ptr<const UtilityScene::PointMotion>& a,
-                const std::shared_ptr<const UtilityScene::PointMotion>& b)
-{
-    if (!a || !b || (a == b)) {
-        return a == b;
-    }
-
-    return (a->times == b->times) && (a->points == b->points) && (a->normals == b->normals);
-}
-
-bool
-sameTransformMotion(const std::shared_ptr<const UtilityScene::TransformMotion>& a,
-                    const std::shared_ptr<const UtilityScene::TransformMotion>& b)
-{
-    if (!a || !b || (a == b)) {
-        return a == b;
-    }
-
-    return (a->times == b->times) && (a->transforms == b->transforms);
-}
 } // anon namespace
 
 UtilityMesh::UtilityMesh(const SdfPath& id)
@@ -694,7 +515,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         scene->setPrimId(_geometry, GetPrimId());
     } else {
         _geometry = scene->addGeometry(id, GetPrimId());
-        scene->setAssetPath(_geometry, assetPath(sceneDelegate, id));
+        scene->setAssetPath(_geometry, utilityAssetPath(sceneDelegate, id));
         _contentSynced = false;
         _transformMotion.reset();
     }
@@ -745,7 +566,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         const std::shared_ptr<const UtilityScene::PointMotion> motion = samplePointMotion(sceneDelegate);
 
         topologyDirty = topologyDirty || _midShutter;
-        pointsDirty = topologyDirty || !_contentSynced || wasMidShutter || _points != previousPoints || !samePointMotion(motion, _coarseMotion);
+        pointsDirty = topologyDirty || !_contentSynced || wasMidShutter || _points != previousPoints || !utilitySamePointMotion(motion, _coarseMotion);
         _coarseMotion = motion;
     }
     // The level primvar and the face-varying channels are primvars, and the material names the
@@ -848,18 +669,7 @@ UtilityMesh::Sync(HdSceneDelegate* sceneDelegate,
         syncInstances(sceneDelegate, scene);
     }
     if ((bits & HdChangeTracker::DirtyCategories) || HdChangeTracker::IsInstancerDirty(bits, id)) {
-        // The light-linking scene index puts a prim's collections on it and an instance's on its
-        // instancer, so an instanced mesh answers to both.
-        const VtArray<TfToken> own = sceneDelegate->GetCategories(id);
-        TfTokenVector categories(own.begin(), own.end());
-        const SdfPath& instancerId = GetInstancerId();
-
-        if (!instancerId.IsEmpty()) {
-            const VtArray<TfToken> inherited = sceneDelegate->GetCategories(instancerId);
-
-            categories.insert(categories.end(), inherited.begin(), inherited.end());
-        }
-        scene->setCategories(_geometry, categories);
+        scene->setCategories(_geometry, utilityPrimCategories(sceneDelegate, id, GetInstancerId()));
     }
     if (utilityProfile::enabled() && _contentSynced && (scene->version() == versionBefore)) {
         utilityProfile::count(utilityProfile::Counter::MeshSyncUnchanged);
@@ -1054,7 +864,7 @@ UtilityMesh::samplePointMotion(HdSceneDelegate* sceneDelegate)
         motion->points.push_back(points);
     }
 
-    const HdContainerDataSourceHandle prim = primSource(sceneDelegate, id);
+    const HdContainerDataSourceHandle prim = utilityPrimSource(sceneDelegate, id);
     const HdMeshTopologySchema topology = HdMeshSchema::GetFromParent(prim).GetTopology();
     const HdIntArrayDataSourceHandle counts = topology.GetFaceVertexCounts();
     const HdIntArrayDataSourceHandle indices = topology.GetFaceVertexIndices();
@@ -1168,7 +978,7 @@ UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
     UtilityScene::ColorBinding binding = UtilityScene::eColorBindingConstant;
 
     if (rate == eChannelRateConstant) {
-        colors = VtVec4fArray(1, straightRGBA(color.values.cdata()[0], opacity.values.cdata()[0]));
+        colors = VtVec4fArray(1, utilityStraightRGBA(color.values.cdata()[0], opacity.values.cdata()[0]));
     } else if (rate == eChannelRateUniform) {
         binding = UtilityScene::eColorBindingTriangle;
         colors.resize(_kept.size());
@@ -1179,7 +989,7 @@ UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
             }
             const int face = faceOf(t);
 
-            out[t] = straightRGBA(sampleCorner(color, _kept[t], 0, face, 0), sampleCorner(opacity, _kept[t], 0, face, 0));
+            out[t] = utilityStraightRGBA(sampleCorner(color, _kept[t], 0, face, 0), sampleCorner(opacity, _kept[t], 0, face, 0));
         }
     } else if (rate == eChannelRateVertex && !mixedFinerRates) {
         binding = UtilityScene::eColorBindingVertex;
@@ -1189,7 +999,7 @@ UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
             if (haltedAt(p, stopped)) {
                 return false;
             }
-            out[p] = straightRGBA(sampleCorner(color, 0, 0, 0, static_cast<int>(p)), sampleCorner(opacity, 0, 0, 0, static_cast<int>(p)));
+            out[p] = utilityStraightRGBA(sampleCorner(color, 0, 0, 0, static_cast<int>(p)), sampleCorner(opacity, 0, 0, 0, static_cast<int>(p)));
         }
     } else {
         binding = UtilityScene::eColorBindingCorner;
@@ -1205,7 +1015,7 @@ UtilityMesh::syncColors(HdSceneDelegate* sceneDelegate,
             for (int corner = 0; corner < 3; ++corner) {
                 const int point = triangles[t][corner];
 
-                out[t * 3 + corner] = straightRGBA(sampleCorner(color, _kept[t], corner, face, point), sampleCorner(opacity, _kept[t], corner, face, point));
+                out[t * 3 + corner] = utilityStraightRGBA(sampleCorner(color, _kept[t], corner, face, point), sampleCorner(opacity, _kept[t], corner, face, point));
             }
         }
     }
@@ -1294,79 +1104,7 @@ void
 UtilityMesh::syncInstances(HdSceneDelegate* sceneDelegate,
                            UtilityScene* scene)
 {
-    const SdfPath& instancerId = GetInstancerId();
-    HdRenderIndex& renderIndex = sceneDelegate->GetRenderIndex();
-    UtilityInstancer* instancer = nullptr;
-    std::vector<GfMatrix4d> transforms;
-    std::vector<TfTokenVector> categories;
-
-    if (instancerId.IsEmpty()) {
-        transforms.push_back(_transform);
-    } else {
-        HdInstancer::_SyncInstancerAndParents(renderIndex, instancerId);
-        instancer = static_cast<UtilityInstancer*>(renderIndex.GetInstancer(instancerId));
-        if (TF_VERIFY(instancer)) {
-            const VtMatrix4dArray instances = instancer->computeInstanceTransforms(GetId());
-            transforms.reserve(instances.size());
-            for (const GfMatrix4d& instance : instances) {
-                transforms.push_back(_transform * instance);
-            }
-            categories = static_cast<UtilityInstancer*>(instancer)->computeInstanceCategories(GetId());
-            if (categories.size() != transforms.size()) {
-                categories.clear();
-            }
-        }
-    }
-    scene->setInstances(_geometry, transforms, categories);
-
-    const GfVec2d shutter = utilityMotionShutter(*renderIndex.GetRenderDelegate(), kUtilitySettingTransformMotionBlur);
-    std::shared_ptr<UtilityScene::TransformMotion> motion;
-
-    if (shutter[1] > shutter[0] && !transforms.empty()) {
-        HdTimeSampleArray<GfMatrix4d, 4> own;
-        std::vector<float> times;
-
-        sceneDelegate->SampleTransform(GetId(), static_cast<float>(shutter[0]), static_cast<float>(shutter[1]), &own);
-        for (std::size_t i = 1; i < own.count; ++i) {
-            if (own.values[i] != own.values[0]) {
-                times.assign(own.times.begin(), own.times.begin() + own.count);
-                break;
-            }
-        }
-        if (instancer) {
-            const std::vector<float> placed = instancer->motionTimes(GetId());
-
-            times.insert(times.end(), placed.begin(), placed.end());
-        }
-        times = utilityMotionTimes(times, shutter);
-        if (!times.empty()) {
-            motion = std::make_shared<UtilityScene::TransformMotion>();
-        }
-        for (const float time : times) {
-            const GfMatrix4d transform = own.count > 0 ? utilityTransformAt(own, time) : _transform;
-            std::vector<GfMatrix4d> at;
-
-            if (instancer) {
-                const VtMatrix4dArray instances = instancer->computeInstanceTransformsAt(GetId(), time);
-                at.reserve(instances.size());
-                for (const GfMatrix4d& instance : instances) {
-                    at.push_back(transform * instance);
-                }
-            } else {
-                at.push_back(transform);
-            }
-            if (at.size() != transforms.size()) {
-                motion.reset();
-                break;
-            }
-            motion->times.push_back(time);
-            motion->transforms.push_back(at);
-        }
-    }
-    if (!sameTransformMotion(motion, _transformMotion)) {
-        scene->setTransformMotion(_geometry, motion);
-    }
-    _transformMotion = motion;
+    utilitySyncInstances(sceneDelegate, GetId(), GetInstancerId(), _transform, scene, _geometry, &_transformMotion);
 }
 
 TfToken
@@ -1386,7 +1124,7 @@ UtilityMesh::pullCoordinates(HdSceneDelegate* sceneDelegate,
     const SdfPath& id = GetId();
 
     *out = Coordinates();
-    if (!hasPrimvar(sceneDelegate, id, name)) {
+    if (!utilityHasPrimvar(sceneDelegate, id, name)) {
         return true;
     }
 
@@ -1415,14 +1153,14 @@ UtilityMesh::syncAovPrimvar(HdSceneDelegate* sceneDelegate,
 {
     const SdfPath& id = GetId();
 
-    if (name.IsEmpty() || !hasPrimvar(sceneDelegate, id, name)) {
+    if (name.IsEmpty() || !utilityHasPrimvar(sceneDelegate, id, name)) {
         scene->setAovPrimvar(_geometry, false, UtilityScene::eColorBindingConstant, VtVec3fArray());
 
         return true;
     }
 
     bool halted = false;
-    const Channel<GfVec3f> channel = pullChannel<GfVec3f>(sceneDelegate, id, name, _topology, _points.size(), _allTriangles.size(), GfVec3f(0.f), _subdiv.get(), channelIndex(_channelNames, name), stopped, &halted, &convertAovPrimvar);
+    const Channel<GfVec3f> channel = pullChannel<GfVec3f>(sceneDelegate, id, name, _topology, _points.size(), _allTriangles.size(), GfVec3f(0.f), _subdiv.get(), channelIndex(_channelNames, name), stopped, &halted, &utilityConvertAovPrimvar);
 
     if (halted) {
         return false;

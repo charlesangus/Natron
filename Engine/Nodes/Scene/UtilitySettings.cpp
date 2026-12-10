@@ -221,6 +221,24 @@ make()
     motionVectorMode.choices = { { "pixelsPerFrame", "Pixels Per Frame", VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) }, { "distance", "Distance", VtValue(TfToken(kUtilityMotionVectorsDistance)) }, { "velocity", "Velocity", VtValue(TfToken(kUtilityMotionVectorsVelocity)) }, { "normalized", "Normalized", VtValue(TfToken(kUtilityMotionVectorsNormalized)) } };
     c.settings.push_back(motionVectorMode);
 
+    RenderSettingsKnobs::CuratedSetting pointShape;
+
+    pointShape.key = kUtilitySettingPointShape;
+    pointShape.name = "pointShape";
+    pointShape.tooltip = "What each point of a points prim draws as, its widths giving the size. Disc, the default, is a flat disc as wide as the point, turned to face whatever looks at it, so it shows as a circle to the camera and casts a round shadow from any light. Sphere is a ball as wide as the point. Pixel fills the one pixel the point's centre falls in, whatever its width, and is seen by the camera alone: it casts no shadows and shows in no reflections.";
+    pointShape.defaultValue = VtValue(TfToken(kUtilityPointShapeDisc));
+    pointShape.choices = { { "disc", "Disc", VtValue(TfToken(kUtilityPointShapeDisc)) }, { "sphere", "Sphere", VtValue(TfToken(kUtilityPointShapeSphere)) }, { "pixel", "Pixel", VtValue(TfToken(kUtilityPointShapePixel)) } };
+    c.settings.push_back(pointShape);
+
+    RenderSettingsKnobs::CuratedSetting pointBlend;
+
+    pointBlend.key = kUtilitySettingPointBlend;
+    pointBlend.name = "pointBlend";
+    pointBlend.tooltip = "How points combine with each other and the rest of the scene. Opaque, the default, shades points like any surface: they hide what is behind them, each other included. Additive adds each point's colour times its opacity to the image, and its opacity to the alpha, for every point in front of the nearest surface, unlit and without limit, so overlapping points brighten. Additive points cast no shadows, show in no reflections and leave the depth, normal, id, primvar, motion and deep outputs to the surfaces behind them.";
+    pointBlend.defaultValue = VtValue(TfToken(kUtilityPointBlendOpaque));
+    pointBlend.choices = { { "opaque", "Opaque", VtValue(TfToken(kUtilityPointBlendOpaque)) }, { "additive", "Additive", VtValue(TfToken(kUtilityPointBlendAdditive)) } };
+    c.settings.push_back(pointBlend);
+
     RenderSettingsKnobs::CuratedSetting cryptomatteDepth;
 
     cryptomatteDepth.key = kUtilitySettingCryptomatteDepth;

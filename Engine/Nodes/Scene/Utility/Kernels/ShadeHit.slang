@@ -116,7 +116,7 @@ public ShadedHit shadeHit<let lit : bool>(ShadingTables tables,
     float3 p1;
     float3 p2;
 
-    triangleCorners(tables.points, tables.triangles, geometry, primitive, time, hit.frame.o0, hit.frame.o1, hit.frame.o2, hit.frame.o3, p0, p1, p2);
+    triangleCorners(tables.points, tables.triangles, geometry, primitive, u, v, time, hit.frame.o0, hit.frame.o1, hit.frame.o2, hit.frame.o3, p0, p1, p2);
 
     hit.outward = normalize(cross(p1 - p0, p2 - p0));
     hit.alongRay = t / tMax;

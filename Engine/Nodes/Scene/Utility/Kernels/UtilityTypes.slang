@@ -195,8 +195,14 @@ public struct GeometryRecord
     public uint cryptoObject;
     public uint cryptoMaterial;
     public uint cryptoAsset;
-    public uint padding;
+    public uint kind;
 };
+
+// GeometryRecord::kind. A points geometry's primitive is a point, its points table entries hold the
+// point's radius in w, and its hit's u and v encode the object-space normal at the hit (see
+// pointNormal()) instead of barycentrics.
+public static const uint kGeometryTriangles = 0;
+public static const uint kGeometryPoints = 1;
 
 // UtilityMaterialDesc::Kind
 public static const uint kMaterialPreviewSurface = 0;

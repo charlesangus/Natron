@@ -411,9 +411,10 @@ float3 surfaceAt(GeometryRecord geometry, uint instance, uint primitive, float u
     float3 p1;
     float3 p2;
 
-    triangleCorners(points, triangles, geometry, primitive, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
+    triangleCorners(points, triangles, geometry, primitive, u, v, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
 
-    return (1.0 - u - v) * p0 + u * p1 + v * p2;
+    // A point's u and v hold its normal, not a position on it, so a point moves with its centre.
+    return geometry.kind == kGeometryPoints ? p0 : (1.0 - u - v) * p0 + u * p1 + v * p2;
 }
 
 // A world position through one of the cameras at cameraRows[row]; false behind it.

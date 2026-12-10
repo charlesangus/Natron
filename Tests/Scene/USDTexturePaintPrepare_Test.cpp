@@ -27,14 +27,20 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
+
+#include <OpenImageIO/imageio.h>
 
 #include <gtest/gtest.h>
 
@@ -48,9 +54,12 @@
 #include "GpuPaintContext.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
 #include "Engine/Nodes/Scene/GpuTextureBudget.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
@@ -58,6 +67,7 @@
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
 #include "Engine/Project.h"
+#include "Engine/RectI.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoPaintInteract.h"
 #include "Engine/ViewIdx.h"
@@ -143,6 +153,119 @@ def Xform "World"
     }
 }
 )usda";
+
+// A quad filling the height of viewCamera(), on tile 1001, whose diffuseColor is the file tex.exr beside the scene.
+const char* const kTexturedQuad = R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Quad" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        rel material:binding = </World/Looks/Textured>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Textured"
+        {
+            token outputs:surface.connect = </World/Looks/Textured/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = </World/Looks/Textured/Texture.outputs:rgb>
+                token outputs:surface
+            }
+
+            def Shader "Texture"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @tex.exr@
+                float2 inputs:st.connect = </World/Looks/Textured/Reader.outputs:result>
+                float3 outputs:rgb
+            }
+
+            def Shader "Reader"
+            {
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname = "st"
+                float2 outputs:result
+            }
+        }
+    }
+}
+)usda";
+
+const int kTileSize = 1024;
+
+// Writes into path an image no two texels of which a tile shows alike, in floats no half holds.
+void
+writeRampTexture(const std::string& path)
+{
+    const int size = 64;
+    OIIO::ImageSpec spec(size, size, 3, OIIO::TypeDesc::FLOAT);
+    std::vector<float> pixels;
+
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            pixels.insert(pixels.end(), { (x + 0.37f) / size, (y + 0.61f) / size, (float)((x * 7 + y * 3) % 11) / 11.f });
+        }
+    }
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
+    ASSERT_TRUE(bool(out));
+    ASSERT_TRUE(out->open(path, spec)) << out->geterror();
+    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
+    ASSERT_TRUE(out->close()) << out->geterror();
+}
+
+// The texels of tile 1001 as paint renders them, RGBA. Empty after a gtest failure.
+std::vector<float>
+renderTexels(const NodePtr& paint)
+{
+    RectI rendered;
+    const ImagePtr image = renderNodeImage(paint, paint->getRotoContext()->getTimelineCurrentTime(), ViewIdx(0), 0, RectI(0, 0, kTileSize, kTileSize), ImageLayerDesc::getRGBAComponents(), &rendered);
+
+    if (!image || (image->getComponentsCount() != 4) || (image->getBitDepth() != eImageBitDepthFloat) || !image->getBounds().contains(RectI(0, 0, kTileSize, kTileSize))) {
+        ADD_FAILURE() << "the tile did not render whole";
+
+        return std::vector<float>();
+    }
+    std::vector<float> texels;
+    Image::ReadAccess access(image.get());
+    for (int y = 0; y < kTileSize; ++y) {
+        const float* row = reinterpret_cast<const float*>(access.pixelAt(0, y));
+        texels.insert(texels.end(), row, row + (std::size_t)kTileSize * 4);
+    }
+
+    return texels;
+}
+
+// How many texels of a and b differ in any bit.
+std::size_t
+texelsOff(const std::vector<float>& a,
+          const std::vector<float>& b)
+{
+    if (a.size() != b.size()) {
+        return std::max(a.size(), b.size()) / 4;
+    }
+    std::size_t off = 0;
+    for (std::size_t i = 0; i < a.size(); i += 4) {
+        off += std::memcmp(&a[i], &b[i], 4 * sizeof(float)) != 0;
+    }
+
+    return off;
+}
 
 // Orthographic, at z = 5 looking down -Z, 4 units high and 6 wide: red at u = 1/3 on the centre line.
 SceneRaster::ExplicitCamera
@@ -290,15 +413,16 @@ protected:
     }
 
     /**
-     * A Direct USDTexturePaint with its brush picked over a USDRead of kTwoQuads written into dir,
+     * A Direct USDTexturePaint with its brush picked over a USDRead of scene written into dir,
      * with 1K tiles and no session. Null after a gtest failure.
      **/
     NodePtr createPaint(const QTemporaryDir& dir,
-                        NodePtr* reader)
+                        NodePtr* reader,
+                        const char* scene = kTwoQuads)
     {
         const QString path = dir.path() + QString::fromUtf8("/quads.usda");
         QFile file(path);
-        if (!file.open(QIODevice::WriteOnly) || (file.write(kTwoQuads) < 0)) {
+        if (!file.open(QIODevice::WriteOnly) || (file.write(scene) < 0)) {
             ADD_FAILURE() << "could not write " << path.toStdString();
 
             return NodePtr();
@@ -346,6 +470,59 @@ protected:
         EXPECT_TRUE(view->penMotion(kRedU + 0.04, 0.5, 1., 3.));
         EXPECT_TRUE(view->penUp());
         EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, kWaitMs));
+    }
+
+    // What painting from the base gave.
+    struct FromBase {
+        std::vector<float> unpainted;
+        std::vector<float> texels;
+        TexturePaintBase::PaintPhaseStats before;
+        TexturePaintBase::PaintPhaseStats after;
+        std::size_t sessions = 0;
+    };
+
+    /**
+     * Paints a stroke of the Clone tool, or of Reveal unless clone, whose Source is the background,
+     * copying from away from where it paints, over a new scene; after a preparation if prepare,
+     * and over a session already painted if below. Leaves the project empty.
+     **/
+    void paintFromBase(bool clone,
+                       bool prepare,
+                       bool below,
+                       const char* scene,
+                       FromBase* painted)
+    {
+        QTemporaryDir dir;
+        ASSERT_TRUE(dir.isValid());
+        ASSERT_NO_FATAL_FAILURE(writeRampTexture((dir.path() + QString::fromUtf8("/tex.exr")).toStdString()));
+        NodePtr reader;
+        NodePtr paint = createPaint(dir, &reader, scene);
+        ASSERT_TRUE(bool(paint));
+        USDTexturePaint* effect = getUSDTexturePaint(paint);
+        if (below) {
+            ASSERT_NO_FATAL_FAILURE(paintStroke(paint));
+        }
+        {
+            const RotoPaintInteractPtr interact = effect->getPaintInteract();
+            pickPaintTool(effect, clone ? interact->cloneAction.lock() : interact->revealAction.lock());
+            ASSERT_EQ(clone ? eRotoToolClone : eRotoToolReveal, interact->selectedTool);
+            interact->sourceTypeChoice.lock()->setValue(1);
+        }
+        painted->unpainted = renderTexels(paint);
+        ASSERT_TRUE(effect->getViewInteract()->setCloneSource(kRedU + 0.11, 0.57));
+        if (prepare) {
+            requestPrepare(paint);
+            ASSERT_TRUE(pumpUntil([&]() { return effect->isPaintPrepared(); }, kWaitMs));
+        }
+
+        painted->before = TexturePaintBase::getPaintPhaseStats();
+        ASSERT_NO_FATAL_FAILURE(paintStroke(paint));
+        painted->after = TexturePaintBase::getPaintPhaseStats();
+        painted->sessions = effect->getSessions().size();
+        painted->texels = renderTexels(paint);
+        paint.reset();
+        reader.reset();
+        getApp()->getProject()->reset(false, true);
     }
 
     // Waits until the budget holds no more than it did before the test.
@@ -429,6 +606,68 @@ TEST_F(USDTexturePaintPrepareTest, RevealAfterPrepareAdoptsIt)
     EXPECT_EQ(count(before, "key differs"), count(after, "key differs"));
     if (gpuActive()) {
         EXPECT_GT(after.pagesFromResident, before.pagesFromResident) << "the paint under the stroke came from the resident tiles";
+    }
+}
+
+TEST_F(USDTexturePaintPrepareTest, BaseReadFromResidentTilesMatchesTheFile)
+{
+    noteGpuGated();
+    for (const bool clone : { true, false }) {
+        SCOPED_TRACE(clone ? "Clone" : "Reveal");
+        FromBase host;
+        ASSERT_NO_FATAL_FAILURE(paintFromBase(clone, false, false, kTexturedQuad, &host));
+        FromBase resident;
+        ASSERT_NO_FATAL_FAILURE(paintFromBase(clone, true, false, kTexturedQuad, &resident));
+        ASSERT_FALSE(host.texels.empty());
+        EXPECT_EQ(0u, texelsOff(host.texels, resident.texels));
+
+        // Reveal from the background has no offset: it lays the base where the base already shows.
+        if (clone) {
+            EXPECT_GT(texelsOff(host.unpainted, host.texels), 0u) << "the stroke copied other texels than it covers";
+        }
+        if (gpuActive()) {
+            EXPECT_GT(host.after.gpuDabStrokes, host.before.gpuDabStrokes);
+            EXPECT_GT(host.after.pagesRead, host.before.pagesRead);
+            EXPECT_EQ(host.before.pagesFromResident, host.after.pagesFromResident);
+            EXPECT_GT(resident.after.gpuDabStrokes, resident.before.gpuDabStrokes);
+            EXPECT_GT(resident.after.pagesFromResident, resident.before.pagesFromResident);
+            EXPECT_EQ(resident.before.pagesRead, resident.after.pagesRead) << "the base came from the resident tiles";
+        }
+    }
+}
+
+// Under a painted session the resident tiles hold its paint, which the base does not.
+TEST_F(USDTexturePaintPrepareTest, BaseUnderAPaintedSessionIsReadFromHost)
+{
+    noteGpuGated();
+    for (const bool clone : { true, false }) {
+        SCOPED_TRACE(clone ? "Clone" : "Reveal");
+        FromBase host;
+        ASSERT_NO_FATAL_FAILURE(paintFromBase(clone, false, true, kTexturedQuad, &host));
+        FromBase resident;
+        ASSERT_NO_FATAL_FAILURE(paintFromBase(clone, true, true, kTexturedQuad, &resident));
+        ASSERT_EQ(2u, resident.sessions);
+        ASSERT_FALSE(host.texels.empty());
+        EXPECT_EQ(0u, texelsOff(host.texels, resident.texels));
+        if (gpuActive()) {
+            EXPECT_GT(resident.after.pagesFromResident, resident.before.pagesFromResident) << "the paint under the stroke is still resident";
+            EXPECT_GT(resident.after.pagesRead, resident.before.pagesRead) << "the base is read from its file";
+        }
+    }
+}
+
+// The meshes' own colours are full floats, which the tiles the resident ones are read from round.
+TEST_F(USDTexturePaintPrepareTest, MeshColourBaseIsReadFromHost)
+{
+    noteGpuGated();
+    FromBase host;
+    ASSERT_NO_FATAL_FAILURE(paintFromBase(true, false, false, kTwoQuads, &host));
+    FromBase resident;
+    ASSERT_NO_FATAL_FAILURE(paintFromBase(true, true, false, kTwoQuads, &resident));
+    ASSERT_FALSE(host.texels.empty());
+    EXPECT_EQ(0u, texelsOff(host.texels, resident.texels));
+    if (gpuActive()) {
+        EXPECT_GT(resident.after.pagesRead, resident.before.pagesRead);
     }
 }
 

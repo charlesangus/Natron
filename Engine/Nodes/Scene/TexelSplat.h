@@ -226,8 +226,8 @@ struct Context {
      **/
     std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBase;
     /**
-     * As residentBase, for base: set only where base reads the very tiles the resident uploads were
-     * read from, so that the GPU expands the base pages Eraser, Reveal and Clone read from them.
+     * As residentBase, for base: true only where base reads the very texels the resident uploads
+     * hold, so that the GPU expands the base pages Eraser, Reveal and Clone read from them.
      **/
     std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBaseOfBase;
     /**

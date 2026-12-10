@@ -1,11 +1,11 @@
 """Paint-stroke cost in the Viewer's 3D view: how long the view takes to settle after each stroke, and what it holds.
 
-Graph: USDRead(texture-paint-quad.usda) into USDTexturePaint, USDTexturePaint's panel open so the view paints
+Graph: USDRead(texture-paint-quad.usda; a textured copy of it for Clone and RevealBase) into USDTexturePaint, USDTexturePaint's panel open so the view paints
 into it. PAINT_PERF_WIRING picks what Viewer1 shows: "paint" (default) views USDTexturePaint in 3D, as a
 user painting does, so the scene display puts the paint on the meshes as natron:// live textures;
 "upstream" views the USDRead instead. Paint Model is Direct, Tile Resolution 4K (UDIM 1001), Viewer 3D
 Navigation preset 0. PAINT_PERF_STROKES (default 40) short strokes of the brush PAINT_PERF_BRUSH names (default Solid; Eraser, Clone,
-Reveal, Blur, Smear, Dodge or Burn) are dragged across the quad, one
+ClonePaint, Reveal, RevealBase, Blur, Smear, Dodge or Burn) are dragged across the quad, one
 after the other. After each pen-up the script waits until the view is settled (the scene synced, the node's
 hidden paintIdle knob set, no open-stroke overlay and no "Updating scene" cue) and the stroke landed (the
 hidden bakeGeneration knob advanced). It then waits for the hidden paintSynced knob, set once the
@@ -62,13 +62,19 @@ PAINT_PERF_TRIM_EVERY=N (default 0) has the view measure VmRSS before and after 
 Nth stroke, as rss_before_trim_kb and rss_after_trim_kb; it is always measured after the last stroke, once
 that row's other fields are read. Trimming returns freed memory, so it changes the RSS of later strokes.
 
-Brushes whose result depends on paint already on the texture (Eraser, Clone, Reveal, Blur, Smear, Dodge, Burn)
-change no texel on a fresh texture, so no stroke frame would arrive. For those the script first lays
+Clone copies the background, a texture with nothing painted on it, and ClonePaint the foreground, painted
+beforehand; both from a source set with a Shift+Ctrl click CLONE_SOURCE_OFFSET of the view away from the first
+press. Reveal paints a CheckerBoard on the Bg2 input, its Source when the tool is picked, and RevealBase the
+background, the texture under the paint.
+
+Brushes whose result depends on paint already on the texture (Eraser, ClonePaint, Reveal, RevealBase, Blur, Smear,
+Dodge, Burn) change little or no texel on a fresh texture, so no stroke frame would arrive. For those the script first lays
 PREPAINT_STROKES vertical Solid strokes in varied colours across the stroke area, then switches to the measured
 brush; they are not in the measured rows, and the header's "prepaint" lists their colours (null for Solid).
 
 Timings and memory never fail the run; a stroke that does not settle within SETTLE_TIMEOUT_S, a stroke that
-produces no patch frame (wiring "paint"), a run with no stroke rows, a Natron that exits before the stroke loop
+produces no patch frame (wiring "paint"), strokes that leave the view looking as it did before them (wiring
+"paint"), a run with no stroke rows, a Natron that exits before the stroke loop
 finishes, or a setup failure, does.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Timings are meaningful only on a real GPU display.
@@ -87,9 +93,22 @@ WIRING = os.environ.get("PAINT_PERF_WIRING", "paint")
 TRIM_EVERY = int(os.environ.get("PAINT_PERF_TRIM_EVERY", "0"))
 BRUSH = os.environ.get("PAINT_PERF_BRUSH", "Solid")
 # Brush name to the viewer-toolbar tool id of the paint node's tool knobs.
-BRUSH_TOOLS = {"Solid": "PaintSolidTool", "Eraser": "EraserTool", "Clone": "CloneTool", "Reveal": "RevealTool",
-               "Blur": "BlurTool", "Smear": "SmearTool", "Dodge": "DodgeTool", "Burn": "BurnTool"}
-PAINT_DEPENDENT = ("Eraser", "Clone", "Reveal", "Blur", "Smear", "Dodge", "Burn")
+BRUSH_TOOLS = {"Solid": "PaintSolidTool", "Eraser": "EraserTool", "Clone": "CloneTool",
+               "ClonePaint": "CloneTool", "Reveal": "RevealTool", "RevealBase": "RevealTool", "Blur": "BlurTool",
+               "Smear": "SmearTool", "Dodge": "DodgeTool", "Burn": "BurnTool"}
+PAINT_DEPENDENT = ("Eraser", "ClonePaint", "Reveal", "RevealBase", "Blur", "Smear", "Dodge", "Burn")
+# Brush name to the entry of the Source menu it paints from: 0 foreground, 1 background, 2 the Bg2 input.
+BRUSH_SOURCES = {"Clone": 1, "ClonePaint": 0, "Reveal": 2, "RevealBase": 1}
+BG2_INPUT = 1
+TEXTURED = ("Clone", "RevealBase")
+TEXTURE_PX = 1024
+# Of the view's size, so that every stroke's source lies on the quad and off the pre-paint's spacing.
+CLONE_SOURCE_OFFSET = (-0.025, 0.1)
+# The part of the view the strokes cover, as left, top, right and bottom fractions of its size.
+STROKE_AREA = (0.41, 0.24, 0.62, 0.66)
+# Over this many 8-bit levels in a channel a pixel counts as changed, and this many such pixels as painted.
+CHANGED_LEVELS = 4
+CHANGED_PIXELS = 50
 PREPAINT_COLOURS = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.), (1., 1., 0.))
 PREPAINT_X = (0.42, 0.47, 0.52, 0.57)
 VIEW_ROWS = 16
@@ -100,6 +119,7 @@ CTRL_TUMBLE_PRESET = 0
 DIRECT = 1
 TILE_4K = 2
 GROWTH_FROM_STROKE = 5
+SETTLE_LOOK_MS = 1000
 STALE_CUE = "Updating scene"
 DRAG_STEPS = 30
 DRAG_STEP_MS = 16
@@ -169,16 +189,54 @@ SOFTWARE_GL = ("llvmpipe", "softpipe", "lavapipe", "swrast")
 try:
     import NatronEngine
     from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QGuiApplication, QImage, QMouseEvent
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
 
     from guitest import (FIXTURES, OUT, check, plugin_problem, report, require, run, section, viewer_up,
                          widgets_of)
 
+    def write_textured_quad(path):
+        """Writes the quad of the scene at path with a texture on it into OUT. The new scene's path."""
+        image = QImage(TEXTURE_PX, TEXTURE_PX, QImage.Format_RGB32)
+        for y in range(TEXTURE_PX):
+            for x in range(TEXTURE_PX):
+                image.setPixel(x, y, 0xff000000 | (x * 255 // TEXTURE_PX) << 16 | (y * 255 // TEXTURE_PX) << 8
+                               | (192 if (x // 32 + y // 32) % 2 else 32))
+        directory = os.path.abspath(OUT)
+        require(image.save(os.path.join(directory, "m819_quad.png")), "write the quad's texture")
+        with open(path) as f:
+            text = f.read()
+        before, mesh, after = text.partition('    def Mesh "Quad"\n    {\n')
+        require(bool(mesh), "the fixture holds the quad")
+        textured = os.path.join(directory, "m819_textured_quad.usda")
+        with open(textured, "w") as f:
+            f.write(before)
+            f.write('    def Material "Look"\n    {\n'
+                    '        token outputs:surface.connect = </World/Look/Surface.outputs:surface>\n'
+                    '        def Shader "Surface"\n        {\n'
+                    '            uniform token info:id = "UsdPreviewSurface"\n'
+                    '            color3f inputs:diffuseColor.connect = </World/Look/Texture.outputs:rgb>\n'
+                    '            token outputs:surface\n        }\n'
+                    '        def Shader "Texture"\n        {\n'
+                    '            uniform token info:id = "UsdUVTexture"\n'
+                    '            asset inputs:file = @./m819_quad.png@\n'
+                    '            float2 inputs:st.connect = </World/Look/Reader.outputs:result>\n'
+                    '            float3 outputs:rgb\n        }\n'
+                    '        def Shader "Reader"\n        {\n'
+                    '            uniform token info:id = "UsdPrimvarReader_float2"\n'
+                    '            string inputs:varname = "st"\n'
+                    '            float2 outputs:result\n        }\n    }\n')
+            f.write('    def Mesh "Quad" (\n        prepend apiSchemas = ["MaterialBindingAPI"]\n    )\n    {\n'
+                    '        rel material:binding = </World/Look>\n')
+            f.write(after)
+        return textured
+
     require(WIRING in ("paint", "upstream"), "PAINT_PERF_WIRING is paint or upstream (%r)" % (WIRING,))
     require(BRUSH in BRUSH_TOOLS, "PAINT_PERF_BRUSH is one of %s (%r)" % (", ".join(sorted(BRUSH_TOOLS)), BRUSH))
     scene_path = os.path.join(FIXTURES, "texture-paint-quad.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
+    if BRUSH in TEXTURED:
+        scene_path = write_textured_quad(scene_path)
     jsonl_path = os.path.join(OUT, "m819_paint_perf.jsonl")
 
     navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
@@ -205,9 +263,13 @@ try:
     if viewer is None:
         viewer = app.createNode("Viewer")
     require(viewer is not None, "a Viewer exists")
+    checker = app.createNode("CheckerBoard") if BRUSH == "Reveal" else None
+    require(checker is not None or BRUSH != "Reveal", "create CheckerBoard", plugin_problem("CheckerBoard"))
     usd.setPosition(0, 0)
     paint.setPosition(0, 100)
     viewer.setPosition(0, 200)
+    if checker is not None:
+        checker.setPosition(200, 0)
 
     found_view = [None]
 
@@ -264,9 +326,9 @@ try:
         return (scene_drawn() and paint_idle() and not int(prop("natronScenePaintOverlayCount") or 0)
                 and STALE_CUE not in cue_text())
 
-    def mouse(v, kind, pos, button, buttons):
+    def mouse(v, kind, pos, button, buttons, modifiers=Qt.NoModifier):
         QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons,
-                                              Qt.NoModifier))
+                                              modifiers))
 
     def drag(v, start, delta, steps=DRAG_STEPS):
         # The event loop runs between moves, as it does under a real pen, so frames draw mid-stroke.
@@ -422,8 +484,52 @@ try:
                 continue
         require(False, "the viewer toolbar offers the %s brush (%s)" % (brush, tool_id))
 
+    def use_brush(brush):
+        """Picks brush, its Source and, for Clone, the point it copies from."""
+        pick_brush(brush)
+        if brush in BRUSH_SOURCES:
+            source = paint.getParam("sourceTypeChoice")
+            require(source is not None, "USDTexturePaint has the Source menu")
+            source.setValue(BRUSH_SOURCES[brush])
+            QApplication.processEvents()
+        v = view()
+        v.activateWindow()
+        v.setFocus()
+        if BRUSH_TOOLS[brush] == "CloneTool":
+            at = QPoint(int(v.width() * (0.415 + CLONE_SOURCE_OFFSET[0])),
+                        int(v.height() * (0.25 + CLONE_SOURCE_OFFSET[1])))
+            modifiers = Qt.ShiftModifier | Qt.ControlModifier
+            mouse(v, QEvent.MouseButtonPress, at, Qt.LeftButton, Qt.LeftButton, modifiers)
+            mouse(v, QEvent.MouseButtonRelease, at, Qt.LeftButton, Qt.NoButton, modifiers)
+            ok = yield ("until", lambda: len(list(prop("natronScenePaintCloneSource") or [])) >= 2, POLL_TIMEOUT_S)
+            require(ok, "the Shift+Ctrl click sets the clone source")
+
+    def stroke_area():
+        """The part of the view the strokes cover, as it is on screen."""
+        v = view()
+        QApplication.processEvents()
+        left, top, right, bottom = STROKE_AREA
+        at = v.mapToGlobal(QPoint(int(v.width() * left), int(v.height() * top)))
+        return QGuiApplication.primaryScreen().grabWindow(
+            0, at.x(), at.y(), int(v.width() * (right - left)), int(v.height() * (bottom - top))).toImage()
+
+    def changed_pixels(a, b):
+        """How many pixels differ between the images a and b; None where they cannot be compared."""
+        if a.isNull() or a.size() != b.size():
+            return None
+        count = 0
+        for y in range(a.height()):
+            for x in range(a.width()):
+                p = a.pixel(x, y)
+                q = b.pixel(x, y)
+                count += p != q and any(abs(((p >> shift) & 255) - ((q >> shift) & 255)) > CHANGED_LEVELS
+                                        for shift in (0, 8, 16))
+        return count
+
     def steps():
         require(paint.connectInput(0, usd), "connect USDTexturePaint to the USDRead")
+        if checker is not None:
+            require(paint.connectInput(BG2_INPUT, checker), "connect the CheckerBoard to USDTexturePaint's Bg2 input")
         if WIRING == "paint":
             view3d = viewer.getParam("view3D")
             require(view3d is not None, "the Viewer has a view3D parameter")
@@ -509,13 +615,13 @@ try:
             require(ok, "the view settles after the pre-paint")
             ok = yield ("until", paint_synced, SETTLE_TIMEOUT_S)  # true at once without the knob
             require(ok, "the pre-paint's pages sync within %d s" % SETTLE_TIMEOUT_S)
-            pick_brush(BRUSH)
-            v.activateWindow()
-            v.setFocus()
-        elif BRUSH != "Solid":
-            pick_brush(BRUSH)
-            v.activateWindow()
-            v.setFocus()
+        # The Solid brush draws no preview of its source, so both looks are taken with it picked.
+        looked_before = None
+        if WIRING == "paint":
+            yield ("sleep", SETTLE_LOOK_MS)
+            looked_before = stroke_area()
+        if BRUSH != "Solid":
+            yield from use_brush(BRUSH)
 
         baseline = read_row(v, {"stroke": -1, "baseline": True, "bake_generation": bake_generation()})
         baseline["attributed_bytes"] = attributed_bytes(baseline, software_gl)
@@ -636,6 +742,16 @@ try:
             out.flush()
         out.close()
         loop_done[0] = True
+
+        if looked_before is not None:
+            pick_brush("Solid")
+            mouse(v, QEvent.MouseMove, QPoint(int(width * 0.9), int(height * 0.9)), Qt.NoButton, Qt.NoButton)
+            ok = yield ("until", settled, SETTLE_TIMEOUT_S)
+            yield ("sleep", SETTLE_LOOK_MS)
+            changed = changed_pixels(looked_before, stroke_area())
+            report("NOTE m819 pixels of the stroke area changed by the %s strokes: %r" % (BRUSH, changed))
+            check(changed is not None and changed >= CHANGED_PIXELS,
+                  "the %s strokes change the texture (%r pixels of the stroke area differ)" % (BRUSH, changed))
 
         section("Summary")
         if not rows:

@@ -4524,6 +4524,8 @@ struct USDTexturePaintDirect {
     TexelSplat::FootprintEnum footprint = TexelSplat::eFootprintSurface;
     // What Reveal and Clone from the background read: the base the tiles are composed over.
     std::unique_ptr<TexelPages> base;
+    // The tiles whose base holds bit for bit what their file holds while no session is under this one.
+    std::set<int> exactBaseTiles;
     // What Eraser restores: the tiles of the sessions under this one, as is every page's start.
     std::unique_ptr<TexelPages> below;
     std::unique_ptr<TexelPages> pages;
@@ -4635,6 +4637,27 @@ const int kPaintIdlePollMs = 50;
 // before painting them itself.
 const std::chrono::milliseconds kDirectCatchUpWait(2000);
 const char* const kDirectTileNotReady = "The tile under the session is not built yet.";
+
+// Whether a tile file composed over the file at path alone holds the very texels path reads as at
+// size: tile files are size * size half floats, so any other format rounds and any other size filters.
+bool
+tileKeepsBase(const std::string& path,
+              int size)
+{
+    std::string error;
+    const std::shared_ptr<const OiioReadSupport::Header> header = OiioReadSupport::readHeader(path, &error, FilePin::eDisk);
+
+    if (!header || header->subimages.empty()) {
+        return false;
+    }
+    const OIIO::ImageSpec& spec = header->subimages.front();
+    if ((spec.format != OIIO::TypeDesc::HALF) || !spec.channelformats.empty() || (spec.nchannels > 4)) {
+        return false;
+    }
+    const RectI window = OiioReadSupport::dataWindowOf(spec);
+
+    return (window.width() == size) && (window.height() == size);
+}
 
 // Writes the published pages of tile in window over rgba, as layDirectPaint() does.
 bool
@@ -5345,6 +5368,14 @@ TexturePaintBase::prepareDirectPaint(USDTexturePaintDirect& direct,
         colours = TexelSplat::meshColourBase(direct.coverage, meshColours);
     }
     const int size = direct.size;
+    direct.exactBaseTiles.clear();
+    for (int tile : direct.coverage->tiles()) {
+        const std::map<int, std::string>::const_iterator it = basePaths.find(tile);
+        // The meshes' colours are full floats, which the tile files round.
+        if ((it != basePaths.end()) ? tileKeepsBase(it->second, size) : !colours) {
+            direct.exactBaseTiles.insert(tile);
+        }
+    }
     const TexelPages::BaseFill baseFill = [basePaths, colours, size](int tile, int plane, const RectI& texels, float* rgba, std::string* fillError) -> bool {
         const std::map<int, std::string>::const_iterator it = basePaths.find(tile);
         if (it != basePaths.end()) {
@@ -5698,6 +5729,12 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             return true;
         };
     }
+    std::function<bool(int tile, int plane, std::uint64_t* identity)> residentUnpaintedBase;
+    if (context.residentBase && !only && getLaidSessions(nullptr, nullptr, session.get()).empty()) {
+        residentUnpaintedBase = [&direct, resident = context.residentBase](int tile, int plane, std::uint64_t* identity) {
+            return direct.exactBaseTiles.count(tile) && resident(tile, plane, identity);
+        };
+    }
 #ifdef NATRON_HAVE_GPU
     /*
      * While a frozen stroke is drawn, what the GPU lays of its colour stays there, handed straight to
@@ -5783,8 +5820,10 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 return false;
             }
             context.base = (stroke.type == eRotoStrokeTypeEraser) ? direct.below.get() : direct.base.get();
-            // The resident tiles are uploaded from belowPaths, which below reads and base does not.
-            context.residentBaseOfBase = (context.base == direct.below.get()) ? context.residentBase : nullptr;
+            // The resident tiles are uploaded from belowPaths, which below reads. base reads other
+            // files, whose texels are the same only where nothing is laid over them and no rounding
+            // or filtering came between.
+            context.residentBaseOfBase = (context.base == direct.below.get()) ? context.residentBase : residentUnpaintedBase;
             const std::size_t dabsBefore = entry.live->dabCount();
             const int restartsBefore = entry.live->restarts();
             for (std::size_t attempt = 0;; ++attempt) {

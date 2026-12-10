@@ -17,7 +17,8 @@ by the first drawn frame carrying paint that began reading the stroke after that
 delivery by the first drawn frame carrying it. Builds before that credited every move to the next view
 paint after any upload, shown or not, so their move numbers read lower.
 The final frame's split by delivery, the final delivery's written time and frame by its sequence, the
-first paint's dab counters and submits, the GPU submits per paint that laid dabs (per stroke, from the
+first paint's dab counters and submits, the strokes that fell back to the CPU over the whole run
+(natronGpuDabFallbacks, with their reasons), the GPU submits per paint that laid dabs (per stroke, from the
 running natronGpuDabSubmits and natronGpuDabLays), the final paint's phases, the hand-off reasons and the prepare
 outcomes are printed for information, as are the main thread's events and the view's paints during
 the stroke and after pen-up, with the receivers of the longest events after pen-up by how often each was the
@@ -324,6 +325,10 @@ def main(argv):
         by_reason = last_counts(rows, field)
         if by_reason is not None:
             print("  %-28s %s" % (name, counts(by_reason)))
+    fallbacks = last_counts(rows, "natronGpuDabFallbacks")
+    if fallbacks is not None:
+        total = sum(n for n in fallbacks.values() if number(n))
+        print("  %-28s %s" % ("natronGpuDabFallbacks", "%d%s" % (total, " (%s)" % counts(fallbacks) if total else "")))
     resident = [r["natronPaintPreparedResidentBytes"] for r in rows if number(r.get("natronPaintPreparedResidentBytes"))]
     if resident:
         print("  %-28s %.1f MB at most, %.1f MB last" % ("prepared resident", max(resident) / 1048576.0, resident[-1] / 1048576.0))

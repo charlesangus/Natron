@@ -934,6 +934,7 @@ future core work has solid ground to build on.
 | M873 | Solver Re-Solve On Node Delete | todo | - | | E22 | F52 | | [M873-solver-re-solve-on-node-delete.md](PLAN/MILESTONES/M873-solver-re-solve-on-node-delete.md) |
 | M874 | GeoAttribDelete Node | todo | - | | E9 | F52 | | [M874-geoattribdelete-node.md](PLAN/MILESTONES/M874-geoattribdelete-node.md) |
 | M875 | Groups As Attributes | todo | - | | E9 | F52 | | [M875-groups-as-attributes.md](PLAN/MILESTONES/M875-groups-as-attributes.md) |
+| M877 | Ctest Flake Retry | doing | - | natron-executor-7 | E2 |  | | [M877-ctest-flake-retry.md](PLAN/MILESTONES/M877-ctest-flake-retry.md) |
 
 # Epics
 

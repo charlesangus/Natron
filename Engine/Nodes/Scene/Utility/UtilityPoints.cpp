@@ -315,8 +315,13 @@ UtilityPoints::radiiOf(const VtValue& widths,
 
         return radii;
     }
-    if (!utilityConvertFloats(widths, &values) || values.empty()) {
+    if (!utilityConvertFloats(widths, &values)) {
         radii.warning = GetId().GetString() + " has widths that are not numbers, so its points are drawn 1 wide.";
+
+        return radii;
+    }
+    if (values.empty()) {
+        radii.warning = GetId().GetString() + " has no widths, so its points are drawn 1 wide.";
 
         return radii;
     }

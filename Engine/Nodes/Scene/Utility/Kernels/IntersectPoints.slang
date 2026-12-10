@@ -59,7 +59,7 @@ bool hitPlacement(uint index, RayDesc world, float time, inout NearestPoint near
             nearest.normal = encodePointNormal(normalize(normal));
             nearest.geometry = placement.geometry;
             nearest.instance = placement.slot;
-            nearest.primitive = point;
+            nearest.primitive = pointIndex(placement, point);
             found = true;
         }
     }

@@ -115,6 +115,10 @@ struct PointPixelsGlobals {
     KernelBuffer pixelCandidates;
     KernelBuffer params;
     KernelBuffer additiveColor;
+    KernelBuffer materials;
+    KernelBuffer textureBindings;
+    KernelBuffer images;
+    KernelBuffer projections;
 };
 
 struct ShadeLightsGlobals {
@@ -341,6 +345,10 @@ runPointPixelsKernel(const KernelPointPixelsParams& params,
         { buffers.pixelCandidates, buffers.pixelCandidateCount },
         { &params, 1 },
         { buffers.additiveColor, buffers.additiveColor ? count : 0 },
+        { tables.materials, tables.materialCount },
+        { tables.textureBindings, tables.textureBindingCount },
+        { tables.images, tables.imageCount },
+        { tables.projections, tables.projectionCount },
     };
 
     utilityPointPixels(&varying, nullptr, &globals);

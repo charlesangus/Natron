@@ -11,10 +11,10 @@ import Surface;
 // its slot, its dense geometry index, the first of the rows with the addresses of its geometry's structures,
 // one per segment the geometry moves through, and the row of its motion header, read as stepAtTime() does. The
 // second holds the address of the geometry's points, each a centre and a radius and all of a step's before the
-// next one's, then their count and their steps.
+// next one's, then their count and their steps. After the last step come rows bit-cast from words, four points to
+// a row: each point's index among the geometry's, as the points that are not drawn are left out.
 //
-// A geometry's structures hold a box per point, bounding the point over the segment. A point that is not drawn
-// has a zero radius.
+// A geometry's structures hold a box per point, bounding the point over the segment.
 public struct PointPlacement
 {
     public uint slot;
@@ -89,9 +89,21 @@ public bool hitPoint(PointPlacement placement, PointRay local, uint point, uint 
     const float middle = dot(towards, ray.Direction) * inverse;
     const float3 across = towards - middle * ray.Direction;
     const float room = centre.w * centre.w - dot(across, across);
-    const float half = shape == kPointShapeSphere ? sqrt(max(room, 0.0) * inverse) : 0.0;
+    const float reach = shape == kPointShapeSphere ? sqrt(max(room, 0.0) * inverse) : 0.0;
 
-    t = middle - half >= ray.TMin ? middle - half : middle + half;
-    normal = shape == kPointShapeSphere ? t * ray.Direction - towards : -ray.Direction;
+    const float side = middle - reach >= ray.TMin ? -reach : reach;
+
+    t = middle + side;
+    // Not t * ray.Direction - towards, in which a small sphere far from the ray's origin is lost to rounding.
+    normal = shape == kPointShapeSphere ? side * ray.Direction - across : -ray.Direction;
     return centre.w > 0.0 && room >= 0.0 && t >= ray.TMin && t <= tMax;
+}
+
+// The index among its geometry's points of one of a placement's.
+public uint pointIndex(PointPlacement placement, uint point)
+{
+    const uint4 row = asuint(Float4Table(placement.points)[placement.steps * placement.count + point / 4]);
+    const uint lane = point % 4;
+
+    return lane < 2 ? (lane == 0 ? row.x : row.y) : (lane == 2 ? row.z : row.w);
 }

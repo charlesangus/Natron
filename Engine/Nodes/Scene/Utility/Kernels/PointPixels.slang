@@ -1,21 +1,31 @@
 import UtilityTypes;
+import Texture;
+import Project3D;
 import Surface;
 
 // Draws Pixel points into camera rays' hits: a ray takes the nearest point whose centre lies in its pixel at
 // the ray's time, when it is nearer than the surface the ray already hit. Additive points leave the hits alone:
 // a ray sums all of them nearer than its surface. The host bins the points by the
-// pixels their centres cross over the shutter, so a ray looks only at its own pixel's candidates.
+// cells their centres cross over the shutter, so a ray looks only at its own cell's candidates.
 
 // KernelPointPixelsParams in UtilityKernels.h mirrors this.
 struct PointPixelsParams
 {
-    // The rays, the screen positions each candidate has, whether the points are additive, unused.
+    // The rays, the screen positions each candidate has, the kPointPixels flags, and the base-2 logarithm of a
+    // cell's size in pixels.
     uint4 counts;
     // The frame's window: x, y, width, height, in pixels.
     int4 window;
     // The tile the rays cover: x, y, width, height.
     int4 tile;
+    // As ResolveParams has it.
+    float4 pixelFootprint;
 };
+
+// PointPixelsParams::counts.z.
+static const uint kPointPixelsAdditive = 1;
+// Materials may leave holes, where a point is not drawn.
+static const uint kPointPixelsHoles = 2;
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> rays;
 [[vk::binding(1, 0)]] RWStructuredBuffer<float> hitSurface;
@@ -26,18 +36,24 @@ struct PointPixelsParams
 // Per candidate, its centre in the frame's pixels at each of counts.y times spread evenly over the shutter;
 // NaN behind the camera.
 [[vk::binding(5, 0)]] StructuredBuffer<float2> pointScreens;
-// The candidates of the window's pixel p, by row, are pixelCandidates[pixelOffsets[p]] up to pixelOffsets[p + 1].
+// The candidates of the window's cell c, by row, are pixelCandidates[pixelOffsets[c]] up to pixelOffsets[c + 1].
 [[vk::binding(6, 0)]] StructuredBuffer<uint> pixelOffsets;
 [[vk::binding(7, 0)]] StructuredBuffer<uint> pixelCandidates;
 [[vk::binding(8, 0)]] StructuredBuffer<PointPixelsParams> params;
 // Per ray, what additive points add to its colour and alpha; unused otherwise.
 [[vk::binding(9, 0)]] RWStructuredBuffer<float4> additiveColor;
+[[vk::binding(10, 0)]] StructuredBuffer<MaterialRecord> materials;
+[[vk::binding(11, 0)]] StructuredBuffer<TextureBinding> textureBindings;
+[[vk::binding(12, 0)]] StructuredBuffer<uint4> images;
+[[vk::binding(13, 0)]] StructuredBuffer<ProjectionRecord> projections;
 
 property GeometryTable geometries { get { return GeometryTable(tableAddresses[kTableGeometries]); } }
 property Float4Table colors { get { return Float4Table(tableAddresses[kTableColors]); } }
 property IntTable triangles { get { return IntTable(tableAddresses[kTableTriangles]); } }
 property Float4Table points { get { return Float4Table(tableAddresses[kTablePoints]); } }
 property Float4Table instanceTransforms { get { return Float4Table(tableAddresses[kTableInstanceTransforms]); } }
+property Float2Table sts { get { return Float2Table(tableAddresses[kTableSts]); } }
+property TexelTable texels { get { return TexelTable(tableAddresses[kTableTexels]); } }
 property UintTable instanceMotion { get { return UintTable(tableAddresses[kTableInstanceMotion]); } }
 property Float4Table motionRows { get { return Float4Table(tableAddresses[kTableMotionRows]); } }
 
@@ -72,20 +88,22 @@ void utilityPointPixels(uint3 id : SV_DispatchThreadID)
     if (column < 0 || row < 0 || column >= p.window.z || row >= p.window.w)
         return;
 
-    const uint pixel = uint(row) * uint(p.window.z) + uint(column);
+    const uint shift = p.counts.w;
+    const uint cell = (uint(row) >> shift) * ((uint(p.window.z - 1) >> shift) + 1) + (uint(column) >> shift);
     const float3 origin = float3(rays[kRayOriginX * count + id.x], rays[kRayOriginY * count + id.x], rays[kRayOriginZ * count + id.x]);
     const float3 direction = float3(rays[kRayDirectionX * count + id.x], rays[kRayDirectionY * count + id.x], rays[kRayDirectionZ * count + id.x]);
     const float tMin = rays[kRayTMin * count + id.x];
     const float tMax = rays[kRayTMax * count + id.x];
     const float time = rays[kRayTime * count + id.x];
     float nearest = hitSurface[kHitT * count + id.x];
-    const bool additive = p.counts.z != 0;
+    const bool additive = (p.counts.z & kPointPixelsAdditive) != 0;
+    const bool holes = (p.counts.z & kPointPixelsHoles) != 0;
     float4 sum = float4(0.0);
     bool found = false;
     uint4 best = uint4(0u);
-    float3 facing = float3(0.0, 0.0, 1.0);
+    float2 bestNormal = float2(0.0);
 
-    for (uint c = pixelOffsets[pixel]; c < pixelOffsets[pixel + 1]; ++c) {
+    for (uint c = pixelOffsets[cell]; c < pixelOffsets[cell + 1]; ++c) {
         const uint4 candidate = pointCandidates[pixelCandidates[c]];
         const float2 screen = screenAt(candidate.w, p.counts.y, time);
 
@@ -102,11 +120,21 @@ void utilityPointPixels(uint3 id : SV_DispatchThreadID)
 
                 sum += float4(color.xyz * color.w, color.w);
             } else if (visible) {
-                nearest = t;
-                found = true;
-                best = candidate;
                 // Towards the ray, in the instance's object space, as a traced point's hit carries its normal.
-                facing = float3(dot(frame.o0.xyz, -direction), dot(frame.o1.xyz, -direction), dot(frame.o2.xyz, -direction));
+                const float2 normal = encodePointNormal(float3(dot(frame.o0.xyz, -direction), dot(frame.o1.xyz, -direction), dot(frame.o2.xyz, -direction)));
+                const MaterialRecord material = materials[geometry.materialIndex];
+                bool drawn = true;
+
+                if (holes && mayLeaveHoles(material))
+                    drawn = !surfaceAbsent(colors, triangles, points, instanceTransforms, instanceMotion, motionRows, sts, textureBindings, images,
+                                           texels, projections, geometry, material, candidate.y, candidate.z, normal.x, normal.y,
+                                           origin + t * direction, direction, lerp(p.pixelFootprint.x, p.pixelFootprint.y, t / tMax), time);
+                if (drawn) {
+                    nearest = t;
+                    found = true;
+                    best = candidate;
+                    bestNormal = normal;
+                }
             }
         }
     }
@@ -114,11 +142,9 @@ void utilityPointPixels(uint3 id : SV_DispatchThreadID)
     if (additive) {
         additiveColor[id.x] = sum;
     } else if (found) {
-        const float2 packed = encodePointNormal(facing);
-
         hitSurface[kHitT * count + id.x] = nearest;
-        hitSurface[kHitU * count + id.x] = packed.x;
-        hitSurface[kHitV * count + id.x] = packed.y;
+        hitSurface[kHitU * count + id.x] = bestNormal.x;
+        hitSurface[kHitV * count + id.x] = bestNormal.y;
         hitIds[kHitGeometry * count + id.x] = best.x;
         hitIds[kHitInstance * count + id.x] = best.y;
         hitIds[kHitPrimitive * count + id.x] = best.z;

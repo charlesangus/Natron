@@ -115,10 +115,12 @@ public ShadedHit shadeHit<let lit : bool>(ShadingTables tables,
     float3 p0;
     float3 p1;
     float3 p2;
+    float3 edge1;
+    float3 edge2;
 
-    triangleCorners(tables.points, tables.triangles, geometry, primitive, u, v, time, hit.frame.o0, hit.frame.o1, hit.frame.o2, hit.frame.o3, p0, p1, p2);
+    triangleCorners(tables.points, tables.triangles, geometry, primitive, u, v, time, hit.frame.o0, hit.frame.o1, hit.frame.o2, hit.frame.o3, p0, p1, p2, edge1, edge2);
 
-    hit.outward = normalize(cross(p1 - p0, p2 - p0));
+    hit.outward = normalize(cross(edge1, edge2));
     hit.alongRay = t / tMax;
 
     const float width = lerp(footprint.x, footprint.y, hit.alongRay);
@@ -162,7 +164,7 @@ public ShadedHit shadeHit<let lit : bool>(ShadingTables tables,
             st = (1.0 - u - v) * st0 + u * st1 + v * st2;
         }
 
-        const float stWidth = stFootprint(width, p1 - p0, p2 - p0, st1 - st0, st2 - st0, cosine);
+        const float stWidth = stFootprint(width, edge1, edge2, st1 - st0, st2 - st0, cosine);
         const float4 display = surfaceColor(tables.colors, tables.triangles, geometry, primitive, u, v);
         const uint flags = material.kind.z;
         // An input reading displayColor keeps its reader's fallback in its constant, for geometry without the primvar.
@@ -189,7 +191,7 @@ public ShadedHit shadeHit<let lit : bool>(ShadingTables tables,
             const float3 smooth = shadingNormal(surfaceNormal(tables.normals, tables.triangles, geometry, primitive, u, v, time), hit.frame.w0, hit.frame.w1, hit.frame.w2, hit.geometric);
             const float3 normalConstant = float3(material.diffuseColor.w, material.emissiveColor.w, material.coverage.w);
             const float3 tangentNormal = colorInput(textureBindings, images, texels, material, kSlotNormal, normalConstant, hasSt, st, stWidth);
-            const float3 normal = applyNormalMap(smooth, tangentNormal, p1 - p0, p2 - p0, st1 - st0, st2 - st0);
+            const float3 normal = applyNormalMap(smooth, tangentNormal, edge1, edge2, st1 - st0, st2 - st0);
 
             hit.surface.diffuseColor = colorInput(textureBindings, images, texels, material, kSlotDiffuseColor, diffuseConstant, hasSt, st, stWidth);
             hit.surface.specularColor = colorInput(textureBindings, images, texels, material, kSlotSpecularColor, material.specularColor.xyz, hasSt, st, stWidth);

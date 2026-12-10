@@ -99,7 +99,7 @@
 #include "Engine/Nodes/Scene/Utility/GpuTracer.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
 #include "Gpu/GpuTestDevice.h"
-#include "Gpu/GpuTestSelector.h"
+#include "UtilityGpuRuntime.h"
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -198,7 +198,7 @@ hugeMeshStage(const GfVec3f& color)
     return stage;
 }
 
-// A grid of overlapping points over the middle of the view.
+// A grid of overlapping points over the middle of the view, at least one to a pixel of kViewWindow.
 UsdStageRefPtr
 manyPointsStage(const GfVec3f& color)
 {
@@ -320,62 +320,18 @@ rasterizes(Backend backend)
     return backend == Backend::RasterTiles || backend == Backend::RasterFilm;
 }
 
-#ifdef NATRON_HAVE_GPU
-// Puts a GPU context, on the test's device, where the delegate looks for one, and the old one back after.
-class CancelGpuRuntime {
-public:
-    CancelGpuRuntime()
-    {
-        GpuContextOptions options;
-        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
-
-        options.mode = GpuResolvedMode::Force;
-        options.device = gputest::cpuFallbackSelector();
-        options.infoLog = [logged](const std::string& line) {
-            *logged = line;
-        };
-
-        std::unique_ptr<GpuContext> own(new GpuContext(options));
-
-        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
-            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
-
-            return;
-        }
-        _saved = appPTR->swapGpuContextForTests(std::move(own));
-        _swapped = true;
-    }
-
-    ~CancelGpuRuntime()
-    {
-        if (_swapped) {
-            appPTR->swapGpuContextForTests(std::move(_saved));
-        }
-    }
-
-    std::string missingSupport() const
-    {
-        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
-    }
-
-    std::string missingRasterSupport() const
-    {
-        return WavefrontGpu::missingRasterSupport(appPTR->getGpuContext()->runtime()->device().info());
-    }
-
-    std::string unavailable;
-
-private:
-    std::unique_ptr<GpuContext> _saved;
-    bool _swapped = false;
+// How the points of a scene are drawn.
+struct PointLook {
+    const char* shape = kUtilityPointShapeDisc;
+    const char* blend = kUtilityPointBlendOpaque;
 };
-#endif // NATRON_HAVE_GPU
 
 // The delegate through the same engine the node drives it with, at a size whose frame takes a while.
 class HeavyRender {
 public:
     explicit HeavyRender(const UsdStageRefPtr& stage,
-                         Backend backend = Backend::Cpu)
+                         Backend backend = Backend::Cpu,
+                         const PointLook& look = PointLook())
         : _stage(stage)
     {
         RenderDelegates::list();
@@ -397,6 +353,8 @@ public:
         _engine->SetRendererSetting(TfToken(kUtilitySettingMaxRayDepth), VtValue(0));
         _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(backend == Backend::Cpu ? kUtilityDeviceCpu : kUtilityDeviceGpu)));
         _engine->SetRendererSetting(TfToken(kUtilitySettingRenderMode), VtValue(TfToken(rasterizes(backend) ? kUtilityRenderModeRaster : kUtilityRenderModeRay)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingPointShape), VtValue(TfToken(look.shape)));
+        _engine->SetRendererSetting(TfToken(kUtilitySettingPointBlend), VtValue(TfToken(look.blend)));
         // One pass for the same reason as one pixel sample: the frame stays heavy but finishable.
         _engine->SetRendererSetting(TfToken(kUtilitySettingRasterSamples), VtValue(1));
         if (keepsColourOnDevice(backend)) {
@@ -518,8 +476,20 @@ private:
 void
 checkCancelLatency(const UsdStageRefPtr& stage,
                    const char* name,
-                   Backend backend)
+                   Backend backend,
+                   const PointLook& look = PointLook())
 {
+    // Points that add up show as many times their colour as a pixel holds points.
+    const auto showsItsColour = [&look](const HeavyRender& render) {
+        const float red = render.centreColor()[0];
+
+        if (look.blend == std::string(kUtilityPointBlendAdditive)) {
+            EXPECT_GE(red, 1.f);
+        } else {
+            EXPECT_FLOAT_EQ(1.f, red);
+        }
+    };
+
     if (backend != Backend::Cpu) {
         // The first GPU frame compiles the kernels, which is no stop point of the frame's; a small scene
         // has them compiled before the frames whose stops are timed.
@@ -527,13 +497,19 @@ checkCancelLatency(const UsdStageRefPtr& stage,
 
         defineGrid(small, "/Warm", 2, GfVec3f(1.f, 0.f, 0.f));
 
-        HeavyRender warm(small, backend);
+        UsdGeomPoints point = UsdGeomPoints::Define(small, SdfPath("/WarmPoint"));
+
+        point.CreatePointsAttr(VtValue(VtVec3fArray(1, GfVec3f(0.f, 0.f, 1.f))));
+        point.CreateWidthsAttr(VtValue(VtFloatArray(1, 1.f)));
+        point.SetWidthsInterpolation(UsdGeomTokens->constant);
+
+        HeavyRender warm(small, backend, look);
 
         ASSERT_TRUE(warm.renderToTheEnd(0., kViewWindow));
         ASSERT_EQ(0u, warm.device().find("GPU")) << warm.device();
     }
 
-    HeavyRender render(stage, backend);
+    HeavyRender render(stage, backend, look);
     int stopsOfARunningFrame = 0;
 
     for (const int delayMs : { 0, 20, 100, 300 }) {
@@ -557,7 +533,7 @@ checkCancelLatency(const UsdStageRefPtr& stage,
     EXPECT_GT(stopsOfARunningFrame, 0) << "the scene is too light to test this";
 
     ASSERT_TRUE(render.renderToTheEnd(0., kViewWindow));
-    EXPECT_FLOAT_EQ(1.f, render.centreColor()[0]);
+    showsItsColour(render);
     if (backend != Backend::Cpu) {
         EXPECT_EQ(0u, render.device().find("GPU")) << render.device();
     }
@@ -576,7 +552,7 @@ checkCancelLatency(const UsdStageRefPtr& stage,
         render.restart();
     }
     ASSERT_TRUE(render.renderToTheEnd(0.5, kViewWindow));
-    EXPECT_FLOAT_EQ(1.f, render.centreColor()[0]);
+    showsItsColour(render);
 }
 
 ProgressiveRender::View
@@ -608,7 +584,7 @@ protected:
             _ready = true;
         } else {
 #ifdef NATRON_HAVE_GPU
-            _gpu.reset(new CancelGpuRuntime);
+            _gpu.reset(new UtilityGpuRuntime);
             GPUTEST_DEVICE_OR_SKIP(_gpu->unavailable.empty(), _gpu->unavailable);
 
             const std::string missing = _gpu->missingSupport();
@@ -742,7 +718,7 @@ protected:
 private:
     bool _ready = false;
 #ifdef NATRON_HAVE_GPU
-    std::unique_ptr<CancelGpuRuntime> _gpu;
+    std::unique_ptr<UtilityGpuRuntime> _gpu;
 #endif
 };
 
@@ -757,20 +733,16 @@ protected:
             return;
         }
 #ifdef NATRON_HAVE_GPU
-        _gpu.reset(new CancelGpuRuntime);
+        _gpu.reset(new UtilityGpuRuntime);
         GPUTEST_DEVICE_OR_SKIP(_gpu->unavailable.empty(), _gpu->unavailable);
 
         const std::string missing = _gpu->missingSupport();
 
-        if (!missing.empty()) {
-            GPUTEST_SKIP() << missing;
-        }
+        GPUTEST_DEVICE_OR_SKIP(missing.empty(), missing);
         if (rasterizes(GetParam())) {
             const std::string missingRaster = _gpu->missingRasterSupport();
 
-            if (!missingRaster.empty()) {
-                GPUTEST_SKIP() << missingRaster;
-            }
+            GPUTEST_DEVICE_OR_SKIP(missingRaster.empty(), missingRaster);
         }
         _ready = true;
 #else
@@ -786,9 +758,18 @@ protected:
 private:
     bool _ready = false;
 #ifdef NATRON_HAVE_GPU
-    std::unique_ptr<CancelGpuRuntime> _gpu;
+    std::unique_ptr<UtilityGpuRuntime> _gpu;
 #endif
 };
+
+// Built once; never destroyed, as a stage outliving the plugins' teardown would release them in the wrong order.
+const UsdStageRefPtr&
+millionPointsStage()
+{
+    static const UsdStageRefPtr& stage = *new UsdStageRefPtr(manyPointsStage(GfVec3f(1.f, 0.f, 0.f)));
+
+    return stage;
+}
 } // anon namespace
 
 TEST_P(NatronUtilityCancelLatency, AStopCutsAHugeMeshsFrameShortWithinTheBound)
@@ -818,9 +799,29 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfAMillionPointsShortWithinT
     if (!ready()) {
         return;
     }
-    static const UsdStageRefPtr& stage = *new UsdStageRefPtr(manyPointsStage(GfVec3f(1.f, 0.f, 0.f)));
+    checkCancelLatency(millionPointsStage(), "a million points", GetParam());
+}
 
-    checkCancelLatency(stage, "a million points", GetParam());
+TEST_P(NatronUtilityCancelLatency, AStopCutsTheSummingOfAMillionPointsShortWithinTheBound)
+{
+    if (!ready()) {
+        return;
+    }
+    PointLook look;
+
+    look.blend = kUtilityPointBlendAdditive;
+    checkCancelLatency(millionPointsStage(), "a million additive points", GetParam(), look);
+}
+
+TEST_P(NatronUtilityCancelLatency, AStopCutsTheProjectionOfAMillionPixelPointsShortWithinTheBound)
+{
+    if (!ready()) {
+        return;
+    }
+    PointLook look;
+
+    look.shape = kUtilityPointShapePixel;
+    checkCancelLatency(millionPointsStage(), "a million pixel points", GetParam(), look);
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatency, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));

@@ -130,7 +130,8 @@ static_assert(utility_intersect_points_storage_buffers == 3);
 static_assert(static_cast<int>(Tracer::PointShape::Sphere) == 1);
 // As are those of Kernels/RasterPoint.slang.
 static_assert(static_cast<int>(Tracer::PointShape::Disc) == 0 && static_cast<int>(Tracer::PointShape::Pixel) == 2);
-// The points one draw of them covers at most, so that a stop lands between a large geometry's draws.
+// The points one draw of them covers at most, at six vertices each within a draw's 32-bit count. A pass's abort
+// check runs before each draw, so a stop also lands between a large geometry's.
 constexpr std::uint32_t kMaxDrawPoints = 1u << 20;
 
 // The device form of an OcclusionFilter.
@@ -296,12 +297,15 @@ struct PointsEntry {
     std::uint64_t topologyVersion = 0;
     std::uint64_t pointsVersion = 0;
     std::size_t count = 0;
+    // The points that are drawn, which alone the structures hold.
+    std::size_t drawn = 0;
     std::size_t steps = 1;
-    // Each step's points one after another, as Kernels/PointHits.slang reads them.
+    // As Kernels/PointHits.slang reads them.
     gpu::GpuBuffer points;
-    // Per segment the points move through, or once for still ones: their boxes, the structure over them and the
-    // one-instance structure over that, and their bounds. Empty when no point is drawn.
+    // The boxes of every segment, until the structures over them are built.
     gpu::GpuBuffer boxes;
+    // Per segment the points move through, or once for still ones: the structure over their boxes, the
+    // one-instance structure over that, and their bounds. Empty when no point is drawn.
     std::vector<gpu::GpuBlas> swept;
     std::vector<gpu::GpuTlas> scenes;
     std::vector<GfRange3d> bounds;
@@ -390,22 +394,29 @@ struct SceneState {
     gpu::GpuBuffer moverFirst;
     // One-instance structures over the rigid geometries that movers place.
     std::vector<gpu::GpuTlas> rigidScenes;
-    // The placed points geometries, as Kernels/PointHits.slang reads them; pointSegments is zero without any.
-    std::uint32_t pointSegments = 0;
-    gpu::GpuBuffer pointBoxes;
-    std::vector<gpu::GpuBlas> pointBlases;
-    std::vector<gpu::GpuTlas> pointScenes;
-    // Four words per segment: the address of its structure in pointScenes, low first.
-    gpu::GpuBuffer pointTable;
-    gpu::GpuBuffer pointRecords;
-    std::vector<PointsEntryPtr> pointsPlaced;
     // The scene as raster passes draw it, built on the first request: an update that keeps this state keeps
     // every drawn placement and geometry, so the tables stay right for as long as the state does.
     mutable std::mutex rasterMutex;
     mutable std::shared_ptr<const RasterTables> raster;
 
-    bool traces() const { return !structures.empty() || segments != 0 || pointSegments != 0; }
+    bool traces() const { return !structures.empty() || segments != 0; }
 };
+
+// The placed points geometries, as Kernels/PointHits.slang reads them; apart from SceneState, so that points
+// that change leave its structures.
+struct PointsState {
+    // Zero when no point is drawn.
+    std::uint32_t segments = 0;
+    gpu::GpuBuffer boxes;
+    std::vector<gpu::GpuBlas> blases;
+    std::vector<gpu::GpuTlas> scenes;
+    // Four words per segment: the address of its structure in scenes, low first.
+    gpu::GpuBuffer table;
+    gpu::GpuBuffer records;
+    std::vector<PointsEntryPtr> placed;
+};
+
+using PointsStatePtr = std::shared_ptr<const PointsState>;
 
 // Interleaves the low 21 bits of each coordinate.
 std::uint64_t
@@ -501,6 +512,7 @@ struct GeometrySubmission {
     std::function<gpu::GpuStatus(gpu::GpuRecordContext& ctx, std::size_t part, std::string& what)> record;
     std::size_t parts = 1;
     std::vector<std::pair<UtilityScene::GeometryId, GeometryEntryPtr>> built;
+    std::vector<std::pair<UtilityScene::GeometryId, PointsEntryPtr>> builtPoints;
     // The entries refit, with the points version they were refit to.
     std::vector<std::pair<GeometryEntryPtr, std::uint64_t>> refitted;
     // What the submission failed with, if it did not run.
@@ -650,6 +662,10 @@ struct GpuTracer::Implementation {
             uncompacted.insert(build.first);
             ++counters.geometryBuilds;
         }
+        for (std::pair<UtilityScene::GeometryId, PointsEntryPtr>& build : job->builtPoints) {
+            build.second->boxes = gpu::GpuBuffer();
+            points[build.first] = std::move(build.second);
+        }
         for (const std::pair<GeometryEntryPtr, std::uint64_t>& refit : job->refitted) {
             refit.first->pointsVersion = refit.second;
             refit.first->refitPending = false;
@@ -678,6 +694,7 @@ struct GpuTracer::Implementation {
     bool abandonUpdate(const Failure& failure)
     {
         scene.reset();
+        pointScene.reset();
         synced = false;
         structured = false;
         pointsCurrent = false;
@@ -733,22 +750,30 @@ struct GpuTracer::Implementation {
                      const std::atomic<bool>* stop,
                      const Failure& stopped);
 
-    // Sweeps the placed points geometries into the state's per-segment structures, building those of the geometries
+    // Sweeps the placed points geometries into pointScene's per-segment structures, building those of the geometries
     // that have none. False, with the failure recorded, when it cannot or is stopped.
     bool buildPoints(const UtilityScene::Snapshot& snapshot,
                      const std::vector<Placement>& placements,
                      const std::map<UtilityScene::GeometryId, std::uint32_t>& denseIndices,
-                     SceneState& state,
                      const std::atomic<bool>* stop,
                      const Failure& stopped);
 
-    // Records the structures of a points geometry into ctx.
-    gpu::GpuStatus recordPoints(gpu::GpuRecordContext& ctx,
-                                const UtilityScene::Geometry& source,
-                                PointsEntry& entry) const;
+    // Stages a points geometry's points and boxes into entry. Sets halted, and leaves entry half staged, on a stop.
+    gpu::GpuStatus stagePoints(const UtilityScene::Geometry& source,
+                               PointsEntry& entry,
+                               const std::atomic<bool>* stop,
+                               bool* halted) const;
 
     // Pixel points are drawn by projecting them.
     bool tracesPoints() const { return pointShape != PointShape::Pixel; }
+
+    // The points a trace that adds them up, or one that hits them, reads; null when it has none to.
+    PointsStatePtr tracedPoints(bool adds) const
+    {
+        const bool traced = scene && structured && pointsCurrent && tracesPoints() && pointsAdd == adds;
+
+        return traced && pointScene && pointScene->segments != 0 ? pointScene : nullptr;
+    }
 
     // Halves the rays of the submissions after one of `submitted` rays that ran slow.
     void shrinkSubmissions(std::size_t submitted) const
@@ -818,13 +843,14 @@ struct GpuTracer::Implementation {
     std::map<UtilityScene::GeometryId, PointsEntryPtr> points;
     std::vector<Placement> placements;
     SceneStatePtr scene;
+    PointsStatePtr pointScene;
     std::uint64_t version = 0;
     bool synced = false;
     // Whether the scene's structures match its geometry and placements; a raster update builds none.
     bool structured = false;
     PointShape pointShape = PointShape::Disc;
     bool pointsAdd = false;
-    // Whether the scene's point structures match its points; neither a raster update nor Pixel points build them.
+    // Whether pointScene matches the scene's points; neither a raster update nor Pixel points build them.
     bool pointsCurrent = false;
     Stats counters;
     // The geometry's submission a stopped update left running; only an update touches the geometry meanwhile.
@@ -852,19 +878,22 @@ GpuTracer::Implementation::recordTrace(gpu::GpuRecordContext& ctx,
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuTracer: the scene was updated for raster passes only, so it has no structures to trace" };
     }
 
-    const bool traced = state && state->traces();
+    const PointsStatePtr pointState = state ? tracedPoints(false) : nullptr;
+    const bool traced = state && (state->traces() || pointState);
     const VkDeviceAddress structures = (traced && state->structureTable ? state->structureTable : noStructures).deviceAddress(device);
     const VkDeviceAddress order = traced && state->order ? state->order.deviceAddress(device) : 0;
     const bool moves = traced && state->segments != 0;
     const VkDeviceAddress movers = moves ? state->moverTable.deviceAddress(device) : 0;
     const VkDeviceAddress moverRecords = moves ? state->moverRecords.deviceAddress(device) : 0;
-    const bool pointed = traced && state->pointSegments != 0 && pointsCurrent && tracesPoints() && !pointsAdd;
-    const VkDeviceAddress pointTable = pointed ? state->pointTable.deviceAddress(device) : 0;
-    const VkDeviceAddress pointRecords = pointed ? state->pointRecords.deviceAddress(device) : 0;
+    const VkDeviceAddress pointTable = pointState ? pointState->table.deviceAddress(device) : 0;
+    const VkDeviceAddress pointRecords = pointState ? pointState->records.deviceAddress(device) : 0;
     const VkDeviceAddress moverFirst = moves ? state->moverFirst.deviceAddress(device) : 0;
 
     if (traced) {
         ctx.hold(std::const_pointer_cast<SceneState>(state));
+    }
+    if (pointState) {
+        ctx.hold(std::const_pointer_cast<PointsState>(pointState));
     }
 
     // Without a scene the kernel reads nothing past the rays, so they stand in for the instance table.
@@ -903,7 +932,7 @@ GpuTracer::Implementation::recordTrace(gpu::GpuRecordContext& ctx,
             filtered ? filter.maskStride : 0u,
             filtered ? filter.maskOffset : 0u,
             moves ? state->segments : 0u,
-            pointed ? state->pointSegments : 0u,
+            pointState ? pointState->segments : 0u,
             static_cast<std::uint32_t>(pointTable & 0xffffffffull),
             static_cast<std::uint32_t>(pointTable >> 32),
             static_cast<std::uint32_t>(pointRecords & 0xffffffffull),
@@ -1272,97 +1301,126 @@ GpuTracer::Implementation::buildMovers(const UtilityScene::Snapshot& snapshot,
     return true;
 }
 
+namespace {
+// How many points are staged between looks at the stop flag.
+const std::size_t kPointsPerPoll = std::size_t(1) << 16;
+
+// A segment of a points geometry.
+struct PointsSegment {
+    PointsEntryPtr entry;
+    std::size_t segment;
+};
+
+// Records a segment's structure over its boxes and the one-instance structure over that.
 gpu::GpuStatus
-GpuTracer::Implementation::recordPoints(gpu::GpuRecordContext& ctx,
-                                        const UtilityScene::Geometry& source,
-                                        PointsEntry& entry) const
+recordPointsSegment(gpu::GpuRecordContext& ctx,
+                    gpu::GpuBufferPool& pool,
+                    const PointsSegment& item)
 {
-    const std::size_t count = entry.count;
+    PointsEntry& entry = *item.entry;
+    gpu::GpuBlasOptions options;
+    gpu::GpuAabbs aabbs;
+    gpu::GpuAccelInstance instance;
+
+    options.allowUpdate = false;
+    options.allowCompaction = false;
+    aabbs.boxes = &entry.boxes;
+    aabbs.offset = item.segment * entry.drawn * 6 * sizeof(float);
+    aabbs.count = static_cast<std::uint32_t>(entry.drawn);
+    if (gpu::GpuStatus s = gpu::GpuBlas::build(ctx, pool, aabbs, options, entry.swept[item.segment]); !s) {
+        return s;
+    }
+    instance.blas = &entry.swept[item.segment];
+
+    return gpu::GpuTlas::build(ctx, pool, std::span(&instance, 1), entry.scenes[item.segment]);
+}
+} // anon namespace
+
+gpu::GpuStatus
+GpuTracer::Implementation::stagePoints(const UtilityScene::Geometry& source,
+                                       PointsEntry& entry,
+                                       const std::atomic<bool>* stop,
+                                       bool* halted) const
+{
     const std::size_t segments = std::max<std::size_t>(entry.steps, 2) - 1;
+    std::vector<std::uint32_t> drawn;
 
-    auto pointsAt = [&](std::size_t step) -> const VtVec3fArray& { return entry.steps > 1 ? source.pointSteps[step] : source.points; };
-    auto isDrawn = [&](std::size_t step, std::size_t point) {
-        const GfVec3f& centre = pointsAt(step)[point];
-        const float radius = UtilityScene::radiusAt(source, step, point);
+    auto haltedAt = [&](std::size_t i) {
+        *halted = *halted || (i % kPointsPerPoll == 0 && wasStopped(stop));
 
-        return std::isfinite(radius) && radius > 0.f && std::isfinite(centre[0]) && std::isfinite(centre[1]) && std::isfinite(centre[2]);
+        return *halted;
     };
-    std::vector<bool> drawn(count, true);
-    std::size_t firstDrawn = count;
 
-    for (std::size_t point = count; point-- > 0;) {
-        for (std::size_t step = 0; step < entry.steps; ++step) {
-            drawn[point] = drawn[point] && isDrawn(step, point);
+    drawn.reserve(entry.count);
+    for (std::size_t point = 0; point < entry.count; ++point) {
+        if (haltedAt(point)) {
+            return {};
         }
-        if (drawn[point]) {
-            firstDrawn = point;
+        if (UtilityScene::pointDrawn(source, point)) {
+            drawn.push_back(static_cast<std::uint32_t>(point));
         }
     }
-    if (firstDrawn == count) {
+    entry.drawn = drawn.size();
+    if (drawn.empty()) {
         return {};
     }
-    if (gpu::GpuStatus s = gpu::GpuBuffer::createStaging(device, entry.steps * count * 4 * sizeof(float), kAddressedUsage, entry.points); !s) {
+
+    const std::size_t count = drawn.size();
+    const std::size_t rows = entry.steps * count + (count + 3) / 4;
+
+    if (gpu::GpuStatus s = gpu::GpuBuffer::createStaging(device, rows * 4 * sizeof(float), kAddressedUsage, entry.points); !s) {
         return s;
     }
     if (gpu::GpuStatus s = gpu::GpuBuffer::createStaging(device, segments * count * 6 * sizeof(float), kAddressedUsage | gpu::kGpuAccelInputUsage, entry.boxes); !s) {
         return s;
     }
 
-    float* points = static_cast<float*>(entry.points.mapped());
-    float* boxes = static_cast<float*>(entry.boxes.mapped());
+    float* const points = static_cast<float*>(entry.points.mapped());
+    float* const boxes = static_cast<float*>(entry.boxes.mapped());
 
     for (std::size_t step = 0; step < entry.steps; ++step) {
-        for (std::size_t point = 0; point < count; ++point) {
-            // A point that is not drawn needs a box all the same, as boxes are found by their points.
-            const GfVec3f& centre = pointsAt(step)[drawn[point] ? point : firstDrawn];
-            float* to = points + (step * count + point) * 4;
+        const GfVec3f* const centres = (entry.steps > 1 ? source.pointSteps[step] : source.points).cdata();
 
-            std::copy(centre.data(), centre.data() + 3, to);
-            to[3] = drawn[point] ? UtilityScene::radiusAt(source, step, point) : 0.f;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (haltedAt(i)) {
+                return {};
+            }
+
+            float* const to = points + (step * count + i) * 4;
+
+            std::copy(centres[drawn[i]].data(), centres[drawn[i]].data() + 3, to);
+            to[3] = UtilityScene::radiusAt(source, step, drawn[i]);
         }
     }
+
+    float* const indices = points + entry.steps * count * 4;
+
+    std::memset(indices, 0, (count + 3) / 4 * 4 * sizeof(float));
+    std::memcpy(indices, drawn.data(), count * sizeof(std::uint32_t));
     entry.bounds.assign(segments, GfRange3d());
     for (std::size_t segment = 0; segment < segments; ++segment) {
-        for (std::size_t point = 0; point < count; ++point) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (haltedAt(i)) {
+                return {};
+            }
+
             GfRange3d box;
 
             for (std::size_t step = segment; step < std::min(segment + 2, entry.steps); ++step) {
-                const float* from = points + (step * count + point) * 4;
+                const float* const from = points + (step * count + i) * 4;
                 const GfVec3d centre(from[0], from[1], from[2]);
                 const GfVec3d radius(static_cast<double>(from[3]));
 
                 box.UnionWith(centre - radius);
                 box.UnionWith(centre + radius);
             }
-            if (drawn[point]) {
-                padRange(box, 0.);
-                entry.bounds[segment].UnionWith(box);
-            }
-            writeBox(box, boxes + (segment * count + point) * 6);
+            padRange(box, 0.);
+            entry.bounds[segment].UnionWith(box);
+            writeBox(box, boxes + (segment * count + i) * 6);
         }
     }
-
-    gpu::GpuBlasOptions options;
-
-    options.allowUpdate = false;
-    options.allowCompaction = false;
     entry.swept.resize(segments);
     entry.scenes.resize(segments);
-    for (std::size_t segment = 0; segment < segments; ++segment) {
-        gpu::GpuAabbs aabbs;
-        gpu::GpuAccelInstance instance;
-
-        aabbs.boxes = &entry.boxes;
-        aabbs.offset = segment * count * 6 * sizeof(float);
-        aabbs.count = static_cast<std::uint32_t>(count);
-        if (gpu::GpuStatus s = gpu::GpuBlas::build(ctx, pool, aabbs, options, entry.swept[segment]); !s) {
-            return s;
-        }
-        instance.blas = &entry.swept[segment];
-        if (gpu::GpuStatus s = gpu::GpuTlas::build(ctx, pool, std::span(&instance, 1), entry.scenes[segment]); !s) {
-            return s;
-        }
-    }
 
     return {};
 }
@@ -1371,7 +1429,6 @@ bool
 GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
                                        const std::vector<Placement>& placements,
                                        const std::map<UtilityScene::GeometryId, std::uint32_t>& denseIndices,
-                                       SceneState& state,
                                        const std::atomic<bool>* stop,
                                        const Failure& stopped)
 {
@@ -1381,28 +1438,51 @@ GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
         return it != snapshot.geometries.end() && it->second.kind == UtilityScene::eGeometryPoints && !it->second.points.empty() ? &it->second : nullptr;
     };
     std::map<UtilityScene::GeometryId, PointsEntryPtr> pending;
-    std::unique_ptr<gpu::GpuRecordContext> ctx;
-    std::size_t recorded = 0;
+    std::size_t staged = 0;
 
-    // Kept only once built, so that a stopped or failed update never leaves an unbuilt structure behind.
     auto submit = [&]() {
-        if (!ctx) {
+        GeometrySubmissionPtr job = std::make_shared<GeometrySubmission>();
+        std::vector<std::vector<PointsSegment>> parts;
+        std::size_t boxes = 0;
+
+        for (const std::pair<const UtilityScene::GeometryId, PointsEntryPtr>& item : pending) {
+            if (item.second->scenes.empty()) {
+                points[item.first] = item.second;
+                continue;
+            }
+            job->builtPoints.push_back(item);
+            for (std::size_t segment = 0; segment < item.second->scenes.size(); ++segment) {
+                if (parts.empty() || boxes + item.second->drawn > kTrianglesPerSubmission) {
+                    parts.emplace_back();
+                    boxes = 0;
+                }
+                parts.back().push_back(PointsSegment { item.second, segment });
+                boxes += item.second->drawn;
+            }
+        }
+        pending.clear();
+        staged = 0;
+        if (parts.empty()) {
             return true;
         }
         if (wasStopped(stop)) {
             return abandonUpdate(stopped);
         }
-        if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
-            return abandonSubmission("GpuTracer could not build its points' structures", s);
-        }
-        ctx.reset();
-        recorded = 0;
-        for (std::pair<const UtilityScene::GeometryId, PointsEntryPtr>& item : pending) {
-            points[item.first] = std::move(item.second);
-        }
-        pending.clear();
+        job->parts = parts.size();
+        job->submitWhat = "GpuTracer could not build its points' structures";
+        job->record = [pool = &pool, parts](gpu::GpuRecordContext& ctx, std::size_t part, std::string& what) -> gpu::GpuStatus {
+            for (const PointsSegment& item : parts[part]) {
+                if (gpu::GpuStatus s = recordPointsSegment(ctx, *pool, item); !s) {
+                    what = "GpuTracer could not build its points' structures";
 
-        return true;
+                    return s;
+                }
+            }
+
+            return gpu::GpuStatus();
+        };
+
+        return startSubmission(std::move(job)) && finishSubmission(stop, stopped);
     };
 
     for (const Placement& placement : placements) {
@@ -1417,9 +1497,6 @@ GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
         if (existing != points.end() && existing->second->matches(*source, snapshot)) {
             continue;
         }
-        if (wasStopped(stop)) {
-            return abandonUpdate(stopped);
-        }
 
         const PointsEntryPtr entry = std::make_shared<PointsEntry>();
 
@@ -1430,24 +1507,26 @@ GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
 
         const std::size_t boxes = entry->count * (std::max<std::size_t>(entry->steps, 2) - 1);
 
-        if (recorded > 0 && recorded + boxes > kTrianglesPerSubmission && !submit()) {
+        if (staged > 0 && staged + boxes > kTrianglesPerSubmission && !submit()) {
             return false;
         }
-        if (!ctx) {
-            if (gpu::GpuStatus s = createContext(ctx); !s) {
-                return abandonUpdate(failure("GpuTracer could not create a record context", s));
-            }
+
+        bool halted = false;
+
+        if (gpu::GpuStatus s = stagePoints(*source, *entry, stop, &halted); !s) {
+            return abandonUpdate(failure("GpuTracer could not hold the points of " + source->path.GetString(), s));
         }
-        if (gpu::GpuStatus s = recordPoints(*ctx, *source, *entry); !s) {
-            return abandonUpdate(failure("GpuTracer could not build the structures of the points of " + source->path.GetString(), s));
+        if (halted) {
+            return abandonUpdate(stopped);
         }
-        recorded += boxes;
+        staged += boxes;
         pending[placement.geometry] = entry;
     }
     if (!submit()) {
         return false;
     }
 
+    const std::shared_ptr<PointsState> state = std::make_shared<PointsState>();
     std::vector<std::uint32_t> placed;
     bool moving = false;
 
@@ -1460,11 +1539,13 @@ GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
 
         if (!entry->scenes.empty()) {
             placed.push_back(static_cast<std::uint32_t>(i));
-            state.pointsPlaced.push_back(entry);
+            state->placed.push_back(entry);
             moving = moving || entry->steps > 1 || !placements[i].steps.empty();
         }
     }
     if (placed.empty()) {
+        pointScene = state;
+
         return true;
     }
 
@@ -1479,7 +1560,7 @@ GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
 
         const std::uint32_t i = placed[p];
         const Placement& placement = placements[i];
-        const PointsEntry& entry = *state.pointsPlaced[p];
+        const PointsEntry& entry = *state->placed[p];
         const std::vector<UtilityScene::Decomposition> held(2, UtilityScene::decompose(placement.transform));
         const std::vector<UtilityScene::Decomposition>& steps = placement.steps.empty() ? held : placement.steps;
 
@@ -1508,14 +1589,16 @@ GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
 
         appendWords(record, i, denseIndices.at(placement.geometry), sceneRow, motionRow);
         appendWords(record, static_cast<std::uint32_t>(address & 0xffffffffull), static_cast<std::uint32_t>(address >> 32),
-                    static_cast<std::uint32_t>(entry.count), static_cast<std::uint32_t>(entry.steps));
+                    static_cast<std::uint32_t>(entry.drawn), static_cast<std::uint32_t>(entry.steps));
         std::copy(record.begin(), record.end(), rows.begin() + p * 8);
     }
+
+    std::unique_ptr<gpu::GpuRecordContext> ctx;
 
     if (gpu::GpuStatus s = createContext(ctx); !s) {
         return abandonUpdate(failure("GpuTracer could not create a record context", s));
     }
-    if (gpu::GpuStatus s = stageWith(device, boxes.data(), boxes.size() * sizeof(float), kAddressedUsage | gpu::kGpuAccelInputUsage, state.pointBoxes); !s) {
+    if (gpu::GpuStatus s = stageWith(device, boxes.data(), boxes.size() * sizeof(float), kAddressedUsage | gpu::kGpuAccelInputUsage, state->boxes); !s) {
         return abandonUpdate(failure("GpuTracer could not hold the boxes of its points", s));
     }
 
@@ -1524,34 +1607,38 @@ GpuTracer::Implementation::buildPoints(const UtilityScene::Snapshot& snapshot,
 
     options.allowUpdate = false;
     options.allowCompaction = false;
-    state.pointBlases.resize(segments);
-    state.pointScenes.resize(segments);
+    state->blases.resize(segments);
+    state->scenes.resize(segments);
     for (std::size_t segment = 0; segment < segments; ++segment) {
         gpu::GpuAabbs aabbs;
         gpu::GpuAccelInstance instance;
 
-        aabbs.boxes = &state.pointBoxes;
+        aabbs.boxes = &state->boxes;
         aabbs.offset = segment * placed.size() * 6 * sizeof(float);
         aabbs.count = static_cast<std::uint32_t>(placed.size());
-        if (gpu::GpuStatus s = gpu::GpuBlas::build(*ctx, pool, aabbs, options, state.pointBlases[segment]); !s) {
+        if (gpu::GpuStatus s = gpu::GpuBlas::build(*ctx, pool, aabbs, options, state->blases[segment]); !s) {
             return abandonUpdate(failure("GpuTracer could not build the structure of its points", s));
         }
-        instance.blas = &state.pointBlases[segment];
-        if (gpu::GpuStatus s = gpu::GpuTlas::build(*ctx, pool, std::span(&instance, 1), state.pointScenes[segment]); !s) {
+        instance.blas = &state->blases[segment];
+        if (gpu::GpuStatus s = gpu::GpuTlas::build(*ctx, pool, std::span(&instance, 1), state->scenes[segment]); !s) {
             return abandonUpdate(failure("GpuTracer could not build the structure of its points", s));
         }
-        appendAddress(table, state.pointScenes[segment].deviceAddress());
+        appendAddress(table, state->scenes[segment].deviceAddress());
     }
-    if (gpu::GpuStatus s = stageWith(device, table.data(), table.size() * sizeof(float), kAddressedUsage, state.pointTable); !s) {
+    if (gpu::GpuStatus s = stageWith(device, table.data(), table.size() * sizeof(float), kAddressedUsage, state->table); !s) {
         return abandonUpdate(failure("GpuTracer could not hold its table of points", s));
     }
-    if (gpu::GpuStatus s = stageWith(device, rows.data(), rows.size() * sizeof(float), kAddressedUsage, state.pointRecords); !s) {
+    if (gpu::GpuStatus s = stageWith(device, rows.data(), rows.size() * sizeof(float), kAddressedUsage, state->records); !s) {
         return abandonUpdate(failure("GpuTracer could not hold the records of its points", s));
     }
-    if (!submit()) {
-        return false;
+    if (wasStopped(stop)) {
+        return abandonUpdate(stopped);
     }
-    state.pointSegments = static_cast<std::uint32_t>(segments);
+    if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
+        return abandonSubmission("GpuTracer could not build its points' structures", s);
+    }
+    state->segments = static_cast<std::uint32_t>(segments);
+    pointScene = state;
 
     return true;
 }
@@ -1583,7 +1670,7 @@ GpuTracer::Implementation::trace(Entry entry,
 
         return;
     }
-    if (!state || !state->traces()) {
+    if (!state || (!state->traces() && !tracedPoints(false))) {
         missFrom(0);
 
         return;
@@ -1989,7 +2076,9 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
             entry->pointCount = source.points.size();
             entry->points = source.kind == UtilityScene::eGeometryPoints;
             entry->pointSteps = deformSteps(source, snapshot);
-            geometryReplaced = true;
+            // The scene's instances refer to a points geometry by its index and count alone.
+            geometryReplaced = geometryReplaced || existing == imp.geometries.end() || !existing->second->points || !entry->points
+                || existing->second->pointCount != entry->pointCount;
             if (source.points.empty() || source.triangles.empty()) {
                 imp.geometries[item.first] = entry;
                 continue;
@@ -2287,7 +2376,7 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
 
         return it != snapshot.geometries.end() && it->second.kind == UtilityScene::eGeometryPoints && !it->second.points.empty() ? &it->second : nullptr;
     };
-    // Points that moved or were never traced leave the scene's point structures, when it has any, out of date.
+    // Points that moved or were never traced leave pointScene out of date.
     bool pointsMoved = false;
 
     for (std::size_t i = 0; i < placements.size() && !pointsMoved; ++i) {
@@ -2299,14 +2388,13 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
     }
 
     const bool rebuildInstances = !imp.scene || geometryReplaced || !sameGeometries(placements, imp.placements) || (structures && !imp.structured);
-    bool instancesChanged = rebuildInstances || (tracesPoints && (pointsMoved || !imp.pointsCurrent));
+    bool instancesChanged = rebuildInstances;
 
-    for (std::size_t i = 0; i < placements.size() && !instancesChanged; ++i) {
+    for (std::size_t i = 0; i < placements.size() && !rebuildInstances; ++i) {
         const bool moved = !samePlace(placements[i], imp.placements[i]);
 
-        if ((drawnBy(i) && (geometryRefitted || moved)) || (moved && pointsOf(i))) {
-            instancesChanged = true;
-        }
+        instancesChanged = instancesChanged || (drawnBy(i) && (geometryRefitted || moved));
+        pointsMoved = pointsMoved || (moved && pointsOf(i));
     }
 
     if (instancesChanged) {
@@ -2420,13 +2508,18 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
             if (!movers.empty() && !imp.buildMovers(snapshot, placements, movers, denseIndices, *state, stop, stopped)) {
                 return false;
             }
-            if (tracesPoints && !imp.buildPoints(snapshot, placements, denseIndices, *state, stop, stopped)) {
-                return false;
-            }
         }
         imp.scene = std::move(state);
         if (structures) {
             ++(rebuildInstances ? imp.counters.instanceSceneBuilds : imp.counters.instanceSceneUpdates);
+        }
+    }
+    if (tracesPoints && (rebuildInstances || pointsMoved || !imp.pointsCurrent)) {
+        if (wasStopped(stop)) {
+            return imp.abandonUpdate(stopped);
+        }
+        if (!imp.buildPoints(snapshot, placements, denseIndices, stop, stopped)) {
+            return false;
         }
     }
     imp.placements.swap(placements);
@@ -2436,7 +2529,10 @@ GpuTracer::updateScene(const UtilityScene::Snapshot& snapshot,
 
     imp.version = snapshot.version;
     imp.synced = true;
-    imp.pointsCurrent = tracesPoints || (imp.pointsCurrent && !instancesChanged && !pointsMoved);
+    imp.pointsCurrent = tracesPoints || (imp.pointsCurrent && !rebuildInstances && !pointsMoved);
+    if (!imp.pointsCurrent) {
+        imp.pointScene.reset();
+    }
     imp.structured = structures || (imp.structured && !instancesChanged && !staled);
 
     return true;
@@ -2517,13 +2613,12 @@ GpuTracer::recordAccumulatePoints(gpu::GpuRecordContext& ctx,
         return { VK_ERROR_FEATURE_NOT_PRESENT, imp.outcome.message };
     }
 
-    const SceneStatePtr state = imp.scene;
-    const bool pointed = state && state->pointSegments != 0 && imp.structured && imp.pointsCurrent && imp.tracesPoints() && imp.pointsAdd;
-    const VkDeviceAddress pointTable = pointed ? state->pointTable.deviceAddress(imp.device) : 0;
-    const VkDeviceAddress pointRecords = pointed ? state->pointRecords.deviceAddress(imp.device) : 0;
+    const PointsStatePtr pointState = imp.tracedPoints(true);
+    const VkDeviceAddress pointTable = pointState ? pointState->table.deviceAddress(imp.device) : 0;
+    const VkDeviceAddress pointRecords = pointState ? pointState->records.deviceAddress(imp.device) : 0;
 
-    if (pointed) {
-        ctx.hold(std::const_pointer_cast<SceneState>(state));
+    if (pointState) {
+        ctx.hold(std::const_pointer_cast<PointsState>(pointState));
     }
 
     const std::array<gpu::GpuBinding, 4> bindings = {
@@ -2540,7 +2635,7 @@ GpuTracer::recordAccumulatePoints(gpu::GpuRecordContext& ctx,
             static_cast<std::uint32_t>(pointTable >> 32),
             static_cast<std::uint32_t>(pointRecords & 0xffffffffull),
             static_cast<std::uint32_t>(pointRecords >> 32),
-            pointed ? state->pointSegments : 0u,
+            pointState ? pointState->segments : 0u,
             static_cast<std::uint32_t>(imp.pointShape),
             count,
             static_cast<std::uint32_t>(first),
@@ -2570,17 +2665,16 @@ GpuTracer::recordIntersectPoints(gpu::GpuRecordContext& ctx,
         return { VK_ERROR_FEATURE_NOT_PRESENT, imp.outcome.message };
     }
 
-    const SceneStatePtr state = imp.scene;
-    const bool pointed = state && state->pointSegments != 0 && imp.structured && imp.pointsCurrent && imp.tracesPoints() && !imp.pointsAdd;
+    const PointsStatePtr pointState = imp.tracedPoints(false);
 
-    if (!pointed) {
+    if (!pointState) {
         return {};
     }
 
-    const VkDeviceAddress pointTable = state->pointTable.deviceAddress(imp.device);
-    const VkDeviceAddress pointRecords = state->pointRecords.deviceAddress(imp.device);
+    const VkDeviceAddress pointTable = pointState->table.deviceAddress(imp.device);
+    const VkDeviceAddress pointRecords = pointState->records.deviceAddress(imp.device);
 
-    ctx.hold(std::const_pointer_cast<SceneState>(state));
+    ctx.hold(std::const_pointer_cast<PointsState>(pointState));
 
     const std::array<gpu::GpuBinding, 3> bindings = {
         gpu::GpuBinding::storage(0, rays),
@@ -2595,7 +2689,7 @@ GpuTracer::recordIntersectPoints(gpu::GpuRecordContext& ctx,
             static_cast<std::uint32_t>(pointTable >> 32),
             static_cast<std::uint32_t>(pointRecords & 0xffffffffull),
             static_cast<std::uint32_t>(pointRecords >> 32),
-            state->pointSegments,
+            pointState->segments,
             static_cast<std::uint32_t>(imp.pointShape),
             count,
             static_cast<std::uint32_t>(first),

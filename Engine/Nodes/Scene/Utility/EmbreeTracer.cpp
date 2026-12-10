@@ -263,10 +263,8 @@ fillPointStep(GfVec4f* to,
 
         for (std::size_t i = first; i < last; ++i) {
             const GfVec3f& centre = points[i];
-            const float radius = UtilityScene::radiusAt(source, step, i);
-            const bool drawn = std::isfinite(radius) && radius > 0.f && std::isfinite(centre[0]) && std::isfinite(centre[1]) && std::isfinite(centre[2]);
 
-            to[i] = drawn ? GfVec4f(centre[0], centre[1], centre[2], radius) : GfVec4f(nan);
+            to[i] = UtilityScene::pointDrawn(source, i) ? GfVec4f(centre[0], centre[1], centre[2], UtilityScene::radiusAt(source, step, i)) : GfVec4f(nan);
         }
     }
 

@@ -58,6 +58,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <thread>
@@ -66,8 +69,10 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/EmbreeTracer.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 
@@ -237,7 +242,38 @@ public:
         return VtDictionaryGet<std::size_t>(_engine->GetRenderStats(), key, VtDefault = std::size_t(0));
     }
 
-private:
+    // Adds aovs to the color and depth that the pixel readers need.
+    void setAovs(const TfTokenVector& aovs)
+    {
+        TfTokenVector all = { HdAovTokens->color, HdAovTokens->depth };
+
+        all.insert(all.end(), aovs.begin(), aovs.end());
+        EXPECT_TRUE(_engine->SetRendererAovs(all));
+    }
+
+    // The frame's deep samples, which setAovs() must have asked for; an invalid buffer, with a failure, if none came.
+    HydraDeepBuffer deep() const
+    {
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(TfToken("deep"));
+
+        if (!buffer) {
+            ADD_FAILURE() << "no deep buffer";
+
+            return HydraDeepBuffer();
+        }
+        buffer->Resolve();
+
+        const VtValue resource = buffer->GetResource(false);
+
+        if (!resource.IsHolding<HydraDeepBuffer>()) {
+            ADD_FAILURE() << "the deep buffer holds no samples";
+
+            return HydraDeepBuffer();
+        }
+
+        return resource.UncheckedGet<HydraDeepBuffer>();
+    }
+
     template <class T>
     T pixelAt(const TfToken& aov,
               int x,
@@ -260,6 +296,7 @@ private:
         return value;
     }
 
+private:
     SdfLayerRefPtr _layer;
     UsdStageRefPtr _stage;
     std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
@@ -342,6 +379,17 @@ TEST(NatronUtilityPointsScene, MissingWidthsDrawOneWideAndWarn)
 
     EXPECT_NE(std::string::npos, warning.find(kDots)) << warning;
     EXPECT_NE(std::string::npos, warning.find("widths")) << warning;
+}
+
+// A frame's own warning tells that the GPU could not draw it, which what its prims lack must not.
+TEST(NatronUtilityPointsScene, AMissingWidthsWarningIsNotTheFrames)
+{
+    PointsRender render(pointsStage(kThreePoints));
+
+    render.render(1.);
+
+    EXPECT_NE(std::string::npos, render.warning().find("widths")) << render.warning();
+    EXPECT_EQ(std::string(), render.textStat(kUtilityStatFrameWarning));
 }
 
 TEST(NatronUtilityPointsScene, WidthsOfTheWrongCountDrawOneWideAndWarn)
@@ -1202,6 +1250,305 @@ TEST(NatronUtilityPointsAdditive, SwitchingTheBlendRedrawsAFinishedFrame)
     expectColor(kFirstAdds + kSecondAdds, render.colorAt(8, 8));
 }
 
+namespace {
+
+std::uint32_t
+idBits(float id)
+{
+    std::uint32_t bits = 0;
+
+    std::memcpy(&bits, &id, sizeof(bits));
+
+    return bits;
+}
+
+// The samples of one channel of pixel (x, y), nearest first.
+std::vector<float>
+deepValues(const HydraDeepBuffer& deep,
+           const char* name,
+           int x,
+           int y)
+{
+    const int channel = deep.channelIndex(name);
+
+    if (channel < 0) {
+        ADD_FAILURE() << "no deep channel " << name;
+
+        return std::vector<float>();
+    }
+
+    const float* values = deep.channel(channel, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+
+    return std::vector<float>(values, values + deep.sampleCount(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)));
+}
+
+// Two points 6 wide, one 5 units behind the other, over pixels 5 to 10 of rows 5 to 10.
+std::string
+stackedPointsStage(const char* frontOpacity)
+{
+    return pointsStage(std::string("    point3f[] points = [(0, 0, 0), (0, 0, -5)]\n"
+                                   "    float[] widths = [6] (interpolation = \"constant\")\n"
+                                   "    float[] primvars:displayOpacity = [")
+                       + frontOpacity + ", 0.5] (interpolation = \"vertex\")\n");
+}
+
+// 4 units a frame, with nothing but its velocities to say so.
+const char* const kVelocitiesOnlyPoint = "    point3f[] points.timeSamples = { 1: [(-2, 0, 0)] }\n"
+                                         "    vector3f[] velocities.timeSamples = { 1: [(96, 0, 0)] }\n"
+                                         "    float[] widths = [6] (interpolation = \"constant\")\n";
+
+} // anon namespace
+
+TEST(NatronUtilityPointsAovs, OpaquePointsFillTheDataAovsAndCryptomatte)
+{
+    const TfToken primvar("primvars:displayColor");
+    const TfToken crypto("CryptoObject00");
+
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+
+        PointsRender render(pointsStage("    point3f[] points = [(-4, 0, 0), (4, 0, 2)]\n"
+                                        "    float[] widths = [4] (interpolation = \"constant\")\n"
+                                        "    color3f[] primvars:displayColor = [(0.5, 0.25, 0.125), (0.25, 0.5, 1)] (interpolation = \"vertex\")\n"));
+
+        render.setSetting(kUtilitySettingPointShape, shape);
+        render.setAovs({ HdAovTokens->primId, HdAovTokens->instanceId, TfToken("P"), primvar, crypto });
+        render.render(1.);
+
+        const int primId = render.primIdAt(4, 8);
+
+        EXPECT_GE(primId, 0);
+        EXPECT_EQ(primId, render.primIdAt(12, 8));
+        EXPECT_EQ(-1, render.primIdAt(8, 8));
+        EXPECT_EQ(-1, render.pixelAt<std::int32_t>(HdAovTokens->instanceId, 8, 8));
+
+        const bool sphere = shape == std::string(kUtilityPointShapeSphere);
+        const GfVec3f left = render.pixelAt<GfVec3f>(TfToken("P"), 4, 8);
+        const GfVec3f right = render.pixelAt<GfVec3f>(TfToken("P"), 12, 8);
+
+        // A disc lies at its point's centre; a sphere's surface is up to its radius nearer.
+        EXPECT_NEAR(sphere ? std::sqrt(4. - 0.5) : 0., left[2], sphere ? 0.5 : 1e-3);
+        EXPECT_NEAR(2. + (sphere ? std::sqrt(4. - 0.5) : 0.), right[2], sphere ? 0.5 : 1e-3);
+        EXPECT_NEAR(-3.5, left[0], 0.51);
+        EXPECT_NEAR(4.5, right[0], 0.51);
+
+        const GfVec3f leftColor = render.pixelAt<GfVec3f>(primvar, 4, 8);
+        const GfVec3f rightColor = render.pixelAt<GfVec3f>(primvar, 12, 8);
+
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(GfVec3f(0.5f, 0.25f, 0.125f)[c], leftColor[c], 1e-4f) << "channel " << c;
+            EXPECT_NEAR(GfVec3f(0.25f, 0.5f, 1.f)[c], rightColor[c], 1e-4f) << "channel " << c;
+        }
+
+        const GfVec4f ids = render.pixelAt<GfVec4f>(crypto, 4, 8);
+
+        EXPECT_EQ(utilityCryptomatteHash(kDots), idBits(ids[0]));
+        EXPECT_FLOAT_EQ(1.f, ids[1]);
+        EXPECT_EQ(GfVec4f(0.f), render.pixelAt<GfVec4f>(crypto, 8, 8));
+    }
+}
+
+TEST(NatronUtilityPointsAovs, AdditivePointsLeaveTheDataAovsAndCryptomatteClear)
+{
+    const TfToken primvar("primvars:displayColor");
+    const TfToken crypto("CryptoObject00");
+
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+        SCOPED_TRACE(shape);
+
+        PointsRender render(kOverlappingPoints);
+
+        setAdditive(render, shape);
+        render.setAovs({ HdAovTokens->primId, HdAovTokens->instanceId, TfToken("N"), primvar, crypto });
+        render.render(1.);
+
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                SCOPED_TRACE("pixel " + std::to_string(x) + ", " + std::to_string(y));
+                EXPECT_EQ(-1, render.primIdAt(x, y));
+                EXPECT_EQ(-1, render.pixelAt<std::int32_t>(HdAovTokens->instanceId, x, y));
+                EXPECT_EQ(GfVec3f(0.f), render.pixelAt<GfVec3f>(TfToken("N"), x, y));
+                EXPECT_EQ(GfVec3f(0.f), render.pixelAt<GfVec3f>(primvar, x, y));
+                EXPECT_EQ(GfVec4f(0.f), render.pixelAt<GfVec4f>(crypto, x, y));
+            }
+        }
+    }
+}
+
+TEST(NatronUtilityPointsAovs, EachCopyOfAnInstancedPointsPrimHasAnInstanceIdOfItsOwn)
+{
+    PointsRender render(R"(#usda 1.0
+def PointInstancer "Copies" {
+    int[] protoIndices = [0, 0]
+    point3f[] positions = [(-4, 0, 0), (4, 0, 0)]
+    rel prototypes = </Copies/Dots>
+    def Points "Dots" {
+        point3f[] points = [(0, 0, 0)]
+        float[] widths = [4] (interpolation = "constant")
+    }
+}
+)");
+
+    render.setAovs({ HdAovTokens->primId, HdAovTokens->instanceId });
+    render.render(1.);
+
+    EXPECT_GE(render.primIdAt(4, 8), 0);
+    EXPECT_EQ(render.primIdAt(4, 8), render.primIdAt(11, 8));
+
+    const int left = render.pixelAt<std::int32_t>(HdAovTokens->instanceId, 4, 8);
+    const int right = render.pixelAt<std::int32_t>(HdAovTokens->instanceId, 11, 8);
+
+    EXPECT_GE(left, 0);
+    EXPECT_GE(right, 0);
+    EXPECT_NE(left, right);
+}
+
+TEST(NatronUtilityPointsDeep, TranslucentDiscsAreASampleEach)
+{
+    PointsRender render(stackedPointsStage("0.5"));
+
+    render.setAovs({ TfToken("deep") });
+    render.render(1.);
+
+    const HydraDeepBuffer deep = render.deep();
+
+    ASSERT_TRUE(deep.valid()) << deep.invalidReason();
+
+    const std::vector<float> z = deepValues(deep, "Z", 8, 8);
+    const std::vector<float> alpha = deepValues(deep, "A", 8, 8);
+
+    ASSERT_EQ(std::size_t(2), z.size());
+    EXPECT_NEAR(30.f, z[0], 0.01f);
+    EXPECT_NEAR(35.f, z[1], 0.01f);
+    EXPECT_NEAR(0.5f, alpha[0], 1e-3f);
+    EXPECT_NEAR(0.5f, alpha[1], 1e-3f);
+    EXPECT_EQ(0u, deep.sampleCount(1, 1));
+}
+
+TEST(NatronUtilityPointsDeep, AnOpaquePointHidesWhatIsBehindIt)
+{
+    PointsRender render(stackedPointsStage("1"));
+
+    render.setAovs({ TfToken("deep") });
+    render.render(1.);
+
+    const HydraDeepBuffer deep = render.deep();
+
+    ASSERT_TRUE(deep.valid()) << deep.invalidReason();
+
+    const std::vector<float> z = deepValues(deep, "Z", 8, 8);
+
+    ASSERT_EQ(std::size_t(1), z.size());
+    EXPECT_NEAR(30.f, z[0], 0.01f);
+    EXPECT_NEAR(1.f, deepValues(deep, "A", 8, 8)[0], 1e-3f);
+}
+
+TEST(NatronUtilityPointsDeep, AdditivePointsAreNotInTheDeep)
+{
+    PointsRender render(stackedPointsStage("0.5"));
+
+    setAdditive(render, kUtilityPointShapeDisc);
+    render.setAovs({ TfToken("deep") });
+    render.render(1.);
+
+    EXPECT_GT(render.colorAt(8, 8)[3], 0.f);
+
+    const HydraDeepBuffer deep = render.deep();
+
+    ASSERT_TRUE(deep.valid()) << deep.invalidReason();
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(0u, deep.sampleCount(x, y)) << "pixel " << x << ", " << y;
+        }
+    }
+}
+
+TEST(NatronUtilityPointsMotion, AVelocitiesOnlyPrimHasItsMotionVectors)
+{
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+
+        PointsRender render(pointsStage(kVelocitiesOnlyPoint), GfVec2d(0., 0.1));
+
+        render.setSetting(kUtilitySettingPointShape, shape);
+        render.setAovs({ TfToken("motionFwd") });
+        render.render(1.);
+
+        // The vectors are in pixels a frame, however short the shutter.
+        const GfVec2f motion = render.pixelAt<GfVec2f>(TfToken("motionFwd"), 6, 8);
+
+        EXPECT_NEAR(4.f, motion[0], 0.02f);
+        EXPECT_NEAR(0.f, motion[1], 0.02f);
+        EXPECT_EQ(GfVec2f(0.f), render.pixelAt<GfVec2f>(TfToken("motionFwd"), 14, 8));
+    }
+}
+
+TEST(NatronUtilityPointsMotion, AVelocitiesOnlyPrimSmearsOverTheShutter)
+{
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+
+        PointsRender render(pointsStage(kVelocitiesOnlyPoint), GfVec2d(0., 1.));
+
+        render.setSetting(kUtilitySettingPointShape, shape);
+        render.setSetting(kUtilitySettingPixelFilter, kUtilityFilterBox);
+        render.setSetting(kUtilitySettingPixelSamples, 32);
+        render.render(1.);
+
+        // Half the chord of the 3-unit circle, averaged over the row from its middle to 1 unit up.
+        const double halfChord = 2.94;
+
+        for (int x = 0; x < kSize; ++x) {
+            const double fromStart = x + 0.5 - kHalfSize + 2.;
+            const double open = std::max(0., (fromStart - halfChord) / 4.);
+            const double close = std::min(1., (fromStart + halfChord) / 4.);
+
+            EXPECT_NEAR(std::max(0., close - open), render.colorAt(x, 8)[3], 0.08) << "pixel " << x;
+        }
+        // At any one time of the shutter the point covers its own area.
+        EXPECT_NEAR(9. * 3.14159265, sumOf(alphas(render)), 0.5);
+    }
+}
+
+// Set NATRON_UTILITY_POINTS_BENCH to run: a million points, in each shape and blend.
+TEST(NatronUtilityPointsBench, BenchAMillionPoints)
+{
+    if (!std::getenv("NATRON_UTILITY_POINTS_BENCH")) {
+        std::printf("[  SKIPPED ] set NATRON_UTILITY_POINTS_BENCH to run the bench\n");
+
+        return;
+    }
+    const int across = 1000;
+    std::string points;
+
+    points.reserve(static_cast<std::size_t>(across * across) * 28);
+    for (int i = 0; i < across * across; ++i) {
+        const double x = -kHalfSize + 2. * kHalfSize * (i % across) / across;
+        const double y = -kHalfSize + 2. * kHalfSize * (i / across) / across;
+        char point[64];
+
+        std::snprintf(point, sizeof(point), "%s(%.3f,%.3f,%.3f)", i > 0 ? "," : "", x, y, 0.01 * (i % 97));
+        points += point;
+    }
+
+    PointsRender render(pointsStage("    point3f[] points = [" + points + "]\n    float[] widths = [0.05] (interpolation = \"constant\")\n"));
+
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+
+            const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+
+            render.render(1.);
+
+            const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+            std::printf("[   BENCH  ] %d points, %s %s: %.3f s\n", across * across, blend, shape, total);
+        }
+    }
+}
+
 #ifdef NATRON_HAVE_GPU
 namespace {
 
@@ -1435,6 +1782,37 @@ TEST_F(NatronUtilityPointsGpu, EveryShapeAndBlendDrawsAsOnTheCpu)
     render.setSetting(kUtilitySettingPointShape, kUtilityPointShapeDisc);
     render.setSetting(kUtilitySettingPointBlend, kUtilityPointBlendOpaque);
     EXPECT_GT(paintedPixels(expectGpuDrawsAsCpu(render)), 20u);
+}
+
+// What changing Point Shape or Point Blend must leave alone: the prims' syncs and the scene made of them.
+TEST_F(NatronUtilityPointsGpu, SwitchingTheShapeOfALiveRenderResyncsNothing)
+{
+    if (!ready()) {
+        return;
+    }
+
+    PointsRender render(std::string(kTwoPointsOffTheirEdges) + kEmitDisplayColor);
+    const char* const kept[] = { kUtilityStatPrimSyncs, kUtilityStatTopologyBuilds, kUtilityStatPointUpdates, kUtilityStatColorUpdates, kUtilityStatSceneVersion };
+    std::vector<std::size_t> before;
+
+    drawOn(render, kUtilityDeviceGpu);
+    for (const char* key : kept) {
+        before.push_back(render.stat(key));
+    }
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeSphere, kUtilityPointShapePixel, kUtilityPointShapeDisc }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            // Each switch but the last lands while the frame of the one before it may still be drawing.
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            render.sync(1.);
+        }
+    }
+    EXPECT_GT(paintedPixels(drawOn(render, kUtilityDeviceGpu)), 20u);
+    EXPECT_FALSE(render.coveredAt(8, 8));
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        EXPECT_EQ(before[i], render.stat(kept[i])) << kept[i];
+    }
 }
 
 TEST_F(NatronUtilityPointsGpu, SurfacesHideAndBackThePointsAsOnTheCpu)

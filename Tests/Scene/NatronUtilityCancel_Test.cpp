@@ -50,6 +50,7 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/timeCode.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/points.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdShade/material.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
@@ -193,6 +194,33 @@ hugeMeshStage(const GfVec3f& color)
     UsdStageRefPtr stage = UsdStage::CreateInMemory();
 
     defineGrid(stage, "/Huge", kHugeGrid, color);
+
+    return stage;
+}
+
+// A grid of overlapping points over the middle of the view.
+UsdStageRefPtr
+manyPointsStage(const GfVec3f& color)
+{
+    UsdStageRefPtr stage = UsdStage::CreateInMemory();
+    const int across = 1000;
+    const float spacing = 20.f / across;
+    VtVec3fArray points;
+
+    points.reserve(static_cast<std::size_t>(across) * across);
+    for (int y = 0; y < across; ++y) {
+        for (int x = 0; x < across; ++x) {
+            points.push_back(GfVec3f(-10.f + spacing * x, -10.f + spacing * y, 0.f));
+        }
+    }
+
+    UsdGeomPoints prim = UsdGeomPoints::Define(stage, SdfPath("/Points"));
+
+    prim.CreatePointsAttr(VtValue(points));
+    prim.CreateWidthsAttr(VtValue(VtFloatArray(1, 3.f * spacing)));
+    prim.SetWidthsInterpolation(UsdGeomTokens->constant);
+    prim.CreateDisplayColorAttr(VtValue(VtVec3fArray(1, color)));
+    UsdShadeMaterialBindingAPI::Apply(prim.GetPrim()).Bind(emitDisplayColor(stage));
 
     return stage;
 }
@@ -783,6 +811,16 @@ TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfManyMeshesShortWithinTheBo
     static const UsdStageRefPtr& stage = *new UsdStageRefPtr(manyMeshesStage(GfVec3f(1.f, 0.f, 0.f)));
 
     checkCancelLatency(stage, "many meshes", GetParam());
+}
+
+TEST_P(NatronUtilityCancelLatency, AStopCutsTheFrameOfAMillionPointsShortWithinTheBound)
+{
+    if (!ready()) {
+        return;
+    }
+    static const UsdStageRefPtr& stage = *new UsdStageRefPtr(manyPointsStage(GfVec3f(1.f, 0.f, 0.f)));
+
+    checkCancelLatency(stage, "a million points", GetParam());
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityCancelLatency, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm, Backend::RasterTiles, Backend::RasterFilm));

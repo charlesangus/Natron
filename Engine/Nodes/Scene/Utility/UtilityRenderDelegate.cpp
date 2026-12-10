@@ -979,6 +979,7 @@ UtilityRenderDelegate::GetRenderStats() const
     std::string warning;
 
     _renderParam->frameReport(&device, &warning);
+    dictionary[kUtilityStatFrameWarning] = VtValue(warning);
     for (const std::string& line : stats.warnings) {
         warning += (warning.empty() ? "" : "\n") + line;
     }

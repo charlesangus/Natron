@@ -127,7 +127,7 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
   - verify: `--repeat-test PhotoTakes:3` and `PhotoExport:2` zero `FAILED` lines; `photo_raw_take.py` and the other photo GUI scripts green.
   - size: M
 
-- [ ] M862.P4.T2 — Params→knob audit
+- [x] M862.P4.T2 — Params→knob audit
   - files: read-only: `Engine/Nodes/Transform/StillsCrop.cpp`, `docs/StillsCrop.md`, this file's knob table and T1's Decisions entry
   - approach: check every row of the table against the code (script name, label equal to the readable script name, type, default, range, visibility) and every darktable parameter/control in T1's mapping against a knob or an Out item; check no tooltip, doc or comment names Nuke, Houdini or Higx. Report mismatches as a list; fix them in a follow-up commit (M) if any.
   - verify: an audit bullet in Decisions with "all rows match" or the fixes made, and a grep of the new files for the forbidden names returning nothing.
@@ -214,3 +214,9 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
   - Original and Auto follow the straightened frame, not the unrotated source, so a 90° turn of a landscape photo gives a portrait crop, as photo editors do. P2.T1 makes `resolveAspect`/`resolveLandscape` follow the frame and updates the 90° test to use the defaults.
   - With a locked aspect (Original or a preset), margins are refitted to the ratio, and the interact keeps the ratio while dragging edges, as darktable does. Checks that expect a free sub-rectangle from margins set Aspect to Free: the P2 render test and the P3 GUI check's edge drag.
   - Sizes are floored, and the exact-ratio trim cuts to a whole multiple of the reduced ratio, for square pixels only.
+- 2026-12-10 — **Params→knob audit (PM, from P4.T2): all rows match.**
+  - All 16 knob-table rows match the code on script name, label (the readable script name), type, default, range and visibility.
+  - The guide knobs and `setsProjectFormat` are hash-exempt and not animatable.
+  - Every darktable parameter and control in the mapping lands on a knob, on interact behaviour, or on an Out item.
+  - A grep of the StillsCrop sources, docs and tests for Nuke, Houdini, Higx and Lightroom returned nothing.
+  - No fixes were needed.

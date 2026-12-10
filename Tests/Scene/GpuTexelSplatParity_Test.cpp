@@ -1896,6 +1896,67 @@ GPU_TEST_F(GpuLiveStrokeParity, TwoStrokesOnOneDeviceCacheMatchTheCpu)
     }
 }
 
+// A Clone stroke whose source was read ahead copies every painted source page from what was read
+// rather than reading it on the host, and lays exactly what the same stroke lays reading them all.
+GPU_TEST_F(GpuLiveStrokeParity, APrefetchedCloneReadsNoSourcePageOnTheHost)
+{
+    for (int surface = 0; surface < 2; ++surface) {
+        Case c;
+        c.type = eRotoStrokeTypeClone;
+        c.surface = surface != 0;
+        c.opacity = 0.5;
+        c.source = eSourceBeside;
+        SCOPED_TRACE(caseName(c));
+        const Scene scene = quadScene();
+        PaintMeshIndex index;
+        std::string error;
+        ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
+        const PaintView view = paintView(scene.camera);
+        const TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        TexelSplat::Coverage coverage(index, kTileSize);
+
+        std::vector<Texel> laid[2];
+        TexelSplat::DeviceStats stats[2];
+        for (int prefetched = 0; prefetched < 2; ++prefetched) {
+            TexelPages pages(kTileSize, greyBase());
+            ASSERT_TRUE(layPrior(&pages, scene.tiles, &error)) << error;
+            TexelSplat::Context context;
+            context.index = &index;
+            context.coverage = &coverage;
+            context.camera = scene.camera;
+            context.footprint = c.surface ? TexelSplat::eFootprintSurface : TexelSplat::eFootprintView;
+            context.pages = &pages;
+            context.depthBias = kDepthBias;
+            context.threads = 4;
+            context.gpu = true;
+            context.prefetchSources = prefetched != 0;
+            TexelSplat::LiveStroke live;
+            if (prefetched) {
+                live.prefetch(context, stroke);
+                ASSERT_TRUE(live.awaitPrefetchForTests(60000)) << "the prefetch did not finish";
+            }
+            ASSERT_TRUE(live.paint(context, stroke, &error)) << error;
+            EXPECT_EQ(TexelSplat::eBackendGpu, live.backend());
+            stats[prefetched] = live.deviceStats();
+            ASSERT_NO_FATAL_FAILURE(readQuad(pages, &laid[prefetched]));
+        }
+
+        EXPECT_GT(stats[0].sourcePagesRead, 0u) << "the stroke should read painted source pages";
+        EXPECT_EQ(0u, stats[0].sourcePrefetchHits);
+        EXPECT_EQ(0u, stats[1].sourcePagesRead);
+        EXPECT_EQ(stats[0].sourcePagesRead, stats[1].sourcePrefetchHits);
+        EXPECT_GE(stats[1].sourcePagesPrefetched, stats[1].sourcePrefetchHits);
+        ASSERT_EQ(laid[0].size(), laid[1].size());
+        int differing = 0;
+        for (std::size_t i = 0; i < laid[0].size(); ++i) {
+            if ((laid[0][i] != laid[1][i]) && (differing++ < 8)) {
+                ADD_FAILURE() << "texel " << i % kTileSize << ", " << i / kTileSize << " differs with the prefetch";
+            }
+        }
+        EXPECT_EQ(0, differing);
+    }
+}
+
 // A smear of at least 100 dabs laid on the GPU in one paint(), after a first dab that uploaded the
 // mesh and pages: the device time each further dab costs.
 GPU_TEST_F(GpuLiveStrokeParity, ASmearsDeviceTimePerDabIsReported)

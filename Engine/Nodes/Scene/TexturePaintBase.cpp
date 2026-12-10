@@ -483,6 +483,9 @@ struct PaintPhaseCounters {
     std::atomic<quint64> pagesReadBack { 0 };
     std::atomic<quint64> composeAroundPagesRead { 0 };
     std::atomic<quint64> pagesFromResident { 0 };
+    std::atomic<quint64> sourcePagesPrefetched { 0 };
+    std::atomic<quint64> sourcePrefetchHits { 0 };
+    std::atomic<quint64> sourcePagesRead { 0 };
     std::atomic<quint64> surfaceChunks { 0 };
     std::atomic<quint64> dabsPlanned { 0 };
     std::atomic<quint64> dabMisses { 0 };
@@ -609,6 +612,9 @@ TexturePaintBase::getPaintPhaseStats()
     stats.pagesReadBack = counters.pagesReadBack.load();
     stats.composeAroundPagesRead = counters.composeAroundPagesRead.load();
     stats.pagesFromResident = counters.pagesFromResident.load();
+    stats.sourcePagesPrefetched = counters.sourcePagesPrefetched.load();
+    stats.sourcePrefetchHits = counters.sourcePrefetchHits.load();
+    stats.sourcePagesRead = counters.sourcePagesRead.load();
     stats.surfaceChunks = counters.surfaceChunks.load();
     stats.firstPaintQueuedAtNs = counters.firstPaintQueuedAtNs.load();
     stats.firstPaintStartedAtNs = counters.firstPaintStartedAtNs.load();
@@ -4433,6 +4439,9 @@ struct USDTexturePaintDirect {
             counters.pagesReadBack += (quint64)(device.pagesReadBack - counted.device.pagesReadBack);
             counters.composeAroundPagesRead += (quint64)(device.composeAroundPagesRead - counted.device.composeAroundPagesRead);
             counters.pagesFromResident += (quint64)(device.pagesFromResident - counted.device.pagesFromResident);
+            counters.sourcePagesPrefetched += (quint64)(device.sourcePagesPrefetched - counted.device.sourcePagesPrefetched);
+            counters.sourcePrefetchHits += (quint64)(device.sourcePrefetchHits - counted.device.sourcePrefetchHits);
+            counters.sourcePagesRead += (quint64)(device.sourcePagesRead - counted.device.sourcePagesRead);
             counters.surfaceChunks += (quint64)(device.surfaceChunks - counted.device.surfaceChunks);
             counters.dabsPlanned += (quint64)(device.dabs - counted.device.dabs);
             counters.dabMisses += (quint64)(device.dabMisses - counted.device.dabMisses);

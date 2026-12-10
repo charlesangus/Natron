@@ -2815,7 +2815,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
         VkDeviceSize sourceBaseAt = 0;
         s = (brush.mode == Mode::cloneBase) ? planBase(sourceKeys, brush, second, sourceBase, sourceBaseAt, sourceBaseFetched) : GpuStatus();
         if (s.ok()) {
-            s = planPages(sourceKeys, readPages, second, {});
+            s = planPages(sourceKeys, brush.readSources ? brush.readSources : readPages, second, {});
         }
         if (s.ok()) {
             s = finishBase(second, sourceBase, sourceBaseAt, sourceBaseFetched);

@@ -185,6 +185,9 @@ public:
         // the identity that tile must have been uploaded with, as a ResidentRead answers for the paint:
         // true only where readBase would read that tile's base. Null reads every base with readBase.
         std::function<bool(const PageKey& key, uint64_t* identity)> baseResident;
+        // Where the clone mode reads the pages only its source reaches, as readPages reads the paint;
+        // null reads them with readPages.
+        ReadPages readSources;
         bool surfaceFootprint = false;
         bool buildUp = false;
         std::array<float, 3> color {};

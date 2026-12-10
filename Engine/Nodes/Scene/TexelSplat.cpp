@@ -30,6 +30,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -2355,6 +2356,427 @@ namespace {
         eDeviceStopped,
         eDeviceFailed
     };
+
+    /**
+     * Clone's painted source pages, read on a thread of its own ahead of the paint()s that copy from
+     * them. The paint never waits for it: a page not read yet is read by the paint as before, and one
+     * written since it was read is dropped. Its pages are found by raycasts into a mesh index that
+     * only lives through the paint() that hands it over, so finding them stops with that paint();
+     * reading them carries on between paint()s.
+     **/
+    class SourcePrefetch {
+    public:
+        struct Request {
+            TexelPages* pages = nullptr;
+            int plane = 0;
+            int size = 0;
+            PaintView view;
+            std::array<double, 9> transform {};
+            // Paint-space discs (x, y, radius) whose source is read, the first first.
+            std::vector<std::array<double, 3>> discs;
+        };
+
+        SourcePrefetch() = default;
+        SourcePrefetch(const SourcePrefetch&) = delete;
+        SourcePrefetch& operator=(const SourcePrefetch&) = delete;
+
+        ~SourcePrefetch()
+        {
+            stop();
+        }
+
+        void open(const PaintMeshIndex* index)
+        {
+            std::lock_guard<std::mutex> lock(_indexMutex);
+            _index = index;
+        }
+
+        // Waits for at most one row of raycasts.
+        void close()
+        {
+            std::lock_guard<std::mutex> lock(_indexMutex);
+            _index = nullptr;
+        }
+
+        // Replaces whatever the worker was asked before.
+        void post(Request request)
+        {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                if (_stopping) {
+                    return;
+                }
+                _request = std::move(request);
+                _requested = true;
+                ++_generation;
+                if (!_worker.joinable()) {
+                    _worker = std::thread([this]() { run(); });
+                }
+            }
+            _changed.notify_all();
+        }
+
+        void abandon()
+        {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _requested = false;
+                ++_generation;
+            }
+            _changed.notify_all();
+        }
+
+        void stop()
+        {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _stopping = true;
+                _requested = false;
+                ++_generation;
+            }
+            _changed.notify_all();
+            if (_worker.joinable()) {
+                _worker.join();
+            }
+        }
+
+        bool awaitIdle(int timeoutMs)
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+
+            return _changed.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this]() { return !_requested && !_busy; });
+        }
+
+        // The pages the device holds now, which it never asks for again until they are dropped.
+        void onDevice(std::span<const DevicePaint::PageKey> keys)
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            for (const DevicePaint::PageKey& key : keys) {
+                _onDevice.insert(TexelSplatDevice::pageKey(key));
+            }
+        }
+
+        void dropDevice()
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _onDevice.clear();
+        }
+
+        std::uint64_t prefetched() const
+        {
+            return _prefetched.load();
+        }
+
+        /**
+         * Copies the pages it holds of keys, as pages hold them now and where usable(), into data at
+         * their place in keys, setting taken for each. Every page of keys it held leaves it.
+         **/
+        std::size_t take(TexelPages* pages,
+                         std::span<const DevicePaint::PageKey> keys,
+                         const std::function<bool(const PageKey&)>& usable,
+                         float* data,
+                         std::vector<std::uint8_t>* taken,
+                         int threads)
+        {
+            taken->assign(keys.size(), 0);
+            std::vector<std::size_t> at;
+            std::vector<PageKey> found;
+            std::vector<Entry> entries;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                for (std::size_t i = 0; i < keys.size(); ++i) {
+                    const PageKey key = TexelSplatDevice::pageKey(keys[i]);
+                    const std::map<PageKey, Entry>::iterator it = _cache.find(key);
+                    if (it == _cache.end()) {
+                        continue;
+                    }
+                    Entry entry = std::move(it->second);
+                    _cache.erase(it);
+                    _bytes -= kEntryBytes;
+                    if ((entry.pages != pages) || !usable(key)) {
+                        continue;
+                    }
+                    at.push_back(i);
+                    found.push_back(key);
+                    entries.push_back(std::move(entry));
+                }
+            }
+            if (entries.empty()) {
+                return 0;
+            }
+            std::vector<TexelPages::Snapshot> current;
+            std::string error;
+            if (!pages->snapshot(found, &current, &error) || (current.size() != found.size())) {
+                return 0;
+            }
+            std::size_t hits = 0;
+            for (std::size_t j = 0; j < entries.size(); ++j) {
+                if (current[j].page && (current[j].page == entries[j].page)) {
+                    (*taken)[at[j]] = 1;
+                    ++hits;
+                }
+            }
+            parallelForOnGlobalPool((int)entries.size(), threads, [&](int j) {
+                if ((*taken)[at[j]]) {
+                    std::copy(entries[j].data.begin(), entries[j].data.end(), data + at[j] * (std::size_t)DevicePaint::kPageFloats);
+                }
+            });
+
+            return hits;
+        }
+
+    private:
+        struct Entry {
+            TexelPages* pages = nullptr;
+            // The page as it was read: a page written since is another one.
+            TexelPages::PagePtr page;
+            std::vector<float> data;
+            std::uint64_t stamp = 0;
+        };
+
+        static constexpr std::size_t kEntryBytes = (std::size_t)DevicePaint::kPageFloats * sizeof(float);
+        // A stroke's fresh source seldom reaches more pages than this between two paint()s.
+        static constexpr std::size_t kMaxEntries = 512;
+        // Raycasts per side of the grid laid over each disc.
+        static constexpr int kCells = 12;
+
+        bool stale(std::uint64_t ticket) const
+        {
+            return _generation.load() != ticket;
+        }
+
+        void run()
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            for (;;) {
+                _changed.wait(lock, [this]() { return _stopping || _requested; });
+                if (_stopping) {
+                    return;
+                }
+                const Request request = std::move(_request);
+                _requested = false;
+                const std::uint64_t ticket = _generation.load();
+                _busy = true;
+                lock.unlock();
+                read(request, find(request, ticket), ticket);
+                lock.lock();
+                _busy = false;
+                _changed.notify_all();
+            }
+        }
+
+        // The pages, nearest disc first, whose texels Sampler::bilinear() reads for the discs' source.
+        std::vector<PageKey> find(const Request& request,
+                                  std::uint64_t ticket)
+        {
+            std::vector<PageKey> keys;
+            std::set<PageKey> seen;
+            const auto add = [&](int tile, double x1, double y1, double x2, double y2) {
+                const auto clampTexel = [&request](double t) {
+                    return (int)std::max(0., std::min((double)(request.size - 1), t));
+                };
+                const int px1 = clampTexel(std::floor(x1)) / kPage;
+                const int py1 = clampTexel(std::floor(y1)) / kPage;
+                const int px2 = clampTexel(std::floor(x2) + 1.) / kPage;
+                const int py2 = clampTexel(std::floor(y2) + 1.) / kPage;
+                for (int py = py1; py <= py2; ++py) {
+                    for (int px = px1; px <= px2; ++px) {
+                        PageKey key;
+                        key.tile = tile;
+                        key.plane = request.plane;
+                        key.px = px;
+                        key.py = py;
+                        if (seen.insert(key).second) {
+                            keys.push_back(key);
+                        }
+                    }
+                }
+            };
+            const int n = kCells + 1;
+            std::vector<int> tiles(n * n);
+            std::vector<std::array<double, 2>> texels(n * n);
+            for (const std::array<double, 3>& disc : request.discs) {
+                std::fill(tiles.begin(), tiles.end(), 0);
+                for (int j = 0; j < n; ++j) {
+                    if (stale(ticket)) {
+                        return keys;
+                    }
+                    std::lock_guard<std::mutex> lock(_indexMutex);
+                    if (!_index) {
+                        return keys;
+                    }
+                    for (int i = 0; i < n; ++i) {
+                        const double x = disc[0] + disc[2] * (2. * i / kCells - 1.);
+                        const double y = disc[1] + disc[2] * (2. * j / kCells - 1.);
+                        double sx = 0.;
+                        double sy = 0.;
+                        PaintMeshIndex::Hit hit;
+                        if (!transformPoint(request.transform.data(), x, y, &sx, &sy)
+                            || !_index->raycast(request.view.frustum, sx / request.view.width, sy / request.view.height, &hit)
+                            || !hit.hasSt || (hit.udimTile < 1001)) {
+                            continue;
+                        }
+                        tiles[j * n + i] = hit.udimTile;
+                        texels[j * n + i] = { (hit.st[0] - (double)((hit.udimTile - 1001) % 10)) * request.size - 0.5,
+                                              (hit.st[1] - (double)((hit.udimTile - 1001) / 10)) * request.size - 0.5 };
+                    }
+                }
+                // A cell whose corners land close together on one tile reads what lies between them;
+                // one across a seam reads around its corners alone.
+                for (int j = 0; j < kCells; ++j) {
+                    for (int i = 0; i < kCells; ++i) {
+                        const int corners[4] = { j * n + i, j * n + i + 1, (j + 1) * n + i, (j + 1) * n + i + 1 };
+                        const int tile = tiles[corners[0]];
+                        bool joined = tile != 0;
+                        double x1 = texels[corners[0]][0];
+                        double y1 = texels[corners[0]][1];
+                        double x2 = x1;
+                        double y2 = y1;
+                        for (int c = 1; c < 4; ++c) {
+                            joined = joined && (tiles[corners[c]] == tile);
+                            x1 = std::min(x1, texels[corners[c]][0]);
+                            y1 = std::min(y1, texels[corners[c]][1]);
+                            x2 = std::max(x2, texels[corners[c]][0]);
+                            y2 = std::max(y2, texels[corners[c]][1]);
+                        }
+                        if (joined && (x2 - x1 <= 2. * kPage) && (y2 - y1 <= 2. * kPage)) {
+                            add(tile, x1, y1, x2, y2);
+                            continue;
+                        }
+                        for (int c = 0; c < 4; ++c) {
+                            if (tiles[corners[c]]) {
+                                const std::array<double, 2>& t = texels[corners[c]];
+                                add(tiles[corners[c]], t[0], t[1], t[0], t[1]);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return keys;
+        } // find
+
+        void read(const Request& request,
+                  const std::vector<PageKey>& keys,
+                  std::uint64_t ticket)
+        {
+            const std::size_t kChunk = 16;
+            const std::uint64_t first = _stamps + 1;
+            for (std::size_t begin = 0; begin < keys.size(); begin += kChunk) {
+                if (stale(ticket)) {
+                    return;
+                }
+                std::vector<PageKey> chunk;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    for (std::size_t i = begin; i < std::min(keys.size(), begin + kChunk); ++i) {
+                        if (!_onDevice.count(keys[i])) {
+                            chunk.push_back(keys[i]);
+                        }
+                    }
+                }
+                if (chunk.empty()) {
+                    continue;
+                }
+                std::vector<TexelPages::Snapshot> current;
+                std::string error;
+                if (!request.pages->snapshot(chunk, &current, &error) || (current.size() != chunk.size())) {
+                    return;
+                }
+                // Held like the resident pages, so only within what the paint budget leaves.
+                const std::size_t limit = PaintMemory::limitBytes();
+                const std::size_t resident = PaintMemory::residentBytes();
+                const std::size_t room = (limit > resident) ? (limit - resident) : 0;
+                std::vector<TexelPages::Snapshot> wanted;
+                bool full = false;
+                {
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    for (TexelPages::Snapshot& snap : current) {
+                        if (!snap.page) {
+                            continue;
+                        }
+                        const std::map<PageKey, Entry>::iterator it = _cache.find(snap.key);
+                        if ((it != _cache.end()) && (it->second.pages == request.pages) && (it->second.page == snap.page)) {
+                            it->second.stamp = ++_stamps;
+                            continue;
+                        }
+                        wanted.push_back(std::move(snap));
+                    }
+                    const std::size_t allowed = std::min(kMaxEntries * kEntryBytes, _bytes + room);
+                    bool evicted = true;
+                    while (evicted && !wanted.empty() && (_bytes + wanted.size() * kEntryBytes > allowed)) {
+                        evicted = evictOlder(first);
+                    }
+                    const std::size_t fits = (allowed > _bytes) ? (allowed - _bytes) / kEntryBytes : 0;
+                    full = wanted.size() > fits;
+                    if (full) {
+                        wanted.resize(fits);
+                    }
+                }
+                for (const TexelPages::Snapshot& snap : wanted) {
+                    if (stale(ticket)) {
+                        return;
+                    }
+                    PageData page;
+                    if (!TexelPages::readPage(snap.page, &page, &error)) {
+                        continue;
+                    }
+                    Entry entry;
+                    entry.pages = request.pages;
+                    entry.page = snap.page;
+                    entry.data.resize(DevicePaint::kPageFloats);
+                    TexelSplatDevice::toFloats(page, entry.data.data());
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    entry.stamp = ++_stamps;
+                    const std::map<PageKey, Entry>::iterator it = _cache.find(snap.key);
+                    if (it == _cache.end()) {
+                        _bytes += kEntryBytes;
+                        _cache.emplace(snap.key, std::move(entry));
+                    } else {
+                        it->second = std::move(entry);
+                    }
+                    ++_prefetched;
+                }
+                if (full) {
+                    return;
+                }
+            }
+        } // read
+
+        // Under _mutex. Lets go of the coldest page read for an earlier request than the one from first.
+        bool evictOlder(std::uint64_t first)
+        {
+            std::map<PageKey, Entry>::iterator coldest = _cache.end();
+            for (std::map<PageKey, Entry>::iterator it = _cache.begin(); it != _cache.end(); ++it) {
+                if ((it->second.stamp < first) && ((coldest == _cache.end()) || (it->second.stamp < coldest->second.stamp))) {
+                    coldest = it;
+                }
+            }
+            if (coldest == _cache.end()) {
+                return false;
+            }
+            _cache.erase(coldest);
+            _bytes -= kEntryBytes;
+
+            return true;
+        }
+
+        std::mutex _mutex;
+        std::condition_variable _changed;
+        std::thread _worker;
+        bool _stopping = false;
+        bool _requested = false;
+        bool _busy = false;
+        Request _request;
+        std::atomic<std::uint64_t> _generation { 0 };
+        std::uint64_t _stamps = 0;
+        std::map<PageKey, Entry> _cache;
+        std::size_t _bytes = 0;
+        std::set<PageKey> _onDevice;
+        std::atomic<std::uint64_t> _prefetched { 0 };
+        std::mutex _indexMutex;
+        const PaintMeshIndex* _index = nullptr;
+    };
 #endif // NATRON_HAVE_GPU
 } // namespace
 
@@ -3047,6 +3469,9 @@ struct LiveStroke::Implementation {
 
     ~Implementation()
     {
+#ifdef NATRON_HAVE_GPU
+        prefetch.reset();
+#endif
         releaseDevice();
     }
 
@@ -3191,6 +3616,72 @@ struct LiveStroke::Implementation {
             device->paint->dropPages();
             device->pagesOwner = 0;
         }
+        if (prefetch) {
+            prefetch->dropDevice();
+        }
+    }
+
+    static bool clonesPaint(const Context& now,
+                            const Stroke& stroke)
+    {
+        return now.gpu && now.prefetchSources && (stroke.type == eRotoStrokeTypeClone) && !stroke.through && !stroke.cloneFromBase;
+    }
+
+    /**
+     * Asks the prefetch for the source of the stroke ahead of its last dab, and with alongPath of
+     * its dabs from laidFrom on as well. How far ahead follows how far the stroke went since
+     * laidFrom, so a fast stroke reads further.
+     **/
+    void postPrefetch(const Setup& s,
+                      const Context& now,
+                      const Stroke& stroke,
+                      const std::vector<Dab>& walked,
+                      std::size_t laidFrom,
+                      bool alongPath)
+    {
+        if (!prefetch || walked.empty()) {
+            return;
+        }
+        laidFrom = std::min(laidFrom, walked.size() - 1);
+        double radius = 0.;
+        for (std::size_t i = laidFrom; i < walked.size(); ++i) {
+            radius = std::max(radius, walked[i].externalRadius);
+        }
+        // Past the dab, for the texels around it that project a little outside it.
+        radius = radius * 1.25 + 2.;
+        SourcePrefetch::Request request;
+        request.pages = now.pages;
+        request.plane = now.plane;
+        request.size = s.size;
+        request.view = s.view;
+        std::copy_n(stroke.sourceTransform, 9, request.transform.begin());
+        if (alongPath) {
+            for (std::size_t i = laidFrom; i < walked.size(); ++i) {
+                const Point& c = walked[i].center;
+                if (request.discs.empty() || (std::hypot(c.x - request.discs.back()[0], c.y - request.discs.back()[1]) > 0.5 * radius)) {
+                    request.discs.push_back({ c.x, c.y, radius });
+                }
+            }
+        }
+        const Point& last = walked.back().center;
+        std::size_t back = walked.size() - 1;
+        while ((back > 0) && (std::hypot(last.x - walked[back].center.x, last.y - walked[back].center.y) < radius)) {
+            --back;
+        }
+        const double dx = last.x - walked[back].center.x;
+        const double dy = last.y - walked[back].center.y;
+        const double length = std::hypot(dx, dy);
+        if (length > 0.) {
+            const double moved = std::hypot(last.x - walked[laidFrom].center.x, last.y - walked[laidFrom].center.y);
+            const double ahead = std::min(16. * radius, std::max(4. * radius, 3. * moved));
+            for (double d = radius; d <= ahead; d += radius) {
+                request.discs.push_back({ last.x + dx / length * d, last.y + dy / length * d, radius });
+            }
+        } else {
+            // No way yet: all round the pen.
+            request.discs.push_back({ last.x, last.y, 2.5 * radius });
+        }
+        prefetch->post(std::move(request));
     }
 #endif
 
@@ -3208,6 +3699,9 @@ struct LiveStroke::Implementation {
             }
         }
         device.reset();
+        if (prefetch) {
+            prefetch->dropDevice();
+        }
         sharedDevice = false;
         deviceDabs.clear();
         deviceSmears.clear();
@@ -3492,6 +3986,9 @@ struct LiveStroke::Implementation {
                 return eDeviceStopped;
             }
             paint->dropPages();
+            if (prefetch) {
+                prefetch->dropDevice();
+            }
             if (device->pagesOwner != id) {
                 // Another stroke's surface map may hold far more pages than this one reaches.
                 if (paint->surfacePages() > kKeptSurfacePages) {
@@ -3587,8 +4084,49 @@ struct LiveStroke::Implementation {
         const DevicePaint::ReadPages readPages = [&](std::span<const DevicePaint::PageKey> keys,
                                                      float* data,
                                                      std::string* message) {
-            return readFrom(before, keys, data, message);
+            if (!readFrom(before, keys, data, message)) {
+                return false;
+            }
+            if (prefetch) {
+                prefetch->onDevice(keys);
+            }
+
+            return true;
         };
+        if (brush.mode == DevicePaint::Mode::clone) {
+            // The stroke's own pages read as they were before it, so the prefetch serves no other.
+            brush.readSources = [&](std::span<const DevicePaint::PageKey> keys,
+                                    float* data,
+                                    std::string* message) {
+                std::vector<std::uint8_t> taken;
+                const std::size_t hits = prefetch ? prefetch->take(now.pages, keys, [this](const PageKey& key) { return !written.count(key); }, data, &taken, s.threads) : 0;
+                std::vector<DevicePaint::PageKey> rest;
+                std::vector<std::size_t> at;
+                for (std::size_t i = 0; i < keys.size(); ++i) {
+                    if (!hits || !taken[i]) {
+                        rest.push_back(keys[i]);
+                        at.push_back(i);
+                    }
+                }
+                deviceStats.sourcePrefetchHits += hits;
+                deviceStats.sourcePagesRead += rest.size();
+                if (!hits) {
+                    return readPages(keys, data, message);
+                }
+                if (!rest.empty()) {
+                    std::vector<float> read(rest.size() * (std::size_t)DevicePaint::kPageFloats);
+                    if (!readPages(rest, read.data(), message)) {
+                        return false;
+                    }
+                    for (std::size_t j = 0; j < rest.size(); ++j) {
+                        std::copy_n(read.data() + j * (std::size_t)DevicePaint::kPageFloats, DevicePaint::kPageFloats, data + at[j] * (std::size_t)DevicePaint::kPageFloats);
+                    }
+                }
+                prefetch->onDevice(keys);
+
+                return true;
+            };
+        }
         const PageSource base(now.base);
         brush.readBase = [&](std::span<const DevicePaint::PageKey> keys,
                              float* data,
@@ -3841,8 +4379,16 @@ struct LiveStroke::Implementation {
         const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
         const std::uint64_t waitedBefore = deviceStats.submitWaitNs;
         const std::uint64_t decodesBefore = TexelPages::bandDecodeCount();
+        // Ahead of this paint()'s dabs, which read their own sources before the prefetch could.
+        postPrefetch(s, now, stroke, walked, deviceDabs.size(), false);
         std::vector<Out> outs;
         const DeviceOutcomeEnum outcome = layDevice(s, now, stroke, walked, smears, &outs, status, error);
+        if (prefetch) {
+            if (outcome != eDeviceLaid) {
+                prefetch->abandon();
+            }
+            deviceStats.sourcePagesPrefetched = prefetch->prefetched();
+        }
         const std::uint64_t elapsed = (std::uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count();
         const std::uint64_t waited = deviceStats.submitWaitNs - waitedBefore;
         deviceNs += elapsed;
@@ -3917,6 +4463,8 @@ struct LiveStroke::Implementation {
     std::set<PageKey> pending;
     // The pages syncHeld() handed to a PageSync since the device's pages were last dropped.
     std::set<PageKey> synced;
+    // Set while a Clone stroke on the GPU copies from the paint.
+    std::unique_ptr<SourcePrefetch> prefetch;
 #endif
 };
 
@@ -3953,6 +4501,24 @@ LiveStroke::paint(const Context& context,
     if (context.coverage && (context.coverage->tileSize() != s.size)) {
         return fail(error, "The texel coverage is not at the painted tiles' resolution.");
     }
+#ifdef NATRON_HAVE_GPU
+    if (!st.prefetch && Implementation::clonesPaint(context, stroke)) {
+        st.prefetch.reset(new SourcePrefetch);
+    }
+    // context.index may change or go once this returns.
+    struct IndexWindow {
+        SourcePrefetch* prefetch;
+        ~IndexWindow()
+        {
+            if (prefetch) {
+                prefetch->close();
+            }
+        }
+    } const window { st.prefetch.get() };
+    if (st.prefetch) {
+        st.prefetch->open(context.index);
+    }
+#endif
 
     const bool smear = stroke.type == eRotoStrokeTypeSmear;
     std::vector<Dab> dabs;
@@ -4121,6 +4687,9 @@ std::vector<TexelPages::Snapshot>
 LiveStroke::takeJournal()
 {
     Implementation& st = *_imp;
+#ifdef NATRON_HAVE_GPU
+    st.prefetch.reset();
+#endif
     std::vector<TexelPages::Snapshot> journal;
     std::string resolveError;
     if (!st.resolveJournals(nullptr, &resolveError)) {
@@ -4268,6 +4837,50 @@ LiveStroke::syncHeld()
     return sync;
 #else
     return nothing;
+#endif
+}
+
+void
+LiveStroke::prefetch(const Context& context,
+                     const Stroke& stroke)
+{
+#ifdef NATRON_HAVE_GPU
+    Implementation& st = *_imp;
+    if (st.settled || !context.index || !context.pages || !Implementation::clonesPaint(context, stroke)) {
+        return;
+    }
+    Setup s;
+    s.context = &context;
+    s.index = context.index;
+    s.size = context.pages->tileSize();
+    std::string error;
+    if (!s.view.init(context.camera, &error)) {
+        return;
+    }
+    std::vector<Dab> dabs;
+    RotoStrokeDabs::walk(stroke.points, 0., stroke.brush, stroke.buildUp, stroke.opacity, [&dabs](const Dab& dab) {
+        dabs.push_back(dab);
+    });
+    if (!st.prefetch) {
+        st.prefetch.reset(new SourcePrefetch);
+    }
+    st.prefetch->open(context.index);
+    st.postPrefetch(s, context, stroke, dabs, 0, true);
+#else
+    (void)context;
+    (void)stroke;
+#endif
+}
+
+bool
+LiveStroke::awaitPrefetchForTests(int timeoutMs)
+{
+#ifdef NATRON_HAVE_GPU
+    return !_imp->prefetch || _imp->prefetch->awaitIdle(timeoutMs);
+#else
+    (void)timeoutMs;
+
+    return true;
 #endif
 }
 

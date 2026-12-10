@@ -230,6 +230,12 @@ struct Context {
      * read from, so that the GPU expands the base pages Eraser, Reveal and Clone read from them.
      **/
     std::function<bool(int tile, int plane, std::uint64_t* identity)> residentBaseOfBase;
+    /**
+     * Whether a Clone stroke laid on the GPU reads the painted pages its source is about to reach on
+     * a worker of its own, ahead of the paint()s that copy from them. The paint is the same either
+     * way, so changing it never lays a stroke again.
+     **/
+    bool prefetchSources = true;
 };
 
 // What a stroke's paint()s cost on the GPU.
@@ -256,6 +262,11 @@ struct DeviceStats {
     std::uint64_t composeAroundPagesRead = 0;
     // The pages laid on or read around the stroke that were expanded from resident base tiles.
     std::uint64_t pagesFromResident = 0;
+    // Clone's source pages: those read ahead on the prefetch worker, those of them a paint() took
+    // instead of reading them, and those a paint() still read on the host itself.
+    std::uint64_t sourcePagesPrefetched = 0;
+    std::uint64_t sourcePrefetchHits = 0;
+    std::uint64_t sourcePagesRead = 0;
     std::uint64_t surfaceChunks = 0;
     std::uint64_t meshUploads = 0;
     std::uint64_t depthMaps = 0;
@@ -468,6 +479,16 @@ public:
      * pages over, which then lack what it laid there.
      **/
     PageSyncPtr syncHeld();
+
+    /**
+     * Starts reading ahead, as paint() does from its first call on, the painted pages a Clone stroke's
+     * source reaches along its points so far, without waiting for them. context.index must stay as it
+     * is until the next paint() of the stroke, or its end.
+     **/
+    void prefetch(const Context& context, const Stroke& stroke);
+
+    // Waits up to timeoutMs for the read-ahead to finish what it was asked; true once it has.
+    bool awaitPrefetchForTests(int timeoutMs);
 
     // While set, a paint() that is not held on the device is laid as if it were, so its pages are left
     // on the device for takeJournal().

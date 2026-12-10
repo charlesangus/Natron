@@ -489,6 +489,11 @@ public:
         quint64 composeAroundPagesRead = 0;
         // The pages laid on or read around the paint that the GPU expanded from resident base tiles.
         quint64 pagesFromResident = 0;
+        // Clone's source pages read ahead on the stroke's prefetch worker, those of them its paints
+        // took, and those its paints still read themselves.
+        quint64 sourcePagesPrefetched = 0;
+        quint64 sourcePrefetchHits = 0;
+        quint64 sourcePagesRead = 0;
         quint64 surfaceChunks = 0;
         /*
          * The ...AtNs are the latest such moment, in steady-clock nanoseconds since its epoch, 0

@@ -585,6 +585,9 @@ TEST_F(PhotoExportFixture, ExportOfACroppedTakeHasTheCroppedSize)
         }
     }
     ASSERT_TRUE(crop != nullptr);
+    KnobChoice* aspect = dynamic_cast<KnobChoice*>(crop->getKnobByName(kStillsCropParamAspect).get());
+    ASSERT_TRUE(aspect != nullptr);
+    aspect->setValueFromID("free", 0);
     KnobDouble* marginLeft = dynamic_cast<KnobDouble*>(crop->getKnobByName(kStillsCropParamMarginLeft).get());
     ASSERT_TRUE(marginLeft != nullptr);
     marginLeft->setValue(25.);

@@ -442,6 +442,9 @@ TEST_F(TakeFixture, ChangingTheCropsMarginChangesTheProjectFormat)
 
     ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
     const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
+    KnobChoice* aspect = dynamic_cast<KnobChoice*>(crop->getKnobByName(kStillsCropParamAspect).get());
+    ASSERT_TRUE(aspect != nullptr);
+    aspect->setValueFromID("free", 0);
     KnobDouble* marginLeft = dynamic_cast<KnobDouble*>(crop->getKnobByName(kStillsCropParamMarginLeft).get());
     ASSERT_TRUE(marginLeft != nullptr);
     marginLeft->setValue(25.);

@@ -122,6 +122,7 @@
 #include "Engine/Nodes/Transform/Reformat.h"
 #include "Engine/Nodes/Transform/STMap.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Plugin.h"
 
@@ -165,6 +166,7 @@ gpuCapableIds()
         PLUGINID_NATRON_LENSDISTORTION,
         PLUGINID_NATRON_LENSCORRECT,
         PLUGINID_NATRON_AUTOSTRAIGHTEN,
+        PLUGINID_NATRON_STILLSCROP,
         PLUGINID_NATRON_KEYER,
         PLUGINID_NATRON_CHROMAKEYER,
         PLUGINID_NATRON_RAWINPUTCOLOR,

@@ -77,8 +77,28 @@ struct KernelCutoutParams {
 
 static_assert(sizeof(KernelCutoutParams) == 128, "KernelCutoutParams must match CutoutParams");
 
-// Mirrors CutoutFrame in Kernels/RasterCutout.slang, whose comments say what each field holds. Each position
-// and step takes four floats, the fourth holding the field after it.
+// Mirrors RasterPointsParams in Kernels/RasterPoint.slang, whose comments say what each field holds.
+struct KernelRasterPointsParams {
+    float viewProjection[4][4];
+    float jitter[2];
+    float time;
+    std::uint32_t firstPoint;
+    std::uint32_t size[2];
+    std::uint32_t instancesLow;
+    std::uint32_t instancesHigh;
+    std::uint32_t firstInstance;
+    std::uint32_t cutouts;
+    std::uint32_t unused[2];
+    std::uint32_t hitTablesLow;
+    std::uint32_t hitTablesHigh;
+    std::int32_t origin[2];
+};
+
+static_assert(sizeof(KernelRasterPointsParams) == 128, "KernelRasterPointsParams must match RasterPointsParams");
+
+// Mirrors CutoutFrame in Kernels/RasterCutout.slang and Kernels/RasterPointsAdditive.slang, whose comments say what
+// each field holds; only the second reads count and batchRow. Each position and step takes four floats, the fourth
+// holding the field after it.
 struct KernelCutoutFrame {
     float nearAtCentre[3];
     float jitterX;
@@ -89,9 +109,9 @@ struct KernelCutoutFrame {
     float farAtCentre[3];
     std::int32_t windowHeight;
     float farPerX[3];
-    std::uint32_t padding0;
+    std::uint32_t count;
     float farPerY[3];
-    std::uint32_t padding1;
+    std::int32_t batchRow;
     float pixelFootprint[4];
 };
 

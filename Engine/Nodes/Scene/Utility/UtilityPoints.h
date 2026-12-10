@@ -45,7 +45,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief A points prim's contribution to the UtilityScene: a points geometry whose radii are half its
  * widths, constant or one per point. A prim without usable widths draws its points one wide and says so
- * in a scene warning.
+ * in a warning.
  **/
 class UtilityPoints : public PXR_NS::HdPoints {
 public:

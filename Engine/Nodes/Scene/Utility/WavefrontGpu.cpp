@@ -68,6 +68,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 
 #include "utility_deep_bins_spirv.h"
+#include "utility_point_pixels_spirv.h"
 #include "utility_raster_hits_spirv.h"
 #include "utility_raster_shade_accumulate_spirv.h"
 #include "utility_raygen_spirv.h"
@@ -352,6 +353,14 @@ resolveHitsDesc()
     };
 }
 
+gpu::GpuKernelDesc
+pointPixelsDesc()
+{
+    return gpu::GpuKernelDesc {
+        utility_point_pixels_spirv, utility_point_pixels_spirv_words, utility_point_pixels_entry, utility_point_pixels_storage_buffers, utility_point_pixels_push_bytes, { utility_point_pixels_group_size[0], utility_point_pixels_group_size[1], utility_point_pixels_group_size[2] }
+    };
+}
+
 // The host-visible copies of what a batch's film reads, kept from frame to frame and grown when a batch
 // outgrows them. Only the arrays the film reads exist.
 struct BatchReadback {
@@ -362,6 +371,8 @@ struct BatchReadback {
     // Indexed by utilityAovIndex(), but for the light groups, whose planes lightGroups holds one after another.
     std::array<gpu::GpuBuffer, kUtilityAovCount> planes;
     gpu::GpuBuffer lightGroups;
+    // Four floats a ray: what additive points add to its colour.
+    gpu::GpuBuffer additive;
 };
 
 constexpr std::size_t kShadeTableCount = 18;
@@ -438,6 +449,10 @@ sameAovs(const WavefrontAovs& a,
 // How often a render waiting for the kernels to compile looks at its stop flag.
 const std::chrono::milliseconds kWarmUpPoll(20);
 
+// Holds at least the parameters a kernel reads from a buffer rather than from push constants.
+constexpr VkDeviceSize kWarmUpBytes = 256;
+static_assert(sizeof(KernelPointPixelsParams) <= kWarmUpBytes && kMinTableBytes <= kWarmUpBytes);
+
 struct WarmUp {
     std::mutex mutex;
     std::condition_variable cond;
@@ -451,7 +466,7 @@ struct WarmUp {
  * @brief Runs one group of each kernel, one submission each, so that the driver has compiled every pipeline
  * before a frame's batches run under submitAndWait()'s time limit: a software device compiles a pipeline at its
  * first dispatch, which on a loaded machine has taken longer than that limit. Every Utility kernel returns at
- * once for a thread past the count its zeroed push constants give, so the dispatches touch no buffer. Runs on
+ * once for a thread past the count its zeroed push constants, or the zeroed buffer bound everywhere, give. Runs on
  * a thread of its own because a record context must be destroyed on the thread that made it, and a render
  * stopped meanwhile must not wait for it.
  **/
@@ -461,7 +476,7 @@ warmKernels(gpu::GpuKernelRegistry& registry,
             const std::shared_ptr<WarmUp>& state)
 {
     gpu::GpuBuffer dummy;
-    gpu::GpuStatus status = gpu::GpuBuffer::createDeviceLocal(registry.device(), kMinTableBytes, gpu::kGpuBufferDefaultUsage, dummy);
+    gpu::GpuStatus status = gpu::GpuBuffer::createDeviceLocal(registry.device(), kWarmUpBytes, gpu::kGpuBufferDefaultUsage, dummy);
 
     for (const std::shared_ptr<gpu::GpuKernel>& kernel : kernels) {
         if (!status || state->abandon.load(std::memory_order_relaxed)) {
@@ -483,7 +498,10 @@ warmKernels(gpu::GpuKernelRegistry& registry,
 
         const std::vector<std::byte> push(kernel->desc().pushConstantBytes, std::byte(0));
 
-        status = ctx->dispatchBindings(kernel, bindings, push, { 1, 1, 1 });
+        status = ctx->fillBuffer(dummy, kWarmUpBytes, 0u);
+        if (status) {
+            status = ctx->dispatchBindings(kernel, bindings, push, { 1, 1, 1 });
+        }
         if (status) {
             // The work is one empty group per kernel, so only the compilation can make it long, never a hang.
             status = ctx->submitAndWait(std::numeric_limits<std::uint64_t>::max());
@@ -953,8 +971,28 @@ struct WavefrontGpu::Implementation {
                     const std::vector<std::size_t>& slots);
     bool uploadUnwrap(const WavefrontUnwrapConstPtr& unwrap);
     bool uploadCameraSteps(const std::vector<float>& steps);
+    bool uploadPointPixels(const WavefrontPointPixelsConstPtr& bins);
+    // Whether a frame sums additive points into a plane of their own.
+    bool sumsPoints(const WavefrontFrame& frame,
+                    const WavefrontDeepBins* deep,
+                    const WavefrontAovs& wanted) const
+    {
+        return scenePoints && frame.pointBlend == WavefrontPointBlend::Additive && !frame.raster
+            && frame.mapping != WavefrontMapping::UvUnwrap && !deep && wanted.has(UtilityAov::Color)
+            && (frame.pointShape != WavefrontPointShape::Pixel || (frame.pointPixels && frame.mapping == WavefrontMapping::Camera));
+    }
+
+    // Records the Pixel points of the uploaded bins: into sums when given, else into the hits.
+    bool recordPointPixels(Recorder& rec,
+                           const WavefrontFrame& frame,
+                           const WavefrontRect& rect,
+                           const gpu::GpuBuffer& rays,
+                           const gpu::GpuBuffer& hitValues,
+                           const gpu::GpuBuffer& hitIds,
+                           const gpu::GpuBuffer* sums);
     bool reserveReadback(std::size_t rays,
-                         const WavefrontAovs& aovs);
+                         const WavefrontAovs& aovs,
+                         bool additive);
     struct ResolveScratch {
         gpu::GpuBuffer* retrace = nullptr;
         gpu::GpuBuffer* nextHitValues = nullptr;
@@ -1093,6 +1131,7 @@ struct WavefrontGpu::Implementation {
     std::shared_ptr<gpu::GpuKernel> shadeKernel;
     std::shared_ptr<gpu::GpuKernel> shadeLightsKernel;
     std::shared_ptr<gpu::GpuKernel> resolveKernel;
+    std::shared_ptr<gpu::GpuKernel> pointPixelsKernel;
     std::shared_ptr<gpu::GpuKernel> deepBinsKernel;
     std::shared_ptr<gpu::GpuKernel> textureMipKernel;
     // Null when the device cannot draw visibility buffers.
@@ -1158,6 +1197,16 @@ struct WavefrontGpu::Implementation {
     // RayGen's cameraSteps, kept while the frames draw the same camera.
     std::vector<float> cameraSteps;
     gpu::GpuBufferHandle cameraStepsBuffer;
+    // PointPixels' bins, kept while the frames draw the same ones.
+    WavefrontPointPixelsConstPtr pointPixels;
+    gpu::GpuBufferHandle pointCandidates;
+    gpu::GpuBufferHandle pointScreens;
+    gpu::GpuBufferHandle pointPixelOffsets;
+    gpu::GpuBufferHandle pointPixelCandidates;
+    // The points the prepared frame draws, and whether its scene holds any.
+    WavefrontPointShape pointShape = WavefrontPointShape::Disc;
+    WavefrontPointBlend pointBlend = WavefrontPointBlend::Opaque;
+    bool scenePoints = false;
     // The kernel threads a submission holds, learned from how long the frames' submissions take on this device.
     std::uint64_t submitWork = kMaxSubmitWork;
     // The device nanoseconds a kernel thread of a pass left running takes, by mode (Ray, Raster); 0 until timed.
@@ -1237,7 +1286,7 @@ WavefrontGpu::Implementation::warm(const std::atomic<bool>& stop)
     if (!warmUp) {
         std::vector<std::shared_ptr<gpu::GpuKernel>> kernels = tracer.kernels();
 
-        kernels.insert(kernels.end(), { rayGenKernel, rayGenUvKernel, shadeKernel, shadeLightsKernel, resolveKernel, deepBinsKernel, textureMipKernel });
+        kernels.insert(kernels.end(), { rayGenKernel, rayGenUvKernel, shadeKernel, shadeLightsKernel, resolveKernel, deepBinsKernel, pointPixelsKernel, textureMipKernel });
         if (rasterHitsKernel) {
             kernels.push_back(rasterHitsKernel);
         }
@@ -1873,10 +1922,87 @@ WavefrontGpu::Implementation::uploadCameraSteps(const std::vector<float>& steps)
 }
 
 bool
-WavefrontGpu::Implementation::reserveReadback(std::size_t rays,
-                                              const WavefrontAovs& aovs)
+WavefrontGpu::Implementation::uploadPointPixels(const WavefrontPointPixelsConstPtr& bins)
 {
-    if (readback.capacity >= rays && sameAovs(readback.aovs, aovs)) {
+    if (pointPixels == bins) {
+        return true;
+    }
+    if (!settlePasses()) {
+        return false;
+    }
+    pointPixels.reset();
+
+    std::unique_ptr<gpu::GpuRecordContext> ctx;
+
+    if (gpu::GpuStatus s = gpu::GpuRecordContext::create(registry, ctx, &pool); !s) {
+        return fail("WavefrontGpu could not create a record context", s);
+    }
+    if (!upload(*ctx, bins->candidates.data(), bins->candidates.size() * sizeof(std::uint32_t), "points", pointCandidates)
+        || !upload(*ctx, bins->screens.data(), bins->screens.size() * sizeof(float), "points' places", pointScreens)
+        || !upload(*ctx, bins->pixelOffsets.data(), bins->pixelOffsets.size() * sizeof(std::uint32_t), "points' pixels", pointPixelOffsets)
+        || !upload(*ctx, bins->pixelCandidates.data(), bins->pixelCandidates.size() * sizeof(std::uint32_t), "pixels' points", pointPixelCandidates)) {
+        return false;
+    }
+    if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
+        return fail("WavefrontGpu could not upload its points", s);
+    }
+    pointPixels = bins;
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::recordPointPixels(Recorder& rec,
+                                                const WavefrontFrame& frame,
+                                                const WavefrontRect& rect,
+                                                const gpu::GpuBuffer& rays,
+                                                const gpu::GpuBuffer& hitValues,
+                                                const gpu::GpuBuffer& hitIds,
+                                                const gpu::GpuBuffer* sums)
+{
+    const std::uint32_t count = static_cast<std::uint32_t>(rect.width) * static_cast<std::uint32_t>(rect.height);
+    const WavefrontPointPixels& bins = *frame.pointPixels;
+    const KernelPointPixelsParams params {
+        { count, bins.steps, sums ? 1u : 0u, 0u },
+        { bins.window.x, bins.window.y, bins.window.width, bins.window.height },
+        { rect.x, rect.y, rect.width, rect.height },
+    };
+    gpu::GpuBuffer* paramsBuffer = nullptr;
+
+    if (gpu::GpuStatus s = rec.scratch(sizeof(params), paramsBuffer); !s) {
+        return fail("WavefrontGpu could not hold its points' parameters", s);
+    }
+    if (gpu::GpuStatus s = rec.ctx().updateBuffer(*paramsBuffer, 0, std::as_bytes(std::span(&params, 1))); !s) {
+        return fail("WavefrontGpu could not set its points' parameters", s);
+    }
+
+    const std::array<gpu::GpuBinding, 10> bindings = {
+        gpu::GpuBinding::storage(0, rays),
+        gpu::GpuBinding::storage(1, hitValues),
+        gpu::GpuBinding::storage(2, hitIds),
+        gpu::GpuBinding::storage(3, tables.addresses.buffer()),
+        gpu::GpuBinding::storage(4, pointCandidates.buffer()),
+        gpu::GpuBinding::storage(5, pointScreens.buffer()),
+        gpu::GpuBinding::storage(6, pointPixelOffsets.buffer()),
+        gpu::GpuBinding::storage(7, pointPixelCandidates.buffer()),
+        gpu::GpuBinding::storage(8, *paramsBuffer),
+        gpu::GpuBinding::storage(9, sums ? *sums : rays),
+    };
+
+    rec.ctx().computeBarrier();
+    if (gpu::GpuStatus s = rec.ctx().dispatchBindings(pointPixelsKernel, bindings, std::span<const std::byte>(), { count, 1, 1 }); !s) {
+        return fail("WavefrontGpu could not draw its points", s);
+    }
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::reserveReadback(std::size_t rays,
+                                              const WavefrontAovs& aovs,
+                                              bool additive)
+{
+    if (readback.capacity >= rays && sameAovs(readback.aovs, aovs) && (!additive || readback.additive)) {
         return true;
     }
     readback = BatchReadback();
@@ -1905,6 +2031,11 @@ WavefrontGpu::Implementation::reserveReadback(std::size_t rays,
     const std::uint32_t groups = wavefrontLightGroupCount(aovs);
 
     if (groups > 0 && !stage(rays * groups * utilityAovPixelBytes(UtilityAov::LightGroup), "light groups", readback.lightGroups)) {
+        readback = BatchReadback();
+
+        return false;
+    }
+    if (additive && !stage(rays * 4 * sizeof(float), "additive points", readback.additive)) {
         readback = BatchReadback();
 
         return false;
@@ -2639,6 +2770,9 @@ WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame,
     std::uint64_t bytes = kRayArrays * f + f + 2 * kHitArrays * f + 4 * f + 3 * f + 2 * sizeof(std::uint32_t) + wavefrontAovFloats(aovs) * f;
     const std::uint64_t lobes = wavefrontSplitsLighting(aovs) ? kKernelShadowLobeWords * sizeof(std::uint32_t) : 0;
 
+    if (sumsPoints(frame, deep, aovs)) {
+        bytes += 4 * f;
+    }
     if (deep) {
         // Each pixel's bins three times over, as the device buffer and the host-visible upload and download staging
         // the batch holds at once, then the ids after the AOVs and the colour of the bounce being recorded.
@@ -3403,7 +3537,9 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         return false;
     }
     passShadedFused = false;
-    if (!reserveReadback(count, aovs)) {
+    const bool sums = sumsPoints(frame, deepBins, wanted);
+
+    if (!reserveReadback(count, aovs, sums && aovs.has(UtilityAov::Color))) {
         return false;
     }
     rec.beginBatch();
@@ -3505,6 +3641,11 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         if (gpu::GpuStatus s = tracer.recordIntersect(rec.ctx(), *rays, static_cast<std::uint32_t>(count), *hitValues, *hitIds); !s) {
             return fail("WavefrontGpu could not intersect", s);
         }
+        if (frame.pointPixels && frame.mapping == WavefrontMapping::Camera && frame.pointBlend != WavefrontPointBlend::Additive) {
+            if (!recordPointPixels(rec, frame, rect, *rays, *hitValues, *hitIds, nullptr)) {
+                return false;
+            }
+        }
     }
     rec.ctx().computeBarrier();
 
@@ -3531,6 +3672,30 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         if (!reserveResolve(rec, count, frame.maxCutouts, scratch) || !recordResolve(rec, scratch, resolveParams, count, frame.maxCutouts, *rays, *hitValues, *hitIds, *rays, *rays, *rays)) {
             return false;
         }
+    }
+
+    gpu::GpuBuffer* additivePlane = nullptr;
+
+    if (sums) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::RayGenIntersect);
+
+        if (gpu::GpuStatus s = rec.scratch(count * 4 * sizeof(float), additivePlane); !s) {
+            return fail("WavefrontGpu could not hold the additive points of " + rayCount, s);
+        }
+        if (!rec.reserve(count)) {
+            return false;
+        }
+        if (frame.pointShape == WavefrontPointShape::Pixel) {
+            if (!recordPointPixels(rec, frame, rect, *rays, *hitValues, *hitIds, additivePlane)) {
+                return false;
+            }
+        } else {
+            rec.ctx().computeBarrier();
+            if (gpu::GpuStatus s = tracer.recordAccumulatePoints(rec.ctx(), *rays, static_cast<std::uint32_t>(count), *hitValues, tables.addresses.buffer(), *additivePlane); !s) {
+                return fail("WavefrontGpu could not add its points", s);
+            }
+        }
+        rec.ctx().computeBarrier();
     }
 
     // Each bounce reads its rays and paths from one queue and writes the next bounce's to the other.
@@ -3926,7 +4091,7 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     if (deviceColor) {
         const utilityProfile::Scope timed(utilityProfile::Stage::FilmAccumulate);
 
-        if (gpu::GpuStatus s = deviceColor->recordDeviceBatch(rec.ctx(), *hitIds, *color, *weights, rect.x, rect.y, rect.width, rect.height, wavefrontShowsBackground(frame, shadeTables)); !s) {
+        if (gpu::GpuStatus s = deviceColor->recordDeviceBatch(rec.ctx(), *hitIds, *color, *weights, rect.x, rect.y, rect.width, rect.height, wavefrontShowsBackground(frame, shadeTables), additivePlane); !s) {
             return fail("WavefrontGpu could not write a batch's colours to the film", s);
         }
     }
@@ -3956,6 +4121,7 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
         { aovs.any(), hitIds, &readback.hitGeometry, count * sizeof(std::uint32_t) },
         { aovs.any(), weights, &readback.weight, count * sizeof(float) },
         { aovs.has(UtilityAov::Color), color, &readback.planes[utilityAovIndex(UtilityAov::Color)], count * utilityAovPixelBytes(UtilityAov::Color) },
+        { additivePlane && aovs.has(UtilityAov::Color), additivePlane, &readback.additive, count * 4 * sizeof(float) },
         { aovs.has(UtilityAov::Depth), depth, &readback.planes[utilityAovIndex(UtilityAov::Depth)], count * utilityAovPixelBytes(UtilityAov::Depth) },
         { aovs.has(UtilityAov::PrimId), primId, &readback.planes[utilityAovIndex(UtilityAov::PrimId)], count * utilityAovPixelBytes(UtilityAov::PrimId) },
         { aovs.has(UtilityAov::InstanceId), instanceId, &readback.planes[utilityAovIndex(UtilityAov::InstanceId)], count * utilityAovPixelBytes(UtilityAov::InstanceId) },
@@ -4060,6 +4226,9 @@ WavefrontGpu::Implementation::renderBatch(std::span<const WavefrontFrame> frames
     if (lightGroups > 0) {
         tile.lightGroups = static_cast<const float*>(readback.lightGroups.mapped());
     }
+    if (additivePlane && aovs.has(UtilityAov::Color)) {
+        tile.additiveColor = static_cast<const float*>(readback.additive.mapped());
+    }
     tile.background = wavefrontShowsBackground(frame, shadeTables);
 
     const utilityProfile::Scope timed(utilityProfile::Stage::WriteTile);
@@ -4123,6 +4292,12 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
         return;
     }
     imp.resolveKernel = std::move(kernel);
+    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, pointPixelsDesc(), kernel); !s) {
+        imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its points kernel: " + s.message };
+
+        return;
+    }
+    imp.pointPixelsKernel = std::move(kernel);
     if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, deepBinsDesc(), kernel); !s) {
         imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its deep bins kernel: " + s.message };
 
@@ -4306,6 +4481,14 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
         return false;
     }
     imp.deferredTraces = traces;
+    // Another shape or blend may rebuild the points' structures too.
+    if ((imp.pointShape != frame.pointShape || imp.pointBlend != frame.pointBlend) && !imp.settlePasses()) {
+        return false;
+    }
+    imp.pointShape = frame.pointShape;
+    imp.pointBlend = frame.pointBlend;
+    imp.scenePoints = UtilityScene::hasPoints(snapshot);
+    imp.tracer.setPointMode(wavefrontTracerPointShape(frame.pointShape), frame.pointBlend == WavefrontPointBlend::Additive);
     {
         const utilityProfile::Scope timed(utilityProfile::Stage::TracerUpdate);
 
@@ -4334,6 +4517,9 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
                 return false;
             }
         } else if (!imp.uploadCameraSteps(frame.cameraSteps)) {
+            return false;
+        }
+        if (frame.pointPixels && !frame.raster && !imp.uploadPointPixels(frame.pointPixels)) {
             return false;
         }
     }

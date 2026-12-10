@@ -1,4 +1,7 @@
 import UtilityTypes;
+import Surface;
+import RayScene;
+import PointHits;
 
 // KernelIntersectParams in GpuTracer.cpp mirrors this. Rays first to end of a batch whose arrays hold
 // stride values each are traced. With a maskStride, an instance blocks an occlusion ray only where
@@ -32,6 +35,11 @@ struct IntersectParams
     uint maskOffset;
     // Zero when nothing moves.
     uint segments;
+    // As PointHits.slang reads them; pointSegments is zero when there are no points to hit.
+    uint pointSegments;
+    uint2 points;
+    uint2 pointRecords;
+    uint pointShape;
     uint unused;
 };
 
@@ -56,17 +64,6 @@ static const uint kMoverSweptRow = 3;
 [[vk::binding(4, 0)]] StructuredBuffer<uint> rayLights;
 [[vk::push_constant]] ConstantBuffer<IntersectParams> params;
 
-// A descriptor would need a binding kind GpuKernel's storage-buffer convention lacks. The address goes
-// through two words because the 64-bit form needs shaderInt64, which the device does not enable.
-RaytracingAccelerationStructure sceneAt(uint2 address)
-{
-    return spirv_asm {
-        OpCapability RayQueryKHR;
-        OpExtension "SPV_KHR_ray_query";
-        result:$$RaytracingAccelerationStructure = OpConvertUToAccelerationStructureKHR $address
-    };
-}
-
 uint4 structureAt(uint index)
 {
     return Uint4Table(params.structures)[index];
@@ -82,13 +79,7 @@ float rayValue(uint array, uint ray)
     return rays[array * params.stride + ray];
 }
 
-bool allFinite(float3 value)
-{
-    return all(!isinf(value) && !isnan(value));
-}
-
-// Ray queries leave non-finite origins and directions, a negative tMin and tMin above tMax undefined, where
-// Embree misses or traces from behind the origin. A negative tMin is clamped to the origin.
+// A negative tMin is clamped to the origin.
 bool readRay(uint ray, out RayDesc desc)
 {
     desc.Origin = float3(rayValue(kRayOriginX, ray), rayValue(kRayOriginY, ray), rayValue(kRayOriginZ, ray));
@@ -96,8 +87,7 @@ bool readRay(uint ray, out RayDesc desc)
     desc.TMin = max(rayValue(kRayTMin, ray), 0.0);
     desc.TMax = rayValue(kRayTMax, ray);
 
-    return (params.structureCount != 0 || params.segments != 0) && allFinite(desc.Origin) && allFinite(desc.Direction)
-        && any(desc.Direction != float3(0.0)) && !isnan(desc.TMax) && desc.TMin <= desc.TMax;
+    return (params.structureCount != 0 || params.segments != 0 || params.pointSegments != 0) && isTraceable(desc);
 }
 
 struct MoverHit
@@ -107,7 +97,7 @@ struct MoverHit
     uint primitive;
 };
 
-float3 pointAt(FloatTable points, uint index)
+float3 vertexAt(FloatTable points, uint index)
 {
     return float3(points[3 * index], points[3 * index + 1], points[3 * index + 2]);
 }
@@ -203,7 +193,7 @@ bool hitMover(uint mover, RayDesc world, float time, out uint slot, out uint geo
         float3 corners[3];
         for (uint c = 0; c < 3; ++c) {
             const uint index = triangles[3 * triangle + c];
-            corners[c] = lerp(pointAt(points, from + index), pointAt(points, to + index), fraction);
+            corners[c] = lerp(vertexAt(points, from + index), vertexAt(points, to + index), fraction);
         }
 
         float t;
@@ -245,6 +235,68 @@ void intersectMovers(inout RayDesc desc, float time, inout float t, inout float2
     }
 }
 
+uint pointSegmentAt(float time)
+{
+    uint span;
+    float fraction;
+    motionSpan(time, params.pointSegments + 1, span, fraction);
+    return span;
+}
+
+// The closest hit within world.TMax on a placement's points at the ray's time.
+bool hitPlacement(PointPlacement placement, RayDesc world, float time, out MoverHit hit)
+{
+    const PointRay local = pointRay(params.pointRecords, placement, world, time);
+    bool found = false;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+
+    hit.t = world.TMax;
+    hit.barycentrics = float2(0.0);
+    hit.primitive = kNoHit;
+    query.TraceRayInline(sceneAt(local.scene), RAY_FLAG_NONE, 0xff, local.ray);
+    while (query.Proceed()) {
+        if (query.CandidateType() != CANDIDATE_PROCEDURAL_PRIMITIVE)
+            continue;
+
+        const uint point = query.CandidatePrimitiveIndex();
+        float t;
+        float3 normal;
+        if (hitPoint(placement, local, point, params.pointShape, hit.t, t, normal)) {
+            query.CommitProceduralPrimitiveHit(t);
+            hit.t = t;
+            hit.barycentrics = encodePointNormal(normalize(normal));
+            hit.primitive = point;
+            found = true;
+        }
+    }
+    return found;
+}
+
+// Leaves the closest point hit within desc.TMax in the outputs.
+void intersectPoints(RayDesc desc, float time, inout float t, inout float2 barycentrics, inout uint geometry,
+                     inout uint instance, inout uint primitive)
+{
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+
+    query.TraceRayInline(sceneAt(Uint4Table(params.points)[pointSegmentAt(time)].xy), RAY_FLAG_NONE, 0xff, desc);
+    while (query.Proceed()) {
+        if (query.CandidateType() != CANDIDATE_PROCEDURAL_PRIMITIVE)
+            continue;
+
+        const PointPlacement placement = pointPlacement(params.pointRecords, query.CandidatePrimitiveIndex());
+        MoverHit hit;
+        if (hitPlacement(placement, desc, time, hit)) {
+            query.CommitProceduralPrimitiveHit(hit.t);
+            desc.TMax = hit.t;
+            t = hit.t;
+            barycentrics = hit.barycentrics;
+            geometry = placement.geometry;
+            instance = placement.slot;
+            primitive = hit.primitive;
+        }
+    }
+}
+
 bool casts(uint caster, uint light)
 {
     const uint word = UintTable(params.casterMasks)[params.maskOffset + caster * params.maskStride + light / 32];
@@ -270,6 +322,29 @@ bool moversBlock(RayDesc desc, float time, uint light)
         uint geometry;
         MoverHit hit;
         if (hitMover(mover, desc, time, slot, geometry, hit)) {
+            blocked = true;
+            query.Abort();
+        }
+    }
+    return blocked;
+}
+
+bool pointsBlock(RayDesc desc, float time, uint light)
+{
+    bool blocked = false;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+
+    query.TraceRayInline(sceneAt(Uint4Table(params.points)[pointSegmentAt(time)].xy), RAY_FLAG_NONE, 0xff, desc);
+    while (query.Proceed()) {
+        if (query.CandidateType() != CANDIDATE_PROCEDURAL_PRIMITIVE)
+            continue;
+
+        const PointPlacement placement = pointPlacement(params.pointRecords, query.CandidatePrimitiveIndex());
+        if (params.maskStride != 0 && !casts(placement.slot, light))
+            continue;
+
+        MoverHit hit;
+        if (hitPlacement(placement, desc, time, hit)) {
             blocked = true;
             query.Abort();
         }
@@ -313,6 +388,8 @@ void utilityIntersect(uint3 id : SV_DispatchThreadID)
         }
         if (params.segments != 0)
             intersectMovers(desc, rayValue(kRayTime, ray), t, barycentrics, geometry, instance, primitive);
+        if (params.pointSegments != 0)
+            intersectPoints(desc, rayValue(kRayTime, ray), t, barycentrics, geometry, instance, primitive);
     }
 
     hitValues[kHitT * params.stride + ray] = t;
@@ -366,6 +443,10 @@ void utilityOccluded(uint3 id : SV_DispatchThreadID)
 
     if (valid && blocked == 0 && params.segments != 0
         && moversBlock(desc, rayValue(kRayTime, ray), params.maskStride != 0 ? rayLights[ray] : 0))
+        blocked = 1;
+
+    if (valid && blocked == 0 && params.pointSegments != 0
+        && pointsBlock(desc, rayValue(kRayTime, ray), params.maskStride != 0 ? rayLights[ray] : 0))
         blocked = 1;
 
     hitIds[ray] = blocked;

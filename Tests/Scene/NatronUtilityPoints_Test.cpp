@@ -71,6 +71,15 @@
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 
+#ifdef NATRON_HAVE_GPU
+#include "Engine/AppManager.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/GpuContext.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
+#include "Gpu/GpuTestDevice.h"
+#include "Gpu/GpuTestSelector.h"
+#endif
+
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
 
@@ -216,6 +225,11 @@ public:
     std::string sceneWarning() const
     {
         return VtDictionaryGet<std::string>(_engine->GetRenderStats(), kUtilityStatSceneWarning, VtDefault = std::string());
+    }
+
+    std::string textStat(const char* key) const
+    {
+        return VtDictionaryGet<std::string>(_engine->GetRenderStats(), key, VtDefault = std::string());
     }
 
     std::size_t stat(const char* key) const
@@ -1187,3 +1201,281 @@ TEST(NatronUtilityPointsAdditive, SwitchingTheBlendRedrawsAFinishedFrame)
     EXPECT_FALSE(render.coveredAt(8, 8));
     expectColor(kFirstAdds + kSecondAdds, render.colorAt(8, 8));
 }
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// Puts a GPU context, on the test's device, where the delegate looks for one, and the old one back after.
+class PointsGpuRuntime {
+public:
+    PointsGpuRuntime()
+    {
+        GpuContextOptions options;
+        std::shared_ptr<std::string> logged = std::make_shared<std::string>();
+
+        options.mode = GpuResolvedMode::Force;
+        options.device = gputest::cpuFallbackSelector();
+        options.infoLog = [logged](const std::string& line) {
+            *logged = line;
+        };
+
+        std::unique_ptr<GpuContext> own(new GpuContext(options));
+
+        if (!own->waitForInit(std::chrono::seconds(60)) || !own->isAvailable()) {
+            unavailable = logged->empty() ? std::string("the GPU context did not come up") : *logged;
+
+            return;
+        }
+        _saved = appPTR->swapGpuContextForTests(std::move(own));
+        _swapped = true;
+    }
+
+    ~PointsGpuRuntime()
+    {
+        if (_swapped) {
+            appPTR->swapGpuContextForTests(std::move(_saved));
+        }
+    }
+
+    std::string missingSupport() const
+    {
+        return WavefrontGpu::missingSupport(*appPTR->getGpuContext()->runtime());
+    }
+
+    std::string unavailable;
+
+private:
+    std::unique_ptr<GpuContext> _saved;
+    bool _swapped = false;
+};
+
+class NatronUtilityPointsGpu : public ::testing::Test {
+protected:
+    void SetUp() OVERRIDE
+    {
+        _runtime.reset(new PointsGpuRuntime);
+        GPUTEST_DEVICE_OR_SKIP(_runtime->unavailable.empty(), _runtime->unavailable);
+
+        const std::string missing = _runtime->missingSupport();
+
+        if (!missing.empty()) {
+            GPUTEST_SKIP() << missing;
+        }
+        _ready = true;
+    }
+
+    bool ready() const
+    {
+        return _ready;
+    }
+
+private:
+    bool _ready = false;
+    std::unique_ptr<PointsGpuRuntime> _runtime;
+};
+
+struct PointPixel {
+    GfVec4f color = GfVec4f(0.f);
+    double distance = 0.;
+    int primId = -1;
+    GfVec3f normal = GfVec3f(0.f);
+};
+
+std::vector<PointPixel>
+drawOn(PointsRender& render,
+       const char* device)
+{
+    render.setSetting(kUtilitySettingDevice, device);
+    render.render(1.);
+
+    const std::string drawnOn = render.textStat(kUtilityStatDevice);
+
+    EXPECT_EQ(0u, drawnOn.rfind(device == std::string(kUtilityDeviceGpu) ? "GPU" : "CPU", 0)) << drawnOn;
+    EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning));
+
+    std::vector<PointPixel> pixels;
+
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            PointPixel pixel;
+
+            pixel.color = render.colorAt(x, y);
+            pixel.distance = render.distanceAt(x, y);
+            pixel.primId = render.primIdAt(x, y);
+            pixel.normal = render.normalAt(x, y);
+            pixels.push_back(pixel);
+        }
+    }
+
+    return pixels;
+}
+
+// Draws the render's stage on both devices, expects the same pixels but for their colours being within tolerance,
+// and returns the CPU's.
+std::vector<PointPixel>
+expectGpuDrawsAsCpu(PointsRender& render,
+                    float tolerance = 1e-4f)
+{
+    const std::vector<PointPixel> cpu = drawOn(render, kUtilityDeviceCpu);
+    const std::vector<PointPixel> gpu = drawOn(render, kUtilityDeviceGpu);
+
+    for (std::size_t i = 0; i < cpu.size(); ++i) {
+        SCOPED_TRACE("pixel " + std::to_string(i % kSize) + ", " + std::to_string(i / kSize));
+
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(cpu[i].color[c], gpu[i].color[c], tolerance) << "channel " << c;
+        }
+        // Several samples' data may be taken from either of two that tie.
+        if (tolerance <= 1e-3f) {
+            EXPECT_NEAR(cpu[i].distance, gpu[i].distance, 1e-3);
+            EXPECT_EQ(cpu[i].primId, gpu[i].primId);
+            expectShadedNormal(cpu[i].normal, gpu[i].normal);
+        }
+    }
+
+    return cpu;
+}
+
+std::size_t
+paintedPixels(const std::vector<PointPixel>& pixels)
+{
+    std::size_t painted = 0;
+
+    for (const PointPixel& pixel : pixels) {
+        painted += pixel.color[3] > 0.f ? 1 : 0;
+    }
+
+    return painted;
+}
+
+// No pixel's centre lies on the edge of a point, where the devices may round differently.
+const char* const kTwoPointsOffTheirEdges = R"(#usda 1.0
+def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    point3f[] points = [(0.5, 0.5, 0), (-5.4, 0.6, 0)]
+    float[] widths = [5.5, 2.5] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(1, 0.5, 0.25), (0.25, 1, 0.5)] (interpolation = "vertex")
+    float[] primvars:displayOpacity = [0.75, 0.5] (interpolation = "vertex")
+    rel material:binding = </EmitDisplayColor>
+}
+)";
+
+// 96 units a second at 24 frames a second: 4 pixels over the shutter.
+std::string
+movingPointStage()
+{
+    return pointsStage("    point3f[] points.timeSamples = { 1: [(-1.5, 0.5, 0)] }\n"
+                       "    vector3f[] velocities.timeSamples = { 1: [(96, 0, 0)] }\n"
+                       "    float[] widths = [2.5] (interpolation = \"constant\")\n"
+                       "    float[] primvars:displayOpacity = [0.5] (interpolation = \"constant\")\n");
+}
+
+} // anon namespace
+
+// One render takes every mode in turn, so each also draws from the structures the one before it left.
+TEST_F(NatronUtilityPointsGpu, EveryShapeAndBlendDrawsAsOnTheCpu)
+{
+    if (!ready()) {
+        return;
+    }
+
+    PointsRender render(std::string(kTwoPointsOffTheirEdges) + kEmitDisplayColor);
+
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+
+            const std::size_t painted = paintedPixels(expectGpuDrawsAsCpu(render));
+
+            if (shape == std::string(kUtilityPointShapePixel)) {
+                EXPECT_EQ(2u, painted);
+            } else {
+                EXPECT_GT(painted, 20u);
+            }
+        }
+    }
+    render.setSetting(kUtilitySettingPointShape, kUtilityPointShapeDisc);
+    render.setSetting(kUtilitySettingPointBlend, kUtilityPointBlendOpaque);
+    EXPECT_GT(paintedPixels(expectGpuDrawsAsCpu(render)), 20u);
+}
+
+TEST_F(NatronUtilityPointsGpu, SurfacesHideAndBackThePointsAsOnTheCpu)
+{
+    if (!ready()) {
+        return;
+    }
+
+    PointsRender render(std::string(kOverlappingPoints) + kWallBehind + kColumnInFront + kEmitDisplayColor);
+
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            expectGpuDrawsAsCpu(render);
+        }
+    }
+}
+
+TEST_F(NatronUtilityPointsGpu, MovingPointsBlurAsOnTheCpu)
+{
+    if (!ready()) {
+        return;
+    }
+
+    PointsRender render(movingPointStage(), GfVec2d(0., 1.));
+    const int samples = 32;
+
+    render.setSetting(kUtilitySettingPixelSamples, samples);
+    for (const char* blend : { kUtilityPointBlendOpaque, kUtilityPointBlendAdditive }) {
+        for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+            SCOPED_TRACE(std::string(shape) + " " + blend);
+            render.setSetting(kUtilitySettingPointShape, shape);
+            render.setSetting(kUtilitySettingPointBlend, blend);
+            // A ray at a point's edge may hit on one device alone.
+            EXPECT_GE(paintedPixels(expectGpuDrawsAsCpu(render, 1.5f / samples)), 4u);
+        }
+    }
+}
+
+TEST_F(NatronUtilityPointsGpu, OpaquePointsCastShadowsAsOnTheCpu)
+{
+    if (!ready()) {
+        return;
+    }
+
+    // The light comes from the right, so the point's shadow falls 5 pixels to the left of it on the wall.
+    PointsRender render(R"(#usda 1.0
+def Points "Dots" {
+    point3f[] points = [(0.5, 0.5, 0)]
+    float[] widths = [2.5] (interpolation = "constant")
+}
+def Mesh "Wall" {
+    point3f[] points = [(-8, -8, -5), (8, -8, -5), (8, 8, -5), (-8, 8, -5)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+def DistantLight "Sun" {
+    float inputs:angle = 0
+    float inputs:intensity = 3
+    float xformOp:rotateY = 45
+    uniform token[] xformOpOrder = ["xformOp:rotateY"]
+}
+)");
+    const std::size_t shadowed = 8 * kSize + 3;
+    const std::size_t lit = 8 * kSize + 13;
+
+    render.setSetting(kUtilitySettingPointShape, kUtilityPointShapeSphere);
+
+    const std::vector<PointPixel> opaque = expectGpuDrawsAsCpu(render, 1e-3f);
+
+    EXPECT_LT(opaque[shadowed].color[1], 0.5f * opaque[lit].color[1]);
+
+    render.setSetting(kUtilitySettingPointBlend, kUtilityPointBlendAdditive);
+
+    const std::vector<PointPixel> additive = expectGpuDrawsAsCpu(render, 1e-3f);
+
+    EXPECT_NEAR(additive[lit].color[1], additive[shadowed].color[1], 1e-3f);
+}
+#endif // NATRON_HAVE_GPU

@@ -99,6 +99,8 @@ public:
     virtual void occluded(const RayBatch& rays,
                           std::uint8_t* blocked,
                           const OcclusionFilter* filter = nullptr) const OVERRIDE;
+    virtual void setPointMode(PointShape shape,
+                              bool additive) OVERRIDE;
     virtual Stats stats() const OVERRIDE;
     virtual Outcome status() const OVERRIDE;
 
@@ -134,6 +136,19 @@ public:
                                           const gpu::GpuBuffer& casterMasks,
                                           std::uint32_t maskStride,
                                           std::uint32_t maskOffset) const;
+
+    /**
+     * @brief Records the sum of the additive points each ray of recordIntersect() passes through in front of its
+     * hit in hitValues, into sums: per ray, as a float4, their colours times their opacities and their opacities.
+     * tableAddresses holds the addresses of the frame's tables, which the colours are read from. Zeros unless the
+     * last setPointMode() was additive.
+     **/
+    gpu::GpuStatus recordAccumulatePoints(gpu::GpuRecordContext& ctx,
+                                          const gpu::GpuBuffer& rays,
+                                          std::uint32_t count,
+                                          const gpu::GpuBuffer& hitValues,
+                                          const gpu::GpuBuffer& tableAddresses,
+                                          const gpu::GpuBuffer& sums) const;
 
     /**
      * @brief One drawn geometry of a RasterScene. points and indices are the very buffers its triangle

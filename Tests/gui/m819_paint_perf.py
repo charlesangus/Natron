@@ -513,6 +513,10 @@ try:
         return QGuiApplication.primaryScreen().grabWindow(
             0, at.x(), at.y(), int(v.width() * (right - left)), int(v.height() * (bottom - top))).toImage()
 
+    def save_look(image, name):
+        path = os.path.join(OUT, name)
+        report("NOTE m819 stroke area saved to %s: %r" % (path, image.save(path)))
+
     def changed_pixels(a, b):
         """How many pixels differ between the images a and b; None where they cannot be compared."""
         if a.isNull() or a.size() != b.size():
@@ -618,8 +622,11 @@ try:
         # The Solid brush draws no preview of its source, so both looks are taken with it picked.
         looked_before = None
         if WIRING == "paint":
+            # The pointer rests where it does for the after look, so its ring cannot count as a change.
+            mouse(v, QEvent.MouseMove, QPoint(int(width * 0.9), int(height * 0.9)), Qt.NoButton, Qt.NoButton)
             yield ("sleep", SETTLE_LOOK_MS)
             looked_before = stroke_area()
+            save_look(looked_before, "m819_before.png")
         if BRUSH != "Solid":
             yield from use_brush(BRUSH)
 
@@ -748,7 +755,9 @@ try:
             mouse(v, QEvent.MouseMove, QPoint(int(width * 0.9), int(height * 0.9)), Qt.NoButton, Qt.NoButton)
             ok = yield ("until", settled, SETTLE_TIMEOUT_S)
             yield ("sleep", SETTLE_LOOK_MS)
-            changed = changed_pixels(looked_before, stroke_area())
+            looked_after = stroke_area()
+            save_look(looked_after, "m819_after.png")
+            changed = changed_pixels(looked_before, looked_after)
             report("NOTE m819 pixels of the stroke area changed by the %s strokes: %r" % (BRUSH, changed))
             check(changed is not None and changed >= CHANGED_PIXELS,
                   "the %s strokes change the texture (%r pixels of the stroke area differ)" % (BRUSH, changed))

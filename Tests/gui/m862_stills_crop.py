@@ -1,6 +1,6 @@
 """Checks the StillsCrop viewer interact in the running GUI and takes the screenshots for sign-off.
 
-The source is a generated 600x400 landscape PNG of coloured 100-pixel blocks (no greys), read by a
+The source is a generated 360x240 landscape PNG of coloured 60-pixel blocks (no greys), read by a
 Read node. The viewer shows the StillsCrop output at 100% in the Un-tone-mapped view, with the
 node's settings panel open; positions come from the viewer's natronCanonicalToWidget property.
 Sections (all by default; M862_GUI_SECTIONS selects some, comma-separated):
@@ -38,14 +38,14 @@ ALL_SECTIONS = ("edge", "square", "move", "rotate", "straighten", "swap", "guide
 PLUGIN_VIEWER = "Viewer"
 PLUGIN_CROP = "StillsCrop"
 
-SOURCE_W, SOURCE_H = 600, 400
-BLOCK = 100
+SOURCE_W, SOURCE_H = 360, 240
+BLOCK = 60
 # Room the outside drags need around the image, in widget pixels.
-OUTSIDE_ROOM = 90
-EDGE_DRAG = 120
+OUTSIDE_ROOM = 60
+EDGE_DRAG = 72
 MARGIN_TOLERANCE = 1.5
 STRAIGHTEN_DEGREES = 4.0
-STRAIGHTEN_LENGTH = 300.0
+STRAIGHTEN_LENGTH = 200.0
 ROTATION_TOLERANCE = 0.3
 ROTATE_MIN = 5.0
 COLOUR_TOLERANCE = 6
@@ -382,7 +382,7 @@ try:
         yield from settle()
         check(output_size() == (SOURCE_H, SOURCE_H), "1:1 crops the landscape source to %dx%d (%r)" % (SOURCE_H, SOURCE_H, output_size()))
         before = snapshot()
-        drag(to_widget(SOURCE_H, SOURCE_H), to_widget(SOURCE_H - 60, SOURCE_H - 90))
+        drag(to_widget(SOURCE_H, SOURCE_H), to_widget(SOURCE_H - 40, SOURCE_H - 60))
         yield from settle()
         gt.shot("m862-square.png")
         after = snapshot()
@@ -400,7 +400,7 @@ try:
         yield from settle()
         size = output_size()
         before = snapshot()
-        drag(to_widget(size[0] / 2.0, size[1] / 2.0), to_widget(size[0] / 2.0 + 60, size[1] / 2.0 - 30))
+        drag(to_widget(size[0] / 2.0, size[1] / 2.0), to_widget(size[0] / 2.0 + 36, size[1] / 2.0 - 18))
         yield from settle()
         gt.shot("m862-move.png")
         after = snapshot()
@@ -418,7 +418,7 @@ try:
         yield from settle()
         before = snapshot()
         x = SOURCE_W + OUTSIDE_ROOM / 2.0 / abs(mapping()[2])
-        drag(to_widget(x, SOURCE_H / 2.0), to_widget(x, SOURCE_H / 2.0 + 120))
+        drag(to_widget(x, SOURCE_H / 2.0), to_widget(x, SOURCE_H / 2.0 + 80))
         yield from settle()
         gt.shot("m862-rotate.png")
         after = snapshot()
@@ -436,7 +436,7 @@ try:
         yield from settle()
         before = snapshot()
         a = math.radians(STRAIGHTEN_DEGREES)
-        x0, y0 = 150.0, 150.0
+        x0, y0 = 60.0, 60.0
         start = to_widget(x0, y0)
         end = to_widget(x0 + STRAIGHTEN_LENGTH * math.cos(a), y0 + STRAIGHTEN_LENGTH * math.sin(a))
         drag(start, end, steps=10)

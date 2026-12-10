@@ -5,14 +5,16 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/photo_raw_t
 Asserts, with two copies of the CR2 fixture imported into a new catalog:
   - double-clicking the first raw tile creates and opens its main take, whose graph has exactly one
     each of Read, RawPrepare, RawTemperature, RawHighlights, RawDemosaic, DenoiseProfiled, Switch
-    "denoise", RawInputColor, RawColorCalibration, Write "developBake", RenderOutput and Viewer, and at
+    "denoise", RawInputColor, RawColorCalibration, Write "developBake", StillsCrop "crop", RenderOutput and Viewer, and at
     most one RawNeuralDenoise (none leaves the Switch's input 2 empty);
   - the wiring Read > RawPrepare > RawTemperature > RawHighlights > RawDemosaic > denoise Switch
     (input 0 straight, 1 through DenoiseProfiled, 2 through RawNeuralDenoise from RawHighlights) >
-    RawInputColor > RawColorCalibration > developBake > RenderOutput > Viewer;
+    RawInputColor > RawColorCalibration > developBake > crop > RenderOutput > Viewer;
+  - crop has Sets Project Format on;
   - denoise.which is 0; developBake has Read Back on, its file is <image>.v001.develop.exr and its
     Render button is enabled;
-  - the project frame range is 1-1 and the project format is the size RawPrepare outputs;
+  - the project frame range is 1-1 and the project format is the size the crop
+    outputs, which at the crop's defaults is the size RawPrepare outputs;
   - Copy Develop from that take and Paste Develop onto the second raw image write a take whose
     bake file names the second image, while the source take keeps naming the first.
 
@@ -211,7 +213,7 @@ try:
 
         gt.section("nodes")
         for plugin_id in ("Read", "RawPrepare", "RawTemperature", "RawHighlights", "RawDemosaic", "DenoiseProfiled",
-                          "Switch", "RawInputColor", "RawColorCalibration", "Write", "RenderOutput", "Viewer"):
+                          "Switch", "RawInputColor", "RawColorCalibration", "Write", "StillsCrop", "RenderOutput", "Viewer"):
             found = nodes_of(plugin_id)
             check(len(found) == 1, "exactly one %s (%r)" % (plugin_id, [n.getScriptName() for n in found]))
         neural_nodes = nodes_of("RawNeuralDenoise")
@@ -234,10 +236,12 @@ try:
         input_color = only("RawInputColor")
         calibration = only("RawColorCalibration")
         bake = app.getNode("developBake")
+        crop = app.getNode("crop")
         render_output = only("RenderOutput")
         viewer = only("Viewer")
         require(None not in (read, prepare, temperature, highlights, demosaic, profiled, denoise, input_color,
-                             calibration, bake, render_output, viewer), "every node of the graph is found")
+                             calibration, bake, crop, render_output, viewer), "every node of the graph is found")
+        check(crop.getPluginID() == "StillsCrop", "the node named crop is the StillsCrop (%r)" % crop.getPluginID())
         check(denoise.getPluginID() == "Switch", "the node named denoise is the Switch (%r)" % denoise.getPluginID())
         check(bake.getPluginID() == "Write", "the node named developBake is the Write (%r)" % bake.getPluginID())
 
@@ -257,7 +261,8 @@ try:
             ("RawInputColor reads the Switch", input_name(input_color, 0), name(denoise)),
             ("RawColorCalibration reads RawInputColor", input_name(calibration, 0), name(input_color)),
             ("developBake reads RawColorCalibration", input_name(bake, 0), name(calibration)),
-            ("RenderOutput reads developBake", input_name(render_output, 0), name(bake)),
+            ("crop reads developBake", input_name(crop, 0), name(bake)),
+            ("RenderOutput reads crop", input_name(render_output, 0), name(crop)),
             ("the Viewer reads RenderOutput", input_name(viewer, 0), name(render_output)),
         ]
         for label, actual, expected in wiring:
@@ -278,6 +283,12 @@ try:
         read_file = str(read.getParam("filename").getValue())
         check(read_file.endswith(FIRST), "the Read reads the first raw image (%r)" % read_file)
 
+        gt.section("crop")
+        check(bool(crop.getParam("setsProjectFormat").getValue()), "crop has Sets Project Format on")
+        margins = [crop.getParam(n).getValue() for n in ("marginLeft", "marginRight", "marginTop", "marginBottom")]
+        check(margins == [0, 0, 0, 0] and crop.getParam("rotation").getValue() == 0,
+              "the crop starts with no margins and no rotation (%r)" % (margins,))
+
         gt.section("project settings")
         frame_range = app.getProjectParam("frameRange")
         span = (frame_range.getValue(0), frame_range.getValue(1))
@@ -286,8 +297,11 @@ try:
         prepare_size = (fmt.width(), fmt.height())
         project_size, project_text_entry = project_format_size()
         check(prepare_size[0] > 0 and prepare_size[1] > 0, "RawPrepare reports an output format (%r)" % (prepare_size,))
-        check(project_size == prepare_size, "the project format is RawPrepare's output format (project %r from %r, RawPrepare %r)"
-              % (project_size, project_text_entry, prepare_size))
+        crop_format = crop.getOutputFormat(app.timelineGetTime(), 0)
+        crop_size = (crop_format.width(), crop_format.height())
+        check(crop_size == prepare_size, "the default crop keeps RawPrepare's size (crop %r, RawPrepare %r)" % (crop_size, prepare_size))
+        check(project_size == crop_size, "the project format is the crop's output format (project %r from %r, crop %r)"
+              % (project_size, project_text_entry, crop_size))
 
         yield ("sleep", 1000)
         gt.shot("photo-raw-take.png")

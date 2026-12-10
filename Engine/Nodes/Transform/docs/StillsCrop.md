@@ -77,3 +77,12 @@ change (undo and Python included), a new input and a project load. The node need
 this, and the source should have its own format (a Read does): a source that takes the project
 format would shrink with each change. Turn it on for one node only; when several have it on, the
 last one to change wins.
+
+## In a photo take
+
+A new photo take puts a StillsCrop named `crop` with `setsProjectFormat` on before its RenderOutput:
+after the develop bake for a raw image, straight after the Read for any other. At its default knobs
+the crop is the identity, so the take starts at the picture's own size, and cropping or straightening
+it changes the project format, the viewer, thumbnails and exports together. Paste Develop copies the
+crop with the rest of the take; its margins are percentages, so they apply in proportion to a picture
+of another size.

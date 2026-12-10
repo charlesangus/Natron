@@ -66,6 +66,7 @@
 #include "Engine/Nodes/Merge/Switch.h"
 #include "Engine/Nodes/Raw/RawDevelop.h"
 #include "Engine/Nodes/Raw/RawNeuralDenoise.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoScratchApp.h"
 #include "Engine/Project.h"
@@ -373,6 +374,7 @@ readFileName(const NodePtr& node, KnobFile** knob)
 
 const char kDenoiseSwitchName[] = "denoise";
 const char kBakeWriteName[] = "developBake";
+const char kCropName[] = "crop";
 
 // Headless nodes report no size; this is the node graph's default node size.
 const double kDefaultNodeWidth = 80.;
@@ -564,6 +566,11 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
         }
     }
 
+    const NodePtr crop = createGraphNode(app, PLUGINID_NATRON_STILLSCROP, kCropName);
+    if (!crop || !crop->connectInput(raw ? rawNodes.bake : read, 0)) {
+        return "Cannot create the crop of the take";
+    }
+
     CreateNodeArgs outArgs(PLUGINID_NATRON_RENDEROUTPUT, project);
     NodePtr output = app->createNode(outArgs);
     CreateNodeArgs viewerArgs(PLUGINID_NATRON_VIEWER, project);
@@ -571,7 +578,7 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
     if (!output || !viewer) {
         return "Cannot create the default take graph";
     }
-    if (!output->connectInput(raw ? rawNodes.bake : read, 0) || !viewer->connectInput(output, 0)) {
+    if (!output->connectInput(crop, 0) || !viewer->connectInput(output, 0)) {
         return "Cannot connect the default take graph";
     }
 
@@ -580,11 +587,19 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
         const RawDevelop::Chain& chain = rawNodes.chain;
         column = { chain.prepare, chain.temperature, chain.highlights, chain.demosaic, rawNodes.denoise, chain.inputColor, chain.colorCalibration, rawNodes.bake };
     }
+    column.push_back(crop);
     column.push_back(output);
     column.push_back(viewer);
     layoutTakeGraph(read, column, raw ? &rawNodes : nullptr);
 
-    setTakeProjectSettings(project, raw ? rawNodes.chain.prepare : read);
+    setTakeProjectSettings(project, crop);
+    // Turned on after the project format is set, so the node finds the format already in place and
+    // leaves the project alone.
+    KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
+    if (!setsFormat) {
+        return "The take's crop has no Sets Project Format parameter";
+    }
+    setsFormat->setValue(true);
 
     return std::string();
 }

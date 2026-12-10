@@ -75,6 +75,7 @@
 #include "Engine/Nodes/Raw/RawNeuralDenoise.h"
 #include "Engine/Nodes/Raw/RawPrepare.h"
 #include "Engine/Nodes/Raw/RawTemperature.h"
+#include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoTakes.h"
@@ -402,7 +403,14 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_RENDEROUTPUT).size());
     EXPECT_EQ(1u, nodesOf(PLUGINID_NATRON_VIEWER).size());
     NodePtr output = nodesOf(PLUGINID_NATRON_RENDEROUTPUT).front();
-    EXPECT_EQ(reads.front(), output->getInput(0));
+    ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
+    const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
+    EXPECT_EQ(std::string("crop"), crop->getScriptName());
+    EXPECT_EQ(reads.front(), crop->getInput(0));
+    EXPECT_EQ(crop, output->getInput(0));
+    KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
+    ASSERT_TRUE(setsFormat != nullptr);
+    EXPECT_TRUE(setsFormat->getValue());
     EXPECT_EQ(0u, nodesOf(PLUGINID_NATRON_WRITE).size());
 
     const ProjectPtr project = getApp()->getProject();
@@ -415,6 +423,32 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     EXPECT_EQ(1., first);
     EXPECT_EQ(1., last);
     EXPECT_TRUE(project->isFrameRangeLocked());
+}
+
+TEST_F(TakeFixture, ChangingTheCropsMarginChangesTheProjectFormat)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+
+    TakeName created;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &created));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
+    const ProjectPtr project = getApp()->getProject();
+    Format format;
+    project->getProjectDefaultFormat(&format);
+    ASSERT_EQ(8, format.width());
+    ASSERT_EQ(8, format.height());
+
+    ASSERT_EQ(1u, nodesOf(PLUGINID_NATRON_STILLSCROP).size());
+    const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
+    KnobDouble* marginLeft = dynamic_cast<KnobDouble*>(crop->getKnobByName(kStillsCropParamMarginLeft).get());
+    ASSERT_TRUE(marginLeft != nullptr);
+    marginLeft->setValue(25.);
+
+    project->getProjectDefaultFormat(&format);
+    EXPECT_EQ(6, format.width());
+    EXPECT_EQ(8, format.height());
 }
 
 TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
@@ -440,6 +474,7 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
         PLUGINID_NATRON_RAWINPUTCOLOR,
         PLUGINID_NATRON_RAWCOLORCALIBRATION,
         PLUGINID_NATRON_WRITE,
+        PLUGINID_NATRON_STILLSCROP,
         PLUGINID_NATRON_RENDEROUTPUT,
         PLUGINID_NATRON_VIEWER,
     };
@@ -461,6 +496,7 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
     const NodePtr inputColor = nodesOf(PLUGINID_NATRON_RAWINPUTCOLOR).front();
     const NodePtr calibration = nodesOf(PLUGINID_NATRON_RAWCOLORCALIBRATION).front();
     const NodePtr bake = nodesOf(PLUGINID_NATRON_WRITE).front();
+    const NodePtr crop = nodesOf(PLUGINID_NATRON_STILLSCROP).front();
     const NodePtr output = nodesOf(PLUGINID_NATRON_RENDEROUTPUT).front();
     const NodePtr viewer = nodesOf(PLUGINID_NATRON_VIEWER).front();
 
@@ -476,8 +512,14 @@ TEST_F(TakeFixture, RawTakeBuildsTheDevelopGraph)
     EXPECT_EQ(denoise, inputColor->getInput(0));
     EXPECT_EQ(inputColor, calibration->getInput(0));
     EXPECT_EQ(calibration, bake->getInput(0));
-    EXPECT_EQ(bake, output->getInput(0));
+    EXPECT_EQ(bake, crop->getInput(0));
+    EXPECT_EQ(crop, output->getInput(0));
     EXPECT_EQ(output, viewer->getInput(0));
+
+    EXPECT_EQ(std::string("crop"), crop->getScriptName());
+    KnobBool* setsFormat = dynamic_cast<KnobBool*>(crop->getKnobByName(kStillsCropParamSetsProjectFormat).get());
+    ASSERT_TRUE(setsFormat != nullptr);
+    EXPECT_TRUE(setsFormat->getValue());
 
     EXPECT_EQ(std::string("denoise"), denoise->getScriptName());
     KnobInt* which = dynamic_cast<KnobInt*>(denoise->getKnobByName(kSwitchParamWhich).get());

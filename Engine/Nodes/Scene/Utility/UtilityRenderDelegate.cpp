@@ -30,9 +30,11 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <mutex>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 #include <QtCore/QDebug>
 #include <QtCore/QString>
@@ -69,6 +71,10 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 std::atomic<int> gLiveDelegates { 0 };
+
+// Live delegates in construction order, for lastLive().
+std::mutex gLiveListMutex;
+std::vector<UtilityRenderDelegate*> gLiveList;
 
 // How often a frame waiting for the GPU executor to compile its kernels looks at its cancel flag.
 const std::chrono::milliseconds kGpuExecutorPoll(20);
@@ -641,11 +647,27 @@ UtilityRenderDelegate::construct()
     _renderParam.reset(new UtilityRenderParam(_scene.get(), _executor.get()));
     _PopulateDefaultSettings(GetRenderSettingDescriptors());
     ++gLiveDelegates;
+    {
+        const std::lock_guard<std::mutex> lock(gLiveListMutex);
+        gLiveList.push_back(this);
+    }
 }
 
 UtilityRenderDelegate::~UtilityRenderDelegate()
 {
+    {
+        const std::lock_guard<std::mutex> lock(gLiveListMutex);
+        gLiveList.erase(std::remove(gLiveList.begin(), gLiveList.end(), this), gLiveList.end());
+    }
     --gLiveDelegates;
+}
+
+UtilityRenderDelegate*
+UtilityRenderDelegate::lastLive()
+{
+    const std::lock_guard<std::mutex> lock(gLiveListMutex);
+
+    return gLiveList.empty() ? nullptr : gLiveList.back();
 }
 
 int

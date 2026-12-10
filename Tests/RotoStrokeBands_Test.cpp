@@ -496,7 +496,7 @@ TEST_F(RotoStrokeBandsTest, SharedEvaluationKeepsUnchangedSubStrokes)
         fresh->createNodes();
         _context->addItem(_context->getLayers().front(), 0, fresh, RotoItem::eSelectionReasonOther);
         fresh->clone(item.get());
-        const RectD box = fresh->computeBoundingBox(kTime);
+        const RectD box = fresh->getBoundingBox(kTime, false);
         _context->removeItem(fresh, RotoItem::eSelectionReasonOther);
 
         return box;
@@ -527,7 +527,7 @@ TEST_F(RotoStrokeBandsTest, SharedEvaluationKeepsUnchangedSubStrokes)
                 listed.push_back(*points);
             }
             EXPECT_TRUE(samePoints(copied, listed));
-            EXPECT_TRUE(item->computeBoundingBox(kTime) == freshBox()) << "sub-stroke " << s << ", point " << i;
+            EXPECT_TRUE(item->getBoundingBox(kTime, false) == freshBox()) << "sub-stroke " << s << ", point " << i;
             previous = shared;
         }
     }
@@ -538,7 +538,7 @@ TEST_F(RotoStrokeBandsTest, SharedEvaluationKeepsUnchangedSubStrokes)
     ASSERT_TRUE(xCurves.front()->getKeyFrameWithIndex(3, &key));
     (void)xCurves.front()->setKeyFrameValueAndTime(key.getTime(), key.getValue() + 400., 3);
     item->invalidateContentHash();
-    EXPECT_TRUE(item->computeBoundingBox(kTime) == freshBox()) << "after an edit of the first sub-stroke";
+    EXPECT_TRUE(item->getBoundingBox(kTime, false) == freshBox()) << "after an edit of the first sub-stroke";
     SharedStrokes edited;
     item->evaluateSharedStroke(0, kTime, &edited);
     ASSERT_EQ(previous.size(), edited.size());

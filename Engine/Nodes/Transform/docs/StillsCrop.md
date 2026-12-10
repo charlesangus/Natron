@@ -73,10 +73,15 @@ Each drag, and each X, is one undo step.
 ## Project format
 
 `setsProjectFormat` on keeps the project format equal to the node's output format: after a knob
-change (undo and Python included), a new input and a project load. The node needs a source for
-this, and the source should have its own format (a Read does): a source that takes the project
-format would shrink with each change. Turn it on for one node only; when several have it on, the
-last one to change wins.
+change (undo and Python included), when a drag in the viewer ends, with a new input, after a project
+load, and when the source's format changes, once the viewer or a render reads the node again. A
+source whose format is the project's, as that of a Read with no readable image is, never sets it,
+since each change would crop it again. A format that is set by hand stays until the crop's changes.
+Turn it on for one node only; when several have it on, the last one to change wins.
+
+A size the project's format list does not have yet is added to it, in place of the one the crop
+added before, so the list never fills with sizes the crop went through. A size that is selected in
+another node's format choice, or that was in the list already, stays.
 
 ## In a photo take
 
@@ -85,4 +90,5 @@ after the develop bake for a raw image, straight after the Read for any other. A
 the crop is the identity, so the take starts at the picture's own size, and cropping or straightening
 it changes the project format, the viewer, thumbnails and exports together. Paste Develop copies the
 crop with the rest of the take; its margins are percentages, so they apply in proportion to a picture
-of another size.
+of another size, and each pasted take is saved with the format its own picture gives it. So is a take
+made from a template.

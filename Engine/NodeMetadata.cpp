@@ -68,6 +68,8 @@ struct NodeMetadataPrivate {
     // The output format in pixel coords
     RectI outputFormat;
 
+    bool outputFormatFromProject;
+
     int outputStorageNComps;
 
     EdgeMode edgeMode;
@@ -80,6 +82,7 @@ struct NodeMetadataPrivate {
         , canRenderAtNonframes(true)
         , isFrameVarying(false)
         , outputFormat()
+        , outputFormatFromProject(false)
         , outputStorageNComps(0)
         , edgeMode(EdgeMode::Stretch)
     {
@@ -99,6 +102,7 @@ struct NodeMetadataPrivate {
         canRenderAtNonframes = other.canRenderAtNonframes;
         isFrameVarying = other.isFrameVarying;
         outputFormat = other.outputFormat;
+        outputFormatFromProject = other.outputFormatFromProject;
         outputStorageNComps = other.outputStorageNComps;
         edgeMode = other.edgeMode;
     }
@@ -161,6 +165,9 @@ NodeMetadata::operator==(const NodeMetadata& other) const
         return false;
     }
     if (_imp->outputFormat != other._imp->outputFormat) {
+        return false;
+    }
+    if (_imp->outputFormatFromProject != other._imp->outputFormatFromProject) {
         return false;
     }
     if (_imp->edgeMode != other._imp->edgeMode) {
@@ -373,6 +380,25 @@ void
 NodeMetadata::setOutputFormat(const RectI& format)
 {
     _imp->outputFormat = format;
+    _imp->outputFormatFromProject = false;
+}
+
+void
+NodeMetadata::setDerivedOutputFormat(const RectI& format)
+{
+    _imp->outputFormat = format;
+}
+
+bool
+NodeMetadata::isOutputFormatFromProject() const
+{
+    return _imp->outputFormatFromProject;
+}
+
+void
+NodeMetadata::setOutputFormatFromProject(bool fromProject)
+{
+    _imp->outputFormatFromProject = fromProject;
 }
 
 const RectI&

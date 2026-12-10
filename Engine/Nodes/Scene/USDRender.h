@@ -592,8 +592,9 @@ private:
     // The output format in pixels and its pixel aspect ratio: the active prim's resolution and
     // pixel aspect ratio, the project's format without one. *overscan, when given, is the pixels a
     // Natron Utility render adds on every side of it. False when the render settings could not be
-    // read, the project's format then standing in for theirs.
-    bool outputFormat(double time, ViewIdx view, RectI* format, double* par, int* overscan = nullptr) const;
+    // read, the project's format then standing in for theirs. *fromProject, when given, is whether
+    // the format is the project's.
+    bool outputFormat(double time, ViewIdx view, RectI* format, double* par, int* overscan = nullptr, bool* fromProject = nullptr) const;
 
     // The primId table of the output at time and view (every key under kUSDRenderMetadataPrimIdPrefix)
     // under primIdTableHash(), when a render or a reader off the main thread has stored it. Without

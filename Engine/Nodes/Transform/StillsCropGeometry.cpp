@@ -47,17 +47,31 @@ namespace {
 
     using TransformMath::Mat3;
 
+    // Whether degrees is a multiple of 90, and which: 0 to 3 counter-clockwise quarter turns.
+    bool
+    quarterTurns(double degrees,
+                 int* turns)
+    {
+        const double quarters = degrees / 90.;
+        const double nearest = std::round(quarters);
+
+        if (std::abs(quarters - nearest) >= 1e-12) {
+            return false;
+        }
+        *turns = ((static_cast<long long>(nearest) % 4) + 4) % 4;
+
+        return true;
+    }
+
     // Exact zeros and ones at multiples of 90 degrees, so a quarter turn maps width to height exactly.
     void
     cosSin(double degrees,
            double* c,
            double* s)
     {
-        const double quarters = degrees / 90.;
-        const double nearest = std::round(quarters);
+        int q;
 
-        if (std::abs(quarters - nearest) < 1e-12) {
-            const int q = ((static_cast<long long>(nearest) % 4) + 4) % 4;
+        if (quarterTurns(degrees, &q)) {
             static const double cosTable[4] = { 1., 0., -1., 0. };
             static const double sinTable[4] = { 0., 1., 0., -1. };
             *c = cosTable[q];
@@ -122,6 +136,27 @@ namespace {
         }
         *outLo = a;
         *outHi = b;
+    }
+
+    // The low edge at lo of a span of count pixels of the given size, moved to the nearest of the
+    // pixel edges at gridLo + n * pixel that keeps the span between rangeLo and rangeHi.
+    double
+    snapToPixels(double lo,
+                 int count,
+                 double pixel,
+                 double gridLo,
+                 double rangeLo,
+                 double rangeHi)
+    {
+        const double first = std::ceil((rangeLo - gridLo) / pixel - kPixelEpsilon);
+        const double last = std::floor((rangeHi - gridLo) / pixel + kPixelEpsilon) - count;
+
+        if (last < first) {
+            return lo;
+        }
+        const double nearest = std::round((lo - gridLo) / pixel);
+
+        return gridLo + std::max(first, std::min(last, nearest)) * pixel;
     }
 
     int
@@ -545,6 +580,19 @@ compute(const RectI& source,
     }
     r.output = RectI(0, 0, outW, outH);
     r.outputBox = centredBox((r.aspectBox.x1 + r.aspectBox.x2) / 2., (r.aspectBox.y1 + r.aspectBox.y2) / 2., outW * par, outH);
+
+    // Without a resampling rotation the output must be the source's own pixels. A quarter turn of
+    // pixels that are not square never lands on them.
+    int turns;
+    if (quarterTurns(params.rotation, &turns) && ((turns % 2 == 0) || (par == 1.))) {
+        const bool swapped = turns % 2 != 0;
+        const double gridX = cx - (swapped ? H : W) / 2.;
+        const double gridY = cy - (swapped ? W : H) / 2.;
+        r.outputBox.x1 = snapToPixels(r.outputBox.x1, outW, par, gridX, r.frame.x1, r.frame.x2);
+        r.outputBox.y1 = snapToPixels(r.outputBox.y1, outH, 1., gridY, r.frame.y1, r.frame.y2);
+        r.outputBox.x2 = r.outputBox.x1 + outW * par;
+        r.outputBox.y2 = r.outputBox.y1 + outH;
+    }
 
     r.identity = isZeroRotation(params.rotation) && source.x1 == 0 && source.y1 == 0 && outW == source.width() && outH == source.height() && std::abs(r.outputBox.x1) < kPixelEpsilon && std::abs(r.outputBox.y1) < kPixelEpsilon;
     if (r.identity) {

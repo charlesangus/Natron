@@ -71,6 +71,7 @@ struct FormatSerialization
     : public RectISerialization {
     double pixelAspectRatio;
     std::string name;
+    bool automatic = false; //< added by a node that sets the project format, which may replace it
 
     FormatSerialization()
         : RectISerialization()

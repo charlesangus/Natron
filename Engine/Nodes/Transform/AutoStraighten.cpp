@@ -1571,7 +1571,7 @@ AutoStraighten::getPreferredMetadataAt(double time,
     const Ashift::CropModeEnum crop = autoCrop ? (Ashift::CropModeEnum)autoCrop->getValueAtTime(time, 0, view) : Ashift::eCropLargest;
     const Geometry g = computeGeometry(source, par, getModel(time, view), crop);
 
-    metadata.setOutputFormat(g.output);
+    metadata.setDerivedOutputFormat(g.output);
     metadata.setEdgeMode(resolvedEdgeMode(time, view));
 
     return eStatusOK;

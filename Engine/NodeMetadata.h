@@ -117,9 +117,26 @@ public:
 
     ImageComponentsTypeEnum getComponentsType(int inputNb) const;
 
+    /**
+     * @brief Sets a format of the node's own: isOutputFormatFromProject() turns false.
+     **/
     void setOutputFormat(const RectI& format);
 
+    /**
+     * @brief Sets a format the node works out from the one the metadata already hold, or from the
+     * one it names with setOutputFormatFromProject(): isOutputFormatFromProject() stays as it is.
+     **/
+    void setDerivedOutputFormat(const RectI& format);
+
     const RectI& getOutputFormat() const;
+
+    /**
+     * @brief Whether the output format follows the project's, which the effect or one upstream
+     * fell back on for want of a format of its own.
+     **/
+    bool isOutputFormatFromProject() const;
+
+    void setOutputFormatFromProject(bool fromProject);
 
 private:
 

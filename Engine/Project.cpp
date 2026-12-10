@@ -79,6 +79,7 @@
 #include <QUuid>
 #include <QtConcurrentRun> // QtCore on Qt4, QtConcurrent on Qt5
 
+#include <ofxNatron.h>
 #include <ofxhXml.h> // OFX::XML::escape
 
 #include <OpenColorIO/OpenColorIO.h>
@@ -96,6 +97,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
@@ -2782,7 +2784,15 @@ Project::tryAddProjectFormat(const Format & f, bool* existed)
         foundFormat = std::find(_imp->additionalFormats.begin(), _imp->additionalFormats.end(), f);
         if ( foundFormat != _imp->additionalFormats.end() ) {
             *existed = true;
-            return std::distance(_imp->additionalFormats.begin(), foundFormat) + _imp->builtinFormats.size();
+            const int additionalIndex = std::distance(_imp->additionalFormats.begin(), foundFormat);
+            if (additionalIndex == _imp->automaticFormat) {
+                // Asked for by name now, so it is no longer the caller of setProjectFormat()'s alone.
+                _imp->automaticFormat = -1;
+                if (GraphEditRecorder::isActive()) {
+                    GraphEditRecorder::onProjectDataChanged(this);
+                }
+            }
+            return additionalIndex + _imp->builtinFormats.size();
         }
     }
 
@@ -2819,6 +2829,171 @@ Project::tryAddProjectFormat(const Format & f, bool* existed)
     }
 
     return ( _imp->builtinFormats.size() + _imp->additionalFormats.size() ) - 1;
+}
+
+static ChoiceOption
+formatChoiceOption(const Format& format)
+{
+    const std::string spec = ProjectPrivate::generateStringFromFormat(format).toStdString();
+
+    return format.getName().empty() ? ChoiceOption(spec) : ChoiceOption(format.getName(), spec, "");
+}
+
+int
+Project::findProjectFormat(const Format& f) const
+{
+    QMutexLocker l(&_imp->formatMutex);
+    int index = 0;
+
+    for (const std::list<Format>* formats : { &_imp->builtinFormats, &_imp->additionalFormats }) {
+        for (const Format& format : *formats) {
+            if (format == f) {
+                return index;
+            }
+            ++index;
+        }
+    }
+
+    return -1;
+}
+
+int
+Project::getAutomaticFormatIndex() const
+{
+    QMutexLocker l(&_imp->formatMutex);
+
+    return _imp->automaticFormat;
+}
+
+bool
+Project::isAutomaticFormatUsed() const
+{
+    int index;
+    Format format;
+    {
+        QMutexLocker l(&_imp->formatMutex);
+        if (_imp->automaticFormat < 0) {
+            return false;
+        }
+        index = (int)_imp->builtinFormats.size() + _imp->automaticFormat;
+        if (!_imp->findFormat(index, &format)) {
+            return false;
+        }
+    }
+    const std::string id = formatChoiceOption(format).id;
+    NodesList nodes;
+    getNodes_recursive(nodes, false);
+    for (const NodePtr& node : nodes) {
+        KnobChoicePtr choice = node ? std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kNatronParamFormatChoice)) : KnobChoicePtr();
+        if (choice && ((choice->getValue() == index) || (choice->getActiveEntry().id == id))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+Project::refreshFormatEntries()
+{
+    // A render thread may add a format while the menus are filled, outside the lock because filling
+    // them has every node read the formats.
+    for (;;) {
+        std::vector<ChoiceOption> entries;
+        U64 generation;
+        {
+            QMutexLocker l(&_imp->formatMutex);
+            generation = _imp->formatsGeneration.load();
+            for (const std::list<Format>* formats : { &_imp->builtinFormats, &_imp->additionalFormats }) {
+                for (const Format& format : *formats) {
+                    entries.push_back(formatChoiceOption(format));
+                }
+            }
+        }
+        _imp->formatKnob->populateChoices(entries);
+
+        QMutexLocker l(&_imp->formatMutex);
+        if (generation == _imp->formatsGeneration.load()) {
+            return;
+        }
+    }
+}
+
+void
+Project::dropAutomaticFormat()
+{
+    const bool used = isAutomaticFormatUsed();
+    {
+        QMutexLocker l(&_imp->formatMutex);
+        const int last = (int)_imp->additionalFormats.size() - 1;
+        if (used || (_imp->automaticFormat < 0) || (_imp->automaticFormat != last) || (_imp->formatKnob->getValue() == (int)_imp->builtinFormats.size() + last)) {
+            return;
+        }
+        _imp->additionalFormats.pop_back();
+        _imp->automaticFormat = -1;
+        ++_imp->formatsGeneration;
+        Node::invalidateAllHashes("project formats changed");
+        if (GraphEditRecorder::isActive()) {
+            GraphEditRecorder::onProjectDataChanged(this);
+        }
+    }
+    refreshFormatEntries();
+}
+
+int
+Project::addAutomaticFormat(const Format& f)
+{
+    const bool used = isAutomaticFormatUsed();
+    int index;
+    {
+        QMutexLocker l(&_imp->formatMutex);
+        index = findProjectFormat(f);
+        if (index >= 0) {
+            return index;
+        }
+        if (used || (_imp->automaticFormat < 0)) {
+            const int added = (int)_imp->additionalFormats.size();
+            const int previous = _imp->automaticFormat;
+            _imp->automaticFormat = added;
+            bool existed = false;
+            index = tryAddProjectFormat(f, &existed);
+            if (index < 0) {
+                _imp->automaticFormat = previous;
+            }
+
+            return index;
+        }
+        std::list<Format>::iterator automatic = _imp->additionalFormats.begin();
+        std::advance(automatic, _imp->automaticFormat);
+        *automatic = f;
+        index = (int)_imp->builtinFormats.size() + _imp->automaticFormat;
+        ++_imp->formatsGeneration;
+        Node::invalidateAllHashes("project formats changed");
+        if (GraphEditRecorder::isActive()) {
+            GraphEditRecorder::onProjectDataChanged(this);
+        }
+    }
+
+    // The menu finds its choice again by name, so a choice of the entry replaced takes the new name
+    // first.
+    const bool selected = _imp->formatKnob->getValue() == index;
+    if (selected) {
+        _imp->formatKnob->setActiveEntry(formatChoiceOption(f));
+    }
+    refreshFormatEntries();
+    if (selected) {
+        _imp->formatKnob->setActiveEntryAndNotify(_imp->formatKnob->getEntry(index), eValueChangedReasonNatronInternalEdited);
+    }
+
+    return index;
+}
+
+void
+Project::setAutomaticFormat(const Format& f)
+{
+    if (!f.isNull()) {
+        addAutomaticFormat(f);
+    }
 }
 
 void
@@ -3869,6 +4044,7 @@ Project::doResetEnd(bool aboutToQuit)
             _imp->setProjectPath("");
             _imp->autoSaveTimer->stop();
             _imp->additionalFormats.clear();
+            _imp->automaticFormat = -1;
             ++_imp->formatsGeneration;
             Node::invalidateAllHashes("project formats changed");
             _imp->layers.reset(new LayerRegistry());
@@ -4055,13 +4231,11 @@ Project::setProjectFormat(const Format& frmt)
     if (!known.isNull()) {
         named.setName(known.getName());
     }
-    int index = -1;
     {
         QMutexLocker l(&_imp->formatMutex);
         _imp->autoSetProjectFormat = false;
-        bool existed = false;
-        index = tryAddProjectFormat(named, &existed);
     }
+    const int index = addAutomaticFormat(named);
     if (index < 0) {
         return;
     }
@@ -4070,6 +4244,7 @@ Project::setProjectFormat(const Format& frmt)
     if (_imp->formatKnob->getValue() != index) {
         _imp->formatKnob->setValue(index);
     }
+    dropAutomaticFormat();
 }
 
 bool

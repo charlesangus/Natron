@@ -947,16 +947,22 @@ Reformat::getPreferredMetadataAt(double time,
     RectI format;
 
     computeOutputFormat(time, view, srcPar, &par, &rect, &format);
+    metadata.setDerivedOutputFormat(format);
     switch (getReformatType(time, view)) {
     case eReformatTypeToFormat:
+        metadata.setPixelAspectRatio(-1, par);
+        metadata.setOutputFormatFromProject(false);
+        break;
     case eReformatTypeToBox:
+        metadata.setPixelAspectRatio(-1, par);
+        break;
     case eReformatTypeToProjectFormat:
         metadata.setPixelAspectRatio(-1, par);
+        metadata.setOutputFormatFromProject(true);
         break;
     case eReformatTypeScale:
         break;
     }
-    metadata.setOutputFormat(format);
 
     return eStatusOK;
 }

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <list>
 
 #include "Engine/EngineFwd.h"
@@ -297,10 +298,16 @@ protected:
 
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
 
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
 private:
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     void refreshVisibility();
+
+    /// syncProjectFormat() on the main thread, once control is back in the event loop, however many
+    /// times this is called until then. Any thread.
+    void queueProjectFormatSync();
 
     /// Opens one undo step for the knob edits up to endUndoStep(); answers whether it did.
     bool beginUndoStep();
@@ -360,6 +367,7 @@ private:
     KnobBoolWPtr _setsProjectFormat;
     Format _lastSetFormat;
     bool _hasLastSetFormat = false;
+    std::atomic<bool> _projectFormatSyncQueued { false };
     bool _projectConnected = false;
 };
 

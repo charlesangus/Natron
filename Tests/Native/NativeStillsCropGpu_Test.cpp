@@ -101,6 +101,7 @@ const CropCase kCases[] = {
     { "rotation-3:2", 7., "3:2", 5., 0., 0., 10., true },
     { "quarter-turn", 90., "original", 0., 0., 0., 0., true },
     { "all-off-16:9", -2., "16:9", 3., 6., 4., 2., false },
+    { "margins-3:2", 0., "3:2", 10., 7., 5., 11., true },
 };
 
 } // namespace

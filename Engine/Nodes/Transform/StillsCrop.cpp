@@ -755,7 +755,11 @@ StillsCrop::knobChanged(KnobI* k,
     KnobGroupPtr cropTool = _cropTool.lock();
     KnobGroupPtr straightenTool = _straightenTool.lock();
     if ((cropTool && (k == cropTool.get())) || (straightenTool && (k == straightenTool.get()))) {
+        const bool dragging = _drag.type != eDragNone;
         _drag = OverlayDrag();
+        if (dragging) {
+            syncProjectFormat();
+        }
         redrawOverlayInteract();
 
         return true;
@@ -801,6 +805,31 @@ void
 StillsCrop::onInputChanged(int /*inputNo*/)
 {
     syncProjectFormat();
+}
+
+void
+StillsCrop::onNodeHashChanged(U64 hash)
+{
+    ImageNode<StillsCropOp>::onNodeHashChanged(hash);
+    // Nothing else tells a node that the format of the image it is given has changed.
+    queueProjectFormatSync();
+}
+
+void
+StillsCrop::queueProjectFormatSync()
+{
+    NodePtr node = getNode();
+    if (!node || !qApp || _projectFormatSyncQueued.exchange(true)) {
+        return;
+    }
+    NodeWPtr weakNode = node;
+    QMetaObject::invokeMethod(qApp, [weakNode]() {
+        NodePtr queuedNode = weakNode.lock();
+        StillsCrop* effect = queuedNode ? dynamic_cast<StillsCrop*>(queuedNode->getEffectInstance().get()) : NULL;
+        if (effect) {
+            effect->_projectFormatSyncQueued = false;
+            effect->syncProjectFormat();
+        } }, Qt::QueuedConnection);
 }
 
 void
@@ -925,7 +954,6 @@ StillsCrop::syncProjectFormat()
 {
     KnobBoolPtr setsProjectFormat = _setsProjectFormat.lock();
     AppInstancePtr app = getApp();
-    // Without a source the input format is the project's, which the crop would shrink each time.
     if (!setsProjectFormat || !app || !getInput(0) || !setsProjectFormat->getValue()) {
         return;
     }
@@ -934,18 +962,22 @@ StillsCrop::syncProjectFormat()
         return;
     }
     if (qApp && (QThread::currentThread() != qApp->thread())) {
-        NodeWPtr weakNode = getNode();
-        QMetaObject::invokeMethod(qApp, [weakNode]() {
-            NodePtr node = weakNode.lock();
-            StillsCrop* effect = node ? dynamic_cast<StillsCrop*>(node->getEffectInstance().get()) : NULL;
-            if (effect) {
-                effect->syncProjectFormat();
-            } }, Qt::QueuedConnection);
+        queueProjectFormatSync();
 
         return;
     }
+    // The crop follows the project's format here, so setting that would crop it again.
+    const double time = app->getTimeLine()->currentFrame();
+    const NodeMetadataConstPtr source = getInputMetadataAt(0, time, ViewIdx(0));
+    if (!source || source->isOutputFormatFromProject()) {
+        return;
+    }
+    // A gesture changes the crop at every pen motion; the format follows when it ends.
+    if (_drag.type != eDragNone) {
+        return;
+    }
 
-    const StillsCropGeometry::Result r = getGeometry(app->getTimeLine()->currentFrame(), ViewIdx(0));
+    const StillsCropGeometry::Result r = getGeometry(time, ViewIdx(0));
     if (r.output.isNull()) {
         return;
     }
@@ -991,7 +1023,7 @@ StillsCrop::getPreferredMetadataAt(double time,
     const double par = (metadata.getPixelAspectRatio(0) > 0.) ? metadata.getPixelAspectRatio(0) : 1.;
     const StillsCropGeometry::Result r = StillsCropGeometry::compute(source, par, getGeometryParams(time, view));
 
-    metadata.setOutputFormat(r.output);
+    metadata.setDerivedOutputFormat(r.output);
     metadata.setEdgeMode(resolvedEdgeMode(time, view));
 
     return eStatusOK;
@@ -1357,6 +1389,7 @@ StillsCrop::onOverlayPenUp(double /*time*/,
         setPluginValue(op().rotation.lock(), StillsCropGeometry::straightenRotation(x0, y0, x1, y1), drag.time);
         endUndoStep(opened);
     }
+    syncProjectFormat();
     redrawOverlayInteract();
 
     return true;

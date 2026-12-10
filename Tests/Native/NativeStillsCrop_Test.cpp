@@ -25,13 +25,18 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
+#include <list>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <ofxNatron.h>
+
+#include <QCoreApplication>
 #include <QString>
 #include <QTemporaryDir>
 
@@ -49,6 +54,7 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/Resampler.h"
+#include "Engine/Nodes/Transform/Reformat.h"
 #include "Engine/Nodes/Transform/StillsCrop.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -109,6 +115,25 @@ projectFormat(const AppInstancePtr& app)
     app->getProject()->getProjectDefaultFormat(&f);
 
     return RectI(f.x1, f.y1, f.x2, f.y2);
+}
+
+std::list<Format>
+additionalFormats(const AppInstancePtr& app)
+{
+    std::list<Format> formats;
+    app->getProject()->getAdditionalFormats(&formats);
+
+    return formats;
+}
+
+bool
+hasFormat(const AppInstancePtr& app,
+          int width,
+          int height)
+{
+    const std::list<Format> formats = additionalFormats(app);
+
+    return std::find(formats.begin(), formats.end(), Format(0, 0, width, height, "", 1.)) != formats.end();
 }
 
 } // namespace
@@ -335,6 +360,33 @@ TEST_F(NativeStillsCropTest, MarginsGiveTheSubRectangleAtTheOrigin)
     }
 }
 
+// Margins and an aspect that ask for a fraction of a pixel still cut on pixel edges, so the
+// default filter, at its zero offset, leaves every pixel alone.
+TEST_F(NativeStillsCropTest, UnalignedMarginsAreBitExact)
+{
+    NodePtr node = createChain(65, 49);
+    ASSERT_TRUE(bool(node));
+    ASSERT_EQ("cubic", activeChoice(node, kResamplerParamFilterType));
+    ASSERT_TRUE(setKnobValue(node, kStillsCropParamAspect, std::string("3:2")));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 10. }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginRight, { 7. }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginTop, { 5. }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginBottom, { 11. }));
+
+    const RectI expected(0, 0, 51, 34);
+    EXPECT_EQ(expected, outputFormat(node));
+    EXPECT_EQ(expected, pixelRegionOfDefinition(node, 0));
+    const RenderedPlane plane = render(node, expected);
+    ASSERT_EQ(4u, plane.channels.size());
+    for (int y = 0; y < 34; ++y) {
+        for (int x = 0; x < 51; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                ASSERT_EQ(pattern(x + 8, y + 9, c), rawTestPlaneValue(plane, x, y, c)) << x << "," << y << " channel " << c;
+            }
+        }
+    }
+}
+
 // A quarter turn counter-clockwise: the source's bottom row becomes the output's right column,
 // and Auto orientation makes a landscape source a portrait crop.
 TEST_F(NativeStillsCropTest, QuarterTurnIsTheRotatedSource)
@@ -490,4 +542,125 @@ TEST_F(NativeStillsCropTest, LoadingAProjectSetsTheFormat)
     ASSERT_TRUE(bool(loaded));
     EXPECT_EQ(RectI(0, 0, 64, 36), outputFormat(loaded));
     EXPECT_EQ(RectI(0, 0, 64, 36), projectFormat(getApp()));
+}
+
+// A source with no format of its own takes the project's: setting that would crop it again.
+TEST_F(NativeStillsCropTest, ASourceInTheProjectFormatLeavesItAlone)
+{
+    NodePtr node = createChain(64, 48);
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kStillsCropParamAspect, std::string("free")));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamSetsProjectFormat, { 1. }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 25. }));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginTop, { 25. }));
+    QCoreApplication::processEvents();
+
+    EXPECT_EQ(RectI(0, 0, 48, 36), outputFormat(node));
+    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat(getApp()));
+}
+
+// The project's format passes through another node as the project's still.
+TEST_F(NativeStillsCropTest, TheProjectFormatIsKnownThroughAnotherCrop)
+{
+    NodePtr first = createChain(64, 48);
+    NodePtr second = makeNode();
+    ASSERT_TRUE(first && second);
+    ASSERT_TRUE(setKnobValue(first, kStillsCropParamAspect, std::string("free")));
+    ASSERT_TRUE(setKnobValues(first, kStillsCropParamMarginLeft, { 25. }));
+    connectNodes(first, second, 0, true);
+    ASSERT_TRUE(setKnobValues(second, kStillsCropParamSetsProjectFormat, { 1. }));
+    QCoreApplication::processEvents();
+
+    EXPECT_EQ(RectI(0, 0, 48, 48), outputFormat(second));
+    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat(getApp()));
+}
+
+TEST_F(NativeStillsCropTest, ProjectFormatFollowsTheSourcesFormat)
+{
+    NodePtr node = createFormatChain(64, 48);
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 25. }));
+    ASSERT_EQ(RectI(0, 0, 48, 48), projectFormat(getApp()));
+    NodePtr source = node->getInput(0);
+    ASSERT_TRUE(bool(source));
+
+    ASSERT_TRUE(setKnobValues(source, "format", { 100., 80. }));
+    // What a viewer or a render reads.
+    EXPECT_NE(0u, node->getEffectInstance()->getRenderHash());
+    QCoreApplication::processEvents();
+    EXPECT_EQ(RectI(0, 0, 75, 80), outputFormat(node));
+    EXPECT_EQ(RectI(0, 0, 75, 80), projectFormat(getApp()));
+}
+
+// However many sizes the crop goes through, only the last stays in the format list, and over a
+// save and a load too.
+TEST_F(NativeStillsCropTest, ManyCropsLeaveOneFormat)
+{
+    NodePtr node = createFormatChain(64, 48);
+    ASSERT_TRUE(bool(node));
+    const std::size_t before = additionalFormats(getApp()).size();
+
+    for (int margin = 1; margin <= 40; ++margin) {
+        ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { (double)margin }));
+        ASSERT_EQ(outputFormat(node), projectFormat(getApp())) << margin;
+    }
+    EXPECT_EQ(before + 1, additionalFormats(getApp()).size());
+    KnobChoicePtr projectChoice = std::dynamic_pointer_cast<KnobChoice>(getApp()->getProject()->getKnobByName("outputFormat"));
+    ASSERT_TRUE(bool(projectChoice));
+    EXPECT_EQ(projectChoice->getNumEntries() - 1, projectChoice->getValue());
+
+    const std::string name = node->getScriptName();
+    node.reset();
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("stillscrop-formats.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+    EXPECT_EQ(before + 1, additionalFormats(getApp()).size());
+
+    node = project->getNodeByName(name);
+    ASSERT_TRUE(bool(node));
+    for (int margin = 41; margin <= 60; ++margin) {
+        ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { (double)margin }));
+    }
+    EXPECT_EQ(outputFormat(node), projectFormat(getApp()));
+    EXPECT_EQ(before + 1, additionalFormats(getApp()).size());
+
+    // Back at the source's size, which the project had before the crop, the crop's own goes.
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 0. }));
+    EXPECT_EQ(RectI(0, 0, 64, 48), projectFormat(getApp()));
+    EXPECT_EQ(before, additionalFormats(getApp()).size());
+    EXPECT_TRUE(hasFormat(getApp(), 64, 48));
+}
+
+TEST_F(NativeStillsCropTest, AFormatInUseOutlivesTheCropsChanges)
+{
+    NodePtr node = createFormatChain(64, 48);
+    ASSERT_TRUE(bool(node));
+    ProjectPtr project = getApp()->getProject();
+    project->setOrAddProjectFormat(Format(0, 0, 40, 48, "nativeStillsCropKept", 1.));
+    ASSERT_TRUE(hasFormat(getApp(), 40, 48));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 25. }));
+    ASSERT_TRUE(hasFormat(getApp(), 48, 48));
+
+    NodePtr reformat = createNode(QString::fromUtf8(PLUGINID_NATRON_REFORMAT), PLUGIN_MAJOR_NATRON_REFORMAT);
+    ASSERT_TRUE(bool(reformat));
+    KnobChoicePtr choice = std::dynamic_pointer_cast<KnobChoice>(reformat->getKnobByName(kNatronParamFormatChoice));
+    ASSERT_TRUE(bool(choice));
+    choice->setValue(choice->getNumEntries() - 1);
+    const std::string chosen = choice->getActiveEntry().id;
+
+    // 40x48 on the way, the format the project already had, then 32x48.
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 37.5 }));
+    EXPECT_EQ(RectI(0, 0, 40, 48), projectFormat(getApp()));
+    ASSERT_TRUE(setKnobValues(node, kStillsCropParamMarginLeft, { 50. }));
+    EXPECT_EQ(RectI(0, 0, 32, 48), projectFormat(getApp()));
+    EXPECT_TRUE(hasFormat(getApp(), 48, 48));
+    EXPECT_TRUE(hasFormat(getApp(), 40, 48));
+    EXPECT_EQ(chosen, choice->getActiveEntry().id);
+    EXPECT_EQ(chosen, choice->getEntry(choice->getValue()).id);
 }

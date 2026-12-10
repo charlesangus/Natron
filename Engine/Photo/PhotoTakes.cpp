@@ -604,6 +604,20 @@ buildDefaultGraph(const AppInstancePtr& app, const std::string& imagePath)
     return std::string();
 }
 
+// Gives project the format of its crops, whose images have just changed.
+void
+syncCropFormats(const ProjectPtr& project)
+{
+    NodesList nodes;
+    project->getNodes_recursive(nodes, true);
+    for (const NodePtr& node : nodes) {
+        StillsCrop* crop = node ? dynamic_cast<StillsCrop*>(node->getEffectInstance().get()) : nullptr;
+        if (crop) {
+            crop->syncProjectFormat();
+        }
+    }
+}
+
 std::string
 repointTemplateReads(const AppInstancePtr& app, const std::string& imagePath)
 {
@@ -663,6 +677,7 @@ buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const st
     mainTake.imagePath = imagePath;
     mainTake.version = 1;
     repointBakeWrites(app->getProject(), mainTake);
+    syncCropFormats(app->getProject());
     return std::string();
 }
 
@@ -1282,6 +1297,7 @@ PhotoDevelopPaste::Implementation::write(PasteDevelopBatch::Version version)
     for (;;) {
         ++version.take.version;
         repointBakeWrites(project, version.take);
+        syncCropFormats(project);
         const fs::path file(version.take.format());
         QString savedPath;
         bool exists = false;

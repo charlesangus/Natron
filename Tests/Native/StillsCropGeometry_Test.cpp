@@ -209,8 +209,81 @@ TEST(StillsCropGeometry, AspectsAndOrientationsOnLandscapeAndPortrait)
         SCOPED_TRACE(testing::Message() << "source " << c.source.width() << "x" << c.source.height() << " aspect " << c.aspect << " orientation " << c.orientation);
         expectSize(r, c.width, c.height);
         expectCornersInsideSource(r);
-        EXPECT_NEAR((c.source.x1 + c.source.x2) / 2., (r.outputBox.x1 + r.outputBox.x2) / 2., kTol);
-        EXPECT_NEAR((c.source.y1 + c.source.y2) / 2., (r.outputBox.y1 + r.outputBox.y2) / 2., kTol);
+        // An odd trim leaves half a pixel, which goes to one side.
+        EXPECT_NEAR((c.source.x1 + c.source.x2) / 2., (r.outputBox.x1 + r.outputBox.x2) / 2., 0.5 + kTol);
+        EXPECT_NEAR((c.source.y1 + c.source.y2) / 2., (r.outputBox.y1 + r.outputBox.y2) / 2., 0.5 + kTol);
+    }
+}
+
+// Without a resampling rotation every output pixel is one source pixel, whatever the margins and
+// the aspect trim off.
+TEST(StillsCropGeometry, UprightCropsLandOnSourcePixels)
+{
+    const struct {
+        RectI source;
+        double par;
+        double rotation;
+    } cases[] = {
+        { RectI(0, 0, 65, 49), 1., 0. },
+        { RectI(0, 0, 65, 49), 1., 90. },
+        { RectI(0, 0, 65, 49), 1., 180. },
+        { RectI(0, 0, 65, 49), 1., -90. },
+        { RectI(3, 5, 68, 54), 1., 0. },
+        { RectI(3, 5, 68, 54), 1., 90. },
+        { RectI(0, 0, 65, 49), 2., 0. },
+        { RectI(0, 0, 65, 49), 2., 180. },
+    };
+    const AspectEnum aspects[] = { eAspectFree, eAspectOriginal, eAspect1x1, eAspect3x2, eAspect16x9 };
+
+    for (const auto& c : cases) {
+        for (AspectEnum aspect : aspects) {
+            for (bool autoCrop : { true, false }) {
+                SCOPED_TRACE(testing::Message() << "source at " << c.source.x1 << " par " << c.par << " rotation " << c.rotation << " aspect " << aspect);
+                Params p = withRotation(c.rotation);
+                p.aspect = aspect;
+                p.autoCrop = autoCrop;
+                p.marginLeft = 10.;
+                p.marginRight = 7.;
+                p.marginTop = 5.;
+                p.marginBottom = 11.;
+                const Result r = compute(c.source, c.par, p);
+                ASSERT_FALSE(r.output.isNull());
+                expectCornersInsideSource(r);
+                expectInverse(r);
+                double x;
+                double y;
+                mapPoint(r.outputToSource, 0., 0., &x, &y);
+                EXPECT_NEAR(std::round(x / c.par), x / c.par, kTol);
+                EXPECT_NEAR(std::round(y), y, kTol);
+            }
+        }
+    }
+
+    Params p;
+    p.aspect = eAspect3x2;
+    p.marginLeft = 10.;
+    p.marginRight = 7.;
+    p.marginTop = 5.;
+    p.marginBottom = 11.;
+    const Result r = compute(RectI(0, 0, 65, 49), 1., p);
+    expectSize(r, 51, 34);
+    EXPECT_NEAR(8., r.outputBox.x1, kTol);
+    EXPECT_NEAR(9., r.outputBox.y1, kTol);
+}
+
+// The half pixel of an odd trim never takes the crop over an edge of the frame.
+TEST(StillsCropGeometry, UprightCropsStayInTheFrame)
+{
+    for (double margin : { 0., 49.3, 90. }) {
+        for (int side = 0; side < 4; ++side) {
+            Params p;
+            p.aspect = eAspect3x2;
+            (side == 0 ? p.marginLeft : (side == 1 ? p.marginRight : (side == 2 ? p.marginTop : p.marginBottom))) = margin;
+            SCOPED_TRACE(testing::Message() << "margin " << margin << " on side " << side);
+            const Result r = compute(RectI(0, 0, 64, 49), 1., p);
+            ASSERT_FALSE(r.output.isNull());
+            expectCornersInsideSource(r);
+        }
     }
 }
 

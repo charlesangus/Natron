@@ -129,7 +129,8 @@ struct Result {
     Box frame;
     Box marginBox;
     Box aspectBox;
-    /// The aspect box with its size rounded to whole output pixels, centred where it was.
+    /// The aspect box with its size rounded down to whole output pixels, about the same centre; at
+    /// rotations that keep the source's pixels whole, its edges are on pixel edges.
     Box outputBox;
     /// The output format: bottom-left at (0, 0), in pixels at the source's pixel aspect ratio.
     RectI output;

@@ -220,3 +220,4 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
   - Every darktable parameter and control in the mapping lands on a knob, on interact behaviour, or on an Out item.
   - A grep of the StillsCrop sources, docs and tests for Nuke, Houdini, Higx and Lightroom returned nothing.
   - No fixes were needed.
+- 2026-12-10 — **Interact screenshots approved (user).** These cover guides, edge drag, 1:1 square, rotate with Auto Crop, straighten and orientation swap, from GUI run 48430347591 (script 7ecc7f228e). The darktable-style interaction, moving the frame over the image, is kept as is.

@@ -509,6 +509,7 @@ private:
     {
         std::list<Format> formatsToAdd;
         std::optional<Format> automaticFormat;
+        std::optional<Format> promotedFormat;
         if (op.formats) {
             std::list<Format> current;
             _project->getAdditionalFormats(&current);
@@ -526,6 +527,8 @@ private:
                 const std::list<Format>::iterator automatic = std::next(current.begin(), automaticIndex);
                 if (std::find(formatsToAdd.begin(), formatsToAdd.end(), *automatic) == formatsToAdd.end()) {
                     current.erase(automatic);
+                } else {
+                    promotedFormat = *automatic;
                 }
             }
             for (const Format& format : current) {
@@ -593,6 +596,11 @@ private:
             }
         }
 
+        // Asking for the format by name makes it a regular one in place, so the replacement or drop
+        // below leaves it alone.
+        if (promotedFormat) {
+            _project->addAdditionalFormat(*promotedFormat);
+        }
         for (const Format& format : formatsToAdd) {
             _project->addAdditionalFormat(format);
         }

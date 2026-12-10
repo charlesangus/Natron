@@ -955,6 +955,9 @@ Reformat::getPreferredMetadataAt(double time,
         break;
     case eReformatTypeToBox:
         metadata.setPixelAspectRatio(-1, par);
+        if (const KnobBoolPtr boxFixed = _boxFixed.lock(); boxFixed && boxFixed->getValueAtTime(time, 0, view)) {
+            metadata.setOutputFormatFromProject(false);
+        }
         break;
     case eReformatTypeToProjectFormat:
         metadata.setPixelAspectRatio(-1, par);

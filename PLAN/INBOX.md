@@ -19,3 +19,5 @@
   - `NatronUtilityRasterPart4` timed out at 300 s in the F26 sync gate 48342902955.
   - `NatronUtilityCancelLatency.AStopCutsTheFrameOfManyMeshesShortWithinTheBound/4` (RasterFilm, 68 s) failed in F26 PR CI 48392043841.
 - Raise these suites' timeouts, run them serially (`RUN_SERIAL`), or make the latency bound load-independent.
+
+- 2026-12-10 — **Flake (natron-executor-7):** `ParticleSolverGpuGraphTest` timed out (300 s) in PR #635 CI run 48392043841 attempt 2 after passing in attempt 1, same SHA (c4a5ed45b8). Load-dependent; alongside the known NatronUtilityCancelLatency timeout.

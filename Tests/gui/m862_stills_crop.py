@@ -301,10 +301,16 @@ try:
 
     # ---- setup -----------------------------------------------------------------------------
 
-    def setup():
+    def viewer_node():
         viewer = app.getNode("Viewer1")
         if viewer is None:
             viewer = app.createNode(PLUGIN_VIEWER)
+            gt.require(viewer is not None, "create a Viewer")
+            viewer.setPosition(0, 600)
+        return viewer
+
+    def setup():
+        viewer = viewer_node()
         read = app.createReader(write_source())
         gt.require(read is not None, "create a Read on the generated source")
         gt.close_all_panels()
@@ -543,6 +549,7 @@ try:
     # ---- driver ----------------------------------------------------------------------------
 
     def steps():
+        viewer_node()
         ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
         gt.require(ok, "viewer widget is up")
         place_main_window()

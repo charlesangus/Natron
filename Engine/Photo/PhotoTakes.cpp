@@ -42,6 +42,7 @@
 #include <QDebug>
 #include <QString>
 #include <QThreadPool>
+#include <QUuid>
 
 #include <ofxImageEffect.h>
 
@@ -69,6 +70,7 @@
 #include "Engine/Photo/PhotoScratchApp.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
+#include "Engine/StandardPaths.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
@@ -638,7 +640,53 @@ buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const st
     if (!app->getProject()->loadProject(QString(), open.source)) {
         return "Cannot load the photo default template " + templatePath;
     }
-    return repointTemplateReads(app, imagePath);
+    const std::string error = repointTemplateReads(app, imagePath);
+    if (!error.empty()) {
+        return error;
+    }
+    TakeName mainTake;
+    mainTake.imagePath = imagePath;
+    mainTake.version = 1;
+    repointBakeWrites(app->getProject(), mainTake);
+    return std::string();
+}
+
+std::string
+writeDefaultDevelop(const std::string& imagePath, const std::string& templatePath, std::string* outPath)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path image = fs::absolute(fs::path(imagePath), ec);
+    if (ec || !fs::is_regular_file(image, ec)) {
+        return "The image " + imagePath + " does not exist";
+    }
+    if (!templatePath.empty()) {
+        Project::OpenTarget open;
+        QString refusal;
+        if (!Project::classifyOpenTarget(QString::fromStdString(templatePath), &open, &refusal)) {
+            return refusal.toStdString();
+        }
+    }
+
+    PhotoScratchApp scratch;
+    if (!scratch.app()) {
+        return "Cannot create a project for the develop";
+    }
+    const std::string error = buildTakeGraph(scratch.app(), image.string(), templatePath);
+    if (!error.empty()) {
+        return error;
+    }
+
+    const std::string dir = StandardPaths::writableLocation(StandardPaths::eStandardLocationTemp).toStdString();
+    const std::string name = std::string("NatronDevelop-") + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString() + kProjectExtension;
+    const fs::path file = fs::path(dir) / name;
+    QString savedPath;
+    bool exists = false;
+    if (dir.empty() || !scratch.app()->getProject()->saveNewProject(QString::fromStdString(dir + "/"), QString::fromStdString(name), &savedPath, &exists) || !fs::exists(file, ec)) {
+        return "Cannot save " + file.string();
+    }
+    *outPath = file.string();
+    return std::string();
 }
 
 std::string
@@ -697,14 +745,14 @@ createTake(const std::string& imagePath, const std::string& takeName, const std:
 }
 
 std::string
-createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, TakeName* created)
+createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, const std::string& templatePath, TakeName* created)
 {
     std::string imagePath;
     std::string error = catalog.imagePath(imageId, &imagePath);
     if (!error.empty()) {
         return error;
     }
-    error = createTake(imagePath, takeName, appPTR->getCurrentSettings()->getPhotoDefaultTemplate(), created);
+    error = createTake(imagePath, takeName, templatePath, created);
     if (!error.empty()) {
         return error;
     }
@@ -1237,7 +1285,8 @@ PhotoDevelopPaste::Implementation::write(PasteDevelopBatch::Version version)
     }
 }
 
-PhotoDevelopPaste::PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets)
+PhotoDevelopPaste::PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets,
+                                     const std::string& sourceImage)
     : _imp(new Implementation)
 {
     _imp->catalog = &catalog;
@@ -1250,7 +1299,9 @@ PhotoDevelopPaste::PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& s
         _imp->error = "The develop to paste, " + sourceTakeFile + ", no longer exists";
         return;
     }
-    if (!parseTakeProjectFile(sourceTakeFile, &source)) {
+    if (!sourceImage.empty()) {
+        source.imagePath = sourceImage;
+    } else if (!parseTakeProjectFile(sourceTakeFile, &source)) {
         _imp->error = sourceTakeFile + " is not a take of an image beside it";
         return;
     }
@@ -1263,7 +1314,9 @@ PhotoDevelopPaste::PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& s
             _imp->openTakes.insert(std::make_pair(canonicalPath(current.imagePath), current.take));
         }
     }
-    _imp->sourceKey = std::make_pair(canonicalPath(source.imagePath), source.take);
+    if (sourceImage.empty()) {
+        _imp->sourceKey = std::make_pair(canonicalPath(source.imagePath), source.take);
+    }
     _imp->error = _imp->load(sourceTakeFile, source.imagePath);
 }
 
@@ -1333,11 +1386,12 @@ recordPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch)
 }
 
 std::string
-pasteDevelop(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets, PasteDevelopBatch* batch)
+pasteDevelop(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets, PasteDevelopBatch* batch,
+             const std::string& sourceImage)
 {
     std::string error;
     {
-        PhotoDevelopPaste paste(catalog, sourceTakeFile, targets);
+        PhotoDevelopPaste paste(catalog, sourceTakeFile, targets, sourceImage);
         while (paste.step()) {
         }
         error = paste.error();

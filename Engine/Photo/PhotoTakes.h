@@ -102,7 +102,9 @@ void repointBakeWrites(const ProjectPtr& project, const TakeName& take);
 extern const char* const kPhotoTemplateImagePlaceholder;
 
 /// Builds in the empty project of app the graph a new take starts from: the template project at
-/// templatePath with its Read nodes re-pointed at imagePath, as createTake describes. An empty
+/// templatePath with its Read nodes re-pointed at imagePath, as createTake describes, and its bake
+/// Writes at the main take's version 1 (repointBakeWrites), so a template made from another
+/// image's take never names that image's bake file. An empty
 /// templatePath builds Read, RenderOutput with an empty purpose, and Viewer; for a camera raw image
 /// the Read goes through the Develop RAW chain with a Switch "denoise" (0: none, 1: DenoiseProfiled,
 /// 2: RawNeuralDenoise, left unconnected when it cannot be created) before RawInputColor, and a
@@ -110,6 +112,14 @@ extern const char* const kPhotoTemplateImagePlaceholder;
 /// project is frames 1-1 with Lock Range on, at RawPrepare's output format for a raw image and
 /// the Read's otherwise. Saves nothing. Call from the main thread.
 std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath);
+
+/// Writes the develop a take of imagePath would start from (buildTakeGraph with templatePath, empty
+/// for the built-in take) as a new project file in the temporary folder, for a develop copied from
+/// an image that has no take. The file is not beside the image, so it is pasted with the image
+/// given explicitly (PhotoDevelopPaste's sourceImage); the caller removes it. *outPath receives
+/// its path. Builds in a scratch app instance, so the user's open project is untouched. Call from
+/// the main thread.
+std::string writeDefaultDevelop(const std::string& imagePath, const std::string& templatePath, std::string* outPath);
 
 /// Creates the first version of a take of imagePath: the template project at templatePath (empty
 /// builds Read, RenderOutput with an empty purpose, and Viewer) with its Read nodes re-pointed at
@@ -123,10 +133,12 @@ std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePa
 /// open project is untouched. Call from the main thread.
 std::string createTake(const std::string& imagePath, const std::string& takeName, const std::string& templatePath, TakeName* created = nullptr);
 
-/// As above for a catalog image, starting from the Photo Default Template preference, and then
-/// records the take's row (the main take's has an empty name) with latest_version 1. The file stays on disk when the catalog
-/// refuses the row (a rescan finds it).
-std::string createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, TakeName* created = nullptr);
+/// As above for a catalog image, and then records the take's row (the main take's has an empty
+/// name) with latest_version 1. A take made without asking which template to start from passes
+/// Settings::getPhotoDefaultTemplate(). The file stays on disk when the catalog refuses the row
+/// (a rescan finds it).
+std::string createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, const std::string& templatePath,
+                       TakeName* created = nullptr);
 
 /// Whether path is a take's project file for an image that exists beside it: the file name must
 /// parse (TakeName::parse) against the files of its folder, longest image name first. Reads the
@@ -221,7 +233,12 @@ struct PasteDevelopBatch {
 class PhotoDevelopPaste {
 public:
     /// Loads sourceTakeFile into a project of its own; the targets are read from catalog by step().
-    PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets);
+    /// An empty sourceImage takes the source image from sourceTakeFile's name, which must be a take
+    /// beside its image (parseTakeProjectFile). Otherwise sourceTakeFile may lie anywhere (as
+    /// writeDefaultDevelop's file does), its Reads of sourceImage are the ones re-pointed, and no
+    /// target is skipped as the source take.
+    PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets,
+                      const std::string& sourceImage = std::string());
     ~PhotoDevelopPaste();
     PhotoDevelopPaste(const PhotoDevelopPaste&) = delete;
     PhotoDevelopPaste& operator=(const PhotoDevelopPaste&) = delete;
@@ -254,9 +271,9 @@ std::string recordPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch);
 
 /// PhotoDevelopPaste over every target, then recordPaste() of what was written, even when the
 /// paste stopped early. Returns the paste's error, else the recording's. *batch receives what was
-/// written. Call from the main thread.
+/// written. sourceImage is PhotoDevelopPaste's. Call from the main thread.
 std::string pasteDevelop(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets,
-                         PasteDevelopBatch* batch);
+                         PasteDevelopBatch* batch, const std::string& sourceImage = std::string());
 
 /// Takes a paste back: deletes each take file it wrote, never a bake file, and returns its take's
 /// catalog row to the highest version left on disk, or to the row as it was when no file is left,

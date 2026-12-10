@@ -32,6 +32,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -70,6 +71,7 @@
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/OSGLContext.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/Photo/PhotoTemplates.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
@@ -636,6 +638,39 @@ Settings::refreshAiDetectedProviders()
 }
 
 void
+Settings::refreshPhotoTemplates()
+{
+    populatePhotoTemplates(_photoDefaultTemplate->getActiveEntry().id);
+}
+
+void
+Settings::populatePhotoTemplates(const std::string& keepId)
+{
+    std::vector<ChoiceOption> entries;
+    entries.push_back(ChoiceOption(kPhotoBuiltinTemplateId,
+                                   tr("Built-in Take").toStdString(),
+                                   tr("Camera raw files get the Develop RAW chain and a bake Write; other images are read as they are.").toStdString()));
+    bool kept = keepId.empty() || (keepId == kPhotoBuiltinTemplateId);
+    for (const PhotoTemplate& t : listPhotoTemplates()) {
+        entries.push_back(ChoiceOption(t.id, t.name, t.path));
+        kept = kept || (t.id == keepId);
+    }
+    if (!kept) {
+        QString name = QString::fromStdString(keepId);
+        const QString extension = QString::fromUtf8("." NATRON_PROJECT_FILE_EXT);
+        if (name.endsWith(extension)) {
+            name.chop(extension.size());
+        }
+        entries.push_back(ChoiceOption(keepId,
+                                       tr("%1 (missing)").arg(name).toStdString(),
+                                       tr("%1 is no longer in the templates folder; new takes start from the built-in take until it is back.")
+                                           .arg(QString::fromStdString(photoTemplatesFolderPath() + "/" + keepId))
+                                           .toStdString()));
+    }
+    _photoDefaultTemplate->populateChoices(entries);
+}
+
+void
 Settings::initializeKnobsProjectSetup()
 {
     _projectsPage = AppManager::createKnob<KnobPage>( this, tr("Project Setup") );
@@ -679,11 +714,17 @@ Settings::initializeKnobsProjectSetup()
                                           "denoise, which already denoises."));
     _projectsPage->addKnob(_developRawDenoise);
 
-    _photoDefaultTemplate = AppManager::createKnob<KnobFile>(this, tr("Photo Default Template"));
+    _photoDefaultTemplate = AppManager::createKnob<KnobChoice>(this, tr("Photo Default Template"));
     _photoDefaultTemplate->setName("photoDefaultTemplate");
-    _photoDefaultTemplate->setHintToolTip(tr("A saved project that every new photo take starts from. Its Read node whose file is empty or "
-                                             "{image} is pointed at the photo, or its only Read node when none is. When empty, a take "
-                                             "starts as Read, Render Output and Viewer."));
+    _photoDefaultTemplate->setMatchesExactID(true);
+    _photoDefaultTemplate->setHintToolTip(tr("The take a photo starts from when it gets one without being asked: a double-click on a photo "
+                                             "with no take, export of images that have no take, and Copy Develop from a photo with no take. "
+                                             "Built-in Take is the take %1 builds itself; the other entries are the projects saved in "
+                                             "~/.%1/PhotoTemplates, which New Take also offers. A "
+                                             "template's Read node whose file is empty or {image} is pointed at the photo, or its only Read "
+                                             "node when none is.")
+                                              .arg(QString::fromUtf8(NATRON_APPLICATION_NAME)));
+    refreshPhotoTemplates();
     _projectsPage->addKnob(_photoDefaultTemplate);
 
     _autoPreviewEnabledForNewProjects = AppManager::createKnob<KnobBool>( this, tr("Auto-preview enabled by default for new projects") );
@@ -2140,6 +2181,7 @@ Settings::setDefaultValues()
     _developRawOnRead->setDefaultValue(true);
     _developRawDemosaic->setDefaultValue(0);
     _developRawDenoise->setDefaultValue(false);
+    _photoDefaultTemplate->setDefaultValue(0);
     _autoPreviewEnabledForNewProjects->setDefaultValue(true, 0);
     _fixPathsOnProjectPathChanged->setDefaultValue(true);
 
@@ -2771,6 +2813,12 @@ Settings::restoreSettings(bool useDefault)
 
     // call restoreKnobsFromSettings only if --no-settings is not part of the command-line arguments
     if (!useDefault) {
+        // A saved template whose file is gone needs its entry before the restore, or the restore
+        // finds nothing to match and the choice falls back to the built-in take.
+        {
+            QSettings saved(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+            populatePhotoTemplates(saved.value(QString::fromUtf8("photoDefaultTemplate")).toString().toStdString());
+        }
         const KnobsVec& knobs = getKnobs();
         restoreKnobsFromSettings(knobs);
     }
@@ -4249,7 +4297,19 @@ Settings::setRenderOnEditingFinishedOnly(bool render)
 std::string
 Settings::getPhotoDefaultTemplate() const
 {
-    return _photoDefaultTemplate->getValue();
+    const std::string id = _photoDefaultTemplate->getActiveEntry().id;
+    const std::string path = photoTemplatePath(id);
+    if (path.empty() && !id.empty() && (id != kPhotoBuiltinTemplateId)) {
+        std::lock_guard<std::mutex> lock(_photoTemplatesLoggedMissingMutex);
+        if (_photoTemplatesLoggedMissing.insert(id).second) {
+            appPTR->writeToErrorLog_mt_safe(QString::fromUtf8("Photo Default Template"),
+                                            QDateTime::currentDateTime(),
+                                            tr("The photo template %1 is missing; new takes start from the built-in take.")
+                                                .arg(QString::fromStdString(photoTemplatesFolderPath() + "/" + id)));
+        }
+    }
+
+    return path;
 }
 
 std::string

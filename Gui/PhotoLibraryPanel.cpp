@@ -38,6 +38,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QDebug>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
 #include <QtCore/QItemSelectionModel>
@@ -86,6 +87,8 @@
 #include "Engine/Photo/PhotoExport.h"
 #include "Engine/Photo/PhotoImport.h"
 #include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Photo/PhotoTemplates.h"
+#include "Engine/Settings.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/PhotoCatalogSubscription.h"
@@ -409,6 +412,9 @@ struct PhotoLibraryPanel::Implementation {
     QString copiedFrom;
     std::string copiedDevelop;
     QString copiedDevelopFrom;
+    // Set when copiedDevelop is a temporary file of the default develop of an image with no take:
+    // the image it reads, which the paste is given as it cannot find it from the file's name.
+    std::string copiedDevelopImage;
     // Project loads and saves need the main thread, so the files are written here one target per
     // event-loop turn; only the catalog writes go to the job worker.
     std::unique_ptr<PhotoDevelopPaste> paste;
@@ -528,6 +534,8 @@ struct PhotoLibraryPanel::Implementation {
     void syncWrittenMetadata();
     void copyDevelop();
     void copyWrittenDevelop();
+    /// Forgets the copied develop, removing its file when it is a temporary one.
+    void dropCopiedDevelop();
     /// The latest version of the tile's take, or of an image tile's default take, as the catalog
     /// records it. False after reporting a catalog error; *found tells whether there is a take.
     bool takeOfTile(PhotoCatalog::ItemKind kind, std::int64_t id, TakeName* take, bool* found);
@@ -536,7 +544,7 @@ struct PhotoLibraryPanel::Implementation {
     void openTakeOfTile(const QModelIndex& index);
     void openWrittenTileTake(PhotoCatalog::ItemKind kind, std::int64_t id, const QString& name);
     void newTileTake();
-    void createWrittenTake(std::int64_t imageId, const std::string& takeName);
+    void createWrittenTake(std::int64_t imageId, const std::string& takeName, const std::string& templatePath);
     void openTakeFile(const TakeName& take);
     void pasteDevelop();
     void startPaste(const std::vector<PasteDevelopTarget>& targets);
@@ -859,10 +867,10 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* menu)
     actionOpenTake->setToolTip(tr("Opens the latest version of the current tile's take, or of an image's default take, as the project; an image without a take gets its main take first. Double-clicking a tile does the same."));
     actionNewTake = menu->addAction(tr("New Take..."), panel, [this]() { newTileTake(); });
     actionNewTake->setObjectName(QStringLiteral("photoLibraryNewTakeAction"));
-    actionNewTake->setToolTip(tr("Starts a take of the current tile's image from the Photo Default Template and opens it as the project."));
+    actionNewTake->setToolTip(tr("Asks for a take name and a Start From template, preselected to the Photo Default Template, then starts a take of the current tile's image from it and opens it as the project."));
     actionCopyDevelop = menu->addAction(withShortcut(tr("Copy Develop"), kCopyDevelopKey), panel, &PhotoLibraryPanel::copyDevelop);
     actionCopyDevelop->setObjectName(QStringLiteral("photoLibraryCopyDevelopAction"));
-    actionCopyDevelop->setToolTip(tr("Keeps the latest version of the current tile's take for Paste Develop."));
+    actionCopyDevelop->setToolTip(tr("Keeps the latest version of the current tile's take for Paste Develop. A photo with no take gives the develop of the Photo Default Template, for that photo."));
     actionPasteDevelop = menu->addAction(withShortcut(tr("Paste Develop"), kPasteDevelopKey), panel, &PhotoLibraryPanel::pasteDevelop);
     actionPasteDevelop->setObjectName(QStringLiteral("photoLibraryPasteDevelopAction"));
     actionPasteDevelop->setToolTip(tr("Saves the copied develop as the next version of each selected tile's take, its Reads of the copied image pointing at the tile's own image. A tile without a take gets its first."));
@@ -2153,6 +2161,37 @@ PhotoLibraryPanel::Implementation::copyWrittenDevelop()
     if (!takeOfTile(kind, id, &latest, &found)) {
         return;
     }
+    if (!found && (kind == PhotoCatalog::ItemKind::eImage)) {
+        std::string imagePath;
+        if (!succeeded(catalog->imagePath(id, &imagePath))) {
+            return;
+        }
+        const std::string templatePath = appPTR->getCurrentSettings()->getPhotoDefaultTemplate();
+        QString templateName = tr("Built-in Take");
+        if (!templatePath.empty()) {
+            templateName = QFileInfo(fromStd(templatePath)).fileName();
+            for (const PhotoTemplate& t : listPhotoTemplates()) {
+                if (t.path == templatePath) {
+                    templateName = fromStd(t.name);
+                    break;
+                }
+            }
+        }
+        std::string file;
+        const std::string error = writeDefaultDevelop(imagePath, templatePath, &file);
+        if (!error.empty()) {
+            showMessage(tr("Cannot copy the default develop of %1: %2").arg(name, fromStd(error)));
+            return;
+        }
+        dropCopiedDevelop();
+        copiedDevelop = file;
+        copiedDevelopImage = imagePath;
+        copiedDevelopFrom = name;
+        panel->setProperty("natronPhotoLibraryCopiedDevelop", fromStd(file));
+        showMessage(tr("Copied the default develop (%1)").arg(templateName));
+        updateState();
+        return;
+    }
     std::string file;
     if (found && QFileInfo::exists(fromStd(latest.format()))) {
         file = latest.format();
@@ -2161,11 +2200,23 @@ PhotoLibraryPanel::Implementation::copyWrittenDevelop()
         showMessage(tr("%1 has no develop to copy.").arg(name));
         return;
     }
+    dropCopiedDevelop();
     copiedDevelop = file;
     copiedDevelopFrom = name;
     panel->setProperty("natronPhotoLibraryCopiedDevelop", fromStd(file));
     showMessage(tr("Copied the develop of %1").arg(name));
     updateState();
+}
+
+void
+PhotoLibraryPanel::Implementation::dropCopiedDevelop()
+{
+    if (!copiedDevelopImage.empty() && !copiedDevelop.empty()) {
+        QFile::remove(fromStd(copiedDevelop));
+    }
+    copiedDevelop.clear();
+    copiedDevelopImage.clear();
+    copiedDevelopFrom.clear();
 }
 
 bool
@@ -2238,7 +2289,7 @@ PhotoLibraryPanel::Implementation::openWrittenTileTake(PhotoCatalog::ItemKind ki
     if (found) {
         openTakeFile(take);
     } else if (kind == PhotoCatalog::ItemKind::eImage) {
-        createWrittenTake(id, std::string());
+        createWrittenTake(id, std::string(), appPTR->getCurrentSettings()->getPhotoDefaultTemplate());
     } else {
         showMessage(tr("The take file of %1 cannot be found.").arg(name));
     }
@@ -2256,35 +2307,67 @@ PhotoLibraryPanel::Implementation::newTileTake()
         return;
     }
     const std::int64_t imageId = index.data(PhotoLibraryModel::ImageIdRole).toLongLong();
-    QInputDialog dialog(panel);
+    QDialog dialog(panel);
     dialog.setObjectName(QStringLiteral("PhotoNewTakeDialog"));
     dialog.setWindowTitle(tr("New Take"));
-    dialog.setLabelText(tr("Take name for %1 (letters, digits, _ and -; empty for the main take):").arg(index.data(PhotoLibraryModel::FileNameRole).toString()));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QLabel* label = new QLabel(tr("Take name for %1 (letters, digits, _ and -; empty for the main take):").arg(index.data(PhotoLibraryModel::FileNameRole).toString()), &dialog);
+    label->setWordWrap(true);
+    layout->addWidget(label);
+    QLineEdit* name = new QLineEdit(&dialog);
+    name->setObjectName(QStringLiteral("PhotoNewTakeName"));
+    layout->addWidget(name);
+    QFormLayout* form = new QFormLayout();
+    QComboBox* startFrom = new QComboBox(&dialog);
+    startFrom->setObjectName(QStringLiteral("PhotoNewTakeTemplate"));
+    startFrom->addItem(tr("Built-in Take"), QString());
+    startFrom->setItemData(0, tr("Camera raw files get the Develop RAW chain and a bake Write; other images are read as they are."), Qt::ToolTipRole);
+    photoTemplatesFolder();
+    appPTR->getCurrentSettings()->refreshPhotoTemplates();
+    const std::string preferred = appPTR->getCurrentSettings()->getPhotoDefaultTemplate();
+    for (const PhotoTemplate& t : listPhotoTemplates()) {
+        startFrom->addItem(fromStd(t.name), fromStd(t.path));
+        startFrom->setItemData(startFrom->count() - 1, fromStd(t.path), Qt::ToolTipRole);
+        if (!preferred.empty() && t.path == preferred) {
+            startFrom->setCurrentIndex(startFrom->count() - 1);
+        }
+    }
+    startFrom->setToolTip(tr("The project the take starts from: the built-in take, or one saved in %1. Photo Default Template in the "
+                             "Preferences picks the one preselected here.")
+                              .arg(fromStd(photoTemplatesFolder())));
+    form->addRow(tr("Start From:"), startFrom);
+    layout->addLayout(form);
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    name->setFocus();
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    const std::string takeName = dialog.textValue().trimmed().toStdString();
+    const std::string takeName = name->text().trimmed().toStdString();
+    const std::string templatePath = startFrom->currentData().toString().toStdString();
     // The image id only means something in the catalog it was read from, which can be swapped
     // out while pane edits are still being written.
     const std::weak_ptr<PhotoCatalog> origin = catalog;
-    metadata->whenWritten([this, origin, imageId, takeName]() {
+    metadata->whenWritten([this, origin, imageId, takeName, templatePath]() {
         if (!catalog || catalog != origin.lock()) {
             showMessage(tr("The catalog changed before the take was made; no take was created."));
             return;
         }
-        createWrittenTake(imageId, takeName);
+        createWrittenTake(imageId, takeName, templatePath);
     });
 }
 
 void
-PhotoLibraryPanel::Implementation::createWrittenTake(std::int64_t imageId, const std::string& takeName)
+PhotoLibraryPanel::Implementation::createWrittenTake(std::int64_t imageId, const std::string& takeName, const std::string& templatePath)
 {
     if (busy()) {
         succeeded(PhotoCatalog::busyError());
         return;
     }
     TakeName created;
-    if (!succeeded(createTake(*catalog, imageId, takeName, &created))) {
+    if (!succeeded(createTake(*catalog, imageId, takeName, templatePath, &created))) {
         return;
     }
     openTakeFile(created);
@@ -2355,7 +2438,7 @@ PhotoLibraryPanel::Implementation::startPaste(const std::vector<PasteDevelopTarg
         updateState();
         return;
     }
-    paste.reset(new PhotoDevelopPaste(*catalog, copiedDevelop, targets));
+    paste.reset(new PhotoDevelopPaste(*catalog, copiedDevelop, targets, copiedDevelopImage));
     if (!paste->error().empty()) {
         const QString error = fromStd(paste->error());
         paste.reset();
@@ -2608,6 +2691,7 @@ void
 PhotoLibraryPanel::notifyGuiClosing()
 {
     closeLoupe();
+    _imp->dropCopiedDevelop();
 }
 
 PhotoLibraryPanel::~PhotoLibraryPanel()
@@ -2632,6 +2716,7 @@ PhotoLibraryPanel::~PhotoLibraryPanel()
         }
         _imp->paste.reset();
     }
+    _imp->dropCopiedDevelop();
 }
 
 PhotoCatalog*

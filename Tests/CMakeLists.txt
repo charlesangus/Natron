@@ -262,6 +262,7 @@ set(Tests_SOURCES
     PhotoExport_Test.cpp
     PhotoFilter_Test.cpp
     PhotoTakes_Test.cpp
+    PhotoTemplates_Test.cpp
     PhotoThumbnailRenderer_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp

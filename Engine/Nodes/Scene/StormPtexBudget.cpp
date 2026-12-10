@@ -29,8 +29,11 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #ifdef NATRON_HAVE_GPU
+#include "Engine/AppManager.h"
 #include "Engine/Gpu/GlInterop.h"
 #include "Engine/Gpu/GpuBuffer.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/GpuContext.h"
 #endif
 
 #include <algorithm>
@@ -578,6 +581,11 @@ struct LivePaintGl::Implementation {
     std::atomic<uint64_t> laidFromNs { 0 };
     std::atomic<uint64_t> hostTexelsChanged { 0 };
     std::atomic<uint64_t> hostChangedAtNs { 0 };
+    std::atomic<uint64_t> chooseNs { 0 };
+    std::atomic<uint64_t> importNs { 0 };
+    std::atomic<uint64_t> waitNs { 0 };
+    std::atomic<uint64_t> writeNs { 0 };
+    std::atomic<uint64_t> mipsNs { 0 };
     mutable std::mutex rungMutex;
     std::string rung;
     std::string reason;
@@ -1007,12 +1015,21 @@ LivePaintGl::Implementation::consumeOne(LivePaintFeed::Delivery& delivery,
                                         const ProcLoader& loader)
 {
     LivePaintFeed::Consumed consumed;
+    // Adds the time since at to counter, and restarts at.
+    std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now();
+    const auto charge = [&at](std::atomic<uint64_t>& counter) {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        counter.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(now - at).count(), std::memory_order_relaxed);
+        at = now;
+    };
     if (delivery.device && (!path || (device != delivery.device))) {
         choose(*delivery.device, loader);
         consumed.path = path;
+        charge(chooseNs);
     }
     if (!delivery.path) {
         consumed.failed = !writeHostDelivery(delivery, textures);
+        charge(writeNs);
 
         return consumed;
     }
@@ -1052,6 +1069,7 @@ LivePaintGl::Implementation::consumeOne(LivePaintFeed::Delivery& delivery,
             s = gl->importSemaphore(*delivery.device, delivery.done, &import.glDone);
         }
     }
+    charge(importNs);
     // GL holds its own references to what it imported: the painter may let them go from here.
     delivery.lease.reset();
     // A compose that failed once submitted never signals ready, and work the device abandoned may
@@ -1065,6 +1083,7 @@ LivePaintGl::Implementation::consumeOne(LivePaintFeed::Delivery& delivery,
         const unsigned int buffers[] = { import.glBuffer };
         s = gl->wait(import.glReady, buffers);
     }
+    charge(waitNs);
     std::vector<MipTarget> mips;
     if (s) {
         const PixelStoreState pixelStore;
@@ -1089,8 +1108,10 @@ LivePaintGl::Implementation::consumeOne(LivePaintFeed::Delivery& delivery,
         } else if (s) {
             s = gl->finish();
         }
+        charge(writeNs);
         if (s) {
             rebuildMips(mips);
+            charge(mipsNs);
         }
     }
     if (!s) {
@@ -1161,6 +1182,41 @@ LivePaintGl::consume(const LiveGlTextures& textures,
         return consumed;
     });
 #endif
+}
+
+void
+LivePaintGl::warm(const ProcLoader& loader)
+{
+    (void)_imp->programs();
+#ifdef NATRON_HAVE_GPU
+    if (_imp->path) {
+        return;
+    }
+    GpuContext* gpu = appPTR ? appPTR->getGpuContext() : nullptr;
+    const std::shared_ptr<void> hold = (gpu && gpu->isAvailable()) ? gpu->holdRuntime() : std::shared_ptr<void>();
+    gpu::GpuRuntime* runtime = hold ? gpu->runtime() : nullptr;
+    if (runtime && !runtime->isLost()) {
+        const std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now();
+        _imp->choose(runtime->device(), loader);
+        _imp->chooseNs.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - at).count(),
+                                 std::memory_order_relaxed);
+    }
+#else
+    (void)loader;
+#endif
+}
+
+LivePaintGl::ConsumeTimes
+LivePaintGl::consumeTimes() const
+{
+    ConsumeTimes times;
+    times.chooseNs = _imp->chooseNs.load(std::memory_order_relaxed);
+    times.importNs = _imp->importNs.load(std::memory_order_relaxed);
+    times.waitNs = _imp->waitNs.load(std::memory_order_relaxed);
+    times.writeNs = _imp->writeNs.load(std::memory_order_relaxed);
+    times.mipsNs = _imp->mipsNs.load(std::memory_order_relaxed);
+
+    return times;
 }
 
 #ifdef NATRON_HAVE_GPU

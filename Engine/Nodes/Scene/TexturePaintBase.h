@@ -1071,9 +1071,11 @@ public:
      * session resident there as far as the GPU texture budget lets them (phase B, which a stroke
      * never waits for). With depthOnly, only the depth map is drawn again for a moved camera. A
      * request replaces the one before. The hidden paintPrepared knob turns on once both phases are
-     * done. Main thread.
+     * done and, with shownInView, once the view asking has shown the prepared scene
+     * (notePaintPrepareShown()). Main thread.
      **/
-    void requestPaintPrepare(const SceneRaster::ExplicitCamera& camera, double time, ViewIdx view, bool depthOnly = false);
+    void requestPaintPrepare(const SceneRaster::ExplicitCamera& camera, double time, ViewIdx view, bool depthOnly = false,
+                             bool shownInView = false);
 
     /**
      * @brief Stops the preparation running, if any; its resident tiles leave the GPU a few seconds
@@ -1081,8 +1083,19 @@ public:
      **/
     void cancelPaintPrepare();
 
-    // Whether the last request's preparation is done. Any thread.
+    // Whether the last request's preparation is done and, when it waits for one, a view showed it. Any thread.
     bool isPaintPrepared() const WARN_UNUSED_RETURN;
+    // Whether the last request's preparation is done, shown or not. Any thread.
+    bool isPaintPrepareWorkDone() const WARN_UNUSED_RETURN;
+    // Whether a preparation is asked for or running. Any thread.
+    bool isPaintPrepareActive() const WARN_UNUSED_RETURN;
+    // Bumped by every request, cancel and stop. Any thread.
+    quint64 getPaintPrepareGeneration() const WARN_UNUSED_RETURN;
+    /**
+     * @brief Tells a request made with shownInView that the view drew the prepared scene, once its
+     * work is done; ignored when generation is not the request's. Main thread.
+     **/
+    void notePaintPrepareShown(quint64 generation);
 
     // The device bytes of the tiles the node's preparations hold resident. Any thread.
     std::uint64_t getResidentBaseBytes() const WARN_UNUSED_RETURN;

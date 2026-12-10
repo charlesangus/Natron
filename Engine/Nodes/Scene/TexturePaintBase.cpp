@@ -829,6 +829,9 @@ struct TexturePaintPrepare {
     // Bumped by every request, cancel and stop: the work of an older one stops.
     std::atomic<quint64> generation { 0 };
     std::atomic<bool> prepared { false };
+    // Whether the last request waits for a view to show the prepared scene, and whether one did.
+    std::atomic<bool> awaitsView { false };
+    std::atomic<bool> shown { false };
     // Where the last preparation laid its resident tiles, and, once cancelled, when they go.
     std::weak_ptr<USDTexturePaintDirect> target;
     bool dropDue = false;
@@ -8409,7 +8412,40 @@ TexturePaintBase::stopPaintPrepareForTesting()
 bool
 TexturePaintBase::isPaintPrepared() const
 {
+    return _prepare->prepared.load() && (!_prepare->awaitsView.load() || _prepare->shown.load());
+}
+
+bool
+TexturePaintBase::isPaintPrepareWorkDone() const
+{
     return _prepare->prepared.load();
+}
+
+bool
+TexturePaintBase::isPaintPrepareActive() const
+{
+    std::lock_guard<std::mutex> lock(_prepare->mutex);
+
+    return _prepare->active;
+}
+
+quint64
+TexturePaintBase::getPaintPrepareGeneration() const
+{
+    return _prepare->generation.load();
+}
+
+void
+TexturePaintBase::notePaintPrepareShown(quint64 generation)
+{
+    {
+        std::lock_guard<std::mutex> lock(_prepare->mutex);
+        if ((_prepare->generation.load() != generation) || !_prepare->prepared.load()) {
+            return;
+        }
+        _prepare->shown = true;
+    }
+    pollPaintPrepared();
 }
 
 std::uint64_t
@@ -8438,7 +8474,8 @@ void
 TexturePaintBase::requestPaintPrepare(const SceneRaster::ExplicitCamera& camera,
                                       double time,
                                       ViewIdx view,
-                                      bool depthOnly)
+                                      bool depthOnly,
+                                      bool shownInView)
 {
     const NodePtr node = getNode();
     if (!node || !node->isActivated() || (getPaintModel() != ePaintModelDirect)) {
@@ -8474,6 +8511,8 @@ TexturePaintBase::requestPaintPrepare(const SceneRaster::ExplicitCamera& camera,
         prepare.active = true;
         prepare.dropDue = false;
         prepare.prepared = false;
+        prepare.awaitsView = shownInView;
+        prepare.shown = false;
         ++prepare.generation;
         // A stop running starts the thread for it once it has joined the last one.
         if ((prepare.stopping == 0) && !prepare.thread.joinable()) {
@@ -8493,6 +8532,7 @@ TexturePaintBase::cancelPaintPrepare()
         prepare.pending = false;
         prepare.active = false;
         prepare.prepared = false;
+        prepare.shown = false;
         ++prepare.generation;
         prepare.dropDue = !prepare.target.expired();
         prepare.dropAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(gResidentGraceMs.load());
@@ -8530,6 +8570,7 @@ TexturePaintBase::stopPaintPrepare(bool close)
         prepare.pending = false;
         prepare.active = false;
         prepare.prepared = false;
+        prepare.shown = false;
         prepare.dropDue = false;
         ++prepare.generation;
         thread.swap(prepare.thread);

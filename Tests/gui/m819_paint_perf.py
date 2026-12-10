@@ -12,8 +12,8 @@ hidden bakeGeneration knob advanced). It then waits for the hidden paintSynced k
 stroke's pages are read back and written into the stored textures, before reading the row, so the
 file-backed counters hold the stroke; settle_ms leaves that wait out. A stroke that settles without
 landing fails a check and the run goes on. Before the first stroke the cursor hovers over the quad and the
-script waits for the hidden paintPrepared knob, set once the paint a pen-down there starts is readied; builds
-without the knob skip that wait.
+script waits for the hidden paintPrepared knob, set once the paint a pen-down there starts is readied, and then
+for the view to be settled; builds without the knob skip both waits.
 
 One JSON object per line goes to $NATRON_GUI_TEST_OUT/m819_paint_perf.jsonl: a header with the scene, texture,
 wiring and GL renderer, a baseline row (stroke -1) read before the hover, a second baseline row with "prepared"
@@ -92,7 +92,7 @@ BRUSH_TOOLS = {"Solid": "PaintSolidTool", "Eraser": "EraserTool", "Clone": "Clon
 PAINT_DEPENDENT = ("Eraser", "Clone", "Reveal", "Blur", "Smear", "Dodge", "Burn")
 PREPAINT_COLOURS = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.), (1., 1., 0.))
 PREPAINT_X = (0.42, 0.47, 0.52, 0.57)
-VIEW_ROWS = 8
+VIEW_ROWS = 16
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_TIMEOUT_S = 60.0
@@ -153,7 +153,9 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronStrokePaintMaxMs", "natronPenUpPaints", "natronPenUpPaintMaxMs", "natronPenUpPaintTotalMs",
               "natronPenDownPressToHandlerMs", "natronPenDownHandlerReturnedMs", "natronPenUpSyncShownHoldMs",
               "natronStrokeArrivalsStarted", "natronStrokeArrivalsRunning", "natronStrokeArrivalsInFlight",
-              "natronStrokeArrivalsReady", "natronStrokeArrivalsRefused")
+              "natronStrokeArrivalsReady", "natronStrokeArrivalsRefused", "natronPenDownFrames")
+# Strokes whose rows keep natronPenDownFrames, the per-frame timers from the press to the first painted frame.
+PEN_DOWN_FRAME_STROKES = (0, 1)
 # Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
 MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
@@ -379,6 +381,8 @@ try:
         row["shm_bytes"] = shm_bytes()
         for name in PROPERTIES:
             row[name] = jsonable(v.property(name))
+        if row.get("stroke") not in PEN_DOWN_FRAME_STROKES:
+            row.pop("natronPenDownFrames", None)
         return row
 
     def attributed_bytes(row, software_gl):
@@ -524,6 +528,9 @@ try:
         if prepared_available:
             ok = yield ("until", paint_prepared, SETTLE_TIMEOUT_S)
             require(ok, "hovering with the brush readies the paint before the first stroke")
+            # The prepare's scene sync draws its frames after the knob is set on builds that set it early.
+            ok = yield ("until", settled, SETTLE_TIMEOUT_S)
+            require(ok, "the view settles after the hover readied the paint")
             refresh_counters(v)
             resident = v.property("natronPaintPreparedResidentBytes")
             report("NOTE m819 prepare outcomes %r, resident bytes %r" % (
@@ -555,7 +562,7 @@ try:
         touched_rows = set()
         for n in range(STROKES):
             generation = bake_generation()
-            # Strokes cycle over rows of the middle of the view, so the first eight each touch a fresh row and
+            # Strokes cycle over rows of the middle of the view, so the first VIEW_ROWS each touch a fresh row and
             # later ones repaint a row. Every press and move lies on the quad under the default camera, so the
             # first paint lays the press dab.
             view_row = n % VIEW_ROWS

@@ -322,6 +322,39 @@ public:
     };
     LiveStamp getLiveStamp() const;
 
+    // What a frame's renders took, as steady_clock nanoseconds since its epoch for startNs and endNs.
+    struct FrameTimes {
+        quint64 startNs = 0;
+        quint64 endNs = 0;
+        int passes = 0;
+        // The textures streamed in and what that took, live paint deliveries left out.
+        quint64 streamBytes = 0;
+        quint64 streamNs = 0;
+        // Writing the live paint deliveries, split as LivePaintGl::ConsumeTimes splits it.
+        quint64 consumeNs = 0;
+        quint64 deliveries = 0;
+        quint64 chooseNs = 0;
+        quint64 importNs = 0;
+        quint64 waitNs = 0;
+        quint64 writeNs = 0;
+        quint64 mipsNs = 0;
+        // LivePaintGl::warm() at a requestLivePaintWarm().
+        quint64 warmNs = 0;
+        // The Storm renders.
+        quint64 executeNs = 0;
+    };
+    // The frames of the last 128 rendered that overlap [fromNs, toNs], oldest first. Any thread.
+    std::vector<FrameTimes> getFrameTimes(quint64 fromNs, quint64 toNs) const;
+    // The start of the last frame rendered, 0 before any. Any thread.
+    quint64 getLastFrameStartNs() const;
+
+    /**
+     * @brief Has the next frame do what the first live paint delivery would do first (LivePaintGl::warm()),
+     * so that a stroke about to start does not. isLivePaintWarm() is false until a frame has.
+     **/
+    void requestLivePaintWarm();
+    bool isLivePaintWarm() const;
+
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
 
@@ -2421,6 +2454,8 @@ private:
      * Another painted node, or a tool that is no brush, cancels what was asked of the last one.
      **/
     void maybePreparePaint();
+    // Tells the node maybePreparePaint() asked that this view drew what its preparation left. Polled.
+    void checkPaintPrepareShown();
 
     void continuePaint(const QPointF& pos, double pressure, double timestamp);
 

@@ -2744,15 +2744,33 @@ struct PageSync::Implementation {
     std::map<PageKey, TexelPages::Snapshot> journals;
     // The rest of the journal of keys, taken as this lands.
     std::shared_ptr<DeferredJournal> deferred;
+    /*
+     * The deferred journals of the stroke's earlier syncs that hold some of keys, which those syncs
+     * take as they land: before lands them first, so they hold what the stroke found.
+     */
+    std::vector<std::shared_ptr<DeferredJournal>> earlier;
 
-    // Takes deferred, adding it to journals; the pages it covers have yet to take this sync.
+    // Takes earlier and deferred, adding them to journals; the pages they cover have yet to take this sync.
     bool takeDeferred()
     {
+        std::string error;
+        const std::set<PageKey> held(keys.begin(), keys.end());
+        for (const std::shared_ptr<DeferredJournal>& journal : earlier) {
+            std::lock_guard<std::mutex> lock(journal->mutex);
+            if (!journal->take(&error)) {
+                return false;
+            }
+            for (const std::pair<const PageKey, Written>& entry : journal->entries) {
+                if (held.count(entry.first)) {
+                    journals[entry.first] = entry.second.journal;
+                }
+            }
+        }
+        earlier.clear();
         if (!deferred) {
             return true;
         }
         std::lock_guard<std::mutex> lock(deferred->mutex);
-        std::string error;
         if (!deferred->take(&error)) {
             return false;
         }
@@ -2805,6 +2823,7 @@ struct PageSync::Implementation {
 #endif
         before.reset();
         journals.clear();
+        earlier.clear();
     }
 
     bool fail()
@@ -4176,9 +4195,8 @@ LiveStroke::syncHeld()
         return PageSyncPtr();
     }
     std::string error;
-    if (!st.resolveJournals(nullptr, &error)) {
-        return PageSyncPtr();
-    }
+    // The earlier syncs' journals are left to them rather than landed here, which would wait on the
+    // pen-up's path for their copy off the device.
     // Those another stroke left on the device are not this one's to journal, as takeJournal() leaves them.
     std::shared_ptr<DeferredJournal> deferred;
     if (st.keepsJournal) {
@@ -4206,9 +4224,22 @@ LiveStroke::syncHeld()
     for (const PageKey& key : out.keys) {
         deviceKeys.push_back(TexelSplatDevice::pageKey(key));
     }
+    std::set<PageKey> unresolved;
+    for (const std::pair<std::shared_ptr<DeferredJournal>, std::weak_ptr<PageSync>>& entry : st.deferred) {
+        bool holds = false;
+        for (const PageKey& key : entry.first->keys) {
+            if (st.pending.count(key)) {
+                unresolved.insert(key);
+                holds = true;
+            }
+        }
+        if (holds) {
+            out.earlier.push_back(entry.first);
+        }
+    }
     for (const PageKey& key : out.keys) {
         const std::map<PageKey, Written>::const_iterator written = st.written.find(key);
-        if (written != st.written.end()) {
+        if ((written != st.written.end()) && !unresolved.count(key)) {
             out.journals[key] = written->second.journal;
         }
     }

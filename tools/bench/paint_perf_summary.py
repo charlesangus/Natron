@@ -119,6 +119,14 @@ COUNTS = ("host texels changed", "first paint dabs", "first paint dab misses", "
 STEADY_LIMIT_MB = 64.0
 
 
+# natronPenDownFrames entries' <name>Ms fields, in print order.
+FRAME_TIMES = ("start", "end", "execute", "stream", "consume", "choose", "import", "wait", "write", "mips", "warm")
+
+
+def fixed(value):
+    return "-" if not isinstance(value, (int, float)) or isinstance(value, bool) else "%.1f" % value
+
+
 def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -285,6 +293,16 @@ def main(argv):
         cold = collect(first)[0]
         print("stroke 0 (first after prepare): " + "; ".join(
             "%s %s" % (name, describe(cold[name])) for name, _ in TARGETS))
+    for stroke in (0, 1):
+        frames = next((r.get("natronPenDownFrames") for r in rows if r.get("stroke") == stroke and not r.get("baseline")), None)
+        if not frames:
+            continue
+        print("stroke %d frames from press to first paint (ms from press):" % stroke)
+        for frame in frames:
+            print("  " + " ".join("%s %s" % (key, fixed(frame.get(key + "Ms"))) for key in FRAME_TIMES)
+                  + " streamed %.1f MB deliveries %s passes %s" % (
+                      frame.get("streamBytes", 0) / 1048576.0 if number(frame.get("streamBytes")) else 0.0,
+                      frame.get("deliveries"), frame.get("passes")))
     for name, _ in DETAILS:
         if series[name]:
             print("  %-28s %s" % (name, describe(series[name], "" if name in COUNTS else " ms")))

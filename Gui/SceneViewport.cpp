@@ -1263,6 +1263,14 @@ struct SceneViewportRenderer::Implementation {
     std::atomic<bool> texturesOwed { false };
     // Set when live paint for the engine's held textures arrives, for the next frame to write.
     std::atomic<bool> livePatchesOwed { false };
+    // Set by requestLivePaintWarm() for the next frame to do what the first live paint delivery would
+    // do first; warmDone once a frame did.
+    std::atomic<bool> warmOwed { false };
+    std::atomic<bool> warmDone { false };
+    // The frames rendered last, oldest first, and the one rendering; under frameTimesMutex.
+    mutable std::mutex frameTimesMutex;
+    std::deque<SceneViewportRenderer::FrameTimes> frameTimes;
+    SceneViewportRenderer::FrameTimes frameNow;
     std::atomic<quint64> livePatchUploads { 0 };
     // The live paint deliveries written, composed on the device and in host memory.
     std::atomic<quint64> liveDeviceDeliveries { 0 };
@@ -2693,24 +2701,62 @@ struct SceneViewportRenderer::Implementation {
         }
         texturesStreamedAt = std::chrono::steady_clock::now();
         texturesStreamedBytes = StormTextureBudget::streamTextures(engineInstanceId, pace).bytes;
+        frameNow.streamBytes += texturesStreamedBytes;
+        frameNow.streamNs += steadyNs() - steadyNs(texturesStreamedAt);
         uploadLivePatches();
     }
+
+    static quint64 steadyNs(std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now())
+    {
+        return (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
+    }
+
+    // On the render thread, around a frame's renders.
+    void frameStarting()
+    {
+        frameNow = SceneViewportRenderer::FrameTimes();
+        frameNow.startNs = steadyNs();
+    }
+
+    void frameEnded(int passes)
+    {
+        frameNow.endNs = steadyNs();
+        frameNow.passes = passes;
+        std::lock_guard<std::mutex> lock(frameTimesMutex);
+        frameTimes.push_back(frameNow);
+        while (frameTimes.size() > kFrameTimesKept) {
+            frameTimes.pop_front();
+        }
+    }
+
+    static constexpr std::size_t kFrameTimesKept = 128;
 
     // Needs stageMutex and a current GL context, between renders.
     void uploadLivePatches()
     {
         livePatchesOwed = false;
+        QOpenGLContext* context = QOpenGLContext::currentContext();
+        const auto loader = [context](const char* name) { return (void*)context->getProcAddress(name); };
+        if (warmOwed.exchange(false)) {
+            if (livePaint && context) {
+                const quint64 before = steadyNs();
+                livePaint->warm(loader);
+                frameNow.warmNs += steadyNs() - before;
+            }
+            warmDone = true;
+        }
         if (!livePaint || !engine || !RenderDelegates::isStorm(rendererId)) {
             return;
         }
-        QOpenGLContext* context = QOpenGLContext::currentContext();
         if (context && livePaint->pending()) {
+            const quint64 consumeStart = steadyNs();
+            const LivePaintGl::ConsumeTimes split = livePaint->consumeTimes();
             const quint64 device = livePaint->deviceDeliveries();
             const quint64 host = livePaint->hostDeliveries();
             const quint64 ofStroke = livePaint->strokeDeliveries();
             const quint64 changed = livePaint->hostTexelsChanged();
             const quint64 laid = livePaint->laidDeliveries();
-            livePaint->consume(stormLiveTextures(engine->GetHgi(), engineInstanceId), [context](const char* name) { return (void*)context->getProcAddress(name); });
+            livePaint->consume(stormLiveTextures(engine->GetHgi(), engineInstanceId), loader);
             liveDeviceDeliveries.fetch_add(livePaint->deviceDeliveries() - device, std::memory_order_relaxed);
             liveHostDeliveries.fetch_add(livePaint->hostDeliveries() - host, std::memory_order_relaxed);
             liveStrokeDeliveries.fetch_add(livePaint->strokeDeliveries() - ofStroke, std::memory_order_relaxed);
@@ -2730,6 +2776,14 @@ struct SceneViewportRenderer::Implementation {
                 liveHostTexelsChangedAtNs.store(at, std::memory_order_relaxed);
             }
             livePatchUploads.fetch_add(1, std::memory_order_relaxed);
+            const LivePaintGl::ConsumeTimes after = livePaint->consumeTimes();
+            frameNow.consumeNs += steadyNs() - consumeStart;
+            frameNow.chooseNs += after.chooseNs - split.chooseNs;
+            frameNow.importNs += after.importNs - split.importNs;
+            frameNow.waitNs += after.waitNs - split.waitNs;
+            frameNow.writeNs += after.writeNs - split.writeNs;
+            frameNow.mipsNs += after.mipsNs - split.mipsNs;
+            frameNow.deliveries += (livePaint->deviceDeliveries() - device) + (livePaint->hostDeliveries() - host);
         }
     }
 
@@ -3373,7 +3427,7 @@ struct SceneViewportRenderer::Implementation {
             && (frame.editCount == sceneStage->getEditCount())
             && (frame.loadEditCount == sceneStage->getLoadEditCount())
             && (frame.previewGeneration == sceneStage->getPreviewGeneration())
-            && (frame.selection == selectionApplied) && !livePatchesOwed;
+            && (frame.selection == selectionApplied) && !livePatchesOwed && !warmOwed;
     }
 
     // Needs stageMutex, after the renders of a frame of this view.
@@ -3417,7 +3471,7 @@ struct SceneViewportRenderer::Implementation {
             && (aovs.editCount == sceneStage->getEditCount()) && (aovs.loadEditCount == sceneStage->getLoadEditCount())
             && (aovs.previewGeneration == sceneStage->getPreviewGeneration())
             && (aovs.drawApplied == drawApplied) && (drawApplied == drawPosted)
-            && !texturesOwed && !livePatchesOwed && !drawFilling && !drawRevealing;
+            && !texturesOwed && !livePatchesOwed && !warmOwed && !drawFilling && !drawRevealing;
     }
 
     // Needs the GL context current.
@@ -6777,6 +6831,42 @@ SceneViewportRenderer::getLiveStamp() const
     return stamp;
 }
 
+std::vector<SceneViewportRenderer::FrameTimes>
+SceneViewportRenderer::getFrameTimes(quint64 fromNs,
+                                     quint64 toNs) const
+{
+    std::vector<FrameTimes> frames;
+    std::lock_guard<std::mutex> lock(_imp->frameTimesMutex);
+    for (const FrameTimes& frame : _imp->frameTimes) {
+        if ((frame.endNs >= fromNs) && (frame.startNs <= toNs)) {
+            frames.push_back(frame);
+        }
+    }
+
+    return frames;
+}
+
+quint64
+SceneViewportRenderer::getLastFrameStartNs() const
+{
+    std::lock_guard<std::mutex> lock(_imp->frameTimesMutex);
+
+    return _imp->frameTimes.empty() ? 0 : _imp->frameTimes.back().startNs;
+}
+
+void
+SceneViewportRenderer::requestLivePaintWarm()
+{
+    _imp->warmDone = false;
+    _imp->warmOwed = true;
+}
+
+bool
+SceneViewportRenderer::isLivePaintWarm() const
+{
+    return _imp->warmDone.load();
+}
+
 quint64
 SceneViewportRenderer::getLiveHostTexelsChanged() const
 {
@@ -6902,7 +6992,7 @@ SceneViewportRenderer::needsStageFrame() const
     return !_imp->engineHeld || (_imp->absorbedEditCount != _imp->stageEditCount) || (_imp->absorbedLoadEditCount != _imp->stageLoadEditCount)
         || (_imp->absorbedParamsKey != Implementation::paramsKey(_imp->currentRenderParams()))
         || (_imp->drawAbsorbed != _imp->drawPosted) || ((_imp->drawRevealing || _imp->drawFilling) && _imp->drawRevealStepDue && !_imp->yieldsToCamera()) || _imp->texturesOwed
-        || _imp->livePatchesOwed || _imp->budgetOwed();
+        || _imp->livePatchesOwed || _imp->warmOwed || _imp->budgetOwed();
 }
 
 void
@@ -7357,6 +7447,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     int passes = 0;
     std::string what;
     bool failed = false;
+    _imp->frameStarting();
     try {
         _imp->applyStormSettings();
         _imp->setCamera(frame.camera, frame.params.enableSceneLights);
@@ -7367,7 +7458,9 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
             } else {
                 StormTextureBudget::sampleFreeVideoMemory();
             }
+            const quint64 executeStart = Implementation::steadyNs();
             _imp->engine->Render(stage->GetPseudoRoot(), frame.params);
+            _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
             converged = _imp->engine->IsConverged();
             // The first render is what puts the stage's lights into Hydra, and so into the filter.
             _imp->refreshLightsHidden();
@@ -7395,6 +7488,7 @@ SceneViewportRenderer::renderBackgroundFrame(unsigned int fbo,
     _imp->noteDrawFilterRendered(passes != 0);
     _imp->paceTextures();
     _imp->texturesOwed = StormTextureBudget::texturesPending(_imp->engineInstanceId);
+    _imp->frameEnded(passes);
     if (passes == 0) {
         return false;
     }
@@ -9328,6 +9422,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         SceneDrawTiming* timing = _imp->drawTiming.get();
         const bool timed = timing && timing->frameStarting(std::chrono::steady_clock::now());
         int passes = 0;
+        _imp->frameStarting();
         for (int i = 0; (i < kMaxRenderPasses) && !converged; ++i) {
             std::string what;
             bool failed = false;
@@ -9338,7 +9433,9 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
                 } else {
                     StormTextureBudget::sampleFreeVideoMemory();
                 }
+                const quint64 executeStart = Implementation::steadyNs();
                 _imp->engine->Render(stage->GetPseudoRoot(), params);
+                _imp->frameNow.executeNs += Implementation::steadyNs() - executeStart;
             } catch (const std::exception& e) {
                 failed = true;
                 what = e.what();
@@ -9369,6 +9466,7 @@ SceneViewportRenderer::renderLocked(unsigned int fbo,
         }
         _imp->paceTextures();
         _imp->texturesOwed = StormTextureBudget::texturesPending(_imp->engineInstanceId);
+        _imp->frameEnded(passes);
         converged = converged && !_imp->texturesOwed && !_imp->drawFilling;
         _imp->noteAovs(converged, width, height, frustum, params);
         if (timed) {
@@ -12852,6 +12950,12 @@ struct SceneViewport::Implementation {
     int prepareTool = -1;
     SceneRaster::ExplicitCamera prepareCamera;
     QTimer* prepareCameraTimer = nullptr;
+    // Until the prepared scene is shown: the preparation it waits for, whether this view was asked to
+    // warm its live paint for it, and when the view first saw its work done.
+    QTimer* prepareShownTimer = nullptr;
+    quint64 prepareShownGeneration = 0;
+    bool prepareWarmAsked = false;
+    quint64 prepareDoneSeenNs = 0;
     QPointF cursorPos;
     bool cursorInside = false;
     double bakeFraction = 0.;
@@ -14459,8 +14563,12 @@ SceneViewport::SceneViewport(QWidget* parent)
         camera.nearClip = pose.nearClip;
         camera.farClip = pose.farClip;
         _imp->prepareCamera = camera;
-        effect->requestPaintPrepare(camera, _imp->frame, ViewIdx(0), true);
+        effect->requestPaintPrepare(camera, _imp->frame, ViewIdx(0), true, true);
+        _imp->prepareShownTimer->start();
     });
+    _imp->prepareShownTimer = new QTimer(this);
+    _imp->prepareShownTimer->setInterval(16);
+    QObject::connect(_imp->prepareShownTimer, &QTimer::timeout, this, [this]() { checkPaintPrepareShown(); });
     _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
     QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
         Implementation::PaintJob job = _imp->paintJobWatcher->result();
@@ -15298,6 +15406,37 @@ SceneViewport::publishStrokePhases()
             setProperty(arrivalNames[outcome], timing.begun ? QVariant::fromValue<qulonglong>(timing.arrivals[outcome]) : QVariant());
         }
     }
+    // The frames from the press to the first frame showing the stroke's paint, relative to the press.
+    QVariantList penDownFrames;
+    if (timing.begun) {
+        const auto toNs = [](Clock::time_point at) {
+            return (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
+        };
+        const quint64 fromNs = toNs(timing.strokePressAt);
+        const quint64 untilNs = toNs(timing.haveFirstFrame ? timing.firstPatchFrame : (timing.penUp ? timing.penUpAt : Clock::now()));
+        const auto relative = [fromNs](quint64 ns) {
+            return QVariant((static_cast<double>(ns) - static_cast<double>(fromNs)) / 1e6);
+        };
+        for (const SceneViewportRenderer::FrameTimes& frame : _imp->renderer.getFrameTimes(fromNs, untilNs)) {
+            QVariantMap entry;
+            entry[QString::fromUtf8("startMs")] = relative(frame.startNs);
+            entry[QString::fromUtf8("endMs")] = relative(frame.endNs);
+            entry[QString::fromUtf8("passes")] = frame.passes;
+            entry[QString::fromUtf8("streamBytes")] = QVariant::fromValue<qulonglong>(frame.streamBytes);
+            entry[QString::fromUtf8("streamMs")] = ms(frame.streamNs);
+            entry[QString::fromUtf8("deliveries")] = QVariant::fromValue<qulonglong>(frame.deliveries);
+            entry[QString::fromUtf8("consumeMs")] = ms(frame.consumeNs);
+            entry[QString::fromUtf8("chooseMs")] = ms(frame.chooseNs);
+            entry[QString::fromUtf8("importMs")] = ms(frame.importNs);
+            entry[QString::fromUtf8("waitMs")] = ms(frame.waitNs);
+            entry[QString::fromUtf8("writeMs")] = ms(frame.writeNs);
+            entry[QString::fromUtf8("mipsMs")] = ms(frame.mipsNs);
+            entry[QString::fromUtf8("warmMs")] = ms(frame.warmNs);
+            entry[QString::fromUtf8("executeMs")] = ms(frame.executeNs);
+            penDownFrames.push_back(entry);
+        }
+    }
+    setProperty("natronPenDownFrames", timing.begun ? QVariant(penDownFrames) : QVariant());
     setProperty("natronPenDownPressToHandlerMs", pressToHandler);
     setProperty("natronPenDownHandlerReturnedMs", handlerReturned);
     setProperty("natronPenUpSyncShownHoldMs", syncShownHold);
@@ -21683,6 +21822,7 @@ SceneViewport::maybePreparePaint()
         _imp->prepareNode.reset();
         _imp->prepareTool = -1;
         _imp->prepareCameraTimer->stop();
+        _imp->prepareShownTimer->stop();
     }
     if (!brush || !_imp->cursorInside || _imp->painting || (effect->getPaintModel() != TexturePaintBase::ePaintModelDirect)) {
         return;
@@ -21710,7 +21850,65 @@ SceneViewport::maybePreparePaint()
     _imp->prepareNode = node;
     _imp->prepareTool = tool;
     _imp->prepareCamera = camera;
-    effect->requestPaintPrepare(camera, _imp->frame, ViewIdx(0));
+    effect->requestPaintPrepare(camera, _imp->frame, ViewIdx(0), false, true);
+    _imp->prepareShownTimer->start();
+}
+
+void
+SceneViewport::checkPaintPrepareShown()
+{
+    const NodePtr node = _imp->prepareNode.lock();
+    TexturePaintBase* effect = node ? dynamic_cast<TexturePaintBase*>(node->getEffectInstance().get()) : nullptr;
+    if (!effect || effect->isPaintPrepared()) {
+        _imp->prepareShownTimer->stop();
+
+        return;
+    }
+    const quint64 generation = effect->getPaintPrepareGeneration();
+    if (generation != _imp->prepareShownGeneration) {
+        _imp->prepareShownGeneration = generation;
+        _imp->prepareWarmAsked = false;
+        _imp->prepareDoneSeenNs = 0;
+    }
+    if (!effect->isPaintPrepareWorkDone()) {
+        if (!effect->isPaintPrepareActive()) {
+            _imp->prepareShownTimer->stop();
+        }
+
+        return;
+    }
+    // A view that cannot draw has nothing to wait for; the stroke pays what drawing would have.
+    if (!isVisible() || _imp->widgetContextLost) {
+        effect->notePaintPrepareShown(generation);
+        _imp->prepareShownTimer->stop();
+
+        return;
+    }
+    const auto draw = [this]() {
+        if (_imp->usesRenderThread) {
+            startBackgroundFrame();
+        } else {
+            update();
+        }
+    };
+    if (!_imp->prepareWarmAsked) {
+        // The frame this asks for starts after the work was done, so it draws what the work left.
+        _imp->prepareDoneSeenNs = (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        _imp->renderer.requestLivePaintWarm();
+        _imp->prepareWarmAsked = true;
+        draw();
+
+        return;
+    }
+    const bool presented = !_imp->backgroundFrameRunning && !_imp->presentPacer.pending() && !_imp->presentPacer.inFlight();
+    if (!_imp->renderer.isLivePaintWarm() || _imp->renderer.needsBackgroundFrame() || !presented
+        || (_imp->renderer.getLastFrameStartNs() < _imp->prepareDoneSeenNs) || !isSceneSynced() || isOutOfDate()) {
+        draw();
+
+        return;
+    }
+    effect->notePaintPrepareShown(generation);
+    _imp->prepareShownTimer->stop();
 }
 
 void

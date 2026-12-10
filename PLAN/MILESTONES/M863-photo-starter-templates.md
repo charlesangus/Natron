@@ -96,3 +96,4 @@ Deps: M861 - Photo Default Raw Take (the built-in take, `repointBakeWrites`).
   - The scratch project lives in the temp folder, where `parseTakeProjectFile` can't find the image beside it.
   - So `PhotoDevelopPaste` / `pasteDevelop` gain an optional explicit source image, used when the source isn't a take beside its image. A symlink beside the temp file was rejected as fragile.
   - The template entries refresh at startup, when Preferences opens and when the New Take dialog lists them, rather than on every read. That covers every place the list is shown.
+- 2026-12-10 — PR CI 48435440595 green on 185a0d6a5a (1405 tests, none failed); merged into feature/f45-photo-library as 78ffa40963 (#651).

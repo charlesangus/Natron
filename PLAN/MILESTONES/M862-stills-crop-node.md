@@ -83,19 +83,19 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
 
 ## Phase 862.2: The node
 
-- [ ] M862.P2.T1 — StillsCrop node, knobs and render
+- [x] M862.P2.T1 — StillsCrop node, knobs and render
   - files: new `Engine/Nodes/Transform/StillsCrop.h`, `StillsCrop.cpp`, `StillsCrop.reg.inc`, `Engine/Nodes/Transform/docs/StillsCrop.md`, new icon `Gui/Resources/Images/NativeNodes/StillsCrop.png` (and its resource-list entry, as `AutoStraighten.png`); patterns in `Engine/Nodes/Transform/AutoStraighten.h/.cpp` (`AutoStraightenOp` ~118, `computeGeometry` ~1007, the knob page ~600-700) and `Engine/Nodes/Image/FilterKnobs.h`
   - approach: a `StagedImageEffect` with a Resample op in matrix form (`kResamplesOnGpu = true`, `canConcatenate` false since the output is reformatted), pipeline stages as AutoStraighten's (EdgeMode, default black). Create every knob in the table with its exact script name, label, default, range and visibility rules; the geometry knobs are metadata slaves so the format refreshes; the guide knobs are not render-hashed. Output metadata: format and RoD from `StillsCropGeometry`. `resetCrop` and `swapOrientation` are one undo step each. Tooltips and the doc describe each knob in plain terms, name darktable as the source, and never name another application. Record the darktable source in the file header.
   - verify: the node appears in the Transform menu; a Python `app.createNode("StillsCrop")` lists every script name in the table with its default (checked in T2's test); the release build compiles.
   - size: L
 
-- [ ] M862.P2.T2 — CPU and GPU render tests
+- [x] M862.P2.T2 — CPU and GPU render tests
   - files: new `Tests/Native/NativeStillsCrop_Test.cpp`, new `Tests/Native/NativeStillsCropGpu_Test.cpp` (follow `Tests/Native/NativeAutoStraighten_Test.cpp` / `NativeAutoStraightenGpu_Test.cpp`)
   - approach: on a small generated ramp (≤ 256 px): every knob's default by script name; defaults give bit-exact input; margins only give the exact sub-rectangle at (0,0) with the format equal to it; 90° rotation equals the transposed/flipped input; 3:2 on a square source gives a 3:2 format; Auto Crop on at 10° leaves no transparent pixel, off leaves the four corners transparent; render scale 0.5 halves the RoD but not the format; GPU matches CPU within the resampler tolerance AutoStraighten's GPU test uses. Old gtest: `INSTANTIATE_TEST_CASE_P`, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: `--repeat-test NativeStillsCrop:3` and `NativeStillsCropGpu:3`, zero `FAILED` lines.
   - size: M
 
-- [ ] M862.P2.T3 — `setsProjectFormat`
+- [x] M862.P2.T3 — `setsProjectFormat`
   - files: `Engine/Nodes/Transform/StillsCrop.cpp`, `Engine/Project.h` (`setOrAddProjectFormat` ~421), `Tests/Native/NativeStillsCrop_Test.cpp`
   - approach: with the knob on, after a knob change (any reason, so undo and Python count), an input change and project load, compare the output format with the last one set and, if different, call `setOrAddProjectFormat` on the main thread (defer with a queued call when not on it). Turning the knob on applies at once; off does nothing to the project.
   - verify: tests: margins change → project format follows; undoing restores it; knob off → project unchanged; a loaded project with the knob on keeps the project format equal to the crop; zero `FAILED` lines.
@@ -105,13 +105,13 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
 
 ## Phase 862.3: The viewer interact
 
-- [ ] M862.P3.T1 — Frame, handles, rotate, straighten and guides in the viewer
+- [x] M862.P3.T1 — Frame, handles, rotate, straighten and guides in the viewer
   - files: `Engine/Nodes/Transform/StillsCrop.h/.cpp` (overlay overrides `drawOverlay` / `onOverlayPenDown` / `onOverlayPenMotion` / `onOverlayPenUp` / `onOverlayKeyDown`, `Engine/EffectInstance.h` ~4175-4230), patterns in `Engine/Nodes/Color/ToneEqualizer.cpp` and `Engine/Nodes/Filter/Retouch.cpp` (native overlays) and AutoStraighten's tool group (`AutoStraighten.cpp` ~640-660, `setAsToolButton`, `setInViewerContextCanHaveShortcut`)
   - approach: draw per Scope: on the output's edges when the viewer shows this node or downstream, as the rotated frame over the source when it shows an upstream node (decide by walking the viewer's input graph); corner and edge handles, inside-drag moves (margins shift together), outside-drag rotates about the source centre, the aspect enforced on handle drags (Shift keeps the current ratio under Free), X swaps orientation, the W x H (ratio) label while dragging, guides from `StillsCropGeometry` inside the frame with `guidesFlip`. A Straighten tool in a viewer toolbar group draws a line and sets `rotation` on release. Each gesture is one undo step (begin/end changes). Handles keep a constant screen size; nothing is drawn into the image.
   - verify: T2's GUI script.
   - size: L
 
-- [ ] M862.P3.T2 — GUI check of the interact
+- [x] M862.P3.T2 — GUI check of the interact
   - files: new `Tests/gui/m862_stills_crop.py` (follow `Tests/gui/test_auto_straighten.py`, `Tests/gui/m211_retouch.py`, and the overlay-primitive capture in `Tests/gui/m165_overlay_primitives.py`)
   - approach: on a generated landscape image: drag the right edge in → `marginRight` grows and the format shrinks; with 1:1 the dragged box stays square; inside drag moves the box with its size unchanged; outside drag changes `rotation`; the Straighten tool along a line at 4° sets `rotation` to -4 (or 4 per the documented sign); X swaps a 3:2 landscape to portrait; each gesture undoes in one step; the captured overlay primitives include the thirds lines inside the frame and none outside; the viewer's image equals the node's render (no display transform). 2D knobs use `.set(x, y)`. Fits at 1920x1080.
   - verify: `build.sh fast --gui Tests/gui/m862_stills_crop.py`, zero `FAIL` lines in `results.txt`.

@@ -25,3 +25,8 @@
 - 2026-12-10 — **Flake (natron-executor-7):** `Backends/NatronUtilityCancelLatency` in PR #635 CI run 48392043841 (c4a5ed45b8): failed in attempt 1 (279 s) and timed out in attempt 2 (300 s); both passed the job's serial re-run (131 s, 140 s). Already in M835 - Gate Flakes And Weak Checks. `ParticleSolverGpuGraphTest`'s attempt 2 timeout, filed above, also passed the serial re-run (87 s).
 
 - 2026-12-10 — **Flake (natron-executor-7):** `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed (`Tests/Scene/USDRenderMoonRay_Test.cpp:3391`: worst pixel difference 0.0579 against 0.01, at pixel 9,5 — an image difference, not timing) in PR #652 CI run 48456722640 attempt 1 (a8a3c5f848, a CI-script-only change), then passed the job's serial retry. A different case from M857 - MoonRay Deep Abort Timing Flake, same suite.
+
+- 2026-12-10 — **Flakes (natron-executor-7), M862 - Stills Crop Node's remote gate 48458643631 (release, ee710292d0):** all three passed the job's serial retry.
+  - `PhotoFilterPerf.Query100kUnder200ms`: the unfiltered query took 678.3 ms against 500 (`Tests/PhotoFilter_Test.cpp:603`). Recurrence.
+  - `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull`: worst pixel difference 0.0457 against 0.01, at pixel 20,19. Second time today at a different pixel (also PR #652's CI, 0.0579 at 9,5), so the render is not repeatable; likely a real nondeterminism in MoonRay deep fog coverage.
+  - `NatronUtilityRasterPart4`: timed out at 300 s in the parallel run, 106 s alone.

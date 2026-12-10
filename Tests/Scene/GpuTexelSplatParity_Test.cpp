@@ -1898,6 +1898,8 @@ GPU_TEST_F(GpuLiveStrokeParity, TwoStrokesOnOneDeviceCacheMatchTheCpu)
 
 // A Clone stroke whose source was read ahead copies every painted source page from what was read
 // rather than reading it on the host, and lays exactly what the same stroke lays reading them all.
+// The pages a stroke paints, with the gutter's ring of pages around them, are never read as sources,
+// so a short stroke in one corner of the quad clones from the opposite corner, two pages clear of it.
 GPU_TEST_F(GpuLiveStrokeParity, APrefetchedCloneReadsNoSourcePageOnTheHost)
 {
     for (int surface = 0; surface < 2; ++surface) {
@@ -1907,12 +1909,21 @@ GPU_TEST_F(GpuLiveStrokeParity, APrefetchedCloneReadsNoSourcePageOnTheHost)
         c.opacity = 0.5;
         c.source = eSourceBeside;
         SCOPED_TRACE(caseName(c));
-        const Scene scene = quadScene();
+        Scene scene = quadScene();
+        scene.path = { GfVec3d(-0.85, -0.8, 0.), GfVec3d(-0.7, -0.8, 0.) };
+        scene.diameter = 0.2;
         PaintMeshIndex index;
         std::string error;
         ASSERT_TRUE(index.build(scene.targets, scene.occluders, 1, &error)) << error;
         const PaintView view = paintView(scene.camera);
-        const TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        TexelSplat::Stroke stroke = makeStroke(scene, view, c);
+        const GfVec3d sourceOffset(1.4, 1.4, 0.);
+        Point from;
+        Point to;
+        ASSERT_TRUE(view.project(scene.path.front(), &from.x, &from.y));
+        ASSERT_TRUE(view.project(scene.path.front() + sourceOffset, &to.x, &to.y));
+        stroke.sourceTransform[2] = to.x - from.x;
+        stroke.sourceTransform[5] = to.y - from.y;
         TexelSplat::Coverage coverage(index, kTileSize);
 
         std::vector<Texel> laid[2];

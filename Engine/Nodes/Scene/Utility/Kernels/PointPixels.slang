@@ -2,13 +2,14 @@ import UtilityTypes;
 import Surface;
 
 // Draws Pixel points into camera rays' hits: a ray takes the nearest point whose centre lies in its pixel at
-// the ray's time, when it is nearer than the surface the ray already hit. The host bins the points by the
+// the ray's time, when it is nearer than the surface the ray already hit. Additive points leave the hits alone:
+// a ray sums all of them nearer than its surface. The host bins the points by the
 // pixels their centres cross over the shutter, so a ray looks only at its own pixel's candidates.
 
 // KernelPointPixelsParams in UtilityKernels.h mirrors this.
 struct PointPixelsParams
 {
-    // The rays, the screen positions each candidate has, unused, unused.
+    // The rays, the screen positions each candidate has, whether the points are additive, unused.
     uint4 counts;
     // The frame's window: x, y, width, height, in pixels.
     int4 window;
@@ -29,8 +30,12 @@ struct PointPixelsParams
 [[vk::binding(6, 0)]] StructuredBuffer<uint> pixelOffsets;
 [[vk::binding(7, 0)]] StructuredBuffer<uint> pixelCandidates;
 [[vk::binding(8, 0)]] StructuredBuffer<PointPixelsParams> params;
+// Per ray, what additive points add to its colour and alpha; unused otherwise.
+[[vk::binding(9, 0)]] RWStructuredBuffer<float4> additiveColor;
 
 property GeometryTable geometries { get { return GeometryTable(tableAddresses[kTableGeometries]); } }
+property Float4Table colors { get { return Float4Table(tableAddresses[kTableColors]); } }
+property IntTable triangles { get { return IntTable(tableAddresses[kTableTriangles]); } }
 property Float4Table points { get { return Float4Table(tableAddresses[kTablePoints]); } }
 property Float4Table instanceTransforms { get { return Float4Table(tableAddresses[kTableInstanceTransforms]); } }
 property UintTable instanceMotion { get { return UintTable(tableAddresses[kTableInstanceMotion]); } }
@@ -74,6 +79,8 @@ void utilityPointPixels(uint3 id : SV_DispatchThreadID)
     const float tMax = rays[kRayTMax * count + id.x];
     const float time = rays[kRayTime * count + id.x];
     float nearest = hitSurface[kHitT * count + id.x];
+    const bool additive = p.counts.z != 0;
+    float4 sum = float4(0.0);
     bool found = false;
     uint4 best = uint4(0u);
     float3 facing = float3(0.0, 0.0, 1.0);
@@ -88,7 +95,13 @@ void utilityPointPixels(uint3 id : SV_DispatchThreadID)
             const float3 centre = transformRow(float4(pointAt(points, geometry, candidate.z, time).xyz, 1.0), frame.o0, frame.o1, frame.o2, frame.o3).xyz;
             const float t = dot(centre - origin, direction);
 
-            if (t >= tMin && t <= tMax && t < nearest) {
+            const bool visible = t >= tMin && t <= tMax && t < nearest;
+
+            if (visible && additive) {
+                const float4 color = surfaceColor(colors, triangles, geometry, candidate.z, 0.0, 0.0);
+
+                sum += float4(color.xyz * color.w, color.w);
+            } else if (visible) {
                 nearest = t;
                 found = true;
                 best = candidate;
@@ -98,7 +111,9 @@ void utilityPointPixels(uint3 id : SV_DispatchThreadID)
         }
     }
 
-    if (found) {
+    if (additive) {
+        additiveColor[id.x] = sum;
+    } else if (found) {
         const float2 packed = encodePointNormal(facing);
 
         hitSurface[kHitT * count + id.x] = nearest;

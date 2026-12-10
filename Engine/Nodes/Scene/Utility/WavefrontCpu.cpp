@@ -169,6 +169,98 @@ resolveHits(const Tracer& tracer,
     }
 }
 
+/**
+ * @brief Draws the Pixel points of bins into the hits of a tile's camera rays; with additiveColor, four floats a ray,
+ * leaves the hits alone and writes there what the points in front of them add.
+ **/
+void
+drawPointPixels(const WavefrontPointPixels& bins,
+                const WavefrontRect& rect,
+                const KernelShadeBuffers& tables,
+                const float* rays,
+                float* hitSurface,
+                std::uint32_t* hitIds,
+                float* additiveColor)
+{
+    const KernelPointPixelsParams params {
+        { static_cast<std::uint32_t>(rect.width) * static_cast<std::uint32_t>(rect.height), bins.steps, additiveColor ? 1u : 0u, 0u },
+        { bins.window.x, bins.window.y, bins.window.width, bins.window.height },
+        { rect.x, rect.y, rect.width, rect.height },
+    };
+    KernelPointPixelsBuffers buffers;
+
+    buffers.rays = rays;
+    buffers.hitSurface = hitSurface;
+    buffers.hitIds = hitIds;
+    buffers.candidates = bins.candidates.data();
+    buffers.candidateCount = bins.candidates.size() / 4;
+    buffers.screens = bins.screens.data();
+    buffers.screenCount = bins.screens.size() / 2;
+    buffers.pixelOffsets = bins.pixelOffsets.data();
+    buffers.pixelOffsetCount = bins.pixelOffsets.size();
+    buffers.pixelCandidates = bins.pixelCandidates.data();
+    buffers.pixelCandidateCount = bins.pixelCandidates.size();
+    buffers.additiveColor = additiveColor;
+    runPointPixelsKernel(params, tables, buffers);
+}
+
+/**
+ * @brief Adds to color, four floats a ray, the traced additive points between each of count camera rays' starts and
+ * the surface it hit at hitT: display colour times opacity, and opacity in alpha. Returns false when stop ended it.
+ **/
+bool
+sumTracedPoints(const Tracer& tracer,
+                const KernelShadeBuffers& tables,
+                const Tracer::RayBatch& rays,
+                const float* hitT,
+                const std::atomic<bool>& stop,
+                std::vector<float>& color)
+{
+    // Rays between polls of stop; a ray through a dense cloud meets any number of points.
+    const std::size_t batchSize = 64;
+    std::vector<float> tMax(rays.count);
+
+    for (std::size_t ray = 0; ray < rays.count; ++ray) {
+        tMax[ray] = std::min(rays.tMax[ray], hitT[ray]);
+    }
+    for (std::size_t first = 0; first < rays.count; first += batchSize) {
+        if (stop.load(std::memory_order_relaxed)) {
+            return false;
+        }
+
+        Tracer::RayBatch batch;
+
+        batch.originX = rays.originX + first;
+        batch.originY = rays.originY + first;
+        batch.originZ = rays.originZ + first;
+        batch.directionX = rays.directionX + first;
+        batch.directionY = rays.directionY + first;
+        batch.directionZ = rays.directionZ + first;
+        batch.tMin = rays.tMin + first;
+        batch.tMax = tMax.data() + first;
+        batch.time = rays.time + first;
+        batch.count = std::min(batchSize, rays.count - first);
+        tracer.accumulatePoints(batch, [&](std::size_t ray, std::uint32_t geometry, std::uint32_t /*instance*/, std::uint32_t point, float t) {
+            // As the Pixel points' kernel has it, the surface wins a tie.
+            if (geometry >= tables.geometryCount || !(t < hitT[first + ray])) {
+                return;
+            }
+
+            const KernelGeometryRecord& record = tables.geometries[geometry];
+            const bool constant = (record.colorBinding & kKernelColorBindingMask) == static_cast<std::uint32_t>(UtilityScene::eColorBindingConstant);
+            const float* source = tables.colors + 4 * (static_cast<std::size_t>(record.colorOffset) + (constant ? 0 : point));
+            float* sum = color.data() + 4 * (first + ray);
+
+            for (int c = 0; c < 3; ++c) {
+                sum[c] += source[c] * source[3];
+            }
+            sum[3] += source[3];
+        });
+    }
+
+    return true;
+}
+
 // A tile stop ends early never reaches the film. Returns the deepest bounce any of its rays took, and adds the shadow
 // rays it traced to shadowRaysTraced.
 std::uint32_t
@@ -176,6 +268,7 @@ renderTile(const WavefrontFrame& frame,
            const WavefrontRect& rect,
            const Tracer& tracer,
            const WavefrontShadeTables& tables,
+           bool drawsPoints,
            WavefrontFilm& film,
            const std::atomic<bool>& stop,
            std::uint64_t& shadowRaysTraced)
@@ -203,27 +296,10 @@ renderTile(const WavefrontFrame& frame,
 
     const KernelShadeBuffers tableBuffers = tables.buffers();
 
-    if (frame.pointPixels && frame.mapping == WavefrontMapping::Camera) {
-        const WavefrontPointPixels& bins = *frame.pointPixels;
-        const KernelPointPixelsParams pointParams {
-            { static_cast<std::uint32_t>(count), bins.steps, 0u, 0u },
-            { bins.window.x, bins.window.y, bins.window.width, bins.window.height },
-            { rect.x, rect.y, rect.width, rect.height },
-        };
-        KernelPointPixelsBuffers pointBuffers;
+    const bool additive = frame.pointBlend == WavefrontPointBlend::Additive;
 
-        pointBuffers.rays = rays.data();
-        pointBuffers.hitSurface = hitSurface.data();
-        pointBuffers.hitIds = hitIds.data();
-        pointBuffers.candidates = bins.candidates.data();
-        pointBuffers.candidateCount = bins.candidates.size() / 4;
-        pointBuffers.screens = bins.screens.data();
-        pointBuffers.screenCount = bins.screens.size() / 2;
-        pointBuffers.pixelOffsets = bins.pixelOffsets.data();
-        pointBuffers.pixelOffsetCount = bins.pixelOffsets.size();
-        pointBuffers.pixelCandidates = bins.pixelCandidates.data();
-        pointBuffers.pixelCandidateCount = bins.pixelCandidates.size();
-        runPointPixelsKernel(pointParams, tableBuffers, pointBuffers);
+    if (frame.pointPixels && frame.mapping == WavefrontMapping::Camera && !additive) {
+        drawPointPixels(*frame.pointPixels, rect, tableBuffers, rays.data(), hitSurface.data(), hitIds.data(), nullptr);
     }
     KernelShadeBuffers buffers = tableBuffers;
     KernelShadeParams params = makeShadeParams(frame, static_cast<std::uint32_t>(count));
@@ -254,6 +330,19 @@ renderTile(const WavefrontFrame& frame,
         primary.hitIds = hitIds.data();
         if (!resolveHits(tracer, tableBuffers, resolveParams, primary, count, frame.maxCutouts, stop)) {
             return 0;
+        }
+    }
+
+    std::vector<float> additiveColor;
+
+    if (additive && drawsPoints && wanted.has(UtilityAov::Color) && !deep && frame.mapping != WavefrontMapping::UvUnwrap) {
+        additiveColor.assign(count * 4, 0.f);
+        if (frame.pointShape != WavefrontPointShape::Pixel) {
+            if (!sumTracedPoints(tracer, tableBuffers, rayBatchOf(rays.data(), count), hits.t, stop, additiveColor)) {
+                return 0;
+            }
+        } else if (frame.pointPixels && frame.mapping == WavefrontMapping::Camera) {
+            drawPointPixels(*frame.pointPixels, rect, tableBuffers, rays.data(), hitSurface.data(), hitIds.data(), additiveColor.data());
         }
     }
 
@@ -503,6 +592,7 @@ renderTile(const WavefrontFrame& frame,
     if (lightGroups > 0) {
         tile.lightGroups = aovOut.data() + wavefrontLightGroupOffset(dataAovs, 0, count);
     }
+    tile.additiveColor = additiveColor.empty() ? nullptr : additiveColor.data();
     tile.background = wavefrontShowsBackground(frame, tables);
     film.writeTile(tile);
 
@@ -533,13 +623,14 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
     }
 
     const std::vector<WavefrontRect> tiles = splitIntoTiles(frame.window);
+    const bool drawsPoints = UtilityScene::hasPoints(snapshot);
 
     resetTraceCounts();
     parallelForOnGlobalPool(static_cast<int>(tiles.size()), threads, [&](int index) {
         if (!stop.load(std::memory_order_relaxed)) {
             std::uint64_t shadowRays = 0;
 
-            noteBounceTraced(renderTile(frame, tiles[index], *_tracer, _shadeTables, film, stop, shadowRays));
+            noteBounceTraced(renderTile(frame, tiles[index], *_tracer, _shadeTables, drawsPoints, film, stop, shadowRays));
             noteShadowRaysTraced(shadowRays);
         }
     });

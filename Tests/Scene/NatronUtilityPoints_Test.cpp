@@ -53,6 +53,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -890,4 +891,299 @@ TEST(NatronUtilityPointsPixel, AMovingPixelPointSmearsAlongItsPathOverTheShutter
     }
     EXPECT_EQ(0.f, line[6]);
     EXPECT_EQ(0.f, line[14]);
+}
+
+TEST(NatronUtilityPointsTracer, AccumulatingVisitsEveryPointOfARayOnceInPointOrder)
+{
+    UtilityScene scene;
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/Dots"), 1);
+
+    scene.setPointTopology(id, VtVec3fArray { GfVec3f(0.f), GfVec3f(0.f, 0.f, -2.f), GfVec3f(0.f, 0.f, 2.f) }, UtilityScene::eColorBindingVertex,
+                           VtFloatArray { 1.f, 1.f, 0.5f });
+    scene.setInstances(id, { GfMatrix4d(1.) });
+
+    EmbreeTracer tracer;
+
+    tracer.setPointMode(Tracer::PointShape::Sphere, true);
+    ASSERT_TRUE(tracer.update(scene.snapshot(), 1));
+
+    // More rays than one packet, each ending between the first two points, whose far sides it also crosses.
+    const std::size_t count = 20;
+    const std::vector<float> zero(count, 0.f), originZ(count, 5.f), directionZ(count, -1.f), tMax(count, 5.5f);
+    Tracer::RayBatch batch;
+
+    batch.originX = zero.data();
+    batch.originY = zero.data();
+    batch.originZ = originZ.data();
+    batch.directionX = zero.data();
+    batch.directionY = zero.data();
+    batch.directionZ = directionZ.data();
+    batch.tMin = zero.data();
+    batch.tMax = tMax.data();
+    batch.time = zero.data();
+    batch.count = count;
+
+    std::vector<std::size_t> rays;
+    std::vector<std::uint32_t> points;
+    std::vector<float> distances;
+
+    tracer.accumulatePoints(batch, [&](std::size_t ray, std::uint32_t /*geometry*/, std::uint32_t /*instance*/, std::uint32_t point, float t) {
+        rays.push_back(ray);
+        points.push_back(point);
+        distances.push_back(t);
+    });
+
+    ASSERT_EQ(2 * count, points.size());
+    for (std::size_t r = 0; r < count; ++r) {
+        EXPECT_EQ(r, rays[2 * r]);
+        EXPECT_EQ(r, rays[2 * r + 1]);
+        EXPECT_EQ(0u, points[2 * r]);
+        EXPECT_EQ(2u, points[2 * r + 1]);
+        EXPECT_NEAR(4.f, distances[2 * r], kTracerTolerance);
+        EXPECT_NEAR(2.5f, distances[2 * r + 1], kTracerTolerance);
+    }
+}
+
+namespace {
+
+// Two points 6 wide, the second to the right of the first and behind it: pixel 5 is in the first alone, 8 in
+// both and 11 in the second alone.
+const char* const kOverlappingPoints = R"(#usda 1.0
+def Points "Dots" {
+    point3f[] points = [(-1, 0, 0), (2, 0, -1)]
+    float[] widths = [6, 6] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(0.5, 0.25, 0.125), (0.25, 0.5, 1)] (interpolation = "vertex")
+    float[] primvars:displayOpacity = [0.75, 0.5] (interpolation = "vertex")
+}
+)";
+
+const GfVec4f kFirstAdds(0.375f, 0.1875f, 0.09375f, 0.75f);
+const GfVec4f kSecondAdds(0.125f, 0.25f, 0.5f, 0.5f);
+
+// A quad over the whole window at z = -5, behind the points.
+const char* const kWallBehind = R"(
+def Mesh "Wall" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    point3f[] points = [(-8, -8, -5), (8, -8, -5), (8, 8, -5), (-8, 8, -5)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    color3f[] primvars:displayColor = [(0.0625, 0.125, 0.25)] (interpolation = "constant")
+    rel material:binding = </EmitDisplayColor>
+}
+)";
+
+const GfVec4f kWallColor(0.0625f, 0.125f, 0.25f, 1.f);
+
+void
+setAdditive(PointsRender& render,
+            const char* shape)
+{
+    render.setSetting(kUtilitySettingPointShape, shape);
+    render.setSetting(kUtilitySettingPointBlend, kUtilityPointBlendAdditive);
+}
+
+// The colour of pixel (8, 8) with nothing in the stage but kColumnInFront.
+GfVec4f
+columnColor()
+{
+    PointsRender render(std::string("#usda 1.0\n") + kColumnInFront);
+
+    render.render(1.);
+    EXPECT_TRUE(render.coveredAt(8, 8));
+
+    return render.colorAt(8, 8);
+}
+
+double
+sumOf(const std::vector<float>& values)
+{
+    double sum = 0.;
+
+    for (const float value : values) {
+        sum += value;
+    }
+
+    return sum;
+}
+
+float
+largestOf(const std::vector<float>& values)
+{
+    float largest = 0.f;
+
+    for (const float value : values) {
+        largest = std::max(largest, value);
+    }
+
+    return largest;
+}
+
+} // anon namespace
+
+TEST(NatronUtilityPointsAdditive, OverlappingPointsSumUnlitWithTheirAlphaUnclamped)
+{
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+
+        PointsRender render(kOverlappingPoints);
+
+        setAdditive(render, shape);
+        render.render(1.);
+
+        expectColor(kFirstAdds, render.colorAt(5, 8));
+        expectColor(kFirstAdds + kSecondAdds, render.colorAt(8, 8));
+        expectColor(kSecondAdds, render.colorAt(11, 8));
+        expectColor(GfVec4f(0.f), render.colorAt(1, 8));
+        EXPECT_FALSE(render.coveredAt(8, 8));
+        EXPECT_EQ(-1, render.primIdAt(8, 8));
+    }
+}
+
+TEST(NatronUtilityPointsAdditive, ThePointsIgnoreTheirMaterial)
+{
+    PointsRender render(std::string(kTwoShadedPoints) + R"(
+def Material "EmitDisplayColor" {
+    token outputs:surface.connect = </EmitDisplayColor/Surface.outputs:surface>
+    def Shader "Surface" {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:emissiveColor = (7, 7, 7)
+        token outputs:surface
+    }
+}
+)");
+
+    setAdditive(render, kUtilityPointShapeDisc);
+    render.render(1.);
+
+    expectColor(GfVec4f(1.f, 0.5f, 0.25f, 1.f), render.colorAt(8, 8));
+}
+
+TEST(NatronUtilityPointsAdditive, TheDataAovsShowOnlyTheSurfaceBehindThePoints)
+{
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+
+        PointsRender render(std::string(kOverlappingPoints) + kWallBehind + kEmitDisplayColor);
+
+        setAdditive(render, shape);
+        render.render(1.);
+
+        const int wall = render.primIdAt(1, 8);
+
+        EXPECT_GE(wall, 0);
+        EXPECT_EQ(wall, render.primIdAt(8, 8));
+        EXPECT_NEAR(kCameraZ + 5., render.distanceAt(8, 8), 1e-3);
+        expectShadedNormal(GfVec3f(0.f, 0.f, 1.f), render.normalAt(10, 8));
+        expectColor(kWallColor, render.colorAt(1, 8));
+        expectColor(kWallColor + kFirstAdds + kSecondAdds, render.colorAt(8, 8));
+    }
+}
+
+TEST(NatronUtilityPointsAdditive, ASurfaceInFrontHidesThePoints)
+{
+    const GfVec4f column = columnColor();
+    PointsRender render(std::string(kOverlappingPoints) + kColumnInFront);
+
+    setAdditive(render, kUtilityPointShapeDisc);
+    render.render(1.);
+
+    EXPECT_NEAR(kCameraZ - 1., render.distanceAt(8, 8), 1e-3);
+    expectColor(column, render.colorAt(8, 8));
+    expectColor(kFirstAdds, render.colorAt(5, 8));
+}
+
+TEST(NatronUtilityPointsAdditive, EveryPixelPointInAPixelNearerThanItsSurfaceIsSummed)
+{
+    // Three points in pixel x = 8, the last in front of the column at z = 1.
+    const std::string dots = R"(#usda 1.0
+def Points "Dots" {
+    point3f[] points = [(0.5, 0.5, 0), (0.4, 0.6, -1), (0.6, 0.4, 2)]
+    float[] widths = [0.1] (interpolation = "constant")
+    color3f[] primvars:displayColor = [(1, 0, 0), (0, 1, 0), (0, 0, 1)] (interpolation = "vertex")
+    float[] primvars:displayOpacity = [0.5, 0.75, 1] (interpolation = "vertex")
+}
+)";
+    int row = -1;
+
+    {
+        PointsRender render(dots);
+
+        setAdditive(render, kUtilityPointShapePixel);
+        render.render(1.);
+
+        const std::vector<float> alpha = alphas(render);
+
+        for (int y = 0; y < kSize; ++y) {
+            if (alpha[static_cast<std::size_t>(y) * kSize + 8] > 0.f) {
+                EXPECT_EQ(-1, row);
+                row = y;
+            }
+        }
+        ASSERT_GE(row, 0);
+        EXPECT_NEAR(2.25, sumOf(alpha), 1e-4);
+        expectColor(GfVec4f(0.5f, 0.75f, 1.f, 2.25f), render.colorAt(8, row));
+        EXPECT_FALSE(render.coveredAt(8, row));
+        EXPECT_EQ(-1, render.primIdAt(8, row));
+    }
+
+    const GfVec4f column = columnColor();
+    PointsRender render(dots + kColumnInFront);
+
+    setAdditive(render, kUtilityPointShapePixel);
+    render.render(1.);
+
+    expectColor(column + GfVec4f(0.f, 0.f, 1.f, 1.f), render.colorAt(8, row));
+    EXPECT_NEAR(kCameraZ - 1., render.distanceAt(8, row), 1e-3);
+}
+
+TEST(NatronUtilityPointsAdditive, MotionSpreadsAPointWithoutChangingItsTotal)
+{
+    // 96 units a second at 24 frames a second: 4 pixels over the shutter.
+    const std::string dot = pointsStage("    point3f[] points.timeSamples = { 1: [(-1.5, 0.5, 0)] }\n"
+                                        "    vector3f[] velocities.timeSamples = { 1: [(96, 0, 0)] }\n"
+                                        "    float[] widths = [2] (interpolation = \"constant\")\n"
+                                        "    float[] primvars:displayOpacity = [0.5] (interpolation = \"constant\")\n");
+
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere, kUtilityPointShapePixel }) {
+        SCOPED_TRACE(shape);
+
+        std::vector<float> still;
+        std::vector<float> moving;
+
+        {
+            PointsRender render(dot);
+
+            setAdditive(render, shape);
+            render.setSetting(kUtilitySettingPixelSamples, 32);
+            render.render(1.);
+            still = alphas(render);
+        }
+        {
+            PointsRender render(dot, GfVec2d(0., 1.));
+
+            setAdditive(render, shape);
+            render.setSetting(kUtilitySettingPixelSamples, 32);
+            render.render(1.);
+            moving = alphas(render);
+        }
+
+        const double total = sumOf(still);
+
+        EXPECT_GT(total, 0.);
+        EXPECT_NEAR(total, sumOf(moving), 0.05 * total);
+        EXPECT_LT(largestOf(moving), 0.75f * largestOf(still));
+    }
+}
+
+TEST(NatronUtilityPointsAdditive, SwitchingTheBlendRedrawsAFinishedFrame)
+{
+    PointsRender render(kOverlappingPoints);
+
+    render.setSetting(kUtilitySettingPointShape, kUtilityPointShapeDisc);
+    render.render(1.);
+    EXPECT_TRUE(render.coveredAt(8, 8));
+
+    setAdditive(render, kUtilityPointShapeDisc);
+    render.render(1.);
+    EXPECT_FALSE(render.coveredAt(8, 8));
+    expectColor(kFirstAdds + kSecondAdds, render.colorAt(8, 8));
 }

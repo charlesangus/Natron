@@ -144,7 +144,8 @@ public:
         Pixel,
     };
 
-    // Called for each point a ray of accumulatePoints() passes through, once per point.
+    // Called for each point a ray of accumulatePoints() passes through, once per point, with the nearest t it meets
+    // the point at.
     typedef std::function<void(std::size_t ray, std::uint32_t geometry, std::uint32_t instance, std::uint32_t point, float t)> PointVisitor;
 
     virtual ~Tracer() { }
@@ -192,8 +193,9 @@ public:
     }
 
     /**
-     * @brief Calls visit for every additive point each ray passes through between its tMin and tMax, in no
-     * particular order, from the calling thread. Nothing when the last setPointMode() was not additive, or
+     * @brief Calls visit for every additive point each ray passes through between its tMin and tMax, from
+     * the calling thread, in the order of the rays and, along each, of the instances and points, so that a sum
+     * over the visits does not depend on the acceleration structure. Nothing when the last setPointMode() was not additive, or
      * the tracer draws no points.
      **/
     virtual void accumulatePoints(const RayBatch& /*rays*/,

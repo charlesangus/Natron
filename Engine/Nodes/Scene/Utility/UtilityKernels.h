@@ -638,7 +638,7 @@ struct KernelShadeBuffers {
 
 // Mirrors PointPixelsParams in Kernels/PointPixels.slang.
 struct KernelPointPixelsParams {
-    // The rays, the screen positions each candidate has, unused, unused.
+    // The rays, the screen positions each candidate has, whether the points are additive, unused.
     std::uint32_t counts[4];
     // The frame's window: x, y, width, height.
     std::int32_t window[4];
@@ -659,6 +659,7 @@ struct KernelPointPixelsBuffers {
     std::size_t pixelOffsetCount = 0;
     const std::uint32_t* pixelCandidates = nullptr;
     std::size_t pixelCandidateCount = 0;
+    float* additiveColor = nullptr; // four per ray, for additive points alone
 };
 
 // The per-batch buffers ResolveHits reads and writes besides the scene's tables, count rays each.

@@ -2125,7 +2125,8 @@ UtilityRenderBuffer::addSample(unsigned int x,
                                const float* components,
                                std::size_t count,
                                float weight,
-                               bool filtered)
+                               bool filtered,
+                               const float* added)
 {
     if (x >= _width || y >= _height || _sampleWeights.empty()) {
         return;
@@ -2159,7 +2160,9 @@ UtilityRenderBuffer::addSample(unsigned int x,
 
     weights = total;
     for (std::size_t c = 0; c < componentCount; ++c) {
-        sums[c] += weight * (c < sampled ? sample[c] : _clearComponents[c]);
+        const float value = c < sampled ? sample[c] : _clearComponents[c];
+
+        sums[c] += weight * (added && c < count ? value + added[c] : value);
     }
     if (total <= 0.f) {
         return;

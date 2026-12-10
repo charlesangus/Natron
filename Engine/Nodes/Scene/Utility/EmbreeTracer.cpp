@@ -30,7 +30,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
-#include <unordered_set>
+#include <tuple>
 #include <vector>
 
 #include <embree4/rtcore.h>
@@ -480,14 +480,19 @@ struct Placement {
     std::vector<UtilityScene::Decomposition> steps;
 };
 
+// A point a lane of a packet passes through.
+struct PointCrossing {
+    unsigned int lane;
+    std::uint32_t instance;
+    std::uint32_t point;
+    float t;
+};
+
 // The context of an accumulatePoints() query. Every hit is rejected so that traversal goes on to the next, and a
-// sphere's far side is then offered too, so each packet lane keeps the points it was handed to count each once.
+// sphere's far side is then offered too, so a point may be among the crossings more than once.
 struct AccumulateContext {
     RTCRayQueryContext context;
-    std::size_t start;
-    const std::vector<std::uint32_t>* instanceGeometry;
-    const Tracer::PointVisitor* visit;
-    std::unordered_set<std::uint64_t>* seen;
+    std::vector<PointCrossing>* crossings;
 };
 
 void
@@ -506,12 +511,10 @@ accumulateHits(const RTCFilterFunctionNArguments* args)
         const unsigned int chunk = RTCHitN_geomID(args->hit, args->N, i);
         const unsigned int point = RTCHitN_primID(args->hit, args->N, i);
 
-        const std::uint32_t index = static_cast<std::uint32_t>(chunk * kTrianglesPerChunk + point);
-
-        if (lane >= kPacketSize || instance == RTC_INVALID_GEOMETRY_ID || !context->seen[lane].insert((std::uint64_t(instance) << 32) | index).second) {
+        if (lane >= kPacketSize || instance == RTC_INVALID_GEOMETRY_ID) {
             continue;
         }
-        (*context->visit)(context->start + lane, (*context->instanceGeometry)[instance], instance, index, RTCRayN_tfar(args->ray, args->N, i));
+        context->crossings->push_back(PointCrossing { lane, instance, static_cast<std::uint32_t>(chunk * kTrianglesPerChunk + point), RTCRayN_tfar(args->ray, args->N, i) });
     }
 }
 
@@ -986,6 +989,7 @@ EmbreeTracer::accumulatePoints(const RayBatch& rays,
     }
 
     const ScopedFlushDenormals flush;
+    std::vector<PointCrossing> crossings;
 
     for (std::size_t start = 0; start < rays.count; start += kPacketSize) {
         const std::size_t count = std::min(kPacketSize, rays.count - start);
@@ -993,7 +997,6 @@ EmbreeTracer::accumulatePoints(const RayBatch& rays,
         RTCRayHit16 packet;
         AccumulateContext context;
         RTCIntersectArguments arguments;
-        std::unordered_set<std::uint64_t> seen[kPacketSize];
 
         fillRays(rays, start, count, valid, packet.ray);
         for (std::size_t i = 0; i < kPacketSize; ++i) {
@@ -1002,15 +1005,24 @@ EmbreeTracer::accumulatePoints(const RayBatch& rays,
             packet.hit.instID[0][i] = RTC_INVALID_GEOMETRY_ID;
         }
         rtcInitRayQueryContext(&context.context);
-        context.start = start;
-        context.instanceGeometry = &imp.instanceGeometry;
-        context.visit = &visit;
-        context.seen = seen;
+        crossings.clear();
+        context.crossings = &crossings;
         rtcInitIntersectArguments(&arguments);
         arguments.flags = static_cast<RTCRayQueryFlags>(arguments.flags | RTC_RAY_QUERY_FLAG_INVOKE_ARGUMENT_FILTER);
         arguments.context = &context.context;
         arguments.filter = accumulateHits;
         rtcIntersect16(valid, imp.additiveScene, &packet, &arguments);
+        std::sort(crossings.begin(), crossings.end(), [](const PointCrossing& a, const PointCrossing& b) {
+            return std::tie(a.lane, a.instance, a.point, a.t) < std::tie(b.lane, b.instance, b.point, b.t);
+        });
+        for (std::size_t i = 0; i < crossings.size(); ++i) {
+            const PointCrossing& crossing = crossings[i];
+
+            if (i > 0 && std::tie(crossing.lane, crossing.instance, crossing.point) == std::tie(crossings[i - 1].lane, crossings[i - 1].instance, crossings[i - 1].point)) {
+                continue;
+            }
+            visit(start + crossing.lane, imp.instanceGeometry[crossing.instance], crossing.instance, crossing.point, crossing.t);
+        }
     }
 }
 

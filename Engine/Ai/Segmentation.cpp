@@ -52,6 +52,10 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <numbers>
 #include <set>
 
 #include <QtCore/QByteArray>
@@ -63,7 +67,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 const int kDefaultInputSize = 1024;
-const int kDefaultPrevMaskSize = 256;
 
 // ImageNet normalisation, which SAM expects outside the graph; SegNext bakes it in.
 const float kImageMean[3] = { 123.675f, 116.28f, 103.53f };
@@ -87,12 +90,95 @@ attributeInt(const ModelConfig& config,
     return (value > 0) ? value : fallback;
 }
 
+std::string
+attributeString(const ModelConfig& config,
+                const char* name,
+                const std::string& fallback)
+{
+    const QJsonDocument document = QJsonDocument::fromJson(QByteArray::fromStdString(config.attributesJson));
+
+    if (!document.isObject()) {
+        return fallback;
+    }
+    const QString value = document.object().value(QString::fromLatin1(name)).toString();
+
+    return value.isEmpty() ? fallback : value.toStdString();
+}
+
+int
+samUserPromptLimit(int slots)
+{
+    return slots - SegmentationPrompts::kSamNotAPointSlots - SegmentationPrompts::kSamRefinementSlots;
+}
+
+int
+checkedSamUserPromptLimit(const ModelConfig& config)
+{
+    const int slots = attributeInt(config, "prompt_points", SegmentationPrompts::kSamDefaultSlots);
+    const int limit = samUserPromptLimit(slots);
+    if (limit < 1) {
+        throw AiError("The model " + config.id + " has " + std::to_string(slots) + " prompt points, too few to segment with.");
+    }
+
+    return limit;
+}
+
+uint32_t
+readLittleEndian32(const std::vector<uint8_t>& bytes,
+                   std::size_t offset)
+{
+    return (uint32_t)bytes[offset] | ((uint32_t)bytes[offset + 1] << 8) | ((uint32_t)bytes[offset + 2] << 16)
+        | ((uint32_t)bytes[offset + 3] << 24);
+}
+
+void
+readFloats(const std::vector<uint8_t>& bytes,
+           std::size_t offset,
+           std::size_t count,
+           std::vector<float>* out)
+{
+    out->resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const uint32_t bits = readLittleEndian32(bytes, offset + i * 4);
+        std::memcpy(&(*out)[i], &bits, sizeof(float));
+    }
+}
+
+// ncnn graphs whose Input layers carry no sizes, as pnnx writes them, report every input fully dynamic.
+bool
+declaresShape(const std::vector<int64_t>& shape)
+{
+    return std::any_of(shape.begin(), shape.end(), [](int64_t dim) { return dim > 0; });
+}
+
 std::shared_ptr<InferenceSession>
 openSession(const std::string& path,
             const AiSessionOptions& options,
-            const std::shared_ptr<const OrtLoader>& loader)
+            const std::shared_ptr<const InferenceBackend>& backend)
 {
-    return loader ? InferenceSession::open(path, options, loader) : InferenceSession::open(path, options);
+    return backend ? InferenceSession::open(path, options, backend) : InferenceSession::open(path, options);
+}
+
+// The decoder is light enough that a GPU costs more than it saves.
+AiSessionOptions
+decoderOptionsFrom(const AiSessionOptions& options)
+{
+    return options.cpuModelOptions();
+}
+
+Segmenter::Graphs
+unroutedGraphs(const std::string& encoderPath,
+               const std::string& decoderPath,
+               const AiSessionOptions& encoderOptions)
+{
+    Segmenter::Graphs graphs;
+
+    graphs.encoderPath = encoderPath;
+    graphs.decoderPath = decoderPath;
+    graphs.encoderOptions = encoderOptions;
+    graphs.decoderOptions = decoderOptionsFrom(encoderOptions);
+
+    return graphs;
 }
 
 inline int
@@ -558,6 +644,174 @@ SegmentationScaling::upsampleMask(const std::vector<float>& mask,
     return out;
 }
 
+/*
+ * Engine/CMakeLists.txt builds this file with -ffp-contract=off: the prompt encodings below must
+ * equal their float32 reference bit for bit, and a fused multiply-add would round differently.
+ */
+
+SamPromptWeights
+SegmentationPrompts::parseSamWeights(const std::vector<uint8_t>& bytes,
+                                     const std::string& source)
+{
+    const std::size_t headerSize = 20;
+
+    if ((bytes.size() < headerSize) || (std::memcmp(bytes.data(), "NPEW", 4) != 0)) {
+        throw AiError(source + " is not a prompt-encoder weights file.");
+    }
+    const uint32_t version = readLittleEndian32(bytes, 4);
+    if (version != 1) {
+        throw AiError(source + " is a prompt-encoder weights file of version " + std::to_string(version) + ", which this build cannot read.");
+    }
+    const uint32_t dim = readLittleEndian32(bytes, 8);
+    const uint32_t freqs = readLittleEndian32(bytes, 12);
+    const uint32_t labels = readLittleEndian32(bytes, 16);
+    const uint32_t maxDim = 1u << 16;
+    if ((dim == 0) || (dim > maxDim) || (freqs == 0) || ((uint64_t)freqs * 2 != dim) || (labels != (uint32_t)kSamLabels)) {
+        throw AiError(source + " has the dimensions embed_dim " + std::to_string(dim) + ", num_freqs " + std::to_string(freqs)
+                      + ", num_labels " + std::to_string(labels) + ", where embed_dim = 2 x num_freqs and "
+                      + std::to_string(kSamLabels) + " labels were expected.");
+    }
+    const std::size_t gaussianCount = (std::size_t)2 * freqs;
+    const std::size_t embeddingsCount = (std::size_t)labels * dim;
+    const std::size_t expected = headerSize + (gaussianCount + embeddingsCount + dim) * 4;
+    if (bytes.size() < expected) {
+        throw AiError(source + " is cut short: " + std::to_string(bytes.size()) + " bytes where " + std::to_string(expected) + " were expected.");
+    }
+    if (bytes.size() > expected) {
+        throw AiError(source + " has " + std::to_string(bytes.size()) + " bytes where " + std::to_string(expected) + " were expected.");
+    }
+
+    SamPromptWeights weights;
+    weights.embedDim = (int)dim;
+    weights.numFrequencies = (int)freqs;
+    weights.numLabels = (int)labels;
+    readFloats(bytes, headerSize, gaussianCount, &weights.gaussian);
+    readFloats(bytes, headerSize + gaussianCount * 4, embeddingsCount, &weights.pointEmbeddings);
+    readFloats(bytes, headerSize + (gaussianCount + embeddingsCount) * 4, dim, &weights.notAPoint);
+
+    return weights;
+} // SegmentationPrompts::parseSamWeights
+
+SamPromptWeights
+SegmentationPrompts::readSamWeights(const std::string& path)
+{
+    std::ifstream in(std::filesystem::path(path), std::ios::binary);
+
+    if (!in) {
+        throw AiError("The prompt-encoder weights file " + path + " is missing or cannot be read: reinstall the model.");
+    }
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.bad()) {
+        throw AiError("The prompt-encoder weights file " + path + " cannot be read.");
+    }
+
+    return parseSamWeights(bytes, path);
+}
+
+void
+SegmentationPrompts::encodeSam(const std::vector<SegmentationPoint>& points,
+                               const SamPromptWeights& weights,
+                               int slots,
+                               int inputSize,
+                               float scale,
+                               Tensor* embeddings,
+                               Tensor* bias)
+{
+    const int dim = weights.embedDim;
+    const int freqs = weights.numFrequencies;
+
+    if ((dim <= 0) || (dim != 2 * freqs) || (weights.gaussian.size() != (std::size_t)2 * freqs)
+        || (weights.pointEmbeddings.size() != (std::size_t)weights.numLabels * dim) || (weights.notAPoint.size() != (std::size_t)dim)) {
+        throw AiError("The SAM prompt-encoder weights are inconsistent.");
+    }
+    if (inputSize <= 0) {
+        throw AiError("The SAM prompt encoder needs a positive input size.");
+    }
+    const std::size_t live = points.size() + kSamNotAPointSlots;
+    if ((slots <= 0) || (live > (std::size_t)slots)) {
+        throw AiError(std::to_string(points.size()) + " prompt points need " + std::to_string(live) + " slots, and the model has "
+                      + std::to_string(std::max(slots, 0)) + ".");
+    }
+
+    *embeddings = Tensor(std::vector<int64_t> { 1, slots, dim });
+    *bias = Tensor(std::vector<int64_t> { 1, slots });
+    float* emb = embeddings->data();
+    float* b = bias->data();
+    for (int s = 0; s < slots; ++s) {
+        std::copy(weights.notAPoint.begin(), weights.notAPoint.end(), emb + (std::size_t)s * dim);
+        b[s] = ((std::size_t)s < live) ? 0.f : kSamPaddingBias;
+    }
+
+    const float twoPi = (float)(2.0 * std::numbers::pi);
+    const float size = (float)inputSize;
+    const float* g0 = weights.gaussian.data();
+    const float* g1 = g0 + freqs;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const SegmentationPoint& p = points[i];
+        if ((p.label < 0) || (p.label >= weights.numLabels)) {
+            throw AiError("The prompt label " + std::to_string(p.label) + " is not one a SAM model knows.");
+        }
+        float ux = p.x * scale + 0.5f;
+        float uy = p.y * scale + 0.5f;
+        ux = 2.f * (ux / size) - 1.f;
+        uy = 2.f * (uy / size) - 1.f;
+        const float* labelEmbedding = weights.pointEmbeddings.data() + (std::size_t)p.label * dim;
+        float* out = emb + i * dim;
+        for (int f = 0; f < freqs; ++f) {
+            const float angle = (ux * g0[f] + uy * g1[f]) * twoPi;
+            out[f] = std::sin(angle) + labelEmbedding[f];
+            out[freqs + f] = std::cos(angle) + labelEmbedding[freqs + f];
+        }
+    }
+} // SegmentationPrompts::encodeSam
+
+Tensor
+SegmentationPrompts::segNextClickMaps(const std::vector<SegmentationPoint>& points,
+                                      int size,
+                                      int radius,
+                                      float scale)
+{
+    if ((size <= 0) || (radius < 0)) {
+        throw AiError("SegNext click maps need a positive size and a non-negative radius.");
+    }
+    Tensor maps(std::vector<int64_t> { 1, 2, size, size });
+    const std::size_t plane = (std::size_t)size * size;
+    const float limit = (float)(radius * radius);
+
+    for (const SegmentationPoint& p : points) {
+        if ((p.label != SegmentationPoint::eLabelPositive) && (p.label != SegmentationPoint::eLabelNegative)) {
+            continue;
+        }
+        float* out = maps.data() + ((p.label == SegmentationPoint::eLabelPositive) ? 0 : plane);
+        const float x = p.x * scale;
+        const float y = p.y * scale;
+        for (int row = 0; row < size; ++row) {
+            const float dy = (float)row - y;
+            const float dy2 = dy * dy;
+            // Rounding is monotonic, so adding dx * dx >= 0 never brings such a row back under the limit.
+            if (!(dy2 <= limit)) {
+                continue;
+            }
+            float* line = out + (std::size_t)row * size;
+            for (int col = 0; col < size; ++col) {
+                const float dx = (float)col - x;
+                const float d2 = dy2 + dx * dx;
+                if (d2 <= limit) {
+                    line[col] = 1.f;
+                }
+            }
+        }
+    }
+
+    return maps;
+} // SegmentationPrompts::segNextClickMaps
+
+std::string
+SegmentationPrompts::tooManyPromptsMessage(int limit)
+{
+    return "This model takes at most " + std::to_string(limit) + " prompt points, a box counting as two: remove a prompt or clear.";
+}
+
 Segmenter::Arch
 Segmenter::archFromConfig(const ModelConfig& config)
 {
@@ -574,33 +828,65 @@ Segmenter::Segmenter(const std::string& encoderPath,
                      const std::string& decoderPath,
                      const ModelConfig& config,
                      const AiSessionOptions& encoderOptions,
-                     const std::shared_ptr<const OrtLoader>& loader)
+                     const std::shared_ptr<const InferenceBackend>& backend)
+    : Segmenter(unroutedGraphs(encoderPath, decoderPath, encoderOptions), config, backend)
+{
+}
+
+Segmenter::Graphs
+Segmenter::route(const AiModelEntry& entry,
+                 const std::vector<std::string>& files)
+{
+    Graphs graphs;
+
+    selectModelFiles(files, &graphs.encoderPath, &graphs.decoderPath);
+    graphs.encoderOptions = AiSessionOptions::forModel(entry, graphs.encoderPath);
+    const AiSessionOptions decoder = AiSessionOptions::forModel(entry, graphs.decoderPath);
+    graphs.decoderOptions = decoderOptionsFrom(decoder);
+    graphs.decoderOnnxPath = decoder.cpuModelPath;
+
+    return graphs;
+}
+
+Segmenter::Segmenter(const Graphs& graphs,
+                     const ModelConfig& config,
+                     const std::shared_ptr<const InferenceBackend>& backend)
     : _arch(archFromConfig(config))
 {
     _inputSize = attributeInt(config, "input_size", kDefaultInputSize);
-    _encoder = openSession(encoderPath, encoderOptions, loader);
+    const std::string& encoderPath = graphs.encoderPath;
+    _encoder = openSession(encoderPath, graphs.encoderOptions, backend);
 
-    // The decoder is light enough that a GPU costs more than it saves, and some decoder graphs
-    // (SegNext's Concat->Reshape) break under ONNX Runtime's graph optimisation.
-    AiSessionOptions decoderOptions;
-    decoderOptions.device = eAiDeviceCpu;
-    decoderOptions.threads = encoderOptions.threads;
-    decoderOptions.optimization = AiGraphOptimization::eDisabled;
-    _decoder = openSession(decoderPath, decoderOptions, loader);
+    std::string decoderPath = graphs.decoderPath;
+    if (isNcnnParamFile(decoderPath) && !isNcnnParamFile(_encoder->modelPath())) {
+        if (graphs.decoderOnnxPath.empty()) {
+            throw AiError("The encoder runs its ONNX counterpart " + _encoder->modelPath() + " for want of a GPU, but the decoder "
+                          + decoderPath + " has no ONNX counterpart installed to run beside it.");
+        }
+        decoderPath = graphs.decoderOnnxPath;
+    }
+    _decoder = openSession(decoderPath, graphs.decoderOptions, backend ? backend : _encoder->backend());
 
     const std::vector<AiTensorInfo>& encOutputs = _encoder->outputs();
     const std::vector<AiTensorInfo>& decInputs = _decoder->inputs();
     const std::vector<AiTensorInfo>& decOutputs = _decoder->outputs();
     const std::size_t nEnc = encOutputs.size();
-    const std::size_t nPrompt = (_arch == Arch::eSam) ? 4 : 3;
+    const bool sam = (_arch == Arch::eSam);
+    const std::size_t nPrompt = sam ? 4 : 2;
     if ((_encoder->inputs().size() != 1) || (nEnc == 0)) {
         throw AiError(encoderPath + " is not a segmentation encoder: it must take one image and return at least one tensor.");
+    }
+    for (const AiTensorInfo& input : decInputs) {
+        if ((input.name == "point_coords") || (input.name == "point_labels")) {
+            throw AiError(decoderPath + " takes point coordinates and labels, which this version of Natron no longer feeds: "
+                                        "reinstall the model to get its decoder with host-encoded prompts.");
+        }
     }
     if (decInputs.size() != nEnc + nPrompt) {
         throw AiError(decoderPath + " takes " + std::to_string(decInputs.size()) + " inputs where its encoder's "
                       + std::to_string(nEnc) + " outputs and " + std::to_string(nPrompt) + " prompt tensors were expected.");
     }
-    if (decOutputs.size() < ((_arch == Arch::eSam) ? 2u : 1u)) {
+    if (decOutputs.size() < (sam ? 2u : 1u)) {
         throw AiError(decoderPath + " has too few outputs for its architecture.");
     }
 
@@ -629,19 +915,49 @@ Segmenter::Segmenter(const std::string& encoderPath,
         used[best] = true;
         _routing.push_back(std::make_pair(encOutputs[best].name, decName));
     }
-    _coordsInput = decInputs[nEnc].name;
-    _labelsInput = decInputs[nEnc + 1].name;
-    _maskInput = decInputs[nEnc + 2].name;
-    if (_arch == Arch::eSam) {
+    const std::size_t maskIndex = nEnc + (sam ? 2 : 1);
+    _maskInput = decInputs[maskIndex].name;
+    if (sam) {
+        const AiTensorInfo& embeddings = decInputs[nEnc];
+        const AiTensorInfo& bias = decInputs[nEnc + 1];
+        _embeddingsInput = embeddings.name;
+        _biasInput = bias.name;
         _hasMaskInput = decInputs[nEnc + 3].name;
+        _promptSlots = attributeInt(config, "prompt_points", SegmentationPrompts::kSamDefaultSlots);
+        _userPromptLimit = checkedSamUserPromptLimit(config);
+        const std::string weightsName = attributeString(config, "prompt_encoder", "prompt_encoder.bin");
+        if (weightsName.empty() || (std::filesystem::path(weightsName).filename() != std::filesystem::path(weightsName))) {
+            throw AiError("The model " + config.id + " names its prompt-encoder weights \"" + weightsName
+                          + "\", which is not a file name beside the decoder.");
+        }
+        _promptWeights = SegmentationPrompts::readSamWeights((std::filesystem::path(decoderPath).parent_path() / weightsName).string());
+        if (declaresShape(embeddings.shape) && ((embeddings.shape.size() != 3) || (embeddings.shape[1] != _promptSlots) || (embeddings.shape[2] != _promptWeights.embedDim))) {
+            throw AiError(decoderPath + " takes " + embeddings.name + " shaped " + Tensor::shapeString(embeddings.shape) + " where [1, "
+                          + std::to_string(_promptSlots) + ", " + std::to_string(_promptWeights.embedDim)
+                          + "] was expected from prompt_points and the prompt-encoder weights.");
+        }
+        if (declaresShape(bias.shape) && ((bias.shape.size() != 2) || (bias.shape[1] != _promptSlots))) {
+            throw AiError(decoderPath + " takes " + bias.name + " shaped " + Tensor::shapeString(bias.shape) + " where [1, "
+                          + std::to_string(_promptSlots) + "] was expected.");
+        }
+    } else {
+        const AiTensorInfo& clickMaps = decInputs[nEnc];
+        _clickMapsInput = clickMaps.name;
+        _clickRadius = attributeInt(config, "click_radius", SegmentationPrompts::kSegNextDefaultClickRadius);
+        const std::vector<int64_t>& shape = clickMaps.shape;
+        if (declaresShape(shape) && ((shape.size() != 4) || (shape[1] != 2) || ((shape[2] > 0) && (shape[2] != _inputSize)) || ((shape[3] > 0) && (shape[3] != _inputSize)))) {
+            throw AiError(decoderPath + " takes " + clickMaps.name + " shaped " + Tensor::shapeString(shape) + " where [1, 2, "
+                          + std::to_string(_inputSize) + ", " + std::to_string(_inputSize) + "] was expected.");
+        }
     }
 
     // The mask feedback grid: what the decoder declares it takes, else what darktable infers.
-    const std::vector<int64_t>& maskShape = decInputs[nEnc + 2].shape;
+    const std::vector<int64_t>& maskShape = decInputs[maskIndex].shape;
     if ((maskShape.size() == 4) && (maskShape[2] > 0)) {
         _prevMaskDim = (int)maskShape[2];
-    } else if (_arch == Arch::eSam) {
-        _prevMaskDim = attributeInt(config, "prev_mask_size", kDefaultPrevMaskSize);
+    } else if (sam) {
+        // SAM's low-resolution mask grid is a quarter of its input size.
+        _prevMaskDim = attributeInt(config, "prev_mask_size", _inputSize / 4);
         if ((decOutputs.size() >= 3) && (decOutputs[2].shape.size() == 4) && (decOutputs[2].shape[2] > 0)) {
             _prevMaskDim = (int)decOutputs[2].shape[2];
         }
@@ -859,10 +1175,55 @@ Segmenter::decode(const std::vector<SegmentationPoint>& points,
     }
     std::vector<SegmentationPoint> all = points;
     appendBoxes(boxes, &all);
+    checkPromptCount(all.size());
 
     std::lock_guard<std::mutex> lock(_mutex);
 
     return decodeLocked(all);
+}
+
+int
+Segmenter::userPromptLimit(const ModelConfig& config)
+{
+    if (archFromConfig(config) != Arch::eSam) {
+        return 0;
+    }
+
+    return checkedSamUserPromptLimit(config);
+}
+
+void
+Segmenter::selectModelFiles(const std::vector<std::string>& files,
+                            std::string* encoderPath,
+                            std::string* decoderPath)
+{
+    encoderPath->clear();
+    decoderPath->clear();
+    for (const std::string& file : files) {
+        const std::filesystem::path path(file);
+        const std::string extension = path.extension().string();
+        if ((extension != ".onnx") && (extension != ".param")) {
+            continue;
+        }
+        const std::string name = path.filename().string();
+        const std::string stem = name.substr(0, name.find('.'));
+        if (stem == "encoder") {
+            *encoderPath = file;
+        } else if (stem == "decoder") {
+            *decoderPath = file;
+        }
+    }
+    if (encoderPath->empty() || decoderPath->empty()) {
+        throw AiError(std::string("The model package lacks its ") + (encoderPath->empty() ? "encoder" : "decoder") + " graph.");
+    }
+}
+
+void
+Segmenter::checkPromptCount(std::size_t count) const
+{
+    if ((_userPromptLimit > 0) && (count > (std::size_t)_userPromptLimit)) {
+        throw AiError(SegmentationPrompts::tooManyPromptsMessage(_userPromptLimit));
+    }
 }
 
 std::vector<float>
@@ -877,25 +1238,18 @@ Segmenter::decodeLocked(const std::vector<SegmentationPoint>& points)
     const Encoding& enc = *_current;
     const bool sam = (_arch == Arch::eSam);
 
-    // SAM's ONNX export wants a padding point (0, 0) labelled -1 after the prompts.
-    const int64_t total = (int64_t)points.size() + (sam ? 1 : 0);
-    Tensor coords(std::vector<int64_t> { 1, total, 2 });
-    Tensor labels(std::vector<int64_t> { 1, total });
-    for (std::size_t i = 0; i < points.size(); ++i) {
-        coords.data()[i * 2] = points[i].x * enc.scale;
-        coords.data()[i * 2 + 1] = points[i].y * enc.scale;
-        labels.data()[i] = (float)points[i].label;
-    }
-    if (sam) {
-        labels.data()[points.size()] = -1.f;
-    }
-
     std::map<std::string, Tensor> inputs;
     for (const std::pair<std::string, std::string>& route : _routing) {
         inputs[route.second] = enc.outputs.at(route.first);
     }
-    inputs[_coordsInput] = std::move(coords);
-    inputs[_labelsInput] = std::move(labels);
+    if (sam) {
+        Tensor embeddings, bias;
+        SegmentationPrompts::encodeSam(points, _promptWeights, _promptSlots, _inputSize, enc.scale, &embeddings, &bias);
+        inputs[_embeddingsInput] = std::move(embeddings);
+        inputs[_biasInput] = std::move(bias);
+    } else {
+        inputs[_clickMapsInput] = SegmentationPrompts::segNextClickMaps(points, _inputSize, _clickRadius, enc.scale);
+    }
     inputs[_maskInput] = Tensor(std::vector<int64_t> { 1, 1, _prevMaskDim, _prevMaskDim }, _prevMask);
     if (sam) {
         inputs[_hasMaskInput] = Tensor(std::vector<int64_t> { 1 }, std::vector<float> { _hasPrevMask ? 1.f : 0.f });
@@ -960,6 +1314,7 @@ Segmenter::segment(const std::vector<SegmentationPoint>& points,
     }
     std::vector<SegmentationPoint> prompts = points;
     appendBoxes(boxes, &prompts);
+    checkPromptCount(prompts.size());
 
     std::lock_guard<std::mutex> lock(_mutex);
     if (!_current) {

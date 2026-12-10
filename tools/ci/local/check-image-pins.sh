@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fails when the Slang or glslang release baked into tools/ci/local/Dockerfile
-# differs from the one its cmake/Fetch*.cmake pins, or the mold release differs
+# Fails when the Slang release baked into tools/ci/local/Dockerfile
+# differs from the one cmake/FetchSlang.cmake pins, or the mold release differs
 # from the one tools/ci/local/measure-link-memory.sh downloads, so the local
 # image and CI never build against different toolchains. Reads files only; no
 # network access.
@@ -38,9 +38,6 @@ check_pin() {
 
 for name in NATRON_SLANG_VERSION NATRON_SLANG_SHA256; do
     check_pin FetchSlang.cmake "$name"
-done
-for name in NATRON_GLSLANG_VERSION NATRON_GLSLANG_SHA256; do
-    check_pin FetchGlslang.cmake "$name"
 done
 
 measure_script="${root}/tools/ci/local/measure-link-memory.sh"

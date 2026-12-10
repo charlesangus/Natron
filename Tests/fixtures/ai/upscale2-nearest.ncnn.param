@@ -1,0 +1,5 @@
+7767517
+3 3
+Input image 0 1 image
+Convolution conv 1 1 image scaled 0=3 1=1 5=1 6=9
+Interp resize 1 1 scaled output 0=1 1=2.0 2=2.0

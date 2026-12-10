@@ -42,6 +42,7 @@
 #include "Engine/Flow/FlowEstimate.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/OCIO/ModelColourspace.h"
 
 #define PLUGINID_NATRON_VECTORGENERATOR "VectorGenerator"
@@ -276,6 +277,10 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
+
     /**
      * @brief On a float motion or confidence plane without a mask, when every frame the render reads
      * is a view the region holds that overlaps the window. A frame the CPU would pad with black, or
@@ -334,9 +339,14 @@ private:
     // The model, colourspace and flow-channels controls follow whether the method is Neural.
     void refreshMethodKnobs();
 
+    // The iteration counts of the model's files, read from config.json once per package.
+    std::vector<int> fileIterations(const std::string& directory,
+                                    const std::vector<std::string>& files);
+
     // The session of the model at path, kept while the path and the Preferences' session options stay the same. Null with message set
     // when it cannot be opened.
     std::shared_ptr<InferenceSession> neuralSession(const std::string& path,
+                                                    const AiModelEntry& entry,
                                                     std::string* message);
 
     KnobChoiceWPtr _method;
@@ -352,12 +362,19 @@ private:
     ModelDownloader* _downloader = nullptr;
     std::unique_ptr<ModelKnob> _model;
     ModelColourspaceKnobs _colourspace;
+    std::mutex _iterationsMutex;
+    std::string _iterationsDirectory;
+    std::vector<std::string> _iterationsFiles;
+    std::vector<int> _fileIterations;
     std::mutex _sessionMutex;
     std::shared_ptr<InferenceSession> _session;
     std::string _sessionPath;
     AiSessionOptions _sessionOptions;
     std::mutex _formatMessageMutex;
     std::string _postedFormatMessage;
+    // An edit keeps the oldest viewer render running, and Neural inference runs for many seconds,
+    // so the renders an edit leaves stale are aborted.
+    LoopEndCooks _cooks { this };
 };
 
 NATRON_NAMESPACE_EXIT

@@ -51,8 +51,9 @@
 
 #include "Global/StrUtils.h"
 
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/AssetGalleryScan.h"
@@ -536,7 +537,7 @@ Settings::setGpuStatus(const std::string& status)
 
 namespace {
 // Indexed by AiDeviceEnum.
-const char* const kAiDeviceIDs[] = { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino" };
+const char* const kAiDeviceIDs[] = { "auto", "cpu", "vulkan" };
 }
 
 void
@@ -547,7 +548,7 @@ Settings::initializeKnobsAi()
 
     _aiEnabled = AppManager::createKnob<KnobBool>(this, tr("AI Enabled"));
     _aiEnabled->setName("aiEnabled");
-    _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, ONNX Runtime is never loaded and the AI "
+    _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, no inference engine is loaded and the AI "
                                   "nodes report that AI is disabled in Preferences."));
     _aiPage->addKnob(_aiEnabled);
 
@@ -556,54 +557,48 @@ Settings::initializeKnobsAi()
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceAuto], tr("Auto").toStdString(),
-                                       tr("The first of CUDA, MIGraphX, ROCm and CPU that ONNX Runtime offers.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(), std::string()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCuda], tr("CUDA").toStdString(),
-                                       tr("NVIDIA GPUs. Needs an ONNX Runtime CUDA build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceMigraphx], tr("MIGraphX").toStdString(),
-                                       tr("AMD GPUs. Needs an ONNX Runtime MIGraphX build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceRocm], tr("ROCm").toStdString(),
-                                       tr("AMD GPUs. Needs an ONNX Runtime ROCm build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceOpenvino], tr("OpenVINO").toStdString(),
-                                       tr("Intel CPUs and GPUs. Needs an ONNX Runtime OpenVINO build.").toStdString()));
+                                       tr("A model that comes in the ncnn format runs with ncnn and Vulkan on the GPU %1 computes "
+                                          "on, unless that is a software device such as lavapipe or GPU compute is off. Every other "
+                                          "model, and every model without such a GPU, runs on the CPU with OpenVINO.")
+                                           .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
+                                           .toStdString()));
+        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(),
+                                       tr("Every model runs on the CPU with OpenVINO.").toStdString()));
+        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceVulkan], tr("Vulkan").toStdString(),
+                                       tr("Any Vulkan GPU, software devices such as lavapipe included. A model in the ncnn format "
+                                          "runs with ncnn on the GPU AI GPU Index counts to; every other model runs on the CPU "
+                                          "with OpenVINO.")
+                                           .toStdString()));
         assert(entries.size() == sizeof(kAiDeviceIDs) / sizeof(kAiDeviceIDs[0]));
         _aiDevice->populateChoices(entries);
     }
-    _aiDevice->setHintToolTip(tr("The ONNX Runtime execution provider the AI nodes run on. A provider the loaded ONNX Runtime "
-                                 "does not offer falls back to the CPU. The NATRON_AI_DEVICE environment variable (auto, cpu, "
-                                 "cuda, migraphx, rocm or openvino) takes precedence over this setting."));
+    _aiDevice->setHintToolTip(tr("The device the AI nodes run on. A model in the ncnn format runs with ncnn and Vulkan when "
+                                 "the choice finds a Vulkan GPU, and in the ONNX format on the CPU with OpenVINO otherwise. A "
+                                 "model that fails to open with Vulkan, or runs out of GPU memory, runs on the CPU with "
+                                 "OpenVINO. The NATRON_AI_DEVICE environment variable (auto, cpu or vulkan) takes precedence "
+                                 "over this setting."));
     _aiPage->addKnob(_aiDevice);
 
     _aiGpuIndex = AppManager::createKnob<KnobInt>(this, tr("AI GPU Index"));
     _aiGpuIndex->setName("aiGpuIndex");
-    _aiGpuIndex->setHintToolTip(tr("The index, as the GPU's own driver counts them, of the GPU the AI nodes run on."));
+    _aiGpuIndex->setHintToolTip(tr("The Vulkan device the AI nodes run on under Vulkan, counting every Vulkan device in the "
+                                   "order of the GPU device menu. Auto ignores it."));
     _aiGpuIndex->setMinimum(0);
     _aiGpuIndex->disableSlider();
     _aiPage->addKnob(_aiGpuIndex);
 
     _aiThreads = AppManager::createKnob<KnobInt>(this, tr("AI Threads"));
     _aiThreads->setName("aiThreads");
-    _aiThreads->setHintToolTip(tr("The number of CPU threads ONNX Runtime uses for each inference on the CPU. 0 lets ONNX Runtime "
+    _aiThreads->setHintToolTip(tr("The number of CPU threads each inference on the CPU uses. 0 lets the inference engine "
                                   "choose."));
     _aiThreads->setMinimum(0);
     _aiThreads->disableSlider();
     _aiPage->addKnob(_aiThreads);
 
-    _aiOrtLibraryPath = AppManager::createKnob<KnobPath>(this, tr("AI ORT Library Path"));
-    _aiOrtLibraryPath->setName("aiOrtLibraryPath");
-    _aiOrtLibraryPath->setMultiPath(false);
-    _aiOrtLibraryPath->setHintToolTip(tr("An ONNX Runtime library to use instead of the one %1 finds itself: the library file, or "
-                                         "the directory of an unpacked ONNX Runtime release. When empty, %1 uses the one installed "
-                                         "in %2, then the one it ships with. A library that has loaded stays in use until %1 is "
-                                         "restarted.")
-                                          .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
-                                          .arg(StandardPaths::writableLocation(StandardPaths::eStandardLocationData) + QString::fromUtf8("/onnxruntime")));
-    _aiPage->addKnob(_aiOrtLibraryPath);
-
     _aiDetectedProviders = AppManager::createKnob<KnobString>(this, tr("AI Detected Providers"));
     _aiDetectedProviders->setName("aiDetectedProviders");
-    _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, or why the AI nodes "
-                                            "cannot run."));
+    _aiDetectedProviders->setHintToolTip(tr("ncnn and the devices it runs on, then OpenVINO and the devices it reports, or why "
+                                            "each cannot run."));
     _aiDetectedProviders->setIsPersistent(false);
     _aiDetectedProviders->setAsLabel();
     _aiPage->addKnob(_aiDetectedProviders);
@@ -618,16 +613,25 @@ Settings::initializeKnobsAi()
 void
 Settings::refreshAiDetectedProviders()
 {
-    const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
     std::string text;
+    std::vector<std::string> lines;
 
-    if (ort->available()) {
-        text = "ONNX Runtime " + ort->versionString() + ": ";
-        for (std::size_t i = 0; i < ort->providers().size(); ++i) {
-            text += (i == 0 ? "" : ", ") + ort->providers()[i];
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::ncnn(), InferenceBackend::openvino() }) {
+        std::string line;
+        if (backend->available()) {
+            line = backend->name() + ": ";
+            const std::vector<std::string> providers = backend->detectedProviders();
+            for (std::size_t i = 0; i < providers.size(); ++i) {
+                line += (i == 0 ? "" : ", ") + providers[i];
+            }
+        } else {
+            line = backend->unavailableReason();
         }
-    } else {
-        text = ort->unavailableReason();
+        // While AI is disabled every backend gives the same reason.
+        if (std::find(lines.begin(), lines.end(), line) == lines.end()) {
+            text += (text.empty() ? "" : "\n") + line;
+            lines.push_back(line);
+        }
     }
     // A Settings knob change invalidates every node's hash, so an unchanged line is not rewritten.
     if (_aiDetectedProviders->getValue() != text) {
@@ -2727,6 +2731,9 @@ Settings::restoreKnobsFromSettings(const std::vector<KnobI*>& knobs)
 
                         if (found >= 0) {
                             isChoice->setValue(found, ViewSpec::all(), j);
+                        } else if (!_restoringSettings && knobs[i]->getIsPersistent()) {
+                            // A stored entry this version no longer offers reads as the default, like one never saved.
+                            knobs[i]->resetToDefaultValueWithoutSecretNessAndEnabledNess(j);
                         }
                     } else {
                         isInt->setValue(settings.value(qDimName).toInt(), ViewSpec::all(), j);
@@ -2914,9 +2921,14 @@ Settings::onKnobValueChanged(KnobI* k,
         QString path = QString::fromUtf8(_diskCachePath->getValue().c_str());
         qputenv(NATRON_DISK_CACHE_PATH_ENV_VAR, path.toUtf8());
         appPTR->refreshDiskCacheLocation();
-    } else if ((k == _aiEnabled.get()) || (k == _aiOrtLibraryPath.get())) {
+    } else if (k == _aiEnabled.get()) {
         if (!_restoringSettings) {
+            InferenceSession::prepareFormatChoice();
             refreshAiDetectedProviders();
+        }
+    } else if ((k == _aiDevice.get()) || (k == _aiGpuIndex.get())) {
+        if (!_restoringSettings) {
+            InferenceSession::prepareFormatChoice();
         }
     } else if (k == _wipeDiskCache.get()) {
         appPTR->wipeAndCreateDiskCacheStructure();
@@ -4332,8 +4344,14 @@ Settings::resolveAiDevice(AiDeviceEnum setting,
             }
         }
     }
+    switch (setting) {
+    case eAiDeviceAuto:
+    case eAiDeviceCpu:
+    case eAiDeviceVulkan:
+        return setting;
+    }
 
-    return setting;
+    return eAiDeviceAuto;
 }
 
 AiDeviceEnum
@@ -4352,12 +4370,6 @@ int
 Settings::getAiThreads() const
 {
     return std::max(0, _aiThreads->getValue());
-}
-
-std::string
-Settings::getAiOrtLibraryPath() const
-{
-    return _aiOrtLibraryPath->getValue();
 }
 
 std::string

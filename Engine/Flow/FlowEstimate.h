@@ -74,7 +74,9 @@ struct FlowEstimateParams {
     float confidenceSigma = 2.f;
     /// Required by eFlowMethodNeural. The frames' values are handed to it as they are: they must
     /// already be in the colour space the model wants. channels does not apply to it, and quality
-    /// sets its iterations (neuralIterationsForQuality()).
+    /// sets its iterations (neuralIterationsForQuality()): the count fed to a model that takes one,
+    /// or, for a fixed-count model, the count its session must have been opened for
+    /// (opticalFlowModelFile()).
     std::shared_ptr<const FlowNeuralModel> neural;
 };
 

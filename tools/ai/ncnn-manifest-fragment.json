@@ -1,0 +1,67 @@
+{
+  "models": [
+    {
+      "id": "denoise-nind-ncnn",
+      "sourceId": "denoise-nind",
+      "task": "denoise",
+      "name": "NIND UNet",
+      "package": "denoise-nind.ncnn",
+      "files": [
+        "model.ncnn.param",
+        "model.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/denoise-nind.ncnn.dtmodel",
+      "sha256": "7e8ec331ec94f8b9b39da212d6b908c8ac48fb9a2be7ddb59e41227e1e63ee59",
+      "size": 55015864,
+      "weightsLicence": "GPL-3.0",
+      "trainingDataLicence": "CC BY 4.0 / CC0 (per-image, Wikimedia Commons)",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/denoise-nind/README.md",
+      "default": true,
+      "fp16": false,
+      "fp16Storage": false
+    },
+    {
+      "id": "rawdenoise-nind-bayer-ncnn",
+      "sourceId": "rawdenoise-nind-bayer",
+      "task": "denoise-raw-bayer",
+      "name": "RawNIND UtNet2 Bayer",
+      "package": "rawdenoise-nind.ncnn",
+      "files": [
+        "model_bayer.ncnn.param",
+        "model_bayer.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/rawdenoise-nind.ncnn.dtmodel",
+      "sha256": "3f5187a32d9bfc26ab86010a2f777e3f83df061453784a4f42b6269af381ce8c",
+      "size": 57694738,
+      "weightsLicence": "GPL-3.0",
+      "trainingDataLicence": "CC BY 4.0 / CC0 (per-image, Wikimedia Commons)",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/rawdenoise-nind/README.md",
+      "default": true,
+      "fp16": false,
+      "fp16Storage": false
+    },
+    {
+      "id": "rawdenoise-nind-linear-ncnn",
+      "sourceId": "rawdenoise-nind-linear",
+      "task": "denoise-linear",
+      "name": "RawNIND UtNet2 Linear",
+      "package": "rawdenoise-nind.ncnn",
+      "files": [
+        "model_linear.ncnn.param",
+        "model_linear.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/rawdenoise-nind.ncnn.dtmodel",
+      "sha256": "3f5187a32d9bfc26ab86010a2f777e3f83df061453784a4f42b6269af381ce8c",
+      "size": 57694738,
+      "weightsLicence": "GPL-3.0",
+      "trainingDataLicence": "CC BY 4.0 / CC0 (per-image, Wikimedia Commons)",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/rawdenoise-nind/README.md",
+      "default": true,
+      "fp16": false,
+      "fp16Storage": false
+    }
+  ]
+}

@@ -27,7 +27,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <set>
 #include <string>
+#include <utility>
+
+#include "Engine/Ai/InferenceBackend.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -202,6 +207,23 @@ runPass(const InferenceSession& session,
     return result;
 }
 
+// Every render of a model too large for its GPU falls back, so the warning is given once per model
+// and device rather than once per frame.
+void
+warnCpuFallbackOnce(const InferenceSession& session,
+                    const std::string& failure)
+{
+    static std::mutex mutex;
+    static std::set<std::pair<std::string, int>> warned;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!warned.emplace(session.modelPath(), (int)session.device()).second) {
+            return;
+        }
+    }
+    InferenceSession::logWarning(failure + "; retrying on the CPU");
+}
+
 } // namespace
 
 std::vector<int>
@@ -247,6 +269,10 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
     }
 
     std::shared_ptr<InferenceSession> current = session;
+    if (std::shared_ptr<InferenceSession> cpu = session->cpuFallback()) {
+        current = cpu;
+        info.cpuFallback = true;
+    }
     for (;;) {
         try {
             Tensor result = runPass(*current, roi, spec, info.tile, pack, abort, finish, &info.tiles);
@@ -271,11 +297,24 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
                 continue;
             }
             if (current->isGpu()) {
-                InferenceSession::logWarning(std::string(e.what()) + "; retrying on the CPU");
-                AiSessionOptions cpu = current->requestedOptions();
-                cpu.device = eAiDeviceCpu;
-                current = InferenceSession::open(current->modelPath(), cpu, current->loader());
+                warnCpuFallbackOnce(*current, e.what());
+                const AiSessionOptions& requested = current->requestedOptions();
+                const std::string cpuPath = requested.cpuModelPath.empty() ? current->modelPath() : requested.cpuModelPath;
+                // The model itself on the CPU keeps the precision it was asked for; only its ONNX
+                // counterpart drops the ncnn-only options.
+                AiSessionOptions cpu = requested.cpuModelOptions();
+                if (requested.cpuModelPath.empty()) {
+                    cpu = requested;
+                    cpu.device = eAiDeviceCpu;
+                }
+                const std::shared_ptr<InferenceSession> gpuSession = current;
+                current = InferenceSession::open(cpuPath, cpu, InferenceBackend::forModel(cpuPath));
+                // Retrying the GPU on every later frame would repeat the failing allocations, which
+                // some ncnn layers do not survive.
+                gpuSession->setCpuFallback(current);
                 info.cpuFallback = true;
+                info.tile = spec.tile;
+                info.halved = false;
                 continue;
             }
             throw;

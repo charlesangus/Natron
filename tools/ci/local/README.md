@@ -38,8 +38,7 @@ This prevents formatting issues from reaching CI, using the same `clang-format==
 `Dockerfile` is `FROM aswf/ci-vfxall:2027-clang21.1`, and that base image
 already ships everything CI's `dnf install` step provides. It adds three
 layers: the Mesa relink (see "Mesa is relinked against the system LLVM"
-below), the Slang toolchain and the glslang source tree (see "Slang and
-glslang layers" below). See the comments at the top of `Dockerfile` for the
+below), the Slang toolchain (see "Slang layer" below). See the comments at the top of `Dockerfile` for the
 full package-by-package breakdown, why this is `ci-vfxall` rather than
 `ci-baseqt`, and the one documented gap (`extra-cmake-modules`, below).
 
@@ -52,7 +51,7 @@ CI publishes the image to GitHub Container Registry as
 `ghcr.io/charlesangus/natron-dev:<content hash>`. The package is public, so
 pulling needs no login. The tag is the first 16 hex characters of a SHA-256
 over `tools/ci/local/Dockerfile`, `cmake/FetchSlang.cmake`,
-`cmake/FetchGlslang.cmake`, `tools/ci/local/install-git-lfs.sh`,
+`tools/ci/local/install-git-lfs.sh`,
 `tools/ci/local/build-cycles.sh` and `tools/ci/local/build-moonray.sh`, the files
 that decide the image's contents, so an unchanged image is published once and
 every checkout with the same files resolves to the same tag.
@@ -147,35 +146,30 @@ MoonRay's plug-ins keep upstream's priority 99. USD defaults to the delegate
 with the lowest priority, so Storm (0) stays the default and MoonRay is only
 used when asked for by id.
 
-### Slang and glslang layers
+### Slang layer
 
-The GPU targets need `slangc` and the glslang sources at configure time. The
-`Dockerfile` bakes both in, at the releases and SHA-256 sums that
-`cmake/FetchSlang.cmake` and `cmake/FetchGlslang.cmake` pin:
+The GPU targets need `slangc` at configure time. The `Dockerfile` bakes it
+in, at the release and SHA-256 sum that `cmake/FetchSlang.cmake` pins:
 
 - `SLANG_ROOT=/opt/slang` holds the Slang release; only `bin/slangc` and
   `include/slang-cpp-prelude.h` are used.
-- `GLSLANG_ROOT=/opt/glslang` holds the glslang source tree, which the
-  Natron build compiles itself.
 
-Both environment variables are set in the image, and the Fetch files use a
-tree that `SLANG_ROOT` / `GLSLANG_ROOT` points at instead of downloading into
-`.natron-deps/`. So a container with no network access can configure the GPU
-targets, and neither the local image nor the CI jobs that run in it download
-anything. Outside the image (a bare host, say) the Fetch files still download
-the pinned releases into `.natron-deps/`, which is gitignored.
+`SLANG_ROOT` is set in the image, and `FetchSlang.cmake` uses the tree it
+points at instead of downloading into `.natron-deps/`. Outside the image (a
+bare host, say) it still downloads the pinned release into `.natron-deps/`,
+which is gitignored. glslang is not part of the image: `fetch-assets.sh`
+builds it into `build/assets/glslang`.
 
-The pins therefore live in two places, each Fetch file and the `Dockerfile`'s
-`ARG NATRON_SLANG_VERSION` / `NATRON_SLANG_SHA256` /
-`NATRON_GLSLANG_VERSION` / `NATRON_GLSLANG_SHA256`. The drift check compares
-them and exits non-zero, naming the variable, when they differ. It reads
+The Slang pin therefore lives in two places, `FetchSlang.cmake` and the
+`Dockerfile`'s `ARG NATRON_SLANG_VERSION` / `NATRON_SLANG_SHA256`. The drift
+check compares them and exits non-zero, naming the variable, when they differ. It reads
 files only and needs no network or Docker:
 
 ```
 tools/ci/local/check-image-pins.sh
 ```
 
-It runs as the "Slang and glslang pins match local image" step of
+It runs as the "Slang pins match local image" step of
 `.github/workflows/checks.yml`, so a PR
 that bumps one side without the other fails. Bump both together; the
 content-hash tag then changes and the next CI run publishes a new image.
@@ -368,8 +362,7 @@ targets (about 30 s cold, a few seconds after that). It refuses while `ninja`
 runs in the container, and fails, naming the header, if a generated header is
 still missing. A GPU-era tree is therefore checked without a prior
 `build.sh` of that tree and without hand-written stub kernel headers. Inside
-the dev image the Slang and glslang trees come from `SLANG_ROOT` and
-`GLSLANG_ROOT`; elsewhere a worktree reuses the main checkout's
+the dev image the Slang tree comes from `SLANG_ROOT`; elsewhere a worktree reuses the main checkout's
 `.natron-deps` instead of downloading a second copy. `NATRON_DEV_CONTAINER`
 picks the container.
 

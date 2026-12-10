@@ -120,13 +120,70 @@ std::vector<float> upsampleMask(const std::vector<float>& mask, int srcWidth, in
 } // namespace SegmentationScaling
 
 /**
+ * @brief The constant half of SAM's prompt encoder, read from a package's prompt-encoder weights
+ * file: little-endian, "NPEW", uint32 version (1), embedDim, numFrequencies, numLabels, then float32
+ * gaussian, pointEmbeddings and notAPoint.
+ **/
+struct SamPromptWeights {
+    int embedDim = 0;
+    int numFrequencies = 0;
+    int numLabels = 0;
+    // The random Fourier matrix, [2][numFrequencies] row-major.
+    std::vector<float> gaussian;
+    // [numLabels][embedDim], one row per SegmentationPoint::Label.
+    std::vector<float> pointEmbeddings;
+    // [embedDim]
+    std::vector<float> notAPoint;
+};
+
+/**
+ * @brief The prompt tensors segmentation decoders take, computed on the host so that the decoders
+ * see a fixed number of prompt slots. Every function throws AiError on bad input.
+ **/
+namespace SegmentationPrompts {
+inline constexpr int kSamDefaultSlots = 32;
+// Live not-a-point slots after the prompts, which the original decoders always saw.
+inline constexpr int kSamNotAPointSlots = 2;
+// What Segmenter::segment() may add to the user's prompts: two peak points and a box.
+inline constexpr int kSamRefinementSlots = 4;
+inline constexpr float kSamPaddingBias = -1e4f;
+inline constexpr int kSamLabels = 4;
+inline constexpr int kSegNextDefaultClickRadius = 5;
+
+SamPromptWeights parseSamWeights(const std::vector<uint8_t>& bytes, const std::string& source);
+SamPromptWeights readSamWeights(const std::string& path);
+
+/**
+ * @brief SAM's sparse_embeddings [1, slots, embedDim] and sparse_bias [1, slots] for points in
+ * encoded-image pixels, which scale maps to the inputSize model input. The points fill the first
+ * slots, then not-a-point slots follow; the points and the next kSamNotAPointSlots are live (bias
+ * 0), the rest padding (bias kSamPaddingBias). Throws when the points do not fit.
+ **/
+void encodeSam(const std::vector<SegmentationPoint>& points,
+               const SamPromptWeights& weights,
+               int slots,
+               int inputSize,
+               float scale,
+               Tensor* embeddings,
+               Tensor* bias);
+
+/**
+ * @brief SegNext's click_maps [1, 2, size, size]: channel 0 is 1 within radius model pixels of a
+ * positive point, channel 1 of a negative one, matching the float32 reference bit for bit.
+ **/
+Tensor segNextClickMaps(const std::vector<SegmentationPoint>& points, int size, int radius, float scale);
+
+// What a SAM model refusing more than limit user prompt slots says.
+std::string tooManyPromptsMessage(int limit);
+} // namespace SegmentationPrompts
+
+/**
  * @brief Click-to-segment with a two-graph model of darktable-ai's "mask" task (SegNext or SAM 2.1):
  * the heavy encoder runs once per image and its outputs are kept, then the light decoder turns each
  * set of prompts into a mask. Ported from darktable's src/common/ai/segmentation.c.
  *
- * The encoder runs on the device Preferences choose, the decoder always on the CPU with graph
- * optimisation disabled, as darktable does. Every method may be called from any thread; calls are
- * serialised.
+ * The encoder runs on the device Preferences choose, the decoder always on the CPU, and on the encoder's engine and in its format. Every
+ * method may be called from any thread; calls are serialised.
  **/
 class Segmenter {
 public:
@@ -140,18 +197,51 @@ public:
     // How many encodings stay cached; past it the least recently used is dropped.
     static constexpr std::size_t kCacheCapacity = 4;
 
+    // The two graphs of a model and the options each opens with.
+    struct Graphs {
+        std::string encoderPath;
+        std::string decoderPath;
+        AiSessionOptions encoderOptions;
+        // The CPU.
+        AiSessionOptions decoderOptions;
+        /**
+         * @brief The decoder's installed ONNX counterpart when decoderPath is an ncnn graph, opened
+         * instead of it when the encoder finds no GPU and runs its own counterpart. Empty otherwise.
+         **/
+        std::string decoderOnnxPath;
+    };
+
     /**
-     * @brief Opens both graphs, the encoder with encoderOptions (usually
-     * AiSessionOptions::fromPreferences()), the decoder on the CPU. config gives the architecture
-     * ("sam2", "sam" or "segnext") and the input_size and prev_mask_size attributes. A null loader
-     * means OrtLoader::process(). Throws AiError when a graph cannot be opened, or does not have the
-     * inputs and outputs of a segmentation decoder, or the architecture is not a segmentation one.
+     * @brief The graphs among files, a model's files in the format InferenceSession::formatFor()
+     * picked for entry, chosen by selectModelFiles(), each with the options
+     * AiSessionOptions::forModel() gives it: the encoder's as the preferences
+     * give them, and for the decoder the CPU. Throws AiError when either graph is missing.
      **/
+    static Graphs route(const AiModelEntry& entry,
+                        const std::vector<std::string>& files);
+
+    /**
+     * @brief Opens both graphs: the encoder with graphs.encoderOptions, then the decoder with
+     * graphs.decoderOptions on the engine the encoder opened on, and from graphs.decoderOnnxPath
+     * when the encoder fell back to its ONNX counterpart, so that both halves run in one format.
+     * config gives the architecture ("sam2", "sam" or "segnext") and the input_size,
+     * prev_mask_size, prompt_points, prompt_encoder (a SAM weights file beside the decoder) and
+     * click_radius attributes. A null backend means InferenceBackend::forModel() for the encoder.
+     * Throws AiError when a graph cannot be opened, or does not have the inputs and outputs of a
+     * segmentation decoder taking host-encoded prompts, or the weights file is missing or
+     * malformed, or the architecture is not a segmentation one, or the encoder fell back to ONNX
+     * and the decoder has no ONNX counterpart.
+     **/
+    Segmenter(const Graphs& graphs,
+              const ModelConfig& config,
+              const std::shared_ptr<const InferenceBackend>& backend = std::shared_ptr<const InferenceBackend>());
+
+    // As above, for a pair of one format with no counterparts, the decoder on the CPU.
     Segmenter(const std::string& encoderPath,
               const std::string& decoderPath,
               const ModelConfig& config,
               const AiSessionOptions& encoderOptions,
-              const std::shared_ptr<const OrtLoader>& loader = std::shared_ptr<const OrtLoader>());
+              const std::shared_ptr<const InferenceBackend>& backend = std::shared_ptr<const InferenceBackend>());
 
     ~Segmenter();
 
@@ -160,6 +250,20 @@ public:
 
     // The architecture config.json names, or throws AiError.
     static Arch archFromConfig(const ModelConfig& config);
+
+    /**
+     * @brief How many prompt slots the user may fill, a box taking two, or 0 for no limit. Throws
+     * AiError for an architecture that is not a segmentation one.
+     **/
+    static int userPromptLimit(const ModelConfig& config);
+
+    /**
+     * @brief The encoder and decoder graphs among a resolved package's files, found by file stem
+     * (encoder.onnx, encoder.ncnn.param) whatever their order. Throws AiError when either is missing.
+     **/
+    static void selectModelFiles(const std::vector<std::string>& files,
+                                 std::string* encoderPath,
+                                 std::string* decoderPath);
 
     Arch arch() const
     {
@@ -175,6 +279,23 @@ public:
     int inputSize() const
     {
         return _inputSize;
+    }
+
+    // The side of the square mask the decoder is fed back.
+    int prevMaskSize() const
+    {
+        return _prevMaskDim;
+    }
+
+    // The sessions the graphs opened as, after any fallback to an ONNX counterpart.
+    const std::shared_ptr<InferenceSession>& encoderSession() const
+    {
+        return _encoder;
+    }
+
+    const std::shared_ptr<InferenceSession>& decoderSession() const
+    {
+        return _decoder;
     }
 
     /**
@@ -202,8 +323,8 @@ public:
     /**
      * @brief One decoder pass over the current encoding. Returns a probability mask, encodedWidth()
      * x encodedHeight(), top row first. The decoder is given the previous pass's mask, so successive
-     * calls refine; resetRefinement() starts afresh. Boxes on a model without box support, or no
-     * current encoding, throw AiError.
+     * calls refine; resetRefinement() starts afresh. Boxes on a model without box support, more
+     * prompts than userPromptLimit(), or no current encoding, throw AiError.
      **/
     std::vector<float> decode(const std::vector<SegmentationPoint>& points,
                               const std::vector<SegmentationBox>& boxes = std::vector<SegmentationBox>());
@@ -213,7 +334,7 @@ public:
      * passes decoder passes, each after the first adding an interior point of the previous mask
      * (and, for SAM, its bounding box), stopping once the mask settles. Areas no positive prompt
      * falls in are cleared, unless none does, when the largest is kept. Starts from a fresh
-     * refinement state.
+     * refinement state. Throws AiError as decode() does.
      **/
     std::vector<float> segment(const std::vector<SegmentationPoint>& points,
                                const std::vector<SegmentationBox>& boxes,
@@ -222,7 +343,7 @@ public:
 
     void resetRefinement();
 
-    // Runs one throwaway decode so that ONNX Runtime's first-run costs land on the calling thread.
+    // Runs one throwaway decode so that the engine's first-run costs land on the calling thread.
     void warmUpDecoder();
 
     // Counters for tests and diagnostics.
@@ -255,6 +376,7 @@ private:
     Tensor preprocess(const uint8_t* rgb8, int width, int height, float* scale) const;
     void makeCurrent(std::list<std::shared_ptr<Encoding>>::iterator it);
     std::vector<float> decodeLocked(const std::vector<SegmentationPoint>& points);
+    void checkPromptCount(std::size_t count) const;
 
     const Arch _arch;
     std::shared_ptr<InferenceSession> _encoder;
@@ -262,9 +384,14 @@ private:
     int _inputSize = 1024;
     // Decoder input name fed by each encoder output name.
     std::vector<std::pair<std::string, std::string>> _routing;
-    // Decoder prompt inputs, in darktable's positional order.
-    std::string _coordsInput, _labelsInput, _maskInput, _hasMaskInput;
+    // Decoder prompt inputs, in positional order: SAM's embeddings and bias, or SegNext's click maps.
+    std::string _embeddingsInput, _biasInput, _clickMapsInput, _maskInput, _hasMaskInput;
     int _prevMaskDim = 256;
+    int _promptSlots = 0;
+    // 0 for no limit.
+    int _userPromptLimit = 0;
+    SamPromptWeights _promptWeights;
+    int _clickRadius = SegmentationPrompts::kSegNextDefaultClickRadius;
 
     mutable std::mutex _mutex;
     // Most recently used first.

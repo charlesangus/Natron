@@ -138,7 +138,7 @@ const char* const kOutOfMemory = "CUDA failure 2: out of memory";
 std::shared_ptr<InferenceSession>
 openCpu(const char* model)
 {
-    return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(), AiTest::loader());
+    return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(), AiTest::openVinoBackend());
 }
 
 class AiTiledInference
@@ -146,7 +146,7 @@ class AiTiledInference
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE(AiTest::loader()->available()) << AiTest::loader()->unavailableReason();
+        ASSERT_TRUE(AiTest::openVinoBackend()->available()) << AiTest::openVinoBackend()->unavailableReason();
     }
 };
 

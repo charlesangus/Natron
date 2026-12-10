@@ -18,14 +18,20 @@
 #   build/assets/lensfun/                  (lensfun, linked statically into
 #                                           Natron itself, with its lens
 #                                           database)
-#   build/assets/onnxruntime/              (the official ONNX Runtime CPU
-#                                           release: headers for the build,
-#                                           the library for the bundle)
+#   build/assets/glslang/                  (glslang 16.6.0, static: the one
+#                                           copy Natron's GPU code and ncnn
+#                                           both link; LICENSE.txt alongside)
+#   build/assets/ncnn/                     (ncnn with its Vulkan backend, linked
+#                                           statically; LICENSE.txt alongside)
+#   build/assets/openvino/                 (OpenVINO, shared: the CPU plugin and
+#                                           the ONNX and IR frontends, linked
+#                                           against the image's oneTBB; LICENSE
+#                                           and third-party notices alongside)
 #
 # A second run does no network or compile work if the plugin bundles already look
 # complete and the plugin stamp matches the pins below, and rawspeed's and
-# lensfun's installs and the ONNX Runtime unpack are complete and their own
-# stamps match their pins.
+# lensfun's, glslang's, ncnn's and OpenVINO's installs are complete and their own stamps match
+# their pins.
 #
 # --- Why the plugins are BUILT here, not downloaded -----------------------
 #
@@ -267,18 +273,32 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 LENSFUN_REPO="https://github.com/lensfun/lensfun.git"
 LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
 
-# ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
-# Linux x64 CPU build), downloaded prebuilt and checked against the sha256
-# below. Natron never links it: Engine/Ai includes onnxruntime_c_api.h and
-# dlopen()s the library at run time, so the bundled CPU build and a GPU build
-# the user installs later are interchangeable. Its newest glibc symbol is
-# GLIBC_2.28 and its newest libstdc++ symbol GLIBCXX_3.4.22, both within the
-# EL9 baseline. The .nupkg is a zip: headers under build/native/include,
-# runtimes/linux-x64/native/libonnxruntime.so, and LICENSE and
-# ThirdPartyNotices.txt at the top level.
-ONNXRUNTIME_VERSION="1.31.1"
-ONNXRUNTIME_SHA256="6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a"
-ONNXRUNTIME_URL="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
+# GLSLANG_VERSION: KhronosGroup/glslang, built and installed statically as the
+# only glslang in the process. ncnn is configured against this install instead
+# of its bundled fork: two different static glslangs in one binary would mix
+# SpvOptions layouts.
+GLSLANG_VERSION="16.6.0"
+GLSLANG_SHA256="9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2"
+GLSLANG_URL="https://github.com/KhronosGroup/glslang/archive/refs/tags/${GLSLANG_VERSION}.tar.gz"
+
+# NCNN_REF: Tencent/ncnn at the commit of release tag 20261020. Built
+# statically with its Vulkan backend against the glslang above, with its own
+# stamp, into a directory CI caches.
+NCNN_REPO="https://github.com/Tencent/ncnn.git"
+NCNN_REF="7e36d25cb153092ba87a60530455c7376fedf452"
+
+# OPENVINO_REF: openvinotoolkit/openvino (Apache-2.0) at the commit of release
+# tag 2026.5.0. Built from source rather than taken from the official archive
+# because that archive ships its own libtbb.so.12, which would collide with the
+# image's oneTBB that USD, OpenVDB and MoonRay already load. Shared, because
+# the core dlopens its device plugin and frontends from beside itself.
+#
+# OPENVINO_TBB_VERSION: the oneTBB aswf/ci-vfxall 2027 installs in /usr/local.
+# The build refuses any other, so an image bump that changes oneTBB has to
+# bump this pin too, and that rebuilds OpenVINO against it.
+OPENVINO_REPO="https://github.com/openvinotoolkit/openvino.git"
+OPENVINO_REF="f36b4c17f38cabca6d928606a1a0c996698fa5eb"
+OPENVINO_TBB_VERSION="2023.1.0"
 
 PLUGINS_TARGET="${ASSETS_DIR}/Plugins"
 PLUGINS_SRC_DIR="${ASSETS_DIR}/plugin-src"
@@ -299,9 +319,17 @@ LENSFUN_PREFIX="${ASSETS_DIR}/lensfun"
 LENSFUN_STAMP="${LENSFUN_PREFIX}/.natron-lensfun-pin"
 LENSFUN_WANT="lensfun=${LENSFUN_REF} recipe=1"
 
-ONNXRUNTIME_PREFIX="${ASSETS_DIR}/onnxruntime"
-ONNXRUNTIME_STAMP="${ONNXRUNTIME_PREFIX}/.natron-onnxruntime-pin"
-ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256}"
+GLSLANG_PREFIX="${ASSETS_DIR}/glslang"
+GLSLANG_STAMP="${GLSLANG_PREFIX}/.natron-glslang-pin"
+GLSLANG_WANT="glslang=${GLSLANG_VERSION} sha256=${GLSLANG_SHA256} recipe=1"
+
+NCNN_PREFIX="${ASSETS_DIR}/ncnn"
+NCNN_STAMP="${NCNN_PREFIX}/.natron-ncnn-pin"
+NCNN_WANT="ncnn=${NCNN_REF} recipe=2 glslang=${GLSLANG_VERSION}"
+
+OPENVINO_PREFIX="${ASSETS_DIR}/openvino"
+OPENVINO_STAMP="${OPENVINO_PREFIX}/.natron-openvino-pin"
+OPENVINO_WANT="openvino=${OPENVINO_REF} recipe=1 tbb=${OPENVINO_TBB_VERSION}"
 
 if [[ "${CHECK_PINS}" -eq 1 ]]; then
     pins_ok=1
@@ -323,10 +351,22 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
         echo "  pinned: ${LENSFUN_WANT}" >&2
         pins_ok=0
     fi
-    if [ ! -f "${ONNXRUNTIME_STAMP}" ] || [ "$(cat "${ONNXRUNTIME_STAMP}")" != "${ONNXRUNTIME_WANT}" ]; then
-        echo "fetch-assets.sh: ${ONNXRUNTIME_PREFIX} was not unpacked at the pinned version." >&2
-        echo "  unpacked: $(cat "${ONNXRUNTIME_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
-        echo "  pinned:   ${ONNXRUNTIME_WANT}" >&2
+    if [ ! -f "${GLSLANG_STAMP}" ] || [ "$(cat "${GLSLANG_STAMP}")" != "${GLSLANG_WANT}" ]; then
+        echo "fetch-assets.sh: ${GLSLANG_PREFIX} was not built at the pinned version." >&2
+        echo "  built:  $(cat "${GLSLANG_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${GLSLANG_WANT}" >&2
+        pins_ok=0
+    fi
+    if [ ! -f "${NCNN_STAMP}" ] || [ "$(cat "${NCNN_STAMP}")" != "${NCNN_WANT}" ]; then
+        echo "fetch-assets.sh: ${NCNN_PREFIX} was not built at the pinned ref." >&2
+        echo "  built:  $(cat "${NCNN_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${NCNN_WANT}" >&2
+        pins_ok=0
+    fi
+    if [ ! -f "${OPENVINO_STAMP}" ] || [ "$(cat "${OPENVINO_STAMP}")" != "${OPENVINO_WANT}" ]; then
+        echo "fetch-assets.sh: ${OPENVINO_PREFIX} was not built at the pinned ref." >&2
+        echo "  built:  $(cat "${OPENVINO_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${OPENVINO_WANT}" >&2
         pins_ok=0
     fi
     if [[ "${pins_ok}" -eq 1 ]]; then
@@ -897,62 +937,280 @@ CONFIG
 fi
 
 # ---------------------------------------------------------------------------
-# ONNX Runtime (the official CPU NuGet package, rearranged into lib/ + include/)
+# glslang (built from source, linked statically)
 # ---------------------------------------------------------------------------
-ONNXRUNTIME_LIB="${ONNXRUNTIME_PREFIX}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
-ONNXRUNTIME_HEADER="${ONNXRUNTIME_PREFIX}/include/onnxruntime_c_api.h"
+#
+# Flags:
+#   ENABLE_OPT=OFF                   -- no SPIRV-Tools: the driver optimizes, and
+#                                       it would add roughly 10 MB.
+#   ENABLE_HLSL=OFF, ENABLE_GLSLANG_BINARIES=OFF, GLSLANG_TESTS=OFF,
+#   BUILD_EXTERNAL=OFF               -- only the libraries are needed.
+#   GLSLANG_ENABLE_INSTALL=ON        -- installs the glslang::* targets that
+#                                       ncnn and Natron import.
+#   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the paths below are fixed.
+GLSLANG_LIB="${GLSLANG_PREFIX}/lib/libglslang.a"
+GLSLANG_CONFIG="${GLSLANG_PREFIX}/lib/cmake/glslang/glslang-config.cmake"
+GLSLANG_LICENSE="${GLSLANG_PREFIX}/LICENSE.txt"
 
-# unzip is not guaranteed in the image; python3 already is.
-zip_extract() {
-    if command -v unzip > /dev/null 2>&1; then unzip -q -o "$1" -d "$2"; else python3 -I -m zipfile -e "$1" "$2"; fi
-}
-
-if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXRUNTIME_WANT}" ] \
-    && [ -f "${ONNXRUNTIME_LIB}" ] && [ -f "${ONNXRUNTIME_HEADER}" ]; then
-    echo "[onnxruntime] already unpacked at the pinned version -- skipping."
-    echo "[onnxruntime]   ${ONNXRUNTIME_WANT}"
+if [ -f "${GLSLANG_STAMP}" ] && [ "$(cat "${GLSLANG_STAMP}")" = "${GLSLANG_WANT}" ] \
+    && [ -f "${GLSLANG_LIB}" ] && [ -f "${GLSLANG_CONFIG}" ] && [ -f "${GLSLANG_LICENSE}" ]; then
+    echo "[glslang] already built at the pinned version -- skipping."
+    echo "[glslang]   ${GLSLANG_WANT}"
 else
-    echo "[onnxruntime] downloading ONNX Runtime ${ONNXRUNTIME_VERSION}..."
-    ONNXRUNTIME_STAGE="${ONNXRUNTIME_PREFIX}.partial"
-    ONNXRUNTIME_PKG="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.nupkg"
-    ONNXRUNTIME_PKG_TMP="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.unpack"
-    rm -rf "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PKG_TMP}"
-    curl -fsSL --retry 3 -o "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_URL}"
-    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_PKG}" | sha256sum -c --quiet -; then
-        echo "[onnxruntime] ERROR: ${ONNXRUNTIME_URL} does not match the pinned sha256" >&2
-        rm -f "${ONNXRUNTIME_PKG}"
+    echo "[glslang] building glslang from source..."
+    echo "[glslang]   ${GLSLANG_WANT}"
+
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    GLSLANG_SRC="${PLUGINS_SRC_DIR}/glslang"
+    GLSLANG_BUILD="${PLUGINS_SRC_DIR}/glslang-build"
+    GLSLANG_STAGE="${GLSLANG_PREFIX}.partial"
+    GLSLANG_TARBALL="${ASSETS_DIR}/glslang-${GLSLANG_VERSION}.tar.gz"
+    curl -fsSL --retry 3 -o "${GLSLANG_TARBALL}" "${GLSLANG_URL}"
+    if ! echo "${GLSLANG_SHA256}  ${GLSLANG_TARBALL}" | sha256sum -c --quiet -; then
+        echo "[glslang] ERROR: ${GLSLANG_URL} does not match the pinned sha256" >&2
+        rm -f "${GLSLANG_TARBALL}"
         exit 1
     fi
-    mkdir -p "${ONNXRUNTIME_PKG_TMP}" "${ONNXRUNTIME_STAGE}/include" "${ONNXRUNTIME_STAGE}/lib"
-    zip_extract "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_PKG_TMP}"
-    rm -f "${ONNXRUNTIME_PKG}"
-    ORT_SRC_LIB="${ONNXRUNTIME_PKG_TMP}/runtimes/linux-x64/native/libonnxruntime.so"
-    ORT_SRC_INCLUDE="${ONNXRUNTIME_PKG_TMP}/build/native/include"
-    if [ ! -f "${ORT_SRC_LIB}" ]; then
-        echo "[onnxruntime] ERROR: the NuGet package has no runtimes/linux-x64/native/libonnxruntime.so" >&2
-        exit 1
-    fi
-    if [ ! -f "${ORT_SRC_INCLUDE}/onnxruntime_c_api.h" ]; then
-        echo "[onnxruntime] ERROR: the NuGet package has no build/native/include/onnxruntime_c_api.h" >&2
-        exit 1
-    fi
-    cp "${ORT_SRC_INCLUDE}"/*.h "${ONNXRUNTIME_STAGE}/include/"
-    cp "${ORT_SRC_LIB}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
-    ln -s "libonnxruntime.so.${ONNXRUNTIME_VERSION}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.1"
-    ln -s "libonnxruntime.so.1" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so"
-    for f in LICENSE ThirdPartyNotices.txt; do
-        if [ ! -f "${ONNXRUNTIME_PKG_TMP}/${f}" ]; then
-            echo "[onnxruntime] ERROR: the NuGet package has no ${f}" >&2
+    rm -rf "${GLSLANG_SRC}"
+    mkdir -p "${GLSLANG_SRC}"
+    tar -xzf "${GLSLANG_TARBALL}" -C "${GLSLANG_SRC}" --strip-components=1
+    rm -f "${GLSLANG_TARBALL}"
+
+    rm -rf "${GLSLANG_BUILD}"
+    cmake -S "${GLSLANG_SRC}" -B "${GLSLANG_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DENABLE_OPT=OFF \
+        -DENABLE_HLSL=OFF \
+        -DENABLE_GLSLANG_BINARIES=OFF \
+        -DGLSLANG_TESTS=OFF \
+        -DBUILD_EXTERNAL=OFF \
+        -DGLSLANG_ENABLE_INSTALL=ON \
+        > /dev/null
+    cmake --build "${GLSLANG_BUILD}" -j "$(nproc)"
+
+    rm -rf "${GLSLANG_STAGE}"
+    cmake --install "${GLSLANG_BUILD}" --prefix "${GLSLANG_STAGE}" > /dev/null
+    cp "${GLSLANG_SRC}/LICENSE.txt" "${GLSLANG_STAGE}/LICENSE.txt"
+    for installed in lib/libglslang.a lib/libglslang-default-resource-limits.a lib/cmake/glslang/glslang-config.cmake include/glslang/Public/ShaderLang.h LICENSE.txt; do
+        if [ ! -f "${GLSLANG_STAGE}/${installed}" ]; then
+            echo "[glslang] ERROR: the install produced no ${installed}" >&2
             exit 1
         fi
     done
-    cp "${ONNXRUNTIME_PKG_TMP}/LICENSE" "${ONNXRUNTIME_STAGE}/LICENSE"
-    cp "${ONNXRUNTIME_PKG_TMP}/ThirdPartyNotices.txt" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"
-    rm -rf "${ONNXRUNTIME_PKG_TMP}"
-    echo "${ONNXRUNTIME_WANT}" > "${ONNXRUNTIME_STAGE}/.natron-onnxruntime-pin"
-    rm -rf "${ONNXRUNTIME_PREFIX}"
-    mv "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PREFIX}"
-    echo "[onnxruntime] done -> ${ONNXRUNTIME_PREFIX}"
+
+    echo "${GLSLANG_WANT}" > "${GLSLANG_STAGE}/.natron-glslang-pin"
+    rm -rf "${GLSLANG_PREFIX}"
+    mv "${GLSLANG_STAGE}" "${GLSLANG_PREFIX}"
+    echo "[glslang] done -> ${GLSLANG_PREFIX}"
+fi
+
+# ---------------------------------------------------------------------------
+# ncnn (built from source, linked statically)
+# ---------------------------------------------------------------------------
+#
+# Flags:
+#   NCNN_VULKAN=ON, NCNN_SIMPLEVK=ON -- the Vulkan backend, loading the Vulkan
+#                                       loader at run time instead of linking it.
+#   NCNN_SHARED_LIB=OFF              -- libncnn.a; CMAKE_POSITION_INDEPENDENT_CODE
+#                                       makes it linkable into any Natron target.
+#   NCNN_BUILD_TOOLS/EXAMPLES/BENCHMARK/TESTS=OFF -- only the library is needed.
+#   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the paths below are fixed.
+#
+# ncnn installs no licence file, so LICENSE.txt is copied beside the install.
+NCNN_LIB="${NCNN_PREFIX}/lib/libncnn.a"
+NCNN_CONFIG="${NCNN_PREFIX}/lib/cmake/ncnn/ncnnConfig.cmake"
+NCNN_LICENSE="${NCNN_PREFIX}/LICENSE.txt"
+
+if [ -f "${NCNN_STAMP}" ] && [ "$(cat "${NCNN_STAMP}")" = "${NCNN_WANT}" ] \
+    && [ -f "${NCNN_LIB}" ] && [ -f "${NCNN_CONFIG}" ] && [ -f "${NCNN_LICENSE}" ]; then
+    echo "[ncnn] already built at the pinned ref -- skipping."
+    echo "[ncnn]   ${NCNN_WANT}"
+else
+    echo "[ncnn] building ncnn from source..."
+    echo "[ncnn]   ${NCNN_WANT}"
+
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    NCNN_SRC="${PLUGINS_SRC_DIR}/ncnn"
+    NCNN_BUILD="${PLUGINS_SRC_DIR}/ncnn-build"
+    NCNN_STAGE="${NCNN_PREFIX}.partial"
+    clone_at_ref "${NCNN_REPO}" "${NCNN_REF}" "${NCNN_SRC}"
+    # With the submodule present, ncnn's source-root include path would find the
+    # fork's headers before the installed glslang's.
+    git -C "${NCNN_SRC}" submodule deinit -f glslang
+
+    rm -rf "${NCNN_BUILD}"
+    cmake -S "${NCNN_SRC}" -B "${NCNN_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DNCNN_VULKAN=ON \
+        -DNCNN_SIMPLEVK=ON \
+        -DNCNN_SHARED_LIB=OFF \
+        -DNCNN_SYSTEM_GLSLANG=ON \
+        -Dglslang_DIR="${GLSLANG_PREFIX}/lib/cmake/glslang" \
+        -DNCNN_BUILD_TOOLS=OFF \
+        -DNCNN_BUILD_EXAMPLES=OFF \
+        -DNCNN_BUILD_BENCHMARK=OFF \
+        -DNCNN_BUILD_TESTS=OFF \
+        > /dev/null
+    cmake --build "${NCNN_BUILD}" -j "$(nproc)"
+
+    rm -rf "${NCNN_STAGE}"
+    cmake --install "${NCNN_BUILD}" --prefix "${NCNN_STAGE}" > /dev/null
+    cp "${NCNN_SRC}/LICENSE.txt" "${NCNN_STAGE}/LICENSE.txt"
+    for installed in lib/libncnn.a lib/cmake/ncnn/ncnnConfig.cmake include/ncnn/net.h LICENSE.txt; do
+        if [ ! -f "${NCNN_STAGE}/${installed}" ]; then
+            echo "[ncnn] ERROR: the install produced no ${installed}" >&2
+            exit 1
+        fi
+    done
+
+    echo "${NCNN_WANT}" > "${NCNN_STAGE}/.natron-ncnn-pin"
+    rm -rf "${NCNN_PREFIX}"
+    mv "${NCNN_STAGE}" "${NCNN_PREFIX}"
+    echo "[ncnn] done -> ${NCNN_PREFIX}"
+fi
+
+# ---------------------------------------------------------------------------
+# OpenVINO (built from source, shared, against the image's oneTBB)
+# ---------------------------------------------------------------------------
+#
+# Flags:
+#   ENABLE_INTEL_CPU=ON, ENABLE_INTEL_GPU/NPU=OFF, ENABLE_TEMPLATE/PROXY=OFF,
+#   ENABLE_AUTO/HETERO/MULTI/AUTO_BATCH=OFF
+#                                    -- the CPU plugin is the only device;
+#                                       ncnn's Vulkan backend owns the GPU.
+#   ENABLE_OV_ONNX_FRONTEND=ON, ENABLE_OV_IR_FRONTEND=ON, every other
+#   ENABLE_OV_*_FRONTEND=OFF         -- models are read as .onnx; IR is small
+#                                       and keeps compiled-model caching open.
+#   THREADING=TBB, ENABLE_SYSTEM_TBB=ON, TBB_DIR=<image oneTBB>
+#                                    -- one libtbb.so.12 in the process. When
+#                                       TBB_DIR does not resolve, OpenVINO's
+#                                       CMake silently downloads its own TBB, so
+#                                       the install is checked for that below.
+#   ENABLE_TBBBIND_2_5=OFF           -- also a prebuilt download; oneTBB loads
+#                                       its own tbbbind when it is present.
+#   ENABLE_PLUGINS_XML=OFF           -- the plugin list is compiled in, and the
+#                                       core finds the plugin beside itself.
+#   ENABLE_PYTHON/JS/SAMPLES/TESTS=OFF -- only the C++ runtime is needed.
+#   ENABLE_CLANG_FORMAT/NCC_STYLE=OFF, CMAKE_COMPILE_WARNING_AS_ERROR=OFF
+#                                    -- upstream's style checks and -Werror
+#                                       target its own CI, not this toolchain.
+OPENVINO_LIBDIR="${OPENVINO_PREFIX}/runtime/lib/intel64"
+OPENVINO_LIB="${OPENVINO_LIBDIR}/libopenvino.so"
+OPENVINO_CONFIG="${OPENVINO_PREFIX}/runtime/cmake/OpenVINOConfig.cmake"
+OPENVINO_LICENSE="${OPENVINO_PREFIX}/LICENSE"
+
+if [ -f "${OPENVINO_STAMP}" ] && [ "$(cat "${OPENVINO_STAMP}")" = "${OPENVINO_WANT}" ] \
+    && [ -f "${OPENVINO_LIB}" ] && [ -f "${OPENVINO_CONFIG}" ] && [ -f "${OPENVINO_LICENSE}" ]; then
+    echo "[openvino] already built at the pinned ref -- skipping."
+    echo "[openvino]   ${OPENVINO_WANT}"
+else
+    echo "[openvino] building OpenVINO from source..."
+    echo "[openvino]   ${OPENVINO_WANT}"
+
+    OPENVINO_TBB_DIR=""
+    for candidate in /usr/local/lib64/cmake/TBB /usr/local/lib/cmake/TBB; do
+        if [ -f "${candidate}/TBBConfig.cmake" ]; then
+            OPENVINO_TBB_DIR="${candidate}"
+            break
+        fi
+    done
+    if [ -z "${OPENVINO_TBB_DIR}" ]; then
+        echo "[openvino] ERROR: no oneTBB CMake package under /usr/local/lib{64,}/cmake/TBB" >&2
+        exit 1
+    fi
+    OPENVINO_TBB_FOUND="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)").*/\1/p' "${OPENVINO_TBB_DIR}/TBBConfigVersion.cmake" 2>/dev/null)"
+    if [ "${OPENVINO_TBB_FOUND}" != "${OPENVINO_TBB_VERSION}" ]; then
+        echo "[openvino] ERROR: the image has oneTBB ${OPENVINO_TBB_FOUND:-<unknown>} at ${OPENVINO_TBB_DIR}," >&2
+        echo "[openvino]   but OPENVINO_TBB_VERSION pins ${OPENVINO_TBB_VERSION}." >&2
+        exit 1
+    fi
+    OPENVINO_TBB_LIBDIR="${OPENVINO_TBB_DIR%/cmake/TBB}"
+
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    OPENVINO_SRC="${PLUGINS_SRC_DIR}/openvino"
+    OPENVINO_BUILD="${PLUGINS_SRC_DIR}/openvino-build"
+    OPENVINO_STAGE="${OPENVINO_PREFIX}.partial"
+    clone_at_ref "${OPENVINO_REPO}" "${OPENVINO_REF}" "${OPENVINO_SRC}"
+
+    rm -rf "${OPENVINO_BUILD}"
+    cmake -S "${OPENVINO_SRC}" -B "${OPENVINO_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=ON \
+        -DENABLE_INTEL_CPU=ON \
+        -DENABLE_INTEL_GPU=OFF \
+        -DENABLE_INTEL_NPU=OFF \
+        -DENABLE_TEMPLATE=OFF \
+        -DENABLE_PROXY=OFF \
+        -DENABLE_AUTO=OFF \
+        -DENABLE_HETERO=OFF \
+        -DENABLE_MULTI=OFF \
+        -DENABLE_AUTO_BATCH=OFF \
+        -DENABLE_OV_ONNX_FRONTEND=ON \
+        -DENABLE_OV_IR_FRONTEND=ON \
+        -DENABLE_OV_PADDLE_FRONTEND=OFF \
+        -DENABLE_OV_TF_FRONTEND=OFF \
+        -DENABLE_OV_TF_LITE_FRONTEND=OFF \
+        -DENABLE_OV_PYTORCH_FRONTEND=OFF \
+        -DENABLE_OV_JAX_FRONTEND=OFF \
+        -DENABLE_OV_GGUF_FRONTEND=OFF \
+        -DTHREADING=TBB \
+        -DENABLE_SYSTEM_TBB=ON \
+        -DTBB_DIR="${OPENVINO_TBB_DIR}" \
+        -DENABLE_TBBBIND_2_5=OFF \
+        -DENABLE_PLUGINS_XML=OFF \
+        -DENABLE_PYTHON=OFF \
+        -DENABLE_JS=OFF \
+        -DENABLE_SAMPLES=OFF \
+        -DENABLE_TESTS=OFF \
+        -DENABLE_CLANG_FORMAT=OFF \
+        -DENABLE_NCC_STYLE=OFF \
+        -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+        > /dev/null
+    cmake --build "${OPENVINO_BUILD}" -j "$(nproc)"
+
+    rm -rf "${OPENVINO_STAGE}"
+    cmake --install "${OPENVINO_BUILD}" --prefix "${OPENVINO_STAGE}" > /dev/null
+    cp "${OPENVINO_SRC}/LICENSE" "${OPENVINO_STAGE}/LICENSE"
+    mkdir -p "${OPENVINO_STAGE}/licenses"
+    cp "${OPENVINO_SRC}"/licensing/*.txt "${OPENVINO_STAGE}/licenses/"
+    # With library versioning on, a frontend that is not linkable (IR) installs only as
+    # libopenvino_ir_frontend.so.<soversion>; the bare .so name exists for linkable targets only.
+    for installed in runtime/lib/intel64/libopenvino.so \
+                     runtime/lib/intel64/libopenvino_intel_cpu_plugin.so \
+                     runtime/lib/intel64/libopenvino_onnx_frontend.so \
+                     'runtime/lib/intel64/libopenvino_ir_frontend.so*' \
+                     runtime/cmake/OpenVINOConfig.cmake \
+                     runtime/include/openvino/openvino.hpp \
+                     LICENSE licenses/third-party-programs.txt; do
+        if ! compgen -G "${OPENVINO_STAGE}/${installed}" > /dev/null; then
+            echo "[openvino] ERROR: the install produced no ${installed}" >&2
+            ls -la "${OPENVINO_STAGE}/runtime/lib/intel64" >&2 || true
+            exit 1
+        fi
+    done
+    if [ -n "$(find "${OPENVINO_STAGE}" -name 'libtbb*' -print -quit)" ]; then
+        echo "[openvino] ERROR: the install carries its own TBB; it must use ${OPENVINO_TBB_DIR}" >&2
+        exit 1
+    fi
+    OPENVINO_TBB_RESOLVED="$(ldd "${OPENVINO_STAGE}/runtime/lib/intel64/libopenvino.so" | awk '$1 == "libtbb.so.12" { print $3 }')"
+    if [ -z "${OPENVINO_TBB_RESOLVED}" ] || [ ! -f "${OPENVINO_TBB_RESOLVED}" ] \
+        || [ "$(realpath "$(dirname "${OPENVINO_TBB_RESOLVED}")")" != "$(realpath "${OPENVINO_TBB_LIBDIR}")" ]; then
+        echo "[openvino] ERROR: libopenvino.so resolves libtbb.so.12 to '${OPENVINO_TBB_RESOLVED:-not found}', not ${OPENVINO_TBB_LIBDIR}" >&2
+        exit 1
+    fi
+
+    echo "${OPENVINO_WANT}" > "${OPENVINO_STAGE}/.natron-openvino-pin"
+    rm -rf "${OPENVINO_PREFIX}"
+    mv "${OPENVINO_STAGE}" "${OPENVINO_PREFIX}"
+    # The build tree and submodule checkouts run to several GB on a runner
+    # whose disk is already tight, and nothing reads them after the install.
+    rm -rf "${OPENVINO_BUILD}" "${OPENVINO_SRC}"
+    echo "[openvino] done -> ${OPENVINO_PREFIX}"
 fi
 
 # ---------------------------------------------------------------------------

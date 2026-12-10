@@ -1,0 +1,174 @@
+{
+  "models": [
+    {
+      "id": "mask-object-sam21-tiny-ncnn",
+      "sourceId": "mask-object-sam21-tiny",
+      "task": "mask-object",
+      "name": "SAM 2.1 Hiera Tiny",
+      "package": "mask-object-sam21-tiny.ncnn",
+      "files": [
+        "encoder.ncnn.param",
+        "encoder.ncnn.bin",
+        "decoder.ncnn.param",
+        "decoder.ncnn.bin",
+        "prompt_encoder.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-tiny.ncnn.dtmodel",
+      "sha256": "b9a2a90baa287bfb26d16a52dd29df53a7e11490184a7279e028e554dc48723e",
+      "size": 143684990,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
+      "osaid": "Open Weights",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/mask-object-sam21-tiny/README.md",
+      "default": false,
+      "fp16": false,
+      "fp16Storage": true
+    },
+    {
+      "id": "mask-object-sam21-small-ncnn",
+      "sourceId": "mask-object-sam21-small",
+      "task": "mask-object",
+      "name": "SAM 2.1 Hiera Small",
+      "package": "mask-object-sam21-small.ncnn",
+      "files": [
+        "encoder.ncnn.param",
+        "encoder.ncnn.bin",
+        "decoder.ncnn.param",
+        "decoder.ncnn.bin",
+        "prompt_encoder.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-small.ncnn.dtmodel",
+      "sha256": "44db01697d3798e3f39cab57569f7eafde98abb11238e56761dc98c9a375bd4c",
+      "size": 170034982,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
+      "osaid": "Open Weights",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/mask-object-sam21-small/README.md",
+      "default": false,
+      "fp16": false,
+      "fp16Storage": true
+    },
+    {
+      "id": "mask-object-sam21-base-plus-ncnn",
+      "sourceId": "mask-object-sam21-base-plus",
+      "task": "mask-object",
+      "name": "SAM 2.1 Hiera Base Plus",
+      "package": "mask-object-sam21-base-plus.ncnn",
+      "files": [
+        "encoder.ncnn.param",
+        "encoder.ncnn.bin",
+        "decoder.ncnn.param",
+        "decoder.ncnn.bin",
+        "prompt_encoder.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-base-plus.ncnn.dtmodel",
+      "sha256": "4dbdb12f4c85fcb010d486338deab172a21bfeee49d09d79336bf159b2624778",
+      "size": 303196977,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
+      "osaid": "Open Weights",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/mask-object-sam21-base-plus/README.md",
+      "default": false,
+      "fp16": false,
+      "fp16Storage": false
+    },
+    {
+      "id": "mask-object-segnext-b2hq-ncnn",
+      "sourceId": "mask-object-segnext-b2hq",
+      "task": "mask-object",
+      "name": "SegNext ViT-B SAx2 HQ",
+      "package": "mask-object-segnext-b2hq.ncnn",
+      "files": [
+        "encoder.ncnn.param",
+        "encoder.ncnn.bin",
+        "decoder.ncnn.param",
+        "decoder.ncnn.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-segnext-b2hq.ncnn.dtmodel",
+      "sha256": "72801360a1f054712f9bc806d647b86b88f2df3fb395ed82471d07b518c8cabc",
+      "size": 422628219,
+      "weightsLicence": "MIT",
+      "trainingDataLicence": "COCO: CC BY 4.0; LVIS: CC BY 4.0; HQSeg-44K: mixed (see datasets)",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/mask-object-segnext-b2hq/README.md",
+      "default": true,
+      "fp16": false,
+      "fp16Storage": true
+    },
+    {
+      "id": "mask-object-sam21-tiny",
+      "task": "mask-object",
+      "name": "SAM 2.1 Hiera Tiny",
+      "package": "mask-object-sam21-tiny",
+      "files": [
+        "encoder.onnx",
+        "decoder.onnx",
+        "prompt_encoder.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-tiny.dtmodel",
+      "sha256": "78ac12b0a0c7fb3b985d0e06f94c284faf9b3a99b4ae650f704509d597b8a288",
+      "size": 143729808,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
+      "osaid": "Open Weights",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/mask-object-sam21-tiny/README.md",
+      "default": false
+    },
+    {
+      "id": "mask-object-sam21-small",
+      "task": "mask-object",
+      "name": "SAM 2.1 Hiera Small",
+      "package": "mask-object-sam21-small",
+      "files": [
+        "encoder.onnx",
+        "decoder.onnx",
+        "prompt_encoder.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-small.dtmodel",
+      "sha256": "8dde64a63eff137921641ee3a803758f962b79d5a44f90c96cb85a0c16d2d9c1",
+      "size": 170076266,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
+      "osaid": "Open Weights",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/mask-object-sam21-small/README.md",
+      "default": false
+    },
+    {
+      "id": "mask-object-sam21-base-plus",
+      "task": "mask-object",
+      "name": "SAM 2.1 Hiera Base Plus",
+      "package": "mask-object-sam21-base-plus",
+      "files": [
+        "encoder.onnx",
+        "decoder.onnx",
+        "prompt_encoder.bin"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-sam21-base-plus.dtmodel",
+      "sha256": "89ded35bf9cea8bf79ceebdb4ec9698536e1b5d11f962a080bb34dd5c5dd4d24",
+      "size": 303012635,
+      "weightsLicence": "Apache-2.0",
+      "trainingDataLicence": "SA-V: CC BY 4.0; SA-1B: custom Meta research-only license",
+      "osaid": "Open Weights",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/mask-object-sam21-base-plus/README.md",
+      "default": false
+    },
+    {
+      "id": "mask-object-segnext-b2hq",
+      "task": "mask-object",
+      "name": "SegNext ViT-B SAx2 HQ",
+      "package": "mask-object-segnext-b2hq",
+      "files": [
+        "encoder.onnx",
+        "decoder.onnx"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/mask-object-segnext-b2hq.dtmodel",
+      "sha256": "83ed61aeca956509eb1347d425171fb4baa71cd51a894a502a66de7ab8560dd7",
+      "size": 422678728,
+      "weightsLicence": "MIT",
+      "trainingDataLicence": "COCO: CC BY 4.0; LVIS: CC BY 4.0; HQSeg-44K: mixed (see datasets)",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/mask-object-segnext-b2hq/README.md",
+      "default": true
+    }
+  ]
+}

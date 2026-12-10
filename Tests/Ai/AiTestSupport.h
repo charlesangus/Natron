@@ -28,12 +28,29 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <system_error>
 #include <utility>
+#include <vector>
 
+#include <gtest/gtest.h>
+
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
-#include "Engine/Ai/OrtLoader.h"
+#include "Engine/Ai/NcnnBackend.h"
+#include "Engine/Ai/OpenVinoBackend.h"
+#include "Engine/AppManager.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -46,23 +63,37 @@ modelPath(const char* name)
     return std::string(NATRON_TESTS_FIXTURES_DIR "/ai/") + name;
 }
 
-// The directory fetch-assets.sh unpacks the pinned ONNX Runtime release into.
-inline std::string
-ortDir()
+// A fixture's bytes, or none when it cannot be read.
+inline std::vector<uint8_t>
+fixtureBytes(const char* name)
 {
-    return NATRON_TESTS_ONNXRUNTIME_DIR;
+    std::ifstream in(modelPath(name), std::ios::binary);
+
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
 /**
- * @brief The build tree's ONNX Runtime, loaded once for the whole process, independently of the
- * Preferences "AI Enabled" switch that OrtLoader::process() obeys.
+ * @brief An OpenVINO backend, created once, independently of the Preferences "AI Enabled" switch
+ * that InferenceBackend::openvino() obeys, so sessions opened through it share the cache.
  **/
-inline const std::shared_ptr<const OrtLoader>&
-loader()
+inline const std::shared_ptr<const InferenceBackend>&
+openVinoBackend()
 {
-    static const std::shared_ptr<const OrtLoader> loaded = OrtLoader::load({ OrtLoader::Candidate { ortDir(), true } });
+    static const std::shared_ptr<const InferenceBackend> created = std::make_shared<const OpenVinoBackend>();
 
-    return loaded;
+    return created;
+}
+
+/**
+ * @brief An ncnn backend, created once, independently of the Preferences "AI Enabled" switch that
+ * InferenceBackend::ncnn() obeys, so sessions opened through it share the cache.
+ **/
+inline const std::shared_ptr<const InferenceBackend>&
+ncnnBackend()
+{
+    static const std::shared_ptr<const InferenceBackend> created = std::make_shared<const NcnnBackend>();
+
+    return created;
 }
 
 inline AiSessionOptions
@@ -75,6 +106,83 @@ cpuOptions(int threads = 0)
 
     return options;
 }
+
+// CI points the Vulkan loader at lavapipe, so a missing Vulkan device there is a broken ncnn build.
+inline bool
+vulkanRequired()
+{
+    const char* icd = std::getenv("VK_ICD_FILENAMES");
+    if (!icd) {
+        return false;
+    }
+    std::istringstream files(icd);
+    std::string file;
+    while (std::getline(files, file, ':')) {
+        std::error_code ec;
+        if (!file.empty() && std::filesystem::is_regular_file(file, ec)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+inline bool
+haveVulkan()
+{
+    const std::vector<AiDeviceEnum> devices = ncnnBackend()->devices();
+    if (std::find(devices.begin(), devices.end(), eAiDeviceVulkan) != devices.end()) {
+        return true;
+    }
+    if (vulkanRequired()) {
+        ADD_FAILURE() << "VK_ICD_FILENAMES names a Vulkan driver, but ncnn finds no Vulkan device";
+    } else {
+        std::cout << "No Vulkan device is available; the Vulkan check passes vacuously" << std::endl;
+    }
+
+    return false;
+}
+
+// Sets Preferences' "AI Enabled" for the life of the guard, for the backends that obey it.
+class AiEnabledSetting {
+public:
+    explicit AiEnabledSetting(bool enabled)
+        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled"))
+        , _was(_knob->getValue())
+    {
+        _knob->setValue(enabled);
+    }
+
+    ~AiEnabledSetting()
+    {
+        _knob->setValue(_was);
+    }
+
+    AiEnabledSetting(const AiEnabledSetting&) = delete;
+    AiEnabledSetting& operator=(const AiEnabledSetting&) = delete;
+
+private:
+    KnobBoolPtr _knob;
+    bool _was;
+};
+
+class EnabledAi
+    : public AiEnabledSetting {
+public:
+    EnabledAi()
+        : AiEnabledSetting(true)
+    {
+    }
+};
+
+class DisabledAi
+    : public AiEnabledSetting {
+public:
+    DisabledAi()
+        : AiEnabledSetting(false)
+    {
+    }
+};
 
 // Installs a failure injector for the life of the guard.
 class InjectorGuard {

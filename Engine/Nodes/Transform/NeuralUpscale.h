@@ -40,6 +40,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/OCIO/ModelColourspace.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -72,7 +73,8 @@ inline constexpr NodeSpec kNeuralUpscaleNodeSpec = {
     .id = PLUGINID_NATRON_NEURALUPSCALE,
     .label = "NeuralUpscale",
     .description = "Enlarges the image 2 or 4 times with a neural network, darktable's neural restore upscale "
-                   "models run through ONNX Runtime.\n"
+                   "models, run with ncnn on a Vulkan GPU or with OpenVINO on the CPU (Preferences > AI > AI "
+                   "Device).\n"
                    "The output format and region of definition are the Source's times Scale, with the same pixel "
                    "aspect ratio. The RGB of the selected layer is converted from the working space into Model "
                    "Colourspace, the model runs over it in overlapping tiles, and its output is converted back. The "
@@ -221,6 +223,10 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
+
     // The registry entry of the selected model, when it lists it.
     const AiModelEntry* selectedModel() const;
 
@@ -252,6 +258,9 @@ private:
     // The output size last warned about, so each size is warned about once.
     std::mutex _warnMutex;
     RectI _warnedOutput;
+    // An edit keeps the oldest viewer render running, and inference on a large Source runs for
+    // many seconds, so the renders an edit leaves stale are aborted.
+    LoopEndCooks _cooks { this };
 };
 
 NATRON_NAMESPACE_EXIT

@@ -42,6 +42,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/OCIO/ModelColourspace.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -75,8 +76,8 @@ inline constexpr InputSpec kNeuralDenoiseInputs[] = {
 inline constexpr NodeSpec kNeuralDenoiseNodeSpec = {
     .id = PLUGINID_NATRON_NEURALDENOISE,
     .label = "NeuralDenoise",
-    .description = "Removes noise with a neural network, darktable's neural restore denoise models run through ONNX "
-                   "Runtime.\n"
+    .description = "Removes noise with a neural network, darktable's neural restore denoise models, run with "
+                   "ncnn on a Vulkan GPU or with OpenVINO on the CPU (Preferences > AI > AI Device).\n"
                    "The image is converted from the working space into Model Colourspace, the model runs over it in "
                    "overlapping tiles, and its output is converted back. Pick the space the model was trained in: "
                    "sRGB Encoded Rec.709 for the sRGB models (NIND UNet, NAFNet-SIDD), Linear Rec.2020 for RawNIND "
@@ -234,6 +235,10 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
+
     // The task of the selected model, when the registry lists it.
     std::optional<AiModelTask> selectedModelTask() const;
 
@@ -289,6 +294,9 @@ private:
     // The error of the node's own it last posted, rather than one of the model knob's.
     std::mutex _errorMutex;
     std::string _postedError;
+    // An edit keeps the oldest viewer render running, and inference on a large Source runs for many
+    // seconds, so the renders an edit leaves stale are aborted.
+    LoopEndCooks _cooks { this };
 };
 
 NATRON_NAMESPACE_EXIT

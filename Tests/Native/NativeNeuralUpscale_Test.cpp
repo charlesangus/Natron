@@ -50,17 +50,16 @@
 #include "OcioNodeTestSupport.h"
 #include "RenderBothWays.h"
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
-#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
@@ -80,11 +79,15 @@ using namespace OcioNodeTest;
 
 namespace {
 
-// Written by tools/ai/make-test-dtmodel.py: upscale2-nearest.onnx and upscale4-nearest.onnx,
-// which repeat each pixel 2 or 4 times along each axis.
+// Written by tools/ai/make-test-dtmodel.py: the networks upscale2-nearest and upscale4-nearest,
+// which repeat each pixel 2 or 4 times along each axis, as ncnn and as ONNX. On the CPU the nodes
+// run the ONNX package, with OpenVINO.
 const char* const kFixturePackage = "test-upscale";
-const char* const kFixtureSha256 = "68d24c04d52412e5af8d7bf4ec5da451e01534c9e0878016cb40890203d9e2b3";
-const int kFixtureSize = 1105;
+const char* const kFixtureSha256 = "93eed359a144fbf0683bbf21244fb21f2df92671ddcf5f1d9bcb9647f7f22662";
+const int kFixtureSize = 1150;
+const char* const kOnnxPackage = "test-upscale-onnx";
+const char* const kOnnxSha256 = "3d403a168813063c68c6a0a9f6769438aed38df78eac259c7cddcdfe319f234a";
+const int kOnnxSize = 1139;
 const char* const kModel2x = "test-upscale-x2";
 const char* const kModel4x = "test-upscale-x4";
 
@@ -95,17 +98,31 @@ QJsonObject
 fixtureEntry(const char* id,
              const char* name,
              const char* task,
-             const char* file)
+             const char* stem)
 {
     return QJsonObject {
         { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
-        { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
-        { QStringLiteral("files"), QJsonArray { QString::fromLatin1(file) } },
-        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale.dtmodel")).toString() },
-        { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
-        { QStringLiteral("size"), kFixtureSize },
+        { QStringLiteral("packages"),
+          QJsonObject {
+              { QStringLiteral("onnx"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(kOnnxPackage) },
+                    { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".onnx") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale-onnx.dtmodel")).toString() },
+                    { QStringLiteral("sha256"), QString::fromLatin1(kOnnxSha256) },
+                    { QStringLiteral("size"), kOnnxSize },
+                } },
+              { QStringLiteral("ncnn"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
+                    { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale.dtmodel")).toString() },
+                    { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
+                    { QStringLiteral("size"), kFixtureSize },
+                } },
+          } },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -140,15 +157,14 @@ protected:
         setConfig(getApp(), kStudioURI);
 
         ASSERT_TRUE(_models.isValid());
-        const QJsonArray models { fixtureEntry(kModel2x, "Nearest 2x", "upscale-2x", "model_x2.onnx"),
-                                  fixtureEntry(kModel4x, "Nearest 4x", "upscale-4x", "model_x4.onnx") };
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonArray models { fixtureEntry(kModel2x, "Nearest 2x", "upscale-2x", "model_x2"),
+                                  fixtureEntry(kModel4x, "Nearest 4x", "upscale-4x", "model_x4") };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _models.path().toStdString())));
         NeuralUpscale::downloaderForTesting() = _downloader.get();
 
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
         settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("cpu", 0);
         settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
     }
@@ -163,7 +179,6 @@ protected:
         SettingsPtr settings = appPTR->getCurrentSettings();
         settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
         settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("auto", 0);
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string());
         BaseTest::TearDown();
     }
 
@@ -190,14 +205,17 @@ protected:
             return error;
         }
 
-        return ortUnavailable();
+        return cpuUnavailable();
     }
 
-    static std::string ortUnavailable()
+    static std::string cpuUnavailable()
     {
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+        return unavailable(InferenceBackend::openvino());
+    }
 
-        return ort->available() ? std::string() : "ONNX Runtime is unavailable: " + ort->unavailableReason();
+    static std::string unavailable(const std::shared_ptr<const InferenceBackend>& backend)
+    {
+        return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 
     /**
@@ -212,9 +230,9 @@ protected:
         if (registry->resolve(kRealModel2x).status != AiModelStatus::eInstalled) {
             return std::string(kRealModel2x) + " is not installed in " + dir + " (set NATRON_TEST_AI_MODELS_DIR to the models directory)";
         }
-        const std::string ort = ortUnavailable();
-        if (!ort.empty()) {
-            return ort;
+        const std::string cpu = cpuUnavailable();
+        if (!cpu.empty()) {
+            return cpu;
         }
         _realDownloader.reset(new ModelDownloader(registry));
         NeuralUpscale::downloaderForTesting() = _realDownloader.get();

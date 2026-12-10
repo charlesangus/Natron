@@ -5,7 +5,7 @@
 #
 # Usage:
 #   tools/ci/local/check-no-network.sh [--seconds N] [--xvfb] [--setting KEY=VALUE]...
-#                                      [--expect-ort] [--expect-exe NAME] [--keep] -- <command> [args...]
+#                                      [--expect-ai] [--expect-exe NAME] [--keep] -- <command> [args...]
 #
 #   --seconds N        run the command for N seconds (default 30, at least 1), then SIGTERM it;
 #                      a command that exits sooner is fine.
@@ -14,10 +14,10 @@
 #   --setting K=V      add K=V to [General] in the fresh Natron.conf, for example
 #                      --setting aiEnabled=true. checkForUpdates=false is always written, since a
 #                      first run otherwise stops on a modal question.
-#   --expect-ort       exit 2 unless check-no-network-load-ort.py reported a loaded ONNX Runtime
-#                      (the AI Detected Providers line starts with "ONNX Runtime"), so an AI
-#                      run cannot pass without the library ever loading. The report is printed
-#                      whenever the script wrote one.
+#   --expect-ai        exit 2 unless check-no-network-load-ai.py reported a loaded OpenVINO
+#                      (the AI Detected Providers lines name it), so an AI run cannot pass
+#                      without the engines ever loading. The report is printed whenever the
+#                      script wrote one.
 #   --expect-exe NAME  exit 2 unless a process named NAME (the executable's short name, for
 #                      example Natron or NatronRenderer) loaded the shim. Without it, any
 #                      program other than a shell, env or timeout will do: a launcher script
@@ -31,27 +31,25 @@
 # to port 53. AF_UNIX (X11, D-Bus) is allowed. It works where strace is missing and
 # `unshare -n` is denied, but cannot see raw syscalls or statically linked programs.
 #
-# CI, GITHUB_ACTIONS and the other variables ONNX Runtime reads as "running on a build server"
-# are removed from the command's environment, as is ORT_DISABLE_TELEMETRY: with any of them set,
-# ONNX Runtime never starts its telemetry client, and the natron-dev container sets CI=True. The
-# program under test has to switch telemetry off itself.
+# CI, GITHUB_ACTIONS and the other variables libraries read as "running on a build server" are
+# unset for the command: a library may keep quiet on a build server only, and the natron-dev
+# container sets CI=True.
 #
-# aiEnabled=true alone loads nothing: ONNX Runtime is loaded when the Preferences window opens or
-# an AI node renders. Pass check-no-network-load-ort.py, beside this script, as the script to
-# run; it makes Natron load ONNX Runtime the way Preferences does, and in NatronRenderer -t it
-# then waits 30 s before exiting, since the telemetry client's first lookup comes about 8 s
-# later, so give it 60 s. The GUI keeps running until it is stopped.
+# aiEnabled=true alone loads nothing: ncnn and OpenVINO are loaded when the Preferences window
+# opens or an AI node renders. Pass check-no-network-load-ai.py, beside this script, as the script
+# to run; it makes Natron load them the way Preferences does, and in NatronRenderer -t it then
+# waits 30 s before exiting, so give it 60 s. The GUI keeps running until it is stopped.
 #
 # --xvfb needs /tmp/.X11-unix to be writable, so in the natron-dev container run it as root
 # (docker exec -u root) after `chmod 1777 /tmp/.X11-unix`.
 #
 # Examples, from the natron-dev container as root with LD_LIBRARY_PATH unset:
-#   tools/ci/local/check-no-network.sh --seconds 60 --setting aiEnabled=true --expect-ort \
+#   tools/ci/local/check-no-network.sh --seconds 60 --setting aiEnabled=true --expect-ai \
 #       --expect-exe NatronRenderer -- \
-#       squashfs-root/bin/NatronRenderer -t tools/ci/local/check-no-network-load-ort.py
-#   tools/ci/local/check-no-network.sh --seconds 60 --xvfb --setting aiEnabled=true --expect-ort \
+#       squashfs-root/bin/NatronRenderer -t tools/ci/local/check-no-network-load-ai.py
+#   tools/ci/local/check-no-network.sh --seconds 60 --xvfb --setting aiEnabled=true --expect-ai \
 #       --expect-exe Natron -- \
-#       squashfs-root/AppRun tools/ci/local/check-no-network-load-ort.py
+#       squashfs-root/AppRun tools/ci/local/check-no-network-load-ai.py
 #
 # Exit status: 0 nothing tried to leave the machine; 1 something did (the calls are printed);
 # 2 usage or setup errors, the shim never loaded, or the command failed before its time was up.
@@ -64,7 +62,7 @@ SHIM_SOURCE="${HERE}/check-no-network-shim.c"
 RUN_SECONDS=30
 USE_XVFB=0
 KEEP=0
-EXPECT_ORT=0
+EXPECT_AI=0
 EXPECT_EXE=""
 SETTINGS=()
 
@@ -90,8 +88,8 @@ while [ $# -gt 0 ]; do
             SETTINGS+=("$2")
             shift 2
             ;;
-        --expect-ort)
-            EXPECT_ORT=1
+        --expect-ai)
+            EXPECT_AI=1
             shift
             ;;
         --expect-exe)
@@ -156,8 +154,7 @@ mkdir -p "${TEST_HOME}/.config/INRIA" "${TEST_HOME}/.cache" "${TEST_HOME}/.local
 
 UNSET_ENV=()
 for name in CI TF_BUILD GITHUB_ACTIONS GITLAB_CI CIRCLECI TRAVIS JENKINS_URL CODEBUILD_BUILD_ID \
-    BUILDKITE TEAMCITY_VERSION APPVEYOR BITBUCKET_BUILD_NUMBER SYSTEM_TEAMFOUNDATIONCOLLECTIONURI \
-    ORT_RUNNING_UNIT_TESTS ORT_DISABLE_TELEMETRY; do
+    BUILDKITE TEAMCITY_VERSION APPVEYOR BITBUCKET_BUILD_NUMBER SYSTEM_TEAMFOUNDATIONCOLLECTIONURI; do
     UNSET_ENV+=(-u "${name}")
 done
 
@@ -222,9 +219,9 @@ if ! grep -qP -- "${LOADED_PATTERN}" "${LOG}"; then
     die "the shim never loaded in ${EXPECT_EXE:-a program other than a shell} (exit status ${status}): the command cleared LD_PRELOAD or is static, so nothing was checked"
 fi
 
-ORT_REPORT="${TEST_HOME}/load-ort.txt"
-if [ -f "${ORT_REPORT}" ]; then
-    echo "check-no-network: load-ort report: $(cat "${ORT_REPORT}")" >&2
+AI_REPORT="${TEST_HOME}/load-ai.txt"
+if [ -f "${AI_REPORT}" ]; then
+    echo "check-no-network: load-ai report: $(cat "${AI_REPORT}")" >&2
 fi
 
 if grep -q ' block ' "${LOG}"; then
@@ -233,11 +230,11 @@ if grep -q ' block ' "${LOG}"; then
     exit 1
 fi
 
-if [ "${EXPECT_ORT}" = 1 ]; then
-    if ! grep -q 'providers=ONNX Runtime' "${ORT_REPORT}" 2>/dev/null; then
+if [ "${EXPECT_AI}" = 1 ]; then
+    if ! grep -qE '^OpenVINO [0-9][^:]*: ' "${AI_REPORT}" 2>/dev/null; then
         echo "--- command output ---" >&2
         tail -n 40 "${OUTPUT}" >&2
-        die "ONNX Runtime was never loaded (no load-ort.txt, or its providers line does not start with \"ONNX Runtime\"), so the check proves nothing about it"
+        die "OpenVINO was never loaded (no load-ai.txt, or no providers line starts with \"OpenVINO\"), so the check proves nothing about it"
     fi
 fi
 

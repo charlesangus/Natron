@@ -37,6 +37,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -54,16 +55,15 @@
 #include "OcioNodeTestSupport.h"
 #include "RenderBothWays.h"
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ImageLayerDesc.h"
-#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/NeuralDenoise.h"
@@ -79,36 +79,60 @@ using namespace OcioNodeTest;
 
 namespace {
 
-// Written by tools/ai/make-test-dtmodel.py: identity.onnx, any height and width.
-const char* const kFixturePackage = "test-identity";
-const char* const kFixtureSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
-const int kFixtureSize = 602;
+// Written by tools/ai/make-test-dtmodel.py: identity.ncnn.param and .bin, any height and width.
+const char* const kFixturePackage = "test-identity-ncnn";
+const char* const kFixtureSha256 = "989564c76befe66f524d8c3e8c1c37b05be754bfac76037895d77e76212bef35";
+const int kFixtureSize = 738;
 // One model per task, both the identity package.
 const char* const kSrgbModel = "test-denoise";
 const char* const kLinearModel = "test-denoise-linear";
 const char* const kLinearRec2020 = "Linear Rec.2020";
-// An sRGB model whose output differs from its input: scale2.onnx, packed by the test.
+// An sRGB model whose output differs from its input: scale2.ncnn.param and .bin, packed by the test.
 const char* const kScaleModel = "test-denoise-scale2";
 const char* const kScalePackage = "test-scale2";
+// The ONNX identity, which the nodes run on the CPU with OpenVINO.
+const char* const kOnnxPackage = "test-identity";
+const char* const kOnnxSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
+const int kOnnxSize = 602;
+const char* const kScaleOnnxPackage = "test-scale2-onnx";
+
+struct PackageSource {
+    const char* package;
+    QString path;
+    std::string sha256;
+    int size;
+};
 
 QJsonObject
 modelEntry(const char* id,
            const char* name,
            const char* task,
-           const char* package,
-           const QString& path,
-           const std::string& sha256,
-           int size)
+           const PackageSource& ncnn,
+           const PackageSource& onnx)
 {
     return QJsonObject {
         { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
-        { QStringLiteral("package"), QString::fromLatin1(package) },
-        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
-        { QStringLiteral("url"), QUrl::fromLocalFile(path).toString() },
-        { QStringLiteral("sha256"), QString::fromStdString(sha256) },
-        { QStringLiteral("size"), size },
+        { QStringLiteral("packages"),
+          QJsonObject {
+              { QStringLiteral("onnx"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(onnx.package) },
+                    { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(onnx.path).toString() },
+                    { QStringLiteral("sha256"), QString::fromStdString(onnx.sha256) },
+                    { QStringLiteral("size"), onnx.size },
+                } },
+              { QStringLiteral("ncnn"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(ncnn.package) },
+                    { QStringLiteral("files"), QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(ncnn.path).toString() },
+                    { QStringLiteral("sha256"), QString::fromStdString(ncnn.sha256) },
+                    { QStringLiteral("size"), ncnn.size },
+                } },
+          } },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -121,7 +145,9 @@ fixtureEntry(const char* id,
              const char* name,
              const char* task)
 {
-    return modelEntry(id, name, task, kFixturePackage, QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel"), kFixtureSha256, kFixtureSize);
+    return modelEntry(id, name, task,
+                      PackageSource { kFixturePackage, QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity-ncnn.dtmodel"), kFixtureSha256, kFixtureSize },
+                      PackageSource { kOnnxPackage, QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel"), kOnnxSha256, kOnnxSize });
 }
 
 // The mean of the source's noise is 0, so its standard deviation is the root mean square of
@@ -163,7 +189,6 @@ protected:
                                fixtureEntry(kLinearModel, "Identity Linear", "denoise-linear") });
 
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
         settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("cpu", 0);
         settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
     }
@@ -177,7 +202,6 @@ protected:
         SettingsPtr settings = appPTR->getCurrentSettings();
         settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
         settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("auto", 0);
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string());
         BaseTest::TearDown();
     }
 
@@ -191,28 +215,41 @@ protected:
 
     void useModels(const QJsonArray& models)
     {
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         useRegistry(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), _models.path().toStdString()));
     }
 
-    // Packs scale2.onnx as an sRGB denoise package and returns its manifest entry.
+    // Packs scale2.ncnn.param and .bin, and scale2.onnx, as sRGB denoise packages and returns
+    // their manifest entry.
     QJsonObject scaleEntry()
     {
-        EXPECT_TRUE(_packages.isValid());
-        std::ifstream onnx(NATRON_TESTS_FIXTURES_DIR "/ai/scale2.onnx", std::ios::binary);
-        const std::string model((std::istreambuf_iterator<char>(onnx)), std::istreambuf_iterator<char>());
-        EXPECT_FALSE(model.empty());
-        const std::string config = std::string(R"json({ "id": ")json") + kScalePackage + R"json(", "name": "test scale2", "task": "denoise", "backend": "onnx", "tiling": true })json";
+        const PackageSource ncnn = pack(kScalePackage, "ncnn", { { "model.ncnn.param", "scale2.ncnn.param" }, { "model.ncnn.bin", "scale2.ncnn.bin" } });
+        const PackageSource onnx = pack(kScaleOnnxPackage, "onnx", { { "model.onnx", "scale2.onnx" } });
 
-        const std::string path = _packages.filePath(QStringLiteral("scale2.dtmodel")).toStdString();
+        return modelEntry(kScaleModel, "Scale sRGB", "denoise", ncnn, onnx);
+    }
+
+    // Packs fixtures, each as member, under package, with a config for backend.
+    PackageSource pack(const char* package,
+                       const char* backend,
+                       const std::vector<std::pair<const char*, const char*>>& members)
+    {
+        EXPECT_TRUE(_packages.isValid());
+        const std::string config = std::string(R"json({ "id": ")json") + package + R"json(", "name": "test scale2", "task": "denoise", "backend": ")json" + backend + R"json(", "tiling": true })json";
+        const std::string path = _packages.filePath(QString::fromLatin1(package) + QStringLiteral(".dtmodel")).toStdString();
         {
-            Serialization::ZipWriter writer(path, "application/octet-stream", kScalePackage);
+            Serialization::ZipWriter writer(path, "application/octet-stream", package);
             writer.addMember("config.json", std::as_bytes(std::span<const char>(config.data(), config.size())));
-            writer.addMember("model.onnx", std::as_bytes(std::span<const char>(model.data(), model.size())));
+            for (const std::pair<const char*, const char*>& member : members) {
+                std::ifstream file(std::string(NATRON_TESTS_FIXTURES_DIR "/ai/") + member.second, std::ios::binary);
+                const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+                EXPECT_FALSE(bytes.empty()) << member.second;
+                writer.addMember(member.first, std::as_bytes(std::span<const char>(bytes.data(), bytes.size())));
+            }
             writer.finish();
         }
 
-        return modelEntry(kScaleModel, "Scale sRGB", "denoise", kScalePackage, QString::fromStdString(path), sha256OfFile(path), (int)std::filesystem::file_size(path));
+        return PackageSource { package, QString::fromStdString(path), sha256OfFile(path), (int)std::filesystem::file_size(path) };
     }
 
     ParityPair makePair()
@@ -235,9 +272,9 @@ protected:
 
             return error;
         }
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::openvino();
 
-        return ort->available() ? std::string() : "ONNX Runtime is unavailable: " + ort->unavailableReason();
+        return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 
     static std::string errorOf(const NodePtr& node)
@@ -299,9 +336,9 @@ protected:
 
             return;
         }
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
-        if (!ort->available()) {
-            reportSkip("ONNX Runtime is unavailable: " + ort->unavailableReason());
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::openvino();
+        if (!backend->available()) {
+            reportSkip("AI inference is unavailable: " + backend->unavailableReason());
 
             return;
         }
@@ -860,9 +897,9 @@ TEST_F(NativeNeuralDenoiseTest, SrgbStrengthHalfAddsHalfTheFilteredResidualToThe
                            scaleEntry() });
     std::string error;
     ASSERT_TRUE(_downloader->download(kScaleModel, &error)) << error;
-    const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
-    if (!ort->available()) {
-        reportSkip("ONNX Runtime is unavailable: " + ort->unavailableReason());
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::openvino();
+    if (!backend->available()) {
+        reportSkip("AI inference is unavailable: " + backend->unavailableReason());
 
         return;
     }

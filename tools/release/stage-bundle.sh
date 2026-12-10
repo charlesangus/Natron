@@ -532,19 +532,55 @@ else
     echo "warning: Run tools/ci/local/fetch-assets.sh and stage again." >&2
 fi
 
-# Engine/Ai dlopen()s ONNX Runtime from <bin>/../lib/onnxruntime by path, so
-# nothing links it and the ldd walk alone would never stage it. It ships as
-# published, like the GPU builds the loader accepts in its place.
-ORT_ASSETS="$ASSETS_DIR/onnxruntime"
-if ! compgen -G "$ORT_ASSETS/lib/libonnxruntime.so.*.*" > /dev/null; then
-    echo "error: no ONNX Runtime library under $ORT_ASSETS/lib" >&2
+# libopenvino.so is linked, but the core dlopen()s the CPU plugin and the ONNX and IR frontends
+# from the directory it was loaded from, so the ldd walk never reaches them. OpenVINO's own TBB is
+# never staged: the walk pulls in the image's oneTBB, the one USD, OpenVDB and MoonRay already use.
+OPENVINO_ASSETS="$ASSETS_DIR/openvino"
+OPENVINO_LIBS="$OPENVINO_ASSETS/runtime/lib/intel64"
+section "Staging OpenVINO from $OPENVINO_ASSETS"
+for openvino_pattern in libopenvino.so libopenvino_intel_cpu_plugin.so libopenvino_onnx_frontend.so libopenvino_ir_frontend.so; do
+    if ! compgen -G "$OPENVINO_LIBS/$openvino_pattern*" > /dev/null; then
+        echo "error: no $openvino_pattern under $OPENVINO_LIBS" >&2
+        echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+        exit 1
+    fi
+    cp -a "$OPENVINO_LIBS"/$openvino_pattern* "$STAGE_DIR/lib/"
+    for openvino_file in "$STAGE_DIR"/lib/$openvino_pattern*; do
+        [[ -L "$openvino_file" ]] || stage_elf "$openvino_file"
+    done
+done
+for openvino_licence in "$OPENVINO_ASSETS/LICENSE" "$OPENVINO_ASSETS"/licenses/*.txt; do
+    if [[ ! -f "$openvino_licence" ]]; then
+        echo "error: no OpenVINO licence at $openvino_licence" >&2
+        echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+        exit 1
+    fi
+done
+mkdir -p "$STAGE_DIR/lib/openvino/licenses"
+cp "$OPENVINO_ASSETS/LICENSE" "$STAGE_DIR/lib/openvino/"
+cp "$OPENVINO_ASSETS"/licenses/*.txt "$STAGE_DIR/lib/openvino/licenses/"
+
+# ncnn links statically into the Engine, so only its licence ships.
+NCNN_ASSETS="$ASSETS_DIR/ncnn"
+if [ ! -f "$NCNN_ASSETS/LICENSE.txt" ]; then
+    echo "error: no ncnn licence at $NCNN_ASSETS/LICENSE.txt" >&2
     echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
     exit 1
 fi
-section "Staging ONNX Runtime from $ORT_ASSETS"
-mkdir -p "$STAGE_DIR/lib/onnxruntime"
-cp -a "$ORT_ASSETS"/lib/libonnxruntime.so* "$STAGE_DIR/lib/onnxruntime/"
-cp "$ORT_ASSETS/LICENSE" "$ORT_ASSETS/ThirdPartyNotices.txt" "$STAGE_DIR/lib/onnxruntime/"
+section "Staging ncnn licence from $NCNN_ASSETS"
+mkdir -p "$STAGE_DIR/lib/ncnn"
+cp "$NCNN_ASSETS/LICENSE.txt" "$STAGE_DIR/lib/ncnn/"
+
+# glslang links statically into the Engine (shader compiler) and into ncnn.
+GLSLANG_ASSETS="$ASSETS_DIR/glslang"
+if [ ! -f "$GLSLANG_ASSETS/LICENSE.txt" ]; then
+    echo "error: no glslang licence at $GLSLANG_ASSETS/LICENSE.txt" >&2
+    echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+    exit 1
+fi
+section "Staging glslang licence from $GLSLANG_ASSETS"
+mkdir -p "$STAGE_DIR/lib/glslang"
+cp "$GLSLANG_ASSETS/LICENSE.txt" "$STAGE_DIR/lib/glslang/"
 
 # MoonRay (tools/ci/local/build-moonray.sh) keeps its own prefix: its libraries are private to it,
 # and it finds its scene DSOs, session definitions and render process by path, which
@@ -746,6 +782,15 @@ drop_shared_ofx_libraries() {
 
 section "Resolving plugin libraries against the shared lib/"
 drop_shared_ofx_libraries
+
+# OpenVINO, USD, OpenVDB and MoonRay share one oneTBB; a second copy would run two task schedulers
+# in one process.
+section "Checking that one oneTBB is staged"
+mapfile -t tbb_files < <(find "$STAGE_DIR" -type f -name 'libtbb.so*' 2>/dev/null)
+if [[ ! -e "$STAGE_DIR/lib/libtbb.so.12" || "${#tbb_files[@]}" -ne 1 ]]; then
+    echo "error: expected one oneTBB at lib/libtbb.so.12, found ${#tbb_files[@]}: ${tbb_files[*]}" >&2
+    exit 1
+fi
 
 # The GCC runtime is the one piece of the closure the bundle must not simply
 # impose. A library reached through DT_RUNPATH is resident by SONAME for the

@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -40,13 +41,12 @@
 #include "Engine/Ai/Tensor.h"
 #include "Global/Enums.h"
 
-struct OrtSession;
-
 NATRON_NAMESPACE_ENTER
 
-class OrtLoader;
+class InferenceBackend;
+class InferenceBackendSession;
 
-// Any inference failure. what() carries ONNX Runtime's own message when it produced one.
+// Any inference failure. what() carries the backend's own message when it produced one.
 class AiError
     : public std::runtime_error {
 public:
@@ -61,6 +61,20 @@ class AiOutOfMemory
     : public AiError {
 public:
     explicit AiOutOfMemory(const std::string& message)
+        : AiError(message)
+    {
+    }
+};
+
+/**
+ * @brief An ncnn model that has an ONNX counterpart found no GPU to run on or failed to open on
+ * it. InferenceSession::open() catches it and opens the counterpart with OpenVINO instead, so that
+ * the CPU always runs the ONNX format.
+ **/
+class AiGpuUnavailable
+    : public AiError {
+public:
+    explicit AiGpuUnavailable(const std::string& message)
         : AiError(message)
     {
     }
@@ -83,24 +97,47 @@ public:
  **/
 typedef std::function<bool()> AiAbortPredicate;
 
-enum class AiGraphOptimization {
-    eDisabled,
-    eBasic,
-    eExtended,
-    eAll,
-};
+struct AiModelEntry;
+enum class AiModelFormat;
 
 struct AiSessionOptions {
-    // eAiDeviceAuto tries CUDA, MIGraphX and ROCm in turn, each only when the library offers it,
-    // then the CPU.
+    // eAiDeviceAuto tries the GPU devices the backend chooses for Auto, in its order, then the CPU.
     AiDeviceEnum device = eAiDeviceAuto;
     int gpuIndex = 0;
-    // Intra-op threads for the CPU execution provider. 0 lets ONNX Runtime choose.
+    // Intra-op threads on the CPU. 0 lets the backend choose.
     int threads = 0;
-    AiGraphOptimization optimization = AiGraphOptimization::eAll;
+    /**
+     * @brief The Vulkan device, as 32 lowercase hex characters of its UUID, that ncnn models run on
+     * under eAiDeviceAuto when it is a hardware device. Empty, or naming a software device, runs
+     * them on the CPU. An explicit device ignores it and goes by gpuIndex.
+     **/
+    std::string gpuUuid;
+    // Whether the GPU may store and compute in float16. Off keeps a float32 model's precision.
+    bool float16 = false;
+    // Whether the GPU may store the weights as float16 while computing in float32.
+    bool float16Storage = false;
+    /**
+     * @brief For an ncnn model, its ONNX counterpart. When set, the ncnn model only ever runs on a
+     * GPU: without one, the counterpart runs on the CPU with OpenVINO, under cpuModelOptions().
+     **/
+    std::string cpuModelPath;
 
     // device, gpuIndex and threads from Preferences, with its NATRON_AI_DEVICE override applied.
-    static AiSessionOptions fromPreferences(AiGraphOptimization optimization);
+    static AiSessionOptions fromPreferences();
+
+    /**
+     * @brief fromPreferences() for modelPath, a file of entry in the format formatFor() picked.
+     * For an ncnn file it adds the float16 choices entry's ncnn package allows, gpuUuid naming the
+     * GPU Natron computes on (the running GPU context's device, the GPU device Preferences names
+     * while that context is still starting, none while GPU compute is off or failed) and
+     * cpuModelPath when the ONNX counterpart is installed. ONNX files leave gpuUuid empty, so that a
+     * GPU context starting or stopping does not reopen their sessions.
+     **/
+    static AiSessionOptions forModel(const AiModelEntry& entry,
+                                     const std::string& modelPath);
+
+    // The CPU with the same threads, everything else left at its default.
+    AiSessionOptions cpuModelOptions() const;
 
     bool operator<(const AiSessionOptions& other) const;
 };
@@ -114,25 +151,48 @@ struct AiTensorInfo {
 };
 
 /**
- * @brief One ONNX Runtime session on a model, on the execution provider the options and the
- * library allow. Sessions are shared through a process-wide cache, and run() may be called from
- * several threads at once.
+ * @brief One model opened by an InferenceBackend, on the device the options and the backend allow.
+ * Sessions are shared through a process-wide cache, and run() may be called from several threads
+ * at once.
  **/
 class InferenceSession {
 public:
     /**
      * @brief The cached session for modelPath, created on first use. The cache is keyed by the
-     * model's path and modification time, the options and the loader, and keeps the most recently
-     * used kCacheCapacity sessions. Throws AiError when ONNX Runtime is unavailable, or the model
-     * cannot be opened even on the CPU. Concurrent first opens of one key create one session.
+     * model's path and modification time, the options and the backend, and keeps the most
+     * recently used kCacheCapacity sessions. Throws AiError when the backend is unavailable, or the
+     * model cannot be opened even on the CPU. Concurrent first opens of one key create one session.
      **/
     static std::shared_ptr<InferenceSession> open(const std::string& modelPath,
                                                   const AiSessionOptions& options);
 
-    // As above, with an explicit ONNX Runtime instead of OrtLoader::process().
+    /**
+     * @brief As above, with an explicit backend instead of InferenceBackend::forModel(). When the
+     * backend throws AiGpuUnavailable, returns the session of options.cpuModelPath opened with
+     * InferenceBackend::openvino(), cached under this key too so the GPU is not tried again.
+     **/
     static std::shared_ptr<InferenceSession> open(const std::string& modelPath,
                                                   const AiSessionOptions& options,
-                                                  const std::shared_ptr<const OrtLoader>& loader);
+                                                  const std::shared_ptr<const InferenceBackend>& backend);
+
+    /**
+     * @brief The format entry runs in under options: ncnn when entry has an ncnn package and
+     * ncnn finds a GPU for options (InferenceBackend::ncnn() available, a hardware Vulkan device
+     * matching gpuUuid under Auto, the device an explicit choice names otherwise), ONNX otherwise.
+     **/
+    static AiModelFormat formatFor(const AiModelEntry& entry,
+                                   const AiSessionOptions& options);
+
+    // formatFor() under Preferences, with gpuUuid as forModel() sets it for an ncnn file.
+    static AiModelFormat formatFor(const AiModelEntry& entry);
+
+    /**
+     * @brief Lists, on a pool thread, the Vulkan devices formatFor() would ask ncnn for under
+     * Preferences, so that a later call on the main thread, as from a node's hash, finds them
+     * listed instead of waiting for the Vulkan instance. Does nothing when formatFor() has no GPU
+     * to look for.
+     **/
+    static void prepareFormatChoice();
 
     static constexpr std::size_t kCacheCapacity = 8;
 
@@ -140,28 +200,9 @@ public:
     static std::size_t cacheSize();
 
     /**
-     * @brief The execution providers to try for a requested device, in order, always ending with
-     * the CPU. A device the library does not offer is dropped, and *missing (when given) receives
-     * its ONNX Runtime name.
-     **/
-    static std::vector<AiDeviceEnum> providerOrder(AiDeviceEnum requested,
-                                                   const std::vector<std::string>& available,
-                                                   std::string* missing);
-
-    // The ONNX Runtime name of a device's execution provider, for example CUDAExecutionProvider.
-    static const char* providerName(AiDeviceEnum device);
-
-    /**
-     * @brief The physical device a run on this provider and GPU index occupies, for example
-     * "amd:0" for both MIGraphX and ROCm on the first AMD GPU. Runs whose keys match share one
-     * device gate.
-     **/
-    static std::string deviceGateKey(AiDeviceEnum device, int gpuIndex);
-
-    /**
      * @brief A test hook called at the start of every run with the shapes of the model's inputs, in
-     * the model's order. A non-empty return value is treated as the message of a failed ONNX
-     * Runtime run, so error classification and the tiler's recovery can be exercised without a
+     * the model's order. A non-empty return value is treated as the message of a failed backend
+     * run, so error classification and the tiler's recovery can be exercised without a
      * device that fails. An empty function removes the hook.
      **/
     typedef std::function<std::string(const InferenceSession& session, const std::vector<std::vector<int64_t>>& inputShapes)> FailureInjector;
@@ -170,7 +211,7 @@ public:
     // Writes to the error log, or stderr when there is no application, under an "AI" heading.
     static void logWarning(const std::string& message);
 
-    // Whether an ONNX Runtime failure message describes a device or host running out of memory.
+    // Whether a backend failure message describes a device or host running out of memory.
     static bool isOutOfMemoryMessage(const std::string& message);
 
     ~InferenceSession();
@@ -213,9 +254,9 @@ public:
         return _device != eAiDeviceCpu;
     }
 
-    const std::shared_ptr<const OrtLoader>& loader() const
+    const std::shared_ptr<const InferenceBackend>& backend() const
     {
-        return _loader;
+        return _backend;
     }
 
     const std::vector<AiTensorInfo>& inputs() const
@@ -228,23 +269,29 @@ public:
         return _outputs;
     }
 
-private:
-    InferenceSession() = default;
+    /**
+     * @brief The CPU session that runs take instead of this GPU session once its smallest tile ran
+     * out of memory, or null. Kept on the session, so that it lasts as long as the cached session
+     * for these options and model files does.
+     **/
+    std::shared_ptr<InferenceSession> cpuFallback() const;
+    void setCpuFallback(const std::shared_ptr<InferenceSession>& session) const;
 
-    static std::shared_ptr<InferenceSession> create(const std::string& modelPath,
-                                                    const AiSessionOptions& options,
-                                                    const std::shared_ptr<const OrtLoader>& loader);
+private:
+    InferenceSession();
 
     std::map<std::string, Tensor> runNamed(const std::map<std::string, const Tensor*>& inputs,
                                            const AiAbortPredicate& abort) const;
 
-    std::shared_ptr<const OrtLoader> _loader;
-    OrtSession* _session = nullptr;
+    std::shared_ptr<const InferenceBackend> _backend;
+    std::unique_ptr<InferenceBackendSession> _impl;
     std::string _modelPath;
     AiSessionOptions _options;
     AiDeviceEnum _device = eAiDeviceCpu;
     std::vector<AiTensorInfo> _inputs;
     std::vector<AiTensorInfo> _outputs;
+    mutable std::mutex _fallbackMutex;
+    mutable std::shared_ptr<InferenceSession> _cpuFallback;
 };
 
 NATRON_NAMESPACE_EXIT

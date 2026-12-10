@@ -1,0 +1,23 @@
+{
+  "models": [
+    {
+      "id": "optical-flow-searaft-m",
+      "task": "optical-flow",
+      "name": "SEA-RAFT M (Spring)",
+      "package": "optical-flow-searaft-m",
+      "files": [
+        "model_i2.onnx",
+        "model_i4.onnx",
+        "model_i8.onnx"
+      ],
+      "url": "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-2/optical-flow-searaft-m.dtmodel",
+      "sha256": "baacc0734fad7e3257ff4f8adf1fa07ee88e366b96f61d99a3c568405750e47b",
+      "size": 223167474,
+      "weightsLicence": "BSD-3-Clause",
+      "trainingDataLicence": "TartanAir: CC BY 4.0; Spring: CC BY 4.0; FlyingChairs: research use only, no commercial use; FlyingThings3D: research use (terms unconfirmed); MPI Sintel: research use (MPI PS:License 1.0, unconfirmed); KITTI 2015: CC BY-NC-SA 3.0; HD1K: terms unconfirmed",
+      "osaid": "Open Source AI",
+      "cardUrl": "https://github.com/princeton-vl/SEA-RAFT/blob/9137517ba24e628442aec097d3afe71d03503b75/README.md",
+      "default": true
+    }
+  ]
+}

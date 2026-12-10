@@ -35,9 +35,9 @@
 
 #include <QString>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -611,23 +611,7 @@ VectorGenerator::appendNodeContentHash(ContentHasher& h) const
     if (!aiEnabled || !_model || !method || (method->getValue() != (int)eFlowMethodNeural)) {
         return;
     }
-    std::string ignored;
-    const std::optional<ModelKnob::Resolved> resolved = _model->resolve(&ignored);
-    if (!resolved || resolved->files.empty()) {
-        h.appendString(std::string());
-
-        return;
-    }
-    // The registry's resolution is cached per model id, so the file itself is what shows a reinstall.
-    const std::string& path = resolved->files.front();
-    std::error_code sizeError;
-    std::error_code timeError;
-    const std::uintmax_t size = std::filesystem::file_size(path, sizeError);
-    const auto mtime = std::filesystem::last_write_time(path, timeError);
-    h.appendString(path);
-    h.appendString(resolved->entry->sha256);
-    h.appendU64(sizeError ? 0 : (U64)size);
-    h.appendI64(timeError ? 0 : (std::int64_t)mtime.time_since_epoch().count());
+    _model->appendHash(h);
 }
 
 void
@@ -639,11 +623,26 @@ VectorGenerator::purgeCaches()
     _sessionOptions = AiSessionOptions();
 }
 
+std::vector<int>
+VectorGenerator::fileIterations(const std::string& directory,
+                                const std::vector<std::string>& files)
+{
+    std::lock_guard<std::mutex> locker(_iterationsMutex);
+    if (_iterationsDirectory != directory || _iterationsFiles != files) {
+        _fileIterations = opticalFlowFileIterations(directory, files);
+        _iterationsDirectory = directory;
+        _iterationsFiles = files;
+    }
+
+    return _fileIterations;
+}
+
 std::shared_ptr<InferenceSession>
 VectorGenerator::neuralSession(const std::string& path,
+                               const AiModelEntry& entry,
                                std::string* message)
 {
-    const AiSessionOptions options = AiSessionOptions::fromPreferences(AiGraphOptimization::eAll);
+    const AiSessionOptions options = AiSessionOptions::forModel(entry, path);
     std::lock_guard<std::mutex> locker(_sessionMutex);
     if (_session && (_sessionPath == path) && !(options < _sessionOptions) && !(_sessionOptions < options)) {
         return _session;
@@ -656,8 +655,8 @@ VectorGenerator::neuralSession(const std::string& path,
         _session.reset();
         _sessionPath.clear();
         _sessionOptions = AiSessionOptions();
-        const std::shared_ptr<const OrtLoader> loader = OrtLoader::process();
-        *message = (loader && !loader->available()) ? loader->unavailableReason() : std::string(e.what());
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(path);
+        *message = (backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what());
     }
 
     return _session;
@@ -998,6 +997,20 @@ VectorGenerator::updateFormatMessage(const std::string& message)
     }
 }
 
+void
+VectorGenerator::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+VectorGenerator::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 VectorGenerator::renderOp(const RenderActionArgs& args,
                           const StagePlan& /*plan*/)
@@ -1019,6 +1032,7 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
     const bool wantForward = s.forward && (forwardPlane || confidencePlane);
     const bool wantBackward = s.backward && (backwardPlane || confidencePlane);
 
+    const LoopEndCooks::Scope running(&_cooks);
     RenderCancellation cancel(this);
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
     const ParallelFor parallel = [&cancel, nThreads](int count, const std::function<void(int)>& body) {
@@ -1081,8 +1095,16 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
 
                 return eStatusFailed;
             }
+            std::string modelFile;
+            try {
+                modelFile = opticalFlowModelFile(resolved->files, fileIterations(resolved->directory, resolved->files), neuralIterationsForQuality(params.quality));
+            } catch (const AiError& e) {
+                updateFormatMessage(e.what());
+
+                return eStatusFailed;
+            }
             std::string openError;
-            const std::shared_ptr<InferenceSession> session = neuralSession(resolved->files.front(), &openError);
+            const std::shared_ptr<InferenceSession> session = neuralSession(modelFile, *resolved->entry, &openError);
             if (!session) {
                 updateFormatMessage(openError);
 
@@ -1174,7 +1196,7 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
         if (framePointers[kMaxOffset]) {
             FlowContext context;
             context.parallel = parallel;
-            context.aborted = [&cancel]() { return cancel.check(); };
+            context.aborted = [&cancel, &running]() { return running.editedSinceStart() || cancel.check(); };
             const std::function<void(int)> releaseFrame = [&packed](int index) {
                 std::vector<float>().swap(packed[index].pixels);
                 std::vector<float>().swap(packed[index].matte);

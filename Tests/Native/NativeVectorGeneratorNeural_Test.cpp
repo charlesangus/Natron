@@ -50,14 +50,13 @@
 #include "Tests/NativeParity.h"
 #include "Tests/RenderBothWays.h"
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ImageLayerDesc.h"
-#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Image/GpuRender.h"
@@ -95,7 +94,6 @@ protected:
         ASSERT_TRUE(_models.isValid());
         ASSERT_TRUE(_packages.isValid());
         SettingsPtr settings = appPTR->getCurrentSettings();
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string(NATRON_TESTS_ONNXRUNTIME_DIR));
         settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("cpu", 0);
         settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
     }
@@ -109,7 +107,6 @@ protected:
         SettingsPtr settings = appPTR->getCurrentSettings();
         settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(false);
         settings->getKnobByNameAndType<KnobChoice>("aiDevice")->setValueFromID("auto", 0);
-        settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(std::string());
         NativeTimeNodeTest::TearDown();
     }
 
@@ -134,17 +131,21 @@ protected:
             { QStringLiteral("id"), QString::fromLatin1(kFlowModel) },
             { QStringLiteral("task"), QStringLiteral("optical-flow") },
             { QStringLiteral("name"), QStringLiteral("Constant flow") },
-            { QStringLiteral("package"), QString::fromLatin1(kFlowPackage) },
-            { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
-            { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromStdString(path)).toString() },
-            { QStringLiteral("sha256"), QString::fromStdString(sha256OfFile(path)) },
-            { QStringLiteral("size"), (qint64)std::filesystem::file_size(path) },
+            { QStringLiteral("packages"),
+              QJsonObject { { QStringLiteral("onnx"),
+                              QJsonObject {
+                                  { QStringLiteral("package"), QString::fromLatin1(kFlowPackage) },
+                                  { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+                                  { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromStdString(path)).toString() },
+                                  { QStringLiteral("sha256"), QString::fromStdString(sha256OfFile(path)) },
+                                  { QStringLiteral("size"), (qint64)std::filesystem::file_size(path) },
+                              } } } },
             { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
             { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
             { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
             { QStringLiteral("cardUrl"), QStringLiteral("https://example.invalid/card") },
         };
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), QJsonArray { entry } } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), QJsonArray { entry } } };
         VectorGenerator::downloaderForTesting() = nullptr;
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), _models.path().toStdString())));
         VectorGenerator::downloaderForTesting() = _downloader.get();
@@ -157,9 +158,9 @@ protected:
 
             return error;
         }
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::openvino();
 
-        return ort->available() ? std::string() : "ONNX Runtime is unavailable: " + ort->unavailableReason();
+        return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 
     NodePtr createNeuralGenerator(NodePtr* sourceOut = nullptr)

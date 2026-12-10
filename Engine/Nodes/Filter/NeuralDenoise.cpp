@@ -40,10 +40,10 @@
 #include <QJsonValue>
 #include <QString>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/Ai/Tensor.h"
 #include "Engine/Ai/TiledInference.h"
 #include "Engine/AppManager.h"
@@ -524,6 +524,9 @@ void
 NeuralDenoise::appendNodeContentHash(ContentHasher& h) const
 {
     _colourspace.appendHash(h);
+    if (_model) {
+        _model->appendHash(h);
+    }
 }
 
 void
@@ -741,10 +744,25 @@ NeuralDenoise::clearError()
     }
 }
 
+void
+NeuralDenoise::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+NeuralDenoise::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 NeuralDenoise::renderOp(const RenderActionArgs& args,
                         const StagePlan& plan)
 {
+    const LoopEndCooks::Scope running(&_cooks);
     KnobDoublePtr strengthKnob = _strength.lock();
     const float strength = strengthKnob ? (float)strengthKnob->getValueAtTime(args.time, 0, args.view) : 1.f;
 
@@ -808,11 +826,12 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
     }
 
     std::shared_ptr<InferenceSession> session;
+    const AiSessionOptions options = AiSessionOptions::forModel(*resolved->entry, resolved->files.front());
     try {
-        session = InferenceSession::open(resolved->files.front(), AiSessionOptions::fromPreferences(AiGraphOptimization::eAll));
+        session = InferenceSession::open(resolved->files.front(), options);
     } catch (const AiError& e) {
-        const std::shared_ptr<const OrtLoader> loader = OrtLoader::process();
-        postError((loader && !loader->available()) ? loader->unavailableReason() : std::string(e.what()));
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front());
+        postError((backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what()));
 
         return eStatusFailed;
     }
@@ -964,7 +983,7 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
                         }
                     };
                     try {
-                        (void)runTiled(session, run, spec, pack, unpack, [this]() { return aborted(); });
+                        (void)runTiled(session, run, spec, pack, unpack, [this, &running]() { return running.editedSinceStart() || aborted(); });
                     } catch (const AiAborted&) {
                         return eStatusFailed;
                     } catch (const AiError& e) {

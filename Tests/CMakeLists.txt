@@ -260,9 +260,9 @@ set(Tests_SOURCES
     Gpu/GpuSplitWork_Test.cpp
     Gpu/GeoWrangleGpu_Test.cpp
     Ai/AiSettings_Test.cpp
-    Ai/OrtLoader_Test.cpp
-    Ai/OrtTelemetry_Test.cpp
     Ai/InferenceSession_Test.cpp
+    Ai/NcnnBackend_Test.cpp
+    Ai/OpenVinoBackend_Test.cpp
     Ai/TiledInference_Test.cpp
     Ai/ModelRegistry_Test.cpp
     Ai/ModelDownloader_Test.cpp
@@ -404,9 +404,6 @@ target_link_libraries(Tests
         Imath::Imath
 )
 natron_link_embedded_python(Tests)
-# Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
-# executable only exports what a linked library happens to reference unless told to.
-target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=getaddrinfo,--export-dynamic-symbol=connect")
 # TestExitReport.cpp replaces these for the libraries too.
 target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 if(NATRON_GPU)
@@ -444,8 +441,6 @@ target_compile_definitions(Tests
         NATRON_TESTS_PYPLUGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Gui/Resources/PyPlugs"
         NATRON_TESTS_ENGINE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../Engine"
         NATRON_TESTS_CIMG_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/../build/assets/CImg/CImg.h"
-        # Tests/Ai loads this ONNX Runtime directly, whatever the Preferences say.
-        NATRON_TESTS_ONNXRUNTIME_DIR="${NATRON_ONNXRUNTIME_ROOT}"
         NATRON_TEST_OFX_PLUGIN_DIR="${NATRON_TEST_OFX_PLUGIN_DIR}"
 )
 # The Engine binary directory holds the aggregates Engine/CMakeLists.txt generates, such as

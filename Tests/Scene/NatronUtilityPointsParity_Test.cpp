@@ -1,0 +1,355 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/vec3d.h>
+#include <pxr/base/tf/token.h>
+#include <pxr/base/vt/value.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usd/timeCode.h>
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "BaseTest.h"
+#include "CyclesTestUtils.h"
+
+#include "Engine/Nodes/Particles/ParticleRender.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/RectI.h"
+#include "Engine/ScenePayload.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+typedef std::map<std::string, PXR_NS::VtValue> Settings;
+
+const double kPi = 3.14159265358979;
+
+Settings
+utilitySettings(const char* shape,
+                const char* blend)
+{
+    Settings settings;
+
+    settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
+    settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(8);
+    settings[kUtilitySettingPixelFilter] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityFilterBox));
+    settings[kUtilitySettingFilterWidth] = PXR_NS::VtValue(1.f);
+    settings[kUtilitySettingPointShape] = PXR_NS::VtValue(PXR_NS::TfToken(shape));
+    settings[kUtilitySettingPointBlend] = PXR_NS::VtValue(PXR_NS::TfToken(blend));
+
+    return settings;
+}
+
+// What the points prims of usda show with renderer through frustum, size pixels square, rows bottom to top.
+std::vector<float>
+renderStage(const std::string& usda,
+            const PXR_NS::GfFrustum& frustum,
+            int size,
+            const std::string& renderer,
+            const Settings& settings)
+{
+    const PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("pointsParity");
+
+    if (!layer || !layer->ImportFromString(usda)) {
+        ADD_FAILURE() << "the stage does not parse";
+
+        return std::vector<float>();
+    }
+
+    HydraRender::Request request;
+    const void* const owner = &request;
+
+    request.owner = owner;
+    request.scene = SceneOps::appendLayer(ScenePayload(), layer, 0x852501ull);
+    request.time = PXR_NS::UsdTimeCode(1.);
+    request.frustum = frustum;
+    request.width = size;
+    request.height = size;
+    request.renderer = renderer;
+    request.settings = settings;
+
+    HydraRender::Result result;
+    std::string error;
+    const bool rendered = HydraRender::render(request, &result, &error);
+
+    EXPECT_TRUE(rendered) << renderer << ": " << error;
+    EXPECT_TRUE(renderer != kRenderDelegateUtilityId || result.warning.empty()) << result.warning;
+    HydraRender::release(owner);
+    if (!rendered || result.rgba.size() != static_cast<std::size_t>(size) * size * 4) {
+        ADD_FAILURE() << renderer << " gave " << result.rgba.size() << " values";
+
+        return std::vector<float>();
+    }
+
+    return result.rgba;
+}
+
+// The sums of the four channels of a size-square image over the pixels from (x, y) up to window pixels on.
+std::array<double, 4>
+sumOver(const std::vector<float>& rgba,
+        int size,
+        int x,
+        int y,
+        int window)
+{
+    std::array<double, 4> sums {};
+
+    for (int row = y; row < y + window; ++row) {
+        for (int column = x; column < x + window; ++column) {
+            for (std::size_t c = 0; c < 4; ++c) {
+                sums[c] += rgba[(static_cast<std::size_t>(row) * size + column) * 4 + c];
+            }
+        }
+    }
+
+    return sums;
+}
+
+class NatronUtilityPointsParity : public BaseTest {
+protected:
+    void TearDown() OVERRIDE
+    {
+        HydraRender::releaseAllCpuEngines();
+        SceneQueryPool::instance().releaseIdle();
+        BaseTest::TearDown();
+    }
+};
+
+} // anon namespace
+
+// Each renderer gives its own pixel filter to an edge, so spheres are compared over the quarter of the frame each
+// has to itself. They show only what they emit, the same in both whatever lights a renderer adds.
+TEST_F(NatronUtilityPointsParity, SpheresCoverAndColourAsInCycles)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    // One scene unit is one pixel.
+    const int size = 64;
+    const std::string usda = R"(#usda 1.0
+def Points "Dots" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+    point3f[] points = [(-16, -16, 0), (16, -16, 0), (-16, 16, 0), (16, 16, 0)]
+    float[] widths = [20, 16, 12, 8] (interpolation = "vertex")
+    color3f[] primvars:displayColor = [(0.8, 0.2, 0.1), (0.1, 0.7, 0.2), (0.2, 0.1, 0.9), (0.5, 0.6, 0.4)] (interpolation = "vertex")
+    rel material:binding = </Emit>
+}
+def Material "Emit" {
+    token outputs:surface.connect = </Emit/Surface.outputs:surface>
+    def Shader "Surface" {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (0, 0, 0)
+        color3f inputs:emissiveColor.connect = </Emit/Color.outputs:result>
+        token outputs:surface
+    }
+    def Shader "Color" {
+        uniform token info:id = "UsdPrimvarReader_float3"
+        string inputs:varname = "displayColor"
+        float3 outputs:result
+    }
+}
+)";
+    const double radii[4] = { 10., 8., 6., 4. };
+    const double colors[4][3] = { { 0.8, 0.2, 0.1 }, { 0.1, 0.7, 0.2 }, { 0.2, 0.1, 0.9 }, { 0.5, 0.6, 0.4 } };
+    PXR_NS::GfFrustum frustum;
+
+    frustum.SetOrthographic(-32., 32., -32., 32., 1., 100.);
+    frustum.SetPosition(PXR_NS::GfVec3d(0., 0., 50.));
+
+    Settings cyclesSettings = CyclesTestUtils::fixedSampling(64);
+
+    // Cycles lights a stage with no light by a grey world, which the spheres' gloss would reflect.
+    cyclesSettings["cycles:background:use_shader"] = PXR_NS::VtValue(false);
+    cyclesSettings["cycles:background:transparent"] = PXR_NS::VtValue(true);
+
+    const std::vector<float> cycles = renderStage(usda, frustum, size, kRenderDelegateCyclesId, cyclesSettings);
+    const std::vector<float> utility = renderStage(usda, frustum, size, kRenderDelegateUtilityId, utilitySettings(kUtilityPointShapeSphere, kUtilityPointBlendOpaque));
+
+    ASSERT_FALSE(cycles.empty());
+    ASSERT_FALSE(utility.empty());
+    for (int sphere = 0; sphere < 4; ++sphere) {
+        SCOPED_TRACE("sphere " + std::to_string(sphere));
+
+        const int x = (sphere % 2) * size / 2;
+        const int y = (sphere / 2) * size / 2;
+        const std::array<double, 4> a = sumOver(cycles, size, x, y, size / 2);
+        const std::array<double, 4> b = sumOver(utility, size, x, y, size / 2);
+        const double area = kPi * radii[sphere] * radii[sphere];
+
+        std::printf("[   NOTE   ] sphere of radius %g: coverage Cycles %.2f, Utility %.2f, circle %.2f\n", radii[sphere], a[3], b[3], area);
+        EXPECT_NEAR(area, a[3], 0.05 * area);
+        EXPECT_NEAR(area, b[3], 0.03 * area);
+        EXPECT_NEAR(a[3], b[3], 0.05 * area);
+        ASSERT_GT(a[3], 0.);
+        ASSERT_GT(b[3], 0.);
+        for (std::size_t c = 0; c < 3; ++c) {
+            EXPECT_NEAR(colors[sphere][c], b[c] / b[3], 0.005) << "channel " << c;
+            EXPECT_NEAR(a[c] / a[3], b[c] / b[3], 0.03) << "channel " << c;
+        }
+    }
+}
+
+// ParticleRender smooths a disc's edge by its distance from the pixel's centre and lays every disc parallel to the
+// frame, where Utility samples the edge and turns the disc to the camera, which makes one off the axis wider by the
+// inverse of the cosine of its angle: up to 2 % here. So only pixels clear of every edge must match one by one.
+TEST_F(NatronUtilityPointsParity, AdditiveDiscsDrawAsParticleRendersDo)
+{
+    struct Dot {
+        double x, y, z;
+        float radius;
+        float color[3];
+        float alpha;
+    };
+    // The first two overlap.
+    const std::vector<Dot> dots = {
+        { 0., 0., 0., 1.f, { 1.f, 0.5f, 0.25f }, 0.5f },
+        { 1., 0.5, -2., 1.2f, { 0.2f, 0.4f, 0.9f }, 0.8f },
+        { -1.2, -1., 2., 0.8f, { 0.3f, 2.f, 0.1f }, 0.9f },
+        { -1.5, 1.5, 0., 0.5f, { 0.6f, 0.6f, 0.6f }, 0.75f },
+    };
+    const int size = 100;
+    const double distance = 10.;
+
+    std::string points;
+    std::string widths;
+    std::string colors;
+    std::string opacities;
+    std::vector<ParticleRenderParticle> particles;
+
+    for (const Dot& dot : dots) {
+        const std::string comma = particles.empty() ? "" : ", ";
+        ParticleRenderParticle particle;
+
+        points += comma + "(" + std::to_string(dot.x) + ", " + std::to_string(dot.y) + ", " + std::to_string(dot.z) + ")";
+        widths += comma + std::to_string(2.f * dot.radius);
+        colors += comma + "(" + std::to_string(dot.color[0]) + ", " + std::to_string(dot.color[1]) + ", " + std::to_string(dot.color[2]) + ")";
+        opacities += comma + std::to_string(dot.alpha);
+
+        particle.x = dot.x;
+        particle.y = dot.y;
+        particle.z = dot.z;
+        particle.radius = dot.radius;
+        std::copy(dot.color, dot.color + 3, particle.colour);
+        particle.alpha = dot.alpha;
+        particle.id = static_cast<std::int64_t>(particles.size());
+        particles.push_back(particle);
+    }
+
+    const std::string usda = "#usda 1.0\ndef Points \"Dots\" {\n    point3f[] points = [" + points + "]\n    float[] widths = [" + widths
+        + "] (interpolation = \"vertex\")\n    color3f[] primvars:displayColor = [" + colors
+        + "] (interpolation = \"vertex\")\n    float[] primvars:displayOpacity = [" + opacities + "] (interpolation = \"vertex\")\n}\n";
+
+    // The frame spans half the depth to each side of the axis, in both cameras.
+    PXR_NS::GfFrustum frustum;
+
+    frustum.SetPerspective(2. * std::atan(0.5) * 180. / kPi, 1., 1., 100.);
+    frustum.SetPosition(PXR_NS::GfVec3d(0., 0., distance));
+
+    const std::vector<float> utility = renderStage(usda, frustum, size, kRenderDelegateUtilityId, utilitySettings(kUtilityPointShapeDisc, kUtilityPointBlendAdditive));
+
+    ASSERT_FALSE(utility.empty());
+
+    const std::array<double, 16> cameraToWorld = { 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., distance, 1. };
+    const std::array<double, 16> cameraToFrame = { 1., 0., 0., 0., 0., 1., 0., 0., -0.5, -0.5, 0., -1., 0., 0., 1., 0. };
+    ParticleRenderParams params;
+
+    params.shape = eParticleRenderShapeDisc;
+    params.blend = eParticleRenderBlendAdditive;
+    params.sizeMode = eParticleRenderSizePscale;
+    params.useCamera = true;
+    ASSERT_TRUE(particleRenderCamera(cameraToWorld, cameraToFrame, size, size, &params.camera));
+
+    std::vector<float> splatted(static_cast<std::size_t>(size) * size * 4, 0.f);
+    ParticleRenderTarget target;
+    RenderCancellation cancel([] { return false; });
+
+    target.pixels = splatted.data();
+    target.bounds = RectI(0, 0, size, size);
+    target.nComps = 4;
+    ASSERT_TRUE(particleRenderSplat(particles, nullptr, params, target.bounds, target, cancel, 4));
+
+    double edgeLargest = 0.;
+    double largest = 0.;
+    std::size_t interior = 0;
+
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            bool onEdge = false;
+            bool inside = false;
+
+            for (const Dot& dot : dots) {
+                const double depth = distance - dot.z;
+                const double scale = size / depth;
+                const double fromCentre = std::hypot(x + 0.5 - (0.5 * size + dot.x * scale), y + 0.5 - (0.5 * size + dot.y * scale));
+                const double radius = dot.radius * scale;
+
+                onEdge = onEdge || std::abs(fromCentre - radius) < 1.5;
+                inside = inside || fromCentre < radius;
+            }
+            for (std::size_t c = 0; c < 4; ++c) {
+                const std::size_t i = (static_cast<std::size_t>(y) * size + x) * 4 + c;
+                const double difference = std::abs(double(utility[i]) - splatted[i]);
+
+                if (onEdge) {
+                    edgeLargest = std::max(edgeLargest, difference);
+                } else {
+                    largest = std::max(largest, difference);
+                    EXPECT_NEAR(splatted[i], utility[i], 1e-3) << "pixel " << x << ", " << y << " channel " << c;
+                }
+            }
+            interior += inside && !onEdge ? 1 : 0;
+        }
+    }
+    std::printf("[   NOTE   ] largest difference %g, at an edge %g\n", largest, edgeLargest);
+    EXPECT_GT(interior, 300u);
+
+    const std::array<double, 4> a = sumOver(splatted, size, 0, 0, size);
+    const std::array<double, 4> b = sumOver(utility, size, 0, 0, size);
+
+    for (std::size_t c = 0; c < 4; ++c) {
+        std::printf("[   NOTE   ] channel %d: ParticleRender sums to %.3f, Utility to %.3f (%+.2f %%)\n", int(c), a[c], b[c], 100. * (b[c] / a[c] - 1.));
+        EXPECT_NEAR(a[c], b[c], 0.03 * a[c]) << "channel " << c;
+    }
+}

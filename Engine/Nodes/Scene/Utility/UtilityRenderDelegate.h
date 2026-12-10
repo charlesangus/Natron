@@ -64,7 +64,9 @@
 #define kUtilityStatPrimSyncs "utilityPrimSyncs"
 // The device the last frame rendered on, as a std::string.
 #define kUtilityStatDevice "utilityDevice"
-// Why the last frame did not render on the device asked for, as a std::string; empty when it did.
+// Why the last frame did not render on the device or in the mode asked for, as a std::string; empty when it did.
+#define kUtilityStatFrameWarning "utilityFrameWarning"
+// kUtilityStatFrameWarning and what the prims lack to draw as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatWarning "utilityWarning"
 // What the scene draws other than as authored, as a std::string of lines; empty when nothing.
 #define kUtilityStatSceneWarning "utilitySceneWarning"

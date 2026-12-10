@@ -28,8 +28,9 @@
 #                              When the parallel run fails, the failed cases
 #                              are re-run serially with `ctest --rerun-failed
 #                              -V` so their complete output is in the log. If
-#                              that re-run exits 0 and ran every case that
-#                              failed, the step passes and each such case is
+#                              the parallel run exited 8 (ctest's "tests
+#                              failed") and that re-run exits 0 with every
+#                              failed case passed, the step passes and each such case is
 #                              reported as "passed only on retry" (log line,
 #                              GitHub Actions warning, and
 #                              Testing/Temporary/ctest-retried.log, which
@@ -390,6 +391,16 @@ case "${SUBCOMMAND}" in
                         recovered+=("${line}")
                     fi
                 done
+                if [[ "${#recovered[@]}" -eq "${#first_failed[@]}" ]]; then
+                    if [[ "${rc}" -eq 8 && "${rerun_rc}" -eq 0 ]]; then
+                        rc=0
+                    else
+                        echo "test.sh: every failed case passed the serial re-run, but the parallel run exited ${rc} and the re-run exited ${rerun_rc}; the step stays failed"
+                        recovered=()
+                    fi
+                else
+                    echo "test.sh: the serial re-run did not pass every failed case; the step stays failed"
+                fi
                 if [[ "${#recovered[@]}" -gt 0 ]]; then
                     printf '%s\n' "${recovered[@]}" > "${RETRIED_LIST}"
                     for line in "${recovered[@]}"; do
@@ -400,11 +411,6 @@ case "${SUBCOMMAND}" in
                             echo "::warning::ctest case passed only on retry: ${line}"
                         fi
                     done
-                fi
-                if [[ "${rerun_rc}" -eq 0 && "${#recovered[@]}" -eq "${#first_failed[@]}" ]]; then
-                    rc=0
-                else
-                    echo "test.sh: the serial re-run did not pass every failed case; the step stays failed"
                 fi
             fi
         fi

@@ -413,8 +413,11 @@ container with `NATRON_DEV_CONTAINER` (see "Where things live").
   forwarded into the container when set. When the parallel run fails,
   `test.sh` then re-runs just the failed cases serially with
   `ctest --rerun-failed -V`, so their complete output (including assert
-  text that parallel output hides) is in the log. The re-run is diagnostic
-  only; the script's exit status stays that of the parallel run.
+  text that parallel output hides) is in the log. If the parallel run
+  exited 8 and the re-run exits 0 with every failed case passed, the step
+  passes and each such case is listed as "passed only on retry". Otherwise
+  the exit status stays that of the parallel run, and under `GTEST_SHUFFLE`
+  or `GTEST_REPEAT` the re-run is diagnostic only.
 - `GTEST_SHUFFLE`, `GTEST_RANDOM_SEED` and `GTEST_REPEAT` (`ctest` only) are
   read by gtest itself; ctest passes its environment on to every suite
   process. `GTEST_SHUFFLE=1 GTEST_RANDOM_SEED=<n>` runs the cases within each

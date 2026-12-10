@@ -117,8 +117,8 @@ cmd_ctest() {
     counts="$(counts_from_stdout "${temp}/ctest-stdout.log")" ||
         counts="$(counts_from_last_test "${temp}/LastTest.log")" || counts=""
     names="$(failed_names "${dir}")"
-    # test.sh writes this only when the serial re-run passed every case that failed the parallel
-    # run, whose stdout capture still counts them as failed.
+    # test.sh lists here the cases that failed the parallel run and passed the serial re-run;
+    # the stdout capture still counts them as failed.
     if [[ -s "${temp}/ctest-retried.log" ]]; then
         retried="$(sed -E 's/\r$//' "${temp}/ctest-retried.log" 2>/dev/null | grep . || true)"
         if [[ -n "${retried}" ]]; then

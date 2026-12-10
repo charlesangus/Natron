@@ -117,3 +117,4 @@ Design basis: shading (ShadeHit/ShadeSurface/ResolveHits) is shared CPU/SPIR-V (
 - 2026-12-09 — (user) Point shape is selectable: Disc (default) / Sphere / Pixel; discs rasterise in Raster mode; an Opaque/Additive point blend override. Missing widths → 1.0 + warning.
 - 2026-12-09 — Disc faces the hitting ray's origin; Additive points are excluded from data AOVs (consultant choice, confirm at UAT along with unclamped Additive alpha).
 - 2026-12-09 — (user suggestion) The 3D side of ParticleRender may become redundant; decide after M852.
+- 2026-12-09 — Additive points use displayColor × displayOpacity, unlit (matches ParticleRender; ignores bound materials). Confirm at UAT.

@@ -25,12 +25,12 @@ The Camera node authors `shutter:open`/`shutter:close` (double, frames relative 
 
 ## Phase 853.1: Camera shutter
 
-- [ ] M853.P1.T1 — Camera node authors shutter:open/close
+- [x] M853.P1.T1 — Camera node authors shutter:open/close
   - size: M
   - files: Engine/Nodes/Scene/USDCamera.{h,cpp}, docs/USDCamera.md, Tests/Scene/USDCamera_Test.cpp
   - approach: Add the two knobs after Focus Distance; include them in getLensKnobs and showFileValues. In authorLayer, Create{ShutterOpen,ShutterClose}Attr as double; file mode uses copyAttribute<double>/fileHolds<double>. Warn when close <= open. (Camera currently authors no shutter: `USDCamera.cpp:1022-1051`, knobs `:435-471`.)
   - verify: USDCamera tests: defaults author doubles -0.25/0.25; animated knobs write time samples; a file camera's shutter is kept until Edit Lens is on.
-- [ ] M853.P1.T2 — Camera node shutter blurs in all three delegates
+- [x] M853.P1.T2 — Camera node shutter blurs in all three delegates
   - size: M
   - files: Tests/Scene/USDRenderCyclesMotion_Test.cpp, MoonRayCamera_Test.cpp, NatronUtilityMotion_Test.cpp
   - approach: In each, one test builds the camera layer with USDCamera instead of hand-written usda and reuses the existing moving-cube blur check.
@@ -38,22 +38,22 @@ The Camera node authors `shutter:open`/`shutter:close` (double, frames relative 
 
 ## Phase 853.2: Render settings override
 
-- [ ] M853.P2.T1 — RenderSettings shutter override on the render camera
+- [x] M853.P2.T1 — RenderSettings shutter override on the render camera
   - size: L
   - files: Engine/Nodes/Scene/USDRenderSettings.{h,cpp}, docs/USDRenderSettings.md, Tests/Scene/USDRenderSettings_Test.cpp
   - approach: Knobs next to Disable Motion Blur. Camera = the Camera knob, else the first of HydraRender::cameraPaths on the input; add the input's camera paths to the facts digest (`USDRenderSettings.cpp:704-710`). Author an `over` with double shutter:open/close; close = open when Disable Motion Blur is on (today written at `:583`, read at `RenderSettingsPrim.cpp:259`, applied nowhere).
   - verify: override authored only when on; Disable Motion Blur closes the shutter; nothing authored with no camera; changing the input's first camera re-authors.
-- [ ] M853.P2.T2 — Remove NatronUtility's shutter override
+- [x] M853.P2.T2 — Remove NatronUtility's shutter override
   - size: M
   - files: Engine/Nodes/Scene/UtilitySettings.cpp, Utility/UtilityRenderDelegate.h, HydraRenderImpl.{h,cpp}, Tests/Scene/USDRender_Test.cpp
   - approach: Delete the overrideShutter group and keys (`UtilitySettings.cpp:161-200`, applied at `HydraRenderImpl.cpp:4484-4510`); shutterInterval keeps the camera's interval only. Keep shutterSegments and the three blur toggles. Fix the comment at `HydraRenderImpl.h:333`.
   - verify: Utility motion and render tests pass; no overrideShutter/shutterOffset left.
-- [ ] M853.P2.T3 — Remove Cycles' Motion Blur knob
+- [x] M853.P2.T3 — Remove Cycles' Motion Blur knob
   - size: M
   - files: Engine/Nodes/Scene/CyclesSettings.cpp, Tests/Scene/USDRenderSettings_Test.cpp
   - approach: Drop the `cycles:integrator:motion_blur` entry (`CyclesSettings.cpp:249`; sent only when on, `RenderSettingsKnobs.cpp:1613`); Cycles follows the shutter, and Disable Motion Blur turns it off.
   - verify: settings tests and USDRenderCyclesMotion pass.
-- [ ] M853.P2.T4 — One override changes all three delegates the same way
+- [x] M853.P2.T4 — One override changes all three delegates the same way
   - size: L
   - files: Tests/Scene/RenderSettingsShutter_Test.cpp (new), CMake test list
   - approach: Camera at 0/0, RenderSettings override -0.25/0.25, rendered in Cycles, MoonRay and Utility; compare blur width along x with the per-delegate helpers from P1.T2. Disable Motion Blur on → sharp in all three.
@@ -67,3 +67,4 @@ The Camera node authors `shutter:open`/`shutter:close` (double, frames relative 
 - 2026-12-09 — (user) The RenderSettings override is authored onto the render camera (option A), not applied at render time.
 - 2026-12-09 — (user) Remove Cycles' Motion Blur knob.
 - 2026-12-08 — Shutter attributes must be double (`HydraRenderImpl.cpp:627` reads with Get(&double)). Velocity blur for Cycles is M855 (done).
+- 2026-12-09 — Gate 48420725560 green; review round 1 (8 fixed); PR CI green; merged to main (#650). Disable Motion Blur authors 0/0 (keeps the sampled moment on the frame).

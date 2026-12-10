@@ -27,7 +27,9 @@ if(NATRON_GPU)
                      FLAGS -capability spvRayQueryKHR)
     slang_add_kernel(utility_occluded ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/Intersect.slang ENTRY utilityOccluded
                      FLAGS -capability spvRayQueryKHR)
-    target_link_libraries(NatronEngine PRIVATE utility_intersect utility_occluded)
+    slang_add_kernel(utility_accumulate_points ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/AccumulatePoints.slang ENTRY utilityAccumulatePoints
+                     FLAGS -capability spvRayQueryKHR)
+    target_link_libraries(NatronEngine PRIVATE utility_intersect utility_occluded utility_accumulate_points)
     # The film of a GPU frame stays on the device; these run only there.
     slang_add_kernel(utility_film_clear ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmClear.slang ENTRY utilityFilmClear)
     slang_add_kernel(utility_film_scatter ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/FilmScatter.slang ENTRY utilityFilmScatter)

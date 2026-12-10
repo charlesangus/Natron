@@ -13,7 +13,8 @@ struct FilmScatterParams
     uint count;
     // Whether misses take the batch's colour, the background a dome light shows.
     uint background;
-    uint padding1;
+    // Whether additiveColor is added to every sample, hit or miss.
+    uint additive;
 };
 
 // The geometry array comes first in the hit ids, so the first count values tell hit from miss.
@@ -22,6 +23,7 @@ struct FilmScatterParams
 [[vk::binding(2, 0)]] StructuredBuffer<float> weights;
 [[vk::binding(3, 0)]] RWStructuredBuffer<float4> film;
 [[vk::binding(4, 0)]] RWStructuredBuffer<float4> accumulation;
+[[vk::binding(5, 0)]] StructuredBuffer<float4> additiveColor;
 [[vk::push_constant]] ConstantBuffer<FilmScatterParams> params;
 
 // Adds each ray's sample to its pixel's weighted sum, a miss as the clear value as on the host or,
@@ -42,7 +44,10 @@ void utilityFilmScatter(uint3 id : SV_DispatchThreadID)
     const uint weightAt = sumAt + 1;
     const float weight = weights[id.x];
     const bool miss = hitIds[kHitGeometry * params.count + id.x] == kNoHit;
-    const float4 sample = (miss && params.background == 0) ? asfloat(params.clearValue) : color[id.x];
+    float4 sample = (miss && params.background == 0) ? asfloat(params.clearValue) : color[id.x];
+
+    if (params.additive != 0)
+        sample += additiveColor[id.x];
     const float4 sum = accumulation[sumAt] + weight * sample;
     const float total = accumulation[weightAt].x + weight;
     accumulation[sumAt] = sum;

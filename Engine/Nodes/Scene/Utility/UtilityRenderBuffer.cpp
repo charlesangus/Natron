@@ -169,7 +169,7 @@ struct KernelFilmScatterParams {
     std::uint32_t width;
     std::uint32_t count;
     std::uint32_t background;
-    std::uint32_t padding1;
+    std::uint32_t additive;
 };
 
 struct KernelFilmPackParams {
@@ -258,7 +258,7 @@ static_assert(sizeof(KernelFilmPickParams) == utility_film_pick_push_bytes);
 static_assert(sizeof(KernelFilmIdsParams) == utility_film_ids_push_bytes);
 static_assert(sizeof(KernelFilmAovPackParams) == utility_film_aov_pack_push_bytes);
 static_assert(utility_film_ids_storage_buffers == 2 && utility_film_aov_pack_storage_buffers == 4);
-static_assert(utility_film_clear_storage_buffers == 2 && utility_film_scatter_storage_buffers == 5 && utility_film_pack_storage_buffers == 2 && utility_film_pick_storage_buffers == 6);
+static_assert(utility_film_clear_storage_buffers == 2 && utility_film_scatter_storage_buffers == 6 && utility_film_pack_storage_buffers == 2 && utility_film_pick_storage_buffers == 6);
 
 gpu::GpuStatus
 failure(const std::string& message)
@@ -2470,7 +2470,8 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
                                        int y,
                                        int width,
                                        int height,
-                                       bool background)
+                                       bool background,
+                                       const gpu::GpuBuffer* additive)
 {
     std::shared_ptr<UtilityDeviceFilm> film;
     KernelFilmScatterParams params = {};
@@ -2507,6 +2508,7 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
     params.width = static_cast<std::uint32_t>(width);
     params.count = count;
     params.background = background ? 1u : 0u;
+    params.additive = additive ? 1u : 0u;
 
     context.computeBarrier();
     // Each band's dispatch skips the rays of the batch's pixels outside it, as the kernel skips those off the film.
@@ -2519,12 +2521,13 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
         params.filmHeight = rows;
         params.y = static_cast<std::int32_t>(static_cast<std::int64_t>(y) - first);
 
-        const std::array<gpu::GpuBinding, 5> bindings = {
+        const std::array<gpu::GpuBinding, 6> bindings = {
             gpu::GpuBinding::storage(0, hitIds),
             gpu::GpuBinding::storage(1, color),
             gpu::GpuBinding::storage(2, weights),
             filmPixelsBand(3, lease.pixels.buffer(), film->width, first, rows),
             filmAccumulationBand(4, lease.accumulation.buffer(), film->width, first, rows),
+            gpu::GpuBinding::storage(5, additive ? *additive : color),
         };
 
         if (gpu::GpuStatus s = context.dispatchBindings(lease.kernels->scatter, bindings, std::as_bytes(std::span(&params, 1)), { count, 1, 1 }); !s) {

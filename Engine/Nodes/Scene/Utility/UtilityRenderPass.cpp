@@ -1297,12 +1297,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
                 _renderParam->logFrameDevice(renderedOn, onCpu ? why : std::string());
             }
-            const bool hasPoints = UtilityScene::hasPoints(*snapshot);
-            const std::string pointsWarning = renderedOn != "CPU" && hasPoints
-                ? std::string("The frame was rendered on the GPU, which does not draw points yet; set Device to CPU to see them.")
-                : std::string();
 
-            _renderParam->setFrameReport(renderedOn, joinedWarnings(joinedWarnings(warning, rasterWarning), pointsWarning));
+            _renderParam->setFrameReport(renderedOn, joinedWarnings(warning, rasterWarning));
         } catch (const std::exception& e) {
             failure = e.what();
             if (failure.empty()) {

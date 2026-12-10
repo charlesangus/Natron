@@ -164,17 +164,81 @@ public float3 shadingNormal(float3 objectNormal, float4 w0, float4 w1, float4 w2
     return dot(unit, geometric) < 0.0 ? -unit : unit;
 }
 
-// The world positions of a hit triangle's corners at a time, through the instance's object-to-world rows.
-public void triangleCorners(Float4Table points, IntTable triangles, GeometryRecord geometry, uint primitive, float time,
+// The unit object-space normal a point's hit packs into its u and v, the inverse of
+// Tracer::encodePointNormal().
+public float3 pointNormal(float u, float v)
+{
+    float3 normal = float3(u, v, 1.0 - abs(u) - abs(v));
+    const float fold = max(-normal.z, 0.0);
+
+    normal.x += normal.x >= 0.0 ? -fold : fold;
+    normal.y += normal.y >= 0.0 ? -fold : fold;
+    return normalize(normal);
+}
+
+// A unit normal packed as Tracer::encodePointNormal() packs it, which pointNormal() unpacks.
+public float2 encodePointNormal(float3 normal)
+{
+    const float sum = abs(normal.x) + abs(normal.y) + abs(normal.z);
+    float2 packed = sum > 0.0 ? normal.xy / sum : float2(0.0, 0.0);
+
+    if (normal.z < 0.0) {
+        packed = float2((1.0 - abs(packed.y)) * (packed.x >= 0.0 ? 1.0 : -1.0), (1.0 - abs(packed.x)) * (packed.y >= 0.0 ? 1.0 : -1.0));
+    }
+    return packed;
+}
+
+// A point's centre and radius at a time.
+public float4 pointAt(Float4Table points, GeometryRecord geometry, uint primitive, float time)
+{
+    const uint at = geometry.pointOffset + primitive;
+    float4 point = points[at];
+
+    if (geometry.pointSteps > 1) {
+        uint span;
+        float fraction;
+        motionSpan(time, geometry.pointSteps, span, fraction);
+        const uint from = at + span * geometry.pointStride;
+        point = lerp(points[from], points[from + geometry.pointStride], fraction);
+    }
+    return point;
+}
+
+/**
+ * @brief The world positions of a hit triangle's corners at a time, through the instance's object-to-world
+ * rows. On a point, p0 is its centre and p1 and p2 lie a radius from it along two tangents of the hit's
+ * normal, so that the corners span the plane the hit shades on, with cross(p1 - p0, p2 - p0) along the
+ * world normal however the instance scales.
+ **/
+public void triangleCorners(Float4Table points, IntTable triangles, GeometryRecord geometry, uint primitive, float u, float v, float time,
                             float4 o0, float4 o1, float4 o2, float4 o3, out float3 p0, out float3 p1, out float3 p2)
 {
-    const uint triangle = geometry.triangleOffset + 3 * primitive;
     const uint offset = geometry.pointOffset;
     const uint steps = geometry.pointSteps;
     const uint stride = geometry.pointStride;
-    p0 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle]), time), 1.0), o0, o1, o2, o3).xyz;
-    p1 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle + 1]), time), 1.0), o0, o1, o2, o3).xyz;
-    p2 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle + 2]), time), 1.0), o0, o1, o2, o3).xyz;
+
+    if (geometry.kind == kGeometryPoints) {
+        const float4 point = pointAt(points, geometry, primitive, time);
+        const float3 normal = pointNormal(u, v);
+        // An orthonormal basis without a branch on which axis the normal is nearest (Duff et al. 2017).
+        const float side = normal.z >= 0.0 ? 1.0 : -1.0;
+        const float a = -1.0 / (side + normal.z);
+        const float b = normal.x * normal.y * a;
+        const float3 tangent = float3(1.0 + side * normal.x * normal.x * a, side * b, -side * normal.x);
+        const float3 bitangent = float3(b, side + normal.y * normal.y * a, -normal.y);
+
+        // A Pixel point may have no radius, yet its corners still need to span a plane.
+        const float span = point.w > 0.0 ? point.w : 1.0;
+
+        p0 = transformRow(float4(point.xyz, 1.0), o0, o1, o2, o3).xyz;
+        p1 = transformRow(float4(point.xyz + span * tangent, 1.0), o0, o1, o2, o3).xyz;
+        p2 = transformRow(float4(point.xyz + span * bitangent, 1.0), o0, o1, o2, o3).xyz;
+    } else {
+        const uint triangle = geometry.triangleOffset + 3 * primitive;
+        p0 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle]), time), 1.0), o0, o1, o2, o3).xyz;
+        p1 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle + 1]), time), 1.0), o0, o1, o2, o3).xyz;
+        p2 = transformRow(float4(stepValue(points, offset, steps, stride, uint(triangles[triangle + 2]), time), 1.0), o0, o1, o2, o3).xyz;
+    }
 }
 
 public int textureOf(MaterialRecord material, uint slot)
@@ -258,7 +322,7 @@ public bool surfaceAbsent(Float4Table colors,
     float3 p1;
     float3 p2;
 
-    triangleCorners(points, triangles, geometry, primitive, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
+    triangleCorners(points, triangles, geometry, primitive, u, v, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
 
     const float3 outward = normalize(cross(p1 - p0, p2 - p0));
 

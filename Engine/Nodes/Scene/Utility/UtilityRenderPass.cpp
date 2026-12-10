@@ -724,6 +724,37 @@ rasterSetting(const VtValue& value)
     throw std::runtime_error("The Utility renderer's render mode must be " kUtilityRenderModeRay " or " kUtilityRenderModeRaster ", not \"" + mode + "\"");
 }
 
+WavefrontPointShape
+pointShapeSetting(const VtValue& value)
+{
+    const std::string shape = value.IsEmpty() ? std::string(kUtilityPointShapeDisc) : deviceSettingText(value);
+
+    if (shape == kUtilityPointShapeDisc) {
+        return WavefrontPointShape::Disc;
+    }
+    if (shape == kUtilityPointShapeSphere) {
+        return WavefrontPointShape::Sphere;
+    }
+    if (shape == kUtilityPointShapePixel) {
+        return WavefrontPointShape::Pixel;
+    }
+    throw std::runtime_error("The Utility renderer's point shape must be " kUtilityPointShapeDisc ", " kUtilityPointShapeSphere " or " kUtilityPointShapePixel ", not \"" + shape + "\"");
+}
+
+WavefrontPointBlend
+pointBlendSetting(const VtValue& value)
+{
+    const std::string blend = value.IsEmpty() ? std::string(kUtilityPointBlendOpaque) : deviceSettingText(value);
+
+    if (blend == kUtilityPointBlendOpaque) {
+        return WavefrontPointBlend::Opaque;
+    }
+    if (blend == kUtilityPointBlendAdditive) {
+        return WavefrontPointBlend::Additive;
+    }
+    throw std::runtime_error("The Utility renderer's point blend must be " kUtilityPointBlendOpaque " or " kUtilityPointBlendAdditive ", not \"" + blend + "\"");
+}
+
 WavefrontMotionVectors
 motionVectorsSetting(const VtValue& value)
 {
@@ -982,6 +1013,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.raster = rasterSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRenderMode)));
     frame.rasterSamples = std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRasterSamples)), kWavefrontDefaultRasterSamples));
     frame.motionVectors = motionVectorsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMotionVectorMode)));
+    frame.pointShape = pointShapeSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingPointShape)));
+    frame.pointBlend = pointBlendSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingPointBlend)));
     frame.cryptomatteDepth = static_cast<std::uint32_t>(std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingCryptomatteDepth)), static_cast<int>(kWavefrontDefaultCryptomatteDepth))));
 
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*GetRenderIndex()->GetRenderDelegate());
@@ -1257,7 +1290,14 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
                 _renderParam->logFrameDevice(renderedOn, onCpu ? why : std::string());
             }
-            _renderParam->setFrameReport(renderedOn, joinedWarnings(warning, rasterWarning));
+            const bool hasPoints = UtilityScene::hasPoints(*snapshot);
+            const std::string pointsWarning = renderedOn != "CPU" && hasPoints
+                ? std::string("The frame was rendered on the GPU, which does not draw points yet; set Device to CPU to see them.")
+                : hasPoints && frame.pointBlend == WavefrontPointBlend::Additive
+                ? std::string("Points are not drawn with the Additive Point Blend yet; set Point Blend to Opaque to see them.")
+                : std::string();
+
+            _renderParam->setFrameReport(renderedOn, joinedWarnings(joinedWarnings(warning, rasterWarning), pointsWarning));
         } catch (const std::exception& e) {
             failure = e.what();
             if (failure.empty()) {

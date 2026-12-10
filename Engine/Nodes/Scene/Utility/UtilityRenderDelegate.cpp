@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMesh.h"
+#include "Engine/Nodes/Scene/Utility/UtilityPoints.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
@@ -662,7 +663,7 @@ UtilityRenderDelegate::GetRenderParam() const
 const TfTokenVector&
 UtilityRenderDelegate::GetSupportedRprimTypes() const
 {
-    static const TfTokenVector types = { HdPrimTypeTokens->mesh };
+    static const TfTokenVector types = { HdPrimTypeTokens->mesh, HdPrimTypeTokens->points };
 
     return types;
 }
@@ -721,6 +722,9 @@ UtilityRenderDelegate::CreateRprim(const TfToken& typeId,
 {
     if (typeId == HdPrimTypeTokens->mesh) {
         return new UtilityMesh(rprimId);
+    }
+    if (typeId == HdPrimTypeTokens->points) {
+        return new UtilityPoints(rprimId);
     }
     TF_CODING_ERROR("Unknown Rprim type %s", typeId.GetText());
 
@@ -914,6 +918,8 @@ UtilityRenderDelegate::settingDescriptors()
         HdRenderSettingDescriptor { "Transform Motion Blur", TfToken(kUtilitySettingTransformMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Deformation Motion Blur", TfToken(kUtilitySettingDeformationMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Motion Vector Mode", TfToken(kUtilitySettingMotionVectorMode), VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) },
+        HdRenderSettingDescriptor { "Point Shape", TfToken(kUtilitySettingPointShape), VtValue(TfToken(kUtilityPointShapeDisc)) },
+        HdRenderSettingDescriptor { "Point Blend", TfToken(kUtilitySettingPointBlend), VtValue(TfToken(kUtilityPointBlendOpaque)) },
         HdRenderSettingDescriptor { "Cryptomatte Depth", TfToken(kUtilitySettingCryptomatteDepth), VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth)) },
         HdRenderSettingDescriptor { "Deep Merge Distance", TfToken(kUtilitySettingDeepMergeDistance), VtValue(0.1f) },
         HdRenderSettingDescriptor { "Deep Max Samples", TfToken(kUtilitySettingDeepMaxSamples), VtValue(0) },
@@ -940,6 +946,7 @@ UtilityRenderDelegate::GetRenderStats() const
     dictionary[kUtilityStatGeometryCount] = VtValue(stats.geometryCount);
     dictionary[kUtilityStatInstanceCount] = VtValue(stats.instanceCount);
     dictionary[kUtilityStatTriangleCount] = VtValue(stats.triangleCount);
+    dictionary[kUtilityStatPointCount] = VtValue(stats.pointCount);
     dictionary[kUtilityStatTopologyBuilds] = VtValue(stats.topologyBuilds);
     dictionary[kUtilityStatPointUpdates] = VtValue(stats.pointUpdates);
     dictionary[kUtilityStatColorUpdates] = VtValue(stats.colorUpdates);

@@ -37,9 +37,11 @@
 #include <string>
 #include <utility>
 
+#include <pxr/base/gf/math.h>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3i.h>
+#include <pxr/base/gf/vec4d.h>
 #include <pxr/base/tf/stringUtils.h>
 
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
@@ -103,6 +105,31 @@ valuesFitBinding(UtilityScene::ColorBinding binding,
     }
 
     return false;
+}
+
+// Whether count values cover what the binding will index them with on the geometry. A points geometry's
+// values are one for all its points or one per point.
+bool
+valuesFitGeometry(const UtilityScene::Geometry& geometry,
+                  UtilityScene::ColorBinding binding,
+                  std::size_t count)
+{
+    if (geometry.kind != UtilityScene::eGeometryPoints) {
+        return valuesFitBinding(binding, count, geometry.triangles);
+    }
+
+    return binding == UtilityScene::eColorBindingConstant ? count >= 1 : binding == UtilityScene::eColorBindingVertex && count >= geometry.points.size();
+}
+
+// The binding the kernels index a geometry's values by: a point is its own primitive, so a value per
+// point is a value per primitive to them.
+std::uint32_t
+kernelBinding(const UtilityScene::Geometry& geometry,
+              UtilityScene::ColorBinding binding)
+{
+    const bool perPoint = geometry.kind == UtilityScene::eGeometryPoints && binding == UtilityScene::eColorBindingVertex;
+
+    return static_cast<std::uint32_t>(perPoint ? UtilityScene::eColorBindingTriangle : binding);
 }
 
 void
@@ -1008,13 +1035,14 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         }
 
         const UtilityScene::Geometry& geometry = entry.second;
-        const bool fits = valuesFitBinding(geometry.colorBinding, geometry.colors.size(), geometry.triangles);
-        const bool stFits = geometry.hasSt && valuesFitBinding(geometry.stBinding, geometry.st.size(), geometry.triangles);
+        const bool isPoints = geometry.kind == UtilityScene::eGeometryPoints;
+        const bool fits = valuesFitGeometry(geometry, geometry.colorBinding, geometry.colors.size());
+        const bool stFits = !isPoints && geometry.hasSt && valuesFitBinding(geometry.stBinding, geometry.st.size(), geometry.triangles);
         const std::uint32_t colorCount = fits ? static_cast<std::uint32_t>(geometry.colors.size()) : 1;
         const std::uint32_t stCount = stFits ? static_cast<std::uint32_t>(geometry.st.size()) : 0;
-        const bool normalsFit = !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
+        const bool normalsFit = !isPoints && !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
         const std::uint32_t normalCount = normalsFit ? static_cast<std::uint32_t>(geometry.normals.size()) : 0;
-        const bool primvarFits = geometry.hasAovPrimvar && !geometry.aovPrimvar.empty() && valuesFitBinding(geometry.aovPrimvarBinding, geometry.aovPrimvar.size(), geometry.triangles);
+        const bool primvarFits = geometry.hasAovPrimvar && !geometry.aovPrimvar.empty() && valuesFitGeometry(geometry, geometry.aovPrimvarBinding, geometry.aovPrimvar.size());
         const std::uint32_t primvarCount = primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvar.size()) : 0;
         const std::uint32_t triangleCount = static_cast<std::uint32_t>(geometry.triangles.size());
         const std::uint32_t pointCount = static_cast<std::uint32_t>(geometry.points.size());
@@ -1023,7 +1051,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         const auto material = geometry.materialId.IsEmpty() ? _materialIndices.end() : _materialIndices.find(geometry.materialId);
         const KernelGeometryRecord record {
             colorOffset,
-            static_cast<std::uint32_t>(fits ? geometry.colorBinding : UtilityScene::eColorBindingConstant)
+            (fits ? kernelBinding(geometry, geometry.colorBinding) : static_cast<std::uint32_t>(UtilityScene::eColorBindingConstant))
                 | (geometry.hasDisplayColor ? 0u : kKernelColorNoDisplayColor)
                 | (geometry.hasDisplayOpacity ? 0u : kKernelColorNoDisplayOpacity),
             geometry.primId,
@@ -1039,11 +1067,11 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             normalSteps,
             normalCount,
             primvarOffset,
-            primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvarBinding) : kKernelPrimvarBindingNone,
+            primvarFits ? kernelBinding(geometry, geometry.aovPrimvarBinding) : kKernelPrimvarBindingNone,
             geometry.cryptoObject,
             geometry.cryptoMaterial,
             geometry.cryptoAsset,
-            0u,
+            isPoints ? kKernelGeometryPoints : kKernelGeometryTriangles,
         };
 
         _geometries.push_back(record);
@@ -1070,7 +1098,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             }
 
             for (std::uint32_t step = 0; step < pointSteps; ++step) {
-                const GfVec3f* points = geometry.pointSteps.empty() ? geometry.points.cdata() : geometry.pointSteps[step].cdata();
+                const GfVec3f* centres = geometry.pointSteps.empty() ? geometry.points.cdata() : geometry.pointSteps[step].cdata();
 
                 for (std::size_t first = 0; first < pointCount; first += kCopyChunk) {
                     if (stop && stop->load(std::memory_order_relaxed)) {
@@ -1080,7 +1108,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
                     const std::size_t last = std::min<std::size_t>(first + kCopyChunk, pointCount);
 
                     for (std::size_t p = first; p < last; ++p) {
-                        _points.push_back(GfVec4f(points[p][0], points[p][1], points[p][2], 1.f));
+                        _points.push_back(GfVec4f(centres[p][0], centres[p][1], centres[p][2], isPoints ? UtilityScene::radiusAt(geometry, step, p) : 1.f));
                     }
                 }
             }
@@ -2110,6 +2138,162 @@ WavefrontExecutor::renderPasses(const UtilityScene::Snapshot& snapshot,
     return true;
 }
 
+WavefrontPointPixelsConstPtr
+wavefrontPointPixels(const UtilityScene::Snapshot& snapshot,
+                     const WavefrontFrame& frame,
+                     const WavefrontMotion& motion,
+                     const std::atomic<bool>& stop,
+                     bool* stopped)
+{
+    *stopped = false;
+    if (frame.window.width <= 0 || frame.window.height <= 0 || !UtilityScene::hasPoints(snapshot)) {
+        return WavefrontPointPixelsConstPtr();
+    }
+
+    const std::uint32_t steps = motion.isOpen() ? static_cast<std::uint32_t>(std::max(1, motion.segments) + 1) : 1u;
+    std::vector<GfMatrix4d> toNdc;
+
+    toNdc.reserve(steps);
+    for (std::uint32_t k = 0; k < steps; ++k) {
+        const double at = steps > 1 ? static_cast<double>(k) / (steps - 1) : 0.5;
+        const WavefrontFrame camera = steps > 1 ? wavefrontFrameAt(frame, motion, motion.open + (motion.close - motion.open) * at) : frame;
+
+        toNdc.push_back(camera.worldToView * camera.projection);
+    }
+
+    std::shared_ptr<WavefrontPointPixels> bins(new WavefrontPointPixels);
+    const WavefrontRect& window = frame.window;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    std::uint32_t geometryIndex = 0;
+    std::map<UtilityScene::GeometryId, std::uint32_t> pointGeometries;
+
+    bins->window = window;
+    bins->steps = steps;
+    for (const auto& entry : snapshot.geometries) {
+        if (entry.second.kind == UtilityScene::eGeometryPoints && !entry.second.points.empty()) {
+            pointGeometries[entry.first] = geometryIndex;
+        }
+        ++geometryIndex;
+    }
+    for (std::size_t i = 0; i < snapshot.instances.size(); ++i) {
+        const UtilityScene::Instance& instance = snapshot.instances[i];
+        const auto found = pointGeometries.find(instance.geometry);
+
+        if (found == pointGeometries.end()) {
+            continue;
+        }
+        const UtilityScene::Geometry& geometry = snapshot.geometries.at(instance.geometry);
+        std::vector<GfMatrix4d> placed;
+
+        placed.reserve(steps);
+        for (std::uint32_t k = 0; k < steps; ++k) {
+            placed.push_back(UtilityScene::transformAt(instance, steps > 1 ? static_cast<double>(k) / (steps - 1) : 0.5) * toNdc[k]);
+        }
+        for (std::size_t first = 0; first < geometry.points.size(); first += kCopyChunk) {
+            if (stop.load(std::memory_order_relaxed)) {
+                *stopped = true;
+
+                return WavefrontPointPixelsConstPtr();
+            }
+
+            const std::size_t last = std::min(first + kCopyChunk, geometry.points.size());
+
+            for (std::size_t p = first; p < last; ++p) {
+                const std::uint32_t screenOffset = static_cast<std::uint32_t>(bins->screens.size() / 2);
+
+                for (std::uint32_t k = 0; k < steps; ++k) {
+                    GfVec3f centre = geometry.points[p];
+
+                    if (!geometry.pointSteps.empty()) {
+                        int span = 0;
+                        double fraction = 0.;
+
+                        UtilityScene::stepAt(steps > 1 ? static_cast<double>(k) / (steps - 1) : 0.5, static_cast<int>(geometry.pointSteps.size()), &span, &fraction);
+
+                        const VtVec3fArray& from = geometry.pointSteps[static_cast<std::size_t>(span)];
+                        const VtVec3fArray& to = geometry.pointSteps[std::min(static_cast<std::size_t>(span) + 1, geometry.pointSteps.size() - 1)];
+
+                        centre = GfLerp(static_cast<float>(fraction), from[p], to[p]);
+                    }
+
+                    const GfVec4d clip = GfVec4d(centre[0], centre[1], centre[2], 1.) * placed[k];
+
+                    if (clip[3] > 0. && std::isfinite(clip[0]) && std::isfinite(clip[1])) {
+                        bins->screens.push_back(static_cast<float>(window.x + (clip[0] / clip[3] + 1.) * 0.5 * window.width));
+                        bins->screens.push_back(static_cast<float>(window.y + (clip[1] / clip[3] + 1.) * 0.5 * window.height));
+                    } else {
+                        bins->screens.push_back(nan);
+                        bins->screens.push_back(nan);
+                    }
+                }
+                bins->candidates.insert(bins->candidates.end(), { found->second, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(p), screenOffset });
+            }
+        }
+    }
+
+    // Each candidate lists itself in every window pixel of the box its centre's path spans.
+    const std::size_t candidateCount = bins->candidates.size() / 4;
+    std::vector<std::array<int, 4>> boxes(candidateCount);
+    std::vector<std::uint32_t> counts(static_cast<std::size_t>(window.width) * window.height + 1, 0u);
+
+    for (std::size_t c = 0; c < candidateCount; ++c) {
+        if (c % kCopyChunk == 0 && stop.load(std::memory_order_relaxed)) {
+            *stopped = true;
+
+            return WavefrontPointPixelsConstPtr();
+        }
+
+        const float* screen = bins->screens.data() + 2 * static_cast<std::size_t>(bins->candidates[4 * c + 3]);
+        double minX = std::numeric_limits<double>::infinity();
+        double minY = minX;
+        double maxX = -minX;
+        double maxY = -minX;
+
+        for (std::uint32_t k = 0; k < steps; ++k) {
+            if (std::isfinite(screen[2 * k]) && std::isfinite(screen[2 * k + 1])) {
+                minX = std::min(minX, static_cast<double>(screen[2 * k]));
+                maxX = std::max(maxX, static_cast<double>(screen[2 * k]));
+                minY = std::min(minY, static_cast<double>(screen[2 * k + 1]));
+                maxY = std::max(maxY, static_cast<double>(screen[2 * k + 1]));
+            }
+        }
+
+        std::array<int, 4>& box = boxes[c];
+
+        box = { 0, 0, -1, -1 };
+        if (minX <= maxX && minY <= maxY) {
+            box[0] = static_cast<int>(std::max(std::floor(minX), static_cast<double>(window.x))) - window.x;
+            box[1] = static_cast<int>(std::max(std::floor(minY), static_cast<double>(window.y))) - window.y;
+            box[2] = static_cast<int>(std::min(std::floor(maxX), static_cast<double>(window.x + window.width - 1))) - window.x;
+            box[3] = static_cast<int>(std::min(std::floor(maxY), static_cast<double>(window.y + window.height - 1))) - window.y;
+        }
+        for (int y = box[1]; y <= box[3]; ++y) {
+            for (int x = box[0]; x <= box[2]; ++x) {
+                ++counts[static_cast<std::size_t>(y) * window.width + x + 1];
+            }
+        }
+    }
+    for (std::size_t p = 1; p < counts.size(); ++p) {
+        counts[p] += counts[p - 1];
+    }
+    bins->pixelOffsets = counts;
+    bins->pixelCandidates.resize(counts.back());
+    for (std::size_t c = 0; c < candidateCount; ++c) {
+        const std::array<int, 4>& box = boxes[c];
+
+        for (int y = box[1]; y <= box[3]; ++y) {
+            for (int x = box[0]; x <= box[2]; ++x) {
+                bins->pixelCandidates[counts[static_cast<std::size_t>(y) * window.width + x]++] = static_cast<std::uint32_t>(c);
+            }
+        }
+    }
+    if (bins->candidates.empty()) {
+        return WavefrontPointPixelsConstPtr();
+    }
+
+    return bins;
+}
+
 bool
 wavefrontDrawSamples(WavefrontExecutor& executor,
                      const UtilityScene::Snapshot& snapshot,
@@ -2186,6 +2370,14 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
         const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
 
         drawn.cameraSteps = wavefrontCameraSteps(frame, motion);
+        if (frame.mapping == WavefrontMapping::Camera && frame.pointShape == WavefrontPointShape::Pixel && frame.pointBlend == WavefrontPointBlend::Opaque) {
+            bool stopped = false;
+
+            drawn.pointPixels = wavefrontPointPixels(scene, frame, motion, stop, &stopped);
+            if (stopped) {
+                return false;
+            }
+        }
     }
     if (!passes.frameAt) {
         passes.count = std::max(1, frame.sampling.samplesPerPixel());

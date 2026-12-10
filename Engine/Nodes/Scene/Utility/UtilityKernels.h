@@ -469,8 +469,11 @@ struct KernelGeometryRecord {
     std::uint32_t cryptoObject;
     std::uint32_t cryptoMaterial;
     std::uint32_t cryptoAsset;
-    std::uint32_t padding;
+    std::uint32_t kind;
 };
+
+const std::uint32_t kKernelGeometryTriangles = 0;
+const std::uint32_t kKernelGeometryPoints = 1;
 
 const std::uint32_t kKernelStBindingNone = 0xffffffffu;
 const std::uint32_t kKernelNormalBindingNone = 0xffffffffu;
@@ -633,6 +636,31 @@ struct KernelShadeBuffers {
     KernelPathState* nextPaths = nullptr;
 };
 
+// Mirrors PointPixelsParams in Kernels/PointPixels.slang.
+struct KernelPointPixelsParams {
+    // The rays, the screen positions each candidate has, unused, unused.
+    std::uint32_t counts[4];
+    // The frame's window: x, y, width, height.
+    std::int32_t window[4];
+    // The tile the rays cover: x, y, width, height.
+    std::int32_t tile[4];
+};
+
+// What PointPixels reads besides the scene's tables, as WavefrontPointPixels holds it.
+struct KernelPointPixelsBuffers {
+    const float* rays = nullptr; // nine arrays
+    float* hitSurface = nullptr; // three arrays
+    std::uint32_t* hitIds = nullptr; // three arrays
+    const std::uint32_t* candidates = nullptr; // four words each
+    std::size_t candidateCount = 0;
+    const float* screens = nullptr; // two floats each
+    std::size_t screenCount = 0;
+    const std::uint32_t* pixelOffsets = nullptr;
+    std::size_t pixelOffsetCount = 0;
+    const std::uint32_t* pixelCandidates = nullptr;
+    std::size_t pixelCandidateCount = 0;
+};
+
 // The per-batch buffers ResolveHits reads and writes besides the scene's tables, count rays each.
 struct KernelResolveBuffers {
     const float* rays = nullptr; // nine arrays
@@ -678,6 +706,11 @@ void runRayGenUvKernel(const KernelRayGenParams& params,
  **/
 void runShadeSurfaceKernel(const KernelShadeParams& params,
                            const KernelShadeBuffers& buffers);
+
+// Runs the C++ build of PointPixels.slang over params.counts[0] camera rays of one tile. MT-safe.
+void runPointPixelsKernel(const KernelPointPixelsParams& params,
+                          const KernelShadeBuffers& tables,
+                          const KernelPointPixelsBuffers& buffers);
 
 /**
  * @brief Runs the C++ build of ResolveHits.slang over params.count rays, reading the scene from the

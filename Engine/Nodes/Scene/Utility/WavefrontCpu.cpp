@@ -202,6 +202,29 @@ renderTile(const WavefrontFrame& frame,
     }
 
     const KernelShadeBuffers tableBuffers = tables.buffers();
+
+    if (frame.pointPixels && frame.mapping == WavefrontMapping::Camera) {
+        const WavefrontPointPixels& bins = *frame.pointPixels;
+        const KernelPointPixelsParams pointParams {
+            { static_cast<std::uint32_t>(count), bins.steps, 0u, 0u },
+            { bins.window.x, bins.window.y, bins.window.width, bins.window.height },
+            { rect.x, rect.y, rect.width, rect.height },
+        };
+        KernelPointPixelsBuffers pointBuffers;
+
+        pointBuffers.rays = rays.data();
+        pointBuffers.hitSurface = hitSurface.data();
+        pointBuffers.hitIds = hitIds.data();
+        pointBuffers.candidates = bins.candidates.data();
+        pointBuffers.candidateCount = bins.candidates.size() / 4;
+        pointBuffers.screens = bins.screens.data();
+        pointBuffers.screenCount = bins.screens.size() / 2;
+        pointBuffers.pixelOffsets = bins.pixelOffsets.data();
+        pointBuffers.pixelOffsetCount = bins.pixelOffsets.size();
+        pointBuffers.pixelCandidates = bins.pixelCandidates.data();
+        pointBuffers.pixelCandidateCount = bins.pixelCandidates.size();
+        runPointPixelsKernel(pointParams, tableBuffers, pointBuffers);
+    }
     KernelShadeBuffers buffers = tableBuffers;
     KernelShadeParams params = makeShadeParams(frame, static_cast<std::uint32_t>(count));
     const bool holes = tables.hasHoles();
@@ -504,6 +527,7 @@ WavefrontCpu::render(const UtilityScene::Snapshot& snapshot,
                      int threads)
 {
     wavefrontRequireUnwrap(frame);
+    _tracer->setPointMode(wavefrontTracerPointShape(frame.pointShape), frame.pointBlend == WavefrontPointBlend::Additive);
     if (!_tracer->update(snapshot, threads, &stop) || !_shadeTables.update(snapshot, &stop) || !film.prepareTiles(stop, threads)) {
         return false;
     }

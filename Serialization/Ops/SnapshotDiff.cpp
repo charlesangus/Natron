@@ -352,7 +352,7 @@ namespace {
                                 const std::list<FormatSerialization>& b)
         {
             return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const FormatSerialization& x, const FormatSerialization& y) {
-                return (x.x1 == y.x1) && (x.y1 == y.y1) && (x.x2 == y.x2) && (x.y2 == y.y2) && (x.pixelAspectRatio == y.pixelAspectRatio) && (x.name == y.name);
+                return (x.x1 == y.x1) && (x.y1 == y.y1) && (x.x2 == y.x2) && (x.y2 == y.y2) && (x.pixelAspectRatio == y.pixelAspectRatio) && (x.name == y.name) && (x.automatic == y.automatic);
             });
         }
 

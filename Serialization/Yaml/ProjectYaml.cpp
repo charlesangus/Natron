@@ -105,6 +105,11 @@ namespace YamlDetail {
             emitKey(em, "par");
             em << YAML::Value;
             emitDouble(em, format.pixelAspectRatio);
+            if (format.automatic) {
+                emitKey(em, "automatic");
+                em << YAML::Value;
+                emitBool(em, true);
+            }
             em << YAML::EndMap;
         }
         em << YAML::EndSeq;
@@ -133,6 +138,9 @@ namespace YamlDetail {
             format.x2 = readInt(rect[2], context + ".rect");
             format.y2 = readInt(rect[3], context + ".rect");
             format.pixelAspectRatio = readDouble(reader.get("par"), context + ".par");
+            if (reader.has("automatic")) {
+                format.automatic = readBool(reader.get("automatic"), context + ".automatic");
+            }
             reader.finish();
             formats.push_back(format);
         }

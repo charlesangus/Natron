@@ -947,16 +947,25 @@ Reformat::getPreferredMetadataAt(double time,
     RectI format;
 
     computeOutputFormat(time, view, srcPar, &par, &rect, &format);
+    metadata.setDerivedOutputFormat(format);
     switch (getReformatType(time, view)) {
     case eReformatTypeToFormat:
+        metadata.setPixelAspectRatio(-1, par);
+        metadata.setOutputFormatFromProject(false);
+        break;
     case eReformatTypeToBox:
+        metadata.setPixelAspectRatio(-1, par);
+        if (const KnobBoolPtr boxFixed = _boxFixed.lock(); boxFixed && boxFixed->getValueAtTime(time, 0, view)) {
+            metadata.setOutputFormatFromProject(false);
+        }
+        break;
     case eReformatTypeToProjectFormat:
         metadata.setPixelAspectRatio(-1, par);
+        metadata.setOutputFormatFromProject(true);
         break;
     case eReformatTypeScale:
         break;
     }
-    metadata.setOutputFormat(format);
 
     return eStatusOK;
 }

@@ -664,3 +664,27 @@ TEST_F(NativeReformatTest, AnAnimatedBoxIsEachFramesFormat)
         EXPECT_DOUBLE_EQ(2., second->getPixelAspectRatio(-1)) << "timeline at " << timelineFrames[t];
     }
 }
+
+// A fixed box is the format itself, so it no longer follows the project's.
+TEST_F(NativeReformatTest, AFixedBoxIsNotTheProjectFormat)
+{
+    resetProject();
+    NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+    NodePtr node = createNode(QString::fromUtf8(kReformatID), kNativeReformatMajor);
+    ASSERT_TRUE(bool(source));
+    ASSERT_TRUE(isNative(node));
+    setParitySourceOrigin(source, 0, 0);
+    connectNodes(source, node, 0, true);
+    ASSERT_TRUE(setKnobValue(node, kReformatParamType, kReformatParamTypeOptionToBox));
+    ASSERT_TRUE(setKnobValues(node, kReformatParamBoxSize, { 50., 20. }));
+
+    EffectInstancePtr effect = node->getEffectInstance();
+    ASSERT_TRUE(setKnobValues(node, kReformatParamBoxFixed, { 0. }));
+    effect->dropCachedMetadata();
+    ASSERT_TRUE(source->getEffectInstance()->getTimeInvariantMetadata()->isOutputFormatFromProject());
+    EXPECT_TRUE(effect->getTimeInvariantMetadata()->isOutputFormatFromProject());
+
+    ASSERT_TRUE(setKnobValues(node, kReformatParamBoxFixed, { 1. }));
+    effect->dropCachedMetadata();
+    EXPECT_FALSE(effect->getTimeInvariantMetadata()->isOutputFormatFromProject());
+}

@@ -1984,12 +1984,16 @@ USDRender::outputFormat(double time,
                         ViewIdx view,
                         RectI* format,
                         double* par,
-                        int* overscan) const
+                        int* overscan,
+                        bool* fromProject) const
 {
     const SettingsSummary summary = getSettingsSummary(time, view);
 
     if (overscan) {
         *overscan = 0;
+    }
+    if (fromProject) {
+        *fromProject = false;
     }
     if (summary.read && summary.hasPrim) {
         const int width = summary.width;
@@ -2009,6 +2013,9 @@ USDRender::outputFormat(double time,
     getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
     *format = projectFormat;
     *par = projectFormat.getPixelAspectRatio();
+    if (fromProject) {
+        *fromProject = true;
+    }
 
     return summary.read;
 }
@@ -2024,8 +2031,10 @@ USDRender::getPreferredMetadataAt(double time,
     metadata.setIsFrameVarying(true);
     RectI format;
     double par;
-    outputFormat(time, view, &format, &par);
+    bool fromProject;
+    outputFormat(time, view, &format, &par, nullptr, &fromProject);
     metadata.setOutputFormat(format);
+    metadata.setOutputFormatFromProject(fromProject);
     metadata.setPixelAspectRatio(-1, par);
 
     return eStatusOK;

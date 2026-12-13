@@ -1,9 +1,5 @@
 import sparse_tiles;
 
-// The collision correction of Engine/Geo/Pyro/PyroCollision.cpp: one scalar or vector field set to
-// its background in every voxel whose collision distance is negative. One thread per scalar voxel,
-// one dispatch per field.
-
 static const uint kCollisionThreads = 256u;
 
 // PyroCollisionCorrectParams in PyroCollision.cpp.

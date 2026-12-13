@@ -741,6 +741,94 @@ TEST(PyroCollisionTest, GroundPlaneClosedBelowKeepsSmokeAbove)
     EXPECT_GT(faces, 0);
 }
 
+TEST(PyroCollisionTest, GroundPlaneWallsCloseTheNearestFace)
+{
+    const SparseTileField field = fieldOver(tileRange(0, 1));
+    PyroGroundPlanes planes;
+    planes[0] = { PyroGroundPlaneMode::eClosedAbove, 1.27 };
+    planes[1] = { PyroGroundPlaneMode::eClosedBelow, -0.43 };
+    PyroMultigridWalls walls;
+    pyroGroundPlaneWalls(field, planes, walls);
+    EXPECT_TRUE(walls.enabled);
+    EXPECT_EQ(13, walls.max[0]);
+    EXPECT_TRUE(walls.closed[1]);
+    EXPECT_FALSE(walls.closed[0]);
+    EXPECT_EQ(-4, walls.min[1]);
+    EXPECT_TRUE(walls.closed[2]);
+    EXPECT_FALSE(walls.closed[3]);
+    EXPECT_FALSE(walls.closed[4]);
+    EXPECT_FALSE(walls.closed[5]);
+    EXPECT_TRUE(walls.inside(0, -4, 1000000));
+    EXPECT_FALSE(walls.inside(0, -5, 0));
+    EXPECT_FALSE(walls.inside(13, 0, 0));
+}
+
+// The plane lies on the lower face of the lowest tiles, so no active voxel lies past it and the
+// collision field alone cannot close that face.
+TEST(PyroCollisionTest, GroundPlaneOnTheActiveRegionEdgeStaysClosed)
+{
+    const double floorY = -16 * kVoxel - 0.5 * kVoxel;
+    PyroStepSettings settings = stepSettings();
+    settings.groundPlanes[1] = { PyroGroundPlaneMode::eClosedBelow, floorY };
+
+    SparseTileField field = stepField();
+    fillBall(field, { 0., -1.3, 0. }, 0.25);
+    PyroStepper stepper(std::move(field));
+    PyroStepHooks hooks;
+    hooks.forces = lift(-kBuoyancy);
+    for (int f = 1; f <= 4; ++f) {
+        std::string error;
+        ASSERT_EQ(PyroStepResult::eOk, stepper.step(f, settings, hooks, nullptr, &error)) << error;
+    }
+    const SparseTileField& out = stepper.field();
+    int faces = 0;
+    for (int i = -16; i < 16; ++i) {
+        for (int k = -16; k < 16; ++k) {
+            ASSERT_NEAR(floorY, out.velocityFaceToWorld(1, i, -16, k)[1], 1e-9);
+            EXPECT_NEAR(0., out.velocityValue(1, i, -16, k), 1e-6) << i << " " << k;
+            ++faces;
+        }
+    }
+    EXPECT_GT(faces, 0);
+    const int density = out.scalarFieldIndex(kPyroDensityField);
+    float resting = 0.f;
+    forEachVoxel(out, [&](int i, int j, int k, const SparseTileVec3d& p) {
+        if (p[1] < floorY + 0.3) {
+            resting = std::max(resting, out.scalarValue(density, i, j, k));
+        }
+    });
+    EXPECT_GT(resting, 0.01f);
+}
+
+TEST(PyroCollisionTest, CollisionOffClearsTheCollisionFields)
+{
+    PyroStepSettings settings = stepSettings();
+    settings.groundPlanes[1] = { PyroGroundPlaneMode::eClosedBelow, -0.43 };
+    const PyroColliderFramePtr frame = build(sphere({ 0., 0., 0. }, kRadius), nullptr, settings.collision);
+    ASSERT_TRUE(frame != nullptr);
+
+    PyroStepper stepper(stepField());
+    PyroStepHooks hooks;
+    hooks.collision = rasterize(frame, settings.collision);
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, settings, hooks, nullptr, &error)) << error;
+    const int collision = stepper.field().scalarFieldIndex(kPyroCollisionField);
+    ASSERT_GE(collision, 0);
+    EXPECT_LT(stepper.field().scalarValue(collision, 0, 0, 0), 0.f);
+
+    settings.groundPlanes[1] = PyroGroundPlane();
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(2, settings, PyroStepHooks(), nullptr, &error)) << error;
+    const SparseTileField& out = stepper.field();
+    const int collisionVelocity = out.vectorFieldIndex(kPyroCollisionVelocityField);
+    ASSERT_GE(collisionVelocity, 0);
+    const float background = out.scalarBackground(collision);
+    forEachVoxel(out, [&](int i, int j, int k, const SparseTileVec3d&) {
+        EXPECT_EQ(background, out.scalarValue(collision, i, j, k)) << i << " " << j << " " << k;
+        const SparseTileVec3f v = out.vectorValue(collisionVelocity, i, j, k);
+        EXPECT_EQ(0.f, std::abs(v[0]) + std::abs(v[1]) + std::abs(v[2])) << i << " " << j << " " << k;
+    });
+}
+
 TEST(PyroCollisionTest, CorrectCollisionsResetsInsideAndOffLeavesIt)
 {
     const SparseTileVec3d centre = { 0., 0., 0. };

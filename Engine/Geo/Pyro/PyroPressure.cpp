@@ -1387,7 +1387,10 @@ pyroPressureSystem(const SparseTileField& field,
             for (int x = 0; x < kDim; ++x) {
                 for (int y = 0; y < kDim; ++y) {
                     for (int z = 0; z < kDim; ++z) {
-                        if (!walls.inside(std::int64_t(t.x) * kDim + x, std::int64_t(t.y) * kDim + y, std::int64_t(t.z) * kDim + z)) {
+                        const std::int64_t i = std::int64_t(t.x) * kDim + x;
+                        const std::int64_t j = std::int64_t(t.y) * kDim + y;
+                        const std::int64_t k = std::int64_t(t.z) * kDim + z;
+                        if (!walls.inside(i, j, k) && !walls.pastClosedSide(0, i, j, k)) {
                             d[sparseTileVoxelOffset(x, y, z)] = 0;
                         }
                     }
@@ -1453,11 +1456,10 @@ pyroPressureSystem(const SparseTileField& field,
                         const bool dm = below >= 0 && domain[static_cast<std::size_t>(below)] != 0;
                         float w;
                         float fixed = 0.f;
-                        if (!dc && !dm) {
-                            w = (walls.pastClosedSide(0, g[0], g[1], g[2]) || walls.pastClosedSide(0, m[0], m[1], m[2])) ? 0.f : 1.f;
-                        } else if (walls.enabled && walls.inside(g[0], g[1], g[2]) != walls.inside(m[0], m[1], m[2])
-                                   && walls.closed[static_cast<std::size_t>(dc ? 2 * a : 2 * a + 1)]) {
+                        if (walls.pastClosedSide(0, g[0], g[1], g[2]) || walls.pastClosedSide(0, m[0], m[1], m[2])) {
                             w = 0.f;
+                        } else if (!dc && !dm) {
+                            w = 1.f;
                         } else {
                             float fm = 0.f;
                             if (below >= 0) {

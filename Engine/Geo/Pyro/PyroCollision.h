@@ -39,6 +39,7 @@
 #include <tuple>
 #include <vector>
 
+#include "Engine/Geo/Pyro/PyroPressure.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/GeoDetail.h"
 #include "Global/GlobalDefines.h"
@@ -220,6 +221,16 @@ void pyroValidateGroundPlanes(const PyroGroundPlanes& planes);
 void pyroApplyGroundPlanes(SparseTileField& field,
                            const PyroGroundPlanes& planes,
                            const PyroCollisionSettings& settings);
+
+/**
+ * @brief Closes @p walls at the closed ground planes, in the velocity voxel indices of @p field, so
+ * the pressure solve keeps flow out of a plane's solid side even where no scalar tile holds its
+ * collision distance. Each plane closes the velocity face nearest it; axes without one stay open
+ * and unbounded. A side of @p walls nearer the domain than a plane is kept.
+ **/
+void pyroGroundPlaneWalls(const SparseTileField& field,
+                          const PyroGroundPlanes& planes,
+                          PyroMultigridWalls& walls);
 
 /**
  * @brief Sets each scalar or vector field named in @p names to its background in every voxel

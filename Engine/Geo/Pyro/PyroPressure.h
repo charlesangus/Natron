@@ -274,7 +274,9 @@ void pyroMultigridProlongTile(const PyroMultigridLevel& fine,
  * Pressure lives on the velocity lattice of a SparseTileField: cell (i, j, k) is velocity voxel
  * (i, j, k), whose lower faces carry the staggered components, and level 0 of the multigrid is
  * the field's velocity topology, slot for slot. A cell is in the domain when its box overlaps an
- * active scalar tile and, with walls, lies inside them; every other cell is vacuum at pressure 0.
+ * active scalar tile and, with walls, lies inside them or past a closed side; every other cell is
+ * vacuum at pressure 0. A domain cell past a closed side is solid, all its faces closed, so its
+ * velocity is reset to 0 rather than left to drift outside the solve.
  *
  * Solids come from a solid-fraction scalar field, a solid distance field or both, sampled at cell
  * centres: a distance d, negative inside, reads as the fraction clamp(0.5 - d / h) of a cell of size

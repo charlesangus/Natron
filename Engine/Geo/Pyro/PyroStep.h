@@ -228,6 +228,8 @@ private:
     PyroGroundPlanes _planes;
     float _planesBackground = 0.f;
     std::uint64_t _planesTopology = 0;
+    // Whether the collision fields may hold a collider or plane, to clear once collision is off.
+    bool _collisionWritten = false;
     PyroProjectStepper _project;
     PyroFieldStepper _fields;
 #ifdef NATRON_HAVE_GPU

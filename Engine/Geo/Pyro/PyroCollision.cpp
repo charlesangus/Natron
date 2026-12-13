@@ -285,9 +285,14 @@ floatGridOf(const GeoVDBGridBaseConstPtr& grid,
     return std::dynamic_pointer_cast<const openvdb::FloatGrid>(floats);
 }
 
+// Null for a non-vector grid: converting a scalar would copy it into every component and read
+// as a diagonal velocity.
 openvdb::Vec3SGrid::ConstPtr
 vectorGridOf(const GeoVDBGridBaseConstPtr& grid)
 {
+    if (!grid->isType<openvdb::Vec3SGrid>() && !grid->isType<openvdb::Vec3DGrid>() && !grid->isType<openvdb::Vec3IGrid>()) {
+        return openvdb::Vec3SGrid::ConstPtr();
+    }
     GeoVDBGridBaseConstPtr vectors = grid;
     if (!grid->isType<openvdb::Vec3SGrid>()) {
         std::string ignored;
@@ -881,6 +886,47 @@ pyroApplyGroundPlanes(SparseTileField& field,
         }
     });
 } // pyroApplyGroundPlanes
+
+void
+pyroGroundPlaneWalls(const SparseTileField& field,
+                     const PyroGroundPlanes& planes,
+                     PyroMultigridWalls& walls)
+{
+    pyroValidateGroundPlanes(planes);
+    if (!pyroAnyGroundPlane(planes)) {
+        return;
+    }
+    // Far past any representable tile, yet small enough that the multigrid's coarse-level index
+    // products stay in 64 bits.
+    constexpr int kUnbounded = 1 << 30;
+    if (!walls.enabled) {
+        walls.enabled = true;
+        walls.min.fill(-kUnbounded);
+        walls.max.fill(kUnbounded);
+        walls.closed.fill(false);
+    }
+    for (std::size_t a = 0; a < 3; ++a) {
+        const PyroGroundPlane& plane = planes[a];
+        if (plane.mode == PyroGroundPlaneMode::eOpen) {
+            continue;
+        }
+        const double c = plane.coordinate;
+        const double index = std::clamp(field.worldToVelocityIndex({ c, c, c })[a], -(double)kUnbounded, (double)kUnbounded);
+        if (plane.mode == PyroGroundPlaneMode::eClosedBelow) {
+            const int lo = (int)std::floor(index) + 1;
+            if (lo > walls.min[a]) {
+                walls.min[a] = lo;
+                walls.closed[2 * a] = true;
+            }
+        } else {
+            const int hi = (int)std::ceil(index);
+            if (hi < walls.max[a]) {
+                walls.max[a] = hi;
+                walls.closed[2 * a + 1] = true;
+            }
+        }
+    }
+} // pyroGroundPlaneWalls
 
 void
 pyroCorrectCollisions(SparseTileField& field,

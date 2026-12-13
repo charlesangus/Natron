@@ -24,7 +24,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 545.1: Colliders
 
-- [ ] M545.P1.T1 — Collider library
+- [x] M545.P1.T1 — Collider library
   - files: `Engine/Geo/Pyro/PyroCollision.{h,cpp}`, `Tests/Native/PyroCollision_Test.cpp`
   - approach:
     - A `PyroColliderFrame` per collision type:
@@ -36,7 +36,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
     - `pyroRasterizeCollision` writes the `collision` SDF and the `collisionvel` velocity into active tiles only, within Bandwidth, applying Collision Offset and Velocity Scale. Each voxel is computed from its world position, so the result is the same for any tile layout. It follows the cache pattern of `ParticleCollide.cpp:509-547`.
   - verify: gtest checks that two tile layouts give the same voxels; that Offset dilates by its distance; that an open mesh gives a shell; and that a moving sphere's `collisionvel` matches its motion.
   - size: L
-- [ ] M545.P1.T2 — Collisions in the step
+- [x] M545.P1.T2 — Collisions in the step
   - files: `Engine/Geo/Pyro/PyroStep.{h,cpp}`, `Engine/Geo/Pyro/PyroPressure.cpp`, `Engine/Geo/Pyro/PyroCollision.cpp`, `Engine/Gpu/Kernels/pyro_collision.{slang,cmake}`, `Tests/Native/PyroCollision_Test.cpp`
   - approach:
     - A `hooks.collision` host stage runs after resize (`PyroStep.cpp:329-337`), and a collider forces the host stage in the `:317` condition. It writes host fields, because the GPU pressure, viscosity and hourglass systems read solids from the host field (`PyroPressureGpu.cpp:1032`, `PyroProject.cpp:129,769`).
@@ -45,7 +45,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
     - Correct Collisions adds a stage after advection (`:416` CPU; `:384` GPU, in the same record context) that resets the listed fields to their background where d < 0. The GPU path is one dispatch per field: no early returns in helpers, no variable-index array fills in loops, `-fp-mode precise`.
   - verify: gtest checks that smoke flows around a static sphere and never enters it; that a moving sphere pushes smoke; and that a Y ground plane closed below keeps smoke above it. A correction test resets density inside a collider, and leaves it when correction is off. CPU/GPU parity holds at 1e-4 relative with a floor, and the test returns early without a GPU runtime.
   - size: L
-- [ ] M545.P1.T3 — Collision page and wiring
+- [x] M545.P1.T3 — Collision page and wiring
   - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Engine/Nodes/Pyro/PyroGuides.cpp`, `Engine/Nodes/Pyro/docs/PyroSolver.md`, `Tests/Native/PyroSolver_Test.cpp`
   - approach:
     - A Collision page after Sourcing (`PyroSolver.cpp:304-328`) with Limit Collision Range, Source Collision and Ground Planes groups, plus Advanced Collision Mask and Collision Correction groups on the same page.
@@ -57,7 +57,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 545.2: Proof
 
-- [ ] M545.P2.T1 — GUI check: smoke around a collider
+- [x] M545.P2.T1 — GUI check: smoke around a collider
   - files: `Tests/gui/m545_pyro_collision.py`
   - approach: based on `Tests/gui/m542_pyro_smoke.py`. A plume rising around a sphere collider over a Y ground plane, with the Collision guide on.
   - verify: the script passes under Xvfb; screenshots are sent with SendUserFile for the Feature's UAT.
@@ -78,3 +78,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - Correction resets the listed fields inside colliders, as the reference does; the push-out and mass test are dropped.
   - Ground planes are Open, Closed Below or Closed Above at a coordinate, as in the reference, through the multigrid walls.
   - Knob script names are prefixed to avoid clashes.
+- 2026-12-13 — **F35 - Pyro resumed (user):** M545 unblocked and back to `doing`; re-gate ffdfb93115 (`--ctest-regex Pyro --appimage --gui Tests/gui/m545_pyro_collision.py`), then review and PR into `feature/f35-pyro`. Tasks checked off from the branch: P1.T1 b3adeefa66, P1.T2 7d16a146a3, P1.T3 9369c1c058, P2.T1 64dc854237 (gate fix ffdfb93115).

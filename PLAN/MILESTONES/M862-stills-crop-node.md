@@ -121,7 +121,7 @@ The aspect, orientation and margins knobs, and the rotation, animate like any kn
 
 ## Phase 862.4: The take and the audit
 
-- [ ] M862.P4.T1 — Put the crop into the default take
+- [x] M862.P4.T1 — Put the crop into the default take
   - files: `Engine/Photo/PhotoTakes.cpp` (`buildDefaultGraph` ~286 as M861 left it, its project-settings step), `Tests/PhotoTakes_Test.cpp` (M861's raw take test, `CreateTakeWithoutTemplateBuildsReadRenderOutputViewer` ~300), `Tests/gui/photo_raw_take.py` (M861)
   - approach: insert a StillsCrop named `crop` with `setsProjectFormat` on between `developBake` and RenderOutput for a raw image, and between Read and RenderOutput otherwise; position it in the column. The project format step now reads the crop's output format (equal to RawPrepare's at defaults). Update the tests' expected wiring and add: changing `crop.marginLeft` in the take changes the project format; export and thumbnail of the take produce the cropped size.
   - verify: `--repeat-test PhotoTakes:3` and `PhotoExport:2` zero `FAILED` lines; `photo_raw_take.py` and the other photo GUI scripts green.

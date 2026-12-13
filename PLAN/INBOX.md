@@ -30,3 +30,7 @@
   - `PhotoFilterPerf.Query100kUnder200ms`: the unfiltered query took 678.3 ms against 500 (`Tests/PhotoFilter_Test.cpp:603`). Recurrence.
   - `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull`: worst pixel difference 0.0457 against 0.01, at pixel 20,19. Second time today at a different pixel (also PR #652's CI, 0.0579 at 9,5), so the render is not repeatable; likely a real nondeterminism in MoonRay deep fog coverage.
   - `NatronUtilityRasterPart4`: timed out at 300 s in the parallel run, 106 s alone.
+
+### 2026-12-13T18:15:00Z — change-request
+- refs: none
+- Flake (for M835 - Gate Flakes And Weak Checks, which already lists this test): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed again, in M862 - Stills Crop Node's remote gate run 48478350326 (release "Test · 2 of 2", c0023a3f27), on the first run and on ctest's retry. Same symptom: `Tests/Native/WarpChainAbortLatency_Test.cpp:641`, "Roto never reached RotoFeatherRows" (`probe->units == 0`). M862 touches no Roto or abort code; every other test and all four GUI groups passed. Third recorded occurrence (after F24 and M445 - USDOpenPBR Node), and the retry did not save it, so it now fails gates outright.

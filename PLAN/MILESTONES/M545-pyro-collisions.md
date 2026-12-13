@@ -79,3 +79,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - Ground planes are Open, Closed Below or Closed Above at a coordinate, as in the reference, through the multigrid walls.
   - Knob script names are prefixed to avoid clashes.
 - 2026-12-13 — **F35 - Pyro resumed (user):** M545 unblocked and back to `doing`; re-gate ffdfb93115 (`--ctest-regex Pyro --appimage --gui Tests/gui/m545_pyro_collision.py`), then review and PR into `feature/f35-pyro`. Tasks checked off from the branch: P1.T1 b3adeefa66, P1.T2 7d16a146a3, P1.T3 9369c1c058, P2.T1 64dc854237 (gate fix ffdfb93115).
+- 2026-12-13 — **Review round 1 (Codex, PR #655):** 4 findings, all fixed in e1f5af1cbe. The ground-plane fix makes cells past a closed pressure wall stay in the solve as solid (faces closed, velocity 0) instead of being dropped, so a plane inside the active region cannot leak velocity; a closed plane snaps to the nearest velocity face.

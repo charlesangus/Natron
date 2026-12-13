@@ -34,3 +34,10 @@
 ### 2026-12-13T18:15:00Z — change-request
 - refs: none
 - Flake (for M835 - Gate Flakes And Weak Checks, which already lists this test): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed again, in M862 - Stills Crop Node's remote gate run 48478350326 (release "Test · 2 of 2", c0023a3f27), on the first run and on ctest's retry. Same symptom: `Tests/Native/WarpChainAbortLatency_Test.cpp:641`, "Roto never reached RotoFeatherRows" (`probe->units == 0`). M862 touches no Roto or abort code; every other test and all four GUI groups passed. Third recorded occurrence (after F24 and M445 - USDOpenPBR Node), and the retry did not save it, so it now fails gates outright.
+
+### 2026-12-13T19:10:00Z — change-request
+- refs: none
+- Follow-up from M545 - Pyro Collisions' review (PR #655, e1f5af1cbe), for a later F35 - Pyro / E22 - Simulation And Solvers task:
+  - Closed ground planes snap to the nearest velocity face (`pyroGroundPlaneWalls`, `Engine/Geo/Pyro/PyroCollision.cpp`), so a plane at index 3.2 makes cell 3 (70% fluid) fully solid and overrides the SDF's partial face. Closing only cells wholly past the plane (`lo = floor(index + 0.5)`, mirrored for Closed Above) would let the rasterised SDF handle the cut cell; it leaks at most one cell where no scalar tile exists.
+  - In velocity face tiles with no scalar tile, velocity faces past a plane are never reset, so advection near the floor can sample tangential velocity from below the plane (pre-existing, not a pressure leak).
+  - No test covers rejecting a scalar VDB under the collider velocity name (`vectorGridOf`, `PyroCollision.cpp:293`).

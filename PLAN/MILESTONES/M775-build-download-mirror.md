@@ -80,7 +80,7 @@ Makes every pinned download a build needs come from project-owned storage first,
   - verify: `git config -f .gitmodules --get-regexp url` shows only charlesangus; a fresh clone's `git submodule update --init` succeeds.
   - size: S
 
-- [ ] M775.P2.T6 — Route the lint tools through the fetch helper
+- [x] M775.P2.T6 — Route the lint tools through the fetch helper
   - files: `.github/workflows/checks.yml`
   - approach: shellcheck and actionlint via `fetch.py`; clang-format 21.1.8 via the mirrored wheel installed with `pip install --no-index <file>`.
   - verify: `actionlint` on checks.yml passes; checks.yml green on the PR.

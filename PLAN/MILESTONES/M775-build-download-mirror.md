@@ -5,9 +5,9 @@ Makes every pinned download a build needs come from project-owned storage first,
 ## Scope
 
 **In:**
-- `tools/ci/deps/pins.json` (or similar): one entry per input — name, kind (`archive` | `git`), upstream URL (+ commit SHA for git), mirror asset name, sha256 of the mirrored file.
-- `tools/ci/deps/fetch.py`: fetch an entry by name into a target dir, mirror first, upstream second, sha256 always; git entries fetch a mirrored snapshot tarball (with submodules) and fall back to the existing `clone_at_ref` behaviour.
-- `tools/ci/deps/mirror.py`: maintainer tool (run with `gh` auth) that uploads any pin missing from `natron-deps` and records its sha256; `--verify` checks every mirror asset exists and matches.
+- `tools/ci/local/deps/pins-image.json` and `pins-assets.json`: one entry per input — name, kind (`archive` | `git`), upstream URL (+ commit SHA for git), mirror asset name, sha256 of the mirrored file.
+- `tools/ci/local/deps/fetch.py`: fetch an entry by name into a target dir, mirror first, upstream second, sha256 always; git entries fetch a mirrored snapshot tarball (with submodules) and fall back to the existing `clone_at_ref` behaviour.
+- `tools/ci/local/deps/mirror.py`: maintainer tool (run with `gh` auth) that uploads any pin missing from `natron-deps` and records its sha256; `--verify` checks every mirror asset exists and matches.
 - Everything the build downloads goes through it. That covers `fetch-assets.sh` (OFX plugin repos, SeExpr, Little-CMS, libzip, ImageMagick, rawspeed, lensfun, CImg (which gains a sha256), ONNX Runtime, and ncnn if M772 - ncnn Inference Backend has landed). It also covers the Dockerfile and its helpers (Cycles, OpenVDB/NanoVDB, MoonRay, ISPC, ccache helper, Slang, glslang, git-lfs) and `cmake/FetchSlang.cmake`/`FetchGlslang.cmake`.
 - Docker base image `aswf/ci-vfxall:2027-clang21.1` copied to `ghcr.io/charlesangus/ci-vfxall` and referenced by digest.
 - Git submodules from `NatronGitHub` (google-test, google-mock, SequenceParsing) forked under `charlesangus` and `.gitmodules` repointed.
@@ -35,39 +35,66 @@ Makes every pinned download a build needs come from project-owned storage first,
 - 2026-12-05 — Mirror host is GitHub release assets on `charlesangus/natron-deps` (user, grill): free, no LFS quota, guards against a repo or account vanishing; not against a GitHub-wide outage.
 - 2026-12-05 — Mirror first, upstream second, sha256 on both (user, grill).
 - 2026-12-05 — Scope includes the Docker base image, the NatronGitHub submodules and the lint tools; no canary (user, grill).
+- 2026-12-14 — Freshness check at claim (natron-executor-4, opus consultant, main df90f1b6b8). The helper lives in `tools/ci/local/deps/`, because the Docker build context is `tools/ci/local` and `COPY tools/ci/deps/` can't work. Pins split into `pins-image.json` (hashed into the dev-image tag) and `pins-assets.json` (in the asset cache key), so an asset bump doesn't rebuild Cycles/MoonRay. The inventory gains mold, LLVM (`measure-link-memory.sh`) and NanoVDB. New P1.T3 passes `NATRON_DEPS_MIRROR_ONLY` through remote dispatch, which nothing forwards today. P2.T2 is split (cmake/tooling → P2.T4) and P2.T3 is split three ways (base image / submodule forks P2.T5 / lint tools P2.T6). This host has no Docker: the base image is copied by a workflow with `docker buildx imagetools create`, and verifies that needed Docker are remote dispatches.
+- 2026-12-14 — F49 - ncnn Inference Switch (#649, parked on UAT) drops ORT, moves glslang into `fetch-assets.sh`, deletes `FetchGlslang.cmake` and adds ncnn/OpenVINO git pins (PM). P2.T1 and P2.T4 run last; if #649 has merged by then, rebase and re-take the inventory first, otherwise pin today's main and leave the F49 delta to whichever lands second.
+- 2026-12-14 — Gate order: the mirror-only run goes first, on a fresh dev-image tag, so an upstream-allowed run's cache can't satisfy it (consultant).
 
 ## Phase 775.1: Pins, mirror and fetch helper
 
-- [ ] M775.P1.T1 — Write the pins file and the fetch helper
-  - files: `tools/ci/deps/pins.json` (new), `tools/ci/deps/fetch.py` (new), `tools/ci/deps/README.md` (new, short)
-  - approach: collect every download listed in Scope with its current upstream URL/commit and sha256 (take hashes from where they are pinned today; compute CImg's). `fetch.py <name> <dest> [--extract]`: try `https://github.com/charlesangus/natron-deps/releases/download/<name>-<version>/<asset>`, then upstream, `--retry`-style retries per source, verify sha256 before moving into place, fail loudly listing both attempts. `NATRON_DEPS_UPSTREAM_ONLY=1` / `NATRON_DEPS_MIRROR_ONLY=1` env switches for testing. Stdlib only, runs with `python3 -I`, no third-party imports. Git entries: mirror snapshot tarball first; on miss, init+fetch the SHA (same as `clone_at_ref`), including submodules.
-  - verify: unit-style self-test `python3 -I tools/ci/deps/fetch.py --self-test` covering a hash mismatch, a mirror miss falling back to upstream, and both failing (using `file://` URLs in a temp dir).
+- [ ] M775.P1.T1 — Write the pins files and the fetch helper
+  - files: `tools/ci/local/deps/fetch.py`, `tools/ci/local/deps/pins-image.json`, `tools/ci/local/deps/pins-assets.json`, `tools/ci/local/deps/README.md` (all new)
+  - approach: collect every download in the inventory (milestone `## Decisions` 2026-12-14 and Scope) with its current upstream URL/commit and sha256, taken from where it is pinned today; compute CImg's. Image inputs (Cycles, NanoVDB, ISPC, MoonRay super-repo + submodules, ccache helper, Slang, glslang, git-lfs, mold) go in `pins-image.json`; asset inputs (fetch-assets.sh clones, CImg.h/inpaint.h, ORT nupkg from NuGet) and tooling (LLVM/mold for measure-link-memory.sh, shellcheck, actionlint, clang-format wheel) in `pins-assets.json`. `fetch.py <name> <dest> [--extract]` looks a name up in either file; tries `https://github.com/charlesangus/natron-deps/releases/download/<name>-<version>/<asset>`, then upstream, with retries per source; verifies sha256 before moving into place; fails loudly listing both attempts. `NATRON_DEPS_UPSTREAM_ONLY=1` / `NATRON_DEPS_MIRROR_ONLY=1` env switches. Stdlib only, runs with `python3 -I`. Git entries: mirror snapshot tarball first; on miss, init+fetch the SHA like `clone_at_ref`, including submodules.
+  - verify: `python3 -I tools/ci/local/deps/fetch.py --self-test` covering a hash mismatch, a mirror miss falling back to upstream, mirror-only refusing upstream, and both failing (file:// URLs in a temp dir).
   - size: M
 
 - [ ] M775.P1.T2 — Write the mirror tool and populate natron-deps
-  - files: `tools/ci/deps/mirror.py` (new), `tools/ci/deps/pins.json` (mirror sha256s for git snapshots)
-  - approach: `mirror.py upload [names…]` downloads each pin from upstream (archive) or builds a `tar.zst`/`tar.gz` of the pinned checkout with submodules and no `.git` (git), and uploads it as a release asset with `gh release create/upload --repo charlesangus/natron-deps`, then writes the snapshot's sha256 back into `pins.json`. `mirror.py verify` HEADs every asset and spot-checks hashes. Create the repo with `gh repo create charlesangus/natron-deps --public` if absent. ONNX Runtime's nupkg is mirrored from NuGet (M757 - ONNX Runtime Live Source). Downloads go into a fresh empty directory; nothing from them is executed.
-  - verify: `mirror.py verify` reports every pin present and matching.
+  - files: `tools/ci/local/deps/mirror.py` (new), `tools/ci/local/deps/pins-*.json` (snapshot sha256s)
+  - approach: `mirror.py upload [names…]` downloads each pin from upstream (archive) or builds a `tar.gz` of the pinned checkout with submodules and no `.git` (git), refuses anything over 2 GB, uploads it with `gh release create/upload --repo charlesangus/natron-deps`, and writes the snapshot sha256 back into the pins file. `mirror.py verify` checks every asset exists and spot-checks hashes. Creates the repo with `gh repo create charlesangus/natron-deps --public` if absent. Downloads go into a fresh empty directory; nothing from them is executed.
+  - verify: PM runs `mirror.py upload` then `mirror.py verify`: every pin present and matching.
+  - size: M
+
+- [ ] M775.P1.T3 — Mirror-only switch on remote dispatch
+  - files: `.github/workflows/remote-build.yml`, `.github/workflows/dev-image.yml`, `tools/ci/remote/build.sh`
+  - approach: boolean input `deps_mirror_only` on remote-build.yml; set `NATRON_DEPS_MIRROR_ONLY=1` on every "Fetch test assets" step when true; forward it to dev-image.yml as a `workflow_call` and `workflow_dispatch` input that becomes `--build-arg NATRON_DEPS_MIRROR_ONLY=1`. `build.sh --deps-mirror-only` sets the input.
+  - verify: `actionlint .github/workflows/*.yml` and `shellcheck tools/ci/remote/build.sh` clean.
   - size: M
 
 ## Phase 775.2: Route every download through it
 
-- [ ] M775.P2.T1 — Route fetch-assets.sh through the fetch helper
-  - files: `tools/ci/local/fetch-assets.sh`
-  - approach: replace `clone_at_ref` calls and the ORT/CImg `curl`s with `python3 -I tools/ci/deps/fetch.py <name> <dest>`; the script's own `*_SHA`/`*_URL` variables move into `pins.json` (keep the stamp files, now derived from the pins entry, and `--check-pins` comparing against `pins.json`). CImg's version still comes from openfx-misc's Makefile: `pins.json` records the version it expects and `fetch-assets.sh` fails if they disagree.
-  - verify: in the container, with `NATRON_DEPS_MIRROR_ONLY=1` and a scratch `build/assets` copy, `fetch-assets.sh` completes; `--check-pins` exits 0.
-  - size: M
-
 - [ ] M775.P2.T2 — Route the dev-image downloads through the fetch helper
-  - files: `tools/ci/local/Dockerfile`, `tools/ci/local/build-cycles.sh`, `tools/ci/local/build-moonray.sh`, `tools/ci/local/install-git-lfs.sh`, `cmake/FetchSlang.cmake`, `cmake/FetchGlslang.cmake`, `tools/ci/local/dev-image-tag.sh` (hash input list gains `tools/ci/deps/*`)
-  - approach: `COPY tools/ci/deps/` into the build stage early and replace each `curl`/`wget`/`git clone` of a pinned input with `fetch.py`. MoonRay's super-repo and its `dreamworksanimation/` submodules become git pins mirrored as snapshots. `Fetch*.cmake` try the mirror URL first via a `file(DOWNLOAD)` list loop, with the same `EXPECTED_HASH`. Check `python3` exists in the base image before relying on it.
-  - verify: `docker build` of the dev image in the container host with `NATRON_DEPS_MIRROR_ONLY=1` passed as a build arg succeeds (or, if the local image build is too slow, a remote `dev-image.yml` dispatch on the branch).
+  - files: `tools/ci/local/Dockerfile`, `tools/ci/local/build-cycles.sh`, `tools/ci/local/build-moonray.sh`, `tools/ci/local/install-git-lfs.sh`, `tools/ci/local/dev-image-tag.sh`, `tools/ci/local/check-image-pins.sh`
+  - approach: COPY `deps/fetch.py` and `deps/pins-image.json` before the Cycles layer; route Cycles, NanoVDB, ISPC, MoonRay super-repo and submodules (mirrored as snapshots), ccache helper, Slang, glslang, mold and git-lfs through fetch.py; accept `ARG NATRON_DEPS_MIRROR_ONLY`. `dev-image-tag.sh` hashes `deps/fetch.py` and `deps/pins-image.json` instead of the per-download pins it hashes now. `check-image-pins.sh` compares against `pins-image.json`.
+  - verify: `bash -n` + shellcheck on the scripts; then PM dispatches `dev-image.yml` on the branch with `deps_mirror_only=true` as the first build of the new tag; it succeeds.
   - size: L
 
-- [ ] M775.P2.T3 — Mirror the base image, submodules and lint tools
-  - files: `tools/ci/local/Dockerfile` (`FROM`), `.gitmodules`, `.github/workflows/checks.yml`, `tools/ci/deps/pins.json`
-  - approach: `docker pull` / `docker tag` / `docker push` (or `crane copy` if available) `aswf/ci-vfxall:2027-clang21.1` to `ghcr.io/charlesangus/ci-vfxall:2027-clang21.1`, make the package public, and `FROM ghcr.io/charlesangus/ci-vfxall@sha256:<digest>`. Fork `NatronGitHub/google-test`, `google-mock`, `SequenceParsing` to `charlesangus` (`gh repo fork --clone=false`), repoint `.gitmodules`, `git submodule sync`. `checks.yml`: shellcheck/actionlint via `fetch.py`; clang-format via `pip download`-mirrored wheel in `pins.json` installed with `pip install --no-index <file>`.
-  - verify: `git submodule update --init` on a fresh clone uses only `charlesangus` URLs; `docker manifest inspect` of the digest succeeds unauthenticated; `actionlint` on `checks.yml` passes.
+- [ ] M775.P2.T3 — Mirror the Docker base image to ghcr
+  - files: `.github/workflows/mirror-base-image.yml` (new), `tools/ci/local/Dockerfile` (`FROM`)
+  - approach: workflow_dispatch job with `packages: write` running `docker buildx imagetools create -t ghcr.io/charlesangus/ci-vfxall:2027-clang21.1 aswf/ci-vfxall:2027-clang21.1` and printing the digest. The user makes the package public in its settings page (no API for it). Then `FROM ghcr.io/charlesangus/ci-vfxall@sha256:<digest>`. Lands before P2.T2's dev-image dispatch so there is one image rebuild.
+  - verify: anonymous ghcr token + manifest fetch of the digest with `curl` from this host succeeds.
+  - size: S
+
+- [ ] M775.P2.T5 — Fork the NatronGitHub submodules
+  - files: `.gitmodules`
+  - approach: `gh repo fork NatronGitHub/google-test|google-mock|SequenceParsing --clone=false` under charlesangus; repoint `.gitmodules` URLs; `git submodule sync`.
+  - verify: `git config -f .gitmodules --get-regexp url` shows only charlesangus; a fresh clone's `git submodule update --init` succeeds.
+  - size: S
+
+- [ ] M775.P2.T6 — Route the lint tools through the fetch helper
+  - files: `.github/workflows/checks.yml`
+  - approach: shellcheck and actionlint via `fetch.py`; clang-format 21.1.8 via the mirrored wheel installed with `pip install --no-index <file>`.
+  - verify: `actionlint` on checks.yml passes; checks.yml green on the PR.
   - size: M
 
-**Verification gate:** with `NATRON_DEPS_MIRROR_ONLY=1` set on the dispatch, which forbids upstream fallback, a remote gate passes. It rebuilds the dev image and runs a cold `fetch-assets.sh` (the asset cache is busted by the script edit). It also builds and passes ctest. A second remote run with upstream allowed also passes. `mirror.py verify` is clean, `checks.yml` is green on the PR, and `grep -rnE "https?://" tools/ci/local/fetch-assets.sh tools/ci/local/Dockerfile tools/ci/local/*.sh cmake/Fetch*.cmake` lists no download URL outside `tools/ci/deps/pins.json`.
+- [ ] M775.P2.T1 — Route fetch-assets.sh through the fetch helper
+  - files: `tools/ci/local/fetch-assets.sh`; the asset cache `key:` lines in `.github/workflows/ci.yml`, `release.yml`, `remote-build.yml`, `nightly.yml`
+  - approach: replace `clone_at_ref` calls and the ORT/CImg downloads with `python3 -I tools/ci/local/deps/fetch.py <name> <dest>`; the script's `*_SHA`/`*_URL` variables move into `pins-assets.json` (stamp files derived from the pins entry; `--check-pins` compares against it). CImg's version still comes from openfx-misc's Makefile: the pins entry records the expected version and fetch-assets.sh fails if they disagree. Every asset cache key hashes `fetch-assets.sh`, `deps/pins-assets.json` and `deps/fetch.py`.
+  - verify: on this host, `NATRON_DEPS_MIRROR_ONLY=1 ASSETS_DIR=<scratch> tools/ci/local/fetch-assets.sh` completes its download steps; `--check-pins` exits 0.
+  - size: M
+
+- [ ] M775.P2.T4 — Route the cmake and tooling fetches through the mirror
+  - files: `cmake/FetchSlang.cmake`, `cmake/FetchGlslang.cmake` (absent if #649 has merged), `tools/ci/local/measure-link-memory.sh`
+  - approach: Fetch*.cmake loop over the mirror URL then upstream with the same `EXPECTED_HASH`, honouring `NATRON_DEPS_MIRROR_ONLY`; measure-link-memory.sh fetches mold and LLVM through fetch.py.
+  - verify: a `cmake -P` driver including each Fetch file with `NATRON_DEPS_MIRROR_ONLY=1` into a scratch dir succeeds; shellcheck clean.
+  - size: M
+
+**Verification gate:** first a remote gate with `--deps-mirror-only`, which forbids upstream fallback, on a fresh dev-image tag: it rebuilds the dev image, runs a cold `fetch-assets.sh`, builds and passes ctest. Then a second remote gate with upstream allowed passes. `mirror.py verify` is clean, `checks.yml` is green on the PR, and `grep -rnE "https?://" tools/ci/local/fetch-assets.sh tools/ci/local/Dockerfile tools/ci/local/*.sh cmake/Fetch*.cmake` lists no download URL outside `tools/ci/local/deps/pins-*.json`.

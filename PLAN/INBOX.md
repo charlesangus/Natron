@@ -192,3 +192,13 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - Test failures in remote run 49392396971 (milestone/m845-gpu-clone-and-smear-brushes adec3cfeb0):
   - `USDRenderRefineTest.MoonRayRefinesUpToTheSettingsSamples` failed on the first run and again on its retry at `Tests/Scene/USDRenderRefine_Test.cpp:229`, with `result.engineLost` true. This branch didn't change MoonRay or that test.
   - `Tests/gui/m709_unthreaded_viewer_close.py` failed "[float] floatPane returns within 100 ms (113.0 ms)". It passed in earlier M845 gates; M845 - GPU Clone And Smear Brushes is checking whether its native-window change slowed the float.
+
+### 2026-12-14T23:30:00Z — change-request
+- refs: M482
+- from: natron-executor-2
+- body: Nodes built from a network of other nodes (NetworkBuilder, e.g. USDMaterialBuilder) open their properties panel on the Node tab, because their own knobs are created after the Node page. M482 - Geometry VOP Node fixed it for GeoKernelGraph only by moving its Controls page to index 0; apply the same to USDMaterialBuilder (or fix it once in Node::initializeKnobs).
+
+### 2026-12-14T23:30:00Z — change-request
+- refs: M482
+- from: natron-executor-2
+- body: Test failures in the M482 - Geometry VOP Node gate on 86ae4a08e4 (fixed on the branch): KernelContextNodesTest and KernelGroupTest (test expectations), GUI geo_kernel_graph_workflow.py, kernel_group_ports.py, geometry_toolbar_menu.py. Recorded per the file-every-failure rule; no main-side action.

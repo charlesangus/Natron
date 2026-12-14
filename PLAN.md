@@ -225,7 +225,7 @@ future core work has solid ground to build on.
 | M773 | OpenVINO CPU Backend | done | M770, M772 | natron-executor-3 | E16 | F49 |  | [M773-openvino-cpu-backend.md](PLAN/MILESTONES/M773-openvino-cpu-backend.md) |
 | M774 | Remove ONNX Runtime | done | M772, M804, M805, M806 | natron-executor-3 | E16 | F49 |  | [M774-remove-onnx-runtime.md](PLAN/MILESTONES/M774-remove-onnx-runtime.md) |
 | M775 | Build Download Mirror | done | M757 | natron-executor-4 | E2 |  |  | [M775-build-download-mirror.md](PLAN/MILESTONES/M775-build-download-mirror.md) |
-| M776 | Asset Cache Resilience | todo | M775 |  | E2 |  |  | [M776-asset-cache-resilience.md](PLAN/MILESTONES/M776-asset-cache-resilience.md) |
+| M776 | Asset Cache Resilience | doing | M775 | natron-executor-4 | E2 |  |  | [M776-asset-cache-resilience.md](PLAN/MILESTONES/M776-asset-cache-resilience.md) |
 | M777 | Scalar Primvars And MoonRay Unwrap | todo | - |  | E9 |  |  | [M777-scalar-primvars-and-moonray-unwrap.md](PLAN/MILESTONES/M777-scalar-primvars-and-moonray-unwrap.md) |
 | M259 | GPU Placement Under Render Contexts | done | M180, M181, M182 | bosley-native-nodes | E15 | | | [M259-gpu-placement-under-render-contexts.md](PLAN/MILESTONES/M259-gpu-placement-under-render-contexts.md) |
 | M52 | USD Layer-Stack Completion | done | M226 | bosley-native-nodes | E9 | | | [M52-usd-layer-stack-completion.md](PLAN/MILESTONES/M52-usd-layer-stack-completion.md) |

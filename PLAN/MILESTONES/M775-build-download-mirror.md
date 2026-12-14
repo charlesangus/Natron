@@ -86,7 +86,7 @@ Makes every pinned download a build needs come from project-owned storage first,
   - verify: `actionlint` on checks.yml passes; checks.yml green on the PR.
   - size: M
 
-- [ ] M775.P2.T1 — Route fetch-assets.sh through the fetch helper
+- [x] M775.P2.T1 — Route fetch-assets.sh through the fetch helper
   - files: `tools/ci/local/fetch-assets.sh`; the asset cache `key:` lines in `.github/workflows/ci.yml`, `release.yml`, `remote-build.yml`, `nightly.yml`
   - approach: replace `clone_at_ref` calls and the ORT/CImg downloads with `python3 -I tools/ci/local/deps/fetch.py <name> <dest>`; the script's `*_SHA`/`*_URL` variables move into `pins-assets.json` (stamp files derived from the pins entry; `--check-pins` compares against it). CImg's version still comes from openfx-misc's Makefile: the pins entry records the expected version and fetch-assets.sh fails if they disagree. Every asset cache key hashes `fetch-assets.sh`, `deps/pins-assets.json` and `deps/fetch.py`.
   - verify: on this host, `NATRON_DEPS_MIRROR_ONLY=1 ASSETS_DIR=<scratch> tools/ci/local/fetch-assets.sh` completes its download steps; `--check-pins` exits 0.

@@ -2382,6 +2382,14 @@ private:
     // way, so a later look-through starts unlocked.
     void endLockOutsideLookThrough();
 
+    // Leaves the camera looked through for the free perspective view, whatever view the free camera
+    // had before the look-through.
+    void fallBackToFreeView();
+
+    // Applies the framing bounds; a look-through the framing ends on a camera the stage no longer
+    // has falls back to the free view.
+    void applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds);
+
     // Starts moving the locked camera's node. False, with the HUD saying why, when it has none.
     bool beginCameraLock();
 

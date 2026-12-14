@@ -14319,8 +14319,7 @@ SceneViewport::SceneViewport(QWidget* parent)
             if (stageEdit && !sync && imp->renderer.refreshStageEdits()) {
                 imp->postToView([this]() {
                     if (_imp->renderer.dropMissingLookThroughCamera()) {
-                        setLookThroughCamera(QString());
-                        setViewMode(SceneViewportRenderer::eViewModePerspective);
+                        fallBackToFreeView();
                     }
                     update();
                 });
@@ -14535,11 +14534,10 @@ SceneViewport::onSynced(U64 serial,
         _imp->renderer.clearLookThroughTransform();
     }
     if (_imp->renderer.dropMissingLookThroughCamera()) {
-        setLookThroughCamera(QString());
-        setViewMode(SceneViewportRenderer::eViewModePerspective);
+        fallBackToFreeView();
     }
     if (ok && _imp->renderer.hasScene() && !_imp->renderer.isFramed()) {
-        _imp->renderer.applyFrameBounds(bounds);
+        applyFrameBounds(bounds);
         endLockOutsideLookThrough();
     }
     // With natronSceneLastPaintMs, lets a benchmark time an edit to the frame that shows it.
@@ -15004,7 +15002,7 @@ SceneViewport::onStageLoadsServiced(const SceneViewportRenderer::FrameBounds& bo
         forgetRestoredLoads();
     }
     if (!bounds.empty && !_imp->renderer.isFramed()) {
-        _imp->renderer.applyFrameBounds(bounds);
+        applyFrameBounds(bounds);
         endLockOutsideLookThrough();
     }
     onFrameHoldCleared();
@@ -16743,7 +16741,7 @@ SceneViewport::onFramingComputed(U64 id,
     _imp->framingDone = id;
     // For scripts: the world bounds of what the stage draws, as the framing found them.
     setProperty("natronSceneFramedBounds", bounds.empty ? QVariant() : QVariant(QVariantList { bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2] }));
-    _imp->renderer.applyFrameBounds(bounds);
+    applyFrameBounds(bounds);
     endLockOutsideLookThrough();
     publishState();
     update();
@@ -18299,6 +18297,29 @@ void
 SceneViewport::setUndoHistory(UndoHistory* history)
 {
     _imp->undoHistory = history;
+}
+
+void
+SceneViewport::fallBackToFreeView()
+{
+    setLookThroughCamera(QString());
+    setViewMode(SceneViewportRenderer::eViewModePerspective);
+}
+
+void
+SceneViewport::applyFrameBounds(const SceneViewportRenderer::FrameBounds& bounds)
+{
+    const std::string through = _imp->renderer.getLookThroughCamera();
+
+    _imp->renderer.applyFrameBounds(bounds);
+    if (through.empty() || !_imp->renderer.getLookThroughCamera().empty()) {
+        return;
+    }
+    // Framing ends a look-through without a view change, which a camera that is gone must not keep.
+    const std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    if (std::find(paths.begin(), paths.end(), through) == paths.end()) {
+        fallBackToFreeView();
+    }
 }
 
 void

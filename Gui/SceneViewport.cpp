@@ -14103,6 +14103,7 @@ struct SceneViewport::Implementation {
     bool viewFailed = false;
     ScenePresentWindow* presentWindow = nullptr;
     QWidget* presentContainer = nullptr;
+    QWidget* overlayHost = nullptr;
     GLuint composeFbo = 0;
     GLuint composeTexture = 0;
     GLuint composeDepth = 0;
@@ -14930,6 +14931,27 @@ SceneViewport::SceneViewport(QWidget* parent)
         QVBoxLayout* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(0);
+        // The present window, and the widgets over it, need windows of their own to stack. Qt makes
+        // every sibling of a native widget native, and every ancestor of those; up to the main
+        // window, that gives each widget there, the timeline's GL one too, a flush and a swap of
+        // its own on every repaint. So the native host has a parent with no other child, and
+        // creates no native ancestors: no widget outside the view turns native.
+        QWidget* hostParent = new QWidget(this);
+        hostParent->setAttribute(Qt::WA_TransparentForMouseEvents);
+        QVBoxLayout* hostParentLayout = new QVBoxLayout(hostParent);
+        hostParentLayout->setContentsMargins(0, 0, 0, 0);
+        hostParentLayout->setSpacing(0);
+        QWidget* host = new QWidget(hostParent);
+        host->setObjectName(QString::fromUtf8("natronSceneOverlayHost"));
+        host->setAttribute(Qt::WA_TransparentForMouseEvents);
+        host->setAttribute(Qt::WA_DontCreateNativeAncestors);
+        host->setAttribute(Qt::WA_NativeWindow);
+        QVBoxLayout* hostLayout = new QVBoxLayout(host);
+        hostLayout->setContentsMargins(0, 0, 0, 0);
+        hostLayout->setSpacing(0);
+        hostParentLayout->addWidget(host);
+        layout->addWidget(hostParent);
+        _imp->overlayHost = host;
     }
     _imp->swapWait = new QTimer(this);
     _imp->swapWait->setSingleShot(true);
@@ -18936,16 +18958,23 @@ private:
 
 } // anonymous namespace
 
+QWidget*
+SceneViewport::overlayParent() const
+{
+    return _imp->overlayHost;
+}
+
 void
 SceneViewport::openPatternSelect()
 {
     if (!_imp->patternField) {
-        QLineEdit* field = new PatternField(this);
+        QLineEdit* field = new PatternField(_imp->overlayHost);
         field->setObjectName(QString::fromUtf8("geoPatternField"));
         field->setPlaceholderText(tr("Pattern, such as 0-9 group1 @P.y>0"));
         field->setToolTip(tr("Selects the components of the pick mode the group pattern matches. Enter selects, Escape closes."));
         field->setClearButtonEnabled(true);
-        // Native, so that it shows above the present window rather than under it.
+        // Native, so that it shows above the present window rather than under it; its parent is
+        // native already, so no widget outside the view turns native with it.
         field->setAttribute(Qt::WA_NativeWindow);
         QObject::connect(field, &QLineEdit::returnPressed, this, [this, field]() {
             std::string error;
@@ -20720,21 +20749,23 @@ SceneViewport::ensureView()
     imp->viewContext = std::move(viewContext);
     ScenePresentWindow* window = new ScenePresentWindow(imp->viewContext.get());
     imp->presentWindow = window;
-    QWidget* container = QWidget::createWindowContainer(window, this);
+    QWidget* container = QWidget::createWindowContainer(window, imp->overlayHost);
     container->setObjectName(QString::fromUtf8("natronScenePresent"));
     container->setFocusPolicy(Qt::NoFocus);
     // The view takes the input: the window is transparent to it, and the container passes it on.
     container->setAttribute(Qt::WA_TransparentForMouseEvents);
-    // A native sibling over the view (the group list, the pattern field) or a scroll area above it
-    // (a floating pane) makes the container native, and then its own window gets the pointer:
-    // without tracking, Qt drops the hover moves there instead of passing them up to the view.
+    // Native, the container holds the present window inside the overlay host, under the widgets
+    // shown over the view, however Qt restacks or reparents the present window. Its own window
+    // then gets the pointer: without tracking, Qt drops the hover moves there instead of passing
+    // them up to the view.
+    container->setAttribute(Qt::WA_NativeWindow);
     container->setMouseTracking(true);
     // Drops are for the widgets around the view; the container would hand them to the window,
     // which takes none.
     container->setAcceptDrops(false);
     window->setInputSink([this](QEvent* e) { forwardPresentInput(e); });
     imp->presentContainer = container;
-    layout()->addWidget(container);
+    imp->overlayHost->layout()->addWidget(container);
     {
         const qreal dpr = devicePixelRatio();
         window->setFrameSize(int(width() * dpr), int(height() * dpr));
@@ -20751,7 +20782,7 @@ SceneViewport::ensureView()
     });
     container->show();
     // Widgets made over the view before it had its window stay above it.
-    for (QWidget* child : findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+    for (QWidget* child : imp->overlayHost->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
         if ((child != container) && child->testAttribute(Qt::WA_NativeWindow)) {
             child->raise();
         }

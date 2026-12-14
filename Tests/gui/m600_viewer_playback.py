@@ -10,6 +10,9 @@ Checks:
     settled, end on the geometry of the last value with no error;
   - stale cue: with the Subtle Outline style and no delay, the 3D view shows the cue while a slow
     scatter is evaluated (natronStaleCueVisible) and hides it once the view has caught up;
+  - native windows: in the main window only the 3D view's own widgets have a window of their
+    own; others would each be flushed, and swapped when holding a GL widget, on every repaint.
+    The paints and window syncs of the first playback pass are reported;
   - playback: GeoScatter with seed = frame plays frames 1-24 twice; the per-frame time between
     shown frames is reported. On the second pass every frame is shown, none of them resyncs a
     prim (each frame's points are edited in place), the frames past the first (which also waits
@@ -49,7 +52,7 @@ TOLERANCE = 1e-4
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QPoint, QTimer
+    from PySide6.QtCore import QEvent, QObject, QPoint, QTimer
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QApplication, QWidget
 
@@ -148,15 +151,42 @@ try:
             parts.append(part)
         return "; ".join(parts)
 
-    def native_widgets():
+    def native_widgets(outside_view_only=False):
         """The visible widgets of the view's window that have a window of their own; each is
-        flushed, and with a GL widget in it swapped, on its own."""
+        flushed, and with a GL widget in it swapped, on its own. Only the view's own widgets
+        (the present window's container and the widgets over it) should have one."""
         v = view()
         if v is None:
             return []
         top = v.window()
         found = [top] + [w for w in top.findChildren(QWidget) if w.isVisible() and w.internalWinId()]
+        if outside_view_only:
+            found = [w for w in found if w is not top and not v.isAncestorOf(w)]
         return ["%s'%s'" % (w.metaObject().className(), w.objectName()) for w in found]
+
+    class PaintCensus(QObject):
+        """Counts the paints of each widget and the backing-store syncs (UpdateRequest) of each
+        window while installed on the application."""
+
+        def __init__(self):
+            QObject.__init__(self)
+            self.paints = {}
+            self.syncs = {}
+
+        def eventFilter(self, obj, e):
+            kind = e.type()
+            if kind == QEvent.Paint or kind == QEvent.UpdateRequest:
+                if isinstance(obj, QWidget):
+                    name = "%s'%s'" % (obj.metaObject().className(), obj.objectName())
+                    counts = self.paints if kind == QEvent.Paint else self.syncs
+                    counts[name] = counts.get(name, 0) + 1
+            return False
+
+        def note(self, label):
+            def listed(counts):
+                return ", ".join("%s %d" % (n, c) for n, c in sorted(counts.items(), key=lambda kv: -kv[1])) or "none"
+            report("NOTE %s paints: %s" % (label, listed(self.paints)))
+            report("NOTE %s window syncs (UpdateRequest): %s" % (label, listed(self.syncs)))
 
     def scene_drawn():
         v = view()
@@ -330,6 +360,8 @@ try:
         budget_ms = period_ms + SAMPLE_MS
         stall_ms = 2. * period_ms
         report("NOTE native windows in the view's window: %s" % ", ".join(native_widgets()))
+        outside = native_widgets(outside_view_only=True)
+        check(not outside, "only the 3D view's own widgets have a native window in its window (also: %s)" % ", ".join(outside))
         # The timeline splits each frame's wait for its compose into the main-thread events in it.
         v = view()
         if v is not None:
@@ -352,6 +384,10 @@ try:
             main_wait_before = float(prop("natronSceneMainWaitMs", 0.) or 0.)
             timeline_before = max([int(e.get("serial", 0)) for e in playback_timeline()] or [0])
             samples = []
+            # Only on the untimed pass: a Python filter sees every event and would slow playback.
+            census = PaintCensus() if pass_index == 0 else None
+            if census is not None:
+                QApplication.instance().installEventFilter(census)
             started = time.time()
             start_sampling(samples, started)
             pv().startForward()
@@ -365,6 +401,9 @@ try:
             yield ("until", at_end, PLAY_TIMEOUT_S + 5)
             pv().pause()
             stop_sampling()
+            if census is not None:
+                QApplication.instance().removeEventFilter(census)
+                census.note("pass %d over playback" % pass_index)
             diag("pass %d just after pause" % pass_index)
             present_after = present_counters()
             report("NOTE pass %d present counters over playback: %s" % (pass_index, ", ".join(

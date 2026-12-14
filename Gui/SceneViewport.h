@@ -1884,6 +1884,12 @@ public:
     void openPatternSelect();
 
     /**
+     * @brief The parent for widgets shown over the view, such as the group list. It covers the
+     * view and holds the present window, so that a native child of it stacks above the scene.
+     **/
+    QWidget* overlayParent() const;
+
+    /**
      * @brief Replaces the component selection with what the group @p pattern selects in the
      * geometry shown, in the pick mode's type, or points while prims are picked. False with
      * @p error set for a malformed pattern or when no geometry is shown.

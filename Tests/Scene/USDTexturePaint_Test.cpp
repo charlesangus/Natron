@@ -2890,10 +2890,14 @@ TEST_F(USDTexturePaintTest, AMoveAfterTheLastPaintFinishedIsPaintedWithoutTheMai
     ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
     ASSERT_TRUE(effect->isStrokeFrozen());
     ASSERT_TRUE(waitWithoutEvents([&]() { return effect->getDirectDabsLaidCount() > dabsBefore; }, 30000)) << "the pen-down's paint";
-    // Long enough for the pen-down's paint to have finished, its completion left queued.
+    // A move settles only the segment before it, so the first one lays no dab and each after it does.
+    EXPECT_TRUE(view->penMotion(kRedU + 0.02, 0.5, 1., 2.));
+    ASSERT_TRUE(waitWithoutEvents([&]() { return effect->isDirectPaintAwaitingPen(); }, 30000)) << "the first move's paint";
+    EXPECT_FALSE(effect->isBaking()) << "a held pen is no bake";
+    // Long enough for a paint's completion to have been queued, had it ended.
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
-    for (int i = 1; i <= 3; ++i) {
+    for (int i = 2; i <= 4; ++i) {
         const quint64 dabs = effect->getDirectDabsLaidCount();
         EXPECT_TRUE(view->penMotion(kRedU + 0.02 * i, 0.5, 1., 1. + i));
         EXPECT_TRUE(waitWithoutEvents([&]() { return effect->getDirectDabsLaidCount() > dabs; }, 10000))
@@ -2927,14 +2931,17 @@ TEST_F(USDTexturePaintTest, AnAbortEndsAnInStrokePaintWaitingForThePen)
     const quint64 dabsBefore = effect->getDirectDabsLaidCount();
     ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
     ASSERT_TRUE(waitWithoutEvents([&]() { return effect->getDirectDabsLaidCount() > dabsBefore; }, 30000));
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    EXPECT_TRUE(effect->isBaking()) << "the in-stroke paint waits for the pen";
+    ASSERT_TRUE(waitWithoutEvents([&]() { return effect->isDirectPaintAwaitingPen(); }, 30000)) << "the in-stroke paint waits for the pen";
 
     const Clock::time_point stopAt = Clock::now();
     paint->deactivate(NodesList(), true, false, true, false);
+    EXPECT_FALSE(effect->isDirectPaintAwaitingPen());
     EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 5000));
     EXPECT_LT(millisSince(stopAt), 1000L) << "the waiting paint gives up at once";
     paint->activate(NodesList(), true, false);
+    // The stroke stays open on the view until its pen lifts, and the idle waits for that.
+    EXPECT_TRUE(view->penUp());
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, 30000));
     EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
 }
 

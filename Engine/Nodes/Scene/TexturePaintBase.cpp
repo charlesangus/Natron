@@ -6186,12 +6186,20 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
 }
 
 void
-TexturePaintBase::waitForDirectAsk(quint64 asked)
+TexturePaintBase::waitForDirectAsk(quint64 asked,
+                                   quint64 stops)
 {
     std::unique_lock<std::mutex> lock(_directAskMutex);
-    (void)_directAskChanged.wait_for(lock, kDirectAskPoll, [this, asked]() {
+    const auto asking = [this, asked]() {
         return (_directRepaintAsks.load() != asked) || _directFinalAsk.load() || _directRepaintClosed.load() || !_directPenDown.load();
-    });
+    };
+    // Looked at under the lock a wake takes, so that a request made before it is never counted as
+    // served.
+    if (asking()) {
+        return;
+    }
+    _directAwaitingPen = stops + 1;
+    (void)_directAskChanged.wait_for(lock, kDirectAskPoll, asking);
 }
 
 void
@@ -6201,6 +6209,7 @@ TexturePaintBase::wakeDirectPaint()
     // is already waiting when the notify comes.
     {
         std::lock_guard<std::mutex> lock(_directAskMutex);
+        _directAwaitingPen = 0;
     }
     _directAskChanged.notify_all();
 }
@@ -6367,8 +6376,9 @@ TexturePaintBase::enqueueDirectPaint()
                 if (!penDown) {
                     break;
                 }
-                self->waitForDirectAsk(asked);
+                self->waitForDirectAsk(asked, stops);
             }
+            self->_directAwaitingPen = 0;
             if (!again) {
                 break;
             }
@@ -8231,7 +8241,18 @@ TexturePaintBase::getBaker()
 bool
 TexturePaintBase::isBaking() const
 {
-    return _baker && _baker->isBaking();
+    if (!_baker) {
+        return false;
+    }
+    // The paint waiting for a held pen stays on the baker until the pen lifts, yet has nothing left to do.
+    return _baker->getPendingCount() > (isDirectPaintAwaitingPen() ? 1 : 0);
+}
+
+bool
+TexturePaintBase::isDirectPaintAwaitingPen() const
+{
+    // A stop drops the waiting paint's count before the paint has seen it.
+    return _directAwaitingPen.load() == (_directStops.load() + 1);
 }
 
 bool

@@ -400,6 +400,9 @@ public:
     // How many dabs the Direct paints laid, a stroke laid again from its start counting all of its dabs again.
     quint64 getDirectDabsLaidCount() const WARN_UNUSED_RETURN;
 
+    // Whether a held pen's paint has served every request and waits on the baker for the next move.
+    bool isDirectPaintAwaitingPen() const WARN_UNUSED_RETURN;
+
     /**
      * @brief What every paint node of the process holds and has done, for attributing memory and
      * time while painting. Bytes are those resident in memory; counts are since each node was made.
@@ -1641,11 +1644,12 @@ private:
 
     /**
      * @brief Waits, at most a short poll, until a request made since asked, a final ask, a request
-     * that closes the running paint, or a pen-up. The baker, in the in-stroke paint.
+     * that closes the running paint, or a pen-up. The baker, in the in-stroke paint queued at stops.
      **/
-    void waitForDirectAsk(quint64 asked);
+    void waitForDirectAsk(quint64 asked, quint64 stops);
 
-    // Wakes the in-stroke paint waiting in waitForDirectAsk() to look at the requests again.
+    // Wakes the in-stroke paint waiting in waitForDirectAsk() to look at the requests again, and
+    // counts it as a bake again until it waits once more.
     void wakeDirectPaint();
     void pollPaintIdle();
     // Sets paintSynced once isPaintSynced(), polling until then. Main thread.
@@ -1882,6 +1886,12 @@ private:
      */
     std::mutex _directAskMutex;
     std::condition_variable _directAskChanged;
+    /*
+     * One more than the stops the in-stroke paint waiting for the pen was queued at, zero when none
+     * waits: a held pen is not a bake, while a move it has not painted yet is. Set by the paint and
+     * cleared by a wake, both under _directAskMutex, so that a move's request is never hidden.
+     */
+    std::atomic<quint64> _directAwaitingPen { 0 };
     // Whether the queued paint is a final one; the final requests made, and how many were made when
     // the last was asked of the running paint. Main thread.
     bool _directQueuedFinal = false;

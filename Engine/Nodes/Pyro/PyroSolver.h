@@ -53,11 +53,13 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
+#include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 #include "Engine/Nodes/Pyro/PyroGuides.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
 #define kPyroSolverParamResetSimulation "resetSimulation"
+#define kPyroSolverParamEnableLook "enableLook"
 #define kPyroSolverParamStartFrame "startFrame"
 #define kPyroSolverParamQuickSetups "quickSetups"
 
@@ -514,6 +516,7 @@ private:
                               const KnobPagePtr& wind,
                               const KnobPagePtr& external);
     void initializeAdvancedKnobs(const KnobPagePtr& page);
+    void initializeLookKnobs(const KnobPagePtr& page);
     void initializeDensityKnobs(const KnobPagePtr& page);
     void initializeTemperatureKnobs(const KnobPagePtr& page);
     void initializeFlameKnobs(const KnobPagePtr& page);
@@ -586,10 +589,27 @@ private:
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    // The exported fields of the solved state @p solved, and an info message naming those it lacks.
+    // The exported fields of the solved state @p solved, with @p look's grids put over them when
+    // given, and an info message naming the fields it lacks.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
+                                   const GeoVDBConvertResult* look,
                                    std::string* note) const;
+
+    // Outputs solved frame @p frame of @p solved, never null: its exported fields with the look
+    // baked over them while Enable Look is on, and posts the message about it. An empty message
+    // clears the one posted only when @p clearMessage is true.
+    StatusEnum outputFrame(const GeoDetailConstPtr& solved,
+                           int frame,
+                           ViewIdx view,
+                           bool clearMessage,
+                           GeoDetailConstPtr* outputDetail,
+                           std::string* errorMessage);
+
+    // The hash a solved series is kept under: @p renderHash without the Look controls, so editing
+    // them re-bakes the cached frames instead of solving them again. @p renderHash itself while a
+    // knob reads something its own hash does not cover.
+    U64 solveHash(U64 renderHash) const WARN_UNUSED_RETURN;
 
     // The VDB primitives of Volumes For Sourcing at @p frame, copied to its instance points under
     // Source Instances.
@@ -757,6 +777,8 @@ private:
     KnobButtonWPtr _computeGuideRange;
     KnobIntWPtr _guideDivisions;
     NativeKnobRepeat _exports;
+    KnobBoolWPtr _enableLook;
+    PyroBakeLookKnobs _look;
 
     LoopEndCooks _cooks { this };
 

@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -36,8 +37,13 @@
 #include <QString>
 
 #include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
 #include "NativePluginIdentity.h"
 
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 
 #include "Engine/Geo/GeoVDB.h"
@@ -45,7 +51,13 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Pyro/PyroBakeVolume.h"
+#include "Engine/Nodes/Pyro/PyroSolver.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -234,4 +246,179 @@ TEST_F(PyroBakeVolumeTest, RegisteredIdentityAndKnobDefaults)
         const bool expected = std::string(name) != "secondFireMaskCenter";
         EXPECT_EQ(expected, node->getKnobByName(name) != nullptr) << name;
     }
+}
+
+class PyroSolverLookTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
+        }
+        _nodes.clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr add(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(node != NULL) << pluginID;
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    // A PyroSolver sourcing a fog sphere of radius 0.5, both of voxel size 0.2, with Look on and
+    // the fire baked from the density field.
+    NodePtr solverWithLook()
+    {
+        NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
+        NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+        NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+        if (!sphere || !volume || !node) {
+            return NodePtr();
+        }
+        setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
+        setDouble(sphere, kGeoPrimitiveParamSphereRadius, 0.5);
+        connectNodes(sphere, volume, 0, true);
+        setBool(volume, kVDBFromPolygonsParamFogVDB, true);
+        setBool(volume, kVDBFromPolygonsParamDistanceVDB, false);
+        setDouble(volume, kVDBFromPolygonsParamVoxelSize, 0.2);
+        connectNodes(volume, node, 0, true);
+        setDouble(node, kPyroSolverParamVoxelSize, 0.2);
+        for (int d = 0; d < 3; ++d) {
+            setDouble(node, kPyroSolverParamSize, 2.4, d);
+            setDouble(node, kPyroSolverParamCenter, 0., d);
+        }
+        setBool(node, kPyroSolverParamEnableLook, true);
+        setString(node, kPyroBakeParamFireIntensityVolume, "density");
+        setString(node, kPyroBakeParamFireColorVolume, "density");
+        setChoice(node, "fireIntensityMode", 0);
+        setChoice(node, "fireColorMode", 1);
+
+        return node;
+    }
+
+    static void setChoice(const NodePtr& node,
+                          const char* name,
+                          int value)
+    {
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setBool(const NodePtr& node,
+                        const char* name,
+                        bool value)
+    {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setString(const NodePtr& node,
+                          const std::string& name,
+                          const std::string& value)
+    {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDouble(const NodePtr& node,
+                          const char* name,
+                          double value,
+                          int dimension = 0)
+    {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value, ViewSpec::all(), dimension);
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          double time,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error)
+    {
+        ParallelRenderArgsSetter frameRenderArgs(time,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 AbortableRenderInfo::create(true, 0),
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
+    }
+
+    static std::vector<std::string> vdbNames(const GeoDetailConstPtr& detail)
+    {
+        std::vector<std::string> names;
+        detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+            if (detail->primitiveType(prim) == eGeoPrimitiveVDB) {
+                names.push_back(std::string(geoVDBName(*detail, prim)));
+            }
+        });
+
+        return names;
+    }
+
+    static bool hasName(const std::vector<std::string>& names,
+                        const std::string& name)
+    {
+        return std::find(names.begin(), names.end(), name) != names.end();
+    }
+
+    std::vector<NodePtr> _nodes;
+};
+
+TEST_F(PyroSolverLookTest, LookOnExportsTheBakedEmission)
+{
+    NodePtr node = solverWithLook();
+    ASSERT_TRUE(node != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    const std::vector<std::string> names = vdbNames(detail);
+    EXPECT_TRUE(hasName(names, "emission"));
+    EXPECT_TRUE(hasName(names, kPyroDensityField));
+}
+
+TEST_F(PyroSolverLookTest, EditingTheLookDoesNotSolveAgain)
+{
+    NodePtr node = solverWithLook();
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
+    ASSERT_TRUE(pyro != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    const std::uint64_t solved = pyro->getSolvedFrameCount();
+    EXPECT_GT(solved, 0u);
+
+    setDouble(node, kPyroBakeParamDensityScale, 3.);
+    setBool(node, kPyroBakeParamEnableFire, false);
+    GeoDetailConstPtr edited;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
+    ASSERT_TRUE(edited != NULL);
+    EXPECT_EQ(solved, pyro->getSolvedFrameCount());
+    EXPECT_FALSE(hasName(vdbNames(edited), "emission"));
+
+    setDouble(node, kPyroSolverParamTimeScale, 0.5);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &edited, &error)) << error;
+    EXPECT_GT(pyro->getSolvedFrameCount(), solved);
 }

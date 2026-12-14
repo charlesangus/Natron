@@ -32,6 +32,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <QString>
@@ -377,174 +378,237 @@ setKnob(const std::weak_ptr<KnobT>& knob,
     }
 }
 
+// A twirl-down group in @p parent, which may itself be a group.
+KnobGroupPtr
+addGroup(KnobHolder* holder,
+         const GeoOpsKnobParent& parent,
+         const QString& label,
+         const char* name,
+         bool open)
+{
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(holder, label);
+    group->setName(name);
+    group->setDefaultValue(open);
+    parent.addKnob(group);
+
+    return group;
+}
+
 } // anonymous namespace
 
-PyroBakeVolume::PyroBakeVolume(NodePtr node)
-    : NativeEffectBase(node)
+void
+PyroBakeLookKnobs::ownCreated(KnobHolder* holder,
+                              const std::vector<KnobIPtr>& before)
 {
-}
-
-PyroBakeVolume::~PyroBakeVolume()
-{
-}
-
-const NodeSpec*
-PyroBakeVolume::nodeSpec() const
-{
-    return staticNodeSpec<kNodeSpec>();
+    std::unordered_set<const KnobI*> existing;
+    for (const KnobIPtr& k : before) {
+        existing.insert(k.get());
+    }
+    for (const KnobIPtr& k : holder->getKnobs_mt_safe()) {
+        if (k && !existing.count(k.get())) {
+            _owned.insert(k.get());
+        }
+    }
 }
 
 void
-PyroBakeVolume::initializeKnobs()
+PyroBakeLookKnobs::addOwned(const KnobIPtr& knob)
 {
-    initializeGeneralKnobs(createKnob<KnobPage>(tr("General").toStdString()));
-    initializeSmokeKnobs(createKnob<KnobPage>(tr("Smoke").toStdString()));
-    initializeScatterKnobs(createKnob<KnobPage>(tr("Scatter").toStdString()));
-    initializeFireKnobs(createKnob<KnobPage>(tr("Fire").toStdString()), "fire", true, &_fire);
-    initializeFireKnobs(createKnob<KnobPage>(tr("Second Fire").toStdString()), "secondFire", false, &_secondFire);
-    initializeBindingKnobs(createKnob<KnobPage>(tr("Bindings").toStdString()));
+    if (knob) {
+        _owned.insert(knob.get());
+    }
+}
+
+bool
+PyroBakeLookKnobs::owns(const KnobI* knob) const
+{
+    return _owned.count(knob) != 0;
+}
+
+std::string
+PyroBakeLookKnobs::assignMaterialWarning()
+{
+    return QObject::tr("Assign Material: volume primitives cannot carry a material binding yet, so the baked volumes "
+                       "are output without one. Bind a volume material to them downstream.")
+        .toStdString();
 }
 
 void
-PyroBakeVolume::initializeGeneralKnobs(const KnobPagePtr& page)
+PyroBakeLookKnobs::createInitialize(KnobHolder* holder,
+                                    const GeoOpsKnobParent& parent)
 {
+    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
     std::vector<ChoiceOption> presets;
-    presets.push_back(option("custom", tr("Custom"), tr("Leaves every control as it is.")));
-    presets.push_back(option("smoke", tr("Smoke"), tr("Smoke only: scatter and both fires off.")));
-    presets.push_back(option("fire", tr("Fire"), tr("Smoke, scatter and fire, all coloured by ramps; second fire off.")));
-    presets.push_back(option("blackbodyFire", tr("Blackbody Fire"),
-                             tr("Smoke, scatter and fire, the scatter and fire coloured as a tone-mapped physical "
-                                "blackbody; second fire off.")));
-    _initialize = geoOpsAddChoiceKnob(this, page, qLabelOf(kPyroBakeParamInitialize), kPyroBakeParamInitialize,
-                                      tr("Sets the Smoke, Scatter and Fire switches and colour modes to a starting look. "
-                                         "Choosing a preset changes those controls; it does not keep them in step after."),
+    presets.push_back(option("custom", QObject::tr("Custom"), QObject::tr("Leaves every control as it is.")));
+    presets.push_back(option("smoke", QObject::tr("Smoke"), QObject::tr("Smoke only: scatter and both fires off.")));
+    presets.push_back(option("fire", QObject::tr("Fire"), QObject::tr("Smoke, scatter and fire, all coloured by ramps; second fire off.")));
+    presets.push_back(option("blackbodyFire", QObject::tr("Blackbody Fire"),
+                             QObject::tr("Smoke, scatter and fire, the scatter and fire coloured as a tone-mapped physical "
+                                         "blackbody; second fire off.")));
+    _initialize = geoOpsAddChoiceKnob(holder, parent, qLabelOf(kPyroBakeParamInitialize), kPyroBakeParamInitialize,
+                                      QObject::tr("Sets the Smoke, Scatter and Fire switches and colour modes to a starting "
+                                                  "look. Choosing a preset changes those controls; it does not keep them in "
+                                                  "step after."),
                                       presets, eInitializeCustom);
-    _assignMaterial = geoOpsAddBoolKnob(this, page, qLabelOf(kPyroBakeParamAssignMaterial), kPyroBakeParamAssignMaterial,
-                                        tr("Binds a volume material reading the baked density and emission volumes to the "
-                                           "output, so it renders without further setup."),
+    ownCreated(holder, before);
+}
+
+void
+PyroBakeLookKnobs::createAssignMaterial(KnobHolder* holder,
+                                        const GeoOpsKnobParent& parent)
+{
+    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
+    _assignMaterial = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamAssignMaterial), kPyroBakeParamAssignMaterial,
+                                        QObject::tr("Binds a volume material reading the baked density and emission volumes, "
+                                                    "with the shadow controls of the Smoke group, to the output so it renders "
+                                                    "without further setup. Volume primitives cannot carry a binding yet: "
+                                                    "while it is on, the volumes are output unbound with a warning."),
                                         false);
-    KnobBoolPtr limit = geoOpsAddBoolKnob(this, page, qLabelOf(kPyroBakeParamEnableMaxVisResolution), kPyroBakeParamEnableMaxVisResolution,
-                                          tr("Limits the resolution of the volumes the viewer draws to Max Vis Resolution "
-                                             "voxels along their longest side. The output volumes keep their full resolution."),
+    ownCreated(holder, before);
+}
+
+void
+PyroBakeLookKnobs::createMaxVisResolution(KnobHolder* holder,
+                                          const GeoOpsKnobParent& parent)
+{
+    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
+    KnobBoolPtr limit = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamEnableMaxVisResolution),
+                                          kPyroBakeParamEnableMaxVisResolution,
+                                          QObject::tr("Limits the resolution of the volumes the viewer draws to Max Vis "
+                                                      "Resolution voxels along their longest side. The output volumes keep "
+                                                      "their full resolution."),
                                           false);
     limit->setAddNewLine(false);
     _enableMaxVisResolution = limit;
-    KnobIntPtr maxVis = geoOpsAddIntKnob(this, page, qLabelOf(kPyroBakeParamMaxVisResolution), kPyroBakeParamMaxVisResolution,
-                                         tr("The most voxels the viewer's preview of a baked volume has along its longest side."),
+    KnobIntPtr maxVis = geoOpsAddIntKnob(holder, parent, qLabelOf(kPyroBakeParamMaxVisResolution), kPyroBakeParamMaxVisResolution,
+                                         QObject::tr("The most voxels the viewer's preview of a baked volume has along its "
+                                                     "longest side."),
                                          256, 8, 4096, 1024);
     geoOpsEnableWhen(limit, maxVis);
     _maxVisResolution = maxVis;
+    ownCreated(holder, before);
 }
 
 void
-PyroBakeVolume::initializeSmokeKnobs(const KnobPagePtr& page)
+PyroBakeLookKnobs::createSmoke(KnobHolder* holder,
+                               const GeoOpsKnobParent& parent)
 {
+    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
     const PyroBakeSmoke defaults;
-    KnobBoolPtr enable = geoOpsAddBoolKnob(this, page, qLabelOf(kPyroBakeParamEnableSmoke), kPyroBakeParamEnableSmoke,
-                                           tr("Writes the smoke volume, scaled by Density Scale, and the smoke colour volume. "
-                                              "Off leaves the input's smoke volumes as they are."),
-                                           defaults.enable);
-    _enableSmoke = enable;
-    _densityScale = geoOpsAddDoubleKnob(this, page, qLabelOf(kPyroBakeParamDensityScale), kPyroBakeParamDensityScale,
-                                        tr("Multiplies the smoke volume's density."), 1, defaults.densityScale, 0., 10.);
-    _smokeColor = addColor(this, page, kPyroBakeParamSmokeColor,
-                           tr("The smoke's colour. With Smoke Color Mode at Constant it is multiplied by the diffuse "
-                              "volume where there is one; at Ramp, by Smoke Color Ramp."),
+    _enableSmoke = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamEnableSmoke), kPyroBakeParamEnableSmoke,
+                                     QObject::tr("Writes the smoke volume, scaled by Density Scale, and the smoke colour "
+                                                 "volume. Off leaves the input's smoke volumes as they are."),
+                                     defaults.enable);
+    _densityScale = geoOpsAddDoubleKnob(holder, parent, qLabelOf(kPyroBakeParamDensityScale), kPyroBakeParamDensityScale,
+                                        QObject::tr("Multiplies the smoke volume's density."), 1, defaults.densityScale, 0., 10.);
+    _smokeColor = addColor(holder, parent, kPyroBakeParamSmokeColor,
+                           QObject::tr("The smoke's colour. With Smoke Color Mode at Constant it is multiplied by the "
+                                       "diffuse volume where there is one; at Ramp, by Smoke Color Ramp."),
                            defaults.color);
     std::vector<ChoiceOption> modes;
-    modes.push_back(option("constant", tr("Constant"), tr("Smoke Color, times the diffuse volume where there is one.")));
-    modes.push_back(option("ramp", tr("Ramp"), tr("Smoke Color times Smoke Color Ramp at the density mapped from Density Range.")));
-    _smokeColorMode = geoOpsAddChoiceKnob(this, page, qLabelOf(kPyroBakeParamSmokeColorMode), kPyroBakeParamSmokeColorMode,
-                                          tr("How the smoke colour volume is made."), modes, (int)defaults.colorMode);
-    _densityRange = addRange(this, page, kPyroBakeParamDensityRange,
-                             tr("The densities mapped to the start and the end of Smoke Color Ramp; values outside are "
-                                "clamped. With both equal, densities from that value up map to the end and the rest to the "
-                                "start."),
+    modes.push_back(option("constant", QObject::tr("Constant"), QObject::tr("Smoke Color, times the diffuse volume where there is one.")));
+    modes.push_back(option("ramp", QObject::tr("Ramp"),
+                           QObject::tr("Smoke Color times Smoke Color Ramp at the density mapped from Smoke Density Range.")));
+    _smokeColorMode = geoOpsAddChoiceKnob(holder, parent, qLabelOf(kPyroBakeParamSmokeColorMode), kPyroBakeParamSmokeColorMode,
+                                          QObject::tr("How the smoke colour volume is made."), modes, (int)defaults.colorMode);
+    _densityRange = addRange(holder, parent, kPyroBakeParamDensityRange,
+                             QObject::tr("The densities mapped to the start and the end of Smoke Color Ramp; values outside "
+                                         "are clamped. With both equal, densities from that value up map to the end and the "
+                                         "rest to the start."),
                              defaults.densityRange);
-    _computeDensityRange = addComputeButton(this, page, kPyroBakeParamComputeDensityRange, tr("Smoke Volume"));
-    _smokeColorRamp = addColorRamp(this, page, kPyroBakeParamSmokeColorRamp,
-                                   tr("The smoke colour by density mapped from Density Range, one curve per channel."),
+    _computeDensityRange = addComputeButton(holder, parent, kPyroBakeParamComputeDensityRange, QObject::tr("Smoke Volume"));
+    _smokeColorRamp = addColorRamp(holder, parent, kPyroBakeParamSmokeColorRamp,
+                                   QObject::tr("The smoke colour by density mapped from Smoke Density Range, one curve per "
+                                               "channel."),
                                    kGreyRamp, 2);
-    _shadowColor = addColor(this, page, kPyroBakeParamShadowColor,
-                            tr("The colour of the smoke's shadows, for the volume material."), defaults.shadowColor);
-    _shadowDensity = geoOpsAddDoubleKnob(this, page, qLabelOf(kPyroBakeParamShadowDensity), kPyroBakeParamShadowDensity,
-                                         tr("Scales the density the smoke's shadows are cast with, for the volume material: "
-                                            "below 1 lets more light through."),
+    _shadowColor = addColor(holder, parent, kPyroBakeParamShadowColor,
+                            QObject::tr("The colour of the smoke's shadows, for the volume material."), defaults.shadowColor);
+    _shadowDensity = geoOpsAddDoubleKnob(holder, parent, qLabelOf(kPyroBakeParamShadowDensity), kPyroBakeParamShadowDensity,
+                                         QObject::tr("Scales the density the smoke's shadows are cast with, for the volume "
+                                                     "material: below 1 lets more light through."),
                                          1, defaults.shadowDensity, 0., 2.);
-    _ambientShadowScale = geoOpsAddDoubleKnob(this, page, qLabelOf(kPyroBakeParamAmbientShadowScale), kPyroBakeParamAmbientShadowScale,
-                                              tr("Scales how much the smoke shadows the ambient light, for the volume "
-                                                 "material."),
+    _ambientShadowScale = geoOpsAddDoubleKnob(holder, parent, qLabelOf(kPyroBakeParamAmbientShadowScale),
+                                              kPyroBakeParamAmbientShadowScale,
+                                              QObject::tr("Scales how much the smoke shadows the ambient light, for the volume "
+                                                          "material."),
                                               1, defaults.ambientShadowScale, 0., 2.);
+    ownCreated(holder, before);
 }
 
 void
-PyroBakeVolume::addBlackbodyKnobs(const KnobPagePtr& page,
-                                  const char* prefix,
-                                  BlackbodyKnobs* knobs)
+PyroBakeLookKnobs::addBlackbodyKnobs(KnobHolder* holder,
+                                     const GeoOpsKnobParent& parent,
+                                     const char* prefix,
+                                     BlackbodyKnobs* knobs)
 {
     const PyroBakeBlackbody defaults;
     const std::string scaleName = joined(prefix, "TemperatureScale");
-    knobs->temperatureScale = geoOpsAddDoubleKnob(this, page, qLabelOf(scaleName), scaleName.c_str(),
-                                                  tr("Multiplies the source value before it is mapped to kelvin. Blackbody "
-                                                     "colour modes only."),
+    knobs->temperatureScale = geoOpsAddDoubleKnob(holder, parent, qLabelOf(scaleName), scaleName.c_str(),
+                                                  QObject::tr("Multiplies the source value before it is mapped to kelvin. "
+                                                              "Blackbody colour modes only."),
                                                   1, defaults.temperatureScale, 0., 10.);
     const std::string at0Name = joined(prefix, "TemperatureAt0");
-    knobs->temperatureAt0 = geoOpsAddDoubleKnob(this, page, qLabelOf(at0Name), at0Name.c_str(),
-                                                tr("The temperature in kelvin a scaled source value of 0 maps to. Blackbody "
-                                                   "colour modes only."),
+    knobs->temperatureAt0 = geoOpsAddDoubleKnob(holder, parent, qLabelOf(at0Name), at0Name.c_str(),
+                                                QObject::tr("The temperature in kelvin a scaled source value of 0 maps to. "
+                                                            "Blackbody colour modes only."),
                                                 1, defaults.kelvinAt0, 0., 10000.);
     const std::string at1Name = joined(prefix, "TemperatureAt1");
-    knobs->temperatureAt1 = geoOpsAddDoubleKnob(this, page, qLabelOf(at1Name), at1Name.c_str(),
-                                                tr("The temperature in kelvin a scaled source value of 1 maps to; other values "
-                                                   "map along the same line. Blackbody colour modes only."),
+    knobs->temperatureAt1 = geoOpsAddDoubleKnob(holder, parent, qLabelOf(at1Name), at1Name.c_str(),
+                                                QObject::tr("The temperature in kelvin a scaled source value of 1 maps to; "
+                                                            "other values map along the same line. Blackbody colour modes "
+                                                            "only."),
                                                 1, defaults.kelvinAt1, 0., 10000.);
     const std::string toneName = capitalised("enable", prefix, "ToneMapping");
-    knobs->toneMapping = geoOpsAddBoolKnob(this, page, qLabelOf(toneName), toneName.c_str(),
-                                           tr("Physical Blackbody only: scales the colour by the blackbody's brightness, "
-                                              "relative to 2000 K, through a curve that compresses the bright end toward "
-                                              "1. Off keeps a brightness of 1 at every temperature."),
+    knobs->toneMapping = geoOpsAddBoolKnob(holder, parent, qLabelOf(toneName), toneName.c_str(),
+                                           QObject::tr("Physical Blackbody only: scales the colour by the blackbody's "
+                                                       "brightness, relative to 2000 K, through a curve that compresses the "
+                                                       "bright end toward 1. Off keeps a brightness of 1 at every "
+                                                       "temperature."),
                                            defaults.toneMapping);
     const std::string adaptationName = joined(prefix, "Adaptation");
-    knobs->adaptation = geoOpsAddDoubleKnob(this, page, qLabelOf(adaptationName), adaptationName.c_str(),
-                                            tr("Multiplies the brightness before the tone curve: higher brightens the cooler "
-                                               "parts."),
+    knobs->adaptation = geoOpsAddDoubleKnob(holder, parent, qLabelOf(adaptationName), adaptationName.c_str(),
+                                            QObject::tr("Multiplies the brightness before the tone curve: higher brightens "
+                                                        "the cooler parts."),
                                             1, defaults.adaptation, 0., 10.);
     const std::string burnName = joined(prefix, "Burn");
-    knobs->burn = geoOpsAddDoubleKnob(this, page, qLabelOf(burnName), burnName.c_str(),
-                                      tr("Lets the hottest parts climb past 1 instead of levelling off, burning them out "
-                                         "to white."),
+    knobs->burn = geoOpsAddDoubleKnob(holder, parent, qLabelOf(burnName), burnName.c_str(),
+                                      QObject::tr("Lets the hottest parts climb past 1 instead of levelling off, burning "
+                                                  "them out to white."),
                                       1, defaults.burn, 0., 1.);
 }
 
 void
-PyroBakeVolume::addMaskKnobs(const KnobPagePtr& page,
-                             const char* prefix,
-                             MaskKnobs* knobs)
+PyroBakeLookKnobs::addMaskKnobs(KnobHolder* holder,
+                                const GeoOpsKnobParent& parent,
+                                const char* prefix,
+                                MaskKnobs* knobs)
 {
     const PyroBakeMask defaults;
     const std::string groupName = joined(prefix, "Masking");
-    KnobGroupPtr group = geoOpsAddGroup(this, page, qLabelOf(groupName), groupName.c_str(), false);
+    KnobGroupPtr group = addGroup(holder, parent, qLabelOf(groupName), groupName.c_str(), false);
     const std::string enableName = capitalised("enable", prefix, "Mask");
-    KnobBoolPtr enable = geoOpsAddBoolKnob(this, group, qLabelOf(enableName), enableName.c_str(),
-                                           tr("Fades the emission by the mask volume: full where the mask is below Mask "
-                                              "Center minus half Mask Width, none above Mask Center plus half of it."),
+    KnobBoolPtr enable = geoOpsAddBoolKnob(holder, group, qLabelOf(enableName), enableName.c_str(),
+                                           QObject::tr("Fades the emission by the mask volume: full where the mask is below "
+                                                       "Mask Center minus half Mask Width, none above Mask Center plus half "
+                                                       "of it."),
                                            defaults.enable);
     knobs->enable = enable;
     const std::string centerName = joined(prefix, "MaskCenter");
-    knobs->center = geoOpsAddDoubleKnob(this, group, qLabelOf(centerName), centerName.c_str(),
-                                        tr("The mask value at the middle of the fade."), 1, defaults.center, 0., 1.);
+    knobs->center = geoOpsAddDoubleKnob(holder, group, qLabelOf(centerName), centerName.c_str(),
+                                        QObject::tr("The mask value at the middle of the fade."), 1, defaults.center, 0., 1.);
     const std::string widthName = joined(prefix, "MaskWidth");
-    knobs->width = geoOpsAddDoubleKnob(this, group, qLabelOf(widthName), widthName.c_str(),
-                                       tr("The span of mask values the fade covers. 0 cuts at Mask Center: emission stays "
-                                          "below it and goes at and above it."),
+    knobs->width = geoOpsAddDoubleKnob(holder, group, qLabelOf(widthName), widthName.c_str(),
+                                       QObject::tr("The span of mask values the fade covers. 0 cuts at Mask Center: "
+                                                   "emission stays below it and goes at and above it."),
                                        1, defaults.width, 0., 1.);
     const std::string useRampName = capitalised("use", prefix, "MaskRamp");
-    knobs->useRamp = geoOpsAddBoolKnob(this, group, qLabelOf(useRampName), useRampName.c_str(),
-                                       tr("Shapes the fade with the masking ramp instead of a straight line."), defaults.useRamp);
+    knobs->useRamp = geoOpsAddBoolKnob(holder, group, qLabelOf(useRampName), useRampName.c_str(),
+                                       QObject::tr("Shapes the fade with the masking ramp instead of a straight line."),
+                                       defaults.useRamp);
     const std::string rampName = joined(prefix, "MaskingRamp");
-    knobs->ramp = addRamp(this, group, rampName,
-                          tr("The emission kept across the fade, from the bottom of the span on the left to its top on "
-                             "the right."),
+    knobs->ramp = addRamp(holder, group, rampName,
+                          QObject::tr("The emission kept across the fade, from the bottom of the span on the left to its "
+                                      "top on the right."),
                           1., 0.);
     for (const KnobIPtr& field : { KnobIPtr(knobs->center.lock()), KnobIPtr(knobs->width.lock()), KnobIPtr(knobs->useRamp.lock()),
                                    KnobIPtr(knobs->ramp.lock()) }) {
@@ -553,69 +617,75 @@ PyroBakeVolume::addMaskKnobs(const KnobPagePtr& page,
 }
 
 void
-PyroBakeVolume::initializeScatterKnobs(const KnobPagePtr& page)
+PyroBakeLookKnobs::createScatter(KnobHolder* holder,
+                                 const GeoOpsKnobParent& parent)
 {
+    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
+    _hasScatter = true;
     const PyroBakeScatter defaults;
-    _enableScatter = geoOpsAddBoolKnob(this, page, qLabelOf(kPyroBakeParamEnableScatter), kPyroBakeParamEnableScatter,
-                                       tr("Writes the scatter volume: the colour of the scatter source, blurred, so light "
-                                          "from the fire seems to spread through the smoke around it. It is added to the "
-                                          "emission volume."),
+    _enableScatter = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamEnableScatter), kPyroBakeParamEnableScatter,
+                                       QObject::tr("Writes the scatter volume: the colour of the scatter source, blurred, so "
+                                                   "light from the fire seems to spread through the smoke around it. It is "
+                                                   "added to the emission volume."),
                                        defaults.enable);
     const std::string intensityName = joined("scatter", "IntensityScale");
-    _scatterIntensityScale = geoOpsAddDoubleKnob(this, page, qLabelOf(intensityName), intensityName.c_str(),
-                                                 tr("Multiplies the scatter."), 1, defaults.intensityScale, 0., 10.);
-    _hotCoreScale = geoOpsAddDoubleKnob(this, page, qLabelOf(kPyroBakeParamHotCoreScale), kPyroBakeParamHotCoreScale,
-                                        tr("Brightens the scatter by its own brightness after the blur, so the core of the "
-                                           "glow stays hotter than its edges."),
+    _scatterIntensityScale = geoOpsAddDoubleKnob(holder, parent, qLabelOf(intensityName), intensityName.c_str(),
+                                                 QObject::tr("Multiplies the scatter."), 1, defaults.intensityScale, 0., 10.);
+    _hotCoreScale = geoOpsAddDoubleKnob(holder, parent, qLabelOf(kPyroBakeParamHotCoreScale), kPyroBakeParamHotCoreScale,
+                                        QObject::tr("Brightens the scatter by its own brightness after the blur, so the core "
+                                                    "of the glow stays hotter than its edges."),
                                         1, defaults.hotCoreScale, 0., 10.);
     const std::string modeName = joined("scatter", "ColorMode");
-    _scatterColorMode = geoOpsAddChoiceKnob(this, page, qLabelOf(modeName), modeName.c_str(),
-                                            tr("How the scatter source becomes a colour. The blackbody modes also fade it by "
-                                               "the source value mapped from Scatter Source Range."),
+    _scatterColorMode = geoOpsAddChoiceKnob(holder, parent, qLabelOf(modeName), modeName.c_str(),
+                                            QObject::tr("How the scatter source becomes a colour. The blackbody modes also "
+                                                        "fade it by the source value mapped from Scatter Source Range."),
                                             colorModeOptions(), (int)defaults.colorMode);
     const std::string rangeName = joined("scatter", "SourceRange");
-    _scatterSourceRange = addRange(this, page, rangeName,
-                                   tr("The scatter source values mapped to the start and the end of Scatter Color Ramp; "
-                                      "values outside are clamped."),
+    _scatterSourceRange = addRange(holder, parent, rangeName,
+                                   QObject::tr("The scatter source values mapped to the start and the end of Scatter Color "
+                                               "Ramp; values outside are clamped."),
                                    defaults.sourceRange);
-    _computeScatterSourceRange = addComputeButton(this, page, "computeScatterSourceRange", tr("Scatter Source Volume"));
-    _scatterColorRamp = addColorRamp(this, page, joined("scatter", "ColorRamp"),
-                                     tr("The scatter colour by source value mapped from Scatter Source Range, one curve per "
-                                        "channel. Ramp mode only."),
+    _computeScatterSourceRange = addComputeButton(holder, parent, "computeScatterSourceRange", QObject::tr("Scatter Source Volume"));
+    _scatterColorRamp = addColorRamp(holder, parent, joined("scatter", "ColorRamp"),
+                                     QObject::tr("The scatter colour by source value mapped from Scatter Source Range, one "
+                                                 "curve per channel. Ramp mode only."),
                                      kFireRamp, 5);
-    addBlackbodyKnobs(page, "scatter", &_scatterBlackbody);
+    addBlackbodyKnobs(holder, parent, "scatter", &_scatterBlackbody);
 
-    KnobGroupPtr blur = geoOpsAddGroup(this, page, tr("Blur"), "blur", true);
-    KnobBoolPtr blurOn = geoOpsAddBoolKnob(this, blur, qLabelOf(kPyroBakeParamBlurScatter), kPyroBakeParamBlurScatter,
-                                           tr("Blurs the scatter with repeated box filters."), defaults.blur);
+    KnobGroupPtr blur = addGroup(holder, parent, qLabelOf("scatterBlur"), "scatterBlur", true);
+    KnobBoolPtr blurOn = geoOpsAddBoolKnob(holder, blur, qLabelOf(kPyroBakeParamBlurScatter), kPyroBakeParamBlurScatter,
+                                           QObject::tr("Blurs the scatter with repeated box filters."), defaults.blur);
     _blurScatter = blurOn;
-    _useBlurSteps = geoOpsAddBoolKnob(this, blur, qLabelOf(kPyroBakeParamUseBlurSteps), kPyroBakeParamUseBlurSteps,
-                                      tr("Averages several blurs, each with twice the radius of the one before and weighed "
-                                         "by Blur Step Falloff, for a glow with a long soft tail."),
+    _useBlurSteps = geoOpsAddBoolKnob(holder, blur, qLabelOf(kPyroBakeParamUseBlurSteps), kPyroBakeParamUseBlurSteps,
+                                      QObject::tr("Averages several blurs, each with twice the radius of the one before and "
+                                                  "weighed by Blur Step Falloff, for a glow with a long soft tail."),
                                       defaults.useBlurSteps);
-    _numberOfBlurSteps = geoOpsAddIntKnob(this, blur, qLabelOf(kPyroBakeParamNumberOfBlurSteps), kPyroBakeParamNumberOfBlurSteps,
-                                          tr("How many blurs Use Blur Steps averages."), defaults.blurSteps, 1, 8, 6);
-    _blurStepFalloff = geoOpsAddDoubleKnob(this, blur, qLabelOf(kPyroBakeParamBlurStepFalloff), kPyroBakeParamBlurStepFalloff,
-                                           tr("The weight of each blur step relative to the one before."), 1,
+    _numberOfBlurSteps = geoOpsAddIntKnob(holder, blur, qLabelOf(kPyroBakeParamNumberOfBlurSteps), kPyroBakeParamNumberOfBlurSteps,
+                                          QObject::tr("How many blurs Use Blur Steps averages."), defaults.blurSteps, 1, 8, 6);
+    _blurStepFalloff = geoOpsAddDoubleKnob(holder, blur, qLabelOf(kPyroBakeParamBlurStepFalloff), kPyroBakeParamBlurStepFalloff,
+                                           QObject::tr("The weight of each blur step relative to the one before."), 1,
                                            defaults.blurStepFalloff, 0., 1.);
-    _useWorldSpaceRadiusUnits = geoOpsAddBoolKnob(this, blur, qLabelOf(kPyroBakeParamUseWorldSpaceRadiusUnits),
+    _useWorldSpaceRadiusUnits = geoOpsAddBoolKnob(holder, blur, qLabelOf(kPyroBakeParamUseWorldSpaceRadiusUnits),
                                                   kPyroBakeParamUseWorldSpaceRadiusUnits,
-                                                  tr("Gives the blur radius in world units with Filter Radius, so it does not "
-                                                     "change with the voxel size. Off gives it in voxels with Filter Voxel "
-                                                     "Radius."),
+                                                  QObject::tr("Gives the blur radius in world units with Filter Radius, so it "
+                                                              "does not change with the voxel size. Off gives it in voxels "
+                                                              "with Filter Voxel Radius."),
                                                   defaults.useWorldSpaceRadius);
-    _filterVoxelRadius = geoOpsAddDoubleKnob(this, blur, qLabelOf(kPyroBakeParamFilterVoxelRadius), kPyroBakeParamFilterVoxelRadius,
-                                             tr("The box radius in voxels of the scatter volume, rounded to whole voxels."), 1,
-                                             defaults.filterVoxelRadius, 0., 10.);
-    _filterRadius = geoOpsAddDoubleKnob(this, blur, qLabelOf(kPyroBakeParamFilterRadius), kPyroBakeParamFilterRadius,
-                                        tr("The box radius in world units, rounded to whole voxels of the scatter volume."), 1,
-                                        defaults.filterRadius, 0., 2.);
-    _blurIterations = geoOpsAddIntKnob(this, blur, qLabelOf(kPyroBakeParamBlurIterations), kPyroBakeParamBlurIterations,
-                                       tr("How many times the box filter runs; three or more look close to a Gaussian."),
+    _filterVoxelRadius = geoOpsAddDoubleKnob(holder, blur, qLabelOf(kPyroBakeParamFilterVoxelRadius), kPyroBakeParamFilterVoxelRadius,
+                                             QObject::tr("The box radius in voxels of the scatter volume, rounded to whole "
+                                                         "voxels."),
+                                             1, defaults.filterVoxelRadius, 0., 10.);
+    _filterRadius = geoOpsAddDoubleKnob(holder, blur, qLabelOf(kPyroBakeParamFilterRadius), kPyroBakeParamFilterRadius,
+                                        QObject::tr("The box radius in world units, rounded to whole voxels of the scatter "
+                                                    "volume."),
+                                        1, defaults.filterRadius, 0., 2.);
+    _blurIterations = geoOpsAddIntKnob(holder, blur, qLabelOf(kPyroBakeParamBlurIterations), kPyroBakeParamBlurIterations,
+                                       QObject::tr("How many times the box filter runs; three or more look close to a "
+                                                   "Gaussian."),
                                        defaults.blurIterations, 1, 16, 8);
-    _downsample = geoOpsAddIntKnob(this, blur, qLabelOf(kPyroBakeParamDownsample), kPyroBakeParamDownsample,
-                                   tr("Makes the scatter volume's voxels this many source voxels across, averaged, so wide "
-                                      "blurs cost less."),
+    _downsample = geoOpsAddIntKnob(holder, blur, qLabelOf(kPyroBakeParamDownsample), kPyroBakeParamDownsample,
+                                   QObject::tr("Makes the scatter volume's voxels this many source voxels across, averaged, "
+                                               "so wide blurs cost less."),
                                    defaults.downsample, 1, 16, 8);
     for (const KnobIPtr& field : { KnobIPtr(_useBlurSteps.lock()), KnobIPtr(_numberOfBlurSteps.lock()), KnobIPtr(_blurStepFalloff.lock()),
                                    KnobIPtr(_useWorldSpaceRadiusUnits.lock()), KnobIPtr(_filterVoxelRadius.lock()),
@@ -623,113 +693,152 @@ PyroBakeVolume::initializeScatterKnobs(const KnobPagePtr& page)
         geoOpsEnableWhen(blurOn, field);
     }
 
-    addMaskKnobs(page, "scatter", &_scatterMask);
+    addMaskKnobs(holder, parent, "scatter", &_scatterMask);
+    ownCreated(holder, before);
 }
 
 void
-PyroBakeVolume::initializeFireKnobs(const KnobPagePtr& page,
-                                    const char* prefix,
-                                    bool withMask,
-                                    FireKnobs* knobs)
+PyroBakeLookKnobs::createFire(KnobHolder* holder,
+                              const GeoOpsKnobParent& parent)
+{
+    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
+    _hasFire = true;
+    createFireKnobs(holder, parent, "fire", true, &_fire);
+    ownCreated(holder, before);
+}
+
+void
+PyroBakeLookKnobs::createSecondFire(KnobHolder* holder,
+                                    const GeoOpsKnobParent& parent)
+{
+    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
+    _hasSecondFire = true;
+    createFireKnobs(holder, parent, "secondFire", false, &_secondFire);
+    ownCreated(holder, before);
+}
+
+void
+PyroBakeLookKnobs::createFireKnobs(KnobHolder* holder,
+                                   const GeoOpsKnobParent& parent,
+                                   const char* prefix,
+                                   bool withMask,
+                                   FireKnobs* knobs)
 {
     PyroBakeFire defaults;
     const std::string enableName = capitalised("enable", prefix);
-    knobs->enable = geoOpsAddBoolKnob(this, page, qLabelOf(enableName), enableName.c_str(),
-                                      tr("Adds this fire's emission, its colour times its intensity, to the emission "
-                                         "volume."),
+    knobs->enable = geoOpsAddBoolKnob(holder, parent, qLabelOf(enableName), enableName.c_str(),
+                                      QObject::tr("Adds this fire's emission, its colour times its intensity, to the "
+                                                  "emission volume."),
                                       withMask);
     const std::string scaleName = joined(prefix, "IntensityScale");
-    knobs->intensityScale = geoOpsAddDoubleKnob(this, page, qLabelOf(scaleName), scaleName.c_str(),
-                                                tr("Multiplies the fire's intensity."), 1, defaults.intensityScale, 0., 10.);
+    knobs->intensityScale = geoOpsAddDoubleKnob(holder, parent, qLabelOf(scaleName), scaleName.c_str(),
+                                                QObject::tr("Multiplies the fire's intensity."), 1, defaults.intensityScale, 0., 10.);
     std::vector<ChoiceOption> intensityModes;
-    intensityModes.push_back(option("constant", tr("Constant"), tr("The intensity volume's value as it is.")));
-    intensityModes.push_back(option("ramp", tr("Ramp"), tr("The intensity ramp at the intensity volume's value mapped from the source range.")));
+    intensityModes.push_back(option("constant", QObject::tr("Constant"), QObject::tr("The intensity volume's value as it is.")));
+    intensityModes.push_back(option("ramp", QObject::tr("Ramp"),
+                                    QObject::tr("The intensity ramp at the intensity volume's value mapped from the source "
+                                                "range.")));
     const std::string intensityModeName = joined(prefix, "IntensityMode");
-    knobs->intensityMode = geoOpsAddChoiceKnob(this, page, qLabelOf(intensityModeName), intensityModeName.c_str(),
-                                               tr("How the intensity volume becomes the fire's intensity."), intensityModes,
-                                               (int)defaults.intensityMode);
+    knobs->intensityMode = geoOpsAddChoiceKnob(holder, parent, qLabelOf(intensityModeName), intensityModeName.c_str(),
+                                               QObject::tr("How the intensity volume becomes the fire's intensity."),
+                                               intensityModes, (int)defaults.intensityMode);
     const std::string rangeName = joined(prefix, "SourceRange");
-    knobs->sourceRange = addRange(this, page, rangeName,
-                                  tr("The intensity volume values mapped to the start and the end of the intensity ramp; "
-                                     "values outside are clamped."),
+    knobs->sourceRange = addRange(holder, parent, rangeName,
+                                  QObject::tr("The intensity volume values mapped to the start and the end of the intensity "
+                                              "ramp; values outside are clamped."),
                                   defaults.intensityRange);
-    knobs->computeSourceRange = addComputeButton(this, page, capitalised("compute", prefix, "SourceRange"), tr("the intensity volume"));
-    knobs->intensityRamp = addRamp(this, page, joined(prefix, "IntensityRamp"),
-                                   tr("The intensity by intensity volume value mapped from the source range. Ramp mode only."),
+    knobs->computeSourceRange = addComputeButton(holder, parent, capitalised("compute", prefix, "SourceRange"),
+                                                 QObject::tr("the intensity volume"));
+    knobs->intensityRamp = addRamp(holder, parent, joined(prefix, "IntensityRamp"),
+                                   QObject::tr("The intensity by intensity volume value mapped from the source range. Ramp "
+                                               "mode only."),
                                    0., 1.);
     const std::string colorModeName = joined(prefix, "ColorMode");
-    knobs->colorMode = geoOpsAddChoiceKnob(this, page, qLabelOf(colorModeName), colorModeName.c_str(),
-                                           tr("How the colour volume becomes the fire's colour."), colorModeOptions(),
+    knobs->colorMode = geoOpsAddChoiceKnob(holder, parent, qLabelOf(colorModeName), colorModeName.c_str(),
+                                           QObject::tr("How the colour volume becomes the fire's colour."), colorModeOptions(),
                                            (int)defaults.colorMode);
     const std::string colorRangeName = joined(prefix, "ColorRange");
-    knobs->colorRange = addRange(this, page, colorRangeName,
-                                 tr("The colour volume values mapped to the start and the end of the colour ramp; values "
-                                    "outside are clamped. Ramp mode only."),
+    knobs->colorRange = addRange(holder, parent, colorRangeName,
+                                 QObject::tr("The colour volume values mapped to the start and the end of the colour ramp; "
+                                             "values outside are clamped. Ramp mode only."),
                                  defaults.colorRange);
-    knobs->computeColorRange = addComputeButton(this, page, capitalised("compute", prefix, "ColorRange"), tr("the colour volume"));
-    knobs->colorRamp = addColorRamp(this, page, joined(prefix, "ColorRamp"),
-                                    tr("The fire colour by colour volume value mapped from the colour range, one curve per "
-                                       "channel. Ramp mode only."),
+    knobs->computeColorRange = addComputeButton(holder, parent, capitalised("compute", prefix, "ColorRange"),
+                                                QObject::tr("the colour volume"));
+    knobs->colorRamp = addColorRamp(holder, parent, joined(prefix, "ColorRamp"),
+                                    QObject::tr("The fire colour by colour volume value mapped from the colour range, one "
+                                                "curve per channel. Ramp mode only."),
                                     kFireRamp, 5);
-    addBlackbodyKnobs(page, prefix, &knobs->blackbody);
+    addBlackbodyKnobs(holder, parent, prefix, &knobs->blackbody);
     if (withMask) {
-        addMaskKnobs(page, prefix, &knobs->mask);
+        addMaskKnobs(holder, parent, prefix, &knobs->mask);
     }
 }
 
 void
-PyroBakeVolume::initializeBindingKnobs(const KnobPagePtr& page)
+PyroBakeLookKnobs::createBindings(KnobHolder* holder,
+                                  const GeoOpsKnobParent& parent)
 {
+    const std::vector<KnobIPtr> before = holder->getKnobs_mt_safe();
     const PyroBakeBindings d;
     struct Binding {
         KnobStringWPtr* knob;
         const char* name;
         const std::string* value;
         QString toolTip;
+        bool shown;
     };
     const Binding bindings[] = {
-        { &_smokeVolume, kPyroBakeParamSmokeVolume, &d.smokeVolume, tr("The density volume read for the smoke and written back scaled.") },
+        { &_smokeVolume, kPyroBakeParamSmokeVolume, &d.smokeVolume,
+          QObject::tr("The density volume read for the smoke and written back scaled."), true },
         { &_diffuseVolume, kPyroBakeParamDiffuseVolume, &d.diffuseVolume,
-          tr("A colour volume that tints the smoke with Smoke Color Mode at Constant. Ignored when there is none.") },
-        { &_smokeColorVolume, kPyroBakeParamSmokeColorVolume, &d.smokeColorVolume, tr("The smoke colour volume written.") },
+          QObject::tr("A colour volume that tints the smoke with Smoke Color Mode at Constant. Ignored when there is none."), true },
+        { &_smokeColorVolume, kPyroBakeParamSmokeColorVolume, &d.smokeColorVolume, QObject::tr("The smoke colour volume written."), true },
         { &_scatterSourceVolume, kPyroBakeParamScatterSourceVolume, &d.scatterSourceVolume,
-          tr("The volume the scatter is made from, usually temperature or flame.") },
-        { &_scatterVolume, kPyroBakeParamScatterVolume, &d.scatterVolume, tr("The scatter volume written.") },
-        { &_scatterMaskVolume, kPyroBakeParamScatterMaskVolume, &d.scatterMaskVolume, tr("The volume Scatter Masking reads.") },
-        { &_fireIntensityVolume, kPyroBakeParamFireIntensityVolume, &d.fireIntensityVolume, tr("The volume the fire's intensity is read from.") },
-        { &_fireColorVolume, kPyroBakeParamFireColorVolume, &d.fireColorVolume, tr("The volume the fire's colour is read from.") },
-        { &_fireMaskVolume, kPyroBakeParamFireMaskVolume, &d.fireMaskVolume, tr("The volume Fire Masking reads.") },
+          QObject::tr("The volume the scatter is made from, usually temperature or flame."), _hasScatter },
+        { &_scatterVolume, kPyroBakeParamScatterVolume, &d.scatterVolume, QObject::tr("The scatter volume written."), _hasScatter },
+        { &_scatterMaskVolume, kPyroBakeParamScatterMaskVolume, &d.scatterMaskVolume,
+          QObject::tr("The volume Scatter Masking reads."), _hasScatter },
+        { &_fireIntensityVolume, kPyroBakeParamFireIntensityVolume, &d.fireIntensityVolume,
+          QObject::tr("The volume the fire's intensity is read from."), _hasFire },
+        { &_fireColorVolume, kPyroBakeParamFireColorVolume, &d.fireColorVolume,
+          QObject::tr("The volume the fire's colour is read from."), _hasFire },
+        { &_fireMaskVolume, kPyroBakeParamFireMaskVolume, &d.fireMaskVolume, QObject::tr("The volume Fire Masking reads."), _hasFire },
         { &_secondFireIntensityVolume, kPyroBakeParamSecondFireIntensityVolume, &d.secondFireIntensityVolume,
-          tr("The volume the second fire's intensity is read from.") },
+          QObject::tr("The volume the second fire's intensity is read from."), _hasSecondFire },
         { &_secondFireColorVolume, kPyroBakeParamSecondFireColorVolume, &d.secondFireColorVolume,
-          tr("The volume the second fire's colour is read from.") },
+          QObject::tr("The volume the second fire's colour is read from."), _hasSecondFire },
         { &_emissionVolume, kPyroBakeParamEmissionVolume, &d.emissionVolume,
-          tr("The emission volume written: scatter, fire and second fire summed.") },
+          QObject::tr("The emission volume written: scatter, fire and second fire summed."), true },
     };
     for (const Binding& b : bindings) {
-        *b.knob = geoOpsAddStringKnob(this, page, qLabelOf(b.name), b.name, b.toolTip, *b.value);
+        if (b.shown) {
+            *b.knob = geoOpsAddStringKnob(holder, parent, qLabelOf(b.name), b.name, b.toolTip, *b.value);
+        }
     }
     const PyroBakeParams defaults;
-    _bakeEmissionVolume = geoOpsAddBoolKnob(this, page, qLabelOf(kPyroBakeParamBakeEmissionVolume), kPyroBakeParamBakeEmissionVolume,
-                                            tr("Writes the emission volume. Off leaves only the scatter volume holding the "
-                                               "scatter, and the fires unbaked."),
+    _bakeEmissionVolume = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamBakeEmissionVolume),
+                                            kPyroBakeParamBakeEmissionVolume,
+                                            QObject::tr("Writes the emission volume. Off leaves only the scatter volume holding "
+                                                        "the scatter, and the fires unbaked."),
                                             defaults.bakeEmissionVolume);
-    KnobBoolPtr fireDensity = geoOpsAddBoolKnob(this, page, qLabelOf(kPyroBakeParamBakeFireDensity), kPyroBakeParamBakeFireDensity,
-                                                tr("Raises the smoke density to the fires' intensity times Fire Density Scale "
-                                                   "where that is higher, so fire without smoke still has the density a "
-                                                   "renderer needs to draw it."),
+    KnobBoolPtr fireDensity = geoOpsAddBoolKnob(holder, parent, qLabelOf(kPyroBakeParamBakeFireDensity), kPyroBakeParamBakeFireDensity,
+                                                QObject::tr("Raises the smoke density to the fires' intensity times Fire "
+                                                            "Density Scale where that is higher, so fire without smoke still "
+                                                            "has the density a renderer needs to draw it."),
                                                 defaults.bakeFireDensity);
     _bakeFireDensity = fireDensity;
-    KnobDoublePtr fireScale = geoOpsAddDoubleKnob(this, page, qLabelOf(kPyroBakeParamFireDensityScale), kPyroBakeParamFireDensityScale,
-                                                  tr("Multiplies the fires' intensity before Bake Fire Density compares it with "
-                                                     "the density."),
+    KnobDoublePtr fireScale = geoOpsAddDoubleKnob(holder, parent, qLabelOf(kPyroBakeParamFireDensityScale),
+                                                  kPyroBakeParamFireDensityScale,
+                                                  QObject::tr("Multiplies the fires' intensity before Bake Fire Density "
+                                                              "compares it with the density."),
                                                   1, defaults.fireDensityScale, 0., 10.);
     geoOpsEnableWhen(fireDensity, fireScale);
     _fireDensityScale = fireScale;
+    ownCreated(holder, before);
 }
 
 void
-PyroBakeVolume::applyInitialize(int preset)
+PyroBakeLookKnobs::applyInitialize(int preset)
 {
     if (preset == eInitializeCustom) {
         return;
@@ -747,8 +856,16 @@ PyroBakeVolume::applyInitialize(int preset)
     setKnob(_fire.blackbody.toneMapping, toneMapping);
 }
 
+void
+PyroBakeLookKnobs::setLastInput(const GeoDetailConstPtr& input) const
+{
+    std::lock_guard<std::mutex> lock(_lastInputMutex);
+    _lastInput = input;
+}
+
 bool
-PyroBakeVolume::computeRange(KnobI* button)
+PyroBakeLookKnobs::computeRange(KnobI* button,
+                                const NodePtr& node)
 {
     struct Target {
         KnobButtonWPtr button;
@@ -781,8 +898,9 @@ PyroBakeVolume::computeRange(KnobI* button)
         const std::string name = volume->getValue();
         std::array<double, 2> found;
         if (!input || !pyroBakeVolumeRange(*input, name, &found)) {
-            if (const NodePtr node = getNode()) {
-                node->setQuietInfoMessage(tr("Compute Range found no float volume named \"%1\" in the last input rendered.")
+            if (node) {
+                node->setQuietInfoMessage(QObject::tr("Compute Range found no float volume named \"%1\" in the last input "
+                                                      "rendered.")
                                               .arg(QString::fromStdString(name))
                                               .toStdString());
             }
@@ -799,16 +917,13 @@ PyroBakeVolume::computeRange(KnobI* button)
 }
 
 bool
-PyroBakeVolume::knobChanged(KnobI* k,
-                            ValueChangedReasonEnum reason,
-                            ViewSpec /*view*/,
-                            double /*time*/,
-                            bool /*originatedFromMainThread*/)
+PyroBakeLookKnobs::knobChanged(KnobI* k,
+                               ValueChangedReasonEnum reason,
+                               const NodePtr& node)
 {
     const KnobChoicePtr initialize = _initialize.lock();
     if (initialize && (k == initialize.get())) {
         // A load restores the controls the preset once set; only an edit applies it again.
-        const NodePtr node = getNode();
         const bool restoring = node && node->isRestoringKnobs();
         if (!restoring && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
             applyInitialize(initialize->getValue());
@@ -817,13 +932,13 @@ PyroBakeVolume::knobChanged(KnobI* k,
         return true;
     }
 
-    return computeRange(k);
+    return computeRange(k, node);
 }
 
 PyroBakeBlackbody
-PyroBakeVolume::readBlackbody(const BlackbodyKnobs& knobs,
-                              double time,
-                              ViewSpec view) const
+PyroBakeLookKnobs::readBlackbody(const BlackbodyKnobs& knobs,
+                                 double time,
+                                 ViewSpec view) const
 {
     PyroBakeBlackbody b;
     b.temperatureScale = geoKnobValueAt<double>(knobs.temperatureScale, b.temperatureScale, time, view);
@@ -837,9 +952,9 @@ PyroBakeVolume::readBlackbody(const BlackbodyKnobs& knobs,
 }
 
 PyroBakeMask
-PyroBakeVolume::readMask(const MaskKnobs& knobs,
-                         double time,
-                         ViewSpec view) const
+PyroBakeLookKnobs::readMask(const MaskKnobs& knobs,
+                            double time,
+                            ViewSpec view) const
 {
     PyroBakeMask m;
     m.enable = geoKnobValueAt<bool>(knobs.enable, m.enable, time, view);
@@ -854,9 +969,9 @@ PyroBakeVolume::readMask(const MaskKnobs& knobs,
 }
 
 PyroBakeFire
-PyroBakeVolume::readFire(const FireKnobs& knobs,
-                         double time,
-                         ViewSpec view) const
+PyroBakeLookKnobs::readFire(const FireKnobs& knobs,
+                            double time,
+                            ViewSpec view) const
 {
     PyroBakeFire f;
     f.enable = geoKnobValueAt<bool>(knobs.enable, f.enable, time, view);
@@ -880,9 +995,16 @@ PyroBakeVolume::readFire(const FireKnobs& knobs,
     return f;
 }
 
+bool
+PyroBakeLookKnobs::readAssignMaterial(double time,
+                                      ViewSpec view) const
+{
+    return geoKnobValueAt<bool>(_assignMaterial, false, time, view);
+}
+
 PyroBakeParams
-PyroBakeVolume::readParams(double time,
-                           ViewSpec view) const
+PyroBakeLookKnobs::readParams(double time,
+                              ViewSpec view) const
 {
     PyroBakeParams p;
 
@@ -901,7 +1023,7 @@ PyroBakeVolume::readParams(double time,
     s.ambientShadowScale = geoKnobValueAt<double>(_ambientShadowScale, s.ambientShadowScale, time, view);
 
     PyroBakeScatter& c = p.scatter;
-    c.enable = geoKnobValueAt<bool>(_enableScatter, c.enable, time, view);
+    c.enable = _hasScatter && geoKnobValueAt<bool>(_enableScatter, c.enable, time, view);
     c.intensityScale = geoKnobValueAt<double>(_scatterIntensityScale, c.intensityScale, time, view);
     c.hotCoreScale = geoKnobValueAt<double>(_hotCoreScale, c.hotCoreScale, time, view);
     c.colorMode = colorModeFromIndex(geoKnobValueAt<int>(_scatterColorMode, (int)c.colorMode, time, view));
@@ -922,7 +1044,9 @@ PyroBakeVolume::readParams(double time,
     c.mask = readMask(_scatterMask, time, view);
 
     p.fire = readFire(_fire, time, view);
+    p.fire.enable = p.fire.enable && _hasFire;
     p.secondFire = readFire(_secondFire, time, view);
+    p.secondFire.enable = p.secondFire.enable && _hasSecondFire;
     p.secondFire.mask = PyroBakeMask();
 
     PyroBakeBindings& b = p.bindings;
@@ -946,16 +1070,60 @@ PyroBakeVolume::readParams(double time,
     return p;
 }
 
+PyroBakeVolume::PyroBakeVolume(NodePtr node)
+    : NativeEffectBase(node)
+{
+}
+
+PyroBakeVolume::~PyroBakeVolume()
+{
+}
+
+const NodeSpec*
+PyroBakeVolume::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+void
+PyroBakeVolume::initializeKnobs()
+{
+    const KnobPagePtr general = createKnob<KnobPage>(tr("General").toStdString());
+    _look.createInitialize(this, general);
+    _look.createAssignMaterial(this, general);
+    _look.createMaxVisResolution(this, general);
+    _look.createSmoke(this, createKnob<KnobPage>(tr("Smoke").toStdString()));
+    _look.createScatter(this, createKnob<KnobPage>(tr("Scatter").toStdString()));
+    _look.createFire(this, createKnob<KnobPage>(tr("Fire").toStdString()));
+    _look.createSecondFire(this, createKnob<KnobPage>(tr("Second Fire").toStdString()));
+    _look.createBindings(this, createKnob<KnobPage>(tr("Bindings").toStdString()));
+}
+
+bool
+PyroBakeVolume::knobChanged(KnobI* k,
+                            ValueChangedReasonEnum reason,
+                            ViewSpec /*view*/,
+                            double /*time*/,
+                            bool /*originatedFromMainThread*/)
+{
+    return _look.knobChanged(k, reason, getNode());
+}
+
+PyroBakeParams
+PyroBakeVolume::readParams(double time,
+                           ViewSpec view) const
+{
+    return _look.readParams(time, view);
+}
+
 StatusEnum
 PyroBakeVolume::renderGeometry(const GeoRenderActionArgs& args,
                                GeoDetailConstPtr* outputDetail,
                                std::string* errorMessage)
 {
     const PyroBakeParams params = readParams(args.time, args.view);
-    {
-        std::lock_guard<std::mutex> lock(_lastInputMutex);
-        _lastInput = args.getInputDetail(0);
-    }
+    const bool assignMaterial = _look.readAssignMaterial(args.time, args.view);
+    _look.setLastInput(args.getInputDetail(0));
     const NodePtr node = getNode();
     const GeoVDBAbortFunc stop = [this]() {
         return aborted();
@@ -978,8 +1146,15 @@ PyroBakeVolume::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
-    if ((status == eStatusOK) && node) {
-        node->setQuietInfoMessage(geoJoinNotes(notes));
+    if (status == eStatusOK) {
+        if (assignMaterial) {
+            setPersistentMessage(eMessageTypeWarning, PyroBakeLookKnobs::assignMaterialWarning());
+        } else {
+            clearPersistentMessage(false);
+        }
+        if (node) {
+            node->setQuietInfoMessage(geoJoinNotes(notes));
+        }
     }
 
     return status;

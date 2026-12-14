@@ -66,6 +66,7 @@
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
+#include "Engine/Nodes/Pyro/PyroBakeVolume.h"
 #include "Engine/Nodes/Pyro/PyroGuides.h"
 #include "Engine/Project.h"
 
@@ -385,9 +386,42 @@ PyroSolver::initializeKnobs()
     KnobPagePtr advanced = createKnob<KnobPage>(tr("Advanced").toStdString());
     initializeAdvancedKnobs(advanced);
 
+    initializeLookKnobs(createKnob<KnobPage>(tr("Look").toStdString()));
+
     KnobPagePtr output = createKnob<KnobPage>(tr("Output").toStdString());
     (void)_exports.create(this, output);
 } // PyroSolver::initializeKnobs
+
+void
+PyroSolver::initializeLookKnobs(const KnobPagePtr& page)
+{
+    _look.addOwned(page);
+    KnobBoolPtr enableLook = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Enable Look"), kPyroSolverParamEnableLook,
+                                                             tr("Bakes the controls of this page into the output: the smoke, "
+                                                                "fire and emission volumes a renderer reads, made from every "
+                                                                "solved field and put over the exported ones. Editing them "
+                                                                "bakes the solved frames again without solving them."),
+                                                             false);
+    _enableLook = enableLook;
+    _look.addOwned(enableLook);
+    _look.createMaxVisResolution(this, page);
+    const struct {
+        QString label;
+        const char* name;
+        bool open;
+        void (PyroBakeLookKnobs::*create)(KnobHolder*, const GeoAttribOps::GeoOpsKnobParent&);
+    } groups[] = {
+        { tr("Smoke"), "smoke", true, &PyroBakeLookKnobs::createSmoke },
+        { tr("Fire"), "fire", true, &PyroBakeLookKnobs::createFire },
+        { tr("Material Assignment"), "materialAssignment", false, &PyroBakeLookKnobs::createAssignMaterial },
+        { tr("Bindings"), "bindings", false, &PyroBakeLookKnobs::createBindings },
+    };
+    for (const auto& g : groups) {
+        const KnobGroupPtr group = GeoAttribOps::geoOpsAddGroup(this, page, g.label, g.name, g.open);
+        _look.addOwned(group);
+        (_look.*g.create)(this, group);
+    }
+}
 
 void
 PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
@@ -2227,7 +2261,7 @@ PyroSolver::onKnobsLoaded()
 
 bool
 PyroSolver::knobChanged(KnobI* k,
-                        ValueChangedReasonEnum /*reason*/,
+                        ValueChangedReasonEnum reason,
                         ViewSpec /*view*/,
                         double /*time*/,
                         bool /*originatedFromMainThread*/)
@@ -2244,6 +2278,9 @@ PyroSolver::knobChanged(KnobI* k,
         return true;
     }
     if (_exports.onKnobChanged(k)) {
+        return true;
+    }
+    if (_look.knobChanged(k, reason, getNode())) {
         return true;
     }
     if (const int block = _sources.blockOfKnob(k)) {
@@ -2831,6 +2868,7 @@ PyroSolver::readExportFields(double time) const
 GeoDetailConstPtr
 PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
                          int frame,
+                         const GeoVDBConvertResult* look,
                          std::string* note) const
 {
     note->clear();
@@ -2869,11 +2907,71 @@ PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
         builder.setPointPosition(point, position[0], position[1], position[2]);
         (void)geoAppendVDB(builder, point, exported, f.field);
     }
+    if (look) {
+        pyroBakeApply(builder, *look);
+    }
     if (!missing.empty()) {
         *note = getScriptName_mt_safe() + ": " + tr("the simulation has no field named %1 to export at frame %2.").arg(QString::fromUtf8(missing.c_str())).arg(frame).toStdString();
     }
 
     return std::make_shared<const GeoDetail>(builder.finish());
+}
+
+StatusEnum
+PyroSolver::outputFrame(const GeoDetailConstPtr& solved,
+                        int frame,
+                        ViewIdx view,
+                        bool clearMessage,
+                        GeoDetailConstPtr* outputDetail,
+                        std::string* errorMessage)
+{
+    const double time = (double)frame;
+    std::vector<std::string> messages;
+    MessageTypeEnum type = eMessageTypeInfo;
+    GeoVDBConvertResult look;
+    const bool baking = solved && geoKnobValueAt<bool>(_enableLook, false, time, view);
+    if (baking) {
+        _look.setLastInput(solved);
+        const PyroBakeParams params = _look.readParams(time, view);
+        const GeoVDBAbortFunc stop = [this]() {
+            return aborted();
+        };
+        std::string error;
+        bool baked = false;
+        try {
+            baked = pyroBake(*solved, params, &look, &error, stop);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        if (!baked) {
+            if (aborted()) {
+                return eStatusFailed;
+            }
+
+            return fail(tr("the look could not be baked at frame %1: %2").arg(frame).arg(QString::fromStdString(error)).toStdString(), errorMessage);
+        }
+        if (!look.notes.empty()) {
+            messages.push_back(getScriptName_mt_safe() + ": " + geoJoinNotes(look.notes));
+        }
+        if (_look.readAssignMaterial(time, view)) {
+            messages.push_back(getScriptName_mt_safe() + ": " + PyroBakeLookKnobs::assignMaterialWarning());
+            type = eMessageTypeWarning;
+        }
+    }
+    std::string exportNote;
+    *outputDetail = exportOutput(solved, frame, baking ? &look : nullptr, &exportNote);
+    if (!*outputDetail) {
+        *outputDetail = std::make_shared<const GeoDetail>();
+    }
+    if (!exportNote.empty()) {
+        messages.insert(messages.begin(), exportNote);
+    }
+    const std::string message = geoJoinNotes(messages);
+    if (clearMessage || !message.empty()) {
+        postMessage(type, message);
+    }
+
+    return eStatusOK;
 }
 
 void
@@ -2964,18 +3062,62 @@ PyroSolver::appendNodeContentHash(ContentHasher& h) const
     h.appendDouble(app ? app->getProjectFrameRate() : 24.);
 }
 
+U64
+PyroSolver::solveHash(U64 renderHash) const
+{
+    std::vector<std::pair<std::string, U64>> entries;
+    const KnobsVec knobs = getKnobs_mt_safe();
+    for (const KnobIPtr& knob : knobs) {
+        if (!knob || !knob->isRenderHashed() || !knob->getHashNamespace().empty() || _look.owns(knob.get())) {
+            continue;
+        }
+        bool hasExpression = false;
+        bool readsOutsideKnob = false;
+        knob->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
+        if (hasExpression || readsOutsideKnob) {
+            return renderHash;
+        }
+        entries.push_back(std::make_pair(knob->getName(), knob->getContentHash()));
+    }
+    std::sort(entries.begin(), entries.end());
+    ContentHasher h;
+    h.appendString(std::string("PyroSolver solve"));
+    h.appendString(getPluginID());
+    h.appendU64(entries.size());
+    for (const std::pair<std::string, U64>& entry : entries) {
+        h.appendString(entry.first);
+        h.appendU64(entry.second);
+    }
+    appendNodeContentHash(h);
+    const NodePtr node = getNode();
+    const int inputCount = node ? node->getNInputs() : 0;
+    for (int i = 0; i < inputCount; ++i) {
+        const NodePtr input = node->getInput(i);
+        h.appendBool(bool(input));
+        if (input) {
+            h.appendU64(input->getStoredBaseContentHash());
+        }
+    }
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    h.appendU64(project ? project->getContentDigest() : 0);
+
+    return h.finalize();
+}
+
 void
 PyroSolver::onNodeHashChanged(U64 hash)
 {
     NativeEffectBase::onNodeHashChanged(hash);
 
     _cooks.onHashChanged(hash);
-    _simCache->retainHash(hash);
+    const U64 solve = solveHash(hash);
+    _simCache->retainHash(solve);
     std::unique_ptr<Resident> stale;
     std::lock_guard<std::mutex> lock(_residentMutex);
-    _nodeHash = hash;
+    _nodeHash = solve;
     _nodeHashKnown = true;
-    if (_resident && (_resident->series.hash != hash)) {
+    if (_resident && (_resident->series.hash != solve)) {
         stale = std::move(_resident);
     }
 }
@@ -3369,7 +3511,7 @@ PyroSolver::getGeoNodeGuides(double time,
     // A view's request carries no render context, so the series is matched on the hash alone, as
     // the resident state is, whichever context and view the solver ran it in.
     GeoSimSeries series;
-    series.hash = getContextFreeRenderHash();
+    series.hash = solveHash(getContextFreeRenderHash());
     GeoDetailConstPtr solved;
     {
         std::lock_guard<std::mutex> lock(_residentMutex);
@@ -3553,7 +3695,7 @@ PyroSolver::keepResident(std::unique_ptr<Resident> resident)
     std::lock_guard<std::mutex> lock(_residentMutex);
     // A walk that ran across an edit holds the old series: onNodeHashChanged could not drop it
     // while the walk had it, and it would hold a second field and its device buffers.
-    const bool edited = (upToDate && (current != resident->series.hash)) || (_nodeHashKnown && (_nodeHash != resident->series.hash));
+    const bool edited = (upToDate && (solveHash(current) != resident->series.hash)) || (_nodeHashKnown && (_nodeHash != resident->series.hash));
     if (edited) {
         dropped = std::move(resident);
     } else {
@@ -3584,14 +3726,14 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     _simCache->setSpillParent(spillParent());
 
     GeoSimSeries series;
-    series.hash = getContextFreeRenderHash();
+    series.hash = solveHash(getContextFreeRenderHash());
     series.contextKey = getCurrentRenderContextKey();
     series.view = (int)args.view;
     // An edit anywhere above makes a new series; what the old one solved is of no further use. A
     // render started before the edit would forget the new one's instead.
     const NodePtr node = getNode();
     U64 current = 0;
-    if (node && node->getHashValueIfUpToDate(&current) && (current == series.hash)) {
+    if (node && node->getHashValueIfUpToDate(&current) && (solveHash(current) == series.hash)) {
         _simCache->retainHash(series.hash);
     }
     if (!caching) {
@@ -3610,12 +3752,8 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         return kept;
     };
 
-    std::string exportNote;
-    *outputDetail = exportOutput(findKept(), frame, &exportNote);
-    if (*outputDetail) {
-        postMessage(eMessageTypeInfo, exportNote);
-
-        return eStatusOK;
+    if (const GeoDetailConstPtr kept = findKept()) {
+        return outputFrame(kept, frame, args.view, true, outputDetail, errorMessage);
     }
     const std::shared_ptr<std::timed_mutex> walk = _walks.walkMutex(series);
     std::unique_lock<std::timed_mutex> walking(*walk, std::defer_lock);
@@ -3623,18 +3761,12 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {
             return eStatusFailed;
         }
-        *outputDetail = exportOutput(findKept(), frame, &exportNote);
-        if (*outputDetail) {
-            postMessage(eMessageTypeInfo, exportNote);
-
-            return eStatusOK;
+        if (const GeoDetailConstPtr kept = findKept()) {
+            return outputFrame(kept, frame, args.view, true, outputDetail, errorMessage);
         }
     }
-    *outputDetail = exportOutput(findKept(), frame, &exportNote);
-    if (*outputDetail) {
-        postMessage(eMessageTypeInfo, exportNote);
-
-        return eStatusOK;
+    if (const GeoDetailConstPtr kept = findKept()) {
+        return outputFrame(kept, frame, args.view, true, outputDetail, errorMessage);
     }
     if (_walks.wasCancelledInThisRender()) {
         return _walks.endCancelledRender(errorMessage);
@@ -3963,13 +4095,10 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             return _walks.endCancelledRender(errorMessage);
         }
     }
-    *outputDetail = exportOutput(state->output, frame, &exportNote);
-    if (!exportNote.empty()) {
-        postMessage(eMessageTypeInfo, exportNote);
-    }
+    const GeoDetailConstPtr solved = state->output;
     keepResident(std::move(state));
 
-    return eStatusOK;
+    return outputFrame(solved, frame, args.view, false, outputDetail, errorMessage);
 } // PyroSolver::renderGeometry
 
 NATRON_NAMESPACE_EXIT

@@ -30,9 +30,12 @@
 
 #include <mutex>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/Pyro/PyroBake.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
 #define PLUGINID_NATRON_PYROBAKEVOLUME "PyroBakeVolume"
@@ -46,8 +49,8 @@
 #define kPyroBakeParamDensityScale "densityScale"
 #define kPyroBakeParamSmokeColor "smokeColor"
 #define kPyroBakeParamSmokeColorMode "smokeColorMode"
-#define kPyroBakeParamDensityRange "densityRange"
-#define kPyroBakeParamComputeDensityRange "computeDensityRange"
+#define kPyroBakeParamDensityRange "smokeDensityRange"
+#define kPyroBakeParamComputeDensityRange "computeSmokeDensityRange"
 #define kPyroBakeParamSmokeColorRamp "smokeColorRamp"
 #define kPyroBakeParamShadowColor "shadowColor"
 #define kPyroBakeParamShadowDensity "shadowDensity"
@@ -87,42 +90,51 @@
 
 NATRON_NAMESPACE_ENTER
 
-inline constexpr InputSpec kPyroBakeVolumeInputs[] = {
-    InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false },
-};
-
-class PyroBakeVolume
-    : public NativeEffectBase {
+/**
+ * @brief The look controls of a pyro bake, built on any knob holder's pages or groups with the
+ * same script names, labels and defaults wherever they appear, and read into PyroBakeParams.
+ * A part not created reads as off.
+ **/
+class PyroBakeLookKnobs {
 public:
-    static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_PYROBAKEVOLUME,
-        .label = "PyroBakeVolume",
-        .description = "Bakes the look of a pyro simulation into render-ready volumes. Smoke density is scaled and "
-                       "coloured into the smoke colour volume; a scatter volume is made from a source field's colour, "
-                       "blurred so the fire's light seems to spread through the smoke; fire and a second fire are "
-                       "coloured from ramps or a blackbody and summed with the scatter into the emission volume. "
-                       "Every volume read and written is named on the Bindings page; written volumes replace the "
-                       "input's volumes of the same name, and the rest of the input passes through.",
-        .grouping = PLUGIN_GROUP_VDB_PYRO,
-        .majorVersion = 1,
-        .minorVersion = 0,
-        .isWriter = false,
-        .outputKind = eDataKindGeometry,
-        .inputs = kPyroBakeVolumeInputs,
-    };
-
-    static EffectInstance* BuildEffect(NodePtr node)
-    {
-        return new PyroBakeVolume(node);
-    }
-
-    explicit PyroBakeVolume(NodePtr node);
-
-    virtual ~PyroBakeVolume();
+    void createInitialize(KnobHolder* holder,
+                          const GeoAttribOps::GeoOpsKnobParent& parent);
+    void createAssignMaterial(KnobHolder* holder,
+                              const GeoAttribOps::GeoOpsKnobParent& parent);
+    void createMaxVisResolution(KnobHolder* holder,
+                                const GeoAttribOps::GeoOpsKnobParent& parent);
+    void createSmoke(KnobHolder* holder,
+                     const GeoAttribOps::GeoOpsKnobParent& parent);
+    void createScatter(KnobHolder* holder,
+                       const GeoAttribOps::GeoOpsKnobParent& parent);
+    void createFire(KnobHolder* holder,
+                    const GeoAttribOps::GeoOpsKnobParent& parent);
+    void createSecondFire(KnobHolder* holder,
+                          const GeoAttribOps::GeoOpsKnobParent& parent);
+    /** @brief The bindings of the parts created before it, and the emission and fire density controls. */
+    void createBindings(KnobHolder* holder,
+                        const GeoAttribOps::GeoOpsKnobParent& parent);
 
     /** @brief The bake parameters the knobs give at @p time. */
     PyroBakeParams readParams(double time,
                               ViewSpec view) const;
+    bool readAssignMaterial(double time,
+                            ViewSpec view) const;
+
+    /** @brief Handles a change of Initialize or a Compute Range button; false for any other knob. */
+    bool knobChanged(KnobI* k,
+                     ValueChangedReasonEnum reason,
+                     const NodePtr& node);
+
+    /** @brief The input the Compute Range buttons read. */
+    void setLastInput(const GeoDetailConstPtr& input) const;
+
+    /** @brief Whether @p knob is one of these controls, or was added with addOwned(). */
+    bool owns(const KnobI* knob) const;
+    void addOwned(const KnobIPtr& knob);
+
+    /** @brief The warning shown while Assign Material is on, as no volume material can be bound. */
+    static std::string assignMaterialWarning();
 
 private:
     struct MaskKnobs {
@@ -157,33 +169,26 @@ private:
         MaskKnobs mask;
     };
 
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    virtual void initializeKnobs() OVERRIDE FINAL;
-    virtual bool knobChanged(KnobI* k,
-                             ValueChangedReasonEnum reason,
-                             ViewSpec view,
-                             double time,
-                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
-    virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
-                                      GeoDetailConstPtr* outputDetail,
-                                      std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // Owns every knob of @p holder that is not in @p before.
+    void ownCreated(KnobHolder* holder,
+                    const std::vector<KnobIPtr>& before);
 
-    void initializeGeneralKnobs(const KnobPagePtr& page);
-    void initializeSmokeKnobs(const KnobPagePtr& page);
-    void initializeScatterKnobs(const KnobPagePtr& page);
-    void initializeFireKnobs(const KnobPagePtr& page,
-                             const char* prefix,
-                             bool withMask,
-                             FireKnobs* knobs);
-    void initializeBindingKnobs(const KnobPagePtr& page);
-    void addBlackbodyKnobs(const KnobPagePtr& page,
+    void createFireKnobs(KnobHolder* holder,
+                         const GeoAttribOps::GeoOpsKnobParent& parent,
+                         const char* prefix,
+                         bool withMask,
+                         FireKnobs* knobs);
+    void addBlackbodyKnobs(KnobHolder* holder,
+                           const GeoAttribOps::GeoOpsKnobParent& parent,
                            const char* prefix,
                            BlackbodyKnobs* knobs);
-    void addMaskKnobs(const KnobPagePtr& page,
+    void addMaskKnobs(KnobHolder* holder,
+                      const GeoAttribOps::GeoOpsKnobParent& parent,
                       const char* prefix,
                       MaskKnobs* knobs);
     void applyInitialize(int preset);
-    bool computeRange(KnobI* button);
+    bool computeRange(KnobI* button,
+                      const NodePtr& node);
 
     PyroBakeBlackbody readBlackbody(const BlackbodyKnobs& knobs,
                                     double time,
@@ -194,6 +199,11 @@ private:
     PyroBakeFire readFire(const FireKnobs& knobs,
                           double time,
                           ViewSpec view) const;
+
+    std::unordered_set<const KnobI*> _owned;
+    bool _hasScatter = false;
+    bool _hasFire = false;
+    bool _hasSecondFire = false;
 
     KnobChoiceWPtr _initialize;
     KnobBoolWPtr _assignMaterial;
@@ -250,9 +260,60 @@ private:
     KnobBoolWPtr _bakeFireDensity;
     KnobDoubleWPtr _fireDensityScale;
 
-    // The last input rendered, which the Compute Range buttons read.
     mutable std::mutex _lastInputMutex;
-    GeoDetailConstPtr _lastInput;
+    mutable GeoDetailConstPtr _lastInput;
+};
+
+inline constexpr InputSpec kPyroBakeVolumeInputs[] = {
+    InputSpec { .label = "Source", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false },
+};
+
+class PyroBakeVolume
+    : public NativeEffectBase {
+public:
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_PYROBAKEVOLUME,
+        .label = "PyroBakeVolume",
+        .description = "Bakes the look of a pyro simulation into render-ready volumes. Smoke density is scaled and "
+                       "coloured into the smoke colour volume; a scatter volume is made from a source field's colour, "
+                       "blurred so the fire's light seems to spread through the smoke; fire and a second fire are "
+                       "coloured from ramps or a blackbody and summed with the scatter into the emission volume. "
+                       "Every volume read and written is named on the Bindings page; written volumes replace the "
+                       "input's volumes of the same name, and the rest of the input passes through.",
+        .grouping = PLUGIN_GROUP_VDB_PYRO,
+        .majorVersion = 1,
+        .minorVersion = 0,
+        .isWriter = false,
+        .outputKind = eDataKindGeometry,
+        .inputs = kPyroBakeVolumeInputs,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new PyroBakeVolume(node);
+    }
+
+    explicit PyroBakeVolume(NodePtr node);
+
+    virtual ~PyroBakeVolume();
+
+    /** @brief The bake parameters the knobs give at @p time. */
+    PyroBakeParams readParams(double time,
+                              ViewSpec view) const;
+
+private:
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
+                                      GeoDetailConstPtr* outputDetail,
+                                      std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    PyroBakeLookKnobs _look;
 };
 
 NATRON_NAMESPACE_EXIT

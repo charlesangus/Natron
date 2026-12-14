@@ -113,3 +113,6 @@ WarpChainAbortLatencyTest failed once and passed on ctest retry in M547 - Pyro L
 ### 2026-12-14T14:30:00Z — change-request
 - refs: none
 - Test failures predating M845 - GPU Clone And Smear Brushes' present work, seen on ship/f11-based builds (remote runs 49257444584, 49269360550, 49287161354 on d3cbd8f0a9 and later): `Tests/gui/m600_viewer_playback.py` "pass 1: no frame skipped" and "frames come at the project rate (mean ~56 ms, budget 46 ms)" on CI llvmpipe; `Tests/gui/scene_viewer_budget.py` "[out of view] Polygon Limit 5600, framed: no kept unit is farther than a demoted one" (fixed on main by #612; F11's branch needs main merged). The m600 rate miss needs a look at whether the budget suits llvmpipe or playback is slow on F11's branch.
+
+### 2026-12-14T13:30 — change-request — refs: M835
+USDRenderMoonRayDeepTest failed once and passed on ctest retry in M548 - Pyro Quick Setups And Checkpoints gate g2 (release, shard 1, run 49291897870, branch milestone/m548-pyro-quick-setups-and-checkpoints at ed424e6d83). Same MoonRay deep test already filed from M859 - MaterialX Translation Cost (debug, failed both attempts there); add this occurrence to M835 - Gate Flakes And Weak Checks.

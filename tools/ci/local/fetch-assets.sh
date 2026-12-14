@@ -51,6 +51,13 @@
 
 set -euo pipefail
 
+# Bump only when an asset's build logic changes in a way the recipe digests
+# below do not capture: a new or reordered build step, a different set of files
+# copied into an install. Flags, build environment, generated package configs,
+# fetch.py and the dev image are digested already. It is in every stamp and in
+# the cache key that --print-recipe-key prints.
+ASSET_RECIPE_VERSION=1
+
 # Resolve repo root from this script's own location, not $PWD.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." >/dev/null 2>&1 && pwd)"
@@ -71,25 +78,37 @@ in_container() {
 
 # --check-pins only compares the installed plugins' stamp with the pins below, so test.sh can refuse to run
 # against plugins built at older refs: those load and run, but with the bugs later refs fixed.
+# --write-stamps-only writes the stamps for the current pins without building
+# anything, so the stamp and prune logic can be exercised without the container.
+# --print-recipe-key prints a short digest of every stamp's non-pin part for the
+# Actions cache key: a stamp input missing from the key would make an exact hit
+# rebuild on every run, since an exact hit is never saved again.
 CHECK_PINS=0
+WRITE_STAMPS_ONLY=0
+PRINT_RECIPE_KEY=0
 if [[ "${1:-}" == "--check-pins" ]]; then
     CHECK_PINS=1
+elif [[ "${1:-}" == "--write-stamps-only" ]]; then
+    WRITE_STAMPS_ONLY=1
+elif [[ "${1:-}" == "--print-recipe-key" ]]; then
+    PRINT_RECIPE_KEY=1
 fi
+STAMPS_ONLY=$(( CHECK_PINS || WRITE_STAMPS_ONLY || PRINT_RECIPE_KEY ))
 
-if [[ "${CHECK_PINS}" -eq 0 ]] && ! in_container; then
+if [[ "${STAMPS_ONLY}" -eq 0 ]] && ! in_container; then
     echo "== fetch-assets.sh: entering dev container via devshell.sh =="
     exec "${SCRIPT_DIR}/devshell.sh" "${REPO_ROOT}/tools/ci/local/fetch-assets.sh" "$@"
 fi
 
 # --- from here on, we are inside the dev container (or CI's container) -----
 
-ASSETS_DIR="${REPO_ROOT}/build/assets"
+ASSETS_DIR="${NATRON_ASSETS_DIR:-${REPO_ROOT}/build/assets}"
 
 # Every download is pinned in pins-assets.json and fetched through fetch.py
 # (project mirror first, then upstream, sha256 enforced); the values below that
 # name a ref or version are read from those pins.
 FETCH_PY="${REPO_ROOT}/tools/ci/local/deps/fetch.py"
-PINS_ASSETS="${REPO_ROOT}/tools/ci/local/deps/pins-assets.json"
+PINS_ASSETS="${NATRON_DEPS_PINS:-${REPO_ROOT}/tools/ci/local/deps/pins-assets.json}"
 
 pin_field() {
     python3 -I -c 'import json, sys
@@ -104,7 +123,7 @@ fetch_pin() {
     python3 -I "${FETCH_PY}" "$@"
 }
 
-if [[ "${CHECK_PINS}" -eq 0 ]]; then
+if [[ "${STAMPS_ONLY}" -eq 0 ]]; then
     mkdir -p "${ASSETS_DIR}"
 
     echo "== fetch-assets.sh =="
@@ -289,6 +308,159 @@ LENSFUN_REF="$(pin_field lensfun commit)"
 ONNXRUNTIME_VERSION="$(pin_field onnxruntime version)"
 ONNXRUNTIME_SHA256="$(pin_field onnxruntime sha256)"
 
+# Every option, environment value and edit a build is given lives below and is
+# hashed into that asset's stamp. Only paths into the assets directory are
+# passed at the call sites, unhashed, so a stamp does not depend on where the
+# checkout lives.
+PLUGINS_CMAKE_FLAGS=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/usr/local -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+SEEXPR_CMAKE_FLAGS=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_CXX_STANDARD=11 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+SEEXPR_CMAKELISTS_SED=(-e "/SeExprEditor/d" -e "/demos/d" -e "/tests/d" -e "/doc/d")
+LCMS2_CONFIGURE_FLAGS=(--disable-static)
+LIBZIP_CMAKE_FLAGS=(
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_INSTALL_LIBDIR=lib
+    -DBUILD_TOOLS=OFF
+    -DBUILD_REGRESS=OFF
+    -DBUILD_EXAMPLES=OFF
+    -DBUILD_DOC=OFF
+    -DENABLE_BZIP2=OFF
+    -DENABLE_LZMA=OFF
+    -DENABLE_ZSTD=OFF
+)
+IMAGEMAGICK_BUILD_ENV=(
+    CFLAGS="-DMAGICKCORE_EXCLUDE_DEPRECATED=1"
+    CXXFLAGS="-DMAGICKCORE_EXCLUDE_DEPRECATED=1"
+    CPPFLAGS="-I/usr/local/include/freetype2"
+    LDFLAGS="-L/usr/local/lib -Wl,-rpath,/usr/local/lib"
+)
+IMAGEMAGICK_CONFIGURE_FLAGS=(
+    --with-magick-plus-plus=yes
+    --with-quantum-depth=32
+    --enable-hdri
+    --disable-static
+    --enable-shared
+    --without-modules
+    --enable-zero-configuration
+    --without-x
+    --with-lcms
+    --with-png
+    --with-zlib
+    --with-freetype
+    --with-fontconfig
+    --with-libheif
+    --without-jxl
+    --without-dps
+    --without-djvu
+    --without-fftw
+    --without-fpx
+    --without-gslib
+    --without-gvc
+    --without-jbig
+    --without-jpeg
+    --without-openjp2
+    --without-lqr
+    --without-lzma
+    --without-openexr
+    --without-pango
+    --without-rsvg
+    --without-tiff
+    --without-webp
+    --without-xml
+    --without-bzlib
+)
+RAWSPEED_DEP_INCLUDE_DIR="/usr/local/include"
+RAWSPEED_DEP_PUGIXML="/usr/local/lib/libpugixml.so"
+RAWSPEED_DEP_JPEG="/usr/local/lib/libjpeg.so"
+RAWSPEED_DEP_ZLIB="/usr/local/lib/libz.so"
+RAWSPEED_CMAKE_FLAGS=(
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_PREFIX_PATH=/usr/local
+    -DCMAKE_INSTALL_DATAROOTDIR=share
+    -DBINARY_PACKAGE_BUILD=ON
+    -DRAWSPEED_ENABLE_WERROR=OFF
+    -DRAWSPEED_ENABLE_DEBUG_INFO=OFF
+    -DWITH_OPENMP=OFF
+    -DWITH_PUGIXML=ON
+    -DUSE_BUNDLED_PUGIXML=OFF
+    -DWITH_JPEG=ON
+    -DWITH_ZLIB=ON
+    -DUSE_BUNDLED_ZLIB=OFF
+    -DUSE_XMLLINT=OFF
+    -DBUILD_TESTING=OFF
+    -DBUILD_TOOLS=OFF
+    -DBUILD_BENCHMARKING=OFF
+    -DBUILD_FUZZERS=OFF
+    -DBUILD_DOCS=OFF
+    -DPugixml_INCLUDE_DIR="${RAWSPEED_DEP_INCLUDE_DIR}"
+    -DPugixml_LIBRARY="${RAWSPEED_DEP_PUGIXML}"
+    -DJPEG_INCLUDE_DIR="${RAWSPEED_DEP_INCLUDE_DIR}"
+    -DJPEG_LIBRARY="${RAWSPEED_DEP_JPEG}"
+    -DZLIB_INCLUDE_DIR="${RAWSPEED_DEP_INCLUDE_DIR}"
+    -DZLIB_LIBRARY="${RAWSPEED_DEP_ZLIB}"
+)
+LENSFUN_CMAKE_FLAGS=(
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_INSTALL_LIBDIR=lib
+    -DCMAKE_INSTALL_DATAROOTDIR=share
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    -DBUILD_STATIC=ON
+    -DBUILD_TESTS=OFF
+    -DBUILD_LENSTOOL=OFF
+    -DBUILD_DOC=OFF
+    -DINSTALL_PYTHON_MODULE=OFF
+    -DINSTALL_HELPER_SCRIPTS=OFF
+)
+LENSFUN_DEP_GLIB="/usr/lib64/libglib-2.0.so"
+
+rawspeed_config_cmake() {
+    cat <<CONFIG
+# Generated by tools/ci/local/fetch-assets.sh. Do not edit.
+get_filename_component(_rawspeed_prefix "\${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(rawspeed_REF "${RAWSPEED_REF}")
+set(rawspeed_CAMERAS_XML "\${_rawspeed_prefix}/share/rawspeed/cameras.xml")
+if(NOT TARGET rawspeed::rawspeed)
+    add_library(rawspeed::rawspeed STATIC IMPORTED)
+    set_target_properties(rawspeed::rawspeed PROPERTIES
+        IMPORTED_LOCATION "\${_rawspeed_prefix}/lib/librawspeed.a"
+        INTERFACE_INCLUDE_DIRECTORIES "\${_rawspeed_prefix}/include/rawspeed"
+        INTERFACE_COMPILE_FEATURES cxx_std_20
+        INTERFACE_LINK_LIBRARIES "${RAWSPEED_DEP_PUGIXML};${RAWSPEED_DEP_JPEG};${RAWSPEED_DEP_ZLIB}")
+endif()
+unset(_rawspeed_prefix)
+CONFIG
+}
+
+lensfun_config_cmake() {
+    cat <<CONFIG
+# Generated by tools/ci/local/fetch-assets.sh. Do not edit.
+get_filename_component(_lensfun_prefix "\${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(lensfun_REF "${LENSFUN_REF}")
+set(lensfun_DATABASE_DIR "\${_lensfun_prefix}/share/lensfun/version_2")
+if(NOT TARGET lensfun::lensfun)
+    add_library(lensfun::lensfun STATIC IMPORTED)
+    set_target_properties(lensfun::lensfun PROPERTIES
+        IMPORTED_LOCATION "\${_lensfun_prefix}/lib/liblensfun.a"
+        INTERFACE_INCLUDE_DIRECTORIES "\${_lensfun_prefix}/include/lensfun"
+        INTERFACE_COMPILE_DEFINITIONS CONF_LENSFUN_STATIC
+        INTERFACE_LINK_LIBRARIES "${LENSFUN_DEP_GLIB}")
+endif()
+unset(_lensfun_prefix)
+CONFIG
+}
+
+flags_digest() {
+    printf '%s\n' "$@" | sha256sum | cut -c1-12
+}
+
+# The compiled assets link against the dev image's compiler and libraries, so
+# their stamps name the image; ONNX Runtime is a prebuilt download and does not.
+# devshell.sh passes the image a container was created from as NATRON_DEV_IMAGE,
+# since a long-lived container can predate the checkout's image. CI's job image
+# is the one dev-image-tag.sh names for the same checkout.
+DEV_IMAGE="${NATRON_DEV_IMAGE:-$("${SCRIPT_DIR}/dev-image-tag.sh" "${REPO_ROOT}")}"
+DEV_IMAGE_TAG="${DEV_IMAGE##*:}"
+FETCH_PY_DIGEST="$(sha256sum < "${FETCH_PY}" | cut -c1-12)"
+
 PLUGINS_TARGET="${ASSETS_DIR}/Plugins"
 PLUGINS_SRC_DIR="${ASSETS_DIR}/plugin-src"
 DEPS_PREFIX="${PLUGINS_SRC_DIR}/deps-install"
@@ -302,21 +474,34 @@ CIMG_PIN_SHA256="$(pin_field CImg.h sha256)-$(pin_field inpaint.h sha256)"
 # CImg.h outlives plugin-src/ (which CI does not cache) because the native
 # kernel tests compare against it; Tests/CMakeLists.txt reads this path.
 CIMG_HEADER_KEPT="${ASSETS_DIR}/CImg/CImg.h"
-PLUGINS_WANT="openfx-io=${OPENFX_IO_REF} seexpr=${SEEXPR_REF} openfx-misc=${OPENFX_MISC_REF} lcms2=${LCMS2_REF} libzip=${LIBZIP_REF} imagemagick=${IMAGEMAGICK_REF} openfx-arena=${OPENFX_ARENA_REF} cimg=${CIMG_PIN_COMMIT} cimg-sha256=${CIMG_PIN_SHA256}"
+# The plugin build's own dependencies are not cached, but a local plugin-src/
+# outlives a stamp change, so they carry a stamp of their own.
+DEPS_PREFIX_STAMP="${PLUGINS_SRC_DIR}/.natron-plugin-deps-pin"
+SEEXPR_PREFIX="${PLUGINS_SRC_DIR}/SeExpr-install"
+DEPS_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${FETCH_PY_DIGEST} flags=$(flags_digest "${SEEXPR_CMAKE_FLAGS[@]}" "${SEEXPR_CMAKELISTS_SED[@]}" "${LCMS2_CONFIGURE_FLAGS[@]}" "${LIBZIP_CMAKE_FLAGS[@]}" "${IMAGEMAGICK_BUILD_ENV[@]}" "${IMAGEMAGICK_CONFIGURE_FLAGS[@]}")"
+DEPS_WANT="seexpr=${SEEXPR_REF} lcms2=${LCMS2_REF} libzip=${LIBZIP_REF} imagemagick=${IMAGEMAGICK_REF} ${DEPS_RECIPE}"
+PLUGINS_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${FETCH_PY_DIGEST} flags=$(flags_digest "${PLUGINS_CMAKE_FLAGS[@]}" "${DEPS_RECIPE}")"
+PLUGINS_WANT="openfx-io=${OPENFX_IO_REF} seexpr=${SEEXPR_REF} openfx-misc=${OPENFX_MISC_REF} lcms2=${LCMS2_REF} libzip=${LIBZIP_REF} imagemagick=${IMAGEMAGICK_REF} openfx-arena=${OPENFX_ARENA_REF} cimg=${CIMG_PIN_COMMIT} cimg-sha256=${CIMG_PIN_SHA256} ${PLUGINS_RECIPE}"
 
 RAWSPEED_PREFIX="${ASSETS_DIR}/rawspeed"
 RAWSPEED_STAMP="${RAWSPEED_PREFIX}/.natron-rawspeed-pin"
-# recipe= changes whenever the build flags below change, so a local re-run
-# rebuilds even though the ref did not move.
-RAWSPEED_WANT="rawspeed=${RAWSPEED_REF} recipe=1"
+RAWSPEED_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${FETCH_PY_DIGEST} flags=$(flags_digest "${RAWSPEED_CMAKE_FLAGS[@]}" "$(RAWSPEED_REF='' rawspeed_config_cmake)")"
+RAWSPEED_WANT="rawspeed=${RAWSPEED_REF} ${RAWSPEED_RECIPE}"
 
 LENSFUN_PREFIX="${ASSETS_DIR}/lensfun"
 LENSFUN_STAMP="${LENSFUN_PREFIX}/.natron-lensfun-pin"
-LENSFUN_WANT="lensfun=${LENSFUN_REF} recipe=1"
+LENSFUN_RECIPE="recipe=${ASSET_RECIPE_VERSION} image=${DEV_IMAGE_TAG} fetch=${FETCH_PY_DIGEST} flags=$(flags_digest "${LENSFUN_CMAKE_FLAGS[@]}" "$(LENSFUN_REF='' lensfun_config_cmake)")"
+LENSFUN_WANT="lensfun=${LENSFUN_REF} ${LENSFUN_RECIPE}"
 
 ONNXRUNTIME_PREFIX="${ASSETS_DIR}/onnxruntime"
 ONNXRUNTIME_STAMP="${ONNXRUNTIME_PREFIX}/.natron-onnxruntime-pin"
-ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256}"
+ONNXRUNTIME_RECIPE="recipe=${ASSET_RECIPE_VERSION} fetch=${FETCH_PY_DIGEST}"
+ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256} ${ONNXRUNTIME_RECIPE}"
+
+if [[ "${PRINT_RECIPE_KEY}" -eq 1 ]]; then
+    flags_digest "${PLUGINS_RECIPE}" "${RAWSPEED_RECIPE}" "${LENSFUN_RECIPE}" "${ONNXRUNTIME_RECIPE}"
+    exit 0
+fi
 
 if [[ "${CHECK_PINS}" -eq 1 ]]; then
     pins_ok=1
@@ -351,6 +536,41 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
     exit 1
 fi
 
+if [[ "${WRITE_STAMPS_ONLY}" -eq 1 ]]; then
+    mkdir -p "${PLUGINS_TARGET}" "${RAWSPEED_PREFIX}" "${LENSFUN_PREFIX}" "${ONNXRUNTIME_PREFIX}"
+    echo "${PLUGINS_WANT}" > "${PLUGINS_STAMP}"
+    echo "${RAWSPEED_WANT}" > "${RAWSPEED_STAMP}"
+    echo "${LENSFUN_WANT}" > "${LENSFUN_STAMP}"
+    echo "${ONNXRUNTIME_WANT}" > "${ONNXRUNTIME_STAMP}"
+    exit 0
+fi
+
+# Removes a managed asset directory whose stamp is missing or differs from the
+# stamp this script would write now, so a partially restored cache never keeps
+# an output the rebuild below would only half replace.
+prune_stale_asset() {
+    local dir="$1" stamp="$2" want="$3"
+    if [ -d "${dir}" ] && { [ ! -f "${stamp}" ] || [ "$(cat "${stamp}")" != "${want}" ]; }; then
+        echo "[prune] removing stale ${dir} (stamp: $(cat "${stamp}" 2>/dev/null || echo "<none>"))"
+        rm -rf "${dir:?}"
+        return 0
+    fi
+    return 1
+}
+
+# Only this script's own outputs; plugin-src/ and anything else under the
+# assets directory is left alone. CImg/ holds just the header the plugin build
+# keeps, so it goes with the plugin bundles.
+if prune_stale_asset "${PLUGINS_TARGET}" "${PLUGINS_STAMP}" "${PLUGINS_WANT}"; then
+    if [ -d "${ASSETS_DIR}/CImg" ]; then
+        echo "[prune] removing ${ASSETS_DIR}/CImg with the plugin bundles"
+        rm -rf "${ASSETS_DIR:?}/CImg"
+    fi
+fi
+prune_stale_asset "${RAWSPEED_PREFIX}" "${RAWSPEED_STAMP}" "${RAWSPEED_WANT}" || true
+prune_stale_asset "${LENSFUN_PREFIX}" "${LENSFUN_STAMP}" "${LENSFUN_WANT}" || true
+prune_stale_asset "${ONNXRUNTIME_PREFIX}" "${ONNXRUNTIME_STAMP}" "${ONNXRUNTIME_WANT}" || true
+
 # Defined unconditionally (not just in the build branch below) so both the
 # "already built -- skipping" and the "building..." paths can probe these
 # bundles with verify_plugin_loads afterwards.
@@ -376,6 +596,9 @@ else
     echo "[Plugins]   ${PLUGINS_WANT}"
 
     mkdir -p "${PLUGINS_SRC_DIR}"
+    if [ ! -f "${DEPS_PREFIX_STAMP}" ] || [ "$(cat "${DEPS_PREFIX_STAMP}")" != "${DEPS_WANT}" ]; then
+        rm -rf "${DEPS_PREFIX:?}" "${SEEXPR_PREFIX:?}"
+    fi
 
     fetch_pin openfx-io "${PLUGINS_SRC_DIR}/openfx-io"
     fetch_pin SeExpr "${PLUGINS_SRC_DIR}/SeExpr"
@@ -393,7 +616,7 @@ else
         echo "[Plugins] building lcms2..."
         (
             cd "${PLUGINS_SRC_DIR}/Little-CMS"
-            ./configure --prefix="${DEPS_PREFIX}" --disable-static > /dev/null
+            ./configure --prefix="${DEPS_PREFIX}" "${LCMS2_CONFIGURE_FLAGS[@]}" > /dev/null
             make -j "$(nproc)" > /dev/null
             make install > /dev/null
         )
@@ -409,16 +632,7 @@ else
         LIBZIP_BUILD="${PLUGINS_SRC_DIR}/libzip/build"
         rm -rf "${LIBZIP_BUILD}"
         cmake -S "${PLUGINS_SRC_DIR}/libzip" -B "${LIBZIP_BUILD}" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="${DEPS_PREFIX}" \
-            -DCMAKE_INSTALL_LIBDIR=lib \
-            -DBUILD_TOOLS=OFF \
-            -DBUILD_REGRESS=OFF \
-            -DBUILD_EXAMPLES=OFF \
-            -DBUILD_DOC=OFF \
-            -DENABLE_BZIP2=OFF \
-            -DENABLE_LZMA=OFF \
-            -DENABLE_ZSTD=OFF \
+            -DCMAKE_INSTALL_PREFIX="${DEPS_PREFIX}" "${LIBZIP_CMAKE_FLAGS[@]}" \
             > /dev/null
         cmake --build "${LIBZIP_BUILD}" -j "$(nproc)" > /dev/null
         cmake --install "${LIBZIP_BUILD}" > /dev/null
@@ -446,21 +660,8 @@ else
         (
             cd "${PLUGINS_SRC_DIR}/ImageMagick"
             env PKG_CONFIG_PATH="${DEPS_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" \
-                CFLAGS="-DMAGICKCORE_EXCLUDE_DEPRECATED=1" \
-                CXXFLAGS="-DMAGICKCORE_EXCLUDE_DEPRECATED=1" \
-                CPPFLAGS="-I/usr/local/include/freetype2" \
-                LDFLAGS="-L/usr/local/lib -Wl,-rpath,/usr/local/lib" \
-                ./configure --prefix="${DEPS_PREFIX}" \
-                --with-magick-plus-plus=yes --with-quantum-depth=32 --enable-hdri \
-                --disable-static --enable-shared --without-modules \
-                --enable-zero-configuration --without-x \
-                --with-lcms --with-png --with-zlib --with-freetype --with-fontconfig \
-                --with-libheif --without-jxl \
-                --without-dps --without-djvu --without-fftw --without-fpx \
-                --without-gslib --without-gvc --without-jbig --without-jpeg \
-                --without-openjp2 --without-lqr --without-lzma --without-openexr \
-                --without-pango --without-rsvg --without-tiff --without-webp \
-                --without-xml --without-bzlib \
+                "${IMAGEMAGICK_BUILD_ENV[@]}" \
+                ./configure --prefix="${DEPS_PREFIX}" "${IMAGEMAGICK_CONFIGURE_FLAGS[@]}" \
                 > /dev/null
             make -j "$(nproc)" > /dev/null
             make install > /dev/null
@@ -478,22 +679,16 @@ else
     # relocations. CMAKE_POLICY_VERSION_MINIMUM is needed because both
     # projects declare cmake_minimum_required(VERSION 3.1) and the image
     # ships CMake 4.x, which refuses <3.5 compatibility outright.
-    SEEXPR_PREFIX="${PLUGINS_SRC_DIR}/SeExpr-install"
     if [ ! -f "${SEEXPR_PREFIX}/lib/libSeExpr.a" ]; then
         echo "[Plugins] building SeExpr (static)..."
-        sed -i -e "/SeExprEditor/d" -e "/demos/d" -e "/tests/d" -e "/doc/d" \
-            "${PLUGINS_SRC_DIR}/SeExpr/CMakeLists.txt"
+        sed -i "${SEEXPR_CMAKELISTS_SED[@]}" "${PLUGINS_SRC_DIR}/SeExpr/CMakeLists.txt"
         cmake -S "${PLUGINS_SRC_DIR}/SeExpr" -B "${PLUGINS_SRC_DIR}/SeExpr/build" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX="${SEEXPR_PREFIX}" \
-            -DCMAKE_INSTALL_LIBDIR=lib \
-            -DCMAKE_CXX_STANDARD=11 \
-            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_INSTALL_PREFIX="${SEEXPR_PREFIX}" "${SEEXPR_CMAKE_FLAGS[@]}" \
             > /dev/null
         cmake --build "${PLUGINS_SRC_DIR}/SeExpr/build" -j "$(nproc)" > /dev/null
         cmake --install "${PLUGINS_SRC_DIR}/SeExpr/build" > /dev/null
     fi
+    echo "${DEPS_WANT}" > "${DEPS_PREFIX_STAMP}"
 
     # --- openfx-io ---------------------------------------------------------
     # SEEXPR2_LIBRARY/SEEXPR2_INCLUDE_DIR tell FindSeExpr2.cmake where our
@@ -508,11 +703,9 @@ else
     IO_BUILD="${PLUGINS_SRC_DIR}/openfx-io/build"
     rm -rf "${IO_BUILD}"
     cmake -S "${PLUGINS_SRC_DIR}/openfx-io" -B "${IO_BUILD}" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH=/usr/local \
+        "${PLUGINS_CMAKE_FLAGS[@]}" \
         -DSEEXPR2_LIBRARY="${SEEXPR_PREFIX}/lib/libSeExpr.a" \
-        -DSEEXPR2_INCLUDE_DIR="${SEEXPR_PREFIX}/include" \
-        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        -DSEEXPR2_INCLUDE_DIR="${SEEXPR_PREFIX}/include"
     cmake --build "${IO_BUILD}" -j "$(nproc)"
 
     # --- openfx-misc ---------------------------------------------------------
@@ -547,9 +740,7 @@ else
 
     rm -rf "${MISC_BUILD}"
     cmake -S "${MISC_SRC}" -B "${MISC_BUILD}" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH=/usr/local \
-        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        "${PLUGINS_CMAKE_FLAGS[@]}"
     cmake --build "${MISC_BUILD}" -j "$(nproc)"
 
     # --- openfx-arena ---------------------------------------------------------
@@ -571,9 +762,7 @@ else
     rm -rf "${ARENA_BUILD}"
     env PKG_CONFIG_PATH="${DEPS_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" \
         cmake -S "${ARENA_SRC}" -B "${ARENA_BUILD}" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH=/usr/local \
-        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        "${PLUGINS_CMAKE_FLAGS[@]}"
     cmake --build "${ARENA_BUILD}" -j "$(nproc)"
 
     # All three projects' install targets already emit the OFX bundle layout
@@ -683,10 +872,6 @@ fi
 RAWSPEED_LIB="${RAWSPEED_PREFIX}/lib/librawspeed.a"
 RAWSPEED_CAMERAS_XML="${RAWSPEED_PREFIX}/share/rawspeed/cameras.xml"
 RAWSPEED_CONFIG="${RAWSPEED_PREFIX}/lib/cmake/rawspeed/rawspeedConfig.cmake"
-RAWSPEED_DEP_INCLUDE_DIR="/usr/local/include"
-RAWSPEED_DEP_PUGIXML="/usr/local/lib/libpugixml.so"
-RAWSPEED_DEP_JPEG="/usr/local/lib/libjpeg.so"
-RAWSPEED_DEP_ZLIB="/usr/local/lib/libz.so"
 
 echo "[darktable] raw nodes are ported from ${DARKTABLE_REPO} at ${DARKTABLE_REF}"
 echo "[darktable] master-only modules are ported from ${DARKTABLE_REPO} at ${DARKTABLE_MASTER_REF}"
@@ -715,31 +900,7 @@ else
     fetch_pin rawspeed "${RAWSPEED_SRC}"
 
     rm -rf "${RAWSPEED_BUILD}"
-    cmake -S "${RAWSPEED_SRC}" -B "${RAWSPEED_BUILD}" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH=/usr/local \
-        -DCMAKE_INSTALL_DATAROOTDIR=share \
-        -DBINARY_PACKAGE_BUILD=ON \
-        -DRAWSPEED_ENABLE_WERROR=OFF \
-        -DRAWSPEED_ENABLE_DEBUG_INFO=OFF \
-        -DWITH_OPENMP=OFF \
-        -DWITH_PUGIXML=ON \
-        -DUSE_BUNDLED_PUGIXML=OFF \
-        -DWITH_JPEG=ON \
-        -DWITH_ZLIB=ON \
-        -DUSE_BUNDLED_ZLIB=OFF \
-        -DUSE_XMLLINT=OFF \
-        -DBUILD_TESTING=OFF \
-        -DBUILD_TOOLS=OFF \
-        -DBUILD_BENCHMARKING=OFF \
-        -DBUILD_FUZZERS=OFF \
-        -DBUILD_DOCS=OFF \
-        -DPugixml_INCLUDE_DIR="${RAWSPEED_DEP_INCLUDE_DIR}" \
-        -DPugixml_LIBRARY="${RAWSPEED_DEP_PUGIXML}" \
-        -DJPEG_INCLUDE_DIR="${RAWSPEED_DEP_INCLUDE_DIR}" \
-        -DJPEG_LIBRARY="${RAWSPEED_DEP_JPEG}" \
-        -DZLIB_INCLUDE_DIR="${RAWSPEED_DEP_INCLUDE_DIR}" \
-        -DZLIB_LIBRARY="${RAWSPEED_DEP_ZLIB}" \
+    cmake -S "${RAWSPEED_SRC}" -B "${RAWSPEED_BUILD}" "${RAWSPEED_CMAKE_FLAGS[@]}" \
         > /dev/null
     cmake --build "${RAWSPEED_BUILD}" --target rawspeed -j "$(nproc)"
 
@@ -766,21 +927,7 @@ else
         exit 1
     fi
 
-    cat > "${RAWSPEED_STAGE}/lib/cmake/rawspeed/rawspeedConfig.cmake" <<CONFIG
-# Generated by tools/ci/local/fetch-assets.sh. Do not edit.
-get_filename_component(_rawspeed_prefix "\${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-set(rawspeed_REF "${RAWSPEED_REF}")
-set(rawspeed_CAMERAS_XML "\${_rawspeed_prefix}/share/rawspeed/cameras.xml")
-if(NOT TARGET rawspeed::rawspeed)
-    add_library(rawspeed::rawspeed STATIC IMPORTED)
-    set_target_properties(rawspeed::rawspeed PROPERTIES
-        IMPORTED_LOCATION "\${_rawspeed_prefix}/lib/librawspeed.a"
-        INTERFACE_INCLUDE_DIRECTORIES "\${_rawspeed_prefix}/include/rawspeed"
-        INTERFACE_COMPILE_FEATURES cxx_std_20
-        INTERFACE_LINK_LIBRARIES "${RAWSPEED_DEP_PUGIXML};${RAWSPEED_DEP_JPEG};${RAWSPEED_DEP_ZLIB}")
-endif()
-unset(_rawspeed_prefix)
-CONFIG
+    rawspeed_config_cmake > "${RAWSPEED_STAGE}/lib/cmake/rawspeed/rawspeedConfig.cmake"
 
     echo "${RAWSPEED_WANT}" > "${RAWSPEED_STAGE}/.natron-rawspeed-pin"
     rm -rf "${RAWSPEED_PREFIX}"
@@ -815,7 +962,6 @@ LENSFUN_LIB="${LENSFUN_PREFIX}/lib/liblensfun.a"
 LENSFUN_HEADER="${LENSFUN_PREFIX}/include/lensfun/lensfun.h"
 LENSFUN_DB_DIR="${LENSFUN_PREFIX}/share/lensfun/version_2"
 LENSFUN_CONFIG="${LENSFUN_PREFIX}/lib/cmake/lensfun/lensfunConfig.cmake"
-LENSFUN_DEP_GLIB="/usr/lib64/libglib-2.0.so"
 
 if [ -f "${LENSFUN_STAMP}" ] && [ "$(cat "${LENSFUN_STAMP}")" = "${LENSFUN_WANT}" ] \
     && [ -f "${LENSFUN_LIB}" ] && [ -f "${LENSFUN_HEADER}" ] && [ -d "${LENSFUN_DB_DIR}" ] && [ -f "${LENSFUN_CONFIG}" ]; then
@@ -837,17 +983,7 @@ else
     fetch_pin lensfun "${LENSFUN_SRC}"
 
     rm -rf "${LENSFUN_BUILD}"
-    cmake -S "${LENSFUN_SRC}" -B "${LENSFUN_BUILD}" \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_LIBDIR=lib \
-        -DCMAKE_INSTALL_DATAROOTDIR=share \
-        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-        -DBUILD_STATIC=ON \
-        -DBUILD_TESTS=OFF \
-        -DBUILD_LENSTOOL=OFF \
-        -DBUILD_DOC=OFF \
-        -DINSTALL_PYTHON_MODULE=OFF \
-        -DINSTALL_HELPER_SCRIPTS=OFF \
+    cmake -S "${LENSFUN_SRC}" -B "${LENSFUN_BUILD}" "${LENSFUN_CMAKE_FLAGS[@]}" \
         > /dev/null
     cmake --build "${LENSFUN_BUILD}" --target lensfun -j "$(nproc)"
 
@@ -865,21 +1001,7 @@ else
     fi
     mkdir -p "${LENSFUN_STAGE}/lib/cmake/lensfun"
 
-    cat > "${LENSFUN_STAGE}/lib/cmake/lensfun/lensfunConfig.cmake" <<CONFIG
-# Generated by tools/ci/local/fetch-assets.sh. Do not edit.
-get_filename_component(_lensfun_prefix "\${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-set(lensfun_REF "${LENSFUN_REF}")
-set(lensfun_DATABASE_DIR "\${_lensfun_prefix}/share/lensfun/version_2")
-if(NOT TARGET lensfun::lensfun)
-    add_library(lensfun::lensfun STATIC IMPORTED)
-    set_target_properties(lensfun::lensfun PROPERTIES
-        IMPORTED_LOCATION "\${_lensfun_prefix}/lib/liblensfun.a"
-        INTERFACE_INCLUDE_DIRECTORIES "\${_lensfun_prefix}/include/lensfun"
-        INTERFACE_COMPILE_DEFINITIONS CONF_LENSFUN_STATIC
-        INTERFACE_LINK_LIBRARIES "${LENSFUN_DEP_GLIB}")
-endif()
-unset(_lensfun_prefix)
-CONFIG
+    lensfun_config_cmake > "${LENSFUN_STAGE}/lib/cmake/lensfun/lensfunConfig.cmake"
 
     echo "${LENSFUN_WANT}" > "${LENSFUN_STAGE}/.natron-lensfun-pin"
     rm -rf "${LENSFUN_PREFIX}"

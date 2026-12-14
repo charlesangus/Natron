@@ -161,3 +161,19 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
 - 2026-12-14 (user): **keep the one-sample stroke lag.** The live stroke lays only its settled part, because the curve's last segment depends on the next pen sample. So every move's dabs show up with the following sample: ~16 ms with the bench's 60 Hz mouse, ~5 ms with a 200 Hz tablet. That is most of a stroke's first-move notice delay (23 ms against 6 ms) in the bench. It stays as it is. Rejected alternatives: laying the end provisionally, changing the curve, and undo-and-re-lay (which needs a VRAM copy).
 - 2026-12-14 — GPU playback diagnosis (RTX 3060, cloud-gpu-20261214T181304Z). The main thread waited 0 ms during playback. A render-thread job blocks on the stage lock while the next edit's sync holds it exclusively (~35-40 ms). Fences are only tended between jobs, and a pending job holds composes, so each frame is noticed ~40 ms late. An opus implementer is on it.
 - 2026-12-14 — Bench 13 (86c5e202ff, cloud-gpu-20261214T191905Z): all 10 brushes ran. Move p95 is 36-54 ms; pen-up p95 is 40-47 ms, all within target; pen-down is unchanged from bench 11. fbbae4bc55 fixes a timing-dependent double count of `gpuDabStrokes`: counts are now kept per node, so replays and dropped paint states no longer count a stroke again. Its targeted ctest passes 10 of 10. m600 playback on the same GPU regressed with the present thread: the pre-present build d3cbd8f0a9 averages 45.1 ms per frame with 1 skip (cloud-gpu-20261214T193544Z), against 56.4 ms with 6 skips now. Main-thread lock waits are 0. Composes run ~40 ms after the edit even when the fence is seen early, so the cause is main-thread ordering rather than the render thread. An opus implementer is on it.
+- 2026-12-14 — Native-window cascade fixed (d6a0623309, adec3cfeb0). The group list's `WA_NativeWindow` had made every ancestor and sibling up to `Natron::Gui` native, so each playback tick cost two vsync'd main-window flushes of ~37 ms. Native windows now stay inside a native overlay host in the 3D view: `Natron::Gui`, `natronSceneOverlayHost`, `natronScenePresent`. The wrappers skip the stylesheet background so the view's grabs aren't covered, and they track the mouse so hover still reaches the view. Gate 49392396971: ctest 1378/1379, the one failure a MoonRay refine `engineLost` filed to the inbox. GUI failures were only m709 float timing (113 ms against 100 ms, filed), the m600 llvmpipe rate (49 ms) and the scene_viewer_budget hysteresis that main has fixed. Bench 16 on an RTX 3060 (cloud-gpu-20261214T214526Z):
+  - **m600 GPU playback:** mean 41.6 ms with no skips, against 45.1 ms with 1 skip before the present thread.
+  - **Per brush, p95 pen-down / move / pen-up (ms):**
+
+    | Brush | Pen-down | Move | Pen-up |
+    |---|---|---|---|
+    | Solid | 26 | 36 | 42 |
+    | Eraser | 37 | 41 | 41 |
+    | Dodge | 31 | 38 | 40 |
+    | Burn | 29 | 39 | 43 |
+    | Reveal | 32 | 40 | 38 |
+    | RevealBase | 68 | 55 | 44 |
+    | Clone | 41 | 52 | 42 |
+    | ClonePaint | 30 | 46 | 51 |
+    | Blur | 34 | 47 | 47 |
+    | Smear | 88 | 46 | 43 |

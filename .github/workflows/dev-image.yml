@@ -24,6 +24,11 @@ on:
         required: false
         type: boolean
         default: false
+      mirror_base_image:
+        description: 'Only copy the ASWF base image to ghcr.io and print its digest; builds nothing'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +36,7 @@ permissions:
 jobs:
   image:
     name: Build or reuse
+    if: ${{ !inputs.mirror_base_image }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -125,3 +131,34 @@ jobs:
           docker pull "$IMAGE"
           docker tag "$IMAGE" "${IMAGE%:*}:latest"
           docker push "${IMAGE%:*}:latest"
+
+  # A registry-to-registry copy: the multi-GB base never touches the runner.
+  mirror-base-image:
+    name: Mirror base image
+    if: ${{ inputs.mirror_base_image }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      contents: read
+    env:
+      SOURCE: docker.io/aswf/ci-vfxall:2027-clang21.1
+      TARGET: ghcr.io/charlesangus/ci-vfxall:2027-clang21.1
+
+    steps:
+      - name: Log in to ghcr.io
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copy
+        run: docker buildx imagetools create -t "$TARGET" "$SOURCE"
+
+      - name: Report digest
+        run: |
+          digest=$(docker buildx imagetools inspect "$TARGET" --format '{{json .Manifest}}' | jq -r .digest)
+          case "$digest" in
+            sha256:*) ;;
+            *) echo "no digest for $TARGET: '$digest'" >&2; exit 1 ;;
+          esac
+          echo "BASE_IMAGE_DIGEST=$digest"
+          echo "BASE_IMAGE_DIGEST=$digest" >> "$GITHUB_STEP_SUMMARY"

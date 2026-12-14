@@ -21,7 +21,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 548.1: Setups and checkpoints
 
-- [ ] M548.P1.T1 — Quick Setups menu actions
+- [x] M548.P1.T1 — Quick Setups menu actions
   - files: `Engine/Nodes/Pyro/PyroQuickSetups.{h,cpp}`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroQuickSetups_Test.cpp`
   - approach: Each menu entry builds its nodes through the node-creation API used by Make I-Node (one undo macro), positions them beside the solver and sets the knobs the setup needs (for example Initialize Explosion: flame source, expansion, temperature emission). Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: `PyroQuickSetups_Test`: each entry creates the expected node types and connections; one undo removes them all.
@@ -60,3 +60,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Decisions
 - 2026-12-14: Audit (P2.T1) found 9 PyroSolver advection controls never wired (engine struct `PyroAdvectSettings` already exists; gap dates from M541 - Pyro Advection And Pressure) and 7 PyroBakeVolume Quick Setups entries missing. Both are knob wiring, not new solver features, so they stay in M548 as P1.T4 and P1.T3. Dropped controls (Height Field, Feedback Scale, IOP Iterations, Convert to VDB) already carry recorded reasons. Table: `.local/tmp/m548/audit.md` (PR body only).
+- 2026-12-14: P1.T1 choices: Sharpen Volume adds a PyroPostProcess after the solver and sets solver Sharpening to 1 (PyroPostProcess has no sharpen control); Initialize Smoke sources density only with Create Flame Field off; Create Render Stage reuses an existing bake node, feeds GeoToUSD + USDMerge (key distant light, dome fill, camera) into USDRender; existing solver inputs are kept behind a GeoMerge. No GUI entry point for the no-solver case yet (core path only).

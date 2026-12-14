@@ -60,6 +60,26 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
   - verify: parity cases for Smear (Build Up on and off, over an occlusion edge) pass within the Solid tolerance. A 100-dab smear's GPU time per dab is recorded in Decisions.
   - size: L
 
+## Phase 845.4: Present off the main thread
+
+- [ ] M845.P4.T1 — Present window and thread, scene image only
+  - files: `Gui/SceneViewport.{h,cpp}`, new `Gui/ScenePresentWindow.{h,cpp}`, `Gui/ScenePresentPacer.h`, `Gui/ViewerTab.cpp` (embedding), Gui sources list, `Tests/ScenePresentPacer_Test.cpp`
+  - approach: `SceneViewport` becomes a plain `QWidget` shell holding a `ScenePresentWindow` (`QWindow`, `OpenGLSurface`) through `createWindowContainer`; a present thread owns a context in the render context's share group, waits for "ready", `glWaitSync`s the render fence, blits the shown target, swaps (the vsync block lands there) and posts "swapped" to the GUI thread in place of `frameSwapped`. Render thread unchanged. Expose/hide gate presenting; resize hands the size over; docking keeps the window and context. Requires `supportsThreadedOpenGL()` (already gated).
+  - verify: pacer handoff gtests (ready → presented → swapped ordering, hidden means no present, resize); `m430_viewer_2d_3d_switch.py`, `m172_gl_context_loss.py` and the paint GUI scripts pass.
+  - size: L
+
+- [ ] M845.P4.T2 — Overlay layer, grab path and child widgets
+  - files: `Gui/SceneViewport.cpp` (QPainter overlays ~20744-20898, `SceneStaleCueOverlay` ~11827), `Gui/ScenePresentWindow.{h,cpp}`, `Gui/GeoGroupList.cpp`
+  - approach: everything `paintGL` painted with QPainter plus the translucent stale-cue edges go into one ARGB image painted on change on the main thread and uploaded (dirty rects) for the present thread to blend; `GeoGroupList` becomes a native window raised above the container; `QWidget::grab()` on the shell returns a blocking readback of the last presented frame plus overlay.
+  - verify: `m845_paint_visible.py` (screen grab and `v.grab()`), stale-cue and group-list scripts, Xvfb screenshots shared with the user.
+  - size: L
+
+- [ ] M845.P4.T3 — Input, focus, tablet and multiple viewers
+  - files: `Gui/SceneViewport.cpp`, `Gui/ScenePresentWindow.{h,cpp}`
+  - approach: child window `WindowDoesNotAcceptFocus` + `WindowTransparentForInput`, with event forwarding to the shell as the fallback if X11 pointer/tablet events don't pass through; shortcuts with the view focused, cursor shapes, two viewers, tab switching.
+  - verify: brush/tablet GUI scripts (`m224_brush_strokes.py`, `m767_tablet_clone_source.py`), a two-viewer and tab-switch check, shortcut check with the view focused.
+  - size: L
+
 ## Phase 845.3: Measure
 
 - [ ] M845.P3.T1 — Per-brush GPU-VM bench

@@ -20427,6 +20427,14 @@ SceneViewport::ensureView()
     container->setFocusPolicy(Qt::NoFocus);
     // The view takes the input: the window is transparent to it, and the container passes it on.
     container->setAttribute(Qt::WA_TransparentForMouseEvents);
+    // A native sibling over the view (the group list, the pattern field) or a scroll area above it
+    // (a floating pane) makes the container native, and then its own window gets the pointer:
+    // without tracking, Qt drops the hover moves there instead of passing them up to the view.
+    container->setMouseTracking(true);
+    // Drops are for the widgets around the view; the container would hand them to the window,
+    // which takes none.
+    container->setAcceptDrops(false);
+    window->setInputSink([this](QEvent* e) { forwardPresentInput(e); });
     imp->presentContainer = container;
     layout()->addWidget(container);
     {
@@ -20449,6 +20457,83 @@ SceneViewport::ensureView()
         }
     }
     initializeView();
+}
+
+void
+SceneViewport::forwardPresentInput(QEvent* e)
+{
+    // How many reached the window, which a GUI test expects to stay zero.
+    setProperty("natronScenePresentWindowInput", property("natronScenePresentWindowInput").toInt() + 1);
+    QWidget* container = _imp->presentContainer;
+    if (!container) {
+        e->ignore();
+
+        return;
+    }
+    const auto toView = [this, container](const QPointF& p) { return container->mapTo(this, p); };
+    const auto toWindow = [this](const QPointF& p) { return mapTo(window(), p); };
+    switch (e->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseMove: {
+        const QMouseEvent* m = static_cast<const QMouseEvent*>(e);
+        const QPointF at = toView(m->position());
+        QMouseEvent forwarded(m->type(), at, toWindow(at), m->globalPosition(), m->button(), m->buttons(), m->modifiers(), m->pointingDevice());
+        forwarded.setTimestamp(m->timestamp());
+        // Sent rather than posted by the window system, the press would not move the focus.
+        if ((e->type() == QEvent::MouseButtonPress) && (focusPolicy() & Qt::ClickFocus) && !hasFocus()) {
+            setFocus(Qt::MouseFocusReason);
+        }
+        QCoreApplication::sendEvent(this, &forwarded);
+        e->setAccepted(forwarded.isAccepted());
+        break;
+    }
+    case QEvent::Wheel: {
+        const QWheelEvent* w = static_cast<const QWheelEvent*>(e);
+        const QPointF at = toView(w->position());
+        QWheelEvent forwarded(at, w->globalPosition(), w->pixelDelta(), w->angleDelta(), w->buttons(), w->modifiers(), w->phase(), w->inverted(), Qt::MouseEventNotSynthesized, w->pointingDevice());
+        forwarded.setTimestamp(w->timestamp());
+        QCoreApplication::sendEvent(this, &forwarded);
+        e->setAccepted(forwarded.isAccepted());
+        break;
+    }
+    case QEvent::TabletPress:
+    case QEvent::TabletMove:
+    case QEvent::TabletRelease: {
+        const QTabletEvent* t = static_cast<const QTabletEvent*>(e);
+        QTabletEvent forwarded(t->type(), t->pointingDevice(), toView(t->position()), t->globalPosition(), t->pressure(), float(t->xTilt()), float(t->yTilt()), float(t->tangentialPressure()), t->rotation(),
+                               float(t->z()), t->modifiers(), t->button(), t->buttons());
+        forwarded.setTimestamp(t->timestamp());
+        // Left unaccepted, it comes back as a mouse event, as from the window system.
+        forwarded.setAccepted(false);
+        QCoreApplication::sendEvent(this, &forwarded);
+        e->setAccepted(forwarded.isAccepted());
+        break;
+    }
+    case QEvent::Enter: {
+        const QEnterEvent* enter = static_cast<const QEnterEvent*>(e);
+        const QPointF at = toView(enter->position());
+        QEnterEvent forwarded(at, toWindow(at), enter->globalPosition(), enter->pointingDevice());
+        QCoreApplication::sendEvent(this, &forwarded);
+        break;
+    }
+    case QEvent::Leave: {
+        QEvent forwarded(QEvent::Leave);
+        QCoreApplication::sendEvent(this, &forwarded);
+        break;
+    }
+    case QEvent::ContextMenu: {
+        const QContextMenuEvent* menu = static_cast<const QContextMenuEvent*>(e);
+        QContextMenuEvent forwarded(menu->reason(), toView(QPointF(menu->pos())).toPoint(), menu->globalPos(), menu->modifiers());
+        QCoreApplication::sendEvent(this, &forwarded);
+        e->setAccepted(forwarded.isAccepted());
+        break;
+    }
+    default:
+        e->ignore();
+        break;
+    }
 }
 
 void
@@ -20664,6 +20749,8 @@ SceneViewport::onFrameSwapped(quint64 serial,
     Implementation* imp = _imp.get();
     using Clock = Implementation::StrokeTiming::Clock;
     imp->swappedSerial = std::max<std::uint64_t>(imp->swappedSerial, serial);
+    // Frames the window has shown, for GUI tests: a hidden view shows none, one shown again does.
+    setProperty("natronSceneSwappedFrames", QVariant::fromValue<qulonglong>(property("natronSceneSwappedFrames").toULongLong() + 1));
     if (imp->swappedSerial >= imp->composeSerial) {
         imp->swapWait->stop();
     }

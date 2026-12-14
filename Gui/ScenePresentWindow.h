@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include <QtGui/QImage>
@@ -94,6 +95,11 @@ public:
     bool isPresentable() const;
 
     bool presentsOnItsThread() const;
+
+    // Main thread: takes the pointer, wheel, tablet, crossing and context menu events that reach
+    // the window. The window is transparent to input, so none should; sink sets the event's
+    // acceptance.
+    void setInputSink(std::function<void(QEvent*)> sink);
 
     // Main thread, composer current: joins the presenting thread and releases every fence. Nothing
     // is presented after.

@@ -2338,6 +2338,8 @@ private:
     // pixel ratio; null without one.
     QImage readComposed();
     void onFrameSwapped(quint64 serial, qint64 swappedAtNs);
+    // Delivers to the view an input event that reached the present window, mapped to the view.
+    void forwardPresentInput(QEvent* e);
 
     // Walks on with the kind-scoped draw state edit under way; returns its status line.
     QString stepScopedDraw();

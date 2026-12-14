@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <chrono>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "Global/GLIncludes.h" //!<must be included before QOpenGLContext because of gl.h
@@ -306,6 +307,7 @@ struct ScenePresentWindow::Implementation {
     GLuint inlineReadFbo = 0;
     // The overlay's texture in the composer, when presenting inline.
     OverlayLayer inlineOverlay;
+    std::function<void(QEvent*)> inputSink;
 };
 
 ScenePresentWindow::ScenePresentWindow(QOpenGLContext* composer)
@@ -346,6 +348,12 @@ ScenePresentWindow::presentAgain(std::uint64_t serial)
     }
 
     return _imp->handoff.presentAgain(serial);
+}
+
+void
+ScenePresentWindow::setInputSink(std::function<void(QEvent*)> sink)
+{
+    _imp->inputSink = std::move(sink);
 }
 
 void
@@ -600,6 +608,27 @@ ScenePresentWindow::exposeEvent(QExposeEvent* e)
 bool
 ScenePresentWindow::event(QEvent* e)
 {
+    switch (e->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseMove:
+    case QEvent::Wheel:
+    case QEvent::TabletPress:
+    case QEvent::TabletMove:
+    case QEvent::TabletRelease:
+    case QEvent::Enter:
+    case QEvent::Leave:
+    case QEvent::ContextMenu:
+        if (_imp->inputSink) {
+            _imp->inputSink(e);
+
+            return true;
+        }
+        break;
+    default:
+        break;
+    }
     if ((e->type() == QEvent::PlatformSurface) && (static_cast<QPlatformSurfaceEvent*>(e)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)) {
         // The presenting context is current on the surface; the next exposure starts it again.
         _imp->handoff.setPresentable(false);

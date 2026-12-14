@@ -2508,6 +2508,14 @@ PyroSolver::onKnobsLoaded()
     refreshEnabledKnobs();
 }
 
+// A new node loads no knobs, so its enabled states come from the defaults here.
+void
+PyroSolver::onEffectCreated(bool /*mayCreateFileDialog*/,
+                            const CreateNodeArgs& /*args*/)
+{
+    refreshEnabledKnobs();
+}
+
 bool
 PyroSolver::knobChanged(KnobI* k,
                         ValueChangedReasonEnum reason,

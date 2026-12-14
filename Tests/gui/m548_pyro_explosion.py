@@ -100,17 +100,18 @@ try:
     def same(a, b):
         return a is not None and b is not None and a.getScriptName() == b.getScriptName()
 
-    def option_index(knob, wanted):
+    def option_index(knob, wanted_id):
+        """getOptions() returns the option ids, not the labels the menu shows."""
         for i, option in enumerate(knob.getOptions()):
-            if str(option).lower() == wanted.lower():
+            if str(option) == wanted_id:
                 return i
         return None
 
-    def run_quick_setup(knob, label):
-        index = option_index(knob, label)
-        require(index is not None, "Quick Setups lists %r (%r)" % (label, [str(o) for o in knob.getOptions()]))
+    def run_quick_setup(knob, option_id):
+        index = option_index(knob, option_id)
+        require(index is not None, "Quick Setups lists %r (%r)" % (option_id, [str(o) for o in knob.getOptions()]))
         knob.setValue(index)
-        check(knob.getValue() == 0, "Quick Setups returns to None after %r" % label)
+        check(knob.getValue() == 0, "Quick Setups returns to None after %r" % option_id)
 
     app.getProjectParam("frameRange").set(1, LAST_FRAME)
     app.addFormat("m548Explosion %dx%d" % (FORMAT_W, FORMAT_H))
@@ -124,8 +125,8 @@ try:
     param(solver, "useGpu").setValue(USE_GPU_OFF)
     quick = param(solver, "quickSetups")
 
-    run_quick_setup(quick, "Initialize Explosion")
-    run_quick_setup(quick, "Create Render Stage")
+    run_quick_setup(quick, "initializeExplosion")
+    run_quick_setup(quick, "createRenderStage")
 
     sources = nodes_of("PyroSource")
     rasterizers = nodes_of("VolumeRasterizeAttributes")
@@ -175,7 +176,7 @@ try:
         yield ("sleep", 100)
 
         section("cache")
-        run_quick_setup(quick, "Cache Simulation")
+        run_quick_setup(quick, "cacheSimulation")
         caches = nodes_of("GeoFileCache")
         require(len(caches) == 1, "Cache Simulation made one GeoFileCache (%d)" % len(caches))
         cache = caches[0]

@@ -417,6 +417,16 @@ protected:
         }
     }
 
+    static void setBool(const NodePtr& node,
+                        const char* name,
+                        bool value)
+    {
+        const KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        if (knob) {
+            ignore_result(knob->setValue(value));
+        }
+    }
+
     static PluginCounts expectedBakeCounts(PyroQuickSetupEnum setup)
     {
         PluginCounts counts;
@@ -577,6 +587,10 @@ TEST_P(PyroBakeQuickSetupsTest, CreatesItsNodesAndOneUndoRestoresThem)
     ASSERT_TRUE(bake != nullptr);
     if (setup == ePyroQuickSetupBreakMaterialReferences) {
         setString(bake, kPyroBakeParamMaterialPath, kFirePath);
+    }
+    // Cache Simulation is on by default, so the setup's edit only shows when it starts off.
+    if (setup == ePyroQuickSetupCacheSimulation) {
+        setBool(solver, kPyroSolverParamCacheSimulation, false);
     }
 
     std::string error;

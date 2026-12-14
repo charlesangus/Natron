@@ -56,7 +56,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 547.3: Proof
 
-- [ ] M547.P3.T1 — GUI check: rendered fire and docs
+- [x] M547.P3.T1 — GUI check: rendered fire and docs
   - files: `Tests/gui/m547_pyro_look.py`, `Engine/Nodes/Pyro/docs/PyroBakeVolume.md`, `Engine/Nodes/Pyro/docs/PyroPostProcess.md`
   - approach: M543's fire through `PyroBakeVolume` with Assign Material → `GeoToUSD` → `USDRender` in Storm and Cycles; docs written fresh, naming no other application.
   - verify: the script passes under Xvfb; renders sent with SendUserFile for the Feature's UAT.

@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
 WATCHDOG_S = 240
+NATIVE_STACKS_LEAD_S = 30
 RESET_TIMEOUT_S = 60.0
 RESET_SAMPLE_MS = 200
 IMAGE_COUNT = 6
@@ -49,6 +50,9 @@ try:
     import faulthandler
     _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
     faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+    import native_stacks
+    # Ahead of the watchdog's exit, with time for gdb to walk every thread.
+    native_stacks.arm(WATCHDOG_S - NATIVE_STACKS_LEAD_S, os.path.join(gt.OUT, "native-stacks.txt"))
 
     def gui_widgets():
         return [w for w in gt.widgets_of("Gui") if w.isVisible()]

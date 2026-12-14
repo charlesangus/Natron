@@ -14936,14 +14936,23 @@ SceneViewport::SceneViewport(QWidget* parent)
         // window, that gives each widget there, the timeline's GL one too, a flush and a swap of
         // its own on every repaint. So the native host has a parent with no other child, and
         // creates no native ancestors: no widget outside the view turns native.
+        // The stylesheet gives every plain QWidget a background, which a grab or render() of the
+        // view would paint over the scene; neither widget paints any.
+        // A hover move reaching the container goes up to the view only through widgets that track
+        // the mouse: Qt stops it at the first that does not.
         QWidget* hostParent = new QWidget(this);
         hostParent->setAttribute(Qt::WA_TransparentForMouseEvents);
+        hostParent->setAttribute(Qt::WA_NoSystemBackground);
+        hostParent->setMouseTracking(true);
         QVBoxLayout* hostParentLayout = new QVBoxLayout(hostParent);
         hostParentLayout->setContentsMargins(0, 0, 0, 0);
         hostParentLayout->setSpacing(0);
         QWidget* host = new QWidget(hostParent);
         host->setObjectName(QString::fromUtf8("natronSceneOverlayHost"));
-        host->setAttribute(Qt::WA_TransparentForMouseEvents);
+        // Not transparent for input: on X11 that gives its window an empty input shape, and the
+        // server then passes over its whole subtree, the widgets over the view included.
+        host->setAttribute(Qt::WA_NoSystemBackground);
+        host->setMouseTracking(true);
         host->setAttribute(Qt::WA_DontCreateNativeAncestors);
         host->setAttribute(Qt::WA_NativeWindow);
         QVBoxLayout* hostLayout = new QVBoxLayout(host);

@@ -199,7 +199,7 @@ TEST_F(KernelNodeLibraryTest, ConstantOutputTypeFollowsSignature)
     EXPECT_TRUE(constant->hasVaryingOutputs());
 
     const std::map<std::string, std::string> expected { { "float", "floatValue" }, { "int", "intValue" }, { "vector", "vectorValue" } };
-    const std::map<std::string, PortTypeClass> classes { { "float", PortTypeClass::Float }, { "int", PortTypeClass::Int }, { "vector", PortTypeClass::Vector } };
+    const std::map<std::string, PortTypeClass> classes { { "float", PortTypeClass::Float }, { "int", PortTypeClass::Int }, { "vector", PortTypeClass::Vector3 } };
     for (const char* name : { "int", "vector", "float" }) {
         chooseSignature(constant, name);
         ASSERT_EQ(1u, constant->getOutputPorts().size()) << name;

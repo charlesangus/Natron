@@ -139,7 +139,7 @@ Code facts found at elaboration (main 72675b236c):
 
 ## Phase 482.5: View Code and GUI
 
-- [ ] M482.P5.T1 — View Code panel
+- [x] M482.P5.T1 — View Code panel
   - size: M
   - files: Gui/KernelCodeDialog.{h,cpp} (new), Gui/KnobGuiButton.cpp, Engine/Nodes/Geometry/GeoKernelGraph.cpp
   - approach: GeoKernelGraph gets a `viewCode` "View Code" button and a non-persistent read-only `generatedCode` string knob (readable by scripts). `KnobGuiButton::emitValueChanged` special-cases a kernel builder's View Code like `showRenderDialog` (KnobGuiButton.cpp:232-240) and opens `KernelCodeDialog`: read-only `QPlainTextEdit` with line numbers, `ExtraSelections` highlighting the selected inner node's `nodeLines` and the error line, refreshed on selection or graph change. Fits 1920x1080.

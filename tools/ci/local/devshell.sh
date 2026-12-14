@@ -315,6 +315,7 @@ if [[ "${STATE}" == "missing" ]]; then
         -w "${REPO_ROOT}" \
         -e CI=True \
         -e NATRON_IN_CONTAINER=1 \
+        -e NATRON_DEV_IMAGE="${IMAGE}" \
         -e PYTHON_VERSION=3.13 \
         -e OCIO_CONFIG_VERSION=2.5 \
         -e HOME="${HOME_MOUNT}" \

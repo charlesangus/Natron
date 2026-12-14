@@ -225,12 +225,13 @@ jobs:
       - name: Normalise remote ccache layout
         run: tools/ci/ccache-remote-setup.sh
 
-      # The script is not hashed: it stamps its assets and rebuilds only stale ones, so an
-      # older entry restored by prefix is still usable.
-      - name: Read asset recipe version
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
         id: asset_recipe
         run: |
-          recipe=$(grep -m1 -oP '^ASSET_RECIPE_VERSION=\K[0-9]+' tools/ci/local/fetch-assets.sh)
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
           test -n "$recipe"
           echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
 
@@ -243,7 +244,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-r${{ steps.asset_recipe.outputs.recipe }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
             assets-linux-
 
@@ -465,12 +466,13 @@ jobs:
 
       # The bundle ships the OFX plugins and ONNX Runtime that fetch-assets.sh puts under
       # build/assets; the build job saved the entry, so fetch-assets.sh is a stamp check.
-      # The script is not hashed: it stamps its assets and rebuilds only stale ones, so an
-      # older entry restored by prefix is still usable.
-      - name: Read asset recipe version
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
         id: asset_recipe
         run: |
-          recipe=$(grep -m1 -oP '^ASSET_RECIPE_VERSION=\K[0-9]+' tools/ci/local/fetch-assets.sh)
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
           test -n "$recipe"
           echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
 
@@ -483,7 +485,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-r${{ steps.asset_recipe.outputs.recipe }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
             assets-linux-
 
@@ -628,12 +630,13 @@ jobs:
           git lfs pull
 
       # The build job saved both entries, so these hit and fetch-assets.sh is a stamp check.
-      # The script is not hashed: it stamps its assets and rebuilds only stale ones, so an
-      # older entry restored by prefix is still usable.
-      - name: Read asset recipe version
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
         id: asset_recipe
         run: |
-          recipe=$(grep -m1 -oP '^ASSET_RECIPE_VERSION=\K[0-9]+' tools/ci/local/fetch-assets.sh)
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
           test -n "$recipe"
           echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
 
@@ -646,7 +649,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-r${{ steps.asset_recipe.outputs.recipe }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
             assets-linux-
 

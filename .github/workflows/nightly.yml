@@ -131,12 +131,13 @@ jobs:
             ccache-linux-release-${{ github.head_ref || github.ref_name }}-
             ccache-linux-release-main-
 
-      # The script is not hashed: it stamps its assets and rebuilds only stale ones, so an
-      # older entry restored by prefix is still usable.
-      - name: Read asset recipe version
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
         id: asset_recipe
         run: |
-          recipe=$(grep -m1 -oP '^ASSET_RECIPE_VERSION=\K[0-9]+' tools/ci/local/fetch-assets.sh)
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
           test -n "$recipe"
           echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
 
@@ -145,7 +146,7 @@ jobs:
       # why the prebuilt one can't be used). Caching it turns the step below
       # into a stamp check on a hit, instead of a few minutes of cmake per run.
       #
-      # Keyed on the pins hash and the recipe version; a miss restores the
+      # Keyed on the pins hash and the recipe key; a miss restores the
       # newest older entry and fetch-assets.sh rebuilds only what is stale.
       # Only the output dir is cached, not build/assets in
       # full: plugin-src/ is 62 MB of checkouts and object files needed solely
@@ -161,7 +162,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-r${{ steps.asset_recipe.outputs.recipe }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
             assets-linux-
 
@@ -319,12 +320,13 @@ jobs:
             ccache-linux-release-gpuoff-${{ github.head_ref || github.ref_name }}-
             ccache-linux-release-gpuoff-main-
 
-      # The script is not hashed: it stamps its assets and rebuilds only stale ones, so an
-      # older entry restored by prefix is still usable.
-      - name: Read asset recipe version
+      # The script itself is not hashed: its recipe key digests every non-pin
+      # input of its stamps, and it rebuilds only stale assets, so an older
+      # entry restored by prefix is still usable.
+      - name: Compute asset recipe key
         id: asset_recipe
         run: |
-          recipe=$(grep -m1 -oP '^ASSET_RECIPE_VERSION=\K[0-9]+' tools/ci/local/fetch-assets.sh)
+          recipe=$(tools/ci/local/fetch-assets.sh --print-recipe-key)
           test -n "$recipe"
           echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
 
@@ -337,7 +339,7 @@ jobs:
             build/assets/rawspeed
             build/assets/lensfun
             build/assets/onnxruntime
-          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-r${{ steps.asset_recipe.outputs.recipe }}
+          key: assets-linux-${{ hashFiles('tools/ci/local/deps/pins-assets.json') }}-${{ steps.asset_recipe.outputs.recipe }}
           restore-keys: |
             assets-linux-
 

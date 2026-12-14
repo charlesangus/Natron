@@ -21,7 +21,7 @@ The Look controls of PyroSolver's Look tab are the same controls on the same bak
   - **Blackbody Fire** is smoke, scatter and fire, the scatter and fire coloured as a tone-mapped physical blackbody; the second fire is off.
   Custom by default.
 - **Assign Material** writes Material Path onto every output volume, so that GeoToUSD binds that material to it. Off by default.
-- **Material Path** is the prim path of the material to bind, such as `/materials/fire`. The material is not created here: it must be a USDVolumeMaterial (or another Material) in the scene GeoToUSD writes into, for example one connected to GeoToUSD's Scene input. With Assign Material on and the path empty, the volumes are output unbound, with a warning.
+- **Material Path** is the prim path of the material to bind, such as `/materials/fire`. The material is not created here: it must be a USDVolumeMaterial (or another Material) in the scene GeoToUSD writes into, for example one connected to GeoToUSD's Scene input. For the fire to glow in its baked colours, set that material's Emission Color Field to `emission` and its Emission Strength above 0 (see Rendering the result). With Assign Material on and the path empty, the volumes are output unbound, with a warning.
 - **Enable Max Vis Resolution** also outputs a coarser copy of every volume that is larger than Max Vis Resolution voxels along its longest side. The copies are tagged with the proxy purpose and the full-resolution volumes with the render purpose. Off by default, which outputs the full-resolution volumes only, with no purpose.
 - **Max Vis Resolution** is the most voxels the proxy-purpose copy has along its longest side. The render-purpose volume keeps its full resolution. 256 by default.
 
@@ -115,4 +115,4 @@ Each binding names the volume it reads or writes. Defaults: `density` for the sm
 
 ## Rendering the result
 
-Connect the output to GeoToUSD, and a USDVolumeMaterial to GeoToUSD's Scene input with Material Path set to its Prim Path. Set the material's Emission Grid to the Emission Volume's name so the volume glows. The fire is then drawn by any renderer that reads volume materials.
+Connect the output to GeoToUSD, and a USDVolumeMaterial to GeoToUSD's Scene input, and point Material Path at the material's Prim Path. The emission volume is a colour volume, so set the material's Emission Color Field to the Emission Volume's name (`emission` by default) and its Emission Strength above 0, which is 0 by default, so the volume glows in the baked colours. The fire is then drawn by any renderer that reads volume materials.

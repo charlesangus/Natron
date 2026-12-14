@@ -2,7 +2,8 @@
 PyroSolver -> PyroBakeVolume -> GeoToUSD (Scene input: USDVolumeMaterial) -> USDMerge with a USDCamera -> USDRender -> Write.
 
 The solver is M543's fire (the sphere's fog is the flame and the temperature source), solved on the CPU. PyroBakeVolume
-uses the Fire initialize preset with Assign Material on and Material Path set to the USDVolumeMaterial's prim.
+uses the Fire initialize preset with Assign Material on and Material Path set to the USDVolumeMaterial's prim, whose
+Emission Color Field reads the baked colour emission volume at Emission Strength EMISSION_STRENGTH.
 
 Sections:
   - bake output: the GeoToUSD flattened to a .usda holds a volume whose fields include density and emission, the volume
@@ -43,6 +44,7 @@ LIT_SUM = 60
 DARK_SUM = 45
 MIN_LIT_FRACTION = 0.002
 MIN_RED_OVER_BLUE = 1.3
+EMISSION_STRENGTH = 1.0
 # Mean absolute difference between two renders, in 8-bit levels over the pixels lit in either.
 MAX_RENDER_DIFFERENCE = 6.0
 
@@ -104,7 +106,8 @@ try:
     material = make("USDVolumeMaterial", 300, 200)
     material_path = str(param(material, "primPath").getValue())
     require(bool(material_path), "the USDVolumeMaterial has a Prim Path")
-    param(material, "emissionGrid").setValue("emission")
+    param(material, "emissionColorField").setValue("emission")
+    param(material, "emissionStrength").setValue(EMISSION_STRENGTH)
 
     bake = make("PyroBakeVolume", 0, 300)
     require(bake.connectInput(0, solver), "connect the PyroSolver into the PyroBakeVolume")

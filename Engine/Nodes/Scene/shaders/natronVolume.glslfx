@@ -10,7 +10,8 @@
 // the extinction, as the ray-marcher expects. With the emission ramp off it is
 // Emission Strength x the emission grid x Emission Color; with it on, Emission
 // Strength x the ramp's colour at the grid's value, the ramp carrying the
-// brightness as well as the hue.
+// brightness as well as the hue. With a colour field it is Emission Strength x
+// the field's colour.
 //
 
 -- configuration
@@ -22,7 +23,11 @@
         },
         "emissionField": {
             "default": 0.0,
-            "documentation": "The emission grid, from a field reader."
+            "documentation": "The emission grid, from a field reader; a colour from a float3 reader with useEmissionColorField on."
+        },
+        "useEmissionColorField": {
+            "default": 0.0,
+            "documentation": "Above 0.5, emissionField is a colour field and the emission is Emission Strength x its colour."
         },
         "density": {
             "default": 1.0,
@@ -208,8 +213,13 @@ natronVolumeRampColor(float value)
 vec3
 emissionFunction(vec3 p)
 {
-    float field = HdGet_emissionField(p);
-    vec3 emission = (HdGet_useEmissionRamp() < 0.5)
+    // emissionField's accessor returns a float from a float reader and a vec3
+    // from a float3 one; vec3() accepts both.
+    vec3 fieldValue = vec3(HdGet_emissionField(p));
+    float field = fieldValue.x;
+    vec3 emission = (HdGet_useEmissionColorField() > 0.5)
+        ? max(HdGet_emissionStrength() * fieldValue, vec3(0.0))
+        : (HdGet_useEmissionRamp() < 0.5)
         ? max(HdGet_emissionStrength() * field, 0.0) * vec3(HdGet_emissionColor())
         : max(HdGet_emissionStrength(), 0.0) * max(natronVolumeRampColor(field), vec3(0.0));
 

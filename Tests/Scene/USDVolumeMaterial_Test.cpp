@@ -593,6 +593,87 @@ TEST_F(USDVolumeMaterialTest, AnEmissionGridIsReadForTheEmission)
     EXPECT_EQ(PXR_NS::TfToken("heat"), inputOf<PXR_NS::TfToken>(sourceOf(storm, "emissionField"), "fieldname"));
 }
 
+// A named colour field replaces the scalar emission, ramp included, in Cycles and Storm; MoonRay
+// is written the same; an empty one writes the network the scalar emission always had.
+TEST_F(USDVolumeMaterialTest, AnEmissionColorFieldIsTheEmissionColour)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+    ASSERT_NE(material, nullptr);
+    KnobString* colorField = knob<KnobString>(material, kUSDVolumeMaterialParamEmissionColorField);
+    KnobBool* useRamp = knob<KnobBool>(material, kUSDVolumeMaterialParamUseEmissionRamp);
+    ASSERT_NE(colorField, nullptr);
+    ASSERT_NE(useRamp, nullptr);
+    EXPECT_EQ(std::string(), colorField->getValue());
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, "heat");
+    setDouble(material, kUSDVolumeMaterialParamEmissionStrength, 2.);
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    std::string blank;
+    EXPECT_TRUE(stage->ExportToString(&blank, false));
+    const auto hasChild = [&stage, &shadeMaterial](const char* name) {
+        return stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(name))).IsValid();
+    };
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialCyclesEmissionColorField));
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialStormEmissionColorField));
+    PXR_NS::UsdShadeShader storm = volumeShaderOf(shadeMaterial, kStormContext);
+    ASSERT_TRUE(bool(storm));
+    EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialStormUseEmissionColorField))));
+    EXPECT_EQ(PXR_NS::TfToken("HwFieldReader_float"), idOf(sourceOf(storm, "emissionField")));
+    EXPECT_EQ(PXR_NS::TfToken("heat"), inputOf<PXR_NS::TfToken>(sourceOf(storm, "emissionField"), "fieldname"));
+
+    colorField->setValue(std::string("emission"));
+    useRamp->setValue(true);
+    shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+
+    PXR_NS::TfToken outputName;
+    const PXR_NS::UsdShadeShader cycles = volumeShaderOf(shadeMaterial, kCyclesContext);
+    ASSERT_TRUE(bool(cycles));
+    const PXR_NS::UsdShadeShader attribute = sourceOf(cycles, "emission_color", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_attribute"), idOf(attribute));
+    EXPECT_EQ(PXR_NS::TfToken("Color"), outputName);
+    EXPECT_EQ(std::string("emission"), inputOf<std::string>(attribute, "attribute"));
+    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesEmissionColorField)), attribute.GetPath());
+    EXPECT_FALSE(bool(sourceOf(cycles, "emission_strength")));
+    EXPECT_FLOAT_EQ(2.f, inputOf<float>(cycles, "emission_strength"));
+    EXPECT_EQ(std::string("density"), inputOf<std::string>(cycles, "density_attribute"));
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialCyclesEmissionGrid));
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialCyclesEmission));
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialCyclesEmissionRange));
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialCyclesEmissionRamp));
+
+    storm = volumeShaderOf(shadeMaterial, kStormContext);
+    ASSERT_TRUE(bool(storm));
+    const PXR_NS::UsdShadeShader reader = sourceOf(storm, "emissionField", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("HwFieldReader_float3"), idOf(reader));
+    EXPECT_EQ(PXR_NS::TfToken("result"), outputName);
+    EXPECT_EQ(PXR_NS::TfToken("emission"), inputOf<PXR_NS::TfToken>(reader, "fieldname"));
+    EXPECT_EQ(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialStormEmissionColorField)), reader.GetPath());
+    EXPECT_FLOAT_EQ(1.f, inputOf<float>(storm, kUSDVolumeMaterialStormUseEmissionColorField));
+    EXPECT_FLOAT_EQ(2.f, inputOf<float>(storm, "emissionStrength"));
+    EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialParamUseEmissionRamp))));
+    EXPECT_FALSE(hasChild(kUSDVolumeMaterialStormEmissionField));
+    const PXR_NS::UsdShadeShader densityReader = sourceOf(storm, "densityField");
+    EXPECT_EQ(PXR_NS::TfToken("HwFieldReader_float"), idOf(densityReader));
+    EXPECT_EQ(PXR_NS::TfToken("density"), inputOf<PXR_NS::TfToken>(densityReader, "fieldname"));
+
+    const PXR_NS::UsdShadeShader moonRay = volumeShaderOf(shadeMaterial, kMoonRayContext);
+    ASSERT_TRUE(bool(moonRay));
+    EXPECT_FLOAT_EQ(2.f, inputOf<float>(moonRay, "emission_intensity"));
+    expectNear(PXR_NS::GfVec3f(1.f, 1.f, 1.f), inputOf<PXR_NS::GfVec3f>(moonRay, "emission_color"), "MoonRay emission_color");
+    EXPECT_FALSE(material->hasPersistentMessage());
+
+    colorField->setValue(std::string());
+    useRamp->setValue(false);
+    shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    std::string blankAgain;
+    EXPECT_TRUE(stage->ExportToString(&blankAgain, false));
+    EXPECT_EQ(blank, blankAgain);
+}
+
 // With the ramp on, Cycles and Storm colour the emission by the emission grid through the ramp
 // and the range; MoonRay, which cannot, keeps the flat colour, as all three do with it off.
 TEST_F(USDVolumeMaterialTest, TheEmissionRampColoursCyclesAndStormByTheEmissionGrid)

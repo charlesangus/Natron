@@ -392,6 +392,16 @@ USDVolumeMaterial::initializeKnobs()
                                     "its grid is an RGB (vec3) one: it renders the volume without a float emission field, and "
                                     "a volume without an emission field does not glow in MoonRay."),
                                  std::string());
+    _emissionColorField = makeGridKnob(this, page, tr("Emission Color Field"), kUSDVolumeMaterialParamEmissionColorField,
+                                       tr("An RGB (vec3) field holding the emission's colour and brightness, by the name the "
+                                          "volume binds it under, such as the emission grid a pyro bake writes. Named, it "
+                                          "replaces Emission Grid, Emission Color and the emission ramp: the volume gives off "
+                                          "the field's colour times Emission Strength, so set Emission Strength above 0. Empty, "
+                                          "the default, keeps the emission those controls give. Cycles: the field's attribute "
+                                          "colour into emission_color, with emission_strength Emission Strength. Storm: the "
+                                          "field read as a colour. MoonRay reads the field bound as field:emission whatever "
+                                          "this says, times Emission Color and Emission Strength."),
+                                       std::string());
 } // USDVolumeMaterial::initializeKnobs
 
 bool
@@ -416,10 +426,11 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     KnobColorPtr emissionColor = _emissionColor.lock();
     KnobStringPtr densityGridKnob = _densityGrid.lock();
     KnobStringPtr emissionGridKnob = _emissionGrid.lock();
+    KnobStringPtr emissionColorFieldKnob = _emissionColorField.lock();
     KnobBoolPtr useEmissionRamp = _useEmissionRamp.lock();
     KnobParametricPtr emissionColorRamp = _emissionColorRamp.lock();
     KnobDoublePtr emissionRange = _emissionRange.lock();
-    if (!density || !color || !absorption || !anisotropy || !emissionStrength || !emissionColor || !densityGridKnob || !emissionGridKnob || !useEmissionRamp || !emissionColorRamp || !emissionRange) {
+    if (!density || !color || !absorption || !anisotropy || !emissionStrength || !emissionColor || !densityGridKnob || !emissionGridKnob || !emissionColorFieldKnob || !useEmissionRamp || !emissionColorRamp || !emissionRange) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return false;
@@ -429,6 +440,8 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     if (emissionGrid.empty()) {
         emissionGrid = densityGrid;
     }
+    const std::string emissionColorField = emissionColorFieldKnob->getValue();
+    const bool useColorField = !emissionColorField.empty();
 
     using SceneNodeAuthoring::authorValue;
     using SceneNodeAuthoring::isAnimated;
@@ -515,11 +528,20 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
 
     // Cycles. Its own emission is uniform wherever the volume is, so the emission grid, read as an
     // attribute, has to drive it to follow the grid as in the other renderers: with the ramp off it
-    // scales Emission Strength, with it on it picks the ramp's colour, black at the ramp's start.
+    // scales Emission Strength, with it on it picks the ramp's colour, black at the ramp's start. A
+    // colour field already carries its brightness, so it is the emission colour as it is.
     // hdCycles finds the volume terminal by the shader output named Volume.
     {
         PXR_NS::UsdShadeShader volume = defineShader(kUSDVolumeMaterialCyclesShader, "cycles_principled_volume", std::string());
-        PXR_NS::UsdShadeShader grid = defineShader(kUSDVolumeMaterialCyclesEmissionGrid, "cycles_attribute", std::string());
+        PXR_NS::UsdShadeShader grid = useColorField ? PXR_NS::UsdShadeShader() : defineShader(kUSDVolumeMaterialCyclesEmissionGrid, "cycles_attribute", std::string());
+        const auto colorFieldOk = [&]() {
+            PXR_NS::UsdShadeShader field = defineShader(kUSDVolumeMaterialCyclesEmissionColorField, "cycles_attribute", std::string());
+
+            return field
+                && setString(field, "attribute", emissionColorField)
+                && connect(volume, "emission_color", PXR_NS::SdfValueTypeNames->Color3f, field.CreateOutput(PXR_NS::TfToken("Color"), PXR_NS::SdfValueTypeNames->Color3f))
+                && setFloat(volume, "emission_strength", emissionStrength);
+        };
         const auto emissionOk = [&]() {
             if (!useRamp) {
                 PXR_NS::UsdShadeShader emission = defineShader(kUSDVolumeMaterialCyclesEmission, "cycles_math", std::string());
@@ -554,13 +576,13 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
                 && connect(volume, "emission_color", PXR_NS::SdfValueTypeNames->Color3f, ramp.CreateOutput(PXR_NS::TfToken("Color"), PXR_NS::SdfValueTypeNames->Color3f))
                 && setFloat(volume, "emission_strength", emissionStrength);
         };
-        const bool ok = volume && grid
-            && setString(grid, "attribute", emissionGrid)
+        const bool ok = volume
+            && (useColorField || (grid && setString(grid, "attribute", emissionGrid)))
             && setFloat(volume, "density", density)
             && setColor(volume, "color", isAnimated(color), colorAt(color))
             && setColor(volume, "absorption_color", isAnimated(absorption), colorAt(absorption))
             && setFloat(volume, "anisotropy", anisotropy)
-            && emissionOk()
+            && (useColorField ? colorFieldOk() : emissionOk())
             && setString(volume, "density_attribute", densityGrid)
             && connectVolume("cycles", volume, "Volume");
         if (!ok) {
@@ -594,14 +616,28 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     {
         PXR_NS::UsdShadeShader volume = defineShader(kUSDVolumeMaterialStormShader, nullptr, shaderPath);
         const auto fieldReader = [&defineShader, &setToken](const char* name,
-                                                            const std::string& fieldName) {
-            PXR_NS::UsdShadeShader reader = defineShader(name, "HwFieldReader_float", std::string());
+                                                            const std::string& fieldName,
+                                                            const char* id = "HwFieldReader_float",
+                                                            const PXR_NS::SdfValueTypeName& type = PXR_NS::SdfValueTypeNames->Float) {
+            PXR_NS::UsdShadeShader reader = defineShader(name, id, std::string());
             const bool ok = reader && setToken(reader, "fieldname", fieldName);
 
-            return ok ? reader.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float) : PXR_NS::UsdShadeOutput();
+            return ok ? reader.CreateOutput(PXR_NS::TfToken("result"), type) : PXR_NS::UsdShadeOutput();
+        };
+        // Storm types a field input's accessor by the reader connected to it, and an unconnected
+        // input has no accessor taking a position, so the colour field takes over emissionField
+        // instead of a glslfx input of its own that would go unconnected by default.
+        const auto emissionFieldOk = [&]() {
+            if (!useColorField) {
+                return connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormEmissionField, emissionGrid));
+            }
+            const PXR_NS::UsdShadeInput on = volume.CreateInput(PXR_NS::TfToken(kUSDVolumeMaterialStormUseEmissionColorField), PXR_NS::SdfValueTypeNames->Float);
+
+            return on && on.Set(1.f)
+                && connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float3, fieldReader(kUSDVolumeMaterialStormEmissionColorField, emissionColorField, "HwFieldReader_float3", PXR_NS::SdfValueTypeNames->Float3));
         };
         const auto rampOk = [&]() {
-            if (!useRamp) {
+            if (!useRamp || useColorField) {
                 return true;
             }
             const PXR_NS::UsdShadeInput on = volume.CreateInput(PXR_NS::TfToken(kUSDVolumeMaterialParamUseEmissionRamp), PXR_NS::SdfValueTypeNames->Float);
@@ -620,7 +656,7 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
         };
         const bool ok = volume
             && connect(volume, "densityField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormDensityField, densityGrid))
-            && connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormEmissionField, emissionGrid))
+            && emissionFieldOk()
             && setFloat(volume, "density", density)
             && setColor(volume, "color", isAnimated(color), colorAt(color))
             && setColor(volume, "absorptionColor", isAnimated(absorption), colorAt(absorption))

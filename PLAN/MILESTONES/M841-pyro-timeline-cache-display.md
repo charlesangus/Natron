@@ -30,7 +30,7 @@ What the code does today. `TimeLineGui::refreshCachedFrames` (`Gui/TimeLineGui.c
 
 ## Phase 841.1: One interface for kept frames
 
-- [ ] M841.P1.T1 — Define the solver-cache interface and move `GeoSolverEnd` onto it
+- [x] M841.P1.T1 — Define the solver-cache interface and move `GeoSolverEnd` onto it
   - files: `Engine/Nodes/Loop/GeoSolverCache.h` (new, next to `GeoSolverEnd.h`), `Engine/Nodes/Loop/GeoSolverEnd.h` (~120-170), `Engine/Nodes/Loop/GeoSolverEnd.cpp` (~333-392), `Gui/TimeLineGui.cpp` (~51, ~1534-1541), `Gui/ViewerTab.cpp` (~52, ~1950-1953), `Tests/Native/GeoSolver*_Test.cpp` (find the existing GeoSolverEnd suite)
   - approach: add `class GeoSolverCache` with `virtual std::map<int, bool> getKeptFrames() const = 0` (true in RAM, false spilled), `virtual bool outputKeptFrame(int frame) const = 0`, and `static std::vector<std::shared_ptr<GeoSolverCache>> upstreamOf(const NodePtr&)`, whose body is the `GeoSolverEnd::upstreamOf` walk (visited set, stack over every input) with `std::dynamic_pointer_cast<GeoSolverCache>` on each node's effect instance. `GeoSolverEnd` inherits it and keeps its own `upstreamOf` only if other callers need it (grep first; otherwise delete it). Switch the timeline and the viewer tab to the interface, with no behaviour change for `GeoSolverEnd`, and write the union rule (RAM wins over disk when two solvers keep the same frame) as a comment-free explicit merge in `refreshCachedFrames`. Add a unit test that `upstreamOf` finds a solver through two intermediate nodes and a branch, and finds none for a null node.
   - verify: the existing GeoSolverEnd suites and `Tests/gui/m404_geo_solver.py` (its playback and seek sections) stay green; the new walk test passes.

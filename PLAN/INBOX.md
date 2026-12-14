@@ -144,3 +144,7 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 ### 2026-12-14T10:00:00Z — change-request
 - refs: M483, M485, M488
 - Naming decision (user, 2026-12-14, recorded in M482 - Geometry VOP Node's Decisions): kernel graph containers are `<Context>KernelGraph` — `ParticleKernelGraph` (not PopVOP), `ImageKernelGraph`, `ChannelKernelGraph` — and inner nodes use plain names (Read Attribute, Write Attribute, Read From Input, Context, Code, Select, Group, If, For Loop, While Loop). Update M483 - Particle VOP Node, M485 - Image VOP Node and M488 - Channel Operators And Channel VOP (and consider renaming those milestones away from "VOP").
+
+### 2026-12-14T00:00:00Z — change-request
+- refs: M548
+- Follow-up from M548 - Pyro Quick Setups And Checkpoints' review (PR #661, finding 5, deferred): the scope edge case "a Quick Setup run with no PyroSolver selected creates one" works only in the engine. `PyroQuickSetupCommand` accepts a null anchor, but the only way to run a setup is the menu on an existing PyroSolver, so nothing in the GUI reaches that path. Add a node-graph entry point, for example a Pyro Quick Setups submenu in the graph's right-click or Tab menu, that runs a setup with no solver selected. It needs UI screenshots for sign-off. Until then, `Engine/Nodes/Pyro/docs/PyroSolver.md` describes a path the GUI can't reach: fix the sentence or land the entry point. Belongs to F35 - Pyro, or a small follow-up after it.

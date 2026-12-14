@@ -247,7 +247,7 @@ geoWrangleReadParameters(const KnobHolder& holder,
                 continue;
             }
             // A copy, so a curve edit during the render does not race the worker threads.
-            std::shared_ptr<const Curve> copy = std::make_shared<const Curve>(*curve);
+            std::shared_ptr<const Curve> copy = curve->makeLockedCopy();
             p.kind = GeoKernelParameterKind::eRamp;
             p.ramp = [copy](double x) { return copy->getValueAt(x); };
         } else if (KnobDoubleBase* number = dynamic_cast<KnobDoubleBase*>(knob.get())) {

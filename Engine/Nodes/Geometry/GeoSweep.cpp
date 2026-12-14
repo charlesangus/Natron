@@ -156,7 +156,7 @@ rampOf(const KnobParametricWPtr& knob)
     if (!curve) {
         return {};
     }
-    std::shared_ptr<const Curve> copy = std::make_shared<const Curve>(*curve);
+    std::shared_ptr<const Curve> copy = curve->makeLockedCopy();
 
     return [copy](double x) {
         return copy->getValueAt(x);

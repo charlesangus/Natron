@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -303,8 +304,7 @@ KernelParameterNode::readParameters(const NetworkBuilder& builder,
             if (!curve) {
                 continue;
             }
-            // A copy, so a curve edit during the render does not race the worker threads.
-            const std::shared_ptr<const Curve> copy = std::make_shared<const Curve>(*curve);
+            const std::shared_ptr<const Curve> copy = curve->makeLockedCopy();
             p.kind = GeoKernelParameterKind::eRamp;
             p.ramp = [copy](double x) { return copy->getValueAt(x); };
             break;

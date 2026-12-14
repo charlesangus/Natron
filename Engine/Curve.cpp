@@ -329,6 +329,21 @@ Curve::Curve(const Curve & other)
 {
 }
 
+std::shared_ptr<const Curve>
+Curve::makeLockedCopy() const
+{
+    QMutexLocker l(&_imp->_lock);
+    std::shared_ptr<Curve> copy = std::make_shared<Curve>(*this);
+    // Resolved while locked: with an owner the stored range is ignored in favour of the knob's.
+    const YRange range = getCurveYRange();
+    copy->_imp->owner = NULL;
+    copy->_imp->dimensionInOwner = -1;
+    copy->_imp->yMin = range.min;
+    copy->_imp->yMax = range.max;
+
+    return copy;
+}
+
 // Does not clear through clearKeyFrames(): that would notify an owner that may be mid-destruction.
 Curve::~Curve()
 {

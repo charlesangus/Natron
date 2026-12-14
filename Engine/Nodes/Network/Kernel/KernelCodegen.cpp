@@ -562,8 +562,7 @@ KernelCodeGenerator::literal(const NodeInfo& info,
         GeoKernelParameter parameter;
         parameter.kind = GeoKernelParameterKind::eRamp;
         if (curve) {
-            // A copy, so a curve edit during the render does not race the worker threads.
-            const std::shared_ptr<const Curve> copy = std::make_shared<const Curve>(*curve);
+            const std::shared_ptr<const Curve> copy = curve->makeLockedCopy();
             parameter.ramp = [copy](double x) { return copy->getValueAt(x); };
         } else {
             parameter.ramp = [](double x) { return x; };

@@ -3668,13 +3668,14 @@ PyroSolver::solveHash() const
     std::vector<std::pair<std::string, U64>> entries;
     bool anyExpression = false;
     const KnobsVec knobs = getKnobs_mt_safe();
-    const KnobIntPtr exportCount = _exports.getCountKnob();
     for (const KnobIPtr& knob : knobs) {
         if (!knob || !knob->isRenderHashed() || !knob->getHashNamespace().empty() || _look.owns(knob.get()) || _post.owns(knob.get())) {
             continue;
         }
-        // Export Fields only picks which solved fields reach the output, after the solve.
-        if ((knob == exportCount) || (_exports.blockOfKnob(knob.get()) != 0)) {
+        // Export Fields only picks which solved fields reach the output, after the solve. Matched by
+        // name: a hash taken while an export block is created or deleted would otherwise fold in its
+        // knobs and drop every solved frame.
+        if (_exports.ownsKnobName(knob->getName())) {
             continue;
         }
         bool hasExpression = false;

@@ -157,6 +157,13 @@ public:
     // The block (from 1) knob belongs to, as one of its knobs or its group, or 0.
     int blockOfKnob(const KnobI* knob) const;
 
+    /**
+     * @brief Whether name is the count knob's or one a block's knob or group takes, whether or not
+     * that block exists. Unlike blockOfKnob(), it holds while a block's knobs are being created or
+     * deleted, when they exist on the holder but not in the block list.
+     **/
+    bool ownsKnobName(const std::string& name) const;
+
     static std::string knobName(const std::string& stem,
                                 int block);
 

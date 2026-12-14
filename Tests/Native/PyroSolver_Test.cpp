@@ -336,10 +336,17 @@ TEST(PyroSolverResume, AFrameStoppedPartWayGoesOnFromTheLastSolvedFrame)
     const GeoDetailConstPtr frameOne = std::make_shared<const GeoDetail>(builder.finish());
     const DensityMoments one = densityMoments(stopped.field());
 
+    // The abort lands inside the second substep, after its forces; counting polls would tie the
+    // stop to how often the step polls.
     PyroStepHooks stopping = hooks;
-    int polls = 0;
-    stopping.aborted = [&polls]() {
-        return ++polls > 2;
+    bool stop = false;
+    stopping.forces = [&stop](SparseTileField& field,
+                              const PyroSubstep& sub) {
+        buoyancy(field, sub);
+        stop = stop || (sub.index == 1);
+    };
+    stopping.aborted = [&stop]() {
+        return stop;
     };
     PyroStepStats stats;
     ASSERT_EQ(PyroStepResult::eAborted, stopped.step(2, settings, stopping, &stats, &error)) << error;

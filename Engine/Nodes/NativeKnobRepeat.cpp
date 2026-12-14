@@ -56,6 +56,19 @@ onMainThread()
     return qApp && (QThread::currentThread() == qApp->thread());
 }
 
+bool
+isBlockName(const std::string& name,
+            const std::string& stem)
+{
+    if (stem.empty() || (name.size() <= stem.size()) || (name.compare(0, stem.size(), stem) != 0) || (name[stem.size()] == '0')) {
+        return false;
+    }
+
+    return std::all_of(name.begin() + stem.size(), name.end(), [](char c) {
+        return (c >= '0') && (c <= '9');
+    });
+}
+
 std::string
 numberedLabel(const std::string& label,
               bool showsIndex,
@@ -358,6 +371,21 @@ NativeKnobRepeat::blockOfKnob(const KnobI* knob) const
     }
 
     return 0;
+}
+
+bool
+NativeKnobRepeat::ownsKnobName(const std::string& name) const
+{
+    if ((name == _spec.countName) || isBlockName(name, _spec.groupStem)) {
+        return true;
+    }
+    for (const RepeatedKnobSpec& spec : _spec.knobs) {
+        if (isBlockName(name, spec.stem)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 std::string

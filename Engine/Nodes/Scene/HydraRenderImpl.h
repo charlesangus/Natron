@@ -304,7 +304,7 @@ struct Request {
 // it. A count is -1 where the delegate reports none, as every delegate but Cycles. Diagnostics
 // only: tests read it to tell how a render converged, and no node or viewer acts on it.
 struct RenderTrace {
-    bool freshEngine = false;
+    bool freshEngine = false; // the render made its engine, which Storm's renders report too
     bool watched = false; // the render waited on the delegate's reset counts
     int passes = 0;
     int remakes = 0; // engines made again after no restart showed

@@ -3197,6 +3197,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.errors.clear();
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
+    entry.trace.freshEngine = freshEngine;
     entry.samples = -1;
     entry.targetSamples = -1;
     entry.engineLost = false;
@@ -3245,7 +3246,6 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         } else {
             restartWatch.restart(!watchRestart);
         }
-        entry.trace.freshEngine = freshEngine;
         entry.trace.watched = watchFresh || watchRestart;
         if (watchRestart) {
             VtDictionary stats = engine->GetRenderStats();

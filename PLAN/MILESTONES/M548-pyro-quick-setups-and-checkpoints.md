@@ -32,6 +32,17 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - verify: `PyroCheckpoint_Test`: sim to 20 with interval 5, clear the cache, request 22: steps run only for 21–22, and frame 22 matches an uninterrupted run within tolerance.
   - size: M
 
+- [ ] M548.P1.T3 — PyroBakeVolume Quick Setups menu
+  - files: `Engine/Nodes/Pyro/PyroBakeVolume.{h,cpp}`, `Engine/Nodes/Pyro/PyroQuickSetups.{h,cpp}`, `Tests/Native/PyroQuickSetups_Test.cpp`, `Engine/Nodes/Pyro/docs/PyroBakeVolume.md`
+  - approach: A Quick Setup menu on `PyroBakeVolume` with Create Material, Break Material References, Create Lights, Create Lights/Cameras, Create Render Stage, Sharpen Volume and Cache Simulation. The last five reuse the P1.T1 builders anchored on the bake node; Create Material creates a `USDVolumeMaterial` bound through the bake node's Material Path; Break Material References clears the material-path attribute. One undo macro per entry.
+  - verify: `PyroQuickSetups_Test` covers each bake-node entry: expected nodes and connections; one undo removes them.
+  - size: M
+- [ ] M548.P1.T4 — PyroSolver advection controls
+  - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Engine/Geo/Pyro/PyroAdvect.h` (read), `Tests/Native/PyroSolverNode_Test.cpp` or the existing PyroSolver node test, `Engine/Nodes/Pyro/docs/PyroSolver.md`
+  - approach: An Advection group on the Advanced page: Advection Scheme, Clamp Values, Blend, Trace Method, CFL Condition, Max Steps, Max Batch Size, Extra Fields, Use Field Advection Settings for Velocity, plus the velocity copies of scheme/clamp/blend/trace/CFL shown only when that toggle is off. Defaults equal the current `PyroAdvectSettings` defaults so existing sims are unchanged; the params builder fills the struct; all are in the sim hash.
+  - verify: a test sets each knob and checks the solver's advection settings; default knobs give a sim hash and output identical to before.
+  - size: M
+
 ## Phase 548.2: Audit and proof
 
 - [ ] M548.P2.T1 — Params→knob audit
@@ -46,3 +57,6 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - size: M
 
 **Verification gate:** full ctest green including `PyroQuickSetups_Test` and `PyroCheckpoint_Test`; `Tests/gui/m548_pyro_explosion.py` passes under Xvfb; the audit table shows no missing control.
+
+## Decisions
+- 2026-12-14: Audit (P2.T1) found 9 PyroSolver advection controls never wired (engine struct `PyroAdvectSettings` already exists; gap dates from M541 - Pyro Advection And Pressure) and 7 PyroBakeVolume Quick Setups entries missing. Both are knob wiring, not new solver features, so they stay in M548 as P1.T4 and P1.T3. Dropped controls (Height Field, Feedback Scale, IOP Iterations, Convert to VDB) already carry recorded reasons. Table: `.local/tmp/m548/audit.md` (PR body only).

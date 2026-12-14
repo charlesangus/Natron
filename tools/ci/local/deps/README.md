@@ -37,3 +37,28 @@ error); `NATRON_DEPS_UPSTREAM_ONLY=1` skips the mirror;
 sha256 is accepted from upstream with a warning. A git entry falls back to
 `git fetch --depth 1 <repo> <commit>` when the snapshot is missing or its
 sha256 is null.
+
+## Populating the mirror
+
+`mirror.py` uploads the pinned bytes as release assets (one release per
+`<name>-<version>`) and needs `gh` authenticated with write access:
+
+    python3 -I mirror.py upload --dry-run           # what is missing, no writes
+    python3 -I mirror.py upload [names...] [--workdir DIR]
+    python3 -I mirror.py verify [names...] [--hash]
+    python3 -I mirror.py --self-test
+
+`upload` creates the public `charlesangus/natron-deps` repository if it is
+missing. An archive is downloaded upstream and its pinned sha256 enforced; a
+null sha256 is measured, warned about, and recorded in the pins file. A git
+pin is fetched (recursively with submodules) and packed as a `tar.gz` with no
+`.git` entries, sorted members, zeroed ownership and times, and a zero gzip
+mtime; its sha256 is recorded in the pins file after the upload succeeds.
+Reproducing the same bytes later also needs the same zlib, so the pinned
+sha256, not a rebuild, is the authority. An existing asset is never replaced
+(a pinned file must not change), and anything over 2 GB is refused. Each
+pin's scratch directory is removed after its upload.
+
+`verify` exits non-zero for a missing release or asset, an empty asset, a
+sha256 mismatch, or a pin whose sha256 is still null. Assets under 200 MB are
+hash-checked by default; `--hash` checks all of them.

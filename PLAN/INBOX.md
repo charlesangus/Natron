@@ -55,3 +55,7 @@
 ### 2026-12-13T12:30:00Z — change-request
 - refs: none
 - Test failure (natron-executor-2): `USDRenderViewerRefineTest.AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass` failed at `Tests/Scene/USDRender_Test.cpp:4863` (57 samples instead of 64, same on ctest's retry) in M852 - Utility Renderer Points' gate 48484036067 (74dc20013a). The test renders only with Cycles and M852 touches no Cycles path, so it is likely on main too; check main before attributing it.
+
+### 2026-12-14T03:10:00Z — change-request
+- refs: none
+- Follow-up from M841 - Pyro Timeline Cache Display's review (PR #656): `GeoSolverEnd` has the same commit race PyroSolver had. Its `_simCache` insert, `retainOnly` and `recordOutput` (`Engine/Nodes/Loop/GeoSolverEnd.cpp` ~890-894) are not synchronised with `resetSimulation` or `onNodeHashChanged`, so a reset or edit landing while a frame finishes can put the old series' frames back in the cache and on the timeline. PyroSolver's fix (778b5ca392 on milestone/m841-pyro-timeline-cache-display: `commitOutput` under a commit mutex, refusing stale generation/hash) carries over directly. Small E22 / E14 task with a native test via the triangle hook, as `PyroSolverTest.AResetDuringAFrameKeepsNoFrameOfTheOldSeries` does.

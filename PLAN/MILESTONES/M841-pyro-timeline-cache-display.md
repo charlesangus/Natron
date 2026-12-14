@@ -67,3 +67,4 @@ What the code does today. `TimeLineGui::refreshCachedFrames` (`Gui/TimeLineGui.c
 ## Decisions
 
 - 2026-12-14 — **Notification counts tested in the GUI script, not natively (PM):** native tests run with `appPTR->isBackground()` true, where `notifyKeptFramesChanged` is a no-op, so P2.T2's signal-count check moves to P3.T1's script (edit and reset must clear the timeline). No production test hook added.
+- 2026-12-14 — **Review round 1 (Codex, PR #656):** 2 findings fixed in 778b5ca392. Solved-frame commits now go through `commitOutput` under `_commitMutex`, which reset and hash change also take; a commit whose reset generation or hash is stale is refused. A reset or edit on the main thread can wait for one in-flight frame insert (at most one spill write).

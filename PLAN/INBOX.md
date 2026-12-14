@@ -59,3 +59,7 @@
 ### 2026-12-14T03:10:00Z — change-request
 - refs: none
 - Follow-up from M841 - Pyro Timeline Cache Display's review (PR #656): `GeoSolverEnd` has the same commit race PyroSolver had. Its `_simCache` insert, `retainOnly` and `recordOutput` (`Engine/Nodes/Loop/GeoSolverEnd.cpp` ~890-894) are not synchronised with `resetSimulation` or `onNodeHashChanged`, so a reset or edit landing while a frame finishes can put the old series' frames back in the cache and on the timeline. PyroSolver's fix (778b5ca392 on milestone/m841-pyro-timeline-cache-display: `commitOutput` under a commit mutex, refusing stale generation/hash) carries over directly. Small E22 / E14 task with a native test via the triangle hook, as `PyroSolverTest.AResetDuringAFrameKeepsNoFrameOfTheOldSeries` does.
+
+### 2026-12-13T23:10:00Z — change-request
+- refs: M845
+- Test failure (flake): `USDTexturePaintSyncTest.PenUpLandsIdleBeforeItsPagesSync` failed in remote run 49202647171 (fast, lavapipe, on milestone/m845-gpu-clone-and-smear-brushes 4f5e7d955c): `Tests/Scene/USDTexturePaint_Test.cpp:7941` expected millisSince(penUp) < 3000, actual 3410 ("the pen-up lands without waiting for its pages"). Wall-clock bound on a shared CI runner; the change under test (delivery counters) does not touch that path. Owner M845 - GPU Clone And Smear Brushes; consider a non-timing assertion.

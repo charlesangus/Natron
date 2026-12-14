@@ -618,11 +618,10 @@ private:
                            GeoDetailConstPtr* outputDetail,
                            std::string* errorMessage);
 
-    // The hash a solved series is kept under: @p renderHash without the Look and Output
-    // Post-Process controls, so editing them re-bakes or re-processes the cached frames instead of
-    // solving them again. @p renderHash itself while a knob reads something its own hash does not
-    // cover.
-    U64 solveHash(U64 renderHash) const WARN_UNUSED_RETURN;
+    // The hash a solved series is kept under: the render hash's ingredients without the Look and
+    // Output Post-Process controls, so editing them re-bakes or re-processes the cached frames
+    // instead of solving them again.
+    U64 solveHash() const WARN_UNUSED_RETURN;
 
     // The VDB primitives of Volumes For Sourcing at @p frame, copied to its instance points under
     // Source Instances.

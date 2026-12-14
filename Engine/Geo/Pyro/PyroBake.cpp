@@ -34,6 +34,9 @@
 #include <utility>
 #include <vector>
 
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
+
 #include "Engine/Geo/GeoOpenVDBTools.h"
 
 NATRON_NAMESPACE_ENTER
@@ -374,51 +377,168 @@ keptValues(const GridT& grid,
 // ---------------------------------------------------------------------------------------------
 // Scatter blur
 
-Vec3Grid::Ptr
-boxPass(const Vec3Grid& src,
-        int radius,
-        int axis)
-{
-    typedef Vec3Grid::TreeType TreeT;
-    TreeT::Ptr tree(new TreeT(src.tree(), openvdb::Vec3s(0.f), openvdb::TopologyCopy()));
-    const float norm = 1.f / float(2 * radius + 1);
-    openvdb::tree::LeafManager<TreeT> leaves(*tree);
-    leaves.foreach ([&src, radius, axis, norm](TreeT::LeafNodeType& leaf, std::size_t /*leafIndex*/) {
-        Vec3Grid::ConstAccessor acc = src.getConstAccessor();
-        for (auto it = leaf.beginValueOn(); it; ++it) {
-            openvdb::Coord ijk = it.getCoord();
-            const int centre = ijk[axis];
-            openvdb::Vec3s sum(0.f);
-            for (int k = -radius; k <= radius; ++k) {
-                ijk[axis] = centre + k;
-                sum += acc.getValue(ijk);
-            }
-            it.setValue(sum * norm);
-        }
-    });
-    Vec3Grid::Ptr out = Vec3Grid::create(tree);
-    out->setTransform(src.transform().copy());
+typedef Vec3Grid::TreeType Vec3Tree;
+typedef Vec3Tree::LeafNodeType Vec3Leaf;
 
-    return out;
+// Leaves handed to the thread pool between two abort polls: the abort callback is only ever
+// called from the baking thread.
+constexpr std::size_t kLeavesPerAbortCheck = 1024;
+
+// Above this box radius in voxels a blur step runs on a copy downsampled to bring it back under,
+// so every pass reads a bounded number of voxels whatever the radius, and the passes cover the
+// coarse footprint instead of the full-resolution one.
+constexpr int kMaxLevelBlurRadius = 8;
+
+/** @brief Calls fn on every leaf of @p leaves across threads; false once @p aborted asks to stop. */
+template <typename TreeT, typename Fn>
+bool
+forEachLeaf(openvdb::tree::LeafManager<TreeT>& leaves,
+            const Fn& fn,
+            const GeoVDBAbortFunc& aborted)
+{
+    const std::size_t count = leaves.leafCount();
+    for (std::size_t begin = 0; begin < count; begin += kLeavesPerAbortCheck) {
+        if (aborted && aborted()) {
+            return false;
+        }
+        const std::size_t end = std::min(count, begin + kLeavesPerAbortCheck);
+        tbb::parallel_for(tbb::blocked_range<std::size_t>(begin, end), [&](const tbb::blocked_range<std::size_t>& range) {
+            for (std::size_t i = range.begin(); i != range.end(); ++i) {
+                fn(leaves.leaf(i));
+            }
+        });
+    }
+
+    return !(aborted && aborted());
 }
 
-// Repeated separable box filters: each iteration widens the active region by the radius so the
-// blurred light can reach past the source's own voxels.
+openvdb::Coord
+scaledCoord(const openvdb::Coord& c,
+            int factor)
+{
+    return openvdb::Coord(c.x() * factor, c.y() * factor, c.z() * factor);
+}
+
+/**
+ * @brief An all-zero tree whose active voxels are whole leaves covering every voxel within
+ * @p reach voxels (box distance) of a leaf of @p leafOrigins, each leaf origin given in units of
+ * leaves. Working in leaves keeps the dilation's cost independent of the reach in voxels.
+ **/
+Vec3Tree::Ptr
+leafCover(openvdb::BoolTree& leafOrigins,
+          int reach)
+{
+    const int dim = (int)Vec3Leaf::DIM;
+    const int leafReach = (reach + dim - 1) / dim;
+    if (leafReach > 0) {
+        openvdb::tools::dilateActiveValues(leafOrigins, leafReach, openvdb::tools::NN_FACE_EDGE_VERTEX, openvdb::tools::IGNORE_TILES);
+    }
+    leafOrigins.voxelizeActiveTiles(true);
+    Vec3Tree::Ptr tree(new Vec3Tree(openvdb::Vec3s(0.f)));
+    for (auto it = leafOrigins.cbeginValueOn(); it; ++it) {
+        tree->touchLeaf(scaledCoord(it.getCoord(), dim))->setValuesOn();
+    }
+
+    return tree;
+}
+
+/** @brief The leaves of @p tree as origins in units of leaves. */
+openvdb::BoolTree
+leafOriginsOf(const Vec3Tree& tree)
+{
+    const int dim = (int)Vec3Leaf::DIM;
+    openvdb::BoolTree origins(false);
+    {
+        openvdb::tree::ValueAccessor<openvdb::BoolTree> acc(origins);
+        for (auto leaf = tree.cbeginLeaf(); leaf; ++leaf) {
+            const openvdb::Coord o = leaf->origin();
+            acc.setValueOn(openvdb::Coord(o.x() / dim, o.y() / dim, o.z() / dim), true);
+        }
+    }
+
+    return origins;
+}
+
+/**
+ * @brief Writes into @p leaf's active voxels the box average of radius @p radius of @p src along
+ * @p axis. Each row of the leaf along the axis is summed once and then slid, so a voxel costs two
+ * reads plus a share of (2 radius + 1) / DIM, not 2 radius + 1.
+ **/
+void
+boxPassLeaf(Vec3Leaf& leaf,
+            const Vec3Grid& src,
+            int radius,
+            int axis)
+{
+    const int dim = (int)Vec3Leaf::DIM;
+    const double norm = 1. / double(2 * radius + 1);
+    const int u = (axis + 1) % 3;
+    const int v = (axis + 2) % 3;
+    const openvdb::Coord origin = leaf.origin();
+    Vec3Grid::ConstAccessor acc = src.getConstAccessor();
+    const auto read = [&acc](const openvdb::Coord& c) { return openvdb::Vec3d(acc.getValue(c)); };
+    for (int i = 0; i < dim; ++i) {
+        for (int j = 0; j < dim; ++j) {
+            openvdb::Coord c = origin;
+            c[u] += i;
+            c[v] += j;
+            openvdb::Coord q = c;
+            openvdb::Vec3d sum(0.);
+            // Sliding leaves rounding residue behind; counting the non-zero values in the window
+            // keeps voxels out of the blur's reach exactly zero, so they are dropped later.
+            int nonZero = 0;
+            for (int k = -radius; k <= radius; ++k) {
+                q[axis] = c[axis] + k;
+                const openvdb::Vec3d value = read(q);
+                sum += value;
+                nonZero += (value != openvdb::Vec3d(0.)) ? 1 : 0;
+            }
+            for (int t = 0; t < dim; ++t) {
+                openvdb::Coord p = c;
+                p[axis] = origin[axis] + t;
+                if (t > 0) {
+                    openvdb::Coord ahead = p;
+                    ahead[axis] += radius;
+                    openvdb::Coord behind = p;
+                    behind[axis] -= radius + 1;
+                    const openvdb::Vec3d entering = read(ahead);
+                    const openvdb::Vec3d leaving = read(behind);
+                    sum += entering - leaving;
+                    nonZero += ((entering != openvdb::Vec3d(0.)) ? 1 : 0) - ((leaving != openvdb::Vec3d(0.)) ? 1 : 0);
+                }
+                const openvdb::Index n = Vec3Leaf::coordToOffset(p);
+                if (leaf.isValueOn(n)) {
+                    leaf.setValueOnly(n, (nonZero > 0) ? openvdb::Vec3s(sum * norm) : openvdb::Vec3s(0.f));
+                }
+            }
+        }
+    }
+}
+
+/**
+ * @brief @p iterations separable box passes of radius @p radius over @p src, which holds no
+ * active tiles. The result's topology is fixed up front to everything the passes can reach, so it
+ * is dilated once rather than once per iteration. Null when @p aborted asks to stop.
+ **/
 Vec3Grid::Ptr
 boxBlur(const Vec3Grid& src,
         int radius,
         int iterations,
         const GeoVDBAbortFunc& aborted)
 {
-    Vec3Grid::Ptr current = src.deepCopy();
+    openvdb::BoolTree origins = leafOriginsOf(src.tree());
+    const Vec3Tree::Ptr topology = leafCover(origins, radius * iterations);
+    Vec3Grid::Ptr current;
     for (int i = 0; i < iterations; ++i) {
-        if (aborted && aborted()) {
-            return Vec3Grid::Ptr();
-        }
-        openvdb::tools::dilateActiveValues(current->tree(), radius, openvdb::tools::NN_FACE_EDGE_VERTEX, openvdb::tools::IGNORE_TILES);
-        current->tree().voxelizeActiveTiles(true);
         for (int axis = 0; axis < 3; ++axis) {
-            current = boxPass(*current, radius, axis);
+            Vec3Tree::Ptr tree(new Vec3Tree(*topology, openvdb::Vec3s(0.f), openvdb::TopologyCopy()));
+            openvdb::tree::LeafManager<Vec3Tree> leaves(*tree);
+            const Vec3Grid& from = current ? *current : src;
+            if (!forEachLeaf(leaves, [&from, radius, axis](Vec3Leaf& leaf) { boxPassLeaf(leaf, from, radius, axis); }, aborted)) {
+                return Vec3Grid::Ptr();
+            }
+            current = Vec3Grid::create(tree);
+            current->setTransform(src.transform().copy());
         }
     }
 
@@ -434,22 +554,165 @@ coarseIndex(int v,
     return (s >= 0) ? (s / factor) : -((-s + factor - 1) / factor);
 }
 
+openvdb::Coord
+coarseCoord(const openvdb::Coord& c,
+            int factor)
+{
+    return openvdb::Coord(coarseIndex(c.x(), factor), coarseIndex(c.y(), factor), coarseIndex(c.z(), factor));
+}
+
+/**
+ * @brief @p src box-averaged over cells of @p factor voxels a side, active wherever a cell holds
+ * an active voxel or tile. Every voxel of a cell counts, inactive ones with the value @p src reads
+ * there, so a grid with a non-zero background keeps it. Null when @p aborted asks to stop.
+ **/
 template <typename GridT>
 typename GridT::Ptr
 downsampled(const GridT& src,
-            int factor)
+            int factor,
+            const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc())
 {
-    typename GridT::Ptr out = GridT::create(openvdb::zeroVal<typename GridT::ValueType>());
-    out->setTransform(geoScaledVDBTransform(src, factor));
-    typename GridT::Accessor acc = out->getAccessor();
-    const float norm = 1.f / float(factor * factor * factor);
-    for (auto it = src.cbeginValueOn(); it; ++it) {
-        const openvdb::Coord ijk = it.getCoord();
-        const openvdb::Coord k(coarseIndex(ijk.x(), factor), coarseIndex(ijk.y(), factor), coarseIndex(ijk.z(), factor));
-        acc.setValueOn(k, acc.getValue(k) + *it * norm);
+    typedef typename GridT::TreeType TreeT;
+    typedef typename GridT::ValueType ValueT;
+    openvdb::BoolTree cover(false);
+    std::vector<openvdb::CoordBBox> tiles;
+    {
+        openvdb::tree::ValueAccessor<openvdb::BoolTree> acc(cover);
+        for (auto it = src.cbeginValueOn(); it; ++it) {
+            if (it.isVoxelValue()) {
+                acc.setValueOn(coarseCoord(it.getCoord(), factor), true);
+            } else {
+                const openvdb::CoordBBox box = it.getBoundingBox();
+                tiles.emplace_back(coarseCoord(box.min(), factor), coarseCoord(box.max(), factor));
+            }
+        }
     }
+    for (const openvdb::CoordBBox& box : tiles) {
+        cover.fill(box, true, true);
+    }
+    typename TreeT::Ptr tree(new TreeT(cover, src.background(), openvdb::TopologyCopy()));
+    tree->voxelizeActiveTiles(true);
+    const double norm = 1. / (double(factor) * double(factor) * double(factor));
+    const int half = factor / 2;
+    openvdb::tree::LeafManager<TreeT> leaves(*tree);
+    const auto average = [&src, factor, norm, half](typename TreeT::LeafNodeType& leaf) {
+        typename GridT::ConstAccessor acc = src.getConstAccessor();
+        for (auto it = leaf.beginValueOn(); it; ++it) {
+            const openvdb::Coord lo = scaledCoord(it.getCoord(), factor).offsetBy(-half);
+            ValueT sum = openvdb::zeroVal<ValueT>();
+            for (int x = 0; x < factor; ++x) {
+                for (int y = 0; y < factor; ++y) {
+                    for (int z = 0; z < factor; ++z) {
+                        sum = sum + acc.getValue(lo.offsetBy(x, y, z));
+                    }
+                }
+            }
+            it.setValue(ValueT(sum * norm));
+        }
+    };
+    if (!forEachLeaf(leaves, average, aborted)) {
+        return typename GridT::Ptr();
+    }
+    typename GridT::Ptr out = GridT::create(tree);
+    out->setTransform(geoScaledVDBTransform(src, factor));
 
     return out;
+}
+
+/**
+ * @brief @p coarse, made by downsampled() from a grid in @p fine's space with @p factor, read back
+ * at that grid's voxels by trilinear interpolation. Null when @p aborted asks to stop.
+ **/
+Vec3Grid::Ptr
+upsampled(const Vec3Grid& coarse,
+          const Transform& fine,
+          int factor,
+          const GeoVDBAbortFunc& aborted)
+{
+    const int dim = (int)Vec3Leaf::DIM;
+    openvdb::BoolTree origins(false);
+    {
+        openvdb::tree::ValueAccessor<openvdb::BoolTree> acc(origins);
+        // A coarse leaf's voxel centres span factor times its width in fine voxels; one coarse
+        // voxel more on each side covers the half voxel the interpolation reaches past them.
+        for (auto leaf = coarse.tree().cbeginLeaf(); leaf; ++leaf) {
+            const openvdb::Coord lo = scaledCoord(leaf->origin().offsetBy(-1), factor);
+            const openvdb::Coord hi = scaledCoord(leaf->origin().offsetBy(dim), factor);
+            const auto toLeaf = [dim](int c) { return (c >= 0) ? (c / dim) : -((-c + dim - 1) / dim); };
+            for (int x = toLeaf(lo.x()); x <= toLeaf(hi.x()); ++x) {
+                for (int y = toLeaf(lo.y()); y <= toLeaf(hi.y()); ++y) {
+                    for (int z = toLeaf(lo.z()); z <= toLeaf(hi.z()); ++z) {
+                        acc.setValueOn(openvdb::Coord(x, y, z), true);
+                    }
+                }
+            }
+        }
+    }
+    const Vec3Tree::Ptr tree = leafCover(origins, 0);
+    const double inverse = 1. / double(factor);
+    // downsampled() averages coarse voxel k over fine voxels k * factor - factor / 2 onwards, so
+    // its centre sits half a fine voxel below k * factor when the factor is even.
+    const double shift = (factor % 2 == 0) ? 0.5 : 0.;
+    openvdb::tree::LeafManager<Vec3Tree> leaves(*tree);
+    const auto interpolate = [&coarse, inverse, shift](Vec3Leaf& leaf) {
+        Vec3Grid::ConstAccessor acc = coarse.getConstAccessor();
+        for (auto it = leaf.beginValueOn(); it; ++it) {
+            const openvdb::Vec3d at = (it.getCoord().asVec3d() + openvdb::Vec3d(shift)) * inverse;
+            openvdb::Vec3s value(0.f);
+            openvdb::tools::BoxSampler::sample(acc, at, value);
+            it.setValue(value);
+        }
+    };
+    if (!forEachLeaf(leaves, interpolate, aborted)) {
+        return Vec3Grid::Ptr();
+    }
+    Vec3Grid::Ptr out = Vec3Grid::create(tree);
+    out->setTransform(fine.copy());
+
+    return out;
+}
+
+/**
+ * @brief @p src blurred by @p iterations box passes of @p radius voxels. Radii above
+ * kMaxLevelBlurRadius run on a downsampled copy whose result is interpolated back. Null when
+ * @p aborted asks to stop.
+ **/
+Vec3Grid::Ptr
+blurStep(const Vec3Grid& src,
+         int radius,
+         int iterations,
+         const GeoVDBAbortFunc& aborted)
+{
+    if (radius < 1) {
+        return src.deepCopy();
+    }
+    if (radius <= kMaxLevelBlurRadius) {
+        return boxBlur(src, radius, iterations, aborted);
+    }
+    const int factor = (radius + kMaxLevelBlurRadius - 1) / kMaxLevelBlurRadius;
+    const int levelRadius = std::max(1, (int)std::lround(double(radius) / double(factor)));
+    const Vec3Grid::Ptr level = downsampled(src, factor, aborted);
+    if (!level) {
+        return Vec3Grid::Ptr();
+    }
+    const Vec3Grid::Ptr blurred = boxBlur(*level, levelRadius, iterations, aborted);
+    if (!blurred) {
+        return Vec3Grid::Ptr();
+    }
+
+    return upsampled(*blurred, src.transform(), factor, aborted);
+}
+
+void
+scaleValues(Vec3Grid& grid,
+            float scale)
+{
+    openvdb::tree::LeafManager<Vec3Tree> leaves(grid.tree());
+    leaves.foreach ([scale](Vec3Leaf& leaf, std::size_t /*leafIndex*/) {
+        for (auto it = leaf.beginValueOn(); it; ++it) {
+            it.setValue(*it * scale);
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -552,7 +815,10 @@ bakeScatter(const FloatGrid& source,
     grid->setTransform(source.transform().copy());
 
     if (scatter.downsample > 1) {
-        grid = downsampled(*grid, scatter.downsample);
+        grid = downsampled(*grid, scatter.downsample, aborted);
+        if (!grid) {
+            return Vec3Grid::Ptr();
+        }
     }
     if (aborted && aborted()) {
         return Vec3Grid::Ptr();
@@ -566,28 +832,23 @@ bakeScatter(const FloatGrid& source,
         Vec3Grid::Ptr sum;
         double weightSum = 0.;
         double weight = 1.;
-        for (int step = 0; step < steps; ++step) {
+        for (int step = 0; (step < steps) && (weight > 0.); ++step) {
             const int r = (int)std::lround(radius * std::ldexp(1., step));
-            Vec3Grid::Ptr blurred = (r >= 1) ? boxBlur(*grid, r, iterations, aborted) : grid->deepCopy();
+            Vec3Grid::Ptr blurred = blurStep(*grid, r, iterations, aborted);
             if (!blurred) {
                 return Vec3Grid::Ptr();
             }
-            if (!sum) {
-                sum = Vec3Grid::create(openvdb::Vec3s(0.f));
-                sum->setTransform(grid->transform().copy());
-            }
-            Vec3Grid::Accessor acc = sum->getAccessor();
-            for (auto it = blurred->cbeginValueOn(); it; ++it) {
-                acc.setValueOn(it.getCoord(), acc.getValue(it.getCoord()) + *it * (float)weight);
+            scaleValues(*blurred, (float)weight);
+            if (sum) {
+                openvdb::tools::compSum(*sum, *blurred);
+            } else {
+                sum = blurred;
             }
             weightSum += weight;
             weight *= scatter.blurStepFalloff;
         }
         if (weightSum > 0.) {
-            const float norm = (float)(1. / weightSum);
-            for (auto it = sum->beginValueOn(); it; ++it) {
-                it.setValue(*it * norm);
-            }
+            scaleValues(*sum, (float)(1. / weightSum));
         }
         grid = sum;
     }
@@ -800,11 +1061,20 @@ pyroBake(const GeoDetail& input,
     const Transform::Ptr refXform = reference->transform().copy();
     const Transform& ref = *refXform;
 
-    if (smoke) {
-        const PyroBakeSmoke& sp = params.smoke;
+    const bool fireDensity = params.bakeFireDensity && (fires[0].intensity || fires[1].intensity);
+    if (smoke || fireDensity) {
+        // With Smoke off, fire density still raises whatever density the input carries rather
+        // than replacing it, and leaves it unscaled.
+        FloatGrid::ConstPtr base = smoke;
+        double baseScale = params.smoke.densityScale;
+        if (!base) {
+            base = voxelized<FloatGrid>(openvdb::gridConstPtrCast<FloatGrid>(findGrid(input, names.smokeVolume)));
+            baseScale = 1.;
+        }
         openvdb::BoolTree mask(false);
-        addTopology(mask, *smoke, ref);
-        const bool fireDensity = params.bakeFireDensity && (fires[0].intensity || fires[1].intensity);
+        if (base) {
+            addTopology(mask, *base, ref);
+        }
         if (fireDensity) {
             for (const FireInputs& fi : fires) {
                 if (fi.intensity) {
@@ -813,7 +1083,7 @@ pyroBake(const GeoDetail& input,
             }
         }
         struct DensityFn {
-            const FloatGrid::ConstPtr& smoke;
+            const FloatGrid::ConstPtr& base;
             const FireInputs* fires;
             bool fireDensity;
             double scale;
@@ -821,6 +1091,10 @@ pyroBake(const GeoDetail& input,
             const Transform& ref;
             auto makeLocal() const
             {
+                std::vector<SpaceSampler<FloatGrid>> baseSampler;
+                if (base) {
+                    baseSampler.emplace_back(base, ref);
+                }
                 std::vector<FireSampler> samplers;
                 if (fireDensity) {
                     for (int f = 0; f < 2; ++f) {
@@ -829,8 +1103,8 @@ pyroBake(const GeoDetail& input,
                         }
                     }
                 }
-                return [s = SpaceSampler<FloatGrid>(smoke, ref), samplers = std::move(samplers), scale = scale, fireScale = fireScale](const openvdb::Coord& ijk) mutable {
-                    float d = (float)(s.sample(ijk) * scale);
+                return [s = std::move(baseSampler), samplers = std::move(samplers), scale = scale, fireScale = fireScale](const openvdb::Coord& ijk) mutable {
+                    float d = s.empty() ? 0.f : (float)(s.front().sample(ijk) * scale);
                     if (!samplers.empty()) {
                         float fire = 0.f;
                         for (FireSampler& fs : samplers) {
@@ -842,13 +1116,16 @@ pyroBake(const GeoDetail& input,
                 };
             }
         };
-        FloatGrid::Ptr density = gridOver<FloatGrid>(mask, ref, DensityFn { smoke, fires, fireDensity, sp.densityScale, params.fireDensityScale, ref });
+        FloatGrid::Ptr density = gridOver<FloatGrid>(mask, ref, DensityFn { base, fires, fireDensity, baseScale, params.fireDensityScale, ref });
         density->setGridClass(openvdb::GRID_FOG_VOLUME);
         result->grids.push_back({ names.smokeVolume, density });
         if (stop()) {
             return fail(error, "aborted");
         }
+    }
 
+    if (smoke) {
+        const PyroBakeSmoke& sp = params.smoke;
         Vec3Grid::ConstPtr diffuse;
         if ((sp.colorMode == ePyroBakeSmokeColorModeConstant) && findGrid(input, names.diffuseVolume)) {
             diffuse = typedGrid<Vec3Grid>(input, names.diffuseVolume, "Diffuse", "colour", &notes);
@@ -971,10 +1248,17 @@ longestAxis(const openvdb::GridBase& grid,
     return longest;
 }
 
-openvdb::GridBase::Ptr
+GeoVDBGridBaseConstPtr
 downsampledProxy(const openvdb::GridBase& grid,
                  int factor)
 {
+    // Averaged distances are no longer a distance field with a band of the same width in voxels;
+    // a resample rebuilds one.
+    if (grid.isType<FloatGrid>() && (grid.getGridClass() == openvdb::GRID_LEVEL_SET)) {
+        std::string error;
+
+        return geoResampleVDB(grid, *geoScaledVDBTransform(grid, factor), GeoVDBResampleParams(), &error);
+    }
     openvdb::GridBase::Ptr out;
     if (const FloatGrid* f = dynamic_cast<const FloatGrid*>(&grid)) {
         out = downsampled(*f, factor);
@@ -1052,12 +1336,12 @@ pyroBakeAddProxy(GeoDetailBuilder& builder,
         const GeoOffset prim = originals[i];
         paths.emplace_back(prim, prefixes[i] + "render");
         purposes.emplace_back(prim, "render");
-        const openvdb::GridBase::Ptr proxy = downsampledProxy(*geoVDBGrid(detail, prim), factor);
+        const GeoVDBGridBaseConstPtr proxy = downsampledProxy(*geoVDBGrid(detail, prim), factor);
         if (!proxy) {
             continue;
         }
         const GeoOffset point = detail.vertexPoint(detail.primitiveVertices(prim).start);
-        const GeoOffset created = geoAppendVDB(builder, point, GeoVDBGridBaseConstPtr(proxy), geoVDBName(detail, prim));
+        const GeoOffset created = geoAppendVDB(builder, point, proxy, geoVDBName(detail, prim));
         paths.emplace_back(created, prefixes[i] + "proxy");
         purposes.emplace_back(created, "proxy");
     }

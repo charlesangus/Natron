@@ -3115,9 +3115,10 @@ PyroSolver::appendNodeContentHash(ContentHasher& h) const
 }
 
 U64
-PyroSolver::solveHash(U64 renderHash) const
+PyroSolver::solveHash() const
 {
     std::vector<std::pair<std::string, U64>> entries;
+    bool anyExpression = false;
     const KnobsVec knobs = getKnobs_mt_safe();
     for (const KnobIPtr& knob : knobs) {
         if (!knob || !knob->isRenderHashed() || !knob->getHashNamespace().empty() || _look.owns(knob.get()) || _post.owns(knob.get())) {
@@ -3126,9 +3127,9 @@ PyroSolver::solveHash(U64 renderHash) const
         bool hasExpression = false;
         bool readsOutsideKnob = false;
         knob->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
-        if (hasExpression || readsOutsideKnob) {
-            return renderHash;
-        }
+        anyExpression = anyExpression || hasExpression;
+        // Computed live, it folds in the hashes of whatever the knob's expression, link or read
+        // source depends on, so a simulation knob driven by a Look knob still re-solves.
         entries.push_back(std::make_pair(knob->getName(), knob->getContentHash()));
     }
     std::sort(entries.begin(), entries.end());
@@ -3153,6 +3154,18 @@ PyroSolver::solveHash(U64 renderHash) const
     const AppInstancePtr app = getApp();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
     h.appendU64(project ? project->getContentDigest() : 0);
+    // As in the render hash: expressions resolve nodes by name relative to this one and may read
+    // the project's frame range, which the project digest leaves out.
+    h.appendBool(anyExpression);
+    if (anyExpression) {
+        h.appendString(node ? node->getFullyQualifiedName() : std::string());
+        double first = 0., last = 0.;
+        if (project) {
+            project->getFrameRange(&first, &last);
+        }
+        h.appendDouble(first);
+        h.appendDouble(last);
+    }
 
     return h.finalize();
 }
@@ -3163,7 +3176,7 @@ PyroSolver::onNodeHashChanged(U64 hash)
     NativeEffectBase::onNodeHashChanged(hash);
 
     _cooks.onHashChanged(hash);
-    const U64 solve = solveHash(hash);
+    const U64 solve = solveHash();
     _simCache->retainHash(solve);
     std::unique_ptr<Resident> stale;
     std::lock_guard<std::mutex> lock(_residentMutex);
@@ -3563,7 +3576,7 @@ PyroSolver::getGeoNodeGuides(double time,
     // A view's request carries no render context, so the series is matched on the hash alone, as
     // the resident state is, whichever context and view the solver ran it in.
     GeoSimSeries series;
-    series.hash = solveHash(getContextFreeRenderHash());
+    series.hash = solveHash();
     GeoDetailConstPtr solved;
     {
         std::lock_guard<std::mutex> lock(_residentMutex);
@@ -3747,7 +3760,7 @@ PyroSolver::keepResident(std::unique_ptr<Resident> resident)
     std::lock_guard<std::mutex> lock(_residentMutex);
     // A walk that ran across an edit holds the old series: onNodeHashChanged could not drop it
     // while the walk had it, and it would hold a second field and its device buffers.
-    const bool edited = (upToDate && (solveHash(current) != resident->series.hash)) || (_nodeHashKnown && (_nodeHash != resident->series.hash));
+    const bool edited = (upToDate && (solveHash() != resident->series.hash)) || (_nodeHashKnown && (_nodeHash != resident->series.hash));
     if (edited) {
         dropped = std::move(resident);
     } else {
@@ -3778,14 +3791,14 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     _simCache->setSpillParent(spillParent());
 
     GeoSimSeries series;
-    series.hash = solveHash(getContextFreeRenderHash());
+    series.hash = solveHash();
     series.contextKey = getCurrentRenderContextKey();
     series.view = (int)args.view;
     // An edit anywhere above makes a new series; what the old one solved is of no further use. A
     // render started before the edit would forget the new one's instead.
     const NodePtr node = getNode();
     U64 current = 0;
-    if (node && node->getHashValueIfUpToDate(&current) && (solveHash(current) == series.hash)) {
+    if (node && node->getHashValueIfUpToDate(&current) && (solveHash() == series.hash)) {
         _simCache->retainHash(series.hash);
     }
     if (!caching) {

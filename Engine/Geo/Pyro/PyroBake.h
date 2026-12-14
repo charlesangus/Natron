@@ -197,7 +197,8 @@ struct PyroBakeParams {
     PyroBakeBindings bindings;
     bool bakeEmissionVolume = true;
     // Raises the smoke density to the fire intensity times fireDensityScale where that is higher,
-    // so fire without smoke still has the density a renderer needs to draw it.
+    // so fire without smoke still has the density a renderer needs to draw it. With the smoke
+    // part off, the input's smoke volume, if any, is raised unscaled.
     bool bakeFireDensity = false;
     double fireDensityScale = 1.;
 };
@@ -256,8 +257,9 @@ inline constexpr const char* kPyroBakeMaterialPathAttr = "usdmaterialpath";
 
 /**
  * @brief When the largest axis of any VDB primitive's active bounding box in @p builder exceeds
- * @p maxResolution voxels, appends a box-filtered copy of every float and vector VDB primitive,
- * all coarsened by one integer factor so no copy's largest axis passes @p maxResolution, and
+ * @p maxResolution voxels, appends a box-filtered copy of every float and vector VDB primitive
+ * (a level set is resampled with its distance field rebuilt instead), all coarsened by one integer
+ * factor so no copy's largest axis passes @p maxResolution, and
  * tags the originals with purpose render and path "<path>/render" and the copies with purpose
  * proxy and path "<path>/proxy" (the primitive's own path attribute, or none). Returns false and
  * writes nothing when every volume already fits.

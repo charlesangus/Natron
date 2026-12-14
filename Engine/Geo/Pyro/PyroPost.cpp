@@ -44,14 +44,15 @@ typedef openvdb::FloatGrid FloatGrid;
 typedef openvdb::Vec3SGrid Vec3Grid;
 typedef openvdb::HalfGrid::ValueType Half;
 
+// What thresholds and min/max compare: a scalar's signed value, a vector's length.
 float
-magnitude(float v)
+measure(float v)
 {
-    return std::fabs(v);
+    return v;
 }
 
 float
-magnitude(const openvdb::Vec3s& v)
+measure(const openvdb::Vec3s& v)
 {
     return v.length();
 }
@@ -127,7 +128,6 @@ findEntry(std::vector<PyroPostGrid>& grids,
     return nullptr;
 }
 
-// "vel.x" -> "vel"; any other name unchanged.
 std::string
 withoutComponentSuffix(const std::string& name)
 {
@@ -363,7 +363,7 @@ cullBelow(GridT& grid,
 {
     const typename GridT::ValueType background = grid.background();
     for (auto it = grid.tree().beginValueOn(); it; ++it) {
-        if (magnitude(*it) < threshold) {
+        if (measure(*it) < threshold) {
             it.setValue(background);
             it.setValueOff();
         }
@@ -466,10 +466,10 @@ template <typename GridT>
 void
 storeMinMax(GridT& grid)
 {
-    double lo = magnitude(grid.background());
+    double lo = measure(grid.background());
     double hi = lo;
     for (auto it = grid.cbeginValueOn(); it; ++it) {
-        const double m = magnitude(*it);
+        const double m = measure(*it);
         lo = std::min(lo, m);
         hi = std::max(hi, m);
     }

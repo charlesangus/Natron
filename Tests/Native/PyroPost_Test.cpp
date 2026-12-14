@@ -343,6 +343,53 @@ TEST(PyroPost, MinMaxAreStoredAsGridMetadata)
     EXPECT_TRUE((*grid)[kPyroPostMaxMeta] == nullptr);
 }
 
+TEST(PyroPost, MinMaxOfAScalarVolumeAreSigned)
+{
+    const openvdb::FloatGrid::Ptr grid = block(openvdb::CoordBBox(openvdb::Coord(0, 0, 0), openvdb::Coord(1, 0, 0)), 2.f);
+    grid->getAccessor().setValueOn(openvdb::Coord(5, 0, 0), -9.f);
+
+    PyroPostParams p = idle();
+    p.computeMinMax = true;
+    const std::vector<PyroPostGrid> out = run({ entry("divergence", grid) }, p);
+    const openvdb::FloatGrid::ConstPtr stored = floatOf(out, "divergence");
+    ASSERT_TRUE(stored != nullptr);
+    EXPECT_DOUBLE_EQ(-9., stored->metaValue<double>(kPyroPostMinMeta));
+    EXPECT_DOUBLE_EQ(2., stored->metaValue<double>(kPyroPostMaxMeta));
+}
+
+TEST(PyroPost, MinMaxOfAVectorVolumeAreLengths)
+{
+    geoInitializeOpenVDB();
+    const openvdb::Vec3SGrid::Ptr grid = openvdb::Vec3SGrid::create(openvdb::Vec3s(0.f));
+    openvdb::Vec3SGrid::Accessor acc = grid->getAccessor();
+    acc.setValueOn(openvdb::Coord(0, 0, 0), openvdb::Vec3s(-3.f, 0.f, -4.f));
+    acc.setValueOn(openvdb::Coord(1, 0, 0), openvdb::Vec3s(1.f, 0.f, 0.f));
+
+    PyroPostParams p = idle();
+    p.computeMinMax = true;
+    const std::vector<PyroPostGrid> out = run({ entry("vel", grid) }, p);
+    const PyroPostGrid* stored = find(out, "vel");
+    ASSERT_TRUE(stored != nullptr);
+    EXPECT_DOUBLE_EQ(0., stored->grid->metaValue<double>(kPyroPostMinMeta));
+    EXPECT_DOUBLE_EQ(5., stored->grid->metaValue<double>(kPyroPostMaxMeta));
+}
+
+TEST(PyroPost, CullingBelowTheThresholdDropsNegativeValues)
+{
+    const openvdb::FloatGrid::Ptr grid = block(openvdb::CoordBBox(openvdb::Coord(0, 0, 0), openvdb::Coord(1, 0, 0)), 1.f);
+    grid->getAccessor().setValueOn(openvdb::Coord(5, 0, 0), -1.f);
+
+    PyroPostParams p = idle();
+    p.cullVolume = true;
+    p.cullMaskVolume.clear();
+    p.cullThreshold = 0.01;
+    const std::vector<PyroPostGrid> out = run({ entry("density", grid) }, p);
+    const openvdb::FloatGrid::ConstPtr culled = floatOf(out, "density");
+    ASSERT_TRUE(culled != nullptr);
+    EXPECT_EQ(openvdb::Index64(2), culled->activeVoxelCount());
+    EXPECT_FALSE(culled->getConstAccessor().isValueOn(openvdb::Coord(5, 0, 0)));
+}
+
 TEST(PyroPost, CombineVolumesKeepsTheLargerValueOfSameNamedVolumes)
 {
     const openvdb::FloatGrid::Ptr a = block(openvdb::CoordBBox(openvdb::Coord(0, 0, 0), openvdb::Coord(1, 0, 0)), 1.f);

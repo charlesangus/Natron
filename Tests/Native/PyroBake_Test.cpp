@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -131,6 +132,35 @@ blackbodyFireEmission(double kelvin)
     return emission->getConstAccessor().getValue(openvdb::Coord(1, 0, 0));
 }
 
+// A box of ones @p width voxels wide after @p iterations box filters of radius @p radius, sampled
+// from -pad to width + pad - 1.
+std::vector<double>
+boxedProfile(int width,
+             int radius,
+             int iterations,
+             int pad)
+{
+    std::vector<double> profile(std::size_t(width + 2 * pad), 0.);
+    for (int i = 0; i < width; ++i) {
+        profile[std::size_t(pad + i)] = 1.;
+    }
+    for (int it = 0; it < iterations; ++it) {
+        std::vector<double> next(profile.size(), 0.);
+        for (int i = 0; i < (int)profile.size(); ++i) {
+            double sum = 0.;
+            for (int k = -radius; k <= radius; ++k) {
+                if ((i + k >= 0) && (i + k < (int)profile.size())) {
+                    sum += profile[std::size_t(i + k)];
+                }
+            }
+            next[std::size_t(i)] = sum / double(2 * radius + 1);
+        }
+        profile.swap(next);
+    }
+
+    return profile;
+}
+
 } // namespace
 
 TEST(PyroBake, BlackbodyAt1500KelvinIsRedDominant)
@@ -199,6 +229,167 @@ TEST(PyroBake, MaskOfWidthZeroCutsScatterAtItsCentre)
             EXPECT_EQ(0.f, s[1]) << "voxel " << i;
             EXPECT_EQ(0.f, s[2]) << "voxel " << i;
         }
+    }
+}
+
+TEST(PyroBake, FireDensityWithoutSmokeBakesADensityVolume)
+{
+    const GeoDetail input = volumes({ { "flame", row(4, [](int) { return 1.f; }) } });
+    PyroBakeParams p;
+    p.smoke.enable = false;
+    p.fire.enable = true;
+    p.fire.intensityMode = ePyroBakeIntensityModeConstant;
+    p.bindings.fireIntensityVolume = "flame";
+    p.bindings.fireColorVolume = "flame";
+    p.bakeFireDensity = true;
+    p.fireDensityScale = 0.5;
+
+    GeoVDBConvertResult result;
+    std::string error;
+    ASSERT_TRUE(pyroBake(input, p, &result, &error)) << error;
+    const openvdb::FloatGrid::ConstPtr density = openvdb::gridConstPtrCast<openvdb::FloatGrid>(resultGrid(result, "density"));
+    ASSERT_TRUE(density != nullptr);
+    EXPECT_EQ(openvdb::Index64(4), density->activeVoxelCount());
+    openvdb::FloatGrid::ConstAccessor acc = density->getConstAccessor();
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FLOAT_EQ(0.5f, acc.getValue(openvdb::Coord(i, 0, 0))) << "voxel " << i;
+    }
+}
+
+TEST(PyroBake, FireDensityWithSmokeOffRaisesTheInputDensity)
+{
+    const GeoDetail input = volumes({ { "flame", row(4, [](int) { return 1.f; }) },
+                                      { "density", row(8, [](int i) { return 0.1f * float(i + 1); }) } });
+    PyroBakeParams p;
+    p.smoke.enable = false;
+    p.smoke.densityScale = 3.;
+    p.fire.enable = true;
+    p.fire.intensityMode = ePyroBakeIntensityModeConstant;
+    p.bindings.fireIntensityVolume = "flame";
+    p.bindings.fireColorVolume = "flame";
+    p.bakeFireDensity = true;
+    p.fireDensityScale = 0.25;
+
+    GeoVDBConvertResult result;
+    std::string error;
+    ASSERT_TRUE(pyroBake(input, p, &result, &error)) << error;
+    const openvdb::FloatGrid::ConstPtr density = openvdb::gridConstPtrCast<openvdb::FloatGrid>(resultGrid(result, "density"));
+    ASSERT_TRUE(density != nullptr);
+    EXPECT_EQ(openvdb::Index64(8), density->activeVoxelCount());
+    openvdb::FloatGrid::ConstAccessor acc = density->getConstAccessor();
+    for (int i = 0; i < 8; ++i) {
+        const float smoke = 0.1f * float(i + 1);
+        const float expected = (i < 4) ? std::max(smoke, 0.25f) : smoke;
+        EXPECT_FLOAT_EQ(expected, acc.getValue(openvdb::Coord(i, 0, 0))) << "voxel " << i;
+    }
+}
+
+TEST(PyroBake, ProxyOfAVolumeWithActiveTilesAveragesEveryVoxel)
+{
+    geoInitializeOpenVDB();
+    const openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+    grid->fill(openvdb::CoordBBox(openvdb::Coord(0), openvdb::Coord(15)), 1.f, true);
+    ASSERT_GT(grid->tree().activeTileCount(), openvdb::Index64(0));
+
+    GeoDetailBuilder b;
+    (void)geoAppendVDB(b, grid, "density");
+    ASSERT_TRUE(pyroBakeAddProxy(b, 8));
+    const GeoDetail detail = b.finish();
+    GeoVDBGridBaseConstPtr proxyBase;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if ((detail.primitiveType(prim) == eGeoPrimitiveVDB) && (geoVDBGrid(detail, prim)->voxelSize()[0] > 1.5)) {
+            proxyBase = geoVDBGrid(detail, prim);
+        }
+    });
+    const openvdb::FloatGrid::ConstPtr proxy = openvdb::gridConstPtrCast<openvdb::FloatGrid>(proxyBase);
+    ASSERT_TRUE(proxy != nullptr);
+    const int factor = (int)std::lround(proxy->voxelSize()[0]);
+    ASSERT_GT(factor, 1);
+    // Each source voxel falls in exactly one proxy voxel, so the averages carry the whole sum.
+    double sum = 0.;
+    for (auto it = proxy->cbeginValueOn(); it; ++it) {
+        sum += double(*it);
+    }
+    EXPECT_NEAR(16. * 16. * 16., sum * double(factor * factor * factor), 1e-2);
+    EXPECT_GT(proxy->activeVoxelCount(), openvdb::Index64(8));
+    EXPECT_FLOAT_EQ(1.f, proxy->getConstAccessor().getValue(openvdb::Coord(1, 1, 1)));
+}
+
+TEST(PyroBake, WideBlurStepsMatchAFullResolutionBlur)
+{
+    const int width = 4;
+    geoInitializeOpenVDB();
+    const openvdb::FloatGrid::Ptr source = openvdb::FloatGrid::create(0.f);
+    source->setGridClass(openvdb::GRID_FOG_VOLUME);
+    {
+        openvdb::FloatGrid::Accessor acc = source->getAccessor();
+        for (int x = 0; x < width; ++x) {
+            for (int y = 0; y < width; ++y) {
+                for (int z = 0; z < width; ++z) {
+                    acc.setValueOn(openvdb::Coord(x, y, z), 1.f);
+                }
+            }
+        }
+    }
+    const GeoDetail input = volumes({ { "temperature", source } });
+    PyroBakeParams p;
+    p.smoke.enable = false;
+    p.bakeEmissionVolume = false;
+    p.scatter.enable = true;
+    p.scatter.blur = true;
+    p.scatter.useBlurSteps = true;
+    p.scatter.blurSteps = 3;
+    p.scatter.blurStepFalloff = 1.;
+    p.scatter.filterVoxelRadius = 3.;
+    p.scatter.blurIterations = 2;
+
+    GeoVDBConvertResult result;
+    std::string error;
+    ASSERT_TRUE(pyroBake(input, p, &result, &error)) << error;
+    const openvdb::Vec3SGrid::ConstPtr scatter = openvdb::gridConstPtrCast<openvdb::Vec3SGrid>(resultGrid(result, "scatter"));
+    ASSERT_TRUE(scatter != nullptr);
+
+    // Radii 3, 6 and 12: the last runs on a downsampled copy.
+    const int radii[3] = { 3, 6, 12 };
+    const int pad = 2 * 12 + 8;
+    std::vector<double> profiles[3];
+    for (int s = 0; s < 3; ++s) {
+        profiles[s] = boxedProfile(width, radii[s], 2, pad);
+    }
+    const auto reference = [&](const openvdb::Coord& c) {
+        double v = 0.;
+        for (int s = 0; s < 3; ++s) {
+            v += profiles[s][std::size_t(c.x() + pad)] * profiles[s][std::size_t(c.y() + pad)] * profiles[s][std::size_t(c.z() + pad)];
+        }
+        return v / 3.;
+    };
+    const double peak = reference(openvdb::Coord(1, 1, 1));
+    openvdb::Vec3SGrid::ConstAccessor acc = scatter->getConstAccessor();
+    double worst = 0.;
+    for (int x = -pad; x < width + pad; ++x) {
+        for (int y = -pad; y < width + pad; ++y) {
+            for (int z = -pad; z < width + pad; ++z) {
+                const openvdb::Coord c(x, y, z);
+                worst = std::max(worst, std::fabs(double(acc.getValue(c)[0]) - reference(c)));
+            }
+        }
+    }
+    EXPECT_LT(worst, 0.02 * peak);
+    EXPECT_NEAR(peak, double(acc.getValue(openvdb::Coord(1, 1, 1))[0]), 0.03 * peak);
+
+    // A box blur moves light without adding or losing any.
+    double sum = 0.;
+    for (auto it = scatter->cbeginValueOn(); it; ++it) {
+        sum += double((*it)[0]);
+    }
+    EXPECT_NEAR(double(width * width * width), sum, 0.02 * double(width * width * width));
+
+    // The widest step reaches 2 x 12 voxels, plus a voxel or two of interpolation.
+    const openvdb::CoordBBox box = scatter->evalActiveVoxelBoundingBox();
+    for (int axis = 0; axis < 3; ++axis) {
+        EXPECT_GE(box.min()[axis], -28) << "axis " << axis;
+        EXPECT_LE(box.max()[axis], width - 1 + 28) << "axis " << axis;
     }
 }
 

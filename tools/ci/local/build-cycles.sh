@@ -52,7 +52,6 @@ fail() {
 test -f "${usd_prefix}/pxrConfig.cmake" || fail "${usd_prefix}/pxrConfig.cmake is missing; OpenUSD is not installed under ${usd_prefix}"
 test -f "${plugin_dir}/plugInfo.json" || fail "${plugin_dir}/plugInfo.json is missing; USD's plug-in directory is not where expected"
 
-# Prints field $2 of pin $1; a list prints one item per line.
 pin_field() {
     python3 -I -c '
 import json, sys
@@ -127,9 +126,8 @@ if [ "$openvdb_installed" != "$nanovdb_version" ]; then
 fi
 nanovdb_root="${work}/nanovdb"
 mkdir -p "${nanovdb_root}/include"
-python3 -I "$fetch" openvdb-nanovdb "${work}/openvdb.tar.gz"
-tar -xzf "${work}/openvdb.tar.gz" -C "${nanovdb_root}/include" --strip-components=2 \
-    "openvdb-${nanovdb_version}/nanovdb/nanovdb"
+python3 -I "$fetch" openvdb-nanovdb "${work}/openvdb" --extract --only "openvdb-${nanovdb_version}/nanovdb/nanovdb"
+mv "${work}/openvdb/openvdb-${nanovdb_version}/nanovdb/nanovdb" "${nanovdb_root}/include/nanovdb"
 test -f "${nanovdb_root}/include/nanovdb/NanoVDB.h" ||
     fail "the OpenVDB ${nanovdb_version} archive has no nanovdb/nanovdb/NanoVDB.h"
 test -f "${nanovdb_root}/include/nanovdb/tools/CreateNanoGrid.h" ||

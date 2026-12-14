@@ -41,7 +41,6 @@ NATRON_DEPS_PINS="${NATRON_DEPS_PINS:-$(dirname "$fetch")/pins-image.json}"
 export NATRON_DEPS_PINS
 prefix="${NATRON_MOONRAY_PREFIX:-/opt/moonray}"
 
-# Prints field $2 of pin $1; a list prints one item per line, a map one "key value" per line.
 pin_field() {
     python3 -I -c '
 import json, sys

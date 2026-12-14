@@ -209,8 +209,8 @@ RUN NATRON_DEPS_FETCH=/opt/natron-deps/fetch.py \
 # CMakeLists.txt links Debug builds with mold and -gsplit-dwarf when ld.mold is
 # on PATH (NATRON_DEBUG_LINK_LOW_MEMORY); without it they fall back to lld or
 # GNU ld, whose debug Tests link peaks near the 16 GB runner's limit. The mold
-# pin, the same release tools/ci/local/measure-link-memory.sh fetches (checked
-# by check-image-pins.sh). GCC's -fuse-ld=mold runs ld.mold from PATH.
+# pin is shared with tools/ci/local/measure-link-memory.sh so both measure and
+# build with the same release. GCC's -fuse-ld=mold runs ld.mold from PATH.
 RUN set -eu; \
     export NATRON_DEPS_PINS=/opt/natron-deps/pins-image.json; \
     NATRON_DEPS_MIRROR_ONLY="$NATRON_DEPS_MIRROR_ONLY" \

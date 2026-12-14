@@ -2,7 +2,7 @@
 """Fetch a pinned download from the project mirror first, then upstream.
 
 Usage:
-  fetch.py <name> <dest> [--extract]
+  fetch.py <name> <dest> [--extract [--only <path>]...]
   fetch.py --list
   fetch.py --url <name>
   fetch.py --self-test
@@ -117,8 +117,17 @@ def safe_members(tf, dest, strip):
         yield m
 
 
-def extract_archive(path, dest, hint):
+def selected(name, only):
+    if not only:
+        return True
+    name = name.rstrip("/")
+    return any(name == p or name.startswith(p + "/") for p in only)
+
+
+def extract_archive(path, dest, hint, only=None):
+    """Extract into dest; with only, just the members at or under those paths (after stripping)."""
     hint = hint or {}
+    only = [p.strip("/") for p in only or []]
     os.makedirs(dest, exist_ok=True)
     if hint.get("format") == "zip" or zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as zf:
@@ -127,10 +136,15 @@ def extract_archive(path, dest, hint):
                 target = os.path.realpath(os.path.join(dest, name))
                 if target != root and not target.startswith(root + os.sep):
                     raise FetchError("archive member escapes destination: %s" % name)
-            zf.extractall(dest)
+            names = [n for n in zf.namelist() if selected(n, only)]
+            if only and not names:
+                raise FetchError("no archive member is at or under %s" % ", ".join(only))
+            zf.extractall(dest, members=names)
         return
     with tarfile.open(path) as tf:
-        members = safe_members(tf, dest, int(hint.get("strip", 0)))
+        members = [m for m in safe_members(tf, dest, int(hint.get("strip", 0))) if selected(m.name, only)]
+        if only and not members:
+            raise FetchError("no archive member is at or under %s" % ", ".join(only))
         # The "tar" filter keeps symlinks and executable bits, which source trees need and the
         # Python 3.14 default "data" filter can reject; safe_members already confines every path.
         if hasattr(tarfile, "tar_filter"):
@@ -158,7 +172,48 @@ def run_git(args, cwd):
         raise FetchError("git %s failed: %s" % (" ".join(args[:2]), proc.stdout.strip()[-400:]))
 
 
+def resolve_submodule_url(repo, url):
+    """Resolve a .gitmodules URL the way git does: ./ and ../ are relative to the super-repository."""
+    if not url.startswith(("./", "../")):
+        return url
+    base = repo.rstrip("/")
+    while url.startswith(("./", "../")):
+        if url.startswith("../"):
+            base = base.rsplit("/", 1)[0]
+            url = url[3:]
+        else:
+            url = url[2:]
+    return base + "/" + url
+
+
+def check_origin(entry, url):
+    allowed = entry.get("allowed_origins")
+    if allowed is None:
+        return
+    parts = url.split("/")
+    if ".." in parts or "." in parts or not any(url.startswith(p) and len(url) > len(p) for p in allowed):
+        raise FetchError("%s: %s is not under an allowed origin (%s)" % (entry["name"], url, ", ".join(allowed)))
+
+
+def check_submodule_origins(entry, src, paths):
+    """Refuse submodule URLs outside the pin's allowed_origins before git contacts them."""
+    proc = subprocess.run(["git", "config", "-f", os.path.join(src, ".gitmodules"), "--get-regexp",
+                           r"^submodule\..*\.(path|url)$"],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    fields = {}
+    for line in proc.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        section, field = key.rsplit(".", 1)
+        fields.setdefault(section, {})[field] = value
+    urls = {f["path"]: f.get("url", "") for f in fields.values() if "path" in f}
+    for path in paths:
+        if not urls.get(path):
+            raise FetchError("%s: %s is not a submodule at %s" % (entry["name"], path, entry["commit"]))
+        check_origin(entry, resolve_submodule_url(entry["repo"], urls[path]))
+
+
 def git_checkout(entry, dest_tmp):
+    check_origin(entry, entry["repo"])
     run_git(["init", "-q"], dest_tmp)
     last = None
     for attempt in range(1, RETRIES + 1):
@@ -175,6 +230,10 @@ def git_checkout(entry, dest_tmp):
     if submodules:
         # Relative submodule URLs resolve against the origin remote.
         run_git(["remote", "add", "origin", entry["repo"]], dest_tmp)
+        if entry.get("allowed_origins") is not None:
+            if submodules is True:
+                raise FetchError("%s: allowed_origins needs a list of submodule paths, not true" % entry["name"])
+            check_submodule_origins(entry, dest_tmp, submodules)
         if submodules is True:
             run_git(["submodule", "update", "-q", "--init", "--recursive", "--depth", "1"], dest_tmp)
         else:
@@ -213,14 +272,14 @@ def stage_dir(dest):
     return tempfile.mkdtemp(prefix=".deps-", dir=parent)
 
 
-def fetch_archive_source(entry, url, sha256, dest, extract):
+def fetch_archive_source(entry, url, sha256, dest, extract, only):
     tmpdir = stage_dir(dest)
     try:
         tmp = os.path.join(tmpdir, "download")
         download_verified(url, tmp, sha256)
         if extract:
             out = os.path.join(tmpdir, "out")
-            extract_archive(tmp, out, entry.get("extract"))
+            extract_archive(tmp, out, entry.get("extract"), only)
             place_dir(out, dest)
         else:
             place_file(tmp, dest)
@@ -251,7 +310,7 @@ def fetch_git_upstream(entry, dest):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def fetch(name, dest, extract=False):
+def fetch(name, dest, extract=False, only=None):
     pins = load_pins()
     if name not in pins:
         raise FetchError("no pin named %s" % name)
@@ -262,8 +321,13 @@ def fetch(name, dest, extract=False):
     if mirror_only and upstream_only:
         raise FetchError("NATRON_DEPS_MIRROR_ONLY and NATRON_DEPS_UPSTREAM_ONLY are both set")
     sha256 = entry.get("sha256")
+    if kind != "git" and sha256 is None:
+        raise FetchError("%s has no sha256 pinned; measure it with mirror.py upload first" % name)
     if mirror_only and sha256 is None:
-        raise FetchError("%s has no sha256 pinned and NATRON_DEPS_MIRROR_ONLY forbids unverified downloads" % name)
+        raise FetchError("%s has no snapshot sha256 pinned and NATRON_DEPS_MIRROR_ONLY forbids the git fallback"
+                         % name)
+    if only and (kind == "git" or not extract):
+        raise FetchError("--only needs --extract and an archive pin")
 
     attempts = []
     if not upstream_only:
@@ -273,7 +337,7 @@ def fetch(name, dest, extract=False):
                     raise FetchError("no snapshot sha256 pinned yet")
                 fetch_git_mirror(entry, dest)
             else:
-                fetch_archive_source(entry, mirror_url(entry), sha256, dest, extract)
+                fetch_archive_source(entry, mirror_url(entry), sha256, dest, extract, only)
             print("fetched %s from mirror %s" % (name, mirror_url(entry)), file=sys.stderr)
             return
         except (FetchError, OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
@@ -282,14 +346,11 @@ def fetch(name, dest, extract=False):
         attempts.append("upstream: skipped (NATRON_DEPS_MIRROR_ONLY=1)")
     else:
         where = entry["repo"] + " @ " + entry["commit"] if kind == "git" else entry["url"]
-        if sha256 is None and kind != "git":
-            print("WARNING: %s has no pinned sha256; the upstream download is NOT verified" % name,
-                  file=sys.stderr)
         try:
             if kind == "git":
                 fetch_git_upstream(entry, dest)
             else:
-                fetch_archive_source(entry, entry["url"], sha256, dest, extract)
+                fetch_archive_source(entry, entry["url"], sha256, dest, extract, only)
             print("fetched %s from upstream %s" % (name, where), file=sys.stderr)
             return
         except (FetchError, OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
@@ -338,6 +399,53 @@ def extract_case(tmp, results):
         results.append((label, good))
         print("%s: %s" % ("PASS" if good else "FAIL", label))
 
+    dest = os.path.join(tmp, "onlyout")
+    label = "--only extracts just the named subtree"
+    try:
+        extract_archive(archive, dest, {"strip": 1}, ["lib/util"])
+        good = (os.path.isfile(os.path.join(dest, "lib", "util", "header.h"))
+                and not os.path.lexists(os.path.join(dest, "run.sh"))
+                and not os.path.lexists(os.path.join(dest, "include")))
+    except (FetchError, OSError, tarfile.TarError) as exc:
+        print("  " + str(exc))
+        good = False
+    results.append((label, good))
+    print("%s: %s" % ("PASS" if good else "FAIL", label))
+    label = "--only matching nothing is an error"
+    try:
+        extract_archive(archive, os.path.join(tmp, "onlymiss"), {"strip": 1}, ["lib/missing"])
+        good = False
+    except FetchError:
+        good = True
+    results.append((label, good))
+    print("%s: %s" % ("PASS" if good else "FAIL", label))
+
+
+def origin_cases(results):
+    entry = {"name": "o", "allowed_origins": ["https://github.com/good/"]}
+    repo = "https://github.com/good/top.git"
+
+    def refused(url):
+        try:
+            check_origin(entry, url)
+            return False
+        except FetchError:
+            return True
+
+    for label, ok in (
+            ("relative submodule URL resolves against the repository",
+             resolve_submodule_url(repo, "../sub.git") == "https://github.com/good/sub.git"
+             and resolve_submodule_url(repo, "./sub.git") == "https://github.com/good/top.git/sub.git"),
+            ("allowed origin accepted", not refused("https://github.com/good/sub.git")),
+            ("other origin refused", refused("https://github.com/evil/sub.git")),
+            ("bare allowed prefix refused", refused("https://github.com/good/")),
+            ("dot-dot escape from an allowed origin refused", refused("https://github.com/good/../evil/x.git")),
+            ("relative URL climbing out of the allowed owner refused",
+             refused(resolve_submodule_url(repo, "../../evil/sub.git"))),
+            ("no allowed_origins checks nothing", check_origin({"name": "o"}, "https://x.invalid/y") is None)):
+        results.append((label, ok))
+        print("%s: %s" % ("PASS" if ok else "FAIL", label))
+
 
 def self_test():
     results = []
@@ -347,7 +455,7 @@ def self_test():
               "NATRON_DEPS_PINS")}
 
     def case(label, expect_ok, expect_content, expect_in_error=(), mirror_only=False,
-             mirror_bytes=b"mirror-bytes", upstream_bytes=b"upstream-bytes", pin_sha=None):
+             mirror_bytes=b"mirror-bytes", upstream_bytes=b"upstream-bytes", pin_sha=None, null_sha=False):
         d = tempfile.mkdtemp(dir=tmp)
         up_dir = os.path.join(d, "up")
         mi_dir = os.path.join(d, "mirror", "thing-1.0")
@@ -359,7 +467,7 @@ def self_test():
         if mirror_bytes is not None:
             with open(os.path.join(mi_dir, "thing.bin"), "wb") as f:
                 f.write(mirror_bytes)
-        sha = pin_sha or hashlib.sha256(b"upstream-bytes").hexdigest()
+        sha = None if null_sha else pin_sha or hashlib.sha256(b"upstream-bytes").hexdigest()
         pins = os.path.join(d, "pins.json")
         with open(pins, "w") as f:
             json.dump([{"name": "thing", "version": "1.0", "kind": "archive",
@@ -405,7 +513,10 @@ def self_test():
         case("both sources failing lists both attempts", False, None,
              ("mirror file://", "upstream file://", "sha256 mismatch"),
              mirror_bytes=b"corrupt", upstream_bytes=b"also-corrupt")
+        case("null-sha archive refused even when upstream serves it", False, None, ("no sha256 pinned",),
+             mirror_bytes=None, null_sha=True)
         extract_case(tmp, results)
+        origin_cases(results)
     finally:
         RETRY_DELAY = old_delay
         for k, v in saved.items():
@@ -434,12 +545,22 @@ def main(argv):
                 raise FetchError("no pin named %s" % args[1])
             print(mirror_url(pins[args[1]]))
             return 0
-        extract = "--extract" in args
-        pos = [a for a in args if a != "--extract"]
-        if len(pos) != 2 or any(a.startswith("--") for a in pos):
+        extract = False
+        only = []
+        pos = []
+        rest = list(args)
+        while rest:
+            a = rest.pop(0)
+            if a == "--extract":
+                extract = True
+            elif a == "--only" and rest:
+                only.append(rest.pop(0))
+            else:
+                pos.append(a)
+        if len(pos) != 2 or any(a.startswith("--") for a in pos) or (only and not extract):
             print(__doc__, file=sys.stderr)
             return 2
-        fetch(pos[0], pos[1], extract)
+        fetch(pos[0], pos[1], extract, only)
         return 0
     except FetchError as exc:
         print("fetch.py: %s" % exc, file=sys.stderr)

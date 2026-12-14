@@ -17,7 +17,6 @@ cmake_value() {
         sed -n "s/.*set( *$2 *\"\([^\"]*\)\".*/\1/p"
 }
 
-# Prints field $2 of pin $1, or nothing when either is missing or null.
 pin_value() {
     python3 -I -c '
 import json, sys

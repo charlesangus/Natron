@@ -35,6 +35,10 @@
     "kind": "git",
     "repo": "https://github.com/charlesangus/openmoonray.git",
     "commit": "6a7279ce491294d32c18c9122ca1f01282c834eb",
+    "allowed_origins": [
+      "https://github.com/charlesangus/",
+      "https://github.com/dreamworksanimation/"
+    ],
     "submodules": [
       "cmake_modules",
       "arras/arras4_core",

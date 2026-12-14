@@ -104,7 +104,7 @@ fetch_mold() {
 }
 
 fetch_lld() {
-    python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" llvm "${TOOLS}/llvm" --extract
+    python3 -I "${REPO_ROOT}/tools/ci/local/deps/fetch.py" llvm "${TOOLS}/llvm" --extract --only bin/lld
     ln -sfn ../llvm/bin/lld "${TOOLS}/bin/ld.lld"
 }
 

@@ -478,6 +478,27 @@ def self_test():
             refused = True
         check("mismatched submodule_commits refused", refused)
 
+        listed_entry = dict(entry, submodules=["vendor/sub", "vendor/rel"])
+        workdir = os.path.join(tmp, "work6")
+        os.makedirs(workdir)
+        try:
+            build_git_asset(dict(listed_entry, allowed_origins=["file://" + tmp + "/"]), workdir)
+            accepted = True
+        except (MirrorError, fetch.FetchError) as exc:
+            print("  " + str(exc))
+            accepted = False
+        check("submodules under allowed_origins accepted", accepted)
+        workdir = os.path.join(tmp, "work7")
+        os.makedirs(workdir)
+        try:
+            build_git_asset(dict(listed_entry, allowed_origins=["file://%s/t" % tmp, "file://%s/r" % tmp]),
+                            workdir)
+            refused = False
+        except fetch.FetchError as exc:
+            refused = "/sub is not under an allowed origin" in str(exc)
+        check("submodule outside allowed_origins refused before it is fetched",
+              refused and not os.path.exists(os.path.join(workdir, "src", "vendor", "sub", "inner.txt")))
+
         pins = os.path.join(tmp, "pins.json")
         with open(pins, "w") as f:
             f.write(json.dumps([entry], indent=2) + "\n")
@@ -532,6 +553,23 @@ def self_test():
             except MirrorError:
                 refused = True
             check("--from-dir refuses a git pin", refused)
+
+            upstream = os.path.join(tmp, "upstream.bin")
+            with open(upstream, "wb") as f:
+                f.write(b"first upload\n")
+            fresh = dict(arch, name="fresh", url="file://" + upstream, sha256=None)
+            fresh_pins = os.path.join(tmp, "fresh-pins.json")
+            with open(fresh_pins, "w") as f:
+                f.write(json.dumps([fresh], indent=2) + "\n")
+            os.environ["NATRON_DEPS_PINS"] = fresh_pins
+            calls[:] = []
+            result = upload_one(fresh, os.path.join(tmp, "up-fresh"), False, None)
+            with open(fresh_pins) as f:
+                recorded = json.load(f)[0]["sha256"]
+            check("first upload of a null-sha archive measures and records its sha256",
+                  result.startswith("uploaded")
+                  and recorded == hashlib.sha256(b"first upload\n").hexdigest()
+                  and any(c[:2] == ["release", "upload"] for c in calls))
         finally:
             globals()["gh"] = real_gh
     except (MirrorError, fetch.FetchError, OSError) as exc:

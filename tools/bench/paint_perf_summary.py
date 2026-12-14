@@ -8,7 +8,8 @@ the details and the verdicts take only its strokes. Within it, the fresh-row str
 its view row, the script's fresh_row) and the repeat-row strokes are also printed apart. Stroke 0, the cold
 first stroke after the hover prepare, is printed on its own line whatever the window.
 Prints p50 and p95 of pen-down to first frame, move to frame (every move of every stroke), pen-up to final
-frame and pen-up to paint idle, then one PASS or FAIL line per target (p95 against 33, 33, 50 and 50 ms) and
+frame and pen-up to paint idle, the median split of the moves at or over the move p95 and of every stroke's
+first move by natronStrokeMoveTimeline's moments, then one PASS or FAIL line per target (p95 against 33, 33, 50 and 50 ms) and
 the RSS steady-window line. Pen-up to final frame is natronPenUpToFinalPixelsFrameMs, the last frame after
 pen-up that changed pixels, or on builds without it natronPenUpToFinalFrameMs. Pen-up to paint idle is
 natronPenUpToIdleMs, or on builds without it settle_ms, the script's polled wait for the view to settle.
@@ -121,6 +122,8 @@ COUNTS = ("host texels changed", "first paint dabs", "first paint dab misses", "
 STEADY_LIMIT_MB = 64.0
 
 
+# natronStrokeMoveTimeline entries' fields, in print order.
+MOVE_TIMELINE = ("notice", "start", "rendered", "ready", "shown")
 # natronPenDownFrames entries' <name>Ms fields, in print order.
 FRAME_TIMES = ("start", "end", "execute", "stream", "consume", "choose", "import", "wait", "write", "mips", "warm")
 
@@ -182,6 +185,29 @@ def collect(rows):
             if isinstance(reason, str) and reason:
                 reasons[name][reason] = reasons[name].get(reason, 0) + 1
     return series, reasons, longest_what
+
+
+def move_splits(rows):
+    """Every move with a timeline entry, as (index in its stroke, ms to frame, timeline dict)."""
+    moves = []
+    for row in rows:
+        if row.get("baseline") or row.get("header"):
+            continue
+        latencies, timeline = row.get("natronStrokeMoveToFrameMs"), row.get("natronStrokeMoveTimeline")
+        if not isinstance(latencies, list) or not isinstance(timeline, list):
+            continue
+        for index, (ms, entry) in enumerate(zip(latencies, timeline)):
+            if number(ms) and isinstance(entry, dict):
+                moves.append((index, float(ms), entry))
+    return moves
+
+
+def median_split(entries):
+    parts = []
+    for key in MOVE_TIMELINE:
+        values = [float(e[key]) for e in entries if number(e.get(key))]
+        parts.append("%s %s" % (key, fixed(percentile(values, 0.5)) if values else "-"))
+    return " ".join(parts) + " (ms after the move, %d moves)" % len(entries)
 
 
 def submits_per_paint(rows, strokes):
@@ -284,6 +310,12 @@ def main(argv):
     series, reasons, longest_what = collect(windowed)
     for name, _ in TARGETS:
         print("%-24s %s" % (name, describe(series[name])))
+    splits = move_splits(windowed)
+    if splits:
+        tail = percentile([ms for _, ms, _ in splits], 0.95)
+        print("move split, moves at or over p95 %.1f ms: %s" % (tail, median_split([e for _, ms, e in splits if ms >= tail])))
+        print("move split, every move: %s" % median_split([e for _, _, e in splits]))
+        print("move split, first move of each stroke: %s" % median_split([e for i, _, e in splits if i == 0]))
     fresh = fresh_rows(rows)
     for label, wanted in (("fresh-row strokes", True), ("repeat-row strokes", False)):
         part = collect([r for r in windowed if fresh.get(r["stroke"]) is wanted])[0]

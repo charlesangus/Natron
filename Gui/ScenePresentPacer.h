@@ -35,14 +35,17 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Which of two render targets a viewer renders into and which it shows, with at most one
- * frame on the GPU, so that showing a frame never waits for the GPU to finish it.
+ * @brief Which of three render targets a viewer renders into, which holds a finished frame waiting
+ * to be shown and which is shown, with at most one frame on the GPU, so that showing a frame never
+ * waits for the GPU to finish it.
  *
  * A frame is rendered into backTarget() and submitted with a fence; poll() asks whether the GPU
- * has finished it without waiting, and once it has, that target is the front one and takeReady()
- * hands the frame out to be shown. The other target is then the one rendered into next, so the
- * image being shown is never drawn over. A frame submitted while another is still on the GPU
- * replaces it, the newest winning; every fence is released exactly once, through release.
+ * has finished it without waiting, and once it has, that frame waits to be shown until takeReady()
+ * hands it out, its target then being the shown one. backTarget() is never the shown target nor the
+ * waiting one, so a frame may be rendered while another waits: once finished it replaces the waiting
+ * one, which is dropped, never shown. Frames are submitted and finish in order, so no frame is shown
+ * after a newer one. A frame submitted while another is still on the GPU replaces it, the newest
+ * winning; every fence is released exactly once, through release.
  *
  * Fences are opaque here: testFence says, without waiting, whether one has signalled, and release
  * lets go of one; what either needs current is up to the caller. One thread at a time.
@@ -51,6 +54,7 @@ template <typename Frame>
 class ScenePresentPacer {
 public:
     using Fence = void*;
+    static constexpr int kTargets = 3;
 
     ScenePresentPacer(std::function<bool(Fence)> testFence,
                       std::function<void(Fence)> release)
@@ -65,20 +69,38 @@ public:
     // The fence of a frame on the GPU is not released here: no GL context need be current.
     ~ScenePresentPacer() = default;
 
+    // -1 when the shown, waiting and on-GPU frames hold every target.
     int backTarget() const
     {
-        return (_front == 0) ? 1 : 0;
+        for (int target = 0; target < kTargets; ++target) {
+            if ((target != _shown) && (!_ready || (target != _ready->target)) && (!_inFlight || (target != _inFlight->target))) {
+                return target;
+            }
+        }
+
+        return -1;
     }
 
-    // -1 before any frame finished.
+    // The newest finished frame's target, waiting or shown; -1 before any frame finished.
     int frontTarget() const
     {
-        return _front;
+        return _ready ? _ready->target : _shown;
+    }
+
+    // The target of the frame takeReady() last handed out; -1 before any.
+    int shownTarget() const
+    {
+        return _shown;
     }
 
     bool inFlight() const
     {
         return bool(_inFlight);
+    }
+
+    Fence inFlightFence() const
+    {
+        return _inFlight ? _inFlight->fence : nullptr;
     }
 
     // A frame is on the GPU or finished and not yet shown.
@@ -87,14 +109,38 @@ public:
         return bool(_inFlight) || bool(_ready);
     }
 
+    /*
+     * A finished frame waits, none is on the GPU, and the waiting one did not itself replace an
+     * older waiting frame: each frame rendered ahead holds the paint that would show the waiting
+     * one, so a chain of them could keep any frame from being shown.
+     */
+    bool mayRenderAhead() const
+    {
+        return !_inFlight && _ready && !_ready->replacing;
+    }
+
+    // The finished frame waiting to be shown, nullptr if none.
+    Frame* waiting()
+    {
+        return _ready ? &_ready->frame : nullptr;
+    }
+
     // frame was rendered into backTarget(); fence signals when the GPU has finished it.
     void submitted(Fence fence,
                    Frame frame)
     {
+        submitted(fence, std::move(frame), backTarget());
+    }
+
+    // target is the backTarget() the frame was started into, which takeReady() may since have changed.
+    void submitted(Fence fence,
+                   Frame frame,
+                   int target)
+    {
         if (_inFlight && _inFlight->fence) {
             _release(_inFlight->fence);
         }
-        _inFlight = InFlight { fence, backTarget(), std::move(frame) };
+        _inFlight = Slot { fence, target, std::move(frame), bool(_ready) };
         _owed = false;
     }
 
@@ -105,20 +151,25 @@ public:
             if (_inFlight->fence) {
                 _release(_inFlight->fence);
             }
-            _front = _inFlight->target;
-            _ready = std::move(_inFlight->frame);
+            _ready = std::move(_inFlight);
             _inFlight.reset();
         }
 
         return bool(_ready);
     }
 
-    // The finished frame, in frontTarget(), once.
+    // The finished frame, in frontTarget(), once; its target is the shown one from then on.
     std::optional<Frame> takeReady()
     {
-        std::optional<Frame> ready = std::move(_ready);
-
+        if (!_ready) {
+            return std::nullopt;
+        }
+        std::optional<Frame> ready = std::move(_ready->frame);
+        _shown = _ready->target;
         _ready.reset();
+        if (_inFlight) {
+            _inFlight->replacing = false;
+        }
 
         return ready;
     }
@@ -142,22 +193,24 @@ public:
         }
         _inFlight.reset();
         _ready.reset();
-        _front = -1;
+        _shown = -1;
         _owed = false;
     }
 
 private:
-    struct InFlight {
+    struct Slot {
         Fence fence;
         int target;
         Frame frame;
+        // Submitted while another finished frame waited, which it replaces once finished.
+        bool replacing;
     };
 
     std::function<bool(Fence)> _testFence;
     std::function<void(Fence)> _release;
-    std::optional<InFlight> _inFlight;
-    std::optional<Frame> _ready;
-    int _front = -1;
+    std::optional<Slot> _inFlight;
+    std::optional<Slot> _ready;
+    int _shown = -1;
     bool _owed = false;
 };
 

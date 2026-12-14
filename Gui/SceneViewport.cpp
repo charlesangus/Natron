@@ -12331,6 +12331,30 @@ struct SceneViewport::Implementation {
         // Every move's wait for the first patch frame after it, in move order; moves past kStrokeSamples are dropped.
         std::vector<double> moveLatencies;
         std::vector<Clock::time_point> pendingMoves;
+        /*
+         * Alongside moveLatencies, ms after each move: the first delivery notice the main thread took
+         * after it, and of the frame that showed it, when it was asked of the render thread, when its
+         * render came back, when the GPU was found done with it, and when it was drawn. NaN where
+         * not known, as for a frame not rendered on the render thread.
+         */
+        struct MoveTimes {
+            double noticeMs;
+            double startMs;
+            double renderedMs;
+            double readyMs;
+            double shownMs;
+        };
+        std::vector<MoveTimes> moveTimeline;
+        // Alongside pendingMoves: the first notice after each, default until one came; the first
+        // noticedMoves of them have one.
+        std::vector<Clock::time_point> pendingNotices;
+        size_t noticedMoves = 0;
+        // What noteFrame() is told of the frame it is given.
+        struct FrameTimes {
+            Clock::time_point postedAt;
+            Clock::time_point renderedAt;
+            Clock::time_point readyAt;
+        };
         size_t intervalNext = 0;
         size_t latencyNext = 0;
         quint64 frames = 0;
@@ -12409,6 +12433,8 @@ struct SceneViewport::Implementation {
             latencies.reserve(kStrokeSamples);
             moveLatencies.reserve(kStrokeSamples);
             pendingMoves.reserve(kStrokeSamples);
+            moveTimeline.reserve(kStrokeSamples);
+            pendingNotices.reserve(kStrokeSamples);
         }
 
         static void push(std::vector<double>& ring, size_t& next, double ms)
@@ -12453,6 +12479,9 @@ struct SceneViewport::Implementation {
             latencies.clear();
             moveLatencies.clear();
             pendingMoves.clear();
+            moveTimeline.clear();
+            pendingNotices.clear();
+            noticedMoves = 0;
             intervalNext = 0;
             latencyNext = 0;
             frames = 0;
@@ -12515,6 +12544,17 @@ struct SceneViewport::Implementation {
             }
         }
 
+        void noteNotice(Clock::time_point at)
+        {
+            if (!active) {
+                return;
+            }
+            for (size_t i = noticedMoves; i < pendingNotices.size(); ++i) {
+                pendingNotices[i] = at;
+            }
+            noticedMoves = pendingNotices.size();
+        }
+
         void noteArrival(bool startedFrame)
         {
             if (!penUp) {
@@ -12534,6 +12574,7 @@ struct SceneViewport::Implementation {
             ++moves;
             if (pendingMoves.size() + moveLatencies.size() < kStrokeSamples) {
                 pendingMoves.push_back(inputAt);
+                pendingNotices.push_back(Clock::time_point());
             }
             if (!moveOwed) {
                 moveOwed = true;
@@ -12556,7 +12597,8 @@ struct SceneViewport::Implementation {
          * such moment, as when no delivery was laid on the device, a frame carrying patches shows
          * every input before it.
          */
-        void noteFrame(const SceneViewportRenderer::LiveStamp& live)
+        void noteFrame(const SceneViewportRenderer::LiveStamp& live,
+                       const FrameTimes* times = nullptr)
         {
             lastStamp = live;
             const quint64 uploads = live.uploads;
@@ -12621,10 +12663,19 @@ struct SceneViewport::Implementation {
             // In input order, so the moves shown are a prefix.
             size_t shown = 0;
             while ((shown < pendingMoves.size()) && shows(pendingMoves[shown])) {
-                moveLatencies.push_back(std::chrono::duration<double, std::milli>(now - pendingMoves[shown]).count());
+                const Clock::time_point move = pendingMoves[shown];
+                const auto after = [move](Clock::time_point at) {
+                    return (at == Clock::time_point()) ? std::numeric_limits<double>::quiet_NaN() : std::chrono::duration<double, std::milli>(at - move).count();
+                };
+                const double shownMs = std::chrono::duration<double, std::milli>(now - move).count();
+                moveLatencies.push_back(shownMs);
+                const FrameTimes frame = times ? *times : FrameTimes();
+                moveTimeline.push_back(MoveTimes { after(pendingNotices[shown]), after(frame.postedAt), after(frame.renderedAt), after(frame.readyAt), shownMs });
                 ++shown;
             }
             pendingMoves.erase(pendingMoves.begin(), pendingMoves.begin() + shown);
+            pendingNotices.erase(pendingNotices.begin(), pendingNotices.begin() + shown);
+            noticedMoves -= std::min(noticedMoves, shown);
             if (moveOwed && shows(oldestMove)) {
                 push(latencies, latencyNext, std::chrono::duration<double, std::milli>(now - oldestMove).count());
                 moveOwed = false;
@@ -13872,7 +13923,7 @@ struct SceneViewport::Implementation {
         int height = 0;
         GLsync readFence = nullptr;
     };
-    RenderTarget renderTargets[2];
+    RenderTarget renderTargets[ScenePresentPacer<int>::kTargets];
     // The widget's context: framebuffer objects are not shared, so it has its own on the texture.
     GLuint presentFbo = 0;
 
@@ -13891,6 +13942,11 @@ struct SceneViewport::Implementation {
         bool tintOnly = false;
         // The live paint the render wrote, read on the render thread right after it.
         SceneViewportRenderer::LiveStamp live;
+        // Main thread: when the frame was asked of the render thread, when its render came back,
+        // and when the GPU was found to have finished it; default when not known.
+        std::chrono::steady_clock::time_point postedAt;
+        std::chrono::steady_clock::time_point renderedAt;
+        std::chrono::steady_clock::time_point readyAt;
     };
     // Main thread, and the render thread while the main thread waits for it. Only the render
     // thread asks whether a fence has signalled.
@@ -13902,6 +13958,8 @@ struct SceneViewport::Implementation {
     GLsync signalledFence = nullptr;
     // Main thread: the frame last given to presentPacer was a tint-only one.
     bool submittedTintOnly = false;
+    // Main thread: a live paint delivery came that no frame started since has taken in.
+    bool liveDeliveryOwed = false;
     // Main thread: until when the frame on the GPU holds the paints.
     std::chrono::steady_clock::time_point presentHoldEnd;
 
@@ -14392,7 +14450,7 @@ struct SceneViewport::Implementation {
                              int width,
                              int height)
     {
-        const int front = presentPacer.frontTarget();
+        const int front = presentPacer.shownTarget();
         if ((front < 0) || !frontFrame) {
             return;
         }
@@ -14687,6 +14745,8 @@ SceneViewport::SceneViewport(QWidget* parent)
         const bool running = _imp->backgroundFrameRunning;
         const bool inFlight = _imp->presentPacer.inFlight();
         const bool ready = _imp->presentPacer.pending() && !inFlight;
+        _imp->strokeTiming.noteNotice(Implementation::StrokeTiming::Clock::now());
+        _imp->liveDeliveryOwed = true;
         startBackgroundFrame();
         const bool started = !running && _imp->backgroundFrameRunning;
         _imp->strokeTiming.noteArrival(started);
@@ -14705,7 +14765,11 @@ SceneViewport::SceneViewport(QWidget* parent)
         update(); }); });
     _imp->renderLoopSignalled = [this, imp = _imp.get()](GLsync fence) {
         imp->postToView([this, fence]() {
-            _imp->signalledFence = fence;
+            // A fence released while its signal was on its way could share its address with a
+            // later one, which would then pass for signalled.
+            if (fence == _imp->presentPacer.inFlightFence()) {
+                _imp->signalledFence = fence;
+            }
             pollPresent(); });
     };
     _imp->engineRetry = new QTimer(this);
@@ -15230,6 +15294,23 @@ SceneViewport::publishStrokeTiming(bool finished)
         }
     }
     setProperty("natronStrokeMoveToFrameMs", perMove);
+    QVariantList timeline;
+    if (finished) {
+        timeline.reserve(static_cast<qsizetype>(timing.moveTimeline.size()));
+        const auto ms = [](double value) {
+            return std::isnan(value) ? QVariant() : QVariant(value);
+        };
+        for (const Implementation::StrokeTiming::MoveTimes& move : timing.moveTimeline) {
+            QVariantMap entry;
+            entry.insert(QString::fromUtf8("notice"), ms(move.noticeMs));
+            entry.insert(QString::fromUtf8("start"), ms(move.startMs));
+            entry.insert(QString::fromUtf8("rendered"), ms(move.renderedMs));
+            entry.insert(QString::fromUtf8("ready"), ms(move.readyMs));
+            entry.insert(QString::fromUtf8("shown"), ms(move.shownMs));
+            timeline.push_back(entry);
+        }
+    }
+    setProperty("natronStrokeMoveTimeline", timeline);
 }
 
 void
@@ -15778,9 +15859,19 @@ epochMs()
 void
 SceneViewport::startBackgroundFrame()
 {
-    // One frame on the GPU at a time: its target is the one this frame would draw into. A finished
-    // frame is shown first, as the paint that shows it would be held behind the next.
-    if (!_imp->usesRenderThread || _imp->widgetContextLost || _imp->renderThreadBusy() || _imp->presentPacer.pending() || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
+    /*
+     * One frame on the GPU at a time, as the render loop watches one fence. A finished frame is
+     * otherwise shown first, as the paint that shows it is held behind the next. Live paint may
+     * render ahead while it waits, into the third target: finished in time, that frame replaces the
+     * waiting one at the same vertical blank, where starting after the present would show it a
+     * blank later.
+     */
+    const bool renderAhead = _imp->liveDeliveryOwed && _imp->presentPacer.mayRenderAhead();
+    if (!_imp->usesRenderThread || _imp->widgetContextLost || _imp->renderThreadBusy() || (_imp->presentPacer.pending() && !renderAhead) || _imp->engineRetry->isActive() || !isVisible() || (_imp->syncedSerial < _imp->paintHeldUntilSerial) || _imp->stageAwaitsTakeIn() || _imp->policyHeld()) {
+        return;
+    }
+    const int target = _imp->presentPacer.backTarget();
+    if (target < 0) {
         return;
     }
     const qreal dpr = devicePixelRatio();
@@ -15797,6 +15888,7 @@ SceneViewport::startBackgroundFrame()
         return;
     }
     _imp->backgroundFrameRunning = true;
+    _imp->liveDeliveryOwed = false;
     _imp->backgroundFrameViewOnly = viewOnly;
     _imp->backgroundFrameTintOnly = _imp->renderer.isBackgroundFrameTintOnly();
     if (!viewOnly) {
@@ -15804,9 +15896,9 @@ SceneViewport::startBackgroundFrame()
         _imp->composingTimer->start();
     }
     Implementation* imp = _imp.get();
-    const int target = _imp->presentPacer.backTarget();
     const U64 generation = _imp->renderContextGeneration;
     Implementation::PresentFrame frame;
+    frame.postedAt = std::chrono::steady_clock::now();
     frame.width = w;
     frame.height = h;
     frame.view = _imp->paintedView(w, h);
@@ -15840,13 +15932,15 @@ SceneViewport::startBackgroundFrame()
         finished.absorbed = finishedStats.absorbed;
         finished.tookInLoad = (finishedStats.absorbedLoadEdits != loadEditsBefore);
         finished.live = imp->renderer.getLiveStamp();
-        const auto done = [this, rendered, converged, fence, generation, finished, startMs, costMs, passes, fillCompleteAtStart]() {
+        const auto done = [this, rendered, converged, fence, generation, target, finished, startMs, costMs, passes, fillCompleteAtStart]() {
             if (rendered) {
                 publishStormFrame(this, startMs, costMs, passes, fillCompleteAtStart);
             }
             const bool shown = fence && (generation == _imp->renderContextGeneration) && _imp->usesRenderThread;
             if (shown) {
-                _imp->presentPacer.submitted(fence, finished);
+                Implementation::PresentFrame submitted = finished;
+                submitted.renderedAt = std::chrono::steady_clock::now();
+                _imp->presentPacer.submitted(fence, std::move(submitted), target);
                 _imp->submittedTintOnly = finished.tintOnly;
                 _imp->presentHoldEnd = std::chrono::steady_clock::now() + kPresentHoldLimit;
             }
@@ -16088,6 +16182,14 @@ SceneViewport::pollPresent()
     // that would wait on the driver for the render thread's work.
     if (!_imp->presentPacer.inFlight() || !_imp->presentPacer.poll()) {
         return;
+    }
+    if (Implementation::PresentFrame* waiting = _imp->presentPacer.waiting()) {
+        if (waiting->readyAt == std::chrono::steady_clock::time_point()) {
+            waiting->readyAt = std::chrono::steady_clock::now();
+        }
+    }
+    if (_imp->liveDeliveryOwed) {
+        startBackgroundFrame();
     }
     refreshPaintHold();
     serviceDeferredInput();
@@ -20256,13 +20358,17 @@ SceneViewport::paintGL()
             // have added to; another renderer's frame is drawn in this paint.
             const bool framed = imp->usesRenderThread && (imp->renderer.getActiveRendererId() == kRenderDelegateStormId);
             SceneViewportRenderer::LiveStamp live = imp->strokeTiming.lastStamp;
+            Implementation::StrokeTiming::FrameTimes times;
+            const Implementation::StrokeTiming::FrameTimes* frameTimes = nullptr;
             if (!framed) {
                 live = imp->renderer.getLiveStamp();
             } else if (imp->frontFrame) {
                 live = imp->frontFrame->live;
+                times = Implementation::StrokeTiming::FrameTimes { imp->frontFrame->postedAt, imp->frontFrame->renderedAt, imp->frontFrame->readyAt };
+                frameTimes = &times;
             }
             const quint64 finalBefore = imp->strokeTiming.lastStamp.finalSequence;
-            imp->strokeTiming.noteFrame(live);
+            imp->strokeTiming.noteFrame(live, frameTimes);
             if (live.finalSequence && (live.finalSequence != finalBefore)) {
                 LivePaintFeed::instance().noteFinalShown(live.finalSequence);
             }
@@ -20314,6 +20420,9 @@ SceneViewport::paintGL()
         imp->presentPacer.poll();
         fresh = imp->presentPacer.takeReady();
         if (fresh) {
+            if (fresh->readyAt == std::chrono::steady_clock::time_point()) {
+                fresh->readyAt = std::chrono::steady_clock::now();
+            }
             imp->frontFrame = fresh;
             if (fresh->tookInLoad) {
                 // Its cost is the load's sync, which would clear the view to boxes at every load chunk.

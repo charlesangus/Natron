@@ -175,3 +175,105 @@ TEST_F(ScenePresentPacerTest, AMissingFenceCountsAsFinished)
     EXPECT_TRUE(pacer->poll());
     EXPECT_TRUE(_released.empty());
 }
+
+TEST_F(ScenePresentPacerTest, AFrameRenderedWhileAnotherWaitsDrawsIntoTheThirdTargetAndReplacesIt)
+{
+    std::unique_ptr<Pacer> pacer = makePacer();
+
+    pacer->submitted(fence(0), 0);
+    signal(0);
+    ASSERT_TRUE(pacer->poll());
+    ASSERT_TRUE(pacer->takeReady().has_value());
+    const int shown = pacer->shownTarget();
+
+    pacer->submitted(fence(1), 1);
+    signal(1);
+    ASSERT_TRUE(pacer->poll());
+    const int waiting = pacer->frontTarget();
+    EXPECT_NE(shown, waiting);
+    EXPECT_EQ(shown, pacer->shownTarget()) << "a finished frame is not shown until it is taken";
+    EXPECT_TRUE(pacer->mayRenderAhead());
+
+    const int ahead = pacer->backTarget();
+    EXPECT_NE(shown, ahead);
+    EXPECT_NE(waiting, ahead);
+    pacer->submitted(fence(2), 2, ahead);
+    EXPECT_FALSE(pacer->mayRenderAhead()) << "one frame on the GPU at a time";
+    EXPECT_EQ(-1, pacer->backTarget()) << "every target is taken";
+    pacer->poll();
+    EXPECT_EQ(waiting, pacer->frontTarget()) << "the GPU has not finished it";
+
+    signal(2);
+    ASSERT_TRUE(pacer->poll());
+    EXPECT_EQ(ahead, pacer->frontTarget());
+    std::optional<int> ready = pacer->takeReady();
+    ASSERT_TRUE(ready.has_value());
+    EXPECT_EQ(2, *ready) << "the replaced frame is dropped, never shown";
+    EXPECT_FALSE(pacer->takeReady().has_value());
+    EXPECT_EQ(ahead, pacer->shownTarget());
+    EXPECT_EQ((std::vector<Pacer::Fence> { fence(0), fence(1), fence(2) }), _released);
+}
+
+TEST_F(ScenePresentPacerTest, AFrameThatReplacedAWaitingOneIsNotItselfReplaced)
+{
+    std::unique_ptr<Pacer> pacer = makePacer();
+
+    EXPECT_FALSE(pacer->mayRenderAhead()) << "nothing waits";
+    pacer->submitted(fence(0), 0);
+    EXPECT_FALSE(pacer->mayRenderAhead()) << "a frame is on the GPU";
+    signal(0);
+    ASSERT_TRUE(pacer->poll());
+    ASSERT_TRUE(pacer->mayRenderAhead());
+    pacer->submitted(fence(1), 1, pacer->backTarget());
+    signal(1);
+    ASSERT_TRUE(pacer->poll());
+    EXPECT_FALSE(pacer->mayRenderAhead()) << "a chain of frames rendered ahead could keep any from being shown";
+    std::optional<int> ready = pacer->takeReady();
+    ASSERT_TRUE(ready.has_value());
+    EXPECT_EQ(1, *ready);
+
+    pacer->submitted(fence(2), 2);
+    signal(2);
+    ASSERT_TRUE(pacer->poll());
+    EXPECT_TRUE(pacer->mayRenderAhead()) << "a frame started with nothing waiting may be replaced";
+}
+
+TEST_F(ScenePresentPacerTest, AFrameAheadWhoseWaitingFrameWasShownMayBeReplacedInTurn)
+{
+    std::unique_ptr<Pacer> pacer = makePacer();
+
+    pacer->submitted(fence(0), 0);
+    signal(0);
+    ASSERT_TRUE(pacer->poll());
+    const int target = pacer->backTarget();
+    pacer->submitted(fence(1), 1, target);
+    std::optional<int> first = pacer->takeReady();
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(0, *first);
+    EXPECT_NE(target, pacer->shownTarget());
+    signal(1);
+    ASSERT_TRUE(pacer->poll());
+    EXPECT_EQ(target, pacer->frontTarget()) << "the frame keeps the target it was started into";
+    EXPECT_TRUE(pacer->mayRenderAhead());
+    EXPECT_NE(pacer->shownTarget(), pacer->backTarget());
+    EXPECT_NE(target, pacer->backTarget());
+}
+
+TEST_F(ScenePresentPacerTest, ClearForgetsTheShownAndWaitingFrames)
+{
+    std::unique_ptr<Pacer> pacer = makePacer();
+
+    pacer->submitted(fence(0), 0);
+    signal(0);
+    ASSERT_TRUE(pacer->poll());
+    ASSERT_TRUE(pacer->takeReady().has_value());
+    pacer->submitted(fence(1), 1);
+    signal(1);
+    ASSERT_TRUE(pacer->poll());
+    pacer->clear();
+    EXPECT_EQ(-1, pacer->shownTarget());
+    EXPECT_EQ(-1, pacer->frontTarget());
+    EXPECT_FALSE(pacer->pending());
+    EXPECT_FALSE(pacer->takeReady().has_value());
+    EXPECT_EQ(0, pacer->backTarget());
+}

@@ -33,6 +33,10 @@ natronStrokeFinalPaint*, natronStrokeSync* and natronStrokeTrim* moments are ms 
 or pen-up (the rest), null when that stroke had none; natronStrokeFinal*Ms split the final paint, and
 natronStrokeFirstHandOff says how the first paint reached the viewports (composed, deferred or lagging).
 natronStrokeMoveToFrameMs is the list of every move's wait for the next patch frame, in move order.
+natronStrokeMoveTimeline is, alongside it, a dict per move of ms after the move: notice (the first live paint
+delivery notice the main thread took after it), and of the frame that showed it start (asked of the render thread),
+rendered (its render back on the main thread), ready (the GPU found done with it) and shown (drawn), null where
+not known.
 natronPenUpFinalDeliverySeq numbers the stroke's last delivery; natronPenUpFinalDeliveryWrittenMs and
 natronPenUpFinalDeliveryFrameMs are when the view wrote it and drew the first frame showing it, ms after pen-up,
 null when that delivery was not the one written. natronPenUpNonFinalHandOffMs and natronPenUpCatchUpPaintMs are
@@ -144,7 +148,7 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronStrokeFrames", "natronStrokeMoves",
               "natronStrokeFrameIntervalP50Ms", "natronStrokeFrameIntervalP95Ms", "natronStrokeFrameIntervalMaxMs",
               "natronStrokeMoveToFrameP50Ms", "natronStrokeMoveToFrameP95Ms", "natronStrokeMoveToFrameMaxMs",
-              "natronStrokeMoveToFrameMs",
+              "natronStrokeMoveToFrameMs", "natronStrokeMoveTimeline",
               "natronStrokePaintDirectInStrokeMs", "natronStrokePaintDirectAfterPenUpMs", "natronStrokePenUpSyncMs",
               "natronStrokeCommitMs", "natronPenUpToFinalFrameMs", "natronPenDownToFirstFrameMs",
               "natronPaintNodes", "natronPaintRenderCount", "natronPaintTileBuildCount", "natronPaintStrokeCommits",

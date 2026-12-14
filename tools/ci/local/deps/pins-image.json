@@ -31,7 +31,7 @@
   },
   {
     "name": "openmoonray",
-    "version": "6a7279ce4912",
+    "version": "6a7279ce4912-2",
     "kind": "git",
     "repo": "https://github.com/charlesangus/openmoonray.git",
     "commit": "6a7279ce491294d32c18c9122ca1f01282c834eb",
@@ -47,8 +47,8 @@
       "moonray/moonray_arras/mcrt_computation",
       "moonray/hydra/hdMoonray"
     ],
-    "asset": "openmoonray-6a7279ce4912.tar.gz",
-    "sha256": "b3372f2c1de0bf3ce68fe5aaf4307600fa5cb75d8c223586ed73e3d75dfd447f"
+    "asset": "openmoonray-6a7279ce4912-2.tar.gz",
+    "sha256": null
   },
   {
     "name": "ccache-storage-http",

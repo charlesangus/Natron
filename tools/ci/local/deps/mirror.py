@@ -5,6 +5,7 @@ Usage:
   mirror.py upload [names...] [--dry-run] [--workdir DIR]
   mirror.py verify [names...] [--hash]
   mirror.py --self-test
+  mirror.py --snapshot-only <name> <out>   build a git pin's snapshot tarball locally; no upload
 
 upload with no names handles every pin whose asset is missing from the mirror.
 Needs the gh CLI authenticated with write access to the mirror repository.
@@ -108,6 +109,10 @@ def snapshot_tar(src, out_path):
         if rel != ".":
             members.append(rel)
         members.extend(os.path.normpath(os.path.join(rel, f)) for f in sorted(filenames) if f != ".git")
+        # os.walk reports a symlink to a directory in dirnames and never descends into it, so it
+        # must be added here or it is silently lost.
+        members.extend(os.path.normpath(os.path.join(rel, d)) for d in dirnames
+                       if os.path.islink(os.path.join(dirpath, d)))
     members.sort()
     with open(out_path, "wb") as raw:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=9) as gz:
@@ -123,6 +128,8 @@ def snapshot_tar(src, out_path):
                         info.mode = 0o755
                     elif info.isreg():
                         info.mode = 0o755 if os.lstat(full).st_mode & stat.S_IXUSR else 0o644
+                    elif info.issym():
+                        info.mode = 0o777
                     if info.isreg():
                         with open(full, "rb") as f:
                             tf.addfile(info, f)
@@ -138,6 +145,20 @@ def build_git_asset(entry, workdir):
     snapshot_tar(src, out)
     shutil.rmtree(src)
     return out
+
+
+def snapshot_only(name, out):
+    pins = fetch.load_pins()
+    if name not in pins or pins[name]["kind"] != "git":
+        raise MirrorError("no git pin named %s" % name)
+    if os.path.lexists(out) and os.listdir(out):
+        raise MirrorError("%s must be a fresh, empty directory" % out)
+    os.makedirs(out, exist_ok=True)
+    path = build_git_asset(pins[name], out)
+    sha = fetch.sha256_of(path)
+    pinned = pins[name].get("sha256")
+    print("%s\t%d bytes\tsha256 %s (pinned %s)" % (path, os.path.getsize(path), sha, pinned))
+    return 0
 
 
 def build_archive_asset(entry, workdir):
@@ -343,6 +364,12 @@ def self_test():
         with open(script, "w") as f:
             f.write("#!/bin/sh\n")
         os.chmod(script, 0o755)
+        os.makedirs(os.path.join(top, "lib", "util"))
+        with open(os.path.join(top, "lib", "util", "header.h"), "w") as f:
+            f.write("header\n")
+        os.makedirs(os.path.join(top, "include"))
+        os.symlink("../lib/", os.path.join(top, "include", "pkg"))
+        os.symlink("lib/util/header.h", os.path.join(top, "alias.h"))
         git(["submodule", "add", "-q", "file://" + sub, "vendor/sub"], top)
         git(["submodule", "add", "-q", "file://" + rel, "vendor/rel"], top)
         git(["config", "-f", ".gitmodules", "submodule.vendor/rel.url", "../rel"], top)
@@ -377,6 +404,13 @@ def self_test():
               {m.name: m.mode for m in infos}.get("run.sh") == 0o755)
         with open(paths[0], "rb") as f:
             check("gzip header mtime is zero", f.read(10)[4:8] == b"\0\0\0\0")
+        links = {m.name: m.linkname for m in infos if m.issym()}
+        check("directory and file symlinks kept",
+              links == {"include/pkg": "../lib/", "alias.h": "lib/util/header.h"})
+        extracted = os.path.join(tmp, "extracted")
+        fetch.extract_archive(paths[0], extracted, {})
+        check("header resolves through the directory symlink after extraction",
+              os.path.isfile(os.path.join(extracted, "include", "pkg", "util", "header.h")))
 
         workdir = os.path.join(tmp, "work3")
         os.makedirs(workdir)
@@ -412,6 +446,12 @@ def self_test():
 def main(argv):
     if argv[1:] == ["--self-test"]:
         return self_test()
+    if len(argv) == 4 and argv[1] == "--snapshot-only":
+        try:
+            return snapshot_only(argv[2], argv[3])
+        except (MirrorError, fetch.FetchError, OSError) as exc:
+            print("mirror.py: %s" % exc, file=sys.stderr)
+            return 1
     parser = argparse.ArgumentParser(description="Populate and verify the natron-deps mirror.")
     sub = parser.add_subparsers(dest="cmd", required=True)
     up = sub.add_parser("upload", help="mirror pinned downloads as release assets")

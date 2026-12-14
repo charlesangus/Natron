@@ -104,6 +104,11 @@ def safe_members(tf, dest, strip):
         target = os.path.realpath(os.path.join(dest, m.name))
         if target != root and not target.startswith(root + os.sep):
             raise FetchError("archive member escapes destination: %s" % m.name)
+        if m.islnk():
+            link_parts = [p for p in m.linkname.split("/") if p not in ("", ".")]
+            if len(link_parts) <= strip:
+                raise FetchError("archive hard link target is stripped away: %s" % m.name)
+            m.linkname = "/".join(link_parts[strip:])
         if m.issym() or m.islnk():
             link = m.linkname if m.islnk() else os.path.join(os.path.dirname(m.name), m.linkname)
             link_target = os.path.realpath(os.path.join(dest, link))
@@ -125,7 +130,13 @@ def extract_archive(path, dest, hint):
             zf.extractall(dest)
         return
     with tarfile.open(path) as tf:
-        tf.extractall(dest, members=safe_members(tf, dest, int(hint.get("strip", 0))))
+        members = safe_members(tf, dest, int(hint.get("strip", 0)))
+        # The "tar" filter keeps symlinks and executable bits, which source trees need and the
+        # Python 3.14 default "data" filter can reject; safe_members already confines every path.
+        if hasattr(tarfile, "tar_filter"):
+            tf.extractall(dest, members=members, filter="tar")
+        else:
+            tf.extractall(dest, members=members)
 
 
 def place_file(src, dest):
@@ -261,6 +272,48 @@ def fetch(name, dest, extract=False):
     raise FetchError("could not fetch %s:\n  %s" % (name, "\n  ".join(attempts)))
 
 
+def extract_case(tmp, results):
+    """Links and the executable bit survive extraction, with and without a stripped top directory."""
+    src = os.path.join(tmp, "linktree", "top")
+    os.makedirs(os.path.join(src, "lib", "util"))
+    with open(os.path.join(src, "lib", "util", "header.h"), "w") as f:
+        f.write("header\n")
+    script = os.path.join(src, "run.sh")
+    with open(script, "w") as f:
+        f.write("#!/bin/sh\n")
+    os.chmod(script, 0o755)
+    os.makedirs(os.path.join(src, "include"))
+    os.symlink("../lib/", os.path.join(src, "include", "pkg"))
+    os.symlink("lib/util/header.h", os.path.join(src, "alias.h"))
+    archive = os.path.join(tmp, "linktree.tar")
+    with tarfile.open(archive, "w") as tf:
+        for rel in ("top", "top/lib", "top/lib/util", "top/lib/util/header.h", "top/run.sh",
+                    "top/include", "top/include/pkg", "top/alias.h"):
+            tf.add(os.path.join(tmp, "linktree", rel), arcname=rel, recursive=False)
+        info = tf.gettarinfo(os.path.join(src, "lib", "util", "header.h"), arcname="top/hard.h")
+        info.type = tarfile.LNKTYPE
+        info.linkname = "top/lib/util/header.h"
+        info.size = 0
+        tf.addfile(info)
+    for strip, root in ((0, "top"), (1, "")):
+        dest = os.path.join(tmp, "linkout%d" % strip)
+        label = "links and exec bit survive extraction (strip %d)" % strip
+        try:
+            extract_archive(archive, dest, {"strip": strip})
+            base = os.path.join(dest, root)
+            via_link = os.path.join(base, "include", "pkg", "util", "header.h")
+            good = (os.path.islink(os.path.join(base, "include", "pkg"))
+                    and os.path.isfile(via_link)
+                    and os.path.islink(os.path.join(base, "alias.h"))
+                    and os.path.isfile(os.path.join(base, "hard.h"))
+                    and os.stat(os.path.join(base, "run.sh")).st_mode & 0o111 == 0o111)
+        except (FetchError, OSError, tarfile.TarError) as exc:
+            print("  " + str(exc))
+            good = False
+        results.append((label, good))
+        print("%s: %s" % ("PASS" if good else "FAIL", label))
+
+
 def self_test():
     results = []
     tmp = tempfile.mkdtemp(prefix="deps-selftest-")
@@ -327,6 +380,7 @@ def self_test():
         case("both sources failing lists both attempts", False, None,
              ("mirror file://", "upstream file://", "sha256 mismatch"),
              mirror_bytes=b"corrupt", upstream_bytes=b"also-corrupt")
+        extract_case(tmp, results)
     finally:
         RETRY_DELAY = old_delay
         for k, v in saved.items():

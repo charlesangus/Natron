@@ -13,7 +13,7 @@ upstream, with the sha256 enforced on both. This directory sits under
 | field | meaning |
 | --- | --- |
 | `name` | lookup key, unique across both files |
-| `version` | release tag suffix; for git entries the first 12 characters of the commit |
+| `version` | release tag suffix; for git entries the first 12 characters of the commit, plus `-N` when a corrected snapshot of the same commit replaces an earlier asset |
 | `kind` | `archive` (one file at `url`) or `git` (`repo` + full `commit`) |
 | `url` | upstream URL (archive) |
 | `repo`, `commit`, `submodules` | upstream repository, commit, and which submodules to fetch (git): `true` for all, recursively, or a list of paths, initialised non-recursively |
@@ -47,12 +47,13 @@ sha256 is null.
     python3 -I mirror.py upload [names...] [--workdir DIR]
     python3 -I mirror.py verify [names...] [--hash]
     python3 -I mirror.py --self-test
+    python3 -I mirror.py --snapshot-only <name> <out>   # build a git pin's snapshot into an empty dir; no upload
 
 `upload` creates the public `charlesangus/natron-deps` repository if it is
 missing. An archive is downloaded upstream and its pinned sha256 enforced; a
 null sha256 is measured, warned about, and recorded in the pins file. A git
 pin is fetched (with its submodules, per the pin) and packed as a `tar.gz` with no
-`.git` entries, sorted members, zeroed ownership and times, and a zero gzip
+`.git` entries, symlinks (including symlinks to directories) kept as links, sorted members, zeroed ownership and times, and a zero gzip
 mtime; its sha256 is recorded in the pins file after the upload succeeds.
 Reproducing the same bytes later also needs the same zlib, so the pinned
 sha256, not a rebuild, is the authority. An existing asset is never replaced

@@ -94,13 +94,15 @@ materialCount()
 }
 
 // What the installed MoonRay shaders would contribute, without needing MoonRay: the geometric
-// nodes the surface's default inputs connect to, and the multiply that turns MoonRay's texcoord
-// right way up.
+// nodes the surface's default inputs connect to, the multiply that turns MoonRay's texcoord right
+// way up, and the textured network's image and multiply, which the standard library implements
+// only per shading language, so without their classes the textured materials fall back.
 const std::set<std::string>&
 shaderClasses()
 {
     static const std::set<std::string> classes = {
-        "ND_position_vector3", "ND_normal_vector3", "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_multiply_vector2"
+        "ND_position_vector3", "ND_normal_vector3", "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_multiply_vector2",
+        "ND_image_color3", "ND_multiply_color3"
     };
     return classes;
 }
@@ -394,7 +396,8 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     }
     EXPECT_EQ(library->getChildren().size() * static_cast<std::size_t>(splitCount), copied);
 
-    // A textured network costs more than the bare surface above; its cold cost is printed, not asserted.
+    // A textured network costs more than the bare surface above; its cold cost is printed, not
+    // asserted. A fallback is far cheaper than a translation, so only translated materials are timed.
     const int texturedCount = 100;
     HdRetainedSceneIndexRefPtr texturedScene = HdRetainedSceneIndex::New();
     HdRetainedSceneIndex::AddedPrimEntries texturedAdded;
@@ -404,12 +407,18 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     }
     texturedScene->AddPrims(texturedAdded);
     const MtlxSceneIndexRefPtr texturedIndex = MtlxSceneIndex::New(texturedScene, mtlxMoonRayBackend(shaderClasses()), nullptr);
-    const std::chrono::steady_clock::time_point texturedStart = std::chrono::steady_clock::now();
     int texturedTranslated = 0;
+    double texturedMs = 0.;
     for (int i = 0; i < texturedCount; ++i) {
-        texturedTranslated += hasTranslatedNetwork(texturedIndex, materialPath(i)) ? 1 : 0;
+        const std::chrono::steady_clock::time_point materialStart = std::chrono::steady_clock::now();
+        const bool translated = hasTranslatedNetwork(texturedIndex, materialPath(i));
+        const double materialMs = millisecondsSince(materialStart);
+        if (translated) {
+            ++texturedTranslated;
+            texturedMs += materialMs;
+        }
     }
-    const double texturedMs = millisecondsSince(texturedStart);
+    EXPECT_EQ(texturedCount, texturedTranslated);
 
     std::printf("MTLX_SCALE materials=%d library_elements=%zu\n", count, library->getChildren().size());
     std::printf("MTLX_SCALE cold_sync_ms=%.1f per_material_ms=%.3f\n", coldMs, coldMs / count);
@@ -439,8 +448,12 @@ TEST(MtlxTranslationScale, ColdSyncAndOneParameterEdit)
     const double importPerMaterialMs = importMs / splitCount;
     std::printf("MTLX_SCALE library_copy_ms=%.1f per_material_ms=%.3f share_of_cold=%.0f%%\n", importMs, importPerMaterialMs,
                 coldPerMaterialMs > 0. ? 100. * importPerMaterialMs / coldPerMaterialMs : 0.);
-    std::printf("MTLX_SCALE textured_materials=%d translated=%d cold_sync_ms=%.1f per_material_ms=%.3f\n",
-                texturedCount, texturedTranslated, texturedMs, texturedMs / texturedCount);
+    if (texturedTranslated > 0) {
+        std::printf("MTLX_SCALE textured_materials=%d translated=%d cold_sync_ms=%.1f per_material_ms=%.3f\n",
+                    texturedCount, texturedTranslated, texturedMs, texturedMs / texturedTranslated);
+    } else {
+        std::printf("MTLX_SCALE textured_materials=%d translated=0\n", texturedCount);
+    }
     std::fflush(stdout);
 
 #ifndef DEBUG

@@ -123,3 +123,7 @@ USDRenderMoonRayDeepTest failed once and passed on ctest retry in M548 - Pyro Qu
 
 ### 2026-12-14T17:10 — change-request — refs: M835
 RenderIsolation failed once and passed on ctest retry in M548 - Pyro Quick Setups And Checkpoints gate g5 (release, shard 2, branch milestone/m548-pyro-quick-setups-and-checkpoints at 77cf52baa0). Add to M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-14T16:30:00Z — info
+- refs: none
+- Flake (likely for M835 - Gate Flakes And Weak Checks): `USDRenderMoonRayDeepTest.OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore` failed both attempts in M776 - Asset Cache Resilience gate run C (remote fast, shard 2, run 49323580741, f26fb320b5): worstDeep 0.0807 vs bound 1.5*repeatDeep+2e-3 = 0.0231. The run only moved the lensfun pin; MoonRay is from the unchanged dev image.

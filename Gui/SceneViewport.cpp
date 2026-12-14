@@ -15065,6 +15065,22 @@ SceneViewport::publishPaintCounters()
     setProperty("natronPaintPagesBytes", QVariant::fromValue<qulonglong>(TexelPages::sharedResidentBytes()));
     setProperty("natronLivePaintRung", _imp->renderer.getLivePaintRung());
     setProperty("natronLivePatchReadbacks", QVariant::fromValue<qulonglong>(_imp->renderer.getLivePatchReadbacks()));
+    // Each link a stroke's texels take to the texture Storm samples, so a break shows where it is.
+    setProperty("natronLiveHeldRewrites", QVariant::fromValue<qulonglong>(stats.heldRewrites));
+    setProperty("natronLiveHeldRewritesUntargeted", QVariant::fromValue<qulonglong>(stats.heldRewritesUntargeted));
+    setProperty("natronLiveHeldTexturesWritten", QVariant::fromValue<qulonglong>(stats.heldTexturesWritten));
+    const LivePaintFeed::Stats feed = LivePaintFeed::instance().getStats();
+    setProperty("natronLiveFeedWanted", QVariant::fromValue<qulonglong>(feed.wanted));
+    setProperty("natronLiveFeedUnwanted", QVariant::fromValue<qulonglong>(feed.unwanted));
+    setProperty("natronLiveFeedHostQueued", QVariant::fromValue<qulonglong>(feed.hostQueued));
+    setProperty("natronLivePatchUploads", QVariant::fromValue<qulonglong>(_imp->renderer.getLivePatchUploadCount()));
+    setProperty("natronLiveHostDeliveries", QVariant::fromValue<qulonglong>(_imp->renderer.getLiveHostDeliveryCount()));
+    setProperty("natronLiveDeviceDeliveries", QVariant::fromValue<qulonglong>(_imp->renderer.getLiveDeviceDeliveryCount()));
+    const StormLiveTextureLookups lookups = getStormLiveTextureLookups();
+    setProperty("natronLiveLookupsFound", QVariant::fromValue<qulonglong>(lookups.found));
+    setProperty("natronLiveLookupsUnrecorded", QVariant::fromValue<qulonglong>(lookups.unrecorded));
+    setProperty("natronLiveLookupsUnheld", QVariant::fromValue<qulonglong>(lookups.unheld));
+    setProperty("natronLiveLookupsMismatched", QVariant::fromValue<qulonglong>(lookups.mismatched));
     setProperty("natronCountersPublishedMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
 }
 

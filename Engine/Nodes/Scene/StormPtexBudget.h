@@ -102,6 +102,18 @@ using LiveGlTextures = std::function<std::vector<LiveGlTexture>(const std::strin
  **/
 LiveGlTextures stormLiveTextures(PXR_NS::Hgi* hgi, const std::string& renderInstanceId);
 
+// What the lookups of stormLiveTextures() found since the process began. Any thread.
+struct StormLiveTextureLookups {
+    // Lookups that found a texture to write.
+    uint64_t found = 0;
+    // Lookups that found none: no material recorded the URI for the engine, no material held a
+    // texture under its identifiers, or the held texture's format, shape or size was not the upload's.
+    uint64_t unrecorded = 0;
+    uint64_t unheld = 0;
+    uint64_t mismatched = 0;
+};
+StormLiveTextureLookups getStormLiveTextureLookups();
+
 /**
  * @brief Every image of the live textures the materials of renderInstanceId's Storm engine on hgi
  * hold, a UDIM set's layers each one. Called as stormLiveTextures() is.

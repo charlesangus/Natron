@@ -310,6 +310,16 @@ public:
                  const std::function<Consumed(Delivery&)>& job,
                  const std::function<void(const Node*)>& forget = {});
 
+    struct Stats {
+        // Publishes, device and host, that some subscriber wanted a target of, and those none did.
+        uint64_t wanted = 0;
+        uint64_t unwanted = 0;
+        // Host deliveries queued for subscribers.
+        uint64_t hostQueued = 0;
+    };
+    // Since the process began. Any thread.
+    Stats getStats() const;
+
 private:
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

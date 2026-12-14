@@ -18,8 +18,12 @@ so load the whole tile again, hiding a live patch that never reached the view.
 A failed check starts with one of these, and the NOTE lines have the numbers:
   TEXTURE-MISSING       the tile holds no paint: the stroke was not laid
   DISPLAY-MISSING       the tile holds it and the view's own drawing does not
-  DISPLAY-WRONG-COLOUR  the view's drawing changed, but to no red
   CAPTURE-STALE         the view draws it and the screen does not show it
+
+The counters NOTE lines give follow a stroke's texels to the texture the view samples: the held-texture
+rewrites that found a stored texture (natronLiveHeldRewrites*), the publishes a view wanted (natronLiveFeed*),
+the frames that took them (natronLivePatchUploads, natronLive*Deliveries) and whether each found the texture
+Storm holds (natronLiveLookups*).
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT.
 """
@@ -33,7 +37,6 @@ STROKES = 3
 HOLD_S = 3
 ORBIT = (0, 6)
 MIN_RED_PIXELS = 200
-MIN_CHANGED_PIXELS = 200
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_TIMEOUT_S = 120.0
@@ -49,7 +52,11 @@ COUNTERS = ("natronDirectDabsLaidCount", "natronGpuDabStrokes", "natronGpuDabFal
             "natronLiveAdoptCount", "natronLiveAdoptLastChange", "natronSceneSyncCount", "natronPaintRenderCount",
             "natronStrokeFrames", "natronDirectPublishCount", "natronLivePaintRung", "natronLivePatchReadbacks",
             "natronLiveTextureVersions", "natronStrokeFirstHandOff", "natronStrokeFinalHandOff",
-            "natronStrokeFinalDeliveryWrittenMs", "natronPenUpHostTexelsChanged", "natronScenePaintOverlayCount")
+            "natronStrokeFinalDeliveryWrittenMs", "natronPenUpHostTexelsChanged", "natronScenePaintOverlayCount",
+            "natronLiveHeldRewrites", "natronLiveHeldRewritesUntargeted", "natronLiveHeldTexturesWritten",
+            "natronLiveFeedWanted", "natronLiveFeedUnwanted", "natronLiveFeedHostQueued", "natronLivePatchUploads",
+            "natronLiveHostDeliveries", "natronLiveDeviceDeliveries", "natronLiveLookupsFound",
+            "natronLiveLookupsUnrecorded", "natronLiveLookupsUnheld", "natronLiveLookupsMismatched")
 TOOL_KNOBS = ("strokeColorButton", "opacitySpinbox", "sizeSpinbox", "hardnessSpinbox", "blendingModeButton",
               "multiStrokeEnabledButton", "paintModel", "tileResolution", "outputTile")
 ITEM_KNOBS = ("activated", "color", "opacity", "brushSize", "lifeTime", "lifeTimeFrame")
@@ -288,9 +295,9 @@ try:
         else:
             check(True, "%s: tile 1001 holds the paint (%d red texels)" % (what, texels))
         if drew < need:
-            wrong = not moved and not previous and drawn[2] >= MIN_CHANGED_PIXELS
-            check(False, "%s %s: the view draws %d red pixels, need %d (%d pixels changed)"
-                  % ("DISPLAY-WRONG-COLOUR" if wrong else "DISPLAY-MISSING", what, drew, need, drawn[2]))
+            # Grid antialiasing alone alters thousands of pixels, so a pixel-difference count says nothing of the paint.
+            check(False, "DISPLAY-MISSING %s: the view draws %d red pixels, need %d (%d pixels changed)"
+                  % (what, drew, need, drawn[2]))
         else:
             check(True, "%s: the view draws the paint (%d red pixels)" % (what, drew))
         if seen < need <= drew:

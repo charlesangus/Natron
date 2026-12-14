@@ -537,6 +537,11 @@ rewriteRect(const LiveGlTexture& texture)
 
 std::atomic<bool> gCountHostTexelsChanged { false };
 
+std::atomic<uint64_t> gLookupsFound { 0 };
+std::atomic<uint64_t> gLookupsUnrecorded { 0 };
+std::atomic<uint64_t> gLookupsUnheld { 0 };
+std::atomic<uint64_t> gLookupsMismatched { 0 };
+
 uint64_t
 steadyNs()
 {
@@ -577,10 +582,13 @@ stormLiveTextures(Hgi* hgi,
         if (!hgi || renderInstanceId.empty()) {
             return textures;
         }
+        bool recorded = false;
+        bool held = false;
         for (const StormTextureBudget::LiveTextureIdentifier& identifier : StormTextureBudget::getLiveTextureIdentifiers(renderInstanceId, uri)) {
             if (identifier.udim != (layer >= 0)) {
                 continue;
             }
+            recorded = true;
             if (!*engine) {
                 engine->reset(new EngineRegistry(hgi));
             }
@@ -591,6 +599,7 @@ stormLiveTextures(Hgi* hgi,
             if (!texture) {
                 continue;
             }
+            held = true;
             const HgiTextureDesc& desc = texture->GetDescriptor();
             const bool shape = identifier.udim ? ((desc.type == HgiTextureType2DArray) && (layer < int(desc.layerCount))) : (desc.type == HgiTextureType2D);
             if (!isLiveFormat(desc.format) || !shape || (desc.dimensions[0] != width) || (desc.dimensions[1] != height)) {
@@ -598,10 +607,25 @@ stormLiveTextures(Hgi* hgi,
             }
             textures.push_back(liveGlTexture(texture, identifier, layer));
         }
+        ++(!textures.empty() ? gLookupsFound : !recorded ? gLookupsUnrecorded
+               : !held                                   ? gLookupsUnheld
+                                                         : gLookupsMismatched);
 
         return textures;
     };
 } // stormLiveTextures
+
+StormLiveTextureLookups
+getStormLiveTextureLookups()
+{
+    StormLiveTextureLookups lookups;
+    lookups.found = gLookupsFound.load(std::memory_order_relaxed);
+    lookups.unrecorded = gLookupsUnrecorded.load(std::memory_order_relaxed);
+    lookups.unheld = gLookupsUnheld.load(std::memory_order_relaxed);
+    lookups.mismatched = gLookupsMismatched.load(std::memory_order_relaxed);
+
+    return lookups;
+}
 
 std::vector<LiveGlTexture>
 stormHeldLiveTextures(Hgi* hgi,

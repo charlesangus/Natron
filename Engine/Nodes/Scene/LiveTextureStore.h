@@ -329,6 +329,11 @@ public:
         // Stored URIs, and the most that differ only in their version query.
         std::size_t versions = 0;
         std::size_t maxVersionsPerKey = 0;
+        // Since the process began: rewrites of a held node's textures, those that found no stored
+        // texture of it to write, and the textures they wrote.
+        std::size_t heldRewrites = 0;
+        std::size_t heldRewritesUntargeted = 0;
+        std::size_t heldTexturesWritten = 0;
     };
 
     Stats getStats() const;
@@ -585,6 +590,9 @@ private:
     std::map<U64, std::weak_ptr<const LiveTextureBuffer>> _tiles;
     std::size_t _byteSize = 0;
     std::atomic<std::size_t> _prepareCount { 0 };
+    std::atomic<std::size_t> _heldRewrites { 0 };
+    std::atomic<std::size_t> _heldRewritesUntargeted { 0 };
+    std::atomic<std::size_t> _heldTexturesWritten { 0 };
     std::size_t _byteBudget;
     struct Frozen {
         U64 contentHash = 0;

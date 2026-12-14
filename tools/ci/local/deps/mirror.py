@@ -2,7 +2,7 @@
 """Populate and verify the natron-deps release-asset mirror.
 
 Usage:
-  mirror.py upload [names...] [--dry-run] [--workdir DIR]
+  mirror.py upload [names...] [--dry-run] [--workdir DIR] [--from-dir DIR]
   mirror.py verify [names...] [--hash]
   mirror.py --self-test
   mirror.py --snapshot-only <name> <out>   build a git pin's snapshot tarball locally; no upload
@@ -167,7 +167,23 @@ def build_archive_asset(entry, workdir):
     return out
 
 
-def upload_one(entry, workdir, dry_run, assets):
+def build_staged_asset(entry, workdir, from_dir):
+    if entry["kind"] != "archive":
+        raise MirrorError("--from-dir handles archive pins only; %s is a %s pin" % (entry["name"], entry["kind"]))
+    if entry.get("sha256") is None:
+        raise MirrorError("%s has a null sha256; staged bytes cannot be verified" % entry["name"])
+    src = os.path.join(from_dir, entry["asset"])
+    if not os.path.isfile(src):
+        raise MirrorError("%s not found in %s" % (entry["asset"], from_dir))
+    got = fetch.sha256_of(src)
+    if got != entry["sha256"]:
+        raise MirrorError("sha256 mismatch for %s: expected %s, got %s" % (entry["asset"], entry["sha256"], got))
+    out = os.path.join(workdir, entry["asset"])
+    shutil.copyfile(src, out)
+    return out
+
+
+def upload_one(entry, workdir, dry_run, assets, from_dir=None):
     name = entry["name"]
     tag = tag_of(entry)
     present = assets is not None and entry["asset"] in assets
@@ -176,7 +192,8 @@ def upload_one(entry, workdir, dry_run, assets):
     if dry_run:
         if present:
             return "would record sha256 from the mirrored copy"
-        return "would upload %s (%s) from %s" % (entry["asset"], entry["kind"], upstream_ref(entry))
+        source = from_dir if from_dir else upstream_ref(entry)
+        return "would upload %s (%s) from %s" % (entry["asset"], entry["kind"], source)
 
     os.makedirs(workdir)
     try:
@@ -188,7 +205,9 @@ def upload_one(entry, workdir, dry_run, assets):
                   file=sys.stderr)
             record_sha256(name, sha)
             return "already present (sha256 recorded)"
-        if entry["kind"] == "git":
+        if from_dir:
+            path = build_staged_asset(entry, workdir, from_dir)
+        elif entry["kind"] == "git":
             path = build_git_asset(entry, workdir)
         else:
             path = build_archive_asset(entry, workdir)
@@ -227,6 +246,14 @@ def select(pins, names):
 def cmd_upload(args):
     pins = fetch.load_pins()
     entries = select(pins, args.names)
+    if args.from_dir:
+        if not args.names:
+            raise MirrorError("--from-dir needs explicit pin names")
+        if not os.path.isdir(args.from_dir):
+            raise MirrorError("--from-dir %s is not a directory" % args.from_dir)
+        git_pins = [e["name"] for e in entries if e["kind"] == "git"]
+        if git_pins:
+            raise MirrorError("--from-dir handles archive pins only: %s" % ", ".join(git_pins))
     base = args.workdir or tempfile.mkdtemp(prefix="natron-deps-mirror-")
     os.makedirs(base, exist_ok=True)
     state = repo_state()
@@ -255,7 +282,7 @@ def cmd_upload(args):
             workdir = os.path.join(base, name)
             if os.path.lexists(workdir):
                 raise MirrorError("workdir %s already exists; it must be fresh and empty" % workdir)
-            result = upload_one(entry, workdir, args.dry_run, assets)
+            result = upload_one(entry, workdir, args.dry_run, assets, args.from_dir)
         except (MirrorError, fetch.FetchError, OSError, tarfile.TarError) as exc:
             result = "refused (%s)" % exc
         if result.startswith("refused"):
@@ -428,6 +455,54 @@ def self_test():
         with open(pins) as f:
             check("sha256 written back with formatting kept",
                   f.read() == json.dumps([dict(entry, sha256=shas[0])], indent=2) + "\n")
+
+        staged = os.path.join(tmp, "staged")
+        os.makedirs(staged)
+        blob = b"staged bytes\n"
+        with open(os.path.join(staged, "blob.bin"), "wb") as f:
+            f.write(blob)
+        arch = {"name": "blob", "version": "1", "kind": "archive", "url": "https://example.invalid/blob.bin",
+                "asset": "blob.bin", "sha256": hashlib.sha256(blob).hexdigest()}
+        calls = []
+        real_gh = gh
+
+        def fake_gh(args, check=True):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="")
+
+        globals()["gh"] = fake_gh
+        try:
+            wd = os.path.join(tmp, "up-good")
+            result = upload_one(arch, wd, False, {}, staged)
+            uploaded = [c for c in calls if c[:2] == ["release", "upload"]]
+            check("--from-dir uploads the staged file", result.startswith("uploaded") and len(uploaded) == 1
+                  and os.path.basename(uploaded[0][3]) == "blob.bin")
+            check("--from-dir dry run names the directory",
+                  staged in upload_one(arch, os.path.join(tmp, "up-dry"), True, {}, staged))
+            with open(os.path.join(staged, "blob.bin"), "wb") as f:
+                f.write(b"tampered\n")
+            calls[:] = []
+            try:
+                upload_one(arch, os.path.join(tmp, "up-bad"), False, {}, staged)
+                refused = False
+            except MirrorError as exc:
+                refused = "sha256 mismatch" in str(exc)
+            check("--from-dir refuses a wrong hash without uploading",
+                  refused and not any(c[:2] == ["release", "upload"] for c in calls))
+            try:
+                upload_one(dict(arch, sha256=None), os.path.join(tmp, "up-null"), False, {}, staged)
+                refused = False
+            except MirrorError:
+                refused = True
+            check("--from-dir refuses a null sha256", refused)
+            try:
+                upload_one(entry, os.path.join(tmp, "up-git"), False, {}, staged)
+                refused = False
+            except MirrorError:
+                refused = True
+            check("--from-dir refuses a git pin", refused)
+        finally:
+            globals()["gh"] = real_gh
     except (MirrorError, fetch.FetchError, OSError) as exc:
         print("FAIL: self-test aborted: %s" % exc)
         results.append(False)
@@ -458,6 +533,8 @@ def main(argv):
     up.add_argument("names", nargs="*")
     up.add_argument("--dry-run", action="store_true", help="report what would be uploaded; no writes")
     up.add_argument("--workdir", help="parent directory for per-pin scratch directories")
+    up.add_argument("--from-dir", help="take each named archive pin's asset from this directory "
+                    "instead of downloading it; the bytes must match the pinned sha256")
     ve = sub.add_parser("verify", help="check mirrored assets against the pins")
     ve.add_argument("names", nargs="*")
     ve.add_argument("--hash", action="store_true", help="hash-check assets of any size")

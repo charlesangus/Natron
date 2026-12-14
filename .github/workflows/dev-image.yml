@@ -29,6 +29,11 @@ on:
         required: false
         type: boolean
         default: false
+      stage_pins:
+        description: 'Space-separated pin names to download upstream and stage as the staged-pins artifact; builds nothing'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -36,7 +41,7 @@ permissions:
 jobs:
   image:
     name: Build or reuse
-    if: ${{ !inputs.mirror_base_image }}
+    if: ${{ !inputs.mirror_base_image && inputs.stage_pins == '' }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -162,3 +167,35 @@ jobs:
           esac
           echo "BASE_IMAGE_DIGEST=$digest"
           echo "BASE_IMAGE_DIGEST=$digest" >> "$GITHUB_STEP_SUMMARY"
+
+  # GITHUB_TOKEN cannot write to the mirror repository, so the bytes are only
+  # staged here; the artifact is downloaded and uploaded with mirror.py.
+  stage-pins:
+    name: Stage pins
+    if: ${{ inputs.stage_pins != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PINS: ${{ inputs.stage_pins }}
+
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5.0.1
+
+      - name: Download upstream, verified against the pins
+        run: |
+          mkdir staged
+          for name in $PINS; do
+            asset=$(basename "$(python3 -I tools/ci/local/deps/fetch.py --url "$name")")
+            NATRON_DEPS_UPSTREAM_ONLY=1 python3 -I tools/ci/local/deps/fetch.py "$name" "staged/$asset"
+          done
+          ls -l staged
+
+      - name: Upload staged pins
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: staged-pins
+          path: staged
+          if-no-files-found: error
+          retention-days: 3

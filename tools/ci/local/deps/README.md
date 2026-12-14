@@ -44,7 +44,7 @@ sha256 is null.
 `<name>-<version>`) and needs `gh` authenticated with write access:
 
     python3 -I mirror.py upload --dry-run           # what is missing, no writes
-    python3 -I mirror.py upload [names...] [--workdir DIR]
+    python3 -I mirror.py upload [names...] [--workdir DIR] [--from-dir DIR]
     python3 -I mirror.py verify [names...] [--hash]
     python3 -I mirror.py --self-test
     python3 -I mirror.py --snapshot-only <name> <out>   # build a git pin's snapshot into an empty dir; no upload
@@ -59,6 +59,14 @@ Reproducing the same bytes later also needs the same zlib, so the pinned
 sha256, not a rebuild, is the authority. An existing asset is never replaced
 (a pinned file must not change), and anything over 2 GB is refused. Each
 pin's scratch directory is removed after its upload.
+
+A host that cannot reach an upstream (the sandbox and nuget.org, for one) stages
+through a runner. Dispatch Dev image with `stage_pins` set to the pin names; the
+`stage-pins` job downloads each from upstream, checks it against the pin's sha256
+and publishes the `staged-pins` artifact (kept 3 days). Download that artifact
+and run `mirror.py upload --from-dir DIR <names...>`: each named archive pin
+takes `DIR/<asset>` instead of a download, and a missing file, a null pin sha256
+or a hash mismatch is refused before anything is uploaded. Git pins are refused.
 
 `verify` exits non-zero for a missing release or asset, an empty asset, a
 sha256 mismatch, or a pin whose sha256 is still null. Assets under 200 MB are

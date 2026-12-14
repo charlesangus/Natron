@@ -72,9 +72,22 @@ Dodge, Burn) change little or no texel on a fresh texture, so no stroke frame wo
 PREPAINT_STROKES vertical Solid strokes in varied colours across the stroke area, then switches to the measured
 brush; they are not in the measured rows, and the header's "prepaint" lists their colours (null for Solid).
 
+Visible check (wiring "paint"): the first stroke, the middle one of the fresh-row strokes and the last of them
+(strokes on a repeat row repaint what the same brush left, so they cannot be asked to change pixels) are
+grabbed from the screen before and after, in a band VISIBLE_BAND of the view's height around the stroke's row,
+as wide as the stroke. The grabs run with the pointer parked off the quad, between the timed windows: the
+before grab after the previous row was read, the after grab once the stroke's row was read. A pixel counts
+when a channel moved by more than CHANGED_LEVELS levels, and at least VISIBLE_PIXELS of them, for every
+brush, are required; the count is the row's visible_px (null on strokes not grabbed). What each brush
+changes there, under the set-up above: Solid and the pre-paint's strips, Eraser the strips it wipes, Clone
+the textured background copied onto the blank texture, ClonePaint the strips copied from beside the
+stroke, Reveal the CheckerBoard over the strips, RevealBase the textured background over them, and
+Blur, Smear, Dodge and Burn the strips' edges and colours under the stroke.
+
 Timings and memory never fail the run; a stroke that does not settle within SETTLE_TIMEOUT_S, a stroke that
 produces no patch frame (wiring "paint"), strokes that leave the view looking as it did before them (wiring
-"paint"), a run with no stroke rows, a Natron that exits before the stroke loop
+"paint"), a sampled stroke that changes fewer than VISIBLE_PIXELS pixels of its footprint (see below),
+a run with no stroke rows, a Natron that exits before the stroke loop
 finishes, or a setup failure, does.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Timings are meaningful only on a real GPU display.
@@ -109,6 +122,8 @@ STROKE_AREA = (0.41, 0.24, 0.62, 0.66)
 # Over this many 8-bit levels in a channel a pixel counts as changed, and this many such pixels as painted.
 CHANGED_LEVELS = 4
 CHANGED_PIXELS = 50
+VISIBLE_PIXELS = 50
+VISIBLE_BAND = 0.03
 PREPAINT_COLOURS = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.), (1., 1., 0.))
 PREPAINT_X = (0.42, 0.47, 0.52, 0.57)
 VIEW_ROWS = 16
@@ -504,11 +519,11 @@ try:
             ok = yield ("until", lambda: len(list(prop("natronScenePaintCloneSource") or [])) >= 2, POLL_TIMEOUT_S)
             require(ok, "the Shift+Ctrl click sets the clone source")
 
-    def stroke_area():
-        """The part of the view the strokes cover, as it is on screen."""
+    def stroke_area(area=STROKE_AREA):
+        """The part of the view that area (left, top, right, bottom fractions) covers, as it is on screen."""
         v = view()
         QApplication.processEvents()
-        left, top, right, bottom = STROKE_AREA
+        left, top, right, bottom = area
         at = v.mapToGlobal(QPoint(int(v.width() * left), int(v.height() * top)))
         return QGuiApplication.primaryScreen().grabWindow(
             0, at.x(), at.y(), int(v.width() * (right - left)), int(v.height() * (bottom - top))).toImage()
@@ -529,6 +544,20 @@ try:
                 count += p != q and any(abs(((p >> shift) & 255) - ((q >> shift) & 255)) > CHANGED_LEVELS
                                         for shift in (0, 8, 16))
         return count
+
+    def park_pointer(v):
+        """Rests the pointer off the quad, so no brush ring or source preview lies in a grabbed band."""
+        mouse(v, QEvent.MouseMove, QPoint(int(v.width() * 0.9), int(v.height() * 0.9)), Qt.NoButton, Qt.NoButton)
+        yield ("sleep", SETTLE_LOOK_MS)
+
+    def footprint(y_fraction):
+        top = y_fraction - VISIBLE_BAND / 2
+        return stroke_area((0.415, top, 0.615, top + VISIBLE_BAND))
+
+    def visible_samples():
+        """The strokes grabbed: the first, the middle and the last of those on a row no earlier stroke used."""
+        fresh_count = min(STROKES, VIEW_ROWS)
+        return sorted(set((0, fresh_count // 2, fresh_count - 1))) if fresh_count > 0 else []
 
     def steps():
         require(paint.connectInput(0, usd), "connect USDTexturePaint to the USDRead")
@@ -585,7 +614,7 @@ try:
         out.write(json.dumps({
             "header": True, "scene": os.path.basename(scene_path), "udim": 1001, "tile_px": 4096,
             "paint_model": "Direct", "wiring": WIRING, "brush": BRUSH, "strokes": STROKES, "trim_every": TRIM_EVERY,
-            "prepaint": prepaint_colours,
+            "prepaint": prepaint_colours, "visible_min_px": VISIBLE_PIXELS,
             "gl_renderer": renderer, "software_gl": software_gl,
             "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
             "view_px": [v.width(), v.height()], "display": os.environ.get("DISPLAY"),
@@ -683,8 +712,16 @@ try:
             view_row = n % VIEW_ROWS
             fresh_row = view_row not in touched_rows
             touched_rows.add(view_row)
-            y = int(height * (0.25 + 0.4 * (view_row / float(VIEW_ROWS - 1))))
+            row_fraction = 0.25 + 0.4 * (view_row / float(VIEW_ROWS - 1))
+            y = int(height * row_fraction)
             start = QPoint(int(width * 0.415), y)
+            sampled = WIRING == "paint" and fresh_row and n in visible_samples()
+            if sampled:
+                yield from park_pointer(v)
+                band_before = footprint(row_fraction)
+                mouse(v, QEvent.MouseMove, start, Qt.NoButton, Qt.NoButton)
+                ok = yield ("until", settled, SETTLE_TIMEOUT_S)
+                require(ok, "the view settles with the pointer back on stroke %d's start" % n)
             delta = QPoint(int(width * 0.2), 0)
             yield from drag(v, start, delta)
             released = time.time()
@@ -743,6 +780,17 @@ try:
                 row["malloc_info"] = dump_malloc_info(v, n)
             if n == STROKES - 1 or (TRIM_EVERY > 0 and (n + 1) % TRIM_EVERY == 0):
                 row["rss_before_trim_kb"], row["rss_after_trim_kb"] = measure_trim(v)
+            row["visible_px"] = None
+            if sampled:
+                yield from park_pointer(v)
+                band_after = footprint(row_fraction)
+                save_look(band_before, "m819_stroke%d_before.png" % n)
+                save_look(band_after, "m819_stroke%d_after.png" % n)
+                visible = changed_pixels(band_before, band_after)
+                row["visible_px"] = visible
+                check(visible is not None and visible >= VISIBLE_PIXELS,
+                      "%s stroke %d is visible in the view (%r pixels of its footprint changed, at least %d wanted)" % (
+                          BRUSH, n, visible, VISIBLE_PIXELS))
             previous = row
             rows.append(row)
             out.write(json.dumps(row) + "\n")

@@ -24,7 +24,8 @@ outcomes are printed for information, as are the main thread's events and the vi
 the stroke and after pen-up, with the receivers of the longest events after pen-up by how often each was the
 longest, the completion's and the delivery notice's waits for the main thread, and the time the script's own
 settle checks held it. Over the window, RSS plus /dev/shm growth minus natronPaintPagesBytes growth
-must stay within 64 MB. Exits 0 whatever the verdicts; 2 for unreadable input.
+must stay within 64 MB. The visible line is the fewest pixels a grabbed stroke's footprint changed (the row's visible_px) against the
+header's visible_min_px. Exits 0 whatever the verdicts; 2 for unreadable input.
 """
 import argparse
 import json
@@ -347,6 +348,16 @@ def main(argv):
             print("%s p95 %.1f ms (info only: Smear press changes no pixels)" % (name, p95))
             continue
         print("%s %s p95 %.1f ms <= %.0f ms" % ("PASS" if p95 <= target else "FAIL", name, p95, target))
+    visible = [(r["stroke"], r["visible_px"]) for r in rows
+               if not r.get("baseline") and number(r.get("stroke")) and number(r.get("visible_px"))]
+    wanted = header.get("visible_min_px", 50)
+    if visible:
+        least = min(count for _, count in visible)
+        print("%s visible: min %d changed pixels over %d grabbed strokes (%s), at least %s wanted" % (
+            "PASS" if least >= wanted else "FAIL", least, len(visible),
+            ", ".join("%d: %d" % item for item in visible), wanted))
+    elif header.get("wiring", "paint") == "paint":
+        print("FAIL visible: no stroke was grabbed for changed pixels")
     growth, detail = steady_window(rows, args.from_stroke, args.to_stroke)
     if growth is None:
         print("FAIL RSS steady window: " + detail)

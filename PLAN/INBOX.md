@@ -157,3 +157,7 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 ### 2026-12-14T20:30:00Z — change-request
 - refs: none
 - Node docs still name another application: `Engine/Nodes/Time/docs/TimeWarp.md` (~57-70) and `Engine/Nodes/Time/docs/Retime.md` (~94-113) carry "Port audit (every OFX and Nuke control)" tables and "Differences" paragraphs comparing with Nuke. Node docs must not mention it; port audits belong in reports. Found while M753 - Time Nodes On Geometry edited those pages. Remove the tables and comparison paragraphs (keep any default or behaviour fact as a plain statement), and grep `Engine/Nodes/**/docs/*.md` and tooltips for other such mentions in the same sweep.
+
+### 2026-12-14T21:00:00Z — change-request
+- refs: M845
+- Test failure: `USDTexturePaintTest.PenStrokesTheGpuLaidCountAsFallbacksWhenTheStrokeFallsBack` failed twice in a row (once on its retry) in remote run 49360837743 on milestone/m845-gpu-clone-and-smear-brushes 86c5e202ff, at `Tests/Scene/USDTexturePaint_Test.cpp:2632`: gpuDabStrokes was 26, expected 25. One pen stroke was counted twice. M845 - GPU Clone And Smear Brushes is fixing it in-lane.

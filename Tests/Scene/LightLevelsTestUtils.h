@@ -291,6 +291,8 @@ struct LightCase {
     // A light whose intensity is normalized by its area; only the delegate-level tests use these.
     bool normalizedArea;
     double metersPerUnit;
+    // The light's surface area in stage units, for the normalized area lights.
+    double area = 0.;
 };
 
 // Each light gives the card an irradiance of 1 at the centre of the frame (pi times its intensity
@@ -381,10 +383,10 @@ lightCases(const std::string& environment, double metersPerUnit = 1.)
     cases.push_back({ "sphere", sphere, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "rect", rect, kAlbedo / M_PI, 1., true, false, metersPerUnit });
     cases.push_back({ "disk", disk, kAlbedo / M_PI, 1., true, false, metersPerUnit });
-    cases.push_back({ "normalized sphere", normalizedSphere, kAlbedo / M_PI, 1., true, true, metersPerUnit });
-    cases.push_back({ "normalized sphere of radius 4", normalizedBigSphere, kAlbedo / M_PI, 1., true, true, metersPerUnit });
-    cases.push_back({ "normalized rect", normalizedRect, kAlbedo / M_PI, 1., true, true, metersPerUnit });
-    cases.push_back({ "normalized disk", normalizedDisk, kAlbedo / M_PI, 1., true, true, metersPerUnit });
+    cases.push_back({ "normalized sphere", normalizedSphere, kAlbedo / M_PI, 1., true, true, metersPerUnit, sphereArea(2.) });
+    cases.push_back({ "normalized sphere of radius 4", normalizedBigSphere, kAlbedo / M_PI, 1., true, true, metersPerUnit, sphereArea(4.) });
+    cases.push_back({ "normalized rect", normalizedRect, kAlbedo / M_PI, 1., true, true, metersPerUnit, rectArea });
+    cases.push_back({ "normalized disk", normalizedDisk, kAlbedo / M_PI, 1., true, true, metersPerUnit, diskArea });
     cases.push_back({ "normalized distant", normalizedDistant, kAlbedo / M_PI, 4., false, false, metersPerUnit });
     cases.push_back({ "distant", distant, kAlbedo / M_PI, 4., true, false, metersPerUnit });
 

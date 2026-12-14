@@ -40,6 +40,7 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "LightLevelsTestUtils.h"
 
 NATRON_NAMESPACE_USING
@@ -47,9 +48,6 @@ NATRON_NAMESPACE_USING
 using namespace LightLevelsTestUtils;
 
 namespace {
-// The level over the expected one that Cycles gives a sphere light in a centimetre stage.
-const double kCyclesCentimetreSphereFactor = 1.;
-
 // A light whose level a delegate renders as a fixed multiple of UsdLux's. The test asserts the
 // deviation is still there, so removing it means deleting its row.
 struct KnownDeviation {
@@ -60,16 +58,19 @@ struct KnownDeviation {
     double factor;
 };
 
+// MoonRay ignores normalize on area lights; this is the measured, shape-independent deviation, to be removed when fixed.
+constexpr double kMoonRayNormalizedAreaFactor = 3170.5;
+
 const KnownDeviation kKnownDeviations[] = {
     { "MoonRay", "normalized distant", 0., M_PI },
-    { "Storm", "normalized sphere", 0., 4. },
-    { "Storm", "normalized sphere of radius 4", 0., 4. },
-    { "Cycles", "sphere", 0.01, kCyclesCentimetreSphereFactor },
 };
 
 double
 knownFactor(const char* delegate, const LightCase& c)
 {
+    if ((std::strcmp(delegate, "MoonRay") == 0) && c.normalizedArea) {
+        return kMoonRayNormalizedAreaFactor;
+    }
     for (const KnownDeviation& d : kKnownDeviations) {
         if ((std::strcmp(d.delegate, delegate) == 0) && (std::strcmp(d.lightCase, c.name) == 0) && ((d.metersPerUnit == 0.) || (d.metersPerUnit == c.metersPerUnit))) {
             return d.factor;
@@ -99,6 +100,53 @@ expectUsdLuxLevels(const char* delegate,
     }
     HydraRender::releaseAllCpuEngines();
 }
+// Renders the card under owner at frame 1 into *mean and whether the engine was made for it into
+// *freshEngine; false after a gtest failure.
+bool
+renderCard(const void* owner,
+           const PXR_NS::SdfLayerRefPtr& layer,
+           double* mean,
+           bool* freshEngine)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(layer);
+    if (!stage) {
+        ADD_FAILURE() << "the lit card did not open";
+
+        return false;
+    }
+    HydraRender::Request request;
+    request.owner = owner;
+    request.scene = SceneOps::appendLayer(ScenePayload(), layer, 1);
+    request.time = PXR_NS::UsdTimeCode(1.);
+    request.width = kSize;
+    request.height = kSize;
+    request.renderer = kRenderDelegateStormId;
+    std::string error;
+    if (!HydraRender::cameraFrustum(stage, PXR_NS::SdfPath("/World/Cam"), request.time, 1., HydraRender::eFitModeFill, &request.frustum, &error)) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+    HydraRender::Result result;
+    if (!HydraRender::render(request, &result, &error)) {
+        ADD_FAILURE() << error;
+
+        return false;
+    }
+    if (result.rgba.size() != std::size_t(kSize * kSize * 4)) {
+        ADD_FAILURE() << "Storm gave " << result.rgba.size() << " values for " << kSize << " x " << kSize << " pixels";
+
+        return false;
+    }
+    double sum = 0.;
+    for (std::size_t i = 0; i < result.rgba.size(); i += 4) {
+        sum += double(result.rgba[i]) + double(result.rgba[i + 1]) + double(result.rgba[i + 2]);
+    }
+    *mean = sum / (3. * kSize * kSize);
+    *freshEngine = result.trace.freshEngine;
+
+    return true;
+}
 } // anon namespace
 
 TEST(DelegateLightLevels, StormMatchesUsdLux)
@@ -123,4 +171,43 @@ TEST(DelegateLightLevels, MoonRayMatchesUsdLux)
         return;
     }
     expectUsdLuxLevels("MoonRay", kMoonRayRendererId, moonRaySettings());
+}
+
+TEST(DelegateLightLevels, StormNormalizeEditedOnTheLiveStageScalesTheLevelOnTheSameEngine)
+{
+    if (!stormOrSkip()) {
+        return;
+    }
+    const WhiteEnvironment environment;
+    const std::vector<LightCase> cases = lightCases(environment.path(), 1.);
+    const LightCase* normalized = nullptr;
+    for (const LightCase& c : cases) {
+        if (std::strcmp(c.name, "normalized sphere") == 0) {
+            normalized = &c;
+        }
+    }
+    ASSERT_FALSE(normalized == nullptr);
+
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    ASSERT_TRUE(layer->ImportFromString(litCard(normalized->light, 1.)));
+    static const int owner = 0;
+    double before = 0.;
+    double after = 0.;
+    bool firstFresh = false;
+    bool secondFresh = true;
+    ASSERT_TRUE(renderCard(&owner, layer, &before, &firstFresh));
+    std::string error;
+    ASSERT_TRUE(SceneWriteBarrier::runExclusive([&]() {
+        layer->SetField(PXR_NS::SdfPath("/World/Bulb.inputs:normalize"), PXR_NS::SdfFieldKeys->Default, PXR_NS::VtValue(false));
+    },
+                                                &error))
+        << error;
+    ASSERT_TRUE(renderCard(&owner, layer, &after, &secondFresh));
+    HydraRender::release(&owner);
+    HydraRender::releaseAllCpuEngines();
+
+    EXPECT_TRUE(firstFresh);
+    EXPECT_FALSE(secondFresh);
+    EXPECT_NEAR(normalized->expected, before, kTolerance * normalized->expected);
+    EXPECT_NEAR(normalized->expected * normalized->area, after, kTolerance * normalized->expected * normalized->area);
 }

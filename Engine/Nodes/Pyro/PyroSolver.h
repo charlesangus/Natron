@@ -49,6 +49,7 @@
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Nodes/Loop/GeoSolverWalk.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -317,7 +318,8 @@ struct PyroExportField {
  * field, on the GPU when it solved there, so playing forward solves only the next frame.
  **/
 class PyroSolver
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public GeoSolverCache {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Volumes For Sourcing", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false, .time = InputTime::Any },
@@ -423,6 +425,19 @@ public:
     std::uint64_t getGpuSolvedFrameCount() const WARN_UNUSED_RETURN;
 
     const GeoSimCache& getSimCache() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The frames kept of the series last rendered, true for those in RAM, false for those
+     * spilled to disk.
+     **/
+    virtual std::map<int, bool> getKeptFrames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether frame, shown now, is one solved before rather than by the render that
+     * output it: output from the frames kept or the resident state, or kept and output again
+     * from elsewhere.
+     **/
+    virtual bool outputKeptFrame(int frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /** @brief The frame of the solved state held in memory to go on from, false when none is. */
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
@@ -770,6 +785,16 @@ private:
     std::atomic<std::uint64_t> _gpuSolvedFrames { 0 };
 
     std::unique_ptr<GeoSimCache> _simCache;
+
+    void recordOutput(const GeoSimSeries& series,
+                      int frame,
+                      bool kept);
+
+    mutable std::mutex _outputMutex;
+    GeoSimSeries _outputSeries;
+    int _outputFrame = 0;
+    bool _outputKept = false;
+    bool _hasOutput = false;
 
     // The cancel flag of the range job running for each Compute Range button; main thread only.
     std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _rangeJobs;

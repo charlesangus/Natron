@@ -2884,6 +2884,7 @@ PyroSolver::resetSimulation()
         std::lock_guard<std::mutex> lock(_residentMutex);
         _resident.reset();
     }
+    GeoSolverWalks::notifyKeptFramesChanged(0);
     // The output at every frame changes, though no knob that is hashed did.
     ++_resetGeneration;
     const NodePtr node = getNode();
@@ -2913,6 +2914,54 @@ const GeoSimCache&
 PyroSolver::getSimCache() const
 {
     return *_simCache;
+}
+
+std::map<int, bool>
+PyroSolver::getKeptFrames() const
+{
+    GeoSimSeries series;
+    {
+        std::lock_guard<std::mutex> lock(_outputMutex);
+        if (!_hasOutput) {
+            return std::map<int, bool>();
+        }
+        series = _outputSeries;
+    }
+
+    return _simCache->frames(series);
+}
+
+bool
+PyroSolver::outputKeptFrame(int frame) const
+{
+    GeoSimSeries series;
+    {
+        std::lock_guard<std::mutex> lock(_outputMutex);
+        if (!_hasOutput) {
+            return false;
+        }
+        if (_outputFrame == frame) {
+            return _outputKept;
+        }
+        series = _outputSeries;
+    }
+    // Shown again from the geometry cache without asking this node: kept, as it was solved before.
+    const std::map<int, bool> kept = _simCache->frames(series);
+
+    return kept.count(frame) > 0;
+}
+
+void
+PyroSolver::recordOutput(const GeoSimSeries& series,
+                         int frame,
+                         bool kept)
+{
+    std::lock_guard<std::mutex> lock(_outputMutex);
+
+    _outputSeries = series;
+    _outputFrame = frame;
+    _outputKept = kept;
+    _hasOutput = true;
 }
 
 bool
@@ -2971,6 +3020,7 @@ PyroSolver::onNodeHashChanged(U64 hash)
 
     _cooks.onHashChanged(hash);
     _simCache->retainHash(hash);
+    GeoSolverWalks::notifyKeptFramesChanged(0);
     std::unique_ptr<Resident> stale;
     std::lock_guard<std::mutex> lock(_residentMutex);
     _nodeHash = hash;
@@ -3576,6 +3626,11 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     if (frame < s.startFrame) {
         *outputDetail = std::make_shared<const GeoDetail>();
         postMessage(eMessageTypeInfo, std::string());
+        {
+            std::lock_guard<std::mutex> lock(_outputMutex);
+            _outputKept = false;
+            _outputFrame = frame;
+        }
 
         return eStatusOK;
     }
@@ -3614,6 +3669,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = exportOutput(findKept(), frame, &exportNote);
     if (*outputDetail) {
         postMessage(eMessageTypeInfo, exportNote);
+        recordOutput(series, frame, true);
 
         return eStatusOK;
     }
@@ -3626,6 +3682,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         *outputDetail = exportOutput(findKept(), frame, &exportNote);
         if (*outputDetail) {
             postMessage(eMessageTypeInfo, exportNote);
+            recordOutput(series, frame, true);
 
             return eStatusOK;
         }
@@ -3633,6 +3690,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     *outputDetail = exportOutput(findKept(), frame, &exportNote);
     if (*outputDetail) {
         postMessage(eMessageTypeInfo, exportNote);
+        recordOutput(series, frame, true);
 
         return eStatusOK;
     }
@@ -3679,7 +3737,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         return status;
     };
 
-    GeoSolverWalks::Progress progress(&_walks, false);
+    GeoSolverWalks::Progress progress(&_walks, true);
     const int from = state->frame;
     const int total = frame - from;
     if (total > 2) {
@@ -3954,6 +4012,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                 _simCache->retainOnly(series, h);
             }
         }
+        recordOutput(series, h, false);
         state->frame = h;
         state->output = result_detail;
         if (!progress.solved(h, (double)(h - from) / (double)total)) {

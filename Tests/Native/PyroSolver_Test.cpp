@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -579,6 +580,44 @@ TEST_F(PyroSolverTest, CachedFrameRunsNoStep)
 
     (void)solvedAt(node, 10., 0.2);
     EXPECT_EQ(20u, pyro->getSolvedFrameCount());
+}
+
+TEST_F(PyroSolverTest, KeptFramesAndTheOutputAreReadFromTheCache)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    EXPECT_TRUE(pyro->getKeptFrames().empty());
+    EXPECT_FALSE(pyro->outputKeptFrame(1));
+
+    for (int frame = 1; frame <= 6; ++frame) {
+        (void)solvedAt(node, frame, 0.2);
+    }
+    const std::map<int, bool> kept = pyro->getKeptFrames();
+    ASSERT_EQ(6u, kept.size());
+    for (int frame = 1; frame <= 6; ++frame) {
+        EXPECT_EQ(1u, kept.count(frame)) << frame;
+    }
+    EXPECT_FALSE(pyro->outputKeptFrame(6));
+
+    // Whether the engine's geometry cache or the solver answers, frame 3 is one kept.
+    (void)solvedAt(node, 3., 0.2);
+    EXPECT_TRUE(pyro->outputKeptFrame(3));
+    EXPECT_EQ(6u, pyro->getSolvedFrameCount());
+
+    setDouble(node, kPyroSolverParamTimeScale, 0.5);
+    (void)node->getHashValue();
+    EXPECT_TRUE(pyro->getKeptFrames().empty());
+    (void)solvedAt(node, 2., 0.2);
+    const std::map<int, bool> edited = pyro->getKeptFrames();
+    EXPECT_EQ(2u, edited.size());
+    EXPECT_EQ(0u, edited.count(3));
+    EXPECT_FALSE(pyro->outputKeptFrame(2));
+
+    pyro->resetSimulation();
+    (void)solvedAt(node, 1., 0.2);
+    EXPECT_EQ(1u, pyro->getKeptFrames().size());
 }
 
 TEST_F(PyroSolverTest, EditResetsTheSimulation)

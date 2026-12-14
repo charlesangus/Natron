@@ -94,7 +94,7 @@ valueAttributeOf(KernelParameterType type,
 {
     NetworkAttribute attribute;
 
-    attribute.name = KernelParameter::valueAttribute(type);
+    attribute.name = KernelParameterNode::valueAttribute(type);
     attribute.label = label;
     attribute.hint = hint;
     attribute.page = kParameterPage;
@@ -143,7 +143,7 @@ onMainThread()
 }
 
 NetworkBuilder*
-builderOf(const KernelParameter& parameter)
+builderOf(const KernelParameterNode& parameter)
 {
     const NodePtr node = parameter.getNode();
     const NodeCollectionPtr group = node ? node->getGroup() : NodeCollectionPtr();
@@ -151,25 +151,25 @@ builderOf(const KernelParameter& parameter)
     return dynamic_cast<NetworkBuilder*>(group.get());
 }
 
-KernelParameter*
+KernelParameterNode*
 parameterOf(const NodePtr& node)
 {
-    return (node && node->isActivated()) ? dynamic_cast<KernelParameter*>(node->getEffectInstance().get()) : nullptr;
+    return (node && node->isActivated()) ? dynamic_cast<KernelParameterNode*>(node->getEffectInstance().get()) : nullptr;
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
-KernelParameter::KernelParameter(NodePtr node)
+KernelParameterNode::KernelParameterNode(NodePtr node)
     : KernelNode(node)
 {
 }
 
-KernelParameter::~KernelParameter()
+KernelParameterNode::~KernelParameterNode()
 {
 }
 
 const char*
-KernelParameter::valueAttribute(KernelParameterType type)
+KernelParameterNode::valueAttribute(KernelParameterType type)
 {
     switch (type) {
     case KernelParameterType::Float:
@@ -192,7 +192,7 @@ KernelParameter::valueAttribute(KernelParameterType type)
 }
 
 const char*
-KernelParameter::readFunction(KernelParameterType type)
+KernelParameterNode::readFunction(KernelParameterType type)
 {
     switch (type) {
     case KernelParameterType::Float:
@@ -213,7 +213,7 @@ KernelParameter::readFunction(KernelParameterType type)
 }
 
 KernelParameterType
-KernelParameter::getType() const
+KernelParameterNode::getType() const
 {
     const KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(getAttributeKnob(kKernelParameterParamType));
 
@@ -221,7 +221,7 @@ KernelParameter::getType() const
 }
 
 std::string
-KernelParameter::getParameterName() const
+KernelParameterNode::getParameterName() const
 {
     const KnobStringPtr name = std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelParameterParamName));
 
@@ -229,19 +229,19 @@ KernelParameter::getParameterName() const
 }
 
 KnobIPtr
-KernelParameter::getValueKnob() const
+KernelParameterNode::getValueKnob() const
 {
     return getAttributeKnob(valueAttribute(getType()));
 }
 
 KnobBoolPtr
-KernelParameter::getShowOnBuilderPanelKnob() const
+KernelParameterNode::getShowOnBuilderPanelKnob() const
 {
     return std::dynamic_pointer_cast<KnobBool>(getAttributeKnob(kKernelParameterParamShowOnBuilderPanel));
 }
 
 KnobIPtr
-KernelParameter::getBuilderControl() const
+KernelParameterNode::getBuilderControl() const
 {
     const KnobIPtr value = getValueKnob();
     const KnobIPtr master = value ? value->getAliasMaster() : KnobIPtr();
@@ -251,7 +251,7 @@ KernelParameter::getBuilderControl() const
 }
 
 std::string
-KernelParameter::getNameProblem() const
+KernelParameterNode::getNameProblem() const
 {
     const NetworkBuilder* builder = builderOf(*this);
     const std::string name = getParameterName();
@@ -267,7 +267,7 @@ KernelParameter::getNameProblem() const
         return problem;
     }
     for (const NodePtr& node : builder->getNodes()) {
-        const KernelParameter* other = parameterOf(node);
+        const KernelParameterNode* other = parameterOf(node);
         if (other == this) {
             break;
         }
@@ -280,14 +280,14 @@ KernelParameter::getNameProblem() const
 }
 
 GeoKernelParameters
-KernelParameter::readParameters(const NetworkBuilder& builder,
-                                double time,
-                                ViewIdx view)
+KernelParameterNode::readParameters(const NetworkBuilder& builder,
+                                    double time,
+                                    ViewIdx view)
 {
     GeoKernelParameters parameters;
 
     for (const NodePtr& node : builder.getNodes()) {
-        const KernelParameter* parameter = parameterOf(node);
+        const KernelParameterNode* parameter = parameterOf(node);
         if (!parameter || !parameter->getNameProblem().empty()) {
             continue;
         }
@@ -355,8 +355,8 @@ KernelParameter::readParameters(const NetworkBuilder& builder,
 } // readParameters
 
 std::string
-KernelParameter::expandCode(const std::function<std::string(const std::string&)>& input,
-                            const std::function<std::string(const std::string&)>& output) const
+KernelParameterNode::expandCode(const std::function<std::string(const std::string&)>& input,
+                                const std::function<std::string(const std::string&)>& output) const
 {
     const KernelParameterType type = getType();
     std::string call = std::string(readFunction(type)) + "(" + quoted(getParameterName());
@@ -379,13 +379,13 @@ KernelParameter::expandCode(const std::function<std::string(const std::string&)>
 }
 
 const std::vector<OutputPortDescriptor>&
-KernelParameter::getOutputPorts() const
+KernelParameterNode::getOutputPorts() const
 {
     return outputsOf(getType());
 }
 
 std::string
-KernelParameter::getDefaultParameterName() const
+KernelParameterNode::getDefaultParameterName() const
 {
     std::string base = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(getScriptName_mt_safe());
     if (base.empty()) {
@@ -399,7 +399,7 @@ KernelParameter::getDefaultParameterName() const
     for (int n = 2;; ++n) {
         bool taken = false;
         for (const NodePtr& node : builder->getNodes()) {
-            const KernelParameter* other = parameterOf(node);
+            const KernelParameterNode* other = parameterOf(node);
             const KnobStringPtr name = (other && (other != this)) ? std::dynamic_pointer_cast<KnobString>(other->getAttributeKnob(kKernelParameterParamName)) : KnobStringPtr();
             if (name && (name->getValue() == candidate)) {
                 taken = true;
@@ -414,7 +414,7 @@ KernelParameter::getDefaultParameterName() const
 }
 
 void
-KernelParameter::initializeKnobs()
+KernelParameterNode::initializeKnobs()
 {
     KernelNode::initializeKnobs();
     if (const KnobStringPtr value = std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelParameterParamStringValue))) {
@@ -440,32 +440,32 @@ KernelParameter::initializeKnobs()
 }
 
 void
-KernelParameter::onKnobsLoaded()
+KernelParameterNode::onKnobsLoaded()
 {
     KernelNode::onKnobsLoaded();
     refreshValueKnobs();
 }
 
 void
-KernelParameter::onEffectCreated(bool /*mayCreateFileDialog*/,
-                                 const CreateNodeArgs& /*args*/)
+KernelParameterNode::onEffectCreated(bool /*mayCreateFileDialog*/,
+                                     const CreateNodeArgs& /*args*/)
 {
     followSceneNodeRename(std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelParameterParamName)), getDefaultParameterName());
     syncBuilderControl();
 }
 
 void
-KernelParameter::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+KernelParameterNode::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
 {
     followSceneNodeRename(std::dynamic_pointer_cast<KnobString>(getAttributeKnob(kKernelParameterParamName)), getDefaultParameterName());
 }
 
 bool
-KernelParameter::knobChanged(KnobI* k,
-                             ValueChangedReasonEnum reason,
-                             ViewSpec view,
-                             double time,
-                             bool originatedFromMainThread)
+KernelParameterNode::knobChanged(KnobI* k,
+                                 ValueChangedReasonEnum reason,
+                                 ViewSpec view,
+                                 double time,
+                                 bool originatedFromMainThread)
 {
     if (KernelNode::knobChanged(k, reason, view, time, originatedFromMainThread)) {
         return true;
@@ -502,8 +502,8 @@ KernelParameter::knobChanged(KnobI* k,
 }
 
 void
-KernelParameter::followPipeInput(const PortDescriptor& input,
-                                 const std::vector<std::string>& inputTargets)
+KernelParameterNode::followPipeInput(const PortDescriptor& input,
+                                     const std::vector<std::string>& inputTargets)
 {
     const KnobChoicePtr typeKnob = std::dynamic_pointer_cast<KnobChoice>(getAttributeKnob(kKernelParameterParamType));
     if (!typeKnob) {
@@ -543,7 +543,7 @@ KernelParameter::followPipeInput(const PortDescriptor& input,
 }
 
 void
-KernelParameter::refreshValueKnobs()
+KernelParameterNode::refreshValueKnobs()
 {
     const KernelParameterType current = getType();
 
@@ -558,7 +558,7 @@ KernelParameter::refreshValueKnobs()
 }
 
 void
-KernelParameter::refreshPositionPort()
+KernelParameterNode::refreshPositionPort()
 {
     const std::vector<std::string> ports = getPorts();
     const bool shown = std::find(ports.begin(), ports.end(), kKernelParameterParamPosition) != ports.end();
@@ -572,7 +572,7 @@ KernelParameter::refreshPositionPort()
 }
 
 void
-KernelParameter::syncBuilderControl()
+KernelParameterNode::syncBuilderControl()
 {
     const NodePtr node = getNode();
     const AppInstancePtr app = getApp();
@@ -632,14 +632,14 @@ KernelParameter::syncBuilderControl()
 } // syncBuilderControl
 
 void
-KernelParameter::syncSiblings()
+KernelParameterNode::syncSiblings()
 {
     const NetworkBuilder* builder = builderOf(*this);
     if (!builder) {
         return;
     }
     for (const NodePtr& node : builder->getNodes()) {
-        if (KernelParameter* other = parameterOf(node)) {
+        if (KernelParameterNode* other = parameterOf(node)) {
             if (other != this) {
                 other->syncBuilderControl();
             }
@@ -648,7 +648,7 @@ KernelParameter::syncSiblings()
 }
 
 void
-KernelParameter::releaseBuilderControl()
+KernelParameterNode::releaseBuilderControl()
 {
     const NodePtr node = getNode();
     const AppInstancePtr app = getApp();
@@ -691,7 +691,7 @@ kernelParameterLayout()
     layout.targets = { kKernelTarget };
     layout.pages = { kParameterPage };
     layout.searchAliases = { "parameter", "ch", "chf", "chramp", "control", "value" };
-    layout.buildEffect = &KernelParameter::BuildEffect;
+    layout.buildEffect = &KernelParameterNode::BuildEffect;
 
     NetworkAttribute type;
     type.name = kKernelParameterParamType;

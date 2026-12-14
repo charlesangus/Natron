@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <span>
 #include <string>
 #include <vector>
@@ -36,6 +37,7 @@
 #include <QTemporaryDir>
 
 #include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
 #include "Scene/ShaderManifestTestUtils.h"
 
 #include "Engine/AbortableRenderInfo.h"
@@ -49,6 +51,10 @@
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
+#include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelNode.h"
+#include "Engine/Nodes/Network/Kernel/KernelParameter.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/TimeLine.h"
@@ -68,6 +74,22 @@ positions(const GeoDetail& detail)
     return out;
 }
 
+// Every component of class's name attribute, empty when there is none.
+std::vector<float>
+attributeValues(const GeoDetail& detail,
+                GeoAttribClassEnum cls,
+                const char* name)
+{
+    const GeoAttribute* a = detail.findAttribute(cls, name);
+    if (!a) {
+        return std::vector<float>();
+    }
+    std::vector<float> out(a->size() * a->tupleSize());
+    a->copyDense<float>(0, a->size(), std::span<float>(out));
+
+    return out;
+}
+
 KnobChoicePtr
 choiceKnob(const NodePtr& node,
            const char* name)
@@ -80,6 +102,8 @@ choiceKnob(const NodePtr& node,
 class GeoKernelGraphTest
     : public BaseTest {
 protected:
+    DisableUnreachableRAMPurging _noPurging;
+
     virtual void SetUp() OVERRIDE
     {
         BaseTest::SetUp();
@@ -100,6 +124,267 @@ protected:
     static NodeGroup* groupOf(const NodePtr& node)
     {
         return node ? dynamic_cast<NodeGroup*>(node->getEffectInstance().get()) : nullptr;
+    }
+
+    NodePtr cube()
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOPRIMITIVE));
+        EXPECT_TRUE(node != NULL);
+        if (node) {
+            KnobChoicePtr type = choiceKnob(node, kGeoPrimitiveParamType);
+            EXPECT_TRUE(type != NULL);
+            if (type) {
+                type->setValue((int)eGeoShapeCube);
+            }
+        }
+
+        return node;
+    }
+
+    NodePtr wrangle(const NodePtr& input,
+                    const std::string& snippet,
+                    int runOver = 0,
+                    const std::string& group = std::string())
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOWRANGLE));
+        EXPECT_TRUE(node != NULL);
+        if (!node) {
+            return node;
+        }
+        if (input) {
+            connectNodes(input, node, 0, true);
+        }
+        setString(node, kGeoWrangleParamSnippet, snippet);
+        setString(node, kGeoWrangleParamGroup, group);
+        KnobChoicePtr runOverKnob = choiceKnob(node, kGeoWrangleParamRunOver);
+        EXPECT_TRUE(runOverKnob != NULL);
+        if (runOverKnob) {
+            runOverKnob->setValue(runOver);
+        }
+
+        return node;
+    }
+
+    static void setString(const NodePtr& node,
+                          const char* name,
+                          const std::string& value)
+    {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          double time,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(time, ViewIdx(0), true, false, abortInfo, node, 0,
+                                                 getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0)), detail, error);
+    }
+
+    // A node of pluginId inside graph.
+    NodePtr createInner(const NodePtr& graph,
+                        const std::string& pluginId)
+    {
+        NodeGroup* group = groupOf(graph);
+        if (!group) {
+            return NodePtr();
+        }
+
+        return createShaderNode(getApp(), pluginId, std::dynamic_pointer_cast<NodeGroup>(graph->getEffectInstance()));
+    }
+
+    static NodePtr innerOf(const NodePtr& graph,
+                           const std::string& pluginId)
+    {
+        NodeGroup* group = groupOf(graph);
+        if (group) {
+            for (const NodePtr& node : group->getNodes()) {
+                if (node->getPluginID() == pluginId) {
+                    return node;
+                }
+            }
+        }
+
+        return NodePtr();
+    }
+
+    static NetworkNode* networkOf(const NodePtr& node)
+    {
+        return node ? dynamic_cast<NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+    }
+
+    // Connects port of downstream to output of upstream.
+    static bool connect(const NodePtr& downstream,
+                        const std::string& port,
+                        const NodePtr& upstream,
+                        const std::string& output)
+    {
+        NetworkNode* effect = networkOf(downstream);
+        if (!effect) {
+            return false;
+        }
+        const std::vector<std::string> ports = effect->getPorts();
+        const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), port);
+
+        return (it != ports.end()) && effect->connectPort((int)(it - ports.begin()), upstream, output);
+    }
+
+    static void choose(const NodePtr& node,
+                       const char* attribute,
+                       const std::string& id)
+    {
+        NetworkNode* effect = networkOf(node);
+        ASSERT_TRUE(effect != nullptr);
+        const KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(effect->getAttributeKnob(attribute));
+        ASSERT_TRUE(bool(knob)) << attribute;
+        const std::vector<ChoiceOption> entries = knob->getEntries_mt_safe();
+        const std::vector<ChoiceOption>::const_iterator it = std::find_if(entries.begin(), entries.end(), [&id](const ChoiceOption& entry) { return entry.id == id; });
+        ASSERT_TRUE(it != entries.end()) << id;
+        knob->setValue((int)(it - entries.begin()));
+    }
+
+    // A Read Attribute, Write Attribute or Read From Input of name and type inside graph.
+    NodePtr createAttributeNode(const NodePtr& graph,
+                                const std::string& pluginId,
+                                const std::string& name,
+                                const std::string& type)
+    {
+        const NodePtr node = createInner(graph, pluginId);
+        NetworkNode* effect = networkOf(node);
+        if (!effect) {
+            return NodePtr();
+        }
+        const KnobStringPtr nameKnob = std::dynamic_pointer_cast<KnobString>(effect->getAttributeKnob(kKernelContextNodeParamName));
+        if (!nameKnob) {
+            return NodePtr();
+        }
+        nameKnob->setValue(name);
+        choose(node, kKernelContextNodeParamType, type);
+
+        return node;
+    }
+
+    NodePtr createFloatParameter(const NodePtr& graph,
+                                 const std::string& name)
+    {
+        const NodePtr node = createInner(graph, PLUGINID_KERNEL_PARAMETER);
+        NetworkNode* effect = networkOf(node);
+        if (!effect) {
+            return NodePtr();
+        }
+        const KnobChoicePtr typeKnob = std::dynamic_pointer_cast<KnobChoice>(effect->getAttributeKnob(kKernelParameterParamType));
+        const KnobStringPtr nameKnob = std::dynamic_pointer_cast<KnobString>(effect->getAttributeKnob(kKernelParameterParamName));
+        if (!typeKnob || !nameKnob) {
+            return NodePtr();
+        }
+        typeKnob->setValue((int)KernelParameterType::Float);
+        nameKnob->setValue(name);
+
+        return node;
+    }
+
+    // The knob a Float Parameter reads: the graph's control when it has one.
+    static KnobDoublePtr parameterValue(const NodePtr& parameter)
+    {
+        KernelParameterNode* effect = parameter ? dynamic_cast<KernelParameterNode*>(parameter->getEffectInstance().get()) : nullptr;
+        if (!effect) {
+            return KnobDoublePtr();
+        }
+        KnobIPtr knob = effect->getBuilderControl();
+        if (!knob) {
+            knob = effect->getValueKnob();
+        }
+
+        return std::dynamic_pointer_cast<KnobDouble>(knob);
+    }
+
+    /**
+     * @brief Builds P + noise(P) * amp inside graph, returning the Parameter node. Each node's
+     * signature is the one the snippet's overloads resolve to, so both run the same arithmetic.
+     **/
+    NodePtr buildNoiseNetwork(const NodePtr& graph,
+                              double amp)
+    {
+        const NodePtr read = createAttributeNode(graph, PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+        const NodePtr noise = createInner(graph, "kernel_Noise");
+        const NodePtr multiply = createInner(graph, "kernel_Multiply");
+        const NodePtr add = createInner(graph, "kernel_Add");
+        const NodePtr amplitude = createFloatParameter(graph, "amp");
+        const NodePtr output = innerOf(graph, PLUGINID_KERNEL_OUTPUT);
+        EXPECT_TRUE(read && noise && multiply && add && amplitude && output);
+        if (!read || !noise || !multiply || !add || !amplitude || !output) {
+            return NodePtr();
+        }
+        choose(noise, kKernelNodeParamSignature, "vector_to_vector");
+        choose(multiply, kKernelNodeParamSignature, "vector_float");
+        choose(add, kKernelNodeParamSignature, "vector");
+        EXPECT_TRUE(connect(noise, "position", read, kKernelValueOutput));
+        EXPECT_TRUE(connect(multiply, "input1", noise, "value"));
+        EXPECT_TRUE(connect(multiply, "input2", amplitude, kKernelParameterValueOutput));
+        EXPECT_TRUE(connect(add, "input1", read, kKernelValueOutput));
+        EXPECT_TRUE(connect(add, "input2", multiply, "product"));
+        EXPECT_TRUE(connect(output, "P", add, "sum"));
+        const KnobDoublePtr value = parameterValue(amplitude);
+        EXPECT_TRUE(value != NULL);
+        if (value) {
+            value->setValue(amp);
+        }
+
+        return amplitude;
+    }
+
+    NodePtr wrangleWithAmp(const NodePtr& input,
+                           int runOver,
+                           const std::string& group,
+                           double amp)
+    {
+        NodePtr node = wrangle(input, "@P += noise(@P) * ch(\"amp\");", runOver, group);
+        GeoWrangle* effect = node ? dynamic_cast<GeoWrangle*>(node->getEffectInstance().get()) : nullptr;
+        EXPECT_TRUE(effect != nullptr);
+        if (!effect) {
+            return node;
+        }
+        effect->createParameters();
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName("amp"));
+        EXPECT_TRUE(knob != NULL);
+        if (knob) {
+            knob->setValue(amp);
+        }
+
+        return node;
+    }
+
+    // Pulls both and expects every class's P to match bit for bit.
+    void expectSameOutput(const NodePtr& graph,
+                          const NodePtr& reference,
+                          const std::string& what)
+    {
+        GeoDetailConstPtr actual;
+        GeoDetailConstPtr expected;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &actual, &error)) << what << ": " << error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(reference, 1., &expected, &error)) << what << ": " << error;
+        ASSERT_TRUE(actual != NULL);
+        ASSERT_TRUE(expected != NULL);
+        EXPECT_EQ(positions(*expected), positions(*actual)) << what;
+        for (GeoAttribClassEnum cls : { eGeoAttribClassPrimitive, eGeoAttribClassVertex, eGeoAttribClassDetail }) {
+            EXPECT_EQ(attributeValues(*expected, cls, "P"), attributeValues(*actual, cls, "P")) << what << ", class " << (int)cls;
+        }
+    }
+
+    static bool hasMessage(const NodePtr& node,
+                           int type)
+    {
+        QString message;
+        int actual = -1;
+        node->getPersistentMessage(&message, &actual, false);
+
+        return !message.isEmpty() && (actual == type);
     }
 
     static void expectShell(const NodePtr& graph)
@@ -228,4 +513,147 @@ TEST_F(GeoKernelGraphTest, ContextReachableFromInnerNodes)
     }
     EXPECT_EQ((std::vector<std::string> { "P", "N", "Cd", "v", "force", "id" }), attributes);
     EXPECT_EQ(2, context->getInputCount());
+}
+
+TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetOverEveryRunOver)
+{
+    const NodePtr source = cube();
+    ASSERT_TRUE(source != NULL);
+    const char* names[] = { "points", "primitives", "vertices", "detail" };
+    for (int runOver = 0; runOver < 4; ++runOver) {
+        const NodePtr graph = createGraph();
+        ASSERT_TRUE(graph != NULL);
+        ASSERT_TRUE(buildNoiseNetwork(graph, 0.5) != NULL);
+        choiceKnob(graph, kGeoKernelGraphParamRunOver)->setValue(runOver);
+        connectNodes(source, graph, 0, true);
+        const NodePtr reference = wrangleWithAmp(source, runOver, std::string(), 0.5);
+        ASSERT_TRUE(reference != NULL);
+        expectSameOutput(graph, reference, names[runOver]);
+    }
+}
+
+TEST_F(GeoKernelGraphTest, MatchesTheWrangleSnippetWithAGroup)
+{
+    const NodePtr source = cube();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr pointGroup = wrangle(source, "int r = setpointgroup(0, \"picked\", @ptnum, @ptnum % 2 == 0);", 0);
+    const NodePtr primitiveGroup = wrangle(source, "int r = setprimgroup(0, \"picked\", @primnum, @primnum == 1 || @primnum == 4);", 1);
+    ASSERT_TRUE(pointGroup != NULL);
+    ASSERT_TRUE(primitiveGroup != NULL);
+    const NodePtr grouped[] = { pointGroup, primitiveGroup };
+    for (int runOver = 0; runOver < 2; ++runOver) {
+        const NodePtr graph = createGraph();
+        ASSERT_TRUE(graph != NULL);
+        ASSERT_TRUE(buildNoiseNetwork(graph, 0.5) != NULL);
+        choiceKnob(graph, kGeoKernelGraphParamRunOver)->setValue(runOver);
+        setString(graph, kGeoKernelGraphParamGroup, "picked");
+        connectNodes(grouped[runOver], graph, 0, true);
+        const NodePtr reference = wrangleWithAmp(grouped[runOver], runOver, "picked", 0.5);
+        ASSERT_TRUE(reference != NULL);
+        expectSameOutput(graph, reference, runOver == 0 ? "point group" : "primitive group");
+
+        GeoDetailConstPtr whole;
+        GeoDetailConstPtr picked;
+        std::string error;
+        const NodePtr everything = wrangleWithAmp(grouped[runOver], runOver, std::string(), 0.5);
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(everything, 1., &whole, &error)) << error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &picked, &error)) << error;
+        EXPECT_NE(positions(*whole), positions(*picked));
+    }
+}
+
+TEST_F(GeoKernelGraphTest, ReadFromInputMatchesPointOfTheSecondInput)
+{
+    const NodePtr source = cube();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr second = wrangle(source, "@P *= 2;");
+    ASSERT_TRUE(second != NULL);
+
+    const NodePtr graph = createGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr read = createAttributeNode(graph, PLUGINID_KERNEL_READFROMINPUT, "P", "vector");
+    const NodePtr output = innerOf(graph, PLUGINID_KERNEL_OUTPUT);
+    ASSERT_TRUE(read != NULL);
+    ASSERT_TRUE(output != NULL);
+    choose(read, kKernelReadFromInputParamInput, "1");
+    ASSERT_TRUE(connect(output, "P", read, kKernelValueOutput));
+    connectNodes(source, graph, 0, true);
+    connectNodes(second, graph, 1, true);
+
+    const NodePtr reference = wrangle(source, "@P = point(1, \"P\", @ptnum);");
+    ASSERT_TRUE(reference != NULL);
+    connectNodes(second, reference, 1, true);
+    expectSameOutput(graph, reference, "Read From Input");
+
+    GeoDetailConstPtr doubled;
+    GeoDetailConstPtr actual;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(second, 1., &doubled, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &actual, &error)) << error;
+    EXPECT_EQ(positions(*doubled), positions(*actual));
+}
+
+TEST_F(GeoKernelGraphTest, ATypeErrorLandsOnTheOffendingNode)
+{
+    const NodePtr source = cube();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr graph = createGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr read = createAttributeNode(graph, PLUGINID_KERNEL_READATTRIBUTE, "P", "vector");
+    const NodePtr add = createInner(graph, "kernel_Add");
+    const NodePtr output = innerOf(graph, PLUGINID_KERNEL_OUTPUT);
+    ASSERT_TRUE(read != NULL);
+    ASSERT_TRUE(add != NULL);
+    ASSERT_TRUE(output != NULL);
+    choose(add, kKernelNodeParamSignature, "int");
+    ASSERT_TRUE(connect(add, "input1", read, kKernelValueOutput));
+    ASSERT_TRUE(connect(output, "P", add, "sum"));
+    connectNodes(source, graph, 0, true);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &detail, &error));
+    EXPECT_TRUE(hasMessage(add, (int)eMessageTypeError));
+    EXPECT_FALSE(hasMessage(read, (int)eMessageTypeError));
+    EXPECT_FALSE(hasMessage(output, (int)eMessageTypeError));
+    EXPECT_TRUE(hasMessage(graph, (int)eMessageTypeError));
+
+    choose(add, kKernelNodeParamSignature, "vector");
+    detail.reset();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    EXPECT_FALSE(hasMessage(add, (int)eMessageTypeError));
+    EXPECT_FALSE(hasMessage(graph, (int)eMessageTypeError));
+}
+
+TEST_F(GeoKernelGraphTest, AnAnimatedParameterChangesTheOutputPerFrame)
+{
+    const NodePtr source = cube();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr graph = createGraph();
+    ASSERT_TRUE(graph != NULL);
+    const NodePtr amplitude = buildNoiseNetwork(graph, 0.);
+    ASSERT_TRUE(amplitude != NULL);
+    connectNodes(source, graph, 0, true);
+    const KnobDoublePtr amp = parameterValue(amplitude);
+    ASSERT_TRUE(amp != NULL);
+    amp->setValueAtTime(1, 0., ViewSpec::all(), 0);
+    amp->setValueAtTime(5, 2., ViewSpec::all(), 0);
+
+    GeoDetailConstPtr original;
+    GeoDetailConstPtr first;
+    GeoDetailConstPtr third;
+    GeoDetailConstPtr fifth;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(source, 1., &original, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 1., &first, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 3., &third, &error)) << error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(graph, 5., &fifth, &error)) << error;
+    ASSERT_TRUE(original != NULL);
+    ASSERT_TRUE(first != NULL);
+    ASSERT_TRUE(third != NULL);
+    ASSERT_TRUE(fifth != NULL);
+    EXPECT_EQ(positions(*original), positions(*first));
+    EXPECT_NE(positions(*first), positions(*third));
+    EXPECT_NE(positions(*third), positions(*fifth));
 }

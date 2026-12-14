@@ -25,25 +25,54 @@
 
 #include "GeoKernelGraph.h"
 
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <iterator>
 #include <list>
+#include <span>
 #include <string>
 #include <vector>
 
 #include <QString>
 #include <QStringList>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Network/Kernel/KernelCodegen.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
+#include "Engine/Nodes/Network/Kernel/KernelParameter.h"
 #include "Engine/Nodes/Network/Kernel/KernelPortTypes.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_ENTER
+
+namespace {
+
+const GeoAttribClassEnum kRunOverClasses[] = {
+    eGeoAttribClassPoint,
+    eGeoAttribClassPrimitive,
+    eGeoAttribClassVertex,
+    eGeoAttribClassDetail,
+};
+
+bool
+isBlank(const std::string& s)
+{
+    return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); });
+}
+
+} // namespace
 
 const GeoKernelContext&
 GeoKernelContext::instance()
@@ -215,18 +244,244 @@ GeoKernelGraph::populateNewGraph()
     }
 }
 
+GeoAttribClassEnum
+GeoKernelGraph::runOver() const
+{
+    KnobChoicePtr knob = _runOver.lock();
+    const int index = knob ? knob->getValue() : 0;
+
+    return index >= 0 && index < int(std::size(kRunOverClasses)) ? kRunOverClasses[index] : eGeoAttribClassPoint;
+}
+
+std::vector<NodePtr>
+GeoKernelGraph::extraHashNodes() const
+{
+    std::vector<NodePtr> ret;
+    NodesList nodes;
+
+    getActiveNodes(&nodes);
+    for (const NodePtr& node : nodes) {
+        const EffectInstance* effect = node ? node->getEffectInstance().get() : nullptr;
+        if (dynamic_cast<const KernelWriteAttributeNode*>(effect) || dynamic_cast<const KernelParameterNode*>(effect)) {
+            ret.push_back(node);
+        }
+    }
+
+    return ret;
+}
+
+void
+GeoKernelGraph::appendNodeContentHash(ContentHasher& h) const
+{
+    NetworkBuilder::appendNodeContentHash(h);
+
+    const std::vector<NodePtr> nodes = extraHashNodes();
+    h.appendU64(nodes.size());
+    for (const NodePtr& node : nodes) {
+        h.appendU64(node->getStoredContentHash());
+        h.appendString(node->getScriptName_mt_safe());
+    }
+}
+
+void
+GeoKernelGraph::appendExtraHashSources(std::vector<NodePtr>* sources) const
+{
+    NetworkBuilder::appendExtraHashSources(sources);
+
+    const std::vector<NodePtr> nodes = extraHashNodes();
+    sources->insert(sources->end(), nodes.begin(), nodes.end());
+}
+
+void
+GeoKernelGraph::abortCooksStaleAfterEdit()
+{
+    NetworkBuilder::abortCooksStaleAfterEdit();
+    _cook.noteEdit();
+}
+
+void
+GeoKernelGraph::onNodeHashChanged(U64 hash)
+{
+    NetworkBuilder::onNodeHashChanged(hash);
+    // An inner node's edit reaches the graph only through its hash: a cook still running has
+    // the network it was generated from.
+    _cook.noteEdit();
+}
+
+RenderContextReadSet
+GeoKernelGraph::getExtraContextReads() const
+{
+    RenderContextReadSet reads = NetworkBuilder::getExtraContextReads();
+    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance());
+
+    // A text match rather than a compile: it may read loop.dt when it does not, never the reverse.
+    if (generated.source.find("TimeInc") != std::string::npos) {
+        reads.add(RenderContextName::loop("dt"));
+    }
+
+    return reads;
+}
+
+StatusEnum
+GeoKernelGraph::getPreferredMetadataAt(double time,
+                                       ViewIdx view,
+                                       NodeMetadata& metadata)
+{
+    KernelGenOptions options;
+    options.time = time;
+    options.view = view;
+    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+    if (generated.hasErrors() || isBlank(generated.source)) {
+        return eStatusOK;
+    }
+    // The inner nodes' knobs are not the graph's, so their animation does not make it vary on its own.
+    for (const std::pair<const NodePtr, std::vector<int>>& entry : generated.nodeLines) {
+        const EffectInstancePtr effect = entry.first ? entry.first->getEffectInstance() : EffectInstancePtr();
+        if (effect && effect->getHasAnimation()) {
+            metadata.setIsFrameVarying(true);
+
+            return eStatusOK;
+        }
+    }
+    // @Frame and @Time change the output every frame with nothing animated.
+    GeoKernelParameters parameters = KernelParameterNode::readParameters(*this, time, view);
+    for (const std::pair<const std::string, GeoKernelParameter>& parameter : generated.nodeParameters) {
+        parameters[parameter.first] = parameter.second;
+    }
+    const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _metadataCook.compile(this, generated.source, runOver(), parameters);
+    if (compiled->program && geoKernelReadsTime(*compiled->program)) {
+        metadata.setIsFrameVarying(true);
+    }
+
+    return eStatusOK;
+}
+
+void
+GeoKernelGraph::postInnerMessages(const std::map<NodePtr, InnerMessage>& messages)
+{
+    std::lock_guard<std::mutex> lock(_innerMessagesLock);
+
+    for (const std::pair<NodeWPtr, InnerMessage>& posted : _innerMessages) {
+        const NodePtr node = posted.first.lock();
+        if (!node || messages.count(node)) {
+            continue;
+        }
+        QString current;
+        int type = 0;
+        node->getPersistentMessage(&current, &type, false);
+        // A message the node posted itself since is not the graph's to clear.
+        if ((type == (int)posted.second.type) && (current == QString::fromUtf8(posted.second.text.c_str()))) {
+            node->clearPersistentMessage(false);
+        }
+    }
+    _innerMessages.clear();
+    for (const std::pair<const NodePtr, InnerMessage>& message : messages) {
+        message.first->setPersistentMessage(message.second.type, message.second.text);
+        _innerMessages.emplace_back(message.first, message.second);
+    }
+}
+
 StatusEnum
 GeoKernelGraph::renderGeometry(const GeoRenderActionArgs& args,
                                GeoDetailConstPtr* outputDetail,
                                std::string* errorMessage)
 {
     const GeoDetailConstPtr source = args.getInputDetail(0);
-    if (!source) {
-        *errorMessage = getScriptName_mt_safe() + ": no geometry on input Source";
+    const GeoDetailConstPtr second = args.getInputDetail(1);
+    const GeoDetail empty;
+    const GeoDetail& primary = source ? *source : empty;
+    const GeoAttribClassEnum cls = runOver();
+
+    KernelGenOptions options;
+    options.time = args.time;
+    options.view = args.view;
+    options.attributeExists = [&primary, cls](const std::string& name) {
+        return geoKernelFindsAttribute(primary, cls, name);
+    };
+    const KernelGenResult generated = generateKernelCode(*this, GeoKernelContext::instance(), options);
+
+    std::map<NodePtr, InnerMessage> messages;
+    const auto note = [&messages](const NodePtr& node,
+                                  MessageTypeEnum type,
+                                  const std::string& text) {
+        if (!node) {
+            return;
+        }
+        const std::map<NodePtr, InnerMessage>::iterator found = messages.find(node);
+        if (found == messages.end()) {
+            messages.emplace(node, InnerMessage { type, text });
+        } else if (found->second.type == type) {
+            found->second.text += "\n" + text;
+        }
+    };
+    std::string summary;
+    for (const KernelGenMessage& error : generated.errors) {
+        note(error.node, eMessageTypeError, error.message);
+        summary += "\n" + (error.node ? error.node->getLabel_mt_safe() + ": " : std::string()) + error.message;
+    }
+    for (const KernelGenMessage& warning : generated.warnings) {
+        note(warning.node, eMessageTypeWarning, warning.message);
+    }
+    if (generated.hasErrors()) {
+        postInnerMessages(messages);
+        *errorMessage = "The network has errors:" + summary;
+        setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
     }
-    *outputDetail = source;
+    if (isBlank(generated.source)) {
+        postInnerMessages(messages);
+        clearPersistentMessage(false);
+        *outputDetail = source ? source : std::make_shared<const GeoDetail>();
+
+        return eStatusOK;
+    }
+
+    GeoKernelParameters parameters = KernelParameterNode::readParameters(*this, args.time, args.view);
+    for (const std::pair<const std::string, GeoKernelParameter>& parameter : generated.nodeParameters) {
+        parameters[parameter.first] = parameter.second;
+    }
+    const std::shared_ptr<const GeoKernelCook::Compiled> compiled = _cook.compile(this, generated.source, cls, parameters);
+    if (!compiled->program) {
+        const NodePtr node = generated.nodeAtLine(compiled->error.line);
+        const std::string text = GeoKernelCook::compileErrorText(compiled->error);
+        if (node) {
+            messages[node] = InnerMessage { eMessageTypeError, compiled->error.message };
+        }
+        postInnerMessages(messages);
+        *errorMessage = node ? node->getLabel_mt_safe() + ": " + text : text;
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    postInnerMessages(messages);
+
+    KnobStringPtr groupKnob = _group.lock();
+    GeoKernelRunOptions runOptions;
+    GeoKernelCook::fillRunOptions(*this, args.time, cls, groupKnob ? groupKnob->getValue() : std::string(), parameters, &runOptions);
+    const std::array<const GeoDetail*, 2> inputs = { &primary, second.get() };
+
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    GeoKernelCook::RunContext context;
+    context.render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    context.nodeAborted = [this]() { return aborted(); };
+    const GeoKernelCook::Outcome outcome = _cook.run(*compiled, cls, std::span<const GeoDetail* const>(inputs), runOptions, context);
+    if (outcome.status == GeoKernelCook::Status::eAborted) {
+        return eStatusFailed;
+    }
+    if (outcome.status == GeoKernelCook::Status::eFailed) {
+        setPersistentMessage(eMessageTypeError, outcome.error);
+        *errorMessage = outcome.error;
+
+        return eStatusFailed;
+    }
+
+    if (outcome.fallback.empty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeInfo, "Ran on the CPU: " + outcome.fallback);
+    }
+    *outputDetail = outcome.detail;
 
     return eStatusOK;
 }

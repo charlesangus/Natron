@@ -111,7 +111,7 @@ protected:
                             bool show = true)
     {
         NodePtr node = createShaderNode(getApp(), PLUGINID_KERNEL_PARAMETER, group());
-        KernelParameter* effect = effectOf(node);
+        KernelParameterNode* effect = effectOf(node);
         if (!effect) {
             return NodePtr();
         }
@@ -128,23 +128,23 @@ protected:
         return node;
     }
 
-    static KernelParameter* effectOf(const NodePtr& node)
+    static KernelParameterNode* effectOf(const NodePtr& node)
     {
-        return node ? dynamic_cast<KernelParameter*>(node->getEffectInstance().get()) : nullptr;
+        return node ? dynamic_cast<KernelParameterNode*>(node->getEffectInstance().get()) : nullptr;
     }
 
     template <class T>
     static std::shared_ptr<T> attributeKnob(const NodePtr& node,
                                             const char* attribute)
     {
-        KernelParameter* effect = effectOf(node);
+        KernelParameterNode* effect = effectOf(node);
 
         return effect ? std::dynamic_pointer_cast<T>(effect->getAttributeKnob(attribute)) : std::shared_ptr<T>();
     }
 
     GeoKernelParameters read(double time) const
     {
-        return KernelParameter::readParameters(*builder(), time, ViewIdx(0));
+        return KernelParameterNode::readParameters(*builder(), time, ViewIdx(0));
     }
 
     NodePtr _graph;
@@ -153,7 +153,7 @@ protected:
 TEST_F(KernelParameterTest, ThePromotedKnobAppearsOnTheGraphAsAnAlias)
 {
     NodePtr parameter = createParameter(KernelParameterType::Float, "amp");
-    KernelParameter* effect = effectOf(parameter);
+    KernelParameterNode* effect = effectOf(parameter);
     ASSERT_TRUE(effect != nullptr);
     ASSERT_TRUE(builder() != nullptr);
     const KnobDoublePtr value = attributeKnob<KnobDouble>(parameter, kKernelParameterParamFloatValue);
@@ -178,7 +178,7 @@ TEST_F(KernelParameterTest, ThePromotedKnobAppearsOnTheGraphAsAnAlias)
 TEST_F(KernelParameterTest, AnimatingTheValueChangesReadParametersAndNotTheSource)
 {
     NodePtr parameter = createParameter(KernelParameterType::Float, "amp");
-    KernelParameter* effect = effectOf(parameter);
+    KernelParameterNode* effect = effectOf(parameter);
     ASSERT_TRUE(effect != nullptr);
     const KnobDoublePtr control = std::dynamic_pointer_cast<KnobDouble>(_graph->getKnobByName("amp"));
     ASSERT_TRUE(control != nullptr);
@@ -215,7 +215,7 @@ TEST_F(KernelParameterTest, AParameterNotShownOnThePanelIsStillRead)
 TEST_F(KernelParameterTest, RenamingUpdatesThePanel)
 {
     NodePtr parameter = createParameter(KernelParameterType::Float, "amp");
-    KernelParameter* effect = effectOf(parameter);
+    KernelParameterNode* effect = effectOf(parameter);
     ASSERT_TRUE(effect != nullptr);
     const KnobDoublePtr value = attributeKnob<KnobDouble>(parameter, kKernelParameterParamFloatValue);
     ASSERT_TRUE(bool(_graph->getKnobByName("amp")));
@@ -233,7 +233,7 @@ TEST_F(KernelParameterTest, RenamingUpdatesThePanel)
 TEST_F(KernelParameterTest, ANameOfABuiltInControlIsRefused)
 {
     NodePtr parameter = createParameter(KernelParameterType::Float, kGeoKernelGraphParamRunOver);
-    KernelParameter* effect = effectOf(parameter);
+    KernelParameterNode* effect = effectOf(parameter);
     ASSERT_TRUE(effect != nullptr);
 
     EXPECT_FALSE(effect->getNameProblem().empty());
@@ -256,7 +256,7 @@ TEST_F(KernelParameterTest, ANameOfABuiltInControlIsRefused)
 TEST_F(KernelParameterTest, AnInvalidNameIsRefused)
 {
     NodePtr parameter = createParameter(KernelParameterType::Float, "two words");
-    KernelParameter* effect = effectOf(parameter);
+    KernelParameterNode* effect = effectOf(parameter);
     ASSERT_TRUE(effect != nullptr);
 
     EXPECT_FALSE(effect->getNameProblem().empty());
@@ -298,7 +298,7 @@ TEST_F(KernelParameterTest, EachTypeReadsWithItsChFunction)
 
     for (const Case& c : cases) {
         NodePtr parameter = createParameter(c.type, "p", false);
-        KernelParameter* effect = effectOf(parameter);
+        KernelParameterNode* effect = effectOf(parameter);
         ASSERT_TRUE(effect != nullptr);
         EXPECT_EQ(std::string("OUT_value = ") + c.function + "(\"p\");\n", effect->expandCode(inName, outName)) << c.function;
         ASSERT_EQ(1u, effect->getOutputPorts().size());
@@ -341,7 +341,7 @@ TEST_F(KernelParameterTest, EveryTypeFillsItsKernelParameter)
 TEST_F(KernelParameterTest, ARampReadsAtItsPositionInput)
 {
     NodePtr curve = createParameter(KernelParameterType::Ramp, "falloff", false);
-    KernelParameter* effect = effectOf(curve);
+    KernelParameterNode* effect = effectOf(curve);
     ASSERT_TRUE(effect != nullptr);
 
     const std::vector<std::string> ports = effect->getPorts();

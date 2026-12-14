@@ -182,7 +182,7 @@ protected:
     // Empty when result's source compiles over points with the builder's and the nodes' parameters.
     std::string compileError(const KernelGenResult& result) const
     {
-        GeoKernelParameters parameters = KernelParameter::readParameters(*builder(), 0., ViewIdx(0));
+        GeoKernelParameters parameters = KernelParameterNode::readParameters(*builder(), 0., ViewIdx(0));
         for (const std::pair<const std::string, GeoKernelParameter>& parameter : result.nodeParameters) {
             parameters[parameter.first] = parameter.second;
         }

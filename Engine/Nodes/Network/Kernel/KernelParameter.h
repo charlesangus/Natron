@@ -74,17 +74,17 @@ enum class KernelParameterType {
  * name. It can be shown on the builder's panel as a control, an alias of its value knob. The
  * value never appears in the generated source, so animating it does not recompile the kernel.
  **/
-class KernelParameter
+class KernelParameterNode
     : public KernelNode {
 public:
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new KernelParameter(node);
+        return new KernelParameterNode(node);
     }
 
-    explicit KernelParameter(NodePtr node);
+    explicit KernelParameterNode(NodePtr node);
 
-    virtual ~KernelParameter();
+    virtual ~KernelParameterNode();
 
     // Any thread.
     KernelParameterType getType() const;

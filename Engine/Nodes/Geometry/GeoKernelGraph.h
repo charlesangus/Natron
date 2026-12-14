@@ -28,11 +28,15 @@
 
 #include "Global/Macros.h"
 
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Nodes/Geometry/GeoKernelCook.h"
 #include "Engine/Nodes/Network/Kernel/KernelContext.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 
@@ -131,14 +135,50 @@ public:
     // A new graph holds its Source and Second inputs.
     virtual void populateNewGraph() OVERRIDE FINAL;
 
+    // Also folds in the Write Attribute and Parameter nodes, which the kernel reads without the result node reading them.
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+    virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
+
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
 private:
+    // A persistent message a cook posted on an inner node.
+    struct InnerMessage {
+        MessageTypeEnum type;
+        std::string text;
+    };
+
     virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual RenderContextReadSet getExtraContextReads() const OVERRIDE FINAL;
+    virtual StatusEnum getPreferredMetadataAt(double time,
+                                              ViewIdx view,
+                                              NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    GeoAttribClassEnum runOver() const;
+
+    // The inner nodes besides the result's upstream whose content the generated kernel depends on.
+    std::vector<NodePtr> extraHashNodes() const;
+
+    /**
+     * @brief Posts messages on the inner nodes and clears the ones an earlier cook posted that are
+     * neither reposted nor replaced since.
+     **/
+    void postInnerMessages(const std::map<NodePtr, InnerMessage>& messages);
+
     KnobChoiceWPtr _runOver;
     KnobStringWPtr _group;
+
+    GeoKernelCook _cook;
+    // Metadata compiles sources generated without the input geometry, which would evict the
+    // render's program from a shared cache.
+    GeoKernelCook _metadataCook;
+
+    std::mutex _innerMessagesLock;
+    std::vector<std::pair<NodeWPtr, InnerMessage>> _innerMessages;
 };
 
 NATRON_NAMESPACE_EXIT

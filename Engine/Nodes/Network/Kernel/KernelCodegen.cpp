@@ -461,7 +461,7 @@ KernelCodeGenerator::checkProblems(const NodePtr& node,
 
     if (const KernelTypedAttributeNode* attribute = dynamic_cast<const KernelTypedAttributeNode*>(info.effect)) {
         problem = attribute->getProblem();
-    } else if (const KernelParameter* parameter = dynamic_cast<const KernelParameter*>(info.effect)) {
+    } else if (const KernelParameterNode* parameter = dynamic_cast<const KernelParameterNode*>(info.effect)) {
         problem = parameter->getNameProblem();
     } else if ((typeid(effect) == typeid(KernelNode)) && !effect.getActiveSignature()) {
         problem = "The node has no kernel code.";

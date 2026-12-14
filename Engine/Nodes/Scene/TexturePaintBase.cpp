@@ -3871,6 +3871,26 @@ TexturePaintBase::ensureTiles(double time,
     }
 } // TexturePaintBase::ensureTiles
 
+namespace {
+bool
+hasEraserStroke(const RotoLayer& layer)
+{
+    for (const RotoItemPtr& item : layer.getItems_mt_safe()) {
+        if (const RotoLayerPtr child = std::dynamic_pointer_cast<RotoLayer>(item)) {
+            if (hasEraserStroke(*child)) {
+                return true;
+            }
+        } else if (const RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(item)) {
+            if (stroke->getBrushType() == eRotoStrokeTypeEraser) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+} // namespace
+
 bool
 TexturePaintBase::buildTiles(double time,
                              ViewIdx view,
@@ -4014,6 +4034,7 @@ TexturePaintBase::buildTiles(double time,
                     layered.push_back(entry);
                     continue;
                 }
+                entry.erases = hasEraserStroke(*layer);
                 entry.renderBuffer = [this, layer, viewNode, plane, time, view, cancelled, parentAbort](SessionBuffer* buffer, std::string* bufferError) -> bool {
                     // A bake has no render of its own to abort the session's with, so it gets one
                     // this thread aborts when the bake is cancelled.
@@ -9480,6 +9501,74 @@ renderStrokesIfAny(const NodePtr& top,
 
     return true;
 }
+
+bool
+isEraser(const RotoDrawableItem& item)
+{
+    const RotoStrokeItem* stroke = dynamic_cast<const RotoStrokeItem*>(&item);
+
+    return stroke && (stroke->getBrushType() == eRotoStrokeTypeEraser);
+}
+
+/**
+ * Puts in *erase, one float per pixel of area row-major from its bottom-left, how far the Eraser
+ * strokes of items take each pixel back to the view: their masks, the ones their merges copy the
+ * view through, combined as 1 - (1 - m1)(1 - m2)..., as erasing twice towards the same base does.
+ * False when abortInfo was aborted, with *error empty, or when a mask cannot be rendered.
+ **/
+bool
+renderEraserCoverage(const std::vector<RotoDrawableItemPtr>& items,
+                     double time,
+                     ViewIdx view,
+                     unsigned int level,
+                     const RectI& area,
+                     const AbortableRenderInfoPtr& abortInfo,
+                     std::vector<float>* erase,
+                     std::string* error)
+{
+    const std::size_t width = (std::size_t)area.width();
+
+    erase->assign(width * (std::size_t)area.height(), 0.f);
+    for (const RotoDrawableItemPtr& item : items) {
+        if (!item || !isEraser(*item) || !item->isActivated(time)) {
+            continue;
+        }
+        if (abortInfo && abortInfo->isAborted()) {
+            error->clear();
+
+            return false;
+        }
+        const ImagePtr mask = item->renderMaskFromStroke(ImageLayerDesc::getAlphaComponents(), time, view, eImageBitDepthFloat, level, RectD());
+        // renderMaskFromStroke() reports a mask it could not allocate itself.
+        if (!mask) {
+            continue;
+        }
+        if (mask->getBitDepth() != eImageBitDepthFloat) {
+            *error = QObject::tr("An eraser stroke's coverage did not render in floating point.").toStdString();
+
+            return false;
+        }
+        const RectI covered = area.intersect(mask->getBounds());
+        const int nComps = (int)mask->getComponentsCount();
+        if (covered.isNull() || (nComps <= 0)) {
+            continue;
+        }
+        Image::ReadAccess access(mask.get());
+        for (int y = covered.y1; y < covered.y2; ++y) {
+            for (int x = covered.x1; x < covered.x2; ++x) {
+                const float* in = reinterpret_cast<const float*>(access.pixelAt(x, y));
+                if (!in) {
+                    continue;
+                }
+                const float m = std::min(1.f, std::max(0.f, in[nComps - 1]));
+                float& out = (*erase)[(std::size_t)(y - area.y1) * width + (std::size_t)(x - area.x1)];
+                out = 1.f - (1.f - out) * (1.f - m);
+            }
+        }
+    }
+
+    return true;
+}
 } // namespace
 
 bool
@@ -9523,6 +9612,7 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
     buffer->height = pixels.height();
     buffer->alone = false;
     buffer->paint.clear();
+    buffer->erase.clear();
     std::fill_n(buffer->channels, 4, true);
 
     RectI rendered;
@@ -9543,6 +9633,7 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
     // that of its first.
     NodePtr top;
     NodePtr bottom;
+    std::vector<RotoDrawableItemPtr> erasers;
     if (painted) {
         RotoCurveContextPtr context = getNode()->getCurveContext();
         const std::list<RotoDrawableItemPtr> items = context ? context->getCurvesByRenderOrder(false) : std::list<RotoDrawableItemPtr>();
@@ -9551,6 +9642,9 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
                 top = item->getMergeNode();
                 if (!bottom) {
                     bottom = top;
+                }
+                if (isEraser(*item)) {
+                    erasers.push_back(item);
                 }
             }
         }
@@ -9588,9 +9682,14 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
             selected[c] = exists && (std::find(channels.begin(), channels.end(), names[(std::size_t)c]) != channels.end());
         }
     }
+    std::vector<float> erase;
+    if (!erasers.empty() && !renderEraserCoverage(erasers, time, view, level, pixels, abortInfo, &erase, error)) {
+        return false;
+    }
     std::copy_n(selected, 4, buffer->channels);
     buffer->alone = alone;
     buffer->paint.clear();
+    buffer->erase.swap(erase);
     if (alone) {
         if (strokesEmpty) {
             buffer->paint.assign(count * 4, 0.f);
@@ -9817,6 +9916,12 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
     const NodePtr top = items.empty() ? NodePtr() : items.back()->getMergeNode();
     const NodePtr bottom = items.empty() ? NodePtr() : items.front()->getMergeNode();
     const bool alone = bottom && !bottom->getInput(0);
+    std::vector<RotoDrawableItemPtr> erasers;
+    for (const RotoDrawableItemPtr& item : items) {
+        if (isEraser(*item)) {
+            erasers.push_back(item);
+        }
+    }
 
     const auto keyOf = [&](U64 viewContent,
                            U64 bakes) {
@@ -9841,6 +9946,8 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
         keyHash.appendBool(painted);
         keyHash.appendBool(bool(top));
         keyHash.appendBool(alone);
+        // A buffer rendered without an Eraser stroke holds no coverage to update.
+        keyHash.appendBool(!erasers.empty());
 
         return keyHash.finalize();
     };
@@ -9983,11 +10090,20 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
 
         return false;
     }
+    std::vector<float> erase;
+    if (!erasers.empty() && !renderEraserCoverage(erasers, time, view, level, rect, abortInfo, &erase, error)) {
+        return false;
+    }
 
     // As renderSessionBufferFrom() and layStrokesOverBase() lay the whole buffer, over rect.
     SessionBuffer& buffer = cache->buffer;
     const std::size_t width = (std::size_t)buffer.width;
     const std::size_t rectWidth = (std::size_t)rect.width();
+    if (!erase.empty() && (buffer.erase.size() != (std::size_t)buffer.width * (std::size_t)buffer.height)) {
+        *error = tr("The session's eraser coverage was not kept with its buffer.").toStdString();
+
+        return false;
+    }
     for (int y = rect.y1; y < rect.y2; ++y) {
         for (int x = rect.x1; x < rect.x2; ++x) {
             const std::size_t i = (std::size_t)(y - pixels.y1) * width + (std::size_t)(x - pixels.x1);
@@ -9995,6 +10111,9 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
             const float* under = base.data() + r * 4;
             float* out = buffer.rgba.data() + i * 4;
             buffer.touched[i] = 0;
+            if (!erase.empty()) {
+                buffer.erase[i] = erase[r];
+            }
             if (strokesEmpty) {
                 if (alone) {
                     std::fill_n(buffer.paint.data() + i * 4, 4, 0.f);

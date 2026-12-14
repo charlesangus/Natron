@@ -20897,7 +20897,7 @@ QImage
 overlayImage(const TexturePaintBase::SessionBuffer& buffer,
              const QRect& area)
 {
-    const bool consistent = (buffer.width > 0) && (buffer.height > 0) && (buffer.rgba.size() == (std::size_t)buffer.width * buffer.height * 4) && (buffer.touched.size() == (std::size_t)buffer.width * buffer.height);
+    const bool consistent = (buffer.width > 0) && (buffer.height > 0) && (buffer.rgba.size() == (std::size_t)buffer.width * buffer.height * 4) && (buffer.touched.size() == (std::size_t)buffer.width * buffer.height) && (buffer.erase.empty() || (buffer.erase.size() == (std::size_t)buffer.width * buffer.height));
     if (!consistent || area.isEmpty() || !QRect(0, 0, buffer.width, buffer.height).contains(area)) {
         return QImage();
     }
@@ -20911,14 +20911,17 @@ overlayImage(const TexturePaintBase::SessionBuffer& buffer,
         QRgb* out = reinterpret_cast<QRgb*>(image.scanLine(y));
         for (int x = 0; x < area.width(); ++x) {
             const std::size_t i = row + x;
-            if (!buffer.touched[i]) {
+            // Where the strokes left the view as it is, an Eraser stroke still shows: the view
+            // is the unpainted base the texture under the overlay goes back to.
+            const float erased = buffer.erase.empty() ? 0.f : std::min(1.f, std::max(0.f, buffer.erase[i]));
+            if (!buffer.touched[i] && (erased <= 0.f)) {
                 out[x] = 0;
                 continue;
             }
             const float* p = &buffer.rgba[i * 4];
             // A plane without alpha reads 0 there.
             const float a = (p[3] > 0.f) ? std::min(1.f, p[3]) : 1.f;
-            const int alpha = (int)std::lround(a * 255.f);
+            const int alpha = (int)std::lround(a * (buffer.touched[i] ? 1.f : erased) * 255.f);
             // The strokes are premultiplied, which qPremultiply() would do again after the display
             // encoding: soft edges over a transparent view, as in Paint Only, would darken.
             const float unpremultiply = (p[3] > 0.f) ? 1.f / a : 1.f;

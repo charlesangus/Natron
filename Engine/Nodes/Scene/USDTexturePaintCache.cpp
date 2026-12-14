@@ -342,6 +342,32 @@ composeTile(const TileArgs& args,
         }
     }
 
+    // What an Eraser stroke takes the texture back to, whichever sessions painted it since.
+    std::vector<float> base;
+    for (const PaintSession& session : sessions) {
+        if (session.renderBuffer && !session.layDirect && session.erases) {
+            base = *rgba;
+            break;
+        }
+    }
+
+    TextureProjection::Args project;
+    project.stName = meshSource->stName();
+    project.time = meshSource->time();
+    project.udimTile = args.udimTile;
+    project.width = args.size;
+    project.height = args.size;
+    project.occlusion = true;
+    project.projectBackFaces = false;
+    project.edgeDilation = TexelPages::kSeamGutter;
+    project.cancelled = args.cancelled;
+    const auto projectOnto = [&](const TextureProjection::SourceImage& source,
+                                 const float* mask,
+                                 float* target) -> bool {
+        // Without a scene there is nothing to project onto, which the stage's projection reports.
+        return (args.source || args.stage) ? TextureProjection::projectOver(*meshSource, source, mask, project, target, error) : TextureProjection::projectOver(args.stage, source, mask, project, meshes, target, error);
+    };
+
     for (const PaintSession& session : sessions) {
         if (session.layDirect) {
             if (isCancelled(args, error) || !session.layDirect(rgba, error)) {
@@ -363,9 +389,48 @@ composeTile(const TileArgs& args,
             return false;
         }
         const std::size_t texels = (std::size_t)std::max(0, buffer.width) * (std::size_t)std::max(0, buffer.height);
-        if ((texels == 0) || (buffer.rgba.size() != texels * 4) || (buffer.touched.size() != texels) || (buffer.alone && (buffer.paint.size() != texels * 4))) {
+        if ((texels == 0) || (buffer.rgba.size() != texels * 4) || (buffer.touched.size() != texels) || (buffer.alone && (buffer.paint.size() != texels * 4)) || (!buffer.erase.empty() && (buffer.erase.size() != texels))) {
             return fail(error, "A session's paint buffer is malformed.");
         }
+        project.explicitCamera = session.camera;
+        if (!buffer.erase.empty() && (std::find_if(buffer.erase.begin(), buffer.erase.end(), [](float e) { return e > 0.f; }) != buffer.erase.end())) {
+            if (base.empty()) {
+                return fail(error, "A session's strokes changed while its tile was composed.");
+            }
+            // Projected over zeros as paint of its own value, the coverage lands as itself,
+            // sampled, occluded and dilated as the paint is.
+            std::vector<float> coverage(texels * 4);
+            for (std::size_t j = 0; j < texels; ++j) {
+                std::fill_n(coverage.begin() + (std::ptrdiff_t)(j * 4), 4, buffer.erase[j]);
+            }
+            TextureProjection::SourceImage source;
+            source.rgba = coverage.data();
+            source.width = buffer.width;
+            source.height = buffer.height;
+            source.pixelAspect = 1.;
+            std::vector<float> reach(count * 4, 0.f);
+            if (!projectOnto(source, buffer.erase.data(), reach.data())) {
+                return false;
+            }
+            std::vector<float>().swap(coverage);
+            for (std::size_t i = 0; i < count; ++i) {
+                const float e = std::min(1.f, std::max(0.f, reach[i * 4]));
+                if (e <= 0.f) {
+                    continue;
+                }
+                float* out = rgba->data() + i * 4;
+                const float* under = base.data() + i * 4;
+                for (int c = 0; c < 4; ++c) {
+                    if (buffer.channels[c]) {
+                        out[c] = out[c] * (1.f - e) + under[c] * e;
+                    }
+                }
+            }
+            if (isCancelled(args, error)) {
+                return false;
+            }
+        }
+        std::vector<float>().swap(buffer.erase);
         std::vector<float> mask(texels, 0.f);
         const std::vector<float>* paint = &buffer.rgba;
         if (buffer.alone) {
@@ -416,21 +481,7 @@ composeTile(const TileArgs& args,
         source.width = buffer.width;
         source.height = buffer.height;
         source.pixelAspect = 1.;
-
-        TextureProjection::Args project;
-        project.explicitCamera = session.camera;
-        project.stName = meshSource->stName();
-        project.time = meshSource->time();
-        project.udimTile = args.udimTile;
-        project.width = args.size;
-        project.height = args.size;
-        project.occlusion = true;
-        project.projectBackFaces = false;
-        project.edgeDilation = TexelPages::kSeamGutter;
-        project.cancelled = args.cancelled;
-        // Without a scene there is nothing to project onto, which the stage's projection reports.
-        const bool projected = (args.source || args.stage) ? TextureProjection::projectOver(*meshSource, source, mask.data(), project, rgba->data(), error) : TextureProjection::projectOver(args.stage, source, mask.data(), project, meshes, rgba->data(), error);
-        if (!projected) {
+        if (!projectOnto(source, mask.data(), rgba->data())) {
             return false;
         }
         for (std::size_t k = 0; k < kept.size(); ++k) {

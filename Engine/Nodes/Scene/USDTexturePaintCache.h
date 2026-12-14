@@ -117,6 +117,8 @@ struct PaintSession {
     SceneRaster::ExplicitCamera camera;
     std::function<bool(TexturePaintBase::SessionBuffer* buffer, std::string* error)> renderBuffer;
     std::function<bool(std::vector<float>* rgba, std::string* error)> layDirect;
+    // Whether the buffer may hold an Eraser's coverage, for which the tile's base is kept aside.
+    bool erases = false;
 };
 
 typedef std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath> MeshPair;
@@ -132,7 +134,11 @@ typedef std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath> MeshPair;
  *
  * Memory: the tile, plus a band of one mesh's layout at a time (about 6.5 MB per 1K of tile
  * width), and while a session is projected its buffer, a float mask of it and the camera's depth;
- * with overlaps, two bytes per texel more.
+ * with overlaps, two bytes per texel more. When a session erases, a copy of the base tile for all
+ * of the composition, and while that session's erasing is projected, one more tile.
+ *
+ * A session's erase coverage takes the selected channels of the texels it reaches back to the
+ * base, as rgba * (1 - e) + base * e, before its paint is laid.
  **/
 bool composeTile(const TileArgs& args,
                  bool colour,

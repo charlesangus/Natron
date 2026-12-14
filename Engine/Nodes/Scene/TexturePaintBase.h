@@ -675,6 +675,14 @@ public:
         bool alone = false;
         std::vector<float> paint;
         bool channels[4] = { true, true, true, true };
+        /**
+         * One float per pixel, empty when the session has no Eraser stroke: how far its Eraser
+         * strokes take the texture back to its unpainted base there, from 0 to 1. The view is
+         * that base, but rgba and paint cannot say so: rgba only lands where touched, and paint
+         * only lays over what the texture holds. The base is put back by this first, so the
+         * strokes after an Eraser stroke lay over it from rgba or paint.
+         **/
+        std::vector<float> erase;
     };
 
     /**

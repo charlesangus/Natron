@@ -2329,6 +2329,106 @@ TEST_F(USDTexturePaintTest, DirectEraserRestoresTheBaseUnderAnEarlierSessionsPai
     EXPECT_EQ(0u, countDifferences(erased, tileTexels(renderTile(paint)), 0.f)) << "redone";
 }
 
+TEST_F(USDTexturePaintTest, BufferEraserRestoresTheBaseUnderAnEarlierSessionsPaintAndItsUndoBringsThePaintBack)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr first;
+    NodePtr paint = createPaintedQuads(dir, &first);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelBuffer);
+    USDTexturePaint::setSessionPaintModel(first, USDTexturePaint::ePaintModelBuffer);
+    ImagePtr tile = renderTile(paint);
+    ASSERT_TRUE(bool(tile));
+    const BufferPixel base = texelAt(tile, 0.5, 0.5);
+    const std::vector<float> unpainted = tileTexels(tile);
+
+    setColor(addBrushStroke(paint, first, eRotoStrokeTypeSolid, "solid", kRedU, 0.5), 0., 1., 0.);
+    endStroke(paint);
+    tile = renderTile(paint);
+    ASSERT_TRUE(bool(tile));
+    expectColor(texelAt(tile, 0.5, 0.5), 0.f, 1.f, 0.f, 1.f, "the solid stroke");
+    const std::vector<float> painted = tileTexels(tile);
+    const std::size_t paintedTexels = countDifferences(unpainted, painted, 1e-3f);
+    ASSERT_GT(paintedTexels, 0u);
+
+    // A session of its own, as a tool switch makes: the solid paint is then the texture under it.
+    RotoLayerPtr second = effect->addSession(viewCamera());
+    ASSERT_TRUE(bool(second));
+    EXPECT_EQ(USDTexturePaint::ePaintModelBuffer, USDTexturePaint::getSessionPaintModel(second));
+    RotoStrokeItemPtr eraser = addBrushStroke(paint, second, eRotoStrokeTypeEraser, "eraser", kRedU, 0.5);
+    endStroke(paint);
+    RotoCurveInteractPtr interact = RotoCurveInteract::create(effect);
+    ASSERT_TRUE(bool(interact));
+    AddStrokeUndoCommand command(interact, eraser);
+    command.redo();
+    appPTR->clearAllCaches();
+    tile = renderTile(paint);
+    ASSERT_TRUE(bool(tile));
+    expectColor(texelAt(tile, 0.5, 0.5), base.rgba[0], base.rgba[1], base.rgba[2], base.rgba[3], "erased back to the base");
+    const std::vector<float> erased = tileTexels(tile);
+    EXPECT_LT(countDifferences(unpainted, erased, 1e-3f), paintedTexels) << "the eraser takes the paint off";
+    EXPECT_GT(countDifferences(painted, erased, 1e-3f), 0u);
+
+    command.undo();
+    appPTR->clearAllCaches();
+    EXPECT_EQ(0u, countDifferences(painted, tileTexels(renderTile(paint)), 0.f)) << "undone";
+
+    command.redo();
+    appPTR->clearAllCaches();
+    EXPECT_EQ(0u, countDifferences(erased, tileTexels(renderTile(paint)), 0.f)) << "redone";
+}
+
+TEST_F(USDTexturePaintTest, BufferEraserThenSolidInOneSessionLaysAsTheDirectModelDoes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr first;
+    NodePtr paint = createPaintedQuads(dir, &first);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    // A buffer finer than the tile, so that its projection blurs the edges by less than a texel.
+    getKnob<KnobChoice>(paint, kUSDTexturePaintParamBufferResolution)->setValueFromID("4K", 0);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelBuffer);
+    USDTexturePaint::setSessionPaintModel(first, USDTexturePaint::ePaintModelBuffer);
+    const std::vector<float> unpainted = tileTexels(renderTile(paint));
+    setColor(addBrushStroke(paint, first, eRotoStrokeTypeSolid, "under", kRedU, 0.5), 0., 1., 0.);
+    endStroke(paint);
+    const std::vector<float> painted = tileTexels(renderTile(paint));
+    const std::size_t paintedTexels = countDifferences(unpainted, painted, 1e-3f);
+    ASSERT_GT(paintedTexels, 0u);
+
+    RotoLayerPtr second = effect->addSession(viewCamera());
+    ASSERT_TRUE(bool(second));
+    ASSERT_EQ(USDTexturePaint::ePaintModelBuffer, USDTexturePaint::getSessionPaintModel(second));
+    addBrushStroke(paint, second, eRotoStrokeTypeEraser, "eraser", kRedU, 0.5);
+    RotoStrokeItemPtr over = addBrushStroke(paint, second, eRotoStrokeTypeSolid, "over", kRedU, 0.5);
+    over->getBrushSizeKnob()->setValue(150.);
+    setColor(over, 1., 0., 1.);
+    endStroke(paint);
+    appPTR->clearAllCaches();
+    const std::vector<float> buffered = tileTexels(renderTile(paint));
+    ASSERT_EQ((std::size_t)kSmallTile * kSmallTile * 4, buffered.size());
+    const std::size_t centre = ((std::size_t)(kSmallTile / 2) * kSmallTile + kSmallTile / 2) * 4;
+    EXPECT_NEAR(1.f, buffered[centre], 1e-3f) << "the solid stroke lays over what the eraser left";
+    EXPECT_NEAR(0.f, buffered[centre + 1], 1e-3f);
+    EXPECT_NEAR(1.f, buffered[centre + 2], 1e-3f);
+    const std::size_t left = countDifferences(unpainted, buffered, 1e-3f);
+    EXPECT_GT(left, 0u);
+    EXPECT_LT(left, paintedTexels) << "the eraser took off the paint the smaller solid stroke leaves bare";
+
+    USDTexturePaint::setSessionPaintModel(first, USDTexturePaint::ePaintModelDirect);
+    USDTexturePaint::setSessionPaintModel(second, USDTexturePaint::ePaintModelDirect);
+    appPTR->clearAllCaches();
+    const std::vector<float> direct = tileTexels(renderTile(paint));
+    ASSERT_EQ(buffered.size(), direct.size());
+    EXPECT_EQ(0u, countOutsideNeighbours(direct, buffered, kSmallTile, 0.02f));
+    EXPECT_EQ(0u, countOutsideNeighbours(buffered, direct, kSmallTile, 0.02f));
+}
+
 TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
 {
     QTemporaryDir dir;
@@ -3625,6 +3725,14 @@ expectSameBuffer(const USDTexturePaint::SessionBuffer& incremental,
         }
     }
     EXPECT_EQ(0u, paintOff) << "paint values off the full render";
+    ASSERT_EQ(whole.erase.size(), incremental.erase.size());
+    std::size_t eraseOff = 0;
+    for (std::size_t i = 0; i < whole.erase.size(); ++i) {
+        if (std::fabs(whole.erase[i] - incremental.erase[i]) > 1e-4f) {
+            ++eraseOff;
+        }
+    }
+    EXPECT_EQ(0u, eraseOff) << "eraser coverage off the full render";
 }
 } // anonymous namespace
 
@@ -3689,6 +3797,41 @@ TEST_F(USDTexturePaintTest, IncrementalSessionBufferMatchesAFullRenderOfTheSameS
         expectSameBuffer(cache.buffer, whole);
         EXPECT_TRUE(pixelAt(whole, 0.3, 0.5).touched) << "the strokes painted";
     }
+}
+
+TEST_F(USDTexturePaintTest, IncrementalSessionBufferKeepsTheEraserCoverageOfAFullRender)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    RotoStrokeItemPtr eraser = beginLiveStroke(paint, session, eRotoStrokeTypeEraser, "eraser", 0.25, 0.5);
+    NodePtr viewNode = effect->getSessionView(session);
+    ASSERT_TRUE(bool(viewNode));
+    const ImageLayerDesc plane = ImageLayerDesc::getRGBAComponents();
+
+    USDTexturePaint::SessionBufferCache cache;
+    std::string error;
+    ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+    EXPECT_TRUE(cache.full) << "the first update renders it all";
+    for (int i = 0; i < 4; ++i) {
+        movePen(eraser, 0.27 + 0.02 * i, 0.5, 1., 3. + i);
+        ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+        EXPECT_FALSE(cache.full) << "point " << i;
+    }
+
+    USDTexturePaint::SessionBuffer whole;
+    ASSERT_TRUE(effect->renderSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &whole, &error)) << error;
+    ASSERT_EQ((std::size_t)whole.width * (std::size_t)whole.height, whole.erase.size()) << "an eraser's buffer holds its coverage";
+    expectSameBuffer(cache.buffer, whole);
+    float most = 0.f;
+    for (float e : whole.erase) {
+        most = std::max(most, e);
+    }
+    EXPECT_GT(most, 0.5f) << "the eraser covers the pixels under it";
+    EXPECT_EQ(0.f, whole.erase.front()) << "and none away from it";
 }
 
 TEST_F(USDTexturePaintTest, AnUpdateAfterOneNewDabRendersOnlyThatDabsPixels)

@@ -41,7 +41,7 @@ NATRON_DEPS_PINS="${NATRON_DEPS_PINS:-$(dirname "$fetch")/pins-image.json}"
 export NATRON_DEPS_PINS
 prefix="${NATRON_MOONRAY_PREFIX:-/opt/moonray}"
 
-# Prints field $2 of pin $1; a list prints one item per line.
+# Prints field $2 of pin $1; a list prints one item per line, a map one "key value" per line.
 pin_field() {
     python3 -I -c '
 import json, sys
@@ -53,6 +53,8 @@ for path in files.split(","):
                 value = entry[field]
                 if value is True:
                     sys.exit("pin %s lists %s as true, not paths" % (name, field))
+                if isinstance(value, dict):
+                    value = ["%s %s" % kv for kv in value.items()]
                 print("\n".join(value) if isinstance(value, list) else value)
                 sys.exit(0)
 sys.exit("no pin named %s in %s" % (name, files))
@@ -62,6 +64,11 @@ sys.exit("no pin named %s in %s" % (name, files))
 repo="$(pin_field openmoonray repo)"
 commit="$(pin_field openmoonray commit)"
 submodule_paths="$(pin_field openmoonray submodules)"
+# The snapshot has no .git, so the commits the super-repository records come from the pin.
+declare -A submodule_commit
+while read -r path sha; do
+    submodule_commit["$path"]="$sha"
+done <<<"$(pin_field openmoonray submodule_commits)"
 
 usd_prefix=/usr/local
 test -f "${usd_prefix}/pxrConfig.cmake"
@@ -108,11 +115,16 @@ while IFS= read -r path; do
     ../*) url="${repo%/*}/${url#../}" ;;
     esac
     check_origin "$url"
+    sha="${submodule_commit[$path]:-}"
+    if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "build-moonray: the openmoonray pin has no submodule_commits entry for ${path}" >&2
+        exit 1
+    fi
     if [ -z "$(ls -A "${src}/${path}")" ]; then
         echo "build-moonray: submodule ${path} is empty in the fetched tree" >&2
         exit 1
     fi
-    submodules+=("${path}: ${url}")
+    submodules+=("${path}: ${url}, commit ${sha}")
 done <<<"$submodule_paths"
 
 # USD sorts render delegates by ascending priority and defaults to the first that loads, so
@@ -197,7 +209,7 @@ install -m 0644 "${src}/LICENSE" "${prefix}/LICENSE"
 install -m 0644 "${src}/THIRD-PARTY.md" "${prefix}/THIRD-PARTY.md"
 {
     echo "MoonRay is built from ${repo}, commit ${commit}, with no build-time patches; Natron's"
-    echo "changes are commits on the forks below. Its submodules, at the commits ${commit} records:"
+    echo "changes are commits on the forks below. Its submodules:"
     printf '  %s\n' "${submodules[@]}"
     echo "MoonRay is licensed under the Apache License 2.0 (LICENSE); THIRD-PARTY.md lists what it bundles."
 } >"${prefix}/SOURCE"

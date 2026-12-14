@@ -90,12 +90,16 @@ def pins_file_of(name):
 
 
 def record_sha256(name, sha256):
+    record_field(name, "sha256", sha256)
+
+
+def record_field(name, key, value):
     path = pins_file_of(name)
     with open(path) as f:
         entries = json.load(f)
     for e in entries:
         if e["name"] == name:
-            e["sha256"] = sha256
+            e[key] = value
     with open(path, "w") as f:
         f.write(json.dumps(entries, indent=2) + "\n")
 
@@ -141,6 +145,14 @@ def build_git_asset(entry, workdir):
     src = os.path.join(workdir, "src")
     os.makedirs(src)
     fetch.git_checkout(entry, src)
+    if isinstance(entry.get("submodules"), list) and entry["submodules"]:
+        # The snapshot has no .git, so the pin must carry the commits the tree was built from.
+        heads = fetch.submodule_heads(src, entry["submodules"])
+        pinned = entry.get("submodule_commits")
+        if pinned is not None and pinned != heads:
+            raise MirrorError("%s: submodule_commits does not match the checked-out submodules"
+                              % entry["name"])
+        entry["submodule_commits"] = heads
     out = os.path.join(workdir, entry["asset"])
     snapshot_tar(src, out)
     shutil.rmtree(src)
@@ -195,6 +207,7 @@ def upload_one(entry, workdir, dry_run, assets, from_dir=None):
         source = from_dir if from_dir else upstream_ref(entry)
         return "would upload %s (%s) from %s" % (entry["asset"], entry["kind"], source)
 
+    had_commits = entry.get("submodule_commits") is not None
     os.makedirs(workdir)
     try:
         if present:
@@ -229,6 +242,8 @@ def upload_one(entry, workdir, dry_run, assets, from_dir=None):
             raise MirrorError("gh release upload %s failed: %s" % (tag, proc.stdout.strip()[-400:]))
         if entry.get("sha256") is None:
             record_sha256(name, sha)
+        if entry["kind"] == "git" and entry.get("submodule_commits") and not had_commits:
+            record_field(name, "submodule_commits", entry["submodule_commits"])
         return "uploaded (%d bytes, sha256 %s)" % (size, sha)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -446,6 +461,22 @@ def self_test():
             listed_names = tf.getnames()
         check("listed submodule paths only",
               "vendor/rel/relative.txt" in listed_names and "vendor/sub/inner.txt" not in listed_names)
+
+        filled = dict(entry, submodules=["vendor/rel"])
+        workdir = os.path.join(tmp, "work4")
+        os.makedirs(workdir)
+        build_git_asset(filled, workdir)
+        check("submodule commit filled for a listed submodule",
+              list(filled.get("submodule_commits", {})) == ["vendor/rel"]
+              and len(filled["submodule_commits"]["vendor/rel"]) == 40)
+        workdir = os.path.join(tmp, "work5")
+        os.makedirs(workdir)
+        try:
+            build_git_asset(dict(filled, submodule_commits={"vendor/rel": "0" * 40}), workdir)
+            refused = False
+        except (MirrorError, fetch.FetchError):
+            refused = True
+        check("mismatched submodule_commits refused", refused)
 
         pins = os.path.join(tmp, "pins.json")
         with open(pins, "w") as f:

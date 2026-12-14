@@ -180,6 +180,31 @@ def git_checkout(entry, dest_tmp):
         else:
             run_git(["submodule", "update", "-q", "--init", "--depth", "1", "--"] + list(submodules),
                     dest_tmp)
+            check_submodule_commits(entry, dest_tmp)
+
+
+def submodule_heads(src, paths):
+    """Path -> checked-out commit for each submodule path under src."""
+    heads = {}
+    for path in paths:
+        proc = subprocess.run(["git", "-C", os.path.join(src, path), "rev-parse", "HEAD"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        if proc.returncode != 0:
+            raise FetchError("submodule %s has no checked-out commit: %s" % (path, proc.stderr.strip()[-200:]))
+        heads[path] = proc.stdout.strip()
+    return heads
+
+
+def check_submodule_commits(entry, src):
+    """Refuse a checkout whose submodule commits differ from the pin's submodule_commits map."""
+    pinned = entry.get("submodule_commits")
+    if pinned is None:
+        return
+    heads = submodule_heads(src, entry["submodules"])
+    if heads != pinned:
+        bad = sorted(k for k in set(heads) | set(pinned) if heads.get(k) != pinned.get(k))
+        raise FetchError("%s: submodule commits differ from the pin's submodule_commits for %s"
+                         % (entry["name"], ", ".join(bad)))
 
 
 def stage_dir(dest):

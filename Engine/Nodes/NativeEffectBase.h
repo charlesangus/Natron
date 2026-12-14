@@ -324,6 +324,16 @@ public:
     }
 
     /**
+     * @brief Whether renderGpu() records draws for this query, which a region can only record on the
+     * graphics queue. A region with any such member records wholly on the graphics queue, so this
+     * must answer as canRenderOnGpu() does, from the query and the node's settings only.
+     **/
+    virtual bool gpuRecordsDraws(const GpuQuery& /*query*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
      * @brief The region of input inputNb that renderGpu() reads to produce outputRect at time and
      * view; wider than outputRect for a node with a halo.
      **/

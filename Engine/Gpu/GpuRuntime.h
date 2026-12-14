@@ -146,6 +146,8 @@ public:
     // leaves the state and the budget alone.
     GpuStatus acquire(VkDeviceSize size, GpuBufferHandle& out);
     GpuStatus newRecordContext(std::unique_ptr<GpuRecordContext>& out);
+    // As newRecordContext(), through GpuRecordContext::createRaster.
+    GpuStatus newRasterRecordContext(std::unique_ptr<GpuRecordContext>& out);
     GpuStatus upload(HostRange src, GpuBuffer& dst, VkDeviceSize offset, TimelineValue& done,
                      const StreamOptions& options = {});
     GpuStatus download(GpuBuffer& src, VkDeviceSize offset, HostRange dst, TimelineValue& done,

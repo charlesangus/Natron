@@ -45,12 +45,12 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 548.2: Audit and proof
 
-- [ ] M548.P2.T1 — Params→knob audit
+- [x] M548.P2.T1 — Params→knob audit
   - files: `Engine/Nodes/Pyro/*.cpp` (read), `.local/docs/houdini/nodes/sop/{pyrosolver,pyrosource,volumerasterizeattributes,pyrobakevolume,pyropostprocess}.md` (read)
   - approach: List every reference parameter per node and match it to a knob and default in the code; report present / missing / dropped-with-reason as a table for the PR body only (never committed, never naming the reference application in the repo).
   - verify: the table covers every reference parameter of the five nodes; any missing knob is listed for a follow-up fix task.
   - size: M
-- [ ] M548.P2.T2 — GUI check: explosion end to end
+- [x] M548.P2.T2 — GUI check: explosion end to end
   - files: `Tests/gui/m548_pyro_explosion.py`, `Engine/Nodes/Pyro/docs/PyroSolver.md`
   - approach: Run Initialize Explosion and Create Render Stage on an empty graph, cache 48 frames headless with `GeoFileCache`, and render frame 24 in Storm; docs for Quick Setups and checkpoints written fresh.
   - verify: the script passes under Xvfb; the headless cache matches the interactive result hash for hash; renders sent with SendUserFile for the Feature's UAT.

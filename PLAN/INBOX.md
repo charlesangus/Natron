@@ -138,3 +138,5 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 ### 2026-12-14T19:30:00Z — change-request
 - refs: none
 - Test failure (flake, again): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort`, "Roto never reached RotoFeatherRows" (`Tests/Native/WarpChainAbortLatency_Test.cpp:641`), remote run 49343117948 on milestone/m845-gpu-clone-and-smear-brushes 0756ae356b. The code under test hasn't changed there. Second sighting today after run 49269360550; see the earlier entry.
+
+- 2026-12-14 — **Flake (natron-executor-7):** `GeoWrangleGpuTest` failed and then passed on retry in M548 - Pyro Quick Setups And Checkpoints' release gate 49343956030 (0f1437d142, shard 1). M548 touches no GeoWrangle code. For M835 - Gate Flakes And Weak Checks.

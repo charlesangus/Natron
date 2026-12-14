@@ -148,3 +148,8 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 ### 2026-12-14T00:00:00Z — change-request
 - refs: M548
 - Follow-up from M548 - Pyro Quick Setups And Checkpoints' review (PR #661, finding 5, deferred): the scope edge case "a Quick Setup run with no PyroSolver selected creates one" works only in the engine. `PyroQuickSetupCommand` accepts a null anchor, but the only way to run a setup is the menu on an existing PyroSolver, so nothing in the GUI reaches that path. Add a node-graph entry point, for example a Pyro Quick Setups submenu in the graph's right-click or Tab menu, that runs a setup with no solver selected. It needs UI screenshots for sign-off. Until then, `Engine/Nodes/Pyro/docs/PyroSolver.md` describes a path the GUI can't reach: fix the sentence or land the entry point. Belongs to F35 - Pyro, or a small follow-up after it.
+
+### 2026-12-14T20:00:00Z — change-request
+- refs: M482
+- from: natron-executor-2
+- body: New milestone "NodeGroup Input Order Survives Load". A Group's input order comes from the order its Input nodes are activated, and projects save a group's nodes sorted by script name (Serialization/Yaml/NodeYaml.cpp `sortedByScriptName`/`readNodeMap`), so any Group whose Input nodes' names sort out of input order (e.g. "Source" then "Second") has its inputs swapped after save and load. Fix: serialise an explicit input index on Input nodes (or the group's input order) and restore it on load; regression test with a two-input group named out of alphabetical order. M482 - Geometry VOP Node works around it by naming its Input nodes Input1/Input2.

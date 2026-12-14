@@ -94,3 +94,7 @@
 - refs: M835
 - New flake: `USDRenderMoonRayLooksTest.GoldenProcedurals` failed once in M859 - MaterialX Translation Cost's release gate 49236266224 (shard 2) because MoonRay's render process crashed ("Arras session stopped, compExited: mcrt exited due to signal 11", after a clientSocketError), so `renderRoI` returned no plane; ctest's retry passed with the same golden. M859 changes only the in-process MaterialX document builder and its translation output is byte-identical (no fixture changed), so the crash is in mcrt. Worth a stack from mcrt if it recurs.
 
+### 2026-12-14T13:20:00Z — change-request
+- refs: M835
+- `USDRenderMoonRayDeepTest.OpacityOnlyGivesFogTheCoverageOfFull` failed both attempts in M859 - MaterialX Translation Cost's debug gate 49236407784 (worst alpha difference 0.0587 at (10,19), then 0.0580 at (11,26), limit 0.01; ctest-shard1.log 2376 and 330391), and failed once (passed on retry) in M547 - Pyro Look And Post-Process's release gate 49229751942. The scene (`deepScene`, Tests/Scene/USDRenderMoonRay_Test.cpp ~2833-2875) uses `dwaLook` surfaces and a native MoonRay `BaseVolume` fog, nothing through the MaterialX translator, so neither branch causes it. Looks like a stochastic bias in the opacity-only deep render, worse in debug; check its sample count or tolerance against main. `NatronUtilityRasterPart4` also timed out at 300 s again in the same debug gate (passed on retry).
+

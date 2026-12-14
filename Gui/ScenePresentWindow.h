@@ -106,6 +106,11 @@ public:
     // is presented after.
     void shutDown();
 
+    // Main thread, before the process ends without destructors: joins the presenting thread of
+    // every window alive, each releasing its context, and starts none again. A swap cut off by the
+    // process ending can leave the display without GLX for the next client.
+    static void stopAll();
+
 Q_SIGNALS:
     // The frame serial was swapped to the window at swappedAtNs on the steady clock, under the
     // overlay setOverlay() returned overlaySequence for (0: none). The window took the frame to

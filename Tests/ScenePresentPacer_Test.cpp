@@ -322,6 +322,64 @@ TEST(SceneFrameLatchTest, ASlowGpuNeverWaits)
     EXPECT_EQ(0., SceneFrameLatch::latchMs(16.7, 14., 3.));
 }
 
+TEST(SceneFrameLatchTest, CountsTheLatchFromTheSwapNotItsNews)
+{
+    EXPECT_NEAR(6.7, SceneFrameLatch::remainingMs(9.7, 3.), 1e-9) << "the news of the swap came 3 ms late";
+    EXPECT_NEAR(9.7, SceneFrameLatch::remainingMs(9.7, 0.), 1e-9);
+    EXPECT_EQ(0., SceneFrameLatch::remainingMs(9.7, 12.)) << "news later than the latch starts the frame at once";
+    EXPECT_NEAR(9.7, SceneFrameLatch::remainingMs(9.7, -0.5), 1e-9) << "a swap stamped after now waits the whole latch";
+    EXPECT_EQ(0., SceneFrameLatch::remainingMs(0., 1.));
+}
+
+TEST(SceneOverlayDeferralTest, OutsideLivePaintTheOverlayNeverWaits)
+{
+    SceneOverlayDeferral deferral;
+    EXPECT_FALSE(deferral.defer(false, 0.));
+    EXPECT_FALSE(deferral.waiting());
+    EXPECT_FALSE(deferral.expire(false, false, 100., 16.7)) << "nothing waits";
+}
+
+TEST(SceneOverlayDeferralTest, ShownWithTheFrameItWaitedFor)
+{
+    SceneOverlayDeferral deferral;
+    EXPECT_TRUE(deferral.defer(true, 0.));
+    EXPECT_TRUE(deferral.defer(true, 5.)) << "a later change waits with the first";
+    EXPECT_TRUE(deferral.waiting());
+    deferral.shown();
+    EXPECT_FALSE(deferral.waiting());
+    EXPECT_FALSE(deferral.expire(true, false, 20., 16.7)) << "the frame's compose showed it";
+    EXPECT_TRUE(deferral.defer(true, 21.)) << "the next change waits again";
+}
+
+TEST(SceneOverlayDeferralTest, PresentedAloneWhenNoFrameComes)
+{
+    SceneOverlayDeferral deferral;
+    EXPECT_TRUE(deferral.defer(true, 0.));
+    EXPECT_TRUE(deferral.expire(true, false, 16.7, 16.7));
+    EXPECT_FALSE(deferral.defer(true, 17.)) << "once due, the compose presents it";
+    EXPECT_FALSE(deferral.expire(true, false, 18., 16.7)) << "already due";
+    deferral.shown();
+    EXPECT_TRUE(deferral.defer(true, 30.));
+}
+
+TEST(SceneOverlayDeferralTest, WaitsForAFrameOnItsWayButNotForever)
+{
+    SceneOverlayDeferral deferral;
+    EXPECT_TRUE(deferral.defer(true, 100.));
+    EXPECT_FALSE(deferral.expire(true, true, 116.7, 16.7));
+    EXPECT_TRUE(deferral.defer(true, 120.)) << "the wait counts from the first change";
+    EXPECT_FALSE(deferral.expire(true, true, 133.3, 16.7));
+    EXPECT_TRUE(deferral.expire(true, true, 100. + SceneOverlayDeferral::kLongestPeriods * 16.7 + 0.1, 16.7));
+    EXPECT_FALSE(deferral.defer(true, 134.));
+}
+
+TEST(SceneOverlayDeferralTest, PenUpPresentsTheWaitingOverlay)
+{
+    SceneOverlayDeferral deferral;
+    EXPECT_TRUE(deferral.defer(true, 0.));
+    EXPECT_TRUE(deferral.expire(false, true, 1., 16.7));
+}
+
 TEST(SceneFrameLatchTest, KeepsOnlyTheLatestFrames)
 {
     SceneFrameLatch latch;

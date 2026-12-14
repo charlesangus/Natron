@@ -379,6 +379,12 @@ refreshPeriodMs(const QWidget* widget)
     return (hz > 1.) ? (1000. / hz) : kDefaultRefreshPeriodMs;
 }
 
+double
+steadyMs()
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 /**
  * @brief The 2D viewer's display transform, as ProjectColorManagement::getDisplayProcessor() makes
  * it: colorSpace through display and view, with look in place of the view's own looks when it is
@@ -14069,6 +14075,14 @@ struct SceneViewport::Implementation {
      */
     QTimer* frameLatchTimer = nullptr;
     SceneFrameLatch frameLatch;
+    SceneOverlayDeferral overlayDeferral;
+    // Checks the overlay deferral each refresh period while it waits.
+    QTimer* overlayWait = nullptr;
+
+    bool liveFrameComing() const
+    {
+        return backgroundFrameRunning || presentPacer.pending() || liveDeliveryOwed;
+    }
     // The overlays' GL objects go at the next paint, in the widget's context.
     bool overlayGLReleaseOwed = false;
     // An engine release posted to the render thread has not come back.
@@ -14800,6 +14814,23 @@ SceneViewport::SceneViewport(QWidget* parent)
         _imp->copiedSerial = _imp->composeSerial;
         if (_imp->composeOwed || _imp->overlayOwed) {
             postCompose();
+        }
+    });
+    _imp->overlayWait = new QTimer(this);
+    _imp->overlayWait->setSingleShot(true);
+    _imp->overlayWait->setTimerType(Qt::PreciseTimer);
+    QObject::connect(_imp->overlayWait, &QTimer::timeout, this, [this]() {
+        Implementation* imp = _imp.get();
+        if (!imp->overlayOwed) {
+            imp->overlayDeferral.shown();
+
+            return;
+        }
+        const double period = refreshPeriodMs(this);
+        if (imp->overlayDeferral.expire(imp->painting && imp->usesRenderThread, imp->liveFrameComing(), steadyMs(), period)) {
+            postCompose();
+        } else if (imp->overlayDeferral.waiting()) {
+            imp->overlayWait->start(int(std::ceil(period)));
         }
     });
 
@@ -20733,6 +20764,13 @@ SceneViewport::compose(bool forGrab)
         }
         full = false;
     }
+    if (!full && !forGrab && imp->overlayWait && imp->overlayDeferral.defer(imp->painting && imp->usesRenderThread, steadyMs())) {
+        if (!imp->overlayWait->isActive()) {
+            imp->overlayWait->start(int(std::ceil(refreshPeriodMs(this))));
+        }
+
+        return;
+    }
     if (!forGrab && (imp->swappedSerial < imp->composeSerial) && !(full && (imp->copiedSerial >= imp->composeSerial) && composesDuringSwap())) {
         if (!imp->swapWait->isActive()) {
             imp->swapWait->start();
@@ -20848,6 +20886,10 @@ SceneViewport::paintOverlayImage()
     const QSize size(int(width() * dpr), int(height() * dpr));
     if (size.isEmpty() || !imp->presentWindow) {
         return false;
+    }
+    imp->overlayDeferral.shown();
+    if (imp->overlayWait) {
+        imp->overlayWait->stop();
     }
     QImage image;
     std::swap(image, imp->overlaySpare);
@@ -21036,7 +21078,8 @@ SceneViewport::onFrameSwapped(quint64 serial,
     imp->composedNotes.erase(imp->composedNotes.begin(), imp->composedNotes.begin() + std::ptrdiff_t(done));
     // A frame started before the swap would hold the driver while the swap waits on the display.
     if (imp->painting && imp->frameStartOwed && !imp->backgroundFrameRunning) {
-        const int latch = int(imp->frameLatch.latchMs(refreshPeriodMs(this), kFrameLatchMarginMs));
+        const double sinceSwapMs = std::chrono::duration<double, std::milli>(Clock::now() - swappedAt).count();
+        const int latch = int(SceneFrameLatch::remainingMs(imp->frameLatch.latchMs(refreshPeriodMs(this), kFrameLatchMarginMs), sinceSwapMs));
         if (latch > 0) {
             if (!imp->frameLatchTimer->isActive()) {
                 imp->frameLatchTimer->start(latch);

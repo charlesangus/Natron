@@ -278,6 +278,14 @@ public:
         return _samples.empty() ? 0. : latchMs(periodMs, costP90(), marginMs);
     }
 
+    // What is left of latchMs once sinceSwapMs have gone by since the swap it counts from: the
+    // swap's news reaches the main thread late when the main thread is busy.
+    static double remainingMs(double latchMs,
+                              double sinceSwapMs)
+    {
+        return std::max(0., latchMs - std::max(0., sinceSwapMs));
+    }
+
     void clear()
     {
         _samples.clear();
@@ -287,6 +295,72 @@ public:
 private:
     std::vector<double> _samples;
     std::size_t _next = 0;
+};
+
+/**
+ * @brief Whether an overlay change during live paint waits for the compose of the frame on its way
+ * rather than being presented alone over the frame already shown.
+ *
+ * Presented alone, the overlay takes a swap of its own, which holds the window until a vertical
+ * blank: the frame of live paint that finishes meanwhile is composed only after that blank and
+ * shown a refresh period later than it could be. Every pointer move changes the brush outline, so
+ * this happens at every move. Waiting, the overlay is shown with that frame instead. It is shown
+ * alone once no frame is on its way, or after kLongestPeriods refresh periods, so that a slow frame
+ * never holds it longer than that. Times are ms on one steady clock.
+ **/
+class SceneOverlayDeferral {
+public:
+    static constexpr double kLongestPeriods = 2.;
+
+    // An overlay change at nowMs; true when it is to wait.
+    bool defer(bool livePaint,
+               double nowMs)
+    {
+        if (!livePaint || _due) {
+            return false;
+        }
+        if (!_waiting) {
+            _waiting = true;
+            _sinceMs = nowMs;
+        }
+
+        return true;
+    }
+
+    // The wait checked at nowMs. True when the overlay is now to be presented alone, which defer()
+    // then allows until shown(); false when it waits on, or nothing waits.
+    bool expire(bool livePaint,
+                bool frameComing,
+                double nowMs,
+                double periodMs)
+    {
+        if (!_waiting || _due) {
+            return false;
+        }
+        if (livePaint && frameComing && ((nowMs - _sinceMs) < (kLongestPeriods * periodMs))) {
+            return false;
+        }
+        _due = true;
+
+        return true;
+    }
+
+    // The overlay was painted, with a frame or alone.
+    void shown()
+    {
+        _waiting = false;
+        _due = false;
+    }
+
+    bool waiting() const
+    {
+        return _waiting;
+    }
+
+private:
+    bool _waiting = false;
+    bool _due = false;
+    double _sinceMs = 0.;
 };
 
 /**

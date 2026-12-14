@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <mutex>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -34,6 +36,7 @@
 #include "Global/GLIncludes.h" //!<must be included before QOpenGLContext because of gl.h
 
 #include <QOpenGLContext>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDebug>
 #include <QtCore/QMetaObject>
 #include <QtCore/QThread>
@@ -295,6 +298,30 @@ steadyNs()
     return qint64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+struct LiveWindows {
+    std::mutex mutex;
+    std::set<ScenePresentWindow*> windows;
+    bool stopped = false;
+};
+
+LiveWindows&
+liveWindows()
+{
+    // Never destroyed: the process ends without static destructors, and a window may outlive them.
+    static LiveWindows* const live = new LiveWindows;
+
+    return *live;
+}
+
+bool
+presentingStopped()
+{
+    LiveWindows& live = liveWindows();
+    std::lock_guard<std::mutex> lock(live.mutex);
+
+    return live.stopped;
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 struct ScenePresentWindow::Implementation {
@@ -326,11 +353,37 @@ ScenePresentWindow::ScenePresentWindow(QOpenGLContext* composer)
     // NATRON_SCENE_VIEWPORT_UNTHREADED, a test hook, takes the path of a GL without threaded
     // contexts on one that has them.
     _imp->inlinePresent = !QOpenGLContext::supportsThreadedOpenGL() || qEnvironmentVariableIsSet("NATRON_SCENE_VIEWPORT_UNTHREADED");
+    LiveWindows& live = liveWindows();
+    std::lock_guard<std::mutex> lock(live.mutex);
+    live.windows.insert(this);
 }
 
 ScenePresentWindow::~ScenePresentWindow()
 {
+    {
+        LiveWindows& live = liveWindows();
+        std::lock_guard<std::mutex> lock(live.mutex);
+        live.windows.erase(this);
+    }
     stopThread();
+}
+
+void
+ScenePresentWindow::stopAll()
+{
+    // A window's thread is joined only from the main thread, which destroys the windows too.
+    if (!QCoreApplication::instance() || (QThread::currentThread() != QCoreApplication::instance()->thread())) {
+        return;
+    }
+    LiveWindows& live = liveWindows();
+    // Held while joining, which is safe: the presenting thread waits only on its handoff and on
+    // the GL driver, never on this lock or the main thread.
+    std::lock_guard<std::mutex> lock(live.mutex);
+    live.stopped = true;
+    for (ScenePresentWindow* window : live.windows) {
+        window->_imp->handoff.setPresentable(false);
+        window->stopThread();
+    }
 }
 
 bool
@@ -612,7 +665,7 @@ void
 ScenePresentWindow::exposeEvent(QExposeEvent* e)
 {
     QWindow::exposeEvent(e);
-    const bool exposed = isExposed() && !_imp->shutDown;
+    const bool exposed = isExposed() && !_imp->shutDown && !presentingStopped();
     _imp->handoff.setPresentable(exposed);
     if (!exposed) {
         return;

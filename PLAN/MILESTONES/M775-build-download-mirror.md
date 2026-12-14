@@ -38,6 +38,7 @@ Makes every pinned download a build needs come from project-owned storage first,
 - 2026-12-14 — Freshness check at claim (natron-executor-4, opus consultant, main df90f1b6b8). The helper lives in `tools/ci/local/deps/`, because the Docker build context is `tools/ci/local` and `COPY tools/ci/deps/` can't work. Pins split into `pins-image.json` (hashed into the dev-image tag) and `pins-assets.json` (in the asset cache key), so an asset bump doesn't rebuild Cycles/MoonRay. The inventory gains mold, LLVM (`measure-link-memory.sh`) and NanoVDB. New P1.T3 passes `NATRON_DEPS_MIRROR_ONLY` through remote dispatch, which nothing forwards today. P2.T2 is split (cmake/tooling → P2.T4) and P2.T3 is split three ways (base image / submodule forks P2.T5 / lint tools P2.T6). This host has no Docker: the base image is copied by a workflow with `docker buildx imagetools create`, and verifies that needed Docker are remote dispatches.
 - 2026-12-14 — F49 - ncnn Inference Switch (#649, parked on UAT) drops ORT, moves glslang into `fetch-assets.sh`, deletes `FetchGlslang.cmake` and adds ncnn/OpenVINO git pins (PM). P2.T1 and P2.T4 run last; if #649 has merged by then, rebase and re-take the inventory first, otherwise pin today's main and leave the F49 delta to whichever lands second.
 - 2026-12-14 — Gate order: the mirror-only run goes first, on a fresh dev-image tag, so an upstream-allowed run's cache can't satisfy it (consultant).
+- 2026-12-14 — The base-image copy runs as an opt-in `mirror_base_image` job in `dev-image.yml`, not a new workflow (PM): a new workflow file can't be dispatched before it is on main, and the PM's fine-grained token can't push packages. The ghcr package was anonymously pullable straight away, so no visibility change was needed. nuget.org is unreachable from the dev-host sandbox, so the ORT nupkg can't be mirrored from here; F49 - ncnn Inference Switch removes it, otherwise it is mirrored from an Actions job before the gate.
 
 ## Phase 775.1: Pins, mirror and fetch helper
 
@@ -67,13 +68,13 @@ Makes every pinned download a build needs come from project-owned storage first,
   - verify: `bash -n` + shellcheck on the scripts; then PM dispatches `dev-image.yml` on the branch with `deps_mirror_only=true` as the first build of the new tag; it succeeds.
   - size: L
 
-- [ ] M775.P2.T3 — Mirror the Docker base image to ghcr
+- [x] M775.P2.T3 — Mirror the Docker base image to ghcr
   - files: `.github/workflows/mirror-base-image.yml` (new), `tools/ci/local/Dockerfile` (`FROM`)
   - approach: workflow_dispatch job with `packages: write` running `docker buildx imagetools create -t ghcr.io/charlesangus/ci-vfxall:2027-clang21.1 aswf/ci-vfxall:2027-clang21.1` and printing the digest. The user makes the package public in its settings page (no API for it). Then `FROM ghcr.io/charlesangus/ci-vfxall@sha256:<digest>`. Lands before P2.T2's dev-image dispatch so there is one image rebuild.
   - verify: anonymous ghcr token + manifest fetch of the digest with `curl` from this host succeeds.
   - size: M
 
-- [ ] M775.P2.T5 — Fork the NatronGitHub submodules
+- [x] M775.P2.T5 — Fork the NatronGitHub submodules
   - files: `.gitmodules`
   - approach: `gh repo fork NatronGitHub/google-test|google-mock|SequenceParsing --clone=false` under charlesangus; repoint `.gitmodules` URLs; `git submodule sync`.
   - verify: `git config -f .gitmodules --get-regexp url` shows only charlesangus; a fresh clone's `git submodule update --init` succeeds.

@@ -186,3 +186,9 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - refs: M664
 - from: natron-executor-2
 - body: Flake: `USDRenderMoonRayDeepTest` failed once and passed on retry in the M664 - Delegate Light Unit Parity gate on e589f9ce44 (same suite as the main-side failure filed from the M734 gate).
+
+### 2026-12-14T22:00:00Z — change-request
+- refs: M845
+- Test failures in remote run 49392396971 (milestone/m845-gpu-clone-and-smear-brushes adec3cfeb0):
+  - `USDRenderRefineTest.MoonRayRefinesUpToTheSettingsSamples` failed on the first run and again on its retry at `Tests/Scene/USDRenderRefine_Test.cpp:229`, with `result.engineLost` true. This branch didn't change MoonRay or that test.
+  - `Tests/gui/m709_unthreaded_viewer_close.py` failed "[float] floatPane returns within 100 ms (113.0 ms)". It passed in earlier M845 gates; M845 - GPU Clone And Smear Brushes is checking whether its native-window change slowed the float.

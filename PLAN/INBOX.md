@@ -153,3 +153,7 @@ USDRenderMoonRayDeepTest failed both attempts in M548 - Pyro Quick Setups And Ch
 - refs: M482
 - from: natron-executor-2
 - body: New milestone "NodeGroup Input Order Survives Load". A Group's input order comes from the order its Input nodes are activated, and projects save a group's nodes sorted by script name (Serialization/Yaml/NodeYaml.cpp `sortedByScriptName`/`readNodeMap`), so any Group whose Input nodes' names sort out of input order (e.g. "Source" then "Second") has its inputs swapped after save and load. Fix: serialise an explicit input index on Input nodes (or the group's input order) and restore it on load; regression test with a two-input group named out of alphabetical order. M482 - Geometry VOP Node works around it by naming its Input nodes Input1/Input2.
+
+### 2026-12-14T20:30:00Z — change-request
+- refs: none
+- Node docs still name another application: `Engine/Nodes/Time/docs/TimeWarp.md` (~57-70) and `Engine/Nodes/Time/docs/Retime.md` (~94-113) carry "Port audit (every OFX and Nuke control)" tables and "Differences" paragraphs comparing with Nuke. Node docs must not mention it; port audits belong in reports. Found while M753 - Time Nodes On Geometry edited those pages. Remove the tables and comparison paragraphs (keep any default or behaviour fact as a plain statement), and grep `Engine/Nodes/**/docs/*.md` and tooltips for other such mentions in the same sweep.

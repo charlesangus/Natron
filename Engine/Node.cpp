@@ -343,7 +343,7 @@ isSkippedByHashInputs(const Node& node)
 {
     const EffectInstancePtr effect = node.getEffectInstance();
 
-    return node.isPassThroughGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
+    return node.isPassThroughGroup() || actsAsGroupInput(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
 }
 } // anonymous namespace
 
@@ -3138,8 +3138,7 @@ Node::collectUpstreamDataKindConstraint(int overrideInputNb,
 
     // A GroupInput has no real inputs of its own: what feeds it is whatever is connected to the
     // corresponding input of the enclosing Group node, one graph up.
-    GroupInput* isGroupInput = dynamic_cast<GroupInput*>(_imp->effect.get());
-    if (isGroupInput) {
+    if (actsAsGroupInput(_imp->effect.get())) {
         NodeGroup* group = dynamic_cast<NodeGroup*>(getGroup().get());
         if (group) {
             NodePtr thisShared = std::const_pointer_cast<Node>(shared_from_this());
@@ -3496,7 +3495,7 @@ Node::invalidateEffectiveOutputDataKindCaches(const std::vector<Node*>& starts)
         if (precomp && (precomp->getOutputNode().get() == node)) {
             node->getOutputsWithGroupRedirection(neighbours);
         }
-        if (dynamic_cast<const GroupInput*>(effect) || dynamic_cast<const GroupOutput*>(effect)) {
+        if (actsAsGroupInput(effect) || dynamic_cast<const GroupOutput*>(effect)) {
             NodeGroup* enclosing = dynamic_cast<NodeGroup*>(node->getGroup().get());
             if (enclosing) {
                 neighbours.push_back(enclosing->getNode());
@@ -9486,11 +9485,10 @@ Node::onEffectKnobValueChanged(KnobI* what,
     }
 
     if (!ret) {
-        GroupInput* isInput = dynamic_cast<GroupInput*>(_imp->effect.get());
-        if (isInput) {
+        if (actsAsGroupInput(_imp->effect.get())) {
             if ( (what->getName() == kNatronGroupInputIsOptionalParamName)
                  || ( what->getName() == kNatronGroupInputIsMaskParamName) ) {
-                NodeCollectionPtr col = isInput->getNode()->getGroup();
+                NodeCollectionPtr col = getGroup();
                 assert(col);
                 // An Input node can be created at the top level of the project, where there is no
                 // group whose inputs it drives.
@@ -10997,7 +10995,7 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
         }
         sources->push_back(std::move(input));
     }
-    if (dynamic_cast<const GroupInput*>(_imp->effect.get())) {
+    if (actsAsGroupInput(_imp->effect.get())) {
         NodeGroup* isGroup = dynamic_cast<NodeGroup*>(getGroup().get());
         NodePtr container = isGroup ? isGroup->getNode() : NodePtr();
         if (container) {

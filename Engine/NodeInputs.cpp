@@ -185,8 +185,7 @@ applyNodeRedirectionsUpstream(const NodePtr& node,
         return applyNodeRedirectionsUpstream(isPrecomp->getOutputNode(), useGuiInput);
     }
 
-    GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
-    if (isInput) {
+    if (actsAsGroupInput(node->getEffectInstance().get())) {
         //The node is a group input,  jump to the corresponding input of the group
         NodeCollectionPtr collection = node->getGroup();
         assert(collection);
@@ -718,6 +717,37 @@ Node::initializeInputs()
     Q_EMIT inputsInitialized();
 } // Node::initializeInputs
 
+void
+Node::reorderInputSlots(const std::vector<int>& sourceSlots)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    {
+        QMutexLocker l(&_imp->inputsMutex);
+        const InputsV oldInputs = _imp->inputs;
+        const InputsV oldGuiInputs = _imp->guiInputs;
+        const std::vector<bool> oldVisibility = _imp->inputsVisibility;
+        const int newCount = (int)sourceSlots.size();
+        _imp->inputs.assign(newCount, NodeWPtr());
+        _imp->guiInputs.assign(newCount, NodeWPtr());
+        _imp->inputsVisibility.assign(newCount, true);
+        for (int i = 0; i < newCount; ++i) {
+            const int source = sourceSlots[i];
+            if (source < 0) {
+                continue;
+            }
+            if (source < (int)oldInputs.size()) {
+                _imp->inputs[i] = oldInputs[source];
+            }
+            if (source < (int)oldGuiInputs.size()) {
+                _imp->guiInputs[i] = oldGuiInputs[source];
+            }
+            if (source < (int)oldVisibility.size()) {
+                _imp->inputsVisibility[i] = oldVisibility[source];
+            }
+        }
+    }
+    markHashDirty();
+}
 
 bool
 Node::isInputConnected(int inputNb) const
@@ -2042,7 +2072,7 @@ Node::getPreferredInputForConnection(const std::optional<DataKindEnum>& upstream
 NodePtr
 Node::getPreferredInputNode() const
 {
-    GroupInput* isInput = dynamic_cast<GroupInput*>( _imp->effect.get() );
+    const bool isInput = actsAsGroupInput(_imp->effect.get());
     PrecompNode* isPrecomp = dynamic_cast<PrecompNode*>( _imp->effect.get() );
 
     if (isInput) {

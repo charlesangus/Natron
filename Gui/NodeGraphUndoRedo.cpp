@@ -2470,7 +2470,7 @@ InlineGroupCommand::InlineGroupCommand(NodeGraph* graph,
 
         std::list<NodeGuiPtr> nodesToCopy;
         for (NodesList::iterator it2 = nodes.begin(); it2 != nodes.end(); ++it2) {
-            GroupInput* inp = dynamic_cast<GroupInput*>( (*it2)->getEffectInstance().get() );
+            const bool inp = actsAsGroupInput((*it2)->getEffectInstance().get());
             GroupOutput* output = dynamic_cast<GroupOutput*>( (*it2)->getEffectInstance().get() );
             if ( !inp && !output && !(*it2)->getParentMultiInstance() ) {
                 NodeGuiIPtr gui_i = (*it2)->getNodeGui();

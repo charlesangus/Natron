@@ -1889,6 +1889,15 @@ public:
     void initializeInputs();
 
     /**
+     * @brief Rearranges the connected inputs: slot i takes what slot sourceSlots[i] held, and is
+     * left empty for an index of -1 or out of range. The number of slots becomes
+     * sourceSlots.size(). A group calls it when its input connectors are inserted, removed or
+     * reordered, so each connection stays with the connector it was made to. The caller calls
+     * initializeInputs() afterwards. Main thread only.
+     **/
+    void reorderInputSlots(const std::vector<int>& sourceSlots);
+
+    /**
      * @brief Forwarded to the live effect instance
      **/
     void initializeKnobs(bool loadingSerialization);

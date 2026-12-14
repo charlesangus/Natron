@@ -31,6 +31,7 @@
 #include "Engine/Nodes/Test/OverlayTestNode.h"
 #include "Engine/Nodes/Test/PortTestNode.h"
 #include "GeoRenderTestEffect.h"
+#include "GroupConnectorTestEffect.h"
 #include "IdentityHopTestEffect.h"
 #include "InputChangedFetchTestEffect.h"
 #include "MultiplanarTestEffect.h"
@@ -157,6 +158,14 @@ registerGraphScalingTestPlugins()
     // Registered so GraphScaling_Test.cpp can pull an input from inside onInputChanged, which no
     // shipped native node does.
     registerTestBuiltInPlugin<InputChangedFetchTestEffect>();
+}
+
+void
+registerGroupConnectorTestPlugins()
+{
+    // A group input connector other than the stock Input, so Engine/NodeGroupConnector_Test.cpp
+    // can check that groups treat any connector the way they treat the stock one.
+    registerTestBuiltInPlugin<GroupConnectorTestEffect>();
 }
 
 void
@@ -354,6 +363,7 @@ GTEST_API_ int main(int argc, char **argv)
     registerSceneTestPlugins();
     registerMultiplanarTestPlugins();
     registerGraphScalingTestPlugins();
+    registerGroupConnectorTestPlugins();
     registerRenderSchedulerTestPlugins();
     registerIdentityHopTestPlugins();
     registerFrameGraphBuildTestPlugins();

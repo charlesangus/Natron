@@ -48,7 +48,6 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/Curve.h"
 #include "Engine/GraphEditRecorder.h"
-#include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
 #include "Engine/Image.h"
 #include "Engine/KnobChannelSelect.h"
@@ -81,6 +80,29 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 std::atomic<U64> gNodeNameScans { 0 };
+
+int
+groupInputOrderOf(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+
+    return effect ? effect->getGroupInputOrder() : -1;
+}
+
+// A connector without a key comes after every keyed one.
+bool
+groupInputOrderLess(int a,
+                    int b)
+{
+    if (a < 0) {
+        return false;
+    }
+    if (b < 0) {
+        return true;
+    }
+
+    return a < b;
+}
 
 enum NodeNameKindEnum {
     eNodeNameKindScriptName = 0,
@@ -1501,21 +1523,9 @@ NodeGroup::isInputOptional(int inputNb) const
     if (!effect) {
         return false;
     }
-    GroupInput* input = dynamic_cast<GroupInput*>( effect.get() );
+    assert(actsAsGroupInput(effect.get()));
 
-    assert(input);
-    if (!input) {
-        return false;
-    }
-    KnobIPtr knob = input->getKnobByName(kNatronGroupInputIsOptionalParamName);
-    assert(knob);
-    if (!knob) {
-        return false;
-    }
-    KnobBool* isBool = dynamic_cast<KnobBool*>( knob.get() );
-    assert(isBool);
-
-    return isBool ? isBool->getValue() : false;
+    return actsAsGroupInput(effect.get()) && effect->isGroupInputOptional();
 }
 
 bool
@@ -1545,20 +1555,9 @@ NodeGroup::isInputMask(int inputNb) const
             return false;
         }
     }
-    GroupInput* input = dynamic_cast<GroupInput*>( n->getEffectInstance().get() );
+    EffectInstancePtr effect = n->getEffectInstance();
 
-    if (!input) {
-        return false;
-    }
-    KnobIPtr knob = input->getKnobByName(kNatronGroupInputIsMaskParamName);
-    assert(knob);
-    if (!knob) {
-        return false;
-    }
-    KnobBool* isBool = dynamic_cast<KnobBool*>( knob.get() );
-    assert(isBool);
-
-    return isBool ? isBool->getValue() : false;
+    return actsAsGroupInput(effect.get()) && effect->isGroupInputMask();
 }
 
 void
@@ -1597,8 +1596,7 @@ NodeGroup::notifyNodeDeactivated(const NodePtr& node)
 
     {
         QMutexLocker k(&_imp->nodesLock);
-        GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
-        if (isInput) {
+        if (actsAsGroupInput(node->getEffectInstance().get())) {
             bool found = false;
             for (U32 i = 0; i < _imp->inputs.size(); ++i) {
                 NodePtr input = _imp->inputs[i].lock();
@@ -1607,8 +1605,14 @@ NodeGroup::notifyNodeDeactivated(const NodePtr& node)
 
                     thisNode->disconnectInput(i);
 
-
+                    std::vector<int> sourceSlots;
+                    for (U32 j = 0; j < _imp->inputs.size(); ++j) {
+                        if (j != i) {
+                            sourceSlots.push_back((int)j);
+                        }
+                    }
                     _imp->inputs.erase(_imp->inputs.begin() + i);
+                    thisNode->reorderInputSlots(sourceSlots);
                     thisNode->initializeInputs();
                     found = true;
                     break;
@@ -1658,13 +1662,32 @@ NodeGroup::notifyNodeActivated(const NodePtr& node)
     }
 
     NodePtr thisNode = getNode();
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const bool isInput = actsAsGroupInput(effect.get());
 
+    if (isInput) {
+        assignGroupInputOrder(node);
+    }
     {
         QMutexLocker k(&_imp->nodesLock);
-        GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
         if (isInput) {
-            _imp->inputs.push_back(node);
-            _imp->guiInputs.push_back(node);
+            const int order = effect->getGroupInputOrder();
+            std::size_t position = _imp->inputs.size();
+            for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
+                if (groupInputOrderLess(order, groupInputOrderOf(_imp->inputs[i].lock()))) {
+                    position = i;
+                    break;
+                }
+            }
+            if (position < _imp->inputs.size()) {
+                std::vector<int> sourceSlots;
+                for (std::size_t i = 0; i <= _imp->inputs.size(); ++i) {
+                    sourceSlots.push_back((i < position) ? (int)i : ((i == position) ? -1 : (int)i - 1));
+                }
+                thisNode->reorderInputSlots(sourceSlots);
+            }
+            _imp->inputs.insert(_imp->inputs.begin() + position, node);
+            _imp->guiInputs = _imp->inputs;
             thisNode->initializeInputs();
         }
         GroupOutput* isOutput = dynamic_cast<GroupOutput*>( node->getEffectInstance().get() );
@@ -1703,11 +1726,85 @@ NodeGroup::notifyInputMaskStateChanged(const NodePtr& /*node*/)
 }
 
 void
+NodeGroup::assignGroupInputOrder(const NodePtr& node)
+{
+    const EffectInstancePtr effect = node->getEffectInstance();
+    const int order = effect->getGroupInputOrder();
+    int highest = -1;
+    bool taken = false;
+    {
+        QMutexLocker k(&_imp->nodesLock);
+        for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
+            const NodePtr input = _imp->inputs[i].lock();
+            if (!input || (input == node)) {
+                continue;
+            }
+            const int other = groupInputOrderOf(input);
+            highest = std::max(highest, other);
+            taken = taken || ((order >= 0) && (other == order));
+        }
+    }
+    if ((order < 0) || taken) {
+        effect->setGroupInputOrder(highest + 1);
+    }
+}
+
+void
+NodeGroup::notifyInputOrderChanged(const NodePtr& node)
+{
+    NodePtr thisNode = getNode();
+
+    {
+        QMutexLocker k(&_imp->nodesLock);
+        std::vector<int> sourceSlots;
+        bool tracked = false;
+        for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
+            sourceSlots.push_back((int)i);
+            tracked = tracked || (_imp->inputs[i].lock() == node);
+        }
+        if (!tracked) {
+            return;
+        }
+        std::vector<int> orders;
+        for (std::size_t i = 0; i < _imp->inputs.size(); ++i) {
+            orders.push_back(groupInputOrderOf(_imp->inputs[i].lock()));
+        }
+        std::stable_sort(sourceSlots.begin(), sourceSlots.end(), [&orders](int a, int b) {
+            return groupInputOrderLess(orders[a], orders[b]);
+        });
+        bool moved = false;
+        for (std::size_t i = 0; i < sourceSlots.size(); ++i) {
+            moved = moved || (sourceSlots[i] != (int)i);
+        }
+        if (!moved) {
+            return;
+        }
+        std::vector<NodeWPtr> reordered;
+        for (std::size_t i = 0; i < sourceSlots.size(); ++i) {
+            reordered.push_back(_imp->inputs[sourceSlots[i]]);
+        }
+        _imp->inputs = reordered;
+        _imp->guiInputs = reordered;
+        thisNode->reorderInputSlots(sourceSlots);
+        thisNode->initializeInputs();
+    }
+    LoopEnd::onGraphChanged();
+    const NodesWList& outputs = thisNode->getOutputs();
+    for (NodesWList::const_iterator it = outputs.begin(); it != outputs.end(); ++it) {
+        NodePtr output = it->lock();
+        if (!output) {
+            continue;
+        }
+        int idx = output->getInputIndex(thisNode.get());
+        assert(idx != -1);
+        output->onInputChanged(idx);
+    }
+}
+
+void
 NodeGroup::notifyNodeNameChanged(const NodePtr& node)
 {
-    GroupInput* isInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
-
-    if (isInput) {
+    if (actsAsGroupInput(node->getEffectInstance().get())) {
         getNode()->initializeInputs();
     }
     // A group with a result of its own may name what it produces after the nodes inside.

@@ -48,6 +48,7 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kNatronGroupInputIsMaskParamName "isMask"
 #define kNatronGroupInputIsOptionalParamName "optional"
+#define kNatronGroupInputOrderParamName "inputOrder"
 
 NATRON_NAMESPACE_ENTER
 
@@ -315,6 +316,11 @@ public:
      **/
     virtual void notifyInputMaskStateChanged(const NodePtr& /*node*/) {}
 
+    /**
+     * @brief Called when the order key (EffectInstance::getGroupInputOrder()) of a group input
+     * connector of the collection changed.
+     **/
+    virtual void notifyInputOrderChanged(const NodePtr& /*node*/) { }
 
     /**
      * @brief Callback called when a node of the collection is being activated
@@ -415,6 +421,7 @@ public:
     virtual void notifyNodeActivated(const NodePtr& node) OVERRIDE FINAL;
     virtual void notifyInputOptionalStateChanged(const NodePtr& node) OVERRIDE FINAL;
     virtual void notifyInputMaskStateChanged(const NodePtr& node) OVERRIDE FINAL;
+    virtual void notifyInputOrderChanged(const NodePtr& node) OVERRIDE FINAL;
     virtual void notifyNodeNameChanged(const NodePtr& node) OVERRIDE FINAL;
     virtual LayerKnobSpec getLayerKnobSpec() const OVERRIDE WARN_UNUSED_RETURN { return LayerKnobSpec(); }
 
@@ -492,6 +499,10 @@ protected:
     virtual void initializeKnobs() OVERRIDE;
 
 private:
+    // Gives node an order key past the group's other inputs when it has none or another input
+    // already holds its key.
+    void assignGroupInputOrder(const NodePtr& node);
+
     virtual bool knobChanged(KnobI * k, ValueChangedReasonEnum reason,
                              ViewSpec /*view*/,
                              double /*time*/,

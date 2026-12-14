@@ -1303,7 +1303,7 @@ NodeGui::createGui()
 
     onAvailableViewsChanged();
 
-    GroupInput* isGroupInput = dynamic_cast<GroupInput*>( node->getEffectInstance().get() );
+    const bool isGroupInput = actsAsGroupInput(node->getEffectInstance().get());
     GroupOutput* isGroupOutput = dynamic_cast<GroupOutput*>( node->getEffectInstance().get() );
 
     if (!isGroupInput && !isGroupOutput) {

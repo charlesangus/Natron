@@ -199,6 +199,12 @@ public:
     /** @brief Never 0. */
     U64 contentHash() const;
 
+    /**
+     * @brief Whether every column holds exactly the same references, element for element, unlike
+     * contentHash() equality which can collide. Shared pages compare without reading them.
+     **/
+    bool sameLayout(const GeoTopology& other) const;
+
     std::size_t getSizeInBytes() const;
 
 private:

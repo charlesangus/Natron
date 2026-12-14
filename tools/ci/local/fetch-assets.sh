@@ -1075,4 +1075,3 @@ if ! "${VERIFY_LOADER_BIN}" "${IO_OFX}"; then
 fi
 
 echo "== fetch-assets.sh: all assets present =="
-

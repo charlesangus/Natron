@@ -116,3 +116,7 @@ WarpChainAbortLatencyTest failed once and passed on ctest retry in M547 - Pyro L
 
 ### 2026-12-14T13:30 — change-request — refs: M835
 USDRenderMoonRayDeepTest failed once and passed on ctest retry in M548 - Pyro Quick Setups And Checkpoints gate g2 (release, shard 1, run 49291897870, branch milestone/m548-pyro-quick-setups-and-checkpoints at ed424e6d83). Same MoonRay deep test already filed from M859 - MaterialX Translation Cost (debug, failed both attempts there); add this occurrence to M835 - Gate Flakes And Weak Checks.
+
+### 2026-12-14T19:30:00Z — info
+- refs: none
+- Flake: `RenderIsolation` failed once and passed on ctest retry in M776 - Asset Cache Resilience gate run B (remote fast, shard 2, run 49316535667, milestone/m776-asset-cache-resilience at f8ca556563). The change under test only touches asset caching, so it is unrelated.

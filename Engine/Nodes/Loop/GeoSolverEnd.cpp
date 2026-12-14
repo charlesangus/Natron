@@ -28,7 +28,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <set>
 #include <utility>
 
 #include <QtCore/QCoreApplication>
@@ -398,34 +397,6 @@ GeoSolverEnd::getKeptFrames() const
     }
 
     return _simCache->frames(series);
-}
-
-std::vector<std::shared_ptr<GeoSolverEnd>>
-GeoSolverEnd::upstreamOf(const NodePtr& node)
-{
-    std::vector<std::shared_ptr<GeoSolverEnd>> solvers;
-    std::set<Node*> visited;
-    std::vector<NodePtr> stack;
-
-    if (node) {
-        stack.push_back(node);
-    }
-    while (!stack.empty()) {
-        const NodePtr current = stack.back();
-        stack.pop_back();
-        if (!current || !visited.insert(current.get()).second) {
-            continue;
-        }
-        const std::shared_ptr<GeoSolverEnd> solver = std::dynamic_pointer_cast<GeoSolverEnd>(current->getEffectInstance());
-        if (solver) {
-            solvers.push_back(solver);
-        }
-        for (int i = 0; i < current->getNInputs(); ++i) {
-            stack.push_back(current->getInput(i));
-        }
-    }
-
-    return solvers;
 }
 
 bool

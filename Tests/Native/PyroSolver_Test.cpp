@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -581,6 +582,44 @@ TEST_F(PyroSolverTest, CachedFrameRunsNoStep)
     EXPECT_EQ(20u, pyro->getSolvedFrameCount());
 }
 
+TEST_F(PyroSolverTest, KeptFramesAndTheOutputAreReadFromTheCache)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    EXPECT_TRUE(pyro->getKeptFrames().empty());
+    EXPECT_FALSE(pyro->outputKeptFrame(1));
+
+    for (int frame = 1; frame <= 6; ++frame) {
+        (void)solvedAt(node, frame, 0.2);
+    }
+    const std::map<int, bool> kept = pyro->getKeptFrames();
+    ASSERT_EQ(6u, kept.size());
+    for (int frame = 1; frame <= 6; ++frame) {
+        EXPECT_EQ(1u, kept.count(frame)) << frame;
+    }
+    EXPECT_FALSE(pyro->outputKeptFrame(6));
+
+    // Whether the engine's geometry cache or the solver answers, frame 3 is one kept.
+    (void)solvedAt(node, 3., 0.2);
+    EXPECT_TRUE(pyro->outputKeptFrame(3));
+    EXPECT_EQ(6u, pyro->getSolvedFrameCount());
+
+    setDouble(node, kPyroSolverParamTimeScale, 0.5);
+    (void)node->getHashValue();
+    EXPECT_TRUE(pyro->getKeptFrames().empty());
+    (void)solvedAt(node, 2., 0.2);
+    const std::map<int, bool> edited = pyro->getKeptFrames();
+    EXPECT_EQ(2u, edited.size());
+    EXPECT_EQ(0u, edited.count(3));
+    EXPECT_FALSE(pyro->outputKeptFrame(2));
+
+    pyro->resetSimulation();
+    (void)solvedAt(node, 1., 0.2);
+    EXPECT_EQ(1u, pyro->getKeptFrames().size());
+}
+
 TEST_F(PyroSolverTest, EditResetsTheSimulation)
 {
     NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
@@ -798,6 +837,40 @@ TEST_F(PyroSolverTest, AnInputThatAbortsOrFailsKeepsTheSolvedState)
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, (double)frame, &detail, &error)) << error;
         EXPECT_EQ(solved + 1, pyro->getSolvedFrameCount());
     }
+}
+
+TEST_F(PyroSolverTest, AResetDuringAFrameKeepsNoFrameOfTheOldSeries)
+{
+    const TriangleInputScope restore;
+    NodePtr input = add(kTestPluginIDGeoRenderTriangle);
+    ASSERT_TRUE(input != NULL);
+    NodePtr node = solverOn(input, 0.2);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+
+    // The input is read during each frame's solve, after the walk's last check for an edit and
+    // before the frame is kept. A render that cannot abort never runs that check at all.
+    bool resetDuringFrame = false;
+    geoRenderTestTriangleHook() = [&]() {
+        if (!resetDuringFrame && (pyro->getSolvedFrameCount() == 2)) {
+            resetDuringFrame = true;
+            pyro->resetSimulation();
+        }
+    };
+    GeoDetailConstPtr detail;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(node, 6., &detail, &error, AbortableRenderInfo::create(false, 0)));
+    geoRenderTestTriangleHook() = std::function<void()>();
+    ASSERT_TRUE(resetDuringFrame);
+
+    EXPECT_TRUE(pyro->getKeptFrames().empty());
+    EXPECT_EQ(0u, pyro->getSimCache().ramFrameCount() + pyro->getSimCache().spilledFrameCount());
+    int resident = 0;
+    EXPECT_FALSE(pyro->getResidentFrame(&resident)) << resident;
+
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    EXPECT_EQ(2u, pyro->getKeptFrames().size());
 }
 
 TEST_F(PyroSolverTest, AnAbortAfterAnEditKeepsNoStaleState)

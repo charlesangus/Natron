@@ -43,6 +43,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Nodes/Loop/GeoSolverWalk.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
@@ -81,7 +82,8 @@ NATRON_NAMESPACE_ENTER
  **/
 class GeoSolverEnd
     : public NativeEffectBase,
-      public LoopBlockEnd {
+      public LoopBlockEnd,
+      public GeoSolverCache {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Source", .kind = eDataKindGeometry, .optional = false },
@@ -158,16 +160,13 @@ public:
      * @brief The frames kept of the series last rendered, true for those in RAM, false for those
      * spilled to disk.
      **/
-    std::map<int, bool> getKeptFrames() const WARN_UNUSED_RETURN;
-
-    /** @brief The GeoSolverEnds node reads, itself included, through every input. */
-    static std::vector<std::shared_ptr<GeoSolverEnd>> upstreamOf(const NodePtr& node) WARN_UNUSED_RETURN;
+    virtual std::map<int, bool> getKeptFrames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether frame, shown now, is one solved before rather than by the render that
      * output it: output from the frames kept, or kept and output again from elsewhere.
      **/
-    bool outputKeptFrame(int frame) const WARN_UNUSED_RETURN;
+    virtual bool outputKeptFrame(int frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual std::string getBlockLoopName() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::vector<NodePtr> getBlockBegins() const OVERRIDE FINAL WARN_UNUSED_RETURN;

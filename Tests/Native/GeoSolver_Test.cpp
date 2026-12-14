@@ -65,6 +65,7 @@
 #include "Engine/Nodes/Loop/GeoForEachEnd.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
@@ -795,6 +796,30 @@ TEST_F(GeoSolverTest, TheKeptFramesAreThoseOfTheSeriesLastRendered)
     EXPECT_TRUE(solver(sim)->outputKeptFrame(3));
     solver(sim)->resetSimulation();
     EXPECT_TRUE(solver(sim)->getKeptFrames().empty());
+}
+
+TEST_F(GeoSolverTest, TheCacheWalkFindsASolverThroughIntermediateNodesAndABranch)
+{
+    NodePtr sim = risingSolver(1.);
+    NodePtr first = transform(sim);
+    NodePtr second = transform(first);
+    ASSERT_TRUE(second != NULL);
+
+    const std::vector<std::shared_ptr<GeoSolverCache>> chain = GeoSolverCache::upstreamOf(second);
+    ASSERT_EQ(1u, chain.size());
+    EXPECT_TRUE(chain[0] == solver(sim));
+
+    // The solver sits behind the second input only.
+    NodePtr plain = transform(_cube);
+    NodePtr joined = wrangle(plain, "@P.y += 1;");
+    ASSERT_TRUE(joined != NULL);
+    connectNodes(second, joined, 1, true);
+    const std::vector<std::shared_ptr<GeoSolverCache>> branch = GeoSolverCache::upstreamOf(joined);
+    ASSERT_EQ(1u, branch.size());
+    EXPECT_TRUE(branch[0] == solver(sim));
+
+    EXPECT_TRUE(GeoSolverCache::upstreamOf(plain).empty());
+    EXPECT_TRUE(GeoSolverCache::upstreamOf(NodePtr()).empty());
 }
 
 TEST_F(GeoSolverTest, AnEarlierFrameAfterALaterOneIsNotSolvedAgain)

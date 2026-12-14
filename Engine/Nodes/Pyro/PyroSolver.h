@@ -49,6 +49,7 @@
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
+#include "Engine/Nodes/Loop/GeoSolverCache.h"
 #include "Engine/Nodes/Loop/GeoSolverWalk.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -320,7 +321,8 @@ struct PyroExportField {
  * field, on the GPU when it solved there, so playing forward solves only the next frame.
  **/
 class PyroSolver
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public GeoSolverCache {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Volumes For Sourcing", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false, .time = InputTime::Any },
@@ -426,6 +428,19 @@ public:
     std::uint64_t getGpuSolvedFrameCount() const WARN_UNUSED_RETURN;
 
     const GeoSimCache& getSimCache() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The frames kept of the series last rendered, true for those in RAM, false for those
+     * spilled to disk.
+     **/
+    virtual std::map<int, bool> getKeptFrames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether frame, shown now, is one solved before rather than by the render that
+     * output it: output from the frames kept or the resident state, or kept and output again
+     * from elsewhere.
+     **/
+    virtual bool outputKeptFrame(int frame) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /** @brief The frame of the solved state held in memory to go on from, false when none is. */
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
@@ -806,6 +821,32 @@ private:
 
     std::unique_ptr<GeoSimCache> _simCache;
 
+    /**
+     * @brief Inserts solved into the cache, when given, and records frame of series as the one
+     * output; false, doing neither, when an edit or a reset since resetGeneration was read left
+     * series stale.
+     **/
+    bool commitOutput(const GeoSimSeries& series,
+                      std::uint64_t resetGeneration,
+                      int frame,
+                      bool kept,
+                      const GeoDetailConstPtr& solved = GeoDetailConstPtr(),
+                      bool retainOnlySolved = false);
+
+    // Held across invalidating the cache and committing to it, so a solve that finishes during an
+    // edit or a reset either has its frame removed by it or sees its series stale and commits none.
+    std::mutex _commitMutex;
+    // The simulation hash before the last reset: no later hash equals it, but until the hash is next
+    // computed it is still the one reported.
+    U64 _resetFromHash = 0;
+    bool _resetFromHashKnown = false;
+
+    mutable std::mutex _outputMutex;
+    GeoSimSeries _outputSeries;
+    int _outputFrame = 0;
+    bool _outputKept = false;
+    bool _hasOutput = false;
+
     // The cancel flag of the range job running for each Compute Range button; main thread only.
     std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _rangeJobs;
 
@@ -813,7 +854,8 @@ private:
     // primitives back, and the GPU buffers holding it, live here.
     mutable std::mutex _residentMutex;
     std::unique_ptr<Resident> _resident;
-    // The node's hash as last reported, against which a walk's state is kept or dropped.
+    // The simulation hash as of the node hash last reported, against which a walk's state is kept
+    // or dropped; Look and post-process knobs leave it unchanged.
     U64 _nodeHash = 0;
     bool _nodeHashKnown = false;
 

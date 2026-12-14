@@ -119,3 +119,5 @@ Design basis: shading (ShadeHit/ShadeSurface/ResolveHits) is shared CPU/SPIR-V (
 - 2026-12-09 — (user suggestion) The 3D side of ParticleRender may become redundant; decide after M852.
 - 2026-12-09 — Additive points use displayColor × displayOpacity, unlit (matches ParticleRender; ignores bound materials). Confirm at UAT.
 - 2026-12-13 — Task checkboxes caught up after the fact: every task landed in the phase commits ae5b4185df..74dc20013a on m852-utility-renderer-points (PR #654); the per-task plan commits were missed.
+- 2026-12-13 — Discs ignore their own point for rays spawned from it (CPU and GPU), instead of Embree's old "ray starts within the radius" rejection, which hid discs from a camera inside their radius. (PM call on the fixer's options.)
+- 2026-12-13 — The GUI script's Raster section skips on runners without a usable GPU, like the other Raster GUI scripts; Raster coverage stays in ctest on lavapipe. (PM call.)

@@ -390,6 +390,17 @@ TEST(MtlxDocumentBuilder, SharesTheLibraryFromVersion138)
     for (const char* version : { "1.38", "1.39" }) {
         SCOPED_TRACE(version);
         HdMaterialNetwork2 network = withVersion(texturedNetwork(), version);
+        // hdMtlx writes both the value and the connection of a connected input, which never validates.
+        network.nodes[SdfPath("/Mat/Surface")].parameters.erase(TfToken("base_color"));
+
+        HdMaterialNetwork2 hdMtlxCopy = network;
+        HdMaterialNetwork2Interface hdMtlxNetwork(SdfPath("/Mat"), &hdMtlxCopy);
+        const TfToken hdMtlxShader = shaderOf(hdMtlxNetwork, TfToken("surface"));
+        const mx::DocumentPtr expected = HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
+            &hdMtlxNetwork, hdMtlxShader, hdMtlxNetwork.GetNodeInputConnectionNames(hdMtlxShader), library.document());
+        ASSERT_TRUE(expected != nullptr);
+        EXPECT_TRUE(expected->validate());
+
         HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
         const TfToken shader = shaderOf(networkInterface, TfToken("surface"));
         const mx::DocumentPtr built

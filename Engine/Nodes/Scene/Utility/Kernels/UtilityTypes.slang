@@ -1,7 +1,9 @@
 module UtilityTypes;
 
-// A batch of N rays is one float buffer holding nine arrays of N values, in this order. Tracer::RayBatch
-// addresses the same memory. A ray's time runs from 0 at the shutter's opening to 1 at its closing.
+// A batch of N rays is one float buffer holding kRayArrays arrays of N values, in this order. Tracer::RayBatch
+// addresses the same memory. A ray's time runs from 0 at the shutter's opening to 1 at its closing. A ray
+// leaving a hit carries the hit's instance and primitive, as packRayFrom() stores them, so that the point it
+// leaves does not stop it: a disc turns to face every ray's origin, so it would face its own rays too.
 public static const uint kRayOriginX = 0;
 public static const uint kRayOriginY = 1;
 public static const uint kRayOriginZ = 2;
@@ -11,7 +13,9 @@ public static const uint kRayDirectionZ = 5;
 public static const uint kRayTMin = 6;
 public static const uint kRayTMax = 7;
 public static const uint kRayTime = 8;
-public static const uint kRayArrays = 9;
+public static const uint kRayFromInstance = 9;
+public static const uint kRayFromPrimitive = 10;
+public static const uint kRayArrays = 11;
 
 // Hits are two buffers of three arrays of N values each, as Tracer::HitBatch addresses them.
 public static const uint kHitT = 0;
@@ -23,6 +27,17 @@ public static const uint kHitInstance = 1;
 public static const uint kHitPrimitive = 2;
 
 public static const uint kNoHit = 0xffffffffu;
+
+// An id one up, so that kNoHit is stored as zero and a zeroed array leaves its rays from nowhere.
+public float packRayFrom(uint id)
+{
+    return asfloat(id + 1);
+}
+
+public uint unpackRayFrom(float stored)
+{
+    return asuint(stored) - 1;
+}
 
 // A table read through its address rather than a descriptor, which the storage buffer range would bound: a
 // scene's points or triangles alone can run past it. The address is two words, low first, because the 64-bit

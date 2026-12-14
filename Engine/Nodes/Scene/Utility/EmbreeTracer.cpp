@@ -63,10 +63,19 @@ const std::size_t kPointsPerCopy = std::size_t(1) << 18;
 // Embree reads a float3 vertex with a 16-byte load, so the last one needs a float past it.
 const std::size_t kVertexPadding = 16;
 
-// The context of a filtered occlusion query; Embree hands the filter the first member.
-struct OcclusionContext {
+// The context of every query. Embree hands a user geometry's callbacks the context but not the query's own
+// filter, so the disc callbacks find the filter here; Embree hands a filter the first member. A ray's id is its
+// lane, and start + lane its index in rays.
+struct QueryContext {
     RTCRayQueryContext context;
-    std::size_t start;
+    RTCFilterFunctionN filter = nullptr;
+    const Tracer::RayBatch* rays = nullptr;
+    std::size_t start = 0;
+};
+
+// The context of a filtered occlusion query.
+struct OcclusionContext {
+    QueryContext query;
     const OcclusionFilter* filter;
 };
 
@@ -80,7 +89,7 @@ filterOccluders(const RTCFilterFunctionNArguments* args)
             continue;
         }
 
-        const std::size_t ray = context->start + RTCRayN_id(args->ray, args->N, i);
+        const std::size_t ray = context->query.start + RTCRayN_id(args->ray, args->N, i);
         const unsigned int instance = RTCHitN_instID(args->hit, args->N, i, 0);
 
         if (instance != RTC_INVALID_GEOMETRY_ID && !context->filter->blocks(ray, instance)) {
@@ -311,6 +320,25 @@ discAt(const DiscChunk& chunk,
     return chunk.steps[span][point] * (1.f - fraction) + chunk.steps[span + 1][point] * fraction;
 }
 
+// Whether the ray leaves this very disc, which, facing the ray's origin as every disc does, would stop it.
+bool
+leavesDisc(const QueryContext& query,
+           unsigned int chunk,
+           unsigned int point,
+           RTCRayN* rays,
+           unsigned int N,
+           unsigned int lane)
+{
+    if (!query.rays) {
+        return false;
+    }
+
+    const std::size_t ray = query.start + RTCRayN_id(rays, N, lane);
+    const std::uint32_t primitive = static_cast<std::uint32_t>(chunk * kTrianglesPerChunk + point);
+
+    return query.rays->from(query.rays->fromInstance, ray) == query.context.instID[0] && query.rays->from(query.rays->fromPrimitive, ray) == primitive;
+}
+
 // Embree's own ray-facing disc rejects every ray starting within the point's radius of its centre, so the near
 // plane cut a camera-facing disc that the GPU draws. This matches hitPoint() in PointHits.slang instead.
 bool
@@ -385,6 +413,7 @@ void
 intersectDiscs(const RTCIntersectFunctionNArguments* args)
 {
     const DiscChunk& chunk = *static_cast<const DiscChunk*>(args->geometryUserPtr);
+    const QueryContext* query = reinterpret_cast<const QueryContext*>(args->context);
     const unsigned int N = args->N;
     RTCRayN* rays = RTCRayHitN_RayN(args->rayhit, N);
     RTCHitN* hits = RTCRayHitN_HitN(args->rayhit, N);
@@ -392,7 +421,7 @@ intersectDiscs(const RTCIntersectFunctionNArguments* args)
     for (unsigned int lane = 0; lane < N; ++lane) {
         float t;
 
-        if (args->valid[lane] == 0 || !hitDisc(chunk, args->primID, rays, N, lane, &t)) {
+        if (args->valid[lane] == 0 || !hitDisc(chunk, args->primID, rays, N, lane, &t) || leavesDisc(*query, args->geomID, args->primID, rays, N, lane)) {
             continue;
         }
 
@@ -407,6 +436,9 @@ intersectDiscs(const RTCIntersectFunctionNArguments* args)
         filter.hit = reinterpret_cast<RTCHitN*>(&one.hit);
         filter.N = 1;
         rtcInvokeIntersectFilterFromGeometry(args, &filter);
+        if (accepted != 0 && query->filter) {
+            query->filter(&filter);
+        }
         if (accepted == 0) {
             continue;
         }
@@ -431,12 +463,13 @@ void
 occludedByDiscs(const RTCOccludedFunctionNArguments* args)
 {
     const DiscChunk& chunk = *static_cast<const DiscChunk*>(args->geometryUserPtr);
+    const QueryContext* query = reinterpret_cast<const QueryContext*>(args->context);
     const unsigned int N = args->N;
 
     for (unsigned int lane = 0; lane < N; ++lane) {
         float t;
 
-        if (args->valid[lane] == 0 || !hitDisc(chunk, args->primID, args->ray, N, lane, &t)) {
+        if (args->valid[lane] == 0 || !hitDisc(chunk, args->primID, args->ray, N, lane, &t) || leavesDisc(*query, args->geomID, args->primID, args->ray, N, lane)) {
             continue;
         }
 
@@ -451,6 +484,9 @@ occludedByDiscs(const RTCOccludedFunctionNArguments* args)
         filter.hit = reinterpret_cast<RTCHitN*>(&one.hit);
         filter.N = 1;
         rtcInvokeOccludedFilterFromGeometry(args, &filter);
+        if (accepted != 0 && query->filter) {
+            query->filter(&filter);
+        }
         if (accepted != 0) {
             RTCRayN_tfar(args->ray, N, lane) = -std::numeric_limits<float>::infinity();
         }
@@ -690,7 +726,7 @@ struct PointCrossing {
 // The context of an accumulatePoints() query. Every hit is rejected so that traversal goes on to the next, and a
 // sphere's far side is then offered too, so a point may be among the crossings more than once.
 struct AccumulateContext {
-    RTCRayQueryContext context;
+    QueryContext query;
     std::vector<PointCrossing>* crossings;
 };
 
@@ -1087,7 +1123,15 @@ EmbreeTracer::intersect(const RayBatch& rays,
             packet.hit.instID[0][i] = RTC_INVALID_GEOMETRY_ID;
         }
         if (imp.instanceScene) {
-            rtcIntersect16(valid, imp.instanceScene, &packet, nullptr);
+            QueryContext context;
+            RTCIntersectArguments arguments;
+
+            rtcInitRayQueryContext(&context.context);
+            context.rays = &rays;
+            context.start = start;
+            rtcInitIntersectArguments(&arguments);
+            arguments.context = &context.context;
+            rtcIntersect16(valid, imp.instanceScene, &packet, &arguments);
         }
         for (std::size_t i = 0; i < count; ++i) {
             const std::size_t ray = start + i;
@@ -1143,16 +1187,26 @@ EmbreeTracer::occluded(const RayBatch& rays,
                 OcclusionContext context;
                 RTCOccludedArguments arguments;
 
-                rtcInitRayQueryContext(&context.context);
-                context.start = start;
+                rtcInitRayQueryContext(&context.query.context);
+                context.query.filter = filterOccluders;
+                context.query.rays = &rays;
+                context.query.start = start;
                 context.filter = filter;
                 rtcInitOccludedArguments(&arguments);
                 arguments.flags = static_cast<RTCRayQueryFlags>(arguments.flags | RTC_RAY_QUERY_FLAG_INVOKE_ARGUMENT_FILTER);
-                arguments.context = &context.context;
+                arguments.context = &context.query.context;
                 arguments.filter = filterOccluders;
                 rtcOccluded16(valid, imp.instanceScene, &packet, &arguments);
             } else {
-                rtcOccluded16(valid, imp.instanceScene, &packet, nullptr);
+                QueryContext context;
+                RTCOccludedArguments arguments;
+
+                rtcInitRayQueryContext(&context.context);
+                context.rays = &rays;
+                context.start = start;
+                rtcInitOccludedArguments(&arguments);
+                arguments.context = &context.context;
+                rtcOccluded16(valid, imp.instanceScene, &packet, &arguments);
             }
         }
         // Embree marks an occluded ray by setting its tfar to negative infinity.
@@ -1203,12 +1257,13 @@ EmbreeTracer::accumulatePoints(const RayBatch& rays,
             packet.hit.primID[i] = RTC_INVALID_GEOMETRY_ID;
             packet.hit.instID[0][i] = RTC_INVALID_GEOMETRY_ID;
         }
-        rtcInitRayQueryContext(&context.context);
+        rtcInitRayQueryContext(&context.query.context);
+        context.query.filter = accumulateHits;
         crossings.clear();
         context.crossings = &crossings;
         rtcInitIntersectArguments(&arguments);
         arguments.flags = static_cast<RTCRayQueryFlags>(arguments.flags | RTC_RAY_QUERY_FLAG_INVOKE_ARGUMENT_FILTER);
-        arguments.context = &context.context;
+        arguments.context = &context.query.context;
         arguments.filter = accumulateHits;
         rtcIntersect16(valid, imp.additiveScene, &packet, &arguments);
         std::sort(crossings.begin(), crossings.end(), [](const PointCrossing& a, const PointCrossing& b) {

@@ -76,6 +76,8 @@ void utilityRasterHits(uint3 id : SV_DispatchThreadID)
     rays[kRayTMin * count + ray] = 0.0;
     rays[kRayTMax * count + ray] = tMax;
     rays[kRayTime * count + ray] = params.time;
+    rays[kRayFromInstance * count + ray] = packRayFrom(kNoHit);
+    rays[kRayFromPrimitive * count + ray] = packRayFrom(kNoHit);
 
     float t = 1.0 / 0.0;
     float2 barycentrics = float2(0.0);

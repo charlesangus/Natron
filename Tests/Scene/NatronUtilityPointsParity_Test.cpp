@@ -158,7 +158,93 @@ protected:
     }
 };
 
+// The four spheres SpheresCoverAndColourAsInCycles compares, with what lies between the points and the widths
+// given by the caller.
+std::string
+sphereStage(const std::string& widths,
+            bool colored)
+{
+    std::string usda = "#usda 1.0\n"
+                       "def Points \"Dots\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+                       "    point3f[] points = [(-16, -16, 0), (16, -16, 0), (-16, 16, 0), (16, 16, 0)]\n";
+
+    usda += "    " + widths + "\n";
+    if (colored) {
+        usda += R"(    color3f[] primvars:displayColor = [(0.8, 0.2, 0.1), (0.1, 0.7, 0.2), (0.2, 0.1, 0.9), (0.5, 0.6, 0.4)] (interpolation = "vertex")
+    rel material:binding = </Emit>
+}
+def Material "Emit" {
+    token outputs:surface.connect = </Emit/Surface.outputs:surface>
+    def Shader "Surface" {
+        uniform token info:id = "UsdPreviewSurface"
+        color3f inputs:diffuseColor = (0, 0, 0)
+        color3f inputs:emissiveColor.connect = </Emit/Color.outputs:result>
+        token outputs:surface
+    }
+    def Shader "Color" {
+        uniform token info:id = "UsdPrimvarReader_float3"
+        string inputs:varname = "displayColor"
+        float3 outputs:result
+    }
+}
+)";
+    } else {
+        usda += "}\n";
+    }
+
+    return usda;
+}
+
+const char* const kSphereWidths = "float[] widths = [20, 16, 12, 8] (interpolation = \"vertex\")";
+
+// Renders usda in Cycles as SpheresCoverAndColourAsInCycles does, then waits for its stage and engine to be gone,
+// so that whatever their teardown trips on fails this case rather than the next render.
+void
+expectCyclesRendersAndReleases(const std::string& usda)
+{
+    const int size = 64;
+    PXR_NS::GfFrustum frustum;
+
+    frustum.SetOrthographic(-32., 32., -32., 32., 1., 100.);
+    frustum.SetPosition(PXR_NS::GfVec3d(0., 0., 50.));
+
+    RenderSettingsMap settings = CyclesTestUtils::fixedSampling(64);
+
+    settings["cycles:background:use_shader"] = PXR_NS::VtValue(false);
+    settings["cycles:background:transparent"] = PXR_NS::VtValue(true);
+
+    const std::vector<float> cycles = renderStage(usda, frustum, size, kRenderDelegateCyclesId, settings);
+
+    EXPECT_TRUE(HydraRender::releaseAllCpuEnginesAndWait(60000));
+    ASSERT_FALSE(cycles.empty());
+    EXPECT_GT(sumOver(cycles, size, 0, 0, size)[3], 0.);
+}
+
 } // anon namespace
+
+TEST_F(NatronUtilityPointsParity, PlainSpheresRenderInCyclesAndReleaseCleanly)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectCyclesRendersAndReleases(sphereStage(kSphereWidths, false));
+}
+
+TEST_F(NatronUtilityPointsParity, ColouredSpheresOfOneWidthRenderInCyclesAndReleaseCleanly)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectCyclesRendersAndReleases(sphereStage("float[] widths = [12] (interpolation = \"constant\")", true));
+}
+
+TEST_F(NatronUtilityPointsParity, TheParityStageRendersInCyclesAndReleasesCleanly)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectCyclesRendersAndReleases(sphereStage(kSphereWidths, true));
+}
 
 // Each renderer gives its own pixel filter to an edge, so spheres are compared over the quarter of the frame each
 // has to itself. They show only what they emit, the same in both whatever lights a renderer adds.

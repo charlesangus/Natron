@@ -564,7 +564,7 @@ enum KernelTableSlot : std::uint32_t {
 };
 
 // kRayArrays in Kernels/UtilityTypes.slang: the float arrays of a ray batch.
-const std::size_t kKernelRayArrays = 9;
+const std::size_t kKernelRayArrays = 11;
 // kNoMotion and kMotionRowsPerStep in Kernels/UtilityTypes.slang.
 const std::uint32_t kKernelNoMotion = 0xffffffffu;
 const std::uint32_t kKernelMotionRowsPerStep = 4;
@@ -675,7 +675,7 @@ const std::uint32_t kKernelPointPixelsHoles = 2;
 
 // What PointPixels reads besides the scene's tables, as WavefrontPointPixels holds it.
 struct KernelPointPixelsBuffers {
-    const float* rays = nullptr; // nine arrays
+    const float* rays = nullptr; // kKernelRayArrays arrays
     float* hitSurface = nullptr; // three arrays
     std::uint32_t* hitIds = nullptr; // three arrays
     const std::uint32_t* candidates = nullptr; // four words each
@@ -691,12 +691,12 @@ struct KernelPointPixelsBuffers {
 
 // The per-batch buffers ResolveHits reads and writes besides the scene's tables, count rays each.
 struct KernelResolveBuffers {
-    const float* rays = nullptr; // nine arrays
+    const float* rays = nullptr; // kKernelRayArrays arrays
     float* hitSurface = nullptr; // three arrays
     std::uint32_t* hitIds = nullptr; // three arrays
     const float* nextHitSurface = nullptr;
     const std::uint32_t* nextHitIds = nullptr;
-    float* retrace = nullptr; // nine arrays
+    float* retrace = nullptr; // kKernelRayArrays arrays
     // Shadow rays only: the verdict, the light of each ray, and its contribution of four floats, which
     // transmissive surfaces dim.
     std::uint32_t* blocked = nullptr;

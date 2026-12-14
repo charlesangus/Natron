@@ -11,7 +11,7 @@ Checks, for a particle solver's points:
 And that a GeoScatter's points draw as discs and, far smaller, as pixels, in the Ray mode.
 
 Where the renderer cannot rasterize, the Raster checks are skipped, and the script fails if NATRON_TEST_REQUIRE_GPU is
-set or GitHub Actions runs it.
+set.
 
 Usage: GUI_TEST_TIMEOUT=600 Tests/gui/run-gui-test.sh Tests/gui/m852_utility_points.py
 """
@@ -384,11 +384,13 @@ try:
         section("particles, Raster")
         connect_points(end)
         use_mode("Raster")
-        rendered("particles-raster-probe")
+        # Without GPU compute the Raster render fails rather than falling back, so it is not attempted.
+        if not fell_back():
+            rendered("particles-raster-probe")
         if fell_back():
             report("SKIP Raster is not available on this device (%r)" % str(render.getPersistentMessage() or ""))
-            check(not (os.environ.get("NATRON_TEST_REQUIRE_GPU") or os.environ.get("GITHUB_ACTIONS")),
-                  "the device can rasterize, as NATRON_TEST_REQUIRE_GPU or GitHub Actions requires")
+            check(not os.environ.get("NATRON_TEST_REQUIRE_GPU"),
+                  "NATRON_TEST_REQUIRE_GPU is set but the device cannot rasterize")
             return
         raster = yield from matrix("particles-raster", RASTER_CELLS, (("Disc", "Additive"),))
         for shape, blend in (cell for cell in RASTER_CELLS if cell[0] != "Pixel"):

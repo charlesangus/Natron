@@ -55,14 +55,14 @@ static const uint kShadeHideDomes = 2;
 [[vk::binding(10, 0)]] StructuredBuffer<uint4> images;
 [[vk::binding(11, 0)]] StructuredBuffer<ProjectionRecord> projections;
 [[vk::binding(12, 0)]] StructuredBuffer<LightRecord> lights;
-// One shadow ray per hit per light of the pass, light-major: nine arrays of lightBatch * count values.
+// One shadow ray per hit per light of the pass, light-major: kRayArrays arrays of lightBatch * count values.
 [[vk::binding(13, 0)]] RWStructuredBuffer<float> shadowRays;
 // What each shadow ray's light adds to its pixel when the ray is not blocked, premultiplied.
 [[vk::binding(14, 0)]] RWStructuredBuffer<float4> shadowContributions;
 [[vk::binding(15, 0)]] RWStructuredBuffer<uint> shadowLights;
 // After the first bounce, what each ray's path carries.
 [[vk::binding(16, 0)]] StructuredBuffer<PathState> paths;
-// Each ray's continuation, count rays in nine arrays with a negative tMax where the path ends, and what
+// Each ray's continuation, count rays in kRayArrays arrays with a negative tMax where the path ends, and what
 // it carries; written only when a bounce follows this one.
 [[vk::binding(17, 0)]] RWStructuredBuffer<float> nextRays;
 [[vk::binding(18, 0)]] RWStructuredBuffer<PathState> nextPaths;
@@ -186,6 +186,8 @@ void writeContinuation(uint index, float3 origin, float3 direction, float tMax, 
     nextRays[kRayTMin * n + index] = 0.0;
     nextRays[kRayTMax * n + index] = tMax;
     nextRays[kRayTime * n + index] = rayTime(index);
+    nextRays[kRayFromInstance * n + index] = packRayFrom(hitIds[kHitInstance * n + index]);
+    nextRays[kRayFromPrimitive * n + index] = packRayFrom(hitIds[kHitPrimitive * n + index]);
     nextPaths[index] = path;
 }
 
@@ -268,6 +270,7 @@ void addColor(uint index, PathState path, float4 value)
 void writeShadowRay(uint slot, uint light, float3 origin, float3 direction, float tMax, float3 contribution, float3 diffuse, PathState path)
 {
     const uint n = params.lighting.y * params.count;
+    const uint hit = slot % params.count;
 
     shadowRays[kRayOriginX * n + slot] = origin.x;
     shadowRays[kRayOriginY * n + slot] = origin.y;
@@ -277,7 +280,9 @@ void writeShadowRay(uint slot, uint light, float3 origin, float3 direction, floa
     shadowRays[kRayDirectionZ * n + slot] = direction.z;
     shadowRays[kRayTMin * n + slot] = 0.0;
     shadowRays[kRayTMax * n + slot] = tMax;
-    shadowRays[kRayTime * n + slot] = rayTime(slot % params.count);
+    shadowRays[kRayTime * n + slot] = rayTime(hit);
+    shadowRays[kRayFromInstance * n + slot] = packRayFrom(hitIds[kHitInstance * params.count + hit]);
+    shadowRays[kRayFromPrimitive * n + slot] = packRayFrom(hitIds[kHitPrimitive * params.count + hit]);
     shadowContributions[slot] = float4(contribution, 0.0);
     shadowLights[slot] = light;
     if (!splitsLighting())

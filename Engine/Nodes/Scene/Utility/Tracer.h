@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <string>
 
@@ -78,7 +79,7 @@ public:
     // What a hit's ids hold when its ray hit nothing.
     static constexpr std::uint32_t kNoHit = 0xffffffffu;
 
-    // Eight arrays of count values. A ray only hits between tMin and tMax, measured along direction.
+    // Arrays of count values. A ray only hits between tMin and tMax, measured along direction.
     struct RayBatch {
         const float* originX = nullptr;
         const float* originY = nullptr;
@@ -90,7 +91,23 @@ public:
         const float* tMax = nullptr;
         // Each ray's time over the shutter, from 0 at its open to 1 at its close; null is its centre.
         const float* time = nullptr;
+        // The instance and primitive of the hit each ray leaves, as packRayFrom() in Kernels/UtilityTypes.slang
+        // stores them; null for rays from no hit. A disc ignores the rays that leave it, as it faces every ray.
+        const float* fromInstance = nullptr;
+        const float* fromPrimitive = nullptr;
         std::size_t count = 0;
+
+        std::uint32_t from(const float* stored,
+                           std::size_t ray) const
+        {
+            std::uint32_t word = 0;
+
+            if (stored) {
+                std::memcpy(&word, stored + ray, sizeof(word));
+            }
+
+            return word - 1u;
+        }
     };
 
     // One value per ray in each array.

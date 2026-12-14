@@ -105,7 +105,7 @@ public:
     virtual Outcome status() const OVERRIDE;
 
     /**
-     * @brief Records a trace of count rays already on the device. rays holds the eight arrays of
+     * @brief Records a trace of count rays already on the device. rays holds the kRayArrays arrays of
      * Kernels/UtilityTypes.slang with count values each; hitValues receives t, u and v and hitIds the
      * geometry, instance and primitive, count values per array. The context keeps the structures alive
      * until it is destroyed; no update() may run before then.

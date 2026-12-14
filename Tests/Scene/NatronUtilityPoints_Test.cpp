@@ -527,13 +527,27 @@ namespace {
 
 constexpr float kTracerTolerance = 1e-4f;
 
-// One ray along -z from z = 5 through (x, y) at a shutter time.
+// One ray along -z from z = 5 through (x, y) at a shutter time, leaving the hit fromInstance and fromPrimitive name.
 struct PointRay {
     float x = 0.f;
     float y = 0.f;
     float tMin = 0.f;
     float time = 0.5f;
+    std::uint32_t fromInstance = Tracer::kNoHit;
+    std::uint32_t fromPrimitive = Tracer::kNoHit;
 };
+
+// As packRayFrom() in Kernels/UtilityTypes.slang stores an id.
+float
+packedRayFrom(std::uint32_t id)
+{
+    const std::uint32_t word = id + 1u;
+    float stored;
+
+    std::memcpy(&stored, &word, sizeof(stored));
+
+    return stored;
+}
 
 struct PointHit {
     float t = 0.f;
@@ -548,13 +562,15 @@ tracePoints(const Tracer& tracer,
     const std::size_t count = rays.size();
     std::vector<float> originX(count), originY(count), originZ(count, 5.f);
     std::vector<float> directionX(count, 0.f), directionY(count, 0.f), directionZ(count, -1.f);
-    std::vector<float> tMin(count), tMax(count, 100.f), time(count);
+    std::vector<float> tMin(count), tMax(count, 100.f), time(count), fromInstance(count), fromPrimitive(count);
 
     for (std::size_t r = 0; r < count; ++r) {
         originX[r] = rays[r].x;
         originY[r] = rays[r].y;
         tMin[r] = rays[r].tMin;
         time[r] = rays[r].time;
+        fromInstance[r] = packedRayFrom(rays[r].fromInstance);
+        fromPrimitive[r] = packedRayFrom(rays[r].fromPrimitive);
     }
 
     Tracer::RayBatch batch;
@@ -568,6 +584,8 @@ tracePoints(const Tracer& tracer,
     batch.tMin = tMin.data();
     batch.tMax = tMax.data();
     batch.time = time.data();
+    batch.fromInstance = fromInstance.data();
+    batch.fromPrimitive = fromPrimitive.data();
     batch.count = count;
 
     std::vector<float> t(count), u(count), v(count);
@@ -709,6 +727,63 @@ TEST(NatronUtilityPointsTracer, ADiscIsHitInItsPlaneFacingTheRay)
 
     EXPECT_TRUE(std::isinf(hits[2].t));
     EXPECT_TRUE(std::isinf(hits[3].t));
+}
+
+TEST(NatronUtilityPointsTracer, ARayLeavingADiscPassesThroughThatDiscAlone)
+{
+    UtilityScene scene;
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/Dots"), 1);
+
+    scene.setPointTopology(id, VtVec3fArray { GfVec3f(0.f), GfVec3f(0.f, 0.f, -2.f) }, UtilityScene::eColorBindingConstant, VtFloatArray { 1.f });
+    scene.setInstances(id, { GfMatrix4d(1.), GfMatrix4d(1.).SetTranslate(GfVec3d(0., 0., -10.)) });
+
+    EmbreeTracer tracer;
+
+    tracer.setPointMode(Tracer::PointShape::Disc, false);
+    ASSERT_TRUE(tracer.update(scene.snapshot(), 1));
+
+    PointRay fromNowhere;
+    PointRay fromFirst;
+    PointRay fromSecond;
+    PointRay fromFirstOfOtherCopy;
+
+    fromFirst.fromInstance = 0;
+    fromFirst.fromPrimitive = 0;
+    fromSecond.fromInstance = 0;
+    fromSecond.fromPrimitive = 1;
+    fromFirstOfOtherCopy.fromInstance = 1;
+    fromFirstOfOtherCopy.fromPrimitive = 0;
+
+    const std::vector<PointHit> hits = tracePoints(tracer, { fromNowhere, fromFirst, fromSecond, fromFirstOfOtherCopy });
+
+    EXPECT_NEAR(5.f, hits[0].t, kTracerTolerance);
+    EXPECT_EQ(0u, hits[0].primitive);
+    EXPECT_NEAR(7.f, hits[1].t, kTracerTolerance);
+    EXPECT_EQ(1u, hits[1].primitive);
+    EXPECT_NEAR(5.f, hits[2].t, kTracerTolerance);
+    EXPECT_EQ(0u, hits[2].primitive);
+    EXPECT_NEAR(5.f, hits[3].t, kTracerTolerance);
+    EXPECT_EQ(0u, hits[3].primitive);
+}
+
+TEST(NatronUtilityPointsTracer, ARayLeavingASphereStillMeetsItsFarSide)
+{
+    UtilityScene scene;
+
+    addUnitPoint(scene);
+
+    EmbreeTracer tracer;
+
+    tracer.setPointMode(Tracer::PointShape::Sphere, false);
+    ASSERT_TRUE(tracer.update(scene.snapshot(), 1));
+
+    PointRay inside;
+
+    inside.tMin = 4.5f;
+    inside.fromInstance = 0;
+    inside.fromPrimitive = 0;
+
+    EXPECT_NEAR(6.f, tracePoints(tracer, { inside })[0].t, kTracerTolerance);
 }
 
 TEST(NatronUtilityPointsTracer, PixelAndAdditivePointsAreNeverIntersected)
@@ -1435,6 +1510,8 @@ TEST(NatronUtilityPointsDeep, TranslucentDiscsAreASampleEach)
 {
     PointsRender render(stackedPointsStage("0.5"));
 
+    // A deep camera ray goes on through a see-through surface as a bounce, which a depth of 0 leaves out.
+    render.setSetting(kUtilitySettingMaxRayDepth, 8);
     render.setAovs({ TfToken("deep") });
     render.render(1.);
 
@@ -1457,6 +1534,7 @@ TEST(NatronUtilityPointsDeep, AnOpaquePointHidesWhatIsBehindIt)
 {
     PointsRender render(stackedPointsStage("1"));
 
+    render.setSetting(kUtilitySettingMaxRayDepth, 8);
     render.setAovs({ TfToken("deep") });
     render.render(1.);
 
@@ -1729,6 +1807,41 @@ TEST(NatronUtilityPointsShadows, OnlyOpaqueDiscsAndSpheresCastThem)
                 }
             }
         }
+    }
+}
+
+namespace {
+
+// Lit from the right and in front. The point on pixel (8, 8) lies in the shadow of the one in front of it on its way
+// to the light, while the one on pixel (3, 8) has nothing between it and the light.
+const char* const kFrontLitPoints = R"(#usda 1.0
+def Points "Dots" {
+    point3f[] points = [(0.5, 0.5, 0), (4.5, 0.5, 4), (-4.5, 0.5, 0)]
+    float[] widths = [2.5] (interpolation = "constant")
+}
+def DistantLight "Sun" {
+    float inputs:angle = 0
+    float inputs:intensity = 3
+    float xformOp:rotateY = 45
+    uniform token[] xformOpOrder = ["xformOp:rotateY"]
+}
+)";
+
+} // anon namespace
+
+TEST(NatronUtilityPointsShadows, APointIsInTheShadowOfOthersButNotItsOwn)
+{
+    PointsRender render(kFrontLitPoints);
+
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+        render.setSetting(kUtilitySettingPointShape, shape);
+        render.render(1.);
+
+        const float lit = render.colorAt(3, 8)[1];
+
+        EXPECT_GT(lit, 0.f);
+        EXPECT_LT(render.colorAt(8, 8)[1], 0.5f * lit);
     }
 }
 
@@ -2232,6 +2345,22 @@ def DistantLight "Sun" {
     const std::vector<PointPixel> additive = expectGpuDrawsAsCpu(render, 1e-3f);
 
     EXPECT_NEAR(additive[lit].color[1], additive[shadowed].color[1], 1e-3f);
+}
+
+GPU_TEST_F(NatronUtilityPointsGpu, APointIsInTheShadowOfOthersButNotItsOwnAsOnTheCpu)
+{
+    PointsRender render(kFrontLitPoints);
+
+    for (const char* shape : { kUtilityPointShapeDisc, kUtilityPointShapeSphere }) {
+        SCOPED_TRACE(shape);
+        render.setSetting(kUtilitySettingPointShape, shape);
+
+        const std::vector<PointPixel> pixels = expectGpuDrawsAsCpu(render, 1e-3f);
+        const float lit = pixels[8 * kSize + 3].color[1];
+
+        EXPECT_GT(lit, 0.f);
+        EXPECT_LT(pixels[8 * kSize + 8].color[1], 0.5f * lit);
+    }
 }
 
 GPU_TEST_F(NatronUtilityPointsRaster, RasterModeDrawsEveryShapeAndBlendAsRayMode)

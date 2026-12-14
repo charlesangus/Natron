@@ -243,10 +243,19 @@ uint pointSegmentAt(float time)
     return span;
 }
 
-// The closest hit within world.TMax on a placement's points at the ray's time.
-bool hitPlacement(PointPlacement placement, RayDesc world, float time, out MoverHit hit)
+// The instance and primitive of the hit a ray leaves, kNoHit for a ray from none.
+uint2 rayFrom(uint ray)
+{
+    return uint2(unpackRayFrom(rayValue(kRayFromInstance, ray)), unpackRayFrom(rayValue(kRayFromPrimitive, ray)));
+}
+
+// The closest hit within world.TMax on a placement's points at the ray's time. A disc faces any ray's origin, so a
+// ray leaving one would meet it again: the point the ray comes from is skipped. A sphere's own far side is a real
+// hit, which the offset origin already keeps the near side from.
+bool hitPlacement(PointPlacement placement, RayDesc world, float time, uint2 from, out MoverHit hit)
 {
     const PointRay local = pointRay(params.pointRecords, placement, world, time);
+    const uint skip = placement.slot == from.x && params.pointShape != kPointShapeSphere ? from.y : kNoHit;
     bool found = false;
     RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
 
@@ -262,18 +271,21 @@ bool hitPlacement(PointPlacement placement, RayDesc world, float time, out Mover
         float t;
         float3 normal;
         if (hitPoint(placement, local, point, params.pointShape, hit.t, t, normal)) {
-            query.CommitProceduralPrimitiveHit(t);
-            hit.t = t;
-            hit.barycentrics = encodePointNormal(normalize(normal));
-            hit.primitive = pointIndex(placement, point);
-            found = true;
+            const uint index = pointIndex(placement, point);
+            if (index != skip) {
+                query.CommitProceduralPrimitiveHit(t);
+                hit.t = t;
+                hit.barycentrics = encodePointNormal(normalize(normal));
+                hit.primitive = index;
+                found = true;
+            }
         }
     }
     return found;
 }
 
 // Leaves the closest point hit within desc.TMax in the outputs.
-void intersectPoints(RayDesc desc, float time, inout float t, inout float2 barycentrics, inout uint geometry,
+void intersectPoints(RayDesc desc, float time, uint2 from, inout float t, inout float2 barycentrics, inout uint geometry,
                      inout uint instance, inout uint primitive)
 {
     RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
@@ -285,7 +297,7 @@ void intersectPoints(RayDesc desc, float time, inout float t, inout float2 baryc
 
         const PointPlacement placement = pointPlacement(params.pointRecords, query.CandidatePrimitiveIndex());
         MoverHit hit;
-        if (hitPlacement(placement, desc, time, hit)) {
+        if (hitPlacement(placement, desc, time, from, hit)) {
             query.CommitProceduralPrimitiveHit(hit.t);
             desc.TMax = hit.t;
             t = hit.t;
@@ -329,7 +341,7 @@ bool moversBlock(RayDesc desc, float time, uint light)
     return blocked;
 }
 
-bool pointsBlock(RayDesc desc, float time, uint light)
+bool pointsBlock(RayDesc desc, float time, uint light, uint2 from)
 {
     bool blocked = false;
     RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
@@ -344,7 +356,7 @@ bool pointsBlock(RayDesc desc, float time, uint light)
             continue;
 
         MoverHit hit;
-        if (hitPlacement(placement, desc, time, hit)) {
+        if (hitPlacement(placement, desc, time, from, hit)) {
             blocked = true;
             query.Abort();
         }
@@ -389,7 +401,7 @@ void utilityIntersect(uint3 id : SV_DispatchThreadID)
         if (params.segments != 0)
             intersectMovers(desc, rayValue(kRayTime, ray), t, barycentrics, geometry, instance, primitive);
         if (params.pointSegments != 0)
-            intersectPoints(desc, rayValue(kRayTime, ray), t, barycentrics, geometry, instance, primitive);
+            intersectPoints(desc, rayValue(kRayTime, ray), rayFrom(ray), t, barycentrics, geometry, instance, primitive);
     }
 
     hitValues[kHitT * params.stride + ray] = t;
@@ -446,7 +458,7 @@ void utilityOccluded(uint3 id : SV_DispatchThreadID)
         blocked = 1;
 
     if (valid && blocked == 0 && params.pointSegments != 0
-        && pointsBlock(desc, rayValue(kRayTime, ray), params.maskStride != 0 ? rayLights[ray] : 0))
+        && pointsBlock(desc, rayValue(kRayTime, ray), params.maskStride != 0 ? rayLights[ray] : 0, rayFrom(ray)))
         blocked = 1;
 
     hitIds[ray] = blocked;

@@ -1713,11 +1713,15 @@ GpuTracer::Implementation::trace(Entry entry,
         }
     }
 
-    // A batch without times traces at the shutter's centre, as the CPU tracers do.
+    // A batch without times traces at the shutter's centre, as the CPU tracers do; one without origins comes from no hit.
     std::vector<float> centre(rays.time ? 0 : chunk, 0.5f);
+    std::vector<float> nowhere(rays.fromInstance && rays.fromPrimitive ? 0 : chunk, 0.f);
     const float* const sources[kRayArrays] = { rays.originX, rays.originY, rays.originZ,
                                                rays.directionX, rays.directionY, rays.directionZ,
-                                               rays.tMin, rays.tMax, rays.time };
+                                               rays.tMin, rays.tMax, rays.time,
+                                               rays.fromInstance, rays.fromPrimitive };
+    const float* const fallbacks[kRayArrays] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                 centre.data(), nowhere.data(), nowhere.data() };
     const bool filtered = !hits && filter && filter->casterMasks && filter->stride != 0;
     gpu::GpuBuffer lightBuffer, maskBuffer;
     DeviceFilter deviceFilter;
@@ -1752,7 +1756,7 @@ GpuTracer::Implementation::trace(Entry entry,
         float* staged = static_cast<float*>(rayBuffer.mapped());
 
         for (std::size_t array = 0; array < kRayArrays; ++array) {
-            const float* source = sources[array] ? sources[array] + start : centre.data();
+            const float* source = sources[array] ? sources[array] + start : fallbacks[array];
 
             std::memcpy(staged + array * n, source, n * sizeof(float));
         }

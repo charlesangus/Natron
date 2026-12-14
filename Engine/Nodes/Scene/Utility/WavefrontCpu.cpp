@@ -78,6 +78,8 @@ rayBatchOf(const float* rays,
     batch.tMin = rays + 6 * count;
     batch.tMax = rays + 7 * count;
     batch.time = rays + 8 * count;
+    batch.fromInstance = rays + 9 * count;
+    batch.fromPrimitive = rays + 10 * count;
     batch.count = count;
 
     return batch;

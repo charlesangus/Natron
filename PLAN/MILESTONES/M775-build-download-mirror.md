@@ -62,7 +62,7 @@ Makes every pinned download a build needs come from project-owned storage first,
 
 ## Phase 775.2: Route every download through it
 
-- [ ] M775.P2.T2 — Route the dev-image downloads through the fetch helper
+- [x] M775.P2.T2 — Route the dev-image downloads through the fetch helper
   - files: `tools/ci/local/Dockerfile`, `tools/ci/local/build-cycles.sh`, `tools/ci/local/build-moonray.sh`, `tools/ci/local/install-git-lfs.sh`, `tools/ci/local/dev-image-tag.sh`, `tools/ci/local/check-image-pins.sh`
   - approach: COPY `deps/fetch.py` and `deps/pins-image.json` before the Cycles layer; route Cycles, NanoVDB, ISPC, MoonRay super-repo and submodules (mirrored as snapshots), ccache helper, Slang, glslang, mold and git-lfs through fetch.py; accept `ARG NATRON_DEPS_MIRROR_ONLY`. `dev-image-tag.sh` hashes `deps/fetch.py` and `deps/pins-image.json` instead of the per-download pins it hashes now. `check-image-pins.sh` compares against `pins-image.json`.
   - verify: `bash -n` + shellcheck on the scripts; then PM dispatches `dev-image.yml` on the branch with `deps_mirror_only=true` as the first build of the new tag; it succeeds.

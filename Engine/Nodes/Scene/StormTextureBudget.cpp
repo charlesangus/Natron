@@ -693,7 +693,7 @@ recordLiveTextures(const HdMaterialNetworkInterface& network,
             if (colorSpace.IsEmpty() && !resolveParameter(network, textureNode, sdrNode, TfToken(SdfPath::JoinIdentifier(HdMaterialNodeParameterSchemaTokens->colorSpace, kind->fileInput)), &colorSpace)) {
                 colorSpace = HdStTokens->colorSpaceAuto;
             }
-            identifier.fallback = textureFallback(network, textureNode, sdrNode, connections.front().upstreamOutputName);
+            identifier.setFallback(textureFallback(network, textureNode, sdrNode, connections.front().upstreamOutputName));
 #else
             static const TfToken sourceColorSpaceInput("sourceColorSpace");
             TfToken colorSpace;
@@ -984,6 +984,24 @@ private:
 } // anonymous namespace
 
 namespace StormTextureBudget {
+void
+LiveTextureIdentifier::setFallback(const VtValue& value)
+{
+    fallback = value.IsEmpty() ? std::shared_ptr<const VtValue>() : std::make_shared<const VtValue>(value);
+}
+
+VtValue
+LiveTextureIdentifier::fallbackValue() const
+{
+    return fallback ? *fallback : VtValue();
+}
+
+bool
+LiveTextureIdentifier::operator==(const LiveTextureIdentifier& other) const
+{
+    return (filePath == other.filePath) && (udim == other.udim) && (flipVertically == other.flipVertically) && (premultiplyAlpha == other.premultiplyAlpha) && (sourceColorSpace == other.sourceColorSpace) && (fallbackValue() == other.fallbackValue());
+}
+
 void
 registerForStorm()
 {

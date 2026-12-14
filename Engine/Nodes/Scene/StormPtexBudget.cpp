@@ -492,7 +492,7 @@ heldLiveTexture(const HdStResourceRegistrySharedPtr& registry,
         subtexture.reset(new HdStAssetUvSubtextureIdentifier(identifier.flipVertically, identifier.premultiplyAlpha, colorSpace));
     }
 #if PXR_VERSION >= 2603
-    const HdStTextureIdentifier textureId(TfToken(identifier.filePath), std::move(subtexture), identifier.fallback);
+    const HdStTextureIdentifier textureId(TfToken(identifier.filePath), std::move(subtexture), identifier.fallbackValue());
 #else
     const HdStTextureIdentifier textureId(TfToken(identifier.filePath), std::move(subtexture));
 #endif

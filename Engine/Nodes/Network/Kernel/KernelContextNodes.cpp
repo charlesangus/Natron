@@ -444,6 +444,21 @@ kernelAttributeTypes()
     return types;
 }
 
+const std::vector<std::string>&
+kernelAttributeTypeLabels()
+{
+    static const std::vector<std::string> labels = [] {
+        std::vector<std::string> ret;
+        for (const ValueType& type : kValueTypes) {
+            ret.push_back(type.label);
+        }
+
+        return ret;
+    }();
+
+    return labels;
+}
+
 std::string
 kernelAttributePrefix(const std::string& type)
 {

@@ -35,6 +35,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class NetworkNode;
+
 /**
  * @brief A group whose sub-graph is a network: the nodes inside are network nodes wired by their
  * ports, and the builder turns them into one result for its targets. Users dive into it like any
@@ -57,9 +59,9 @@ public:
     bool supportsTarget(const std::string& target) const;
 
     /**
-     * @brief Whether pluginId is a network node type (see NetworkNode::registerPlugin()) with one of
-     * this builder's targets: the types a user creates inside its graph, though they are for
-     * internal use only.
+     * @brief Whether pluginId is a network node type (see NetworkNode::registerPlugin()) or a
+     * builder (see registerBuilderPlugin()) with one of this builder's targets: the types a user
+     * creates inside its graph, though they may be for internal use only.
      **/
     bool hostsPlugin(const std::string& pluginId) const;
 
@@ -72,21 +74,42 @@ public:
     bool acceptsPlugin(const std::string& pluginId) const;
 
     /**
-     * @brief The active node of the graph the result is read from, one of a
-     * NetworkNodeLayout::builderResult type; null when there is none. Any thread.
+     * @brief Whether this builder's graph holds the typed connectors of a Group (a
+     * NetworkNodeLayout::groupConnector type) in place of Inputs. False by default.
+     **/
+    virtual bool acceptsGroupConnectors() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
+     * @brief Whether node, a node of this builder's graph, is one the result is read from: by
+     * default one of a NetworkNodeLayout::builderResult type. Any thread.
+     **/
+    virtual bool isResultNode(const NetworkNode& node) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The active nodes of the graph the result is read from (see isResultNode()), in graph
+     * order. Any thread.
+     **/
+    std::vector<NodePtr> getResultNodes() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The first of getResultNodes(); null when there is none. Any thread.
      **/
     NodePtr getResultNode() const;
 
     /**
-     * @brief The result node and every node of this builder's graph it reads from through its
-     * inputs, each once, the result first and every node ahead of the nodes it reads. Empty with
-     * no result node. Any thread.
+     * @brief The result nodes and every node of this builder's graph they read from through
+     * their inputs, each once, the results first and every node ahead of the nodes it reads.
+     * Empty with no result node. Any thread.
      **/
     std::vector<NodePtr> getResultUpstreamNodes() const WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
-     * result node when the graph holds one already. *reason, if given, receives why.
+     * result node when the graph holds one already; in a Group (see acceptsGroupConnectors()) an
+     * Input or a result node, elsewhere a Group connector. *reason, if given, receives why.
      **/
     bool refusesNewNode(const std::string& pluginId,
                         std::string* reason) const;

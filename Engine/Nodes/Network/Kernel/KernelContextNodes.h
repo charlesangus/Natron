@@ -76,6 +76,9 @@ enum class KernelExportMode {
  **/
 const std::vector<std::string>& kernelAttributeTypes();
 
+// The labels of kernelAttributeTypes(), in the same order.
+const std::vector<std::string>& kernelAttributeTypeLabels();
+
 /** @brief The type prefix the kernel language writes before '@' for a value of type; empty for an unknown type. */
 std::string kernelAttributePrefix(const std::string& type);
 

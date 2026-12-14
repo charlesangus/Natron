@@ -86,6 +86,16 @@ NetworkBuilder::hostsPlugin(const std::string& pluginId) const
 
         return false;
     }
+    BuilderRegistry& registry = builderRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const std::map<std::string, std::vector<std::string>>::const_iterator builder = registry.targets.find(pluginId);
+    if (builder != registry.targets.end()) {
+        for (const std::string& target : builder->second) {
+            if (supportsTarget(target)) {
+                return true;
+            }
+        }
+    }
 
     return false;
 }
@@ -116,37 +126,52 @@ NetworkBuilder::acceptsPlugin(const std::string& pluginId) const
     return false;
 }
 
-NodePtr
-NetworkBuilder::getResultNode() const
+bool
+NetworkBuilder::isResultNode(const NetworkNode& node) const
 {
+    return node.layout().builderResult;
+}
+
+std::vector<NodePtr>
+NetworkBuilder::getResultNodes() const
+{
+    std::vector<NodePtr> results;
     NodesList nodes;
 
     getActiveNodes(&nodes);
     for (const NodePtr& node : nodes) {
         const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
-        if (network && network->layout().builderResult) {
-            return node;
+        if (network && isResultNode(*network)) {
+            results.push_back(node);
         }
     }
 
-    return NodePtr();
+    return results;
+}
+
+NodePtr
+NetworkBuilder::getResultNode() const
+{
+    const std::vector<NodePtr> results = getResultNodes();
+
+    return results.empty() ? NodePtr() : results.front();
 }
 
 std::vector<NodePtr>
 NetworkBuilder::getResultUpstreamNodes() const
 {
-    std::vector<NodePtr> nodes;
-    const NodePtr result = getResultNode();
+    std::vector<NodePtr> nodes = getResultNodes();
 
-    if (!result) {
-        return nodes;
-    }
-    nodes.push_back(result);
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const NodePtr node = nodes[i];
         const int nInputs = node->getNInputs();
         for (int input = 0; input < nInputs; ++input) {
-            const NodePtr upstream = node->getInput(input);
+            // getInput() follows a Group's typed input out to what feeds the Group; the connector
+            // itself is what the Group's code reads.
+            NodePtr upstream = node->getRealInput(input);
+            if (!networkPortsOf(upstream)) {
+                upstream = node->getInput(input);
+            }
             if (!upstream || (upstream->getGroup().get() != this) || (std::find(nodes.begin(), nodes.end(), upstream) != nodes.end())) {
                 continue;
             }
@@ -164,11 +189,15 @@ NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
     // the builder makes from them.
     const std::vector<NodePtr> nodes = getResultUpstreamNodes();
 
+    const std::vector<NodePtr> results = getResultNodes();
+
     h.appendBool(!nodes.empty());
     if (nodes.empty()) {
         return;
     }
-    h.appendU64(nodes.front()->getStoredContentHash());
+    for (const NodePtr& result : results) {
+        h.appendU64(result->getStoredContentHash());
+    }
     h.appendU64(nodes.size());
     for (const NodePtr& node : nodes) {
         h.appendString(node->getScriptName_mt_safe());
@@ -178,9 +207,7 @@ NetworkBuilder::appendNodeContentHash(ContentHasher& h) const
 void
 NetworkBuilder::appendExtraHashSources(std::vector<NodePtr>* sources) const
 {
-    const NodePtr result = getResultNode();
-
-    if (result) {
+    for (const NodePtr& result : getResultNodes()) {
         sources->push_back(result);
     }
 }
@@ -210,13 +237,29 @@ bool
 NetworkBuilder::refusesNewNode(const std::string& pluginId,
                                std::string* reason) const
 {
-    const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId);
+    const bool group = acceptsGroupConnectors();
+    std::string why;
 
-    if (!layout || !layout->builderResult || !getResultNode()) {
+    if (pluginId == PLUGINID_NATRON_INPUT) {
+        // A stock Input carries no port type, so a Group's typed inputs would lose theirs.
+        if (group) {
+            why = "A Group takes its inputs through Group Input nodes, not Input nodes.";
+        }
+    } else if (const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId)) {
+        if (layout->groupConnector && !group) {
+            why = layout->label + " nodes belong inside a Group only.";
+        } else if (layout->builderResult && group) {
+            // A Group's result is its Group Outputs; nothing would read this node.
+            why = "A Group passes its result on through Group Output nodes, not " + layout->label + " nodes.";
+        } else if (layout->builderResult && getResultNode()) {
+            why = "A builder holds one " + layout->label + " node.";
+        }
+    }
+    if (why.empty()) {
         return false;
     }
     if (reason) {
-        *reason = "A builder holds one " + layout->label + " node.";
+        *reason = why;
     }
 
     return true;

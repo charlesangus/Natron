@@ -1104,7 +1104,7 @@ public:
         eCanConnectInput_differentFPS,
         eCanConnectInput_multiResNotSupported,
         eCanConnectInput_incompatibleDataKind,
-        // Both are network nodes, and NetworkNode::checkInputConnection() refuses the connection.
+        // The downstream node has network ports, and NetworkPorts::checkInputConnection() refuses the connection.
         eCanConnectInput_incompatiblePorts,
     };
 

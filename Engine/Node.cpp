@@ -12525,7 +12525,7 @@ Node::getHostMixingValue(double time,
 std::optional<PortDescriptor>
 Node::getInputPortDescriptor(int inputNb) const
 {
-    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
 
     return network ? network->getInputPortDescriptor(inputNb) : std::nullopt;
 }
@@ -12533,7 +12533,7 @@ Node::getInputPortDescriptor(int inputNb) const
 std::vector<OutputPortDescriptor>
 Node::getOutputPorts() const
 {
-    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    const NetworkPorts* network = networkPortsOf(_imp->effect.get());
 
     return network ? network->getOutputPorts() : std::vector<OutputPortDescriptor>();
 }

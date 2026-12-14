@@ -42,6 +42,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Nodes/Network/PortDescriptor.h"
 #include "Engine/UndoCommand.h"
 
@@ -179,6 +180,9 @@ struct NetworkNodeLayout {
     // The node a builder reads its result from (see NetworkBuilder::getResultNode()): a builder
     // holds one, and users cannot delete it.
     bool builderResult = false;
+    // A typed input or output of a Group (see NetworkBuilder::acceptsGroupConnectors()): only a
+    // Group's graph holds one.
+    bool groupConnector = false;
     // Builds the plug-in's nodes, for a plug-in whose nodes are a subclass; null builds a NetworkNode.
     EffectInstance* (*buildEffect)(NodePtr node) = nullptr;
 
@@ -196,20 +200,9 @@ struct NetworkNodeLayout {
  * never rendered: what reads the network walks it.
  **/
 class NetworkNode
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public NetworkPorts {
 public:
-    enum ConnectionCheckEnum {
-        eConnectionOk = 0,
-        eConnectionNoCommonTarget,
-        eConnectionNoSuchOutput,
-        eConnectionNoSuchInput,
-        eConnectionTypeMismatch,
-        // An image file port takes an image, not a network node's output.
-        eConnectionImageOnly,
-        // An Input of a builder carries an image, which only an image file port takes.
-        eConnectionNotAnImage,
-    };
-
     static EffectInstance* BuildEffect(NodePtr node);
 
     explicit NetworkNode(NodePtr node);
@@ -263,16 +256,18 @@ public:
         return !_layout->builderResult;
     }
 
-    /**
-     * @brief The output named name, the first output for an empty name; null when there is none.
-     **/
-    const OutputPortDescriptor* findOutput(const std::string& name) const;
+    virtual NodePtr getPortsNode() const OVERRIDE FINAL;
+
+    virtual const std::vector<std::string>& getPortTargets() const OVERRIDE FINAL
+    {
+        return _layout->targets;
+    }
 
     /**
      * @brief The node's outputs: its layout's, unless hasVaryingOutputs(). Any thread; the vector
      * must outlive the node.
      **/
-    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const
+    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const OVERRIDE
     {
         return _layout->outputs;
     }
@@ -281,7 +276,7 @@ public:
      * @brief Whether getOutputPorts() changes with the node's knobs, emitting Node::outputsChanged()
      * when it does.
      **/
-    virtual bool hasVaryingOutputs() const
+    virtual bool hasVaryingOutputs() const OVERRIDE
     {
         return false;
     }
@@ -328,9 +323,19 @@ public:
     /**
      * @brief The shown ports, in input order. Any thread.
      **/
-    std::vector<std::string> getPorts() const;
+    virtual std::vector<std::string> getPorts() const OVERRIDE FINAL;
 
-    std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const;
+    virtual std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const OVERRIDE FINAL;
+
+    /**
+     * @brief The attribute of inputLabel must be a port of this node: an image file port refuses
+     * any output, a port narrowed to targets refuses other targets' nodes, and acceptsInput()
+     * judges the types.
+     **/
+    virtual ConnectionCheckEnum checkPortInput(const std::string& inputLabel,
+                                               const std::vector<std::string>& outputTargets,
+                                               const OutputPortDescriptor& output,
+                                               std::string* reason) const OVERRIDE FINAL;
 
     /**
      * @brief The descriptor of every attribute that can be a port, in layout order, each with its
@@ -400,72 +405,15 @@ public:
     }
 
     /**
-     * @brief The output of input's upstream node the input reads, empty for that node's first.
-     * Removing the port drops its entry, and so does connecting the input to a node other than
-     * the one it was last connected to, or to one without that output. A disconnected input keeps
-     * its entry until it is connected again.
-     **/
-    std::string getOutputForInput(const std::string& inputLabel) const;
-
-    void setOutputForInput(const std::string& inputLabel,
-                           const std::string& outputName);
-
-    /**
-     * @brief Whether input inputLabel of downstream may read output outputName of upstream: the
-     * nodes must share a target, the output must exist, the input must be a shown port taking
-     * upstream's targets (NetworkAttribute::targets), and downstream's acceptsInput() must accept the two.
-     * *reason, if given, receives why a refused connection is refused.
-     **/
-    static ConnectionCheckEnum checkConnection(const NetworkNode& upstream,
-                                               const std::string& outputName,
-                                               const NetworkNode& downstream,
-                                               const std::string& inputLabel,
-                                               std::string* reason = nullptr);
-
-    /**
-     * @brief checkConnection() for connecting upstream, or the node it passes on through Dots,
-     * to input inputNb of downstream. It reads the output downstream names for that input when
-     * upstream has it and is the node that input last had, if any; upstream's first otherwise.
-     * Between a network node and any other node only checkGroupInputConnection() applies.
-     **/
-    static ConnectionCheckEnum checkInputConnection(const NodePtr& upstream,
-                                                    const Node& downstream,
-                                                    int inputNb,
-                                                    std::string* reason = nullptr);
-
-    /**
-     * @brief Whether connectPort(inputNb, upstream, outputName) would connect: checkConnection()
-     * accepts it and it makes no cycle. *reason, if given, receives why not.
-     **/
-    bool canConnectPort(int inputNb,
-                        const NodePtr& upstream,
-                        const std::string& outputName,
-                        std::string* reason = nullptr) const;
-
-    /**
-     * @brief Connects input inputNb to output outputName of upstream, replacing what the input
-     * had, so that it reads that output from the start. A null upstream disconnects the input and
-     * leaves it naming outputName. False, changing nothing, when canConnectPort() refuses it.
-     * Main thread.
-     **/
-    bool connectPort(int inputNb,
-                     const NodePtr& upstream,
-                     const std::string& outputName,
-                     std::string* reason = nullptr);
-
-    /**
      * @brief Whether source, which is no network node, may feed input inputNb: an Input of a
      * builder feeds image file ports (NetworkAttribute::image) and nothing else.
      **/
-    ConnectionCheckEnum checkGroupInputConnection(const Node& source,
-                                                  int inputNb) const;
-
-    /**
-     * @brief Why a connection checkConnection() refused is refused, empty for eConnectionOk.
-     **/
-    static std::string connectionCheckReason(ConnectionCheckEnum check);
+    virtual ConnectionCheckEnum checkGroupInputConnection(const Node& source,
+                                                          int inputNb) const OVERRIDE;
 
 protected:
+    virtual KnobStringPtr getInputOutputsKnob() const OVERRIDE FINAL;
+
     /**
      * @brief Republishes the shown inputs' descriptors from describeInputPort() and emits
      * Node::outputsChanged() so the node's ports are redrawn. Connections that no longer
@@ -551,20 +499,12 @@ private:
     // Writes text to the ports knob without calling knobChanged().
     void writePortsKnob(const std::string& text);
 
-    std::map<std::string, std::string> getInputOutputs() const;
-
-    void setInputOutputs(const std::map<std::string, std::string>& outputs);
-
-    void pruneInputOutputs();
-
     const NetworkNodeLayout* _layout;
     NodeSpec _spec;
     std::atomic<std::shared_ptr<const SpecStorage>> _current;
     // applyPorts() disconnects ports that move and reconnects them at their new index; their
     // output names and knob states must survive that.
     bool _applyingPorts;
-    // The node each port was last connected to, not saved.
-    std::map<std::string, NodeWPtr> _portUpstreams;
     // Attributes of one ramp share a knob.
     std::map<std::string, KnobIWPtr> _attributeKnobs;
     // The attributes setExtraAttributes() set: the latest, and every list ever set.

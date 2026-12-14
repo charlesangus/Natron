@@ -40,16 +40,6 @@ NATRON_NAMESPACE_ENTER
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-NodePtr
-throughDots(NodePtr node)
-{
-    while (node && (node->getPluginID() == PLUGINID_NATRON_DOT)) {
-        node = node->getRealInput(0);
-    }
-
-    return node;
-}
-
 bool
 onMainThread()
 {
@@ -179,12 +169,11 @@ KernelNode::connectedInputs(const std::string& excluded) const
         if (ports[i] == excluded) {
             continue;
         }
-        const NodePtr upstream = throughDots(node->getInput(i));
-        const NetworkNode* network = upstream ? dynamic_cast<const NetworkNode*>(upstream->getEffectInstance().get()) : nullptr;
+        const NetworkPorts* network = networkPortsOf(networkInputOf(*node, i));
         const NetworkAttribute* attribute = findAttribute(ports[i]);
         const OutputPortDescriptor* output = network ? network->findOutput(getOutputForInput(ports[i])) : nullptr;
         if (attribute && output) {
-            ret.push_back(ConnectedInput { attribute, *output, network->layout().targets });
+            ret.push_back(ConnectedInput { attribute, *output, network->getPortTargets() });
         }
     }
 
@@ -314,8 +303,8 @@ KernelNode::watchUpstreams()
     }
     const int count = (int)getPorts().size();
     for (int i = 0; i < count; ++i) {
-        const NodePtr upstream = throughDots(node->getInput(i));
-        if (upstream && dynamic_cast<const NetworkNode*>(upstream->getEffectInstance().get())) {
+        const NodePtr upstream = networkInputOf(*node, i);
+        if (networkPortsOf(upstream)) {
             _upstreamConnections.push_back(QObject::connect(upstream.get(), &Node::outputsChanged, this, [this]() { refreshSignature(); }));
         }
     }

@@ -415,12 +415,9 @@ NodePtr
 Node::getBuilderOfResultNode() const
 {
     const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
-    if (!network || !network->layout().builderResult) {
-        return NodePtr();
-    }
-    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(getGroup().get());
+    const NetworkBuilder* builder = network ? dynamic_cast<const NetworkBuilder*>(getGroup().get()) : nullptr;
 
-    return builder ? builder->getNode() : NodePtr();
+    return (builder && builder->isResultNode(*network)) ? builder->getNode() : NodePtr();
 }
 
 NodePtr
@@ -1112,7 +1109,7 @@ Node::canConnectInput(const NodePtr& input,
     }
 
     // Unlike kinds, this judges the two nodes alone, so it holds while loading too.
-    if (NetworkNode::checkInputConnection(input, *this, inputNumber) != NetworkNode::eConnectionOk) {
+    if (NetworkPorts::checkInputConnection(input, *this, inputNumber) != NetworkPorts::eConnectionOk) {
         return eCanConnectInput_incompatiblePorts;
     }
 

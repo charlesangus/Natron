@@ -119,10 +119,12 @@ try:
         and the stages after it, in ms after the edit."""
         return [dict(e) for e in (prop("natronScenePlaybackTimeline") or [])]
 
-    def timeline_note(entries):
+    def timeline_note(entries, legend):
         """One compact line: per frame f<n>, dt (ms since the edit before), render start-end,
         fence seen, compose start-end, handed over, blit start, swap start-end, each in ms after
-        its stage edit, '-' when not known."""
+        its stage edit, '-' when not known; then, while main-thread events are recorded, m<ms the
+        main thread ran events from the edit to the compose start> and its longest events as
+        [<start>+<ms>#<k>], k indexing legend, which this extends with the events' descriptions."""
         def ms(value):
             return "-" if value is None else "%.0f" % value
         parts = []
@@ -131,11 +133,30 @@ try:
             edit = e.get("editAt")
             dt = "-" if edit is None or previous is None else "%.0f" % (edit - previous)
             previous = edit
-            parts.append("f%s dt%s r%s-%s fs%s c%s-%s h%s b%s s%s-%s" % (
+            part = "f%s dt%s r%s-%s fs%s c%s-%s h%s b%s s%s-%s" % (
                 e.get("frame"), dt, ms(e.get("renderStart")), ms(e.get("rendered")), ms(e.get("ready")),
                 ms(e.get("composeStart")), ms(e.get("composeEnd")), ms(e.get("handed")), ms(e.get("blit")),
-                ms(e.get("swapStart")), ms(e.get("swapped"))))
+                ms(e.get("swapStart")), ms(e.get("swapped")))
+            if e.get("mainBusy") is not None:
+                spans = []
+                for span in e.get("mainLongest") or []:
+                    what = str(span.get("what"))
+                    if what not in legend:
+                        legend.append(what)
+                    spans.append("%s+%s#%d" % (ms(span.get("at")), ms(span.get("ms")), legend.index(what)))
+                part += " m%s[%s]" % (ms(e.get("mainBusy")), ",".join(spans))
+            parts.append(part)
         return "; ".join(parts)
+
+    def native_widgets():
+        """The visible widgets of the view's window that have a window of their own; each is
+        flushed, and with a GL widget in it swapped, on its own."""
+        v = view()
+        if v is None:
+            return []
+        top = v.window()
+        found = [top] + [w for w in top.findChildren(QWidget) if w.isVisible() and w.internalWinId()]
+        return ["%s'%s'" % (w.metaObject().className(), w.objectName()) for w in found]
 
     def scene_drawn():
         v = view()
@@ -308,6 +329,11 @@ try:
         period_ms = 1000. / fps
         budget_ms = period_ms + SAMPLE_MS
         stall_ms = 2. * period_ms
+        report("NOTE native windows in the view's window: %s" % ", ".join(native_widgets()))
+        # The timeline splits each frame's wait for its compose into the main-thread events in it.
+        v = view()
+        if v is not None:
+            v.setProperty("natronSceneRecordMainEvents", True)
         for pass_index in range(2):
             diag("pass %d before seeks" % pass_index)
             # seek() returns early when the timeline is already on the frame, so leave it first to
@@ -347,9 +373,12 @@ try:
             report("NOTE pass %d main thread waits over playback: %.1f ms total, longest ever %.1f ms"
                    % (pass_index, float(prop("natronSceneMainWaitMs", 0.) or 0.) - main_wait_before,
                       float(prop("natronSceneMainWaitMaxMs", 0.) or 0.)))
+            legend = []
             report("NOTE pass %d timeline (ms after stage edit: f frame, dt edit gap, r render start-end, "
-                   "fs fence seen, c compose start-end, h handed, b blit, s swap start-end): %s"
-                   % (pass_index, timeline_note([e for e in playback_timeline() if int(e.get("serial", 0)) > timeline_before])))
+                   "fs fence seen, c compose start-end, h handed, b blit, s swap start-end, "
+                   "m main-thread events before the compose [start+ms#event]): %s"
+                   % (pass_index, timeline_note([e for e in playback_timeline() if int(e.get("serial", 0)) > timeline_before], legend)))
+            report("NOTE pass %d main-thread events: %s" % (pass_index, "; ".join("#%d %s" % (k, w) for k, w in enumerate(legend))))
             if pass_index == 1:
                 for k in range(0, len(samples), 5):
                     t, tl, gf, cue, shown = samples[k]

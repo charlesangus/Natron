@@ -40,6 +40,8 @@
 #include <QtCore/QString>
 #include <QtCore/QThread>
 
+#include "Gui/MainThreadEventLog.h"
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -50,7 +52,9 @@ NATRON_NAMESPACE_ENTER
  * when a window opens is credited to that window from its opening only when an earlier window was
  * still open as it began, as a pen-up's is during its stroke's; otherwise it goes uncredited and the
  * events it sends are timed on their own. A window with a span closes at the first event after it.
- * While no window is open, each event costs one relaxed load.
+ * Recording, independent of the windows, keeps the outermost events of at least kRecordedMinMs in a
+ * log with their steady-clock times, for spans that other threads stamped.
+ * While no window is open and nothing records, each event costs two relaxed loads.
  **/
 class MainThreadEventProbe {
 public:
@@ -73,6 +77,40 @@ public:
     };
 
     static constexpr size_t kLongest = 3;
+    // Shorter events are left out so the log spans several frames of playback.
+    static constexpr double kRecordedMinMs = 1.;
+
+    /**
+     * @brief Starts or stops recording; starting drops what an earlier recording kept. Main thread only.
+     **/
+    static void setRecording(bool on)
+    {
+        State& s = state();
+        if (on == s.recording.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (on) {
+            s.log.clear();
+        }
+        s.recording.store(on, std::memory_order_relaxed);
+    }
+
+    static bool isRecording()
+    {
+        return state().recording.load(std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief The recorded events inside [fromNs, toNs] of the steady clock, their starts given
+     * relative to originNs. Main thread only.
+     **/
+    static MainThreadEventLog::Overlap recordedWithin(qint64 fromNs,
+                                                      qint64 toNs,
+                                                      qint64 originNs,
+                                                      std::size_t longestKept)
+    {
+        return state().log.within(fromNs, toNs, originNs, longestKept);
+    }
 
     /**
      * @brief Opens a fresh window at now, dropping the last one, that takes the events starting
@@ -102,7 +140,20 @@ public:
               QEvent* e)
         {
             State& s = state();
-            if (!s.armed.load(std::memory_order_relaxed) || !isMainThread()) {
+            const bool armed = s.armed.load(std::memory_order_relaxed);
+            const bool recording = s.recording.load(std::memory_order_relaxed);
+            if ((!armed && !recording) || !isMainThread()) {
+                return;
+            }
+            if (recording) {
+                if (s.recordDepth++ == 0) {
+                    _recorded = true;
+                    _recordStart = Clock::now();
+                    note(receiver, e);
+                }
+                _recordCounted = true;
+            }
+            if (!armed) {
                 return;
             }
             if (s.depth > 0) {
@@ -120,24 +171,27 @@ public:
             _counted = true;
             ++s.depth;
             _timed = true;
-            // Taken now, as the event may delete its receiver.
-            _type = e ? (int)e->type() : 0;
-            if (receiver) {
-                _className = receiver->metaObject()->className();
-                _objectName = receiver->objectName();
-                if (const QObject* parent = receiver->parent()) {
-                    _parentClassName = parent->metaObject()->className();
-                }
+            if (!_recorded) {
+                note(receiver, e);
             }
             _start = now;
         }
 
         ~Scope()
         {
+            State& s = state();
+            if (_recordCounted) {
+                --s.recordDepth;
+            }
+            if (_recorded && s.recording.load(std::memory_order_relaxed)) {
+                const Clock::time_point end = Clock::now();
+                if (std::chrono::duration<double, std::milli>(end - _recordStart).count() >= kRecordedMinMs) {
+                    s.log.add(nanoseconds(_recordStart), nanoseconds(end), describe());
+                }
+            }
             if (!_counted) {
                 return;
             }
-            State& s = state();
             --s.depth;
             if (!_timed) {
                 return;
@@ -170,6 +224,25 @@ public:
         Scope& operator=(const Scope&) = delete;
 
     private:
+        // Taken when the event starts, as it may delete its receiver.
+        void note(QObject* receiver,
+                  QEvent* e)
+        {
+            _type = e ? (int)e->type() : 0;
+            if (receiver) {
+                _className = receiver->metaObject()->className();
+                _objectName = receiver->objectName();
+                if (const QObject* parent = receiver->parent()) {
+                    _parentClassName = parent->metaObject()->className();
+                }
+            }
+        }
+
+        static qint64 nanoseconds(Clock::time_point at)
+        {
+            return qint64(std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count());
+        }
+
         // The class, object name and parent class tell a script's timer from the view's own.
         QString describe() const
         {
@@ -189,6 +262,9 @@ public:
 
         bool _counted = false;
         bool _timed = false;
+        bool _recordCounted = false;
+        bool _recorded = false;
+        Clock::time_point _recordStart;
         int _type = 0;
         const char* _className = nullptr;
         const char* _parentClassName = nullptr;
@@ -204,6 +280,10 @@ private:
         Clock::time_point openedAt;
         double spanMs = -1.;
         Report report;
+        std::atomic<bool> recording { false };
+        // Main thread only, as is the log.
+        int recordDepth = 0;
+        MainThreadEventLog log;
     };
 
     static State& state()

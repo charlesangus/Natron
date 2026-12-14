@@ -498,6 +498,7 @@ set(GuiTests_SOURCES
     KnobGuiTrapezoid_Test.cpp
     KnobUndoHash_Test.cpp
     LayerChannelRow_Test.cpp
+    MainThreadEventLog_Test.cpp
     NearestMemberLines_Test.cpp
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp

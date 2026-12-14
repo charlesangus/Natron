@@ -21098,7 +21098,10 @@ SceneViewport::readComposed()
 /*
  * Adds a swapped frame of the stage editor's geometry to natronScenePlaybackTimeline: per frame,
  * the stage edit's time on the steady clock (ms) and each later stage in ms after it, null when
- * not known, for GUI tests to show where a playback frame's time goes.
+ * not known, for GUI tests to show where a playback frame's time goes. While the view's
+ * natronSceneRecordMainEvents is on, mainBusy is how long the main thread ran events between the
+ * edit and the compose start, and mainLongest the longest of them, as the compose and the frame
+ * start before it are main-thread work that waits behind them.
  */
 static void
 notePlaybackFrame(QObject* view,
@@ -21126,6 +21129,19 @@ notePlaybackFrame(QObject* view,
     entry.insert(QStringLiteral("blit"), after(takenAtNs));
     entry.insert(QStringLiteral("swapStart"), after(swapStartNs));
     entry.insert(QStringLiteral("swapped"), after(swappedAtNs));
+    if (MainThreadEventProbe::isRecording() && (base != 0) && (times.composeStartNs > times.stagedNs)) {
+        const MainThreadEventLog::Overlap busy = MainThreadEventProbe::recordedWithin(base, qint64(times.composeStartNs), base, 2);
+        entry.insert(QStringLiteral("mainBusy"), busy.busyMs);
+        QVariantList longest;
+        for (const MainThreadEventLog::Span& span : busy.longest) {
+            QVariantMap item;
+            item.insert(QStringLiteral("at"), span.atMs);
+            item.insert(QStringLiteral("ms"), span.ms);
+            item.insert(QStringLiteral("what"), span.what);
+            longest.append(item);
+        }
+        entry.insert(QStringLiteral("mainLongest"), longest);
+    }
     timeline.append(entry);
     while (timeline.size() > kPlaybackTimelineKept) {
         timeline.removeFirst();
@@ -21188,24 +21204,36 @@ SceneViewport::onFrameSwapped(quint64 serial,
         imp->swapWait->stop();
     }
     const Clock::time_point swappedAt(std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(swappedAtNs)));
+    {
+        const QVariant record = property("natronSceneRecordMainEvents");
+        if (record.isValid()) {
+            MainThreadEventProbe::setRecording(record.toBool());
+        }
+    }
     // A compose dropped before its swap showed nothing; the frame swapped shows all it had and more.
     std::size_t done = 0;
+    // A fresh frame's compose superseded before its swap, by one of the same frame for new
+    // overlays, is still shown by this swap.
+    const Implementation::ComposedNote* staged = nullptr;
     for (const Implementation::ComposedNote& note : imp->composedNotes) {
         if (note.serial > serial) {
             break;
         }
         ++done;
+        if (note.staged) {
+            staged = &note;
+        }
         if (note.serial != serial) {
             continue;
-        }
-        if (note.staged) {
-            notePlaybackFrame(this, imp->playbackTimeline, note.serial, *note.staged, takenAtNs, swapStartNs, swappedAtNs);
         }
         imp->strokeTiming.noteFrame(note.live, note.timed ? &note.times : nullptr, swappedAt);
         if (note.live.finalSequence && (note.live.finalSequence != imp->shownFinalSequence)) {
             imp->shownFinalSequence = note.live.finalSequence;
             LivePaintFeed::instance().noteFinalShown(note.live.finalSequence);
         }
+    }
+    if (staged) {
+        notePlaybackFrame(this, imp->playbackTimeline, staged->serial, *staged->staged, takenAtNs, swapStartNs, swappedAtNs);
     }
     imp->composedNotes.erase(imp->composedNotes.begin(), imp->composedNotes.begin() + std::ptrdiff_t(done));
     // A frame started before the swap would hold the driver while the swap waits on the display.

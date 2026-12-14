@@ -643,11 +643,15 @@ KernelCodeNode::setPortLists(const std::string& inputsText,
     std::vector<NetworkAttribute> attributes;
     std::vector<OutputPortDescriptor> descriptors;
 
+    _inputNames.clear();
+    _outputNames.clear();
     for (const KernelCodePort& port : inputs) {
         attributes.push_back(inputAttribute(port, "The value of " + port.name + " in the code."));
+        _inputNames.push_back(port.name);
     }
     for (const KernelCodePort& port : outputs) {
         descriptors.push_back(outputDescriptor(port.name, port.type));
+        _outputNames.push_back(port.name);
     }
     setExtraAttributes(std::move(attributes));
     _outputs.set(std::move(descriptors));
@@ -675,10 +679,20 @@ KernelCodeNode::knobChanged(KnobI* k,
     if (!onMainThread() || !((inputs && (k == inputs.get())) || (outputs && (k == outputs.get())))) {
         return false;
     }
+    const std::vector<std::string> inputsBefore = _inputNames;
+    const std::vector<std::string> outputsBefore = _outputNames;
     setPortLists(textOf(kKernelCodeParamInputs), textOf(kKernelCodeParamOutputs));
+    // Renaming from the knob's own edit, which undo repeats the other way, keeps the connections
+    // without a separate undoable step.
+    std::string from;
+    std::string to;
+    if (detectPortRename(inputsBefore, _inputNames, &from, &to)) {
+        renamePort(from, to);
+    }
     // No ports given: the inputs are shown in the order of the list.
     setPorts(std::vector<std::string>());
     refreshInputPorts();
+    noteOutputsChanged(outputsBefore, _outputNames);
 
     return true;
 }
@@ -813,7 +827,9 @@ KernelBlockNode::setValueList(const std::string& text)
     std::vector<NetworkAttribute> attributes;
     std::vector<OutputPortDescriptor> outputs = layout().outputs;
 
+    _valueNames.clear();
     for (const KernelCodePort& port : values) {
+        _valueNames.push_back(port.name);
         attributes.push_back(inputAttribute(port, _begin ? "The value of " + port.name + " before the block." : "The value of " + port.name + " when a run of the block ends; unconnected, the run leaves it as it was."));
         outputs.push_back(outputDescriptor(port.name, port.type));
     }
@@ -841,10 +857,22 @@ KernelBlockNode::knobChanged(KnobI* k,
     if (!onMainThread() || !values || (k != values.get())) {
         return false;
     }
+    const std::vector<std::string> before = _valueNames;
     setValueList(valuesText());
+    std::vector<std::string> ports = getPorts();
+    std::string from;
+    std::string to;
+    if (detectPortRename(before, _valueNames, &from, &to)) {
+        const std::vector<std::string>::iterator renamed = std::find(ports.begin(), ports.end(), from);
+        if (renamed != ports.end()) {
+            *renamed = to;
+        }
+        renamePort(from, to);
+    }
     // The block's own ports keep their place; values no longer listed drop out and new ones follow.
-    setPorts(getPorts());
+    setPorts(ports);
     refreshInputPorts();
+    noteOutputsChanged(before, _valueNames);
 
     return true;
 }

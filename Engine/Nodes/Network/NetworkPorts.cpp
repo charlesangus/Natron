@@ -26,6 +26,8 @@
 #include "NetworkPorts.h"
 
 #include <algorithm>
+#include <set>
+#include <utility>
 
 #include <QCoreApplication>
 #include <QString>
@@ -38,6 +40,41 @@
 #include "Engine/Nodes/Network/PortTypes.h"
 
 NATRON_NAMESPACE_ENTER
+
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// The inputs of the network nodes reading node, as (reader, input label), through Dots.
+void
+collectReaders(const NodePtr& node,
+               std::set<const Node*>& visited,
+               std::vector<std::pair<NodePtr, std::string>>& readers)
+{
+    if (!visited.insert(node.get()).second) {
+        return;
+    }
+    for (const NodeWPtr& weak : node->getOutputs()) {
+        const NodePtr reader = weak.lock();
+        if (!reader) {
+            continue;
+        }
+        if (reader->getPluginID() == PLUGINID_NATRON_DOT) {
+            collectReaders(reader, visited, readers);
+            continue;
+        }
+        const NetworkPorts* ports = networkPortsOf(reader);
+        if (!ports) {
+            continue;
+        }
+        const std::vector<std::string> labels = ports->getPorts();
+        for (int i = 0; i < (int)labels.size(); ++i) {
+            if (networkInputOf(*reader, i) == node) {
+                readers.emplace_back(reader, labels[i]);
+            }
+        }
+    }
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 NetworkPorts::~NetworkPorts()
 {
@@ -193,6 +230,90 @@ NetworkPorts::pruneInputOutputs()
     }
     if (kept.size() != outputs.size()) {
         setInputOutputs(kept);
+    }
+}
+
+bool
+NetworkPorts::detectPortRename(const std::vector<std::string>& before,
+                               const std::vector<std::string>& after,
+                               std::string* from,
+                               std::string* to)
+{
+    if (before.size() != after.size()) {
+        return false;
+    }
+    int changed = -1;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        if (before[i] == after[i]) {
+            continue;
+        }
+        if (changed >= 0) {
+            return false;
+        }
+        changed = (int)i;
+    }
+    if ((changed < 0) || (std::find(before.begin(), before.end(), after[changed]) != before.end())
+        || (std::find(after.begin(), after.end(), before[changed]) != after.end())) {
+        return false;
+    }
+    *from = before[changed];
+    *to = after[changed];
+
+    return true;
+}
+
+void
+NetworkPorts::renamePortEntry(const std::string& from,
+                              const std::string& to)
+{
+    if (from == to) {
+        return;
+    }
+    std::map<std::string, std::string> outputs = getInputOutputs();
+    const std::map<std::string, std::string>::iterator entry = outputs.find(from);
+    if ((entry != outputs.end()) && !outputs.count(to)) {
+        const std::string output = entry->second;
+        outputs.erase(entry);
+        outputs[to] = output;
+        setInputOutputs(outputs);
+    }
+    const std::map<std::string, NodeWPtr>::iterator upstream = _portUpstreams.find(from);
+    if (upstream != _portUpstreams.end()) {
+        const NodeWPtr node = upstream->second;
+        _portUpstreams.erase(upstream);
+        _portUpstreams[to] = node;
+    }
+}
+
+void
+NetworkPorts::noteOutputsChanged(const std::vector<std::string>& before,
+                                 const std::vector<std::string>& after)
+{
+    const NodePtr node = getPortsNode();
+    std::string from;
+    std::string to;
+    const bool renamed = detectPortRename(before, after, &from, &to);
+
+    if (!node || (before == after)) {
+        return;
+    }
+    std::set<const Node*> visited;
+    std::vector<std::pair<NodePtr, std::string>> readers;
+    collectReaders(node, visited, readers);
+    for (const std::pair<NodePtr, std::string>& reader : readers) {
+        NetworkPorts* ports = networkPortsOf(reader.first);
+        const std::string output = ports ? ports->getOutputForInput(reader.second) : std::string();
+        if (output.empty()) {
+            continue;
+        }
+        if (renamed) {
+            if (output == from) {
+                ports->setOutputForInput(reader.second, to);
+            }
+        } else if ((std::find(before.begin(), before.end(), output) != before.end())
+                   && (std::find(after.begin(), after.end(), output) == after.end())) {
+            ports->setOutputForInput(reader.second, std::string());
+        }
     }
 }
 

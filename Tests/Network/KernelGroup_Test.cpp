@@ -47,7 +47,9 @@
 #include "Engine/Nodes/Geometry/GeoKernelGraph.h"
 #include "Engine/Nodes/Network/Kernel/KernelContextNodes.h"
 #include "Engine/Nodes/Network/Kernel/KernelGroup.h"
+#include "Engine/Nodes/Network/Kernel/KernelStructureNodes.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Network/NetworkPorts.h"
 #include "Engine/Project.h"
 
@@ -117,6 +119,36 @@ protected:
         const KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kKernelGroupParamPortName));
         ASSERT_TRUE(bool(knob));
         knob->setValue(name);
+    }
+
+    // Sets the text of the list knob of a Code or block node, as editing it in the panel does.
+    static void setList(const NodePtr& node,
+                        const char* knobName,
+                        const std::string& text)
+    {
+        const NetworkNode* effect = node ? dynamic_cast<const NetworkNode*>(node->getEffectInstance().get()) : nullptr;
+        const KnobStringPtr knob = effect ? std::dynamic_pointer_cast<KnobString>(effect->getAttributeKnob(knobName)) : KnobStringPtr();
+        ASSERT_TRUE(bool(knob));
+        knob->setValue(text);
+    }
+
+    static KernelCodeNode* codeOf(const NodePtr& node)
+    {
+        return node ? dynamic_cast<KernelCodeNode*>(node->getEffectInstance().get()) : nullptr;
+    }
+
+    // A Code node with the given lists, in the top graph.
+    NodePtr createCode(const std::string& inputs,
+                       const std::string& outputs)
+    {
+        NodePtr node = createIn(_graph, PLUGINID_KERNEL_CODE);
+        EXPECT_TRUE(node != nullptr);
+        if (node) {
+            setList(node, kKernelCodeParamInputs, inputs);
+            setList(node, kKernelCodeParamOutputs, outputs);
+        }
+
+        return node;
     }
 
     static void setType(const NodePtr& node,
@@ -393,4 +425,209 @@ TEST_F(KernelGroupTest, AStockInputCannotFeedAGroup)
 
     EXPECT_EQ(NetworkPorts::eConnectionNotAnImage, NetworkPorts::checkInputConnection(input, *node, 0));
     EXPECT_FALSE(group->connectPort(0, input, ""));
+}
+
+TEST(KernelPortRename, OneChangedNameInAnUnchangedCountIsARename)
+{
+    std::string from;
+    std::string to;
+    typedef std::vector<std::string> Names;
+
+    EXPECT_TRUE(NetworkPorts::detectPortRename(Names { "a", "b", "c" }, Names { "a", "x", "c" }, &from, &to));
+    EXPECT_EQ(std::string("b"), from);
+    EXPECT_EQ(std::string("x"), to);
+    EXPECT_FALSE(NetworkPorts::detectPortRename(Names { "a", "b" }, Names { "a", "b" }, &from, &to));
+    EXPECT_FALSE(NetworkPorts::detectPortRename(Names { "a", "b" }, Names { "x", "y" }, &from, &to));
+    EXPECT_FALSE(NetworkPorts::detectPortRename(Names { "a", "b" }, Names { "a" }, &from, &to));
+    EXPECT_FALSE(NetworkPorts::detectPortRename(Names { "a" }, Names { "a", "b" }, &from, &to));
+    EXPECT_FALSE(NetworkPorts::detectPortRename(Names { "a", "b" }, Names { "b", "a" }, &from, &to));
+    EXPECT_FALSE(NetworkPorts::detectPortRename(Names { "a", "b" }, Names { "a", "a" }, &from, &to));
+}
+
+TEST_F(KernelGroupTest, RenamingACodeOutputKeepsTheDownstreamWiringThroughUndoAndSaveLoad)
+{
+    NodePtr upstream = createCode("float value", "float a\nfloat b");
+    NodePtr downstream = createCode("float x", "float result");
+    ASSERT_TRUE(upstream && downstream);
+    NetworkPorts* reader = networkPortsOf(downstream);
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(reader->connectPort(0, upstream, "b"));
+
+    setList(upstream, kKernelCodeParamOutputs, "float a\nfloat c");
+    EXPECT_EQ(std::string("c"), reader->getOutputForInput("x"));
+    EXPECT_EQ(upstream, downstream->getRealInput(0));
+
+    // Undoing the knob edit sets the old text back, and redo sets the new one again.
+    setList(upstream, kKernelCodeParamOutputs, "float a\nfloat b");
+    EXPECT_EQ(std::string("b"), reader->getOutputForInput("x"));
+    EXPECT_EQ(upstream, downstream->getRealInput(0));
+    setList(upstream, kKernelCodeParamOutputs, "float a\nfloat c");
+    EXPECT_EQ(std::string("c"), reader->getOutputForInput("x"));
+
+    const std::string upstreamName = upstream->getFullyQualifiedName();
+    const std::string downstreamName = downstream->getFullyQualifiedName();
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string yaml;
+    ASSERT_TRUE(saveProjectBundle(project, tmp, QString::fromUtf8("rename.ntpz"), &yaml));
+    upstream.reset();
+    downstream.reset();
+    _graph.reset();
+    project->reset(false, true);
+
+    ASSERT_TRUE(project->loadProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("rename.ntpz")));
+    NodePtr loadedUpstream = app->getNodeByFullySpecifiedName(upstreamName);
+    NodePtr loadedDownstream = app->getNodeByFullySpecifiedName(downstreamName);
+    ASSERT_TRUE(loadedUpstream && loadedDownstream);
+    EXPECT_EQ(loadedUpstream, loadedDownstream->getRealInput(0));
+    ASSERT_TRUE(networkPortsOf(loadedDownstream) != nullptr);
+    EXPECT_EQ(std::string("c"), networkPortsOf(loadedDownstream)->getOutputForInput("x"));
+}
+
+TEST_F(KernelGroupTest, RemovingACodeOutputDropsTheDownstreamChoice)
+{
+    NodePtr upstream = createCode("float value", "float a\nfloat b");
+    NodePtr downstream = createCode("float x", "float result");
+    ASSERT_TRUE(upstream && downstream);
+    NetworkPorts* reader = networkPortsOf(downstream);
+    ASSERT_TRUE(reader && reader->connectPort(0, upstream, "b"));
+
+    setList(upstream, kKernelCodeParamOutputs, "float a");
+    EXPECT_EQ(std::string(), reader->getOutputForInput("x"));
+    EXPECT_EQ(upstream, downstream->getRealInput(0));
+}
+
+TEST_F(KernelGroupTest, RenamingACodeInputKeepsItsUpstreamAndOutputChoice)
+{
+    NodePtr feeder = createCode("float value", "float a\nfloat b");
+    NodePtr node = createCode("float x\nfloat y", "float result");
+    ASSERT_TRUE(feeder && node);
+    NetworkPorts* ports = networkPortsOf(node);
+    ASSERT_TRUE(ports && ports->connectPort(1, feeder, "b"));
+
+    setList(node, kKernelCodeParamInputs, "float x\nfloat z");
+    EXPECT_EQ((std::vector<std::string> { "x", "z" }), ports->getPorts());
+    EXPECT_EQ(feeder, node->getRealInput(1));
+    EXPECT_EQ(std::string("b"), ports->getOutputForInput("z"));
+    EXPECT_EQ(std::string(), ports->getOutputForInput("y"));
+
+    setList(node, kKernelCodeParamInputs, "float x\nfloat y");
+    EXPECT_EQ(feeder, node->getRealInput(1));
+    EXPECT_EQ(std::string("b"), ports->getOutputForInput("y"));
+}
+
+TEST_F(KernelGroupTest, RenamingABlockValueKeepsBothSidesWired)
+{
+    NodePtr feeder = createCode("float value", "float r");
+    NodePtr begin = createIn(_graph, PLUGINID_KERNEL_FORLOOPBEGIN);
+    NodePtr reader = createCode("float x", "float result");
+    ASSERT_TRUE(feeder && begin && reader);
+    setList(begin, kKernelBlockParamValues, "float a\nfloat b");
+    NetworkPorts* beginPorts = networkPortsOf(begin);
+    NetworkPorts* readerPorts = networkPortsOf(reader);
+    ASSERT_TRUE(beginPorts && readerPorts);
+    const std::vector<std::string> ports = beginPorts->getPorts();
+    const std::vector<std::string>::const_iterator b = std::find(ports.begin(), ports.end(), "b");
+    ASSERT_TRUE(b != ports.end());
+    const int bIndex = (int)(b - ports.begin());
+    ASSERT_TRUE(beginPorts->connectPort(bIndex, feeder, "r"));
+    ASSERT_TRUE(readerPorts->connectPort(0, begin, "b"));
+
+    setList(begin, kKernelBlockParamValues, "float a\nfloat c");
+    EXPECT_EQ(feeder, begin->getRealInput(bIndex));
+    EXPECT_EQ(std::string("r"), beginPorts->getOutputForInput("c"));
+    EXPECT_EQ(begin, reader->getRealInput(0));
+    EXPECT_EQ(std::string("c"), readerPorts->getOutputForInput("x"));
+
+    setList(begin, kKernelBlockParamValues, "float a\nfloat b");
+    EXPECT_EQ(feeder, begin->getRealInput(bIndex));
+    EXPECT_EQ(std::string("r"), beginPorts->getOutputForInput("b"));
+    EXPECT_EQ(std::string("b"), readerPorts->getOutputForInput("x"));
+}
+
+TEST_F(KernelGroupTest, RenamingAGroupOutputKeepsTheOuterWiringThroughUndoAndSaveLoad)
+{
+    NodePtr upstream = createGroup();
+    NodePtr downstream = createGroup();
+    ASSERT_TRUE(upstream && downstream);
+    NodePtr second = createIn(upstream, PLUGINID_KERNEL_GROUPOUTPUT);
+    ASSERT_TRUE(second != nullptr);
+    setPortName(second, "second");
+    ASSERT_TRUE(groupOf(downstream)->connectPort(0, upstream, "second"));
+
+    setPortName(second, "renamed");
+    EXPECT_EQ((std::vector<std::string> { "out", "renamed" }), outputNames(*groupOf(upstream)));
+    EXPECT_EQ(std::string("renamed"), groupOf(downstream)->getOutputForInput("in"));
+    EXPECT_EQ(upstream, downstream->getRealInput(0));
+
+    setPortName(second, "second");
+    EXPECT_EQ(std::string("second"), groupOf(downstream)->getOutputForInput("in"));
+    setPortName(second, "renamed");
+    EXPECT_EQ(std::string("renamed"), groupOf(downstream)->getOutputForInput("in"));
+
+    const std::string upstreamName = upstream->getFullyQualifiedName();
+    const std::string downstreamName = downstream->getFullyQualifiedName();
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string yaml;
+    ASSERT_TRUE(saveProjectBundle(project, tmp, QString::fromUtf8("grouprename.ntpz"), &yaml));
+    upstream.reset();
+    downstream.reset();
+    second.reset();
+    _graph.reset();
+    project->reset(false, true);
+
+    ASSERT_TRUE(project->loadProject(tmp.path() + QLatin1Char('/'), QString::fromUtf8("grouprename.ntpz")));
+    NodePtr loadedUpstream = app->getNodeByFullySpecifiedName(upstreamName);
+    NodePtr loadedDownstream = app->getNodeByFullySpecifiedName(downstreamName);
+    ASSERT_TRUE(loadedUpstream && loadedDownstream);
+    ASSERT_TRUE(groupOf(loadedUpstream) && groupOf(loadedDownstream));
+    EXPECT_EQ((std::vector<std::string> { "out", "renamed" }), outputNames(*groupOf(loadedUpstream)));
+    EXPECT_EQ(loadedUpstream, loadedDownstream->getRealInput(0));
+    EXPECT_EQ(std::string("renamed"), groupOf(loadedDownstream)->getOutputForInput("in"));
+}
+
+TEST_F(KernelGroupTest, RenamingAGroupInputKeepsItsUpstream)
+{
+    NodePtr feeder = createCode("float value", "float a\nfloat b");
+    NodePtr group = createGroup();
+    ASSERT_TRUE(feeder && group);
+    ASSERT_TRUE(groupOf(group)->connectPort(0, feeder, "b"));
+    const std::vector<NodePtr> inputs = nodesOf(group, PLUGINID_KERNEL_GROUPINPUT);
+    ASSERT_EQ(1u, inputs.size());
+
+    setPortName(inputs.front(), "renamed");
+    EXPECT_EQ((std::vector<std::string> { "renamed" }), groupOf(group)->getPorts());
+    EXPECT_EQ(feeder, group->getRealInput(0));
+    EXPECT_EQ(std::string("b"), groupOf(group)->getOutputForInput("renamed"));
+
+    setPortName(inputs.front(), "in");
+    EXPECT_EQ(feeder, group->getRealInput(0));
+    EXPECT_EQ(std::string("b"), groupOf(group)->getOutputForInput("in"));
+}
+
+TEST_F(KernelGroupTest, DuplicatePortNamesAreAProblem)
+{
+    NodePtr group = createGroup();
+    ASSERT_TRUE(group != nullptr);
+    EXPECT_TRUE(groupOf(group)->getProblem().empty());
+    NodePtr second = createIn(group, PLUGINID_KERNEL_GROUPOUTPUT);
+    ASSERT_TRUE(second != nullptr);
+    setPortName(second, "out");
+    EXPECT_FALSE(groupOf(group)->getProblem().empty());
+    setPortName(second, "other");
+    EXPECT_TRUE(groupOf(group)->getProblem().empty());
+
+    NodePtr extraInput = createIn(group, PLUGINID_KERNEL_GROUPINPUT);
+    ASSERT_TRUE(extraInput != nullptr);
+    setPortName(extraInput, "in");
+    EXPECT_FALSE(groupOf(group)->getProblem().empty());
+
+    NodePtr code = createCode("float a\nfloat a", "float r\nfloat r");
+    ASSERT_TRUE(code != nullptr);
+    EXPECT_FALSE(codeOf(code)->getProblem().empty());
 }

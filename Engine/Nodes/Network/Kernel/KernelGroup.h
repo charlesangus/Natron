@@ -225,9 +225,15 @@ public:
 
     /**
      * @brief Rebuilds the outputs from the Group Output nodes, refreshes the inputs and emits
-     * Node::outputsChanged(). Main thread.
+     * Node::outputsChanged(). Main thread. portsEdited is for a Port Name or a connector's
+     * removal edited by the user: a port renamed keeps the connections it had, downstream and
+     * upstream, and downstream inputs reading an output that is gone lose their choice.
      **/
-    void refreshGroupPorts();
+    void refreshGroupPorts(bool portsEdited = false);
+
+    // Why the Port Names cannot be used as they are, empty when they can: two Group Inputs, or two
+    // Group Outputs, with one name.
+    std::string getProblem() const;
 
     virtual NodePtr getPortsNode() const OVERRIDE FINAL;
     virtual const std::vector<std::string>& getPortTargets() const OVERRIDE FINAL;
@@ -266,6 +272,9 @@ private:
 
     KnobStringWPtr _inputOutputs;
     KernelOutputList _outputs;
+    // The input labels and output names as of the last refreshGroupPorts(); main thread.
+    std::vector<std::string> _inputLabels;
+    std::vector<std::string> _outputNames;
 };
 
 NATRON_NAMESPACE_EXIT

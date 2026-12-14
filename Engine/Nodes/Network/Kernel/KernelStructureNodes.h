@@ -171,6 +171,9 @@ private:
     std::string bodyOf() const;
 
     KernelOutputList _outputs;
+    // The names setPortLists() last made ports of, in list order; main thread.
+    std::vector<std::string> _inputNames;
+    std::vector<std::string> _outputNames;
 };
 
 enum class KernelBlockKind {
@@ -255,6 +258,8 @@ private:
     const KernelBlockKind _kind;
     const bool _begin;
     KernelOutputList _outputs;
+    // The names setValueList() last made ports of, in list order; main thread.
+    std::vector<std::string> _valueNames;
 };
 
 NATRON_NAMESPACE_EXIT

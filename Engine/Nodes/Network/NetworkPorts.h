@@ -180,6 +180,16 @@ public:
      **/
     static std::string connectionCheckReason(ConnectionCheckEnum check);
 
+    /**
+     * @brief Whether after is before with one port renamed: the same count, exactly one position
+     * differing, the old name gone and the new one not already a port. *from and *to receive the
+     * names. Anything else is ports added and removed.
+     **/
+    static bool detectPortRename(const std::vector<std::string>& before,
+                                 const std::vector<std::string>& after,
+                                 std::string* from,
+                                 std::string* to);
+
 protected:
     // The secret knob holding the inputs' output names, as label=output entries; null before
     // the node's knobs exist.
@@ -203,6 +213,22 @@ protected:
      * reads another node, or a node without that output.
      **/
     void noteInputChanged(int inputNb);
+
+    /**
+     * @brief Moves the output name and recorded upstream of input from to input to, so the
+     * input under its new name keeps reading the same upstream output.
+     **/
+    void renamePortEntry(const std::string& from,
+                         const std::string& to);
+
+    /**
+     * @brief Brings downstream output choices in line with the output names after: if exactly
+     * one name differs between before and after, inputs that read it now name the new one;
+     * otherwise inputs that read a name absent from after lose their choice. Downstream is every
+     * network node reading this node, through Dots. Main thread.
+     **/
+    void noteOutputsChanged(const std::vector<std::string>& before,
+                            const std::vector<std::string>& after);
 
 private:
     // The node each port was last connected to, not saved.

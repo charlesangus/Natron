@@ -431,6 +431,14 @@ protected:
     void setExtraAttributes(std::vector<NetworkAttribute> attributes);
 
     /**
+     * @brief Makes the next setPorts() treat port from as the same port as to: the connection
+     * and the output name it reads stay with it, whatever its place in the list. Call it when
+     * the user renamed the attribute, after setExtraAttributes(). Main thread.
+     **/
+    void renamePort(const std::string& from,
+                    const std::string& to);
+
+    /**
      * @brief Publishes the layout's default ports and the extra attributes as the inputs; for
      * a constructor, before the node has any connection.
      **/
@@ -505,6 +513,8 @@ private:
     // applyPorts() disconnects ports that move and reconnects them at their new index; their
     // output names and knob states must survive that.
     bool _applyingPorts;
+    // The port renamed by the edit applyPorts() is about to apply: from and to.
+    std::pair<std::string, std::string> _pendingRename;
     // Attributes of one ramp share a knob.
     std::map<std::string, KnobIWPtr> _attributeKnobs;
     // The attributes setExtraAttributes() set: the latest, and every list ever set.

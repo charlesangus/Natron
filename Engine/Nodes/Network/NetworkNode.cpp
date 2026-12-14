@@ -773,11 +773,20 @@ NetworkNode::getPortDescriptors() const
 }
 
 void
+NetworkNode::renamePort(const std::string& from,
+                        const std::string& to)
+{
+    _pendingRename = std::make_pair(from, to);
+}
+
+void
 NetworkNode::applyPorts(const std::vector<std::string>& requested)
 {
     const std::vector<std::string> ports = sanitizePorts(requested);
     const std::vector<std::string> old = getPorts();
+    const std::pair<std::string, std::string> rename = _pendingRename;
 
+    _pendingRename = std::pair<std::string, std::string>();
     if (ports == old) {
         writePortsKnob(networkJoinPorts(ports));
 
@@ -785,18 +794,25 @@ NetworkNode::applyPorts(const std::vector<std::string>& requested)
     }
     NodePtr node = getNode();
     std::map<std::string, NodePtr> upstream;
+    // A renamed port keeps its place in the maps under its new name.
+    const auto nameAfter = [&rename](const std::string& name) {
+        return (!rename.first.empty() && (name == rename.first)) ? rename.second : name;
+    };
 
+    if (!rename.first.empty()) {
+        renamePortEntry(rename.first, rename.second);
+    }
     for (std::size_t i = 0; i < old.size(); ++i) {
         NodePtr input = node->getRealInput((int)i);
         if (input) {
-            upstream[old[i]] = input;
+            upstream[nameAfter(old[i])] = input;
         }
     }
     // initializeInputs() keeps connections by input number, so every connection whose port moves
     // or goes away is undone first, which also clears it from the upstream node's outputs.
     _applyingPorts = true;
     for (std::size_t i = 0; i < old.size(); ++i) {
-        if (upstream.count(old[i]) && ((i >= ports.size()) || (ports[i] != old[i]))) {
+        if (upstream.count(nameAfter(old[i])) && ((i >= ports.size()) || (ports[i] != nameAfter(old[i])))) {
             node->disconnectInput((int)i);
         }
     }

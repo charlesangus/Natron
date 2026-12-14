@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <map>
 #include <mutex>
+#include <set>
 
 #include <QCoreApplication>
 #include <QThread>
@@ -301,10 +302,13 @@ KernelGroupConnectorNode::knobChanged(KnobI* k,
     if (!group) {
         return true;
     }
+    if (k == portName.get()) {
+        group->refreshGroupPorts(true);
+    }
     if ((k == portName.get()) && isGroupInputConnector()) {
         // The Group's input labels are read from its connectors when its inputs are rebuilt.
         group->notifyNodeNameChanged(node);
-    } else {
+    } else if (k != portName.get()) {
         group->refreshGroupPorts();
     }
 
@@ -558,20 +562,58 @@ KernelGroup::getInputLabel(int inputNb) const
 }
 
 void
-KernelGroup::refreshGroupPorts()
+KernelGroup::refreshGroupPorts(bool portsEdited)
 {
     std::vector<OutputPortDescriptor> outputs;
+    std::vector<std::string> outputNames;
 
     for (const NodePtr& node : getGroupOutputNodes()) {
         const KernelGroupOutputNode* connector = dynamic_cast<const KernelGroupOutputNode*>(node->getEffectInstance().get());
         if (connector) {
             outputs.push_back(outputOf(connector->getEffectivePortName(), connector->getValueType()));
+            outputNames.push_back(outputs.back().name);
         }
     }
+    const std::vector<std::string> inputLabels = getPorts();
+    std::string from;
+    std::string to;
+    if (portsEdited && detectPortRename(_inputLabels, inputLabels, &from, &to)) {
+        renamePortEntry(from, to);
+    }
+    const std::vector<std::string> outputsBefore = _outputNames;
+    _inputLabels = inputLabels;
+    _outputNames = outputNames;
     _outputs.set(std::move(outputs));
+    if (portsEdited) {
+        noteOutputsChanged(outputsBefore, outputNames);
+    }
     if (const NodePtr node = getNode()) {
         Q_EMIT node->outputsChanged();
     }
+}
+
+std::string
+KernelGroup::getProblem() const
+{
+    std::string text;
+    std::set<std::string> inputs;
+    std::set<std::string> outputs;
+    std::set<std::string> reported;
+
+    for (const std::string& label : getPorts()) {
+        if (!inputs.insert(label).second && reported.insert("i" + label).second) {
+            text += (text.empty() ? "" : "\n") + std::string("More than one Group Input is named '") + label + "': give each a different Port Name.";
+        }
+    }
+    for (const NodePtr& node : getGroupOutputNodes()) {
+        const KernelGroupOutputNode* connector = dynamic_cast<const KernelGroupOutputNode*>(node->getEffectInstance().get());
+        const std::string name = connector ? connector->getEffectivePortName() : std::string();
+        if (connector && !outputs.insert(name).second && reported.insert("o" + name).second) {
+            text += (text.empty() ? "" : "\n") + std::string("More than one Group Output is named '") + name + "': give each a different Port Name.";
+        }
+    }
+
+    return text;
 }
 
 NodePtr

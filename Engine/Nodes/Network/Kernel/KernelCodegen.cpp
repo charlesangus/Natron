@@ -1174,6 +1174,11 @@ KernelCodeGenerator::emitGroup(const NodePtr& node)
     const KernelGroup& group = *info.group;
     std::string code;
 
+    const std::string problem = group.getProblem();
+    if (!problem.empty()) {
+        error(node, problem);
+    }
+
     for (const OutputPortDescriptor& output : group.getOutputPorts()) {
         const std::map<std::string, std::string>::const_iterator local = info.locals.find(output.name);
         if (local != info.locals.end()) {

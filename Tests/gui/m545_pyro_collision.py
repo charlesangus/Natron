@@ -17,7 +17,7 @@ Sections:
     the scene view or on the node; the view is shot and the output stage at LAST_FRAME is read;
   - uncollided: the collider disconnected from input 1 (the ground plane stays), the frames stepped again;
     the output stage at LAST_FRAME differs from the collided one, in its extent or its volume files;
-  - collision guide: the collider reconnected and the frames stepped again, Field Guide set to Collision,
+  - collision guide: the collider reconnected, the simulation reset and the frames stepped again, Field Guide set to Collision,
     drawn as a Plane through z = 0. The view's summary of the node's guides holds points and the view
     paints it. The view is shot.
 Screenshots: m545_pyro_collision_page.png, m545_pyro_collision_plume_f24.png and
@@ -454,6 +454,11 @@ try:
         guide_range.set(-1.0, 1.0)
         field_guide.setValue(GUIDE_COLLISION)
         require(solver.connectInput(1, collider), "connect the collider into the PyroSolver's input 1 again")
+        # Reconnecting the collider brings back the collided section's hash, whose frames the geometry
+        # cache still holds, so the frames would be shown without the solver running, and the solver
+        # dropped its own frames of that hash when the collider was disconnected: the guide would find
+        # no solved frame. Resetting the simulation gives a new hash, so the frames are solved again.
+        param(solver, "resetSimulation").trigger()
         yield from show(1)
         yield from play()
         check(solver_error() == "", "the solve with the collider back completes with no error on the PyroSolver (%r)" % solver_error())
